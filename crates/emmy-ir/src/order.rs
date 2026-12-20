@@ -130,7 +130,7 @@ pub fn ordering_constraints_within(
     // The runs of an accumulator's updates that commute: sites one after another that update it by one commutative
     // and associative combine and do nothing else with it, with no read of it between them. A run is one site to the
     // rules below: no update of it waits on another, and what follows the run waits on all of it.
-    let mut runs: HashMap<(Name, usize), Arc<Vec<usize>>> = HashMap::new();
+    let mut first_of: HashMap<(Name, usize), usize> = HashMap::new();
     for (name, sites) in definitions.iter().filter(|_| types.is_some()) {
         if kinds.get(name) != Some(&Site::Accumulator) {
             continue;
@@ -141,36 +141,33 @@ pub fn ordering_constraints_within(
             .collect();
         touches.sort_unstable();
         touches.dedup();
-        let mut run: Option<(ElementwiseOp, Vec<usize>)> = None;
-        let mut close = |run: Option<(ElementwiseOp, Vec<usize>)>| {
-            if let Some((_, members)) = run.filter(|(_, members)| members.len() > 1) {
-                let members = Arc::new(members);
-                for &member in members.iter() {
-                    runs.insert((**name, member), members.clone());
-                }
-            }
-        };
+        let mut open: Option<(ElementwiseOp, usize)> = None;
         for touch in touches {
             let combine = types
                 .filter(|_| sites.contains(&touch))
                 .and_then(|types| commuting_update(&stmts[touch], **name, types));
-            match (&mut run, combine) {
-                (Some((open, members)), Some(combine)) if *open == combine => members.push(touch),
-                (_, combine) => close(std::mem::replace(
-                    &mut run,
-                    combine.map(|combine| (combine, vec![touch])),
-                )),
+            open = match (open.take(), combine) {
+                (Some((open, first)), Some(combine)) if open == combine => Some((open, first)),
+                (_, combine) => combine.map(|combine| (combine, touch)),
+            };
+            if let Some((_, first)) = &open {
+                first_of.insert((**name, touch), *first);
             }
         }
-        close(run);
     }
-    let run_of = |name: &Name, site: usize| -> Vec<usize> {
-        runs.get(&(*name, site))
-            .map_or_else(|| vec![site], |members| members.to_vec())
-    };
     let one_run = |name: &Name, a: usize, b: usize| {
-        runs.get(&(*name, a))
-            .is_some_and(|members| members.contains(&b))
+        let first = |site: usize| first_of.get(&(*name, site));
+        first(a).is_some_and(|run| first(b) == Some(run))
+    };
+    let run_of = |name: &Name, site: usize| -> Vec<usize> {
+        match first_of.contains_key(&(*name, site)) {
+            true => sites_of(name)
+                .iter()
+                .copied()
+                .filter(|other| one_run(name, site, *other))
+                .collect(),
+            false => vec![site],
+        }
     };
     // A read binds the update or binding before it. Ahead of every one: an accumulator reads the step before, a binding
     // that reads its own name reads the name outside the scope, and any other read binds the first binding (a scope
