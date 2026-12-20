@@ -119,21 +119,28 @@ def _supply(names: set[str], levels: tuple[_Level, ...]) -> tuple[Fold, ...]:
     return tuple(extra)
 
 
-def _close(lead: tuple, operands: tuple, body, results: tuple, scope: tuple, levels: tuple) -> tuple[tuple, Lambda]:
+def _close(lead: tuple, operands: tuple, body, results: tuple, scope: tuple, levels: tuple, also: tuple = ()) -> tuple[tuple, Lambda]:
     """Form a lift CLOSED over its levels — ``(operands, lift)``.
 
     ``Lambda.closing`` binds the operand results positionally and leaves whatever else the body
     reads as trailing params. A VALUE among those arrives as one more operand (:func:`_supply`);
     what remains free are coordinates, which a term reads without binding — only the binder can
-    tell the two apart, by ``scope``.
+    tell the two apart, by ``scope``. ``also`` is what the term's observer reads of its round
+    beside the body: it closes the lift the same way.
     """
-    bound = tuple(name for edge in operands for name in edge.exposes)
-    lift = Lambda.closing((*lead, *bound), body, results)
-    values = set(lift.params[len(lead) + len(bound) :]) - {axis.name for axis in scope} - EXTENTS.get()
-    if values:
-        operands = (*operands, *_supply(values, levels))
+
+    def closed(operands: tuple) -> Lambda:
         bound = tuple(name for edge in operands for name in edge.exposes)
         lift = Lambda.closing((*lead, *bound), body, results)
+        extra = tuple(dict.fromkeys(name for name in also if name not in lift.params))
+        return Lambda(params=(*lift.params, *extra), body=lift.body, results=lift.results) if extra else lift
+
+    lift = closed(operands)
+    bound = sum(len(edge.exposes) for edge in operands)
+    values = set(lift.params[len(lead) + bound :]) - {axis.name for axis in scope} - EXTENTS.get()
+    if values:
+        operands = (*operands, *_supply(values, levels))
+        lift = closed(operands)
     return operands, lift
 
 
@@ -549,6 +556,9 @@ def scan_from_loop(loop: Loop, axes: tuple = (), levels: tuple = ()) -> tuple[Fo
     if any(stmt.base is not None or stmt.dtype is not None for stmt in accums):
         raise ValueError(f"reduce loop {loop.axis.name!r} is not in canonical Loop IR")
     writes = tuple(stmt for stmt in body if isinstance(stmt, Write))
+    inner = {stmt.axis.name for stmt in loop.body.iter() if isinstance(stmt, Loop)}
+    if under := [stmt.output for stmt in writes if inner & {name for index in stmt.index for name in index.free_vars()}]:
+        raise ValueError(f"reduce loop {loop.axis.name!r} stores {under} under a loop of its step: no store of its round")
     write_ids = {id(stmt) for stmt in writes}
     names = tuple(stmt.name for stmt in accums)
     # Already separated by :func:`lift_body` — ``edges`` are the step's nested reductions, ``plain``
@@ -572,21 +582,20 @@ def scan_from_loop(loop: Loop, axes: tuple = (), levels: tuple = ()) -> tuple[Fo
     slabs, plain = _slabs(step, _values_in_scope(levels))
     ops = tuple(stmt.op for stmt in accums)
     edges, plain, hoists = _factor_products(plain, values, ops, (*edges, *slabs), scope, levels, axes, hoist=not writes)
-    # FORM the lift closed: a value the step reads from an enclosing level arrives as an operand;
-    # the coordinates it reads outright (a mask's ``Select``) stay free — at the construction
-    # site, which is the one that knows it is turning a Loop into a term.
-    edges, lift = _close((loop.axis.name,), edges, plain, values, axes, levels)
     if not all(op.has_identity for op in ops):
         raise ValueError(f"reduce loop {loop.axis.name!r}: an Accum op without an identity is not a monoid ⊕")
     init, combine = tuple(op.identity for op in ops), Lambda.componentwise(ops, names)
+    stored = tuple(dict.fromkeys(value for stmt in writes for value in stmt.values))
+    observed, plain = _observer(observed, plain, values, stored, names) if writes else ((), plain)
+    # FORM the lift closed: a value the step or a store reads from an enclosing level arrives as an
+    # operand; the coordinates they read outright (a mask's ``Select``) stay free — at the construction
+    # site, which is the one that knows it is turning a Loop into a term.
+    reads = tuple(sorted(name for name in Body(observed).free if name not in names))
+    edges, lift = _close((loop.axis.name,), edges, plain, values, axes, levels, also=reads)
     if not writes:
         fold = Fold(operands=edges, lift=lift, init=init, base=combine, range=loop.range)
         return (_hoisted(fold, names, hoists, axes, levels) if hoists else fold), ()
-    stored = tuple(dict.fromkeys(value for stmt in writes for value in stmt.values))
-    bound = (loop.axis.name, *(name for edge in edges for name in edge.exposes))
-    observe, kept = _observer(observed, plain, values, stored, bound, names)
-    if len(kept) != len(plain):
-        lift = Lambda.closing(bound, Body(kept), values)
+    observe = Lambda(params=(*lift.params, *names), body=Body(observed), results=tuple(f"{value}__obs" for value in stored))
     fold = Fold(operands=edges, lift=lift, init=init, base=combine, observe=observe, range=loop.range)
     renamed = tuple(stmt.replace(values=tuple(f"{value}__obs" for value in stmt.values)) for stmt in writes)
     return fold, renamed
@@ -619,15 +628,13 @@ def _observers(step: tuple, stored: tuple[str, ...], names: tuple[str, ...], axi
     return observed, tuple(stmt for stmt in step if id(stmt) not in taken)
 
 
-def _observer(
-    observed: tuple, plain: tuple, values: tuple[str, ...], stored: tuple[str, ...], bound: tuple[str, ...], names: tuple[str, ...]
-) -> tuple[Lambda, tuple]:
-    """The stores of a fold's loop as one lambda over the round, and what is left of ``plain`` for the lift.
+def _observer(observed: tuple, plain: tuple, values: tuple[str, ...], stored: tuple[str, ...], names: tuple[str, ...]) -> tuple[tuple, tuple]:
+    """The body of the stores of a fold's loop, and what is left of ``plain`` for the lift.
 
-    The lambda binds what the lift binds (``bound``: the axis and every operand-bound param), then the carried
-    state. ``observed`` reads the state (:func:`_observers`). A statement of ``plain`` a store reads beside it
-    moves in where the fold's ``values`` do not read it, and is copied in under a fresh ``<name>__obs`` where
-    they do, so the observer keeps every definition its own and the lift keeps only what its fold reads."""
+    ``observed`` reads the state (:func:`_observers`). A statement of ``plain`` a store reads beside it
+    moves into the stores' body where the fold's ``values`` do not read it, and is copied in under a fresh
+    ``<name>__obs`` where they do, so the stores keep every definition their own and the lift keeps only
+    what its fold reads. Each stored value is spelled ``<value>__obs``."""
     defined = {name for stmt in observed for name in stmt.defines()}
     wanted = [value for value in stored if value not in defined] + [dep for stmt in observed for dep in stmt.deps() if dep not in defined]
     local = {name for stmt in plain for name in stmt.defines()}
@@ -637,8 +644,7 @@ def _observer(
     fresh = {name: f"{name}__obs" for stmt in plain if id(stmt) in cone & folded for name in stmt.defines()}
     body = (*(stmt.rename(fresh) for stmt in plain if id(stmt) in cone), *(stmt.rename(fresh) for stmt in observed))
     taps = tuple(Assign(f"{value}__obs", Var(value)) for value in stored if value not in fresh)
-    observe = Lambda(params=(*bound, *names), body=Body((*body, *taps)), results=tuple(f"{value}__obs" for value in stored))
-    return observe, tuple(stmt for stmt in plain if id(stmt) not in cone or id(stmt) in folded)
+    return (*body, *taps), tuple(stmt for stmt in plain if id(stmt) not in cone or id(stmt) in folded)
 
 
 def _values_in_scope(levels: tuple) -> frozenset[str]:

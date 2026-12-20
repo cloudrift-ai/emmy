@@ -304,7 +304,7 @@ def test_the_lift_reads_a_store_off_what_it_reads(name: str) -> None:
     tile, _ = _lifted(name)
     (fold,) = _observers(tile)
     state = fold.combine.results
-    assert fold.observe.params == (*fold.lift.params[: 1 + len(fold.bindings)], *state)
+    assert fold.observe.params == (*fold.lift.params, *state)
     read = {dep for stmt in fold.observe.body for dep in stmt.deps()}
     assert bool(read & set(state)) == reads_state
     assert WrittenOut(body=tile.loop_body).body.identity() == WrittenOut(body=body).body.identity()

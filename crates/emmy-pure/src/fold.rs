@@ -425,30 +425,30 @@ fn over_range(parts: &Parts, lift: Lambda) -> Result<Lambda> {
     ))
 }
 
-/// `observe` over the round `lift` binds, in the lift's order: the orientation swaps the lift's operand params and
-/// the pruning drops the ones nothing reads, and the observer reads the same round. Its carried state stays last. One
-/// that binds less than the round, or reads a name the round no longer binds, is left as it is, for the check to
-/// refuse.
+/// `observe` over what `lift` binds, in the lift's order, then the carried state: the orientation swaps the lift's
+/// operand params, the pruning drops the ones nothing reads and a range adds the coordinates it reads, and the observer
+/// reads the same round. One that reads a name the lift does not bind is left as it is, for the check to refuse.
 fn over_round(parts: &Parts, lift: &Lambda, observe: Lambda) -> Lambda {
-    let round = 1 + parts.operands.iter().map(|edge| edge.exposes().len()).sum::<usize>();
-    let states = parts.base.as_ref().map_or(0, |base| base.results().len());
-    let (Some(split), Some(lead)) = (observe.params().len().checked_sub(states), lift.params().get(..round)) else {
+    let Some(base) = &parts.base else {
         return observe;
     };
-    let read = observe.body().ssa_uses();
-    let (mine, state) = observe.params().split_at(split);
-    let follows = lead.iter().all(|name| mine.contains(name)) && mine.iter().all(|name| lead.contains(name) || !read.contains(name));
-    if mine == lead || !follows {
+    let params: Vec<Name> = lift.params().iter().chain(base.results()).copied().collect();
+    let defined = observe.body().defined();
+    let bound = observe
+        .body()
+        .ssa_uses()
+        .iter()
+        .all(|name| params.contains(name) || defined.contains(name));
+    if observe.params() == params.as_slice() || !bound {
         return observe;
     }
-    let params = lead.iter().chain(state).copied().collect();
     Lambda::formed(params, observe.body().clone(), observe.results().to_vec())
 }
 
 impl Fold {
-    /// An observer, the stores of the loop's round, binds what the round's lift binds (the iteration var, then every
-    /// operand-bound param) then the carried state, and defines fresh names. Whether it reads the state is a reading
-    /// of its body: a scan's does, a plain store's does not.
+    /// An observer, the stores of the loop's round, binds what the lift binds (the iteration var, every operand-bound
+    /// param, the coordinates it reads) then the carried state, and defines fresh names. Whether it reads the state is
+    /// a reading of its body: a scan's does, a plain store's does not.
     fn check_observer(&self, observe: &Lambda) -> Result<()> {
         let combine = self
             .combine()?
@@ -460,15 +460,10 @@ impl Fold {
                     .into(),
             ));
         }
-        let lead = usize::from(self.axis().is_some()) + self.bindings().len();
-        let expected: Vec<Name> = self.0.lift.params()[..lead]
-            .iter()
-            .chain(combine.results())
-            .copied()
-            .collect();
+        let expected: Vec<Name> = self.0.lift.params().iter().chain(combine.results()).copied().collect();
         if observe.params() != expected.as_slice() {
             return Err(Error::Value(format!(
-                "observer params {:?} must bind the lift's round then the carried state {expected:?} positionally",
+                "observer params {:?} must bind what the lift binds then the carried state {expected:?} positionally",
                 observe.params()
             )));
         }

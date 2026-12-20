@@ -51,8 +51,8 @@ def _observed(fold: Fold, obs: str | None = None) -> Fold:
 
 
 def _round(fold: Fold) -> tuple[str, ...]:
-    """What the fold's round binds: the iteration var, then every operand-bound param of its lift."""
-    return fold.lift.params[: 1 + len(fold.bindings)]
+    """What the fold's round binds: every param of its lift."""
+    return fold.lift.params
 
 
 # --- formation ----------------------------------------------------------------------------------- #
@@ -66,13 +66,12 @@ def test_observer_formation_gates() -> None:
 
     with pytest.raises(ValueError, match="zero-axis"):
         Fold(lift=Lambda(params=(), body=parse_body(""), results=()), observe=scan.observe)
+    # The observer binds what the lift binds, then the state: one bound in another order is spelled in the lift's.
+    reordered = fold.replace(observe=Lambda.closing(("acc", *_round(fold)), parse_body("t = copy(acc)"), ("t",)))
+    assert reordered.observe.params == (*_round(fold), "acc")
     with pytest.raises(ValueError, match="positionally"):
-        # A closed λ over the same names, bound in the wrong ORDER: the observer's contract is
-        # positional — the round's lift params first, then the carried state.
-        fold.replace(observe=Lambda.closing(("acc", *_round(fold)), parse_body("t = copy(acc)"), ("t",)))
-    with pytest.raises(ValueError, match="positionally"):
-        # The axis and the state alone leave the round's operand unbound.
-        fold.replace(observe=Lambda(params=("k", "acc"), body=parse_body("t = copy(acc)"), results=("t",)))
+        # A name neither the lift nor the state binds.
+        fold.replace(observe=Lambda(params=("k", "acc", "y"), body=parse_body("t = y * acc"), results=("t",)))
     with pytest.raises(ValueError, match="FRESH"):
         # Observing the state under its own name is ill-formed — the boundary distinguishes a
         # streamed store from a post-fold store by the name.
