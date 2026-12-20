@@ -1978,3 +1978,51 @@ fn an_operation_over_integers_runs_integer_instructions() {
         );
     }
 }
+
+/// A cell's address is never a flat index computed in 32 bits: each part of the index is widened to 64 bits as it is
+/// scaled to bytes, so a buffer of more than 2**31 cells (2**34 here) is addressed whole, and a grid whose threads pass
+/// 2**32 decodes in 64 bits. A row read through a loaded index is scaled the same way: only the row itself is held at
+/// 32 bits by `(int)`, which needs a table of more than 2**31 rows to matter.
+#[test]
+fn an_address_past_two_to_the_thirty_one_cells_is_computed_in_64_bits() {
+    let grid = code(
+        "
+Grid(axes=(r in 0..4194304, c in 0..4096), decode=((block_idx.x * 256 + thread_idx.x) / 4096, thread_idx.x % 4096), block_threads=256):
+    f32 x = load a[r * 4096 + c]
+    f32 o[r * 4096 + c] = x
+",
+        A_O,
+        EXACT,
+    );
+    for line in [
+        "mul.wide.s32 %rd2, %r0, 256",
+        "add.s64 %rd4, %rd2, %rd3",
+        "shr.s64 %rd5, %rd4, 12",
+        "shl.b64 %rd6, %rd5, 14",
+        "mul.wide.s32 %rd8, %r2, 4",
+    ] {
+        assert!(grid.iter().any(|l| l == line), "{line} not in {grid:#?}");
+    }
+    let rows: Params = &[
+        ("a", Input, Some(DType::F32)),
+        ("b", Input, Some(DType::I64)),
+        ("o", Output, Some(DType::F32)),
+    ];
+    let gather = code(
+        "
+Grid(axes=(r in 0..64), decode=(block_idx.x * 256 + thread_idx.x), block_threads=256):
+    i64 t = load b[r]
+    for c in 0..4096:
+        f32 x = load a[(int)t * 4096 + c]
+        f32 o[r * 4096 + c] = x
+",
+        rows,
+        EXACT,
+    );
+    for line in ["cvt.u32.u64 %r5, %rd5", "mul.wide.s32 %rd6, %r5, 16384"] {
+        assert!(
+            gather.iter().any(|l| l == line),
+            "{line} not in {gather:#?}"
+        );
+    }
+}
