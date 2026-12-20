@@ -1009,22 +1009,73 @@ out).
 
 ## PR 13: a tensor-core tile in a kernel that runs its recurrences itself
 
-1. **A tile whose cells are a block's threads over an output sweep.** Today a product is tiled only over the grid, so
-   every product of such a kernel is refused (`_swept_root_refusal`). The tile is general: any kernel with a sweep the
-   grid does not bind takes it, and the refusal goes with its twin in the binder.
-2. **A storage for each buffer.** Golden program 7's 19 kept values do not fit shared memory together.
-3. **Operands staged inside a round.**
-4. **`keep` for a value read in groups** (the FP4 group scale), which falls out of 9.1's split or is fixed there.
-5. **A trial record on one card, before PR 14 rents any.** #1539 found that the dense NVFP4 programs of 16 tokens could
-   not be recorded: the prior's pick hung. The whole family waits on them, on every card.
-6. **A cooperative reduce inside the loop of steps.** PR 11 schedules a state in shared memory on the whole kernel, which
-   offers no cooperative reduce inside its loop of steps today; its PR body has the cost on the card.
+Draft #1606. A product whose output rides a store's sweep, a loop of the block the grid does not bind, takes the grid
+tile there: the block's threads walk it inside the loop of rounds, so a kernel that runs its recurrences itself puts its
+products on tensor cores without leaving its launch. It is offered where the product's own region stores each cell once
+and loads none of what it stores, and the binder places it where the scalar lowering put that region's sweep.
+`_swept_root_refusal` keeps only that rule; its twin in the binder still refuses a cooperative or ILP reduce over the
+sweep. A load of a buffer of the kernel's own types its operand, so a product of two kept values is offered tensor-core
+cells. A kernel keeps first and is cut after, so a kept value of a step survives the cut. A review by a second agent
+found five miscompiles; the fixes are the rules below, and its nine programs then passed 127 checks against eager.
 
-**Not in this plan:** FlashInfer's blocked inverse (another algorithm than the traced one, which no compiler chooses),
-warp groups with different roles in one kernel, and register storage at depth. Each is a project of its own.
+**What a key and a pin say now.**
+- There is one tile and two things it is laid over. The kernel's `WORK=w<m>x<n>` is the warp grid of the grid tile and
+  of every tile over the sweep, read the same way, and the scalar sweeps share those threads. `TILE@<site>` is spelled
+  as before. A site over the sweep that offered one value now offers several, so it spells a key.
+- A tile over the sweep fills one slot inside each step (`STAGE` depth 1) and never uses TMA. The direct `WORK` takes
+  none, and none is offered beside a scheduled root.
+- TMA never reads a buffer the kernel stores itself, at any site.
 
-Done when: golden program 7's Gated DeltaNet kernel runs as one kernel with its products on tensor cores, by pins,
-correct on the RTX 5090. Its time goes beside today's 0.30 s and beside FlashInfer's.
+**On the RTX 5090.** Golden program 7, arm B (the cuts FlashInfer's kernel takes as inputs, the values that read the
+recurrences kept): its Gated DeltaNet kernel `k_ea892526d046` runs both recurrences in one launch, 48 blocks, and
+matches eager. Main refuses the arm, and main's default pick of the program did not finish. In µs:
+
+| arm | threads | recurrence kernel | program |
+| --- | --- | --- | --- |
+| scalar, `WORK=t128` | 128 | 871 | 2,200 |
+| the Gram product on a bf16 mma tile, `WORK=w1x2` | 64 | 856 | 2,182 |
+| the same, the input norm's row statistics at `WORK=t256` | 64 | 874 | 1,093 |
+| FlashInfer's recurrence, 64 rows (cited from the gaps plan, E3) | | 63 | |
+
+The products are not where the time goes: most likely the solve's forward substitution (63 steps through global
+memory, a barrier each), then the padded Gram products and the decay sums. The input norm's piece `k_38707ea26e05`
+is offered sweep widths up to `t512`, and the prior picks none: 1,071 µs at one thread, 38 µs at `t256`. PR 12's offer
+has no hole there. The default pick of program 7 now finishes, 36 kernels in 30 minutes with 32 workers.
+
+**Left, and where each goes.**
+- The kernel's second paired product (`map.7`, tf32) took a tensor-core tile before the review, at 1,247 µs, through
+  TMA alone: its operand `in27` fails the cp.async alignment check ("a slice's offset or a row stride"). TMA is now
+  refused there twice: the site rides the sweep, and it reads a buffer of the kernel's own. It needs a narrower cp.async
+  copy of `in27`, or both of the next two items. PR 13b.
+- A ring of more than one slot, and TMA, at a site over the sweep. The crate's `optimize_body` moves a fill loop that
+  reads nothing of its enclosing loop out of it, which is wrong when a later step of that loop overwrites the slab; a
+  ring there read a stale chunk. That is a fix in normalization, for its owner, before PR 13b offers a ring.
+- TMA of a buffer the kernel stores itself needs `fence.proxy.async` for global memory, which the PTX compiler does
+  not emit. PR 13b.
+- A storage for each buffer of the kernel's own (item 2): one `STAGE@s_<hex>` key per buffer, keyed by the content of
+  the recurrence or kept value it holds, no key for the kernel as a whole, no key where the offer has one value. Each
+  buffer's shared memory is offered where it fits alone, and a complete row is declined in the schedule by one sum of
+  every buffer's bytes at the cells a block holds against the card's shared memory; what only the lowered kernel shows
+  (staged slabs beside the buffers) stays the lowering's to decline. Whether it gives the 32-row solve a shared-memory
+  row is open. PR 13b, with the respell counts by file for PR 14.
+- Operands staged inside a round (item 3), `keep` for a value read in groups (item 4), a cooperative reduce inside the
+  loop of steps (item 6). PR 13b.
+- The trial record (item 5, #1539). Not run. The default pick that crashed on main ("double free or corruption" in a
+  forked worker of the arm expansion, 32 workers, after 12 min 51 s) finished here with 32 workers; whether it is
+  intermittent is CRASH. PR 13b starts with the repro and the record.
+- A state stored twice a step in a kernel launched once a step (from PR 11): not on this path, since program 7's arm
+  runs in one launch. PR 13b.
+- Each site's catalog built twice a compile (from PR 12): this PR does not change the fork. A PR of its own.
+- A tile for a side with two sweep axes or none (the kernel's other products), and a warp grid per site: one `WORK`
+  for the kernel costs the scalar work around a 16-row tile its threads (64 threads, and the state update walking in
+  8 rounds). Open, no PR yet.
+- A pin the schedule cannot realize is dropped with no error (a `TILE` pin on `map.7` above). A PR of its own.
+- A kept piece lifted from its stored Loop IR lists a kept buffer both as an output and as a buffer of its own, and
+  `own_ports` then zips one port too many (`zip() argument 2 is longer than argument 1`). The live compile does not hit
+  it; a corpus case or a golden row on a kept piece does. So the corpus case of the tile over the sweep is written and
+  not added. PR 13b, first, then the case.
+- A row the binder rejects can leave an unlowered `TileOp` in the compiled graph when the greedy's retry takes no other
+  row. Seen once. A PR of its own.
 
 ## PR 14: everything put off
 
@@ -1038,10 +1089,18 @@ correct on the RTX 5090. Its time goes beside today's 0.30 s and beside FlashInf
    `STAGE` value that meant a launch a step becomes `serial` (44 rows). From PR 12: a state keyed by its position takes
    its content key (46 rows), a bare `PLACE=cut` names its seam (18 rows), and an empty `WORK` on a single-cell kernel
    with a free loop becomes `WORK=t256` (67 rows). The keys of one-value sites need no hand: the restamp drops them.
+   From PR 13: 172 golden rows over 105 kernels and 1 candidate row, every one a kernel with a product that reads a
+   buffer of its own (A100 29, H100 28, RTX 4090 38, RTX 5090 29, RTX PRO 6000 19, V100 29; A100's candidates 1). Their
+   operand is now typed, so the site offers tensor-core cells and spells a key, and TMA is withheld there: a row that
+   names TMA at such a site is no longer realized and is respelled or dropped. No stored kernel has a tile over the
+   sweep.
 3. **Record first, then tune.** Each card replays its golden with the schedules the restamp kept. The old times are in
    git at `d4bbb796d`; an agent reads them beside the new ones when it decides what to tune. Both arms of every
    recurrence are recorded, and the kept arms, or the refit sees none. So are both ends of the sweep width on every
    single-cell kernel, a launch a step beside one launch, and the decisions over several seams the old ballot offered.
+   From PR 13: golden program 7 of `recipes/Qwen3.8-27B-NVFP4` with its arm B (the cuts and the kept values above),
+   scalar and with the bf16 tile over the sweep, and its input norm at both ends of the sweep width, or the refit sees
+   none of them. Its default pick takes 30 minutes on 32 workers: record it on its own, not beside other programs.
 4. Fill the candidate files from what the runs measured.
 5. Refit both priors and run the whole reproduction gate. Remove `recurrence_unmeasured` for good. If the gate then
    fails on those kernels, the evidence or the features are short, and that is what gets fixed.

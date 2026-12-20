@@ -181,13 +181,14 @@ threads, inside the loop of rounds where the kernel runs its recurrences itself.
 of its own operand (`Sched.mn_of`); a side with none or several takes no tile. The tile binds its own region, never
 the kernel's root, so the shared-root rule does not count it, and it is offered only where that region stores its
 cells once (`ops.swept_projection`, the binder's own reading): a region that loads what it stores carries a state's
-steps inside the sweep, where a tile walked outside them would never see them. Its cells are the block's threads, so
-the direct inventory, which shares out no sweep, takes none. Its K loop runs once a block of it and once a round, so
-its operands fill one slot inside each step and never through TMA: a ring of two fills its first chunk ahead of the
-loop and ends with a fill in flight, and the kernel's optimized form moves a fill that reads nothing of a loop out of
-it. TMA reads no buffer the kernel stores itself at any site: the box copy reads in the async proxy, and nothing
-fences the generic stores ahead of it. An observed root without a provider
-chain also offers cooperative
+steps inside the sweep, where a tile walked outside them would never see them. There is one tile and two things it
+can be laid over: the kernel's `WORK=w<m>x<n>` is the warp grid of the grid tile and of every tile over the sweep,
+read the same way, `TILE` is spelled the same, and the scalar sweeps share those threads. Its cells are the block's
+threads, so the direct inventory, which shares out no sweep, takes none. Its K loop runs once a block of it and once a
+round, so its operands fill one slot inside each step and never through TMA: a ring of two fills its first chunk ahead
+of the loop and ends with a fill in flight, and the kernel's optimized form moves a fill that reads nothing of a loop
+out of it. TMA reads no buffer the kernel stores itself at any site: the box copy reads in the async proxy, and
+nothing fences the generic stores ahead of it. An observed root without a provider chain also offers cooperative
 widths up to one warp, with no register partials or transposition: the materializer retains every inclusive prefix.
 Whether a fill takes a root's cone over is the
 SCHEDULE's answer and not the term's, so a contraction a tier could fold whole still offers its own row statistic the
