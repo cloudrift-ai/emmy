@@ -928,13 +928,14 @@ impl Shared {
             .flat_map(|nest| nest.coordinates.iter().map(|held| held.at))
             .collect();
         // A join may let one that was refused: a nest data runs through now shares the loop.
+        let data = self.before.iter().any(|storing| !storing.is_empty());
         let mut joined = true;
         while joined {
             joined = false;
             for (at, a) in all.iter().enumerate() {
                 for b in &all[at + 1..] {
                     if whole(self, *a) == whole(self, *b) {
-                        joined |= self.join(read, *a, *b);
+                        joined |= self.join(read, *a, *b) && data;
                     }
                 }
             }
