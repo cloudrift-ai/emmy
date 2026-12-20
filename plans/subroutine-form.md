@@ -692,7 +692,7 @@ off, and its lines (`PROPOSALS.md` in the notes, "The rules of the form, one by 
   does not read; a reduction that could stand in two loops stands in the first; a sum of a sum over two axes read only
   together is one loop; two ranges that together are one range are one. Each joins two spellings someone can write.
   The user decided on 2026-12-17 to keep them, since one computation has one form whatever its spelling. Neither main
-  nor PR 9b has them, so they come in a PR of their own.
+  nor PR 9b has them, so they come in a PR of their own. That PR also takes what PR 9c left ("Left by PR 9c").
 - The first two say for a reduction what placement says for a value. Next to try: one rule for both.
 
 **Still open in the form:** rotary embedding and the running sum have 3 forms, the triangular solve 2 (3 at 5 tokens),
@@ -706,9 +706,8 @@ and the cuts did not run on its commits.
 
 ### Left by PR 9b: PR 9c
 
-The user decided on 2026-12-18 to finalize PR 9b at commit `98ec74020` and to move what it left to a later PR. That PR
-is 9c. It comes before PR 14, since every item moves forms, and it can wait for PRs 10 to 13. Each item is given by a
-kernel, and the kernel becomes a test.
+The user decided on 2026-12-18 to finalize PR 9b at commit `98ec74020` and to move what it left to PR 9c (#1592). It
+took ten items, each given by a kernel that became a test.
 
 Where PR 9b stands against its base, on kernels neither had seen: 40,000 of the review's generator (ranged loops,
 guards and totals; `review9b/gen.py` beside the search's notes, `gen.py show SEED` prints one) and 36,000 of mixed
@@ -722,36 +721,72 @@ number types (now the test of typed forms in the suite).
 | not final | 1,130 | 27 |
 | typed kernels that differ | 140 | 25, all the rounding of an f16 sum |
 
-1. **One wrong answer** (seed 10604982, a long kernel). A guard over a product of a sum and a maximum becomes the range
-   of the loop the two share. Where the guard fails the loop takes no trip, and the product is 0 times minus infinity,
-   the start of the maximum: NaN where the source gives 0. The base is not final on this kernel and not wrong. A range
-   may stand for a guard only where every total under it reads its start as the guarded value.
-2. **One kernel refused** (seed 9401130): the rounds do not settle. PR 9b found two causes of this and mended both, a
-   test respelled for the branches under it and two rules for the extent of a ranged loop. This is a third.
-3. **Not final where the base is final:** 27 of 40,000 (seeds 9702925 in 8 lines, 10102512, 10504156, 9204218; the
-   author's 8201158, 8302795, 8305134, 8401134, 8402370, 8801365). Most are a reduction that can stand at more than
-   one place along its axis, or a subroutine whose parameters are split into digits in one round and not in the next.
-   Two rules for the place were tried and dropped: every such reduction counted from 0 mended two kernels and broke
-   five, and the place picked by the key of the value does not settle.
-4. **A literal less a byte** (`0.5 - x`) is written `-x + 0.5`, and the byte is negated at its own width: 102.5 for
-   -153.5. On main too. PR 9b mends the same fault where the byte is negated on a line of its own.
-5. **A subroutine's box may cover cells no call reads.** On main too. The check over every group of calls is right and
-   took the three slowest stored programs from 4 minutes to over 25, so it needs a cheaper reading of a group's box.
-6. **`i / 2 < 1` and `i < 2` are two forms.** On main too. The test of a quotient as the test of its value cost most of
-   the same time.
-7. **Lowering time.** The 815 stored programs take 14% more CPU than on the base at `35c4d5c29` (1,553 s to 1,773 s;
-   the three slowest about 102 s to 137 s each), and `98ec74020` adds 2.5% by its author's count. The first thing to
-   try is the rule named above that goes without a loss (`d480921c9`).
-8. **`max` and `min` are combines that select,** and the crate does not know the two spellings. Found by PR 10, which
-   has the Python side tell it. With the crate's own answer every softmax is re-keyed.
-9. **A kernel's integer max starts from a float** in the Loop IR runner (`-1e+30f`). Found by PR 10. On main too.
-10. **One more kernel that reads a cell its source does not,** on seeds neither build had seen (13703511, of about
-    20,000). On main too, so PR 9b's count of none holds for the seeds it ran, not for all.
+What PR 9c did with each:
 
-What the reviews taught, for 9c and every later change to the form: the suite and the random kernels of the crate
-missed all of the above. Agents that read the rules and wrote kernels against them found the faults, and a generator
-written for the thin spot (mixed types, ranged loops that take no trip) counted them. Compare against the base on the
-same seeds, and compare an infinity exactly.
+1. **Closed.** A range stands for a guard only where no total under it starts from an infinity at a loop that takes no
+   trip: the folds read `0 * x` as `0`, which is wrong for the start of a maximum. Seed 10604982 is right.
+2. **Closed by item 10's rule.** The direction step and the demand step turned a loop back and forth. A loop that
+   reads memory and takes no trip now keeps its range under demand, and the rounds settle on seed 9401130.
+3. **Partly closed.** Every reduction of a ranged loop stands in a loop of its own before directions and places are
+   taken, and the merge of sibling loops joins those that walk alike. A round has settled where it gives back the body
+   it was given. Seeds 9702925 and 9204218 are final; seven are not (below).
+4. **Closed: every sum computes at one type.** A sum of whole numbers inside a sum of another type is a value of its
+   own from the start of normalization, so `0.5 - 2 * x` and `0.5 * (x - y)` of bytes keep `2 * x` and `x - y` at the
+   byte's width. A sum is spelled so that each of its operations computes at its type: ahead of whole numbers of
+   another type it opens with a float offset or a term at its type (`0.5 - x`, `z + x + y`), and in an integer sum of
+   a wider type such a number added more than once is added that many times. The join of a sum into its readers
+   (#1598) keeps the same rule: it writes a definition through only where both compute at one type.
+5. **Left.** A subroutine's box check is slow; not started.
+6. **Left.** `i / 2 < 1` and `i < 2` are two forms. Reading `q / d < c` as `q < c * d` is exact, but over 120,000
+   random kernels it closed two forms and opened four, so it was taken back.
+7. **Left.** Lowering is still 14% slower than before PR 9b, and PR 9c adds about 5% of CPU time (below).
+8. **Closed.** `max` and `min` are names of `maximum` and `minimum` in the crate's operation table, so the binding's
+   flag went.
+9. **Closed.** A fold in the Loop IR runner starts from its operation's identity as its type holds it.
+10. **Closed.** The demand step reads an index under its guard only where each end of the new index is one the given
+    index reaches, branch by branch, and moves a range only where the walk is proved to take a trip or the loop reads
+    no memory. Seed 13703511 reads only what its source reads.
+
+The review of PR 9c also found a store the merge of nests dropped (seed 21000588, and its shrunk kernel on main too):
+where the direction step takes a nest's loop apart, the merge now takes each statement apart at its own place. Closed.
+
+Numbers for PR 14 and later readers:
+
+- No stored kernel changes identity from the sum rule: the 10,207 stored kernels (3,976 distinct bodies) of the
+  hardware and recipe goldens keep their identities. 110 change text from PR 9c's earlier spelling `1.0 - 2.0 * v`
+  back to main's `-(2.0 * v) + 1.0`.
+- Lowering against main: PR 9c's head before the sum rule took as long as main on the three slowest stored programs
+  (about 228 s each). The sum rule adds about 5% of CPU time.
+- Random kernels against main: `gen.py` over 120,000 seeds has no wrong answer where main has two, and 49 not final
+  against 51. The typed check with bytes and float literals in sums drawn often, over 64,000 seeds: 35 differ by more
+  than 1%, all of them on the earlier build too, where 243 did.
+
+What the reviews taught, for every later change to the form: the suite and the random kernels of the crate missed most
+of the above. Agents that read the rules and wrote kernels against them found the faults, and a generator written for
+the thin spot counted them. Compare against main on the same seeds, compare an infinity exactly, and read a form back
+with the memos empty.
+
+### Left by PR 9c
+
+Each goes to the PR of the four rules the user kept (under "Found after PR 9b"), with its kernel or seed as a test.
+
+- **Wrong answer, on main too:** a guarded index reads a cell its source could name but never takes.
+  `X[0 == k ? (0 == i ? 0 : 3) : 1]` is read under `0 == k`; the integer polyhedron does not see that `k == 0`,
+  `k >= i` and `i >= 1` cannot all hold.
+- **Wrong answer, on main too:** a range read under its guard may widen inside its axis, but a load of
+  `X[2 * i - 2 * j]` inside the axis is not inside the buffer. Each load's index has to be checked over the new walk.
+- A loop of one trip written out seeds a maximum or minimum with the ±1e30 stand-in, which a spelled infinity does not
+  survive, and a start of -inf times a computed zero folds to 0. On main too.
+- The order tells two loads apart by buffer name where their indices differ only in integers (`x[a0]` beside
+  `y[a0 + 1]`), so two kernels of one identity can compile to two sources. On main too.
+- Item 3: seeds 10504156, 8201158, 8302795, 8305134, 8401134, 8402370 and 8801365 are not final, as on main.
+- Seed 21001682 (flags `store two`) is not final here and final on main; its shrunk kernel, a maximum of a maximum
+  beside a total updated twice with one update adding `0.0`, is not final on main too.
+- Items 5, 6 and 7 above.
+- The 35 large differences of the typed check, by kind: an f16 sum rounded after reassociation; infinity minus itself
+  (values are taken as finite); a literal folded at a narrow or declared type (`x - (x + 2)` of bytes folds to `-2`);
+  a float sum truncated into a declared i32 (`(x + 0.1 + 3.0) - (x + 0.1)`, 2.9999998 in the source, 3.0 after
+  reassociation).
 
 ## Beside the numbered PRs: a sum is written into every sum that reads it
 
