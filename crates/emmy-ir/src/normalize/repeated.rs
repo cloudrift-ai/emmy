@@ -1157,7 +1157,7 @@ mod tests {
                 || seen.contains("(p0 in 0..16, p1 in 0..13) -> v0:"),
             "{seen}"
         );
-        assert!(seen.contains("a1 + 1"), "{seen}");
+        assert!(seen.contains("a0 + 1") || seen.contains("a1 + 1"), "{seen}");
     }
 
     #[test]

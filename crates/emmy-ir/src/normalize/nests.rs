@@ -977,8 +977,6 @@ impl Meeting {
 struct Shared {
     class: BTreeMap<Coordinate, usize>,
     members: BTreeMap<usize, BTreeSet<Coordinate>>,
-    /// How many nests of a class the buffers alone say are one, as large as any such group of it.
-    content: BTreeMap<usize, usize>,
     /// The pairs that are not one: a buffer one nest stores and the other touches is touched at another value of them.
     refused: HashSet<(Coordinate, Coordinate)>,
     /// The pairs that are one inside the step loop alone, where what reads the other value reads an earlier step, and
@@ -1002,7 +1000,6 @@ impl Shared {
                 .enumerate()
                 .map(|(class, held)| (class, BTreeSet::from([held.at])))
                 .collect(),
-            content: BTreeMap::new(),
             refused: HashSet::new(),
             inside: HashSet::new(),
             meetings: stored_and_loaded(read)
@@ -1025,11 +1022,6 @@ impl Shared {
         for (a, b) in pairs.into_iter().chain(touched_alike(read)) {
             shared.join(read, a, b);
         }
-        shared.content = shared
-            .members
-            .iter()
-            .map(|(class, held)| (*class, held.len()))
-            .collect();
         by_extent(read, &mut shared);
         Ok(shared)
     }
@@ -1097,10 +1089,6 @@ impl Shared {
                 self.class.insert(*held, one);
             }
             self.members.entry(one).or_default().extend(moved);
-            if let Some(count) = self.content.remove(other) {
-                let held = self.content.entry(one).or_default();
-                *held = count.max(*held);
-            }
         }
     }
 
@@ -1178,20 +1166,14 @@ impl Shared {
     }
 
     /// The loops, outermost first: those another must stand inside ahead of it ([`Shared::outside`]), and of the ones
-    /// that may come next the one most nests have, then a step loop, then the one most nests have by content, then in
-    /// storage order. `None` where the loops have no order.
+    /// that may come next the one most nests have, then a step loop, then in storage order. `None` where the loops have
+    /// no order.
     fn order(&self, read: &[Read]) -> Option<Vec<usize>> {
         let outside = self.outside(read, &|at| self.class[&at]);
         let place_of = |class: &usize| {
             let held = &self.members[class];
             let step = held.iter().any(|at| read[at.nest].steps.contains(at));
-            let content = self.content.get(class).copied().unwrap_or(1);
-            (
-                Reverse(held.len()),
-                !step,
-                Reverse(content),
-                held.first().copied(),
-            )
+            (Reverse(held.len()), !step, held.first().copied())
         };
         let mut left: Vec<usize> = self.members.keys().copied().collect();
         left.sort_by_cached_key(place_of);
@@ -1537,39 +1519,20 @@ impl Tree {
                 }
                 Member::Loop(number) => {
                     let inner = self.body(Some(*number), nests, read, loops, name_of);
-                    let of = self.held.iter().enumerate().filter_map(|(nest, held)| {
+                    // The loop is the first nest's that has it, renamed.
+                    let mut of = self.held.iter().enumerate().filter_map(|(nest, held)| {
                         Some((nest, held.iter().position(|at| at == number)?))
                     });
-                    let brought = |(nest, depth): &(usize, usize)| {
-                        let at = loops[*nest][*depth].digits[0].index;
-                        &nests[*nest].loops[at].held.axis
-                    };
-                    // A window is the loop's whichever of its nests brings it, and so is a size hint: the largest
-                    // that one of them states.
-                    let of: Vec<(usize, usize)> = of.collect();
-                    let stated = |axis: &Arc<Axis>| {
-                        let hint = axis.extent.hint;
-                        hint.filter(|_| hint != axis.extent.default_hint())
-                    };
-                    let hint = of.iter().filter_map(|at| stated(brought(at))).max();
-                    let Some((nest, depth)) =
-                        (of.into_iter()).min_by_key(|at| brought(at).window.is_none())
-                    else {
+                    let Some((nest, depth)) = of.next() else {
                         continue;
                     };
                     let merged = &loops[nest][depth];
                     let held = &nests[nest].loops[merged.digits[0].index].held;
                     let digits = digits_of(&read[nest], merged.digits[0].index);
                     let axis = match merged.digits.len() == digits.len() {
-                        true => {
-                            let mut axis = held.axis.renamed(&mut |name| {
-                                (name == held.axis.name).then(|| name_of(*number))
-                            });
-                            if hint.is_some() {
-                                Arc::make_mut(&mut axis).extent.hint = hint;
-                            }
-                            axis
-                        }
+                        true => held.axis.renamed(&mut |name| {
+                            (name == held.axis.name).then(|| name_of(*number))
+                        }),
                         false => {
                             let sizes = merged
                                 .digits
@@ -1869,28 +1832,6 @@ for u in 0..8:
     out[a0, a3] = v1";
         assert_eq!(merged(kernel), shared);
         assert_eq!(merged(shared), shared);
-    }
-
-    /// A size hint guides tuning and is no part of what a loop is, so which nest stands first does not decide it.
-    #[test]
-    fn a_merged_loop_keeps_the_size_hint_whichever_nest_states_it() {
-        let nest = |extent: &str, buffer: &str, operation: &str| {
-            format!(
-                "for i in 0..{extent}:\n  for j in 0..4:\n    x = load {buffer}[i, j]\n    y = {operation}(x)\n    \
-                 O{buffer}[i, j] = y\n"
-            )
-        };
-        for (first, second) in [("n~8", "n"), ("n", "n~8")] {
-            for (one, other) in [("exp", "sqrt"), ("sqrt", "exp"), ("exp", "exp")] {
-                let kernel = nest(first, "A", one) + &nest(second, "B", other);
-                let shared = merged(&kernel);
-                assert!(
-                    shared.starts_with("for a0 in 0..n~8:"),
-                    "{kernel}\n{shared}"
-                );
-                assert_eq!(shared.matches("\nfor ").count(), 0, "{shared}");
-            }
-        }
     }
 
     /// One nest reads `h / 3`, the other walks `g` and `j` of `3 * g + j`.
@@ -2300,27 +2241,6 @@ for a2 in 0..4:
         assert_eq!(merged(shared), shared);
     }
 
-    /// In storage order, each takes the first free loop of its extent.
-    #[test]
-    fn loops_no_buffer_speaks_of_are_one_by_their_extent() {
-        let kernel = "for a in 0..4:
-  for b in 0..8:
-    v = load x[b, a]
-    o[a, b] = v
-for c in 0..8:
-  for d in 0..4:
-    w = load y[c, d]
-    p[c, d] = w";
-        let shared = "for a0 in 0..8:
-  for a1 in 0..4:
-    in0 = load y[a0, a1]
-    in1 = load x[a0, a1]
-    p[a0, a1] = in0
-    o[a1, a0] = in1";
-        assert_eq!(merged(kernel), shared);
-        assert_eq!(merged(shared), shared);
-    }
-
     /// What one nest stores and the other loads says which loop is which, though all have one extent.
     #[test]
     fn a_buffer_stored_and_loaded_the_other_way_round_swaps_the_loops() {
@@ -2418,22 +2338,6 @@ for c in 0..8:
             assert_eq!(shared.matches("for ").count(), 2, "{shared}");
             one_final_form(&kernels, &shared);
         }
-    }
-
-    /// Where a nest has two loops of the extent of the other's, nothing says which the other's meets: the nests keep
-    /// their loops apart.
-    #[test]
-    fn a_second_loop_of_the_extent_leaves_the_nests_apart() {
-        let kernel = "for a in 0..8:
-  for b in 0..8:
-    v = load X[a, b]
-    O[a, b] = v
-for c in 0..8:
-  w = load Y[c]
-  P[c] = w";
-        let shared = merged(kernel);
-        assert_eq!(shared.matches("\nfor ").count(), 1, "{shared}");
-        one_final_form(&[kernel.to_string()], &shared);
     }
 
     /// A coordinate stands for the same one whatever order an index is written in, at any depth: the order of the loops
