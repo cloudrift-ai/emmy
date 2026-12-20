@@ -1,0 +1,19 @@
+# A loop of 8 read by quotients of 4 and of 2 and a remainder of 2: three digits of 2, the most significant
+# outermost, and every index affine in them.
+# body xfail: a lone loop read by quotients and a remainder is not cut into its digits
+for h in 0..8:
+  f32 x = load X[h / 4]
+  f32 y = load Y[h / 2]
+  f32 z = load Z[h % 2]
+  t = x + y
+  u = t + z
+  T[h] = u
+# form xfail: the loops of three digits are ordered with the least significant outermost
+for a0 in 0..2:
+  f32 in0 = load X[a0]
+  for a1 in 0..2:
+    f32 in1 = load Y[2 * a0 + a1]
+    for a2 in 0..2:
+      f32 in2 = load Z[a2]
+      v0 = in0 + in1 + in2
+      T[4 * a0 + 2 * a1 + a2] = v0

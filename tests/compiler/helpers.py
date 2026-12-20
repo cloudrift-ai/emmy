@@ -50,6 +50,17 @@ def afresh(text: str, *, written: bool = False):
     return normalize_body(written_out(body) if written else body)
 
 
+def one_form(text: str) -> bool:
+    """Whether ``text`` spells a normal form that is final, and the kernel has no other: read and formed it is
+    itself, and so it is written out and formed again."""
+    from emmy.compiler.ir.stmt import written_out
+
+    body = afresh(text)
+    whole = written_out(body)
+    again = afresh(text, written=True)
+    return str(body) == str(again) == text and str(written_out(again)) == str(whole)
+
+
 def golden_lane(path: Path) -> tuple:
     """The marks of a node that reads the repository golden at ``path``. The default suite holds the RTX 5090's
     goldens alone; every other card's runs nightly under ``-m goldens``, because all of them together outlast the

@@ -1,0 +1,30 @@
+# A loop of 6 read by h / 3 and h / 2, divisors that do not nest, in three spellings. The loop is always cut, the
+# smaller divisor first: loops of 3 and 2, where Y is read at the outer digit and X keeps its quotient. One quotient
+# stays; that is expected.
+# body xfail: a loop read by divisors that do not nest is not cut
+for h in 0..6:
+  f32 x = load X[h / 3]
+  f32 y = load Y[h / 2]
+  t = x + y
+  T[h] = t
+# body xfail: loops cut by the larger divisor are not cut by the smaller one instead
+for a in 0..2:
+  for b in 0..3:
+    f32 x = load X[a]
+    f32 y = load Y[(3 * a + b) / 2]
+    t = x + y
+    T[3 * a + b] = t
+# body
+for a in 0..3:
+  for b in 0..2:
+    f32 x = load X[(2 * a + b) / 3]
+    f32 y = load Y[a]
+    t = x + y
+    T[2 * a + b] = t
+# form
+for a0 in 0..3:
+  f32 in0 = load Y[a0]
+  for a1 in 0..2:
+    f32 in1 = load X[(2 * a0 + a1) / 3]
+    v0 = in1 + in0
+    T[2 * a0 + a1] = v0
