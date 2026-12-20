@@ -149,7 +149,7 @@
   {"name":"k_mul_5_reduce.fdb4ee14a5fd.89ea879caf74.k_20c80af048ca",
    "kernel":0,
    "pins":{"FAST_MATH":false},
-   "knobs":{"WORK":"","REDUCE":""}},
+   "knobs":{"WORK":""}},
   {"name":"k_mul_5_reduce.fdb4ee14a5fd.89ea879caf74.k_230e1bf0b8a7",
    "kernel":2,
    "pins":{"FAST_MATH":false},
