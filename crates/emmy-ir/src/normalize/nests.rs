@@ -927,8 +927,9 @@ impl Shared {
         let all: Vec<Coordinate> = (read.iter())
             .flat_map(|nest| nest.coordinates.iter().map(|held| held.at))
             .collect();
-        // A join may let one that was refused: a nest data runs through now shares the loop.
-        let data = self.before.iter().any(|storing| !storing.is_empty());
+        // A join may let one that was refused: a nest data runs through now shares the loop, or a nest now stands in
+        // the loops that run their rounds in order another stands in.
+        let data = !self.rounds.is_empty() || self.before.iter().any(|storing| !storing.is_empty());
         let mut joined = true;
         while joined {
             joined = false;
