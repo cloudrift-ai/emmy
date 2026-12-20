@@ -415,8 +415,10 @@ before it explain the machinery that order leans on; the ones after it are the g
 
 Ranking always happens in one place: the greedy pick asks a single `Prior`. Forks carry no score of their own, and
 nothing builds or scores a `TileOp` merely to rank it — the one featurizer (`features.Featurizer`) turns the kernel
-and the row's knob values straight into features. Several older per-variant scoring mechanisms were removed in favor
-of this single path and the design it retired.
+and the row's knob values straight into features. It reads the schedule, not the keys: a site with one legal value
+spells no key (`ir/schedule/ARCHITECTURE.md`), so the featurizer walks the kernel's sites and reads each at the row's
+value or the site's one value. Several older per-variant scoring mechanisms were removed in favor of this single path
+and the design it retired.
 
 That one path has one model: the `OfflinePrior` that ships with the repo, which `load_prior` builds from its weights
 artifact. It is the *cold* ranker — what answers on a machine that has no measurement of the kernel, a freshly rented

@@ -149,9 +149,9 @@
   {"name":"k_mul_5_reduce.fdb4ee14a5fd.89ea879caf74.k_20c80af048ca",
    "kernel":0,
    "pins":{"FAST_MATH":false},
-   "knobs":{"WORK":""}},
+   "knobs":{"WORK":"t256"}},
   {"name":"k_mul_5_reduce.fdb4ee14a5fd.89ea879caf74.k_230e1bf0b8a7",
    "kernel":2,
    "pins":{"FAST_MATH":false},
-   "knobs":{"REDUCE@map.1/reduce":"","WORK":""}}
+   "knobs":{"REDUCE@map.1/reduce":"","WORK":"t256"}}
  ]}
