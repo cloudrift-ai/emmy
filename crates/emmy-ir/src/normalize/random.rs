@@ -902,7 +902,7 @@ const REVIEWED: &[(&str, &str)] = &[
     O16[i1, i2] = t7",
     ),
     (
-        "a ranged loop read one place past its axis, which a round sized to its range (seed 8801365, at full size)",
+        "a ranged loop read one place past its axis, which a round sized to its range (seed 8801365, shrunk another way)",
         "for i1 in 0..2:
   for i2 in 0..2:
     for k6 in i2 + 1..3:
