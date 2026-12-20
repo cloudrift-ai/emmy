@@ -787,6 +787,20 @@ fn a_kernel_and_its_normal_form_give_one_answer() {
 /// Kernels whose normal form once computed another answer, read past what they read, or was not final.
 const REVIEWED: &[(&str, &str)] = &[
     (
+        "a ranged walk read only at the row its guard picks, which main moved past the cells it reads (seed 20303270, shrunk)",
+        "for i1 in 0..1:
+  for k2 in 0..3:
+    for k4 in (1 <= k2 ? k2 - 1 : 0)..2:
+      f32 x6 = load W[3 - k4 - k2]
+      t5 <- maximum(t5, x6) over k4
+    let f32 z17 = 0.0
+    v18 = select:
+      t5 when k2 == i1
+      z17 when true
+    t3 <- add(t3, v18) over k2
+  O[i1] = t3",
+    ),
+    (
         "a test pinned by two bounds once a coordinate is read in, under two spellings (seed 21605499, shrunk)",
         "for i1 in 0..2:
   for k8 in 0..4:
