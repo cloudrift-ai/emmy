@@ -624,8 +624,10 @@ fn read_between(
             let known = cells.get(position).copied().flatten();
             !place.free_vars().iter().any(|name| moved.contains(name))
                 || known.is_some_and(|extent| 0 <= reach.lo && reach.hi < i128::from(extent))
-                || taken_at(place, (reach.lo, false), runs, given, extents)
-                    && taken_at(place, (reach.hi, true), runs, given, extents)
+                || taken_values(place, given).is_some_and(|place| {
+                    taken_at(&place, (reach.lo, false), runs, given, extents)
+                        && taken_at(&place, (reach.hi, true), runs, given, extents)
+                })
         })
     })
 }
@@ -638,6 +640,52 @@ fn reads_memory(body: &Body) -> bool {
             Statement::Load(_) | Statement::Recur(_) | Statement::Call(_)
         )
     })
+}
+
+/// The first choice inside `e`.
+fn choice(e: &Expression) -> Option<Expression> {
+    match &**e {
+        Expr::Ternary(..) => Some(e.clone()),
+        _ => e.children().iter().find_map(choice),
+    }
+}
+
+/// `e` with `choice` read as the branch `taken`.
+fn branch(e: &Expression, choice: &Expression, taken: &Expression) -> Expression {
+    match e == choice {
+        true => taken.clone(),
+        false => e.map_children(&mut |child| branch(child, choice, taken)),
+    }
+}
+
+/// The values `index` takes at points of `ctx`, each beside the constraints of the case it takes it in: a choice is
+/// read branch by branch, each under its own test, as [`cases`] reads a test. `None` where a test of one is no
+/// constraint on coordinates. Both ends of an index read its cases, so they are split once.
+fn taken_values(
+    index: &Expression,
+    ctx: &SimplifyCtx,
+) -> Option<Vec<(Vec<Constraint>, Expression)>> {
+    let index = index.simplify(ctx).ok()?;
+    let Some(found) = choice(&index) else {
+        return Some(vec![(Vec::new(), index)]);
+    };
+    let Expr::Ternary(when, taken, other) = &*found else {
+        unreachable!("a choice is a ternary")
+    };
+    let mut out = Vec::new();
+    for (holds, value) in [(true, taken), (false, other)] {
+        let tests = cases(when, holds, ctx)?;
+        if tests.is_empty() {
+            continue;
+        }
+        for (case, value) in taken_values(&branch(&index, &found, value), ctx)? {
+            let joined = tests
+                .iter()
+                .map(|test| ([&test[..], &case[..]].concat(), value.clone()));
+            out.extend(joined);
+        }
+    }
+    Some(out)
 }
 
 /// The cases `test` holds in (fails in, where not `holds`) at points of `ctx`, each the constraints a point of it
@@ -656,18 +704,6 @@ fn cases(test: &Expression, holds: bool, ctx: &SimplifyCtx) -> Option<Vec<Vec<Co
             true => vec![Vec::new()],
             false => Vec::new(),
         });
-    }
-    fn choice(e: &Expression) -> Option<Expression> {
-        match &**e {
-            Expr::Ternary(..) => Some(e.clone()),
-            _ => e.children().iter().find_map(choice),
-        }
-    }
-    fn branch(e: &Expression, choice: &Expression, taken: &Expression) -> Expression {
-        match e == choice {
-            true => taken.clone(),
-            false => e.map_children(&mut |child| branch(child, choice, taken)),
-        }
     }
     if let Some(found) = choice(&test) {
         let Expr::Ternary(when, taken, other) = &*found else {
@@ -710,13 +746,13 @@ fn cases(test: &Expression, holds: bool, ctx: &SimplifyCtx) -> Option<Vec<Vec<Co
     }
 }
 
-/// Whether `index` takes a value at `end` or past it (at most `end` where not `past`) at a point where `runs` holds,
-/// proved by such a point: a case of every test that holds there, each coordinate in the range `ctx` gives it, holds an
-/// integer point. The ranges of the loops alone lose what ties a coordinate to another (`k` from `i` on): where
+/// Whether an index takes a value at `end` or past it (at most `end` where not `past`) at a point where `runs` holds,
+/// `index` its values by case ([`taken_values`]), proved by such a point: a case of every test that holds there, each
+/// coordinate in the range `ctx` gives it, holds an integer point. The ranges of the loops alone lose what ties a coordinate to another (`k` from `i` on): where
 /// `k == 0` there, `i` is 0 too. A coordinate of a symbolic size proves nothing, since no run is known to reach its end,
 /// and neither does a subroutine's parameter, since no caller is known to read every cell of its box.
 fn taken_at(
-    index: &Expression,
+    index: &[(Vec<Constraint>, Expression)],
     (end, past): (i128, bool),
     runs: &Facts,
     ctx: &SimplifyCtx,
@@ -725,14 +761,30 @@ fn taken_at(
     let Ok(end) = i64::try_from(end) else {
         return false;
     };
-    let (low, high) = match past {
-        true => (Expression::int(end), index.clone()),
-        false => (index.clone(), Expression::int(end)),
-    };
-    let reach = Expression::binary(Operation::LessEqual, low, high);
+    let mut reaches = Vec::new();
+    for (case, value) in index {
+        let (low, high) = match past {
+            true => (Expression::int(end), value.clone()),
+            false => (value.clone(), Expression::int(end)),
+        };
+        let reach = Expression::binary(Operation::LessEqual, low, high);
+        let Some(split) = cases(&reach, true, ctx) else {
+            return false;
+        };
+        reaches.extend(
+            split
+                .into_iter()
+                .map(|reach| [&case[..], &reach[..]].concat()),
+        );
+    }
     let mut all = vec![runs.held.constraints().to_vec()];
-    for fact in runs.rest.iter().chain([&reach]) {
-        let Some(split) = cases(fact, true, ctx) else {
+    for split in runs
+        .rest
+        .iter()
+        .map(|fact| cases(fact, true, ctx))
+        .chain([Some(reaches)])
+    {
+        let Some(split) = split else {
             return false;
         };
         let joined = all
@@ -837,8 +889,10 @@ fn under(
             let clamps = |test: &Expression| test.free_vars().iter().any(|v| walked.contains(v));
             known.is_some_and(|extent| 0 <= reach.lo && reach.hi < i128::from(extent))
                 || matches!(&**held, Expr::Ternary(test, ..) if clamps(test))
-                    && taken_at(held, (reach.lo, false), runs, ctx, extents)
-                    && taken_at(held, (reach.hi, true), runs, ctx, extents)
+                    && taken_values(held, ctx).is_some_and(|held| {
+                        taken_at(&held, (reach.lo, false), runs, ctx, extents)
+                            && taken_at(&held, (reach.hi, true), runs, ctx, extents)
+                    })
         };
         // What holds wherever the read runs (the ranges of the loops around it) changes no place it reads.
         let held = &assume(held, runs, ctx, ExprClass::Index)?;
