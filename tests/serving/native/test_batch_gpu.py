@@ -38,11 +38,15 @@ def _log_softmax(logits):
 class _Worker:
     """The native worker over a pack, one job at a time."""
 
-    def __init__(self, worker, tmp_path):
-        self.worker, self.tmp_path = worker, tmp_path
+    def __init__(self, worker, tmp_path, root):
+        self.worker, self.tmp_path, self.root = worker, tmp_path, root
 
     async def job(self, **command):
         return await self.worker.run_job(command, wall_timeout_s=120)
+
+    async def load(self, draft=True):
+        """Load the pack, its verify program drafting or, with ``draft`` off, every step decoding one token."""
+        await self.job(op="load_generation", root=str(self.root), memory=MEMORY, draft=draft)
 
     async def admit(self, prompt, budget=None, temperature=0.0):
         path = self.tmp_path / "prompt.bin"
@@ -71,12 +75,12 @@ class _Worker:
 
 def _run(root, tmp_path, scenario):
     async def run():
-        worker = NativeWorker(executable=shutil.which("emmy-runtime-worker"))
+        worker = _Worker(NativeWorker(executable=shutil.which("emmy-runtime-worker")), tmp_path, root)
         try:
-            await worker.run_job({"op": "load_generation", "root": str(root), "memory": MEMORY}, wall_timeout_s=120)
-            return await scenario(_Worker(worker, tmp_path))
+            await worker.load()
+            return await scenario(worker)
         finally:
-            await worker.aclose()
+            await worker.worker.aclose()
 
     return asyncio.run(run())
 
@@ -247,8 +251,12 @@ def test_a_short_request_beside_a_long_one_reads_its_own_region(pack):
 
 async def _generated(worker, prompts, temperatures, new, *, batched, capture=True):
     """Each prompt's first ``new`` tokens and their rows of logits, and the most tokens a step gave a request: alone, each
-    request's own steps (its chunks, then its verify or decode steps), or ``batched``, every request from its first
-    position in batched steps of the requests still generating."""
+    request's own steps with drafting off (its chunks, then decode steps: the target's own tokens, which drafting
+    keeps), or ``batched``, every request from its first position in batched steps of the requests still generating.
+    The solo reference does not draft because a drafted Gated DeltaNet pack's one-request verify program takes its
+    kernels from the prior, with no evidence, and one of them runs 15 s a step on the RTX 4080."""
+    if not batched:
+        await worker.load(draft=False)
     requests = [await worker.admit(p, budget=new, temperature=t) for p, t in zip(prompts, temperatures, strict=True)]
     tokens, rows, most = [[] for _ in prompts], [[] for _ in prompts], 0
     if not batched:
@@ -266,6 +274,8 @@ async def _generated(worker, prompts, temperatures, new, *, batched, capture=Tru
             most = max(most, len(made))
     for request in requests:
         await worker.job(op="retire_generation", request=request)
+    if not batched:
+        await worker.load()
     return [t[:new] for t in tokens], [np.stack(r[:new]) for r in rows], most
 
 
@@ -293,13 +303,15 @@ def test_batched_verify_steps_agree_with_solo_runs(pack):
     """Eleven requests of mixed prompt lengths, every fourth sampled at temperature 0.8, from their first position in
     batched verify steps (eleven requests at width 16, fewer at width 8 as they end, the last alone): a prompt token
     rides its request's first row, a drafting request takes the drafts its target confirms, a sampling one samples
-    its first row. Each request's tokens are its solo run's, chunks then verify or decode steps, but at a near tie;
+    its first row. Each request's tokens are its solo run's, which decodes with drafting off, but at a near tie;
     its rows part from the solo run's by a loose bound; captured steps replay the uncaptured ones bit for bit; and
     some request accepted a draft."""
     kind, root, tmp_path = pack
     if not kind.endswith("-drafted"):
         pytest.skip("an undrafted pack's batched steps decode one row a request")
-    new, rng = 12, np.random.default_rng(0)
+    # Twenty tokens: the Gated DeltaNet model first repeats a token, which is when a draft stands, at the nine-token
+    # prompt's seventeenth.
+    new, rng = 20, np.random.default_rng(0)
     lengths = (1, 2, 3, 4, 5, 7, 9, 11, 13, 16, 19)
     prompts = [([5, 6, 7] * 7)[:n] if i % 3 == 0 else rng.integers(2, 64, size=n).tolist() for i, n in enumerate(lengths)]
     temperatures = [0.8 if i % 4 == 3 else 0.0 for i in range(len(prompts))]
@@ -314,7 +326,7 @@ def test_batched_verify_steps_agree_with_solo_runs(pack):
     for captured, replayed in zip(batched[True][1], batched[False][1], strict=True):
         np.testing.assert_array_equal(captured, replayed)
     _agreement(kind, solo, batched[True], temperatures)
-    print(f"{kind}: at most {batched[True][2]} tokens a step, {solo[2]} alone")
+    print(f"{kind}: at most {batched[True][2]} tokens a step")
     assert batched[True][2] > 1
 
 
@@ -509,7 +521,7 @@ def _report(name, results, started):
 def test_server_batches_concurrent_requests(pack):
     """The server at 8 and 32 requests, prompt lengths mixed, every fifth request sampled at temperature 0.8: at 8
     with room for three regions, so most requests wait for one; at 32 with the memory the utilization gives. Every
-    request's tokens are its solo run's, served one request at a time; requests cancelled mid-stream free their
+    request's tokens are its solo run's, served one request at a time with drafting off; requests cancelled mid-stream free their
     regions (a server with room for one region at a time still serves the next request), and the server's device
     memory after a long mixed run is what it held after the first batch."""
     kind, root, tmp_path = pack
@@ -525,7 +537,8 @@ def test_server_batches_concurrent_requests(pack):
             assert got == solo[index], (index, temperatures[index], got, solo[index])
 
     with gpu_lock():
-        with _server(root, log) as (base, _):
+        # A drafted pack's solo run decodes with drafting off: the target's own tokens, which drafting keeps.
+        with _server(root, log, *(["--no-draft"] if kind.endswith("-drafted") else [])) as (base, _):
             solo = [_tokens(asyncio.run(_together(base, [p], temperatures=[t])))[0] for p, t in zip(prompts, temperatures, strict=True)]
         assert all(len(tokens) == BUDGET for tokens in solo)
         with _server(root, log, "--max-num-seqs", "8", "--kv-cache-memory-bytes", str(3 * window)) as (base, server):

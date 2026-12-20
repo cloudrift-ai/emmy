@@ -718,10 +718,10 @@ impl Tables {
                                 _ => {
                                     let region = &request.region;
                                     ensure!(
-                                        rows / self.requests < region.blocks,
-                                        "a step of {} rows a request needs more state blocks than \
-                                         the request's {}",
-                                        rows / self.requests,
+                                        row + 1 < region.blocks,
+                                        "a step writing {} rows of a request needs more state \
+                                         blocks than the request's {}",
+                                        row + 1,
                                         region.blocks
                                     );
                                     (region, (request.current + 1 + row) % region.blocks)
