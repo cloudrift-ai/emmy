@@ -1,12 +1,16 @@
-//! The axis steps: a free loop of extent one is inlined, a canonical extent-one reduction is its single update, and an
-//! outer free-loop chain takes row-major output storage order.
+//! The axis steps: a free loop of extent one is inlined, a canonical extent-one reduction is its single update, a
+//! loop read by a quotient or a remainder is the loops of its digits, and an outer free-loop chain takes row-major
+//! output storage order.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::calls;
+use super::definitions::fresh;
 use super::{assign, canonicalize_expressions, substituted, with_bodies};
+use crate::axis::{Axis, Dim};
 use crate::body::{Body, free_ssa};
+use crate::elementwise::Operation;
 use crate::expr::{Expr, Expression, affine_form};
 use crate::field::AxisRef;
 use crate::numbering::{Chains, Key, descriptor, digest, role};
@@ -171,6 +175,97 @@ pub fn drop_size_one_reduce_axes(body: &Body) -> Body {
         }
         Some(out)
     })
+}
+
+// --- the digits of a coordinate ----------------------------------------------------------------------------
+
+/// Every loop that its body reads by a quotient or a remainder (`h / 3`, `h % 3`) as the loops of the coordinate's
+/// digits, the highest outermost, the coordinate they spell (`3 * q + r`) where it stood: the quotient then folds to
+/// the digit above and the remainder to the digits below, so an index reads its loops by sums alone. A loop keeps its
+/// quotient where a divisor does not divide its extent, or where two divisors do not divide one another: then no digits
+/// spell what each reads. A loop that walks a range or steps is kept as it is.
+pub fn split_coordinates(body: &Body) -> Body {
+    body.map(&mut |stmt| match &**stmt {
+        Statement::Loop(l) => Some(vec![over_digits(l).unwrap_or_else(|| stmt.clone())]),
+        _ => Some(vec![stmt.clone()]),
+    })
+}
+
+/// `l` as the loops of its coordinate's digits, where its body reads it by some.
+fn over_digits(l: &Loop) -> Option<Arc<Statement>> {
+    if l.range.is_some() || l.step.is_some() {
+        return None;
+    }
+    let (axis, extent) = (l.axis.name, l.axis.extent.as_static()?);
+    let digits = digits(extent, &divisors(&l.body, axis, extent))?;
+    let mut taken = calls::names(&l.body);
+    taken.insert(axis);
+    let names: Vec<Name> = digits.iter().map(|_| fresh(&axis, &mut taken)).collect();
+    let coordinate = spelled(&digits, &names);
+    // The coordinate's place in what folds over it is its digits' (the substitution spells them so), and the outermost
+    // seeds the fold.
+    let folds = l.is_reduce();
+    let mut body = l.body.map_each(&mut |stmt| substituted(stmt, &axis, coordinate.clone()));
+    for (place, ((_, digit), name)) in digits.iter().zip(&names).enumerate().rev() {
+        let seed = match place {
+            0 => l.seed,
+            _ => !folds,
+        };
+        let axis = Axis::new(name, Dim::static_(*digit), None);
+        body = loop_over(axis, body, &Loop { seed, ..l.clone() });
+    }
+    body.stmts().first().cloned()
+}
+
+/// The divisors `body` reads the coordinate `name` of `extent` by, in a quotient or a remainder.
+fn divisors(body: &Body, name: Name, extent: i64) -> BTreeSet<i64> {
+    use Operation::{Divide, FloorDivide, Remainder};
+    let mut out = BTreeSet::new();
+    body.walk(&mut |here| {
+        for expression in here.stmt().own_expressions() {
+            for term in expression.subterms() {
+                if let Some((Divide | FloorDivide | Remainder, left, right)) = term.as_binary()
+                    && left.as_var() == Some(&name)
+                    && let Some(by) = right.int_literal().filter(|by| 1 < *by && *by < extent)
+                {
+                    out.insert(by);
+                }
+            }
+        }
+    });
+    out
+}
+
+/// The digits of a coordinate, the highest first: the multiple of each and its extent.
+pub(crate) type Digits = Vec<(i64, i64)>;
+
+/// The digits a coordinate of `extent` has by `divisors`, or `None` where they cut it into no whole digits.
+pub(crate) fn digits(extent: i64, divisors: &BTreeSet<i64>) -> Option<Digits> {
+    let mut out = Vec::with_capacity(divisors.len() + 1);
+    let mut below = 1;
+    for end in divisors.iter().copied().chain([extent]) {
+        if end <= below || end % below != 0 {
+            return None;
+        }
+        out.push((below, end / below));
+        below = end;
+    }
+    out.reverse();
+    (out.len() > 1).then_some(out)
+}
+
+/// The coordinate its `digits` spell, each under its name.
+pub(crate) fn spelled(digits: &[(i64, i64)], names: &[Name]) -> Expression {
+    let terms = digits.iter().zip(names).map(|((multiple, _), name)| {
+        let digit = Expression::var(name);
+        match *multiple {
+            1 => digit,
+            multiple => Expression::binary(Operation::Multiply, Expression::int(multiple), digit),
+        }
+    });
+    terms
+        .reduce(|sum, term| Expression::binary(Operation::Add, sum, term))
+        .unwrap_or_else(|| Expression::int(0))
 }
 
 // --- the free-axis order ----------------------------------------------------------------------------------
@@ -436,6 +531,145 @@ pub(crate) fn storage_order(terminal: &Body, chain: &[Loop]) -> Result<Vec<Loop>
 mod tests {
     use crate::normalize::normalize_body;
     use crate::normalize::testing::*;
+
+    /// The normal form of `source`, computed afresh, and checked final: its text read back and computed afresh again
+    /// is itself. The memo would answer the second read without computing anything, so it is emptied first.
+    fn final_form(source: &str) -> String {
+        crate::memo::clear_all();
+        let normal = text(&normalize_body(&body(source)).unwrap());
+        crate::memo::clear_all();
+        assert_eq!(text(&normalize_body(&body(&normal)).unwrap()), normal, "not final");
+        normal
+    }
+
+    /// A loop read by a quotient and a remainder is the loops of its digits, and one written over its digits stays:
+    /// the two spellings of one computation have one form.
+    #[test]
+    fn a_coordinate_read_by_its_digits_is_the_loops_of_its_digits() {
+        let digits = "for a0 in 0..2:
+  f32 in0 = load X[a0]
+  for a1 in 0..3:
+    f32 in1 = load Y[a1]
+    v0 = in0 + in1
+    T[3 * a0 + a1] = v0";
+        let flat = "for h in 0..6:
+  f32 x = load X[h / 3]
+  f32 y = load Y[h % 3]
+  v = x + y
+  T[h] = v";
+        assert_eq!(final_form(flat), digits);
+        assert_eq!(final_form(digits), digits);
+    }
+
+    /// Divisors that divide one another cut the coordinate into as many digits.
+    #[test]
+    fn nested_divisors_cut_a_coordinate_into_every_digit() {
+        let flat = "for h in 0..8:
+  f32 x = load X[h / 4]
+  f32 y = load Y[h / 2]
+  f32 z = load Z[h % 2]
+  v = x + y
+  w = v + z
+  T[h] = w";
+        let digits = "for a0 in 0..2:
+  f32 in0 = load Z[a0]
+  for a1 in 0..2:
+    for a2 in 0..2:
+      f32 in1 = load Y[a1 + 2 * a2]
+      f32 in2 = load X[a2]
+      v0 = in0 + in1 + in2
+      T[a0 + 2 * a1 + 4 * a2] = v0";
+        assert_eq!(final_form(flat), digits);
+        assert_eq!(final_form(digits), digits);
+    }
+
+    /// A divisor that does not divide the extent spells no digits, and neither do two that do not divide one another:
+    /// the loop keeps its quotient.
+    #[test]
+    fn a_coordinate_keeps_its_quotient_where_no_digits_spell_it() {
+        let apart = "for a0 in 0..7:
+  f32 in0 = load X[a0 / 3]
+  T[a0] = in0";
+        assert_eq!(final_form(apart), apart);
+        let crossed = "for a0 in 0..6:
+  f32 in0 = load X[a0 / 3, a0 / 2]
+  T[a0] = in0";
+        assert_eq!(final_form(crossed), crossed);
+    }
+
+    /// A reduction over a coordinate read by its digits is one over the digits.
+    #[test]
+    fn a_reduction_over_a_coordinate_read_by_its_digits_runs_over_the_digits() {
+        let flat = "for i in 0..4:
+  for k in 0..256:
+    f32 w = load W[i, k]
+    f32 s = load S[i, k / 128]
+    p = w * s
+    acc <- add(acc, p) over k
+  O[i] = acc";
+        let digits = "for a0 in 0..4:
+  for a1 in 0..2:
+    f32 in0 = load S[a0, a1]
+    for a2 in 0..128 seed=false:
+      f32 in1 = load W[a0, 128 * a1 + a2]
+      v0 = in0 * in1
+      acc0 <- add(acc0, v0) over a1, a2
+  O[a0] = acc0";
+        assert_eq!(final_form(flat), digits);
+        assert_eq!(final_form(digits), digits);
+    }
+
+    /// A loop one nest reads by a quotient and a sibling nest reads whole. In one loop, both nests take its digits; in
+    /// two, the sibling's loop stays whole and the merge leaves the nests apart, since no extent of the one is the
+    /// other's. Two forms of one computation: nothing cuts a whole loop by a sibling's digits.
+    #[test]
+    fn a_quotient_in_one_nest_cuts_its_loop_and_not_a_sibling_loop() {
+        let joined = "for h in 0..6:
+  f32 x = load X[h / 3]
+  T[h] = x
+  f32 y = load Y[h]
+  U[h] = y";
+        let apart = "for h in 0..6:
+  f32 x = load X[h / 3]
+  T[h] = x
+for g in 0..6:
+  f32 y = load Y[g]
+  U[g] = y";
+        assert_eq!(
+            final_form(joined),
+            "for a0 in 0..2:
+  f32 in0 = load X[a0]
+  for a1 in 0..3:
+    f32 in1 = load Y[3 * a0 + a1]
+    U[3 * a0 + a1] = in1
+    T[3 * a0 + a1] = in0"
+        );
+        assert_eq!(
+            final_form(apart),
+            "for a0 in 0..6:
+  f32 in0 = load Y[a0]
+  U[a0] = in0
+for a1 in 0..2:
+  f32 in1 = load X[a1]
+  for a2 in 0..3:
+    T[3 * a1 + a2] = in1"
+        );
+    }
+
+    /// A store over the digits of its index, `3 * a + b`, and one over a single loop are one computation with two
+    /// forms: nothing reads a quotient, so no loop is cut, and no rule joins digits into one loop.
+    #[test]
+    fn a_store_over_digits_and_one_over_one_loop_keep_their_loops() {
+        let digits = "for a0 in 0..2:
+  for a1 in 0..3:
+    f32 in0 = load X[3 * a0 + a1]
+    T[3 * a0 + a1] = in0";
+        let one = "for a0 in 0..6:
+  f32 in0 = load X[a0]
+  T[a0] = in0";
+        assert_eq!(final_form(digits), digits);
+        assert_eq!(final_form(one), one);
+    }
 
     /// A loop over one row is what it does there, whatever it holds: a reduction inside it is no reason to stay.
     #[test]

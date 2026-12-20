@@ -1043,7 +1043,7 @@ mod tests {
                 assert_eq!(shorter, ranged(op, &format!("0..{end} + 1")));
             }
             let own = guarded(op, nothing, "k < k / 2 + i", false);
-            assert!(own.contains("a1 in 0..8:"), "{own}");
+            assert!(own.contains("a2 in 0..minimum(2, a0 - a1) of 2 seed=false:"), "{own}");
             let kept = guarded(op, "0.5", "k <= i", false);
             assert!(kept.contains("a1 in 0..8:"), "{kept}");
         }

@@ -937,11 +937,11 @@ mod tests {
             packed_stream_reduce("j", &two_codes_per_byte, "Wu"),
         ])))
         .unwrap();
-        assert_eq!(loop_axes(&out).len(), 1);
-        let loop_body = inner(&out.stmts()[0]);
-        assert_eq!(accum_names(&loop_body).len(), 2);
-        let stream_reads = loop_body
-            .stmts()
+        assert_eq!(out.len(), 1, "one nest of loops");
+        let all = out.iter_stmts();
+        let accums = all.iter().filter(|stmt| matches!(&***stmt, Statement::Accum(_)));
+        assert_eq!(accums.count(), 2);
+        let stream_reads = all
             .iter()
             .filter(|stmt| matches!(&***stmt, Statement::Load(l) if &*l.input == "bits"))
             .count();
