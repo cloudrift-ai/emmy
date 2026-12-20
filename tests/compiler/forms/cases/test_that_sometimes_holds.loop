@@ -1,0 +1,46 @@
+# The same product summed where the first row is the lower, at rows where that holds for some: the second sum is a
+# call of the first, and the kernel folds one sum. This case holds the decision that a value at one place is a call of
+# the value at any place.
+# body
+let f32 z = 0.0
+for i in 0..4:
+  for j in 0..8:
+    for ea in 0..4:
+      xa = load X[(j + 1), ea]
+      ya = load X[(i + 8), ea]
+      ma = xa * ya
+      ha = select:
+        ma when (j + 1) < (i + 8)
+        z when true
+      sa <- add(sa, ha) over ea
+    for eb in 0..4:
+      xb = load X[(i + j), eb]
+      yb = load X[(j + 2), eb]
+      mb = xb * yb
+      hb = select:
+        mb when (i + j) < (j + 2)
+        z when true
+      sb <- add(sb, hb) over eb
+    p = exp(sa)
+    q = sigmoid(sb)
+    r = p * q
+    out[i, j] = r
+# form
+sub s_564f0e52ac8d(p0 in 0..10, p1 in 0..11) -> acc0:
+  let f32 v0 = 0.0
+  for a0 in 0..4:
+    in0 = load X[p0 + 2, a0]
+    in1 = load X[p1, a0]
+    v1 = in0 * in1
+    v2 = select:
+      v1 when p1 < p0 + 2
+      v0 when true
+    acc0 <- add(acc0, v2) over a0
+for a0 in 0..4:
+  for a1 in 0..8:
+    v0 = call s_564f0e52ac8d[X](a0 + 6, a1 + 1)
+    v1 = exp(v0)
+    v2 = call s_564f0e52ac8d[X](a1, a0 + a1)
+    v3 = sigmoid(v2)
+    v4 = v1 * v3
+    out[a0, a1] = v4

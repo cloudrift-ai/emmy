@@ -1,0 +1,40 @@
+# Two weights decoded alike, each read by its own product with one activation. The two decodes are one content, and so
+# are the two sums: one subroutine of each, and a call is told from another by the buffers it is bound to, so each
+# output keeps its own weight. The rows of the activation repeat the decode within the subroutine of the sum.
+# body
+for i in 0..4:
+  for j in 0..8:
+    for k in 0..16:
+      x = load X[i, k]
+      a = load A[j, k]
+      sa = load SA[0]
+      da = exp(a)
+      wa = da * sa
+      b = load B[j, k]
+      sb = load SB[0]
+      db = exp(b)
+      wb = db * sb
+      p = x * wa
+      s <- add(s, p) over k
+      q = x * wb
+      t <- add(t, q) over k
+    one[i, j] = s
+    two[i, j] = t
+# form
+sub s_ea395640cd2d(p0 in 0..8, p1 in 0..16) -> v1:
+  in0 = load A[p0, p1]
+  v0 = exp(in0)
+  in1 = load SA[0]
+  v1 = in1 * v0
+sub s_e5acdf0718e5(p0 in 0..8, p1 in 0..4) -> acc0:
+  for a0 in 0..16:
+    v0 = call s_ea395640cd2d[A, SA](p0, a0)
+    in0 = load X[p1, a0]
+    v1 = in0 * v0
+    acc0 <- add(acc0, v1) over a0
+for a0 in 0..4:
+  for a1 in 0..8:
+    v0 = call s_e5acdf0718e5[A, SA, X](a1, a0)
+    v1 = call s_e5acdf0718e5[B, SB, X](a1, a0)
+    one[a0, a1] = v0
+    two[a0, a1] = v1

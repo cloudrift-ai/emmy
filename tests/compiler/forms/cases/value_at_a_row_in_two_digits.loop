@@ -1,0 +1,30 @@
+# The product of any row of `X` with any row of `Y`, beside a row in two digits, `8 * i + j`, that the first reads
+# apart: one subroutine over the 64 rows and the eight, called at the two digits and at the row. This case holds the
+# decision that a value at one place is a call of the value at any place.
+# body
+for i in 0..8:
+  for j in 0..8:
+    for k in 0..16:
+      a = load X[i, k]
+      b = load Y[j, k]
+      p = a * b
+      s <- add(s, p) over k
+      c = load X[8 * i + j, k]
+      d = load Y[j, k]
+      q = c * d
+      t <- add(t, q) over k
+    v = s - t
+    out[i, j] = v
+# form
+sub s_4d8e2eaf42ae(p0 in 0..64, p1 in 0..8) -> acc0:
+  for a0 in 0..16:
+    in0 = load X[p0, a0]
+    in1 = load Y[p1, a0]
+    v0 = in0 * in1
+    acc0 <- add(acc0, v0) over a0
+for a0 in 0..8:
+  for a1 in 0..8:
+    v0 = call s_4d8e2eaf42ae[X, Y](a0, a1)
+    v1 = call s_4d8e2eaf42ae[X, Y](8 * a0 + a1, a1)
+    v2 = v0 - v1
+    out[a0, a1] = v2

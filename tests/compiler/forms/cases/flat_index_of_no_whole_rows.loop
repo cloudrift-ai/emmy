@@ -1,0 +1,41 @@
+# The same two sites over three rows, the second reading 31 cells: those are no whole rows, and a subroutine over rows
+# and columns would read past the buffers. The row and the column are a flat index: one subroutine over the 31 cells,
+# which the first site calls at `8 * row + column`. This case holds the decision that a value at one place is a call
+# of the value at any place.
+# body
+for i in 0..3:
+  for j in 0..8:
+    for k in 0..8:
+      a = load A[8 * i + j, k]
+      b = load B[i, k]
+      p = a * b
+      s <- add(s, p) over k
+    out[i, j] = s
+for n in 0..3:
+  for m in 0..31:
+    for k in 0..8:
+      c = load A[m, k]
+      d = load B[m / 8, k]
+      q = c * d
+      t <- add(t, q) over k
+    e = load C[n, m]
+    f = t * e
+    r <- add(r, f) over m
+  out2[n] = r
+# form
+sub s_466b9828a763(p0 in 0..31) -> acc0:
+  for a0 in 0..8:
+    in0 = load B[p0 / 8, a0]
+    in1 = load A[p0, a0]
+    v0 = in0 * in1
+    acc0 <- add(acc0, v0) over a0
+for a0 in 0..3:
+  for a1 in 0..31:
+    v0 = call s_466b9828a763[B, A](a1)
+    in0 = load C[a0, a1]
+    v1 = in0 * v0
+    acc0 <- add(acc0, v1) over a1
+  for a2 in 0..8:
+    v2 = call s_466b9828a763[B, A](8 * a0 + a2)
+    out[a0, a2] = v2
+  out2[a0] = acc0

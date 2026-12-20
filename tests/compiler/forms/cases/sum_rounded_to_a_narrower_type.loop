@@ -1,0 +1,44 @@
+# One sum read by two readers, each after rounding it to f16. A conversion that rounds to a narrower type computes, so
+# the rounded sum is what the two take: one subroutine whose last statement is the rounding, and the kernel rounds
+# nothing.
+# body
+for i in 0..4:
+  for j in 0..8:
+    for k in 0..16:
+      x = load X[i, k]
+      w = load W[j, k]
+      p = x * w
+      s <- add(s, p) over k
+    f16 r = s
+    one[i, j] = r
+  for c in 0..3:
+    for e in 0..8:
+      m = load M[c, e]
+      for k in 0..16:
+        x = load X[i, k]
+        w = load W[e, k]
+        p = x * w
+        t <- add(t, p) over k
+      f16 q = t
+      b = m * q
+      u <- add(u, b) over e
+    out[c, i] = u
+# form
+sub s_2532db048649(p0 in 0..4, p1 in 0..8) -> v1:
+  for a0 in 0..16:
+    in0 = load X[p0, a0]
+    in1 = load W[p1, a0]
+    v0 = in0 * in1
+    acc0 <- add(acc0, v0) over a0
+  f16 v1 = acc0
+for a0 in 0..4:
+  for a1 in 0..3:
+    for a2 in 0..8:
+      v0 = call s_2532db048649[X, W](a0, a2)
+      in0 = load M[a1, a2]
+      v1 = in0 * v0
+      acc0 <- add(acc0, v1) over a2
+    out[a1, a0] = acc0
+  for a3 in 0..8:
+    v2 = call s_2532db048649[X, W](a0, a3)
+    one[a0, a3] = v2
