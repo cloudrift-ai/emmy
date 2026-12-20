@@ -217,6 +217,18 @@ builds around, and the chunk tier stages its score's operands through the carrie
 offered, and every value built the same kernel. That also exempts a warp-group score from the rule that a `wgmma`
 tile needs a shared-memory stage: its descriptors read the carrier's slabs.
 
+A site with one legal value spells no key. What a site offers is its own catalog on the kernel's card, never the
+composed space: the kernel, its states and the card with no row, read under the widest precision policy
+(`sites.site_offers`), so the offer depends on neither a pin nor `FAST_MATH`. A key is spelled where its offer has more
+than one value (`schedule.unspelled` is the one place that rule is read). The walk of a kernel's decisions holds each
+site's offer per card (`_row.kernel_offers`), joined over the kernel's terms; the codec, the restamp and the featurizer
+all read it there, and no reader asks the catalog itself. The codec writes a row without its one-value keys and reads
+one back with them; a row that names a one-value site at another value (a row-only atom a pin names) keeps the key.
+Under a narrower policy a site that spells a key may be left one value: that is by design, since the key says what the
+site offers on the card, not what one regime leaves of it. The featurizer reads each site of the walk at the value the
+schedule takes there, the row's or the site's one value, so a feature is a function of the schedule, whatever keys the
+codec spells.
+
 Every value a site offers is one the kernel builder reads, so two rows of one kernel never spell one schedule twice.
 Where the builder reads only part of a value, the offer keeps one spelling of it and refuses the rest:
 

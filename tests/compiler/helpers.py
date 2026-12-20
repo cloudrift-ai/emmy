@@ -508,18 +508,28 @@ def state_key(family: str, graph, ctx=None) -> str:
 
 def state_pins(graph, values: Mapping[str, str], ctx=None, pins: Mapping[str, object] | None = None) -> dict[str, str]:
     """Each ``family: value`` of ``values`` at the storage of every state the kernels of ``graph`` keep, uncut and as
-    the cut pass leaves them under ``pins``: a state's key is its content's (``TileOp.state_routes``), so a pin
-    names the state of one computation, never a position."""
+    every kernel the cut pass forms under ``pins`` and these keys: a state's key is its content's
+    (``TileOp.state_routes``), so a pin names the state of one computation, never a position. The keys are taken
+    again until the kernels they leave name no other state, since a value pinned on a state can change the cut that
+    forms the others."""
     from emmy.compiler.ir.tile import TileOp
     from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
+    from emmy.compiler.pipeline.search.inventory import KernelInventory
     from emmy.compiler.pipeline.search.pins import pinned_knobs
 
-    routes: set[str] = set()
-    with pinned_knobs(dict(pins or {})):
-        lifted = Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(graph.copy(), ctx=ctx, db=None)
-        for each in (lifted, Pipeline.build(["tile/cut"]).run(lifted.copy(), ctx=ctx, db=None)):
-            routes.update(route for node in each.nodes.values() if isinstance(node.op, TileOp) for route in node.op.state_routes)
-    return {f"{family}@{route}": value for family, value in values.items() for route in sorted(routes)}
+    keys: dict[str, str] = {}
+    while True:
+        formed: list = []
+        watcher = KernelInventory(on_routing=lambda parent, _arm, pieces, _ids, formed=formed: formed.extend((parent, *pieces)))
+        with pinned_knobs({**(pins or {}), **keys}):
+            lifted = Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(graph.copy(), ctx=ctx, db=None)
+            cut = Pipeline.build(["tile/cut"]).with_strategies(watcher).run(lifted.copy(), ctx=ctx, db=None)
+        formed += [node.op for each in (lifted, cut) for node in each.nodes.values()]
+        routes = {route for op in formed if isinstance(op, TileOp) for route in op.state_routes}
+        found = {**keys, **{f"{family}@{route}": value for family, value in values.items() for route in sorted(routes)}}
+        if found == keys:
+            return keys
+        keys = found
 
 
 def launched(lifted):

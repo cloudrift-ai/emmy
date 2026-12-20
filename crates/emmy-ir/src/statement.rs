@@ -397,7 +397,6 @@ macro_rules! with_statement_types {
                     raster_axes: Option<(Name, Name)> [AXIS_NAME] = None,
                     raster_group: Option<i64> [] = None,
                     raster_orient: Name [] = Name::from("m"),
-                    spread: bool [] = false,
                 }
                 /// A thread grid with its decode spelled out: `ceil(∏extents / block_threads)` CTAs of `block_threads +
                 /// aux_threads` threads, each binding every axis to its `decode` expression over `thread_idx.x` and

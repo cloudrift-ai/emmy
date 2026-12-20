@@ -186,6 +186,7 @@ class ClassicScheduleCodec:
             stage = next((classic_stage_key(self.tile_op, edge) for edge in self.tile_op.stage_edges if edge[0] == site), None)
             if stage in out:
                 out[stage] = ""
+        out = self._spelled(out)
         if not self._keys <= out.keys():
             return out
         parsed = self._parse(out)

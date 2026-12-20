@@ -533,9 +533,11 @@ choice. Construction rejects missing, extra, mismatched, or partly attached fact
   row the binder would refuse is never enumerated.
 - `ClassicScheduleCodec` is the sole wire boundary. Kernel keys are bare `WORK` / `RASTER`. A node family is bare when
   it has one applicable site and carries the site's route (`TILE@map.1/twist.1/inner`) only when ambiguous. `STAGE` is
-  one value per consumer node, and one more at the state's content (`STAGE@s_<hex>`) for the storage of a carried state, and
-  follows the same rule; register storage spells its geometry as the `TILE` of that route. Decode requires the full key
-  set and rejects aliases, missing direct values, unknown keys, and semantically refused schedules.
+  one value per consumer node, and one more at the state's content (`STAGE@s_<hex>`) for the storage of a carried
+  state, and
+  follows the same rule; register storage spells its geometry as the `TILE` of that route. A site with one legal value
+  spells no key (`ir/schedule/ARCHITECTURE.md`). Decode requires the full key set of the sites with more than one value
+  and rejects aliases, missing direct values, unknown keys, and semantically refused schedules.
 
 Structural choices are deliberately outside this algebra. A cut or split changes the kernel set first; every fresh
 kernel then constructs a fresh problem and fresh sites. Search ranks encoded accepted leaves and materialization
