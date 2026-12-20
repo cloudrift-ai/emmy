@@ -425,6 +425,26 @@ fn over_range(parts: &Parts, lift: Lambda) -> Result<Lambda> {
     ))
 }
 
+/// `observe` over the round `lift` binds, in the lift's order: the orientation swaps the lift's operand params and
+/// the pruning drops the ones nothing reads, and the observer reads the same round. Its carried state stays last. One
+/// that binds less than the round, or reads a name the round no longer binds, is left as it is, for the check to
+/// refuse.
+fn over_round(parts: &Parts, lift: &Lambda, observe: Lambda) -> Lambda {
+    let round = 1 + parts.operands.iter().map(|edge| edge.exposes().len()).sum::<usize>();
+    let states = parts.base.as_ref().map_or(0, |base| base.results().len());
+    let (Some(split), Some(lead)) = (observe.params().len().checked_sub(states), lift.params().get(..round)) else {
+        return observe;
+    };
+    let read = observe.body().ssa_uses();
+    let (mine, state) = observe.params().split_at(split);
+    let follows = lead.iter().all(|name| mine.contains(name)) && mine.iter().all(|name| lead.contains(name) || !read.contains(name));
+    if mine == lead || !follows {
+        return observe;
+    }
+    let params = lead.iter().chain(state).copied().collect();
+    Lambda::formed(params, observe.body().clone(), observe.results().to_vec())
+}
+
 impl Fold {
     /// An observer, the stores of the loop's round, binds what the round's lift binds (the iteration var, then every
     /// operand-bound param) then the carried state, and defines fresh names. Whether it reads the state is a reading
@@ -487,6 +507,9 @@ impl Fold {
             check_zero_axis(&parts, &lift)?;
         }
         let lift = over_range(&parts, lift)?;
+        if let Some(observe) = parts.observe.take() {
+            parts.observe = Some(over_round(&parts, &lift, observe));
+        }
         parts.lift = Some(lift);
         let fold = Fold::formed(parts);
         // What the term exposes is read off its applied lift: a lift that does not apply is refused here.
