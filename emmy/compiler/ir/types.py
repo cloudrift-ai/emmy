@@ -26,31 +26,14 @@ from emmy.compiler.ir.expression import CastExpression, Expression, Literal, Ter
 from emmy.compiler.ir.expression import folded_dtype as _folded_dtype
 from emmy.compiler.ir.stmt import Accum, Assign, Body, Init, Let, Load, Select, SelectBranch, Statement, Write, dtype_promote
 
-#: The operations an integer dtype computes natively. Any other operation over integers computes in f32.
-INTEGER_OPS = frozenset(
-    {
-        "add",
-        "subtract",
-        "multiply",
-        "floor_divide",
-        "remainder",
-        "mod",
-        "left_shift",
-        "right_shift",
-        "bitwise_and",
-        "bitwise_or",
-        "bitwise_xor",
-        "bitwise_count",
-        "negative",
-    }
-)
-
 #: The comparisons: whatever their operands compute at, each yields a truth value.
 _COMPARISONS = frozenset({"equal", "not_equal", "greater", "less", "greater_equal", "less_equal"})
 
-#: The operations with no integer form that C spells as an operator, so over integer operands alone the generated code
-#: computes them in integers (a comparison of two indices, an index quotient) and converts the result.
-_INTEGER_OPERATORS = _COMPARISONS | {"divide", "where"}
+#: The operations that read integer operands as integers whatever they give: a comparison of two indices, and a choice.
+_INTEGER_OPERATORS = _COMPARISONS | {"where"}
+
+#: The dtypes of whole numbers: an integer, or a truth value, which arithmetic reads as an integer of width one.
+_WHOLE = INTEGER_NAMES | {BOOL.name}
 
 
 #: The operations that yield their operand: a copy, and the fp8 casts, whose value is the conversion of the operand.
@@ -64,6 +47,8 @@ class _StampCtx:
 
     buf_dtypes: dict[str, DataType]
     ssa_dtypes: dict[str, DataType] = field(default_factory=dict)
+    #: The names the body defines; one it only reads is a coordinate, an i32.
+    defined: frozenset[str] = frozenset()
 
 
 def stamp_types(body: Body, buf_dtypes: dict[str, DataType], known: dict[str, DataType] | None = None) -> Body:
@@ -78,8 +63,9 @@ def stamp_types(body: Body, buf_dtypes: dict[str, DataType], known: dict[str, Da
 
     ``known`` types the names the body reads and something else defines.
     """
+    defined = _defined(body)
     while True:
-        ctx = _StampCtx(buf_dtypes=buf_dtypes, ssa_dtypes=dict(known or {}))
+        ctx = _StampCtx(buf_dtypes=buf_dtypes, ssa_dtypes=dict(known or {}), defined=defined)
         _seed_explicit_dtypes(body, ctx)
         stamped = _stamp_body(body, ctx)
         if stamped == body:
@@ -89,10 +75,14 @@ def stamp_types(body: Body, buf_dtypes: dict[str, DataType], known: dict[str, Da
 
 def value_dtypes(body: Body) -> dict[str, DataType]:
     """The dtype of every name ``body`` types: the declared ones, and those the promotion rule gives the rest."""
-    ctx = _StampCtx({})
+    ctx = _StampCtx({}, defined=_defined(body))
     _seed_explicit_dtypes(body, ctx)
     _stamp_body(body, ctx)
     return ctx.ssa_dtypes
+
+
+def _defined(body: Body) -> frozenset[str]:
+    return frozenset(name for s in body.iter() for name in s.defines())
 
 
 def _seed_explicit_dtypes(body: Body, ctx: _StampCtx) -> None:
@@ -178,7 +168,9 @@ def _stamp_load(s: Load, ctx: _StampCtx) -> Load:
 
 def _stamped(ctx: _StampCtx, name: str) -> str | None:
     dt = ctx.ssa_dtypes.get(name)
-    return None if dt is None else dt.name
+    if dt is None:
+        return None if name in ctx.defined else I32.name
+    return dt.name
 
 
 def _stamp_assign(s: Assign, ctx: _StampCtx) -> Assign:
@@ -451,9 +443,9 @@ class _Conversions:
     def _compute(self, op: str, node: Expression, named: list[str], promoted: str, result: str) -> str:
         """The dtype ``node`` computes at, its result declared ``result``."""
         literals = [o for o in node.operands if isinstance(o, Literal)]
-        if named and all(d in INTEGER_NAMES for d in named) and all(o.dtype != "float" for o in literals):
+        if named and all(d in _WHOLE for d in named) and all(o.dtype != "float" for o in literals):
             integers = dtype_promote(op, named)
-            if integers in INTEGER_NAMES and op in INTEGER_OPS:
+            if integers in _WHOLE:
                 # Integer algebra computes at its declared width; declared a float, at its operands' promotion, as
                 # torch does, and the result converts once: ``(float)(a + b)``, never ``(float)a + (float)b``.
                 return result if result in INTEGER_NAMES else integers

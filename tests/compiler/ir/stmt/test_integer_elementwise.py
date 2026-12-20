@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from importlib import import_module
 
+import numpy as np
 import pytest
 
 from emmy.compiler.dtype import F8E4M3, F32, U32
@@ -173,3 +174,67 @@ def test_an_integer_fold_starts_from_its_types_bound(op, start):
     ctx.ssa_dtypes.update(x="i32")
     lines = render_typed(parse_body(f"for k in 0..4:\n  i32 t <- {op}(t, x) over k"), ctx)
     assert lines[0] == f"    int t = {start};", lines
+
+
+_PAST_F32 = 2**24 + 1  # the least whole number an f32 does not hold
+
+
+def _held(dtype, value):
+    """``value`` held at ``dtype``: an integer or a truth value as it is, a float rounded to it."""
+    if dtype.name == "bool":
+        return bool(value)
+    if dtype.name in ("i32", "i64"):
+        return int(value)
+    return float(np.float32(value))
+
+
+def _computed(line: str):
+    """What ``O[0] = v`` stores after ``line``, typed as the compiler types it and run with every value held at the
+    type its statement says: ``x`` is 2**24 + 1, ``y`` is 5, ``k`` is the i32 3 and ``c`` holds. A quotient is stored to
+    an f32 buffer, anything else to an i64 one."""
+    from emmy.compiler.dtype import I32, I64
+    from emmy.compiler.ir.stmt import Assign, Let, Load, Loop, Write
+
+    body = parse_body(
+        f"for i in 0..2:\n  i64 x = load X[0]\n  i64 y = load Y[0]\n  i32 k = load K[0]\n  bool c = y < x\n  {line}\n  O[i] = v"
+    )
+    out_dtype = F32 if "/" in line else I64
+    typed = explicit_conversions(body, {"X": I64, "Y": I64, "K": I32, "O": out_dtype}, frozenset())
+    inputs, stored = {"X": _PAST_F32, "Y": 5, "K": 3}, {}
+
+    def run(stmts, env):
+        for s in stmts:
+            if isinstance(s, Loop):
+                for at in range(int(s.axis.extent.as_static())):
+                    run(s.body, {**env, s.axis.name: np.int64(at)})
+            elif isinstance(s, Load):
+                env[s.name] = np.int64(inputs[s.input])
+            elif isinstance(s, (Assign, Let)):
+                env[s.name] = _held(s.dtype, s.value.eval(env)) if s.dtype is not None else s.value.eval(env)
+            elif isinstance(s, Write):
+                stored[int(s.index[0].eval(env))] = env[s.values[0]]
+
+    run(typed, {})
+    return stored[1], typed
+
+
+@pytest.mark.parametrize(
+    ("line", "exact"),
+    [
+        ("v = maximum(x, y)", _PAST_F32),
+        ("v = minimum(x, 2 * x)", _PAST_F32),
+        ("v = abs(-x)", _PAST_F32),
+        ("v = bitwise_not(x)", ~_PAST_F32),
+        ("v = c + x", _PAST_F32 + 1),
+        ("v = x * 9 + i", _PAST_F32 * 9 + 1),
+        ("v = (i64)k + x", _PAST_F32 + 3),
+        ("v = maximum(where(c, x, y), 0)", _PAST_F32),
+        ("v = square(k) + x", _PAST_F32 + 9),
+        ("v = x / y", float(np.float32(_PAST_F32) / np.float32(5))),
+    ],
+)
+def test_an_operation_over_integers_holds_a_value_past_what_an_f32_holds(line, exact):
+    """An operation whose operands are all whole numbers computes as integers at their type, so a value an f32 would
+    round comes back exact. A true division is a float one, as torch's is: its operands are converted to f32 first."""
+    value, typed = _computed(line)
+    assert value == exact, (line, value, [str(s) for s in typed.iter()])
