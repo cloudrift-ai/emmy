@@ -1137,6 +1137,10 @@ over digits, the state products tiled) and stage 2 (the solve's state updated in
   straight-line program per fragment. `map.15` is offered mma too.
 - A hand-pinned TILE the site does not offer raises at once with the site's reason. Before, it emptied the site, and
   the walk ran for minutes on this kernel before it found no schedule.
+- A ring of two slots feeds a tile over the sweep: the one-slot rule went with #1615's fix. A ring's last chunk
+  prefetches a copy nothing reads, and over a sweep the next round fills the same slots at once: the binder now waits
+  for a cp.async copy left in flight at the end of each round. Two rings in rounds back to back, by cp.async and the
+  state's two-slot fill, were wrong without that wait and match eager with it, as a test on the card.
 
 **Left, and where each goes.**
 - **A fold that lists several digit loops** (the 181 kernels of the other line's coordinate split). Stage 1 reads a
@@ -1153,6 +1157,8 @@ over digits, the state products tiled) and stage 2 (the solve's state updated in
   16×16, and only those dead steps read it there. The decay sum's steps past 16 add nothing. About 290 µs of the
   scalar arm's 871: 206 of the solve, 78 of K·Kᵀ, 7 of the decay sum. FlashInfer's 63 µs is at 64 rows too.
 - `map.7`'s feed: at most 3 µs.
+- A TMA ring of more than one slot over a sweep: its last box copy arrives on a barrier the next round
+  initializes again. TMA feeds a tile over a sweep in one slot until the ring guards or waits for its last prefetch.
 
 ## PR 14: everything put off
 

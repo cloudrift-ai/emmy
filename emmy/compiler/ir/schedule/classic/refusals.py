@@ -622,13 +622,10 @@ def _stage_candidates(tile: TileOp, target, node, choice: NodeSchedule, paged: M
     if {load.input for load in loaded_buffers(node)} & set(tile.own_buffers):
         candidates = tuple(stage for stage in candidates if stage.transport != "smem-tma")
     if tile.grid_sched.swept(node):
-        # A tile over the sweep runs its K loop once a block of it and once a round, inside loops of the block. A ring
-        # of two slots, TMA's too, fills its first chunk ahead of the K loop, and the kernel's optimized form
-        # (``optimize_body``) wrongly moves a fill that reads nothing of a loop out of it even where the loop fills the
-        # same slab again later, so the next round would read what the last one left. That is a fault of the
-        # optimizer, not of the tile: one slot, filled inside each step of the K loop, stands until it is fixed, and
-        # this rule goes with the fix.
-        candidates = tuple(stage for stage in candidates if stage.depth == 1 and stage.transport != "smem-tma")
+        # A tile over the sweep runs its K loop once a block of it and once a round. A ring's last chunk prefetches a
+        # copy nothing reads; the lowering waits for a cp.async one before the next round fills the slots again, but a
+        # TMA one arrives on a barrier the next round initializes again under it.
+        candidates = tuple(stage for stage in candidates if stage.transport != "smem-tma" or stage.depth == 1)
     if paged:
         from emmy.compiler.dim import spans_one_page  # noqa: PLC0415
 

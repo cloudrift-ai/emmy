@@ -53,7 +53,7 @@ from emmy.compiler.ir.axis import Axis, Window
 from emmy.compiler.ir.elementwise import ElementwiseImpl
 from emmy.compiler.ir.expression import BinaryExpression, Expression, Interval, Literal, SimplifyCtx, TernaryExpression, Var
 from emmy.compiler.ir.kernel import Tile
-from emmy.compiler.ir.kernel.ir import Smem, Sync, TreeHalve, WarpBroadcast, WarpShuffle
+from emmy.compiler.ir.kernel.ir import CpAsyncCommit, CpAsyncWait, Smem, Sync, TreeHalve, WarpBroadcast, WarpShuffle
 from emmy.compiler.ir.pure.fold import Fold
 from emmy.compiler.ir.schedule import Raster, Work
 from emmy.compiler.ir.schedule.classic.schedule import binds_root
@@ -567,12 +567,15 @@ def _digits_read(digits: tuple[Axis, ...], coordinate: Axis) -> dict[str, Expres
 
 def _respelled(stmt: Statement, prefix: str) -> Statement:
     """``stmt`` with each shared-memory buffer it declares spelled under ``prefix``: the slabs of two tiles in one
-    kernel take two names. The loads and stores of a buffer rename with it (``rename_buffers``)."""
+    kernel take two names. The loads and stores of a buffer rename with it (``rename_buffers``), and so does the
+    barrier a TMA fill names (``mbar``), which is a buffer of its own."""
     names = {inner.name: f"{prefix}{inner.name}" for inner in Body((stmt,)).iter() if isinstance(inner, Smem)}
 
     def walk(inner: Statement) -> Statement:
         if isinstance(inner, Smem):
             return inner.replace(name=names[inner.name])
+        if getattr(inner, "mbar", None) in names:
+            inner = inner.replace(mbar=names[inner.mbar])
         if inner.nested():
             return inner.with_bodies(tuple(Body(tuple(walk(child) for child in body)) for body in inner.nested()))
         return inner
@@ -600,6 +603,10 @@ def _walked(sealed: Tile, blocks: set[str], lane: Axis) -> Statement:
     # A slab is the block's, declared once ahead of the loops that walk the tile.
     declared = tuple(stmt for stmt in sealed.body if isinstance(stmt, Smem))
     stmts: tuple = tuple(stmt for stmt in sealed.body if not isinstance(stmt, Smem))
+    if any(isinstance(stmt, CpAsyncCommit) for stmt in Body(stmts).iter()):
+        # A ring's last chunk prefetches a copy nothing reads, and a grid tile's K loop runs once, so nothing waits for
+        # it. Here the next round fills the same slots again at once: the copy left in flight must land first.
+        stmts = (*stmts, CpAsyncWait(group=0))
     for axis in reversed(tuple(axis for axis in sealed.axes if axis.name in blocks)):
         stmts = (Loop(axis=axis, body=Body(stmts)),)
     # The guard scopes the thread coordinates too: each tile reads its own under the names its atom spells.

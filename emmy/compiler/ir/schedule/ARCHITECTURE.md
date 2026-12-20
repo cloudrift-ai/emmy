@@ -189,11 +189,11 @@ steps inside the sweep, where a tile walked outside them would never see them. T
 can be laid over: the kernel's `WORK=w<m>x<n>` is the warp grid of the grid tile and of every tile over the sweep,
 read the same way, `TILE` is spelled the same, and the scalar sweeps share those threads. Its cells are the block's
 threads, so a kernel with no `WORK`, which shares out no sweep, takes none. Its K loop runs once a block of it and once a
-round, and its operands fill one slot inside each step, never through TMA. That stands for a fault of the optimizer,
-not of the tile: a ring of two, TMA's too, fills its first chunk ahead of the K loop, and `optimize_body` wrongly moves
-a fill that reads nothing of a loop out of it even where the loop fills the same slab again later, so the next round
-would read what the last one left. The rule goes with that fix. TMA reads no buffer the kernel stores itself at any site: the box copy reads in the async proxy, and
-nothing fences the generic stores ahead of it. An observed root without a provider chain also offers cooperative
+round, and a ring feeds it as it feeds the grid tile, with one difference. A ring's last chunk prefetches a copy
+nothing reads, which a grid tile's single K loop never waits for. Over a sweep the next round fills the same slots at
+once, so the binder waits for a cp.async copy left in flight at the end of each round. A TMA copy arrives on a barrier
+the next round initializes again, so TMA feeds a tile over a sweep in one slot. TMA reads no buffer the kernel stores
+itself at any site: the box copy reads in the async proxy, and nothing fences the generic stores ahead of it. An observed root without a provider chain also offers cooperative
 widths up to one warp, with no register partials or transposition: the materializer retains every inclusive prefix.
 Whether a fill takes a root's cone over is the
 SCHEDULE's answer and not the term's, so a contraction a tier could fold whole still offers its own row statistic the

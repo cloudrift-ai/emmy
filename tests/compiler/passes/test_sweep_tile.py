@@ -17,7 +17,7 @@ from emmy.compiler.ir.schedule.classic.refusals import _swept_root_refusal
 from emmy.compiler.ir.schedule.classic.schedule import classic_node_key, classic_stage_key, classic_state_keys
 from emmy.compiler.ir.stmt import Let, Load, Loop, Write, parse_body
 from emmy.compiler.ir.tile import TileOp
-from emmy.compiler.ir.tile.ops import UnbindableProjection
+from emmy.compiler.ir.tile.ops import UnbindableProjection, loaded_buffers
 from emmy.compiler.pipeline import LOOP_PASSES, TILE_PASSES, Pipeline
 from emmy.compiler.pipeline.fork import iter_leaves
 from emmy.compiler.pipeline.passes.lowering.kernel._factor import _ordered, factorize
@@ -249,25 +249,40 @@ def test_a_scalar_tile_over_the_sweep_matches_the_exact_result_on_the_gpu() -> N
     assert float(np.sqrt(np.mean(error**2))) < 1e-4 * float(np.sqrt(np.mean(exact**2)))
 
 
-def test_a_tile_over_the_sweep_fills_one_slot_and_shares_out_the_block() -> None:
-    """A tile over the sweep runs its K loop once a block of it and once a round, so its operands fill one slot inside
-    each step, never through TMA; and its cells are the block's threads, so a kernel with no ``WORK``, which shares out
-    no sweep, takes none."""
+def test_a_tile_over_the_sweep_is_fed_by_a_ring_and_shares_out_the_block() -> None:
+    """A tile over the sweep runs its K loop once a block of it and once a round, and a ring of two slots feeds it as
+    it feeds the grid tile. TMA feeds it in one slot: a ring's last box copy would arrive on a barrier the next round
+    initializes again. And never a buffer the kernel stores itself (the state): nothing fences its generic stores
+    ahead of the box copy. Its cells are the block's threads, so a kernel with no ``WORK``, which shares out no
+    sweep, takes none."""
     _, keep, node, piece = _kept(_BF16)
-    keys = {classic_node_key(piece, "TILE", site) for site in _swept_sites(piece)}
-    tiled = 0
-    with pinned_knobs({**keep, "FAST_MATH": "off", "WORK": "w1x2"}):
-        for leaf in iter_leaves(classic_forks(piece, piece.knobs, CTX, node=node)):
-            if any(leaf.knobs.get(key) for key in keys):
-                tiled += 1
-                stages = [value for key, value in leaf.knobs.items() if key.startswith("STAGE@") and value]
-                assert all(value.split("/")[0] == "d1" and "smem-tma" not in value for value in stages), stages
-            if tiled == 200:
-                break
-    assert tiled
-    key = next(iter(keys))
+    stages = _offered_stages(keep, node, piece, CTX, _mma_tiles(keep, node, piece, CTX))
+    assert any(value.startswith("d2/") for values in stages.values() for value in values), stages
+    state_reads = {
+        f"STAGE@{piece.sites[site].path}"
+        for site in _swept_sites(piece)
+        if {load.input for load in loaded_buffers(piece.sites[site].node)} & set(piece.own_buffers)
+    }
+    assert state_reads and all(not any("smem-tma" in value for value in stages.get(key, ())) for key in state_reads)
+    assert any(value == "d1/smem-tma" for key, values in stages.items() if key not in state_reads for value in values)
+    assert not any(value.startswith("d2/smem-tma") for values in stages.values() for value in values)
+    key = classic_node_key(piece, "TILE", _swept_sites(piece)[0])
     with pinned_knobs({**keep, "FAST_MATH": "off", "WORK": "", key: "f2x2"}):
         assert not any(leaf.knobs.get(key) for leaf in iter_leaves(classic_forks(piece, piece.knobs, CTX, node=node)))
+
+
+def _offered_stages(keep: dict, node, piece: TileOp, ctx, tiles: dict[str, str], work: str = "w1x2") -> dict[str, set[str]]:
+    """The stages the schedule offers each site over the sweep under ``tiles``, by ``STAGE`` key."""
+    keys = {f"STAGE@{piece.sites[site].path}" for site in _swept_sites(piece)}
+    offers: dict[str, set[str]] = {}
+    with pinned_knobs({**keep, "FAST_MATH": "off", "WORK": work, **tiles}):
+        for count, leaf in enumerate(iter_leaves(classic_forks(piece, piece.knobs, ctx, node=node))):
+            for key in keys & set(leaf.knobs):
+                if leaf.knobs[key]:
+                    offers.setdefault(key, set()).add(leaf.knobs[key])
+            if count == 400:
+                break
+    return offers
 
 
 def test_two_tiles_over_the_sweep_take_fragments_of_their_own() -> None:
@@ -288,22 +303,27 @@ def test_two_tiles_over_the_sweep_take_fragments_of_their_own() -> None:
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
 @pytest.mark.parametrize(
-    ("code", "work", "kind"),
+    ("code", "work", "kind", "stages"),
     [
-        (_BF16, "w1x2", "mma"),
-        (_BF16, "w2x1", "mma"),
-        (_TWO, "w1x2", "mma"),
-        (_SHARED, "w2x2", "mma"),
-        (_HEADS, "w1x2", "mma"),
-        (_HEADS, "t16x8", "scalar"),
-        (_GROUP, "t16x8", "scalar"),
+        (_BF16, "w1x2", "mma", ()),
+        (_BF16, "w2x1", "mma", ()),
+        (_TWO, "w1x2", "mma", ()),
+        (_SHARED, "w2x2", "mma", ()),
+        (_HEADS, "w1x2", "mma", ()),
+        (_HEADS, "t16x8", "scalar", ()),
+        (_GROUP, "t16x8", "scalar", ()),
+        (_BF16, "w1x2", "mma", ("d2/smem-async", "d2/smem")),
+        (_SHARED, "w2x2", "mma", ("d2/smem-async", "d2/smem")),
+        (_BF16, "w1x2", "mma", ("d1/smem-tma", "d2/smem")),
     ],
-    ids=["one", "two-blocks", "two", "shared-operand", "heads", "heads-scalar", "column-by-digits"],
+    ids=["one", "two-blocks", "two", "shared-operand", "heads", "heads-scalar", "column-by-digits", "ring", "rings-in-rounds", "tma"],
 )
-def test_a_tile_over_the_sweep_matches_eager_on_the_gpu(code: str, work: str, kind: str) -> None:
+def test_a_tile_over_the_sweep_matches_eager_on_the_gpu(code: str, work: str, kind: str, stages: tuple[str, ...]) -> None:
     """The products over the sweep take a tile inside the steps, beside the state's products on the scalar tier: one
     product, one walked over two blocks, two products, two sharing an operand, two heads in a block whose sweep
-    the threads share out, and a product whose column the program reads in groups, as two digit loops."""
+    the threads share out, and a product whose column the program reads in groups, as two digit loops. And products
+    fed by a ring of two slots, each site the first of ``stages`` it is offered: a cp.async ring beside the state's
+    two-slot fill, the two in rounds back to back that refill their slots at once, and one slot of TMA."""
     ctx = Context.probe()
     graph, keep, node, piece = _kept(code, ctx)
     if kind == "mma":
@@ -311,6 +331,11 @@ def test_a_tile_over_the_sweep_matches_eager_on_the_gpu(code: str, work: str, ki
     else:
         tiles = {classic_node_key(piece, "TILE", site): "f2x2" for site in _swept_sites(piece)}
     assert tiles
+    if stages:
+        offered = _offered_stages(keep, node, piece, ctx, tiles, work)
+        picked = {key: next(stage for stage in stages if stage in values) for key, values in offered.items() if set(stages) & values}
+        assert set(picked.values()) == set(stages), offered
+        tiles = {**tiles, **picked}
     (module, example, _) = graph_from_code(code)[2]
     with pinned_knobs(_row(keep, piece, tiles, work)):
         (bound,) = [
@@ -324,7 +349,7 @@ def test_a_tile_over_the_sweep_matches_eager_on_the_gpu(code: str, work: str, ki
     # position (a unit coordinate that is always 0 folds away).
     if kind == "mma":
         frags = {str(stmt.c_frag).split("_c")[0] for stmt in bound.body.iter() if isinstance(stmt, MmaSyncPtx)}
-        assert len(frags) == len(tiles), frags
+        assert len(frags) == sum(key.startswith("TILE") for key in tiles), frags
     else:
         units = {stmt.name for stmt in bound.body.iter() if isinstance(stmt, Let)}
         mns = [piece.grid_sched.mn_of(piece.sites[site].node) for site in _swept_sites(piece)]
