@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::{distinct_names, with_bodies};
-use crate::body::{Body, free_names};
+use crate::body::{Body, free_names, ordered_sibling_defs};
 use crate::expr::Expression;
 use crate::numbering::{Key, expression_key};
 use crate::order::ordering_constraints;
@@ -205,8 +205,13 @@ fn reductions(body: &Body) -> Result<Vec<Body>> {
             .filter(|name| states.contains(name))
     };
     let order: Vec<Name> = body.stmts().iter().flat_map(|stmt| folds(stmt)).collect();
-    // A state two statements fold is no reduction of its own.
-    if order.len() != states.len() {
+    // A state two statements fold is no reduction of its own, and what a statement folds counts at any depth: a loop
+    // or a test that updates a state inside it folds it too.
+    let folded = (body.stmts().iter())
+        .flat_map(|stmt| ordered_sibling_defs(stmt))
+        .filter(|name| states.contains(name))
+        .count();
+    if order.len() != states.len() || folded != states.len() {
         return Ok(Vec::new());
     }
     let mut parts: Vec<(HashSet<Name>, BTreeSet<usize>)> = Vec::new();
