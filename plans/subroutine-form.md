@@ -861,7 +861,10 @@ Each goes to the PR of the four rules the user kept (under "Found after PR 9b"),
   of the quotient closed it and opened ten other seeds, so it was taken back. And a range a guard bounds keeps one
   read at its place, so where it was given still decides which read.
 - **Closed by #1609:** seed 21001682 (`store two`) and its shrunk kernel. A total two statements update was no
-  reduction of its own, so its loop was not taken apart from a maximum beside it.
+  reduction of its own, so its loop was not taken apart from a maximum beside it. Where a loop or a test inside the
+  loop folds the total too, the loop stays whole, as #1631 made main keep it: #1609 first read folds off each
+  statement's own definitions and gave a wrong answer for a scan stored inside a nested loop after the update beside
+  it, now a reviewed kernel. Whether such a loop may be taken apart is a form question left open.
 - **Closed by #1609:** seed 25502222, refused on main and on #1608 (the merge, simplification and placement did not
   settle). A minimum's only reads of its axis stood in a loop that takes no trip, so the demand step spelled them anew
   each round, and the direction step read each spelling as the other way and turned the minimum back. A reduction's
