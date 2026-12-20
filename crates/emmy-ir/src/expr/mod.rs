@@ -786,6 +786,16 @@ impl Expression {
         }
     }
 
+    /// The test and the two values of a choice, a `?:` or a `where`; `None` for any other node. A choice gives back
+    /// one of its values unchanged: what types it, and what reads it, reads its test as a truth value of any type.
+    pub fn choice(&self) -> Option<(&Expression, [&Expression; 2])> {
+        match (&**self, self.operation()) {
+            (Expr::Ternary(test, one, other), _) => Some((test, [one, other])),
+            (_, Some((Operation::Where, [test, one, other]))) => Some((test, [one, other])),
+            _ => None,
+        }
+    }
+
     /// The operands of the chain of `op` this node heads, in order: `a`, `b` and `c` of `max(max(a, b), c)`, and the
     /// node itself where it applies another operation or none. A range spells its start as such a chain of
     /// `maximum` and its end as one of `minimum`.

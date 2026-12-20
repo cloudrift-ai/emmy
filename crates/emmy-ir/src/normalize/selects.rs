@@ -1402,28 +1402,34 @@ for c in 0..{steps}:
 
     #[test]
     fn a_mask_is_one_choice_however_it_is_spelled() {
-        // A causal mask over scores: a test of the two coordinates, its opposite with the branches turned, a select.
-        let masked = |mask: &str| {
-            normal(&format!(
-                "for i in 0..4:\n  for j in 0..4:\n    f32 x = load X[i, j]\n    f32 y = load Y[i, j]\n{mask}    out[i, j] = v"
-            ))
-        };
-        let select = masked(
-            "    let f32 n = -2.5\n    v = select:\n      x when j <= i\n      n when true\n",
-        );
-        for mask in [
-            "    let f32 n = -2.5\n    v = select:\n      n when i < j\n      x when true\n",
-            "    let bool t = j <= i\n    v = where(t, x, -2.5)\n",
-            "    let bool t = i < j\n    v = where(t, -2.5, x)\n",
-        ] {
-            assert_eq!(masked(mask), select);
+        // A causal mask over scores: a test of the two coordinates, its opposite with the branches turned, a select. Of
+        // f16 scores too: a choice has the type of its values, whatever its test is.
+        for dtype in ["f32", "f16"] {
+            let masked = |mask: &str| {
+                normal(&format!(
+                    "for i in 0..4:\n  for j in 0..4:\n    {dtype} x = load X[i, j]\n    {dtype} y = load Y[i, j]\n{mask}    out[i, j] = v"
+                ))
+            };
+            let select = masked(&format!(
+                "    let {dtype} n = -2.5\n    v = select:\n      x when j <= i\n      n when true\n"
+            ));
+            for mask in [
+                format!(
+                    "    let {dtype} n = -2.5\n    v = select:\n      n when i < j\n      x when true\n"
+                ),
+                "    let bool t = j <= i\n    v = where(t, x, -2.5)\n".to_string(),
+                "    let bool t = i < j\n    v = where(t, -2.5, x)\n".to_string(),
+                "    let t = i < j\n    v = where(t, -2.5, x)\n".to_string(),
+            ] {
+                assert_eq!(masked(&mask), select, "{dtype}: {mask}");
+            }
+            // A test of two values is a value: what it picks stays an operation.
+            let values = masked("    t = y <= x\n    v = where(t, x, -2.5)\n");
+            assert!(
+                values.contains("where(") && !values.contains("select"),
+                "{values}"
+            );
         }
-        // A test of two values is a value: what it picks stays an operation.
-        let values = masked("    t = y <= x\n    v = where(t, x, -2.5)\n");
-        assert!(
-            values.contains("where(") && !values.contains("select"),
-            "{values}"
-        );
     }
 
     #[test]

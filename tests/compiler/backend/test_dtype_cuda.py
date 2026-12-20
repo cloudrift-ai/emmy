@@ -368,3 +368,66 @@ def test_a_comparison_declared_a_float_converts_its_truth_value():
     check_types(body, {"A": "f16"})
     with pytest.raises(TypeError, match="a comparison defines a f32 value"):
         check_types(Body(parse_body("f32 a = load A[i]\nf32 m = a < 0.0")), {"A": "f32"})
+
+
+def test_a_where_of_two_halves_selects_at_f16_and_reads_its_test_as_it_stands():
+    """A choice gives back one of its values, so it computes at their dtype whatever its test is: a ``where`` of two f16
+    values is f16 natively, a test is read as a truth value, never converted, and one that is no name is a truth value
+    of its own. Declared f32, the values are converted to it and the test still is not."""
+    from emmy.compiler.ir.stmt import Body, check_types, parse_body, pretty_body
+    from emmy.compiler.ir.types import explicit_conversions
+    from emmy.compiler.target import native_f16_ops
+
+    def typed(text: str) -> list[str]:
+        body = explicit_conversions(
+            Body(parse_body(f"f16 a = load A[i]\nf16 b = load B[i]\n{text}")), {"A": dt.F16, "B": dt.F16}, native_f16_ops()
+        )
+        check_types(body, {"A": "f16", "B": "f16"})
+        return list(pretty_body(body))[2:]
+
+    assert typed("let k = i < 2\nv = where(k, a, b)") == ["let k = i < 2", "f16 v = where(k, a, b)"]
+    assert typed("v = where(a > 0.0, a, 0.0)") == ["f32 a__f32 = (f32)a", "bool v__e0 = a__f32 > 0.0", "f16 v = where(v__e0, a, 0.0)"]
+    assert typed("bool c = a < b\nf32 v = where(c, a, b)")[-1] == "f32 v = where(c, a__f32, b__f32)"
+
+
+@requires_cuda
+def test_a_where_of_two_halves_and_what_reads_it_round_as_torch_does():
+    """``where(a > 0, a, b) * a + b`` on f16 is three f16 operations in torch, each rounded, and so it is on the card:
+    the ``where`` selects between the halves as they stand, and a product past 65504 is inf, even where the sum after
+    it would come back in range."""
+    import torch
+
+    from emmy.compiler.backend.cuda.backend import CudaBackend
+    from emmy.compiler.ir.cuda import CudaOp
+    from emmy.compiler.trace.torch import trace_module
+
+    class Chain(torch.nn.Module):
+        def forward(self, a, b):
+            return torch.where(a > 0, a, b) * a + b
+
+    rng = np.random.default_rng(0)
+    a = torch.from_numpy((rng.standard_normal(1024) * 4).astype(np.float16))
+    b = torch.from_numpy((rng.standard_normal(1024) * 4).astype(np.float16))
+    a[:2], b[:2] = torch.tensor([300.0, 1.001]), torch.tensor([-30000.0, 1.0])
+    backend = CudaBackend()
+    compiled = backend.compile(trace_module(Chain(), (a, b)))
+    sources = "\n".join(n.op.kernel_source for n in compiled.nodes.values() if isinstance(n.op, CudaOp))
+    assert "selp.b16" in sources and "selp.f32" not in sources, sources
+    result, _ = backend.run(compiled, input_data={"a": a.numpy(), "b": b.numpy()})
+    out = next(iter(result.outputs.values())).reshape(-1)
+    expected = Chain()(a, b).numpy()
+    assert np.isinf(expected[0]) and np.isinf(out[0])
+    np.testing.assert_array_equal(out, expected)
+
+
+def test_a_where_of_two_long_integers_selects_at_i64_under_a_truth_value():
+    """A ``where`` of two i64 values under a bool test is an i64 selection. Its test once took part in its type, so it
+    computed in f32, and an index past 2**24 came back another index."""
+    from emmy.compiler.ir.stmt import Body, check_types, parse_body, pretty_body
+    from emmy.compiler.ir.types import explicit_conversions
+    from emmy.compiler.target import native_f16_ops
+
+    text = "i64 x = load X[i]\ni64 y = load Y[i]\nbool c = i < 2\nv = where(c, x, y)\ni64 O[i] = v"
+    body = explicit_conversions(Body(parse_body(text)), {"X": dt.I64, "Y": dt.I64, "O": dt.I64}, native_f16_ops())
+    check_types(body, {"X": "i64", "Y": "i64", "O": "i64"})
+    assert list(pretty_body(body))[3:] == ["i64 v = where(c, x, y)", "i64 O[i] = v"]
