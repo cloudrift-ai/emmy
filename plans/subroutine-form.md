@@ -1051,7 +1051,9 @@ has no hole there. The default pick of program 7 now finishes, 36 kernels in 30 
 - A ring of more than one slot, and TMA, at a site over the sweep. `optimize_body` wrongly moves a loop of async
   copies that reads nothing of its enclosing loop out of it, even where that loop fills the same slab again; a ring
   there read a stale chunk. The one-slot rule stands until that is fixed, in a PR of its own, and goes with the fix. No
-  corpus kernel on main reaches it. The smallest body is in the notes, `optimize-body-hoist.md`.
+  corpus kernel on main reaches it. The smallest body is in the notes, `optimize-body-hoist.md`. Fixed by #1615: a
+  statement has a side effect where it writes a buffer, so a loop of async copies, TMA loads or fragment stores stays
+  in its loop. PR 13b drops the one-slot rule.
 - TMA of a buffer the kernel stores itself needs `fence.proxy.async` for global memory, which the PTX compiler does
   not emit. PR 13b.
 - A storage for each buffer of the kernel's own (item 2): one `STAGE@s_<hex>` key per buffer, keyed by the content of
