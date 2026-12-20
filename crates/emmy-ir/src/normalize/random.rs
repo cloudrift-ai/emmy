@@ -796,6 +796,36 @@ fn a_kernel_and_its_normal_form_give_one_answer() {
 
 /// Kernels whose normal form once computed another answer, read past what they read, or was not final.
 const REVIEWED: &[(&str, &str)] = &[
+    (
+        "a total updated twice beside a maximum its loop walks the other way",
+        "for i in 0..2:
+  for k in 0..i + 1 of 2:
+    f32 x = load X[4 - k]
+    t <- maximum(t, x) over k
+    f32 y = load Y[i]
+    s <- add(s, y) over k
+    f32 w = load X[i]
+    s <- add(s, w) over k
+  f32 v = t * s
+  O[i] = v",
+    ),
+    (
+        "a maximum of a maximum beside a total updated twice, once with zero (seed 21001682, flags store two)",
+        "for i1 in 0..2:
+  for k2 in 0..i1 + 1 of 2:
+    for k4 in i1 + 1..3:
+      f32 x6 = load X[4 - k4 - k2]
+      f32 x7 = load X[k4]
+      f32 v8 = x6 - x7
+      t5 <- maximum(t5, v8) over k4
+    t3 <- maximum(t3, t5) over k2
+    let f32 z16 = 0.0
+    t10 <- add(t10, z16) over k2
+    f32 x18 = load X[i1]
+    t10 <- add(t10, x18) over k2
+  f32 v19 = t3 * t10
+  O21[i1] = v19",
+    ),
     // A maximum or a minimum starts from the stand-in `seed` gives (`-1e30`, `1e30`) wherever it runs: in a kernel,
     // in the Loop IR runner and written out of a loop of one trip. A spelled infinity meets that start, not an
     // infinite one, so these hold the form to the start the compiler runs.
