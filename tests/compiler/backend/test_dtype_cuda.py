@@ -430,10 +430,12 @@ _PAST_F32 = 2**24 + 1  # the least whole number an f32 does not hold
 )
 def test_an_operation_over_long_integers_gives_what_torch_gives(case):
     """i64 operations traced from torch, at values an f32 does not hold and with negative operands: each computes as
-    integers and gives torch's value exactly. A true division is a float one, as torch's is."""
+    integers and gives torch's value exactly. A true division is a float one, as torch's is, and rounded as torch's is
+    (no approximate division)."""
     import torch
 
     from emmy.compiler.backend.cuda.backend import CudaBackend
+    from emmy.compiler.pipeline.search.pins import pinned_knobs
     from emmy.compiler.trace.torch import trace_module
 
     forms = {
@@ -455,8 +457,9 @@ def test_an_operation_over_long_integers_gives_what_torch_gives(case):
     x = torch.tensor([_PAST_F32, -_PAST_F32, 7, -7, 2**40 + 3, 0, 5, -1], dtype=torch.int64)
     y = torch.tensor([2, 3, -2, 2, 5, 1, _PAST_F32, -4], dtype=torch.int64)
     backend = CudaBackend()
-    compiled = backend.compile(trace_module(Case(), (x, y)))
-    result, _ = backend.run(compiled, input_data={"x": x.numpy(), "y": y.numpy()})
+    with pinned_knobs({"FAST_DIV": False}):
+        compiled = backend.compile(trace_module(Case(), (x, y)))
+        result, _ = backend.run(compiled, input_data={"x": x.numpy(), "y": y.numpy()})
     expected = Case()(x, y).numpy()
     np.testing.assert_array_equal(next(iter(result.outputs.values())).reshape(expected.shape), expected)
 
