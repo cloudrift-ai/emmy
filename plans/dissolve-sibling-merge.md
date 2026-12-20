@@ -136,7 +136,7 @@ sibling stores.
 | The test set of the forms above | session `fusion-form-cases` | being written; goes to main first |
 | The one path: core fusion merges by extent with no inlining | session `one-fusion-path` | prototype |
 | The coordinate rule (cases 1, 2, 3) | #1600 to #1613, session `split-coordinates` | prototype stack |
-| The order of a fold's updates (case 4) | #1620, session `fold-updates-one-order` | a PR for main |
+| The order of a fold's updates (case 4) | #1620, session `fold-updates-one-order` | a PR for main: the case's pair has one form, no stored kernel moves. Updates that only their buffers tell apart (two at one depth) keep the order written: the value numbering reads them in order, and a rule there is not built |
 | The tile's reading of a split coordinate | #1618 | in the main plan |
 | A smaller merge of sibling nests | #1614, #1616 | parked: the merge is to go, not to shrink |
 
