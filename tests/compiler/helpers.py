@@ -36,6 +36,20 @@ def recurrent(body, seeds: Mapping[str, str | float]):
     return body
 
 
+def afresh(text: str, *, written: bool = False):
+    """The normal form of the body ``text`` spells, or of it written out, taken as a process that has normalized
+    nothing takes it: every memo emptied first. A memo keeps each normal form under itself, so a form normalized again
+    in the process that made it is answered by the memo, and a check that it is final passes with nothing normalized.
+    Every check that a form is final reads it again through here."""
+    from emmy.emmy_ir import clear_memos
+
+    from emmy.compiler.ir.stmt import normalize_body, parse_body, written_out
+
+    clear_memos()
+    body = parse_body(text)
+    return normalize_body(written_out(body) if written else body)
+
+
 def golden_lane(path: Path) -> tuple:
     """The marks of a node that reads the repository golden at ``path``. The default suite holds the RTX 5090's
     goldens alone; every other card's runs nightly under ``-m goldens``, because all of them together outlast the

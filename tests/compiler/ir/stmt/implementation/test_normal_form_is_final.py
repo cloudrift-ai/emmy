@@ -24,21 +24,21 @@ import pytest
 
 from emmy.compiler.graph import Graph
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.stmt import normalize_body, parse_body, written_out
+from emmy.compiler.ir.stmt import parse_body, written_out
 from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
 from emmy.compiler.pipeline.search.golden import GoldenFile
 from emmy.compiler.pipeline.search.golden.repository import _RECORDS_DIR, document_of, repository_golden_paths
 from emmy.compiler.specialize import specialize_program
-from tests.compiler.helpers import golden_lane
+from tests.compiler.helpers import afresh, golden_lane
 from tests.compiler.realization import helpers as corpus
 
 
 def _one_form(text: str) -> bool:
     """Whether ``text`` spells a normal form that is final, and the kernel has no other: read and formed it is
     itself, and so it is written out and formed again."""
-    body = normalize_body(parse_body(text))
+    body = afresh(text)
     whole = written_out(body)
-    again = normalize_body(whole)
+    again = afresh(text, written=True)
     return str(body) == str(again) == text and str(written_out(again)) == str(whole)
 
 

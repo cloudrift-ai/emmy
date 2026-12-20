@@ -342,7 +342,8 @@ never by its `k_` name, which moves with the normal form while the file stays as
 
 The form gates (`tests/compiler/ir/stmt/implementation/test_normal_form_is_final.py`) need no stored kernel, so a stale
 file does not silence them. They lower each distinct traced program of the repository goldens and hold every Loop IR
-kernel to one final form: read back from its text, and written out and formed again, it is itself. The default lane
+kernel to one final form: read back from its text, and written out and formed again, it is itself, each with every
+memo emptied first (`helpers.afresh`), since a memo keeps a normal form under itself and would answer. The default lane
 holds the RTX 5090's programs to it, the `goldens` lane every program, and there five hash seeds must give the same
 text too. One more test on that lane holds a program at two sizes to the same form with only its numbers moved: a
 symbolic program bound twice, or one layer the goldens hold traced at two widths a power of two apart (at another ratio

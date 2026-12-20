@@ -705,7 +705,7 @@ mod tests {
     /// The normal form of `given`, as text; written out and normalized again it is itself.
     fn formed(given: &str) -> String {
         let normal = normalize_body(&body(given)).unwrap();
-        let again = normalize_body(&crate::normalize::written_out(&normal).unwrap()).unwrap();
+        let again = written_out_afresh(&text(&normal));
         assert!(
             again == normal,
             "{}\nagain:\n{}",

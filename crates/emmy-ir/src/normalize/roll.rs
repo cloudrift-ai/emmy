@@ -2260,8 +2260,8 @@ fn retargeted(
 #[cfg(test)]
 mod tests {
     use super::roll_chains;
+    use crate::normalize::normalize_body;
     use crate::normalize::testing::*;
-    use crate::normalize::{normalize_body, written_out};
 
     /// The states of a chain are its values whether the body names them or not.
     #[test]
@@ -2304,7 +2304,7 @@ for t in 0..3:
         let once = normalize_body(&body(plain)).unwrap();
         let seen = text(&once);
         assert_eq!(seen.matches(" seed ").count(), 1, "{seen}");
-        assert_eq!(text(&normalize_body(&body(&seen)).unwrap()), seen);
+        assert_eq!(text(&afresh(&seen)), seen);
         assert_eq!(text(&normalize_body(&body(named)).unwrap()), seen);
     }
 
@@ -2392,7 +2392,7 @@ for t in 0..3:
                 "{}",
                 text(&normal)
             );
-            let again = normalize_body(&written_out(&normal).unwrap()).unwrap();
+            let again = written_out_afresh(&text(&normal));
             assert!(again == normal, "{}\n{}", text(&normal), text(&again));
         }
     }
@@ -2476,7 +2476,7 @@ for t in 0..3:
         assert!(spelled.contains("_step in 0..4"), "{spelled}");
         assert!(spelled.contains("(3, a, b)"), "{spelled}");
         let normal = normalize_body(&given).unwrap();
-        let again = normalize_body(&written_out(&normal).unwrap()).unwrap();
+        let again = written_out_afresh(&text(&normal));
         assert!(again == normal, "{}\n{}", text(&normal), text(&again));
     }
 
@@ -2604,12 +2604,7 @@ for t in 0..3:
 
     fn normal(given: &str) -> String {
         let once = normalize_body(&body(given)).unwrap();
-        assert_eq!(
-            crate::normalize::normalize_uncached(&once).unwrap(),
-            once,
-            "{}",
-            text(&once)
-        );
+        assert_eq!(afresh(&text(&once)), once, "{}", text(&once));
         text(&once)
     }
 
@@ -2893,7 +2888,7 @@ sub m{row}(r in 0..N, c in 0..N) -> v:
                 "{spelled}"
             );
             let normal = normalize_body(&given).unwrap();
-            let again = normalize_body(&written_out(&normal).unwrap()).unwrap();
+            let again = written_out_afresh(&text(&normal));
             assert!(again == normal, "{}\n{}", text(&normal), text(&again));
         }
     }
