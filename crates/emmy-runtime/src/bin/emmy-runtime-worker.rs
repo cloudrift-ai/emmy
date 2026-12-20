@@ -67,8 +67,9 @@ enum Command {
         logits: Option<PathBuf>,
         request: Option<u64>,
     },
-    /// One batched step of the requests `requests` names, one row each, in that order. `logits`
-    /// receives every row's logits, the requests' order, a row inside its prompt included.
+    /// One batched step of the requests `requests` names, in that order: one row each, or a
+    /// batched verify step's rows. `tokens` lists each request's tokens; `logits` receives each
+    /// request's rows of them, the requests' order, a row inside its prompt included.
     GenerationBatch {
         requests: Vec<u64>,
         capture: bool,

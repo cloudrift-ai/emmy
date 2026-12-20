@@ -232,8 +232,8 @@ def launch(args, arguments):
             kv_cache_dtype=opts.kv_cache_dtype,
             images=opts.images,
             drafts=opts.drafts,
-            # Above one request the pack holds the design's batched steps; a pack that drafts loads none.
-            batch_widths=BATCH_WIDTHS if opts.max_num_seqs > 1 and not opts.drafts else (),
+            # Above one request the pack holds the design's batched steps, verify steps in a pack that drafts.
+            batch_widths=BATCH_WIDTHS if opts.max_num_seqs > 1 else (),
         )
         logger.info("Prepared native serving artifact: %s", root)
         if opts.export:

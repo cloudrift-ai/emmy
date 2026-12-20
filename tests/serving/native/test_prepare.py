@@ -410,6 +410,75 @@ def test_a_batched_step_stores_and_attends_each_row_over_its_own_cache():
             np.testing.assert_allclose(attended[row : row + 1], expected.numpy(), rtol=1e-5, atol=1e-6)
 
 
+def test_a_batched_verify_step_computes_each_requests_verify_step_over_its_own_cache():
+    """A batched verify step's rows are each request's rows from its own position: the rotary program stores them in
+    the request's page of the cache and hands the query out per request as the one-request verify step does; attention
+    folds each request's rows with their groups over its own page alone, its keys clamped to its last row, so a NaN
+    past it changes nothing; the accept and pick programs decide per request; and the router gives the rows of every
+    request past the step's count the first row's experts. Each request's part equals its one-request verify step's,
+    eager and through the traced graph."""
+    import torch
+
+    from emmy.serving.native.prepare import accept_module, attend_module, pick_module, rope_module, router_module, unfold_module
+
+    heads, kv, d, requests, per, context, window = 4, 2, 8, 3, 3, 16, 12
+    rows = requests * per
+    torch.manual_seed(0)
+    positions = torch.tensor([5, 0, 8])
+    q, k, v = (torch.randn(rows, n * d) for n in (heads, kv, kv))
+    cosine, sine = torch.randn(context, d), torch.randn(context, d)
+    keys, values = torch.randn(requests, context, kv, d), torch.randn(requests, context, kv, d)
+    batched = rope_module(heads, kv, d, d, rows, torch.float32, grouped=True, batched=True, requests=requests)
+    rotated, stored_keys, stored_values = _eager_and_traced(batched, (q, k, v, positions, cosine, sine, keys, values))
+    one = rope_module(heads, kv, d, d, per, torch.float32, grouped=True)
+    for b in range(requests):
+        mine = slice(b * per, (b + 1) * per)
+        with torch.no_grad():
+            expected = one(q[mine], k[mine], v[mine], positions[b : b + 1], cosine, sine, keys[b], values[b])
+        for actual, value in zip((rotated[mine], stored_keys[b], stored_values[b]), expected, strict=True):
+            np.testing.assert_array_equal(actual, value.numpy())
+    cached = [torch.from_numpy(t[:, :window].copy()) for t in (stored_keys, stored_values)]
+    poisoned = [t.clone() for t in cached]
+    for b, position in enumerate(positions.tolist()):
+        for t in poisoned:
+            t[b, position + per :] = float("nan")
+    from emmy.compiler.backend.numpy import NumpyBackend
+    from emmy.compiler.trace.torch import trace_module
+
+    attend = attend_module(heads, kv, d, rows, grouped=True, batched=True, requests=requests)
+    examples = (torch.from_numpy(rotated), *poisoned, positions)
+    graph = trace_module(attend, examples)
+    result, _ = NumpyBackend().run(graph, input_data=dict(zip(graph.inputs, (e.numpy() for e in examples), strict=True)))
+    with torch.no_grad():
+        eager = attend(*examples).numpy()
+    single, unfold = attend_module(heads, kv, d, per, grouped=True), unfold_module(kv, per)
+    for folded in (result.outputs[graph.outputs[0]], eager):
+        assert np.isfinite(folded).all()
+        unfolded = _eager_and_traced(unfold_module(kv, rows, requests), (torch.from_numpy(folded),))[0]
+        for b in range(requests):
+            with torch.no_grad():
+                expected = single(torch.from_numpy(rotated[b * per : (b + 1) * per]), cached[0][b], cached[1][b], positions[b : b + 1])
+            np.testing.assert_allclose(folded[b], expected.numpy(), rtol=1e-5, atol=1e-6)
+            np.testing.assert_allclose(unfolded[b], unfold(expected).numpy(), rtol=1e-5, atol=1e-6)
+    # Each request's picks and tokens: all drafts stand, none, one.
+    picks = torch.tensor([4, 5, 6, 3, 5, 6, 4, 3, 6])
+    tokens = torch.tensor([9, 4, 5, 9, 4, 5, 9, 4, 5])
+    count, later = _eager_and_traced(accept_module(2, requests), (picks, tokens, positions))
+    assert count.tolist() == [2, 0, 1] and later.tolist() == [8, 1, 10]
+    out = torch.randn(rows, 4)
+    mrope = torch.arange(rows).unsqueeze(1).expand(rows, 3).contiguous()
+    picked, after = _eager_and_traced(pick_module(2, requests), (out, torch.from_numpy(count), mrope))
+    np.testing.assert_array_equal(picked, out[[2, 3, 7]].numpy())
+    assert after.tolist() == [[3] * 3, [4] * 3, [8] * 3]
+    model = qwen3_5_moe_model()
+    gate = model.model.layers[1].mlp.gate
+    with torch.no_grad():
+        xn = torch.randn(rows, 64)
+        _, expected = router_module(gate, rows)(xn)
+        _, sel = router_module(gate, rows, counted=True, per=per)(xn, torch.tensor([2]))
+    assert sel.tolist() == expected[:6].tolist() + [expected[0].tolist()] * 3
+
+
 def test_a_batched_router_gives_its_padded_rows_the_first_rows_experts():
     """A batched step's router picks each request's experts as the chunk's router does, and gives every row past the
     step's count of requests the first row's experts, a request's, so its padded rows add no copies."""

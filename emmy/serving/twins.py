@@ -106,14 +106,15 @@ def twins_in_build_order(graphs, fork_less, *, of=None):
     costs most, decide it. Before any of them decides, the scope settles folded every weight ``fork_less`` (graph ->
     names; :func:`fork_less_weights`) finds a fork-less reader of in any of them. A program that binds no checkpoint
     tensor has a scope of its own, and so does each of native generation's twins (``-native``): native preparation
-    compiles every program alone, under no settled layout, but a batched step's Gated DeltaNet layer (``gdn8-batch``),
+    compiles every program alone, under no settled layout, but a batched step's Gated DeltaNet layer (``gdn8-batch``,
+    and a batched verify step's ``gdn24-verify``),
     which it compiles in the layouts of the plugin's, so the pack binds its weights once. The grouping needs the exact
     same set: two twins of one wrapper that differed by one bound tensor would get separate scopes here, though serving
     shares one per wrapper.
     With ``of``, only the family of program ``of`` is built: no other program is lowered for ``fork_less``."""
     families: dict[frozenset, list] = {}
     for key, graph in graphs.items():
-        native = "-native" in str(key) and not (str(key).startswith("gdn") and "-batch" in str(key))
+        native = "-native" in str(key) and not (str(key).startswith("gdn") and ("-batch" in str(key) or "-verify" in str(key)))
         alone = native or not _bound_tensors(graph)
         families.setdefault(frozenset({("own", key)}) if alone else _bound_tensors(graph), []).append(key)
     for keys in families.values():
