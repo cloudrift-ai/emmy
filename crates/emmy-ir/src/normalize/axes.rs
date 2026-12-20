@@ -1,12 +1,12 @@
-//! The axis steps: a free loop of extent one is inlined, a canonical extent-one reduction is its single update, a nest
-//! has a loop for each coordinate its reads index, and an outer free-loop chain takes row-major output storage order.
+//! The axis steps: a free loop of extent one is inlined, a canonical extent-one reduction is its single update, a
+//! loop read by a quotient or a remainder is the loops of its digits, and an outer free-loop chain takes row-major
+//! output storage order.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::calls;
 use super::definitions::fresh;
-use super::simplify::simplify_body;
 use super::{assign, canonicalize_expressions, substituted, with_bodies};
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, free_ssa};
@@ -180,16 +180,14 @@ pub fn drop_size_one_reduce_axes(body: &Body) -> Body {
 
 // --- the digits of a coordinate ----------------------------------------------------------------------------
 
-/// Every loop of a nest as the coordinates its reads index, no more and no fewer. A loop its body reads by a quotient
-/// or a remainder (`h / 3`, `h % 3`) is the loops of the coordinate's digits, the highest outermost, the coordinate they
-/// spell (`3 * q + r`) where it stood: the quotient then folds to the digit above and the remainder to the digits below,
-/// so an index reads its loops by sums alone. Two loops that nothing reads apart, only as the digits of one coordinate
-/// (`T[3 * a + b]`), are the loop of that coordinate. The two cannot both hold of a loop: a join stands only where it
-/// leaves no quotient and no remainder. A fold of a fold of one operation, the outer one reading the inner alone, is
-/// one fold over both loops, as a fold over a loop of digits is: a sum of sums is the sum over both. A loop keeps its
-/// quotient where a divisor does not divide its extent, or where two divisors do not divide one another: then no digits
-/// spell what each reads. A loop that walks a range or steps is kept as it is.
-pub fn loops_of_coordinates(body: &Body) -> Body {
+/// Every loop that its body reads by a quotient or a remainder (`h / 3`, `h % 3`) as the loops of the coordinate's
+/// digits, the highest outermost, the coordinate they spell (`3 * q + r`) where it stood: the quotient then folds to
+/// the digit above and the remainder to the digits below, so an index reads its loops by sums alone. A fold of a fold
+/// of one operation, the outer one reading the inner alone, is one fold over both loops, as a fold over a loop of digits
+/// is: a sum of sums is the sum over both. A loop keeps its quotient where a divisor does not divide its extent, or where
+/// two divisors do not divide one another: then no digits spell what each reads. A loop that walks a range or steps is
+/// kept as it is.
+pub fn split_coordinates(body: &Body) -> Body {
     body.map(&mut |stmt| match &**stmt {
         Statement::Loop(l) => {
             let folded = one_fold(l).map(|l| Arc::new(Statement::Loop(l)));
@@ -197,10 +195,9 @@ pub fn loops_of_coordinates(body: &Body) -> Body {
                 Some(Statement::Loop(folded)) => folded,
                 _ => l,
             };
-            let out = over_digits(l)
-                .or_else(|| joined(l))
-                .or_else(|| folded.clone());
-            Some(vec![out.unwrap_or_else(|| stmt.clone())])
+            Some(vec![
+                over_digits(l).or(folded).unwrap_or_else(|| stmt.clone()),
+            ])
         }
         _ => Some(vec![stmt.clone()]),
     })
@@ -232,79 +229,6 @@ fn over_digits(l: &Loop) -> Option<Arc<Statement>> {
         body = loop_over(axis, body, &Loop { seed, ..l.clone() });
     }
     body.stmts().first().cloned()
-}
-
-/// `l` and the one loop it holds as the loop of the coordinate they are the digits of, either the higher, where joined
-/// the body reads that coordinate by no quotient and no remainder: nothing read either loop alone. A fold over one of
-/// them is a fold over both, the inner loop seeding nothing.
-fn joined(l: &Loop) -> Option<Arc<Statement>> {
-    let [inner] = l.body.stmts() else {
-        return None;
-    };
-    let Statement::Loop(m) = &**inner else {
-        return None;
-    };
-    if [l, m].iter().any(|l| l.range.is_some() || l.step.is_some()) {
-        return None;
-    }
-    let (a, b) = (l.axis.name, m.axis.name);
-    let (high, low) = (l.axis.extent.as_static()?, m.axis.extent.as_static()?);
-    let (mut folds, mut apart) = (false, false);
-    m.body.walk(&mut |here| {
-        if let Statement::Accum(accum) = &**here.stmt() {
-            folds |= accum.axes.contains(&a);
-            apart |= accum.axes.contains(&a) != accum.axes.contains(&b);
-        }
-    });
-    if apart || m.seed == folds {
-        return None;
-    }
-    let mut taken = calls::names(&l.body);
-    taken.extend([a, b]);
-    let name = fresh(&a, &mut taken);
-    let at =
-        |operation, by| Expression::binary(operation, Expression::var(&name), Expression::int(by));
-    let (divide, remainder) = (Operation::Divide, Operation::Remainder);
-    // An affine expression under the two loops keeps a quotient unless it reads them as one coordinate,
-    // `k * (low * a + b)` or `k * (a + high * b)`: no test bounds it there, through loops alone. That is read first, as
-    // it is cheap.
-    let mut entries: Vec<(i64, i64)> = Vec::new();
-    under_loops(&m.body, &mut |stmt| {
-        let sums = (stmt.own_expressions().into_iter()).filter_map(|e| Affine::of(&e, &|_| true));
-        let entry = |sum: Affine| [a, b].map(|name| sum.terms.get(&name).copied().unwrap_or(0));
-        entries.extend(sums.map(entry).map(|[ka, kb]| (ka, kb)));
-    });
-    for (of_a, of_b, (in_a, in_b)) in [
-        (at(divide, low), at(remainder, low), (low, 1)),
-        (at(remainder, high), at(divide, high), (1, high)),
-    ] {
-        if entries.iter().any(|(ka, kb)| ka * in_b != kb * in_a) {
-            continue;
-        }
-        let sigma = HashMap::from([(a, of_a), (b, of_b)]);
-        let body = m
-            .body
-            .map_each(&mut |stmt| Statement::substitute(stmt, &sigma));
-        let axis = Axis::new(&name, Dim::static_(high * low), None);
-        let one = simplify_body(&loop_over(axis, body, l)).ok()?;
-        let Statement::Loop(over) = &**one.stmts().first()? else {
-            return None;
-        };
-        if divisors(&over.body, name, high * low).is_empty() {
-            return one.stmts().first().cloned();
-        }
-    }
-    None
-}
-
-/// `f` on every statement of `body` and of the loops in it, at any depth, and on no statement under a test.
-fn under_loops(body: &Body, f: &mut dyn FnMut(&Statement)) {
-    for stmt in body.stmts() {
-        f(stmt);
-        if let Statement::Loop(inner) = &**stmt {
-            under_loops(&inner.body, f);
-        }
-    }
 }
 
 /// `l`, which ends in a loop that folds one state and an update of `l`'s own state by that state alone, as one fold over
@@ -835,14 +759,10 @@ for i in 0..4:
         }
     }
 
-    /// Loops read only as the digits of one coordinate are its loop: one sum, spelled over the coordinate, as a sum of
-    /// sums over its digits, or as one fold over both, has one form, and so has a store over the digits.
+    /// A sum of sums over two loops and one fold over both have one form: the fold over both.
     #[test]
-    fn loops_read_only_as_the_digits_of_one_coordinate_are_its_loop() {
+    fn a_sum_of_sums_is_one_fold_over_both_loops() {
         for op in ["add", "maximum"] {
-            let one = final_form(&format!(
-                "for i in 0..3:\n  for c in 0..8:\n    x = load X[i, c]\n    t <- {op}(t, x) over c\n  O[i] = t"
-            ));
             let sums = format!(
                 "for i in 0..3:\n  for a in 0..2:\n    for b in 0..4:\n      x = load X[i, 4 * a + b]\n      \
                  s <- {op}(s, x) over b\n    t <- {op}(t, s) over a\n  O[i] = t"
@@ -851,16 +771,9 @@ for i in 0..4:
                 "for i in 0..3:\n  for a in 0..2:\n    for b in 0..4 seed=false:\n      x = load X[i, 4 * a + b]\n      \
                  t <- {op}(t, x) over a, b\n  O[i] = t"
             );
-            assert!(!one.contains("seed=false"), "{one}");
-            assert_eq!(final_form(&sums), one);
-            assert_eq!(final_form(&both), one);
+            assert_eq!(final_form(&sums), final_form(&both));
+            assert!(final_form(&both).contains("seed=false"));
         }
-        let store =
-            "for a in 0..2:\n  for b in 0..3:\n    f32 x = load X[3 * a + b]\n    T[3 * a + b] = x";
-        assert_eq!(
-            final_form(store),
-            final_form("for h in 0..6:\n  f32 x = load X[h]\n  T[h] = x")
-        );
     }
 
     /// A value of one digit alone between the loops keeps both: the sum of sums is one fold over the two loops.

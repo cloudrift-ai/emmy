@@ -291,10 +291,9 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
         };
         let read = fold_neutral_operands(&fold_literal_wheres(&inline_literals(&merged)));
         let mut simplified = simplify_body(&read)?;
-        // A loop read by its digits is their loops, and loops read as one coordinate are its loop, of what the
-        // simplification left: a quotient of a quotient is one.
+        // A loop read by its digits is their loops, of what the simplification left: a quotient of a quotient is one.
         if canonical_loops {
-            let split = loops_of_coordinates(&simplified);
+            let split = split_coordinates(&simplified);
             if !split.ptr_eq(&simplified) {
                 // A coordinate spelled by its digits is a sum of whole numbers, in a value of any type, once the
                 // quotients of it are folded.
