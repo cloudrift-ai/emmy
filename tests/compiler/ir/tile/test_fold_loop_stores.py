@@ -26,7 +26,7 @@ from emmy.compiler.pipeline.fork import iter_leaves
 from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op
 from emmy.compiler.pipeline.passes.tile._subroutine import kernel_seams
 from emmy.compiler.pipeline.search.pins import pinned_knobs
-from tests.compiler.helpers import compile_with_kernels, has_cuda_toolchain, requires_cuda
+from tests.compiler.helpers import compile_with_kernels, requires_cuda
 
 classic_forks = import_module("emmy.compiler.pipeline.passes.tile.schedule.040_schedule").classic_forks
 
@@ -398,7 +398,7 @@ def test_every_offered_schedule_lowers_and_builds(name: str) -> None:
     _, graph = _lifted(name)
     for pins in _offers(graph):
         _, kernel = _compiled(graph, pins)
-        if has_cuda_toolchain():
+        if ptxas.ptxas_path() is not None:
             ptxas.compile_to_cubin(kernel.kernel_source, kernel.kernel_name)
 
 
