@@ -246,7 +246,8 @@ range's bounds, and a convolution from its newest tap is the one from its oldest
 then moves to the places it reads only where every one is proved inside its axis (`placed`), as one whose reads all
 go up does, wherever a round left it. Where its reads stand apart, or that place leaves its axis, it starts at 0, so
 where the range was given decides nothing; a range a guard bounds keeps one read at its place, so the guard stays out
-of every read. One that reads both ways counts its
+of every read. A range moved to the places it reads sizes its axis before its body is read under it, so an extent a
+round sized to the given range says nothing of whether the move stays inside. One that reads both ways counts its
 trips from 0 and turns over them. A loop around such a one, where that one's range reads its axis, is decided first,
 with the loops inside read both ways; only a tie decides those inside under each of its ways. It also gives a guarded
 reduction the range its guard leaves (`guards_as_ranges`). The merge of nests (`normalize/nests.rs`) is the step between
