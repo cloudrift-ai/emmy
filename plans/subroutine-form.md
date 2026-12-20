@@ -899,26 +899,57 @@ The row copy went: on the 64-row solve the one path takes 152.6 µs, the copy 40
 
 ## PR 12: one reading of a kernel's decisions
 
-One walk lists every seam with its legal values and every schedule site with its offer, and every reader takes it: the
-cut, the codec, the restamp, the pick, the features and the CPU backend.
+Merged as #1594 on 2026-12-20. One walk of a kernel lists its seams, each with the values it takes, and its schedule
+sites, each with the values its catalog offers on the card. The cut, the codec, the restamp, the pick, the featurizer
+and the CPU backend read it. Every name on this PR's list is gone, and the code is the same size (703 lines in, 702
+out).
 
-- **A seam takes `fuse`, `cut` or `keep`, in one decision.** Today the seams of a cut and those of a keep are two lists,
-  and a kernel that keeps a value takes no cut beside it, so golden program 7's arm needs two decisions in a row.
-- **Where `keep` is legal is read, not tried.** One ownership reading says which coordinate every access of a buffer
-  takes at one position. Today each candidate is lifted whole to find out, about 7 s each on golden program 7.
-- **A site with one legal value spells no key.**
-- **A state's storage is addressed by content,** like its seam, one key per buffer. This stage waits for PR 11.
-- **A pin that names no seam of a kernel says nothing about it.** A bare `PLACE=cut` goes; it means two things today.
-- **The CPU backend's cut rounds read the same walk** (D12, from PR 10).
-- **One spread of a cell's loops over a block** (D7, from PR 10). It changes the schedule space or rewrites every
-  single-cell kernel, so its kernels run on PR 13's card before it is merged.
-- **One answer to "is this row the schedule of that stored row"** (E11's second half, from PR 10), for a record's
-  write-back and the candidate build.
+**What a key and a pin say now.**
+- A seam takes `fuse`, `cut` or `keep` by one rule: `cut` where a piece can compute the value ahead of its readers,
+  `keep` where none can and one block owns each cell of the kept buffer with every reader. One decision may mix them.
+- The ballot is fuse, one arm per seam and value, and the full projection. Any other decision is built on request by
+  one function: a pin, a measured route, the policy's cut of the steps, the CPU's decision.
+- A site spells a key where its offer has more than one value, read on the card under its widest precision policy. So
+  a kernel's keys differ from card to card and do not depend on `FAST_MATH`.
+- A state's storage is keyed by the state's content: `STAGE@s_<hex>`, with `REDUCE@s_<hex>` and `TILE@s_<hex>`.
+- A pin that names nothing in a kernel says nothing about it. A bare `PLACE=cut` or `PLACE=keep` is refused.
+- The featurizer reads the walk's sites, each at the row's value or the site's one value, so no feature moved.
+- The pass that spread a single-cell kernel over 256 threads is gone. The sweep width `WORK=t<n>` does that, as a
+  choice, and an empty `WORK` on such a kernel now means one thread.
 
-Gone: `kept_seams`, `_keeps`, `owned_by_a_block`, `steps_apart` as an arm of its own, the process-wide list of composed
-routes, `map.<n>/scan`.
+**Found on the way.**
+- PR 11 broke a corpus case and nothing noticed. `reduce/sinkhorn-two-chains-sm70` runs a kernel as cut pieces. PR 11
+  stopped the lift cutting a recurrence out, so the case compiled as one kernel and its other rows named kernels
+  nothing formed. It still passed. The case now pins the cut by its seam. The check that would have caught it: a case
+  holds no row of a kernel its compile never forms. PR 12 counted them, 0 of 262; no test holds the count yet.
+- The nine GPU tests refused on main since #1511 were stale tests. They pinned a two-deep ring on a stream of one
+  chunk, which is the one-deep ring since #1502. They pass again.
+- Three GPU serving tests fail on main and on the branch, older than this plan: in `test_gen_runner_gpu.py` the nodes
+  `test_bf16_nvfp4_native_mma_matches_numpy_with_quantization_tolerance` (`STAGE pin 'd2/smem-tma' does not resolve`)
+  and `test_sliced_experts_run_a_decode_step_through_the_decode_bucket_slot_program` (a shape of 2 against 16), and
+  `test_gen_capture_gpu.py::test_rider_split_inside_outer_capture_replays_live` (strict evidence with no measured row).
+  They get a PR of their own.
 
-Done when: a test holds each reader to the one walk, and no kernel of the corpus offers a key with one value.
+**Left, and where each goes.**
+- The pager's table update on the RTX 5090, a single-cell kernel run once a step in paged MoE serving, is slower: 8.13
+  µs from its stored row against 0.86 µs, and 67.8 µs against 1.5 µs with no evidence, since the prior picks one
+  thread. With `WORK=t256` it takes 0.89 µs. PR 14 item 2 respells the rows, and item 3 records both ends.
+- About a third of the stored rows spell a key their kernel no longer offers (5,300 of 17,400 rows with knobs). A
+  restamp drops those keys. PR 14 item 2.
+- 46 rows key a state by its position, and 18 routing rows spell a bare `PLACE=cut`. The restamp would drop the first
+  and refuse the second. PR 14 item 2. PR 12's body has the counts by file, and how a single-cell kernel is read off a
+  stored row.
+- `tests/serving/helpers.CUTS` pins a bare cut on four Gated DeltaNet runners, so the serving regen raises. Nothing in
+  `make test` calls it. PR 14 item 6.
+- Each site's catalog is built twice in a compile, once by the walk and once by the schedule fork, 1 to 3% of a
+  compile. They share one when both read one term of the kernel with its ports named one way. PR 13 if it touches the
+  fork, else a PR of its own.
+- A row whose keys name two storages for the states of one kernel is not realized. PR 13 item 2.
+- The wider reach of `keep`, a value a piece could compute ahead that is kept instead, is open. No code and no PR yet.
+- The prior can no longer pick a decision over several seams with no evidence, except the full projection. A measured
+  one is picked from the tune DB. PR 14 item 3 records the ones the old ballot offered.
+- No test holds "a corpus case has no row of a kernel its compile never forms". The next PR that touches the corpus
+  harness adds it.
 
 ## PR 13: a tensor-core tile in a kernel that runs its recurrences itself
 
@@ -947,15 +978,19 @@ correct on the RTX 5090. Its time goes beside today's 0.30 s and beside FlashInf
    Before the refit, write "a row with no sizes counts at every size" once (E12's second half, from PR 10): it changes
    the training set by a few kernels.
 2. Restamp every golden and candidate file from main's. Take the test functions of PR 8 off the list.
-   Before the restamp, respell the rows PR 11 names: a state's empty `STAGE` value that meant a launch a step becomes
-   `serial` (44 rows), and a bare `STAGE` on a recurrence kernel takes the state's key (up to 15 rows).
+   Before the restamp, respell by hand the rows whose spelling changed its meaning. From PR 11: a state's empty
+   `STAGE` value that meant a launch a step becomes `serial` (44 rows). From PR 12: a state keyed by its position takes
+   its content key (46 rows), a bare `PLACE=cut` names its seam (18 rows), and an empty `WORK` on a single-cell kernel
+   with a free loop becomes `WORK=t256` (67 rows). The keys of one-value sites need no hand: the restamp drops them.
 3. **Record first, then tune.** Each card replays its golden with the schedules the restamp kept. The old times are in
    git at `d4bbb796d`; an agent reads them beside the new ones when it decides what to tune. Both arms of every
-   recurrence are recorded, and the kept arms, or the refit sees none.
+   recurrence are recorded, and the kept arms, or the refit sees none. So are both ends of the sweep width on every
+   single-cell kernel, a launch a step beside one launch, and the decisions over several seams the old ballot offered.
 4. Fill the candidate files from what the runs measured.
 5. Refit both priors and run the whole reproduction gate. Remove `recurrence_unmeasured` for good. If the gate then
    fails on those kernels, the evidence or the features are short, and that is what gets fixed.
-6. Restamp the recipe goldens. Recording them again is each model's own flow.
+6. Restamp the recipe goldens. Recording them again is each model's own flow. Name the seams in
+   `tests/serving/helpers.CUTS` first, so the serving regen runs.
 7. Empty `tests/stale_goldens.py`, start the nightly fill again, rewrite the stale documents (about 35 places) and
    `AGENTS.md`, run the full suite and the other cards' goldens, and delete every host.
 
