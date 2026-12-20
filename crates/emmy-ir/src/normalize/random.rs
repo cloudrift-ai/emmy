@@ -28,9 +28,6 @@ struct Run {
     /// The least and the last place read of each dimension of each buffer.
     read: HashMap<(Name, usize), (i64, i64)>,
     stored: HashMap<(Name, Vec<i64>), f64>,
-    /// Whether a loop walks its whole axis where its range reads another: a load may be read at every place its loops
-    /// reach, as a test around the value skips no load either.
-    whole: bool,
     /// The values of the subroutines called so far, by the subroutine, the recurrence it reads, and the place.
     called: HashMap<(usize, usize, Vec<i64>), Num>,
 }
@@ -168,11 +165,8 @@ fn evaluated(e: &Expression, at: &Values, types: &Types, stated: Option<DType>) 
 }
 
 impl Run {
-    fn of(kernel: &Body, whole: bool) -> Run {
-        let mut run = Run {
-            whole,
-            ..Run::default()
-        };
+    fn of(kernel: &Body) -> Run {
+        let mut run = Run::default();
         let types = value_types(kernel);
         run.body(kernel, &mut Values::new(), &types, &mut Vec::new(), None);
         run
@@ -316,16 +310,13 @@ impl Run {
                 at.insert(accum.name, Num::Float(f64::from(nothing as f32)));
             }
         }
-        let (from, to) = match &l.range {
-            Some((from, to))
-                if !self.whole || (from.as_literal().is_some() && to.as_literal().is_some()) =>
-            {
+        let (first, last) = match &l.range {
+            Some((from, to)) => {
                 let place = Self::place(&[from.clone(), to.clone()], at);
-                (Num::Int(place[0]), Num::Int(place[1]))
+                (place[0], place[1])
             }
-            _ => (Num::Int(0), Num::Int(l.axis.extent.as_static().unwrap())),
+            None => (0, l.axis.extent.as_static().unwrap()),
         };
-        let (first, last) = (from.as_int().unwrap(), to.as_int().unwrap());
         let inside = first >= 0 && last <= l.axis.extent.as_static().unwrap();
         assert!(inside || last <= first, "a range leaves its axis");
         open.push(l.axis.name);
@@ -744,11 +735,10 @@ impl Made {
 /// for what [`read_while_running`] says.
 fn checked(given: &str) -> String {
     let normal = normalize_body(&body(given)).unwrap_or_else(|e| panic!("{e}\n{given}"));
-    let (want, got) = (Run::of(&body(given), false), Run::of(&normal, false));
-    let reached = Run::of(&body(given), true).read;
+    let (want, got) = (Run::of(&body(given)), Run::of(&normal));
     let told = || format!("{given}\n\n{}", text(&normal));
     for (buffer, (least, last)) in &got.read {
-        let (from, to) = reached[buffer];
+        let (from, to) = want.read[buffer];
         let inside = *least >= from.min(0) && *last <= to;
         assert!(inside, "{buffer:?} is read at {least}..={last}\n{}", told());
     }
@@ -1752,14 +1742,41 @@ for i14 in 0..4:
   O20[i14] = t16
   O21[i14] = t16",
     ),
+    (
+        // Where `k == 0` the loop from `i` says `i == 0`, so the source never reads `X[3]`.
+        "an index read under its guard where the guard's branch sends it to a cell no trip takes",
+        "for i in 0..2:
+  for k in i..2:
+    f32 x = load X[0 == k ? (0 == i ? 0 : 3) : 1]
+    f32 w = load W[k]
+    v = select:
+      x when 0 == k
+      w when true
+    t <- add(t, v) over k
+  O[i] = t",
+    ),
+    (
+        // The walk widens inside its axis, but at `i = 2` and `j = 0` the load reads `X[4]`, past `X[2]`.
+        "a range read under its guard that stays inside its axis and reads past the cells a load takes",
+        "for i in 0..3:
+  for j in (1 <= i ? i - 1 : 0)..i + 1 of 3:
+    f32 x = load X[2 * i - 2 * j]
+    s <- add(s, x) over j
+  let f32 z = 0.0
+  v = select:
+    s when 0 == i
+    z when true
+  O[i] = v",
+    ),
 ];
 
 #[test]
 fn the_reviewed_kernels_give_one_answer() {
-    for (name, kernel) in REVIEWED {
-        let checked = std::panic::catch_unwind(|| checked(kernel));
-        assert!(checked.is_ok(), "{name}");
-    }
+    let failed: Vec<&str> = (REVIEWED.iter())
+        .filter(|(_, kernel)| std::panic::catch_unwind(|| checked(kernel)).is_err())
+        .map(|(name, _)| *name)
+        .collect();
+    assert!(failed.is_empty(), "{failed:#?}");
 }
 
 #[test]
