@@ -432,7 +432,12 @@ fn over_round(parts: &Parts, lift: &Lambda, observe: Lambda) -> Lambda {
     let Some(base) = &parts.base else {
         return observe;
     };
-    let params: Vec<Name> = lift.params().iter().chain(base.results()).copied().collect();
+    let params: Vec<Name> = lift
+        .params()
+        .iter()
+        .chain(base.results())
+        .copied()
+        .collect();
     let defined = observe.body().defined();
     let bound = observe
         .body()
@@ -460,7 +465,14 @@ impl Fold {
                     .into(),
             ));
         }
-        let expected: Vec<Name> = self.0.lift.params().iter().chain(combine.results()).copied().collect();
+        let expected: Vec<Name> = self
+            .0
+            .lift
+            .params()
+            .iter()
+            .chain(combine.results())
+            .copied()
+            .collect();
         if observe.params() != expected.as_slice() {
             return Err(Error::Value(format!(
                 "observer params {:?} must bind what the lift binds then the carried state {expected:?} positionally",
@@ -712,7 +724,12 @@ impl Fold {
         let mapping: HashMap<Name, Name> = self
             .bindings()
             .iter()
-            .map(|binding| (binding.param, self.0.operands[binding.operand].exposes()[binding.component]))
+            .map(|binding| {
+                (
+                    binding.param,
+                    self.0.operands[binding.operand].exposes()[binding.component],
+                )
+            })
             .collect();
         Ok(Some(observe.rename(&mapping)?))
     }

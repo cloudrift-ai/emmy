@@ -621,14 +621,18 @@ def _observers(step: tuple, stored: tuple[str, ...], names: tuple[str, ...], axi
         if id(stmt) in taken or not reads(stmt):
             continue
         if isinstance(stmt, (Load, Loop)):
-            raise ValueError(f"a store of the loop over the state {names} reads {stmt.defines()[0]!r}, which cannot be a value of its round")
+            raise ValueError(
+                f"a store of the loop over the state {names} reads {stmt.defines()[0]!r}, which cannot be a value of its round"
+            )
         taken[id(stmt)] = stmt
         pending.extend(dep for dep in stmt.deps() if dep in defined)
     observed = tuple(stmt for stmt in step if id(stmt) in taken)
     return observed, tuple(stmt for stmt in step if id(stmt) not in taken)
 
 
-def _observer(observed: tuple, plain: tuple, values: tuple[str, ...], stored: tuple[str, ...], names: tuple[str, ...]) -> tuple[tuple, tuple]:
+def _observer(
+    observed: tuple, plain: tuple, values: tuple[str, ...], stored: tuple[str, ...], names: tuple[str, ...]
+) -> tuple[tuple, tuple]:
     """The body of the stores of a fold's loop, and what is left of ``plain`` for the lift.
 
     ``observed`` reads the state (:func:`_observers`). A statement of ``plain`` a store reads beside it

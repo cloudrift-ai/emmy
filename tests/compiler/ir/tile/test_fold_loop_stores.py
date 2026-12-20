@@ -412,7 +412,9 @@ def test_every_offered_schedule_gives_the_two_loop_answers_on_the_gpu(name: str)
     body, inputs, outputs, _ = _case(name)
     rng = np.random.default_rng(0)
     data = {buffer: rng.standard_normal(shape).astype(np.float32) for buffer, shape in inputs.items()}
-    reference = LoopOp(body=body, inputs={n: Tensor(n, s) for n, s in inputs.items()}, outputs={n: Tensor(n, s) for n, s in outputs.items()})
+    reference = LoopOp(
+        body=body, inputs={n: Tensor(n, s) for n, s in inputs.items()}, outputs={n: Tensor(n, s) for n, s in outputs.items()}
+    )
     expected = execute_loop_op_cpp(reference, data, outputs)
     expected = dict(zip(outputs, expected if isinstance(expected, tuple) else (expected,), strict=True))
     _, graph = _lifted(name)
