@@ -1,0 +1,174 @@
+# One fusion path: core loop fusion does the job of the sibling merge
+
+Two pieces of code join loop nests today: core loop fusion, and the merge of sibling nests in the normal form. This plan
+makes them one. It is part of the work of `subroutine-form.md` and follows that plan's rules for every PR.
+
+Every decision below is the user's and is settled. A session does not reopen one; it builds it. A session that finds a
+decision cannot be built reports the smallest kernel that shows why and waits. Each session updates the sections of its
+own work in its own PRs.
+
+## The design, decided
+
+1. **One path.** Core loop fusion finds loops to merge and fuses them by inlining the producer into the consumer. The
+   inlining stops being required: two nests whose loop extents align are merged, with or without a producer to inline.
+   The user: "We need to stop requiring the inlining, just merge if loop extents align in this case."
+2. **One core, two callers.** The user: "Normalization should do loop fusion. The common loop fusion core can be re-used
+   in normalization and kernel fusion. In case of kernel fusion we just supply the optional buffer along which to fuse."
+   The join is a step of the normal form, so a body written as two nests reaches the same form as two kernels joined.
+   Kernel fusion puts the bodies together and names the buffer between them where there is one.
+3. **A join needs a map between the loops of two nests, and one source of it is enough.** The user: "Our merge
+   algorithm requires two things: loop extents map, producer-consumer edge. This merge just requires one of those
+   conditions." The sources, in this order:
+   - A buffer one nest stores and the other loads. The indices of the store and the load give the map, and the load is
+     replaced by the value.
+   - A buffer both nests read. The indices of the two loads give the map, and nothing is inlined. So `P[i, j]` and
+     `Q[j, i]`, both reading `X[i, j]`, share their loops with one load of `X`.
+   - Extents alone. A loop pairs with a free loop of equal extent whatever the depth either stands at; the order of the
+     stored index only breaks a tie between loops of one extent. Shared loops stand outermost.
+
+   Which map is taken where several align is a heuristic, and a session may replace it. The user: "any heuristic is
+   fine as long as it fulfills our design requirements." Those are: one final form however the body was written, every
+   loop shared that may be, the smallest form, read from the body alone with no size, cost or count, and fusion not
+   significantly heavier. The order above is main's today, not a decision.
+4. **Along a store and a load the value is inlined, whatever the index.** A reader may load the producer at a window or
+   at several cells. The value is then computed at each read, and the loops do not map one to one. That stays as it is.
+5. **Every pair of kernels with no data path between them is a candidate.** Measured in #1610: all 506 stored programs
+   still give 596 kernels. Only pairs that share an input would split 11 programs.
+6. **Maximal fusion, smallest form.** Nests share every loop they may share. Sharing that adds work is still taken; a
+   later cut in Tile IR removes the work where evidence says so. No size, cost or count decides a form.
+7. **The body is a set of definitions.** A kernel stores each cell once, and a load of a buffer the kernel stores reads
+   what the kernel stores there. The order of the text says nothing.
+
+## The forms, decided
+
+Each has a case in the test set (see "The test set"). The numbers are the ones used in the discussion with the user.
+
+| # | Case | The form |
+| --- | --- | --- |
+| 1 | One loop against several loops over the same cells (`T[h]` over 6, `T[3*a+b]` over 2 and 3) | A map between loop extents takes a group of loops for one loop. A coordinate is cut only where a read needs it; loops read only together are one loop |
+| 2 | A recurrence's parameters, one per coordinate or one per part | The same rule: a parameter is a coordinate |
+| 3 | A loop read by a quotient or a remainder | The loop is cut into the loops of its digits and every index is affine. Where the divisors do not nest it is still cut, by one stable rule: smaller divisors first. The read by the divisor not taken keeps a quotient |
+| 4 | Two updates of one fold in one block, in either order | One order. The updates do not depend on each other, and the normal form places each statement as far out as what it reads allows |
+| 5 | A reader of a step of a state, written inside the loop of steps or after it | The reader shares the loop of steps |
+| 6 | Sharing a loop makes a value be computed more often | The loop is shared. Not a problem of the form |
+| 7 | A fold beside a store over the same loop | One loop. A fold's loop is a loop like any other |
+
+Cases 1, 2 and 3 are one rule, the coordinate rule, built as one step that reads the cuts a body needs once and writes
+the loops from that. It was tried as two steps, a split and a join, and the join left 8 stored forms not final.
+
+The spelling of a split coordinate is a contract with the tile's side (#1618): a loop `h` of extent `n` read by `h / d`
+or `h % d`, `d` dividing `n`, is loops `q in 0..n/d` outside and `r in 0..d` inside, and `h` is `d*q + r`.
+
+## What the code does today
+
+Found by reading main; a session verifies before relying on it.
+
+- Core fusion's join turns each stored value of a region into a subroutine whose parameters are the producer's loops,
+  and each load of it into a call at the load's index. The kept stores stay side by side as root nests.
+- Building the kernel then normalizes the body. The expansion of calls puts the value in place of each call and places
+  every statement at the outermost loop that binds what it reads.
+- The merge of sibling nests then pairs the loops of the root nests that are left and writes them as one nest. It is the
+  only code that puts two stores under one loop. It also runs for the storing kernel of a recurrence, for the merge of
+  copies and for a kernel's identity.
+- Since #1610 core fusion puts kernels with no data path between them into one region, and leaves their joining to the
+  merge.
+
+So today one piece inlines and the other pairs loops, each with its own reading of a body's nests, of the data between
+them and of what is legal. The decision is one core that takes two nests and an optional buffer, finds the map, and
+merges; the merge of sibling nests as it stands is not kept beside it.
+
+## What the parked stack lost, and the rule that keeps it
+
+An agent sorted the 134 stored kernels that share fewer loops on #1614 than on main. Two facts explain all of them, and
+both follow from decisions above.
+
+- **74 kernels: a loop of equal extent stands at another depth.** In one nest the loop is inside a loop the other nest
+  has no partner for. Main moves the shared loop outward past it; #1614 kept the order of the nest's stored index, so it
+  shared a loop only when every loop outside it was shared too. The rule, from maximal fusion (case 6 is the same
+  move): the loops of a nest that carries nothing between its rounds are a set, not a sequence. Loops pair by extent
+  whatever their depth, and the shared loops stand outermost. The order of the stored index only breaks a tie between
+  loops of one extent.
+
+  ```
+  for i in 0..4:                 for a0 in 0..8:
+    for j in 0..8:                 for a1 in 0..3:
+      A[i, j] = X[i, j]              B[a0 + 8 * a1] = Y[a0 + 8 * a1]
+  for k in 0..8:                   for a2 in 0..4:
+    for l in 0..3:                   A[a2, a0] = X[a2, a0]
+      B[k + 8 * l] = Y[k + 8 * l]
+  ```
+
+- **60 kernels: a loop must be cut into digits to meet the other nest's loop.** A loop of 2560 read as `a / 8` and
+  `a % 8` beside a loop of 320. Main finds the cut only through an input both nests load. The coordinate rule cuts the
+  loop from its own reads, with no other nest in view, and the digits then pair by extent. Checked by cutting the loops
+  by hand, not with the split stack: 51 of 63 then equal main's form, 9 share as much or more, and 3 need the first
+  rule as well.
+
+No kernel of the 134 turned on a fold's loop, a reader of a step, a tie broken by content, or a buffer both nests read.
+
+## Open: what the one path must still answer
+
+These have no decided solution. A session that reaches one reports the smallest kernel and what the path lacks.
+
+- **A fold's own loop.** It is inside the producer, not one of its parameters, so the inlining does not see it. The
+  form is decided (case 7); how the one path pairs that loop is not.
+- **A load of an earlier round.** It cannot be replaced by a value. Only the 42 storing kernels of recurrences hold a
+  store and a load of one buffer in one body, and one writer makes them. Either the one path treats the loop of steps as
+  an ordinary shared loop that keeps its order, or that writer writes the shared loops itself.
+- **The check that sharing is legal.** Sharing a loop across data is legal where each round reads only what that round
+  or an earlier one stores. One check, written once.
+
+Core fusion's inlining refuses three things today. None is decided:
+
+- A store whose index is not plain loop names, such as `T[3*a + b]`. The coordinate rule covers digits only.
+- A buffer stored in parts by two stores, such as a seed slot and the slots of the steps, or a concatenation.
+- A reader of a store that holds a running fold.
+
+Forms nobody decided, so no test holds them: loops of 8 and of 6 over one buffer (two nests today); a store and its
+reader where the buffer is also an output (main keeps the load of the cell just stored); a reader at two cells of what a
+sibling stores.
+
+## The work
+
+| Work | Where | State |
+| --- | --- | --- |
+| Kernels with no data path between them are one region | #1610 | on main |
+| The test set of the forms above | session `fusion-form-cases` | being written; goes to main first |
+| The one path: core fusion merges by extent with no inlining | session `one-fusion-path` | prototype |
+| The coordinate rule (cases 1, 2, 3) | #1600 to #1613, session `split-coordinates` | prototype stack |
+| The order of a fold's updates (case 4) | #1620, session `fold-updates-one-order` | a PR for main |
+| The tile's reading of a split coordinate | #1618 | in the main plan |
+| A smaller merge of sibling nests | #1614, #1616 | parked: the merge is to go, not to shrink |
+
+What the parked stack found stays useful: only the storing kernels of recurrences hold a store and a load of one buffer
+in one body; and the merge's reading of states can be one fact, whether a loop runs its rounds in order.
+
+Order: the test set lands; the one path is built against it; the coordinate rule is built against it; then the Tile lift
+reads the forms the new rules write. Until lowering reads them, no prototype goes to main.
+
+## The test set
+
+Loop IR in, the expected Loop IR out, compared by structure. A case may hold several spellings of one computation that
+must all give the one form. A case the compiler does not meet yet is marked as an expected failure, and a marked case
+that starts to pass fails the run until its mark is taken off. A mark is never added to make a red case green.
+
+## Checks every PR reports
+
+- Which cases of the test set it turns green.
+- Stored kernels whose form changes, of 596; how many share fewer loops and how many more; how many forms are not
+  final. None may be not final. The 506 stored programs still give 596 kernels.
+- For a kernel that holds a store and a load of one buffer: the same answers as main on the CPU runner, at a size the
+  runner finishes, infinities compared exactly.
+- Time to lower the 506 stored programs, against main measured the same day. Core fusion must not get significantly
+  heavier. 8:21 on main when this was written.
+- Lines added, and lines of the old merge no longer reached.
+- Each rule attacked with kernels written to break it, by a reader who knows the rule's statement and not its code.
+- What broke in lowering, written down and not fixed while the form is being settled.
+
+## What it costs, to weigh before anything goes to main
+
+- Every kernel whose form changes is re-keyed, and its measurements stop counting until a card measures it again. The
+  last PR of `subroutine-form.md` owns that restamp and record.
+- After the coordinate rule, 181 stored kernels fold over more than one loop, which the Tile lift does not read yet.
+- On the parked stack, 134 of 596 stored kernels shared fewer loops than on main. The one path must not lose them;
+  "What the parked stack lost" below says what each needs.

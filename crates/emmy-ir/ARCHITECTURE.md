@@ -254,8 +254,14 @@ other nests' too; each part keeps the place of the statement it was taken from.
 
 `normalize/demand.rs` gathers what every value is read under from the whole body first, its readers in the scopes below
 among them (`Facts`: a polyhedron beside the tests that are no constraint), and simplifies after. An index or a range
-takes what its guard says only where it then reads no cell the source does not: each branch of a choice in it at the
-points where its test sends the read there, and a range only where its loop takes a trip or reads no memory.
+takes what its guard says only where it then reads no cell the source does not: each cell it reads lies between two the
+given read is proved to take, position by position, and a range moves only where its loop takes a trip or reads no
+memory, and every read of memory inside it stays between two of the given walk. A cell is proved taken by a point where
+the read runs (`taken_at`): every choice in a test or an index split into its cases, each coordinate in its range, a
+stepped walk at its steps, and an integer point the polyhedron proves by exact eliminations
+(`IntegerPolyhedron::has_point`). A subroutine's parameter proves nothing, since no caller is known to read every cell
+of its box. A read of memory runs whoever reads its value, so the whole numbers its place is computed from are read
+wherever the read runs (`placed`), and a moved walk's places are read through the whole numbers its loop computes.
 `selects.rs` reads a branch beside the facts the tests ahead of it leave, and makes two branches that bind one value one
 where the points their tests hold are one polyhedron (`IntegerPolyhedron::union`) and every branch between them binds
 that value too or holds none of the later one's points: a diagonal and the cells below it, a band in two parts, pieces

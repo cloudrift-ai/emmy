@@ -1228,10 +1228,12 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   so a read turned and the same read unturned are spelled alike. A load reads memory on every trip, so its index drops a
   guard (`p ? i : 0`, what a scatter's lowering writes so a read no branch takes stays inside its buffer) only where the
   unguarded index is proved inside the buffer. A body states no shape of a buffer but what its indices say: the guarded
-  index reads inside it at every point, and so does every index between two it takes. A guard of the place the whole
-  value is read at stays, where the reads beside this one keep it. A step reads a recurrence, and a loop walks its
-  range, on the same terms. A masked step and its unmasked twin are one body after this step, so they have one schedule
-  space.
+  index reads inside it at every point, and so does every index between two it takes, each proved by a point where the
+  read runs. A guard of the place the whole value is read at stays, where the reads beside this one keep it. A step
+  reads a recurrence on the same terms, and a loop walks a new range only where every read of memory inside it stays
+  between two its given walk makes, so a normal form reads no cell its source does not. A read of memory runs whoever
+  reads its value, so the whole numbers its index or a loop's range reads are not read under that value's tests. A
+  masked step and its unmasked twin are one body after this step, so they have one schedule space.
 - `flatten_selects` — a select says each thing it tests once. A select that picks another select holds that select's
   branches, each under its own test, whoever else reads the inner one; a branch that reads, where it holds, the cell the branch
   after it reads binds that branch's value (where the test's polyhedron pins the row to `s + 2`, a read of row
@@ -1342,8 +1344,10 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   coordinates and holds its operands. Values are told apart by number (the value numbering below): the same function
   of the same coordinate expressions is one value whatever it is called, so a second computation a scope can already
   see reads the first, a copy aliases its source, and a block without a side effect moves with everything it still
-  holds. This one step is loop-invariant motion, load and expression dedup, copy-alias elimination and common-branch
-  motion: a value both branches of a condition compute moves ahead of the condition, a branch alone never speculates.
+  holds. A side effect is the write of a buffer at any depth: a store, an async copy or a TMA load into shared memory,
+  a fragment's store. This one step is loop-invariant motion, load and expression dedup, copy-alias elimination and
+  common-branch motion: a value both branches of a condition compute moves ahead of the condition, a branch alone never
+  speculates.
   A read of a buffer or carried state the body writes carries the version it read — the writes before it on its path,
   with a loop's write counted on the back edge and a branch's not — so it never merges with a read of another version
   nor moves above the write that made its own, and everything computed from it inherits the version. Stores,

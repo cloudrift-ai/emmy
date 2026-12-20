@@ -76,7 +76,6 @@ impl StatementFlags {
 }
 
 pub const PURE: StatementFlags = StatementFlags(1);
-pub const SIDE_EFFECTS: StatementFlags = StatementFlags(2);
 pub const DEPS_DEEP: StatementFlags = StatementFlags(4);
 /// The statement type checks its fields on construction (`validate`, in the protocol's checks).
 pub const CHECKED: StatementFlags = StatementFlags(8);
@@ -203,7 +202,7 @@ macro_rules! with_statement_types {
                 /// `value_dtype` is optional; when set, names the SSA-value dtype being stored. Stamped by `030_stamp_types`
                 /// for the passes after it. In a body typed in full (`types::check_types`) the values are already at the
                 /// buffer's element type, so it names both.
-                shared Write {SIDE_EFFECTS | CHECKED} {
+                shared Write {CHECKED} {
                     output: Name [BUFFER_WRITE],
                     index: Exprs [EXPRESSION | READS] : Index,
                     values: Names [READS],
@@ -235,7 +234,7 @@ macro_rules! with_statement_types {
                 /// `dst` names the target buffer — it joins the carrying kernel's `outputs` (and thus its signature /
                 /// `arg_names`) WITHOUT a graph edge: an edge would be a cycle (the target is the downstream kernel's own
                 /// output). The slab planner learns the earlier first-write through `CudaOp.zero_prologues` instead.
-                shared ZeroPrologue {SIDE_EFFECTS} {
+                shared ZeroPrologue {} {
                     dst: Name [BUFFER_WRITE],
                     words: i64 [],
                 }

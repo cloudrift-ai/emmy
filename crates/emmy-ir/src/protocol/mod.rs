@@ -427,9 +427,12 @@ impl Statement {
         self.flags().contains(DEPS_DEEP)
     }
 
-    /// True iff executing this statement writes a buffer, directly or inside a child body.
+    /// True iff executing this statement writes a buffer, directly or inside a child body: a field of its type writes
+    /// one (a store, an async copy or TMA load into shared memory, a fragment's store), or a statement it holds does.
     pub fn has_side_effects(&self) -> bool {
-        self.flags().contains(SIDE_EFFECTS)
+        self.fields()
+            .iter()
+            .any(|field| field.roles.contains_any(BUFFER_WRITE))
             || self.nested().iter().any(|body| body.has_side_effects())
     }
 
@@ -1094,6 +1097,50 @@ mod tests {
 
     fn expression(text: &str) -> Expression {
         parse(text).unwrap()
+    }
+
+    /// A statement has an effect where it writes a buffer, and a loop or a branch has the effects of what it holds:
+    /// a store, the zeroing of a buffer, an async copy and a TMA load into shared memory, a fragment's store, and the
+    /// examples that hold a store. An update of a register fragment in place (a fragment load, an MMA) writes no
+    /// buffer, and neither does an ordered protocol (a barrier, the wait of an async copy, an mbarrier step), which
+    /// placement pins on its own.
+    #[test]
+    fn a_statement_has_an_effect_where_it_writes_a_buffer() {
+        let writers = [
+            StatementType::Write,
+            StatementType::ZeroPrologue,
+            StatementType::Cond,
+            StatementType::Grid,
+            StatementType::CpAsyncCopy,
+            StatementType::TmaLoad,
+            StatementType::RegStore,
+        ];
+        for (example, stmt) in EXAMPLES.iter().zip(examples()) {
+            let writes = writers.contains(&stmt.ty());
+            let held: String = example.lines().map(|line| format!("\n  {line}")).collect();
+            for (place, text) in [
+                ("bare", example.to_string()),
+                ("in a loop", format!("for c in 0..2:{held}")),
+                ("under a test", format!("if c < 1:{held}")),
+            ] {
+                assert_eq!(
+                    statement(&text).has_side_effects(),
+                    writes,
+                    "{place}: {example}"
+                );
+            }
+        }
+        for protocol in [
+            "Sync",
+            "CpAsyncWait(group=1)",
+            "CpAsyncCommit",
+            "MbarrierWait(mbar=mb, phase=ph, slot=p)",
+        ] {
+            assert!(
+                crate::order::is_protocol(&statement(protocol)),
+                "{protocol}"
+            );
+        }
     }
 
     #[test]
