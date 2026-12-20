@@ -174,7 +174,8 @@ To be decided by the user before any of this goes to main:
   form ("Loop IR effects cannot be represented as output specifications").
 - On #1626 the Tile lift refuses two forms the new rules write: a nest beside a state that shares its loop of steps
   ("Loop IR effects cannot be represented as output specifications"), and a store in the loop of a fold ("a per-step
-  store may only observe the carried state"). 13 of the 42 storing kernels, 9 tests of the recurrence and cut passes,
+  store may only observe the carried state"). The lift refuses 11 of the 42 storing kernels and the launched lift 7
+  more, with 9 tests of the recurrence and cut passes
   and 4 of the realization corpus (`reduce/sinkhorn-two-chains-sm70` at `realized`, and the key check of the three
   `fused/gdn-recurrence-*` cases).
 - The merge no longer refuses a body that loads a cell before anything stores it, nor a call that reads past its step.
