@@ -534,7 +534,7 @@ def fold_from_loop(loop: Loop) -> Fold:
     """Lift one PURE reduction from its explicit ``Accum`` statements."""
     fold, trailing = scan_from_loop(loop)
     if trailing:
-        raise ValueError(f"reduce loop {loop.axis.name!r} carries per-step stores — a scan, not a pure reduction")
+        raise ValueError(f"reduce loop {loop.axis.name!r} carries per-step stores — not a pure reduction")
     return fold
 
 
@@ -801,9 +801,8 @@ def _suffixed(suffix: str, names: frozenset[str]):
 
 
 def _unobserved(body: Body, sums: dict[str, Subroutine]) -> set[Subroutine]:
-    """The sums, by the name of their accumulator, whose loop stores at a step a value that is no observation of
-    the running state (``_observers``), or stores under a loop of the step: the fold over the steps has no place
-    for either."""
+    """The sums, by the name of their accumulator, whose loop stores under a loop of the step, or stores a value
+    that loads or loops over the running state (``_observers``): the fold over the steps has no place for either."""
     out: set[Subroutine] = set()
     for loop in body.iter():
         if not isinstance(loop, Loop):
@@ -829,8 +828,8 @@ def running_sums(body: Body) -> tuple[Body, frozenset[Subroutine]]:
     (``025_lower_scan`` writes one, and fusion merges it with its producer and readers). Where ``body`` calls it
     only at its own steps, in a loop over them no other recurrence steps in, the call is the accumulator of that
     loop, observed at every step: the scan the lift reads as an observed fold (``scan_from_loop``). A sum called
-    any other way stays a recurrence, and so does one another recurrence's step or seed reads (``fed``), and one a
-    step stores a value of that is no observation of it (``_observers``)."""
+    any other way stays a recurrence, and so does one another recurrence's step or seed reads (``fed``), and one whose
+    loop holds a store the fold's round cannot (``_unobserved``)."""
     calls: dict[Subroutine, list[Call]] = {}
     for stmt in body.iter():
         if isinstance(stmt, Call) and stmt.target.seed is not None:
