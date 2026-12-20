@@ -62,8 +62,8 @@ so the materializer declines the row as a rejecting skip, like `UnbindableProjec
 next row, and when no row keeps the store, the `LoweringError` names the kernel and the output. A register
 materialization returns before this check: its state port has no store by design, and `_drop_private_ports` removes it.
 
-For a register materialization, `010_materialize` calls `resident_walk` (`_resident.py`) instead of `factorize`: it
-emits the carrying kernel's Fold tree as register fragments. The ordered axis becomes a `Loop` inside the CTA,
+For a register materialization, `010_materialize` calls `resident_walk` (`_registers.py`) instead of `factorize`: it
+emits the term of one step (`_row.one_step` of the kernel the row realizes) as register fragments. The ordered axis becomes a `Loop` inside the CTA,
 enclosed by FP32 state declarations. Equal fragment
 expressions share results. The schedule proves row ownership before lowering; the emitter uses the atom's
 geometry with existing `FragmentApply`, `MmaSyncPtx`, `FragmentPromote`, and `RegStore` nodes. `FragmentRepack`
@@ -201,7 +201,8 @@ its projection: each lane owns a strided slice and writes its own cells, so ther
 Whatever tier shares a kernel's statements out over the threads of a block, a statement that reads a buffer of the
 kernel's own in global memory that an earlier one wrote reads cells other threads wrote, so materialize puts a
 `Sync` ahead of it (`with_barriers`, the rule the one-cell spread uses): a kernel that keeps a value stores its
-buffer in one sweep and loads it in the next. The rule fences the statements at the top of the tile; a store and a
+buffer in one sweep and loads it in the next. Which buffers those are is one count over the Kernel IR
+(`_siblings.own_buffers`), which the Sync cleanup, the shared-memory storage and the launch's live ranges read too. The rule fences the statements at the top of the tile; a store and a
 load of one buffer inside one of them are the tier's own to order, and so are the barriers of a shared-memory slab.
 That third path is what a placement cut needs — it leaves the reduction in one piece and a bare elementwise map in
 the other, and without it that map runs one thread per row with the sweep serial inside (an RTX 5090 measured 885.9
@@ -831,43 +832,21 @@ the two apply paths stay distinct on a coop-K contraction.
 
 ## Shared carried state
 
-`035_shared_carry` realizes the shared storage a row's `STAGE=d1/smem` asks for, on an ordered kernel whose state
-reads stay within independent batch coordinates. The batch is the state's own cells its step takes no row of a
-product from, wherever they stand in the state's store: the pass places the batch and the cells shared memory holds
-by name, never by where a cell stands. The schedule offers the value only where ownership is proved from each read's
-consuming predicates, including discarded clamped branches, so the pass decides nothing; it rejects the row where the
-lowered kernel cannot hold the layout. One CTA owns each batch's complete state; the ordered axis and remaining grid
-axes become device loops.
-The scheduled reduction and its combine order remain unchanged. This changes kernel lowering, not Loop or Tile
-canonicalization, so the kernel keeps its identity.
-
-A kernel that runs its states itself has no ordered axis to move inside the launch: its rounds already run there.
-Under `d1/smem` the pass moves each of its own buffers into a 16-byte aligned shared buffer of the block, the positions
-the block coordinates fill dropped from every index (`_held`), and its global port goes. The barriers that already
-stand between a store of an own buffer and its loads stand as they are.
-
-Two shared buffers separate the previous and next state. The seed initializes the first buffer, and barriers keep
-initialization, copies and updates uniform across the CTA. A wider seed retains its original first-iteration reads
-instead of rounding through shared storage early. Requested snapshots and externally read carry ports remain global
-outputs; only an unused private carry port is removed through the materializer's existing graph splice. A state the
-term stores every step has no port (`stored_states`): the shared buffers stand in for that output's lagged reads, and
-its per-step store stays, as the step's own output.
-
-When the next state selects between an update and the unchanged cell, the whole CTA copies the previous state and its
-snapshots before overwriting selected cells: the pass sinks each cell's private cone and stores under the predicate
-that selects its update and drops the branch that would only copy the cell. Intermediate casts or different output dtypes retain the ordinary
-per-cell path. Each shared row is padded by one column, so column-strided reads of the state do not share a bank.
-The resource check includes both state buffers and the reduction's existing shared scratch. Evidence picks between
-shared and global storage; ownership, supported geometry and the card's shared-memory limit decide only legality.
+`035_shared_carry` realizes the shared storage a row's `STAGE=d1/smem` asks for. A recurrence is always a loop of
+the term whose state is a buffer of the kernel's own, so the kernel already runs its steps inside one launch: under
+`d1/smem` the pass moves each of its own buffers into a 16-byte aligned shared buffer of the block, the positions the
+block coordinates fill dropped from every index (`_held`), and its global port goes. The schedule offers the value
+only where one block owns every cell of each such buffer with its readers and shared memory has room for them
+(`_row.schedule_terms`), so the pass decides nothing. The barriers that already stand between a store of an own
+buffer and its loads stand as they are, and a state the lowering keeps in two slots is held in two. The scheduled
+reduction and its combine order remain unchanged. This changes kernel lowering, not Loop or Tile canonicalization, so
+the kernel keeps its identity. Requested snapshots and externally read ports remain global outputs. Evidence picks
+between shared and global storage, and between one launch and a launch a step; ownership, supported geometry and the
+card's shared-memory limit decide only legality.
 
 A store that does not read the step is the state a recurrence ends with: every step would write the same cells, and
-only the last step's are read. Both storages write it once. The ordered launches
-store it behind the last launch (`036_keep_last_store`). The shared layout stores it from its buffer after the loop
-over the steps, and declines a store that is not the state itself at the state's data type. With no snapshot left to
-store each step, the whole-CTA copy has only the two buffers to keep in agreement, and the buffer a step writes
-differs from the state it reads only in the cells the step before changed. So the seed fills both buffers, and where
-the update's predicate bounds the state's leading cell coordinate (one row of a triangular inverse), the copy covers
-that range at the step before instead of the whole state.
+only the last step's are read. Launched once a step, the kernel makes that store at the last launch alone
+(`_fromloop.ported`).
 
 ## Kernel-IR peepholes
 

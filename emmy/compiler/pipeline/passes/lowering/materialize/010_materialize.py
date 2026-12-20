@@ -35,7 +35,7 @@ from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.tile.ops import UnbindableProjection, reduce_plan, sched_of
 from emmy.compiler.pipeline import Match, Pattern, RuleSkipped
 from emmy.compiler.pipeline.passes.lowering.kernel._factor import factorize
-from emmy.compiler.pipeline.passes.lowering.kernel._siblings import with_barriers
+from emmy.compiler.pipeline.passes.lowering.kernel._siblings import own_buffers, with_barriers
 
 PATTERN = [Pattern("root", TileOp)]
 
@@ -47,10 +47,10 @@ def rewrite(match: Match, root: Node, ctx=None) -> KernelOp | None:
     # offers no ``g`` row, and its pin path strips the consumed ``g`` half). A surviving split
     # request is a bug — the materializer only lowers single-launch kernels.
     if tile.schedule is not None and tile.schedule.kernel.state.transport == "reg":
-        return _resident(match, root, tile)
-    from emmy.compiler.pipeline.passes.tile._fromloop import in_two_slots, serial_form  # noqa: PLC0415
+        return _in_registers(match, root, tile)
+    from emmy.compiler.pipeline.passes.tile._fromloop import in_two_slots, own_ports, ported  # noqa: PLC0415
 
-    tile = in_two_slots(serial_form(tile, root.id))
+    tile = in_two_slots(ported(tile, own_ports(tile, root.id)))
     node, root = root, replace(root, outputs=tuple(tile.outputs.get(tensor.name, tensor) for tensor in root.outputs))
     # The schedule addressed the kernel with each range left on its term (``TileOp.scheduled``), and every tier
     # reads a range itself: as the bounds of its loop, or as the chunks it walks and the mask of the block a bound cuts.
@@ -62,7 +62,7 @@ def rewrite(match: Match, root: Node, ctx=None) -> KernelOp | None:
         if materialized.block_threads is not None:
             # The threads of a block share out the kernel's statements. One that reads a buffer of the kernel's own
             # an earlier one wrote reads cells other threads wrote, so a barrier stands ahead of it: a kept value.
-            own = {tensor.name for tensor in root.outputs}
+            own = own_buffers(materialized.body, (tensor.name for tensor in root.outputs))
             materialized = materialized.with_bodies((Body(with_barriers(materialized.body, lambda _: True, own)),))
         body = Body((materialized,))
         unbound = _unbound_names(tile, root, body)
@@ -84,14 +84,17 @@ def rewrite(match: Match, root: Node, ctx=None) -> KernelOp | None:
         raise RuleSkipped(f"kernel binder refuses this row's projection ownership: {exc}", reject=True) from exc
 
 
-def _resident(match: Match, root: Node, tile: TileOp):
-    """The kernel of a row that keeps the state in registers: the carrying kernel's own term in fragments, and
-    the port of the state gone from the node where nothing reads it."""
-    from emmy.compiler.pipeline.passes.lowering.kernel._resident import Unresident, resident_walk  # noqa: PLC0415
+def _in_registers(match: Match, root: Node, tile: TileOp):
+    """The kernel of a row that keeps the state in registers: the term of one step of the kernel launched once a
+    step (``_row.launched``) in fragments, and the port of the state gone from the node where nothing reads it."""
+    from emmy.compiler.pipeline.passes.lowering.kernel._registers import Unresident, resident_walk  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._row import one_step  # noqa: PLC0415
+    from emmy.compiler.wire import kernel_tile  # noqa: PLC0415
 
     choice = tile.schedule.kernel
     try:
-        body = resident_walk(tile._carrying, choice.state_tile.atom, choice.work.units[0], choice.state_tile.bk)
+        # The schedule took the term of one step, which the kernel it realizes gives (``wire.kernel_tile``).
+        body = resident_walk(one_step(kernel_tile(tile)), choice.state_tile.atom, choice.work.units[0], choice.state_tile.bk)
     except Unresident as exc:
         raise RuleSkipped(f"registers do not hold this kernel's state: {exc}", reject=True) from exc
     return _drop_private_ports(match, root, KernelOp(body=Body((body,)), source=tile, knobs=tile.knobs), "resident")

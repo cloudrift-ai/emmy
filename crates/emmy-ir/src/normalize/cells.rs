@@ -73,7 +73,11 @@ fn by_content(reading: &mut Reading, sub: &Arc<Subroutine>) -> Result<Vec<usize>
     // The recurrences the step and the seed call take their order first, and their canonical form with it: a call
     // of a recurrence is numbered by the text of what it calls.
     let step = canonical_calls(&reading.over(&sub.body, None)?)?;
-    let start = canonical_calls(&reading.over(&seed.body, None)?)?;
+    // A number tells no cell from another.
+    let start = match seed.value() {
+        Some(seed) => Some((canonical_calls(&reading.over(&seed.body, None)?)?, seed)),
+        None => None,
+    };
     let role = |body: &Body, sub: &Subroutine, place: usize, kept: &[Name]| {
         role(body, Some(sub.result), &sub.params(), place, kept)
     };
@@ -84,7 +88,10 @@ fn by_content(reading: &mut Reading, sub: &Arc<Subroutine>) -> Result<Vec<usize>
             let walked = [sub.axes[0].name];
             Ok((
                 role(&alone, sub, *place, &walked)?,
-                role(&start, seed, *place - 1, &[])?,
+                match &start {
+                    Some((start, seed)) => role(start, seed, *place - 1, &[])?,
+                    None => None,
+                },
             ))
         })
         .collect::<Result<_>>()?;
@@ -193,7 +200,7 @@ impl Reading {
         let seed = (sub.seed.as_ref())
             .map(|seed| {
                 let cells: Vec<usize> = own[1..].iter().map(|position| position - 1).collect();
-                self.subroutine(seed, &cells, None)
+                seed.map(|seed| self.subroutine(seed, &cells, None))
             })
             .transpose()?;
         let axes = match whole(own, sub.axes.len()) {
@@ -215,14 +222,12 @@ mod tests {
     /// size one. The recurrence is over it too (`batch`), as the lowering stores it, or over the cells that tell
     /// one value from another.
     fn sums(batch: bool) -> String {
-        let (cell, at, zero) = match batch {
-            true => ("b in 0..1, ", "0, ", "b in 0..1, "),
-            false => ("", "", ""),
+        let (cell, at) = match batch {
+            true => ("b in 0..1, ", "0, "),
+            false => ("", ""),
         };
         format!(
-            "sub start({zero}h in 0..2) -> z:
-  let f32 z = 0.0
-sub G(i in 0..8, {cell}h in 0..2) -> s seed start[]:
+            "sub G(i in 0..8, {cell}h in 0..2) -> s seed 0.0:
   x = load g[0, i, h]
   back = recur(i - 1, {at}h)
   s = x + back
@@ -254,9 +259,7 @@ for a in 0..8:
             false => format!("{c}, {h}"),
         };
         format!(
-            "sub start({cells}) -> z:
-  let f32 z = 0.0
-sub G(i in 0..8, {cells}) -> s seed start[]:
+            "sub G(i in 0..8, {cells}) -> s seed 0.0:
   x = load g[4 * c + i, h]
   back = recur(i - 1, {own})
   s = x + back

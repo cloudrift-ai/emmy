@@ -1204,9 +1204,7 @@ mod tests {
         // one reads the step before and the other calls the recurrence, so no subroutine is both, and each is
         // computed once.
         let seen = formed(
-            "sub zero(i in 0..4, r in 0..2) -> z:
-  let f32 z = 0.5
-sub state(t in 0..3, i in 0..4, r in 0..2) -> v seed zero[]:
+            "sub state(t in 0..3, i in 0..4, r in 0..2) -> v seed 0.5:
   for k in 0..4:
     w = load W[i, k]
     b = recur(t - 1, k, r)
@@ -1224,7 +1222,7 @@ for t in 0..3:
         s <- add(s, p) over k
       out[t, i, r] = s",
         );
-        assert_eq!(seen.matches("sub ").count(), 2, "{seen}");
+        assert_eq!(seen.matches("sub ").count(), 1, "{seen}");
     }
 
     #[test]

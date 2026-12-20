@@ -742,6 +742,11 @@ number types (now the test of typed forms in the suite).
 7. **Lowering time.** The 815 stored programs take 14% more CPU than on the base at `35c4d5c29` (1,553 s to 1,773 s;
    the three slowest about 102 s to 137 s each), and `98ec74020` adds 2.5% by its author's count. The first thing to
    try is the rule named above that goes without a loss (`d480921c9`).
+8. **`max` and `min` are combines that select,** and the crate does not know the two spellings. Found by PR 10, which
+   has the Python side tell it. With the crate's own answer every softmax is re-keyed.
+9. **A kernel's integer max starts from a float** in the Loop IR runner (`-1e+30f`). Found by PR 10. On main too.
+10. **One more kernel that reads a cell its source does not,** on seeds neither build had seen (13703511, of about
+    20,000). On main too, so PR 9b's count of none holds for the seeds it ran, not for all.
 
 What the reviews taught, for 9c and every later change to the form: the suite and the random kernels of the crate
 missed all of the above. Agents that read the rules and wrote kernels against them found the faults, and a generator
@@ -750,36 +755,109 @@ same seeds, and compare an infinity exactly.
 
 ## PR 10: the small pairs
 
-Beside PR 9, by three agents on separate files. The rows are in the inventory (see "Where the notes are"); each is
-checked against the code before it is changed, and one that serves no goal is left alone.
+PR #1584. One implementation each for: the count of a kernel's own buffers (D8), `WORK` and `RASTER` read from the typed
+schedule (D15), the card's numbers (D18), the type a fold holds (D13), a scan by any combine with an identity (B33), the
+wrapper of the six Loop lowering rules (B34), the restamp lowering a program once (E8), and one key for "which rows are
+one measurement" (E11, first half). The export asks the DB for a candidate file's rows (E12, first half). The compiler
+shrank by 38 lines. The tune DB's version is 34.
 
-| Share | Files | Rows |
-| --- | --- | --- |
-| Kernel lowering | `lowering/kernel/`, `backend/cpu/` | one barrier step, one spread of a cell's loops over a block, one count of a kernel's own buffers, `WORK` read from the typed schedule, the card's numbers on the target, an integer sum folded at its own type (D5, D7, D8, D12, D13, D15, D18) |
-| Search and stored files | `search/db/`, `search/candidates/`, `search/golden/` | one answer to "which rows are one measurement", candidate files grouped by the DB, the restamp lowers a program once (E8, E11, E12, E15) |
-| Loop lowering and typing | `passes/loop/lowering/`, `ir/types.py` | one typing of Loop values, one wrapper for the six lowering rules, any monoid as a scan (B16, B33, B34) |
+What it changes: an integer sum or running sum folds in i64, where it went through f32 and was wrong past 2**24 (12 of
+the 815 stored programs get shorter, nothing else moves); an integer running max starts at its type's lowest value; and
+a restamp drops 11 rows across four stored files that differ only in how their pins spell one regime, which PR 14's
+restamp applies.
+
+What the card run taught: the suite passed and four GPU tests failed, since the tests that hold a kernel's own buffers
+were marked for a card though the failing step is a compile. Two CPU tests hold it now. A PR that touches the Kernel
+lowering runs the GPU tests of the files it changes before it is marked ready.
+
+Left, each with where it goes:
+
+- **D7, one spread of a cell's loops over a block,** and **D12, the CPU backend's cut rounds:** PR 12. Either way of D7
+  changes the schedule space or rewrites every single-cell kernel, so it is run on PR 13's card. D12 needs PR 12's one
+  walk over a kernel's seams.
+- **B16, one typing of Loop values:** left as two rules on purpose. The lift gives the type a cut's workspace stores and
+  `stamp_types` the type a kernel computes at. One rule for both widens a 16-bit norm's workspace to f32, which no
+  16-bit atom reads (the slowdown `3a30699c1` took back).
+- **D5, one barrier step:** done as far as it goes. The pass that drops a template's barrier asks another question than
+  the placing, and reads the same helpers.
+- **E11, second half:** whether a record run's row is the schedule of a stored row is still decided twice, in the
+  golden's write-back and in the candidate build. One answer changes what tests pin of both: PR 12, with the codec.
+- **E12, second half:** "a row with no sizes counts at every size" is written four ways. One way changes the priors'
+  training set (3 kernels on the RTX 4090, 4 on the RTX 5090): PR 14, before the refit.
+- **The PTX compiler states the thread cap again** (`MAX_BLOCK_THREADS` in the PTX crate): the next PR that changes
+  that crate.
+- **The Loop IR runner starts an integer max from a float** (`-1e+30f` converted, which C leaves undefined). On main
+  too. A kernel's seed takes the type's lowest value, as the scan's now does: PR 9c.
+- **The crate does not know `max` and `min` as combines that select** (it knows `maximum` and `amax`), so it types an
+  f16 fold spelled that way at f32. The Python side tells it for now. The fix respells every such fold and re-keys every
+  softmax: PR 9c.
+
+### Found on a card after PR 10
+
+PRs 9, 9b and 10 were merged with no run of the realization corpus on a GPU. PR 11's first step ran its `correct` stage
+on an RTX 5090, on main, on 2026-12-19.
+
+- **PR 9 typed an fp8 or fp4 conversion as an integer.** It moved the promotion rule into the crate, where an operation
+  with no row fell to the branch for indices. A decoded NVFP4 block scale became a whole number: one corpus case was
+  wrong, 14 GPU tests failed, and 21 of 78 lowered NVFP4 recipe programs, in all three recipes, held such a decode.
+  Served NVFP4 models were wrong on main from 2026-12-16. Fixed by #1588, with a CPU test.
+- **Ten FP4 and NVFP4 corpus cases compared against a reference of zeros,** since the corpus fed f32 values to fp8 and
+  fp4 buffers. #1590 feeds codes and fails a case whose reference is zero. An fp8 or fp4 output is compared code by
+  code: no code more than one step from the reference's, and at most 1% one step away. Right kernels differ on at most
+  0.51% of codes, the wrong ones of #1588 on 14% to 26%. The fixed floor under the tolerance is gone too: two more
+  cases had every value under it and checked nothing.
+- **Older than this plan, and still open:** eight GPU tests are refused since #1511 (`STAGE pin 'd2/smem-async' does not
+  resolve for this contraction`, and `d2/smem-tma`: six nodes of `test_fp8_block_staged.py`, two of
+  `test_nvfp4_w4a4.py`), and `test_run.py::test_run_ir_tile_stage` asserts a text the command no longer prints. PR 11's
+  run found a ninth of the same kind (`STAGE pin 'd2/smem' does not resolve`, in `test_fused_edge.py`, the node
+  `test_computed_f16_tma_matches_the_compute_fill_bitwise[one-chunk]`). They get a PR of their own, or PR 12 if the pin
+  names a site whose key moved.
+- **Only the RTX 5090 has run the corpus since PR 9.** PR 14 runs each card's `correct` stage before it records there.
+
+**The rule from this, for every PR left:** before it is marked ready, the corpus's `correct` stage and the GPU tests of
+the files it changes pass on a card, and what a compile can show is a CPU test. A suite that is green on a host with no
+card says nothing about a kernel's values.
 
 ## PR 11: one lift and one realization of a recurrence
 
-A recurrence is always a loop of the term whose state is a buffer of the kernel's own. Launching the kernel once a step
-becomes a schedule choice of that loop, offered where the loop is outermost. Shared memory has one path. Every Loop
-kernel is lifted by one function, with one rule for its ports.
+Merged as #1589 on 2026-12-19. Every recurrence is lifted one way: a loop of the kernel's term, its state a buffer of the
+kernel's own, the seed in the first slot. That lifted kernel is the kernel's identity. The kernel launched once a step
+is computed from it where the schedule asks, and is no kernel of its own. Shared memory has one path. A kernel with no
+grid is an ordinary arm of the placement fork. A seed that is one number is written in place. Every name on this PR's
+list is gone, and `emmy/` with the crates is 369 lines shorter.
 
-Gone: `_resident`, `_launched`, `_parallel_copy` and `_untouched` in `035_shared_carry`, `036_keep_last_store`,
-`carried_program`, `shared_state`, `serial_form`, `stored_states`, `_in_floats`, `piece_prefix`, `one_block`,
-`gridded`, and five of the six spellings of the lift. A kernel with no grid is an ordinary arm. The pick's policy
-stays until PR 14, so the default pick still cuts where nothing is measured.
+**What a pin and a key say now.**
+- The empty `STAGE` value means the same on every kernel: the state in global memory, the steps in one launch.
+- `serial` is a new `STAGE` value: the state in global memory, one launch a step. It is offered where the loop of the
+  steps is outermost. `d1/reg` keeps its spelling and is a storage of the launched kernel.
+- A state's key is always its route (`STAGE@map.<n>/scan`), never the bare family. PR 12 replaces the route with the
+  state's content.
 
-**A seed that is only a number is written in place.** 29 of the 700 programs hold a subroutine that is the number zero
-alone, as the seed of a walk, since a recurrence's seed must be a subroutine today. That is a change of the IR and of
-the Python modules that read a seed. This PR rewrites most of those readers, so it is made here and not in PR 9b.
+**On the RTX 5090.** The chunk rule at one and at four chunks, the triangular solve and the delta rule match eager,
+launched once a step and in one launch. The corpus has its first case launched once a step. Default picks, in µs:
 
-The row copy `_parallel_copy` makes was worth its code on the solve. It is measured on a card before it goes: either it
-is a general rule of the one path, or it is dropped and the loss is in the PR body. Register storage stays as one more
-storage of the same site.
+| | main | PR 11 |
+| --- | --- | --- |
+| Chunk rule, 1 chunk | 12.5 | 6.6 |
+| Chunk rule, 4 chunks | 45.8 | 28.7 |
+| Solve, 16 rows | 17.5 | 10.7 |
+| Solve, 32 rows, batch 32 | 53.7 | 7.5 |
+| Delta rule | 2.6 | 5.8 |
 
-Done when: the chunk rule at one and at four chunks, the solve and the delta rule match eager on an RTX 5090, launched
-once a step and inside one launch.
+The row copy went: on the 64-row solve the one path takes 152.6 µs, the copy 406.8 µs, direct 231.5 µs.
+
+**Left, and where each goes.**
+- The delta rule's default pick is slower, 8 launches where main took 2. The prior scores `serial` and direct the same:
+  its features mark only shared memory and registers. PR 14 item 1.
+- 43 golden rows and 1 candidate row of recurrence kernels spell a launch a step as `STAGE@map.1/scan=''` (A100 9, H100
+  9, RTX 4090 9, V100 9, RTX 5090 7; A100's candidates 1). The restamp must write them `serial`, or they change their
+  meaning. Up to 15 rows of the serving goldens spell a state's storage as a bare `STAGE`. PR 14 item 2.
+- A bare `STAGE` pin still names one site by its value: `d1/reg` and `serial` can only be a state's. PR 12.
+- `OutputSpec.seed`, `TileOp.states` and `carries` stay, in the launched kernel alone. Each reader computes that kernel
+  again, behind a memo. PR 12's one walk gives it once.
+- No cooperative reduce inside the loop of steps (PR 13 item 6). The solve at 32 rows has no shared-memory row: a block
+  holds one cell and the step reads the whole row. PR 13 item 2.
+- Launched once a step, a state that an output also stores every step is stored twice a step. PR 13.
 
 ## PR 12: one reading of a kernel's decisions
 
@@ -793,6 +871,11 @@ cut, the codec, the restamp, the pick, the features and the CPU backend.
 - **A site with one legal value spells no key.**
 - **A state's storage is addressed by content,** like its seam, one key per buffer. This stage waits for PR 11.
 - **A pin that names no seam of a kernel says nothing about it.** A bare `PLACE=cut` goes; it means two things today.
+- **The CPU backend's cut rounds read the same walk** (D12, from PR 10).
+- **One spread of a cell's loops over a block** (D7, from PR 10). It changes the schedule space or rewrites every
+  single-cell kernel, so its kernels run on PR 13's card before it is merged.
+- **One answer to "is this row the schedule of that stored row"** (E11's second half, from PR 10), for a record's
+  write-back and the candidate build.
 
 Gone: `kept_seams`, `_keeps`, `owned_by_a_block`, `steps_apart` as an arm of its own, the process-wide list of composed
 routes, `map.<n>/scan`.
@@ -809,6 +892,8 @@ Done when: a test holds each reader to the one walk, and no kernel of the corpus
 4. **`keep` for a value read in groups** (the FP4 group scale), which falls out of 9.1's split or is fixed there.
 5. **A trial record on one card, before PR 14 rents any.** #1539 found that the dense NVFP4 programs of 16 tokens could
    not be recorded: the prior's pick hung. The whole family waits on them, on every card.
+6. **A cooperative reduce inside the loop of steps.** PR 11 schedules a state in shared memory on the whole kernel, which
+   offers no cooperative reduce inside its loop of steps today; its PR body has the cost on the card.
 
 **Not in this plan:** FlashInfer's blocked inverse (another algorithm than the traced one, which no compiler chooses),
 warp groups with different roles in one kernel, and register storage at depth. Each is a project of its own.
@@ -819,7 +904,13 @@ correct on the RTX 5090. Its time goes beside today's 0.30 s and beside FlashInf
 ## PR 14: everything put off
 
 1. Move the versions still to move: the featurizer, the dataset, the plan format.
+   The featurizer gains a feature for a state launched once a step (`serial`), which it cannot tell from direct today
+   (from PR 11), and stops reading a bare `STAGE` as a lone state's storage once the rows are respelled.
+   Before the refit, write "a row with no sizes counts at every size" once (E12's second half, from PR 10): it changes
+   the training set by a few kernels.
 2. Restamp every golden and candidate file from main's. Take the test functions of PR 8 off the list.
+   Before the restamp, respell the rows PR 11 names: a state's empty `STAGE` value that meant a launch a step becomes
+   `serial` (44 rows), and a bare `STAGE` on a recurrence kernel takes the state's key (up to 15 rows).
 3. **Record first, then tune.** Each card replays its golden with the schedules the restamp kept. The old times are in
    git at `d4bbb796d`; an agent reads them beside the new ones when it decides what to tune. Both arms of every
    recurrence are recorded, and the kept arms, or the refit sees none.
@@ -839,6 +930,11 @@ of expected failures is empty.
   other kernels (#1548). Trace them again.
 - `recipes/Qwen3.8-27B-EXL3/golden/v100_sm70.json` was deleted; its recipe's flow records it.
 - The RTX 4080 golden (9 rows) has no card to rent. It is deleted unless the user has one.
+- PR 10's restamp was held to main's on a third of the stored programs (1,238), each restamped alone. They agree but
+  for what PR 10 means to change: the rows that are one measurement twice (two in the RTX 4090 golden, one in the RTX
+  5090's), and the kernels with an integer sum, which are re-keyed. One of those is dropped where main rewrites it
+  (`recipes/Qwen3.6-35B-A3B-FP8/golden/rtx5090_sm120.json`, program 81: no fresh kernel writes its outputs). Read why
+  before that file is restamped.
 
 ## Hardware
 
@@ -895,14 +991,15 @@ least certain are 9.1 and item 1 of PR 13.
 
 ## Where the notes are
 
-On the user's local RTX 5090 box, in
-`~/.config/Claude/side-session-notes/local_815fa991-ac41-45d7-b755-9088fd1b075e/`:
+On the user's Mac, in the orchestrating session's notes folder
+(`~/Library/Application Support/Claude/side-session-notes/local_111d48fe-2cc6-476a-b7dc-707e267609b5/`), which every
+session it starts can read:
 - `pr6b-inventory/`: six reports, 180 rows, with `SUMMARY.md`. The letters and numbers above name its rows. A row is a
-  reader's claim until it is checked.
-- `cells-read/` (the count of cells a subroutine stands over), `pr5b-host/`, `pr6-host/` and `pr6c-host/` (the form
-  gates as scripts), `pr6d-flashinfer-form-handover.md` (golden program 7's pins and numbers).
+  reader's claim until it is checked. The copies on the RTX 5090 box and on the CPU host are gone.
+- `pr9b-handover.md`, `pr10-pr-body.md` and `pr10-ptx-compare/` (the PTX of every corpus case before and after PR 10).
 
-They are copied to the CPU host at the start.
+The older notes (`cells-read/`, the form gates as scripts, golden program 7's pins and numbers) were on the RTX 5090 box
+and are not kept; the form gates are tests now.
 
 On the user's Mac, in `~/Projects/emmy-worktrees/form-lab/`: the form search. `PROPOSALS.md` has its 91 entries, the
 table of the rules and the summary; `VERDICTS.md` says which commits were accepted; `cx*.py` are the tests with random

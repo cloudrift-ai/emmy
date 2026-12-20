@@ -488,9 +488,9 @@ def test_negative_gather(shape, index_shape, axis, run_graph):
 
 
 def test_an_integer_running_sum_keeps_its_prefix_through_a_consumer(run_graph):
-    """``cumsum(x) - 1`` on int64: the store rounds the f32 accumulator into the integer buffer through a
-    copy, which still observes the running state — the scan stays a kernel of its own (no consumer
-    fuses it into a total) and the tile lift carries the copy as the store's observation."""
+    """``cumsum(x) - 1`` on int64: the store reads the running state through a copy, which still observes
+    it — the scan stays a kernel of its own (no consumer fuses it into a total) and the tile lift carries the
+    copy as the store's observation."""
     x = np.array([0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 0], dtype=np.int64)
     g = Graph()
     g.add_node(InputOp(), [], Tensor("x", (11,), "i64"), node_id="x")
@@ -499,4 +499,18 @@ def test_an_integer_running_sum_keeps_its_prefix_through_a_consumer(run_graph):
     g.add_node(ElementwiseOp("subtract"), ["c", "one"], Tensor("y", (11,), "i64"), node_id="y")
     g.inputs, g.outputs = ["x"], ["y"]
     expected = (torch.cumsum(torch.from_numpy(x), 0) - 1).numpy()
+    np.testing.assert_array_equal(_run(run_graph, g, {"x": x}).reshape(expected.shape), expected)
+
+
+@pytest.mark.parametrize("run_graph", ["numpy", "cpu", "cuda"], indirect=True)
+@pytest.mark.parametrize("scan", [True, False], ids=["running_sum", "sum"])
+def test_an_integer_sum_is_exact_past_what_a_float_holds(run_graph, scan):
+    """An integer sum folds at its own type: ``2**24 + 1`` has no f32, so a fold in f32 comes back another integer.
+    The loop runner holds every buffer as a float, so it is not asked."""
+    x = np.array([[2**24, 1, 1, 1], [2**30, 3, 5, 7]], dtype=np.int64)
+    expected = np.cumsum(x, 1) if scan else x.sum(1, keepdims=True)
+    g = Graph()
+    g.add_node(InputOp(), [], Tensor("x", x.shape, "i64"), node_id="x")
+    g.add_node(ScanOp("sum", 1) if scan else ReduceOp("sum", 1), ["x"], Tensor("y", expected.shape, "i64"), node_id="y")
+    g.inputs, g.outputs = ["x"], ["y"]
     np.testing.assert_array_equal(_run(run_graph, g, {"x": x}).reshape(expected.shape), expected)

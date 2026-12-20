@@ -667,7 +667,7 @@ def test_a_static_fp8_activation_read_from_two_kernels_reaches_both_products_as_
 
     tiled = Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(program())
     (last,) = (node for node in tiled.nodes.values() if isinstance(node.op, TileOp))
-    assert last.op.carries, "one kernel: the running sum's steps, a row of each product a step"
+    assert last.op.own_buffers, "one kernel: the running sum's steps, a row of each product a step"
     # Cut at the codes and at each product, the codes cross as bytes and each product is a kernel of its own, over
     # all its rows.
     seams = cuttable_seams(last.op)

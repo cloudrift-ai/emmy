@@ -1149,12 +1149,12 @@ impl Expression {
             return Some(range);
         }
         let (operand, by, name) = simplified.remainder_across_blocks(ctx)?;
-        let one_block = |part: &SimplifyCtx| {
+        let within_a_block = |part: &SimplifyCtx| {
             operand
                 .range(part)
                 .is_some_and(|held| divisor_blocks(held, by) == 1)
         };
-        simplified.hull_of_cases(ctx, &one_block, name)
+        simplified.hull_of_cases(ctx, &within_a_block, name)
     }
 
     /// The hull of the exact ranges over the parts of the range of `name`: the range in halves until the ranges
@@ -1246,11 +1246,11 @@ impl Expression {
                 right.int_literal().is_some_and(|by| by > 0) && left.monotone(name, up, ctx)
             }
             Operation::Remainder => {
-                let one_block = right.int_literal().filter(|by| *by > 0).is_some_and(|by| {
+                let within_a_block = right.int_literal().filter(|by| *by > 0).is_some_and(|by| {
                     left.range(ctx)
                         .is_some_and(|held| divisor_blocks(held, by as i128) == 1)
                 });
-                one_block && left.monotone(name, up, ctx)
+                within_a_block && left.monotone(name, up, ctx)
             }
             _ => false,
         }

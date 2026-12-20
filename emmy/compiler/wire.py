@@ -353,16 +353,17 @@ def intern(pool: list[dict], graph) -> int:
 
 def kernel_tile(op):
     """The kernel ``op`` realizes: the tile its schedule fork was offered — the nearest unscheduled ``TileOp`` on
-    its rewrite chain, ``op`` itself when it is one — else the first tile on the chain (a tile built scheduled, with
-    no fork behind it), or ``None`` for a kernel no tile stands behind. A schedule that realizes the kernel through
-    another term (a carried state's serial form) does not change which tile that is. Every fact about a kernel is
+    its rewrite chain, ``op`` itself when it is one, with no serial axis — else the first tile on the chain (a tile
+    built scheduled, with no fork behind it), or ``None`` for a kernel no tile stands behind. A schedule that realizes
+    the kernel through another term (the kernel launched once a step, over a serial axis) does not change which tile
+    that is. Every fact about a kernel is
     computed off this one tile: its exact identity (:func:`kernel_identity`), its ``S_*`` stamps, the definition a
     ``kernel`` row stores. Every kernel the tuner and ``run --bench`` measure has one, the kernel-cache replay
     included (a cached kernel's chain starts at the tile it was fetched for)."""
     from emmy.compiler.ir.tile import TileOp  # noqa: PLC0415
 
     tiles = [ancestor for ancestor in op.source_chain() if isinstance(ancestor, TileOp)]
-    return next((tile for tile in tiles if tile.schedule is None), tiles[0] if tiles else None)
+    return next((tile for tile in tiles if tile.schedule is None and not tile.place.serial), tiles[0] if tiles else None)
 
 
 def kernel_identity(op) -> str | None:

@@ -270,7 +270,7 @@ def _placement_forks(root: Node, tile: TileOp, ctx=None, db=None):
     options.extend(_composed_forks(root, tile, seams, keeps, ctx, db, mint))
     # A kernel that runs its recurrences itself offers the cut of all its steps as one arm: the pick where none of
     # its arms is measured (``greedy.recurrence_unmeasured``).
-    steps = steps_apart(tile) if tile.own_buffers and not tile.carries else ()
+    steps = steps_apart(tile) if tile.own_buffers else ()
     knobs = {seam.spelling: "cut" for seam in steps}
     if steps and not any(option.knobs == knobs for option in options):
         options.append(_cut_arm(root, lambda: mint(steps), steps))
@@ -283,7 +283,7 @@ def rewrite(match: Match, root: Node, ctx=None, db=None):
     if not takes_kernel_set_decision(tile):
         raise RuleSkipped("TileOp already scheduled")
     choices = None if tile.placement_decided else _placement_forks(root, tile, ctx, db)
-    if choices is None and not tile.carries:
+    if choices is None:
         choices = layout_forks(match, root)
     if choices is None:
         choices = split_forks(match, root)

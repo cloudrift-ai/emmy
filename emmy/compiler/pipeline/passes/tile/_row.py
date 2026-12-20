@@ -24,15 +24,25 @@ from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.expression import BinaryExpression, Expression, Literal, Var, affine_form
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.pure import Fold
+from emmy.compiler.ir.schedule.choices import Stage, Tile, Work
+from emmy.compiler.ir.schedule.classic.schedule import classic_state_keys
 from emmy.compiler.ir.sigma import Sigma
 from emmy.compiler.ir.stmt import Body, Load, Loop, Statement, Write
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.tile.ops import UnbindableProjection, output_regions
 from emmy.compiler.ir.tile.path import sites
 from emmy.compiler.pipeline.passes.tile._free_axes import canonical_free_axes
-from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op
+from emmy.compiler.pipeline.passes.tile._fromloop import (
+    in_two_slots,
+    lift_loop_op,
+    own_ports,
+    own_shared_shapes,
+    ported,
+    shared_state_bytes,
+)
 from emmy.compiler.pipeline.passes.tile._twist import rewrite_twisted
 from emmy.compiler.structural import form
+from emmy.compiler.wire import formed_from
 
 ROW_AXIS = "_row"
 
@@ -123,19 +133,23 @@ def io_shapes(op) -> dict:
     return {name: tensor.shape for name, tensor in {**op.inputs, **op.outputs}.items()}
 
 
-def lift_kernel(loop: LoopOp, *, shapes: Mapping | None = None) -> TileOp:
+def lift_kernel(loop: LoopOp, *, shapes: Mapping | None = None, launched: bool = False) -> TileOp | None:
     """One kernel formed from its program, a fused region and a piece alike: its free coordinates canonical over the
     buffer ``shapes`` (``loop``'s own io by default), the complete nest as one Fold tree, then, for a contraction
     that owns no free axis, its size-one row bound back so a tier has a row to tile. Every question reads ``shapes``,
     so a bare nest a cut is forming binds the row its stored definition binds when the lift takes it back: the piece
-    and its stored definition are one kernel with one identity."""
-    shapes = io_shapes(loop) if shapes is None else shapes
+    and its stored definition are one kernel with one identity. ``launched`` forms it as one step of its states
+    instead (``_fromloop.peeled_steps``), ``None`` where it is none: a realization of the kernel, never a kernel.
+    The kernel keeps ``loop`` as the program it was formed from (``wire.formed_from``)."""
+    given, shapes = loop, io_shapes(loop) if shapes is None else shapes
     # The lift forms a fold from a reduce loop, and which reductions share a loop is settled by the normal form of
     # the kernel with its subroutines written out: each is computed where it is read.
     loop = loop.written_out()
     if (body := canonical_free_axes(loop.body, shapes)) is not None:
         loop = replace(loop, body=body)
-    tile = lift_loop_op(loop)
+    tile = lift_loop_op(loop, launched=launched)
+    if tile is None:
+        return None
     # A contraction that owns no free axis has no row for any tier to tile. Its row is a size-one
     # output dimension Loop-IR normalization inlined; bound back, the term keeps every per-cell
     # choice it had and gains the fragment ones beside them.
@@ -143,10 +157,113 @@ def lift_kernel(loop: LoopOp, *, shapes: Mapping | None = None) -> TileOp:
     # term never reads it (a q norm's contraction beside a k norm's that reads flat workspaces) has no loop of the
     # term binding it, and the term's lowering refuses that store.
     for position in row_candidates(loop, tile, shapes):
-        bound = lift_loop_op(loop, body=row_bound_body(loop, position, ROW_AXIS, shapes))
-        if binds_the_row(bound, ROW_AXIS) and (stores := _stores(bound)) is not None and stores == _stores(tile):
-            return bound
-    return _store_ordered(tile)
+        bound = lift_loop_op(loop, body=row_bound_body(loop, position, ROW_AXIS, shapes), launched=launched)
+        if bound is not None and binds_the_row(bound, ROW_AXIS) and (stores := _stores(bound)) is not None and stores == _stores(tile):
+            return replace(bound, loop=given)
+    return replace(_store_ordered(tile), loop=given)
+
+
+def schedule_terms(tile: TileOp, ctx, prefix: str) -> tuple[tuple[TileOp, tuple[Stage, ...], tuple[Tile, ...]], ...]:
+    """The terms the classic schedule offers ``tile`` on, each with the storage its states may take and, in
+    registers, the fragment geometries (``ClassicProblem.state_stages``, ``state_tiles``). The first is the kernel as
+    it is, each buffer of its own its node's port (``_fromloop.own_ports``, named under ``prefix`` where ``tile`` is
+    bound to no node), its steps run in one launch: direct keeps each buffer in global memory, ``d1/smem`` in each
+    block's shared memory. Where its steps are an outermost loop every launch can read a step back, the second is the
+    kernel launched once a step (:func:`launched`): ``serial`` keeps each state in global memory, read one launch
+    back, and ``d1/reg`` in register fragments, which the lowering reads off the term of one step."""
+    lifted = ported(tile, own_ports(tile, prefix))
+    shared = (Stage(transport="smem"),) if tile.own_buffers and _shared_state_fits(lifted, ctx) else ()
+    terms = ((lifted, (Stage.direct(), *shared), ()),)
+    if (once := launched(tile, prefix)) is None:
+        return terms
+    tiles = _resident_tiles(once, ctx)
+    return (*terms, (once, (Stage(transport="serial"), *((Stage(transport="reg"),) if tiles else ())), tiles))
+
+
+def _shared_state_fits(tile: TileOp, ctx) -> bool:
+    """Whether shared memory can keep every buffer of ``tile``'s own, beside nothing else: at the cells one block
+    holds (:func:`own_shared_shapes`), a state in two slots where it needs no more (:func:`in_two_slots`). What only
+    the lowered kernel shows is the kernel lowering's to decline."""
+    shapes = own_shared_shapes(in_two_slots(tile))
+    if shapes is None:
+        return False
+    return sum(shared_state_bytes(shape, tile.outputs[name].dtype) for name, shape in shapes.items()) <= ctx.max_dynamic_smem
+
+
+def _resident_tiles(tile: TileOp, ctx) -> tuple[Tile, ...]:
+    """The fragment geometries registers may hold ``tile``'s state in on this card: per atom whose operands the
+    state's accumulator fragments can be (a 16-bit one, or a TF32 one, which reads the f32 state as it is), the
+    geometry the state's columns give. Offered on the state's shape alone
+    (:attr:`TileOp.resident_state`); a step the fragments cannot evaluate declines the row where it is lowered."""
+    from emmy.compiler.dtype import BF16, F16, F32  # noqa: PLC0415
+    from emmy.compiler.ir.atom import ATOM_REGISTRY, atoms_for  # noqa: PLC0415
+
+    if tile.resident_state is None:
+        return ()
+    columns = tile.axis_of(tile.resident_state.col).extent.as_static()
+    names = dict.fromkeys(name for dtype in (F16, BF16, F32) for acc in (F32, dtype) for name in atoms_for(dtype, acc=acc, ctx=ctx))
+    return tuple(
+        Tile.parse(f"{atom.name}/f1x{columns // atom.atom_n}/k{period}", Work.parse("w1x1"))
+        for atom in (ATOM_REGISTRY[name] for name in names)
+        if atom.resident_operands and columns % atom.atom_n == 0
+        for period in (2, 4, 8)
+    )
+
+
+def pinned_terms(terms: tuple, row: Mapping[str, str]) -> tuple:
+    """The terms of ``terms`` (:func:`schedule_terms`) a ``row`` of knobs can schedule: those whose states may take
+    the storage the row names for them, at their key or bare where no operand takes the value (``d1/reg``,
+    ``serial``); every term where the row names none."""
+
+    def takes(term: TileOp, stages: tuple) -> bool:
+        named = [row[key] for key in classic_state_keys(term) if key in row]
+        if not named and row.get("STAGE") in ("d1/reg", "serial"):
+            named = [row["STAGE"]]
+        return all(storage in {stage.spell() for stage in stages} for storage in named)
+
+    return tuple(term for term in terms if takes(*term[:2])) or terms
+
+
+def launched(tile: TileOp, prefix: str) -> TileOp | None:
+    """``tile``, a kernel that runs the steps of its states itself, as one launch a step: the kernel it is formed from
+    lifted as one step (:func:`lift_kernel`), each state the port the node keeps it in (``_fromloop.ported``, the
+    ports named under ``prefix`` where ``tile`` is bound to no node). ``None`` where the steps are no outermost loop
+    of the kernel that every launch can read a step back. A realization of ``tile`` the classic schedule offers, its
+    source ``tile``: computed where it is read, never a kernel of its own (``wire.kernel_tile``)."""
+    carrying = one_step(tile)
+    return None if carrying is None else ported(carrying, own_ports(tile, prefix))
+
+
+def one_step(tile: TileOp) -> TileOp | None:
+    """``tile`` lifted as one step of its states, ``None`` where it is none (:func:`launched`). Its exp family is
+    rewritten (``_twist``) as every kernel's is before its schedule (``020_twisted``)."""
+    if tile.op is None or not tile.own_buffers or (loop := formed_from(tile)) is None:
+        return None
+    found = _LAUNCHED.get(id(tile))
+    if found is None or found[0] is not tile:
+        carrying = lift_kernel(loop, shapes=io_shapes(tile), launched=True)
+        if carrying is not None:
+            carrying = replace(
+                carrying,
+                op=rewrite_twisted(carrying.op, carrying.axes),
+                source=tile,
+                loop=tile.loop,
+                inputs=tile.inputs,
+                outputs=tile.outputs,
+                knobs=tile.knobs,
+                split_consumed=tile.split_consumed,
+                placement_decided=tile.placement_decided,
+                layout_decided=tile.layout_decided,
+            )
+        if len(_LAUNCHED) > 512:
+            _LAUNCHED.clear()
+        found = _LAUNCHED[id(tile)] = (tile, carrying)
+    return found[1]
+
+
+#: Each kernel's launched lift by the kernel's ``id``, beside the kernel that keeps the ``id`` its own: a kernel is
+#: no key (``Op`` holds no hash), and the schedule, the split and the readers of its sites each ask for it.
+_LAUNCHED: dict[int, tuple[TileOp, TileOp | None]] = {}
 
 
 def _stores(tile: TileOp) -> set[str] | None:

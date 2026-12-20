@@ -6,7 +6,7 @@ use std::sync::Arc;
 use super::INDENT;
 use crate::axis::spell_stmt_name;
 use crate::axis::{Axis, spell_axis, spell_ranged_axis, spell_window};
-use crate::body::{Body, Subroutine};
+use crate::body::{Body, Seed, Subroutine};
 use crate::dtype::DType;
 use crate::expr::Expression;
 use crate::field::spell_number;
@@ -284,10 +284,14 @@ fn definition(sub: &Subroutine, out: &mut Vec<String>) -> Result<()> {
         .collect::<Result<Vec<_>>>()?
         .join(", ");
     let seed = match &sub.seed {
-        Some(seed) => format!(
+        Some(Seed::Value(seed)) => format!(
             " seed {}[{}]",
             spell_stmt_name(&seed.name)?,
             names(&seed.buffers)?
+        ),
+        Some(Seed::Number(number)) => format!(
+            " seed {}",
+            Expression::literal(number.value, number.dtype).try_text()?
         ),
         None => String::new(),
     };

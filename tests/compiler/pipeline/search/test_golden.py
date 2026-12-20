@@ -74,41 +74,6 @@ def test_a_cut_piece_is_the_kernel_its_stored_definition_lifts_to() -> None:
         assert piece.exact_identity == KernelDef(loop_ir=piece.loop_ir, formed=piece.formed).exact_identity, piece.name
 
 
-_STORED_RECURRENCE = """
-import torch, torch.nn as nn
-class Decay(nn.Module):
-    # a state every step reads, beside every input the state is made of, and every step reads the last state too, all
-    # of it in one sum: no batch is the kernel's to run on its grid, so the lift stores the state in a kernel of its own
-    def forward(self, g, u, q):
-        s = torch.zeros_like(u[0]); outs = []
-        for t in range(8):
-            s = s * g[t] + u[t]
-            outs.append((s * q[t] + g[t] * u[t]).sum(-1))
-        return torch.stack(outs) + s.sum()
-m = Decay()
-m(torch.rand(8, 16, 32), torch.randn(8, 16, 32), torch.randn(8, 16, 32))
-"""
-
-
-def test_a_kernel_that_reads_a_stored_recurrence_has_no_reference_twin() -> None:
-    """The lift stores a recurrence in a kernel of its own where the kernel that holds it has no grid
-    (``_subroutine.one_block``), so the kernel that reads it has the stored recurrence as a boundary input. Traced ops
-    that compute the recurrence themselves are no exact twin of it, also where they read nothing else the kernel does
-    not: a bench that took them for one fed the kernel random state beside them and failed every kernel set, right or
-    wrong (a whole-layer Gated DeltaNet root comes with all of its ops; here the reader is given them)."""
-    from emmy.commands.trace import graph_from_code
-    from emmy.compiler.ir.base import InputOp
-    from tests.compiler.helpers import inventory_document
-
-    graph, _, _ = graph_from_code(_STORED_RECURRENCE)
-    document = inventory_document(graph)
-    program = document.program(0)
-    traced = {buffer for node in program.nodes.values() for buffer in node.buffer_names()}
-    (reader,) = (kernel for kernel in document.targets() if set(kernel.loop_ir["inputs"]) - traced)
-    whole = replace(reader, origins=tuple(node_id for node_id, node in program.nodes.items() if not isinstance(node.op, InputOp)))
-    assert document.reference_program(whole) is None
-
-
 def test_restamp_respells_a_rows_site_keys() -> None:
     """A row's scoped schedule keys address sites by operand position. A node the lift forms before
     the site moves the address: the key is re-spelled to the one offered key of its kind one segment away (the GDN
@@ -146,9 +111,10 @@ def test_restamp_respells_a_rows_site_keys() -> None:
 
 
 def test_restamp_keys_a_carried_kernels_rows_against_its_serial_form() -> None:
-    """A kernel that carries a state is scheduled as its serial form (one launch per step), and its rows' scoped keys
-    address that form's sites; a restamp offers the row those keys, not the lifted tile's (whose ``scan`` the serial
-    form has already peeled), so the row keeps every key and its measurement."""
+    """A row that keeps a kernel's state in registers schedules the kernel launched once a step (``_row.launched``),
+    and its scoped keys address that term's sites: the state's fragment geometry (``TILE@map.1/scan``) is a key of
+    that term alone. A restamp offers the row the keys of the term the row names (``_row.pinned_terms``), not the
+    lifted kernel's, so the row keeps every key and its measurement."""
     from dataclasses import replace
 
     from emmy.compiler.graph import Graph
@@ -162,12 +128,12 @@ def test_restamp_keys_a_carried_kernels_rows_against_its_serial_form() -> None:
 
     document = GoldenFile.load(Path(__file__).resolve().parents[4] / "emmy/compiler/pipeline/search/golden/records/rtx5090_sm120.json")
     keyed = {
-        kernel.ref: [row for row in document.rows if row.kernel == kernel.ref and any("@" in key for key in row.knobs)]
+        kernel.ref: [row for row in document.rows if row.kernel == kernel.ref and row.knobs.get("STAGE@map.1/scan") == "d1/reg"]
         for kernel in document.kernels
     }
     kernel = next(kernel for kernel in document.kernels if keyed[kernel.ref] and carries(kernel))
     rows = keyed[kernel.ref]
-    assert all(any(key.startswith("REDUCE@") for key in row.knobs) for row in rows)
+    assert all(row.knobs.get("TILE@map.1/scan") for row in rows)
     # Of its program alone: a whole-file restamp would lower every program the cut-down file holds no kernel of.
     fresh, report = restamp(replace(document, kernels=[kernel], routing=[], rows=rows), traced=kernel.traced)
     assert not report.dropped_keys and not report.respelled_rows, report.lines()
@@ -203,17 +169,27 @@ def test_restamp_stores_a_kernel_no_program_reaches_as_it_reads() -> None:
 def test_restamp_keeps_of_one_keys_rows_the_one_an_import_keeps() -> None:
     """Rows on one measurement key — kernel, regime, sizes, schedule — are measurements of one kernel, whether or not
     the restamp spelled them anew: the measured row written last stands, as a DB import leaves it, a proposal never
-    over a measurement, and each other row leaves, named."""
+    over a measurement, and each other row leaves, named. A regime is what the pins spell, so pins that only write out
+    a default are the regime of the pins that omit it."""
     from emmy.compiler.pipeline.search.golden import Measurements, Row
     from emmy.compiler.pipeline.search.golden.restamp import Report, _standing
+    from emmy.compiler.pipeline.search.space import precision_pins
 
-    def row(name: str, us: float | None = None, kernel: int = 0, knobs: dict | None = None) -> Row:
-        return Row(name=name, kernel=kernel, knobs=knobs or {"WORK": "w4x1"}, measurements=None if us is None else Measurements(emmy_us=us))
+    def row(name: str, us: float | None = None, kernel: int = 0, knobs: dict | None = None, pins: dict | None = None) -> Row:
+        measurements = None if us is None else Measurements(emmy_us=us)
+        return Row(name=name, kernel=kernel, knobs=knobs or {"WORK": "w4x1"}, pins=pins or {}, measurements=measurements)
 
-    rows = [row("first", 2.0), row("second", 3.0), row("proposal"), row("other kernel", 1.0, kernel=1), row("w2", knobs={"WORK": "w2x1"})]
+    rows = [
+        row("first", 2.0),
+        row("second", 3.0, pins=precision_pins({"FAST_MATH": False})),
+        row("proposal"),
+        row("other kernel", 1.0, kernel=1),
+        row("w2", knobs={"WORK": "w2x1"}),
+        row("fast", 4.0, pins={"FAST_MATH": True}),
+    ]
     report = Report(sources=list(range(len(rows))))
     kept, sources = _standing(rows, report)
-    assert [row.name for row in kept] == ["second", "other kernel", "w2"] and sources == [1, 3, 4]
+    assert [row.name for row in kept] == ["second", "other kernel", "w2", "fast"] and sources == [1, 3, 4, 5]
     assert report.dropped_rows == ["first: the schedule of second", "proposal: the schedule of second"]
 
 
@@ -398,35 +374,6 @@ def test_restamp_drops_what_the_fresh_lowering_no_longer_writes(tmp_path) -> Non
     again, report2 = restamp(fresh)
     assert again == fresh and not report2.changed, "a restamped file is current"
     fresh.dump(tmp_path / "golden.json", repository=True)
-
-
-def test_restamp_keeps_a_target_the_fresh_lowering_stores_under_another_name() -> None:
-    """The lift names the buffer a recurrence is stored in after the recurrence, so a change to how a recurrence is
-    written renames the buffer of a kernel that is still the same kernel. A stored target no fresh kernel writes the
-    outputs of stands for the fresh kernel of its own identity: the file is current, and the target keeps its rows."""
-    import json
-
-    from emmy.commands.trace import graph_from_code
-    from tests.compiler.helpers import inventory_document
-
-    graph, _, _ = graph_from_code(_STORED_RECURRENCE)
-    document = inventory_document(graph)
-    traced = {buffer for node in document.program(0).nodes.values() for buffer in node.buffer_names()}
-    stored = {name for kernel in document.targets() for name in kernel.loop_ir["outputs"]} - traced
-    assert stored, "the lift stores the state in a kernel of its own"
-
-    def spelled(kernel):
-        wire = json.dumps(kernel.loop_ir)
-        for name in sorted(stored, key=len, reverse=True):
-            wire = wire.replace(name, f"{name}_before")
-        return replace(kernel, loop_ir=json.loads(wire))
-
-    stale = replace(document, kernels=[spelled(kernel) for kernel in document.kernels])
-    assert {row.kernel for row in stale.rows} == {kernel.ref for kernel in stale.kernels}
-    assert [kernel.exact_identity for kernel in stale.kernels] == [kernel.exact_identity for kernel in document.kernels]
-
-    fresh, report = restamp(stale, traced=0)
-    assert fresh == stale and not report.changed, "\n".join(report.lines())
 
 
 _TWO_OUTPUTS = """

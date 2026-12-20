@@ -958,6 +958,15 @@ pub fn assigned_dtype(value: &Bound<'_, PyAny>, dtype_of: &Bound<'_, PyAny>) -> 
     Ok(dtype.text().to_string())
 }
 
+/// The dtype a fold of values of `value` holds, `selecting` whether its combine picks one of them
+/// (`emmy_ir::types::folded`).
+#[pyfunction]
+pub fn folded_dtype(selecting: bool, value: &str) -> PyResult<String> {
+    Ok(emmy_ir::types::folded(selecting, value.parse().py()?)
+        .text()
+        .to_string())
+}
+
 /// The placeholder variable for output coordinate axis `d`.
 #[pyfunction]
 pub fn placeholder(py: Python<'_>, d: usize) -> PyResult<Py<PyAny>> {
@@ -1074,6 +1083,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(placeholder, m)?)?;
     m.add_function(wrap_pyfunction!(promoted_dtype, m)?)?;
     m.add_function(wrap_pyfunction!(assigned_dtype, m)?)?;
+    m.add_function(wrap_pyfunction!(folded_dtype, m)?)?;
     m.add("PLACEHOLDER_PREFIX", emmy_ir::expr::PLACEHOLDER_PREFIX)?;
     Ok(())
 }

@@ -10,7 +10,6 @@ steps of the normal form at construction and keeps its order and names):
 
 - ``001_harvest_lowered`` — first: put each materialized single-kernel lowering in the session kernel cache, before
   any rewrite touches it. It never rewrites.
-- ``036_keep_last_store`` — store what every launch of an ordered kernel stores over once, behind the last launch.
 - ``040_split_invariant_divides`` — divide by a divisor that varies with fewer axes than its numerator once, as a
   reciprocal, where ``FAST_DIV`` permits the rounding change.
 - ``045_merge_select_loads`` — compute a coordinate select's two isomorphic branches once, each

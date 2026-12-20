@@ -11,14 +11,14 @@ rule; this pass only introduces the LoopOp wrapper.
 
 from __future__ import annotations
 
-from emmy.compiler.graph import Graph, Node, Tensor
-from emmy.compiler.ir.base import InputOp
+from emmy.compiler.graph import Graph, Node
 from emmy.compiler.ir.elementwise import ElementwiseImpl
 from emmy.compiler.ir.expression import Expression, Literal, Var, apply
-from emmy.compiler.ir.loop import Assign, Axis, Load, Loop, LoopOp, Statement, Write
+from emmy.compiler.ir.loop import Assign, Axis, Load, Statement, Write
 from emmy.compiler.ir.stmt import Body, dtype_promote
 from emmy.compiler.ir.tensor.ir import BitcastOp, ElementwiseOp
 from emmy.compiler.pipeline import Match, Pattern
+from emmy.compiler.pipeline.passes.loop.lowering._kernel import axes_of, lowered
 
 PATTERN = [Pattern("root", (ElementwiseOp, BitcastOp))]
 
@@ -32,14 +32,12 @@ def rewrite(match: Match, root: Node) -> Graph | None:
             raise ValueError(f"BitcastOp requires equal element widths, got {None if inp is None else inp.dtype} and {root.output.dtype}")
     # Symbolic dims on FREE axes are fine — they pass through as ``Axis(extent=Dim("name"))``
     # and ``LoopOp.forward`` / launch geometry resolve them from input array shapes at run time.
-    axes = tuple(Axis(name=f"a{i}", extent=d) for i, d in enumerate(out_shape))
+    axes = axes_of(out_shape)
 
     load_stmts: list[Statement] = []
     load_names: list[str] = []
     for i, inp_id in enumerate(root.inputs):
-        inp_t = graph.buffer(inp_id)
-        inp_shape = tuple(inp_t.shape) if inp_t is not None else ()
-        idx = _identity_index(inp_shape, axes)
+        idx = _identity_index(tuple(graph.buffer(inp_id).shape), axes)
         name = f"in{i}"
         load_names.append(name)
         load_stmts.append(Load(names=(name,), input=inp_id, index=idx))
@@ -55,7 +53,7 @@ def rewrite(match: Match, root: Node) -> Graph | None:
     # itself, not merely the eventual store type. Stamp the scalar assignment so
     # fusion cannot erase a widening cast (for example u32 -> u64 before a
     # packed shift).
-    input_dtypes = [graph.buffer(nid).dtype.name for nid in root.inputs if graph.buffer(nid) is not None]
+    input_dtypes = [graph.buffer(nid).dtype.name for nid in root.inputs]
     promoted = dtype_promote(op.name, input_dtypes) if isinstance(root.op, ElementwiseOp) else None
     assign_dtype = root.output.dtype if op.name == "bitcast" or root.output.dtype.name != promoted else None
     inner: Body = (
@@ -63,29 +61,7 @@ def rewrite(match: Match, root: Node) -> Graph | None:
         Assign("v", apply(op, *load_names), dtype=assign_dtype),
         Write(output=f"loop_{root.id}", index=write_index, values=("v",)),
     )
-    # Nest the body in free-axis Loops (outer axis wraps the innermost).
-    body: Body = inner
-    for a in reversed(axes):
-        body = (Loop(axis=a, body=body),)
-    kernel = LoopOp(body=body)
-
-    frag = Graph()
-    for inp_id in root.inputs:
-        if inp_id in frag.nodes:
-            continue
-        ext_t = graph.buffer(inp_id)
-        shape = ext_t.shape if ext_t is not None else ()
-        dtype = ext_t.dtype if ext_t is not None else "f32"
-        frag.add_node(InputOp(), [], Tensor(inp_id, shape, dtype), node_id=inp_id)
-
-    out_id = frag.add_node(
-        kernel,
-        list(kernel.inputs),
-        Tensor(root.output.name, root.output.shape, root.output.dtype),
-        node_id=f"loop_{root.id}",
-    )
-    frag.outputs = [out_id]
-    return frag
+    return lowered(graph, root, axes, inner)
 
 
 def _identity_index(src_shape: tuple, axes: tuple[Axis, ...]) -> tuple[Expression, ...]:

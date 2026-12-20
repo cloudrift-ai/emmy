@@ -125,7 +125,7 @@ impl Drop for Hashed {
 closed_set! {
     /// The tags digest material carries. A tag's text is identity material.
     pub enum Tag ("digest tag") {
-        Block = "block", Stmt = "stmt", Fixed = "fixed", Pick = "pick", Open = "open",
+        Block = "block", Stmt = "stmt", Fixed = "fixed", Open = "open",
         Expr = "expr", Coordinate = "c", Operand = "v", Free = "free", State = "state", Buffer = "buffer",
         Bound = "bound", Parameter = "parameter",
         Load = "load", Assign = "assign", Affine = "affine", Init = "init", Reduce = "reduce",

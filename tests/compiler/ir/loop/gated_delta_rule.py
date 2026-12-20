@@ -6,11 +6,12 @@ computation, operation for operation, so its normal form is the traced program's
 (``test_the_traced_chunk_rule_is_the_body_written_by_hand``). The text does not grow with the number of chunks. A
 subroutine stands only where it names repeated work:
 
-- three recurrences, each with its seed: the gate's running sum inside a chunk (``G``), the forward substitution over
-  the rows of a chunk (``A``, from ``a0``), and the state over the chunks (``S``). ``A`` takes every row after the
-  first as a step, and ``S`` a step for every chunk but the last, whose state nothing reads. Their cells stand in
-  an order of this text's own, the chunk ahead of the head and the state's head last: the normal form orders a
-  recurrence's cells by their content, so the text does not follow the order of the model's tensors;
+- three recurrences, each with its seed: the gate's running sum inside a chunk (``G``, from zero), the forward
+  substitution over the rows of a chunk (``A``, from ``a0``), and the state over the chunks (``S``, from zero).
+  ``A`` takes every row after the first as a step, and ``S`` a step for every chunk but the last, whose state nothing
+  reads. Their cells stand in an order of this text's own, the chunk ahead of the head and the state's head last:
+  the normal form orders a recurrence's cells by their content, so the text does not follow the order of the model's
+  tensors;
 - the values several places read or a loop repeats: the norms (``kn``, ``qn``), the keys times their rates (``kb``),
   the exponential of the running sum (``eg``), the decay between two places of a chunk (``pair``), the keys the
   state is read with (``kcd``), the attention inside a chunk (``attn``);
@@ -28,9 +29,7 @@ import numpy as np
 _EPS = "9.999999974752427e-07"
 
 _RULE = """\
-sub zero_g(c in 0..{N}, h in 0..{H}) -> z:
-  let f32 z = 0.0
-sub G(i in 0..{C}, c in 0..{N}, h in 0..{H}) -> s seed zero_g[]:
+sub G(i in 0..{C}, c in 0..{N}, h in 0..{H}) -> s seed 0.0:
   f32 x = load g[0, {C} * c + i, h]
   back = recur(i - 1, c, h)
   s = x + back
@@ -109,8 +108,6 @@ sub kcd(c in 0..{N}, h in 0..{H}, i in 0..{C}, dk in 0..{D}) -> acc:
     ke = x * e
     p = t * ke
     acc <- add(acc, p) over j
-sub zero_s(dv in 0..{D}, dk in 0..{D}, h in 0..{H}) -> z:
-  let f32 z = 0.0
 sub vnew(c in 0..{N}, h in 0..{H}, i in 0..{C}, dv in 0..{D}) -> u:
   let f32 one = 1.0
   let f32 zero = 0.0
@@ -131,7 +128,7 @@ sub vnew(c in 0..{N}, h in 0..{H}, i in 0..{C}, dv in 0..{D}) -> u:
     p2 = kc * st
     vp <- add(vp, p2) over dk
   u = value - vp
-sub S(c in 0..{steps}, dv in 0..{D}, dk in 0..{D}, h in 0..{H}) -> s seed zero_s[]:
+sub S(c in 0..{steps}, dv in 0..{D}, dk in 0..{D}, h in 0..{H}) -> s seed 0.0:
   for i in 0..{C}:
     f32 x = load k[0, {C} * c + i, h, dk]
     n = call kn[k](c, h, i)

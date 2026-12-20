@@ -14,6 +14,7 @@ from emmy.compiler.ir.pure.fold import Fold
 from emmy.compiler.ir.schedule.base import Schedule, ScheduleContext, ScheduleRefused
 from emmy.compiler.ir.schedule.choices import PlacedTile, Work
 from emmy.compiler.ir.schedule.views import EdgeSite, NodeId
+from emmy.gpu import MAX_THREADS_PER_BLOCK, WARP_SIZE
 
 from .refusals import _Relation, _relation_refusal
 from .schedule import (
@@ -358,12 +359,12 @@ class ClassicScheduleContext(ScheduleContext[KernelSchedule, NodeSchedule, EdgeS
     def _require_kernel_prefix(self, schedule: ClassicSchedule) -> None:
         """Validate the kernel facts not already proved by local prefix composition."""
         kernel_work = Work(schedule.kernel.work.kind, schedule.kernel.work.units)
-        warp_size = getattr(self.target, "warp_size", 32)
+        warp_size = getattr(self.target, "warp_size", WARP_SIZE)
         compute_threads = kernel_work.count * (warp_size if kernel_work.kind == "warp" else 1)
         producer_threads = schedule.kernel.work.producer * warp_size
         if producer_threads > compute_threads:
             self._refuse("producer band cannot outnumber the compute band")
-        if compute_threads + producer_threads > getattr(self.target, "max_threads_per_cta", 1024):
+        if compute_threads + producer_threads > getattr(self.target, "max_threads_per_cta", MAX_THREADS_PER_BLOCK):
             self._refuse("worker inventory exceeds the target thread limit")
         if not schedule.kernel.work.producer:
             return

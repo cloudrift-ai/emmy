@@ -9,7 +9,7 @@ use std::sync::Arc;
 use super::normalize_body;
 use super::testing::{body, text};
 use crate::Name;
-use crate::body::{Body, Subroutine};
+use crate::body::{Body, Seed, Subroutine};
 use crate::dtype::DType;
 use crate::elementwise::{ElementwiseOp, Eval, Operation};
 use crate::expr::{Expr, Expression, LitType, Num};
@@ -192,10 +192,10 @@ impl Run {
         place: &[i64],
         walk: Option<&Arc<Subroutine>>,
     ) -> Num {
-        if let Some(seed) = &sub.seed
-            && place[0] < 0
-        {
-            return self.call(seed, &place[1..], None);
+        match &sub.seed {
+            Some(Seed::Value(seed)) if place[0] < 0 => return self.call(seed, &place[1..], None),
+            Some(Seed::Number(number)) if place[0] < 0 => return number.value,
+            _ => {}
         }
         let walk = if sub.is_recurrence() { Some(sub) } else { walk };
         let key = (object(Some(sub)), object(walk), place.to_vec());
@@ -796,6 +796,38 @@ fn a_kernel_and_its_normal_form_give_one_answer() {
 
 /// Kernels whose normal form once computed another answer, read past what they read, or was not final.
 const REVIEWED: &[(&str, &str)] = &[
+    (
+        "a sum of a total read between two updates, beside a reader of the second",
+        "for i in 0..3:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    f32 y = load Y[i, k]
+    acc <- add(acc, x) over k
+    t = acc + y
+    acc <- add(acc, y) over k
+    u = t + acc
+    w = t - y
+    U[i, k] = u
+    W[i, k] = w
+  O[i] = acc",
+    ),
+    (
+        "a reader of a sum behind an update that a total it updates reads",
+        "for i in 0..3:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    f32 y = load Y[i, k]
+    acc <- add(acc, x) over k
+    t = acc + y
+    acc <- add(acc, y) over k
+    b <- add(b, acc) over k
+    for j in 0..2:
+      f32 z = load Z[i, k, j]
+      w = t - z
+      b <- add(b, w) over k
+  O[i] = acc
+  B[i] = b",
+    ),
     (
         "a guard of two tests over a choice",
         "for i in 0..2:

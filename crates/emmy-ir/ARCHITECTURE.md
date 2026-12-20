@@ -83,9 +83,11 @@ parent's imports.
   `fragment::Role`, which the lane-to-element table is keyed on). A cast's target is `CastTarget`: a literal type the
   simplifier folds through, or any other C type the renderer spells. A value the crate only carries stays a name: a
   slab's swizzle, a tile's raster orientation. An elementwise operation is `ElementwiseOp::Known(Operation)` or
-  `ElementwiseOp::Other(name)`, a spelling only a renderer knows. The known operations are one declaration
-  (`operations!` in `elementwise.rs`): each variant with its spelling and its properties, which generates the enum,
-  its `Display`/`FromStr` pair and the table `OPS` the enum indexes, one `OperationInfo` row per operation
+  `ElementwiseOp::Other(name)`, a spelling only a renderer knows; the dtype promotion reads an `Other` as an operation
+  with no property, so an fp8 or fp4 conversion promotes its operands as one with no integer form. The known
+  operations are one declaration (`operations!` in `elementwise.rs`): each variant with its spelling and its
+  properties, which generates the enum, its `Display`/`FromStr` pair and the table `OPS` the enum indexes, one
+  `OperationInfo` row per operation
   (commutative, associative, the neutral element, the cluster representative, integer arithmetic, whether it copies or
   selects its operand, its affine role, its host evaluator, its infix spelling and precedence, and for a composite
   function its definition in primitive operations, which `Operation::definition` gives over an operand and kernel
@@ -144,7 +146,8 @@ coordinate is to a body (`role`), every read and store of a body (`touches`), wh
 buffer's index (`places`: each entry in the one spelling of a sum, with its range, and `reach`, how far they go between
 them), an index by the roles of its coordinates (`Form`), and `Apart`, a block with its coordinate integers listed
 beside the number, which no kernel identity reads.
-`digest.rs` is the use-keyed buffer roles and the identity, which is the block number of the kernel under those roles;
+`digest.rs` is the use-keyed buffer roles and the identity, which is the block number of the kernel under those roles,
+the buffers that use ties in the order the kernel has its least number under (`Tied::least`);
 `congruence.rs` the congruent carried states (`congruent_states`), read off the numbering, which knows a state by what
 its update computes; `advance.rs` the proof that bodies are one step taken again and again (`prove`), over `Apart`.
 Statements are keyed by their position in the body they sit in (a `StmtRef`), so a body that holds one statement object
@@ -274,7 +277,7 @@ kernel body's also put a condition its test decides in the place of the side it 
 side that test the same thing (a register tile's row of guarded stores) into one. The canonical
 steps make equal bodies one body: sibling reduce loops over one axis merged into one loop, the
 sibling order, the operand order its ranks spell, and the sequential names. An identity reads a Loop IR body, so
-the normal form of the operations (`operations`) runs both until they settle. No identity reads a kernel body, so a
+the normal form of the operations (`operations`) takes both. No identity reads a kernel body, so a
 `KernelOp` takes the optimizing steps alone, through `optimize_body`, at construction: its statements stand in the order
 and under the names the pass
 that built them wrote, and its loops stay the loops its schedule wrote, which is what a listing shows and what the
@@ -349,10 +352,10 @@ with its reason: among siblings a scope may place either way, the blocks that st
 stores; among the operands of a commutative operation, the accumulators, then the loads and the copies that widen them,
 then the computed values with the deeper cone first. Then both go by value. Changing a rule moves identities: a restamp
 decision.
-The order permutes and names, and the operand order inside a value reads the ranks the order gives, which the order in
-turn spells by; so the normal form of the operations (`operations`) runs its rounds until one whole round leaves the
-body alone, and refuses a body that does not settle in eight. For that to settle, a number must not read what the
-order decides: the numbering keys a
+The order permutes and names, and the operand order inside a value reads the ranks the order gives. It reads what each
+statement computes, and no step ahead of it reads the order. So the normal form of the operations (`operations`) runs
+those steps until one whole round leaves the body alone, and takes the order once, of the body they leave. For the
+order to be one, a number must not read what the order decides: the numbering keys a
 chain of one associative commutative operation as one node over every term (`Chains::Flat`), so the two associations
 the term order can give a sum number alike; the exact identity is keyed the same way. The clustered identity keeps the
 chain (`Chains::Kept`): it spells every FMA-class tree as a chain of one representative, and the shape of that chain is

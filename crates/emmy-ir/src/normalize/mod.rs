@@ -222,18 +222,19 @@ fn operations_uncached(body: &Body) -> Result<Body> {
     // Motion can put two lexical bindings of one name in one scope; the order keeps their lexical reading and the
     // sequential names tell them apart.
     let first = rename_ssa_sequential(&topological_sort(body)?);
-    // The split feeds the steps ahead of it, so the steps run again after a split that changed the body. The order
-    // permutes and names, and the operand order inside a value reads the ranks the order gives, which the order in
-    // turn spells by: the form is final when one whole round leaves the body alone.
+    // The split feeds the steps ahead of it, so the steps run again after a split that changed the body, until one
+    // whole round leaves it alone. The order permutes and names, and ranks the operands inside a value by the places
+    // it gave. It reads what each statement computes and no step ahead of it reads the order, so it is taken once, of
+    // the body the rounds leave.
     let settled = until_final(first, "the normal form of the operations", |stmts| {
         let prepared = prepare_body(stmts)?;
         let split = one_region_per_sum(&signs_outwards(&fold_trivial_selects(&prepared)));
         if split != prepared {
             return Ok(Some(split));
         }
-        let next = drop_unread_values(&canonical_order(&prepared)?);
-        Ok((next != *stmts).then_some(next))
+        Ok((prepared != *stmts).then_some(prepared))
     })?;
+    let settled = drop_unread_values(&canonical_order(&settled)?);
     Ok(drop_computed_types(&settled))
 }
 
@@ -709,7 +710,15 @@ for a0 in 0..4:
         let mut seeds = Vec::new();
         normal.walk(&mut |here| {
             if let Statement::Call(call) = &**here.stmt() {
-                seeds.push(call.target.seed.as_ref().unwrap().buffers.to_vec());
+                seeds.push(
+                    call.target
+                        .seed
+                        .as_ref()
+                        .and_then(crate::body::Seed::value)
+                        .unwrap()
+                        .buffers
+                        .to_vec(),
+                );
             }
         });
         seeds.sort();
@@ -759,9 +768,7 @@ for a0 in 0..4:
     /// buffers it reads, even where the order its body's statements sort into would.
     #[test]
     fn a_recurrence_keeps_its_identity_under_any_spelling_of_its_buffers() {
-        let text = "sub z(q in 0..4, r in 0..4) -> c:
-  let f32 c = 0.0
-sub walk(t in 0..2, i in 0..4, j in 0..4) -> v seed z[]:
+        let text = "sub walk(t in 0..2, i in 0..4, j in 0..4) -> v seed 0.0:
   for k in 0..2:
     x = load A[0, 2 * t + k, i]
     y = load B[0, 2 * t + k, j]

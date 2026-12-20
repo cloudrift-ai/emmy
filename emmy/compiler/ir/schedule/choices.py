@@ -800,10 +800,10 @@ class Placement:
 #: evaluating a computed edge into its slab), ``cp.async`` (``smem-async``) and TMA
 #: (``smem-tma``). An EMPTY ``STAGE`` is no intermediate at all: gmem→register on a
 #: materialized operand, register-to-register on a computed one.
-_TRANSPORTS = ("direct", "reg", "smem", "smem-async", "smem-tma")
+_TRANSPORTS = ("direct", "serial", "reg", "smem", "smem-async", "smem-tma")
 
 #: The ``STAGE`` grammar, rendered into every parse error so a bad pin names what it could have said.
-_STAGE_EXPECT = "expect d<n> / reg|smem|smem-async|smem-tma / p<n>"
+_STAGE_EXPECT = "expect serial, or d<n> / reg|smem|smem-async|smem-tma / p<n>"
 
 
 @dataclass(frozen=True, slots=True)
@@ -814,7 +814,9 @@ class Stage:
     names stored intermediate values. ``d1/reg`` retains one slot in registers for reuse by
     consumers or loop iterations. It does not imply recurrence: the schedule determines the
     value's lifetime and ownership. The other transports store operands in shared memory.
-    Spelled by the ``STAGE`` codec ``d<depth>/reg|smem|smem-async|smem-tma[/p<reg_depth>]``.
+    Spelled by the ``STAGE`` codec ``d<depth>/reg|smem|smem-async|smem-tma[/p<reg_depth>]``. A recurrence's state
+    takes one more: ``serial`` keeps it in global memory and launches the kernel once a step, each launch reading the
+    state the one before wrote (the serial axis).
     Shared-memory eligibility and sizing produce a separate :class:`ResolvedStage`; this choice
     never stores shared-memory names or a derived K chunk.
 
@@ -840,13 +842,13 @@ class Stage:
 
     def __post_init__(self) -> None:
         if self.transport not in _TRANSPORTS:
-            raise ValueError(f"bad Stage transport {self.transport!r} (expect reg | smem | smem-async | smem-tma)")
+            raise ValueError(f"bad Stage transport {self.transport!r} (expect serial | reg | smem | smem-async | smem-tma)")
         if type(self.depth) is not int or self.depth < 1:
             raise ValueError(f"Stage depth must be a positive integer, got {self.depth!r}")
         if type(self.reg_depth) is not int or self.reg_depth < 1:
             raise ValueError(f"Stage reg_depth must be a positive integer, got {self.reg_depth!r}")
-        if self.transport == "direct" and (self.depth != 1 or self.reg_depth != 1):
-            raise ValueError("direct Stage cannot carry pipeline depths")
+        if self.transport in ("direct", "serial") and (self.depth != 1 or self.reg_depth != 1):
+            raise ValueError(f"a {self.transport} Stage cannot carry pipeline depths")
         if self.transport == "reg" and (self.depth != 1 or self.reg_depth != 1):
             raise ValueError("register storage has one live value and no operand prefetch")
 
@@ -879,6 +881,8 @@ class Stage:
         s = spec or ""
         if not s:
             return _canonical_choice("STAGE", spec, cls.direct())
+        if s == "serial":
+            return _canonical_choice("STAGE", spec, cls(transport="serial"))
         seen: set[str] = set()
         depth, transport, reg_depth = 1, "smem", 1
 
@@ -888,7 +892,7 @@ class Stage:
             seen.add(field)
 
         for t in s.split("/") if s else ():
-            if t in _TRANSPORTS:
+            if t in _TRANSPORTS and t != "serial":
                 once("transport", t)
                 transport = t
             elif t.startswith("d"):
@@ -907,6 +911,8 @@ class Stage:
         omitted)."""
         if self.is_direct:
             return ""
+        if self.transport == "serial":
+            return "serial"
         toks = [f"d{self.depth}", self.transport]
         if self.reg_depth > 1:
             toks.append(f"p{self.reg_depth}")

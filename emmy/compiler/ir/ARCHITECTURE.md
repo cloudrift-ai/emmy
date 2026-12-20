@@ -389,6 +389,7 @@ expressions among other things is read by a subclass of `Parser`, which takes ea
 | `IntegerPolyhedron`                                                          | The one reading of a condition: the integer points a conjunction of affine comparisons over loop coordinates holds at, built a constraint at a time (GLOSSARY). The normal form spells a condition from it, and every step or pass that asks what a condition says (a range, a pinned coordinate, whether a test follows or cannot hold) asks it; none matches a spelling. |
 | `promoted_dtype`                                                             | The dtype a value computes at: the table's promotion of its named operands, node by node; a literal contributes none. The rule is the crate's (`types.rs`), which the merge of a sum's terms asks too. |
 | `assigned_dtype`                                                             | The dtype an assignment that says none computes at: `promoted_dtype`, but f32 for an f16 square or power. The compiler stamps it and the normal form reads it. |
+| `folded_dtype`                                                               | The dtype a fold holds: a max or a min its values' own, any other the widest of their kind (i64 for an integer, f32 for a float). The compiler stamps it, the cut types a reduction's workspace by it, and the normal form reads it. |
 
 ## `frontend/ir.py`
 
@@ -470,7 +471,8 @@ named, and it has cells — a delta rule's step reads OTHER cells of its own sta
 the steps OUTSIDE the cells and the state kept across them. A recurrence spells that as a `Subroutine` whose first
 parameter is the step and the rest the cell, and whose body reads itself one step back with `Recur` (`v = recur(p0 - 1,
 k, p2)`), at any cell; its `seed` is a subroutine over the cells, the value before the first step (`sub S(...) -> v seed
-T[b]:`, the buffers the seed reads). A `Recur` names no target, so a subroutine never holds itself. The body around it
+T[b]:`, the buffers the seed reads), or one number (`seed 0.0`): the normal form writes a seed that is a literal and
+nothing else in place, and a read before the first step binds the number. A `Recur` names no target, so a subroutine never holds itself. The body around it
 reads the recurrence at a step with a `Call` like any subroutine. A recurrence's own body holds every operation
 (`recurrence` in `loop/assembly` writes it from a body that stores the state at its step and reads it one step back).
 Several states are one recurrence each, and a recurrence may be called from inside the step of another: its state starts
@@ -494,10 +496,10 @@ stored there. The seed comes back beside the body. A kernel that runs the steps 
 own buffer, in a slot ahead of the first step (`seeded`, over the nests as `storing_nests` hands them out): a step
 loads the slot at its own coordinate and stores the next one, which is how the host runner and the lift read such a
 kernel.
-Where a kernel is the steps of its states and nothing else, the Tile lift takes the loop of the step as the kernel's
-serial axis instead: the term is one step, the store into the state one of the kernel's stores, and a load of the
-state a slab (`ir/tile/ARCHITECTURE.md`). The classic schedule realizes those steps as launches in order over a state
-buffer, or, where the row's `STAGE` keeps the state in shared memory or registers, inside a CTA as a loop.
+The Tile lift keeps that form for every kernel. Where the loop of the step is outermost and reads the state one step
+back, the classic schedule may launch the kernel once a step instead, along a serial axis
+(`ir/tile/ARCHITECTURE.md`): the term is then one step, and the state a buffer in global memory or register fragments.
+Kept in one launch, the state is in global or shared memory.
 
 **A loop may walk a range.** A `Loop` states where its axis walks when that is not all of it: a start and an exclusive
 end (`axis::Range`), each an integer of the coordinates around the loop and the symbolic dims. Its text is
@@ -701,12 +703,14 @@ bool-stamped values use the same semantics. Integer complement is not inferred f
 it has a typed consumer.
 
 No code generator decides a type. A body reaches it typed in full by `ir/types.py`, the one place the conversion rules
-live, over the crate's promotion rule (`promoted_dtype`). `stamp_types` gives each `Load`, `Accum` and `Write` its dtype
-by promotion, and each `Assign` by the crate's rule for an assignment (`assigned_dtype`): the promotion, but f32 for an
-f16 square or power, which the normal form reads as well. The tile lift alone reads the promotion of a square, to type
-the values a cut stores. `explicit_conversions` then makes every operation take its operands at the dtype it computes at:
-natively at f16 where the target has the operation there (`target.native_f16_ops`) and every operand is f16, over
-integers where every operand is one, else in f32 with the result converted once. A value read at another dtype gets a
+live, over the crate's promotion rule (`promoted_dtype`). `stamp_types` gives each `Load` and `Write` its dtype by
+promotion, each `Accum` the type its fold holds (`folded_dtype`: a max or a min its values' own, any other fold the
+widest of their kind, i64 for an integer and f32 for a float, as torch sums), and each `Assign` by the crate's rule
+for an assignment (`assigned_dtype`): the promotion, but f32 for an f16 square or power, which the normal form reads as
+well. The tile lift alone reads the promotion of a square, to type the values a cut stores. `explicit_conversions` then
+makes every operation take its operands at the dtype it computes at: natively at f16 where the target has the operation
+there (`target.native_f16_ops`) and every operand is f16, over integers where every operand is one, else in f32 with the
+result converted once. A value read at another dtype gets a
 definition of its own, `name = (dtype)source`, a `CastExpression` whose target is the dtype's name; a `Write`, an
 `Accum` and the branches of a `Select` read names already at their dtype, so `Write.value_dtype` is also the buffer's
 element type. A comparison defines a truth value (`bool`): declared another dtype, a mask kept as a number, it is
@@ -1138,8 +1142,11 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   division, since whether it becomes a product by a rounded reciprocal is the division knob's choice. A chain of named
   temps and one tree are one body up to the single-reader guard — a sum two statements read stays a definition — so
   the readers of the normal form (the tile lift, the kernel passes, the code generators) read one operation per
-  statement; the host renderer spells a nested value as temps of its own. In a Loop IR body the reader may stand in
-  a scope under the definition's: a sum is one region wherever its terms stand. Which scope holds a term follows from
+  statement; the host renderer spells a nested value as temps of its own. A reader written behind an update of a
+  total the definition read is joined where it reads none of that update: the statement that holds it moves up to the
+  definition with what it depends on, so where the text wrote it decides nothing, and a reader of the updated total
+  keeps the definition. In a Loop IR body the reader may stand in a scope under the definition's: a sum is one region
+  wherever its terms stand. Which scope holds a term follows from
   the loops around the value, so a sum joined in one scope alone was spelled one way where a loop held two of its
   terms outside and another way where all stood together, and the rule for what is a subroutine, which reads values
   as they are spelled, made the one computation two subroutines. The price is one addition a cell where a part of a
@@ -1445,16 +1452,19 @@ a carried state are the same reading with the buffers spelled another way. Clear
 executable bodies; the key is digest material. One normal form serves both, so a body keys the same whether it was held
 bare or constructed as a Loop op.
 
-- External buffers and carried states are keyed by use, never by spelling: colored by type (`identity_key(with_io=True)`)
-  and by everything downstream of them, refined until the cells stop splitting. Two in one cell are told apart by
-  individualizing each in turn and ranking first the one whose body numbers smaller. Two that number alike picked out
-  are told apart by the body with that one ranked next and the cells refined again; two alike there too are
-  interchangeable. The ranks are the roles `b0, b1, …`: two kernels whose typed argument lists read alike in
-  declaration order but assign the types to different roles key apart, and declaring the same roles in another order
-  keys the same. The identity material names which buffer fills each role (`Op.canonical_buffers`), which is how the
-  kernel cache rebinds a hit. The type a load says is its buffer's fact, which the role holds: no load is keyed by
-  it, and neither is a subroutine's name or a call, so a kernel whose loads say their types is the kernel whose loads
-  do not.
+- External buffers and carried states are keyed by use, never by spelling: colored by type
+  (`identity_key(with_io=True)`) and by everything downstream of them, refined until the cells stop splitting. Those
+  in one cell are tied, and take the order the kernel has its least number under: each is ranked next in turn, the
+  cells are refined again, and the search goes on from there (the canonical labeling of a graph, by individualization
+  and refinement). Of the tied, only those the kernel numbers least with are followed, and one whose first full order
+  has the number of an order found before is a buffer followed before, under another name. So a kernel has one
+  identity however its buffers are named, whether or not two tied buffers can change places. The search has no bound:
+  no stored kernel takes more than two full orders, and a kernel made to defeat the refinement takes many. The ranks
+  are the roles `b0, b1, …`: two kernels whose typed argument lists read alike in declaration order but assign the
+  types to different roles key apart, and declaring the same roles in another order keys the same. The identity
+  material names which buffer fills each role (`Op.canonical_buffers`), which is how the kernel cache rebinds a hit.
+  The type a load says is its buffer's fact, which the role holds: no load is keyed by it, and neither is a
+  subroutine's name or a call, so a kernel whose loads say their types is the kernel whose loads do not.
 - Optional operation clustering replaces each elementwise operation with its compute-unit representative before
   numbering. It is the only operation rewrite owned by identity; all executable canonicalization stays in
   `normalize_body`.

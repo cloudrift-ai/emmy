@@ -53,13 +53,12 @@ fn paint(colors: Colors, name: &Name) -> Key {
         .map_or(Key::None, |text| Key::str(text))
 }
 
-/// How a buffer or state is spelled in a payload during one numbering: fixed by its rank, picked out, or open with
-/// its cell of use.
+/// How a buffer or state is spelled in a payload during one numbering: fixed by its rank, or open with its cell of
+/// use.
 struct Keyed<'a> {
     colors: Colors<'a>,
     rank: &'a HashMap<Name, usize>,
     cell: &'a Cells,
-    pick: Option<&'a Name>,
 }
 
 impl Keyed<'_> {
@@ -71,13 +70,8 @@ impl Keyed<'_> {
                 paint(self.colors, name),
             ]);
         }
-        let tag = if self.pick == Some(name) {
-            Tag::Pick
-        } else {
-            Tag::Open
-        };
         Key::tuple([
-            Key::tag(tag),
+            Key::tag(Tag::Open),
             paint(self.colors, name),
             self.cell.get(name).cloned().unwrap_or(Key::None),
         ])
@@ -112,15 +106,7 @@ fn cells(
     let number = |cell: &Cells| {
         numbered(
             body,
-            &|name| {
-                Keyed {
-                    colors,
-                    rank,
-                    cell,
-                    pick: None,
-                }
-                .key(name)
-            },
+            &|name| Keyed { colors, rank, cell }.key(name),
             chains,
             false,
         )
@@ -169,93 +155,103 @@ pub fn role_key(role: &HashMap<Name, usize>) -> impl Fn(&Name) -> Key + '_ {
     }
 }
 
-/// The body's identity and its external buffers in role order.
-pub fn digest(body: &Body, colors: Colors, chains: Chains) -> (Number, Vec<Name>) {
-    let mut rank: HashMap<Name, usize> = HashMap::new();
-    let mut cell: Cells = HashMap::new();
-    let numbering = cells(body, colors, &rank, &mut cell, chains);
-    let names = numbering.buffers.clone();
-    while rank.len() < names.len() {
-        // One round ranks every cell in cell order: a singleton outright, a tie by the certificates of its members
-        // under this round's coloring; only a member interchangeable with another sends the round back to refine.
-        let mut unranked: Vec<Name> = names
-            .iter()
-            .filter(|name| !rank.contains_key(*name))
-            .cloned()
-            .collect();
-        unranked.sort_by(|a, b| cell[a].cmp(&cell[b]).then_with(|| a.cmp(b)));
-        let mut position = 0;
-        while position < unranked.len() {
-            let value = cell[&unranked[position]].clone();
-            let mut group: Vec<Name> = Vec::new();
-            while position < unranked.len() && cell[&unranked[position]] == value {
-                group.push(unranked[position]);
-                position += 1;
-            }
-            if group.len() == 1 {
-                let r = rank.len();
-                rank.insert(group[0], r);
+/// A body, how its numberings read it, and the names its buffers and states go by.
+struct Tied<'a> {
+    body: &'a Body,
+    colors: Colors<'a>,
+    chains: Chains,
+    names: Vec<Name>,
+}
+
+/// One order of a body's buffers and the number the body has under it.
+type Order = (Number, HashMap<Name, usize>);
+
+impl Tied<'_> {
+    /// The body's number with each buffer keyed by its place in `rank`, or by its cell of use where it has none.
+    fn number(&self, rank: &HashMap<Name, usize>, cell: &Cells) -> Number {
+        let keyed = Keyed {
+            colors: self.colors,
+            rank,
+            cell,
+        };
+        numbered(self.body, &|name| keyed.key(name), self.chains, false).number()
+    }
+
+    /// The least number the body takes over the orders of its buffers that `rank` and their cells of use leave open,
+    /// and an order it takes it under. This is the canonical labeling of a graph, by individualization and refinement.
+    ///
+    /// Buffers of one cell are tied. Each of them is fixed next in turn, the others are told apart as far as that
+    /// tells ([`cells`]), and the search goes on from there; the least number it finds stands. Two rules keep it short,
+    /// and neither reads a name. Of the tied buffers, only those that give the body its least number when fixed are
+    /// followed. And two full orders of one number are one body under two namings, so a buffer whose first full order
+    /// has a number `seen` before leads where a buffer followed before led, and is not followed. With no `seen` the
+    /// first full order is the answer, which is all that second rule asks for.
+    ///
+    /// The search is exact and has no bound. Buffers that fixing one of them never tells apart, in a body that is not
+    /// the same with them exchanged, cost a search each at every depth.
+    fn least(
+        &self,
+        mut rank: HashMap<Name, usize>,
+        cell: Cells,
+        seen: Option<&mut Vec<Number>>,
+    ) -> Order {
+        let open = self.names.iter().filter(|name| !rank.contains_key(*name));
+        let mut open: Vec<Name> = open.copied().collect();
+        open.sort_by(|a, b| cell[a].cmp(&cell[b]).then_with(|| a.cmp(b)));
+        for tied in open.chunk_by(|a, b| cell[a] == cell[b]) {
+            if let [one] = tied {
+                rank.insert(*one, rank.len());
                 continue;
             }
-            let picked: HashMap<Name, Number> = group
-                .iter()
-                .map(|name| {
-                    let keyed = Keyed {
-                        colors,
-                        rank: &rank,
-                        cell: &cell,
-                        pick: Some(name),
-                    };
-                    let numbering = numbered(body, &|n| keyed.key(n), chains, false);
-                    (*name, numbering.number())
-                })
-                .collect();
-            // Two that are alike picked out may still differ in what the pick tells of the others: the body with
-            // this one fixed next, and every other told apart as far as that tells.
-            let certificate: HashMap<Name, (Number, Option<Number>)> = group
-                .iter()
-                .map(|name| {
-                    let alike = group
-                        .iter()
-                        .filter(|other| picked[*other] == picked[name])
-                        .count()
-                        > 1;
-                    let fixed = alike.then(|| {
-                        let mut rank = rank.clone();
-                        rank.insert(*name, rank.len());
-                        let mut cell = cell.clone();
-                        cells(body, colors, &rank, &mut cell, chains).number()
-                    });
-                    (*name, (picked[name].clone(), fixed))
-                })
-                .collect();
-            group.sort_by(|a, b| certificate[a].cmp(&certificate[b]).then_with(|| a.cmp(b)));
-            for name in &group {
-                let r = rank.len();
-                rank.insert(*name, r);
-                if group
-                    .iter()
-                    .filter(|other| certificate[*other] == certificate[name])
-                    .count()
-                    > 1
-                {
-                    break; // interchangeable with another: fix this one and refine before looking at the rest
+            let fixed = tied.iter().map(|name| {
+                let mut rank = rank.clone();
+                rank.insert(*name, rank.len());
+                (self.number(&rank, &cell), rank)
+            });
+            let fixed: Vec<Order> = fixed.collect();
+            let lowest = fixed.iter().map(|(so_far, _)| so_far).min();
+            let mut lowest = fixed.iter().filter(|(so_far, _)| Some(so_far) == lowest);
+            let next = |(_, rank): &Order, seen: Option<&mut Vec<Number>>| {
+                let mut cell = cell.clone();
+                cells(self.body, self.colors, rank, &mut cell, self.chains);
+                self.least(rank.clone(), cell, seen)
+            };
+            let head = lowest.next().expect("a tie has a member");
+            let Some(seen) = seen else {
+                return next(head, None);
+            };
+            let mut least = next(head, Some(&mut *seen));
+            seen.push(least.0.clone());
+            for other in lowest {
+                let first = next(other, None);
+                if seen.contains(&first.0) {
+                    continue;
+                }
+                seen.push(first.0);
+                let found = next(other, Some(&mut *seen));
+                seen.push(found.0.clone());
+                if found.0 < least.0 {
+                    least = found;
                 }
             }
+            return least;
         }
-        if rank.len() < names.len() {
-            cells(body, colors, &rank, &mut cell, chains);
-        }
+        (self.number(&rank, &cell), rank)
     }
-    let keyed = Keyed {
+}
+
+/// The body's identity and its external buffers in role order.
+pub fn digest(body: &Body, colors: Colors, chains: Chains) -> (Number, Vec<Name>) {
+    let mut cell: Cells = HashMap::new();
+    let numbering = cells(body, colors, &HashMap::new(), &mut cell, chains);
+    let tied = Tied {
+        body,
         colors,
-        rank: &rank,
-        cell: &cell,
-        pick: None,
+        chains,
+        names: numbering.buffers,
     };
-    let final_numbering = numbered(body, &|n| keyed.key(n), chains, false);
-    let tree = final_numbering.number();
-    let mut buffers = final_numbering.buffers.clone();
+    let (number, rank) = tied.least(HashMap::new(), cell, Some(&mut Vec::new()));
+    let mut buffers = tied.names;
     buffers.sort_by_key(|name| rank[name]);
-    (tree, buffers)
+    (number, buffers)
 }

@@ -166,6 +166,12 @@ The reference for `correct` is the kernel's traced ops (the target's `origins`) 
 the same-input greedy execution of the same program. Both sides share random weights by source path and bind them
 through their own load transformations, so a lowered transpose still reads the reference's weight.
 
+Every input holds values of its own dtype: an fp8 buffer holds the codes of unit-sized, non-negative values (a block
+scale's size and sign), and a buffer of e2m1 pairs holds random bytes. An output the reference leaves at zero fails
+the case, because a kernel that computes nothing would pass it. An output stored as fp8 or fp4 codes compares by
+code, not by value: re-encoding turns a drift far under the tolerance into a flip to the next code at a rounding
+boundary. No code may be more than one step from the reference's, and at most 1% may be one step away.
+
 ## Latency
 
 A case may also carry measured microseconds. **The measuring lives in `tests/perf/`**, not here: `make test` runs its

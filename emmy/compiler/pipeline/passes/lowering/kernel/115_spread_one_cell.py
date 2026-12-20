@@ -26,7 +26,7 @@ from emmy.compiler.ir.expression import Builtin
 from emmy.compiler.ir.kernel import KernelOp, Tile
 from emmy.compiler.ir.stmt import Body, Loop, Statement
 from emmy.compiler.pipeline import Pattern, RuleSkipped
-from emmy.compiler.pipeline.passes.lowering.kernel._siblings import in_order, over_rounds, with_barriers
+from emmy.compiler.pipeline.passes.lowering.kernel._siblings import in_order, over_rounds, own_buffers, with_barriers
 
 PATTERN = [Pattern("root", KernelOp)]
 
@@ -56,6 +56,6 @@ def rewrite(root: Node) -> KernelOp:
     (tile,) = tiles
     if not any(_shared(stmt) for stmt in tile.body):
         raise RuleSkipped("no free loop to spread")
-    body = over_rounds(with_barriers(tile.body, _shared), _strided)
+    body = over_rounds(with_barriers(tile.body, _shared, own_buffers(tile.body, (tensor.name for tensor in root.outputs))), _strided)
     spread = tile.replace(body=Body(tuple(body)), spread=True)
     return replace(op, body=Body(tuple(spread if stmt is tile else stmt for stmt in op.body)))

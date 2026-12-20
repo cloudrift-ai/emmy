@@ -12,7 +12,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::body::{Body, Subroutine};
+use crate::body::{Body, Seed, Subroutine};
 use crate::dtype::{DType, promote};
 use crate::elementwise::Operation;
 use crate::expr::{CastTarget, Expr, Expression, LitType};
@@ -24,7 +24,8 @@ use crate::{Error, Name, Result};
 /// promotion of its operands' dtypes ([`promote`]). A literal contributes no dtype (`2 * x` computes at `x`'s, as
 /// `x + x` does), so a value of literals alone is f32, or i32 where every literal is an integer; but a float literal
 /// over integer operands alone makes the operation a float one (`0.5 * code`). A choice promotes its two sides, and a
-/// cast to `int` is i32.
+/// cast to `int` is i32. An operation the compiler knows no property of (an fp8 or fp4 conversion) promotes its
+/// operands as one with no integer form: the decode of an fp8 value is an f32.
 pub fn promoted<E>(
     value: &Expression,
     of: &mut dyn FnMut(&Name) -> std::result::Result<Option<DType>, E>,
@@ -34,13 +35,15 @@ pub fn promoted<E>(
         value: &Expression,
         of: &mut dyn FnMut(&Name) -> std::result::Result<Option<DType>, E>,
     ) -> std::result::Result<Option<DType>, E> {
-        let (op, operands) = match (&**value, value.operation()) {
-            (Expr::Var(name), _) => return Ok(Some(of(name)?.unwrap_or(DType::F32))),
-            (Expr::Literal(_), _) => return Ok(None),
-            (Expr::Cast(CastTarget::Known(LitType::Int), _), _) => return Ok(Some(DType::I32)),
-            (Expr::Cast(..), _) => return Ok(Some(DType::F32)),
-            (_, Some((op, operands))) => (op, operands.to_vec()),
-            (Expr::Ternary(_, one, other), _) => (Operation::Add, vec![one.clone(), other.clone()]),
+        let (op, operands) = match &**value {
+            Expr::Var(name) => return Ok(Some(of(name)?.unwrap_or(DType::F32))),
+            Expr::Literal(_) => return Ok(None),
+            Expr::Cast(CastTarget::Known(LitType::Int), _) => return Ok(Some(DType::I32)),
+            Expr::Cast(..) => return Ok(Some(DType::F32)),
+            Expr::Apply(op, operands) => (op.known(), operands.to_vec()),
+            Expr::Ternary(_, one, other) => {
+                (Some(Operation::Add), vec![one.clone(), other.clone()])
+            }
             _ => return Ok(Some(DType::I32)),
         };
         let mut held = Vec::with_capacity(operands.len());
@@ -54,7 +57,7 @@ pub fn promoted<E>(
         {
             held.push(DType::F32);
         }
-        Ok((!held.is_empty()).then(|| promote(Some(op), &held)))
+        Ok((!held.is_empty()).then(|| promote(op, &held)))
     }
     fn integers(value: &Expression) -> bool {
         !matches!(&**value, Expr::Literal(literal) if literal.dtype == LitType::Float)
@@ -89,11 +92,29 @@ pub fn assigned<E>(
     })
 }
 
+/// The dtype a fold of values of `value` holds. A combine that picks one of the values (`selecting`: max, min) stays at
+/// their type: an f16 max folds in f16. Any other builds magnitude, so it holds the widest of their kind, as torch sums:
+/// an integer in i64, exact where an f32 rounds past 2**24 and a narrow integer wraps; a float in f32, which keeps what a
+/// 16-bit sum loses.
+pub fn folded(selecting: bool, value: DType) -> DType {
+    match selecting {
+        true => value,
+        false => {
+            let widest = if value.is_integer() {
+                DType::I64
+            } else {
+                DType::F32
+            };
+            promote(Some(Operation::Add), &[value, widest])
+        }
+    }
+}
+
 /// The type of each value `body` defines, at any depth: the one its statement says, else the one its operands give it
-/// together. A reduction that says none and picks no value of those it folds adds at f32. A name the body only reads is
-/// a coordinate, an integer. A float literal is spelled into the operations that read its name, so it gives them no type
-/// there either. A value whose operands do not all say their types has none here, but where the others decide it
-/// ([`type_under`]): a load says its buffer's once the loops are joined.
+/// together. A reduction that says none holds what [`folded`] says. A name the body only reads is a coordinate, an
+/// integer. A float literal is spelled into the operations that read its name, so it gives them no type there either. A
+/// value whose operands do not all say their types has none here, but where the others decide it ([`type_under`]): a
+/// load says its buffer's once the loops are joined.
 pub fn value_types(body: &Body) -> HashMap<Name, DType> {
     types_of(body, &mut Returned::new(), &mut |_, _| ())
 }
@@ -135,11 +156,13 @@ fn types_of(body: &Body, made: &mut Returned, said: Said) -> HashMap<Name, DType
             Statement::Call(call) => returned(&call.target.0, made),
             Statement::Assign(assign) => of(&assign.value),
             Statement::Let(held) => of(&held.value),
-            // A combine that picks one of the values it folds stays at their type.
-            Statement::Accum(accum) if accum.op.info().is_some_and(|op| op.selecting) => {
-                of(&accum.value)
+            Statement::Accum(accum) => {
+                let selecting = accum.op.info().is_some_and(|op| op.selecting);
+                match of(&accum.value) {
+                    Some(value) => Some(folded(selecting, value)),
+                    None => (!selecting).then_some(DType::F32),
+                }
             }
-            Statement::Accum(_) => Some(DType::F32),
             Statement::Select(select) => whatever(&types, &mut |of| {
                 let held = select.branches.iter().map(|branch| of(&branch.value));
                 promote(Some(Operation::Add), &held.collect::<Vec<_>>())
@@ -177,14 +200,19 @@ pub(crate) fn literal_binding(stmt: &Statement) -> Option<(&Name, &Expression)> 
     through.then_some((name, value))
 }
 
-/// The type of what `sub` returns, read once: a recurrence starts from its seed and has its type.
+/// The type of what `sub` returns, read once: a recurrence starts from its seed and has its type, a number's the one a
+/// binding of it says none takes.
 pub(crate) fn returned(sub: &Arc<Subroutine>, made: &mut Returned) -> Option<DType> {
     let key = Arc::as_ptr(sub) as usize;
     if let Some(found) = made.get(&key) {
         return *found;
     }
     let dtype = match &sub.seed {
-        Some(seed) => returned(seed, made),
+        Some(Seed::Value(seed)) => returned(seed, made),
+        Some(Seed::Number(number)) => type_under(
+            &Expression::literal(number.value, number.dtype),
+            &HashMap::new(),
+        ),
         None => types_of(&sub.body, made, &mut |_, _| ())
             .get(&sub.result)
             .copied(),

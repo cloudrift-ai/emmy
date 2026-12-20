@@ -104,7 +104,7 @@ def test_a_carried_kernels_pool_offers_both_storages_and_a_golden_lands_on_its_o
     with pinned_knobs({"FAST_MATH": True}):
         file_side = enumerate_graph(graph, ctx, prefer=schedule)
     arms = {str(row[_SCAN]) for row in file_side.rows if all(str(row.get(k)) == v for k, v in schedule.items())}
-    assert arms == {"", "d1/smem"}
+    assert arms == {"", "serial", "d1/smem"}
     shared, legacy = GoldenRow({**schedule, _SCAN: "d1/smem"}, 1.0, "golden:a"), GoldenRow(dict(schedule), 1.05, "golden:b")
     pool = GoldenPool(CARDS[(7, 0)], (7, 0), regime_of(False, {"FAST_MATH": True}), kernel, {}, (shared, legacy))
     db_side = enumerate_pool(pool, pool_context(pool))
@@ -114,7 +114,6 @@ def test_a_carried_kernels_pool_offers_both_storages_and_a_golden_lands_on_its_o
     column = group.feat_names.index("D_state_shared")
     assert skipped == [] and len(set(group.golden_ids)) == 2
     assert sorted(group.feats[i, column] for i in group.golden_ids) == [0.0, 1.0]
-    assert {str(db_side.rows[i]["WORK"]) for i in group.golden_ids} == {schedule["WORK"]}
     [sampled], skipped = build_golden_groups([pool], sample=4, seed=0)
     column = sampled.feat_names.index("D_state_shared")
     assert skipped == [] and sorted(sampled.feats[i, column] for i in sampled.golden_ids) == [0.0, 1.0]
@@ -125,14 +124,15 @@ def test_a_carried_kernels_pool_offers_both_storages_and_a_golden_lands_on_its_o
     assert skipped == [] and [group.feats[i, column] for i in group.golden_ids] == [1.0]
 
 
-def test_candidates_label_a_pool_by_how_much_slower_than_its_golden_they_measured():
+def test_candidates_label_a_pool_by_how_much_slower_than_its_golden_they_measured(tmp_path):
     """The candidate file's rows on a golden pool's group label it: one measured more than ``POSITIVE_WITHIN``
     slower than the golden is a negative, one faster is no positive but a stale golden the export reports, one within
     the noise is neither. A verified row the golden beats by more than the noise is a negative too. All of them are
-    measured rows, which the trainer never draws."""
+    measured rows, which the trainer never draws. The export reads the file as the DB holds it: a row of the pool's
+    kernel in another regime is no candidate of the pool."""
     from emmy.compiler.pipeline.search.dataset import GoldenRow, KernelDef, regime_of
-    from emmy.compiler.pipeline.search.db import knobs_json
     from emmy.compiler.pipeline.search.db.export import with_candidates
+    from emmy.compiler.pipeline.search.golden import Kernel, Row
     from tests.compiler.passes.test_shared_carry import _graph as carried_state_graph
 
     kernel = KernelDef(loop_ir=carried_state_graph().to_wire(), formed=True)
@@ -145,11 +145,20 @@ def test_candidates_label_a_pool_by_how_much_slower_than_its_golden_they_measure
     (golden, knobs), (slow_golden, slow_knobs), *others = first.values()
     (slower, a), (faster, b), (near, c) = others[:3]
     pool = replace(bare, rows=(GoldenRow(knobs, 1.0, "golden:a"), GoldenRow(slow_knobs, 1.5, "golden:b")))
-    measured = (GoldenRow(a, 1.2, "candidate:c"), GoldenRow(b, 0.5, "candidate:c"), GoldenRow(c, 1.05, "candidate:c"))
-    key = (pool.gpu, kernel.exact_identity, knobs_json({}), regime)
-    [labeled], stale = with_candidates([pool], {key: measured, (*key[:3], ""): measured})
-    assert labeled.candidates == measured and stale == [(pool.gpu, pool.name, 0.5, 1.0)]
-    assert with_candidates([pool], {}) == ([pool], [])
+    timed = ((a, 1.2), (b, 0.5), (c, 1.05))
+    rows = [
+        Row(name=f"c{n}", kernel=0, pins=dict(pins), knobs=knobs, measurements=Measurements(emmy_us=us))
+        for pins in ({"FAST_MATH": True}, {"FAST_MATH": False})
+        for n, (knobs, us) in enumerate(timed)
+    ]
+    path = GoldenFile(gpu_name=pool.gpu, compute_cap=(7, 0), kernels=[Kernel(loop_ir=kernel.loop_ir, formed=True)], rows=rows).dump(
+        tmp_path / "candidates.json"
+    )
+    [labeled], stale = with_candidates([pool], [path])
+    by_time = sorted(labeled.candidates, key=lambda row: row.us)
+    assert by_time == [GoldenRow(knobs, us, file_source("candidate", path)) for knobs, us in sorted(timed, key=lambda row: row[1])]
+    assert stale == [(pool.gpu, pool.name, 0.5, 1.0)]
+    assert with_candidates([pool], []) == ([pool], [])
     [group], skipped = build_golden_groups([labeled])
     assert skipped == [] and group.golden_ids == (golden,)
     assert group.negative_ids == tuple(sorted((slow_golden, slower)))
