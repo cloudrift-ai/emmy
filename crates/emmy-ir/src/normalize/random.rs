@@ -2236,6 +2236,21 @@ const COMMUTING_RUNS: &[&str] = &[
     R[i, k] = r
     m <- add(m, y) over k
   O[i] = m",
+    // Two updates beside a loop that holds a third.
+    "for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    f32 y = load Y[i, k]
+{part}
+    m <- maximum(m, x) over k
+{part}
+    m <- maximum(m, y) over k
+{part}
+    for j in 0..2 seed=false:
+      f32 z = load Z[i, k, j]
+      m <- maximum(m, z) over k, j
+{part}
+  O[i] = m",
     // Two runs of two folds, one through the other's terms.
     "for i in 0..4:
   for k in 0..4:
