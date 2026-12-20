@@ -178,11 +178,12 @@ to pass fails the run until the PR that made it pass removes its mark. A mark is
   loop is cut into digits, 29 are storing kernels. Some reads take only some of the fold's digits, so #1618's proof of
   one axis from loops read together does not cover them. Nothing breaks after the lift. On that stack 16 programs do
   more arithmetic after the cut, the worst about 10 times; a later cut removes it.
-- The one-path prototype (#1625) breaks lowering in four more ways: the heads are no longer a shared batch, a
-  materialized kernel reads a loop name it never binds, the delta rule splits into 5 kernels where main has 3, and a cut
-  finds no subroutine ahead of the loop. The user gave all lowering breaks to the main plan's sessions ("Let the main
-  execution orchestrator to fix the tile IR gap", "Let the orchestrator take the four other lowering breaks too"). Each
-  is first sorted: a gap in lowering that a decided form exposes is fixed on main ahead of the form change; a symptom of
-  a form that is not finished goes back to the session that owns the form.
+- The lowering breaks of the one-path prototype (#1625) are sorted; the user gave them to the main plan's sessions.
+  Three are symptoms of the prototype's form and go back to its session: its tie rule puts the loop of steps outside the
+  batch, so a state's seed and steps share no loop and the lift has no grid (this also explains "a cut finds no
+  subroutine ahead of the loop"); the join drops a loop's window, so the delta rule splits into 5 kernels where main has
+  3; and a call of a recurrence is read as no read of the state's cells, so a kept value pairs the wrong loop. One is a
+  fault on main: a tile over a sweep that holds a loop on neither side of the tile binds no loop for it, fixed in #1618.
+  Two failures wait on the Tile lift reading a store in a fold's loop (#1630).
 - On the parked stack, 134 of 596 stored kernels shared fewer loops than on main. The one path must not lose them;
   "What the parked stack lost" below says what each needs.
