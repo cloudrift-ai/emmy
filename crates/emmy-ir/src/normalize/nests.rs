@@ -28,7 +28,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use super::axes::{loop_over, nest_over, storage_order};
+use super::axes::{Digits, digits, loop_over, nest_over, spelled, storage_order};
 use super::ranges::{canonical_directions, reductions_to_turn};
 use super::siblings::reductions_apart;
 use super::{SHARED_FORMS, extend_simplify_ctx, operations, until_final};
@@ -250,38 +250,6 @@ impl Nest {
 }
 
 // --- the digits of a coordinate ----------------------------------------------------------------------------
-
-/// The digits of a coordinate, the highest first: the multiple of each and its extent.
-type Digits = Vec<(i64, i64)>;
-
-/// The digits a coordinate of `extent` has by `divisors`, or `None` where they cut it into no whole digits.
-pub(crate) fn digits(extent: i64, divisors: &BTreeSet<i64>) -> Option<Digits> {
-    let mut out = Vec::with_capacity(divisors.len() + 1);
-    let mut below = 1;
-    for end in divisors.iter().copied().chain([extent]) {
-        if end <= below || end % below != 0 {
-            return None;
-        }
-        out.push((below, end / below));
-        below = end;
-    }
-    out.reverse();
-    (out.len() > 1).then_some(out)
-}
-
-/// The coordinate its `digits` spell, each under its name.
-pub(crate) fn spelled(digits: &[(i64, i64)], names: &[Name]) -> Expression {
-    let terms = digits.iter().zip(names).map(|((multiple, _), name)| {
-        let digit = Expression::var(name);
-        match *multiple {
-            1 => digit,
-            multiple => Expression::binary(Operation::Multiply, Expression::int(multiple), digit),
-        }
-    });
-    terms
-        .reduce(|sum, term| Expression::binary(Operation::Add, sum, term))
-        .unwrap_or_else(|| Expression::int(0))
-}
 
 /// The divisors `accesses` read the coordinate `name` by, in a quotient or a remainder.
 fn divisors(accesses: &[Access], name: Name) -> BTreeSet<i64> {
@@ -2102,14 +2070,16 @@ for c in 0..8:
   last = load s[7, c]
   out[c] = last";
         let shared = "for a0 in 0..8:
-  for a1 in 0..8:
-    in0 = load s[0 == a0 ? 0 : a0 - 1, 2 * (a1 % 4) + 1]
-    in1 = load x[a0, a1]
-    v0 = in0 + in1
-    s[a0, a1] = v0
-for a2 in 0..8:
-  in2 = load s[7, a2]
-  out[a2] = in2";
+  for a1 in 0..4:
+    for a2 in 0..2:
+      in0 = load s[0 == a0 ? 0 : a0 - 1, 2 * a1 + 1]
+      in1 = load x[a0, a1 + 4 * a2]
+      v0 = in0 + in1
+      s[a0, a1 + 4 * a2] = v0
+for a3 in 0..4:
+  for a4 in 0..2:
+    in2 = load s[7, a3 + 4 * a4]
+    out[a3 + 4 * a4] = in2";
         assert_eq!(merged(kernel), shared);
         assert_eq!(merged(shared), shared);
     }

@@ -1177,9 +1177,9 @@ for a3 in 0..8:
         );
         // Which parameter comes first is their roles' to say.
         assert!(
-            kept.contains("(p0 in 0..2, p1 in 0..8) -> v1:") && kept.contains("](a0 / 2, a1)")
+            kept.contains("(p0 in 0..2, p1 in 0..8) -> v1:") && kept.contains("](a0, a2)")
                 || kept.contains("(p0 in 0..8, p1 in 0..2) -> v1:")
-                    && kept.contains("](a1, a0 / 2)"),
+                    && kept.contains("](a2, a0)"),
             "{kept}"
         );
     }
@@ -1281,10 +1281,10 @@ for a3 in 0..8:
             "acc0",
         );
         assert!(
-            kept.contains("(p0 in 0..16, p1 in 0..128, p2 in 0..3) -> acc0:")
-                && kept.contains("load W[128 * p0 + p1, a0]")
-                && kept.contains("load X[3 * p0 + p2, a0]")
-                && kept.contains("](a0 / 3, a1, a0 % 3)"),
+            kept.contains("(p0 in 0..16, p1 in 0..3, p2 in 0..128) -> acc0:")
+                && kept.contains("load W[128 * p0 + p2, a0]")
+                && kept.contains("load X[3 * p0 + p1, a0]")
+                && kept.contains("](a0, a1, a2)"),
             "{kept}"
         );
     }

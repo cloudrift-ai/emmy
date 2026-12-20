@@ -1756,7 +1756,7 @@ for r in 0..4:
         .unwrap();
         let listing = text(&normal);
         assert!(
-            listing.contains("load x[3 * a0 - 1, a0 / 2 + 1]"),
+            listing.contains("load x[6 * a0 + 3 * a1 - 1, a0 + 1]"),
             "{listing}"
         );
         assert!(listing.contains("= 2.0 * in0"), "{listing}");
