@@ -611,9 +611,21 @@ def _stage_candidates(tile: TileOp, target, node, choice: NodeSchedule, paged: M
         # An 8-deep ring has paid only on wgmma (the H100 down projection; depth 6 lost to 4 and 8).
         # Elsewhere it only multiplies the stage space every compile prices.
         candidates = tuple(stage for stage in candidates if stage.depth < 8)
+    from emmy.compiler.ir.tile.ir import loaded_buffers  # noqa: PLC0415 — the tile IR imports this package
+
+    # A TMA box copy reads in the async proxy, and a buffer the kernel stores itself was written in the generic proxy,
+    # which nothing fences ahead of the copy.
+    if {load.input for load in loaded_buffers(node)} & set(tile.own_buffers):
+        candidates = tuple(stage for stage in candidates if stage.transport != "smem-tma")
+    if tile.grid_sched.swept(node):
+        # A tile over the sweep runs its K loop once a block of it and once a round, inside loops of the block. A ring
+        # of two slots fills its first chunk ahead of the loop and ends with a fill in flight, and the kernel's
+        # optimized form (``optimize_body``) moves a fill that reads nothing of a loop out of it, so the next run reads
+        # what the last one left; a TMA ring arms its barriers again each run. One slot, filled and waited inside each
+        # step of the K loop, has neither.
+        candidates = tuple(stage for stage in candidates if stage.depth == 1 and stage.transport != "smem-tma")
     if paged:
         from emmy.compiler.dim import spans_one_page  # noqa: PLC0415
-        from emmy.compiler.ir.tile.ir import loaded_buffers  # noqa: PLC0415 — the tile IR imports this package
 
         read = {load.input for load in loaded_buffers(node)} & paged.keys()
         if read:
@@ -923,6 +935,10 @@ def _relation_refusal(site: NodeId, pick, relation: _Relation, *, roots, swept, 
 
     if site in roots and binds(site, node) and any(binds(other, relation.nodes[other]) for other in roots if other in relation.nodes):
         return "a second scheduled root on a projection its outputs do not partition by root"
+    picks = {**relation.nodes, site: node}
+    if any(at in swept and choice.tile.is_tiled for at, choice in picks.items()) and any(binds(at, c) for at, c in picks.items()):
+        # The binder builds such a kernel around its scheduled root, and only the scalar lowering walks the sweep.
+        return "a tile over the sweep beside a scheduled root, which leaves the sweep no scalar lowering to walk it in"
     for root, member in pairs:
         if site not in (root, member):
             continue

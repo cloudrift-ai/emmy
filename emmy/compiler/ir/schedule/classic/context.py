@@ -346,6 +346,10 @@ class ClassicScheduleContext(ScheduleContext[KernelSchedule, NodeSchedule, EdgeS
             self._refuse("kernel WORK does not realize the node choices")
         if not pick.kernel.raster.is_direct and pick.kernel.raster.orient not in self._rasters:
             self._refuse("RASTER requires a tiled contraction site")
+        if pick.kernel.work.kind == "direct" and any(
+            site in self.tile_op.swept_sites and choice.tile.is_tiled for site, choice in self.schedule.nodes.items()
+        ):
+            self._refuse("a tile over the sweep takes the block's threads, and the direct inventory shares out no sweep")
         if pick.kernel.work.producer and not self._producer_eligible:
             self._refuse("producer band is incompatible with the selected transport")
         shared = pick.kernel.state.transport == "smem"

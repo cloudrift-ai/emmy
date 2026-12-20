@@ -181,7 +181,12 @@ threads, inside the loop of rounds where the kernel runs its recurrences itself.
 of its own operand (`Sched.mn_of`); a side with none or several takes no tile. The tile binds its own region, never
 the kernel's root, so the shared-root rule does not count it, and it is offered only where that region stores its
 cells once (`ops.swept_projection`, the binder's own reading): a region that loads what it stores carries a state's
-steps inside the sweep, where a tile walked outside them would never see them. An observed root without a provider
+steps inside the sweep, where a tile walked outside them would never see them. Its cells are the block's threads, so
+the direct inventory, which shares out no sweep, takes none. Its K loop runs once a block of it and once a round, so
+its operands fill one slot inside each step and never through TMA: a ring of two fills its first chunk ahead of the
+loop and ends with a fill in flight, and the kernel's optimized form moves a fill that reads nothing of a loop out of
+it. TMA reads no buffer the kernel stores itself at any site: the box copy reads in the async proxy, and nothing
+fences the generic stores ahead of it. An observed root without a provider
 chain also offers cooperative
 widths up to one warp, with no register partials or transposition: the materializer retains every inclusive prefix.
 Whether a fill takes a root's cone over is the

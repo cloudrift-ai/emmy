@@ -53,7 +53,7 @@ from emmy.compiler.ir.axis import Axis, Window
 from emmy.compiler.ir.elementwise import ElementwiseImpl
 from emmy.compiler.ir.expression import BinaryExpression, Literal, TernaryExpression, Var
 from emmy.compiler.ir.kernel import Tile
-from emmy.compiler.ir.kernel.ir import Smem, Sync, TmaDescriptor, TreeHalve, WarpBroadcast, WarpShuffle
+from emmy.compiler.ir.kernel.ir import Smem, Sync, TreeHalve, WarpBroadcast, WarpShuffle
 from emmy.compiler.ir.pure.fold import Fold
 from emmy.compiler.ir.schedule import Raster, Work
 from emmy.compiler.ir.schedule.classic.schedule import binds_root
@@ -469,6 +469,39 @@ def _swept_tiled(op, ctx: Ctx) -> tuple:
     return tuple(site.node for site in sched.tile.sites if sched.swept(site.node) and sched.tile_of(site.node) is not None)
 
 
+def _tiled_cell(c, tile, ctx: Ctx, epi: list, lead: tuple, frag_ns: str, *, store=None, inner=None, one_wave=False, workers=None):
+    """A contraction's tile below its grid level: the unit tile, its state, its reduce region and its store sink.
+    The tiled arm of :func:`_bind` seals it over the launch and :func:`_swept_tiles` walks it over the sweep."""
+    root_site = ctx.sched.site_of(c)
+    # A tensor-core tile folds a rectangle of every position, so of the warp tiers the chunk tier alone reads a
+    # range, and only its carrier's: the key bounds and the mask of the block a bound cuts. A scalar tile's thread
+    # walks the range of its own cell, so it holds one register cell along each axis the range reads. The schedule
+    # offers no other tile on a term that walks one (``TileOp.contracts``, ``_chunk_refusal``,
+    # ``_plan_node_refusal``).
+    if c.range is not None:
+        reads = {name for bound in c.range for name in bound.free_vars()}
+        one_cell = all(side is None or side.reg == 1 or side.axis.name not in reads for side in tile.mn)
+        if not (c.chunked() and (tile.is_warp or one_cell)):
+            raise UnbindableProjection(f"the tiled lowering of {root_site.path} folds every position of an axis that walks a range")
+    if inner is not None and inner[0].range is not None:
+        raise UnbindableProjection(f"the chunk of {root_site.path} covers a score that walks a range")
+    stage = ctx.sched.get("STAGE", c)
+    # The cone's K seam, read straight off the inline operand node (``None`` for a gmem-``Load``
+    # A — its whole body is the per-cell fill). The node's K with its extent: the term names it, the kernel's axis
+    # table holds it.
+    k_axis = ctx.sched.axis_of(c.axis)
+    seam = cone_seam(c.operands[0], k_axis.name, ctx.sched.tile.axes) if c.operands[0].as_slab() is None else None
+    axes = ctx.sched.tile.axes
+    state_decls, reduce_region = reduce_codegen(
+        c, tile, stage, ctx.inputs, workers, seam, lead, frag_ns, k_axis=k_axis, axes=axes, inner=inner, one_wave=one_wave
+    )
+    if store is None:
+        store = store_sink(
+            c, tile, Body(tuple(epi)), lead, frag_ns, stage=stage, k_axis=k_axis, axes=axes, inner=inner, outputs=ctx.sched.tile.outputs
+        )
+    return unit_tile(register_tile(atomize(tile.atom.shape[:2]), tile.mn), tile.mn), state_decls, reduce_region, store
+
+
 def _swept_tiles(op, ctx: Ctx, body: list[Statement], output_specs: tuple, lane: Axis) -> list[Statement]:
     """``body`` with each region whose contraction takes a tile over the block's sweep bound by that tile.
 
@@ -476,10 +509,7 @@ def _swept_tiles(op, ctx: Ctx, body: list[Statement], output_specs: tuple, lane:
     the threads ``lane`` counts are its units and lanes, every thread past them idle while it runs. It stands where
     the scalar lowering placed the region's sweep, inside the rounds of a loop that runs in order, so the barriers
     the block places between its statements fence it as they fence that loop."""
-    tiled = _swept_tiled(op, ctx)
-    if not tiled:
-        return body
-    for index, root in enumerate(tiled):
+    for index, root in enumerate(_swept_tiled(op, ctx)):
         found = swept_projection(op, output_specs, root, ctx.sched.tile.axes)
         if found is None:
             raise UnbindableProjection(f"the tile over the sweep at {ctx.sched.site_of(root).path} is no region's contraction")
@@ -488,26 +518,8 @@ def _swept_tiles(op, ctx: Ctx, body: list[Statement], output_specs: tuple, lane:
         names = {side.axis.name for side in tile.mn}
         # The coordinates around the tile — the grid's, and the sweeps outside its own two — are shared by its cells.
         outer = tuple(dict.fromkeys(axis for spec in owned for axis in spec.sweep if axis.name not in names))
-        lead = (*ctx.grid, *ctx.serial, *outer)
-        k_axis = ctx.sched.axis_of(root.axis)
-        seam = cone_seam(root.operands[0], k_axis.name, ctx.sched.tile.axes) if root.operands[0].as_slab() is None else None
         frag_ns = f"_s{index}"
-        stage = ctx.sched.get("STAGE", root)
-        state_decls, reduce_region = reduce_codegen(
-            root, tile, stage, ctx.inputs, None, seam, lead, frag_ns, k_axis=k_axis, axes=ctx.sched.tile.axes
-        )
-        sink = store_sink(
-            root,
-            tile,
-            Body(tuple(epi)),
-            lead,
-            frag_ns,
-            stage=stage,
-            k_axis=k_axis,
-            axes=ctx.sched.tile.axes,
-            outputs=ctx.sched.tile.outputs,
-        )
-        t = unit_tile(register_tile(atomize(tile.atom.shape[:2]), tile.mn), tile.mn)
+        t, state_decls, reduce_region, sink = _tiled_cell(root, tile, ctx, epi, (*ctx.grid, *ctx.serial, *outer), frag_ns)
         sealed = grid_tile(
             t,
             mn=tile.mn,
@@ -518,23 +530,21 @@ def _swept_tiles(op, ctx: Ctx, body: list[Statement], output_specs: tuple, lane:
             store=sink,
         )
         stmt = _respelled(_walked(sealed, {side.block for side in tile.mn}, lane), frag_ns)
-        body = _spliced(body, owned, names, stmt)
+        body = _spliced(body, owned, names, stmt, lane)
     return body
 
 
 def _respelled(stmt: Statement, prefix: str) -> Statement:
-    """``stmt`` with each shared-memory buffer and TMA descriptor it declares spelled under ``prefix``: the slabs of
-    two tiles in one kernel take two names. The loads and stores of a buffer rename with it (``rename_buffers``),
-    and so do the descriptor and barrier a TMA load and an mbarrier name."""
-    declared = {inner.name for inner in Body((stmt,)).iter() if isinstance(inner, (Smem, TmaDescriptor))}
-    names = {name: f"{prefix}{name}" for name in declared}
+    """``stmt`` with each shared-memory buffer it declares spelled under ``prefix``: the slabs of two tiles in one
+    kernel take two names. The loads and stores of a buffer rename with it (``rename_buffers``)."""
+    names = {inner.name: f"{prefix}{inner.name}" for inner in Body((stmt,)).iter() if isinstance(inner, Smem)}
 
     def walk(inner: Statement) -> Statement:
+        if isinstance(inner, Smem):
+            return inner.replace(name=names[inner.name])
         if inner.nested():
-            inner = inner.with_bodies(tuple(Body(tuple(walk(child) for child in body)) for body in inner.nested()))
-        fields = ("name", "desc", "mbar") if isinstance(inner, (Smem, TmaDescriptor)) else ("desc", "mbar")
-        spelled = {field: names[value] for field in fields if isinstance(value := getattr(inner, field, None), str) and value in names}
-        return inner.replace(**spelled) if spelled else inner
+            return inner.with_bodies(tuple(Body(tuple(walk(child) for child in body)) for body in inner.nested()))
+        return inner
 
     (renamed,) = Body((walk(stmt),)).rename_buffers(names)
     return renamed
@@ -550,27 +560,27 @@ def _walked(sealed: Tile, blocks: set[str], lane: Axis) -> Statement:
         position = BinaryExpression("/", Var(lane.name), Literal(stride, "int")) if stride > 1 else Var(lane.name)
         decode.insert(0, Let(name=axis.name, value=BinaryExpression("%", position, Literal(extent, "int")), dtype=I32))
         stride *= extent
-    # A shared buffer and a TMA descriptor are the block's, declared once ahead of the loops that walk the tile.
-    declared = tuple(stmt for stmt in sealed.body if isinstance(stmt, (Smem, TmaDescriptor)))
-    stmts: tuple = tuple(stmt for stmt in sealed.body if not isinstance(stmt, (Smem, TmaDescriptor)))
-    for axis in reversed(tuple(axis for axis in sealed.axes if axis.name in blocks)):
-        stmts = (Loop(axis=axis, body=Body(stmts)),)
-    stmts = (*declared, *stmts)
     if stride > lane.extent.as_static():
         raise UnbindableProjection(f"a tile over the sweep needs {stride} threads, and the block has {lane.extent.as_static()}")
     if stride < lane.extent.as_static() and any(isinstance(stmt, Sync) for stmt in sealed.body.iter()):
         raise UnbindableProjection("a tile over the sweep that stages its operands needs every thread of the block at its barriers")
+    # A slab is the block's, declared once ahead of the loops that walk the tile.
+    declared = tuple(stmt for stmt in sealed.body if isinstance(stmt, Smem))
+    stmts: tuple = tuple(stmt for stmt in sealed.body if not isinstance(stmt, Smem))
+    for axis in reversed(tuple(axis for axis in sealed.axes if axis.name in blocks)):
+        stmts = (Loop(axis=axis, body=Body(stmts)),)
     # The guard scopes the thread coordinates too: each tile reads its own under the names its atom spells.
-    return Cond(cond=BinaryExpression("<", Var(lane.name), Literal(stride, "int")), body=Body((*decode, *stmts)))
+    return Cond(cond=BinaryExpression("<", Var(lane.name), Literal(stride, "int")), body=Body((*decode, *declared, *stmts)))
 
 
-def _spliced(body: list[Statement], owned: tuple, names: set[str], stmt: Statement) -> list[Statement]:
+def _spliced(body: list[Statement], owned: tuple, names: set[str], stmt: Statement, lane: Axis) -> list[Statement]:
     """``body`` with the loop over a tile's axes that holds its region's stores replaced by ``stmt``: the outermost
     such loop, below the loops of rounds run in order.
 
     A sweep loop the region shares with another output's loop is split around it. Its iterations are independent,
-    since the block's threads take them in any order, so the region's statements run as the tile, ahead of the rest
-    of the loop where they stood ahead of it in each iteration, and after it where they stood after."""
+    since the block's threads take them in any order, so each part keeps the order its statements had in each
+    iteration. A sweep beside the tile's own two that ``lane`` shares out over the threads is walked in order for
+    the tile, since the tile's cells are those threads."""
     writes = {(spec.write.output, tuple(spec.write.index)) for spec in owned}
     found = False
 
@@ -585,6 +595,15 @@ def _spliced(body: list[Statement], owned: tuple, names: set[str], stmt: Stateme
                     raise UnbindableProjection("the stores of a tile over the sweep stand in two loops over its axes")
                 found = True
                 out.extend(_split(candidate, writes, stmt))
+            elif isinstance(candidate, Loop) and lane.name in candidate.walk()[0].free_vars():
+                first, end, _ = candidate.walk()
+                if first != Var(lane.name):
+                    raise UnbindableProjection(f"a tile over the sweep inside the sweep {candidate.axis.name} that starts past 0")
+                mine = walk(_restricted([*candidate.body], writes))
+                in_order = Loop.strided(
+                    axis=candidate.axis, start=Literal(0, "int"), step=Literal(1, "int"), body=Body(tuple(mine)), end=end
+                )
+                out.extend(_split(candidate, writes, in_order))
             else:
                 out.append(candidate.with_bodies(tuple(Body(walk(inner)) for inner in candidate.nested())))
         return out
@@ -601,39 +620,71 @@ def _writes(stmt: Statement) -> set:
 
 
 def _split(loop: Loop, writes: set, stmt: Statement) -> list[Statement]:
-    """``loop`` with the stores ``writes`` names taken out and run as ``stmt``, ahead of or after what is left: the
-    loop nest restricted to its other stores. A store of either part that the other loads goes first."""
-    others = _restricted([loop], _writes(loop) - writes)
-    if not others:
-        return [stmt]
-    mine = {output for output, _ in writes}
-    theirs = {output for output, _ in _writes(loop) - writes}
-    loads = [
-        {inner.input for inner in Body(tuple(part)).iter() if isinstance(inner, Load)} for part in (_restricted([loop], writes), others)
-    ]
-    if mine & loads[1] and theirs & loads[0]:
+    """``loop`` split into runs of its body in order, the run of the stores ``writes`` names as ``stmt`` and each run
+    of the others as the loop nest restricted to its stores: the iterations are independent, so the runs keep the
+    order the statements had in each. A statement that holds stores of both goes ahead of or after the tile by the
+    buffers one part stores and the other loads (:func:`_ordered`)."""
+    runs: list[tuple[bool, set]] = []
+    for inner in loop.body:
+        held = _writes(inner)
+        mine, theirs = held & writes, held - writes
+        parts = [(True, mine), (False, theirs)] if _ordered(inner, writes) else [(False, theirs), (True, mine)]
+        for part, keep in parts:
+            if not keep:
+                continue
+            if runs and runs[-1][0] == part:
+                runs[-1][1].update(keep)
+            else:
+                runs.append((part, set(keep)))
+    if sum(part for part, _ in runs) != 1:
+        raise UnbindableProjection("the stores of a tile over the sweep stand apart in its loop")
+    return [stmt if part else _restricted([loop], keep)[0] for part, keep in runs]
+
+
+def _ordered(loop: Statement, writes: set) -> bool:
+    """Whether the stores ``writes`` names go ahead of the others of ``loop``: where one part stores a buffer the
+    other loads, the part that touched it first in an iteration; with no such buffer, the part whose store comes
+    first."""
+    parts = (_restricted([loop], writes), _restricted([loop], _writes(loop) - writes))
+    if not parts[0] or not parts[1]:
+        return True
+    stored = [{inner.output for inner in Body(tuple(part)).iter() if isinstance(inner, Write)} for part in parts]
+    loads = [{str(inner) for inner in Body(tuple(part)).iter() if isinstance(inner, Load)} for part in parts]
+    order = set()
+    for writer in (0, 1):
+        for buffer in stored[writer]:
+            # Where the other part reads the buffer, against the first store of it: a load after it reads the store, a
+            # load ahead of it reads what was there before.
+            touches = [
+                isinstance(inner, Write)
+                for inner in Body((loop,)).iter()
+                if (isinstance(inner, Write) and inner.output == buffer)
+                or (isinstance(inner, Load) and inner.input == buffer and str(inner) in loads[1 - writer])
+            ]
+            if False not in touches:
+                continue
+            at = touches.index(True)
+            if buffer in stored[1 - writer] or (False in touches[:at] and False in touches[at + 1 :]):
+                raise UnbindableProjection(f"a tile over the sweep and another output of its loop both touch {buffer} out of order")
+            order.add(writer == 0 if False not in touches[:at] else writer == 1)
+    if not order:
+        order = {next((inner.output, tuple(inner.index)) in writes for inner in Body((loop,)).iter() if isinstance(inner, Write))}
+    if len(order) > 1:
         raise UnbindableProjection("a tile over the sweep and another output of its loop each read what the other stores")
-    if mine & loads[1]:
-        ahead = True
-    elif theirs & loads[0]:
-        ahead = False
-    else:
-        ahead = next((inner.output, tuple(inner.index)) in writes for inner in Body((loop,)).iter() if isinstance(inner, Write))
-    return [stmt, *others] if ahead else [*others, stmt]
+    return order.pop()
 
 
 def _restricted(stmts, keep: set) -> list[Statement]:
-    """``stmts`` with only the stores ``keep`` names: a loop or condition left with no store goes, and so does a
-    statement whose names nothing left reads."""
+    """``stmts`` with only the stores ``keep`` names: a loop or condition left with no store and nothing read goes,
+    and so does a statement whose names nothing left reads."""
     out: list[Statement] = []
     for candidate in stmts:
-        held = _writes(candidate)
         if isinstance(candidate, Write):
             if (candidate.output, tuple(candidate.index)) in keep:
                 out.append(candidate)
-        elif not held:
+        elif not _writes(candidate):
             out.append(candidate)
-        elif held & keep:
+        else:
             out.append(candidate.with_bodies(tuple(Body(tuple(_restricted(inner, keep))) for inner in candidate.nested())))
     while dead := [
         c
@@ -708,7 +759,6 @@ def _bind(op, ctx: Ctx, tail: tuple, out_val: str, store=None, *, output_specs: 
     # whole grid rides untiled.
     c = op
     tile = ctx.sched.tile_of(op) if isinstance(op, Fold) and op.as_contraction() is not None else None
-    stage = ctx.sched.get("STAGE", op) if tile is not None else None
     tiled = tile is not None and tile.axes is not None and len(grid) >= 2
     # The NESTED site this node folds a chunk of at a time — the twisted carrier's score, whose
     # own ``TILE`` the schedule decided beside this one; only the tensor-core tier folds it. The
@@ -718,36 +768,25 @@ def _bind(op, ctx: Ctx, tail: tuple, out_val: str, store=None, *, output_specs: 
     # Any other tile at or below this node, and any transport below it, would be dropped: the serial
     # arm lowers the whole subtree per cell, and the tiled arm evaluates its cone per cell in the fill.
     # A tile over the block's sweep binds its own operands' transport (:func:`_swept_tiles`).
+    # Only the sweep arm walks them, so every other arm refuses them with the rest.
     swept = {id(node) for node in _swept_tiled(op, ctx)}
-    kept = {id(node) for node in (op if tiled else None, inner[0] if inner is not None else None) if node is not None} | swept
+    kept = {id(node) for node in (op if tiled else None, inner[0] if inner is not None else None) if node is not None}
     root_site = ctx.sched.site_of(op)
-    for site in ctx.sched.tile.sites:
-        below = site.under(root_site)
-        if (below or site.node is op) and id(site.node) not in kept and ctx.sched.tile_of(site.node) is not None:
-            raise UnbindableProjection(f"{'tiled' if tiled else 'serial'} lowering of {root_site.path} cannot realize TILE at {site.path}")
-        if below and id(site.node) not in swept and ctx.sched.get("STAGE", site.node) is not None:
-            raise UnbindableProjection(f"lowering of {root_site.path} cannot realize STAGE at {site.path}")
+
+    def refuse_dropped(realized: set) -> None:
+        for site in ctx.sched.tile.sites:
+            below = site.under(root_site)
+            if (below or site.node is op) and id(site.node) not in realized and ctx.sched.tile_of(site.node) is not None:
+                arm = "tiled" if tiled else "serial"
+                raise UnbindableProjection(f"{arm} lowering of {root_site.path} cannot realize TILE at {site.path}")
+            if below and id(site.node) not in realized - kept and ctx.sched.get("STAGE", site.node) is not None:
+                raise UnbindableProjection(f"lowering of {root_site.path} cannot realize STAGE at {site.path}")
+
     if tiled:
-        # A tensor-core tile folds a rectangle of every position, so of the warp tiers the chunk tier alone reads a
-        # range, and only its carrier's: the key bounds and the mask of the block a bound cuts. A scalar tile's thread
-        # walks the range of its own cell, so it holds one register cell along each axis the range reads. The schedule
-        # offers no other tile on a term that walks one (``TileOp.contracts``, ``_chunk_refusal``,
-        # ``_plan_node_refusal``).
-        if c.range is not None:
-            reads = {name for bound in c.range for name in bound.free_vars()}
-            one_cell = all(side is None or side.reg == 1 or side.axis.name not in reads for side in tile.mn)
-            if not (c.chunked() and (tile.is_warp or one_cell)):
-                raise UnbindableProjection(f"the tiled lowering of {root_site.path} folds every position of an axis that walks a range")
-        if inner is not None and inner[0].range is not None:
-            raise UnbindableProjection(f"the chunk of {root_site.path} covers a score that walks a range")
+        refuse_dropped(kept)
         epi = list(tail)
         if not has_write(epi):
             epi = with_store(epi, ctx.output, grid, c.exposes[0])
-        # The cone's K seam, read straight off the inline operand node (``None`` for a gmem-``Load``
-        # A — its whole body is the per-cell fill).
-        # The node's K with its extent: the term names it, the kernel's axis table holds it.
-        k_axis = ctx.sched.axis_of(op.axis)
-        seam = cone_seam(c.operands[0], k_axis.name, ctx.sched.tile.axes) if c.operands[0].as_slab() is None else None
         # The leading (batch / ksplit) grid axes ride untiled below the ``(m, n)`` cell — the GRID's
         # fact, not the tiled cell's, so they are threaded to the emission that needs them (the
         # per-cell rename's shared coordinates) from here, where the kernel grid is in hand. Every
@@ -762,37 +801,9 @@ def _bind(op, ctx: Ctx, tail: tuple, out_val: str, store=None, *, output_specs: 
         # (registers are ptxas's), so the test is the conservative one: fewer CTAs than SMs.
         ctas = launch_ctas(lead, tile.mn)
         one_wave = ctas is not None and 0 < ctx.sm_count and ctas <= ctx.sm_count
-        state_decls, reduce_region = reduce_codegen(
-            c,
-            tile,
-            stage,
-            ctx.inputs,
-            ctx.workers,
-            seam,
-            (*lead, *ctx.serial),
-            frag_ns,
-            k_axis=k_axis,
-            axes=ctx.sched.tile.axes,
-            inner=inner,
-            one_wave=one_wave,
+        t, state_decls, reduce_region, sink = _tiled_cell(
+            c, tile, ctx, epi, (*lead, *ctx.serial), frag_ns, store=store, inner=inner, one_wave=one_wave, workers=ctx.workers
         )
-        sink = (
-            store
-            if store is not None
-            else store_sink(
-                c,
-                tile,
-                Body(tuple(epi)),
-                (*lead, *ctx.serial),
-                frag_ns,
-                stage=stage,
-                k_axis=k_axis,
-                axes=ctx.sched.tile.axes,
-                inner=inner,
-                outputs=ctx.sched.tile.outputs,
-            )
-        )
-        t = unit_tile(register_tile(atomize(tile.atom.shape[:2]), tile.mn), tile.mn)
         mn, bt, lanes = tile.mn, tile.launch_threads, tile.atom.lanes
     else:
         # The reduce partition rides the :class:`Fold` node; ``None`` for a pure pointwise /
@@ -810,6 +821,7 @@ def _bind(op, ctx: Ctx, tail: tuple, out_val: str, store=None, *, output_specs: 
             if (p := ctx.sched.get("REDUCE", member)) is not None and (p.coop > 1 or p.reg > 1) and not p.coop_transposed
         )
         if parts:
+            refuse_dropped(kept)
             state, fold, close, lane = _tile_reduce_axis(op, parts, ctx, tail, out_val, output_specs)
             t = replace(t, axes=(lane,)) if lane is not None else t
             bt = lane.extent.as_static() * ctx.packed_cells if lane is not None else None
@@ -829,13 +841,16 @@ def _bind(op, ctx: Ctx, tail: tuple, out_val: str, store=None, *, output_specs: 
             # and no store to guard. Without a width the arm stays the one-thread-per-cell fold.
             width = ctx.sweep_workers
             if width > 1 and any(isinstance(s, Loop) and not s.is_reduce for s in body):
+                refuse_dropped(kept | swept)
                 lane = Axis(name="sweep_co", extent=width)
                 shared = _swept_tiles(op, ctx, _lane_close(body, lane, width, ctx, out_val), output_specs, lane)
                 state, fold, close, bt = [], shared, [], width
                 t = replace(t, axes=(lane,))
             else:
+                refuse_dropped(kept)
                 state, fold, close, bt = [], with_store(body, ctx.output, grid, out_val), [], None
         else:
+            refuse_dropped(kept)
             # The ``coop-t`` k-major matvec partition: the output axis splits into a shrunk
             # ``<out>_blk`` grid axis and ``n_lane`` output threads, with ``k_co`` between them.
             # B loads coalesce across lanes; a partial last block clamps reads and guards stores.

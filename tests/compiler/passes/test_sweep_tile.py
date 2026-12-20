@@ -57,6 +57,29 @@ _TWO = (
     .replace("            state = state +", "            pairs.append(v[:, c] @ k[:, c].transpose(1, 2))\n            state = state +")
     .replace("torch.stack(scores, 1)", "torch.stack(scores, 1), torch.stack(pairs, 1)")
 )
+# Two products sharing the queries: against the keys, and against themselves.
+_SHARED = (
+    _BF16.replace("outs, scores = [], []", "outs, scores, selfs = [], [], []")
+    .replace("            state = state +", "            selfs.append(q[:, c] @ q[:, c].transpose(1, 2))\n            state = state +")
+    .replace("torch.stack(scores, 1)", "torch.stack(scores, 1), torch.stack(selfs, 1)")
+)
+# Two heads in a block: the heads are a sweep beside each product's own two, which the block's threads share out.
+_HEADS = """
+import torch, torch.nn as nn
+class Linear(nn.Module):
+    def forward(self, q, k, v, state):
+        q, k, v = q.reshape(4, 2, 4, 16, 32), k.reshape(4, 2, 4, 16, 32), v.reshape(4, 2, 4, 16, 32)
+        outs, scores = [], []
+        for c in range(4):
+            o = q[:, :, c] @ state
+            outs.append(o * torch.rsqrt((o * o).mean(-1, keepdim=True) + 1e-6))
+            scores.append(q[:, :, c] @ k[:, :, c].transpose(-1, -2))
+            state = state + k[:, :, c].transpose(-1, -2) @ v[:, :, c]
+        return torch.stack(outs, 2), torch.stack(scores, 2).sum(1)
+m = Linear()
+x = (torch.randn(4, 2, 64, 32) * 0.3).bfloat16()
+m(x, (torch.randn(4, 2, 64, 32) * 0.3).bfloat16(), (torch.randn(4, 2, 64, 32) * 0.3).bfloat16(), torch.randn(4, 2, 32, 32).bfloat16())
+"""
 _NAMES = ("q", "k", "v", "state")
 _MMA = "mma_m16n8k16_bf16_f32"
 CTX = Context.from_target((12, 0), gpu_name="NVIDIA GeForce RTX 5090")
@@ -94,12 +117,12 @@ def _row(keep: dict, piece: TileOp, tiles: dict[str, str], work: str) -> dict[st
     return {**keep, **states, **untiled, "FAST_MATH": "off", "WORK": work, **tiles}
 
 
-def _mma_tiles(keep: dict, node, piece: TileOp, ctx) -> dict[str, str]:
-    """One mma tile of 16-bit operands at each site over the sweep the schedule offers one, by ``TILE`` key: the
-    first the offer lists."""
+def _mma_tiles(keep: dict, node, piece: TileOp, ctx, work: str = "w1x2") -> dict[str, str]:
+    """One mma tile of 16-bit operands at each site over the sweep the schedule offers one under ``work``, by ``TILE``
+    key: the first the offer lists."""
     keys = {classic_node_key(piece, "TILE", site) for site in _swept_sites(piece)}
     offers: dict[str, str] = {}
-    with pinned_knobs({**keep, "FAST_MATH": "off", "WORK": "w1x2"}):
+    with pinned_knobs({**keep, "FAST_MATH": "off", "WORK": work}):
         for leaf in iter_leaves(classic_forks(piece, piece.knobs, ctx, node=node)):
             offers.update((key, leaf.knobs[key]) for key in keys - set(offers) if str(leaf.knobs.get(key, "")).startswith(f"{_MMA}/"))
             if set(offers) == keys:
@@ -170,34 +193,85 @@ def test_a_scalar_tile_over_the_sweep_matches_the_exact_result_on_the_gpu() -> N
     assert float(np.sqrt(np.mean(error**2))) < 1e-4 * float(np.sqrt(np.mean(exact**2)))
 
 
-def test_two_tiles_over_the_sweep_stage_through_slabs_of_their_own() -> None:
-    """Each tile's slabs, descriptors and barriers take names of their own, so two tiles in one kernel never share a
-    buffer."""
+def test_a_tile_over_the_sweep_fills_one_slot_and_shares_out_the_block() -> None:
+    """A tile over the sweep runs its K loop once a block of it and once a round, so its operands fill one slot inside
+    each step, never through TMA; and its cells are the block's threads, so the direct inventory, which shares out no
+    sweep, takes none."""
+    _, keep, node, piece = _kept(_BF16)
+    keys = {classic_node_key(piece, "TILE", site) for site in _swept_sites(piece)}
+    tiled = 0
+    with pinned_knobs({**keep, "FAST_MATH": "off", "WORK": "w1x2"}):
+        for leaf in iter_leaves(classic_forks(piece, piece.knobs, CTX, node=node)):
+            if any(leaf.knobs.get(key) for key in keys):
+                tiled += 1
+                stages = [value for key, value in leaf.knobs.items() if key.startswith("STAGE@") and value]
+                assert all(value.split("/")[0] == "d1" and "smem-tma" not in value for value in stages), stages
+            if tiled == 200:
+                break
+    assert tiled
+    key = next(iter(keys))
+    with pinned_knobs({**keep, "FAST_MATH": "off", "WORK": "", key: "f2x2"}):
+        assert not any(leaf.knobs.get(key) for leaf in iter_leaves(classic_forks(piece, piece.knobs, CTX, node=node)))
+
+
+def test_two_tiles_over_the_sweep_take_fragments_of_their_own() -> None:
+    """Each tile's fragments and slabs take names of their own, so two tiles in one kernel never share one."""
     graph, keep, node, piece = _kept(_TWO)
     tiles = _mma_tiles(keep, node, piece, CTX)
     assert len(tiles) >= 2
     with pinned_knobs(_row(keep, piece, tiles, "w1x2")):
         lowered = Pipeline.build([*TILE_PASSES, "lowering/materialize"]).run(graph, ctx=CTX)
     (kernel_op,) = [node.op for node in lowered.nodes.values() if isinstance(node.op, KernelOp)]
+    mmas = [stmt for stmt in kernel_op.body.iter() if isinstance(stmt, MmaSyncPtx)]
+    assert len(mmas) >= 2
+    assert len({mma.c_frag for mma in mmas}) == len(mmas)
     declared = [stmt.name for stmt in kernel_op.body.iter() if isinstance(stmt, Smem)]
-    assert len([stmt for stmt in kernel_op.body.iter() if isinstance(stmt, MmaSyncPtx)]) >= 2
     assert len(declared) == len(set(declared))
 
 
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
-@pytest.mark.parametrize("code", [_BF16, _TWO], ids=["one", "two"])
-def test_a_tensor_core_tile_over_the_sweep_matches_eager_on_the_gpu(code: str) -> None:
-    """The scores take an mma tile inside the rounds, beside the state's products on the scalar tier; with two
-    products of the kind, each takes its own."""
+@pytest.mark.parametrize(
+    ("code", "work", "kind"),
+    [
+        (_BF16, "w1x2", "mma"),
+        (_BF16, "w2x1", "mma"),
+        (_TWO, "w1x2", "mma"),
+        (_SHARED, "w2x2", "mma"),
+        (_HEADS, "w1x2", "mma"),
+        (_HEADS, "t16x8", "scalar"),
+    ],
+    ids=["one", "two-blocks", "two", "shared-operand", "heads", "heads-scalar"],
+)
+def test_a_tile_over_the_sweep_matches_eager_on_the_gpu(code: str, work: str, kind: str) -> None:
+    """The products over the sweep take a tile inside the rounds, beside the state's products on the scalar tier: one
+    product, one walked over two blocks, two products, two sharing an operand, and two heads in a block whose sweep
+    the threads share out."""
     ctx = Context.probe()
     graph, keep, node, piece = _kept(code, ctx)
-    tiles = _mma_tiles(keep, node, piece, ctx)
+    if kind == "mma":
+        tiles = _mma_tiles(keep, node, piece, ctx, work)
+    else:
+        tiles = {classic_node_key(piece, "TILE", site): "f2x2" for site in _swept_sites(piece)}
     assert tiles
     (module, example, _) = graph_from_code(code)[2]
-    with pinned_knobs(_row(keep, piece, tiles, "w1x2")):
+    with pinned_knobs(_row(keep, piece, tiles, work)):
+        (bound,) = [
+            n.op
+            for n in Pipeline.build([*TILE_PASSES, "lowering/materialize"]).run(graph, ctx=ctx).nodes.values()
+            if isinstance(n.op, KernelOp)
+        ]
         compiled, kernels = compile_with_kernels(graph)
     assert len(kernels) == 1
+    # Each tile is built: an mma tile's fragments under its own names, a scalar tile's units read off the thread's
+    # position (a unit coordinate that is always 0 folds away).
+    if kind == "mma":
+        frags = {str(stmt.c_frag).split("_c")[0] for stmt in bound.body.iter() if isinstance(stmt, MmaSyncPtx)}
+        assert len(frags) == len(tiles), frags
+    else:
+        units = {stmt.name for stmt in bound.body.iter() if isinstance(stmt, Let)}
+        mns = [piece.grid_sched.mn_of(piece.sites[site].node) for site in _swept_sites(piece)]
+        assert all({f"{axis.name}_u" for axis in mn} & units for mn in mns)
     with torch.no_grad():
         eager = [out.double().cpu() for out in module.cuda()(*(tensor.cuda() for tensor in example))]
     for have, want in zip(_run(compiled, example), eager, strict=True):
