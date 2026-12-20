@@ -652,7 +652,7 @@ def _pair_refusal(tile, ctx, con, pair):
     """Why static node facts rule out every tensor-core atom, asked with ``pair`` as the reading."""
     from emmy.compiler.ir.schedule.classic import refusals as sched
 
-    tail, states = sched._fragment_projection(tile)
+    tail, states = sched._fragment_projection(tile, con)
     return sched._node_refusal(tile, ctx, con, sched._fragment_epilogue_ok(tail, states), (None, pair))
 
 

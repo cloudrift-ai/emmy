@@ -217,7 +217,7 @@ class Sched:
         placement of its own. ``axes`` stays ``compare=False`` / ``repr=False``, so binding it here
         cannot reach ``spell()``, a stamped row, a golden or a prior key.
 
-        The pair is a function of the SITE (:meth:`_mn_for`), which is what makes one rule
+        The pair is a function of the SITE (:meth:`mn_of`), which is what makes one rule
         possible where there used to be three hand-written ``.at(...)`` calls."""
         if self.schedule is None or self.materialization is None:
             return None
@@ -230,12 +230,26 @@ class Sched:
         placed geometry). Already-placed and unplaceable plans pass through."""
         if plan is None or self.place is None or isinstance(plan, PlacedTile):
             return plan
-        mn = self._mn_for(node)
+        mn = self.mn_of(node)
         return plan.at(*mn) if mn is not None else plan
 
-    def _mn_for(self, node):
-        """The cached ``(m, n)`` output axes for ``node``. Placement is a site fact: candidate
-        plans change tile sizes, never which output axes they tile."""
+    def swept(self, node) -> bool:
+        """Whether ``node``'s output rides a store's sweep, a loop of the block the grid does not bind: a tile there
+        is walked by that loop, its cells the block's threads."""
+        return bool({axis.name for spec in self.tile.output_specs for axis in spec.sweep} & node.free_axes)
+
+    def swept_pair(self, node):
+        """The block's threads walk the sweep: each side of ``node`` tiles the one sweep axis of its own operand, or
+        ``None`` where a side owns none or several."""
+        view = node.as_contraction()
+        sweeps = {axis.name: axis for spec in self.tile.output_specs for axis in spec.sweep}
+        sides = [[sweeps[name] for name in sorted(axes) if name in sweeps] for axes in (view.left_axes, view.right_axes)] if view else []
+        return (sides[0][0], sides[1][0]) if sides and all(len(side) == 1 for side in sides) else None
+
+    def mn_of(self, node):
+        """The ``(m, n)`` output axes a ``TILE`` slice at ``node``'s site tiles, or ``None`` where none does: the
+        sweep's where ``node`` rides one and has a pair there (:meth:`swept_pair`), else the grid's. Placement is a
+        site fact, cached: candidate plans change tile sizes, never which output axes they tile."""
         key = id(node)
         if key not in self._mn_by_id:
             self._mn_by_id[key] = self._derive_mn(node)
@@ -258,6 +272,8 @@ class Sched:
           the fragment clamps were built against.
         """
         free = tuple(self.place.free)
+        if self.swept(node) and (pair := self.swept_pair(node)) is not None:
+            return pair
         site = self.site_of(node)
         ancestors = tuple(candidate for candidate in self._all_sites() if site.under(candidate))
 
@@ -328,7 +344,7 @@ class Sched:
         # builds a ``(row, chunk)`` tile per chunk whichever operand the canonical form put in A,
         # so inherit its placed row axis even when batch axes follow it in the free-axis order.
         if parent.node.chunked():
-            consumer = self._mn_for(parent.node)
+            consumer = self.mn_of(parent.node)
             return (consumer[0], stream) if consumer is not None else None
         return orient((free[-2], stream))
 
@@ -443,6 +459,29 @@ def tiled_edges(operands, scheduled=None) -> tuple[Fold, ...]:
     return tuple(out.values())
 
 
+def _ownership(op: Fold, output_specs: tuple):
+    """``op``'s lift, ``output_specs`` in the operands' spelling, and the reading :func:`output_regions` partitions
+    by: the operands of ``op`` (by ``id``) that names read, through the lift's backward cone."""
+    lift = op.applied
+    spelled = dict(zip(op.lift.params, lift.params, strict=True))
+    respelled = {name: Var(new) for name, new in spelled.items()}
+    output_specs = tuple(
+        replace(
+            spec,
+            write=spec.write.rewrite(lambda name: spelled.get(name, name)),
+            when=None if spec.when is None else spec.when.substitute(respelled),
+        )
+        for spec in output_specs
+    )
+    by_name = {name: region for region in op.operands for name in region.exposes}
+
+    def read(names) -> set[int]:
+        cone = lift.body.backward_cone(names)
+        return {id(by_name[name]) for name in (*cone.external_reads, *names) if name in by_name}
+
+    return lift, output_specs, read
+
+
 def output_regions(op: Fold, output_specs: tuple) -> tuple[tuple[Fold, Body, tuple], ...]:
     """Partition a projection by OUTPUT OWNERSHIP — ``(region, tail, stores)`` per operand of ``op``:
     the operand term, the root-body statements only that operand's outputs read, and those output
@@ -464,26 +503,11 @@ def output_regions(op: Fold, output_specs: tuple) -> tuple[tuple[Fold, Body, tup
     packed-code branch owns one output over six reducing roots — unbindable as one region of one
     kernel, ordinary as a kernel).
     """
-    lift = op.applied
-    spelled = dict(zip(op.lift.params, lift.params, strict=True))
-    respelled = {name: Var(new) for name, new in spelled.items()}
-    output_specs = tuple(
-        replace(
-            spec,
-            write=spec.write.rewrite(lambda name: spelled.get(name, name)),
-            when=None if spec.when is None else spec.when.substitute(respelled),
-        )
-        for spec in output_specs
-    )
+    lift, output_specs, read = _ownership(op, output_specs)
     regions = op.operands
-    by_name = {name: region for region in regions for name in region.exposes}
     members: dict[int, set] = {id(region): set() for region in regions}
     grouped: dict[int, list] = {id(region): [] for region in regions}
     readers: dict[int, set] = {id(region): set() for region in regions}
-
-    def read(names) -> set[int]:
-        cone = lift.body.backward_cone(names)
-        return {id(by_name[name]) for name in (*cone.external_reads, *names) if name in by_name}
 
     for spec in output_specs:
         # A store reads its values, and whatever its coordinates and guard name (a scatter's row). Its values name its
@@ -526,6 +550,61 @@ def projection_regions(op: Fold, output_specs: tuple) -> tuple[tuple[Fold, Fold,
             raise UnbindableProjection("an output-tiled root must own each output specification independently")
         out.append((root, region, tail, stores))
     return tuple(out)
+
+
+def swept_projection(op: Fold, output_specs: tuple, root: Fold, axes: tuple) -> tuple[list[Statement], tuple] | None:
+    """The cell of the region a contraction over the block's sweep is about, or ``None`` where it is no region's: the
+    work of each projection between the region and ``root``, innermost first (its other operands lowered, then its
+    step), the root-body statements its stores read, each store placed after its value with no sweep around it (the
+    tile's cells are the sweep's), and those stores' specifications. A store of the region that reads no state of
+    ``root`` is none of them, and a region that loads what it stores carries a state through it, which is no cell.
+
+    The region is the operand of ``op`` a chain of zero-axis projections, one operand each, leads down to ``root``
+    by. It must own each store that reads it (:func:`output_regions`' rule, for this region alone): the tile computes
+    its values once a cell, where no other store reads them."""
+    if not (isinstance(op, Fold) and op.axis is None):
+        return None
+    found = next(((region, chain) for region in op.operands if (chain := _projections_to(region, root)) is not None), None)
+    if found is None:
+        return None
+    region, chain = found
+    lift, specs, read = _ownership(op, output_specs)
+    reading = [spec for spec in specs if id(region) in read(spec.reads)]
+    stores = tuple(spec for spec in reading if read(spec.write.values) == {id(region)})
+    if not stores or len(stores) != len(reading):
+        return None
+    epilogue = [
+        stmt
+        for level, via in reversed(chain)
+        for stmt in (*(s for edge in level.operands if edge is not via for s in edge.lower(axes=axes)), *level.step())
+    ]
+    cell = Body((*epilogue, *lift.body))
+    # A store that reads no state of ``root`` is no cell of its product: it stays on the sweep.
+    stores = tuple(spec for spec in stores if cell.backward_cone(spec.write.values).external_reads & set(root.exposes))
+    members = set().union(*(lift.body.backward_cone(spec.reads).members for spec in stores))
+    if not stores or any(read(stmt.defines()) - {id(region)} for stmt in members):
+        return None
+    tail = [stmt for stmt in lift.body if stmt in members]
+    # A store the cell loads again carries a state through it: that state's steps run inside the sweep, and the
+    # tile, walked inside the steps, never sees them.
+    if {spec.write.output for spec in stores} & {stmt.input for stmt in Body((*epilogue, *tail)).iter() if isinstance(stmt, Load)}:
+        return None
+    return list(apply_output_specs([*epilogue, *tail], tuple(replace(spec, sweep=()) for spec in stores))), stores
+
+
+def _projections_to(node: Fold, root: Fold) -> list[tuple[Fold, Fold]] | None:
+    """The zero-axis projections from ``node`` down to ``root``, each with the operand that leads on, or ``None``
+    where no such chain reaches it."""
+    chain: list[tuple[Fold, Fold]] = []
+    while node is not root:
+        if node.axis is not None:
+            return None
+        leading = [edge for edge in node.operands if edge is root or _projections_to(edge, root) is not None]
+        if len(leading) != 1:
+            return None
+        chain.append((node, leading[0]))
+        node = leading[0]
+    return chain
 
 
 def head(op):

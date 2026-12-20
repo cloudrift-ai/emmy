@@ -71,7 +71,7 @@ def test_batched_matvec_uses_a_unit_fragment_row(cc) -> None:
     a, b = parse_body("a = load A[a0, m, k]\nb = load B[a0, m, k, n]")
     tile = TileOp(op=contraction(_K, a, (b, "acc")), place=Placement(free=(_A0, _M, _N)), axes=(_A0, _M, _N, _K))
     site = tile.node_id(tile.op)
-    assert tuple(axis.name for axis in tile.grid_sched._mn_for(tile.op)) == ("_um", "n")
+    assert tuple(axis.name for axis in tile.grid_sched.mn_of(tile.op)) == ("_um", "n")
     assert tile.contracts(site)
     offers = ClassicProblem(tile, Context.from_target(cc))
     assert any(choice.tile.is_tiled for choice in offers.node_site(site).nodes)
