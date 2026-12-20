@@ -388,3 +388,16 @@ def test_a_where_of_two_halves_selects_at_f16_and_reads_its_test_as_it_stands():
     assert typed("let k = i < 2\nv = where(k, a, b)") == ["let k = i < 2", "f16 v = where(k, a, b)"]
     assert typed("v = where(a > 0.0, a, 0.0)") == ["f32 a__f32 = (f32)a", "bool v__e0 = a__f32 > 0.0", "f16 v = where(v__e0, a, 0.0)"]
     assert typed("bool c = a < b\nf32 v = where(c, a, b)")[-1] == "f32 v = where(c, a__f32, b__f32)"
+
+
+def test_a_where_of_two_long_integers_selects_at_i64_under_a_truth_value():
+    """A ``where`` of two i64 values under a bool test is an i64 selection. Its test once took part in its type, so it
+    computed in f32, and an index past 2**24 came back another index."""
+    from emmy.compiler.ir.stmt import Body, check_types, parse_body, pretty_body
+    from emmy.compiler.ir.types import explicit_conversions
+    from emmy.compiler.target import native_f16_ops
+
+    text = "i64 x = load X[i]\ni64 y = load Y[i]\nbool c = i < 2\nv = where(c, x, y)\ni64 O[i] = v"
+    body = explicit_conversions(Body(parse_body(text)), {"X": dt.I64, "Y": dt.I64, "O": dt.I64}, native_f16_ops())
+    check_types(body, {"X": "i64", "Y": "i64", "O": "i64"})
+    assert list(pretty_body(body))[3:] == ["i64 v = where(c, x, y)", "i64 O[i] = v"]
