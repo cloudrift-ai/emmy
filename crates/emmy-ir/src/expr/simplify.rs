@@ -573,8 +573,14 @@ fn difference(left: &Expression, right: &Expression, ctx: &SimplifyCtx) -> Optio
 /// An order test of a sum whose low terms stay within one multiple of the high terms' common factor, as the test of
 /// the high terms alone: `g·q + r < 0` is `q < -k` where `r` lies in `g·k ..= g·k + g - 1`, so `4·a + b < 8` is
 /// `a < 2` for `b` in `0..4`. A test that is not strict is the strict one a step on, `a <= b` being `a - b - 1 < 0`,
-/// and stays not strict. The largest factor that leaves the low terms so is taken; `None` where none does.
-fn above_low_digits(op: Operation, left: &Expression, right: &Expression, ctx: &SimplifyCtx) -> Option<Expression> {
+/// and stays not strict. The largest factor of a coefficient that leaves the low terms so is taken; `None` where none
+/// does.
+fn above_low_digits(
+    op: Operation,
+    left: &Expression,
+    right: &Expression,
+    ctx: &SimplifyCtx,
+) -> Option<Expression> {
     let (sign, step) = match op {
         Operation::Less => (1, 0),
         Operation::LessEqual => (1, -1),
@@ -587,14 +593,17 @@ fn above_low_digits(op: Operation, left: &Expression, right: &Expression, ctx: &
     signed_terms(right, -sign, &mut terms);
     terms.push((step, Expression::int(1)));
     let terms = collected(terms)?;
-    let mut factors: Vec<i64> = (terms.iter())
-        .filter(|(_, term)| term.as_literal().is_none())
-        .map(|(by, _)| by.abs())
-        .filter(|by| *by > 1)
-        .collect();
+    // Every factor of a coefficient: `4·a + 6·b` has the common factor 2.
+    let mut factors: Vec<i64> = Vec::new();
+    for (by, _) in terms.iter().filter(|(_, term)| term.as_literal().is_none()) {
+        let by = by.abs();
+        let below = (1..).take_while(|d| d * d <= by).filter(|d| by % d == 0);
+        factors.extend(below.flat_map(|d| [d, by / d]).filter(|g| *g > 1));
+    }
     factors.sort_unstable_by(|a, b| b.cmp(a));
     factors.dedup();
-    let divides = |g: i64| move |(by, term): &&(i64, Expression)| by % g == 0 && term.as_literal().is_none();
+    let divides =
+        |g: i64| move |(by, term): &&(i64, Expression)| by % g == 0 && term.as_literal().is_none();
     factors.into_iter().find_map(|g| {
         let (high, low): (Vec<_>, Vec<_>) = terms.iter().partition(divides(g));
         let low: Vec<(i64, Expression)> = low.into_iter().cloned().collect();
@@ -608,10 +617,17 @@ fn above_low_digits(op: Operation, left: &Expression, right: &Expression, ctx: &
         if step != 0 {
             bound -= sign;
         }
-        let mut high: Vec<(i64, Expression)> = high.into_iter().map(|(by, term)| (by / g * sign, term.clone())).collect();
+        let mut high: Vec<(i64, Expression)> = high
+            .into_iter()
+            .map(|(by, term)| (by / g * sign, term.clone()))
+            .collect();
         if high.iter().all(|(by, _)| *by < 0) {
             high.iter_mut().for_each(|(by, _)| *by = -*by);
-            return Some(Expression::binary(op, Expression::int(-bound), summed(high)));
+            return Some(Expression::binary(
+                op,
+                Expression::int(-bound),
+                summed(high),
+            ));
         }
         Some(Expression::binary(op, summed(high), Expression::int(bound)))
     })
@@ -1429,7 +1445,13 @@ mod tests {
         let ctx = SimplifyCtx::empty()
             .extend("a", Interval::new(0, 3), None)
             .extend("b", Interval::new(0, 3), None);
-        let read = |text: &str| crate::expr::parse(text).unwrap().simplify(&ctx).unwrap().to_string();
+        let read = |text: &str| {
+            crate::expr::parse(text)
+                .unwrap()
+                .simplify(&ctx)
+                .unwrap()
+                .to_string()
+        };
         assert_eq!(read("4 * a + b < 8"), "a < 2");
         assert_eq!(read("4 <= 4 * a + b"), "1 <= a");
         assert_eq!(read("4 * a + b < 4"), "a == 0");

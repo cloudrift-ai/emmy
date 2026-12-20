@@ -787,6 +787,21 @@ for i in 0..4:
         }
     }
 
+    /// The high terms of a test share a factor that is neither coefficient: `4 * a + 6 * b + c < 8` is `2 * a + 3 * b <
+    /// 4` for `c` in `0..2`, the form of the test with no low term.
+    #[test]
+    fn a_test_takes_the_common_factor_of_its_high_terms() {
+        let test = |sum: &str| {
+            format!(
+                "for a in 0..2:\n  for b in 0..3:\n    for c in 0..2:\n      bool t = {sum} < 8\n      O[a, b, c] = t"
+            )
+        };
+        assert_eq!(
+            final_form(&test("4 * a + 6 * b + c")),
+            final_form(&test("4 * a + 6 * b"))
+        );
+    }
+
     /// A sum of sums over two loops and one fold over both have one form: the fold over both.
     #[test]
     fn a_sum_of_sums_is_one_fold_over_both_loops() {
