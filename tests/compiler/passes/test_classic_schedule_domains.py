@@ -1109,7 +1109,7 @@ def test_grouped_matvec_does_not_tile_two_axes_of_one_operand(heads):
         output_specs=(OutputSpec(parse_body("out[head, channel] = acc")[0]),),
     )
     assert tile.contractions and tile.family_sites["TILE"]
-    row, column = tile.grid_sched._mn_for(tile.op)
+    row, column = tile.grid_sched.mn_of(tile.op)
     assert row.extent.as_static() == 1 and column.name == "channel"
     assert heads == 1 or row.name != "head"
 

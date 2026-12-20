@@ -1146,8 +1146,8 @@ def test_a_buffer_held_in_shared_memory_is_no_buffer_the_launch_owns(case: str) 
     from emmy.compiler.backend.plan import plan_from_graph  # noqa: PLC0415
 
     if case == "every value kept":
-        pins = _every_value_kept(_lifted(graph_from_code(_ONE_CHUNK)[0]))
-        code, buffers = _ONE_CHUNK, 2 + len(pins)
+        pins, buffers = _every_value_held()
+        code = _ONE_CHUNK
     else:
         (code, _, buffers), pins = _HELD[case], _held_pins(case)
     compiled, node_id, kernel = _steps(code, pins, Context.from_target((12, 0)))
@@ -1173,6 +1173,14 @@ def _every_value_kept(lifted) -> dict[str, str]:
     """The ``PLACE`` pins that keep every value the kernel of ``lifted`` that runs its recurrences can keep."""
     (node,) = (node for node in lifted.nodes.values() if isinstance(node.op, TileOp) and node.op.own_buffers)
     return {seam.spelling: "keep" for seam in kernel_seams(node.op) if "keep" in seam.values}
+
+
+def _every_value_held() -> tuple[dict[str, str], int]:
+    """The pins that keep every value of the chunk rule's kernel, and how many buffers of its own it holds in shared
+    memory: its two states and one a kept value. Its products take no tile, so the storage is the prior's only
+    choice."""
+    keep = _every_value_kept(_lifted(graph_from_code(_ONE_CHUNK)[0]))
+    return {**keep, "TILE@map.2/map.2/inner": "", "TILE@map.6/inner": ""}, 2 + len(keep)
 
 
 def test_a_kernel_that_runs_its_recurrences_keeps_every_value_that_reads_one() -> None:
@@ -1280,9 +1288,9 @@ for t in 0..n:
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
 def test_a_kernel_that_keeps_every_value_that_reads_a_recurrence_matches_eager_on_the_gpu() -> None:
-    pins = _every_value_kept(_lifted(graph_from_code(_ONE_CHUNK)[0]))
+    pins, buffers = _every_value_held()
     _, kernel = _steps_on_the_gpu(_ONE_CHUNK, pins, ("q", "k", "v", "g", "beta"))
-    assert len(_held(kernel)) == 2 + len(pins)
+    assert len(_held(kernel)) == buffers
 
 
 @pytest.mark.parametrize(("chunk", "tokens"), [(4, 32), (8, 32), (64, 256)])

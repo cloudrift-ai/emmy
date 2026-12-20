@@ -301,6 +301,11 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
 - **Register** — Very fast storage private to one GPU thread.
 - **Tile** — A small rectangular piece of a larger tensor computation. GPU programs process tiles so data can fit in
   fast memory and be shared by nearby threads.
+- **Tile over a sweep** — The tile of a contraction whose output rides a store's sweep axis that the grid does not
+  bind, a loop of the block (`Sched.swept`), such as a product inside the steps of a kernel that runs its recurrences
+  itself. It is the grid tile, spelled the same (`TILE`) and laid over the sweep instead of the grid: each side tiles
+  the one sweep axis of its own operand, the block's threads are its cells, and loops of the block walk its blocks
+  where the sweep stood. The kernel's `WORK` is its warp grid as it is the grid tile's.
 - **Schedule** — The plan for executing correct mathematics on hardware: tile sizes, thread assignments, memory
   movement, and synchronization. Different schedules can compute the same answer at very different speeds.
 - **Staging** — Moving a piece of data into faster memory before computing with it, often from GPU global memory to

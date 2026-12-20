@@ -407,3 +407,42 @@ def test_one_decision_cuts_a_seam_and_keeps_a_value_beside_it(run_graph) -> None
     with pinned_knobs(decision):
         (got,) = run_graph(graph, feed).values()
     _held(got, exact)
+
+
+_PROJECTED = """
+import torch, torch.nn as nn
+class Projected(nn.Module):
+    # the chunk's new values read a projection of v, and so does the chunk's output; the last state is an output
+    def forward(self, q, k, v, state, w):
+        q, k = q.reshape(2, 4, 4, 8), k.reshape(2, 4, 4, 8)
+        v = (v @ w).reshape(2, 4, 4, 8)
+        outs = []
+        for c in range(4):
+            new = v[:, c] - k[:, c] @ state
+            outs.append(q[:, c] @ state + (q[:, c] @ k[:, c].transpose(1, 2)) @ new)
+            state = state + k[:, c].transpose(1, 2) @ new
+        return torch.stack(outs, 1), state
+m = Projected()
+m(torch.randn(2, 16, 8) * 0.3, torch.randn(2, 16, 8) * 0.3, torch.randn(2, 16, 8) * 0.3, torch.randn(2, 8, 8),
+  torch.randn(8, 8) * 0.3)
+"""
+
+
+def test_a_decision_cuts_a_value_the_value_it_keeps_reads(run_graph) -> None:
+    """The kernel keeps its values first and is cut after: a value a kept value reads is still a seam of the kernel
+    that keeps it, so the decision cuts it into a piece of its own, and the rest keeps the value."""
+    graph, _, (module, example, _) = graph_from_code(_PROJECTED)
+    walk = _walk(graph)
+    seams = kernel_seams(walk.op)
+    keep = {seam.spelling: "keep" for seam in seams if "keep" in seam.values}
+    (projection,) = (seam for seam in seams if "cut" in seam.values and seam.target.seed is None and "w" in seam.target.buffers)
+    decision = {projection.spelling: "cut", **keep}
+    pieces = _tiles(arm(walk, decision).expand()[0])
+    assert len(pieces) == 2 and [piece.op.placement_decided for piece in pieces].count(True) == 1
+    with torch.no_grad():
+        exact = module.double()(*(tensor.double() for tensor in example))
+    feed = {name: tensor.numpy() for name, tensor in zip((*_NAMES, "w"), example, strict=True)}
+    with pinned_knobs(decision):
+        got = run_graph(graph, feed).values()
+    for value, want in zip(got, exact, strict=True):
+        _held(value, want)

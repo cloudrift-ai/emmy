@@ -690,6 +690,7 @@ class ClassicNodeSite(Site[ClassicSchedule]):
             pick,
             relation,
             roots=tile.shared_roots,
+            swept=tile.swept_sites,
             pairs=tile.chain_pairs,
             nests=tile.nested_tiles,
             allowed_works=self.problem.allowed_works,
