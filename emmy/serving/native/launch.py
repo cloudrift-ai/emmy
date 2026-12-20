@@ -12,6 +12,8 @@ import tempfile
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
+#: The batched steps' widths a pack prepared to serve more than one request holds.
+BATCH_WIDTHS = (8, 16)
 
 
 def options(arguments):
@@ -28,6 +30,11 @@ def options(arguments):
     parser.add_argument("--page-tokens", type=int, help="Tokens of KV cache per page (default: one page spanning the context)")
     parser.add_argument("--kv-cache-dtype", default="auto", choices=tuple(KV_CACHE_DTYPES), help="KV cache dtype (default: the model's)")
     parser.add_argument("--native-pack", type=Path)
+    parser.add_argument("--max-num-seqs", type=int, default=1, help="Requests accepted at once; one above them is answered busy")
+    parser.add_argument(
+        "--gpu-memory-utilization", type=float, help="Above one request: the device memory the request memory fills (server: 0.9)"
+    )
+    parser.add_argument("--kv-cache-memory-bytes", type=int, help="Above one request: the request memory's bytes, in place of the above")
     parser.add_argument("--export", type=Path, help="Prepare the serving bundle into this new directory and exit, serving nothing")
     parser.add_argument(
         "--prefill-size", type=int, help="Native export chunk width (default: 16; 1 disables chunking); a decode-width chunk follows"
@@ -56,6 +63,8 @@ def options(arguments):
         raise ValueError("draft tokens are a nonnegative count that applies to preparation, not an existing pack")
     if not 1 <= (args.max_model_len or 1) <= MAX_CONTEXT or not 1 <= args.port <= 65535:
         raise ValueError(f"native context must be 1–{MAX_CONTEXT} and port must be 1–65535")
+    if args.max_num_seqs < 1:
+        raise ValueError("--max-num-seqs must be at least one")
     if args.export and args.native_pack:
         raise ValueError("--export prepares a bundle; --native-pack serves an existing one")
     if args.prefill_size is not None and (args.native_pack or not 1 <= args.prefill_size <= MAX_CONTEXT):
@@ -77,11 +86,13 @@ def prepare(
     kv_cache_dtype="auto",
     images=False,
     drafts=0,
+    batch_widths=(),
 ):
     """Export weights and the same checkpoint's tokenizer/template into one serving bundle; ``context`` defaults to the
     checkpoint's window. With ``images`` the bundle answers images: the pack holds the vision tower, and the bundle
     the checkpoint's image processor config, its largest image bounded by the tower's widest program. ``drafts`` above
-    zero drafts that many tokens a step with the checkpoint's multi-token-prediction head."""
+    zero drafts that many tokens a step with the checkpoint's multi-token-prediction head. ``batch_widths`` are the
+    batched steps' widths, which decode several requests in one step."""
     from transformers import AutoConfig, AutoTokenizer
 
     from emmy.serving.native.prepare import default_context, export_checkpoint
@@ -103,6 +114,7 @@ def prepare(
         kv_cache_dtype=kv_cache_dtype,
         images=images,
         drafts=drafts,
+        batch_widths=batch_widths,
     )
     if images:
         (root / "preprocessor_config.json").write_text(json.dumps(_processor(model, revision)))
@@ -132,7 +144,13 @@ def command(model, opts, root, executable="emmy-server"):
     """Build the native argv without importing compiler or model dependencies; the server takes the pack's context
     when none is named."""
     context = [] if opts.max_model_len is None else ["--max-model-len", str(opts.max_model_len)]
-    return [executable, "--artifact", str(root), "--model", model, "--host", opts.host, "--port", str(opts.port), *context]
+    flags = {
+        "--max-num-seqs": opts.max_num_seqs if opts.max_num_seqs != 1 else None,
+        "--gpu-memory-utilization": opts.gpu_memory_utilization,
+        "--kv-cache-memory-bytes": opts.kv_cache_memory_bytes,
+    }
+    concurrency = [part for flag, value in flags.items() if value is not None for part in (flag, str(value))]
+    return [executable, "--artifact", str(root), "--model", model, "--host", opts.host, "--port", str(opts.port), *concurrency, *context]
 
 
 def launch(args, arguments):
@@ -164,7 +182,7 @@ def launch(args, arguments):
     bench = build_bench_cmd(
         model,
         port=str(opts.port),
-        max_concurrency=args.max_concurrency if args.max_concurrency is not None else 1,
+        max_concurrency=args.max_concurrency if args.max_concurrency is not None else opts.max_num_seqs,
         num_prompts=args.num_prompts,
         random_input_len=args.random_input_len,
         seed=args.bench_seed,
@@ -214,6 +232,8 @@ def launch(args, arguments):
             kv_cache_dtype=opts.kv_cache_dtype,
             images=opts.images,
             drafts=opts.drafts,
+            # Above one request the pack holds the design's batched steps; a pack that drafts loads none.
+            batch_widths=BATCH_WIDTHS if opts.max_num_seqs > 1 and not opts.drafts else (),
         )
         logger.info("Prepared native serving artifact: %s", root)
         if opts.export:
