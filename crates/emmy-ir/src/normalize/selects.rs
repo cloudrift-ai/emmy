@@ -1635,7 +1635,7 @@ for i in 0..8:
 
     fn normal(given: &str) -> String {
         let normal = crate::normalize::normalize_body(&body(given)).unwrap();
-        let again = crate::normalize::normalize_uncached(&normal).unwrap();
+        let again = crate::normalize::testing::afresh(&text(&normal));
         assert!(
             again == normal,
             "the normal form is final:\n{}\nagain:\n{}",

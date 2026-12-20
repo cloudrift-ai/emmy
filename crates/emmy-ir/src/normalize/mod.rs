@@ -539,7 +539,7 @@ for i in 0..4:
         let seen = body_text(&normal).unwrap();
         assert_eq!(seen.matches("<- add").count(), 1, "{seen}");
         assert!(!seen.contains("sub "), "{seen}");
-        assert!(normalize_uncached(&normal).unwrap() == normal, "{seen}");
+        assert!(testing::afresh(&seen) == normal, "{seen}");
     }
 
     #[test]
@@ -584,7 +584,7 @@ for i in 0..4:
         );
         let seen = text(&normalize_body(&body(&apart)).unwrap());
         assert_eq!(text(&normalize_body(&body(&summed)).unwrap()), seen);
-        assert_eq!(text(&normalize_body(&body(&seen)).unwrap()), seen);
+        assert_eq!(text(&testing::afresh(&seen)), seen);
     }
 
     #[test]
@@ -618,7 +618,7 @@ for k in 0..3:
         // The spelling of the subroutine and of its parameters decides nothing, and the form reads back as itself.
         let other = normalize_body(&parse_body(&text("dot", "r")).unwrap()).unwrap();
         assert_eq!(spelled, body_text(&other).unwrap());
-        let again = normalize_body(&parse_body(&spelled).unwrap()).unwrap();
+        let again = testing::afresh(&spelled);
         assert_eq!(spelled, body_text(&again).unwrap());
         // One object per content: the calls of two bodies agree by object.
         assert_eq!(normal, other);
@@ -658,7 +658,7 @@ for a0 in 0..4:
         assert!(normal.contains("= recur(p0 - 1, a0, p2)"), "{normal}");
         // The spellings of the recurrence and its seed decide nothing, and the form reads back as itself.
         assert_eq!(normal, spelled("other", "first", "add"));
-        let again = body_text(&normalize_body(&parse_body(&normal).unwrap()).unwrap()).unwrap();
+        let again = body_text(&testing::afresh(&normal)).unwrap();
         assert_eq!(normal, again);
         // Another step is another recurrence.
         let name = |text: &str| {
@@ -869,7 +869,7 @@ for a0 in 0..5:
         let body = parse_body(text).unwrap();
         let normal = normalize_body(&body).unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(
-            normalize_uncached(&normal).unwrap(),
+            testing::afresh(&body_text(&normal).unwrap()),
             normal,
             "the normal form is final"
         );
@@ -964,7 +964,7 @@ for a0 in 0..5:
             ",
         ))
         .unwrap();
-        let again = normalize_uncached(&once).unwrap();
+        let again = testing::afresh(&body_text(&once).unwrap());
         assert_eq!(body_text(&again).unwrap(), body_text(&once).unwrap());
         assert_eq!(again, once);
     }
@@ -1031,7 +1031,7 @@ for a0 in 0..5:
             ",
         ))
         .unwrap();
-        let again = normalize_uncached(&normal).unwrap();
+        let again = testing::afresh(&body_text(&normal).unwrap());
         assert_eq!(body_text(&again).unwrap(), body_text(&normal).unwrap());
     }
 
@@ -1268,6 +1268,23 @@ pub(crate) mod testing {
 
     pub(crate) fn text(body: &Body) -> String {
         body_text(body).unwrap()
+    }
+
+    /// The normal form of the body `given` spells, taken as a process that has normalized nothing takes it: from the
+    /// text, every memo emptied first. A memo keeps each normal form under itself, so a form normalized again in the
+    /// process that made it is answered by the memo, and a check that it is final passes with nothing normalized.
+    /// Every check that a form is final reads it again through here.
+    pub(crate) fn afresh(given: &str) -> Body {
+        crate::memo::clear_all();
+        super::normalize_body(&body(given)).unwrap_or_else(|err| panic!("{err}\n{given}"))
+    }
+
+    /// [`afresh`] of the body `given` spells written out: the form a kernel takes again from its written-out form.
+    pub(crate) fn written_out_afresh(given: &str) -> Body {
+        crate::memo::clear_all();
+        let written =
+            super::written_out(&body(given)).unwrap_or_else(|err| panic!("{err}\n{given}"));
+        super::normalize_body(&written).unwrap_or_else(|err| panic!("{err}\n{given}"))
     }
 
     pub(crate) fn stmt_text(stmt: &Arc<Statement>) -> String {

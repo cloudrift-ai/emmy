@@ -742,9 +742,8 @@ mod tests {
             };
             let given = format!("{head}{first}{second}  O[i] = acc{stored}");
             let normal = text(&normalize_body(&body(&given)).unwrap());
-            crate::memo::clear_all();
             assert_eq!(
-                text(&normalize_body(&body(&normal)).unwrap()),
+                text(&crate::normalize::testing::afresh(&normal)),
                 normal,
                 "not final"
             );
