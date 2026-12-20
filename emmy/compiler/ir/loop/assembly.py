@@ -841,13 +841,13 @@ def stored_value(body: Body, output: str) -> tuple[Subroutine, tuple[Expression,
     after the cell are where the kernel ends: the loops around a store its index does not name store over the cell
     every trip, so a reader reads the last one (the state a recurrence that keeps its last state alone ends with)."""
     write, scope = stored_at(body, output)
-    found = stored_subroutine(storing(body, (output,)), output)
-    if found is None:
-        raise NotSupported(f"{output!r} is not stored one value per cell, or its value is no subroutine: its index is {write.index}")
     named = {name for entry in write.index for name in entry.free_vars()}
     over = {axis.name for axis in scope.enclosing} - named
     if over and any(stmt is write for cond in body.iter_of_type(Cond) for stmt in Body((cond,)).iter()):
         raise RuntimeError(f"the store to {output!r} is over itself under a guard the last trip may skip")
+    found = stored_subroutine(storing(body, (output,)), output)
+    if found is None:
+        raise NotSupported(f"{output!r} is not stored one value per cell, or its value is no subroutine: its index is {write.index}")
     target, _ = found
     last = (BinaryExpression("-", axis.extent.expression, Literal(1, "int")) for axis in target.axes[len(write.index) :])
     return target, tuple(last)
