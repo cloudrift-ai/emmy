@@ -141,10 +141,8 @@ def test_block_maximum_offers_no_nested_matmul_tile(gpu_name, cap) -> None:
     assert not any(_tiled(leaf.knobs) for leaf in leaves)
 
     pins = {"TILE": "mma_m16n8k16_f16_f32/f1x2/k2", "WORK": "w1x1", "STAGE": "", "REDUCE": ""}
-    clear_pin_refusals()
-    with pinned_knobs(pins):
-        assert not list(iter_leaves(classic_forks(tile, tile.knobs, ctx)))
-    assert "does not fold it" in (pin_refusal("TILE", pins["TILE"]) or "")
+    with pinned_knobs(pins), pytest.raises(ValueError, match="does not fold it"):
+        list(iter_leaves(classic_forks(tile, tile.knobs, ctx)))
 
     with pinned_knobs({"PLACE": "fuse"}):
         compiled, bodies = compile_with_kernels(_block_maximum(), ctx=ctx, db=None)
@@ -171,10 +169,8 @@ def test_an_output_tiled_root_offers_no_tile_on_the_matmul_in_its_cone(gpu_name,
     assert not any(tile_key in leaf.knobs or stage_key in leaf.knobs for leaf in leaves)
     assert any(_tiled(leaf.knobs) for leaf in iter_leaves(classic_forks(tile, tile.knobs, ctx))), "the root still tiles"
 
-    clear_pin_refusals()
-    with pinned_knobs({tile_key: "mma_m16n8k16_f16_f32/f1x2"}):
-        assert not list(iter_leaves(classic_forks(tile, tile.knobs, ctx)))
-    assert "does not fold it" in (pin_refusal(tile_key, "mma_m16n8k16_f16_f32/f1x2") or "")
+    with pinned_knobs({tile_key: "mma_m16n8k16_f16_f32/f1x2"}), pytest.raises(ValueError, match="does not fold it"):
+        list(iter_leaves(classic_forks(tile, tile.knobs, ctx)))
 
 
 @pytest.mark.parametrize(("gpu_name", "cap"), _CARDS)
@@ -194,10 +190,8 @@ def test_a_norm_statistic_offers_no_tile_on_the_product_it_recomputes(gpu_name, 
     assert any(choice.tile.is_tiled for choice in problem.node_site(root).nodes), "the root still tiles"
 
     key = f"TILE@{tile.sites[nested].path}"
-    clear_pin_refusals()
-    with pinned_knobs({key: "f4x8", "WORK": "t16x8"}):
-        assert not list(iter_leaves(classic_forks(tile, tile.knobs, ctx)))
-    assert "does not fold it" in (pin_refusal(key, "f4x8") or "")
+    with pinned_knobs({key: "f4x8", "WORK": "t16x8"}), pytest.raises(ValueError, match="does not fold it"):
+        list(iter_leaves(classic_forks(tile, tile.knobs, ctx)))
 
 
 @pytest.mark.parametrize("value", ["mma_m16n8k16_f16_f32/f1x2/k2", "mma_m16n8k16_f16_f16/f1x2"])

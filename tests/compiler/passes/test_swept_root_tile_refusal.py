@@ -1,14 +1,15 @@
 """Sibling contraction roots whose stores ride different widths keep their sweeps as loops of the block. A tile over a
-sweep needs one sweep axis on each side; these products' query side is a grid coordinate, one cell a block, so the
-schedule offers no tile there and a pin naming one says why."""
+sweep needs one sweep coordinate on each side; these products' query side is a grid coordinate, one cell a block, so
+the schedule offers no tile there and a pin naming one raises with why."""
 
 from dataclasses import replace
 from importlib import import_module
 
+import pytest
+
 from emmy.commands.trace import graph_from_code
 from emmy.compiler.context import Context
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.schedule.base import clear_pin_refusals, pin_refusal
 from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
 from emmy.compiler.pipeline.fork import iter_leaves
 from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op
@@ -46,7 +47,5 @@ def test_swept_roots_offer_no_tile() -> None:
     assert leaves
     assert not any(_tiled(leaf.knobs) for leaf in leaves)
 
-    clear_pin_refusals()
-    with pinned_knobs({"TILE@map.1/inner": "f1x2"}):
+    with pinned_knobs({"TILE@map.1/inner": "f1x2"}), pytest.raises(ValueError, match="do not each own one sweep coordinate"):
         list(iter_leaves(classic_forks(tile, tile.knobs, CTX)))
-    assert "do not each own one sweep axis" in (pin_refusal("TILE", "f1x2") or "")
