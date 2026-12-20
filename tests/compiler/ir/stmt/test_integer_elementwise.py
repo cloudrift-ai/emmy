@@ -241,3 +241,77 @@ def test_an_operation_over_integers_holds_a_value_past_what_an_f32_holds(line, e
     round comes back exact. A true division is a float one, as torch's is: its operands are converted to f32 first."""
     value, typed = _computed(line)
     assert value == exact, (line, value, [str(s) for s in typed.iter()])
+
+
+def _traced_run(fn, *tensors):
+    """What the one kernel the loop passes lower ``fn`` to stores, and its buffer's dtype: typed as the compiler types it
+    and run with every value held at the type its statement says, as `_computed` runs a line."""
+    import torch
+
+    from emmy.compiler.ir.loop import LoopOp
+    from emmy.compiler.ir.stmt import Accum, Assign, Let, Load, Loop, Write
+    from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
+    from emmy.compiler.trace.torch import trace_module
+
+    class Fn(torch.nn.Module):
+        def forward(self, x, y, f):
+            return fn(x, y, f)
+
+    names = ["x", "y", "f"]
+    graph = Pipeline.build(LOOP_PASSES).run(trace_module(Fn(), tensors))
+    (node,) = [n for n in graph.nodes.values() if isinstance(n.op, LoopOp)]
+    dtypes = {name: graph.buffer(name).dtype for name in [*node.inputs, node.id]}
+    typed = explicit_conversions(node.op.body, dtypes, frozenset())
+    inputs, stored = {name: t.reshape(-1).numpy() for name, t in zip(names, tensors, strict=True)}, {}
+
+    def run(stmts, env):
+        for s in stmts:
+            if isinstance(s, Loop):
+                inner = {**env, **{a.name: _held(a.dtype, 0) for a in s.body if isinstance(a, Accum)}}
+                for at in range(int(s.axis.extent.as_static())):
+                    inner[s.axis.name] = np.int64(at)
+                    run(s.body, inner)
+                env.update({a.name: inner[a.name] for a in s.body if isinstance(a, Accum)})
+            elif isinstance(s, Load):
+                env[s.name] = inputs[s.input][int(s.index[0].eval(env)) if s.index else 0]
+            elif isinstance(s, (Assign, Let)):
+                env[s.name] = _held(s.dtype, s.value.eval(env)) if s.dtype is not None else s.value.eval(env)
+            elif isinstance(s, Accum):
+                env[s.name] = _held(s.dtype, env[s.name] + env[s.value.name])
+            elif isinstance(s, Write):
+                stored[int(s.index[0].eval(env)) if s.index else 0] = env[s.values[0]]
+
+    run(typed, {})
+    return [stored[i] for i in sorted(stored)], graph.buffer(node.id).dtype.name
+
+
+_X = [7, -7, _PAST_F32, 3 * 2**24 + 3]
+_Y = [2, -2, 3, 3]
+
+
+@pytest.mark.parametrize(
+    "fn",
+    [
+        pytest.param(lambda x, y, f: (x > 0) + x, id="bool + i64"),
+        pytest.param(lambda x, y, f: (x > 0) * f, id="bool * f32"),
+        pytest.param(lambda x, y, f: (x > 0) & (y > 0), id="b1 & b2"),
+        pytest.param(lambda x, y, f: (x > 0) | (y > 0), id="b1 | b2"),
+        pytest.param(lambda x, y, f: ~(x > 0), id="~b"),
+        pytest.param(lambda x, y, f: (x > 0) + (y > 0), id="bool + bool"),
+        pytest.param(lambda x, y, f: (x.view(2, 2) > 0).sum(1), id="count"),
+        pytest.param(lambda x, y, f: x / y, id="i64 / i64"),
+    ],
+)
+def test_an_operation_over_whole_numbers_gives_what_torch_gives(fn):
+    """Torch decides each shape: a truth value with an i64 is an i64 and with an f32 an f32; the and, or and not of
+    truth values are truth values, and so is their sum, which torch takes as their or (the trace declares it bool, so
+    it computes at i32 and its conversion to a truth value is a test against zero); a count of truth values folds at
+    i64. A true division converts each i64 to f32 first, so `3 * 2**24 + 3` over 3 is 16777218, not the exact quotient
+    rounded (16777216)."""
+    import torch
+
+    x, y, f = torch.tensor(_X), torch.tensor(_Y), torch.tensor([0.5, 1.5, -2.0, 3.0])
+    want = fn(x, y, f)
+    got, dtype = _traced_run(fn, x, y, f)
+    assert dtype == {torch.int64: "i64", torch.float32: "f32", torch.bool: "bool"}[want.dtype]
+    assert want.reshape(-1).tolist() == [np.asarray(g).item() for g in got]

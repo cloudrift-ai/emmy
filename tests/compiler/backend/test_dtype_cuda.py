@@ -432,6 +432,11 @@ _PAST_F32 = 2**24 + 1  # the least whole number an f32 does not hold
         "abs",
         "bitwise_not",
         "truth_plus",
+        "truth_or",
+        "truth_and",
+        "truth_not",
+        "truth_sum",
+        "truth_times_float",
         "index_sum",
         "scalar_equal",
         "count",
@@ -442,8 +447,9 @@ _PAST_F32 = 2**24 + 1  # the least whole number an f32 does not hold
 )
 def test_an_operation_over_long_integers_gives_what_torch_gives(case):
     """i64 operations traced from torch, at values an f32 does not hold and with negative operands: each computes as
-    integers and gives torch's value exactly. A true division is a float one, as torch's is, and rounded as torch's is
-    (no approximate division)."""
+    integers and gives torch's value exactly. A truth value with an integer is that integer, and the sum of two truth
+    values their or, as torch has it. A true division is a float one, as torch's is: each operand converted to f32
+    first (`3 * 2**24 + 3` over 3 is 16777218, not the exact quotient rounded), and no approximate division."""
     import torch
 
     from emmy.compiler.backend.cuda.backend import CudaBackend
@@ -456,6 +462,11 @@ def test_an_operation_over_long_integers_gives_what_torch_gives(case):
         "abs": lambda x, y: x.abs(),
         "bitwise_not": lambda x, y: ~x,
         "truth_plus": lambda x, y: (x > y) + x,
+        "truth_or": lambda x, y: (x > 0) | (y > 0),
+        "truth_and": lambda x, y: (x > 0) & (y > 0),
+        "truth_not": lambda x, y: ~(x > 0),
+        "truth_sum": lambda x, y: (x > 0) + (y > 0),
+        "truth_times_float": lambda x, y: (x > y) * y.float(),
         "index_sum": lambda x, y: x * 9 + torch.arange(x.shape[0]),
         "scalar_equal": lambda x, y: x == 2**24,
         "count": lambda x, y: (x > y).sum(),
@@ -468,8 +479,8 @@ def test_an_operation_over_long_integers_gives_what_torch_gives(case):
         def forward(self, x, y):
             return forms[case](x, y)
 
-    x = torch.tensor([_PAST_F32, -_PAST_F32, 7, -7, 2**40 + 3, 0, 5, -1], dtype=torch.int64)
-    y = torch.tensor([2, 3, -2, 2, 5, 1, _PAST_F32, -4], dtype=torch.int64)
+    x = torch.tensor([_PAST_F32, -_PAST_F32, 7, -7, 2**40 + 3, 0, 5, -1, 3 * 2**24 + 3], dtype=torch.int64)
+    y = torch.tensor([2, 3, -2, 2, 5, 1, _PAST_F32, -4, 3], dtype=torch.int64)
     backend = CudaBackend()
     with pinned_knobs({"FAST_DIV": False}):
         compiled = backend.compile(trace_module(Case(), (x, y)))

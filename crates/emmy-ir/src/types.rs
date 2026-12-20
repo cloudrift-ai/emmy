@@ -102,8 +102,8 @@ pub fn assigned<E>(
 
 /// The dtype a fold of values of `value` holds. A combine that picks one of the values (`selecting`: max, min) stays at
 /// their type: an f16 max folds in f16. Any other builds magnitude, so it holds the widest of their kind, as torch sums:
-/// an integer or a truth value (a count) in i64, exact where an f32 rounds past 2**24 and a narrow integer wraps; a float in f32, which keeps what a
-/// 16-bit sum loses.
+/// an integer or a truth value (a count) in i64, exact where an f32 rounds past 2**24 and a narrow integer wraps; a
+/// float in f32, which keeps what a 16-bit sum loses.
 pub fn folded(selecting: bool, value: DType) -> DType {
     match selecting {
         true => value,
