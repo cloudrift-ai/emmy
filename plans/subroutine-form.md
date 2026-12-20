@@ -753,6 +753,44 @@ missed all of the above. Agents that read the rules and wrote kernels against th
 written for the thin spot (mixed types, ranged loops that take no trip) counted them. Compare against the base on the
 same seeds, and compare an infinity exactly.
 
+## Beside the numbered PRs: a sum is written into every sum that reads it
+
+A PR of its own, beside PRs 12 and 13. It re-keys 3 of the 761 distinct forms the stored programs
+lower to (`rtx5090_sm120.json` program 436, `a100_sm80.json` programs 386 and 387), so the tune DB's version moves in
+it and PR 14's restamp carries them.
+
+The fault: one computation had two final forms, since a sum joined its reader's sum only where exactly one statement
+read it, and how many read it depends on how the source was spelled. The rule, in the Loop IR normal form alone:
+
+- A sum is written into every sum that reads it, however many read it. A select takes in a select it picks the same
+  way. Two facts keep a sum a value for a reader: the two compute at different types, or a statement the reader depends
+  on updates a total the sum read (the rule of the PR beside this one, #1597, held for every reader).
+- Once the rounds have settled, one step makes a value of each part two sums share, largest first. A sum that holds two
+  parts of one size that share a term reads neither. The step always runs: no size, cost or count decides.
+
+A Kernel IR body keeps the single-reader step: no identity reads it, and without it a sum was computed at another width.
+
+**Left open by it,** each with its kernel:
+
+1. **Parts it does not share.** A part at another multiple: `t = a + b` stored and `u = 2 * t + c` is spelled
+   `2.0 * a + 2.0 * b + c`. A difference beside its opposite: `d = x - m` stored and `u = m - x + c` is spelled
+   `m + c - x`. Overlapping parts: `a + b`, `b + c` and `a + b + c` keep 4 additions where 3 would do. Sharing the first
+   two needs a rule for which of two parts is the value. On 400 random kernels of shared sums this is 1% more additions.
+2. **`1.0 *` in a sum whose loads state no type**: `t = a + b + 1.0` stored and `u = t + c` gives `1.0 * c + t`. No
+   stored kernel: every one types its loads.
+3. **Selects have the write-through and no step that shares.** The two `a100` kernels are 9% longer as Kernel IR text
+   (793 statements for 725) and run 11% fewer additions.
+4. **A value read by an index.** `load X[k + 1]` computes at the index width and `t = k + 1` at the value's, so the two
+   are two computations where the widths differ, and two forms is right there. The rule not built: an index reads a
+   value by its name, never a sum of values written inside it. All 124 stored forms that read a value in an index read
+   it by name.
+5. **A part of a sum that a loop repeats, with one sum reading it,** stays in the loop (`A[j] + B[j] + C[i, j]` under a
+   loop over `i`). With two readers it is a value and is moved out. Finding it is a rule about loops, not about parts.
+6. **Two faults on main that the PR found and did not fix.** Terms that cancel change the type a sum is computed at: a
+   sum of 16-bit terms with one 32-bit term adds at 32 bits, and at 16 bits where another spelling cancels that term (8
+   of 400 random kernels of mixed widths). And a Kernel IR body joins a 16-bit sum that states no type into its one
+   32-bit reader, since the step there tests no type.
+
 ## PR 10: the small pairs
 
 PR #1584. One implementation each for: the count of a kernel's own buffers (D8), `WORK` and `RASTER` read from the typed

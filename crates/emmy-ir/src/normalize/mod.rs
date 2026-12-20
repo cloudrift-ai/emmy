@@ -234,7 +234,15 @@ fn operations_uncached(body: &Body) -> Result<Body> {
         }
         Ok((prepared != *stmts).then_some(prepared))
     })?;
-    let settled = drop_unread_values(&canonical_order(&settled)?);
+    // The common parts of the sums are values, prepared and ordered like any other. The step is the inverse of the
+    // writing through, so inside the rounds the two would undo each other; and it reads a body whose equal values
+    // are one, in its one order.
+    let mut ordered = canonical_order(&settled)?;
+    let shared = definitions::common_parts(&ordered);
+    if shared != ordered {
+        ordered = canonical_order(&prepare_body(&shared)?)?;
+    }
+    let settled = drop_unread_values(&ordered);
     Ok(drop_computed_types(&settled))
 }
 
