@@ -488,6 +488,12 @@ class TileOp(Op):
         return tuple(dict.fromkeys(spec.write.output for spec in self.output_specs if spec.write.output in loaded))
 
     @cached_property
+    def loaded(self) -> frozendict:
+        """The tensors this kernel's loads read, by name: its inputs, and the buffers of its own (:attr:`own_buffers`)
+        it stores and loads again."""
+        return frozendict({**self.inputs, **{name: self.outputs[name] for name in self.own_buffers if name in self.outputs}})
+
+    @cached_property
     def carries(self) -> bool:
         """Whether this kernel carries a state (:attr:`states`), so its steps run in order along its serial axis and
         the kernel stays one kernel — the classic schedule realizes the steps as one launch each over a state buffer,
@@ -678,7 +684,7 @@ class TileOp(Op):
         # and the mask of the block a bound cuts; any other contraction that walks one is no tile site.
         if node.range is not None and not node.chunked():
             return False
-        mn = self.grid_sched._mn_for(node)
+        mn = self.grid_sched.mn_of(node)
         if (
             mn is not None
             and all(not (axis.extent.is_static and axis.extent.as_static() == 1) for axis in mn)
@@ -776,6 +782,14 @@ class TileOp(Op):
         if not isinstance(self.op, Fold):
             return frozenset()
         return frozenset(self.node_id(root) for root in refused_roots(self.op, tuple(self.output_specs)))
+
+    @cached_property
+    def swept_sites(self) -> frozenset[NodeId]:
+        """The contraction sites whose output rides a store's sweep, a loop of the block the grid does not bind
+        (:meth:`Sched.swept`): a tile there is walked by that loop. A map's register strip is no product, so it is none."""
+        return frozenset(
+            site for site in self.node_sites if (node := self.sites[site].node).as_contraction() is not None and self.grid_sched.swept(node)
+        )
 
     @cached_property
     def chain_pairs(self) -> tuple[tuple[NodeId, NodeId], ...]:
