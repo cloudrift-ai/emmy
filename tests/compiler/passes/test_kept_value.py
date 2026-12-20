@@ -409,7 +409,6 @@ def test_one_decision_cuts_a_seam_and_keeps_a_value_beside_it(run_graph) -> None
     _held(got, exact)
 
 
-
 _PROJECTED = """
 import torch, torch.nn as nn
 class Projected(nn.Module):

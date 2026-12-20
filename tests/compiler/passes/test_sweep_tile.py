@@ -65,7 +65,9 @@ CTX = Context.from_target((12, 0), gpu_name="NVIDIA GeForce RTX 5090")
 def _kept(code: str, ctx=CTX):
     """The program, the pins that keep its step's values, and its one kernel after the cut, with the node id."""
     graph = graph_from_code(code)[0]
-    (walk,) = [node for node in Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(graph, ctx=ctx).nodes.values() if isinstance(node.op, TileOp)]
+    (walk,) = [
+        node for node in Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(graph, ctx=ctx).nodes.values() if isinstance(node.op, TileOp)
+    ]
     keep = {seam.spelling: "keep" for seam in kernel_seams(walk.op) if "keep" in seam.values}
     with pinned_knobs({**keep, "FAST_MATH": "off"}):
         cut = Pipeline.build([*LOOP_PASSES, "tile/lift", "tile/cut"]).run(graph, ctx=ctx)
@@ -128,7 +130,11 @@ def test_a_tile_over_the_sweep_is_walked_inside_the_rounds() -> None:
     mn = piece.grid_sched.mn_of(piece.sites[site].node)
     blocks = {f"{axis.name}_b" for axis in mn}
     loops = [stmt for stmt in kernel_op.body.iter() if isinstance(stmt, Loop)]
-    rounds = [loop for loop in loops if loop.axis.name not in blocks and any(inner.axis.name in blocks for inner in loop.body.iter() if isinstance(inner, Loop))]
+    rounds = [
+        loop
+        for loop in loops
+        if loop.axis.name not in blocks and any(inner.axis.name in blocks for inner in loop.body.iter() if isinstance(inner, Loop))
+    ]
     assert rounds, f"no loop of rounds holds a loop over {sorted(blocks)}"
     units = {stmt.name for stmt in kernel_op.body.iter() if isinstance(stmt, Let)}
     assert {f"{axis.name}_u" for axis in mn} <= units

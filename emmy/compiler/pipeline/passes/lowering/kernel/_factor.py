@@ -195,7 +195,11 @@ def factorize(tile, root, store=None, sm_count: int = 0) -> Tile:
     # A serial tree needs no projection peel: lower it whole so shared carriers keep one scope.
     schedule = ctx.sched.schedule
     swept = {ctx.sched.tile.node_id(node) for node in _swept_tiled(op, ctx)}
-    bind = _factorize if schedule is not None and any(binds_root(choice) for site, choice in schedule.nodes.items() if site not in swept) else _bind
+    bind = (
+        _factorize
+        if schedule is not None and any(binds_root(choice) for site, choice in schedule.nodes.items() if site not in swept)
+        else _bind
+    )
     return bind(op, ctx, tail=(), out_val=out_val, store=store, output_specs=tuple(tile.output_specs))
 
 
@@ -319,19 +323,17 @@ def _swept_axis(root, specs: tuple) -> str | None:
 
 def _refuse_partitioned_sweep(root, ctx: Ctx, axis: str) -> None:
     """A sweep the reduce itself is evaluated over has to wrap the reduce loop, which only the
-    serial fold can spell: a cooperative / ILP partition (or an output-tiled contraction root)
-    distributes the reduce across lanes it would have to re-run per swept cell, so the row is
-    declined and the greedy retries the next one. The schedule at stake is the ITERATING node's,
-    which a chain of zero-axis projections may sit above — descend to it, or the decline reads an
-    absent plan off the wrapper and binds a partitioned row as the serial fold, silently dropping
-    the partition the row was priced on."""
+    serial fold can spell: a cooperative / ILP partition distributes the reduce across lanes it
+    would have to re-run per swept cell, so the row is declined and the greedy retries the next
+    one. A tile there is walked by the sweep's loop instead (:func:`_swept_tiles`). The schedule
+    at stake is the ITERATING node's, which a chain of zero-axis projections may sit above —
+    descend to it, or the decline reads an absent plan off the wrapper and binds a partitioned row
+    as the serial fold, silently dropping the partition the row was priced on."""
     node = root
     while isinstance(node, Fold) and node.axis is None and node.operands:
         node = node.operands[0]
     plan = ctx.sched.get("REDUCE", node) if isinstance(node, Fold) and node.axis is not None else None
-    if (plan is not None and (plan.coop > 1 or plan.reg > 1)) or (
-        node.as_contraction() is not None and ctx.sched.tile_of(node) is not None
-    ):
+    if plan is not None and (plan.coop > 1 or plan.reg > 1):
         raise UnbindableProjection(
             f"the bound reduce's cone reads output sweep axis {axis!r} — a cooperative / ILP partition cannot re-run the "
             "reduce per swept cell"
@@ -495,7 +497,15 @@ def _swept_tiles(op, ctx: Ctx, body: list[Statement], output_specs: tuple, lane:
             root, tile, stage, ctx.inputs, None, seam, lead, frag_ns, k_axis=k_axis, axes=ctx.sched.tile.axes
         )
         sink = store_sink(
-            root, tile, Body(tuple(epi)), lead, frag_ns, stage=stage, k_axis=k_axis, axes=ctx.sched.tile.axes, outputs=ctx.sched.tile.outputs
+            root,
+            tile,
+            Body(tuple(epi)),
+            lead,
+            frag_ns,
+            stage=stage,
+            k_axis=k_axis,
+            axes=ctx.sched.tile.axes,
+            outputs=ctx.sched.tile.outputs,
         )
         t = unit_tile(register_tile(atomize(tile.atom.shape[:2]), tile.mn), tile.mn)
         sealed = grid_tile(
@@ -598,7 +608,9 @@ def _split(loop: Loop, writes: set, stmt: Statement) -> list[Statement]:
         return [stmt]
     mine = {output for output, _ in writes}
     theirs = {output for output, _ in _writes(loop) - writes}
-    loads = [{inner.input for inner in Body(tuple(part)).iter() if isinstance(inner, Load)} for part in (_restricted([loop], writes), others)]
+    loads = [
+        {inner.input for inner in Body(tuple(part)).iter() if isinstance(inner, Load)} for part in (_restricted([loop], writes), others)
+    ]
     if mine & loads[1] and theirs & loads[0]:
         raise UnbindableProjection("a tile over the sweep and another output of its loop each read what the other stores")
     if mine & loads[1]:
@@ -623,7 +635,11 @@ def _restricted(stmts, keep: set) -> list[Statement]:
             out.append(candidate)
         elif held & keep:
             out.append(candidate.with_bodies(tuple(Body(tuple(_restricted(inner, keep))) for inner in candidate.nested())))
-    while dead := [c for c in out if not _writes(c) and not _scope_bindings(c) & {n for o in out if o is not c for i in Body((o,)).iter() for n in i.deps()}]:
+    while dead := [
+        c
+        for c in out
+        if not _writes(c) and not _scope_bindings(c) & {n for o in out if o is not c for i in Body((o,)).iter() for n in i.deps()}
+    ]:
         out = [c for c in out if c not in dead]
     return out
 
