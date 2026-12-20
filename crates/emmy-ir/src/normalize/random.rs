@@ -1768,6 +1768,73 @@ for i14 in 0..4:
     z when true
   O[i] = v",
     ),
+    (
+        // A whole number the loop computes is read at the place of the load that reads it: the walk keeps reading it.
+        "a range read under its guard whose load reads a whole number of the walked axis",
+        "for i in 0..3:
+  for j in (1 <= i ? i - 1 : 0)..i + 1 of 3:
+    let i32 p = j
+    f32 x = load X[p]
+    s <- add(s, x) over j
+  let f32 z = 0.0
+  v = select:
+    s when 0 == i
+    z when true
+  O[i] = v",
+    ),
+    (
+        "an index read through a whole number its guard would send to a cell no trip takes",
+        "for i in 0..2:
+  for k in i..2:
+    let i32 p = 0 == k ? (0 == i ? 0 : 3) : 1
+    f32 x = load X[p]
+    f32 w = load W[k]
+    v = select:
+      x when 0 == k
+      w when true
+    t <- add(t, v) over k
+  O[i] = t",
+    ),
+    (
+        "a range whose start is a whole number its guard would widen past the cells a load takes",
+        "for i in 0..3:
+  let i32 n = 1 <= i ? i - 1 : 0
+  for j in n..i + 1 of 3:
+    f32 x = load X[2 * i - 2 * j]
+    s <- add(s, x) over j
+  let f32 z = 0.0
+  v = select:
+    s when 0 == i
+    z when true
+  O[i] = v",
+    ),
+    (
+        "a range whose end is a whole number its guard would widen past the cells a load takes",
+        "for i in 0..3:
+  let i32 e = 0 == i ? 3 : 1
+  for j in 0..e of 3:
+    f32 x = load X[3 * i + j]
+    s <- add(s, x) over j
+  let f32 z = 0.0
+  v = select:
+    s when 0 == i
+    z when true
+  O[i] = v",
+    ),
+    (
+        // The kernel's own subroutine holds cells no caller reads: `j < i` takes none of them.
+        "an index read under its guard in a subroutine whose box holds cells no caller reads",
+        "for i in 0..2:
+  for j in i..2:
+    for k in j..2:
+      f32 x = load X[0 == k ? (0 == i ? 0 : 3) : 1]
+      f32 w = load W[k]
+      v = select:
+        x when 0 == k
+        w when true
+      t <- add(t, v) over k
+    O[i, j] = t",
+    ),
 ];
 
 #[test]

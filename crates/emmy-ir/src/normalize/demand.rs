@@ -27,6 +27,7 @@ use super::place::takes_a_trip;
 use super::siblings::reductions_apart;
 use super::subroutines::RETURN;
 use super::{coordinates, inner_ctx, until_final, with_bodies};
+use crate::axis::Range;
 use crate::body::Body;
 use crate::elementwise::Operation;
 use crate::expr::{
@@ -128,20 +129,20 @@ impl Facts {
 type Cells = Vec<Option<i64>>;
 
 /// What a body says of the buffers it reads.
+#[derive(Default)]
 struct Extents {
     /// The shape a subroutine's storing kernel stores, empty for any other body.
     cells: Cells,
     /// The guards in the indices of its loads: the places values are read at.
     places: HashSet<Expression>,
+    /// The parameters of a subroutine's storing kernel: its callers need not read every cell of their box.
+    parameters: HashSet<Name>,
 }
 
 /// `body` with every value simplified under the predicates it is read under.
 pub fn simplify_under_demand(body: &Body) -> Result<Body> {
-    let mut extents = Extents {
-        cells: Cells::new(),
-        places: HashSet::new(),
-    };
-    cell_extents(body, &mut Vec::new(), &mut extents.cells);
+    let mut extents = Extents::default();
+    cell_extents(body, &mut Vec::new(), &mut extents);
     fn guards(e: &Expression, out: &mut HashSet<Expression>) {
         if matches!(&**e, Expr::Ternary(..)) {
             out.insert(e.clone());
@@ -157,8 +158,8 @@ pub fn simplify_under_demand(body: &Body) -> Result<Body> {
     scope(body, &Facts::default(), &Demand::new(), &empty, &extents)
 }
 
-/// The shape of every subroutine's storing kernel in `body`: the loops over its parameters.
-fn cell_extents(body: &Body, axes: &mut Vec<(Name, Option<i64>)>, out: &mut Cells) {
+/// The shape of every subroutine's storing kernel in `body`: the loops over its parameters, and their names.
+fn cell_extents(body: &Body, axes: &mut Vec<(Name, Option<i64>)>, out: &mut Extents) {
     for stmt in body.stmts() {
         match &**stmt {
             Statement::Loop(l) => {
@@ -180,7 +181,12 @@ fn cell_extents(body: &Body, axes: &mut Vec<(Name, Option<i64>)>, out: &mut Cell
                         })
                     })
                     .collect();
-                *out = cells;
+                out.cells = cells;
+                out.parameters = write
+                    .index
+                    .iter()
+                    .filter_map(|cell| cell.as_var().copied())
+                    .collect();
             }
             _ => {
                 for child in stmt.nested() {
@@ -413,6 +419,12 @@ fn of_folds(demand: &Demand, stmt: &Arc<Statement>) -> Result<Demand> {
 fn demanded(body: &Body, folded: &Demand, ctx: &SimplifyCtx) -> Result<Demand> {
     let mut demand = Demand::new();
     for stmt in body.stmts().iter().rev() {
+        // A read of memory runs whoever reads its value: what its place reads is read wherever it runs.
+        let mut at = Vec::new();
+        placed(stmt, &mut at);
+        for name in at {
+            meet(&mut demand, name, &Facts::default());
+        }
         let read = match &**stmt {
             here if read_where_demanded(here) => shared(&demand, stmt),
             Statement::Accum(accum) => folded.get(&accum.name).cloned(),
@@ -503,18 +515,48 @@ fn scope(
     Ok(body.rebuilt(out))
 }
 
-/// `outer` inside `stmt`, where a loop that walks a range says so of its axis.
-fn walking(stmt: &Statement, outer: &Facts, inner: &SimplifyCtx) -> Facts {
+/// The names `stmt` reads at a place of memory, or a statement inside it does: an index, the arguments of a read of a
+/// subroutine, the range of a loop that reads memory.
+fn placed(stmt: &Statement, out: &mut Vec<Name>) {
     match stmt {
-        Statement::Loop(l) if l.step.is_none() && l.range.is_some() => {
-            let at = Expression::var(&l.axis.name);
-            let range = l.walk();
-            let from = Expression::binary(Operation::LessEqual, range.start, at.clone());
-            let to = Expression::binary(Operation::Less, at, range.end);
-            outer.with(&from, inner).with(&to, inner)
+        Statement::Loop(l) if reads_memory(&l.body) => {
+            let Range { start, end } = l.walk();
+            out.extend(start.free_vars().into_iter().chain(end.free_vars()));
         }
-        _ => outer.clone(),
+        _ => {
+            let at = places(stmt, &Extents::default())
+                .into_iter()
+                .flat_map(|(at, _)| at.iter());
+            out.extend(at.flat_map(|place| place.free_vars()));
+        }
     }
+    for child in stmt.nested() {
+        child.stmts().iter().for_each(|inner| placed(inner, out));
+    }
+}
+
+/// `outer` inside `stmt`, where a loop that walks a range says so of its axis, and one that steps says where it steps.
+fn walking(stmt: &Statement, outer: &Facts, inner: &SimplifyCtx) -> Facts {
+    let Statement::Loop(l) = stmt else {
+        return outer.clone();
+    };
+    let at = Expression::var(&l.axis.name);
+    let range = l.walk();
+    let walks = match &l.step {
+        Some(step) => {
+            let trips = Expression::binary(Operation::Subtract, at.clone(), range.start.clone());
+            let trips = Expression::binary(Operation::Remainder, trips, step.clone());
+            outer.with(
+                &Expression::binary(Operation::Equal, trips, Expression::int(0)),
+                inner,
+            )
+        }
+        None if l.range.is_some() => outer.clone(),
+        None => return outer.clone(),
+    };
+    let from = Expression::binary(Operation::LessEqual, range.start, at.clone());
+    let to = Expression::binary(Operation::Less, at, range.end);
+    walks.with(&from, inner).with(&to, inner)
 }
 
 /// The places `stmt` reads memory at, with the shape of what it reads where that is known: a load's index, the
@@ -536,35 +578,46 @@ fn places<'a>(stmt: &'a Statement, extents: &Extents) -> Option<(&'a Exprs, Cell
 
 /// Whether every place `body` reads memory at, at each point of `ctx`, lies between two places it reads at points of
 /// `given` where `runs` holds, or inside the shape of what it reads: `ctx` and `given` are the scope the body stands in
-/// read two ways. A place that reads none of the coordinates `moved` is read at the same points both ways.
+/// read two ways. A place is read through the whole numbers the loop computes, `values`, and one that reads none of the
+/// coordinates `moved` is read at the same points both ways.
 fn read_between(
     body: &Body,
     moved: &[Name],
-    ctx: &SimplifyCtx,
-    given: &SimplifyCtx,
+    (ctx, given): (&SimplifyCtx, &SimplifyCtx),
     runs: &Facts,
+    values: &mut HashMap<Name, Expression>,
     extents: &Extents,
 ) -> bool {
     body.stmts().iter().all(|stmt| {
         let Some((at, cells)) = places(stmt, extents) else {
+            if let Statement::Let(Let { name, value, dtype })
+            | Statement::Assign(Assign { name, value, dtype }) = &**stmt
+                && dtype.is_none_or(|dtype| dtype.is_whole())
+            {
+                let value = value.substitute(values);
+                values.insert(*name, value);
+            }
             let (inner, below) = (inner_ctx(ctx, stmt), inner_ctx(given, stmt));
             let (runs, moved) = (
                 walking(stmt, runs, &below),
                 [moved, &stmt.binds_axes()].concat(),
             );
             let nested = stmt.nested();
-            return (nested.iter())
-                .all(|child| read_between(child, &moved, &inner, &below, &runs, extents));
+            let mut read = |child: &Body| {
+                read_between(child, &moved, (&inner, &below), &runs, values, extents)
+            };
+            return nested.iter().all(|child| read(child));
         };
         at.iter().enumerate().all(|(position, place)| {
+            let place = &place.substitute(values);
             let Some(reach) = place.range(ctx) else {
                 return false;
             };
             let known = cells.get(position).copied().flatten();
             !place.free_vars().iter().any(|name| moved.contains(name))
                 || known.is_some_and(|extent| 0 <= reach.lo && reach.hi < i128::from(extent))
-                || taken_at(place, reach.lo, false, runs, given)
-                    && taken_at(place, reach.hi, true, runs, given)
+                || taken_at(place, (reach.lo, false), runs, given, extents)
+                    && taken_at(place, (reach.hi, true), runs, given, extents)
         })
     })
 }
@@ -652,8 +705,15 @@ fn cases(test: &Expression, holds: bool, ctx: &SimplifyCtx) -> Option<Vec<Vec<Co
 /// Whether `index` takes a value at `end` or past it (at most `end` where not `past`) at a point where `runs` holds,
 /// proved by such a point: a case of every test that holds there, each coordinate in the range `ctx` gives it, holds an
 /// integer point. The ranges of the loops alone lose what ties a coordinate to another (`k` from `i` on): where
-/// `k == 0` there, `i` is 0 too. A coordinate of a symbolic size proves nothing, since no run is known to reach its end.
-fn taken_at(index: &Expression, end: i128, past: bool, runs: &Facts, ctx: &SimplifyCtx) -> bool {
+/// `k == 0` there, `i` is 0 too. A coordinate of a symbolic size proves nothing, since no run is known to reach its end,
+/// and neither does a subroutine's parameter, since no caller is known to read every cell of its box.
+fn taken_at(
+    index: &Expression,
+    (end, past): (i128, bool),
+    runs: &Facts,
+    ctx: &SimplifyCtx,
+    extents: &Extents,
+) -> bool {
     let Ok(end) = i64::try_from(end) else {
         return false;
     };
@@ -679,7 +739,12 @@ fn taken_at(index: &Expression, end: i128, past: bool, runs: &Facts, ctx: &Simpl
             .flat_map(|c| c.sum.terms.keys().copied())
             .collect();
         for name in names {
-            let Some(range) = ctx.ranges.get(&name).filter(|_| ctx.takes_its_range(&name)) else {
+            let called = !extents.parameters.contains(&name);
+            let Some(range) = ctx
+                .ranges
+                .get(&name)
+                .filter(|_| called && ctx.takes_its_range(&name))
+            else {
                 return false;
             };
             let (Ok(lo), Ok(hi)) = (i64::try_from(range.lo), i64::try_from(range.hi)) else {
@@ -737,9 +802,9 @@ fn under(
                         && read_between(
                             &l.body,
                             &moved,
-                            &inner,
-                            &below,
+                            (&inner, &below),
                             &walking(stmt, runs, &below),
+                            &mut HashMap::new(),
                             extents,
                         )
                 }
@@ -764,8 +829,8 @@ fn under(
             let clamps = |test: &Expression| test.free_vars().iter().any(|v| walked.contains(v));
             known.is_some_and(|extent| 0 <= reach.lo && reach.hi < i128::from(extent))
                 || matches!(&**held, Expr::Ternary(test, ..) if clamps(test))
-                    && taken_at(held, reach.lo, false, runs, ctx)
-                    && taken_at(held, reach.hi, true, runs, ctx)
+                    && taken_at(held, (reach.lo, false), runs, ctx, extents)
+                    && taken_at(held, (reach.hi, true), runs, ctx, extents)
         };
         // What holds wherever the read runs (the ranges of the loops around it) changes no place it reads.
         let held = &assume(held, runs, ctx, ExprClass::Index)?;
@@ -862,6 +927,25 @@ for i in 0..8:
         assert!(past.contains("i < 2 ? i : 0"), "{past}");
         let long = kernel(16, "i");
         assert!(!long.contains("i < 2 ? i : 0"), "{long}");
+    }
+
+    /// A loop that steps takes only the cells its step reaches: `k == 1` holds at no trip of `0..4 step 2`.
+    #[test]
+    fn a_loop_that_steps_reads_only_the_cells_its_trips_take() {
+        let seen = seen(
+            "
+for i in 0..2:
+  for k in 0..4 of 4 step 2:
+    f32 x = load X[1 == k ? 9 : 0]
+    f32 w = load W[k]
+    v = select:
+      x when 1 == k
+      w when true
+    t <- add(t, v) over k
+  O[i] = t
+",
+        );
+        assert!(seen.contains("load X[1 == k ? 9 : 0]"), "{seen}");
     }
 
     /// The range of a loop is read where every value it folds is.
