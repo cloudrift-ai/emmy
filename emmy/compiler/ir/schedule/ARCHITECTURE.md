@@ -378,8 +378,10 @@ fresh piece re-enters the same rule. `030_cut` presents its restricted structura
 
 `STAGE` names where a site keeps a value it reads more than once: an operand reused along an axis, or a buffer of
 the kernel's own (a state's slots, a kept value). A kernel with such buffers has one more `STAGE` site for each, at
-its route `map.<n>/scan` for the `n`-th (`TileOp.state_routes`, `classic_state_keys`), never bare, so one state is
-spelled one way whatever storage it takes, and the buffers take one storage, spelled under every key. The kernel is offered on its terms
+its content, the name the lift gives the buffer (`s_<hex>`, the recurrence it stores; `TileOp.state_routes`,
+`classic_state_keys`), never bare and never a position, so one state is spelled one way whatever storage it takes and
+whatever its buffers are named. The buffers take one storage, spelled under every key: a row whose keys name two
+storages for the buffers of one kernel is not realized. The kernel is offered on its terms
 (`_row.schedule_terms`), and the storage says which. On the kernel itself its steps run inside one launch: direct
 keeps the buffers in global memory, and `d1/smem` keeps each in the shared memory of the block that owns it, at the
 cells one block holds (`own_shared_shapes`: the positions a free axis fills, the same in every store and load,
@@ -387,7 +389,7 @@ dropped); the schedule offers it where one block owns those cells with their rea
 two slots where it needs no more (`in_two_slots`). Where the kernel's steps are its outermost loop and each reads its
 state one step back, the kernel launched once a step is the other term (`_row.launched`): `serial` keeps the state in
 a global buffer, one launch per step, and `d1/reg` keeps it in registers, one slot without prefetch. Both are values
-over that term, and so is the split across the sequence (`REDUCE@map.<n>/scan`). A sweep width (`WORK=t<n>`) is offered to a
+over that term, and so is the split across the sequence (`REDUCE@s_<hex>`). A sweep width (`WORK=t<n>`) is offered to a
 kernel with buffers of its own though a store of them has no sweep (one value a head, as a state's seed): every lane
 runs every round, and stores the same value.
 

@@ -494,6 +494,34 @@ def rootmost_everywhere(decide):
     return at
 
 
+def state_key(family: str, graph, ctx=None) -> str:
+    """``family``'s key at the storage of the one state the one kernel ``graph`` lifts to keeps: the state's content
+    (``TileOp.state_routes``), lifted first where ``graph`` holds no tile yet."""
+    from emmy.compiler.ir.tile import TileOp
+    from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
+
+    if not any(isinstance(node.op, TileOp) for node in graph.nodes.values()):
+        graph = Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(graph.copy(), ctx=ctx, db=None)
+    ((route,),) = (node.op.state_routes for node in graph.nodes.values() if isinstance(node.op, TileOp) and node.op.state_routes)
+    return f"{family}@{route}"
+
+
+def state_pins(graph, values: Mapping[str, str], ctx=None, pins: Mapping[str, object] | None = None) -> dict[str, str]:
+    """Each ``family: value`` of ``values`` at the storage of every state the kernels of ``graph`` keep, uncut and as
+    the cut pass leaves them under ``pins``: a state's key is its content's (``TileOp.state_routes``), so a pin
+    names the state of one computation, never a position."""
+    from emmy.compiler.ir.tile import TileOp
+    from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
+    from emmy.compiler.pipeline.search.pins import pinned_knobs
+
+    routes: set[str] = set()
+    with pinned_knobs(dict(pins or {})):
+        lifted = Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(graph.copy(), ctx=ctx, db=None)
+        for each in (lifted, Pipeline.build(["tile/cut"]).run(lifted.copy(), ctx=ctx, db=None)):
+            routes.update(route for node in each.nodes.values() if isinstance(node.op, TileOp) for route in node.op.state_routes)
+    return {f"{family}@{route}": value for family, value in values.items() for route in sorted(routes)}
+
+
 def launched(lifted):
     """Of a lifted graph whose one kernel holds its recurrences, each a loop of its term: that kernel cut at each
     recurrence, and at each seed one computes, and the ``PLACE`` pins that spell the cut. Each recurrence is then the

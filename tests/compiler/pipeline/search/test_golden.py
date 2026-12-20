@@ -86,8 +86,9 @@ def test_restamp_respells_a_rows_site_keys() -> None:
 
     document = GoldenFile.load(Path(__file__).resolve().parents[2] / "realization/cases/fused/gdn-recurrence-state-kv.json")
     (row,) = document.rows
-    nested = max((key for key in row.knobs if key.startswith("TILE@")), key=len).partition("@")[2]
-    assert {key for key in row.knobs if nested in key} == {f"{family}@{nested}" for family in ("TILE", "REDUCE", "STAGE")}
+    nested = max((key for key in row.knobs if key.startswith("REDUCE@")), key=len).partition("@")[2]
+    # The nested reduce's tile and transport each offer one value, so they spell no key.
+    assert {key for key in row.knobs if nested in key} == {f"REDUCE@{nested}"}
     head, _, tail = nested.partition("/map.3")  # ``map.1/inner.N``: the nested reduce one operand index over
     moved = f"{head[:-1]}{int(head[-1]) + 1}/map.3{tail}"
     shifted = {key.replace(nested, moved): value for key, value in row.knobs.items()}
@@ -95,16 +96,13 @@ def test_restamp_respells_a_rows_site_keys() -> None:
     fresh, report = restamp(replace(document, rows=[measured]))
     assert fresh.rows[0].knobs == row.knobs and not report.dropped_rows
     assert report.respelled_rows == [f"{row.name} {old} -> {new}" for old, new in zip(shifted, row.knobs, strict=True) if old != new]
-    assert len(report.respelled_rows) == 3
+    assert len(report.respelled_rows) == 1
     # A re-spelled key is a nearest-address match, not proof: the row keeps its schedule and loses its measurement.
     assert report.demoted == [row.name] and fresh.rows[0].measurements is None
     unmapped = {key.replace(nested, f"{nested}9"): value for key, value in row.knobs.items()}
     fresh, report = restamp(replace(document, rows=[replace(row, knobs=unmapped, measurements=Measurements(emmy_us=12.5))]))
     assert fresh.rows[0].knobs == {key: value for key, value in row.knobs.items() if nested not in key}
-    families = ("TILE", "REDUCE", "STAGE")
-    assert report.dropped_keys == [
-        f"{row.name}: {family}@{nested}9 names no site of {document.kernel(row.kernel).name}" for family in families
-    ]
+    assert report.dropped_keys == [f"{row.name}: REDUCE@{nested}9 names no site of {document.kernel(row.kernel).name}"]
     # A row that lost a key is not the schedule that was measured either.
     assert report.demoted == [row.name] and fresh.rows[0].measurements is None
     assert not restamp(document)[1].changed

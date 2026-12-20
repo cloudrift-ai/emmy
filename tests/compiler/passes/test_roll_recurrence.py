@@ -36,7 +36,17 @@ from emmy.compiler.pipeline.passes.tile._row import one_step
 from emmy.compiler.pipeline.passes.tile._split import state_ports
 from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, kernel_seams, output_map, realize, region_seams
 from emmy.compiler.tensor import Tensor
-from tests.compiler.helpers import compile_with_kernels, host_kernel, launched, launched_walk, requires_cuda, statements, text, uncut
+from tests.compiler.helpers import (
+    compile_with_kernels,
+    host_kernel,
+    launched,
+    launched_walk,
+    requires_cuda,
+    state_pins,
+    statements,
+    text,
+    uncut,
+)
 from tests.compiler.ir.loop.gated_delta_rule import by_hand
 
 _CUT = import_module("emmy.compiler.pipeline.passes.tile.cut.030_cut")
@@ -940,7 +950,7 @@ def test_where_nothing_is_measured_the_pick_cuts_out_a_recurrence_its_kernel_has
     graph, _, (module, _, _) = graph_from_code(_NESTED.format(t=32, d=d, chunk=8))
     whole = _one_kernel(_lifted(graph_from_code(_NESTED.format(t=32, d=d, chunk=8))[0]))
     assert not whole.place.free and one_step(whole) is None, "no grid, and no launch a step"
-    with pinned_knobs({"REDUCE@map.1/scan": ""}):
+    with pinned_knobs(state_pins(graph, {"REDUCE": ""})):
         graph = Pipeline.build([*LOOP_PASSES, "tile/lift", "tile/cut"]).run(graph)
     walks = {node_id: one_step(node.op) for node_id, node in graph.nodes.items() if isinstance(node.op, TileOp)}
     (rows_id, rows), (_, chunks) = sorted(
@@ -997,7 +1007,8 @@ def test_the_kernel_of_the_rows_matches_eager_under_a_work_split_over_both_its_a
         tensor.name: (rng.standard_normal(tuple(dim.as_static() for dim in tensor.shape)) * 0.3).astype(np.float32)
         for tensor in map(graph.buffer, graph.inputs)
     }
-    with pinned_knobs({"FAST_MATH": False, "WORK": "t16x8", "TILE@map.1/inner": "f1", "STAGE@map.1/scan": "serial"}):
+    pins = {"FAST_MATH": False, "WORK": "t16x8", "TILE@map.1/inner": "f1"}
+    with pinned_knobs({**pins, **state_pins(graph, {"STAGE": "serial"}, pins=pins)}):
         compiled = Pipeline.build(CUDA_PASSES).run(graph)
         result, _ = run_program(compiled, arrays)
 
@@ -1097,11 +1108,12 @@ _HELD = {
     "gated": (_GATED_DELTA_RULE.replace("chunk_size=4", "chunk_size=8").replace("16, 2", "32, 2"), ("q", "k", "v", "g", "beta"), 3),
     "one chunk": (_ONE_CHUNK, ("q", "k", "v", "g", "beta"), 2),
 }
-_IN_SHARED_MEMORY = {"WORK": "t32", "STAGE@map.1/scan": "d1/smem"}
 
 
 def _held_pins(case: str) -> dict:
-    return {**_IN_SHARED_MEMORY, **(_HEADS_APART if case == "grouped" else {})}
+    """Each buffer of the kernel's own in shared memory, at a sweep width."""
+    pins = {"FAST_MATH": False, "WORK": "t32", **(_HEADS_APART if case == "grouped" else {})}
+    return {**pins, **state_pins(graph_from_code(_HELD[case][0])[0], {"STAGE": "d1/smem"}, pins=pins)}
 
 
 def _held(kernel: KernelOp) -> set[str]:
@@ -1117,7 +1129,7 @@ def _held(kernel: KernelOp) -> set[str]:
 @pytest.mark.parametrize("case", list(_HELD))
 def test_a_sweep_width_keeps_the_buffers_of_the_kernels_own_in_shared_memory_on_the_gpu(case: str) -> None:
     """A block a head holds every cell of its head's states, so each buffer of the kernel's own may live in the
-    block's shared memory (``STAGE@map.<n>/scan=d1/smem``, one storage for all of them), the head the grid binds
+    block's shared memory (``STAGE@<state>=d1/smem`` at each, one storage for all of them), the head the grid binds
     dropped from its index: the delta rule's state, and the gated delta rule's decays' running sum, rows and chunks.
     In one chunk the decays' seed is one value a head, which every lane of the block stores. No buffer of the
     kernel's own is left in global memory, and the outputs match eager."""

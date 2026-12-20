@@ -126,7 +126,7 @@ them back. A chain that starts from the state of another recurrence is a recurre
 cut leaves no chain to roll. An inner recurrence that reads the outer state does not roll. A running sum is a recurrence
 over its own axis (`025_lower_scan`), so it fuses as any other; the lift reads one the kernel calls only at its own
 steps back as an ordered reduction (`running_sums`), the scan it has always scheduled, and keeps one another recurrence
-reads a recurrence. Where the state lives is the row's `STAGE` at the state's route (`map.1/scan`), a site of the same
+reads a recurrence. Where the state lives is the row's `STAGE` at the state's content (`STAGE@s_<hex>`), a site of the same
 schedule. The kernel in one launch keeps it in global memory, or in each block's shared memory where a block holds its
 cells and they fit (`035_shared_carry`). Where the loop of the step is outermost and reads the state one step back,
 the schedule also offers the kernel launched once a step: global storage over a port of the state, or register

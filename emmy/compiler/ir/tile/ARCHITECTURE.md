@@ -79,7 +79,7 @@ alike, one map for every row of a batch, names no one row. Nothing guesses it fr
 register storage and no split.
 
 A kernel that holds a recurrence takes the cuts of any kernel at the seams whose cone reads no state (`030_cut`), and
-a state has one kernel-set decision of its own, the **split across the sequence** (`REDUCE@map.1/scan=g<n>k[<p>]`,
+a state has one kernel-set decision of its own, the **split across the sequence** (`REDUCE@s_<hex>=g<n>k[<p>]`,
 bare where the step has no reduction of its own; offered by `030_cut` through `_split.realize_carry_split`). It needs
 the step AFFINE in the state and column-wise (`Fold.affine`, asked of the step with the state's name, cells, next
 value and row: every load of the state keeps the cell's own coordinate at every position but one, and the map does
@@ -533,7 +533,7 @@ choice. Construction rejects missing, extra, mismatched, or partly attached fact
   row the binder would refuse is never enumerated.
 - `ClassicScheduleCodec` is the sole wire boundary. Kernel keys are bare `WORK` / `RASTER`. A node family is bare when
   it has one applicable site and carries the site's route (`TILE@map.1/twist.1/inner`) only when ambiguous. `STAGE` is
-  one value per consumer node, and one more at the state's route (`map.1/scan`) for the storage of a carried state, and
+  one value per consumer node, and one more at the state's content (`STAGE@s_<hex>`) for the storage of a carried state, and
   follows the same rule; register storage spells its geometry as the `TILE` of that route. Decode requires the full key
   set and rejects aliases, missing direct values, unknown keys, and semantically refused schedules.
 

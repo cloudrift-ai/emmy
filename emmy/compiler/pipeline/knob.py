@@ -230,7 +230,7 @@ class Knob:
 # --- Site-scoped schedule keys ---------------------------------------------
 #
 # A node family's key carries its site's route (``TILE@map.1/twist.1/inner``), a ``STAGE`` key its
-# consumer's route or a state's (``STAGE@map.1/scan``); a bare node or edge family names the kernel's
+# consumer's route or a state's content (``STAGE@s_<hex>``); a bare node or edge family names the kernel's
 # one site of it. Kernel families remain bare.
 _SITE_FAMILIES = CLASSIC_FAMILIES
 
@@ -478,7 +478,7 @@ def parse_knob_spec(raw: str) -> dict[str, str]:
     an empty KEY, or whitespace inside the value, which is two pins written without
     their comma) raises ``ValueError``. Case is canonicalized per key part: the family
     (before any ``@``) uppercases, while the exact site (after it) lowercases — so
-    ``stage@MAP.1/SCAN=…`` pins ``STAGE@map.1/scan``, the route's own spelling."""
+    ``stage@MAP.1/INNER=…`` pins ``STAGE@map.1/inner``, the route's own spelling."""
     out: dict[str, str] = {}
     for entry in (raw or "").split(","):
         entry = entry.strip()

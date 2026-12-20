@@ -1646,7 +1646,7 @@ retired `ring` flag compiled byte-identically with and without it), and `smem` /
 never spelled. See `lowering/kernel/ARCHITECTURE.md`.
 
 `STAGE` names where a site keeps a value it reads more than once. A staged operand is one such value; a buffer of the
-kernel's own (a state's slots, a kept value) is another, with a site at the route of each, `map.<n>/scan`, never bare
+kernel's own (a state's slots, a kept value) is another, with a site at the content of each, `s_<hex>`, never bare
 (`ir/schedule/ARCHITECTURE.md`). That site takes four values:
 
 - empty — the buffers live in global memory and the steps run inside one launch, on every kernel.
