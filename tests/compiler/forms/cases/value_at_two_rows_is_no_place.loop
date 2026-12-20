@@ -1,6 +1,6 @@
 # The product of one row of both buffers at any row, and the product of rows 3 and 4: no row is both, so the second is
-# no call of the first, and both stay in the kernel. This case holds where the decision that a value at one place is a
-# call of the value at any place stops.
+# no call of the first, and both stay in the kernel. This case holds where the decision that
+# a value at one place is a call of the value at any place stops.
 # body
 for i in 0..8:
   for j in 0..8:

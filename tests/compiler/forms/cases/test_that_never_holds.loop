@@ -1,7 +1,7 @@
 # A product of two rows, summed where the first is the lower, at any rows and at rows where that never holds. There
 # the sum is zero, and zero says nothing of which rows it would read: they could lie outside the buffer. It is at no
-# place of the other, and the kernel has no subroutine. This case holds where the decision that a value at one place
-# is a call of the value at any place stops.
+# place of the other, and the kernel has no subroutine. This case holds where the decision that
+# a value at one place is a call of the value at any place stops.
 # body
 let f32 z = 0.0
 for i in 0..4:

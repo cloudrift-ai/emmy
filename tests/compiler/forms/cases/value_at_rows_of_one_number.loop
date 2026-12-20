@@ -1,6 +1,6 @@
 # The product of any row of `X` with any row of `Y`, beside the product of the rows of one number: the second is a
-# call of the first at places that move together, both rows the column. This case holds the decision that a value at
-# one place is a call of the value at any place.
+# call of the first at places that move together, both rows the column. This case holds the decision that
+# a value at one place is a call of the value at any place.
 # body
 for i in 0..8:
   for j in 0..8:

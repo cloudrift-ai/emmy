@@ -1,6 +1,6 @@
 # The product of the rows of one number, beside the product of a row with the next: neither is the other at a place of
-# its own, so the two sums stay two. This case holds where the decision that a value at one place is a call of the
-# value at any place stops.
+# its own, so the two sums stay two. This case holds where the decision that
+# a value at one place is a call of the value at any place stops.
 # body
 for i in 0..8:
   for j in 0..8:

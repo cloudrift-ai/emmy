@@ -1,6 +1,6 @@
 # The same product summed where the first row is the lower, at rows where that holds for some: the second sum is a
-# call of the first, and the kernel folds one sum. This case holds the decision that a value at one place is a call of
-# the value at any place.
+# call of the first, and the kernel folds one sum. This case holds the decision that
+# a value at one place is a call of the value at any place.
 # body
 let f32 z = 0.0
 for i in 0..4:

@@ -1,7 +1,7 @@
 # A causal window reads the history where `a + t < 3` and the tokens behind it, at any token, at token 0 and at token
 # 2. At token 2 one slot reads the history, at a cell of its own, and the test is an equality: the same computation
-# all the same. One subroutine over the rows and the tokens, called at each. This case holds the decision that a value
-# at one place is a call of the value at any place.
+# all the same. One subroutine over the rows and the tokens, called at each. This case holds the decision that
+# a value at one place is a call of the value at any place.
 # body
 for i in 0..8:
   for j in 0..9:

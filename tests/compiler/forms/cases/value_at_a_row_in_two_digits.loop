@@ -1,6 +1,6 @@
-# The product of any row of `X` with any row of `Y`, beside a row in two digits, `8 * i + j`, that the first reads
-# apart: one subroutine over the 64 rows and the eight, called at the two digits and at the row. This case holds the
-# decision that a value at one place is a call of the value at any place.
+# The product of any row of `X` with any row of `Y`, beside a row of `X` in two digits, `8 * i + j`, that the first
+# reads apart: one subroutine over the 64 rows and the eight, called at `(i, j)` and at `(8 * i + j, j)`. This case
+# holds the decision that a value at one place is a call of the value at any place.
 # body
 for i in 0..8:
   for j in 0..8:

@@ -1,7 +1,7 @@
 # A head is scaled by the norm of its group of six. One site reads the head and the group from it; the other reads the
 # parts of the head, and its group alone. A read that says a part of a parameter agrees with the one that says it
-# whole: one subroutine, called at both. This case holds the decision that a value at one place is a call of the value
-# at any place.
+# whole: one subroutine, called at both. This case holds the decision that
+# a value at one place is a call of the value at any place.
 # body
 for i in 0..3:
   for h in 0..24:

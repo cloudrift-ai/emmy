@@ -1,7 +1,7 @@
 # The same two sites over three rows, the second reading 31 cells: those are no whole rows, and a subroutine over rows
 # and columns would read past the buffers. The row and the column are a flat index: one subroutine over the 31 cells,
-# which the first site calls at `8 * row + column`. This case holds the decision that a value at one place is a call
-# of the value at any place.
+# which the first site calls at `8 * row + column`. This case holds the decision that
+# a value at one place is a call of the value at any place.
 # body
 for i in 0..3:
   for j in 0..8:

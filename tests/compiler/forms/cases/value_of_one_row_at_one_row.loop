@@ -1,6 +1,6 @@
 # The product of one row of both buffers, at any row and at row 3: one subroutine over the row, and the value at row 3
-# is a call of it, outside every loop. This case holds the decision that a value at one place is a call of the value
-# at any place.
+# is a call of it, outside every loop. This case holds the decision that
+# a value at one place is a call of the value at any place.
 # body
 for i in 0..8:
   for j in 0..8:
