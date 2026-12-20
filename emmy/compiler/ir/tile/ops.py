@@ -233,6 +233,15 @@ class Sched:
         mn = self._mn_for(node)
         return plan.at(*mn) if mn is not None else plan
 
+    def swept(self, node) -> bool:
+        """Whether ``node``'s output rides a store's sweep, a loop of the block the grid does not bind: a tile there
+        is walked by that loop, its cells the block's threads."""
+        return bool({axis.name for spec in self.tile.output_specs for axis in spec.sweep} & node.free_axes)
+
+    def mn_of(self, node):
+        """The ``(m, n)`` output axes a ``TILE`` slice at ``node``'s site tiles, or ``None`` where none does."""
+        return self._mn_for(node)
+
     def _mn_for(self, node):
         """The cached ``(m, n)`` output axes for ``node``. Placement is a site fact: candidate
         plans change tile sizes, never which output axes they tile."""
@@ -258,6 +267,12 @@ class Sched:
           the fragment clamps were built against.
         """
         free = tuple(self.place.free)
+        if self.swept(node):
+            # The block's threads walk the sweep: each side tiles the one sweep axis of its own operand.
+            view = node.as_contraction()
+            sweeps = {axis.name: axis for spec in self.tile.output_specs for axis in spec.sweep}
+            sides = [[sweeps[name] for name in sorted(axes) if name in sweeps] for axes in (view.left_axes, view.right_axes)] if view else []
+            return (sides[0][0], sides[1][0]) if sides and all(len(side) == 1 for side in sides) else None
         site = self.site_of(node)
         ancestors = tuple(candidate for candidate in self._all_sites() if site.under(candidate))
 
@@ -526,6 +541,21 @@ def projection_regions(op: Fold, output_specs: tuple) -> tuple[tuple[Fold, Fold,
             raise UnbindableProjection("an output-tiled root must own each output specification independently")
         out.append((root, region, tail, stores))
     return tuple(out)
+
+
+def swept_projection(op: Fold, output_specs: tuple, root: Fold, axes: tuple) -> tuple[list[Statement], tuple] | None:
+    """The cell of the region a contraction over the block's sweep is about, or ``None`` where it is no region's:
+    the region's lowered work beside ``root``, each store it owns placed after its value with no sweep around it
+    (the tile's cells are the sweep's), and those stores' specifications."""
+    try:
+        regions = output_regions(op, output_specs)
+    except UnbindableProjection:
+        return None
+    for region, tail, stores in regions:
+        if projection_root(region) is root and stores:
+            epilogue = [] if region is root else [*(s for edge in region.operands if edge is not root for s in edge.lower(axes=axes)), *region.step()]
+            return list(apply_output_specs([*epilogue, *tail], tuple(replace(spec, sweep=()) for spec in stores))), stores
+    return None
 
 
 def head(op):

@@ -47,7 +47,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from importlib import import_module
 
-from emmy.compiler.dtype import F32
+from emmy.compiler.dtype import F32, I32
 from emmy.compiler.ir.address import clamp_to
 from emmy.compiler.ir.axis import Axis, Window
 from emmy.compiler.ir.elementwise import ElementwiseImpl
@@ -59,11 +59,18 @@ from emmy.compiler.ir.schedule import Raster, Work
 from emmy.compiler.ir.schedule.classic.schedule import binds_root
 from emmy.compiler.ir.schedule.views import cone_seam
 from emmy.compiler.ir.sigma import Sigma
-from emmy.compiler.ir.stmt import Accum, Assign, Body, Cond, Init, Load, Loop, Select, SelectBranch, Statement, Write
+from emmy.compiler.ir.stmt import Accum, Assign, Body, Cond, Init, Let, Load, Loop, Select, SelectBranch, Statement, Write
 from emmy.compiler.ir.tile import FoldMove, Level, Reduce, ReduceStage
 from emmy.compiler.ir.tile.boundary import apply_output_specs
 from emmy.compiler.ir.tile.ir import observed_result_names
-from emmy.compiler.ir.tile.ops import UnbindableProjection, chain_members, projection_regions, sched_of, tiled_edges
+from emmy.compiler.ir.tile.ops import (
+    UnbindableProjection,
+    chain_members,
+    projection_regions,
+    sched_of,
+    swept_projection,
+    tiled_edges,
+)
 from emmy.compiler.ir.types import stamp_types
 from emmy.compiler.pipeline.passes.lowering.kernel._atom import (
     copy_cell,
@@ -178,14 +185,17 @@ def factorize(tile, root, store=None, sm_count: int = 0) -> Tile:
         sched=sched_of(tile),
         # ``grid_tile`` applies the launch order where the 2-D (m, n) block grid makes it meaningful.
         raster=raster,
-        sweep_workers=work.units[0] if work.kind == "thread" and work.units[1] == 1 else 1,
+        # A warp inventory shares the sweeps out over its threads, as a thread inventory does: a tile over a sweep
+        # takes its warps, and the scalar sweeps beside it the same threads.
+        sweep_workers=work.count * (WARP_SIZE if work.kind == "warp" else 1) if work.kind != "direct" else 1,
         packed_cells=work.units[1] if work.kind == "thread" else 1,
         sm_count=sm_count,
     )
     out_val = _wire(op).name if op is not None else ""
     # A serial tree needs no projection peel: lower it whole so shared carriers keep one scope.
     schedule = ctx.sched.schedule
-    bind = _factorize if schedule is not None and any(binds_root(choice) for choice in schedule.nodes.values()) else _bind
+    swept = {ctx.sched.tile.node_id(node) for node in _swept_tiled(op, ctx)}
+    bind = _factorize if schedule is not None and any(binds_root(choice) for site, choice in schedule.nodes.items() if site not in swept) else _bind
     return bind(op, ctx, tail=(), out_val=out_val, store=store, output_specs=tuple(tile.output_specs))
 
 
@@ -448,6 +458,137 @@ def _bind_roots(op: Fold, ctx: Ctx, output_specs: tuple) -> Tile:
     return _merge_root_tiles(tuple(tiles))
 
 
+def _swept_tiled(op, ctx: Ctx) -> tuple:
+    """The contractions of ``op`` whose ``TILE`` is walked by a loop of the block: their output rides a store's
+    sweep (:meth:`Sched.swept`), so their cells are the block's threads and no root of the launch."""
+    sched = ctx.sched
+    if sched.schedule is None or not isinstance(op, Fold):
+        return ()
+    return tuple(site.node for site in sched.tile.sites if sched.swept(site.node) and sched.tile_of(site.node) is not None)
+
+
+def _swept_tiles(op, ctx: Ctx, body: list[Statement], output_specs: tuple, lane: Axis) -> list[Statement]:
+    """``body`` with each region whose contraction takes a tile over the block's sweep bound by that tile.
+
+    The tile is the grid tile, its block level walked by a loop of the block where the grid does not bind the axis:
+    the threads ``lane`` counts are its units and lanes, every thread past them idle while it runs. It stands where
+    the scalar lowering placed the region's sweep, inside the rounds of a loop that runs in order, so the barriers
+    the block places between its statements fence it as they fence that loop."""
+    tiled = _swept_tiled(op, ctx)
+    if not tiled:
+        return body
+    for index, root in enumerate(tiled):
+        found = swept_projection(op, output_specs, root, ctx.sched.tile.axes)
+        if found is None:
+            raise UnbindableProjection(f"the tile over the sweep at {ctx.sched.site_of(root).path} is no region's contraction")
+        epi, owned = found
+        tile = ctx.sched.tile_of(root)
+        names = {side.axis.name for side in tile.mn}
+        # The coordinates around the tile — the grid's, and the sweeps outside its own two — are shared by its cells.
+        outer = tuple(dict.fromkeys(axis for spec in owned for axis in spec.sweep if axis.name not in names))
+        lead = (*ctx.grid, *ctx.serial, *outer)
+        k_axis = ctx.sched.axis_of(root.axis)
+        seam = cone_seam(root.operands[0], k_axis.name, ctx.sched.tile.axes) if root.operands[0].as_slab() is None else None
+        frag_ns = f"_s{index}"
+        stage = ctx.sched.get("STAGE", root)
+        state_decls, reduce_region = reduce_codegen(
+            root, tile, stage, ctx.inputs, None, seam, lead, frag_ns, k_axis=k_axis, axes=ctx.sched.tile.axes
+        )
+        sink = store_sink(
+            root, tile, Body(tuple(epi)), lead, frag_ns, stage=stage, k_axis=k_axis, axes=ctx.sched.tile.axes, outputs=ctx.sched.tile.outputs
+        )
+        t = unit_tile(register_tile(atomize(tile.atom.shape[:2]), tile.mn), tile.mn)
+        sealed = grid_tile(
+            t,
+            mn=tile.mn,
+            block_threads=tile.launch_threads,
+            lanes=tile.atom.lanes,
+            state_decls=state_decls,
+            reduce_region=reduce_region,
+            store=sink,
+        )
+        stmt = _walked(sealed, {side.block for side in tile.mn}, lane)
+        body = _spliced(body, owned, names, stmt)
+    return body
+
+
+def _walked(sealed: Tile, blocks: set[str], lane: Axis) -> Statement:
+    """``sealed``'s body run by the threads ``lane`` counts: its block axes walked by loops, its thread axes read off
+    the thread's position, the last fastest, and the threads past them idle."""
+    threads = tuple(axis for axis in sealed.axes if axis.name not in blocks)
+    decode, stride = [], 1
+    for axis in reversed(threads):
+        extent = axis.extent.as_static()
+        position = BinaryExpression("/", Var(lane.name), Literal(stride, "int")) if stride > 1 else Var(lane.name)
+        decode.insert(0, Let(name=axis.name, value=BinaryExpression("%", position, Literal(extent, "int")), dtype=I32))
+        stride *= extent
+    stmts: tuple = tuple(sealed.body)
+    for axis in reversed(tuple(axis for axis in sealed.axes if axis.name in blocks)):
+        stmts = (Loop(axis=axis, body=Body(stmts)),)
+    if stride > lane.extent.as_static():
+        raise UnbindableProjection(f"a tile over the sweep needs {stride} threads, and the block has {lane.extent.as_static()}")
+    if stride < lane.extent.as_static() and any(isinstance(stmt, Sync) for stmt in sealed.body.iter()):
+        raise UnbindableProjection("a tile over the sweep that stages its operands needs every thread of the block at its barriers")
+    # The guard scopes the thread coordinates too: each tile reads its own under the names its atom spells.
+    return Cond(cond=BinaryExpression("<", Var(lane.name), Literal(stride, "int")), body=Body((*decode, *stmts)))
+
+
+def _spliced(body: list[Statement], owned: tuple, names: set[str], stmt: Statement) -> list[Statement]:
+    """``body`` with the loop over a tile's axes that holds its region's stores replaced by ``stmt``: the outermost
+    such loop, below the loops of rounds run in order.
+
+    A sweep loop the region shares with another output's loop is split around it. Its iterations are independent,
+    since the block's threads take them in any order, so the region's statements run as the tile, ahead of the rest
+    of the loop where they stood ahead of it in each iteration, and after it where they stood after."""
+    writes = {(spec.write.output, tuple(spec.write.index)) for spec in owned}
+    found = False
+
+    def walk(stmts) -> list[Statement]:
+        nonlocal found
+        out: list[Statement] = []
+        for candidate in stmts:
+            if not _writes(candidate) & writes:
+                out.append(candidate)
+            elif isinstance(candidate, Loop) and candidate.axis.name in names:
+                if found:
+                    raise UnbindableProjection("the stores of a tile over the sweep stand in two loops over its axes")
+                found = True
+                out.extend(_split(candidate, writes, stmt))
+            else:
+                out.append(candidate.with_bodies(tuple(Body(walk(inner)) for inner in candidate.nested())))
+        return out
+
+    spliced = walk(body)
+    if not found:
+        raise UnbindableProjection("no loop over the tile's axes holds its region's stores")
+    return spliced
+
+
+def _writes(stmt: Statement) -> set:
+    """The stores ``stmt`` holds, at any depth, as ``(output, index)``."""
+    return {(inner.output, tuple(inner.index)) for inner in Body((stmt,)).iter() if isinstance(inner, Write)}
+
+
+def _split(loop: Loop, writes: set, stmt: Statement) -> list[Statement]:
+    """``loop`` with the statements that hold ``writes`` taken out and run as ``stmt``, ahead of or after the rest."""
+    if _writes(loop) <= writes:
+        return [stmt]
+    inner = list(loop.body)
+    mine = [i for i, candidate in enumerate(inner) if _writes(candidate) & writes]
+    if any(_writes(inner[i]) - writes for i in mine):
+        raise UnbindableProjection("a statement of the sweep holds the stores of a tile over it beside another output's")
+    others = [i for i, candidate in enumerate(inner) if _writes(candidate) and i not in mine]
+    ahead = max(mine) < min(others)
+    if not ahead and min(mine) < max(others):
+        raise UnbindableProjection("the stores of a tile over the sweep stand between another output's in its loop")
+    rest = [candidate for i, candidate in enumerate(inner) if i not in mine]
+    # What only the region's statements read goes with them.
+    while dead := [c for c in rest if not _writes(c) and not _scope_bindings(c) & {n for o in rest if o is not c for i in Body((o,)).iter() for n in i.deps()}]:
+        rest = [c for c in rest if c not in dead]
+    kept = loop.with_bodies((Body(tuple(rest)),))
+    return [stmt, kept] if ahead else [kept, stmt]
+
+
 def has_write(stmts: list[Statement]) -> bool:
     """Any ``Write`` reachable in ``stmts`` (deep — a projection's output sweep nests its
     ``Write`` inside a per-cell ``Loop``)."""
@@ -521,13 +662,13 @@ def _bind(op, ctx: Ctx, tail: tuple, out_val: str, store=None, *, output_specs: 
     inner = _inner_site(c, ctx) if tiled and tile.is_warp else None
     # Any other tile at or below this node, and any transport below it, would be dropped: the serial
     # arm lowers the whole subtree per cell, and the tiled arm evaluates its cone per cell in the fill.
-    kept = {id(node) for node in (op if tiled else None, inner[0] if inner is not None else None) if node is not None}
+    kept = {id(node) for node in (op if tiled else None, inner[0] if inner is not None else None, *_swept_tiled(op, ctx)) if node is not None}
     root_site = ctx.sched.site_of(op)
     for site in ctx.sched.tile.sites:
         below = site.under(root_site)
         if (below or site.node is op) and id(site.node) not in kept and ctx.sched.tile_of(site.node) is not None:
             raise UnbindableProjection(f"{'tiled' if tiled else 'serial'} lowering of {root_site.path} cannot realize TILE at {site.path}")
-        if below and ctx.sched.get("STAGE", site.node) is not None:
+        if below and id(site.node) not in kept and ctx.sched.get("STAGE", site.node) is not None:
             raise UnbindableProjection(f"lowering of {root_site.path} cannot realize STAGE at {site.path}")
     if tiled:
         # A tensor-core tile folds a rectangle of every position, so of the warp tiers the chunk tier alone reads a
@@ -632,7 +773,8 @@ def _bind(op, ctx: Ctx, tail: tuple, out_val: str, store=None, *, output_specs: 
             width = ctx.sweep_workers
             if width > 1 and any(isinstance(s, Loop) and not s.is_reduce for s in body):
                 lane = Axis(name="sweep_co", extent=width)
-                state, fold, close, bt = [], _lane_close(body, lane, width, ctx, out_val), [], width
+                shared = _swept_tiles(op, ctx, _lane_close(body, lane, width, ctx, out_val), output_specs, lane)
+                state, fold, close, bt = [], shared, [], width
                 t = replace(t, axes=(lane,))
             else:
                 state, fold, close, bt = [], with_store(body, ctx.output, grid, out_val), [], None

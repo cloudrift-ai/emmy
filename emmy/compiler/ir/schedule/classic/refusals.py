@@ -115,19 +115,16 @@ def _reduction_domain(tile: TileOp, node, target) -> tuple[Reduce, ...]:
 
 
 def _swept_root_refusal(tile: TileOp, node) -> str | None:
-    """Why no output tile realizes this contraction, whatever its plan: an output sweep rides one of its own
-    output coordinates, or ``None``.
+    """Why no output tile realizes this contraction, whatever its plan: an output sweep rides one of its output
+    coordinates, and its operands do not each own one sweep axis for the tile's two sides, or ``None``.
 
-    The grid binds a sweep only where every store rides it at one extent (``promoted_sweep``). Two sibling roots
-    whose stores ride different widths (a chunk's ``q·S`` over 128 value columns beside its ``q·kᵀ`` over 64 chunk
-    positions) keep their sweeps as serial loops, so a root's N axis is no grid axis and its register cells have
-    no coordinate to own. The binder declines such a row, as a root (``_factor._refuse_partitioned_sweep``) or as a
-    product the projection lowers serially; the offer leaves it out, so the prior never ranks it and a pin naming
-    it says why."""
-    swept = {axis.name for spec in tile.output_specs for axis in spec.sweep} & node.free_axes
-    if not swept:
+    A sweep is a loop of the block (the grid binds a sweep only where every store rides it at one extent,
+    ``promoted_sweep``), and a tile over it is walked by that loop, its cells the block's threads. A side whose
+    coordinate the grid binds holds one cell a block, so no tile spans it."""
+    if not tile.grid_sched.swept(node) or tile.grid_sched.mn_of(node) is not None:
         return None
-    return f"its output sweep {sorted(swept)[0]!r} stays a serial loop the grid does not bind, so no tile cell owns that coordinate"
+    swept = sorted({axis.name for spec in tile.output_specs for axis in spec.sweep} & node.free_axes)
+    return f"its output sweep {swept[0]!r} is a loop of the block, and its operands do not each own one sweep axis to tile"
 
 
 def _nested_refusal(tile: TileOp, site: NodeId) -> str | None:
@@ -145,9 +142,16 @@ def _contraction_reductions(tile: TileOp, node, facts: ContractionFacts, target)
     return _reduction_domain(tile, node, target) if facts.k_axis.extent.is_static else (Reduce(),)
 
 
-def _fragment_projection(tile: TileOp) -> tuple[list, frozenset[str]]:
-    """The lowered work outside the computed roots, including nested sibling projections."""
-    from emmy.compiler.ir.tile.ops import kernel_roots, refused_roots  # noqa: PLC0415 — tile.ops reads this package
+def _fragment_projection(tile: TileOp, node) -> tuple[list | None, frozenset[str]]:
+    """The lowered work outside the computed roots, including nested sibling projections. A contraction over the
+    block's sweep is no root: its epilogue is its own region's cell (:func:`~emmy.compiler.ir.tile.ops.swept_projection`)."""
+    from emmy.compiler.ir.tile.ops import kernel_roots, refused_roots, swept_projection  # noqa: PLC0415 — tile.ops reads this package
+
+    if tile.grid_sched.swept(node):
+        with binding_extents(tile.extents):
+            found = swept_projection(tile.op, tuple(tile.output_specs), node, tile.axes)
+        # No region of its own leaves it no epilogue a fragment can close (:func:`_warp_atoms`).
+        return (found[0], frozenset(node.exposes)) if found is not None else (None, frozenset())
 
     roots = () if refused_roots(tile.op, tuple(tile.output_specs)) else kernel_roots(tile.op)
     bound = frozenset(axis.name for axis in tile.place.free)
@@ -248,9 +252,13 @@ def _node_refusal(tile: TileOp, target, node, fragment_epilogue: bool, packed: t
         return "the mma atom realizes only the (multiply, add) semiring instance"
     if not tile.inputs:
         return "no typed inputs expose operand dtypes"
-    if len(tile.place.free) < 2:
+    if tile.grid_sched.swept(node):
+        # The pair is the sweep's, and each store of the region spells both.
+        if tile.grid_sched.mn_of(node) is None:
+            return "its operands do not each own one sweep axis for a fragment"
+    elif len(tile.place.free) < 2:
         return "the grid supplies no output-axis pair for a fragment"
-    if (why := _fragment_rows_refusal(tile)) is not None:
+    elif (why := _fragment_rows_refusal(tile)) is not None:
         return why
     if not fragment_epilogue:
         return "the projection epilogue is not a per-fragment straight-line program"
@@ -351,7 +359,9 @@ def _chunk_refusal(tile: TileOp, node) -> str | None:
     # register. A projection may read those registers, and a cross-CTA split's partial stores each
     # of them WHOLE to its workspace (broadcast per row into a fragment); what the tier cannot write
     # is a per-row state computed into an output of its own beside the expectation.
-    tail, _ = _fragment_projection(tile)
+    tail, _ = _fragment_projection(tile, node)
+    if tail is None:
+        return "the chunk tier folds a carrier of no region of its own"
     body = Body(tail)
     states = set(node.base.results)
     cell = {axis.name for axis in tile.place.free}
@@ -414,11 +424,11 @@ def _atom_families(tile: TileOp, target, node, tail: list, packed: tuple = (None
     a_is_load = a_edge.as_slab() is not None
     a_step = gmem_axis_step(a_edge.as_slab().load, node.axis, tile.inputs) if a_is_load else None
     shapes = {**tile.inputs, **tile.outputs}
+    # The axes the fragment's (m, n) land on, trailing last: the grid's, or the sweep's (:meth:`Sched.mn_of`).
+    landing = tile.grid_sched.mn_of(node) if tile.grid_sched.swept(node) else tile.place.free
 
     def bindable(names: tuple[str, ...]) -> tuple[str, ...]:
-        return tuple(
-            name for name in names if _atom_refusal(ATOM_REGISTRY[name], dtype, a_step, a_is_load, tail, tile.place.free, shapes) is None
-        )
+        return tuple(name for name in names if _atom_refusal(ATOM_REGISTRY[name], dtype, a_step, a_is_load, tail, landing, shapes) is None)
 
     # The CHUNK tier hands its weight to the expectation's mma as a register repack of the score's
     # own C fragments, so only an atom whose two lane maps line up can carry it. Both accumulators
@@ -448,9 +458,9 @@ def _atom_families(tile: TileOp, target, node, tail: list, packed: tuple = (None
 
 def _warp_atoms(tile: TileOp, target, node) -> tuple[str, ...]:
     """Project tensor-core atoms from contraction, dtype, address, and target facts."""
-    tail, states = _fragment_projection(tile)
+    tail, states = _fragment_projection(tile, node)
     packed = tile.packed_reading(node)
-    if _node_refusal(tile, target, node, _fragment_epilogue_ok(tail, states), packed) is not None:
+    if _node_refusal(tile, target, node, tail is not None and _fragment_epilogue_ok(tail, states), packed) is not None:
         return ()
     return _atom_families(tile, target, node, tail, packed)
 
