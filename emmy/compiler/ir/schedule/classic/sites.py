@@ -16,7 +16,7 @@ from frozendict import frozendict
 
 from emmy.compiler.ir.atom import ATOM_REGISTRY
 from emmy.compiler.ir.pure.fold import Fold
-from emmy.compiler.ir.schedule.base import ScheduleProblem, ScheduleRefused, Site, note_pin_refusal
+from emmy.compiler.ir.schedule.base import ScheduleProblem, ScheduleRefused, Site, note_pin_refusal, pin_refusal
 from emmy.compiler.ir.schedule.catalog import map_tile_moves, producer_band_moves, raster_moves
 from emmy.compiler.ir.schedule.choices import (
     PlacedTile,
@@ -723,6 +723,7 @@ class ClassicNodeSite(Site[ClassicSchedule]):
         """The choices whose tile-level facts extend a prefix with these compatibility facts — one filter per
         relation, kept, so every prefix that agrees on the facts reads the same answer."""
         self._check_stage_pin()
+        self._check_tile_pin()
         if relation.work is None:
             candidates = self.choices
         else:
@@ -745,6 +746,20 @@ class ClassicNodeSite(Site[ClassicSchedule]):
         pinned = None if self.stage_key is None else problem.row.get(self.stage_key)
         if pinned and problem.loud_pins and problem.validate_pins and not any(choice.supports for choice in self.choices):
             raise ValueError(f"STAGE pin {pinned!r} does not resolve for this contraction")
+
+
+    def _check_tile_pin(self) -> None:
+        """A hand-pinned TILE this site does not offer is a wrong pin, not an empty pool: raised with the rule's own
+        reason the first time a prefix reads this site. An empty site would leave the walk to try every prefix of
+        the other sites before it found no schedule. A row the compile follows is not a hand pin."""
+        problem = self.problem
+        named = self._named("TILE")
+        if named is None or not (problem.loud_pins and problem.validate_pins):
+            return
+        key = classic_node_key(problem.tile, "TILE", self.id)
+        if problem.followed(key) or any(choice.tile.spell() == named for choice in self.nodes):
+            return
+        raise ValueError(f"TILE pin {key}={named} is not offered at this site: {pin_refusal(key, named) or 'the site does not offer it'}")
 
 
 @dataclass(frozen=True, eq=False)
