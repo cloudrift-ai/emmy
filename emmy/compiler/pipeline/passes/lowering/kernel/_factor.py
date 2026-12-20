@@ -533,7 +533,8 @@ def _swept_tiles(op, ctx: Ctx, body: list[Statement], output_specs: tuple, lane:
         frag_ns = f"_s{index}"
         cell = root
         if digits:
-            ranges = {axis.name: Interval(0, axis.extent.as_static() - 1) for axis in (*ctx.sched.tile.axes, *coordinates) if axis.extent.is_static}
+            known = (*ctx.sched.tile.axes, *coordinates)
+            ranges = {axis.name: Interval(0, axis.extent.as_static() - 1) for axis in known if axis.extent.is_static}
             sigma = Sigma(digits, folding=SimplifyCtx(ranges=ranges))
             cell, epi = root.rewrite({}, sigma), [stmt.substitute(sigma) for stmt in epi]
         t, state_decls, reduce_region, sink = _tiled_cell(

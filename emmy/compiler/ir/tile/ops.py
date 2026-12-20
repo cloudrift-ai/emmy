@@ -246,10 +246,7 @@ class Sched:
         sides = self.swept_sides(node)
         if sides is None:
             return None
-        return tuple(
-            side[0] if len(side) == 1 else Axis(name="_".join(axis.name for axis in side), extent=math.prod(axis.extent.as_static() for axis in side))
-            for side in sides
-        )
+        return tuple(side[0] if len(side) == 1 else _coordinate(side) for side in sides)
 
     def swept_sides(self, node):
         """The sweep axes each side of ``node`` owns, the highest digit first, or ``None`` where a side owns none or
@@ -261,7 +258,7 @@ class Sched:
             return None
         sweeps = {axis.name: axis for spec in self.tile.output_specs for axis in spec.sweep}
         sides = []
-        for operand, axes in zip(node.operands, (view.left_axes, view.right_axes)):
+        for operand, axes in zip(node.operands[:2], (view.left_axes, view.right_axes), strict=True):
             own = {name: sweeps[name] for name in sorted(axes) if name in sweeps}
             if len(own) == 1:
                 sides.append(tuple(own.values()))
@@ -269,7 +266,8 @@ class Sched:
             if not own or not all(axis.extent.is_static for axis in own.values()):
                 return None
             extents = {name: axis.extent.as_static() for name, axis in own.items()}
-            read = {digits_of(entry, extents) for load in loaded_buffers(operand) for entry in load.index if set(entry.free_vars()) & set(own)}
+            entries = (entry for load in loaded_buffers(operand) for entry in load.index if set(entry.free_vars()) & set(own))
+            read = {digits_of(entry, extents) for entry in entries}
             digits = next(iter(read)) if len(read) == 1 else None
             if digits is None or set(digits) != set(own):
                 return None
@@ -580,6 +578,11 @@ def projection_regions(op: Fold, output_specs: tuple) -> tuple[tuple[Fold, Fold,
             raise UnbindableProjection("an output-tiled root must own each output specification independently")
         out.append((root, region, tail, stores))
     return tuple(out)
+
+
+def _coordinate(digits: tuple[Axis, ...]) -> Axis:
+    """The one axis a tile takes over sweep axes that are the digits of one coordinate, the highest first."""
+    return Axis(name="_".join(axis.name for axis in digits), extent=math.prod(axis.extent.as_static() for axis in digits))
 
 
 def loaded_buffers(term):

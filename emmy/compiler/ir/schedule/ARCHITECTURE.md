@@ -177,8 +177,12 @@ cones close over (`ops.chain_members`, which the binder's chain arm strides arou
 NESTED under one of those lowers serially inside its reader, so it carries the serial fold only, as does a node whose
 reduce reads a boundary store's output sweep. A sweep the grid does not bind is a loop of the block, and a contraction
 whose output rides it takes the grid tile there, walked by that loop (`Sched.swept`), a tile over a sweep: its cells
-are the block's threads, inside the loop of steps where the kernel runs its recurrences itself. Each side tiles the one sweep axis
-of its own operand (`Sched.mn_of`); a side with none or several takes no tile. The tile binds its own region, never
+are the block's threads, inside the loop of steps where the kernel runs its recurrences itself. Each side tiles the one sweep
+coordinate of its own operand (`Sched.mn_of`): one sweep axis, or several that every index entry of the operand reading
+any of them reads as the digits of one coordinate (`address.digits_of`: each once, the lowest at a multiple of one,
+each next at the product of the extents below it). The tile takes such a coordinate as one axis over the product of
+the extents, and the binder rewrites the tile's own cell with each digit read off it, which the bounds fold back to
+the coordinate in the operand's index. A side with no coordinate takes no tile. The tile binds its own region, never
 the kernel's root, so the shared-root rule does not count it, and it is offered only where that region stores its
 cells once (`ops.swept_projection`, the binder's own reading): a region that loads what it stores carries a state's
 steps inside the sweep, where a tile walked outside them would never see them. There is one tile and two things it

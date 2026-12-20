@@ -1113,10 +1113,44 @@ the profiler's timeline of instructions executed, and named by its loops in the 
   99 KB, where the offer takes all or none. No seam cuts the solve out.
 - The two-dimensional thread WORKs the kernel offers are slower: `t16x8` 966 µs, `t16x16` 1,075, `t32x8` 1,559.
 
-**Done.**
+**Done when, changed.** The plan's sentence ("both paired products on tensor cores") was written before anyone had
+measured. The paired products are 3% of the kernel. The goal behind the sentence is a one-launch kernel that stands
+beside FlashInfer's. Done when, for PR 13b: the products against the state (`map.8`, `map.9`, `map.15`) take
+tiles, and the solve's state is not copied whole each step. Both by pins and matching eager on the card, with the
+table of shares before and after. `map.7`'s feed comes last and may be left, named with its 3 µs. Stage 1 (the axis
+over digits, the state products tiled) and stage 2 (the solve's state updated in place) may each be a PR.
+
+**Done (stage 1).**
 - A kept piece lifted from its stored Loop IR no longer gets a second port for a kept buffer it holds under its own
   name. The lift pass passes the node's names to `state_ports`, as the cut does. The corpus case
   `scan/recurrence-mma-tile-over-the-sweep` is added; its offer check failed before the fix.
+- A coordinate walked by several loops as its digits is one axis of a tile over the sweep. `digits_of` (in
+  `ir/address.py`) reads the loops an index entry adds as the digits of one coordinate: each loop once, the lowest at
+  a multiple of one, each next at the product of the extents below it. `Sched.swept_sides` takes a side's sweep axes
+  as one coordinate where every index entry of the side's operand that reads any of them reads all of them that way.
+  The binder rewrites the tile's own cell with each digit read off the coordinate; the bounds fold the operand's
+  index back to it. A toy product normalized in groups takes the same tile as the one normalized over its row.
+- `map.8`'s two products, `map.9` and `map.15` are now offered tiles over the sweep. Only scalar register tiles at
+  three of them: their region's epilogue holds another product or the chunk's own attention, which is no
+  straight-line program per fragment. `map.15` is offered mma too.
+- A hand-pinned TILE the site does not offer raises at once with the site's reason. Before, it emptied the site, and
+  the walk ran for minutes on this kernel before it found no schedule.
+
+**Left, and where each goes.**
+- **A fold that lists several digit loops** (the 181 kernels of the other line's coordinate split). Stage 1 reads a
+  product's output axis only. The K side needs the same two pieces at the lift (`scan_from_loop`): a reduce nest
+  whose `Accum` lists several loops becomes one fold axis over the product of their extents, its body reading each
+  digit off the coordinate. Exact whatever the operands read, since the digits in full range are a bijection with
+  the coordinate. The grid tile's sides need nothing: it tiles one digit and leaves the other as a grid axis.
+- **Stage 2, the solve's state in place.** The forward substitution's step `p0` writes only row `p0 + 1`. It reads
+  its own cell and the cells of its own column in rows up to `p0`, which no position writes in that step. So it
+  qualifies for an update in one slot, with nothing copied. Then the solve's storage, with `block_positions` reading
+  `3·a0 + a1`.
+- **A piece computes cells no reader reads.** The solve's only reader takes its final state at rows and columns
+  below 16, and row i reads only rows below it. So steps 15 to 62 (rows 16 to 63) are dead. K·Kᵀ is zero outside
+  16×16, and only those dead steps read it there. The decay sum's steps past 16 add nothing. About 290 µs of the
+  scalar arm's 871: 206 of the solve, 78 of K·Kᵀ, 7 of the decay sum. FlashInfer's 63 µs is at 64 rows too.
+- `map.7`'s feed: at most 3 µs.
 
 ## PR 14: everything put off
 

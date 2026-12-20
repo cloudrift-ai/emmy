@@ -747,7 +747,6 @@ class ClassicNodeSite(Site[ClassicSchedule]):
         if pinned and problem.loud_pins and problem.validate_pins and not any(choice.supports for choice in self.choices):
             raise ValueError(f"STAGE pin {pinned!r} does not resolve for this contraction")
 
-
     def _check_tile_pin(self) -> None:
         """A hand-pinned TILE this site does not offer is a wrong pin, not an empty pool: raised with the rule's own
         reason the first time a prefix reads this site. An empty site would leave the walk to try every prefix of
