@@ -443,13 +443,12 @@ class _Conversions:
     def _compute(self, op: str, node: Expression, named: list[str], promoted: str, result: str) -> str:
         """The dtype ``node`` computes at, its result declared ``result``."""
         literals = [o for o in node.operands if isinstance(o, Literal)]
-        if named and all(d in _WHOLE for d in named) and all(o.dtype != "float" for o in literals):
-            integers = dtype_promote(op, named)
-            if integers in _WHOLE:
+        if named and all(d in _WHOLE for d in named):
+            if promoted in _WHOLE:
                 # Integer algebra computes at its declared width; declared a float, at its operands' promotion, as
                 # torch does, and the result converts once: ``(float)(a + b)``, never ``(float)a + (float)b``.
-                return result if result in INTEGER_NAMES else integers
-            if op in _INTEGER_OPERATORS:
+                return result if result in INTEGER_NAMES else promoted
+            if op in _INTEGER_OPERATORS and all(o.dtype != "float" for o in literals):
                 return dtype_promote("add", named)
             return "f32"
         # A literal is spelled at the dtype the named operands promote to, so it never keeps an operation from its

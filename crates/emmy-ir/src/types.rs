@@ -23,9 +23,11 @@ use crate::{Error, Name, Result};
 /// The dtype a value expression computes at: a name's dtype by `of` (f32 where it has none), and for an operation the
 /// promotion of its operands' dtypes ([`promote`]). A literal contributes no dtype (`2 * x` computes at `x`'s, as
 /// `x + x` does), so a value of literals alone is f32, or i32 where every literal is an integer; but a float literal
-/// over integer operands alone makes the operation a float one (`0.5 * code`). A choice ([`Expression::choice`])
-/// promotes its two values alone: its test gives it no type. A cast has its target's type: `(int)` is i32, `(long long)` i64. An operation the compiler knows no property of (an fp8 or fp4 conversion) promotes its
-/// operands as one with no integer form: the decode of an fp8 value is an f32.
+/// over integer operands alone makes the operation a float one (`0.5 * code`), and an integer literal over truth values
+/// alone an i64 one (`c * 3` counts in i64, as torch promotes a truth value with an integer scalar). A choice
+/// ([`Expression::choice`]) promotes its two values alone: its test gives it no type. A cast has its target's type:
+/// `(int)` is i32, `(long long)` i64. An operation the compiler knows no property of (an fp8 or fp4 conversion)
+/// promotes its operands as one with no integer form: the decode of an fp8 value is an f32.
 pub fn promoted<E>(
     value: &Expression,
     of: &mut dyn FnMut(&Name) -> std::result::Result<Option<DType>, E>,
@@ -49,12 +51,18 @@ pub fn promoted<E>(
         for operand in &operands {
             held.extend(named(operand, of)?);
         }
-        let floats = |e: &Expression| matches!(&**e, Expr::Literal(literal) if literal.dtype == LitType::Float);
+        let literal = |e: &Expression, of: LitType| matches!(&**e, Expr::Literal(literal) if literal.dtype == of);
         if !held.is_empty()
             && held.iter().all(|dtype| dtype.is_whole())
-            && operands.iter().any(floats)
+            && operands.iter().any(|e| literal(e, LitType::Float))
         {
             held.push(DType::F32);
+        }
+        if !held.is_empty()
+            && held.iter().all(|dtype| *dtype == DType::Bool)
+            && operands.iter().any(|e| literal(e, LitType::Int))
+        {
+            held.push(DType::I64);
         }
         Ok((!held.is_empty()).then(|| promote(op, &held)))
     }
@@ -619,6 +627,9 @@ mod tests {
             ("c & e", DType::Bool),
             ("c + x", i64),
             ("c * u", DType::U8),
+            ("c * 3", DType::I64),
+            ("where(c, e, 0)", DType::I64),
+            ("c & true", DType::Bool),
             ("x * 9 + i", i64),
             ("(i64)n + n", i64),
             ("(long long)n + n", i64),
