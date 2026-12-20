@@ -611,10 +611,10 @@ fn read_between(
                 [moved, &stmt.binds_axes()].concat(),
             );
             let nested = stmt.nested();
-            let mut read = |child: &Body| {
+            let read = |child: &Body| {
                 read_between(child, &moved, (&inner, &below), &runs, values, extents)
             };
-            return nested.iter().all(|child| read(child));
+            return nested.iter().all(read);
         };
         at.iter().enumerate().all(|(position, place)| {
             let place = &place.substitute(values);
