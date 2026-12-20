@@ -191,7 +191,7 @@ operations! {
     PowFast = "pow_fast" { cluster: Some(E::Exp), eval: Eval::Binary(f32::powf) },
     Power = "power" { cluster: Some(E::Exp), eval: Eval::Binary(f32::powf) },
     Relu = "relu" { cluster: Some(E::Exp), eval: Eval::Unary(|x| x.max(0.0)), definition: Some("maximum(0.0, x)") },
-    Where = "where" { eval: Eval::Ternary(|c, a, b| if c != 0.0 { a } else { b }) },
+    Where = "where" { integer: true, eval: Eval::Ternary(|c, a, b| if c != 0.0 { a } else { b }) },
     Copy = "copy" { integer: true, cluster: Some(E::Copy), copies: true, eval: Eval::Unary(|x| x) },
     Pad = "pad" { eval: Eval::Unary(|x| x) },
     Positive = "positive" { integer: true, eval: Eval::Unary(|x| x) },
