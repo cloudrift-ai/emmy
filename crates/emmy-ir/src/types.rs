@@ -23,8 +23,8 @@ use crate::{Error, Name, Result};
 /// The dtype a value expression computes at: a name's dtype by `of` (f32 where it has none), and for an operation the
 /// promotion of its operands' dtypes ([`promote`]). A literal contributes no dtype (`2 * x` computes at `x`'s, as
 /// `x + x` does), so a value of literals alone is f32, or i32 where every literal is an integer; but a float literal
-/// over integer operands alone makes the operation a float one (`0.5 * code`). A choice (`?:`, `where`) gives back
-/// one of its two values unchanged, so it promotes those two alone: its test gives it no type. A cast to `int` is i32. An operation the compiler knows no property of (an fp8 or fp4 conversion) promotes its
+/// over integer operands alone makes the operation a float one (`0.5 * code`). A choice ([`Expression::choice`])
+/// promotes its two values alone: its test gives it no type. A cast to `int` is i32. An operation the compiler knows no property of (an fp8 or fp4 conversion) promotes its
 /// operands as one with no integer form: the decode of an fp8 value is an f32.
 pub fn promoted<E>(
     value: &Expression,
@@ -40,13 +40,8 @@ pub fn promoted<E>(
             Expr::Literal(_) => return Ok(None),
             Expr::Cast(CastTarget::Known(LitType::Int), _) => return Ok(Some(DType::I32)),
             Expr::Cast(..) => return Ok(Some(DType::F32)),
-            Expr::Ternary(_, one, other) => {
-                (Some(Operation::Add), vec![one.clone(), other.clone()])
-            }
-            Expr::Apply(..)
-                if let Some((Operation::Where, [_, values @ ..])) = value.operation() =>
-            {
-                (Some(Operation::Add), values.to_vec())
+            _ if let Some((_, values)) = value.choice() => {
+                (Some(Operation::Add), values.map(Expression::clone).to_vec())
             }
             Expr::Apply(op, operands) => (op.known(), operands.to_vec()),
             _ => return Ok(Some(DType::I32)),
@@ -451,11 +446,6 @@ impl Scope<'_> {
                 Some(to) => Err(format!("a conversion to {to} defines a {dtype} value")),
                 None => Err(format!("a cast to {target}, which is no dtype")),
             },
-            Expr::Ternary(_, if_true, if_false) => {
-                // The condition is a truth value of any dtype.
-                self.operand(if_true, dtype)?;
-                self.operand(if_false, dtype)
-            }
             Expr::FlatIndex(..) | Expr::Builtin(_) if !dtype.is_integer() => {
                 Err(format!("an index defines a {dtype} value"))
             }
@@ -489,14 +479,10 @@ impl Scope<'_> {
                 Err(format!("a float literal in {dtype} arithmetic"))
             }
             Expr::Literal(_) => Ok(()),
-            // A `where` reads its test as a `?:` reads its condition: a truth value of any dtype.
-            Expr::Apply(..)
-                if let Some((Operation::Where, [_, values @ ..])) = operand.operation() =>
-            {
-                values
-                    .iter()
-                    .try_for_each(|value| self.operand(value, dtype))
-            }
+            // A choice's test is a truth value of any dtype.
+            _ if let Some((_, values)) = operand.choice() => values
+                .into_iter()
+                .try_for_each(|value| self.operand(value, dtype)),
             Expr::Apply(_, operands) => operands
                 .iter()
                 .try_for_each(|operand| self.operand(operand, dtype)),
