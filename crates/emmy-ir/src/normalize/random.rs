@@ -797,6 +797,111 @@ fn a_kernel_and_its_normal_form_give_one_answer() {
 /// Kernels whose normal form once computed another answer, read past what they read, or was not final.
 const REVIEWED: &[(&str, &str)] = &[
     (
+        "a ranged loop read at several places past its axis, placed from either end (seed 10504156, shrunk)",
+        "for i1 in 0..2:
+  for k2 in i1 + 1..3:
+    for k4 in 0..2:
+      f32 x6 = load X[k2, k2 + k4]
+      t5 <- add(t5, x6) over k4
+    let f32 z9 = 0.0
+    v10 = select:
+      z9 when (k2 + i1) % 2 == 1
+      t5 when true
+    t3 <- add(t3, v10) over k2
+  O11[i1] = t3",
+    ),
+    (
+        "a ranged loop read at several places past its axis, placed from either end (seed 8201158, shrunk)",
+        "for i1 in 0..2:
+  for k2 in i1 + 1..3:
+    for k4 in 0..2:
+      f32 x6 = load W[k2]
+      t5 <- maximum(t5, x6) over k4
+      f32 x10 = load W[0, i1]
+      t9 <- maximum(t9, x10) over k4
+      f32 x12 = load W[k2 + k4]
+      t11 <- maximum(t11, x12) over k4
+    f32 v13 = t5 * t9
+    f32 v14 = v13 - t11
+    t3 <- minimum(t3, v14) over k2
+  O15[i1] = t3",
+    ),
+    (
+        "a ranged loop read at several places past its axis, placed from either end (seed 8302795, shrunk)",
+        "for i1 in 0..2:
+  for k2 in i1 + 1..3:
+    for k4 in 0..2:
+      f32 x8 = load X[k2]
+      t7 <- add(t7, x8) over k4
+    f32 x12 = load X[i1 <= k2 ? k2 - i1 : 0]
+    f32 v13 = t7 + x12
+    t3 <- maximum(t3, v13) over k2
+  O14[i1] = t3",
+    ),
+    (
+        "a ranged loop read at several places past its axis, placed from either end (seed 8305134, shrunk)",
+        "for i9 in 0..2:
+  for k10 in i9 + 1..3:
+    for k12 in 0..1:
+      f32 x14 = load Y[k10 + 1 - k12]
+      t13 <- add(t13, x14) over k12
+      f32 x16 = load X[k10]
+      t15 <- minimum(t15, x16) over k12
+      f32 x18 = load Y[0]
+      let f32 z19 = 0.0
+      v20 = select:
+        z19 when i9 / 2 < i9
+        x18 when true
+      t17 <- add(t17, v20) over k12
+    f32 v21 = t13 - t15
+    f32 v22 = v21 - t17
+    t11 <- maximum(t11, v22) over k10
+  O27[i9] = t11",
+    ),
+    (
+        "a ranged loop read at several places past its axis, placed from either end (seed 8401134, shrunk)",
+        "for i1 in 0..1:
+  for i2 in 0..2:
+    for k6 in i2 / 1..2:
+      for k12 in k6..1:
+        f32 x14 = load X[0]
+        t13 <- add(t13, x14) over k12
+        f32 x16 = load X[1 - i2 - k6]
+        t15 <- add(t15, x16) over k12
+      f32 v17 = t13 + t15
+      t11 <- minimum(t11, v17) over k6
+    O21[i1, i2] = t11",
+    ),
+    (
+        "a ranged loop read at several places past its axis, placed from either end (seed 8402370, shrunk)",
+        "for i6 in 0..3:
+  for i7 in 0..2:
+    for k8 in (1 <= i6 ? i6 - 1 : 0)..4:
+      f32 x10 = load X[k8 / 2]
+      f32 x11 = load X[k8]
+      f32 v12 = x10 + x11
+      let f32 z13 = 0.1
+      v14 = select:
+        z13 when k8 == i7
+        v12 when true
+      t9 <- maximum(t9, v14) over k8
+    O15[i6, i7] = t9",
+    ),
+    (
+        "a ranged loop read at several places past its axis, placed from either end (seed 8801365, shrunk)",
+        "for i1 in 0..2:
+  for i2 in 0..2:
+    for k6 in i2 + 1..3:
+      for k8 in 0..1:
+        f32 x10 = load X[i1]
+        t9 <- maximum(t9, x10) over k8
+        f32 x12 = load X[(k6 + i2) / 1, k6]
+        t11 <- minimum(t11, x12) over k8
+      f32 v13 = t9 - t11
+      t7 <- minimum(t7, v13) over k6
+    O16[i1, i2] = t7",
+    ),
+    (
         "a total updated twice beside a maximum its loop walks the other way",
         "for i in 0..2:
   for k in 0..i + 1 of 2:

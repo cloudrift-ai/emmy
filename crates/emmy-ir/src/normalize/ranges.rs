@@ -639,7 +639,9 @@ fn turned(stmt: &Arc<Statement>, ctx: &SimplifyCtx) -> Result<Arc<Statement>> {
 
 /// `stmt`, a reduction over a range whose reads all go up, over the range where the places it reads by its axis are
 /// the axis: `x[k + i]` over `0..4 - i` is `x[k]` over `i..4`. Where its reads stand apart from the axis by more
-/// than one sum, or some read is no sum, it stays where one of them is at its place, and else counts its trips from 0.
+/// than one sum, or some read is no sum, or the range where they are the axis leaves the axis, it counts its trips
+/// from 0, so where the range was given decides nothing. A range a guard bounds is the one left to where it was given:
+/// with one read at its place it stays.
 fn placed(read: &Arc<Statement>, ctx: &SimplifyCtx) -> Result<Arc<Statement>> {
     let Statement::Loop(l) = &**read else {
         return Ok(read.clone());
@@ -651,23 +653,7 @@ fn placed(read: &Arc<Statement>, ctx: &SimplifyCtx) -> Result<Arc<Statement>> {
     let Some(first) = pasts.first() else {
         return Ok(read.clone());
     };
-    let Some(past) = first
-        .as_ref()
-        .filter(|_| pasts.iter().all(|past| past == first))
-    else {
-        let start = l.walk().start;
-        let placed = (pasts.iter().flatten()).any(|past| past.int_literal() == Some(0));
-        if l.axis.window.is_some() || start.int_literal() == Some(0) || placed {
-            return Ok(read.clone());
-        }
-        return moved(
-            read,
-            &Expression::apply(Operation::Negative, vec![start]),
-            ctx,
-        );
-    };
     // What the loops around do not say it stays inside of may be no coordinate, or past the axis.
-    let moved = moved(read, past, ctx)?;
     let inside = |l: &Loop| {
         let Range { start, end } = l.walk();
         let holds = |low: Expression, high: Expression| {
@@ -676,10 +662,38 @@ fn placed(read: &Arc<Statement>, ctx: &SimplifyCtx) -> Result<Arc<Statement>> {
         };
         Ok(holds(Expression::int(0), start)? && holds(end, l.axis.extent.expression.clone())?)
     };
-    Ok(match &*moved {
-        Statement::Loop(l) if inside(l)? => moved,
-        _ => read.clone(),
-    })
+    if let Some(past) = first
+        .as_ref()
+        .filter(|_| pasts.iter().all(|past| past == first))
+    {
+        if past.int_literal() == Some(0) {
+            return Ok(read.clone());
+        }
+        let moved = moved(read, past, ctx)?;
+        if let Statement::Loop(l) = &*moved
+            && inside(l)?
+        {
+            return Ok(moved);
+        }
+    }
+    let start = l.walk().start;
+    // A range a guard bounds counted from 0 would carry the guard into every read: it stays where one read is at its
+    // place, as a turned one does.
+    let guarded = (pasts.iter().flatten()).any(|past| past.int_literal() == Some(0))
+        && [&start, &l.walk().end].into_iter().any(|at| {
+            matches!(
+                at.operation(),
+                Some((Operation::Minimum | Operation::Maximum, _))
+            )
+        });
+    if l.axis.window.is_some() || start.int_literal() == Some(0) || guarded {
+        return Ok(read.clone());
+    }
+    moved(
+        read,
+        &Expression::apply(Operation::Negative, vec![start]),
+        ctx,
+    )
 }
 
 /// `stmt`, a reduction over a range, over the range that stands `by` further along its axis.
