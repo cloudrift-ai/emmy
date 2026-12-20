@@ -253,8 +253,11 @@ stand in holds other nests' too; each part keeps the place of the statement it w
 
 `normalize/demand.rs` gathers what every value is read under from the whole body first, its readers in the scopes below
 among them (`Facts`: a polyhedron beside the tests that are no constraint), and simplifies after. An index or a range
-takes what its guard says only where it then reads no cell the source does not: each branch of a choice in it at the
-points where its test sends the read there, and a range only where its loop takes a trip or reads no memory.
+takes what its guard says only where it then reads no cell the source does not: each cell it reads lies between two the
+given read is proved to take, position by position, and a range moves only where its loop takes a trip or reads no
+memory, and every read of memory inside it stays between two of the given walk. A cell is proved taken by a point where
+the read runs (`taken_at`): every choice in a test or an index split into its cases, each coordinate in its range, and
+an integer point the polyhedron proves by exact eliminations (`IntegerPolyhedron::has_point`).
 `selects.rs` reads a
 branch beside the facts the tests ahead of it leave. A bound has one spelling because `Constraint::scaled` divides it
 by the factor its coefficients share.

@@ -15,8 +15,9 @@
 //!
 //! It answers exactly or not at all. A constraint is scaled only where that is exact (`2 * i <= 4` is `i <= 2`,
 //! `2 * i <= 5` stays), [`IntegerPolyhedron::implies`] reads equalities that pin a coordinate and bounds on the same
-//! sum, and bounds on different sums are not combined. A test that is not affine in the coordinates (a comparison of
-//! a loaded value) is no constraint: [`IntegerPolyhedron::of`] hands it back.
+//! sum, and bounds on different sums are not combined. Only [`IntegerPolyhedron::has_point`] combines them, to prove
+//! that an integer point is left or that none is. A test that is not affine in the coordinates (a comparison of a
+//! loaded value) is no constraint: [`IntegerPolyhedron::of`] hands it back.
 
 use std::collections::{BTreeMap, BTreeSet};
 

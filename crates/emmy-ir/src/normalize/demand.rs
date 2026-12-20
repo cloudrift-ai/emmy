@@ -14,7 +14,8 @@
 //!
 //! A pure value takes the simpler spelling at once: where nothing reads it, what it holds is nobody's. A load reads
 //! memory on every trip, so its index drops a guard only where the unguarded index is proved inside the buffer, and a
-//! fold that walks a range makes the trips, so its bounds drop one only where the walk is proved inside the axis.
+//! fold that walks a range makes the trips, so its bounds drop one only where the walk is proved inside the axis and
+//! every read of memory it makes inside the cells the given walk reads.
 //! A read of a recurrence (a call of it, or the recurrence reading itself) is inside where its arguments are inside its
 //! parameters' loops. Of a buffer a body knows no shape but what the index says itself: it reads inside the buffer at
 //! every point, so every place between two it takes is one.
