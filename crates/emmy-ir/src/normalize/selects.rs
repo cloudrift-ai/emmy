@@ -1,7 +1,7 @@
 //! The select step: a select says each thing it tests once, in one statement.
 //!
-//! - A select that picks another select nothing else reads is one select: the inner branches each under the outer
-//!   branch's test.
+//! - A select that picks another select is one select, whoever else reads the inner one: the inner branches each
+//!   under the outer branch's test.
 //! - A branch that reads, where it holds, the very cell the branch after it reads is that branch: where the test
 //!   says the row is `s + 2`, a read of row `s + 2` is a read of row `i`.
 //! - Two branches side by side that bind one value, the second under no test, are one. So are two with a third between
@@ -399,22 +399,14 @@ pub(crate) fn spliced(body: &Body, by: &mut dyn FnMut(&Arc<Statement>) -> Option
 /// `body` with every select of a select written as one select, and every branch that binds what the next one binds
 /// folded into it.
 pub fn flatten_selects(body: &Body) -> Result<Body> {
-    let reads = read_counts(body, &HashSet::new());
     let (mut selects, mut loads) = (HashMap::new(), HashMap::new());
-    scope(
-        body,
-        &reads,
-        &mut selects,
-        &mut loads,
-        &SimplifyCtx::empty(),
-    )
+    scope(body, &mut selects, &mut loads, &SimplifyCtx::empty())
 }
 
 /// One scope of `body`, beside the selects and the cells the scopes around it hold: a select another one picks may
 /// stand further out than it.
 fn scope(
     body: &Body,
-    reads: &HashMap<Name, usize>,
     selects: &mut HashMap<Name, Select>,
     loads: &mut HashMap<Name, Cell>,
     ctx: &SimplifyCtx,
@@ -427,7 +419,7 @@ fn scope(
             let inner = inner_ctx(ctx, &stmt);
             let bodies: Result<Vec<Body>> = nested
                 .iter()
-                .map(|child| scope(child, reads, selects, loads, &inner))
+                .map(|child| scope(child, selects, loads, &inner))
                 .collect();
             stmt = with_bodies(&stmt, bodies?);
         }
@@ -439,7 +431,7 @@ fn scope(
                 loads.insert(recur.name, Cell::Recur(recur.args.to_vec()));
             }
             Statement::Select(select) => {
-                let one = one_select(select, selects, loads, reads, ctx)?;
+                let one = one_select(select, selects, loads, ctx)?;
                 if one != *select {
                     stmt = Arc::new(Statement::Select(one.clone()));
                 }
@@ -456,18 +448,16 @@ fn one_select(
     select: &Select,
     selects: &HashMap<Name, Select>,
     loads: &HashMap<Name, Cell>,
-    reads: &HashMap<Name, usize>,
     ctx: &SimplifyCtx,
 ) -> Result<Select> {
-    // A branch that picks a select nothing else reads holds that select's branches, each under the branch's test.
+    // A branch that picks a select holds that select's branches, each under the branch's test.
     let mut branches: Vec<SelectBranch> = Vec::new();
     for branch in select.branches.iter() {
         let inner = selects.get(&branch.value).filter(|inner| {
-            reads.get(&branch.value) == Some(&1)
-                && inner
-                    .branches
-                    .last()
-                    .is_some_and(|last| last.select.is_truthy())
+            inner
+                .branches
+                .last()
+                .is_some_and(|last| last.select.is_truthy())
         });
         let Some(inner) = inner else {
             branches.push(branch.clone());
@@ -1480,11 +1470,17 @@ for i in 0..8:
     }
 
     #[test]
-    fn a_select_another_statement_reads_stays_whole() {
+    fn a_select_another_statement_reads_is_taken_in_like_any_other() {
         let seen = text(
             &flatten_selects(&body(&NESTED.replace("out[i, j] = v", "out[i, j] = inner"))).unwrap(),
         );
-        assert!(seen.contains("inner when s + 2 == i"), "{seen}");
+        // The inner select stays for its other reader, and the select that picks it holds its branches.
+        assert!(seen.contains("inner = select:"), "{seen}");
+        let chosen = seen.split("v = select:").nth(1).unwrap_or_default();
+        assert!(
+            chosen.contains("new when") && !chosen.contains("inner when"),
+            "{seen}"
+        );
     }
 
     #[test]
