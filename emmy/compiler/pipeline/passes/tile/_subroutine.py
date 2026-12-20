@@ -211,8 +211,13 @@ def outlined(tile: TileOp) -> Body:
     """The body of ``tile``'s kernel a cut rewrites: every seam a call of its subroutine. The subroutines are the
     kernel's own, and each reduction it reads once, which the kernel keeps written out, is made one here, as its
     reader takes it (``reductions_outlined``)."""
+    return _outlined_body(tile.loop.body)
+
+
+def _outlined_body(body: Body) -> Body:
+    """:func:`outlined` of a kernel's Loop ``body``."""
     # A value of a step is no seam: the cut reads the kernel with each computed where it is read.
-    body = steps_written_out(tile.loop.body)
+    body = steps_written_out(body)
     return _outlined(body.exact_hash, body)
 
 
@@ -400,6 +405,14 @@ def kept_kernel(tile: TileOp, kept: dict[Subroutine, str]) -> tuple[LoopOp, tupl
     value, one in a recurrence's step too, loads its buffer (``cut_subroutines``); the rest of the kernel is written
     out. A buffer is laid out as the kernel walks it. The kernel stores and loads it: an output no other kernel
     reads."""
+    body, tensors = _keeping(tile, kept)
+    outputs = {**tile.loop.outputs, **{tensor.name: tensor for tensor in tensors}}
+    return replace(tile.loop, body=written_out(body), outputs=outputs), tensors
+
+
+def _keeping(tile: TileOp, kept: dict[Subroutine, str]) -> tuple[Body, tuple[Tensor, ...]]:
+    """:func:`kept_kernel`'s body before it is written out: every other subroutine of the kernel stays called, the
+    same subroutine where it reads no kept value, so a cut of the same decision finds it."""
     body = tile.loop.body
     orders = walk_orders(body, tuple(kept))
     known: dict = {}
@@ -413,9 +426,7 @@ def kept_kernel(tile: TileOp, kept: dict[Subroutine, str]) -> tuple[LoopOp, tupl
         tensors.append(Tensor(name=workspace, shape=tuple(target.axes[place].extent for place in orders[target]), dtype=dtype))
     pieces, rest = cut_subroutines(body, kept, orders)
     ahead = (stmt for target in definitions(body) if kept.get(target) in pieces for stmt in pieces[kept[target]])
-    reading = written_out(typed(Body((*ahead, *rest)), {tensor.name: tensor.dtype for tensor in tensors}))
-    outputs = {**tile.loop.outputs, **{tensor.name: tensor for tensor in tensors}}
-    return replace(tile.loop, body=reading, outputs=outputs), tuple(tensors)
+    return typed(Body((*ahead, *rest)), {tensor.name: tensor.dtype for tensor in tensors}), tuple(tensors)
 
 
 def _can_keep(tile: TileOp, target: Subroutine, known: dict) -> bool:
@@ -851,15 +862,24 @@ def realize(root: Node, seams, *, joins: tuple = (), keeps: tuple[Seam, ...] = (
     """The fragment that replaces ``root``'s kernel cut at ``seams``: one piece per subroutine, storing its
     workspace, one per output region, storing the kernel's own outputs, and the piece that keeps the rest. Several
     seams are one composed decision. ``joins`` pairs a subroutine with an output region, both among ``seams``: one
-    kernel stores both. ``keeps`` are the values of the same decision a piece keeps: each is kept by the piece that
-    holds it (:func:`_lift_pieces`).
+    kernel stores both. ``keeps`` are the values of the same decision the kernel keeps. It keeps them first
+    (:func:`kept_kernel`) and is cut after: a value a piece stores reads no kept value, since one it read would read
+    a recurrence the kernel runs, so each seam is the same on the kernel that keeps them. Each kept buffer goes with
+    the rest of the kernel, which loads it, and that piece's placement is decided, as a kernel that keeps a value's is.
 
     Every piece leaves its placement open, so it can decide the seams it still holds. A cut never erases an earlier
     cross-CTA decision: every piece inherits the parent's split receipt. Every kernel the cut leaves is a new kernel
     and carries the :data:`PIECE` hint."""
     tile: TileOp = root.op
-    body = outlined(tile)
+    kept: tuple[Tensor, ...] = ()
+    if keeps:
+        reading, kept = _keeping(tile, {seam.target: f"{root.id}__kept_{seam_token(tile, seam.spelling)}" for seam in keeps})
+        body = _outlined_body(reading)
+    else:
+        body = outlined(tile)
     stored = [seam for seam in seams if seam.target is not None]
+    if lost := [seam.spelling for seam in stored if seam.target not in body.reached()]:
+        raise ValueError(f"keeping the values of the kernel {root.id!r} changes the values it cuts at {lost}")
     owning = [seam for seam in seams if seam.outputs]
     workspaces = {seam.target: f"{root.id}__place_{seam_token(tile, seam.spelling)}_0" for seam in stored}
     held = (*tile.place.serial, *tile.place.free)
@@ -895,7 +915,7 @@ def realize(root: Node, seams, *, joins: tuple = (), keeps: tuple[Seam, ...] = (
     # its own below, once it is lifted.
     renamed = output_map(root)
     taken = [name for seam in owning for name in seam.outputs]
-    regions = (*(seam.outputs for seam in owning), tuple(name for name in renamed if name not in taken))
+    regions = (*(seam.outputs for seam in owning), (*(name for name in renamed if name not in taken), *(tensor.name for tensor in kept)))
     joined = [(producer.target, region.outputs[0]) for producer, region in joins]
     kernels = _kernels_of(body, workspaces, regions, joined, *cut_subroutines(body, workspaces, orders, last=last))
 
@@ -912,38 +932,34 @@ def realize(root: Node, seams, *, joins: tuple = (), keeps: tuple[Seam, ...] = (
         _, piece = cut_subroutines(whole, others, orders, last=last)
         pending.append((LoopOp(body=typed(piece, types)), tuple(workspaces[target] for target in targets), outputs))
     fragment = input_fragment(root, tile.inputs.__getitem__)
+    placed: set[str] = set()
     while pending:
         unwritten = {workspace for _, own, _ in pending for workspace in own}
         ready = [kernel for kernel in pending if not unwritten.difference(kernel[1]).intersection(kernel[0].inputs)]
         if not ready:
             raise ValueError(f"the pieces of the kernel {root.id!r} read each other's workspaces in a cycle")
         for piece, own, outputs in ready:
-            _add_kernel(fragment, root, piece, outputs, renamed, tuple(tensors), own=tuple(tensors[name] for name in own))
+            keeping = tuple(tensor for tensor in kept if tensor.name in outputs)
+            _add_kernel(fragment, root, piece, outputs, renamed, tuple(tensors), own=(*(tensors[name] for name in own), *keeping))
+            placed.update(tensor.name for tensor in keeping)
         pending = [kernel for kernel in pending if not any(kernel is each for each in ready)]
+    if lost := [tensor.name for tensor in kept if tensor.name not in placed]:
+        raise ValueError(f"no kernel the cut of {tile.name!r} leaves holds the values {lost} to keep")
 
-    _lift_pieces(fragment, tile, keeps)
+    _lift_pieces(fragment, tile, kept=frozenset(tensor.name for tensor in kept))
     for node in [node for node in fragment.nodes.values() if isinstance(node.op, TileOp)]:
         node.op = node.op.with_io(fragment, node)
     return fragment
 
 
-def _lift_pieces(fragment: Graph, tile: TileOp, keeps: tuple[Seam, ...] = (), **decided) -> None:
+def _lift_pieces(fragment: Graph, tile: TileOp, kept: frozenset[str] = frozenset(), **decided) -> None:
     """Lift every Loop kernel of ``fragment``, the pieces that replace ``tile``'s kernel: each a new kernel, with the
-    parent's split receipt and ``decided`` of its own decisions taken. A piece that holds one of the values of
-    ``keeps``, the same subroutine over the same buffers, keeps it (:func:`kept_kernel`), its placement decided as the
-    kernel that keeps a value's is. The value is found by what it is, never by its spelling, which numbers two of one
-    content by the buffer order of the kernel that holds them."""
-    left = [seam.target for seam in keeps]
+    parent's split receipt and ``decided`` of its own decisions taken. A piece that stores one of the buffers ``kept``
+    holds the values the decision kept: its placement is decided, as the kernel that keeps a value's is."""
     for node in fragment.nodes.values():
         if isinstance(node.op, LoopOp):
             lifted = lift_kernel(node.op.with_io(fragment, node))
-            taken = dict(decided)
-            if kept := [seam for seam in (_value_seams(lifted) if left else ()) if "keep" in seam.values and seam.target in left]:
-                left = [target for target in left if target not in {seam.target for seam in kept}]
-                spelled = {seam.target: f"{node.id}__kept_{seam_token(lifted, seam.spelling)}" for seam in kept}
-                loop, tensors = kept_kernel(lifted, spelled)
-                node.op, node.outputs = LoopOp(body=loop.body), (*node.outputs, *tensors)
-                lifted, taken = lift_kernel(node.op.with_io(fragment, node)), {**taken, "placement_decided": True}
+            taken = {**decided, "placement_decided": True} if kept & {tensor.name for tensor in node.outputs} else dict(decided)
             node.op = replace(
                 lifted,
                 op=rewrite_twisted(lifted.op, lifted.axes),
@@ -954,8 +970,6 @@ def _lift_pieces(fragment: Graph, tile: TileOp, keeps: tuple[Seam, ...] = (), **
             node.hints.set(PIECE, True)
             # A piece with buffers of its own owns their ports, laid out as the piece stores them.
             node.outputs = (*node.outputs, *state_ports(lifted, node.id, [tensor.name for tensor in node.outputs]))
-    if left:
-        raise ValueError(f"no kernel the cut of {tile.name!r} leaves holds the values {[target.name for target in left]} to keep")
 
 
 def _add_kernel(fragment: Graph, root: Node, piece: LoopOp, outputs, renamed: dict[str, str], workspaces=(), own=()) -> None:

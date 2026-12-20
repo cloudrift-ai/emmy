@@ -122,7 +122,7 @@ def test_contraction_tiles_the_contiguous_output_axis_across_grid_orders(free_or
         output_specs=(_store("out[head, row, channel] = acc"),),
         outputs={"out": Tensor("out", (4, 64, 256))},
     )
-    assert {axis.name for axis in sched_of(tile)._mn_for(tile.op)} == {"row", "channel"}
+    assert {axis.name for axis in sched_of(tile).mn_of(tile.op)} == {"row", "channel"}
     target = Context.from_target((7, 0))
     context = ClassicScheduleContext(tile, target)
     direct = _direct(context)
@@ -161,7 +161,7 @@ def test_contraction_tiles_the_weight_column_a_direct_read_reaches_across_grid_o
         inputs={"a": Tensor("a", (64, 8)), "b": Tensor("b", (8, 1024))},
         outputs={"out": Tensor("out", (64, 256, 4))},
     )
-    assert [axis.name for axis in sched_of(tile)._mn_for(tile.op)] == ["row", "channel"]
+    assert [axis.name for axis in sched_of(tile).mn_of(tile.op)] == ["row", "channel"]
 
 
 @pytest.mark.parametrize("free_order", list(permutations(range(3))))
@@ -185,8 +185,8 @@ def test_attention_score_tiles_its_consumers_row_across_grid_orders(free_order, 
     carrier = next(site.node for site in tile.sites if site.node.chunked())
     score = carrier.operands[0]
     geometry = sched_of(tile)
-    assert geometry._mn_for(carrier) == (row, channel)
-    assert geometry._mn_for(score) == (row, tile.axis_of(carrier.axis))
+    assert geometry.mn_of(carrier) == (row, channel)
+    assert geometry.mn_of(score) == (row, tile.axis_of(carrier.axis))
 
     target = Context.from_target((12, 0))
     context = ClassicScheduleContext(tile, target)
