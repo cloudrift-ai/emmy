@@ -363,14 +363,22 @@ fn trips_left(
 
 // --- which way a reduction walks --------------------------------------------------------------------------
 
+/// `body` with the reductions of every loop the direction step may turn or place, each in a loop of its own: what
+/// [`canonical_directions`] decides each reduction on.
+pub(crate) fn reductions_to_turn(body: &Body) -> Result<Body> {
+    every_reduction_apart(body, &|l| !goes_up(l) || l.range.is_some())
+}
+
 /// `body` with every reduction over its range in the direction every read by its axis goes up in: `x[7 - k]` over
 /// `0..8` is `x[k]`. Where some reads go up and some down whichever way it walks (a convolution as it is defined), it
 /// is the one of the two bodies that stands first in the canonical order. How many reads go which way says nothing: a
-/// read spelled twice is one read. Each reduction goes its own way, whichever others its loop folds: one that goes
-/// another way than the rest stands in a loop of its own, until the loops are merged.
+/// read spelled twice is one read. Each reduction goes its own way and walks its range at its own place, whichever
+/// others its loop folds: each stands in a loop of its own, until the loops that walk alike are merged. So what is
+/// repeated work does not wait on which reductions the source wrote in one loop: a minimum read at `k % 2` counts
+/// its trips from 0 beside a sum read at `k`, which places its range at `i..5`.
 pub fn canonical_directions(given: &Body) -> Result<Body> {
     let mut mixed = Vec::new();
-    let apart = every_reduction_apart(given, &|l| !goes_up(l))?;
+    let apart = reductions_to_turn(given)?;
     let mut body = upward(&apart, &SimplifyCtx::empty(), &mut Vec::new(), &mut mixed)?;
     if !mixed.is_empty() {
         let role = roles(&both_ways(&body, &mixed)?, None);

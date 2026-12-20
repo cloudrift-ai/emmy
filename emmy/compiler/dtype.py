@@ -137,6 +137,16 @@ U64 = DataType("u64", np.dtype(np.uint64), 8)
 #: The integer dtype tokens: arithmetic on them stays in the integer family and renders as integer C.
 INTEGER_NAMES = frozenset({"i16", "i32", "i64", "u8", "u16", "u32", "u64"})
 
+
+def held(value: float, dtype: DataType) -> float | int:
+    """``value`` as ``dtype`` holds it: an integer type, holding no infinity and no stand-in for one, holds the
+    nearest of its values, so a maximum's start is the type's lowest value and a minimum's its highest."""
+    if dtype.name not in INTEGER_NAMES:
+        return float(value)
+    bounds = np.iinfo(dtype.np)
+    return int(min(max(value, bounds.min), bounds.max))
+
+
 # Bool — appears on the explicit-mask construction ops in HF whole-model
 # traces (comparisons / logical masks feeding the attention bias). Like the
 # integer types it exists so the trace can carry the right Tensor.dtype;

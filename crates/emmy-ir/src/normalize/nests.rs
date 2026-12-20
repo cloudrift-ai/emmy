@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::axes::{loop_over, nest_over, storage_order};
-use super::ranges::canonical_directions;
+use super::ranges::{canonical_directions, reductions_to_turn};
 use super::siblings::reductions_apart;
 use super::{extend_simplify_ctx, operations, until_final};
 use crate::axis::{Axis, Dim};
@@ -207,9 +207,27 @@ impl Nest {
     /// that compute alike are told apart by the buffers they store. Its reductions walk
     /// the way their own reads go from here on: the loop they stand in holds other nests' too, and walks the way theirs go.
     fn in_storage_order(mut self) -> Result<((Number, Vec<Name>), Nest)> {
-        let flat = canonical_directions(&self.flat())?;
-        for ((_, held), turned) in self.stmts.iter_mut().zip(flat.stmts()) {
-            *held = turned.clone();
+        let given = self.flat();
+        let mut flat = canonical_directions(&given)?;
+        if flat != given {
+            // The direction step takes a loop's reductions apart, so each part stands at the place of its loop.
+            let mut parts = Vec::with_capacity(self.stmts.len());
+            for (at, stmt) in &self.stmts {
+                let apart = reductions_to_turn(&Body::new(vec![stmt.clone()]))?;
+                parts.extend(apart.stmts().iter().map(|part| (*at, part.clone())));
+            }
+            self.stmts = parts;
+            flat = canonical_directions(&self.flat())?;
+            if flat.len() != self.stmts.len() {
+                return Err(Error::Value(format!(
+                    "the direction step gave {} statements for a nest of {}",
+                    flat.len(),
+                    self.stmts.len()
+                )));
+            }
+            for ((_, held), turned) in self.stmts.iter_mut().zip(flat.stmts()) {
+                *held = turned.clone();
+            }
         }
         let chain: Vec<Loop> = self
             .loops

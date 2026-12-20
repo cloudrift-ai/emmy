@@ -149,7 +149,7 @@ def _stamp_stmt(s: Statement, ctx: _StampCtx) -> Statement:
 def folded_dtype(op, value: DataType) -> DataType:
     """The dtype a fold by ``op`` of values of ``value`` holds (the crate's ``types::folded``): a combine that selects
     stays at ``value``; any other holds the widest of its kind, an integer in i64 and a float in f32."""
-    return dtype_get(_folded_dtype(op.selecting, value.name))
+    return dtype_get(_folded_dtype(op.name, value.name))
 
 
 def _stamp_accum(s: Accum, ctx: _StampCtx) -> Accum:

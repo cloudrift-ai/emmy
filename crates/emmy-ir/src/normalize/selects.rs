@@ -1851,6 +1851,36 @@ for c in 0..4:
     }
 
     #[test]
+    fn a_range_stands_for_a_guard_only_where_its_totals_start_from_a_number() {
+        // Where the guard fails the product is nothing either way, but the maximum over a range that takes no trip
+        // there is its start, minus infinity, and the product there would be no number: the maximum keeps its whole
+        // axis. A sum starts from zero, and its range does stand for the guard.
+        let guarded = |op: &str| {
+            normal(&format!(
+                "
+for i in 0..4:
+  for k in 0..2:
+    f32 x = load X[k]
+    t <- {op}(t, x) over k
+  let f32 z = 0.0
+  g = select:
+    t when 0 < i / 2
+    z when true
+  f32 w = load W[0]
+  f32 u = load W[i / 2]
+  f32 d = w - u
+  f32 v = g * d
+  O[i] = v
+"
+            ))
+        };
+        let maximum = guarded("maximum");
+        assert!(!maximum.contains("0..2 * "), "{maximum}");
+        let sum = guarded("add");
+        assert!(sum.contains("0..2 * "), "{sum}");
+    }
+
+    #[test]
     fn the_side_of_an_inner_choice_the_outer_one_gives_anyway_is_the_last() {
         let choice = |inner: &str| {
             let given = format!(

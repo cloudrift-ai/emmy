@@ -797,6 +797,227 @@ fn a_kernel_and_its_normal_form_give_one_answer() {
 /// Kernels whose normal form once computed another answer, read past what they read, or was not final.
 const REVIEWED: &[(&str, &str)] = &[
     (
+        "an index read under its guard where the loop starts at the coordinate it reads",
+        "for i in 0..3:
+  for k in i..3:
+    f32 x = load X[0 == k ? i : 1]
+    f32 w = load W[k]
+    v = select:
+      x when 0 == k
+      w when true
+    t <- add(t, v) over k
+  O[i] = t",
+    ),
+    (
+        "a range read under its guard where it takes no trip",
+        "for k in 0..3:
+  for j in (1 <= k ? k - 1 : 0)..1:
+    f32 x = load W[k]
+    s <- add(s, x) over j
+  let f32 z = 0.0
+  v = select:
+      z when k != 0
+      s when true
+  t <- add(t, v) over k
+O[0] = t",
+    ),
+    (
+        "a range read under demand where its loop takes no trip, under a loop the direction step reverses",
+        "for i in 0..3:
+  for k in (1 <= i ? i - 1 : 0)..i + 1 of 3:
+    for j in 0..2:
+      f32 x = load W[0]
+      let f32 z = 0.0
+      v = select:
+        x when j - 1 < k - 1
+        z when true
+      s <- add(s, v) over j
+    let f32 y = 0.0
+    w = select:
+      s when 0 == i
+      y when true
+    t <- add(t, w) over k
+  O[i] = t",
+    ),
+    (
+        "a reduction placed on its own beside one whose read places the loop",
+        "for i in 0..4:
+  for k in i..5:
+    f32 x = load X[(5 - i) / 2, k % 2]
+    t <- minimum(t, x) over k
+    f32 y = load X[k, i < 2 ? i : 0]
+    s <- add(s, y) over k
+  f32 v = t + s
+  O[i] = v",
+    ),
+    (
+        "a loop whose reductions are taken apart and merged again each round",
+        "for i1 in 0..3:
+  for k2 in (1 <= i1 ? i1 - 1 : 0)..i1 + 1 of 4:
+    f32 x4 = load X[i1, (k2 + i1) / 2]
+    t3 <- add(t3, x4) over k2
+    f32 x6 = load W[i1 + 5 - k2, 9 - i1 - k2]
+    f32 x7 = load Y[9 - k2, k2]
+    f32 v8 = x6 * x7
+    t5 <- minimum(t5, v8) over k2
+    for k10 in k2..5:
+      f32 x12 = load W[k10, k10]
+      t11 <- minimum(t11, x12) over k10
+      f32 x14 = load Y[10 - k10 - k2, k10]
+      t13 <- minimum(t13, x14) over k10
+      f32 x16 = load W[k10, k10]
+      t15 <- add(t15, x16) over k10
+    f32 v17 = t11 + t13
+    f32 v18 = v17 * t15
+    t9 <- minimum(t9, v18) over k2
+  f32 v19 = t3 + t5
+  f32 v20 = v19 - t9
+  O21[i1] = v20",
+    ),
+    (
+        "a nest whose loop the direction step takes apart keeps its store",
+        "for i1 in 0..2:
+  for k2 in 0..3:
+    for k4 in 0..2:
+      f32 x10 = load X[k2 + i1]
+      t9 <- add(t9, x10) over k4
+      f32 x13 = load Y[k2 <= k4 ? k4 - k2 : 0]
+      t9 <- add(t9, x13) over k4
+    t3 <- maximum(t3, t9) over k2
+    f32 x21 = load X[0]
+    t20 <- minimum(t20, x21) over k2
+  f32 v22 = t3 - t20
+  O23[i1] = v22
+  for k24 in 0..3:
+    f32 x26 = load X[0]
+    t25 <- add(t25, x26) over k24
+    f32 x27 = load X[0]
+    t25 <- add(t25, x27) over k24
+  O29[i1] = t25
+for i30 in 0..1:
+  for i31 in 0..2:
+    for k32 in i31..1:
+      f32 x34 = load W[0]
+      t33 <- add(t33, x34) over k32
+    O38[i30, i31] = t33",
+    ),
+    (
+        "a literal less a byte",
+        "for i in 0..4:
+  u8 x = load U[i]
+  f32 v = 0.5 - x
+  f32 w = -1.5 - x
+  O[i] = v
+  P[i] = w",
+    ),
+    (
+        "two bytes a float literal meets first",
+        "for i in 0..4:
+  for j in 0..4:
+    u8 x = load X[i, j]
+    u8 y = load Y[j, i]
+    f32 v = 0.5 - x + y
+    f32 w = 0.5 - y + x
+    f32 u = x - 0.5 - y
+    f32 t = x + 0.5 + y
+    O[i, j] = v
+    P[i, j] = w
+    Q[i, j] = u
+    R[i, j] = t",
+    ),
+    (
+        "a byte sum and a byte product a float literal meets after them",
+        "for i in 0..4:
+  for j in 0..4:
+    u8 x = load X[i, j]
+    u8 y = load Y[j, i]
+    f32 v = 0.5 - 2 * x
+    f32 w = 2 * x + 0.5
+    f32 u = 0.5 * (x - y)
+    f32 t = x + y + 0.5
+    O[i, j] = v
+    P[i, j] = w
+    Q[i, j] = u
+    R[i, j] = t",
+    ),
+    (
+        "two bytes a float value meets first",
+        "for i in 0..4:
+  for j in 0..4:
+    u8 x = load X[i, j]
+    u8 y = load Y[j, i]
+    f32 z = load Z[i, j]
+    f32 v = z - x - y
+    f32 w = z + x + y
+    f32 u = 0.5 * (x - y) + z
+    O[i, j] = v
+    P[i, j] = w
+    Q[i, j] = u",
+    ),
+    (
+        "integers an f16 value or a float literal meets first",
+        "for i in 0..4:
+  for j in 0..4:
+    i32 n = load N[i, j]
+    i32 m = load M[j, i]
+    f16 h = load H[i, j]
+    v = h - n - m
+    f16 w = 0.5 - n + m
+    let b = i < j
+    f32 u = 0.5 - b + n
+    O[i, j] = v
+    P[i, j] = w
+    Q[i, j] = u",
+    ),
+    (
+        "a byte sum in a statement that says a wider integer",
+        "for i in 0..4:
+  for j in 0..4:
+    u8 x = load X[i, j]
+    i32 n = load N[i, j]
+    i32 v = x + 2 * x
+    i32 w = x + n + x
+    i32 u = x * 3
+    O[i, j] = v
+    P[i, j] = w
+    Q[i, j] = u",
+    ),
+    (
+        "a byte sum a statement of its own that float sums read",
+        "for i in 0..4:
+  for j in 0..4:
+    u8 x = load X[i, j]
+    u8 y = load Y[j, i]
+    u8 s = x + y
+    u8 d = x - y
+    f32 v = 0.5 - s
+    f32 w = 0.5 - d
+    f32 u = 1.5 - s + d
+    t = x - y
+    f32 r = 0.25 - t
+    f32 q = 2.0 * t + 0.5
+    O[i, j] = v
+    P[i, j] = w
+    Q[i, j] = u
+    R[i, j] = r
+    S[i, j] = q",
+    ),
+    (
+        "two float sums that share a byte part",
+        "for i in 0..4:
+  for j in 0..4:
+    u8 x = load X[i, j]
+    u8 y = load Y[j, i]
+    f32 v = 0.5 - x + y
+    f32 w = 1.5 - x + y
+    f32 u = 0.5 + x + y
+    f32 z = 2.5 + x + y
+    O[i, j] = v
+    P[i, j] = w
+    Q[i, j] = u
+    R[i, j] = z",
+    ),
+    (
         "a sum of a total read between two updates, beside a reader of the second",
         "for i in 0..3:
   for k in 0..4:

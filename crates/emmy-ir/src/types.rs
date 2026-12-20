@@ -534,6 +534,22 @@ mod tests {
     }
 
     #[test]
+    fn a_fold_that_selects_keeps_its_values_type_by_either_spelling() {
+        for (op, held) in [
+            ("max", DType::F16),
+            ("maximum", DType::F16),
+            ("min", DType::F16),
+            ("add", DType::F32),
+        ] {
+            let body = parse_body(&format!(
+                "for k in 0..4:\n  f16 a = load A[k]\n  t <- {op}(t, a) over k"
+            ))
+            .unwrap();
+            assert_eq!(value_types(&body)[&Name::new("t")], held, "{op}");
+        }
+    }
+
+    #[test]
     fn a_body_with_every_conversion_spelled_passes() {
         check(
             "f16 a = load A[i]\n\

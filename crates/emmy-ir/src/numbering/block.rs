@@ -215,7 +215,14 @@ fn spelled_over(index: &Expression, stands: &dyn Fn(&Name) -> Name) -> Expressio
     let mut names: Vec<Name> = index.free_vars().into_iter().collect();
     names.sort();
     let depth = |name: Name| names.iter().position(|held| *held == name);
-    value_canonical(&index, &spelled_key, ExprClass::Index, Some(&depth))
+    value_canonical(
+        &index,
+        &spelled_key,
+        ExprClass::Index,
+        Some(&depth),
+        None,
+        None,
+    )
 }
 
 /// An index over coordinates of its block, whatever they are called: each with its role, which is the index where it is

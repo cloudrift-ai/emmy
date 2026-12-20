@@ -409,15 +409,47 @@ pub(super) fn is_copy(there: &Body, copy: &Body, known: &[&Body]) -> Result<bool
 }
 
 /// Whether `one` and `other` are one kernel over the same buffers. A body that is no kernel (an extent below one) is no copy of anything.
+///
+/// A body moved to another place can hold a loop that takes no trip there, where the range it walks stands for a guard
+/// of the place. A total of such a loop is its start, and the start of a maximum or a minimum is an infinity, which
+/// the folds that compare the two take as a finite value: `x * 0` is no longer nothing. So a body that holds such a
+/// total is no copy of anything, and a range stands for a guard only where every total under it starts from a number.
 pub(super) fn one_kernel(one: &Body, other: &Body) -> Result<bool> {
-    let kernel = |body: &Body| -> Result<Number> {
-        let body = operations_over_shared_loops(&expand_calls(body)?)?;
-        Ok(block_number(&body, &spelled_key))
+    let kernel = |body: &Body| -> Result<Option<Number>> {
+        let body = expand_calls(body)?;
+        if starts_infinite(&body, &SimplifyCtx::empty()) {
+            return Ok(None);
+        }
+        let body = operations_over_shared_loops(&body)?;
+        Ok(Some(block_number(&body, &spelled_key)))
     };
-    let Ok(one) = kernel(one) else {
+    let Ok(Some(one)) = kernel(one) else {
         return Ok(false);
     };
-    Ok(one == kernel(other)?)
+    Ok(Some(one) == kernel(other)?)
+}
+
+/// Whether a loop of `body` takes no trip under `ctx` and folds a total that starts from an infinity there.
+fn starts_infinite(body: &Body, ctx: &SimplifyCtx) -> bool {
+    body.stmts().iter().any(|stmt| {
+        let infinite = |inner: &Arc<Statement>| match &**inner {
+            Statement::Accum(a) => {
+                (a.op.known().and_then(|op| op.info().neutral)).is_some_and(f64::is_infinite)
+            }
+            _ => false,
+        };
+        match &**stmt {
+            Statement::Loop(l) if l.walk().is_empty(ctx) && l.body.stmts().iter().any(infinite) => {
+                true
+            }
+            _ => {
+                let inner = inner_ctx(ctx, stmt);
+                stmt.nested()
+                    .iter()
+                    .any(|child| starts_infinite(child, &inner))
+            }
+        }
+    })
 }
 
 /// The subroutines `body` calls, one for each call.
