@@ -1061,8 +1061,9 @@ has no hole there. The default pick of program 7 now finishes, 36 kernels in 30 
 - Operands staged inside a round (item 3), `keep` for a value read in groups (item 4), a cooperative reduce inside the
   loop of steps (item 6). PR 13b.
 - The trial record (item 5, #1539). Not run. The default pick that crashed on main ("double free or corruption" in a
-  forked worker of the arm expansion, 32 workers, after 12 min 51 s) finished here with 32 workers; whether it is
-  intermittent is CRASH. PR 13b starts with the repro and the record.
+  forked worker of the arm expansion, 32 workers, after 12 min 51 s) finished here with 32 workers; it finished on main's
+  c74644cad too, 36 kernels each. The crash came once, beside another 16-worker suite on the card; it is not
+  reproduced and its source is not known. PR 13b starts with the repro and the record.
 - A state stored twice a step in a kernel launched once a step (from PR 11): not on this path, since program 7's arm
   runs in one launch. PR 13b.
 - Each site's catalog built twice a compile (from PR 12): this PR does not change the fork. A PR of its own.
