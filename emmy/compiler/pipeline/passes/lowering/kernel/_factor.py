@@ -466,7 +466,8 @@ def _swept_tiled(op, ctx: Ctx) -> tuple:
     sched = ctx.sched
     if sched.schedule is None or not isinstance(op, Fold):
         return ()
-    return tuple(site.node for site in sched.tile.sites if sched.swept(site.node) and sched.tile_of(site.node) is not None)
+    swept = sched.tile.swept_sites
+    return tuple(site.node for site in sched.tile.sites if sched.tile.node_id(site.node) in swept and sched.tile_of(site.node) is not None)
 
 
 def _tiled_cell(c, tile, ctx: Ctx, epi: list, lead: tuple, frag_ns: str, *, store=None, inner=None, one_wave=False, workers=None):

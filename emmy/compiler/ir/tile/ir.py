@@ -785,9 +785,11 @@ class TileOp(Op):
 
     @cached_property
     def swept_sites(self) -> frozenset[NodeId]:
-        """The sites whose output rides a store's sweep, a loop of the block the grid does not bind (:meth:`Sched.swept`):
-        a tile there is walked by that loop."""
-        return frozenset(site for site in self.node_sites if self.grid_sched.swept(self.sites[site].node))
+        """The contraction sites whose output rides a store's sweep, a loop of the block the grid does not bind
+        (:meth:`Sched.swept`): a tile there is walked by that loop. A map's register strip there is the sweep's own."""
+        return frozenset(
+            site for site in self.node_sites if (node := self.sites[site].node).as_contraction() is not None and self.grid_sched.swept(node)
+        )
 
     @cached_property
     def chain_pairs(self) -> tuple[tuple[NodeId, NodeId], ...]:
