@@ -1267,10 +1267,10 @@ mod tests {
         text(&operations_over_shared_loops(&body(source)).unwrap())
     }
 
-    /// Three nests have the batch and one the steps, so the batch is outermost: each cell of it runs its own steps, and
-    /// the kernel is as many independent blocks. Steps outermost would leave it none.
+    /// A loop of steps stands outside the other loops of its nest, a batch the state is apart along among them: the
+    /// nests beside it share their own loops.
     #[test]
-    fn a_batch_the_state_is_apart_along_stands_outside_its_steps() {
+    fn a_loop_of_steps_stands_outside_a_batch_of_its_nest() {
         let kernel = "for t in 0..8:
   for b in 0..4:
     old = load s[1 <= t ? t - 1 : 0, b]
