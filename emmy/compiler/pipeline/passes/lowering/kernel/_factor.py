@@ -570,23 +570,41 @@ def _writes(stmt: Statement) -> set:
 
 
 def _split(loop: Loop, writes: set, stmt: Statement) -> list[Statement]:
-    """``loop`` with the statements that hold ``writes`` taken out and run as ``stmt``, ahead of or after the rest."""
-    if _writes(loop) <= writes:
+    """``loop`` with the stores ``writes`` names taken out and run as ``stmt``, ahead of or after what is left: the
+    loop nest restricted to its other stores. A store of either part that the other loads goes first."""
+    others = _restricted([loop], _writes(loop) - writes)
+    if not others:
         return [stmt]
-    inner = list(loop.body)
-    mine = [i for i, candidate in enumerate(inner) if _writes(candidate) & writes]
-    if any(_writes(inner[i]) - writes for i in mine):
-        raise UnbindableProjection("a statement of the sweep holds the stores of a tile over it beside another output's")
-    others = [i for i, candidate in enumerate(inner) if _writes(candidate) and i not in mine]
-    ahead = max(mine) < min(others)
-    if not ahead and min(mine) < max(others):
-        raise UnbindableProjection("the stores of a tile over the sweep stand between another output's in its loop")
-    rest = [candidate for i, candidate in enumerate(inner) if i not in mine]
-    # What only the region's statements read goes with them.
-    while dead := [c for c in rest if not _writes(c) and not _scope_bindings(c) & {n for o in rest if o is not c for i in Body((o,)).iter() for n in i.deps()}]:
-        rest = [c for c in rest if c not in dead]
-    kept = loop.with_bodies((Body(tuple(rest)),))
-    return [stmt, kept] if ahead else [kept, stmt]
+    mine = {output for output, _ in writes}
+    theirs = {output for output, _ in _writes(loop) - writes}
+    loads = [{inner.input for inner in Body(tuple(part)).iter() if isinstance(inner, Load)} for part in (_restricted([loop], writes), others)]
+    if mine & loads[1] and theirs & loads[0]:
+        raise UnbindableProjection("a tile over the sweep and another output of its loop each read what the other stores")
+    if mine & loads[1]:
+        ahead = True
+    elif theirs & loads[0]:
+        ahead = False
+    else:
+        ahead = next((inner.output, tuple(inner.index)) in writes for inner in Body((loop,)).iter() if isinstance(inner, Write))
+    return [stmt, *others] if ahead else [*others, stmt]
+
+
+def _restricted(stmts, keep: set) -> list[Statement]:
+    """``stmts`` with only the stores ``keep`` names: a loop or condition left with no store goes, and so does a
+    statement whose names nothing left reads."""
+    out: list[Statement] = []
+    for candidate in stmts:
+        held = _writes(candidate)
+        if isinstance(candidate, Write):
+            if (candidate.output, tuple(candidate.index)) in keep:
+                out.append(candidate)
+        elif not held:
+            out.append(candidate)
+        elif held & keep:
+            out.append(candidate.with_bodies(tuple(Body(tuple(_restricted(inner, keep))) for inner in candidate.nested())))
+    while dead := [c for c in out if not _writes(c) and not _scope_bindings(c) & {n for o in out if o is not c for i in Body((o,)).iter() for n in i.deps()}]:
+        out = [c for c in out if c not in dead]
+    return out
 
 
 def has_write(stmts: list[Statement]) -> bool:
@@ -662,13 +680,15 @@ def _bind(op, ctx: Ctx, tail: tuple, out_val: str, store=None, *, output_specs: 
     inner = _inner_site(c, ctx) if tiled and tile.is_warp else None
     # Any other tile at or below this node, and any transport below it, would be dropped: the serial
     # arm lowers the whole subtree per cell, and the tiled arm evaluates its cone per cell in the fill.
-    kept = {id(node) for node in (op if tiled else None, inner[0] if inner is not None else None, *_swept_tiled(op, ctx)) if node is not None}
+    # A tile over the block's sweep binds its own operands' transport (:func:`_swept_tiles`).
+    swept = {id(node) for node in _swept_tiled(op, ctx)}
+    kept = {id(node) for node in (op if tiled else None, inner[0] if inner is not None else None) if node is not None} | swept
     root_site = ctx.sched.site_of(op)
     for site in ctx.sched.tile.sites:
         below = site.under(root_site)
         if (below or site.node is op) and id(site.node) not in kept and ctx.sched.tile_of(site.node) is not None:
             raise UnbindableProjection(f"{'tiled' if tiled else 'serial'} lowering of {root_site.path} cannot realize TILE at {site.path}")
-        if below and id(site.node) not in kept and ctx.sched.get("STAGE", site.node) is not None:
+        if below and id(site.node) not in swept and ctx.sched.get("STAGE", site.node) is not None:
             raise UnbindableProjection(f"lowering of {root_site.path} cannot realize STAGE at {site.path}")
     if tiled:
         # A tensor-core tile folds a rectangle of every position, so of the warp tiers the chunk tier alone reads a

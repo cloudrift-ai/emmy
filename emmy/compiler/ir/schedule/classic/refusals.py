@@ -116,15 +116,20 @@ def _reduction_domain(tile: TileOp, node, target) -> tuple[Reduce, ...]:
 
 def _swept_root_refusal(tile: TileOp, node) -> str | None:
     """Why no output tile realizes this contraction, whatever its plan: an output sweep rides one of its output
-    coordinates, and its operands do not each own one sweep axis for the tile's two sides, or ``None``.
+    coordinates, and its operands do not each own one sweep axis for the tile's two sides, or its region stores no
+    cell a tile computes once (:func:`~emmy.compiler.ir.tile.ops.swept_projection`) — or ``None``.
 
     A sweep is a loop of the block (the grid binds a sweep only where every store rides it at one extent,
     ``promoted_sweep``), and a tile over it is walked by that loop, its cells the block's threads. A side whose
     coordinate the grid binds holds one cell a block, so no tile spans it."""
-    if not tile.grid_sched.swept(node) or tile.grid_sched.mn_of(node) is not None:
+    if not tile.grid_sched.swept(node):
         return None
-    swept = sorted({axis.name for spec in tile.output_specs for axis in spec.sweep} & node.free_axes)
-    return f"its output sweep {swept[0]!r} is a loop of the block, and its operands do not each own one sweep axis to tile"
+    if tile.grid_sched.mn_of(node) is None:
+        swept = sorted({axis.name for spec in tile.output_specs for axis in spec.sweep} & node.free_axes)
+        return f"its output sweep {swept[0]!r} is a loop of the block, and its operands do not each own one sweep axis to tile"
+    if _fragment_projection(tile, node)[0] is None:
+        return "its output sweep is a loop of the block, and no region of its own stores the cells a tile computes once"
+    return None
 
 
 def _nested_refusal(tile: TileOp, site: NodeId) -> str | None:

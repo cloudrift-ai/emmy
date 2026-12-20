@@ -13,7 +13,7 @@ from emmy.commands.trace import graph_from_code
 from emmy.compiler.context import Context
 from emmy.compiler.ir.kernel import KernelOp
 from emmy.compiler.ir.pure.fold import binding_extents
-from emmy.compiler.ir.schedule.classic.refusals import _warp_atoms
+from emmy.compiler.ir.schedule.classic.refusals import _swept_root_refusal, _warp_atoms
 from emmy.compiler.ir.schedule.classic.schedule import classic_node_key, classic_state_keys
 from emmy.compiler.ir.stmt import Let, Loop
 from emmy.compiler.ir.tile import TileOp
@@ -67,12 +67,13 @@ def _kept(code: str, ctx=CTX):
 
 
 def _swept_sites(piece: TileOp) -> list[int]:
-    """The contraction sites of ``piece`` a tile over the sweep realizes: one sweep axis on each side."""
+    """The contraction sites of ``piece`` a tile over the sweep realizes: one sweep axis on each side, and a region
+    of its own."""
     sched = piece.grid_sched
     return [
         site
         for site in piece.node_sites
-        if (node := piece.sites[site].node).as_contraction() is not None and sched.swept(node) and sched.mn_of(node) is not None
+        if (node := piece.sites[site].node).as_contraction() is not None and sched.swept(node) and _swept_root_refusal(piece, node) is None
     ]
 
 
