@@ -351,11 +351,23 @@ impl IntegerPolyhedron {
     }
 
     /// Whether `constraint` holds at every point: read off the equalities that pin a coordinate, then off a held
-    /// bound on the same sum. `false` where this does not see it, which is no proof that it fails.
+    /// bound on the same sum, an equality where both its bounds are. `false` where this does not see it, which is no
+    /// proof that it fails.
     pub fn implies(&self, constraint: &Constraint) -> bool {
         if self.empty {
             return true;
         }
+        if constraint.equality && !self.holds_as_spelled(constraint) {
+            let bounds = [constraint.sum.clone(), constraint.sum.scaled(-1)];
+            return bounds
+                .into_iter()
+                .all(|sum| self.holds_as_spelled(&Constraint::at_least_zero(sum)));
+        }
+        self.holds_as_spelled(constraint)
+    }
+
+    /// [`IntegerPolyhedron::implies`] read off one held constraint.
+    fn holds_as_spelled(&self, constraint: &Constraint) -> bool {
         let sum = self.reduced(&constraint.sum);
         if sum.terms.is_empty() {
             return if constraint.equality {
@@ -682,6 +694,15 @@ mod tests {
         assert!(polyhedron.implies(&constraint("j <= s + 4")));
         assert!(!polyhedron.implies(&constraint("j < s")));
         assert!(!polyhedron.implies(&constraint("k < 4")));
+    }
+
+    #[test]
+    fn an_equality_holds_where_both_its_bounds_do() {
+        // `j` is pinned only once `i` is read in: the two bounds say `j == 0` under either spelling of the test.
+        let polyhedron = held("0 <= j && 3 == i && i + j <= 3");
+        assert!(polyhedron.implies(&constraint("0 == j")));
+        assert!(polyhedron.implies(&constraint("3 == i + j")));
+        assert!(!held("0 <= j && j <= 1").implies(&constraint("0 == j")));
     }
 
     #[test]

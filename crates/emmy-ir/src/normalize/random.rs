@@ -787,6 +787,24 @@ fn a_kernel_and_its_normal_form_give_one_answer() {
 /// Kernels whose normal form once computed another answer, read past what they read, or was not final.
 const REVIEWED: &[(&str, &str)] = &[
     (
+        "a test pinned by two bounds once a coordinate is read in, under two spellings (seed 21605499, shrunk)",
+        "for i1 in 0..2:
+  for k8 in 0..4:
+    f32 x11 = load X[k8 < i1 ? k8 : i1, 13 - k8 - i1]
+    for k14 in (1 <= k8 ? k8 - 1 : 0)..k8 + 1 of 4:
+      f32 x16 = load W[1, 0 == k14 ? i1 : 1]
+      t15 <- add(t15, x16) over k14
+      f32 x18 = load X[2 * k14, 13 - k14 - i1]
+      t17 <- add(t17, x18) over k14
+    f32 v19 = t15 + t17
+    let f32 z20 = 0.0
+    v21 = select:
+      v19 when 0 == k8
+      z20 when true
+    t13 <- add(t13, v21) over k8
+  O26[i1] = t13",
+    ),
+    (
         "an index read under its guard where the loop starts at the coordinate it reads",
         "for i in 0..3:
   for k in i..3:
