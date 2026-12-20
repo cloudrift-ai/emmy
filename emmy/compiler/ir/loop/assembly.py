@@ -321,11 +321,13 @@ def cut_subroutines(
     recurrence's own step too, reads the workspace."""
     orders = orders or {}
     rounds: dict[Subroutine, int] = {}
+    stepping: dict[Subroutine, set[str]] = {}
     for loop in body.loops:
         if in_place and loop.axis.extent.is_static and not loop.is_reduce:
             for stmt in Body((loop,)).iter_of_type(Call):
                 if stmt.target in in_place and _one_back(stmt.args[0]) == Var(loop.axis.name):
                     rounds[stmt.target] = max(rounds.get(stmt.target, 0), loop.axis.extent.as_static())
+                    stepping.setdefault(stmt.target, set()).add(loop.axis.name)
 
     def held_at(target: Subroutine) -> tuple[int, str, Subroutine, dict[int, Var]]:
         if (found := stepped_at(body, target)) is None:
@@ -403,14 +405,31 @@ def cut_subroutines(
             stmts = (Loop(cells[place], stmts),)
         return stmts
 
-    def placed(stmts: Body, first: dict[str, tuple[Statement, ...]]) -> Body:
-        """``stmts`` with, in each loop ``first`` names, its statements at the head."""
+    def round_step(target: Subroutine, loop: Loop, bound: dict[int, Var]) -> tuple[Statement, ...]:
+        """The step of the recurrence ``target`` that the round of ``loop`` is at, over the cells no loop around that
+        one binds, stored in its state; a round past the last step takes the last again (``storing_value``)."""
+        workspace, axes = cuts[target], target.axes
+        cells = {place: Axis(f"{workspace}__cell{place}", axis.extent) for place, axis in enumerate(axes) if place and place not in bound}
+        at = (Var(loop.axis.name), *(Var(cells[place].name) if place in cells else bound[place] for place in range(1, len(axes))))
+        taken, steps = at, axes[0].extent
+        if steps.is_static and loop.axis.extent.as_static() > steps.as_static():
+            within = BinaryExpression("<", at[0], Literal(steps.as_static(), "int"))
+            taken = (TernaryExpression(within, at[0], Literal(steps.as_static() - 1, "int")), *at[1:])
+        value = f"{workspace}__value"
+        stmts: tuple[Statement, ...] = (Call(value, reading[target], taken), Write(workspace, stored_at(target, at), (value,)))
+        for place in reversed([place for place in orders.get(target, range(len(axes))) if place in cells]):
+            stmts = (Loop(cells[place], stmts),)
+        return stmts
+
+    def placed(stmts: Body, first: dict[str, tuple[Statement, ...]], tail: bool = False) -> Body:
+        """``stmts`` with, in each loop ``first`` names, its statements at the head, or with ``tail`` at the end."""
         out = []
         for stmt in stmts:
             if nested := stmt.nested():
-                stmt = stmt.with_bodies(tuple(placed(child, first) for child in nested))
+                stmt = stmt.with_bodies(tuple(placed(child, first, tail) for child in nested))
             if isinstance(stmt, Loop) and stmt.axis.name in first:
-                stmt = stmt.with_bodies((Body((*first[stmt.axis.name], *stmt.body)),))
+                held = first[stmt.axis.name]
+                stmt = stmt.with_bodies((Body((*stmt.body, *held) if tail else (*held, *stmt.body)),))
             out.append(stmt)
         return Body(tuple(out))
 
@@ -428,6 +447,26 @@ def cut_subroutines(
         for target, workspace in cuts.items()
         if target in reading and target not in held
     }
+    # A recurrence that one loop of the kernel steps runs each step in that loop's round, at its end: the round reads
+    # the state the step before stored, and the step may read what the round stores. The loops around that loop bind
+    # the cells every call takes at their coordinates (``cells_around``); the step stores the others.
+    last_of: dict[str, tuple[Statement, ...]] = {}
+    for target, workspace in cuts.items():
+        loops = [stmt for stmt in body.iter() if isinstance(stmt, Loop) and stmt.axis.name in stepping.get(target, ())]
+        calls = [stmt for stmt in body.iter() if isinstance(stmt, Call) and stmt.target is target]
+        bound = cells_around(body, loops[0], calls, range(1, len(target.axes))) if workspace in own and len(loops) == 1 else None
+        if bound is None:
+            continue
+        step = round_step(target, loops[0], bound)
+        # A step that reads its state at another cell a loop around binds would read a cell its step has not stored.
+        stored = next(stmt for stmt in Body(step).iter() if isinstance(stmt, Write)).index
+        own_cells = [place for place, at in enumerate(stored) if at in bound.values()]
+        loads = [stmt for stmt in expand_calls(Body(step)).iter() if isinstance(stmt, Load) and stmt.input == workspace]
+        if all(load.index[place] == stored[place] for load in loads for place in own_cells):
+            del own[workspace]
+            last_of[loops[0].axis.name] = (*last_of.get(loops[0].axis.name, ()), *step)
+    if last_of:
+        rest = placed(rest, last_of, tail=True)
     return own, rest
 
 
