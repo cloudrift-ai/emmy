@@ -111,7 +111,7 @@ def _stamp_stmt(s: Statement, ctx: _StampCtx) -> Statement:
     if isinstance(s, Assign):
         return _stamp_assign(s, ctx)
     if isinstance(s, Select):
-        ctx.ssa_dtypes[s.name] = dtype_get(dtype_promote("add", [(ctx.ssa_dtypes.get(b.value) or F32).name for b in s.branches]))
+        ctx.ssa_dtypes[s.name] = dtype_get(dtype_promote("where", [(ctx.ssa_dtypes.get(b.value) or F32).name for b in s.branches]))
         return s
     if isinstance(s, Write):
         return _stamp_write(s, ctx)
@@ -326,7 +326,7 @@ class _Conversions:
             self.types[s.name] = dtype
             out.append(s.replace(value=self.operand(f"{s.name}__v", s.value, dtype, conversions, out), dtype=dtype))
         elif isinstance(s, Select):
-            dtype = dtype_get(dtype_promote("add", [self.dtype(b.value).name for b in s.branches]))
+            dtype = dtype_get(dtype_promote("where", [self.dtype(b.value).name for b in s.branches]))
             out.append(s.replace(branches=tuple(SelectBranch(self.at(b.value, dtype, conversions, out), b.select) for b in s.branches)))
             self.types[s.name] = dtype
         elif isinstance(s, Write):

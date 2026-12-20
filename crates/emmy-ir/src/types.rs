@@ -173,7 +173,7 @@ fn types_of(body: &Body, made: &mut Returned, said: Said) -> HashMap<Name, DType
             }
             Statement::Select(select) => whatever(&types, &mut |of| {
                 let held = select.branches.iter().map(|branch| of(&branch.value));
-                promote(Some(Operation::Add), &held.collect::<Vec<_>>())
+                promote(Some(Operation::Where), &held.collect::<Vec<_>>())
             }),
             _ => None,
         };
