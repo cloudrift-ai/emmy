@@ -192,17 +192,15 @@ pub fn drop_size_one_reduce_axes(body: &Body) -> Body {
 pub fn loops_of_coordinates(body: &Body) -> Body {
     body.map(&mut |stmt| match &**stmt {
         Statement::Loop(l) => {
-            let folded = one_fold(l);
-            let l = folded.as_ref().unwrap_or(l);
-            let out = over_digits(l).or_else(|| joined(l));
-            Some(vec![
-                out.or_else(|| {
-                    folded
-                        .as_ref()
-                        .map(|l| Arc::new(Statement::Loop(l.clone())))
-                })
-                .unwrap_or_else(|| stmt.clone()),
-            ])
+            let folded = one_fold(l).map(|l| Arc::new(Statement::Loop(l)));
+            let l = match folded.as_deref() {
+                Some(Statement::Loop(folded)) => folded,
+                _ => l,
+            };
+            let out = over_digits(l)
+                .or_else(|| joined(l))
+                .or_else(|| folded.clone());
+            Some(vec![out.unwrap_or_else(|| stmt.clone())])
         }
         _ => Some(vec![stmt.clone()]),
     })
@@ -306,38 +304,29 @@ fn one_fold(l: &Loop) -> Option<Loop> {
     {
         return None;
     }
-    // The two fold in one type where the inner one's is known.
+    // Nothing reads either state but the updates, and the two fold in one type where the inner one's is known.
     let types = value_types(&l.body);
     let held = |accum: &Accum| accum.dtype.or_else(|| types.get(&accum.name).copied());
-    let mut alone = true;
-    m.body.walk(&mut |here| match &**here.stmt() {
-        Statement::Accum(accum) if accum.name == state => {
-            alone &= accum.op == total.op && accum.base.is_none() && !accum.value.reads(state);
-            alone &= held(accum).is_none_or(|inner| Some(inner) == held(total));
-        }
-        stmt => {
-            alone &=
-                !stmt.expressions().iter().any(|e| e.reads(state)) && !stmt.deps().contains(&state)
-        }
-    });
-    // Nothing reads the outer state but its update.
     let reads = |stmt: &Statement, name: Name| {
         stmt.expressions().iter().any(|e| e.reads(name)) || stmt.deps().contains(&name)
     };
-    ahead.walk(&mut |here| alone &= !reads(here.stmt(), total.name));
-    m.body
-        .walk(&mut |here| alone &= !reads(here.stmt(), total.name));
+    let mut alone = true;
+    Body::new(l.body.stmts()[..before.len() + 1].to_vec()).walk(&mut |here| {
+        let stmt = here.stmt();
+        alone &= !reads(stmt, state) && !reads(stmt, total.name);
+        if let Statement::Accum(accum) = &**stmt
+            && accum.name == state
+        {
+            alone &= accum.op == total.op && accum.base.is_none();
+            alone &= held(accum).is_none_or(|inner| Some(inner) == held(total));
+        }
+    });
     if !alone {
         return None;
     }
     let body = m.body.map_stmts(&mut |stmt| match &**stmt {
         Statement::Accum(accum) if accum.name == state => {
-            let mut axes: Vec<Name> = accum
-                .axes
-                .iter()
-                .chain(total.axes.iter())
-                .copied()
-                .collect();
+            let mut axes = [&accum.axes[..], &total.axes[..]].concat();
             axes.sort();
             axes.dedup();
             Some(Arc::new(Statement::Accum(Accum {
