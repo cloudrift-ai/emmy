@@ -13,9 +13,10 @@ from emmy.commands.trace import graph_from_code
 from emmy.compiler.context import Context
 from emmy.compiler.ir.kernel import KernelOp
 from emmy.compiler.ir.kernel.ir import MmaSyncPtx, Smem
+from emmy.compiler.ir.schedule.base import clear_pin_refusals, pin_refusal
 from emmy.compiler.ir.schedule.classic.refusals import _swept_root_refusal
 from emmy.compiler.ir.schedule.classic.schedule import classic_node_key, classic_stage_key, classic_state_keys
-from emmy.compiler.ir.stmt import Let, Load, Loop, Write, parse_body
+from emmy.compiler.ir.stmt import Body, Let, Load, Loop, Write, parse_body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.tile.ops import UnbindableProjection, loaded_buffers
 from emmy.compiler.pipeline import LOOP_PASSES, TILE_PASSES, Pipeline
@@ -27,6 +28,7 @@ from emmy.compiler.pipeline.search.pins import pinned_knobs
 from tests.compiler.helpers import compile_with_kernels, requires_cuda
 
 classic_forks = import_module("emmy.compiler.pipeline.passes.tile.schedule.040_schedule").classic_forks
+_unbound_names = import_module("emmy.compiler.pipeline.passes.lowering.materialize.010_materialize")._unbound_names
 
 # A linear state over four chunks of sixteen rows; each chunk's output is the query against the state the chunk before
 # left, normalized over its row. The norm mixes the state's columns, so the grid binds the batch alone and every
@@ -98,6 +100,17 @@ _FP8 = _BF16.replace(
     "(torch.randn(4, 64, 32) * 0.3).bfloat16(), (torch.randn(4, 64, 32) * 0.3).to(torch.float8_e4m3fn), "
     "(torch.randn(4, 64, 32) * 0.3).to(torch.float8_e4m3fn)",
 )
+# A batched product beside an unrelated one, in one kernel with no grid: the batch, which both operands index, is a
+# loop of the sweep standing between the loops of the product's two sides.
+_BATCH = """
+import torch, torch.nn as nn
+class M(nn.Module):
+    def forward(self, a, b, x):
+        return torch.einsum("bik,bkj->ibj", a, b), x * 2.0
+m = M()
+m(torch.randn(2, 8, 8), torch.randn(2, 8, 8), torch.randn(3))
+"""
+_BATCH_FUSED = {"PLACE@s_007fc720fa34": "fuse", "PLACE@store.1": "fuse", "PLACE@store.2": "fuse"}
 _ONE_ROW = _BF16.replace("4, 4, 16, 32", "4, 4, 1, 32").replace("torch.randn(4, 64, 32)", "torch.randn(4, 4, 32)")
 _NAMES = ("q", "k", "v", "state")
 _MMA = "mma_m16n8k16_bf16_f32"
@@ -110,13 +123,13 @@ def _kept(code: str, ctx=CTX):
     return graph, keep, node, cut.nodes[node].op
 
 
-def _cut(code: str, ctx=CTX):
-    """:func:`_kept`, with the graph the cut leaves in place of the kernel."""
+def _cut(code: str, ctx=CTX, placed: dict[str, str] | None = None):
+    """:func:`_kept`, with the graph the cut leaves in place of the kernel; ``placed`` pins its seams instead."""
     graph = graph_from_code(code)[0]
     (walk,) = [
         node for node in Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(graph, ctx=ctx).nodes.values() if isinstance(node.op, TileOp)
     ]
-    keep = {seam.spelling: "keep" for seam in kernel_seams(walk.op) if "keep" in seam.values}
+    keep = placed if placed is not None else {seam.spelling: "keep" for seam in kernel_seams(walk.op) if "keep" in seam.values}
     with pinned_knobs({**keep, "FAST_MATH": "off"}):
         cut = Pipeline.build([*LOOP_PASSES, "tile/lift", "tile/cut"]).run(graph, ctx=ctx)
     (node,) = [node for node, n in cut.nodes.items() if isinstance(n.op, TileOp) and n.op.op is not None]
@@ -409,24 +422,41 @@ _SLOW = pytest.mark.sweep  # minutes each: the offer of a 16-bit product holds h
 
 
 @pytest.mark.parametrize(
-    ("code", "tiled"),
+    ("code", "placed", "tiled"),
     [
-        (_LINEAR, True),
-        (_HEADS, True),
+        (_LINEAR, None, True),
+        (_HEADS, None, True),
         # A chunk of one row: no product over the sweep has a side to tile.
-        (_ONE_ROW, False),
-        pytest.param(_BF16, True, marks=_SLOW),
-        pytest.param(_F16, True, marks=_SLOW),
-        pytest.param(_FP8, True, marks=_SLOW),
-        pytest.param(_TWO, True, marks=_SLOW),
-        pytest.param(_SHARED, True, marks=_SLOW),
+        (_ONE_ROW, None, False),
+        # A batch between the sides' loops: no tile is offered.
+        (_BATCH, _BATCH_FUSED, False),
+        pytest.param(_BF16, None, True, marks=_SLOW),
+        pytest.param(_F16, None, True, marks=_SLOW),
+        pytest.param(_FP8, None, True, marks=_SLOW),
+        pytest.param(_TWO, None, True, marks=_SLOW),
+        pytest.param(_SHARED, None, True, marks=_SLOW),
     ],
-    ids=["f32", "heads", "one-row", "bf16", "f16", "fp8", "two", "shared-operand"],
+    ids=["f32", "heads", "one-row", "batch", "bf16", "f16", "fp8", "two", "shared-operand"],
 )
-def test_every_offered_tile_over_the_sweep_binds(code: str, tiled: bool) -> None:
-    """What a site offers, the binder builds: every offered row with a tile over the sweep binds, with no refusal."""
-    _, keep, cut, node = _cut(code)
+def test_every_offered_tile_over_the_sweep_binds(code: str, placed: dict[str, str] | None, tiled: bool) -> None:
+    """What a site offers, the binder builds: every offered row with a tile over the sweep binds, with no refusal and
+    no name its kernel reads unbound."""
+    _, keep, cut, node = _cut(code, placed=placed)
     assert _refused_rows(cut, node, keep) == ([], tiled)
+
+
+def test_a_loop_of_the_sweep_between_the_sides_takes_no_tile() -> None:
+    """The batch of a product stands between the loops of its two sides: the binder lays the tile where the outer
+    side's loop stands and would write no loop for the batch, so the offer refuses it, with why, and a pin of the
+    tile never reaches the binder."""
+    graph, _, cut, node = _cut(_BATCH, placed=_BATCH_FUSED)
+    piece = cut.nodes[node].op
+    (site,) = [site for site in piece.node_sites if piece.sites[site].node.as_contraction() is not None]
+    assert "'a1' stands between the loops of the tile's two sides" in _swept_root_refusal(piece, piece.sites[site].node)
+    clear_pin_refusals()
+    with pinned_knobs({**_BATCH_FUSED, "TILE": "f26x2", "WORK": "t16x8"}):
+        compile_with_kernels(graph, ctx=CTX)
+    assert "stands between" in (pin_refusal("TILE", "f26x2") or "")
 
 
 # Golden program 7's arm that leaves one kernel running both of its Gated DeltaNet recurrences (``k_ea892526d046``):
@@ -475,8 +505,12 @@ def _refused_rows(cut, node, pins: dict) -> tuple[list[str], bool]:
                 continue
             seen.add(key)
             (tile,) = leaf.expand()
+            scheduled = in_two_slots(ported(tile, own_ports(tile, root.id))).scheduled()
             try:
-                factorize(in_two_slots(ported(tile, own_ports(tile, root.id))).scheduled(), root)
+                body = Body((factorize(scheduled, root),))
             except UnbindableProjection as exc:
                 refused.append(f"{exc}: {dict(leaf.knobs)}")
+                continue
+            if unbound := _unbound_names(scheduled, root, body):
+                refused.append(f"reads names it never binds {sorted(unbound)}: {dict(leaf.knobs)}")
     return refused, bool(seen)
