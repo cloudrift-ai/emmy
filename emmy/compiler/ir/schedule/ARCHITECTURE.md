@@ -390,8 +390,9 @@ two slots where it needs no more (`in_two_slots`). Where the kernel's steps are 
 state one step back, the kernel launched once a step is the other term (`_row.launched`): `serial` keeps the state in
 a global buffer, one launch per step, and `d1/reg` keeps it in registers, one slot without prefetch. Both are values
 over that term, and so is the split across the sequence (`REDUCE@s_<hex>`). A sweep width (`WORK=t<n>`) is offered to a
-kernel with buffers of its own though a store of them has no sweep (one value a head, as a state's seed): every lane
-runs every round, and stores the same value.
+kernel where some store has a sweep, or that runs its states itself (`output_sweep_works`): the threads of a block share
+out each sweep, and every lane runs the rest and stores the same value where a store has none (a scalar beside a sweep,
+a state's seed). A single-cell kernel is offered it the same way; with no width it runs on one thread.
 
 The `reg` transport names stored register intermediates. Reuse can span consumers or loop iterations; recurrence
 is not part of the transport's meaning. The current implementation supports this transport through the ordered
