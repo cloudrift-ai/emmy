@@ -128,6 +128,17 @@ No kernel of the 134 turned on a fold's loop, a reader of a step, a tie broken b
 Still open there: the check does not read the loads inside a call of a recurrence, so a call that reads a step past the
 one it names is not refused; and the map that cuts a loop to meet a sibling's loop from extents alone is being built.
 
+Left in the lowering (#1630's session):
+
+- **A store beside a twisted carrier.** The Tile lift refuses a store in the loop of an online softmax: a twist
+  carries no observer. No decided form puts one there yet, and the count is not taken.
+- **A recurrence's steps walked by several loops (case 8).** Where the kernel runs its steps in one launch, the lift
+  reads the hand-written shape today, in order. A running sum over digit loops comes with the fold over several loops.
+  Two things are left. The launch once a step needs the steps as one serial axis over the product, each digit read off
+  it; asked for it today, the lift raises an error. The two slots of a state, and the one slot of #1642, need the step
+  read as the store's expression, not as one loop's name; until then the state keeps every slot, which is right and
+  larger.
+
 Core fusion's inlining refuses three things today. None is decided:
 
 - A store whose index is not plain loop names, such as `T[3*a + b]`. The coordinate rule covers digits only.
@@ -150,6 +161,7 @@ sibling stores.
 | The tile's reading of a split coordinate | #1618 | in the main plan |
 | The Tile lift reads a store in a fold's loop that does not read the fold's value (case 7 needs it) | #1630, branch `feature/fold-loop-holds-stores` | a PR for main, ahead of the form change: the fold's observer is the stores of its loop, binding what the lift binds and the state; a scan is the observer that reads the state. No stored kernel and no corpus case moves |
 | The Tile lift reads a fold over several loops as one reduction over the product of their ranges (the coordinate rule needs it) | the same session, a second PR | after the one above; #1618 does not cover it |
+| A fold beside a store is offered every reduce schedule, and its route kind follows | the same session, a third PR | after the two above. Until it lands, case 7's join offers a scan's schedules only (the serial reduce and the one-warp lanes), and no cut takes the loop apart again |
 | A smaller merge of sibling nests | #1614, #1616 | parked: the merge is to go, not to shrink |
 
 What the parked stack found stays useful: only the storing kernels of recurrences hold a store and a load of one buffer

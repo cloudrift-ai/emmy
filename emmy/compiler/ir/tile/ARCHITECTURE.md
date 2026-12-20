@@ -42,9 +42,10 @@ it reads), and then the carried state. Its results are fresh names only kernel-b
 and the streamed store reconstitutes inside the reduce loop after the observer stmts (`observed_result_names` + the
 `observed=` reconstitution arm). What a store reads — the state, the axis, a load, a value of the step — is read off
 the observer's body, never asked of it: a **scan** is the observer that reads the state, and one that reads none is a
-plain store of the round. Every observed fold makes the stream order-visible and offers what a scan offers. A root
-without a provider chain offers a cooperative warp prefix scan beside the serial plan; register partials, transposed
-bands, cross-CTA splits and a contraction's tile remain unavailable.
+plain store of the round. Every observed fold makes the stream order-visible and offers what a scan offers, so its
+route kind is `scan`: the kind follows the offers. A root without a provider chain offers a cooperative warp prefix
+scan beside the serial plan; register partials, transposed bands, cross-CTA splits and a contraction's tile remain
+unavailable.
 
 A recurrence's steps are a loop of the kernel that holds it. The loop runs in order, because the kernel loads there what
 it stored at the round before (`Loop.reads_back`), and the state is one of the kernel's **own buffers**
