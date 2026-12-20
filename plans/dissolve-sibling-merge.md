@@ -48,7 +48,7 @@ Each has a case in the test set (see "The test set"). The numbers are the ones u
 | 1 | One loop against several loops over the same cells (`T[h]` over 6, `T[3*a+b]` over 2 and 3) | A map between loop extents takes a group of loops for one loop. A coordinate is cut only where a read needs it; loops read only together are one loop |
 | 2 | A recurrence's parameters, one per coordinate or one per part | The same rule: a parameter is a coordinate |
 | 3 | A loop read by a quotient or a remainder | The loop is cut into the loops of its digits and every index is affine. Where the divisors do not nest it is still cut, by one stable rule: smaller divisors first. The read by the divisor not taken keeps a quotient |
-| 4 | Two updates of one fold in one block, in either order | One order. The updates do not depend on each other, and the normal form places each statement as far out as what it reads allows |
+| 4 | Two updates of one fold in one block, in either order | One order. Updates of one accumulator by one commutative and associative combine, each term of the accumulator's type, with no read of the running value between them, do not depend on each other. The inner loop stands before the plain update, by the normal form's own order of statements (a block without a side effect first). Built in #1620 |
 | 5 | A reader of a step of a state, written inside the loop of steps or after it | The reader shares the loop of steps |
 | 6 | Sharing a loop makes a value be computed more often | The loop is shared. Not a problem of the form |
 | 7 | A fold beside a store over the same loop | One loop. A fold's loop is a loop like any other |
@@ -136,8 +136,10 @@ sibling stores.
 | The test set of the forms above | session `fusion-form-cases` | being written; goes to main first |
 | The one path: core fusion merges by extent with no inlining | session `one-fusion-path` | prototype |
 | The coordinate rule (cases 1, 2, 3) | #1600 to #1613, session `split-coordinates` | prototype stack |
-| The order of a fold's updates (case 4) | #1620, session `fold-updates-one-order` | a PR for main |
+| The order of a fold's updates (case 4) | #1620, session `fold-updates-one-order` | a PR for main: the case's pair has one form, no stored kernel moves. Updates that only their buffers tell apart (two at one depth) keep the order written: the value numbering reads them in order, and a rule there is not built |
 | The tile's reading of a split coordinate | #1618 | in the main plan |
+| The Tile lift reads a store in a fold's loop that does not read the fold's value (case 7 needs it) | branch `feature/fold-loop-holds-stores`, a session of the main plan | a PR for main, ahead of the form change |
+| The Tile lift reads a fold over several loops as one reduction over the product of their ranges (the coordinate rule needs it) | the same session, a second PR | after the one above; #1618 does not cover it |
 | A smaller merge of sibling nests | #1614, #1616 | parked: the merge is to go, not to shrink |
 
 What the parked stack found stays useful: only the storing kernels of recurrences hold a store and a load of one buffer
@@ -171,6 +173,17 @@ to pass fails the run until the PR that made it pass removes its mark. A mark is
 
 - Every kernel whose form changes is re-keyed, and its measurements stop counting until a card measures it again. The
   last PR of `subroutine-form.md` owns that restamp and record.
-- After the coordinate rule, 181 stored kernels fold over more than one loop, which the Tile lift does not read yet.
+- After the coordinate rule, 181 stored kernels fold over more than one loop, which the Tile lift does not read yet:
+  one refusal in the lift, before any schedule ("reduce loop has no Accum"). 152 are plain kernels whose reduction
+  loop is cut into digits, 29 are storing kernels. Some reads take only some of the fold's digits, so #1618's proof of
+  one axis from loops read together does not cover them. Nothing breaks after the lift. On that stack 16 programs do
+  more arithmetic after the cut, the worst about 10 times; a later cut removes it.
+- The lowering breaks of the one-path prototype (#1625) are sorted; the user gave them to the main plan's sessions.
+  Three are symptoms of the prototype's form and go back to its session: its tie rule puts the loop of steps outside the
+  batch, so a state's seed and steps share no loop and the lift has no grid (this also explains "a cut finds no
+  subroutine ahead of the loop"); the join drops a loop's window, so the delta rule splits into 5 kernels where main has
+  3; and a call of a recurrence is read as no read of the state's cells, so a kept value pairs the wrong loop. One is a
+  fault on main: a tile over a sweep that holds a loop on neither side of the tile binds no loop for it, fixed in #1618.
+  Two failures wait on the Tile lift reading a store in a fold's loop (#1630).
 - On the parked stack, 134 of 596 stored kernels shared fewer loops than on main. The one path must not lose them;
   "What the parked stack lost" below says what each needs.

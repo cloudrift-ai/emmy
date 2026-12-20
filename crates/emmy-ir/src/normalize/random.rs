@@ -7,7 +7,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 use super::normalize_body;
-use super::testing::{afresh, body, text};
+use super::testing::{afresh, body, both_orders, text};
 use crate::Name;
 use crate::body::{Body, Seed, Subroutine};
 use crate::dtype::DType;
@@ -216,6 +216,13 @@ impl Run {
         for stmt in kernel.stmts() {
             match &**stmt {
                 Statement::Loop(l) => self.trips(l, at, types, open, walk),
+                Statement::Cond(c) => {
+                    let taken = match evaluated(&c.cond, at, types, None).truthy() {
+                        true => &c.body,
+                        false => &c.else_body,
+                    };
+                    self.body(taken, at, types, open, walk);
+                }
                 Statement::Load(load) => {
                     let place = (load.input, Self::place(&load.index, at));
                     for (dimension, at) in place.1.iter().enumerate() {
@@ -2123,6 +2130,130 @@ fn the_reviewed_kernels_give_one_answer() {
         .map(|(name, _)| *name)
         .collect();
     assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// Kernels that update one fold twice, written to break the rule that such updates commute: each with its two parts
+/// in either order computes what it says, and its normal form is final. Some commute (one maximum, one minimum over
+/// infinities); the others must not, for a read or a store of the running value between them, a term that is converted
+/// on its way in, or a loop that reads the running value.
+const TWO_UPDATES: &[&str] = &[
+    "for i in 0..8:
+  for k in 0..4:
+    x = load X[i, k]
+    r = m * 2
+    R[i, k] = r
+    if k < 2:
+{part}
+      m <- maximum(m, x) over k
+{part}
+      for j in 0..2 seed=false:
+        y = load Y[i, k, j]
+        m <- maximum(m, y) over k, j
+{part}
+  O[i] = m",
+    "for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    let f32 p = inf
+    let f32 n = -inf
+    v = select:
+      p when x < 0.0
+      n when 0.5 < x
+      x when true
+    if k < 3:
+{part}
+      m <- minimum(m, v) over k
+{part}
+      for j in 0..2 seed=false:
+        f32 y = load Y[i, k, j]
+        w = select:
+          n when y < -0.5
+          y when true
+        m <- minimum(m, w) over k, j
+{part}
+  O[i] = m",
+    "for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    f32 y = load Y[i, k]
+{part}
+    m <- add(m, x) over k
+    r = m * 2
+    R[i, k] = r
+{part}
+    m <- add(m, y) over k
+{part}
+  O[i] = m",
+    "for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    f32 y = load Y[i, k]
+{part}
+    m <- maximum(m, x) over k
+    R[i, k] = m
+{part}
+    m <- maximum(m, y) over k
+{part}
+  O[i] = m",
+    "for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    let f32 z = -inf
+    v = select:
+      z when k == 1
+      x when true
+{part}
+    m <- add(m, v) over k
+{part}
+    for j in 0..2 seed=false:
+      u8 y = load Y[i, k, j]
+      m <- add(m, y) over k, j
+{part}
+  O[i] = m",
+    "for i in 0..4:
+  for k in 0..4:
+    i32 a = load A[i, k]
+{part}
+    m <- maximum(m, a) over k
+{part}
+    for j in 0..2 seed=false:
+      u8 y = load Y[i, k, j]
+      m <- maximum(m, y) over k, j
+{part}
+  O[i] = m",
+    "for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+{part}
+    m <- add(m, x) over k
+{part}
+    for j in 0..2 seed=false:
+      f32 y = load Y[i, k, j]
+      z = m * y
+      m <- add(m, z) over k, j
+{part}
+  O[i] = m",
+    "for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    f32 y = load Y[i, k]
+    z = m * y
+{part}
+    m <- add(m, x) over k
+{part}
+    m <- add(m, z) over k
+{part}
+  O[i] = m",
+];
+
+#[test]
+fn two_updates_of_one_fold_give_one_answer_in_either_order() {
+    for kernel in TWO_UPDATES {
+        for given in both_orders(kernel) {
+            let normal = checked(&given);
+            assert_eq!(text(&afresh(&normal)), normal, "{given}");
+        }
+    }
 }
 
 #[test]
