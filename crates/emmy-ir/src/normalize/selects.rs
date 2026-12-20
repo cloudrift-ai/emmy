@@ -481,6 +481,29 @@ fn one_select(
             });
         }
     }
+    // Two branches side by side that bind one value are one, where the points their tests hold are one range.
+    for position in (0..branches.len().saturating_sub(1)).rev() {
+        let tests = [position, position + 1].map(|at| &branches[at].select);
+        let [(here, one), (next, other)] =
+            tests.map(|test| IntegerPolyhedron::of(test, &coordinates(ctx)));
+        if branches[position].value == branches[position + 1].value
+            && one.is_empty()
+            && other.is_empty()
+            && let Some(both) = here.union(&next)
+        {
+            let bounds = both.constraints().iter().map(|held| {
+                let op = match held.equality {
+                    true => Operation::Equal,
+                    false => Operation::LessEqual,
+                };
+                Expression::binary(op, Expression::int(0), held.sum.expression())
+            });
+            let test =
+                bounds.reduce(|one, other| Expression::binary(Operation::LogicalAnd, one, other));
+            branches[position].select = test.unwrap_or_else(|| truth(true)).simplify(ctx)?;
+            branches.remove(position + 1);
+        }
+    }
     // A branch that reads, where it holds, the cell the branch after it reads binds that branch's value.
     for position in (0..branches.len().saturating_sub(1)).rev() {
         let (here, next) = (&branches[position], &branches[position + 1]);
@@ -1905,5 +1928,33 @@ for i in 0..8:
         assert_eq!(choice("      old when j == 7\n      new when true"), one);
         let first = choice("      new when 0 < j\n      old when true");
         assert_eq!(choice("      old when j == 0\n      new when true"), first);
+    }
+
+    /// Two branches that bind one value are one where their tests together are one range: a diagonal and the cells
+    /// below it, two quadrants, a band in two parts. Two ranges with a row between, or two halves that leave a corner
+    /// out, stay two.
+    #[test]
+    fn two_ranges_that_together_are_one_range_are_one() {
+        let chosen = |n: usize, tests: &str| {
+            normal(&format!(
+                "for i in 0..{n}:\n  for j in 0..{n}:\n    x = load X[i, j]\n    y = load Y[i, j]\n    v = select:\n{tests}      y when true\n    O[i, j] = v"
+            ))
+        };
+        let parts = |one: &str, other: &str| format!("      x when {one}\n      x when {other}\n");
+        let whole = |one: &str| format!("      x when {one}\n");
+        assert_eq!(
+            chosen(4, &parts("i < j", "i == j")),
+            chosen(4, &whole("i <= j"))
+        );
+        assert_eq!(
+            chosen(4, &parts("i < 2 && j < 2", "i < 2 && 2 <= j")),
+            chosen(4, &whole("i < 2"))
+        );
+        let band = chosen(6, &parts("i <= j && j < i + 1", "i + 1 <= j && j < i + 3"));
+        assert_eq!(band, chosen(6, &whole("i <= j && j < i + 3")));
+        for apart in [parts("i < 1", "2 <= i"), parts("i < 2", "j < 2")] {
+            let kept = chosen(4, &apart);
+            assert_eq!(kept.matches("in0 when").count(), 2, "{kept}");
+        }
     }
 }
