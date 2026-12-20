@@ -759,6 +759,34 @@ for i in 0..4:
         }
     }
 
+    /// A fold over several loops repeats its update at every trip of each: the loop of a coordinate the value does not
+    /// read stays. A sum over two rows of a sum over three cells is the sum over all six trips.
+    #[test]
+    fn a_fold_stands_in_every_loop_it_folds_over() {
+        let sums = "for c in 0..2:\n  for a in 0..3:\n    f32 x = load X[a]\n    s <- add(s, x) over a\n  t <- add(t, s) over c\nO[0] = t";
+        let both = "for c in 0..2:\n  for a in 0..3 seed=false:\n    f32 x = load X[a]\n    t <- add(t, x) over c, a\nO[0] = t";
+        let normal = final_form(sums);
+        assert!(
+            normal.contains("for a0 in 0..2:") && normal.contains("over a0, a1"),
+            "{normal}"
+        );
+        assert_eq!(final_form(both), normal);
+    }
+
+    /// A fold over a row and its cells and a fold over the cells alone are two folds: one is seeded once, the other at
+    /// every row. Neither the merge of sibling loops nor the merge of equal folds makes them one.
+    #[test]
+    fn a_fold_over_a_row_and_its_cells_is_no_fold_over_the_cells() {
+        for op in ["add", "maximum"] {
+            let normal = final_form(&format!(
+                "for a in 0..2:\n  for b in 0..2 seed=false:\n    f32 x = load X[a, b]\n    t <- add(t, x) over a, b\n  \
+                 for c in 0..2:\n    f32 y = load X[a, c]\n    u <- {op}(u, y) over c\n  P[a] = u\nO[0] = t"
+            ));
+            assert_eq!(normal.matches(" <- ").count(), 2, "{normal}");
+            assert_eq!(normal.matches("seed=false").count(), 1, "{normal}");
+        }
+    }
+
     /// A sum of sums over two loops and one fold over both have one form: the fold over both.
     #[test]
     fn a_sum_of_sums_is_one_fold_over_both_loops() {
