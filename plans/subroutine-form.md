@@ -1073,8 +1073,10 @@ has no hole there. The default pick of program 7 now finishes, 36 kernels in 30 
 - Each site's catalog built twice a compile (from PR 12): this PR does not change the fork. A PR of its own.
 - A tile for a side with two sweep axes or none (the kernel's other products), and a warp grid per site: one `WORK`
   for the kernel costs the scalar work around a 16-row tile its threads (64 threads, and the state update walking in
-  8 rounds). Open, no PR yet.
-- A pin the schedule cannot realize is dropped with no error (a `TILE` pin on `map.7` above). A PR of its own.
+  8 rounds). PR 13b gives a side whose sweep axes are the digits of one coordinate, and a sweep loop of neither side
+  between the sides' loops. A side with none, and the warp grid per site, are open, no PR yet.
+- A pin the schedule cannot realize is dropped with no error (a `TILE` pin on `map.7` above). PR 13b raises for a pin
+  that names a site.
 - A kept piece lifted from its stored Loop IR lists a kept buffer both as an output and as a buffer of its own, and
   `own_ports` then zips one port too many (`zip() argument 2 is longer than argument 1`). The live compile does not hit
   it; a corpus case or a golden row on a kept piece does. So the corpus case of the tile over the sweep is written and
@@ -1135,8 +1137,17 @@ over digits, the state products tiled) and stage 2 (the solve's state updated in
 - `map.8`'s two products, `map.9` and `map.15` are now offered tiles over the sweep. Only scalar register tiles at
   three of them: their region's epilogue holds another product or the chunk's own attention, which is no
   straight-line program per fragment. `map.15` is offered mma too.
-- A hand-pinned TILE the site does not offer raises at once with the site's reason. Before, it emptied the site, and
-  the walk ran for minutes on this kernel before it found no schedule.
+- A TILE pin that names a site (`TILE@<route>`) the site does not offer raises at once with the site's reason.
+  Before, it emptied the site, and the walk ran for minutes on this kernel before it found no schedule. A bare `TILE`
+  reaches every kernel, and a kernel with one tile site spells its key bare too, so such a pin keeps the quiet
+  reading: a kernel that cannot take it empties its site.
+- A sweep loop that is neither side of a tile over the sweep, standing between the loops of its two sides, stands
+  around the tile. Found on main from PR 13 by PR 12's session: `einsum("bik,bkj->ibj")` beside an unrelated product,
+  fused into one kernel with no grid, was offered `TILE=f26x2` and `f1x2` under `WORK=t16x8` and failed at
+  materialize, its batch `a1` bound by no loop. The binder lays the tile where the outer side's loop stood and already
+  gave the cells the batch as a coordinate they share; it now writes the batch's loop around the tile, in order where
+  the threads share it out. The walk of every offered row now also checks that the bound kernel reads no unbound
+  name, and takes this kernel. Four loop orders of the batched product match eager on the card under four tiles.
 - A ring of two slots feeds a tile over the sweep: the one-slot rule went with #1615's fix. A ring's last chunk
   prefetches a copy nothing reads, and over a sweep the next round fills the same slots at once: the binder now waits
   for a cp.async copy left in flight at the end of each round. Two rings in rounds back to back, by cp.async and the

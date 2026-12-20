@@ -615,7 +615,8 @@ def _walked(sealed: Tile, blocks: set[str], lane: Axis) -> Statement:
 
 def _spliced(body: list[Statement], owned: tuple, names: set[str], stmt: Statement, lane: Axis) -> list[Statement]:
     """``body`` with the loop over a tile's axes that holds its region's stores replaced by ``stmt``: the outermost
-    such loop, below the loops whose rounds run in order.
+    such loop, below the loops whose rounds run in order. A sweep loop inside it that is none of the tile's axes
+    stands around ``stmt`` (:func:`_around`).
 
     A sweep loop the region shares with another output's loop is split around it. Its iterations are independent,
     since the block's threads take them in any order, so each part keeps the order its statements had in each
@@ -634,7 +635,7 @@ def _spliced(body: list[Statement], owned: tuple, names: set[str], stmt: Stateme
                 if found:
                     raise UnbindableProjection("the stores of a tile over the sweep stand in two loops over its axes")
                 found = True
-                out.extend(_split(candidate, writes, stmt))
+                out.extend(_split(candidate, writes, _around(candidate, writes, names, stmt, lane)))
             elif isinstance(candidate, Loop) and lane.name in candidate.walk()[0].free_vars():
                 first, end, _ = candidate.walk()
                 if first != Var(lane.name):
@@ -652,6 +653,32 @@ def _spliced(body: list[Statement], owned: tuple, names: set[str], stmt: Stateme
     if not found:
         raise UnbindableProjection("no loop over the tile's axes holds its region's stores")
     return spliced
+
+
+def _around(loop: Loop, writes: set, names: set[str], stmt: Statement, lane: Axis) -> Statement:
+    """``stmt`` inside each loop that ``loop`` holds the stores ``writes`` names under and that walks none of the tile's
+    axes ``names``, the outermost outside: a batch both operands index, or any sweep beside the tile's two. The tile's
+    cells read its coordinate as one they share, and the iterations of a sweep are independent, so its loop may stand
+    around the tile. One the threads ``lane`` counts share out is walked in order, since the tile's cells are those
+    threads."""
+    around, inner = [], loop
+    while len(holding := [child for child in inner.body if _writes(child) & writes]) == 1 and isinstance(holding[0], Loop):
+        inner = holding[0]
+        if inner.axis.name not in names:
+            around.append(inner)
+    loops = (inner for inner in Body((loop,)).iter() if isinstance(inner, Loop) and inner.axis.name not in names)
+    beside = {inner.axis.name for inner in loops if _writes(inner) & writes}
+    if beside != {inner.axis.name for inner in around}:
+        raise UnbindableProjection(f"a sweep beside a tile over the sweep stands apart from its stores: {sorted(beside)}")
+    for outer in reversed(around):
+        first, end, _ = outer.walk()
+        if lane.name not in first.free_vars():
+            stmt = outer.with_bodies((Body((stmt,)),))
+            continue
+        if first != Var(lane.name):
+            raise UnbindableProjection(f"a tile over the sweep inside the sweep {outer.axis.name} that starts past 0")
+        stmt = Loop.strided(axis=outer.axis, start=Literal(0, "int"), step=Literal(1, "int"), body=Body((stmt,)), end=end)
+    return stmt
 
 
 def _writes(stmt: Statement) -> set:

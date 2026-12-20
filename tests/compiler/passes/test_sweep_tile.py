@@ -13,7 +13,6 @@ from emmy.commands.trace import graph_from_code
 from emmy.compiler.context import Context
 from emmy.compiler.ir.kernel import KernelOp
 from emmy.compiler.ir.kernel.ir import MmaSyncPtx, Smem
-from emmy.compiler.ir.schedule.base import clear_pin_refusals, pin_refusal
 from emmy.compiler.ir.schedule.classic.refusals import _swept_root_refusal
 from emmy.compiler.ir.schedule.classic.schedule import classic_node_key, classic_stage_key, classic_state_keys
 from emmy.compiler.ir.stmt import Body, Let, Load, Loop, Write, parse_body
@@ -232,13 +231,13 @@ def test_a_tile_over_the_sweep_is_walked_inside_the_steps() -> None:
     assert {f"{axis.name}_u" for axis in mn} <= units
 
 
-def _run(compiled, example) -> list[np.ndarray]:
+def _run(compiled, example, names: tuple[str, ...] = _NAMES) -> list[np.ndarray]:
     from emmy.compiler.backend.cuda.backend import CudaBackend  # noqa: PLC0415
 
     def fed(tensor: torch.Tensor) -> np.ndarray:
         return tensor.view(torch.int16).numpy().view(np.uint16) if tensor.dtype == torch.bfloat16 else tensor.numpy()
 
-    result, _ = CudaBackend().run(compiled, input_data={name: fed(tensor) for name, tensor in zip(_NAMES, example, strict=True)})
+    result, _ = CudaBackend().run(compiled, input_data={name: fed(tensor) for name, tensor in zip(names, example, strict=True)})
 
     def read(value) -> np.ndarray:
         value = np.asarray(value)
@@ -428,8 +427,8 @@ _SLOW = pytest.mark.sweep  # minutes each: the offer of a 16-bit product holds h
         (_HEADS, None, True),
         # A chunk of one row: no product over the sweep has a side to tile.
         (_ONE_ROW, None, False),
-        # A batch between the sides' loops: no tile is offered.
-        (_BATCH, _BATCH_FUSED, False),
+        # A batch between the sides' loops, walked around the tile.
+        (_BATCH, _BATCH_FUSED, True),
         pytest.param(_BF16, None, True, marks=_SLOW),
         pytest.param(_F16, None, True, marks=_SLOW),
         pytest.param(_FP8, None, True, marks=_SLOW),
@@ -445,18 +444,33 @@ def test_every_offered_tile_over_the_sweep_binds(code: str, placed: dict[str, st
     assert _refused_rows(cut, node, keep) == ([], tiled)
 
 
-def test_a_loop_of_the_sweep_between_the_sides_takes_no_tile() -> None:
-    """The batch of a product stands between the loops of its two sides: the binder lays the tile where the outer
-    side's loop stands and would write no loop for the batch, so the offer refuses it, with why, and a pin of the
-    tile never reaches the binder."""
-    graph, _, cut, node = _cut(_BATCH, placed=_BATCH_FUSED)
+@requires_cuda
+@pytest.mark.xdist_group("cuda")
+@pytest.mark.parametrize("tile", ["f26x2", "f1x2"])
+def test_a_loop_of_the_sweep_between_the_sides_stands_around_the_tile(tile: str) -> None:
+    """The batch of a product stands between the loops of its two sides, in a kernel with no grid: the tile is laid
+    where the outer side's loop stood, and the batch's loop around it."""
+    ctx = Context.probe()
+    graph, _, cut, node = _cut(_BATCH, ctx, placed=_BATCH_FUSED)
     piece = cut.nodes[node].op
-    (site,) = [site for site in piece.node_sites if piece.sites[site].node.as_contraction() is not None]
-    assert "'a1' stands between the loops of the tile's two sides" in _swept_root_refusal(piece, piece.sites[site].node)
-    clear_pin_refusals()
-    with pinned_knobs({**_BATCH_FUSED, "TILE": "f26x2", "WORK": "t16x8"}):
-        compile_with_kernels(graph, ctx=CTX)
-    assert "stands between" in (pin_refusal("TILE", "f26x2") or "")
+    (root,) = [piece.sites[site].node for site in piece.node_sites if piece.sites[site].node.as_contraction() is not None]
+    assert _swept_root_refusal(piece, root) is None
+    pins = {**_BATCH_FUSED, "TILE": tile, "WORK": "t16x8"}
+    with pinned_knobs(pins):
+        (bound,) = [
+            n.op
+            for n in Pipeline.build([*TILE_PASSES, "lowering/materialize"]).run(graph, ctx=ctx).nodes.values()
+            if isinstance(n.op, KernelOp)
+        ]
+        compiled, kernels = compile_with_kernels(graph)
+    assert len(kernels) == 1
+    units = {stmt.name for stmt in bound.body.iter() if isinstance(stmt, Let)}
+    assert {f"{axis.name}_u" for axis in piece.grid_sched.mn_of(root)} & units
+    (module, example, _) = graph_from_code(_BATCH)[2]
+    with torch.no_grad():
+        eager = [out.double() for out in module(*example)]
+    for have, want in zip(_run(compiled, example, ("a", "b", "x")), eager, strict=True):
+        torch.testing.assert_close(torch.from_numpy(have).double().reshape(want.shape), want, rtol=1e-4, atol=1e-4)
 
 
 # Golden program 7's arm that leaves one kernel running both of its Gated DeltaNet recurrences (``k_ea892526d046``):

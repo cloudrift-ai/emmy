@@ -131,20 +131,8 @@ def _swept_root_refusal(tile: TileOp, node) -> str | None:
             f"its output sweep {swept[0]!r} is a loop of the block, and its operands do not each own one sweep coordinate to tile: "
             "one sweep axis, or several that every index entry reading them reads as the digits of one coordinate in their full ranges"
         )
-    from emmy.compiler.ir.tile.ops import swept_projection  # noqa: PLC0415 — tile.ops reads this package
-
-    with binding_extents(tile.extents):
-        found = swept_projection(tile.op, tuple(tile.output_specs), node, tile.axes)
-    if found is None:
+    if _fragment_projection(tile, node)[0] is None:
         return "its output sweep is a loop of the block, and no region of its own stores the cells a tile computes once"
-    # The binder lays the tile where the outermost loop of its sides stands; a loop of its stores' sweep inside that
-    # one is no side.
-    sides = {axis.name for side in tile.grid_sched.swept_sides(node) for axis in side}
-    for spec in found[1]:
-        order = [axis.name for axis in spec.sweep]
-        inside = [name for name in order[min(order.index(name) for name in sides if name in order) :] if name not in sides]
-        if inside:
-            return f"its output sweep {inside[0]!r} stands between the loops of the tile's two sides, and the binder writes no loop for it"
     return None
 
 
