@@ -293,7 +293,9 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
         if canonical_loops {
             let split = split_coordinates(&simplified);
             if !split.ptr_eq(&simplified) {
-                simplified = simplify_body(&split)?;
+                // A coordinate spelled by its digits is a sum of whole numbers, in a value of any type, once the
+                // quotients of it are folded.
+                simplified = sums_at_one_type(&simplify_body(&split)?);
             }
         }
         let simplified =
