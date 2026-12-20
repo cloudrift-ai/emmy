@@ -25,7 +25,7 @@ error.
 | `lift` | pure per-element `Lambda`; nested reductions occupy their original structural position here |
 | `init` / `combine` | componentwise monoid read mechanically from the loop's `Accum` statements |
 | `operands` | explicit materialized or computed inputs used by later transforms |
-| `observe` | optional per-step observer — the scan spelling: a pure `λ(k, state…)` evaluated after each combine |
+| `observe` | optional observer — the stores of the loop's round: a pure `λ(round…, state…)` evaluated after each combine |
 
 `Fold.defines()` exposes the fold results to its containing lambda. This is what lets later statements in an SDPA
 cell read the maximum, denominator, or nested QK result without extracting or relocating any subtree.
@@ -36,10 +36,13 @@ A stored `combine` is read, never annotated: `Lambda.components()` says whether 
 one `Accum` per state) or twisted (a recipe's program, `ir/pure/twist.py`), and `Fold.merge` realizes either as the
 cross-partition merge statements.
 
-A fold with an `observe` is a **scan**: the observer binds `(axis, *state)` positionally, its results are fresh names
-only kernel-boundary `OutputSpec` writes consume, and the streamed store reconstitutes inside the reduce loop after
-the observer stmts (`observed_result_names` + the `observed=` reconstitution arm). An observed fold makes the stream
-order-visible. A root without a provider chain offers a cooperative warp prefix scan beside the serial plan;
+A fold's loop is a loop: it holds any store a loop holds. Its stores are the fold's `observe`, one lambda per round
+that binds what the round's lift binds (the axis, then every operand-bound param, in the lift's order) and then the
+carried state. Its results are fresh names only kernel-boundary `OutputSpec` writes consume, and the streamed store
+reconstitutes inside the reduce loop after the observer stmts (`observed_result_names` + the `observed=`
+reconstitution arm). What a store reads — the state, the axis, a load, a value of the step — is read off the
+observer's body, never asked of it: a **scan** is the observer that reads the state, and one that reads none is a
+plain store of the round. Every observed fold makes the stream order-visible and offers what a scan offers. A root without a provider chain offers a cooperative warp prefix scan beside the serial plan;
 register partials, transposed bands and cross-CTA splits remain unavailable.
 
 A recurrence's steps are a loop of the kernel that holds it. The loop runs in order, because the kernel loads there what
@@ -151,10 +154,11 @@ The term holds no call. On that body the conversion is:
 1. recursively lift nested reductions in place;
 2. remove the current loop's `Accum` statements from its step body;
 3. build the `lift`, `init`, and `combine` directly from those accumulators;
-4. a per-step `Write` over the carried state (the shape `running_sums` reads a running sum's recurrence back to) peels
-   into an observer — the fold gains `observe` with fresh `<state>__obs` results, and the store, rewritten to read the
-   observed name, rides the stream position after the node, where output-spec extraction claims it as an ordinary
-   boundary write;
+4. every per-step `Write` peels into the observer — the fold gains `observe` with fresh `<value>__obs` results, and
+   the store, rewritten to read the observed name, rides the stream position after the node, where output-spec
+   extraction claims it as an ordinary boundary write. The observer takes the statements of what the stores read
+   that read the state; a value of the step a store reads beside them is a param of the round where the lift factors
+   it out, and copied into the observer where it stays in the lift;
 5. the loop of a recurrence's step, in its storing kernel, is peeled with the parallel loops as the kernel's serial
    axis where the kernel is the steps of its states and nothing else: its body lifts as any step does, each store into
    the state a store the boundary extracts beside the writes, each load of the state a slab. Every other loop of steps
