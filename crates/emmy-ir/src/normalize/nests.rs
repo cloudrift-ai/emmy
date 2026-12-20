@@ -1459,6 +1459,45 @@ for w in 0..3:
         assert_eq!(merged(shared), shared);
     }
 
+    /// A fold beside a store over the same loop shares it, whichever is written first.
+    #[test]
+    fn a_fold_shares_its_loop_with_a_store_beside_it() {
+        let store = "for i in 0..4:
+  for k in 0..16:
+    x = load S[i, k]
+    w = x * 2.0
+    W[i, k] = w";
+        let fold = "for i in 0..4:
+  for k in 0..16:
+    x = load S[i, k]
+    m <- add(m, x) over k
+  Y[i] = m";
+        let form = merged(&format!("{store}\n{fold}"));
+        assert_eq!(form.matches("for ").count(), 2, "{form}");
+        assert_eq!(merged(&format!("{fold}\n{store}")), form);
+        assert_eq!(merged(&form), form);
+    }
+
+    /// A store that reads a fold's total waits for the last round of the fold: the two keep loops of their own. Two
+    /// folds of one walk share it.
+    #[test]
+    fn a_store_that_reads_the_total_of_a_fold_stands_behind_it() {
+        let kernel = "for i in 0..4:
+  for k in 0..16:
+    x = load S[i, k]
+    m <- add(m, x) over k
+    y = load T[i, k]
+    n <- maximum(n, y) over k
+  for j in 0..16:
+    z = load S[i, j]
+    w = z * m
+    W[i, j] = w
+  Y[i] = n";
+        let form = merged(kernel);
+        assert_eq!(form.matches("for ").count(), 3, "{form}");
+        assert_eq!(merged(&form), form);
+    }
+
     /// A reader of each step written inside the loop of steps or behind it is one kernel.
     #[test]
     fn a_reader_of_a_step_is_one_form_inside_the_steps_or_behind_them() {

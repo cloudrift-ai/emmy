@@ -1,5 +1,7 @@
 //! Sibling reduce loops: the loops of one scope that walk one range are one loop wherever none waits on another. Which
-//! loop of the source held a reduction says nothing: one that could stand ahead of the others of its loop does.
+//! loop of the source held a reduction says nothing: one that could stand ahead of the others of its loop does. A loop
+//! that stores is one with the reduce loops of its walk at its place; which loops that store are one is the merge of
+//! sibling nests'.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -47,17 +49,40 @@ fn walk_of(stmt: &Statement) -> Option<Walk> {
     }
 }
 
+/// The walk of a loop that stores and folds nothing over its own axis.
+fn stores_over(stmt: &Statement) -> Option<Walk> {
+    match stmt {
+        Statement::Loop(l) if !l.is_reduce() && l.body.has_side_effects() => Some((
+            l.axis.extent.expression.clone(),
+            l.range.clone(),
+            l.step.clone(),
+        )),
+        _ => None,
+    }
+}
+
+/// The walk of a loop that `stmt` is, of reductions alone or that stores.
+fn walk_or_stores(stmt: &Statement) -> Option<Walk> {
+    walk_of(stmt).or_else(|| stores_over(stmt))
+}
+
 /// Whether `stmt` is a loop that stores while it folds.
 fn folds_and_stores(stmt: &Statement) -> bool {
     matches!(stmt, Statement::Loop(l) if l.is_reduce() && l.body.has_side_effects())
 }
 
-/// Whether two reduce loops of one scope of `body` walk alike, or one may hold a reduction beside a store.
+/// Whether a reduce loop of one scope of `body` walks alike with another or with a loop that stores, or one may hold a
+/// reduction beside a store.
 fn repeats_a_walk(body: &Body) -> bool {
+    let folds: HashSet<Walk> = body
+        .stmts()
+        .iter()
+        .filter_map(|stmt| walk_of(stmt))
+        .collect();
     let mut seen = HashSet::new();
     body.stmts().iter().any(|stmt| {
         folds_and_stores(stmt)
-            || walk_of(stmt).is_some_and(|walk| !seen.insert(walk))
+            || walk_or_stores(stmt).is_some_and(|walk| folds.contains(&walk) && !seen.insert(walk))
             || stmt.nested().iter().any(repeats_a_walk)
     })
 }
@@ -92,9 +117,14 @@ fn merged_under(given: &Body, around: &mut Vec<Name>) -> Result<Body> {
         true => given.clone(),
         false => distinct_names(&given.rebuilt(apart)),
     };
+    let folds: HashSet<Walk> = body
+        .stmts()
+        .iter()
+        .filter_map(|stmt| walk_of(stmt))
+        .collect();
     let mut counts: HashMap<Walk, usize> = HashMap::new();
-    for walk in body.stmts().iter().filter_map(|stmt| walk_of(stmt)) {
-        *counts.entry(walk).or_default() += 1;
+    for walk in body.stmts().iter().filter_map(|stmt| walk_or_stores(stmt)) {
+        *counts.entry(walk).or_default() += usize::from(folds.contains(&walk));
     }
     let mut walks: Vec<Walk> = counts
         .into_iter()
@@ -274,22 +304,27 @@ fn places(body: &Body, walk: &Walk, before: &[HashSet<usize>]) -> Result<Vec<usi
     let mut place = vec![0; stmts.len()];
     for index in body.topological_permutation::<()>(before, None)? {
         let waits = before[index].iter().map(|source| place[*source]).max();
-        let own = walk_of(&stmts[index]).as_ref() == Some(walk);
+        let own = walk_or_stores(&stmts[index]).as_ref() == Some(walk);
         place[index] = waits.unwrap_or(0) + usize::from(own);
     }
     Ok(place)
 }
 
-/// `body` with its loops of `walk` that stand at one place ([`places`]) merged.
+/// `body` with its loops of `walk` that stand at one place ([`places`]) merged, where one of them is of reductions.
 fn merged_at(body: &Body, walk: &Walk) -> Result<Body> {
     let stmts = body.stmts();
     let before = ordering_constraints(body, true);
     let mut places_of: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for (index, place) in places(body, walk, &before)?.into_iter().enumerate() {
-        if walk_of(&stmts[index]).as_ref() == Some(walk) {
+        if walk_or_stores(&stmts[index]).as_ref() == Some(walk) {
             places_of.entry(place).or_default().push(index);
         }
     }
+    places_of.retain(|_, members| {
+        members
+            .iter()
+            .any(|index| walk_of(&stmts[*index]).is_some())
+    });
     // The statement each one stands in afterwards: itself, or the first loop of its place.
     let mut held: Vec<usize> = (0..stmts.len()).collect();
     let mut out = stmts.to_vec();
