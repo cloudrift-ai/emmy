@@ -811,14 +811,16 @@ Each goes to the PR of the four rules the user kept (under "Found after PR 9b"),
   and PR 14 if taken.
 - **Closed by #1609:** the order told two loads apart by buffer name where their indices differ only in an integer
   (`x[a0]` beside `y[a0 + 1]`). Each numbering now decides in full, its integers too, before the next is read.
-- **Item 3, closed by #1609 but for one seed:** the seven seeds are final shrunk, and six at full size. A ranged
-  reduction whose reads stand past its axis by several sums kept its range where one read was at its place, and one
-  whose one place left its axis kept its range where it was given. Such a loop now counts its trips from 0. A range
-  moved to the places it reads sizes its axis before its body is read, so an extent a round sized to the given range
-  decides nothing. Left: seed 8801365 at full size, since `(2 * a + b + 1) / 2` and `a + (b + 1) / 2` are two
+- **Item 3, closed by #1609 but for two seeds:** five of the seven seeds are final at full size, and six shrunk. A
+  ranged reduction whose reads stand past its axis by several sums kept its range where one read was at its place; it
+  now counts its trips from 0. Left: seed 8401134, whose shrunk kernel reads one place past its axis by a sum that
+  leaves the axis. Counting such a range from 0 closed it but opened seed 21003486 (`store two`), which main has in
+  one form, and sizing the axis of the moved range instead put each copy of an unrolled chunk loop on an axis of its
+  own, so the merge of copies failed (`test_chunk_loop.py`): both were taken back, and such a range stays as it was
+  given, as on main. Left too: seed 8801365 at full size, since `(2 * a + b + 1) / 2` and `a + (b + 1) / 2` are two
   spellings of one value and a subroutine's parameters stand in the order the spelling gives. Taking the multiple out
-  of the quotient closed it and opened ten other seeds, so it was taken back. Left too: a range a guard bounds keeps
-  one read at its place, so where it was given still decides which read.
+  of the quotient closed it and opened ten other seeds, so it was taken back. And a range a guard bounds keeps one
+  read at its place, so where it was given still decides which read.
 - **Closed by #1609:** seed 21001682 (`store two`) and its shrunk kernel. A total two statements update was no
   reduction of its own, so its loop was not taken apart from a maximum beside it.
 - **Item 6, left.** Reading a bound on a quotient by a literal as the bound on its dividend, with an equality at an
