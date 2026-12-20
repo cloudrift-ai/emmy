@@ -2262,3 +2262,136 @@ fn a_test_of_sums_quotients_and_remainders_holds_where_it_held() {
         checked(&Made::test(seed));
     }
 }
+
+/// Kernels that fold one value both in a loop of their own and beside it, or that fold several values in one loop
+/// where only some statements fold each once: a loop is taken apart into its reductions only where each value is
+/// folded by one statement, at any depth. Each, with its parts in either order where it has two, computes what it says.
+const FOLDED_BY_A_LOOP_AND_BESIDE_IT: &[&str] = &[
+    // A scan stored inside the inner loop, the other update beside it.
+    "for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+{part}
+    for j in 0..2 seed=false:
+      f32 y = load Y[i, k, j]
+      m <- maximum(m, y) over k, j
+      S[i, k, j] = m
+{part}
+    m <- maximum(m, x) over k
+{part}
+  O[i] = m",
+    // The running value read beside the two updates.
+    "for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+{part}
+    m <- maximum(m, x) over k
+{part}
+    r = m * 2
+    R[i, k] = r
+    for j in 0..2 seed=false:
+      f32 y = load Y[i, k, j]
+      m <- maximum(m, y) over k, j
+{part}
+  O[i] = m",
+    // Two levels down, and a minimum over infinities.
+    "for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    let f32 p = inf
+    let f32 n = -inf
+    v = select:
+      n when x < 0.0
+      p when 0.5 < x
+      x when true
+{part}
+    for j in 0..2 seed=false:
+      for l in 0..2 seed=false:
+        f32 y = load Y[i, k, j, l]
+        w = select:
+          p when y < -0.5
+          y when true
+        m <- minimum(m, w) over k, j, l
+{part}
+    m <- minimum(m, v) over k
+{part}
+    S[i, k] = m
+  O[i] = m",
+    // One update under a test, the running value read between.
+    "for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    f32 y = load Y[i, k]
+{part}
+    m <- add(m, x) over k
+    r = m * 2
+    R[i, k] = r
+{part}
+    if k < 2:
+      m <- add(m, y) over k
+{part}
+  O[i] = m",
+    // Three updates beside a loop that folds a value of its own: as many updates as values.
+    "for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    f32 y = load Y[i, k]
+    m <- maximum(m, x) over k
+    m <- maximum(m, y) over k
+    p <- add(p, x) over k
+    for j in 0..2 seed=false:
+      f32 z = load Z[i, k, j]
+      n <- add(n, z) over k, j
+  for k in 0..4:
+    f32 w = load W[i, k]
+    q <- maximum(q, w) over k
+  O[i] = m
+  P[i] = p
+  N[i] = n
+  Q[i] = q",
+    // A loop that folds a value of its own beside a scan of another: two reductions, each folded once.
+    "for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+{part}
+    p <- add(p, x) over k
+    R[i, k] = p
+{part}
+    for j in 0..2 seed=false:
+      f32 z = load Z[i, k, j]
+      n <- add(n, z) over k, j
+{part}
+  O[i] = n
+  P[i] = p",
+    // The same beside a sibling loop of the walk, so the merge reads the loop's parts.
+    "for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+{part}
+    p <- add(p, x) over k
+{part}
+    for j in 0..2 seed=false:
+      f32 z = load Z[i, k, j]
+      n <- add(n, z) over k, j
+{part}
+  for k in 0..4:
+    f32 y = load Y[i, k]
+    q <- maximum(q, y) over k
+  O[i] = n
+  P[i] = p
+  Q[i] = q",
+];
+
+#[test]
+fn a_fold_updated_by_a_loop_and_beside_it_gives_one_answer() {
+    for kernel in FOLDED_BY_A_LOOP_AND_BESIDE_IT {
+        let spellings = match kernel.contains("{part}") {
+            true => both_orders(kernel).to_vec(),
+            false => vec![kernel.to_string()],
+        };
+        for given in spellings {
+            let normal = checked(&given);
+            assert_eq!(text(&afresh(&normal)), normal, "{given}");
+        }
+    }
+}
