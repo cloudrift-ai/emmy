@@ -16,6 +16,8 @@ use std::path::Path;
 
 /// The most bytes an image URL may hand back.
 const MAX_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
+/// The longest an image URL may take to answer with its whole body.
+const IMAGE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 /// The processor's widest aspect ratio, as transformers' `smart_resize` refuses past it.
 const MAX_ASPECT: f64 = 200.0;
 
@@ -198,6 +200,9 @@ fn fetch(url: &str) -> Result<Vec<u8>> {
     );
     let mut bytes = Vec::new();
     ureq::get(url)
+        .config()
+        .timeout_global(Some(IMAGE_TIMEOUT))
+        .build()
         .call()
         .map_err(|e| anyhow!("{url}: {e}"))?
         .into_body()
