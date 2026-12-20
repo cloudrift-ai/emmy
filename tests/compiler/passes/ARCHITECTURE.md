@@ -142,12 +142,13 @@ numpy backends in three places:
 
 ### Tile lowering (`passes/tile/`)
 
-Independent equal-domain output sweeps have structural and numerical reform checks. Flat and rectangular output
-views become one shared-input contraction, and both results are compared with NumPy. Transposed output domains
-prove one or two shared input coordinates across differently named reduction axes, with distinct row/channel values
-and preserved output index order. Equal single-axis symbolic domains and windows stay intact. Unequal domains or
-windows, incompatible or repeated input coordinates, cross-coordinate dependencies, variable capture, scalar
-coordinate uses, and repeated output buffers retain their existing form. Separate Fold tests hold expression
+Independent equal-domain output sweeps have structural and numerical reform checks. Equal flat sweeps become one
+shared-input contraction, and both results are compared with NumPy. Sweeps whose axes do not pair one to one stay
+apart: a rectangular sweep flattened onto a flat one, or the axes a transposed domain leaves beside its shared input
+coordinates, would be read as digits of the other's loop, which the merge of sibling nests matches to no whole loop.
+Equal single-axis symbolic domains and windows stay intact. Unequal domains or windows, incompatible or repeated input
+coordinates, cross-coordinate dependencies, variable capture, scalar coordinate uses, and repeated output buffers
+retain their existing form. Separate Fold tests hold expression
 substitution to its parameter-binding and closure contracts.
 
 `test_twisted_rewrite.py` traces softmax, SDPA, and causal SDPA through total lift and the same `020_twisted` rule,
