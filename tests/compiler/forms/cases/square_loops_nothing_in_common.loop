@@ -1,0 +1,22 @@
+# Two nests over 4 x 4 that share no buffer. The loops pair in the order of the stored index, so the transposed nest
+# shares both loops the other way round.
+# body, kernels
+for i in 0..4:
+  for j in 0..4:
+    f32 x = load X[i, j]
+    p = x * 2
+    P[i, j] = p
+for i in 0..4:
+  for j in 0..4:
+    f32 y = load Y[j, i]
+    q = y + 1
+    Q[j, i] = q
+# form
+for a0 in 0..4:
+  for a1 in 0..4:
+    f32 in0 = load X[a0, a1]
+    v0 = 2 * in0
+    f32 in1 = load Y[a0, a1]
+    v1 = in1 + 1
+    P[a0, a1] = v0
+    Q[a0, a1] = v1
