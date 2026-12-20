@@ -814,6 +814,19 @@ for i in 0..4:
         assert_eq!(normal.matches(" <- ").count(), 1, "{normal}");
     }
 
+    /// A test of a coordinate cut into digits is a test of the high digit where the low one cannot move it across the
+    /// bound: `4 * a + b < 4` is `a == 0`, whichever spelling the kernel is given.
+    #[test]
+    fn a_test_of_a_coordinate_cut_into_digits_tests_its_high_digit() {
+        let flat = "for h in 0..8:\n  f32 x = load X[h / 4]\n  f32 y = load Y[h]\n  v = select:\n    x when h < 4\n    \
+                    y when true\n  O[h] = v";
+        let digits = "for a in 0..2:\n  for b in 0..4:\n    f32 x = load X[a]\n    f32 y = load Y[4 * a + b]\n    \
+                      v = select:\n      x when 4 * a + b < 4\n      y when true\n    O[4 * a + b] = v";
+        let normal = final_form(flat);
+        assert!(normal.contains("when 0 == a"), "{normal}");
+        assert_eq!(final_form(digits), normal);
+    }
+
     /// Divisors that divide one another cut the coordinate into as many digits.
     #[test]
     fn nested_divisors_cut_a_coordinate_into_every_digit() {

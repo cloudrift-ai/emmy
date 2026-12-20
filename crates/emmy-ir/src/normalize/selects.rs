@@ -1820,7 +1820,8 @@ for i in 0..8:
     #[test]
     fn a_merged_branch_takes_no_point_from_a_branch_between_its_copies() {
         // `other` takes rows four to seven ahead of the copy that tests the same rows, which no point reaches: the
-        // copies at rows eight on are one body, and rows four to seven keep the other value.
+        // copies at rows eight on are one body, and rows four to seven keep the other value. The merged copy reads its
+        // rows by blocks of four, so the loop is the loops of its digits and rows four to seven are the block `1`.
         let seen = normal(
             "for t in 0..16:
   a = load A[t]
@@ -1836,7 +1837,7 @@ for i in 0..8:
     zero when true
   out[t] = v",
         );
-        assert!(seen.contains("when 4 <= a0 && a0 < 8"), "{seen}");
+        assert!(seen.contains("when 1 == a0"), "{seen}");
         assert_eq!(seen.matches(" when ").count(), 3, "{seen}");
         assert_eq!(seen.matches("log(").count(), 1, "{seen}");
     }
