@@ -664,21 +664,12 @@ def test_complete_kernel_row_requires_the_emitted_exact_schedule():
     assert out["TILE"] == "mma_m16n8k16_f16_f32/f1x1"
     assert complete_kernel_row(out) == out
 
-    # A kernel with neither a contraction nor a reduction site carries no TILE and no REDUCE key,
-    # so its canonical row IS ``WORK`` and ``RASTER`` alone and records as it stands. A placement
-    # cut mints exactly this shape: the copy-shaped piece it splits off, and the leftover root it
-    # leaves behind once the cut takes the contraction away.
-    site_less = {"WORK": "t256", "RASTER": ""}
-    assert complete_kernel_row(site_less) == site_less
-
-    with pytest.raises(ValueError, match="missing RASTER"):
-        complete_kernel_row({"WORK": "", "REDUCE": ""})
-    with pytest.raises(ValueError, match="not canonical"):
-        complete_kernel_row({"WORK": "", "RASTER": "", "REDUCE@row": ""})
+    # Which keys a row spells is its kernel's sites': a site with one value spells none, and a state's site is
+    # addressed by its content. The row records as it stands.
+    for spelled in ({"WORK": "t256", "RASTER": ""}, {"WORK": "", "REDUCE": ""}, {"STAGE@s_8869636b6b32": "serial"}):
+        assert complete_kernel_row(spelled) == spelled
     with pytest.raises(ValueError, match="must be bare"):
         complete_kernel_row({"WORK@map.1/inner": "", "WORK": "", "RASTER": "", "REDUCE": ""})
-    with pytest.raises(ValueError, match="no node choice"):
-        complete_kernel_row({"WORK": "", "RASTER": "", "STAGE": ""})
 
 
 def test_knob_features_geometry_memo_is_invisible():

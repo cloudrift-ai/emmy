@@ -133,20 +133,30 @@ def test_the_prescan_asks_each_catalog_question_once(case, unpinned, monkeypatch
     re-resolves every stage once per member of a list those same catalogs produce — seconds per
     lowered kernel while the fork above reads a single row. The sampled enumeration exhausts every
     leaf, so a reintroduced per-branch re-ask shows up here as a repeated question, not as a slow
-    test somebody eventually notices."""
+    test somebody eventually notices. The offer of the kernel's keys (``site_offers``) reads each site's catalog
+    once more, once per kernel and card, under no row: that reading is held to asking once too."""
     asked: list[tuple] = []
-    original = _sites.ClassicNodeSite.nodes.func
+    original, offers = _sites.ClassicNodeSite.nodes.func, _sites.site_offers
+    offering = [False]
 
     def spy(site):
-        asked.append((site.problem.tile, site.node))  # strong refs, so ids below cannot alias freed objects
+        asked.append((offering[0], site.problem.tile, site.node))  # strong refs, so ids below cannot alias freed objects
         return original(site)
+
+    def offer(problem):
+        offering[0] = True
+        try:
+            return offers(problem)
+        finally:
+            offering[0] = False
 
     spied = functools.cached_property(spy)
     spied.__set_name__(_sites.ClassicNodeSite, "nodes")
     monkeypatch.setattr(_sites.ClassicNodeSite, "nodes", spied)
+    monkeypatch.setattr(_sites, "site_offers", offer)
     assert _rows(FIXTURES[case]())
     assert asked, "the fixture built no catalog at all"
-    keys = [(id(tile), id(node)) for tile, node in asked]
+    keys = [(offered, id(tile), id(node)) for offered, tile, node in asked]
     repeats = len(keys) - len(set(keys))
     assert not repeats, f"a site was asked its options {repeats} time(s) over ({len(keys)} calls)"
 
@@ -273,18 +283,30 @@ def test_every_computed_statistic_receives_a_node_id(unpinned, monkeypatch) -> N
         f"{_NORM}(torch.randn(1, 2, 8, 16, dtype=torch.float16)), "
         "torch.randn(1, 2, 8, 16, dtype=torch.float16))"
     )
+    offered: dict[str, set[str]] = {}
+    offers = _sites.site_offers
+
+    def offer(problem):
+        out = offers(problem)
+        for key, values in out.items():
+            offered.setdefault(key, set()).update(values)
+        return out
+
+    monkeypatch.setattr(_sites, "site_offers", offer)
     rows = _rows(graph)
     assert rows, "the fused attention kernel must still enumerate"
-    reduce_keys = {key for row in rows for key in row if key.startswith("REDUCE@")}
     # Four reduce sites, each keyed by its route: the twisted carrier, the score contraction under
     # its weight cone, and the two norm statistics under the score's Q and K cones. ONE score node —
     # the cone the carrier's product multiplies by carries it, so no second binder reaches it.
-    assert reduce_keys == {
+    sites = {key for key in offered if key.startswith("REDUCE@")}
+    assert sites == {
         "REDUCE@map.1/twist",
         "REDUCE@map.1/twist.1/inner",
         "REDUCE@map.1/twist.1/inner.1/map.2/map.1/reduce",
         "REDUCE@map.1/twist.1/inner.2/map.2/map.1/reduce",
     }
+    # A row spells the sites that offer more than one value.
+    assert {key for row in rows for key in row if key.startswith("REDUCE@")} == {key for key in sites if len(offered[key]) > 1}
 
 
 # --- a root's member reduce domain -------------------------------------------------------------- #
@@ -573,7 +595,7 @@ def test_a_scoped_partition_pin_on_a_serial_only_chain_site_enumerates_nothing(u
     # transposed band included, which only a root may carry.
     assert {str(row[member_key]) for row in unpinned_rows} == {choice.spell() for choice in _classic._reduction_domain(tile, member, ctx)}
     assert any(choice.coop_transposed for choice in _classic._reduction_domain(tile, member, ctx))
-    assert {str(row[nested_key]) for row in unpinned_rows} == {""}, "the nested fold is serial-only"
+    assert all(nested_key not in row for row in unpinned_rows), "the nested fold is serial-only: one value, no key"
 
     assert rows({nested_key: "coop"}) == [], "a partition scoped to a serial-only site must enumerate nothing"
     assert rows({member_key: "coop"}), "the direct member's own site still enumerates under the same value"

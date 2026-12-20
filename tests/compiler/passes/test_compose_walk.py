@@ -317,8 +317,9 @@ def test_a_pin_that_names_another_width_of_a_row_walk_is_refused() -> None:
     from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
 
     graph, _ = _traced(8)
+    refused = dict.fromkeys(_scan(graph, ""), "g7k1")  # the state's key, read where the cut takes the value
     with (
-        pinned_knobs({**_coefficients_stored(graph), **_scan(graph, "g7k1")}),
+        pinned_knobs({**_coefficients_stored(graph), **refused}),
         pytest.raises(ValueError, match="one step a part, to every depth"),
     ):
         Pipeline.build(["tile/lift", "tile/cut"], **_TO_THE_CUT).run(graph)

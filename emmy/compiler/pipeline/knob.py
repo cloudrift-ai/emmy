@@ -663,47 +663,18 @@ def evidence_row_vouches(cand_tun: dict, row_tun: dict, *, exact_families: froze
 
 
 def complete_kernel_row(knobs: dict) -> dict[str, str]:
-    """Return one realized kernel row, rejecting structurally incomplete schedules.
+    """Return one realized kernel row in key order, refusing a malformed one.
 
-    Exact coverage is problem-dependent and is enforced by :class:`ClassicScheduleCodec` at leaf
-    construction: it keys ``TILE`` and ``REDUCE`` off the tile's contraction and reduction sites,
-    so a kernel with neither — the copy-shaped piece a placement cut splits off, or the leftover
-    root that cut leaves behind — encodes canonically as ``WORK`` and ``RASTER`` alone. This
-    recording boundary enforces the context-free half: kernel families are bare, node families may
-    be bare or carry their site's route, and a ``STAGE`` choice comes with the node choice
-    it stages into (its consumer is a contraction, which always carries one).
+    Which keys a row spells is the kernel's: :class:`ClassicScheduleCodec` keys a row off the sites whose offer has
+    more than one value, so a site with one value, a kernel with no contraction, and a state's site addressed by its
+    content are all its business. This recording boundary holds the context-free half: the kernel families are
+    bare, and every value is one its family can take.
     """
     out = dict(tuning_knob_items(knobs))
-    present = {family_of(key) for key in out}
-    if present & set(SCHEDULE_FAMILIES):
-        missing = {"WORK", "RASTER"} - set(out)
-        if missing:
-            raise ValueError(
-                f"complete classic schedule row is missing {', '.join(sorted(missing))}; present keys: {', '.join(out) or '<none>'}"
-            )
-        from emmy.compiler.ir.tile.path import parse_key  # noqa: PLC0415
-
-        chosen = staged = False
-        for key in out:
-            family, separator, site = key.partition("@")
-            if family not in SCHEDULE_FAMILIES:
-                continue
-            if family in {"WORK", "RASTER"}:
-                if separator:
-                    raise ValueError(f"classic kernel family {family} must be bare, got {key}")
-                continue
-            if separator:
-                try:
-                    parse_key(key)
-                except ValueError:
-                    raise ValueError(f"classic schedule key {key!r} is not canonical; expected {family}@<route>") from None
-            if family in {"TILE", "REDUCE"}:
-                chosen = True
-            else:
-                staged = True
-        if staged and not chosen:
-            raise ValueError("complete classic schedule row stages a transport but has no node choice")
-        for key, value in out.items():
-            if family_of(key) in SCHEDULE_FAMILIES:
-                validate_family_value(key, value)
+    for key, value in out.items():
+        family, separator, _ = key.partition("@")
+        if family in {"WORK", "RASTER"} and separator:
+            raise ValueError(f"classic kernel family {family} must be bare, got {key}")
+        if family in SCHEDULE_FAMILIES:
+            validate_family_value(key, value)
     return dict(sorted(out.items(), key=lambda item: knob_sort_key(item[0])))
