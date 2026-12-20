@@ -9,19 +9,17 @@
 //!   cut by every divisor any nest reads it by ([`cut`]). Digits every nest reads together are one loop again
 //!   ([`rejoined`]).
 //! - *One coordinate.* Two nests data runs between, through any nests, share no loop but the steps of one state. The
-//!   loops of other nests are one by a buffer both touch at one position by the same expression, then, once cut, by
-//!   their extent, a digit to a digit and a whole loop to a whole loop, the first free one in storage order
-//!   ([`Shared::by_extent`]). No two coordinates of one nest are one, nor two of different extents, and a loop that
+//!   loops of other nests are one by their extent, once cut, a digit to a digit and a whole loop to a whole loop, the
+//!   first free one in storage order ([`Shared::by_extent`]). No two coordinates of one nest are one, nor two of different extents, and a loop that
 //!   must stand inside another holds only nests that have that one too ([`Shared::have_order`]).
 //! - *Which nest goes first* is what the nests load, never the order the body stands in: a kernel stores each cell
 //!   once, and a load of a buffer the kernel stores reads what the kernel stores there, so a nest stands behind every
 //!   one that stores what it loads. Two stores that are not provably of other cells are an error ([`stored_once`]).
-//! - *The order* of the loops ([`Shared::order`]): the coordinate most nests have stands outermost. Ahead of the
-//!   count go the orders a nest asks for: the steps of its state outside the cells they mix.
+//! - *The order* of the loops ([`Shared::order`]) is storage order, behind the orders a nest asks for: the steps of its
+//!   state outside the cells they mix.
 //! - *A kernel with no order* of its loops that stores every cell ahead of what reads it is an error ([`circular`]): a
 //!   value of it is defined by itself.
 
-use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -52,7 +50,6 @@ pub(crate) fn operations_over_shared_loops(body: &Body) -> Result<Body> {
 pub fn merge_sibling_nests(body: &Body) -> Result<Body> {
     let (mut loops, mut above, mut nests) = (Vec::new(), Vec::new(), Vec::new());
     gather(body, &mut loops, &mut above, &mut 0, &mut nests)?;
-    let nests = folded_into(nests);
     if nests.len() < 2 && nests.iter().all(|nest| nest.loops.is_empty()) {
         return Ok(body.clone());
     }
@@ -160,47 +157,6 @@ fn gather(
     }
     above.truncate(height);
     Ok(())
-}
-
-/// `nests` with two under the same loops that hold other parts of one fold, which share what they fold, as one: the fold
-/// is written once, the part that holds the other. A loop that stores while it folds is such a part, and a nest behind
-/// it reads its fold.
-fn folded_into(nests: Vec<Nest>) -> Vec<Nest> {
-    let nodes = |nest: &Nest| nest.loops.iter().map(|around| around.node).collect::<Vec<_>>();
-    let overlap = |(at, one): &(usize, Arc<Statement>), (on, other): &(usize, Arc<Statement>)| {
-        let folds = exposed_defines(one);
-        at == on && one != other && exposed_defines(other).iter().any(|name| folds.contains(name))
-    };
-    let mut out: Vec<Nest> = Vec::new();
-    for nest in nests {
-        let shares = |held: &Nest| {
-            let mut parts = held.stmts.iter();
-            nodes(held) == nodes(&nest) && parts.any(|part| nest.stmts.iter().any(|other| overlap(part, other)))
-        };
-        let Some(into) = out.iter().position(shares) else {
-            out.push(nest);
-            continue;
-        };
-        let held = &mut out[into].stmts;
-        for part in nest.stmts {
-            if !held.contains(&part) {
-                held.push(part);
-            }
-        }
-        held.sort_by_key(|(at, _)| *at);
-        // A part another part at its place holds all of is that part: one that folds more, or stores too.
-        let within = |part: &(usize, Arc<Statement>), other: &(usize, Arc<Statement>)| {
-            let (mine, folds) = (exposed_defines(&part.1), exposed_defines(&other.1));
-            let more = folds.iter().any(|name| !mine.contains(name)) || other.1.has_side_effects();
-            overlap(part, other) && more && mine.iter().all(|name| folds.contains(name))
-        };
-        let kept: Vec<bool> = (held.iter())
-            .map(|part| !held.iter().any(|other| within(part, other)))
-            .collect();
-        let mut kept = kept.into_iter();
-        held.retain(|_| kept.next().unwrap_or(true));
-    }
-    out
 }
 
 /// What `store` needs of the statements `above`, then `store`. A reduce loop is cut to the reductions it needs, each a
@@ -1014,8 +970,6 @@ impl Meeting {
 struct Shared {
     class: BTreeMap<Coordinate, usize>,
     members: BTreeMap<usize, BTreeSet<Coordinate>>,
-    /// How many nests of a class a buffer they touch at one position says are one, as large as any such group of it.
-    content: BTreeMap<usize, usize>,
     /// Per two nests, whether data runs between them, either way, through any other nests.
     linked: Vec<Vec<bool>>,
     meetings: Vec<Meeting>,
@@ -1024,8 +978,8 @@ struct Shared {
 impl Shared {
     /// The coordinates of the nests `read` as the loops they are ([`read_states`] gives the steps of their states).
     ///
-    /// The steps of one state share their loop. The loops of nests no data runs between are one by a buffer both
-    /// touch at one position by them, and later by their extent ([`Shared::by_extent`]).
+    /// The steps of one state share their loop. The loops of nests no data runs between are one later, by their
+    /// extent ([`Shared::by_extent`]).
     fn of(read: &mut [Read]) -> Result<Shared> {
         read_states(read)?;
         let read = &*read;
@@ -1040,7 +994,6 @@ impl Shared {
             members: (all.iter().enumerate())
                 .map(|(class, at)| (class, BTreeSet::from([*at])))
                 .collect(),
-            content: BTreeMap::new(),
             linked: linked(read.len(), &meetings),
             meetings,
         };
@@ -1050,12 +1003,6 @@ impl Shared {
         for (a, b) in steps {
             shared.join(read, a, b, true);
         }
-        for (a, b) in touched_alike(read) {
-            shared.join(read, a, b, false);
-        }
-        shared.content = (shared.members.iter())
-            .map(|(class, held)| (*class, held.len()))
-            .collect();
         Ok(shared)
     }
 
@@ -1110,10 +1057,6 @@ impl Shared {
             self.class.insert(*held, one);
         }
         self.members.entry(one).or_default().extend(moved);
-        if let Some(count) = self.content.remove(&other) {
-            let held = self.content.entry(one).or_default();
-            *held = count.max(*held);
-        }
     }
 
     /// Whether two classes may be one: of one extent, with no two coordinates of one nest nor of two nests data runs
@@ -1194,20 +1137,12 @@ impl Shared {
     }
 
     /// The loops, outermost first: those another must stand inside ahead of it ([`Shared::outside`]), and of the ones
-    /// that may come next the one most nests have, then a step loop, then the one most nests have by content, then in
-    /// storage order. `None` where the loops have no order.
+    /// that may come next the first in storage order. `None` where the loops have no order.
     fn order(&self, read: &[Read]) -> Option<Vec<usize>> {
         let outside = self.outside(read, &|at| self.class[&at]);
         let place_of = |class: &usize| {
             let held = &self.members[class];
-            let step = held.iter().any(|at| read[at.nest].steps.contains(at));
-            let content = self.content.get(class).copied().unwrap_or(1);
-            (
-                Reverse(held.len()),
-                !step,
-                Reverse(content),
-                held.first().copied(),
-            )
+            held.first().copied()
         };
         let mut left: Vec<usize> = self.members.keys().copied().collect();
         left.sort_by_cached_key(place_of);
@@ -1243,30 +1178,6 @@ impl Shared {
             })
             .collect()
     }
-}
-
-/// The pairs of coordinates by which two nests load one cell, or store one.
-fn touched_alike(read: &[Read]) -> BTreeSet<(Coordinate, Coordinate)> {
-    let mut places: BTreeMap<(bool, Place, Vec<String>), BTreeSet<Vec<Coordinate>>> =
-        BTreeMap::new();
-    for access in read.iter().flat_map(|nest| &nest.accesses) {
-        for (position, shape) in access.shapes.iter().enumerate() {
-            let (roles, coordinates): (Vec<_>, Vec<_>) = shape.roles.iter().cloned().unzip();
-            if !shape.alike() && !roles.is_empty() {
-                let place = (access.stores, (access.buffer, position), roles);
-                places.entry(place).or_default().insert(coordinates);
-            }
-        }
-    }
-    let mut out = BTreeSet::new();
-    for found in places.values() {
-        for one in found {
-            for other in found.iter().filter(|other| one[0].nest < other[0].nest) {
-                out.extend(one.iter().copied().zip(other.iter().copied()));
-            }
-        }
-    }
-    out
 }
 
 /// Per two of `nests` nests, whether data runs between them by the `meetings`, either way, through any other nests.
