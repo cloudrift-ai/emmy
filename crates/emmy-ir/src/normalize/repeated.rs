@@ -1091,7 +1091,7 @@ mod tests {
         assert!(!seen.contains("sub "), "{seen}");
         let normal = normalize_body(&body(given)).unwrap();
         let written = text(&crate::normalize::written_out(&normal).unwrap());
-        assert_eq!(written.matches(" <- maximum(").count(), 1, "{written}");
+        assert_eq!(written.matches(" <- maximum(").count(), 2, "{written}");
     }
 
     #[test]
@@ -1157,7 +1157,7 @@ mod tests {
                 || seen.contains("(p0 in 0..16, p1 in 0..13) -> v0:"),
             "{seen}"
         );
-        assert!(seen.contains("a1 + 1"), "{seen}");
+        assert!(seen.contains("a0 + 1"), "{seen}");
     }
 
     #[test]

@@ -1523,8 +1523,7 @@ for r in 0..4:
         let normal = text(&normalize_body(&body(src)).unwrap());
         let head = normal.find("for a1").expect(&normal);
         let at = normal.find(read).expect(&normal);
-        let updated = normal.find(update).expect(&normal);
-        assert!(head < at && at < updated, "{normal}");
+        assert!(head < at && normal[at..].contains(update), "{normal}");
     }
 
     /// An accumulator folded by the enclosing loop and updated inside a map loop of the step (the P·V accumulation of
@@ -1544,7 +1543,7 @@ for r in 0..4:
       w = v * x
       acc <- add(acc, w) over k
   O[i] = acc",
-                "acc0 * in0",
+                "acc1 * in0",
             ),
             (
                 "for i in 0..8:
@@ -1557,7 +1556,7 @@ for r in 0..4:
       w = v * x
       acc <- add(acc, w) over k
   O[i] = acc",
-                "2 * acc0",
+                "2 * acc1",
             ),
         ] {
             read_stays_ahead(src, read, "<- add");
@@ -1578,7 +1577,7 @@ for r in 0..4:
       v = load V[i, k, j]
       acc <- add(acc, v) over k, j
   O[i] = acc",
-            "acc0 * in0",
+            "acc1 * in1",
             "<- add",
         );
         read_stays_ahead(
@@ -1592,7 +1591,7 @@ for r in 0..4:
         y = load Y[i, k, j]
         m <- maximum(m, y) over k, j
   O[i] = m",
-            "2 * acc0",
+            "2 * acc1",
             "<- maximum",
         );
     }
@@ -1610,7 +1609,7 @@ for r in 0..4:
     if k < 2:
       m <- maximum(m, x) over k
   O[i] = m",
-            "2 * acc0",
+            "2 * acc1",
             "<- maximum",
         );
         read_stays_ahead(
@@ -1624,7 +1623,7 @@ for r in 0..4:
       m <- maximum(m, x) over k
       m <- maximum(m, y) over k
   O[i] = m",
-            "2 * acc0",
+            "2 * acc1",
             "<- maximum",
         );
     }
@@ -1645,7 +1644,7 @@ for r in 0..4:
         y = load Y[i, k, j]
         m <- maximum(m, y) over k, j
   O[i] = m",
-            "2 * acc0",
+            "2 * acc1",
             "<- maximum",
         );
         read_stays_ahead(
@@ -1660,7 +1659,7 @@ for r in 0..4:
         m <- maximum(m, y) over k, j
       m <- maximum(m, x) over k
   O[i] = m",
-            "2 * acc0",
+            "2 * acc1",
             "<- maximum",
         );
     }

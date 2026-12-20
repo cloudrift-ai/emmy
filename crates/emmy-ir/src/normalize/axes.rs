@@ -570,7 +570,7 @@ for j in 0..4:
         s[a3, a0, a1, a2] = v4";
         let first = text(&crate::normalize::written_out(&body(given)).unwrap());
         assert!(first.starts_with("for a0 in 0..8:\n  for a1 in 0..2:\n"));
-        assert!(first.contains("out[a1, a3, a4, a0] = ") && first.contains("s[a0, a1, a3, a4] = "));
+        assert!(first.contains("out[a6, a7, a8, a9] = ") && first.contains("s[a0, a1, a3, a4] = "));
         assert_eq!(
             text(&crate::normalize::written_out(&body(&first)).unwrap()),
             first

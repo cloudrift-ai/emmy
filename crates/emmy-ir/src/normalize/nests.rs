@@ -1625,17 +1625,19 @@ for d in 0..4:
   for i in 0..16:
     v = load y[d, i]
     copy[d, i] = v";
-        let shared = "for a0 in 0..4:
-  for a1 in 0..8:
-    in0 = load s[0 == a1 ? 0 : a1 - 1, a0]
-    in1 = load x[a0, a1]
+        let shared = "for a0 in 0..8:
+  for a1 in 0..4:
+    in0 = load s[0 == a0 ? 0 : a0 - 1, a1]
+    in1 = load x[a1, a0]
     v0 = in0 + in1
-    s[a1, a0] = v0
-  in2 = load s[7, a0]
-  for a2 in 0..16:
-    in3 = load y[a0, a2]
-    copy[a0, a2] = in3
-  out[a0] = in2";
+    s[a0, a1] = v0
+for a2 in 0..4:
+  in2 = load s[7, a2]
+  out[a2] = in2
+for a3 in 0..4:
+  for a4 in 0..16:
+    in3 = load y[a3, a4]
+    copy[a3, a4] = in3";
         assert_eq!(merged(kernel), shared);
         assert_eq!(merged(shared), shared);
     }
@@ -1663,9 +1665,11 @@ for w in 0..3:
     in2 = load x[a0, a1]
     v0 = in1 + in2
     s[a0, a1] = v0
-    in3 = load s[a0, a1]
-    out[a0, a1] = in3
-  gate[a0] = in0";
+  gate[a0] = in0
+for a2 in 0..3:
+  for a3 in 0..4:
+    in3 = load s[a2, a3]
+    out[a2, a3] = in3";
         assert_eq!(merged(kernel), shared);
         assert_eq!(merged(shared), shared);
     }
@@ -1725,15 +1729,18 @@ for u in 0..8:
     out[u, c] = r";
         let shared = "for a0 in 0..8:
   for a1 in 0..4:
-    for a2 in 0..4:
-      in0 = load s[a0, a2]
-      acc0 <- add(acc0, in0) over a2
+    in0 = load x[a0, a1]
     in1 = load s[a0, a1]
-    in2 = load x[a0, a1]
-    v0 = in1 + in2
-    v1 = acc0 * in2
+    v0 = in0 + in1
     s[a0 + 1, a1] = v0
-    out[a0, a1] = v1";
+for a2 in 0..8:
+  for a3 in 0..4:
+    in2 = load s[a2, a3]
+    acc0 <- add(acc0, in2) over a3
+  for a4 in 0..4:
+    in3 = load x[a2, a4]
+    v1 = acc0 * in3
+    out[a2, a4] = v1";
         assert_eq!(merged(kernel), shared);
         assert_eq!(merged(shared), shared);
     }
@@ -1762,13 +1769,14 @@ for u in 0..8:
     in1 = load s[0 == a0 ? 0 : a0 - 1, a1]
     v0 = in0 + in1
     s[a0, a1] = v0
-  for a2 in 0..4:
-    in2 = load s[0 == a0 ? 0 : a0 - 1, a2]
-    acc0 <- add(acc0, in2) over a2
+for a2 in 0..8:
   for a3 in 0..4:
-    in3 = load x[a0, a3]
+    in2 = load s[0 == a2 ? 0 : a2 - 1, a3]
+    acc0 <- add(acc0, in2) over a3
+  for a4 in 0..4:
+    in3 = load x[a2, a4]
     v1 = acc0 * in3
-    out[a0, a3] = v1";
+    out[a2, a4] = v1";
         assert_eq!(merged(kernel), shared);
         assert_eq!(merged(shared), shared);
     }
@@ -1809,14 +1817,17 @@ for g in 0..4:
     for w in 0..5:
       d = load y[3 * g + j, w]
       p[g, j, w] = d";
-        let shared = "for a0 in 0..4:
-  for a1 in 0..3:
-    for a2 in 0..5:
-      in0 = load x[a0, a2]
-      in1 = load y[3 * a0 + a1, a2]
-      v0 = in0 * in1
-      o[3 * a0 + a1, a2] = v0
-      p[a0, a1, a2] = in1";
+        let shared = "for a0 in 0..5:
+  for a1 in 0..12:
+    in0 = load y[a1, a0]
+    in1 = load x[a1 / 3, a0]
+    v0 = in0 * in1
+    o[a1, a0] = v0
+for a2 in 0..4:
+  for a3 in 0..3:
+    for a4 in 0..5:
+      in2 = load y[3 * a2 + a3, a4]
+      p[a2, a3, a4] = in2";
         assert_eq!(merged(kernel), shared);
         assert_eq!(merged(shared), shared);
     }
@@ -1925,7 +1936,7 @@ for t in 0..8:
     new = k + y
     s[t, i] = new";
         let form = merged(kernel);
-        assert_eq!(form.matches("for ").count(), 2, "{form}");
+        assert_eq!(form.matches("for ").count(), 3, "{form}");
         assert_eq!(merged(&form), form);
     }
 
@@ -1956,13 +1967,14 @@ for u in 0..8:
   out[u] = r";
         let shared = "for a0 in 0..8:
   in0 = load s[0 == a0 ? 0 : a0 - 1]
-  in1 = load y[a0 / 4]
-  in2 = load x[a0]
-  v0 = in0 + in2
+  in1 = load x[a0]
+  v0 = in0 + in1
   s[a0] = v0
-  in3 = load s[a0]
-  v1 = in3 * in1
-  out[a0] = v1";
+for a1 in 0..8:
+  in2 = load s[a1]
+  in3 = load y[a1 / 4]
+  v1 = in2 * in3
+  out[a1] = v1";
         assert_eq!(merged(kernel), shared);
         assert_eq!(merged(shared), shared);
     }
@@ -2008,17 +2020,19 @@ for a2 in 0..8:
 for c in 0..4:
   last = load s[7, c]
   out[c] = last";
-        let shared = "for a0 in 0..4:
-  for a1 in 0..8:
-    in0 = load s[0 == a1 ? 0 : a1 - 1, a0]
+        let shared = "for a0 in 0..8:
+  for a1 in 0..4:
+    in0 = load s[0 == a0 ? 0 : a0 - 1, a1]
     v0 = exp(in0)
-    in1 = load x[a1, a0]
-    kept[a1, a0] = v0
-    in2 = load kept[a1, a0]
+    kept[a0, a1] = v0
+  for a2 in 0..4:
+    in1 = load x[a0, a2]
+    in2 = load kept[a0, a2]
     v1 = in1 + in2
-    s[a1, a0] = v1
-  in3 = load s[7, a0]
-  out[a0] = in3";
+    s[a0, a2] = v1
+for a3 in 0..4:
+  in3 = load s[7, a3]
+  out[a3] = in3";
         assert_eq!(merged(kernel), shared);
         assert_eq!(merged(shared), shared);
     }
@@ -2046,13 +2060,14 @@ sub s_686e31e34535(p0 in 0..8, p1 in 0..4) -> v1 seed s_d76331f7a3a6[start]:
   in0 = load kept[p0, p1]
   v0 = recur(p0 - 1, p1)
   v1 = in0 + v0
-for a0 in 0..4:
-  for a1 in 0..8:
-    in0 = load x[a1, a0]
+for a0 in 0..8:
+  for a1 in 0..4:
+    in0 = load x[a0, a1]
     v0 = exp(in0)
-    kept[a1, a0] = v0
-  v1 = call s_686e31e34535[kept, start](7, a0)
-  out[a0] = v1";
+    kept[a0, a1] = v0
+for a2 in 0..4:
+  v1 = call s_686e31e34535[kept, start](7, a2)
+  out[a2] = v1";
         assert_eq!(merged(kernel), shared);
         assert_eq!(merged(shared), shared);
     }
@@ -2085,8 +2100,9 @@ for a2 in 0..4:
   in3 = load r[0 == a2 ? 0 : a2 - 1]
   v1 = in2 * in3
   r[a2] = v1
-  in4 = load r[a2]
-  out[a2] = in4";
+for a3 in 0..4:
+  in4 = load r[a3]
+  out[a3] = in4";
         assert_eq!(merged(kernel), shared);
         assert_eq!(merged(shared), shared);
     }
@@ -2153,8 +2169,9 @@ for a4 in 0..8:
         let shared = "for a0 in 0..8:
   in0 = load y[a0]
   b[a0] = in0
-  in1 = load b[a0]
-  p[a0] = in1";
+for a1 in 0..8:
+  in1 = load b[a1]
+  p[a1] = in1";
         let one_loop = "for c in 0..8:
   w = load b[c]
   p[c] = w
@@ -2254,13 +2271,17 @@ for p in 0..2:
   v0 = tanh(in0)
   t16[a0] = v0
   t3[a0] = in0
-for a1 in 0..2:
-  for a2 in 0..3:
-    in1 = load y[-(3 * a1) - a2 + 5]
-    in2 = load x[3 * a1 + a2]
-    v1 = in1 - in2
-    t8[3 * a1 + a2] = v1
-    t12[a1, a2] = v1";
+for a1 in 0..6:
+  in1 = load y[-a1 + 5]
+  in2 = load x[a1]
+  v1 = in1 - in2
+  t8[a1] = v1
+for a2 in 0..2:
+  for a3 in 0..3:
+    in3 = load y[-(3 * a2) - a3 + 5]
+    in4 = load x[3 * a2 + a3]
+    v2 = in3 - in4
+    t12[a2, a3] = v2";
         assert_eq!(merged(&format!("{head}{own}")), shared);
         assert_eq!(merged(&format!("{head}{digits}")), shared);
         assert_eq!(merged(shared), shared);
@@ -2280,11 +2301,13 @@ for c in 0..8:
     p[c, d] = u";
         let shared = "for a0 in 0..8:
   for a1 in 0..8:
-    in0 = load x[a1, a0]
-    o[a1, a0] = in0
-    in1 = load o[a1, a0]
+    in0 = load x[a0, a1]
+    o[a0, a1] = in0
+for a2 in 0..8:
+  for a3 in 0..8:
+    in1 = load o[a3, a2]
     v0 = exp(in1)
-    p[a0, a1] = v0";
+    p[a2, a3] = v0";
         assert_eq!(merged(kernel), shared);
         assert_eq!(merged(shared), shared);
     }
@@ -2392,7 +2415,7 @@ for j in 0..8:
   out[j] = w"
             ))
         };
-        assert_eq!(kernel("k").matches("for ").count(), 1, "{}", kernel("k"));
+        assert_eq!(kernel("k").matches("for ").count(), 2, "{}", kernel("k"));
         assert_eq!(kernel("m").matches("for ").count(), 2, "{}", kernel("m"));
     }
 

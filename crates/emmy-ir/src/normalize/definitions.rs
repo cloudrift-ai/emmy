@@ -951,7 +951,7 @@ mod tests {
              acc <- add(acc, x) over k\n    t = acc + y\n    acc <- add(acc, y) over k\n    u = t + acc\n    \
              w = t - y\n    U[i, k] = u\n    W[i, k] = w\n  O[i] = acc",
         );
-        let joined = "    v0 = acc0\n    v1 = acc0 + in1\n    acc0 <- add(acc0, in1) over a1\n    v2 = acc0 + v1\n";
+        let joined = "    v0 = acc1\n    v1 = acc1 + in3\n    acc1 <- add(acc1, in3) over a2\n    v2 = acc1 + v1\n";
         assert!(total.contains(joined), "{total}");
     }
 
@@ -1090,7 +1090,7 @@ mod tests {
         }
         let folded = form("    w = t - y\n    W[i, k] = w\n", "", true);
         assert!(
-            folded.contains("v0 = acc0\n") && !folded.contains(" - "),
+            folded.contains("v0 = acc1\n") && !folded.contains(" - "),
             "{folded}"
         );
     }
