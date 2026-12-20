@@ -7,6 +7,7 @@ builds where ptxas takes the card, and on a card gives the two-loop form's answe
 
 from __future__ import annotations
 
+from dataclasses import replace
 from importlib import import_module
 
 import numpy as np
@@ -24,9 +25,10 @@ from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import LOWERING_PASSES, Pipeline
 from emmy.compiler.pipeline.fork import iter_leaves
 from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op, running_sums
+from emmy.compiler.pipeline.passes.tile._row import launched
 from emmy.compiler.pipeline.passes.tile._subroutine import kernel_seams
 from emmy.compiler.pipeline.search.pins import pinned_knobs
-from tests.compiler.helpers import compile_with_kernels, requires_cuda
+from tests.compiler.helpers import compile_with_kernels, host_kernel, recurrent, requires_cuda
 
 classic_forks = import_module("emmy.compiler.pipeline.passes.tile.schedule.040_schedule").classic_forks
 
@@ -503,3 +505,52 @@ def test_every_offered_schedule_gives_the_two_loop_answers_on_the_gpu(name: str)
         result, _ = CudaBackend().run(compiled, input_data=data)
         for buffer, want in expected.items():
             np.testing.assert_allclose(np.asarray(result.outputs[buffer]), want, rtol=1e-4, atol=1e-4, err_msg=f"{buffer} under {pins}")
+
+
+def test_a_step_launched_once_holds_a_store_beside_its_fold() -> None:
+    """A recurrence launched once a step whose step sums over a loop beside a store of the step. The step is a
+    subroutine, which holds no store, so the store stands in a loop of its own beside the call, on either fusion path:
+    no fold of a recurrence's step holds a store. The kernel launched once a step computes what the recurrence does
+    on the host runner, the store included."""
+    step = """
+        for t in 0..3:
+          for r in 0..4:
+            for k in 0..4:
+              old = load S[t - 1, k]
+              x = load A[t, r, k]
+              p = multiply(old, x)
+              acc <- add(acc, p) over k
+              y = multiply(x, 2.0)
+              W[t, r, k] = y
+            S[t, r] = acc
+            out[t, r] = acc
+    """
+    graph = Graph()
+    for name, shape in (("A", (3, 4, 4)), ("S0", (4,))):
+        graph.add_node(InputOp(), [], Tensor(name, shape, "f32"), node_id=name)
+    graph.add_node(
+        LoopOp(body=recurrent(step, {"S": "S0"})),
+        ["A", "S0"],
+        outputs=[Tensor("out", (3, 4), "f32"), Tensor("W", (3, 4, 4), "f32")],
+        node_id="out",
+    )
+    graph.inputs, graph.outputs = ["A", "S0"], ["out", "W"]
+    lifted = Pipeline.build(["tile/lift"], select=["lift"]).run(graph)
+    (node,) = (node for node in lifted.nodes.values() if isinstance(node.op, TileOp))
+    tile = replace(node.op, outputs=dict(zip(node.buffer_names(), node.outputs, strict=True)))
+    serial = launched(tile, node.id)
+
+    rng = np.random.default_rng(0)
+    arrays = {"A": rng.standard_normal((3, 4, 4)).astype(np.float32), "S0": rng.standard_normal(4).astype(np.float32)}
+    want = {"out": np.zeros((3, 4), np.float32), "W": 2 * arrays["A"]}
+    state = arrays["S0"]
+    for t in range(3):
+        state = arrays["A"][t] @ state
+        want["out"][t] = state
+    (port,) = (tensor for tensor in node.outputs if tensor.name not in ("out", "W"))
+    for kernel in (host_kernel(node), LoopOp(body=serial.loop_body)):
+        shapes = {"out": (3, 4), "W": (3, 4, 4), port.name: tuple(dim.as_static() for dim in port.shape)}
+        got = execute_loop_op_cpp(kernel, arrays, {name: shape for name, shape in shapes.items() if name in kernel.outputs})
+        got = dict(zip(kernel.outputs, got if isinstance(got, tuple) else (got,), strict=True))
+        for buffer, expected in want.items():
+            np.testing.assert_allclose(np.asarray(got[buffer]), expected, rtol=1e-5, atol=1e-5, err_msg=buffer)
