@@ -420,6 +420,75 @@ def test_a_where_of_two_halves_and_what_reads_it_round_as_torch_does():
     np.testing.assert_array_equal(out, expected)
 
 
+_PAST_F32 = 2**24 + 1  # the least whole number an f32 does not hold
+
+
+@requires_cuda
+@pytest.mark.parametrize(
+    "case",
+    [
+        "maximum",
+        "clamp",
+        "abs",
+        "bitwise_not",
+        "truth_plus",
+        "truth_or",
+        "truth_and",
+        "truth_not",
+        "truth_sum",
+        "truth_times_float",
+        "index_sum",
+        "scalar_equal",
+        "count",
+        "true_divide",
+        "floor_divide",
+        "remainder",
+    ],
+)
+def test_an_operation_over_long_integers_gives_what_torch_gives(case):
+    """i64 operations traced from torch, at values an f32 does not hold and with negative operands: each computes as
+    integers and gives torch's value exactly. A truth value with an integer is that integer, and the sum of two truth
+    values their or, as torch has it. A true division is a float one, as torch's is: each operand converted to f32
+    first (`3 * 2**24 + 3` over 3 is 16777218, not the exact quotient rounded), and no approximate division."""
+    import torch
+
+    from emmy.compiler.backend.cuda.backend import CudaBackend
+    from emmy.compiler.pipeline.search.pins import pinned_knobs
+    from emmy.compiler.trace.torch import trace_module
+
+    forms = {
+        "maximum": lambda x, y: torch.maximum(x, y),
+        "clamp": lambda x, y: x.clamp(min=-3, max=2**40),
+        "abs": lambda x, y: x.abs(),
+        "bitwise_not": lambda x, y: ~x,
+        "truth_plus": lambda x, y: (x > y) + x,
+        "truth_or": lambda x, y: (x > 0) | (y > 0),
+        "truth_and": lambda x, y: (x > 0) & (y > 0),
+        "truth_not": lambda x, y: ~(x > 0),
+        "truth_sum": lambda x, y: (x > 0) + (y > 0),
+        "truth_times_float": lambda x, y: (x > y) * y.float(),
+        "index_sum": lambda x, y: x * 9 + torch.arange(x.shape[0]),
+        "scalar_equal": lambda x, y: x == 2**24,
+        "count": lambda x, y: (x > y).sum(),
+        "true_divide": lambda x, y: torch.div(x, y),
+        "floor_divide": lambda x, y: torch.div(x, y, rounding_mode="floor"),
+        "remainder": lambda x, y: x % y,
+    }
+
+    class Case(torch.nn.Module):
+        def forward(self, x, y):
+            return forms[case](x, y)
+
+    x = torch.tensor([_PAST_F32, -_PAST_F32, 7, -7, 2**40 + 3, 0, 5, -1, 3 * 2**24 + 3], dtype=torch.int64)
+    y = torch.tensor([2, 3, -2, 2, 5, 1, _PAST_F32, -4, 3], dtype=torch.int64)
+    backend = CudaBackend()
+    with pinned_knobs({"FAST_DIV": False}):
+        compiled = backend.compile(trace_module(Case(), (x, y)))
+        result, _ = backend.run(compiled, input_data={"x": x.numpy(), "y": y.numpy()})
+    expected = Case()(x, y).numpy()
+    np.testing.assert_array_equal(next(iter(result.outputs.values())).reshape(expected.shape), expected)
+
+
 def test_a_where_of_two_long_integers_selects_at_i64_under_a_truth_value():
     """A ``where`` of two i64 values under a bool test is an i64 selection. Its test once took part in its type, so it
     computed in f32, and an index past 2**24 came back another index."""

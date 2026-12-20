@@ -697,10 +697,9 @@ a composite function (`sigmoid`, `relu`, `square`, `reciprocal`) is its definiti
 generators read for the statements that keep one operation (`FragmentApply`, a carried program). An approximate
 instruction is an operation a kernel body names (`exp_fast`, `divide_fast`, `reciprocal_fast`, `sqrt_fast`,
 `log_fast`, …, picked by `130_approximate_math`): the PTX compiler writes the hardware's approximate instruction,
-with `.ftz` when the kernel flushes to zero, and the host reference computes it exactly. Boolean masks retain the
-historical f32 SSA convention, so Torch's `bitwise_not` spelling is a logical zero-test (`mask == 0`); explicitly
-bool-stamped values use the same semantics. Integer complement is not inferred from that name and fails closed until
-it has a typed consumer.
+with `.ftz` when the kernel flushes to zero, and the host reference computes it exactly. `bitwise_not` is the
+integer complement of an integer and the logical not of a truth value; a mask held as a float keeps the zero-test
+(`mask == 0`).
 
 No code generator decides a type. A body reaches it typed in full by `ir/types.py`, the one place the conversion rules
 live, over the crate's promotion rule (`promoted_dtype`). `stamp_types` gives each `Load` and `Write` its dtype by
@@ -709,8 +708,11 @@ widest of their kind, i64 for an integer and f32 for a float, as torch sums), an
 for an assignment (`assigned_dtype`): the promotion, but f32 for an f16 square or power, which the normal form reads as
 well. The tile lift alone reads the promotion of a square, to type the values a cut stores. `explicit_conversions` then
 makes every operation take its operands at the dtype it computes at: natively at f16 where the target has the operation
-there (`target.native_f16_ops`) and every operand is f16, over integers where every operand is one, else in f32 with the
-result converted once. A value read at another dtype gets a
+there (`target.native_f16_ops`) and every operand is f16, as integers where the operation has an integer meaning and
+every operand is a whole number (the crate's `dtype::promote`: a maximum, an abs, a bitwise not, a truth value in a
+sum; a true division and a float literal make it a float one), else in f32 with the result converted once. Integer
+algebra declared a wider integer computes at that width; declared a narrower one, or a bitwise not, it computes at its
+operands' type and converts, as torch does. A value read at another dtype gets a
 definition of its own, `name = (dtype)source`, a `CastExpression` whose target is the dtype's name; a `Write`, an
 `Accum` and the branches of a `Select` read names already at their dtype, so `Write.value_dtype` is also the buffer's
 element type. A comparison defines a truth value (`bool`): declared another dtype, a mask kept as a number, it is
