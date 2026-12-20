@@ -39,11 +39,73 @@ use crate::{Error, Name, Result};
 /// The normal form of `body`'s operations over the loops its nests share ([`merge_sibling_nests`]).
 pub(crate) fn operations_over_shared_loops(body: &Body) -> Result<Body> {
     until_final(operations(body)?, "the merge of sibling nests", |out| {
-        let merged = operations(&merge_sibling_nests(out)?)?;
+        let merged = merge_sibling_nests(out)?;
+        // Where every access stands under the loops it stood under, and no load reads what the body stores, the body
+        // is the one it was.
+        if !loads_a_store(out) && placement(&merged) == placement(out) {
+            return Ok(None);
+        }
+        let merged = operations(&merged)?;
         // Two bodies compare equal over loops of other windows; the text tells them apart.
         let unchanged = merged == *out && body_text(&merged)? == body_text(out)?;
         Ok((!unchanged).then_some(merged))
     })
+}
+
+/// Whether `body` loads a buffer it stores.
+fn loads_a_store(body: &Body) -> bool {
+    let (mut loaded, mut stored) = (HashSet::new(), HashSet::new());
+    body.walk(&mut |here| match &**here.stmt() {
+        Statement::Load(load) => {
+            loaded.insert(load.input.clone());
+        }
+        Statement::Write(write) => {
+            stored.insert(write.output.clone());
+        }
+        _ => {}
+    });
+    !loaded.is_disjoint(&stored)
+}
+
+/// Where the accesses of `body` stand: each loop by its extent and window over what stands in it, and each load, store
+/// and call by its buffer and its indices, every loop named by its depth and siblings in no order.
+fn placement(body: &Body) -> Vec<String> {
+    placed(body, &mut HashMap::new())
+}
+
+fn placed(body: &Body, depth: &mut HashMap<Name, Expression>) -> Vec<String> {
+    let spelled = |index: &[Expression], depth: &HashMap<Name, Expression>| -> Vec<String> {
+        index.iter().map(|at| at.substitute(depth).to_string()).collect()
+    };
+    let mut out = Vec::new();
+    for stmt in body.stmts() {
+        let part = match &**stmt {
+            Statement::Loop(held) => {
+                let name = held.axis.name.clone();
+                let was = depth.insert(name.clone(), Expression::var(&format!("d{}", depth.len())));
+                let inner = placed(&held.body, depth).join(" ");
+                match was {
+                    Some(was) => depth.insert(name, was),
+                    None => depth.remove(&name),
+                };
+                let free = free_loop(stmt).is_some();
+                format!("({free} {:?} {:?} {inner})", held.axis.extent, held.axis.window)
+            }
+            Statement::Load(load) => format!("{}{:?}", load.input, spelled(&load.index, depth)),
+            Statement::Write(write) => format!("{}={:?}", write.output, spelled(&write.index, depth)),
+            Statement::Call(call) => format!("{}{:?}", call.target.0.name, spelled(&call.args, depth)),
+            _ => {
+                let inner: Vec<String> = stmt.nested().iter().flat_map(|nested| placed(nested, depth)).collect();
+                if inner.is_empty() {
+                    continue;
+                }
+                format!("[{}]", inner.join(" "))
+            }
+        };
+        out.push(part);
+    }
+    out.sort();
+    out
 }
 
 /// `body` with the nests of its stores over the loops they share, the loops in their one order.
