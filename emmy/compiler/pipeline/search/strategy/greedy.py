@@ -53,7 +53,7 @@ def piece_seams(graph: Graph, key: str) -> str:
     kernels = [
         node.op for node in graph.nodes.values() if (getattr(node.op, "kernel_name", None) or getattr(node.op, "name", None)) == name
     ]
-    offered = sorted({key for op in kernels if (tile := kernel_tile(op)) is not None for key, _ in kernel_seams(tile)})
+    offered = sorted({seam.spelling for op in kernels if (tile := kernel_tile(op)) is not None for seam in kernel_seams(tile)})
     if not kernels:
         return f"; no kernel of the compile is {name}"
     return f"; that kernel offers {', '.join(offered)}" if offered else "; that kernel offers no seam"
@@ -109,9 +109,7 @@ class GreedyStrategy(SearchStrategy):
         # The evidence is the DB: the tune DB's rows, and the golden rows in scope imported among them
         # (``evidence.evidence_db``). Only a pipeline that reaches the cut pass consults it: the
         # loop-level lowerings a golden record's derivations run (hundreds per file) never do, and
-        # must not pay the import. The cut pass reads the decisions stored on each kernel from the run's
-        # DB: one that marks several seams is the composed decision a pinned compile consumed them as,
-        # offered beside the single seams so a row can spell it (``spelled_arm``).
+        # must not pay the import.
         names = {pass_.name for pass_ in pipeline.passes}
         reaches_placement = "tile/cut" in names
         db = evidence_db(self.db, ctx) if reaches_placement else (self.db if self.db is not None else SearchDB())

@@ -32,5 +32,5 @@
   {"name":"k_rms_norm_5ef4da",
    "kernel":0,
    "pins":{"FAST_MATH":false},
-   "knobs":{"WORK":"t128","REDUCE":"coop","RASTER":""}}
+   "knobs":{"WORK":"t128","REDUCE":"coop"}}
  ]}

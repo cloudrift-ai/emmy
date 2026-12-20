@@ -180,7 +180,8 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   launched once per coordinate, in order, the coordinate a runtime `int` in the body, and each launch reads the state's
   buffer at the slot the launch before stored (the seed at the first) and stores the next slot. The state lives in the
   buffer, so the step is any `Fold`. It is one of the terms the schedule offers a kernel whose steps are its outermost
-  loop (`_row.launched`), spelled `STAGE@map.<n>/scan=serial`; the kernel itself is always the loop of its term.
+  loop (`_row.launched`), spelled `STAGE@s_<hex>=serial` at the state's content; the kernel itself is always the loop
+  of its term.
 - **Range** — Where a loop's axis walks when that is not all of it: a start and an exclusive end over the coordinates
   around the loop and the symbolic dims (`for a4 in 0..a0 + 2 of 62:`). The values lie inside `0..extent`, so the
   extent stays the bound every index is analysed under. Loop IR's normal form moves a mask to a fold's neutral
@@ -203,7 +204,7 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   the kernel once a step instead (see Serial axis). A step may call another recurrence,
   started from its seed at every call. Cutting a recurrence out into the kernel of its own steps is a choice of the
   placement fork, but for a kernel that would run it in one block, with no grid, which the lift cuts. A step affine in
-  the state splits **across the sequence** (`REDUCE=g<n>k`, at the state's route `map.1/scan`
+  the state splits **across the sequence** (`REDUCE=g<n>k`, at the state's key `REDUCE@s_<hex>`
   where the step has a reduction of its own): a probe reads each part's affine map off two walks from known seeds, a
   prefix carries the state across the parts, and the walk runs every part from its start. A part of one step reads its
   map off the step with no probe. The parts' maps can first be composed pairwise, each composition a matrix product
@@ -261,8 +262,9 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   names the node stood on and the 1-based stored operand taken (`map.1`), and the last segment names the kind of the
   node arrived at — `TILE@map.1/twist.1/inner`. Kinds are the term's derived
   readings (`map`, `reduce`, `inner`, `twist`, `scan`); a bare family name is sugar for its one site. A carried
-  state has a route too, though no node is the state: `map.<n>/scan` for the `n`-th, where a row spells its storage
-  (`STAGE@map.1/scan`). A kernel that runs its states' steps itself gives each of its own buffers one.
+  state is addressed by its content instead, since no node is the state: `s_<hex>`, the name of the buffer the kernel
+  was lifted with, where a row spells its storage (`STAGE@s_<hex>`). A kernel that runs its states' steps itself gives
+  each of its own buffers one.
 - **Twist recipe** — A twisted monoid stated as data (`ir/pure/twist.py`): a componentwise base monoid with its
   per-element lift, conjugated by a bijection ψ (transport of structure — associativity is inherited), beside which
   the recipe stores what conjugation does not give stably: one pattern per channel (the per-element map a dependent

@@ -108,7 +108,7 @@ def test_scalar_fp16_matmul_widens_products_before_accumulation():
     a = np.array([[300, 300, 1.001]], dtype=np.float16)
     b = np.array([[300], [-300], [1.001]], dtype=np.float16)
     backend = CudaBackend()
-    with pinned_knobs({"TILE": "", "REDUCE": "", "PLACE": ""}):
+    with pinned_knobs({"TILE": "", "REDUCE": "", "PLACE": "fuse"}):
         compiled = backend.compile(graph)
     result, _ = backend.run(compiled, input_data={"a": a, "b": b})
     np.testing.assert_array_equal(result.outputs["out"], a @ b)

@@ -983,10 +983,10 @@ cooperative / shared-row templates emit (body-level only — a slab `Smem` decl 
 prologue `Sync` is correctly retained; `with_bodies` preserves the cooperative tile's `block_threads`). A `Sync`
 that stands after a store of one of the kernel's own buffers in global memory and ahead of a load of it is kept
 too: it fences a value the kernel keeps, which no shared-memory statement announces.
-`115_spread_one_cell` runs after it: a kernel with no grid axis is one cell, which the scalar tier ran on thread 0
-alone, so each free loop at the top of its body (no carrier) strides over the CTA's threads, every thread runs the
-rest, and a `Sync` precedes a statement reading a buffer an earlier spread loop wrote. It decides nothing and moves
-no identity — the pager's decision kernels, a count beside per-slot stores, went from 39 µs to under 5 µs on the 5090.
+A kernel with no grid axis is one cell. Its free loops are output sweeps like any kernel's: the sweep width
+(`WORK=t<n>`, `ir/schedule/ARCHITECTURE.md`) shares them over a block's threads, every thread runs the rest and stores
+the same scalar, and the materializer's barrier stands ahead of a statement reading a buffer another thread wrote. With
+no sweep width the cell runs on one thread; the width is a schedule value the evidence picks, never a fixed spread.
 
 `045_merge_select_loads` and `047_reuse_lane_loads` keep a cooperative row's reads to one per cell. A concatenation
 lowers to a coordinate `Select` whose branches read the same buffers at different offsets, each clamped in range; when

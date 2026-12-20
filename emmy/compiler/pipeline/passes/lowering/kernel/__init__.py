@@ -25,7 +25,6 @@ steps of the normal form at construction and keeps its order and names):
 - ``097_widen_fragment_stores`` — store four adjacent ``wgmma`` accumulator cells as one
   16-byte row per lane.
 - ``110_drop_redundant_syncs`` — collapse no-op Sync stmts at the Tile body level.
-- ``115_spread_one_cell`` — spread a one-cell kernel's free loops over its CTA's threads.
 - ``117_unroll_loops`` — every loop a lowering site flagged, written out as copies of its body.
 - ``118_unroll_by_size`` — every other loop, by the work one trip does, as NVIDIA's compilers unrolled it.
 - ``119_vectorize_copies`` — the vector widenings again, over the runs the copies line up.

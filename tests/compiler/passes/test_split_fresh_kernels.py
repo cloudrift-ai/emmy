@@ -256,14 +256,15 @@ def test_a_matvec_partial_tiles_its_unit_row_not_the_partition(monkeypatch) -> N
 def test_each_piece_decides_its_own_row(monkeypatch) -> None:
     """The pieces reach the schedule fork independently — each gets its own decision in the trace
     and leaves with a full schedule row. (Before, the partial arrived pre-decided and the finalize
-    arrived with no row at all; neither was ever offered a fork.)"""
+    arrived with no row at all; neither was ever offered a fork.) A row spells
+    ``RASTER`` only where its piece offers more than one raster."""
     monkeypatch.setenv("EMMY_REDUCE", "g2k")
     out, trace = _resolve(CUDA_PASSES)
     kernels = _kernels(out)
     assert set(kernels) == {"o", "o__partial"}
     for row in kernels.values():
         families = {family_of(k) for k in row}
-        assert {"WORK", "RASTER", "REDUCE"} <= families, row
+        assert {"WORK", "REDUCE"} <= families, row
     scheduled = {d.node_id for d in trace if "schedule" in d.rule_name}
     assert scheduled >= {"o", "o__partial"}, f"each piece must be offered its own schedule fork, saw {scheduled}"
 

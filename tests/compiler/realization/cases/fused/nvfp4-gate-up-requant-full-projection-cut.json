@@ -487,9 +487,9 @@
   {"name":"k_linear_reduce.scales",
    "kernel":3,
    "pins":{"FAST_MATH":false},
-   "knobs":{"WORK":"","RASTER":"","REDUCE":""}},
+   "knobs":{"WORK":"","REDUCE":""}},
   {"name":"k_linear_reduce.codes",
    "kernel":4,
    "pins":{"FAST_MATH":false},
-   "knobs":{"WORK":"","RASTER":"","REDUCE":""}}
+   "knobs":{"REDUCE":""}}
  ]}

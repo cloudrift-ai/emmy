@@ -1,5 +1,5 @@
 {"compute_cap": [12, 0],
- "note": "Forward substitution over an 8-row unit lower triangular matrix, a row a step, batch 2: the inverse a chunked gated delta rule computes. The recurrence is cut into a kernel of its own, and the row launches that kernel once a step (STAGE@map.1/scan=serial), the state in global memory read one launch back: the case holds a launch a step to eager, beside the corpus's recurrences that run their steps inside one launch.",
+ "note": "Forward substitution over an 8-row unit lower triangular matrix, a row a step, batch 2: the inverse a chunked gated delta rule computes. The recurrence is cut into a kernel of its own, and the row launches that kernel once a step (STAGE=serial at the state's content, STAGE@s_8869636b6b32), the state in global memory read one launch back: the case holds a launch a step to eager, beside the corpus's recurrences that run their steps inside one launch.",
  "programs": [
   {"inputs":["a"],"outputs":["add_7"],"nodes":[
    {"id":"a","op":"input","outputs":[["a","f32",[2,8,8]]]},
@@ -399,13 +399,13 @@
   {"name":"k_301673ed4a90.k_1786a6bedab8",
    "kernel":1,
    "pins":{"FAST_MATH":false},
-   "knobs":{"WORK":"","TILE":"","RASTER":""}},
+   "knobs":{"TILE":""}},
   {"name":"k_301673ed4a90.k_17dadb460fff",
    "kernel":2,
    "pins":{"FAST_MATH":false},
-   "knobs":{"STAGE@map.1/scan":"serial","WORK":"","REDUCE":"","RASTER":""}},
+   "knobs":{"STAGE@s_8869636b6b32":"serial","WORK":"","REDUCE":"","RASTER":""}},
   {"name":"k_301673ed4a90.k_c31a19d53c39",
    "kernel":3,
    "pins":{"FAST_MATH":false},
-   "knobs":{"WORK":"","TILE":"","RASTER":""}}
+   "knobs":{"TILE":""}}
  ]}

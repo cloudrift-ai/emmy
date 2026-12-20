@@ -197,3 +197,21 @@ def test_a_build_lists_what_a_tune_must_fill_and_drops_a_row_with_no_measurement
         "held": 0,
         "target": target(1287),
     }
+
+
+def test_the_write_back_and_the_build_take_one_answer_to_which_rows_are_one_schedule(monkeypatch) -> None:
+    """A record's write-back replaces a stored row exactly where the candidate build counts the two as one schedule:
+    both ask ``db.schedule_of``."""
+    from emmy.compiler.pipeline.search import db  # noqa: PLC0415
+
+    asked = []
+    monkeypatch.setattr(db, "schedule_of", lambda knobs, _real=db.schedule_of: asked.append(dict(knobs or {})) or _real(knobs))
+    monkeypatch.setattr(candidates, "schedule_of", db.schedule_of)
+    stored = Row(name="stored", kernel=0, knobs={"WORK": "t256", "RASTER": ""})
+    recorded = replace(stored, name="recorded", knobs={"WORK": "t256", "UNROLL": "0x4"})
+    stored = replace(stored, knobs={**stored.knobs, "UNROLL": 4})
+    document = GoldenFile(compute_cap=(8, 9), rows=[stored])
+
+    assert document.upsert_row(recorded).name == "stored" and len(document.rows) == 1
+    assert candidates._schedule(stored) == candidates._schedule(recorded)
+    assert recorded.knobs in asked and stored.knobs in asked

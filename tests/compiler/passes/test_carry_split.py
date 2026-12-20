@@ -24,7 +24,7 @@ from emmy.compiler.pipeline import CUDA_PASSES, LOOP_PASSES, Pipeline
 from emmy.compiler.pipeline.passes.tile._row import one_step
 from emmy.compiler.pipeline.passes.tile._split import _affine_state, split_forks
 from emmy.compiler.pipeline.search.pins import pinned_knobs
-from tests.compiler.helpers import host_kernel, launched, recurrent, requires_cuda
+from tests.compiler.helpers import host_kernel, launched, recurrent, requires_cuda, state_pins
 from tests.compiler.ir.test_carried_state import N, _graph, _inputs, _reference, _step, _text
 
 STEPS = 8
@@ -103,11 +103,15 @@ def test_the_walk_is_offered_its_split_and_declines_it_by_default() -> None:
 
     forks = split_forks(Match(graph=lifted, root_node_id=node.id, rule=None), node)
     offered = ("", "g2k", "g4k", "g8k", "g8k1", "g8k2", "g8k3")  # the catalog's widths, then one step a part to every depth
-    assert [fork.knobs for fork in forks] == [{"REDUCE@map.1/scan": v} for v in offered]
+    scan = f"REDUCE@{node.op.state_routes[0]}"  # the carrying site, by the state's content
+    assert [fork.knobs for fork in forks] == [{scan: v} for v in offered]
     # A measured row and a stored decision reach the arm of their own depth, not the first of their width.
+    from types import SimpleNamespace  # noqa: PLC0415
+
     from emmy.compiler.pipeline.search.pins import spelled_arm  # noqa: PLC0415
 
-    assert [spelled_arm(forks, {"REDUCE@map.1/scan": v})[1] for v in offered] == [fork.knobs for fork in forks]
+    fork = SimpleNamespace(leaves=lambda: iter(forks))
+    assert [spelled_arm(fork, {scan: v})[1] for v in offered] == [fork.knobs for fork in forks]
 
     squared = recurrent(_text("c, i, j", steps=STEPS).replace("multiply(own, decay)", "multiply(own, own)"), {"S": 0.0})
     graph = _graph(steps=STEPS)
@@ -183,7 +187,10 @@ def test_the_split_parts_match_the_sequential_walk(parts: int) -> None:
     np.testing.assert_allclose(arrays["out"], _reference(arrays), rtol=1e-4, atol=1e-5)
 
 
-SCAN = "REDUCE@map.1/scan"  # the carrying site: a bare pin would reach the product pieces too
+def _scan(graph, value: str, pins: dict | None = None) -> dict[str, str]:
+    """``REDUCE`` at the carrying site of ``graph``'s state, by its content: a bare pin would reach the product
+    pieces too."""
+    return state_pins(graph, {"REDUCE": value}, pins=pins)
 
 
 def _launched(fused) -> dict[str, str]:
@@ -200,7 +207,7 @@ def test_a_piece_of_a_split_walk_keeps_every_cell_a_grid_axis() -> None:
     store for a grid axis."""
     from tests.compiler.passes import test_resident_state as delta  # noqa: PLC0415
 
-    graph = _cut(delta._graph(32), {SCAN: f"g{delta._STEPS}k"})
+    graph = _cut(delta._graph(32), _scan(delta._graph(32), f"g{delta._STEPS}k"))
     walk = next(node.op for node in graph.nodes.values() if node.id == "out")
     (store,) = walk.output_specs
     free = {axis.name for axis in walk.place.free}
@@ -216,7 +223,7 @@ def test_the_parts_maps_compose_pairwise_and_match_the_sequential_walk(pin: str)
     parts, pairs = int(pin[1]), int(pin[-1])
     # The products unsplit: the runner takes no atomic store. And uncut: a prior may cut a fill-in, which is its
     # own decision and not what this test lists.
-    graph = _cut(_graph(steps=STEPS), {SCAN: pin, "REDUCE": "", "PLACE": "fuse"})
+    graph = _cut(_graph(steps=STEPS), {**_scan(_graph(steps=STEPS), pin), "REDUCE": "", "PLACE": "fuse"})
     tiles = {node.id: node.op for node in graph.nodes.values() if isinstance(node.op, TileOp)}
     # One step a part reads the step's maps off the step; longer parts walk a probe.
     read = ["out__map0", "out__offset0"] if parts == STEPS else ["out__probe", "out__probe_seed"]
@@ -238,7 +245,7 @@ def test_a_pairwise_pin_names_a_carried_state_and_a_depth_its_parts_have() -> No
     """A reduction's parts combine through its own ⊕, so the digit means nothing there; and four
     parts are one map after two compositions."""
     with pytest.raises(ValueError, match="one map after 2 compositions"):
-        _cut(_graph(steps=STEPS), {SCAN: "g4k3"})
+        _cut(_graph(steps=STEPS), _scan(_graph(steps=STEPS), "g4k3"))
     with pytest.raises(ValueError, match="only the parts of a carried state compose pairwise"):
         _cut(_graph(steps=STEPS), {"REDUCE": "g4k1"})
 
@@ -273,7 +280,7 @@ def test_the_row_substitution_composes_to_its_last_state_and_matches_eager(pin: 
 
     graph, _, (module, _, _) = graph_from_code(_INVERSE.format(n=8))
     fused = Pipeline.build(LOOP_PASSES).run(graph)
-    with pinned_knobs({**_launched(fused), **({SCAN: pin} if pin else {})}):
+    with pinned_knobs({**_launched(fused), **(_scan(fused, pin, _launched(fused)) if pin else {})}):
         graph = Pipeline.build(["tile/lift", "tile/cut"], select=["lift", "cut"]).run(fused)
     carrying = [node.op for node in graph.nodes.values() if isinstance(node.op, TileOp) and _walks(node.op)]
     # Two parts walk a probe and a prefix; six read their maps off the step, and one map left carries nothing.
@@ -415,7 +422,7 @@ def test_the_split_parts_match_the_sequential_walk_on_the_gpu() -> None:
 def test_the_composed_parts_match_the_sequential_walk_on_the_gpu() -> None:
     from emmy.compiler.backend.cuda.program import run_program  # noqa: PLC0415
 
-    with pinned_knobs({SCAN: "g4k2"}):
+    with pinned_knobs(_scan(_graph(steps=STEPS), "g4k2")):
         graph = Pipeline.build(CUDA_PASSES).run(_graph(steps=STEPS))
     arrays = _inputs(steps=STEPS)
     result, _ = run_program(graph, arrays)
@@ -460,7 +467,8 @@ def test_the_row_substitution_composes_to_its_last_state_on_the_gpu(pin: str) ->
 
     graph, _, (module, _, _) = graph_from_code(_INVERSE.format(n=8))
     # The atoms are the prior's to pick, and the numbers are held to f32: fast math off.
-    with pinned_knobs({**_launched(Pipeline.build(LOOP_PASSES).run(graph)), SCAN: pin, "FAST_MATH": False}):
+    cuts = _launched(Pipeline.build(LOOP_PASSES).run(graph))
+    with pinned_knobs({**cuts, **_scan(graph, pin, cuts), "FAST_MATH": False}):
         graph = Pipeline.build(CUDA_PASSES).run(graph)
     assert sum(node.id.endswith("__probe") for node in graph.nodes.values()) == (pin == "g2k")
     a = (np.random.default_rng(0).standard_normal((2, 8, 8)) * 0.1).astype(np.float32)

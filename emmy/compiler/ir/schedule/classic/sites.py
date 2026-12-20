@@ -799,10 +799,7 @@ class ClassicKernelSite(Site[ClassicSchedule]):
         named = self.problem.row.get(keys[0])
         if named is None and (bare := self.problem.bare_pins.get("STAGE")) is not None:
             # A bare pin names one site of the kernel: the state offers its value beside direct, and
-            # ``unrealized_bare_pin`` asks the completed schedule which site carried it. No operand is kept in
-            # registers or launched once a step, so those values name the state alone.
-            if bare in ("d1/reg", "serial"):
-                return (spelled[bare],) if bare in spelled else ()
+            # ``unrealized_bare_pin`` asks the completed schedule which site carried it.
             return tuple(dict.fromkeys(stage for stage in (Stage.direct(), spelled.get(bare, Stage.direct())) if stage in catalog))
         if named in spelled:
             return (spelled[named],)
@@ -1107,3 +1104,36 @@ class ClassicProblem(ScheduleProblem[ClassicSchedule]):
             incident = len(self.tile.incident_edges[site.id])
             size *= len(site.nodes) * (len(site.edges) ** incident)
         return size
+
+
+def site_offers(problem: ClassicProblem) -> dict[str, tuple[str, ...]]:
+    """Each key the kernel's classic schedule spells (:func:`~.schedule.classic_keys`) with the values its site's own
+    catalog offers on the card, never the composed space: ``problem``'s kernel, states and card with no row, under
+    the widest precision policy, so what a site offers depends on neither a pin nor ``FAST_MATH``. Under a narrower
+    policy a site that spells a key may be left one value; that is by design."""
+    catalog = ClassicProblem(
+        problem.tile,
+        problem.target,
+        allow_f16_accumulate=True,
+        allow_fp8=True,
+        allow_tf32=True,
+        allow_f32_as_bf16=True,
+        state_tiles=problem.state_tiles,
+        state_stages=problem.state_stages,
+    )
+    tile, kernels = problem.tile, catalog.kernel_site.kernels
+
+    def offer(values) -> tuple[str, ...]:
+        return tuple(sorted({value.spell() for value in values}))
+
+    offers = {"WORK": offer(kernel.work for kernel in kernels), "RASTER": offer(kernel.raster for kernel in kernels)}
+    for site in catalog.node_sites:
+        if site.id in tile.family_sites["TILE"]:
+            offers[classic_node_key(tile, "TILE", site.id)] = offer(choice.tile for choice in site.nodes)
+        if site.id in tile.family_sites["REDUCE"]:
+            offers[classic_node_key(tile, "REDUCE", site.id)] = offer(c.reduce for c in site.nodes if isinstance(c, ReductionSchedule))
+        if site.stage_key is not None:
+            offers[site.stage_key] = offer(choice.stage for choice in site.edges)
+    offers.update(dict.fromkeys(classic_state_tile_keys(tile), offer(kernel.state_tile for kernel in kernels)))
+    offers.update(dict.fromkeys(classic_state_keys(tile), offer(kernel.state for kernel in kernels)))
+    return offers

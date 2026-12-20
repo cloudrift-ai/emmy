@@ -61,5 +61,5 @@
   {"name":"k_matmul_edd56e.5da9c01457d2",
    "kernel":2,
    "pins":{"FAST_MATH":false},
-   "knobs":{"WORK":"","REDUCE":"","RASTER":""}}
+   "knobs":{"WORK":"","REDUCE":""}}
  ]}

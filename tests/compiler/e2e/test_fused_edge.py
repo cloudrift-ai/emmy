@@ -315,15 +315,15 @@ def _normalized_operand(graph: Graph) -> str:
 
 
 @requires_cuda
-@pytest.mark.parametrize(("rows", "named"), ((1, True), (8, False)))
-def test_place_cone_cut_splits_norm_from_linear_and_matches_reference(rows, named, monkeypatch):
-    """The placement cut of the normalized operand covers both decode M=1, the seam named by its subroutine, and a
-    regular norm→linear tile, under the bare pin that cuts the root-most seam."""
+@pytest.mark.parametrize("rows", (1, 8))
+def test_place_cone_cut_splits_norm_from_linear_and_matches_reference(rows, monkeypatch):
+    """The placement cut of the normalized operand, the seam named by its subroutine, covers both decode M=1 and a
+    regular norm→linear tile."""
     from emmy import config  # noqa: PLC0415
 
     hidden, intermediate = 64, 64
     graph = _rmsnorm_linear_graph(rows, hidden, intermediate)
-    monkeypatch.setenv(config.knob_var(_normalized_operand(graph) if named else "PLACE"), "cut")
+    monkeypatch.setenv(config.knob_var(_normalized_operand(graph)), "cut")
     monkeypatch.setenv("EMMY_REDUCE", "")
     _rmsnorm_linear_check(graph, rows, hidden, intermediate, want_mma=False, kernels=(2,))
 
@@ -581,7 +581,7 @@ def test_computed_f16_tma_copies_each_weight_beside_the_activation_fill():
         (2, 20, 256, "d1/smem", "d1/smem-tma", _TMA_TILE),
         (2, 20, 256, "d2/smem", "d2/smem-tma", _TMA_TILE),
         (2, 20, 256, "d2/smem", "d2/smem-tma/p2", _TMA_TILE),
-        (2, 32, 32, "d2/smem", "d2/smem-tma", _TMA_TILE),
+        (2, 32, 32, "d1/smem", "d1/smem-tma", _TMA_TILE),
         (2, 160, 512, "d2/smem", "d2/smem-tma", ("mma_m16n8k16_f16_f32/f4x4/k4", "w2x2")),
     ],
     ids=["one-weight-d2", "d1", "d2", "d2-p2", "one-chunk", "b128-slabs"],
@@ -590,7 +590,7 @@ def test_computed_f16_tma_matches_the_compute_fill_bitwise(channels, m, k, fill,
     """TMA only changes how the stored weights reach shared memory, so it must reproduce the
     ordinary compute fill bit for bit: the same fill of the computed activation, the same drain.
     ``m = 20`` leaves a partial 32-row tile, ``k = 256`` wraps the two-slot ring four times so each
-    slot's barrier parity flips, and ``k = 32`` is a stream of one chunk. The last cell's 64-element
+    slot's barrier parity flips, and ``k = 32`` is a stream of one chunk, whose ring is one slot. The last cell's 64-element
     chunk and 64-column tile put both slabs on the 128-byte swizzle."""
     from emmy.compiler.backend.cuda.backend import CudaBackend  # noqa: PLC0415
     from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415

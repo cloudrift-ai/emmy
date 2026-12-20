@@ -1246,7 +1246,7 @@ mod tests {
     #[test]
     fn a_bound_axis_name_follows_its_axis() {
         let tile = statement(
-            "Tile(axes=(m in 0..4, n in 0..8), raster_axes=(m, n), raster_group=2, spread=true):\n  x = load a[m, n]",
+            "Tile(axes=(m in 0..4, n in 0..8), raster_axes=(m, n), raster_group=2):\n  x = load a[m, n]",
         );
         let renamed = Statement::rename(&tile, &mapping(&[("m", "m2"), ("x", "x2")]));
         let Statement::Tile(fields) = &*renamed else {
@@ -1259,7 +1259,6 @@ mod tests {
             Some((Name::from("m2"), Name::from("n")))
         );
         assert_eq!(fields.body, body("x2 = load a[m2, n]"));
-        assert!(fields.spread);
         let bound: HashSet<Name> = renamed.binds_axes().into_iter().collect();
         assert_eq!(bound, HashSet::from([Name::from("m2"), Name::from("n")]));
     }

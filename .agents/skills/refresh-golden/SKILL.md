@@ -245,13 +245,13 @@ Each of these cost a record run on a rented card:
   names no seam of this target. Spell the pins along the target's own decisions.
 - A piece with one CTA and a multi-ms or hung time has lost its split decision (a restamp can drop producer decisions).
   Cut its seams by hand with `PLACE@k_<hash>/<seam>=cut`, the piece's name read off a dump or a first compile.
-- A pin on a cut piece names the piece and spells its own seams, or none for its root-most seam
-  (`PLACE@k_<hash>=cut`); the audit's "names no seam" warning lists them. A strict record of such a cut needs rows for
-  the pieces it mints: bench the piece alone under `EMMY_KNOBS=PLACE=cut` at the tune standard (its routing row and
-  the pieces' rows land in the tune DB), then record the whole target with that DB in scope.
+- A pin on a cut piece names the piece and spells its own seams (`PLACE@k_<hash>/<seam>=cut`); a cut that names no
+  seam is refused, and the audit's "names no seam" warning lists a pin that reaches no seam of a kernel. A strict
+  record of such a cut needs rows for the pieces it mints: bench the piece alone under
+  `EMMY_KNOBS=PLACE@k_<hash>/<seam>=cut` at the tune standard (its routing row and the pieces' rows land in the tune
+  DB), then record the whole target with that DB in scope.
   `--kernel PIECE --realization ROW` pins the row's kernel whole and takes no hand `PLACE` pin.
-- A recorded cut replays as a pin on its parent's name (`PLACE@k_<hash>/<seam>=cut`, or `PLACE@k_<hash>=cut` for a
-  root-most cut), and under strict evidence a record stops at an unpriced piece's own fork, naming it, instead of
+- A recorded cut replays as a pin on its parent's name (`PLACE@k_<hash>/<seam>=cut`), and under strict evidence a record stops at an unpriced piece's own fork, naming it, instead of
   fusing it. Every piece is a kernel of its own name, so pin one piece down a chain of cuts by that name.
 - `--record-greedy` spells every precision gate in the new rows' pins (`FAST_MATH`, `FAST_EXP`, `F16_MMA_F32_ACC`,
   `FP8_MMA`); the golden rows carry `{"FAST_MATH": lane}` alone. The audit reads both spellings as one lane.

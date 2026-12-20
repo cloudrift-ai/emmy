@@ -397,7 +397,6 @@ macro_rules! with_statement_types {
                     raster_axes: Option<(Name, Name)> [AXIS_NAME] = None,
                     raster_group: Option<i64> [] = None,
                     raster_orient: Name [] = Name::from("m"),
-                    spread: bool [] = false,
                 }
                 /// A thread grid with its decode spelled out: `ceil(∏extents / block_threads)` CTAs of `block_threads +
                 /// aux_threads` threads, each binding every axis to its `decode` expression over `thread_idx.x` and
@@ -1420,7 +1419,7 @@ mod tests {
         }
         assert_eq!(
             blake3::hash(listing.as_bytes()).to_hex().as_str(),
-            "20a45a435279103a92301a883a139b43cbc53d4b95a22eb6ba0eac8b941f7364",
+            "bc983e88ce18ade4681e4a8da13e6d9cc68f07330980c5c7b3336dac225f4a00",
             "{listing}"
         );
     }
