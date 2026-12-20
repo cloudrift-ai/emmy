@@ -796,6 +796,44 @@ fn a_kernel_and_its_normal_form_give_one_answer() {
 
 /// Kernels whose normal form once computed another answer, read past what they read, or was not final.
 const REVIEWED: &[(&str, &str)] = &[
+    // A maximum or a minimum starts from the stand-in `seed` gives (`-1e30`, `1e30`) wherever it runs: in a kernel,
+    // in the Loop IR runner and written out of a loop of one trip. A spelled infinity meets that start, not an
+    // infinite one, so these hold the form to the start the compiler runs.
+    (
+        "a minimum over one trip of a spelled infinity",
+        "for i in 0..2:
+  for k in 0..1 of 2:
+    f32 x = load X[i, k]
+    let f32 n = inf
+    g = select:
+      n when i < 1
+      x when true
+    t <- minimum(t, g) over k
+  O[i] = t",
+    ),
+    (
+        "a maximum of no trip times a choice of zero where it takes none",
+        "for i in 0..4:
+  for k in i..2 of 2:
+    f32 x = load X[k]
+    t <- maximum(t, x) over k
+  f32 w = load W[i]
+  let f32 z = 0.0
+  g = select:
+    z when 2 <= i
+    w when true
+  f32 v = t * g
+  O[i] = v",
+    ),
+    (
+        "a maximum of no trip less itself",
+        "for i in 0..4:
+  for k in i..2 of 2:
+    f32 x = load X[k]
+    t <- maximum(t, x) over k
+  f32 v = t - t
+  O[i] = v",
+    ),
     (
         "an index read under its guard where the loop starts at the coordinate it reads",
         "for i in 0..3:
