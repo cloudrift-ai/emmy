@@ -817,11 +817,19 @@ with the memos empty.
 
 Each goes to the PR of the four rules the user kept (under "Found after PR 9b"), with its kernel or seed as a test.
 
-- **Wrong answer, on main too:** a guarded index reads a cell its source could name but never takes.
-  `X[0 == k ? (0 == i ? 0 : 3) : 1]` is read under `0 == k`; the integer polyhedron does not see that `k == 0`,
-  `k >= i` and `i >= 1` cannot all hold.
-- **Wrong answer, on main too:** a range read under its guard may widen inside its axis, but a load of
-  `X[2 * i - 2 * j]` inside the axis is not inside the buffer. Each load's index has to be checked over the new walk.
+- **Closed by #1608 (PR A), both wrong answers:** a guarded index read a cell its source could name but never takes
+  (`X[0 == k ? (0 == i ? 0 : 3) : 1]` under `0 == k`), and a range read under its guard widened inside its axis while
+  a load of `X[2 * i - 2 * j]` in it read past the buffer. The rule: a read moves only where every cell it then reads
+  lies between two cells the given read is proved to take, position by position, and a range moves only where every
+  read of memory inside it stays between two of the given walk. A cell is proved taken by a point where the read runs,
+  with exact eliminations over the integer polyhedron. The crate's random-kernel check now holds a form to the cells
+  the source reads, not to its buffer's widest index, and eight reviewed kernels hold the two faults and their
+  neighbours (a whole number of the walked axis, a stepped walk, a subroutine's box). What it costs: a read inside a
+  subroutine never moves by its parameter's box, since no caller is known to read every cell of it, and a guard whose
+  cells no point proves stays. No stored program changes form. Left, on main too and the same with it, from its
+  review: a step whose place is read from a `let` is wrong and not final (H7, K1, K2); a step read through a choice
+  reads past the source (H8, H9); two kernels raise that the rounds did not settle (J5, J7); one is not final (B13).
+  They go to the next PR of the form, each with its kernel.
 - A loop of one trip written out seeds a maximum or minimum with the ±1e30 stand-in, which a spelled infinity does not
   survive, and a start of -inf times a computed zero folds to 0. On main too.
 - The order tells two loads apart by buffer name where their indices differ only in integers (`x[a0]` beside
@@ -1077,7 +1085,9 @@ has no hole there. The default pick of program 7 now finishes, 36 kernels in 30 
 - A ring of more than one slot, and TMA, at a site over the sweep. `optimize_body` wrongly moves a loop of async
   copies that reads nothing of its enclosing loop out of it, even where that loop fills the same slab again; a ring
   there read a stale chunk. The one-slot rule stands until that is fixed, in a PR of its own, and goes with the fix. No
-  corpus kernel on main reaches it. The smallest body is in the notes, `optimize-body-hoist.md`.
+  corpus kernel on main reaches it. The smallest body is in the notes, `optimize-body-hoist.md`. Fixed by #1615: a
+  statement has a side effect where it writes a buffer, so a loop of async copies, TMA loads or fragment stores stays
+  in its loop. PR 13b drops the one-slot rule.
 - TMA of a buffer the kernel stores itself needs `fence.proxy.async` for global memory, which the PTX compiler does
   not emit. PR 13b.
 - A storage for each buffer of the kernel's own (item 2): one `STAGE@s_<hex>` key per buffer, keyed by the content of
