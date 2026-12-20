@@ -252,7 +252,8 @@ class Sched:
         """The sweep axes each side of ``node`` owns, the highest digit first, or ``None`` where a side owns none or
         several that are not one coordinate. Several sweep axes are one coordinate where every index entry of the
         side's operand that reads any of them reads all of them, as its digits (:func:`digits_of`), and in the same
-        way. A digit read alone, or two digits read apart, are not one coordinate."""
+        way, each a loop over its whole extent (no window). A digit read alone, or two digits read apart, are not one
+        coordinate."""
         view = node.as_contraction()
         if view is None:
             return None
@@ -263,7 +264,7 @@ class Sched:
             if len(own) == 1:
                 sides.append(tuple(own.values()))
                 continue
-            if not own or not all(axis.extent.is_static for axis in own.values()):
+            if not own or not all(axis.extent.is_static and axis.window is None for axis in own.values()):
                 return None
             extents = {name: axis.extent.as_static() for name, axis in own.items()}
             entries = (entry for load in loaded_buffers(operand) for entry in load.index if set(entry.free_vars()) & set(own))

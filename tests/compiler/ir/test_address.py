@@ -72,10 +72,25 @@ def test_an_unknown_buffer_is_not_proven() -> None:
         ("a + 32 * b", {"a": 16, "b": 2}, None),
         ("2 * a + 32 * b", {"a": 16, "b": 2}, None),
         ("a * b", {"a": 16, "b": 2}, None),
+        ("16 * a0 + 4 * a1 + a2", {"a0": 3, "a1": 4, "a2": 4}, ("a0", "a1", "a2")),
+        ("4 * a0 + a1 + 3", {"a0": 2, "a1": 4}, ("a0", "a1")),
     ],
-    ids=["two", "either-order", "three", "plus-a-constant", "plus-another-loop", "overlap", "gap", "no-unit-digit", "not-affine"],
+    ids=[
+        "two",
+        "either-order",
+        "three",
+        "plus-a-constant",
+        "plus-another-loop",
+        "overlap",
+        "gap",
+        "no-unit-digit",
+        "not-affine",
+        "split-spelling",
+        "split-spelling-plus-a-constant",
+    ],
 )
 def test_digits_of_reads_loops_in_full_range_as_one_coordinate(entry: str, extents: dict, digits) -> None:
     """Loops are the digits of one coordinate where each multiple is the product of the extents below it, whatever
-    order the sum spells them in; an overlap, a gap or a missing unit digit is not."""
+    order the sum spells them in; an overlap, a gap or a missing unit digit is not. The last two are the spelling the
+    split of a coordinate writes: the highest multiple first, the lowest digit bare, other terms after it."""
     assert digits_of(parse(entry), extents) == digits
