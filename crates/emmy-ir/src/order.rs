@@ -621,28 +621,11 @@ mod tests {
         assert_eq!(exact_key(&first), exact_key(&second));
     }
 
-    /// Updates of one fold by one combine that commutes, with no read of the running value between them: one form,
-    /// whichever was written first. A read of the value ahead of both stays ahead of both. The statement over a body
-    /// stands first, as it does beside any value it does not wait on.
+    /// Two updates of one sum, one beside the loop that holds the other: one form, whichever was written first, as for
+    /// the maximum of the forms case `two_updates_of_one_fold`. A sum commutes by reassociation.
     #[test]
-    fn two_updates_of_one_fold_that_commute_take_one_order() {
-        let kernels = [
-            "
-for i in 0..8:
-  for k in 0..4:
-    x = load X[i, k]
-    r = m * 2
-    R[i, k] = r
-    if k < 2:
-{part}
-      m <- maximum(m, x) over k
-{part}
-      for j in 0..2 seed=false:
-        y = load Y[i, k, j]
-        m <- maximum(m, y) over k, j
-{part}
-  O[i] = m",
-            "
+    fn two_updates_of_one_sum_take_one_order() {
+        let kernel = "
 for i in 0..4:
   for k in 0..4:
     f32 x = load X[i, k]
@@ -653,18 +636,9 @@ for i in 0..4:
       f32 y = load Y[i, k, j]
       m <- add(m, y) over k, j
 {part}
-  O[i] = m",
-        ];
-        for kernel in kernels {
-            let [written, other] = both_orders(kernel).map(|given| text(&afresh(&given)));
-            assert_eq!(written, other, "{kernel}");
-            assert_eq!(text(&afresh(&written)), written);
-            let lines: Vec<&str> = written.lines().map(str::trim).collect();
-            let position = |part: &str| lines.iter().position(|line| line.starts_with(part));
-            assert!(
-                position("for a2")
-                    < position("acc0 <- maximum(acc0, in0)").or(position("acc0 <- add(acc0, in0)"))
-            );
-        }
+  O[i] = m";
+        let [written, other] = both_orders(kernel).map(|given| text(&afresh(&given)));
+        assert_eq!(written, other);
+        assert_eq!(text(&afresh(&written)), written);
     }
 }

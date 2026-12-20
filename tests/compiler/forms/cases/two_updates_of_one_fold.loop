@@ -1,5 +1,5 @@
-# Two updates of one fold in one block, in both orders: one form, where the update that reads nothing of the inner
-# loop stands before that loop.
+# Two updates of one fold in one block, in both orders: one form. The updates do not depend on each other, so the order
+# of statements places them by its own ties: the inner loop, a block without a side effect, before the update.
 # body
 for i in 0..8:
   for k in 0..4:
@@ -12,7 +12,7 @@ for i in 0..8:
         f32 y = load Y[i, k, j]
         m <- maximum(m, y) over k, j
   O[i] = m
-# body xfail: two updates of one fold keep the order they were written in
+# body
 for i in 0..8:
   for k in 0..4:
     f32 x = load X[i, k]
@@ -30,9 +30,9 @@ for a0 in 0..8:
     v0 = 2 * acc0
     f32 in0 = load X[a0, a1]
     if a1 < 2:
-      acc0 <- maximum(acc0, in0) over a1
       for a2 in 0..2 seed=false:
         f32 in1 = load Y[a0, a1, a2]
         acc0 <- maximum(acc0, in1) over a1, a2
+      acc0 <- maximum(acc0, in0) over a1
     R[a0, a1] = v0
   O[a0] = acc0
