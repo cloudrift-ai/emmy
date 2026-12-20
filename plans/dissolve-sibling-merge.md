@@ -12,14 +12,25 @@ own work in its own PRs.
 1. **One path.** Core loop fusion finds loops to merge and fuses them by inlining the producer into the consumer. The
    inlining stops being required: two nests whose loop extents align are merged, with or without a producer to inline.
    The user: "We need to stop requiring the inlining, just merge if loop extents align in this case."
-2. **A join needs a map between the loops of two nests.** It comes from a buffer between them (the indices of the store
-   and the load), or from extents alone. One of the two is enough. The core is one function; kernel fusion calls it with
-   the buffer to join along, and the joining of nests with no buffer between them calls it with none.
-3. **With no buffer, loops pair by extent.** A loop pairs with the first free loop of equal extent, in the order of the
-   stored index.
-4. **Maximal fusion, smallest form.** Nests share every loop they may share. Sharing that adds work is still taken; a
+2. **One core, two callers.** The user: "Normalization should do loop fusion. The common loop fusion core can be re-used
+   in normalization and kernel fusion. In case of kernel fusion we just supply the optional buffer along which to fuse."
+   The join is a step of the normal form, so a body written as two nests reaches the same form as two kernels joined.
+   Kernel fusion puts the bodies together and names the buffer between them where there is one.
+3. **A join needs a map between the loops of two nests, and one source of it is enough.** The user: "Our merge
+   algorithm requires two things: loop extents map, producer-consumer edge. This merge just requires one of those
+   conditions." The sources, in this order:
+   - A buffer one nest stores and the other loads. The indices of the store and the load give the map, and the load is
+     replaced by the value.
+   - A buffer both nests read. The indices of the two loads give the map, and nothing is inlined. So `P[i, j]` and
+     `Q[j, i]`, both reading `X[i, j]`, share their loops with one load of `X`.
+   - Extents alone. A loop pairs with the first free loop of equal extent, in the order of the stored index.
+4. **Along a store and a load the value is inlined, whatever the index.** A reader may load the producer at a window or
+   at several cells. The value is then computed at each read, and the loops do not map one to one. That stays as it is.
+5. **Every pair of kernels with no data path between them is a candidate.** Measured in #1610: all 506 stored programs
+   still give 596 kernels. Only pairs that share an input would split 11 programs.
+6. **Maximal fusion, smallest form.** Nests share every loop they may share. Sharing that adds work is still taken; a
    later cut in Tile IR removes the work where evidence says so. No size, cost or count decides a form.
-5. **The body is a set of definitions.** A kernel stores each cell once, and a load of a buffer the kernel stores reads
+7. **The body is a set of definitions.** A kernel stores each cell once, and a load of a buffer the kernel stores reads
    what the kernel stores there. The order of the text says nothing.
 
 ## The forms, decided
@@ -56,8 +67,9 @@ Found by reading main; a session verifies before relying on it.
 - Since #1610 core fusion puts kernels with no data path between them into one region, and leaves their joining to the
   merge.
 
-So the two are not the same code doing one job twice: one inlines, the other pairs loops. The decision is that the
-pairing becomes part of the first, with the inlining optional, and the second is no longer a path of its own.
+So today one piece inlines and the other pairs loops, each with its own reading of a body's nests, of the data between
+them and of what is legal. The decision is one core that takes two nests and an optional buffer, finds the map, and
+merges; the merge of sibling nests as it stands is not kept beside it.
 
 ## Open: what the one path must still answer
 
@@ -123,5 +135,5 @@ that starts to pass fails the run until its mark is taken off. A mark is never a
 - Every kernel whose form changes is re-keyed, and its measurements stop counting until a card measures it again. The
   last PR of `subroutine-form.md` owns that restamp and record.
 - After the coordinate rule, 181 stored kernels fold over more than one loop, which the Tile lift does not read yet.
-- On the parked stack, 134 of 596 stored kernels shared fewer loops than on main. The one path must not lose them:
-  maximal fusion is the rule.
+- On the parked stack, 134 of 596 stored kernels shared fewer loops than on main. That stack paired loops by extent
+  alone and dropped the map a buffer both nests read gives. The one path must not lose them: maximal fusion is the rule.
