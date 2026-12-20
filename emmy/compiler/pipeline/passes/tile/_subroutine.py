@@ -13,6 +13,7 @@ once, from its own body, and a further cut of it is the same rewrite of that bod
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, replace
 from functools import lru_cache
 
@@ -21,7 +22,7 @@ from emmy.compiler.dtype import F32
 from emmy.compiler.dtype import get as get_dtype
 from emmy.compiler.graph import Graph, Node
 from emmy.compiler.ir.elementwise import ElementwiseImpl
-from emmy.compiler.ir.expression import Literal, Var, promoted_dtype
+from emmy.compiler.ir.expression import Expression, Interval, Literal, SimplifyCtx, Var, promoted_dtype
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.assembly import (
     cut_subroutines,
@@ -570,28 +571,49 @@ def region_seams(tile: TileOp, cut: tuple = ()) -> tuple[Seam, ...]:
 
 
 def _ahead_of_a_sweep(body: Body) -> set[Subroutine]:
-    """The subroutines of ``body`` some statement reads under more loops than the call names coordinates: a value
-    computed once ahead of a sweep that does not move it, like a row's statistic. The call itself stands where
-    placement holds it, ahead of the sweep; its reader is what stands inside."""
+    """The subroutines of ``body`` some statement calls more often than its arguments take values: a value computed
+    once ahead of a sweep that does not move it, like a row's statistic. The call itself stands where placement holds
+    it, ahead of the sweep; its reader is what stands inside. A call proved to repeat is one :func:`_repeats` finds."""
     found: set[Subroutine] = set()
     for stmts, bound in ((body, ()), *((target.body, target.axes) for target in definitions(body))):
         called = {call.name: call for call in stmts.iter_of_type(Call)}
 
-        def walk(scope: Body, around: tuple[str, ...], called=called) -> None:
+        def walk(scope: Body, around: dict[str, Dim], called=called) -> None:
             for stmt in scope:
-                inner = (*around, stmt.axis.name) if isinstance(stmt, Loop) else around
+                inner = {**around, stmt.axis.name: stmt.axis.extent} if isinstance(stmt, Loop) else around
                 for nested in stmt.nested():
                     walk(nested, inner)
                 if stmt.nested():
                     continue
                 for name in Body((stmt,)).ssa_uses:
-                    if (call := called.get(name)) is not None:
-                        named = {name for arg in call.args for name in arg.free_vars()}
-                        if len(set(around)) > len(named):
-                            found.add(call.target)
+                    if (call := called.get(name)) is not None and _repeats(call.args, around):
+                        found.add(call.target)
 
-        walk(stmts, tuple(axis.name for axis in bound))
+        walk(stmts, {axis.name: axis.extent for axis in bound})
     return found
+
+
+def _repeats(args: tuple[Expression, ...], loops: dict[str, Dim]) -> bool:
+    """Whether ``args`` take fewer values over ``loops`` than the loops take positions, so a call of them computes
+    one value more than once. The values are bounded from above, never guessed: the loops an argument names take
+    every position, and an argument takes no more values than its integer range holds over static loops. So the
+    proved cases are a loop no argument names, and an argument whose range is smaller than the loops it names: a
+    quotient or a remainder by a number, or any affine sum of them. What is not proved stays where it is: a quotient
+    by a coordinate, two arguments that together take fewer values than each bound allows, an argument through a
+    choice the range cannot narrow. A loop whose extent is known only at run time counts as more than one position
+    where no argument names it, and is compared by name alone where one does."""
+    named = {name for arg in args for name in arg.free_vars()} & set(loops)
+    if any(loops[name].as_static() != 1 for name in set(loops) - named):
+        return True
+    static = {name: extent.as_static() for name, extent in loops.items() if extent.as_static() is not None}
+    if len(static) < len(loops):
+        return False
+    ranges = SimplifyCtx({name: Interval(0, extent - 1) for name, extent in static.items()})
+    values = 1
+    for arg in args:
+        spread = arg.range(ranges)
+        values *= min(math.prod(static[name] for name in arg.free_vars() & named), spread.hi - spread.lo + 1 if spread else math.inf)
+    return values < math.prod(static.values())
 
 
 def _sums_products(target: Subroutine) -> bool:
