@@ -265,10 +265,25 @@ fn joined(l: &Loop) -> Option<Arc<Statement>> {
     let at =
         |operation, by| Expression::binary(operation, Expression::var(&name), Expression::int(by));
     let (divide, remainder) = (Operation::Divide, Operation::Remainder);
-    for (of_a, of_b) in [
-        (at(divide, low), at(remainder, low)),
-        (at(remainder, high), at(divide, high)),
+    // An affine expression of the inner loop's own statements keeps a quotient unless it reads the two as one
+    // coordinate, `k * (low * a + b)` or `k * (a + high * b)`: no test bounds it there. That is read first, as it is
+    // cheap.
+    let entries: Vec<(i64, i64)> = (m.body.stmts().iter())
+        .flat_map(|stmt| stmt.own_expressions())
+        .filter_map(|e| Affine::of(&e, &|_| true))
+        .map(|sum| {
+            [a, b]
+                .map(|name| sum.terms.get(&name).copied().unwrap_or(0))
+                .into()
+        })
+        .collect();
+    for (of_a, of_b, (in_a, in_b)) in [
+        (at(divide, low), at(remainder, low), (low, 1)),
+        (at(remainder, high), at(divide, high), (1, high)),
     ] {
+        if entries.iter().any(|(ka, kb)| ka * in_b != kb * in_a) {
+            continue;
+        }
         let sigma = HashMap::from([(a, of_a), (b, of_b)]);
         let body = m
             .body
