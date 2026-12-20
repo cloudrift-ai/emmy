@@ -18,7 +18,7 @@
 //! sum, and bounds on different sums are not combined. A test that is not affine in the coordinates (a comparison of
 //! a loaded value) is no constraint: [`IntegerPolyhedron::of`] hands it back.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Expression, SimplifyCtx, affine_form};
 use crate::Name;
@@ -62,6 +62,30 @@ impl Affine {
                 .collect(),
             constant: self.constant * factor,
         }
+    }
+
+    /// [`Affine::scaled`], or `None` where a coefficient overflows.
+    fn checked_scaled(&self, factor: i64) -> Option<Affine> {
+        let terms = self
+            .terms
+            .iter()
+            .map(|(name, c)| Some((*name, c.checked_mul(factor)?)));
+        Some(Affine {
+            terms: terms.collect::<Option<_>>()?,
+            constant: self.constant.checked_mul(factor)?,
+        })
+    }
+
+    /// [`Affine::plus`], or `None` where a coefficient overflows.
+    fn checked_plus(&self, other: &Affine) -> Option<Affine> {
+        let mut terms = self.terms.clone();
+        for (name, coefficient) in &other.terms {
+            let held = terms.entry(*name).or_insert(0);
+            *held = held.checked_add(*coefficient)?;
+        }
+        terms.retain(|_, coefficient| *coefficient != 0);
+        let constant = self.constant.checked_add(other.constant)?;
+        Some(Affine { terms, constant })
     }
 
     fn plus(&self, other: &Affine) -> Affine {
@@ -444,6 +468,86 @@ impl IntegerPolyhedron {
             .collect()
     }
 
+    /// Whether an integer point holds every constraint: `Some` where an exact elimination tells, `None` where none
+    /// does. A coordinate goes where each pair of a bound below it and one above has one of them at a coefficient of
+    /// one: an integer then lies between the two exactly where their combination holds. An equality goes through a
+    /// coordinate it holds at a coefficient of one. Any order of exact eliminations tells the same, so the first that
+    /// tells is the answer.
+    pub fn has_point(&self) -> Option<bool> {
+        fn point(constraints: Vec<Constraint>) -> Option<bool> {
+            let mut held = Vec::with_capacity(constraints.len());
+            for constraint in constraints {
+                let constraint = constraint.scaled();
+                let k = constraint.sum.constant;
+                match constraint.sum.terms.is_empty() {
+                    true if constraint.equality && k != 0 || k < 0 => return Some(false),
+                    true => {}
+                    false if constraint.unsolvable() => return Some(false),
+                    false => held.push(constraint),
+                }
+            }
+            if held.is_empty() {
+                return Some(true);
+            }
+            // `c * x + rest` with `c` of one, folded into `other`'s sum: `x` is gone from it.
+            let through = |x: Name, by: &Affine, other: &Affine| -> Option<Affine> {
+                let (c, o) = (by.terms[&x], other.terms.get(&x).copied().unwrap_or(0));
+                let (by, other) = (by.checked_scaled(o)?, other.checked_scaled(c)?);
+                other.checked_plus(&by.checked_scaled(-1)?)
+            };
+            if let Some((at, x)) = (held.iter().enumerate())
+                .filter(|(_, held)| held.equality)
+                .find_map(|(at, held)| {
+                    Some((at, *held.sum.terms.iter().find(|(_, c)| c.abs() == 1)?.0))
+                })
+            {
+                let by = held.remove(at).sum;
+                let by = by.checked_scaled(by.terms[&x])?;
+                let rest = held.into_iter().map(|other| {
+                    let sum = through(x, &by, &other.sum)?;
+                    Some(Constraint { sum, ..other })
+                });
+                return point(rest.collect::<Option<_>>()?);
+            }
+            if held.iter().any(|held| held.equality) {
+                return None;
+            }
+            let names: BTreeSet<Name> = held
+                .iter()
+                .flat_map(|held| held.sum.terms.keys().copied())
+                .collect();
+            for x in names {
+                let of = |held: &Constraint| held.sum.terms.get(&x).copied().unwrap_or(0);
+                let (below, above): (Vec<&Constraint>, Vec<&Constraint>) = held
+                    .iter()
+                    .filter(|held| of(held) != 0)
+                    .partition(|held| of(held) > 0);
+                let exact = below
+                    .iter()
+                    .all(|b| above.iter().all(|a| of(b) == 1 || of(a) == -1));
+                if !exact {
+                    continue;
+                }
+                let mut rest: Vec<Constraint> =
+                    held.iter().filter(|held| of(held) == 0).cloned().collect();
+                for (b, a) in below.iter().flat_map(|b| above.iter().map(move |a| (b, a))) {
+                    rest.push(Constraint {
+                        sum: through(x, &b.sum, &a.sum)?,
+                        equality: false,
+                    });
+                }
+                if let Some(told) = point(rest) {
+                    return Some(told);
+                }
+            }
+            None
+        }
+        match self.empty {
+            true => Some(false),
+            false => point(self.constraints.clone()),
+        }
+    }
+
     /// The range `low <= name < high` the constraints that name `name` beside `over` coordinates alone give it, each
     /// side the last one told, or `None` where none bounds that side. An equality gives both.
     pub fn range_of(
@@ -512,6 +616,27 @@ mod tests {
         assert!(Constraint::of(&parse_expression("i < 3").unwrap(), &axis).is_some());
         assert!(Constraint::of(&parse_expression("i < x").unwrap(), &axis).is_none());
         assert!(Constraint::of(&parse_expression("x < 3").unwrap(), &axis).is_none());
+    }
+
+    #[test]
+    fn a_point_is_proved_or_refuted_by_exact_eliminations() {
+        // Bounds on different sums meet: `k == 0`, `i <= k` and `1 <= i` hold at no point.
+        assert_eq!(held("0 == k && i <= k && 1 <= i").has_point(), Some(false));
+        assert_eq!(held("0 == k && i <= k && 0 <= i").has_point(), Some(true));
+        assert_eq!(
+            held("j < s + 4 && j < 6 && 5 <= j && 0 <= s && s <= 4").has_point(),
+            Some(true)
+        );
+        // A bound goes in at its smallest coefficients: `1 <= 2 * i` is `1 <= i`, and `2 * j <= 1` is `j <= 0`.
+        assert_eq!(
+            held("1 <= 2 * i && i <= j && 2 * j <= 1").has_point(),
+            Some(false)
+        );
+        // Each pair of bounds on `i` and on `j` is at a coefficient past one: no exact elimination tells.
+        assert_eq!(
+            held("1 <= 2 * i + 3 * j && 2 * i + 3 * j <= 1 && 0 <= 3 * i - 2 * j").has_point(),
+            None
+        );
     }
 
     #[test]

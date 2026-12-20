@@ -29,7 +29,7 @@ use super::{coordinates, inner_ctx, until_final, with_bodies};
 use crate::body::Body;
 use crate::elementwise::Operation;
 use crate::expr::{
-    Constraint, Expr, ExprClass, Expression, IntegerPolyhedron, LitType, Num, SimplifyCtx,
+    Affine, Constraint, Expr, ExprClass, Expression, IntegerPolyhedron, LitType, Num, SimplifyCtx,
 };
 use crate::field::Exprs;
 use crate::statement::*;
@@ -490,16 +490,7 @@ fn scope(
             let inner = inner_ctx(ctx, &stmt);
             let folded = of_folds(&demand, &stmt)?;
             // A loop that runs as far as a coordinate around it has come says so to its body.
-            let below = match &*stmt {
-                Statement::Loop(l) if l.step.is_none() && l.range.is_some() => {
-                    let at = Expression::var(&l.axis.name);
-                    let range = l.walk();
-                    let from = Expression::binary(Operation::LessEqual, range.start, at.clone());
-                    let to = Expression::binary(Operation::Less, at, range.end);
-                    outer.with(&from, &inner).with(&to, &inner)
-                }
-                _ => outer.clone(),
-            };
+            let below = walking(&stmt, outer, &inner);
             let bodies: Result<Vec<Body>> = nested
                 .iter()
                 .map(|child| scope(child, &below, &folded, &inner, extents))
@@ -509,6 +500,72 @@ fn scope(
         out.push(stmt);
     }
     Ok(body.rebuilt(out))
+}
+
+/// `outer` inside `stmt`, where a loop that walks a range says so of its axis.
+fn walking(stmt: &Statement, outer: &Facts, inner: &SimplifyCtx) -> Facts {
+    match stmt {
+        Statement::Loop(l) if l.step.is_none() && l.range.is_some() => {
+            let at = Expression::var(&l.axis.name);
+            let range = l.walk();
+            let from = Expression::binary(Operation::LessEqual, range.start, at.clone());
+            let to = Expression::binary(Operation::Less, at, range.end);
+            outer.with(&from, inner).with(&to, inner)
+        }
+        _ => outer.clone(),
+    }
+}
+
+/// The places `stmt` reads memory at, with the shape of what it reads where that is known: a load's index, the
+/// arguments of a read of a recurrence or a subroutine.
+fn places<'a>(stmt: &'a Statement, extents: &Extents) -> Option<(&'a Exprs, Cells)> {
+    match stmt {
+        Statement::Load(load) => Some((&load.index, Cells::new())),
+        Statement::Recur(recur) => Some((&recur.args, extents.cells.clone())),
+        Statement::Call(call) => {
+            let shape = call.target.axes.iter().map(|axis| axis.extent.as_static());
+            Some((
+                &call.args,
+                shape.filter(|_| call.target.is_recurrence()).collect(),
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// Whether every place `body` reads memory at, at each point of `ctx`, lies between two places it reads at points of
+/// `given` where `runs` holds, or inside the shape of what it reads: `ctx` and `given` are the scope the body stands in
+/// read two ways. A place that reads none of the coordinates `moved` is read at the same points both ways.
+fn read_between(
+    body: &Body,
+    moved: &[Name],
+    ctx: &SimplifyCtx,
+    given: &SimplifyCtx,
+    runs: &Facts,
+    extents: &Extents,
+) -> bool {
+    body.stmts().iter().all(|stmt| {
+        let Some((at, cells)) = places(stmt, extents) else {
+            let (inner, below) = (inner_ctx(ctx, stmt), inner_ctx(given, stmt));
+            let (runs, moved) = (
+                walking(stmt, runs, &below),
+                [moved, &stmt.binds_axes()].concat(),
+            );
+            let nested = stmt.nested();
+            return (nested.iter())
+                .all(|child| read_between(child, &moved, &inner, &below, &runs, extents));
+        };
+        at.iter().enumerate().all(|(position, place)| {
+            let Some(reach) = place.range(ctx) else {
+                return false;
+            };
+            let known = cells.get(position).copied().flatten();
+            !place.free_vars().iter().any(|name| moved.contains(name))
+                || known.is_some_and(|extent| 0 <= reach.lo && reach.hi < i128::from(extent))
+                || taken_at(place, reach.lo, false, runs, given)
+                    && taken_at(place, reach.hi, true, runs, given)
+        })
+    })
 }
 
 /// Whether `body` reads memory: a load, or a read of a subroutine's storing kernel.
@@ -521,30 +578,127 @@ fn reads_memory(body: &Body) -> bool {
     })
 }
 
-/// Whether `index` takes a value at `end` or past it (below it where not `past`) somewhere `runs` holds: each branch of
-/// a choice under its own test. The ranges of the loops alone lose what ties a coordinate to another (`k` from `i`
-/// on): where `k == 0` there, `i` is 0 too.
+/// The cases `test` holds in (fails in, where not `holds`) at points of `ctx`, each the constraints a point of it
+/// holds, or `None` where a part of the test is no constraint on coordinates. A choice inside the test is read branch
+/// by branch, each under its own test.
+fn cases(test: &Expression, holds: bool, ctx: &SimplifyCtx) -> Option<Vec<Vec<Constraint>>> {
+    let product = |left: Vec<Vec<Constraint>>, right: Vec<Vec<Constraint>>| {
+        let joined = left
+            .iter()
+            .flat_map(|one| right.iter().map(move |other| [&one[..], other].concat()));
+        joined.collect::<Vec<_>>()
+    };
+    let test = test.simplify(ctx).ok()?;
+    if test.as_literal().is_some() {
+        return Some(match test.is_truthy() == holds {
+            true => vec![Vec::new()],
+            false => Vec::new(),
+        });
+    }
+    fn choice(e: &Expression) -> Option<Expression> {
+        match &**e {
+            Expr::Ternary(..) => Some(e.clone()),
+            _ => e.children().iter().find_map(choice),
+        }
+    }
+    fn branch(e: &Expression, choice: &Expression, taken: &Expression) -> Expression {
+        match e == choice {
+            true => taken.clone(),
+            false => e.map_children(&mut |child| branch(child, choice, taken)),
+        }
+    }
+    if let Some(found) = choice(&test) {
+        let Expr::Ternary(when, taken, other) = &*found else {
+            unreachable!("a choice is a ternary")
+        };
+        let mut out = product(
+            cases(when, true, ctx)?,
+            cases(&branch(&test, &found, taken), holds, ctx)?,
+        );
+        out.extend(product(
+            cases(when, false, ctx)?,
+            cases(&branch(&test, &found, other), holds, ctx)?,
+        ));
+        return Some(out);
+    }
+    match (test.operation(), holds) {
+        (Some((Operation::LogicalAnd, [left, right])), true)
+        | (Some((Operation::LogicalOr, [left, right])), false) => {
+            Some(product(cases(left, holds, ctx)?, cases(right, holds, ctx)?))
+        }
+        (Some((Operation::LogicalAnd | Operation::LogicalOr, [left, right])), _) => {
+            Some([cases(left, holds, ctx)?, cases(right, holds, ctx)?].concat())
+        }
+        (Some((Operation::NotEqual, [left, right])), _) => cases(
+            &Expression::binary(Operation::Equal, left.clone(), right.clone()),
+            !holds,
+            ctx,
+        ),
+        _ => {
+            let constraint = Constraint::of(&test, &coordinates(ctx))?;
+            Some(match holds {
+                true => vec![vec![constraint]],
+                false => constraint
+                    .failures()
+                    .into_iter()
+                    .map(|side| vec![side])
+                    .collect(),
+            })
+        }
+    }
+}
+
+/// Whether `index` takes a value at `end` or past it (at most `end` where not `past`) at a point where `runs` holds,
+/// proved by such a point: a case of every test that holds there, each coordinate in the range `ctx` gives it, holds an
+/// integer point. The ranges of the loops alone lose what ties a coordinate to another (`k` from `i` on): where
+/// `k == 0` there, `i` is 0 too. A coordinate of a symbolic size proves nothing, since no run is known to reach its end.
 fn taken_at(index: &Expression, end: i128, past: bool, runs: &Facts, ctx: &SimplifyCtx) -> bool {
     let Ok(end) = i64::try_from(end) else {
-        return true;
+        return false;
     };
-    let reached = |value: &Expression, facts: &Facts| {
-        let (low, high) = match past {
-            true => (Expression::int(end), value.clone()),
-            false => (value.clone(), Expression::int(end)),
+    let (low, high) = match past {
+        true => (Expression::int(end), index.clone()),
+        false => (index.clone(), Expression::int(end)),
+    };
+    let reach = Expression::binary(Operation::LessEqual, low, high);
+    let mut all = vec![runs.held.constraints().to_vec()];
+    for fact in runs.rest.iter().chain([&reach]) {
+        let Some(split) = cases(fact, true, ctx) else {
+            return false;
         };
-        let reach = Expression::binary(Operation::LessEqual, low, high);
-        match Constraint::of(&reach, &coordinates(ctx)) {
-            Some(reach) => !facts.held.refutes(&reach),
-            None => !reach.simplify(ctx).is_ok_and(|told| told.is_falsy()),
-        }
-    };
-    match &**index {
-        Expr::Ternary(test, taken, other) => {
-            reached(taken, &runs.with(test, ctx)) || reached(other, &runs.without(test, ctx))
-        }
-        _ => reached(index, runs),
+        let joined = all
+            .iter()
+            .flat_map(|one| split.iter().map(move |other| [&one[..], other].concat()));
+        all = joined.collect();
     }
+    all.into_iter().any(|case| {
+        let mut held = IntegerPolyhedron::universe();
+        let names: HashSet<Name> = case
+            .iter()
+            .flat_map(|c| c.sum.terms.keys().copied())
+            .collect();
+        for name in names {
+            let Some(range) = ctx.ranges.get(&name).filter(|_| ctx.takes_its_range(&name)) else {
+                return false;
+            };
+            let (Ok(lo), Ok(hi)) = (i64::try_from(range.lo), i64::try_from(range.hi)) else {
+                return false;
+            };
+            for (coefficient, constant) in [(1, -lo), (-1, hi)] {
+                let sum = Affine {
+                    terms: [(name, coefficient)].into_iter().collect(),
+                    constant,
+                };
+                held.constrain(Constraint {
+                    sum,
+                    equality: false,
+                });
+            }
+        }
+        case.into_iter()
+            .for_each(|constraint| held.constrain(constraint));
+        held.has_point() == Some(true)
+    })
 }
 
 /// `stmt` with its own expressions read under `facts`, and under `runs`, what holds wherever it runs: a pure value whatever they give; an index — a load's, or the
@@ -561,29 +715,32 @@ fn under(
     ctx: &SimplifyCtx,
     extents: &Extents,
 ) -> Result<Arc<Statement>> {
-    let (held_index, cells): (&Exprs, Cells) = match &**stmt {
-        Statement::Load(load) => (&load.index, Cells::new()),
-        Statement::Recur(recur) => (&recur.args, extents.cells.clone()),
-        Statement::Call(call) if call.target.is_recurrence() => (
-            &call.args,
-            call.target
-                .axes
-                .iter()
-                .map(|axis| axis.extent.as_static())
-                .collect(),
-        ),
-        _ => {
+    let read = places(stmt, extents).filter(|_| read_where_demanded(stmt));
+    let (held_index, cells): (&Exprs, Cells) = match read {
+        Some(read) => read,
+        None => {
             let seen = Statement::try_map_classed_expressions(stmt, &mut |class, expression| {
                 tested(expression, facts, walked, ctx, class, &extents.places)
             })?;
             // A walk takes no trip the given one does not where the loop reads memory: a read there may be past every
-            // cell the source reads. So its bounds move only where the given walk is proved to take a trip.
+            // cell the source reads. So its bounds move only where the given walk is proved to take a trip, and where
+            // every read of memory the new walk makes lies between two the given walk makes.
             let inside = match (&*seen, &**stmt) {
                 (Statement::Loop(l), Statement::Loop(given)) if l.range.is_some() => {
                     let (walk, extent) = (l.walk().interval(ctx), l.axis.extent.as_static());
+                    let (inner, below) = (inner_ctx(ctx, &seen), inner_ctx(ctx, stmt));
+                    let moved = [l.axis.name];
                     walk.lo >= 0
                         && extent.is_some_and(|extent| walk.hi < i128::from(extent))
                         && (takes_a_trip(given, ctx) || !reads_memory(&given.body))
+                        && read_between(
+                            &l.body,
+                            &moved,
+                            &inner,
+                            &below,
+                            &walking(stmt, runs, &below),
+                            extents,
+                        )
                 }
                 _ => true,
             };
@@ -603,11 +760,9 @@ fn under(
                 return false;
             };
             let known = cells.get(position).copied().flatten();
-            let spans = |lo: i128, hi: i128| lo <= reach.lo && reach.hi <= hi;
             let clamps = |test: &Expression| test.free_vars().iter().any(|v| walked.contains(v));
-            known.is_some_and(|extent| spans(0, i128::from(extent) - 1))
+            known.is_some_and(|extent| 0 <= reach.lo && reach.hi < i128::from(extent))
                 || matches!(&**held, Expr::Ternary(test, ..) if clamps(test))
-                    && (held.exact_range(ctx)).is_some_and(|taken| spans(taken.lo, taken.hi))
                     && taken_at(held, reach.lo, false, runs, ctx)
                     && taken_at(held, reach.hi, true, runs, ctx)
         };
@@ -680,15 +835,16 @@ for s in 0..5:
         assert!(seen.contains("doubled when j < s + 2"), "{seen}");
     }
 
-    /// Past the branch the sum is nobody's, but its trips still read the buffer.
+    /// Past the branch the sum is nobody's, but its trips still read the buffer: the range moves only where the walk
+    /// stays inside its axis, and every load it makes is between two the given walk makes.
     #[test]
     fn the_range_of_a_fold_keeps_the_guard_that_keeps_it_inside_its_axis() {
-        let kernel = |extent: usize| {
-            format!(
+        let kernel = |extent: usize, index: &str| {
+            seen(&format!(
                 "
 for i in 0..8:
   for k in 0..2 * (i < 2 ? i : 0) + 2 of {extent}:
-    x = load X[i, k]
+    x = load X[{index}]
     c <- add(c, x) over k
   y = load Y[i]
   v = select:
@@ -696,10 +852,14 @@ for i in 0..8:
     y when true
   O[i] = v
 "
-            )
+            ))
         };
-        let (short, long) = (seen(&kernel(4)), seen(&kernel(16)));
+        let short = kernel(4, "i, k");
         assert!(short.contains("i < 2 ? i : 0"), "{short}");
+        // The given walk reads `X[i, 3]` at the last: the new one would read up to `X[7, 15]`.
+        let past = kernel(16, "i, k");
+        assert!(past.contains("i < 2 ? i : 0"), "{past}");
+        let long = kernel(16, "i");
         assert!(!long.contains("i < 2 ? i : 0"), "{long}");
     }
 
@@ -711,7 +871,7 @@ for i in 0..8:
                 "
 for i in 0..8:
   for k in 0..2 * (i < 2 ? i : 0) + 2 of 16:
-    x = load X[i, k]
+    x = load X[i]
     c <- add(c, x) over k
     d <- maximum(d, x) over k
   y = load Y[i]
