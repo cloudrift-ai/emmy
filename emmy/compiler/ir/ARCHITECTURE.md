@@ -899,9 +899,12 @@ buffers, and they gain no recurrence by it.
   to a cell is the operations it is (`x * x * x`).
 - **A recurrence inside a step** rolls first, and the chain whose steps hold it waits for it. It is then closed over
   the outer step: the step is a cell of it, after its own, and its seed the value the outer step starts it from.
-- **Cells of one value** are no cells of a recurrence, whoever wrote it: a state over a size-one dimension is stored
-  at `0` there, and a recurrence the lowering wrote over such a dimension loses the parameter, its argument in every
-  read and the cell of its seed (`drop_single_cells`).
+- **A recurrence's cells are a coordinate** (`cells_as_coordinates`), as a nest of loops is: cut into the cells of
+  its digits where the step or the seed reads it alone, by a quotient or a remainder, and one cell where they read the
+  cells only together. The step is read through its calls, and again over the digits the cut gives, since it reads
+  itself at them, until it needs no more. Every call, every read a step back and the seed take the new cells. A cell
+  of one value tells no cell from another and goes: a recurrence the lowering wrote over a size-one dimension and one
+  the roll formed without it are one.
 - **The cells stand in the order of their content** (`order_cells`), as the parameters of a made subroutine do.
   Whoever writes a recurrence writes its cells in the order of its buffer's dimensions, which is the model's, so one
   recurrence written with its cells in two orders was two kernels. A cell's role is the number of the step's value
@@ -1131,6 +1134,15 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   it reads. The storing kernel of a recurrence is in normal form as it is, and no pass reorders it afterwards.
   A cross-CTA partition coordinate occupies the workspace's leading index, so the same rule keeps it outside the axes
   it partitions without a naming convention.
+- `split_coordinates` — a loop is a coordinate, and so is a nest of free loops over whole ranges, each holding values
+  and one next loop, every fold over one of them folding over all. The coordinate is cut into the loops of its digits
+  where a read needs it, a loop read alone or a quotient or a remainder by a literal of a sum of the coordinate's
+  digits, and nowhere else: loops read only together are one loop, and `for a in 0..2: for b in 0..3: T[3 * a + b]`
+  is `for h in 0..6: T[h]`. The divisors are taken in one order, those of a store's index first and each smaller first;
+  one that does not nest with those taken cuts nothing: its read keeps a quotient of the digits. The digits stand highest outermost, and a fold over
+  several of them is seeded by the outermost. The nest is read as one coordinate by folding each sum of its loops that
+  spells a run of digits into one number of the coordinate, with nothing simplified, so a body of any size is read at
+  once; it takes its new loops, and its simplification, only where the cut is not the nest it was.
 
 - `simplify_body` and `inline_literals` — an operation whose operands are all literals folds to the value it computes
   at the type it computes at (a sum of integers wraps at 64 bits, a true division reads its operands at f32), the
