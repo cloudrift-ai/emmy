@@ -68,6 +68,7 @@ _NATIVE_F16_OPS: frozenset[str] = frozenset(
         "copy",
         "reciprocal",
         "relu",
+        "where",
     }
 )
 

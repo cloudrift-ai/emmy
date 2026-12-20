@@ -337,7 +337,7 @@ impl Lowerer {
                 }
                 self.cast(inner, to, ctx)
             }
-            Expr::Ternary(cond, if_true, if_false) => {
+            _ if let Some((cond, [if_true, if_false])) = expression.choice() => {
                 // An index wrapped from below zero whose value is never below zero is that value.
                 if let Some((Operation::Less, [value, zero])) = cond.operation()
                     && zero.int_literal() == Some(0)
