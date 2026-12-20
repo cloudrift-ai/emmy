@@ -10,8 +10,9 @@
 //!   ([`rejoined`]).
 //! - *One coordinate.* Two coordinates correspond where the nests touch one buffer at one position by them, by the
 //!   same expression: first where one nest stores what the other loads, then where both load or both store. The
-//!   coordinates left go by their extent: each nest in turn gives each the first free coordinate of the nest joined so
-//!   far ([`by_extent`]). No two coordinates of one nest are one, nor two of different extents.
+//!   coordinates left are one by their extent where nothing else could meet them: every coordinate that could be one
+//!   with one of them can be one with all ([`by_extent`]). Where two that could meet one cannot be one, nothing says
+//!   which meets it, and all stay apart. No two coordinates of one nest are one, nor two of different extents.
 //! - *What is legal* is asked of every correspondence first ([`Shared::refuse`]): a buffer one nest stores and another
 //!   touches is touched at the merged coordinate at every access, beside one value of every other name the two indices
 //!   read. The steps of a state run in order, so there a load of an earlier step is legal too.
@@ -1081,39 +1082,45 @@ impl Shared {
 
     /// The two coordinates made one, with all that are one with either, where nothing speaks against it.
     fn join(&mut self, read: &[Read], a: Coordinate, b: Coordinate) {
-        let (one, other) = (self.class[&a], self.class[&b]);
-        if one == other || !self.joins(read, one, other) {
-            return;
-        }
-        let moved = self.members.remove(&other).unwrap_or_default();
-        for held in &moved {
-            self.class.insert(*held, one);
-        }
-        self.members.entry(one).or_default().extend(moved);
-        if let Some(count) = self.content.remove(&other) {
-            let held = self.content.entry(one).or_default();
-            *held = count.max(*held);
+        let classes = [self.class[&a], self.class[&b]];
+        if classes[0] != classes[1] && self.joins(read, &classes) {
+            self.unite(&classes);
         }
     }
 
-    /// Whether two classes may be one: of one extent, with no two coordinates of one nest, none refused, and the loops
-    /// in an order then.
-    fn joins(&self, read: &[Read], from: usize, to: usize) -> bool {
-        let (one, other) = (&self.members[&from], &self.members[&to]);
-        self.extent(read, one) == self.extent(read, other)
-            && one.iter().all(|a| {
-                other
-                    .iter()
-                    .all(|b| a.nest != b.nest && !self.refused.contains(&(*a, *b)))
-            })
-            && self.have_order(read, &|at| match self.class[&at] {
-                class if class == to => from,
-                class => class,
-            })
+    /// The `classes` made one.
+    fn unite(&mut self, classes: &[usize]) {
+        let one = classes[0];
+        for other in &classes[1..] {
+            let moved = self.members.remove(other).unwrap_or_default();
+            for held in &moved {
+                self.class.insert(*held, one);
+            }
+            self.members.entry(one).or_default().extend(moved);
+            if let Some(count) = self.content.remove(other) {
+                let held = self.content.entry(one).or_default();
+                *held = count.max(*held);
+            }
+        }
     }
 
-    fn extent<'a>(&self, read: &'a [Read], held: &BTreeSet<Coordinate>) -> Option<&'a Dim> {
-        held.first().and_then(|at| read[at.nest].extent(*at))
+    /// Whether `classes` may be one: of one extent, with no two coordinates of one nest, none refused, and the loops in
+    /// an order then.
+    fn joins(&self, read: &[Read], classes: &[usize]) -> bool {
+        let held = |class: &usize| {
+            let class = *class;
+            self.members[&class].iter().map(move |at| (class, *at))
+        };
+        let all: Vec<(usize, Coordinate)> = classes.iter().flat_map(held).collect();
+        let extent = |at: &Coordinate| read[at.nest].extent(*at);
+        all.iter().all(|(one, a)| {
+            extent(a) == extent(&all[0].1)
+                && (all.iter().filter(|(other, _)| other != one))
+                    .all(|(_, b)| a.nest != b.nest && !self.refused.contains(&(*a, *b)))
+        }) && self.have_order(read, &|at| match self.class[&at] {
+            class if classes.contains(&class) => classes[0],
+            class => class,
+        })
     }
 
     /// The loops that stand outside another, the coordinates the loops `class` says.
@@ -1246,33 +1253,28 @@ fn touched_alike(read: &[Read]) -> BTreeSet<(Coordinate, Coordinate)> {
     out
 }
 
-/// Each nest in turn gives each coordinate no nest before it has the first free coordinate of equal extent of the nest
-/// joined so far, in the order that nest's loops stand in.
+/// Classes of one extent are one where nothing else could meet them: every class that could be one with one of them can
+/// be one with all of them. Where two that could meet one class cannot be one, nothing says which meets it, and each
+/// stays apart.
 fn by_extent(read: &[Read], shared: &mut Shared) {
-    let mut joined: Vec<usize> = Vec::new();
-    for nest in read {
-        for held in &nest.coordinates {
-            let class = shared.class[&held.at];
-            if joined.contains(&class) {
-                continue;
-            }
-            let mut free = joined.clone();
-            free.retain(|other| shared.joins(read, *other, class));
-            if free.len() > 1 {
-                let order = shared.order(read).unwrap_or_default();
-                free.sort_by_key(|other| order.iter().position(|held| held == other));
-            }
-            if let Some(free) = free.first()
-                && let Some(first) = shared.members[free].first().copied()
-            {
-                shared.join(read, first, held.at);
-            }
+    let classes: Vec<usize> = shared.members.keys().copied().collect();
+    for class in classes {
+        if !shared.members.contains_key(&class) {
+            continue;
         }
-        for held in &nest.coordinates {
-            let class = shared.class[&held.at];
-            if !joined.contains(&class) {
-                joined.push(class);
-            }
+        let mut met = vec![class];
+        let mut at = 0;
+        while let Some(here) = met.get(at).copied() {
+            at += 1;
+            let could = shared
+                .members
+                .keys()
+                .filter(|other| !met.contains(other) && shared.joins(read, &[here, **other]));
+            let could: Vec<usize> = could.copied().collect();
+            met.extend(could);
+        }
+        if met.len() > 1 && shared.joins(read, &met) {
+            shared.unite(&met);
         }
     }
 }
@@ -2188,7 +2190,8 @@ for a2 in 0..4:
     }
 
     /// The second state sums the first over its cells, so the two share their steps alone: those stand outside the
-    /// cells, however many nests have them.
+    /// cells, however many nests have them. The loop of `p` could meet the cells of either state or the loop of `out`,
+    /// which are not one, so it meets none.
     #[test]
     fn two_states_that_read_each_other_run_their_shared_steps_outermost() {
         let kernel = "for t in 0..5:
@@ -2229,9 +2232,10 @@ for d in 0..8:
     r[a0, a2] = v2
 for a4 in 0..8:
   in5 = load r[4, a4]
-  in6 = load x[a4]
   out[a4] = in5
-  p[a4] = in6";
+for a5 in 0..8:
+  in6 = load x[a5]
+  p[a5] = in6";
         assert_eq!(merged(kernel), shared);
         assert_eq!(merged(shared), shared);
     }
@@ -2352,6 +2356,84 @@ for c in 0..8:
         for order in [[0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
             assert_eq!(merged(&order.map(|at| nests[at]).join("\n")), first);
         }
+    }
+
+    /// `kernels`, spellings of one kernel, all have the form `shared`, and it is final.
+    fn one_final_form(kernels: &[String], shared: &str) {
+        for kernel in kernels {
+            assert_eq!(merged(kernel), shared, "{kernel}");
+        }
+        crate::memo::clear_all();
+        assert_eq!(merged(shared), shared);
+    }
+
+    /// Two nests that touch no buffer in common, each with one loop of 8: one is renamed to the other and both bodies
+    /// stand in it, whether the kernel is written with two loops or with one.
+    #[test]
+    fn nests_apart_of_one_extent_share_their_loop() {
+        let exp = "  x = load X[i]\n  e = exp(x)\n  P[i] = e\n";
+        let twice = "  y = load Y[j]\n  d = 2 * y\n  Q[j] = d\n";
+        let one = format!("for i in 0..8:\n{exp}{}", twice.replace('j', "i"));
+        let (first, second) = (
+            format!("for i in 0..8:\n{exp}"),
+            format!("for j in 0..8:\n{twice}"),
+        );
+        let shared = "for a0 in 0..8:
+  in0 = load X[a0]
+  v0 = exp(in0)
+  in1 = load Y[a0]
+  v1 = 2 * in1
+  P[a0] = v0
+  Q[a0] = v1";
+        one_final_form(&[one, first.clone() + &second, second + &first], shared);
+    }
+
+    /// Two nests apart, each over a loop of 4 and one of 8: each loop meets the other nest's of its extent, whichever
+    /// order each stores its buffer in, whichever nest the kernel writes first, and in one loop nest or two.
+    #[test]
+    fn nests_apart_of_two_extents_share_both_loops_in_either_order() {
+        let index = |swapped: bool| if swapped { "[b, a]" } else { "[a, b]" };
+        let stmts = |buffer: &str, swapped: bool| {
+            let index = index(swapped);
+            format!("    v{buffer} = load {buffer}{index}\n    O{buffer}{index} = v{buffer}\n")
+        };
+        let nest = |buffer: &str, swapped: bool| {
+            format!(
+                "for a in 0..4:\n  for b in 0..8:\n{}",
+                stmts(buffer, swapped)
+            )
+        };
+        for (one, other) in [(false, false), (false, true), (true, false), (true, true)] {
+            let kernels = [
+                format!(
+                    "for a in 0..4:\n  for b in 0..8:\n{}{}",
+                    stmts("X", one),
+                    stmts("Y", other)
+                ),
+                nest("X", one) + &nest("Y", other),
+                nest("Y", other) + &nest("X", one),
+            ];
+            let shared = merged(&kernels[1]);
+            assert!(!shared.contains("\nfor "), "{shared}");
+            assert_eq!(shared.matches("for ").count(), 2, "{shared}");
+            one_final_form(&kernels, &shared);
+        }
+    }
+
+    /// Where a nest has two loops of the extent of the other's, nothing says which the other's meets: the nests keep
+    /// their loops apart.
+    #[test]
+    fn a_second_loop_of_the_extent_leaves_the_nests_apart() {
+        let kernel = "for a in 0..8:
+  for b in 0..8:
+    v = load X[a, b]
+    O[a, b] = v
+for c in 0..8:
+  w = load Y[c]
+  P[c] = w";
+        let shared = merged(kernel);
+        assert_eq!(shared.matches("\nfor ").count(), 1, "{shared}");
+        one_final_form(&[kernel.to_string()], &shared);
     }
 
     /// A coordinate stands for the same one whatever order an index is written in, at any depth: the order of the loops
