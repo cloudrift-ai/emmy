@@ -338,14 +338,14 @@ memory as prefill does: a batched decode program (`batch<rows>`), or in a pack w
 (`verify<requests>`), which a generator with its drafter off does not load. `batch` takes several request records and
 runs one step of them at the narrowest width that holds them, one row a request: each row's position, the token it
 embeds and, in a pack with a tower, its M-RoPE position, and with routed experts the count of the step's requests. A
-step of one request is the request's own decode or verify step. A batched program's tables hold one entry a row: a cache buffer is one page a row, the row's
-request's region, and a state buffer and its next value are the row's request's current block and the one after it.
-The rows past the step's requests point at a padding region of one position and one block, taken at load before any
-request and counted in the default allocation, which nothing reads back. The window is the widest row's; each row's
-program clamps its reads to its own position (native `ARCHITECTURE.md`, "Batched steps"). A batched program whose
-experts stage shares the staging memory with the chunks that stage, since they run one at a time. Each row then
-advances as a decode step does: a row inside its prompt generates nothing, and at positive temperature its row of logits
-is sampled on the host.
+step of one request is the request's own decode or verify step. A batched program's tables hold one entry a row: a cache
+buffer is one page a row, the row's request's region, and a state buffer and its next value are the row's request's
+current block and the one after it. The rows past the step's requests point at a padding region of one position and one
+block, taken at load before any request and counted in the default allocation, which nothing reads back. The window is
+the widest row's; each row's program clamps its reads to its own position (native `ARCHITECTURE.md`, "Batched steps"). A
+batched program whose experts stage shares the staging memory with the chunks that stage, since they run one at a time.
+Each row then advances as a decode step does: a row inside its prompt generates nothing, and at positive temperature its
+row of logits is sampled on the host.
 
 A batched verify step gives each request `drafts + 1` rows from its position and returns each request's tokens. A
 request at temperature zero from its prompt's last token on drafts: its rows are the token it continues from and its
