@@ -1297,6 +1297,15 @@ pub(crate) mod testing {
         super::normalize_body(&written).unwrap_or_else(|err| panic!("{err}\n{given}"))
     }
 
+    /// `kernel` with its two parts, each between two `{part}` lines, in the order written and in the other order.
+    pub(crate) fn both_orders(kernel: &str) -> [String; 2] {
+        let parts: Vec<&str> = kernel.split("{part}\n").collect();
+        let [head, first, second, tail] = parts[..] else {
+            panic!("three marks: {kernel}");
+        };
+        [[first, second], [second, first]].map(|[one, other]| format!("{head}{one}{other}{tail}"))
+    }
+
     pub(crate) fn stmt_text(stmt: &Arc<Statement>) -> String {
         statement_text(stmt).unwrap()
     }
