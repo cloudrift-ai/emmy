@@ -619,6 +619,23 @@ def test_a_grouped_chunk_stages_the_experts_decode_holds_in_slots(monkeypatch):
     assert traced["experts8-native"].hints.get("cuda.paged_buffers") == (("w_gate_up", 0, 1, 2), ("w_down", 0, 1, 2))
 
 
+def test_a_drafted_export_batches_the_verify_steps_its_trunk_widths_hold(tmp_path):
+    """A pack that drafts two tokens batches verify steps of three rows a request: at a 32-row trunk, 8 requests' 24
+    rows and not 16's 48; at the default 16-row trunk none, and it serves each request's verify step on its own, as
+    a pack with no batched steps does, rather than refusing the export."""
+    import torch
+
+    from emmy.serving.native.prepare import load_drafter, trace_programs
+
+    model = qwen3_5_model(layer_types=["full_attention"] * 2).to(torch.bfloat16)
+    model.save_pretrained(tmp_path / "mtp")
+    add_mtp_head(tmp_path / "mtp")
+    drafter, _ = load_drafter(str(tmp_path / "mtp"), None, model, 2)
+    for decode_width, widths in ((32, {8}), (16, set())):
+        traced = trace_programs(model, prefill_size=1, decode_width=decode_width, drafter=drafter, batch_widths=(8, 16))
+        assert {int(n.removeprefix("accept").split("-")[0]) // 3 for n in traced if n.startswith("accept") and "-verify" in n} == widths
+
+
 def test_a_drafted_export_slots_every_pick_of_its_verify_step(tmp_path, monkeypatch):
     """The slots hold every page one decode launch lists, so no verify step reads an expert in place over the link: one
     row's two picks without a drafter, the three verify rows' six with one, from the same budget of seven. The

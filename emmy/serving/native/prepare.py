@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 from dataclasses import dataclass, replace
 from functools import lru_cache, partial
@@ -16,6 +17,8 @@ from emmy.compiler.dim import DEFAULT_SEQ_HINT, Dim
 from emmy.compiler.dtype import F32, I64, get
 from emmy.serving.release import DTYPES, KV_CACHE_DTYPES, native_prefill_widths
 from emmy.serving.twins import LayoutScope, plan_layouts
+
+logger = logging.getLogger(__name__)
 
 #: The longest context native serves: the window of the checkpoints it has served.
 MAX_CONTEXT = 262144
@@ -1538,7 +1541,7 @@ def export_model(
                 # The tokens the verify step drafts; none without one.
                 "drafts": 0 if drafter is None else drafter.drafts,
                 # The batched steps' widths, narrowest first; a step runs at the narrowest that holds its requests.
-                "batch_sizes": sorted(set(batch_widths)),
+                "batch_sizes": sorted(n for n in set(batch_widths) if {f"batch{n}", f"verify{n}"} & programs.keys()),
                 **({"vision": contract} if contract else {}),
             }
         },
@@ -1758,6 +1761,11 @@ def _steps(
     for n in sorted(set(batch_widths)):
         rows = n if drafter is None else n * (drafter.drafts + 1)
         width = next((w for w in trunk if w >= rows), None)
+        if width is None and drafter is not None:
+            # A pack that drafts and runs its trunk narrower than a verify step's rows serves its requests' verify steps
+            # one after another, as one without batched steps does.
+            logger.warning("no width the pack runs its trunk at (%s) holds a batched verify step of %d rows", trunk, rows)
+            continue
         if width is None:
             raise ValueError(f"no width the pack runs its trunk at ({trunk}) holds a batched step of {rows} rows")
         programs[f"batch{n}" if drafter is None else f"verify{n}"] = program("batch" if drafter is None else "verify", rows, width, n)
