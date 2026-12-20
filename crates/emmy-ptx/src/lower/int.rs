@@ -426,6 +426,16 @@ impl Lowerer {
                     }
                 }
             }
+            // A square is the product of the value with itself, wrapping as any product does.
+            (O::Square, [x]) => self.wrapping(expression, O::Multiply, x, x, ctx),
+            (O::BitwiseNot, [x]) => {
+                let a = self.int(x, ctx)?;
+                if let Some(value) = a.op.int() {
+                    return Ok(Val::int(!value));
+                }
+                let operand = self.register(&a).into();
+                Ok(self.int_value(Opcode::Not, bits(a.ty), a.ty, vec![operand], 1))
+            }
             (O::BitwiseCount, [x]) => {
                 let a = self.int(x, ctx)?;
                 let operand = self.register(&a).into();

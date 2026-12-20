@@ -16,13 +16,14 @@ skipped, so a program points a store past the end to drop it.
 Nothing copies the destination first, so its other readers run before the scatter — the graph's
 topological order puts a node stored over a buffer after that buffer's readers. A reader that also
 needs the scatter's result, or a destination the program returns, wants both the old and the new
-cells: such a destination gets its own copy here, and the copy is what gets written.
+cells, and a constant is uploaded once and read back unchanged: such a destination gets its own copy
+here, and the copy is what gets written.
 """
 
 from __future__ import annotations
 
 from emmy.compiler.graph import Graph, Node, Tensor
-from emmy.compiler.ir.base import InputOp
+from emmy.compiler.ir.base import ConstantOp, InputOp
 from emmy.compiler.ir.expression import BinaryExpression, CastExpression, Literal, TernaryExpression, Var, placeholder
 from emmy.compiler.ir.loop import Cond, Load, Write
 from emmy.compiler.ir.stmt import Body
@@ -85,10 +86,14 @@ def rewrite(match: Match, root: Node, inp_dest: Node, inp_idx: Node, inp_values:
     frag = Graph()
     frag.add_node(InputOp(), [], Tensor(inp_dest.id, dest_shape, inp_dest.output.dtype), node_id=inp_dest.id)
     # The destination's memory is the output's. A reader of the destination runs before the scatter
-    # (``Graph.topological_order``), unless it also reads the scatter's result or the destination is a
-    # program output: then it wants both, so the destination is copied once and the copy is written.
+    # (``Graph.topological_order``), unless it also reads the scatter's result, the destination is a
+    # program output or it is a constant: then the destination is copied once and the copy is written.
     dest_id = inp_dest.id
-    if dest_id in match.graph.outputs or match.graph.buffer_users(dest_id) & _downstream(match.graph, root.id):
+    if (
+        isinstance(inp_dest.op, ConstantOp)
+        or dest_id in match.graph.outputs
+        or match.graph.buffer_users(dest_id) & _downstream(match.graph, root.id)
+    ):
         dest_id = frag.add_node(
             IndexMapOp(out_shape=dest_shape, sources=(IndexSource(input_idx=0, coord_map=tuple(placeholder(i) for i in range(rank))),)),
             [inp_dest.id],

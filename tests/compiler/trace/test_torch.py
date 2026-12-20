@@ -155,6 +155,58 @@ def test_trace_binary_ops():
     assert "divide" in fns
 
 
+@pytest.mark.parametrize(("mode", "operation"), [(None, "divide"), ("floor", "floor_divide")])
+def test_a_division_traces_to_the_quotient_its_rounding_mode_names(mode, operation):
+    """``torch.div`` with no rounding mode is the true quotient and with ``"floor"`` the floor; no operation truncates,
+    so ``"trunc"`` is refused rather than computed as either."""
+    import torch
+
+    from emmy.compiler.ir.tensor.ir import ElementwiseOp
+    from emmy.compiler.trace.torch import trace_module
+
+    class Div(torch.nn.Module):
+        def __init__(self, mode):
+            super().__init__()
+            self.mode = mode
+
+        def forward(self, x, y):
+            return torch.div(x, y, rounding_mode=self.mode)
+
+    x, y = torch.tensor([7, -7]), torch.tensor([2, 2])
+    g = trace_module(Div(mode), (x, y))
+    assert {n.op.name for n in g.nodes.values() if isinstance(n.op, ElementwiseOp)} == {operation}
+    with pytest.raises(NotImplementedError, match="trunc"):
+        trace_module(Div("trunc"), (x, y))
+
+
+@pytest.mark.parametrize(
+    ("form", "dtype", "scalar", "value"),
+    [
+        (lambda t: t == 2**53 + 1, "int64", "i64", 2**53 + 1),
+        (lambda t: t == 300, "uint8", "u8", 44),
+        (lambda t: t + 2**40, "int32", "i32", 0),
+        (lambda t: t > 0.5, "int64", "f32", 0.5),
+        (lambda t: t > 0.5, "float16", "f32", 0.5),
+    ],
+)
+def test_a_scalar_is_held_as_torch_promotes_it(form, dtype, scalar, value):
+    """An integer scalar against an integer tensor is an integer of the tensor's dtype, as torch promotes them, held
+    whole and wrapped to that dtype as torch wraps it: 2**53 + 1 stays itself, where a float would round it, and 300
+    against a u8 tensor is 44. A float scalar a comparison reads stays an f32 constant."""
+    import torch
+
+    from emmy.compiler.ir.base import ConstantOp
+    from emmy.compiler.trace.torch import trace_module
+
+    class Scalar(torch.nn.Module):
+        def forward(self, t):
+            return form(t)
+
+    g = trace_module(Scalar(), (torch.ones(2, dtype=getattr(torch, dtype)),))
+    (constant,) = [n for n in g.nodes.values() if isinstance(n.op, ConstantOp)]
+    assert (constant.outputs[0].dtype.name, constant.op.value) == (scalar, value)
+
+
 def test_trace_bool_mask_ops():
     """Bool-output mask ops trace: the whole-model explicit-mask construction
     (comparisons feeding torch.where) carries dtype 'bool' on its outputs, and

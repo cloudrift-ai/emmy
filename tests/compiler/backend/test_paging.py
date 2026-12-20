@@ -498,3 +498,45 @@ def test_every_page_list_of_a_launch_takes_its_inspector_after_a_launch_that_wri
     ids = [lc.node_id for lc in spliced.launches]
     assert ids[0] == launch.node_id and ids[-1] == launch.node_id
     assert {lc.node_id.split(".")[1] for lc in spliced.launches[1:-1] if ".inspect." in lc.node_id} == {"w", "v"}
+
+
+def _late_step(clock: int) -> tuple[dict, dict]:
+    """A step of four slots over eight pages with the clock at ``clock``: pages 0-3 sit in slots 0-3, last used 1, 3,
+    2 and 4 steps ago; page 1 is marked again and pages 5 and 6 are new. The decisions' inputs, and the state update's
+    beyond the decisions."""
+    pages, slots = 8, 4
+    decide = {
+        "marks": np.array([0, 1, 0, 0, 0, 1, 1, 0, 0], dtype=np.int32),
+        "slot_page": np.array([0, 1, 2, 3, pages]),
+        "page_slot": np.array([0, 1, 2, 3, slots, slots, slots, slots, slots]),
+        "age": np.array([clock - 1, clock - 3, clock - 2, clock - 4, 0]),
+        "clock": np.array([clock]),
+        "moved_page": np.zeros(4, dtype=np.int64),
+        "moved_slot": np.zeros(4, dtype=np.int64),
+    }
+    return decide, {name: decide[name] for name in STATE}
+
+
+@requires_cuda
+def test_the_decisions_and_the_update_past_what_an_f32_holds_are_the_eager_programs():
+    """With the clock past 2**24, ages a step apart are keys an f32 does not tell apart. The compiled decision and
+    update programs compute them as integers: every slot, page, age and the next clock are the eager program's at
+    i64. The two least recently used free slots (3, then 2) take the two misses (5 and 6)."""
+    from emmy.compiler.backend.cuda.backend import CudaBackend
+    from emmy.compiler.trace.torch import trace_module
+
+    def compiled(module, data):
+        graph = trace_module(module, tuple(torch.from_numpy(v) for v in data.values()))
+        backend = CudaBackend()
+        result, _ = backend.run(backend.compile(graph), input_data=data)
+        return [np.asarray(result.outputs[name]).reshape(-1) for name in graph.outputs]
+
+    decide, state = _late_step(2**24 + 5)
+    eager = [t.numpy() for t in PagingProgram()(*(torch.from_numpy(v) for v in decide.values()))]
+    for got, want in zip(compiled(PagingProgram(), decide), eager, strict=True):
+        np.testing.assert_array_equal(got, want)
+    assert list(eager[1][5:7]) == [3, 2]
+    update = {**state, **dict(zip(DECISIONS, eager, strict=False))}
+    want = [t.numpy() for t in PagingUpdate()(*(torch.from_numpy(v) for v in update.values()))]
+    for got, expected in zip(compiled(PagingUpdate(), update), want, strict=True):
+        np.testing.assert_array_equal(got, expected)

@@ -1920,3 +1920,109 @@ fn a_double_converts_exactly_out_and_rounds_back() {
     let has = |prefix: &str| got.iter().any(|line| line.starts_with(prefix));
     assert!(has("cvt.f64.f32") && has("cvt.rn.f32.f64"), "{got:#?}");
 }
+
+/// An operation over integers computes as integers, with the instruction of its own: no conversion to a float and
+/// back, which rounds past 2**24.
+#[test]
+fn an_operation_over_integers_runs_integer_instructions() {
+    let lowered = |line: &str| {
+        under_grid(
+            &format!(
+                "
+        i64 x = load a[i]
+        i64 y = load b[i]
+        bool c = x < y
+        bool e = y < 9
+        {line}
+        i64 o[i] = v
+        "
+            ),
+            &[
+                ("a", Input, Some(DType::I64)),
+                ("b", Input, Some(DType::I64)),
+                ("o", Output, Some(DType::I64)),
+            ],
+            EXACT,
+        )
+    };
+    for (line, instruction) in [
+        ("i64 v = maximum(x, y)", "max.s64 %rd8, %rd5, %rd7"),
+        ("i64 v = minimum(x, 3)", "min.s64 %rd8, %rd5, 3"),
+        ("i64 v = abs(x)", "abs.s64 %rd8, %rd5"),
+        ("i64 v = square(x)", "mul.lo.s64 %rd8, %rd5, %rd5"),
+        ("i64 v = bitwise_not(x)", "not.b64 %rd8, %rd5"),
+        ("bool d = c | e\n        i64 v = d", "or.pred %p2, %p0, %p1"),
+        (
+            "bool d = bitwise_not(c)\n        i64 v = d",
+            "not.pred %p2, %p0",
+        ),
+        ("bool d = c + e\n        i64 v = d", "or.pred %p2, %p0, %p1"),
+        (
+            "bool d = c * e\n        i64 v = d",
+            "and.pred %p2, %p0, %p1",
+        ),
+        (
+            "bool d = maximum(c, e)\n        i64 v = d",
+            "or.pred %p2, %p0, %p1",
+        ),
+        ("i64 v = x + c", "add.s64 %rd9, %rd5, %rd8"),
+    ] {
+        let ptx = lowered(line);
+        assert!(
+            ptx.iter().any(|inst| inst == instruction),
+            "{line}: {ptx:?}"
+        );
+        assert!(
+            !ptx.iter().any(|inst| inst.contains("f32")),
+            "{line}: {ptx:?}"
+        );
+    }
+}
+
+/// A cell's address is never a flat index computed in 32 bits: each part of the index is widened to 64 bits as it is
+/// scaled to bytes, so a buffer of more than 2**31 cells (2**34 here) is addressed whole, and a grid whose threads pass
+/// 2**32 decodes in 64 bits. A row read through a loaded index is scaled the same way: only the row itself is held at
+/// 32 bits by `(int)`, which needs a table of more than 2**31 rows to matter.
+#[test]
+fn an_address_past_two_to_the_thirty_one_cells_is_computed_in_64_bits() {
+    let grid = code(
+        "
+Grid(axes=(r in 0..4194304, c in 0..4096), decode=((block_idx.x * 256 + thread_idx.x) / 4096, thread_idx.x % 4096), block_threads=256):
+    f32 x = load a[r * 4096 + c]
+    f32 o[r * 4096 + c] = x
+",
+        A_O,
+        EXACT,
+    );
+    for line in [
+        "mul.wide.s32 %rd2, %r0, 256",
+        "add.s64 %rd4, %rd2, %rd3",
+        "shr.s64 %rd5, %rd4, 12",
+        "shl.b64 %rd6, %rd5, 14",
+        "mul.wide.s32 %rd8, %r2, 4",
+    ] {
+        assert!(grid.iter().any(|l| l == line), "{line} not in {grid:#?}");
+    }
+    let rows: Params = &[
+        ("a", Input, Some(DType::F32)),
+        ("b", Input, Some(DType::I64)),
+        ("o", Output, Some(DType::F32)),
+    ];
+    let gather = code(
+        "
+Grid(axes=(r in 0..64), decode=(block_idx.x * 256 + thread_idx.x), block_threads=256):
+    i64 t = load b[r]
+    for c in 0..4096:
+        f32 x = load a[(int)t * 4096 + c]
+        f32 o[r * 4096 + c] = x
+",
+        rows,
+        EXACT,
+    );
+    for line in ["cvt.u32.u64 %r5, %rd5", "mul.wide.s32 %rd6, %r5, 16384"] {
+        assert!(
+            gather.iter().any(|l| l == line),
+            "{line} not in {gather:#?}"
+        );
+    }
+}

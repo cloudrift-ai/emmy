@@ -204,7 +204,7 @@ pub(crate) fn masks_as_selects(body: &Body) -> Body {
             None => arm.as_literal().map(|_| dtype),
         });
         let given: Option<Vec<DType>> = given.collect();
-        if promote(Some(Operation::Add), &given?) != dtype {
+        if promote(Some(Operation::Where), &given?) != dtype {
             return None;
         }
         let tests = [test.clone(), truth(true)];

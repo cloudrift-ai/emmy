@@ -49,6 +49,12 @@ none traced as a scalar constant, and constant-source replay evaluates one seque
 length is a `RangeOp` with that length, which no fold evaluates: it lowers to a loop storing each element's index
 (`loop/lowering`). Other dynamic ranges and non-integer ranges fail closed.
 
+A Python scalar operand is a `ConstantOp` of its consumer's dtype, or of the tensor operand's for a comparison: an
+integer scalar against an integer tensor is an integer of the tensor's dtype (a truth tensor's is i64), as torch
+promotes them, and any other a float. An integer scalar stays a whole number, wrapped to its dtype as torch wraps it
+(`u == 300` of a byte compares with 44). `torch.div` traces to the quotient its rounding mode names: none is the true
+quotient, `"floor"` the floor division; `"trunc"` has no operation and fails closed.
+
 Static rank-two `eye` lowers to a two-source `IndexMapOp`: output coordinates select a typed scalar one on the
 diagonal and a typed scalar zero everywhere else. Square and rectangular dimensions must be static integers and match
 the exported tensor metadata. Dynamic dimensions, non-strided layouts, pinned memory, and unsupported overloads or
