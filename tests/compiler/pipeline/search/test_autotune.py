@@ -9,8 +9,8 @@ import pytest
 from emmy.compiler.context import Context
 from emmy.compiler.pipeline.search.autotune import START, Autotuner, _encode, schedule_space
 from emmy.compiler.pipeline.search.pins import pinned_knobs
-from tests.compiler.passes.test_shared_carry import _scan
 from tests.compiler.passes.test_shared_carry import _graph as _carried_state_graph
+from tests.compiler.passes.test_shared_carry import _scan
 
 
 def _space():
