@@ -417,6 +417,32 @@ def _copied(source: str, name: str, extent: int = 8) -> LoopOp:
     return LoopOp(body=parse_body(f"for i in 0..{extent}:\n  v = load {source}[i]\n  {name}[i] = v"))
 
 
+def _behind_a_contraction(source: str) -> Graph:
+    """``b`` reads row 0 of a contraction of ``source`` and ``w``. ``source`` is an input, or ``c``, a loop's copy of
+    one; ``a`` copies another input."""
+    graph = Graph()
+    for name, shape in (("x", (8, 4)), ("w", (8, 4)), ("y", (8,))):
+        graph.add_node(InputOp(), [], Tensor(name, shape), node_id=name)
+    if source == "c":
+        copy = LoopOp(body=parse_body("for i in 0..8:\n  for j in 0..4:\n    v = load x[i, j]\n    c[i, j] = v"))
+        graph.add_node(copy, ["x"], Tensor("c", (8, 4)), node_id="c")
+    else:
+        graph.add_node(_copied("y", "a"), ["y"], Tensor("a", (8,)), node_id="a")
+    graph.add_node(LinearOp(), [source, "w"], Tensor("h", (8, 8)), node_id="h")
+    graph.add_node(LoopOp(body=parse_body("for i in 0..8:\n  v = load h[i, 0]\n  b[i] = v")), ["h"], Tensor("b", (8,)), node_id="b")
+    graph.inputs, graph.outputs = ["x", "w", "y"], ["c" if source == "c" else "a", "b"]
+    return graph
+
+
+@pytest.mark.parametrize(("source", "kernels"), [("x", 1), ("c", 2)])
+def test_loops_no_path_joins_are_one_kernel_whatever_lies_before_either(source: str, kernels: int) -> None:
+    """A loop behind a contraction and a loop of another input have no path between them, so they are one kernel,
+    though a node that is no loop lies before one of them. A loop the contraction reads never joins the loop that
+    reads it: the contraction lies on the path between them."""
+    fused = Pipeline.build(["loop/fusion"]).run(_behind_a_contraction(source))
+    assert sum(isinstance(node.op, LoopOp) for node in fused.nodes.values()) == kernels
+
+
 def _from_x(outputs: list[str]) -> Graph:
     graph = Graph()
     graph.add_node(InputOp(), [], Tensor("x", (8,)), node_id="x")

@@ -60,7 +60,6 @@ GEN_ROUTING_HISTOGRAM_INTERVAL = "EMMY_GEN_ROUTING_HISTOGRAM_INTERVAL"
 RENTAL_TAGS = "EMMY_RENTAL_TAGS"
 WORKERS = "EMMY_WORKERS"
 POOL_DRAW = "EMMY_POOL_DRAW"
-FUSE_APART = "EMMY_FUSE_APART"
 
 _CACHE_ROOT = Path.home() / ".cache" / "emmy"
 
@@ -230,16 +229,6 @@ def offline_path() -> Path | None:
     silent fallback."""
     override = os.environ.get(OFFLINE_FILE)
     return Path(override) if override else None
-
-
-def fuse_apart() -> str:
-    """``EMMY_FUSE_APART`` — which two kernels no data path joins loop fusion takes as candidates: ``every`` such pair
-    (the default), or only a pair that reads a common buffer (``shared``). A switch for an experiment, not a setting
-    that ships."""
-    value = _str(FUSE_APART, "every")
-    if value not in ("every", "shared"):
-        raise ValueError(f"{FUSE_APART} must be 'every' or 'shared', not {value!r}")
-    return value
 
 
 def debug_enabled() -> bool:

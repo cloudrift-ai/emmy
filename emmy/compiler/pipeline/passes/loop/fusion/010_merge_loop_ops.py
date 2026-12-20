@@ -18,7 +18,6 @@ among them, is the cut's choice at the lift.
 
 from __future__ import annotations
 
-from emmy import config
 from emmy.compiler.graph import Graph, Node
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.pipeline import Match, Pattern, RuleSkipped
@@ -179,9 +178,8 @@ def _joined(
     convex among the nodes alone.
 
     Then every two regions no such path joins merge, short of two that clash: their union is convex, and neither needs
-    the other's outputs. ``EMMY_FUSE_APART`` (``config.fuse_apart``) says which such pairs are candidates: every one,
-    or only two that read a common buffer. The pairs are taken in the order of the graph's first loop of each, to
-    fixpoint: a kernel only grows, and a buffer it comes to read can make it a pair with one it was not a pair with."""
+    the other's outputs. The pairs are taken in the order of the graph's first loop of each. One pass is the fixpoint:
+    a merge only adds paths and members, so a pair it refuses stays refused."""
     upstream: dict[str, set[str]] = {nid: set() for nid in position}
     for nid, below in downstream.items():
         for other in below:
@@ -211,14 +209,9 @@ def _joined(
             return None
         return joined
 
-    reads = {nid: set(graph.nodes[nid].inputs) for nid in fusable}
-    shared_only = config.fuse_apart() == "shared"
-
     def side_by_side(first: int, second: int) -> bool:
-        """Whether no path of the graph of regions joins the two regions, and the switch takes them as a pair."""
-        if beyond(groups[first], downstream) & groups[second] or beyond(groups[second], downstream) & groups[first]:
-            return False
-        return not shared_only or bool(set().union(*map(reads.get, groups[first])) & set().union(*map(reads.get, groups[second])))
+        """Whether no path of the graph of regions joins the two regions."""
+        return not (beyond(groups[first], downstream) & groups[second] or beyond(groups[second], downstream) & groups[first])
 
     def merge(first: int, second: int) -> bool:
         if first == second or (joined := union(first, second)) is None:
@@ -238,16 +231,11 @@ def _joined(
             for user in sorted(graph.users(nid), key=position.get) if nid in fusable else ():
                 if user in fusable:
                     merged |= merge(group_of[nid], group_of[user])
-    # The regions no path joins, each pair in the order of the graph, to fixpoint: a kernel each joins only grows.
-    merged = True
-    while merged:
-        merged = False
-        heads = sorted((min(members, key=position.get) for members in groups if members), key=position.get)
-        for at, head in enumerate(heads):
-            for other in heads[at + 1 :]:
-                first, second = group_of[head], group_of[other]
-                if first != second and side_by_side(first, second):
-                    merged |= merge(first, second)
+    heads = sorted((min(members, key=position.get) for members in groups if members), key=position.get)
+    for at, head in enumerate(heads):
+        for other in heads[at + 1 :]:
+            if side_by_side(group_of[head], group_of[other]):
+                merge(group_of[head], group_of[other])
     return [members for members in groups if members]
 
 
