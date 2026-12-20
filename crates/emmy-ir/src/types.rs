@@ -638,6 +638,7 @@ mod tests {
             ("c * 3", DType::I32),
             ("c + e", DType::I32),
             ("c * e", DType::I32),
+            ("maximum(c, e)", DType::Bool),
             ("where(c, e, 0)", DType::I32),
             ("where(c, e, true)", DType::Bool),
             ("c & true", DType::Bool),

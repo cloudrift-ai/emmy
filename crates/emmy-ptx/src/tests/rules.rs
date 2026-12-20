@@ -1961,6 +1961,10 @@ fn an_operation_over_integers_runs_integer_instructions() {
             "bool d = c * e\n        i64 v = d",
             "and.pred %p2, %p0, %p1",
         ),
+        (
+            "bool d = maximum(c, e)\n        i64 v = d",
+            "or.pred %p2, %p0, %p1",
+        ),
         ("i64 v = x + c", "add.s64 %rd9, %rd5, %rd8"),
     ] {
         let ptx = lowered(line);

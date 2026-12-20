@@ -92,19 +92,19 @@ impl DType {
 
 /// Promote an elementwise op's argument dtypes to one result dtype: for an operation with an integer meaning over whole
 /// numbers alone, their common integer dtype by the C rank and sign rule, a truth value an unsigned integer of width one
-/// (`c + x` of an i64 is an i64). Over truth values alone a bitwise operation or a choice gives a truth value (`a & b`)
-/// and any other integer operation an i32, as C promotes them, so `c + c` is `2 * c`. `f16` when every argument is
-/// `f16`; else `f32`.
+/// (`c + x` of an i64 is an i64). Over truth values alone a bitwise operation, a maximum, a minimum or a choice gives a
+/// truth value (`a & b`), as torch does, and any other integer operation an i32, as C promotes them, so `c + c` is
+/// `2 * c`. `f16` when every argument is `f16`; else `f32`.
 pub fn promote(op: Option<Operation>, arg_dtypes: &[DType]) -> DType {
     if !arg_dtypes.is_empty()
         && op.is_some_and(|op| op.info().integer)
         && arg_dtypes.iter().all(|d| d.is_whole())
     {
-        use Operation::{BitwiseAnd, BitwiseNot, BitwiseOr, BitwiseXor, Where};
+        use Operation::{BitwiseAnd, BitwiseNot, BitwiseOr, BitwiseXor, Maximum, Minimum, Where};
         if arg_dtypes.iter().all(|d| *d == DType::Bool)
             && !matches!(
                 op,
-                Some(BitwiseAnd | BitwiseOr | BitwiseXor | BitwiseNot | Where)
+                Some(BitwiseAnd | BitwiseOr | BitwiseXor | BitwiseNot | Maximum | Minimum | Where)
             )
         {
             return DType::I32;
