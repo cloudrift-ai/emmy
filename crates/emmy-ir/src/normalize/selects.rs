@@ -483,11 +483,13 @@ fn one_select(
     }
     // Two branches side by side that bind one value are one, where the points their tests hold are one range.
     for position in (0..branches.len().saturating_sub(1)).rev() {
+        if branches[position].value != branches[position + 1].value {
+            continue;
+        }
         let tests = [position, position + 1].map(|at| &branches[at].select);
         let [(here, one), (next, other)] =
             tests.map(|test| IntegerPolyhedron::of(test, &coordinates(ctx)));
-        if branches[position].value == branches[position + 1].value
-            && one.is_empty()
+        if one.is_empty()
             && other.is_empty()
             && let Some(both) = here.union(&next)
         {
