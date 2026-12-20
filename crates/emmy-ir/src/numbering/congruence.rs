@@ -10,7 +10,8 @@ use crate::statement::Statement;
 
 /// The groups of congruent states of `body`, each of two or more, every member in the order of its update and the
 /// groups in the order of their first members. A candidate is a state with one defining statement in the whole body:
-/// an accumulator updated directly in a seeded loop, so its seed is the operation's identity at that loop's entry.
+/// an accumulator updated in a seeded loop, directly or through loops that seed nothing, so its seed is the operation's
+/// identity at that loop's entry.
 pub fn congruent_states(body: &Body, numbering: &Numbering) -> Vec<Vec<Name>> {
     let mut sites = Sites::default();
     sites.walk(body, None, true);
@@ -95,8 +96,10 @@ impl Sites {
                     }
                 }
             }
+            // A loop that does not seed its states inside one that does folds with it: the states are seeded at the
+            // outer loop's entry, as a fold over several loops is.
             let inner_seeded = match &**stmt {
-                Statement::Loop(l) => l.seed,
+                Statement::Loop(l) => l.seed || (seeded && scope.is_some()),
                 _ => false,
             };
             for (position, child) in stmt.nested().iter().enumerate() {

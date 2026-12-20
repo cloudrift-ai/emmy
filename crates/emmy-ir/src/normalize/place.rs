@@ -1922,7 +1922,8 @@ for t in 0..8:
         ));
         assert_eq!(out.loads().len(), 1, "{}", text(&out));
         assert_eq!(out.accums().len(), 1, "{}", text(&out));
-        assert_eq!(out.loops().len(), 1, "{}", text(&out));
+        // `x` is read at the quotient alone: the loop and the loop of its remainder.
+        assert_eq!(out.loops().len(), 2, "{}", text(&out));
         let n = out.len();
         assert_eq!(written(&out.stmts()[n - 1]), written(&out.stmts()[n - 2]));
         assert_eq!(renormalized(&out), out);
