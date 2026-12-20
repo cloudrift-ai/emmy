@@ -194,8 +194,11 @@ side by side.
   one nest the merge cannot order keeps its own loops without keeping the whole body from merging.
 - *Equal extents* are taken last, when the content matches of all nests are settled. Each nest, in the order of 9.0,
   gives each coordinate it has left to the first free coordinate of equal extent of the nest joined so far, in the
-  order that nest results in. A digit takes no match by extent: it is a part of a coordinate, and a chunk of 2 tokens
-  would match it where a chunk of 3 does not.
+  order that nest results in. They are taken after the cut, and a digit meets only a digit, a loop some nest walks
+  whole only such a loop: a digit is a part of a coordinate, and a chunk of 2 tokens would match it where a chunk of 3
+  does not. Two digits meet by their extent alone, whatever the rest of their coordinates are cut into, so the k, q
+  and v stores of a projection share the loop over the lanes of a head (PR 1596, which first put the rule in the
+  code: read as "a digit takes no match by extent", it parted 51 of 596 golden kernels; read so, 21).
 - *A coordinate read as a quotient* is split into digits first, by the one function 9.2 uses, and for all nests
   together: a divisor any nest reads a position by cuts every coordinate read there.
 
@@ -206,7 +209,8 @@ parallel loop their nests share (`reduce/disjoint-output-sweeps-work-sm70` is th
 the count: in `fused/gdn-conv-cut-inside-contraction` two of seven nests share nothing with the rest. With the order
 above, 1379 pairs of stores share more loops than today, 1231 the same, 19 others and 28 fewer. The 28 are the loop
 over two or three tokens in six short GDN chunks of the A100: 18 where an output copies the state after each step, so
-its token is the step, and 10 where a token was matched to a digit by extent, which the rule no longer does.
+its token is the step, and 10 where a token was matched to a digit by extent, which the rule no longer does. The
+code had no such rule until PR 1596, whose count is in the rule above.
 
 **A state's two slots are chosen after the nests are final.** Today `seeded` picks them by which reads share the step
 loop, and the body is written out again after that. A step that merges and parts nests must never see a buffer whose

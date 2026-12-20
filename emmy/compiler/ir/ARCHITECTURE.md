@@ -1291,8 +1291,9 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   - **Which coordinates are one** is read off the buffers the nests touch. Two coordinates correspond where one nest
     stores and the other loads a buffer at one position by the same expression of them; then where both load or both
     store it so. The order an expression is written in says nothing, at any depth, since the loops the last round chose
-    wrote it. What is left goes by extent: each nest in turn gives each coordinate the first free one of equal extent of
-    the nest joined so far.
+    wrote it. What is left goes by extent, once the digits are cut: each nest in turn gives each coordinate the first
+    free one of equal extent of the nest joined so far, a digit to a digit and a loop some nest walks whole to such a
+    loop, since a chunk of 2 tokens would meet a digit where a chunk of 3 does not.
   - **What is legal is asked first.** A buffer one nest stores and another touches is touched at the merged coordinate at
     every access, else the two coordinates are never one, whatever else speaks for them. An index that reads a loaded
     value (`b[k + i]`) is met only by one that reads the same value, computed ahead of both nests.
