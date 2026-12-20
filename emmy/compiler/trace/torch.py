@@ -1529,6 +1529,13 @@ def _handle_call_function(g: Graph, fx_node: Any, node_map: dict[str, NodeRef], 
                 raise NotImplementedError("aten.softplus currently supports only beta=1 and threshold=20")
             input_ids = input_ids[:1]
         canonical = _ATEN_TO_NUMPY.get(op_name, op_name)
+        if op_name == "div":
+            # ``rounding_mode`` says which quotient: none is the true one, "floor" the floor. No operation truncates.
+            mode = fx_node.args[2] if len(fx_node.args) > 2 else (fx_node.kwargs or {}).get("rounding_mode")
+            if mode == "trunc":
+                raise NotImplementedError("aten.div with rounding_mode='trunc' has no operation")
+            if mode == "floor":
+                canonical = "floor_divide"
         # Disambiguate gelu's tanh approximation from the default erf form
         # — the FX node carries ``kwargs={'approximate': 'tanh'}`` only in
         # that case, and the decomposition rule keys on op name.
