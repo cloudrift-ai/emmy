@@ -1,0 +1,16 @@
+# One loop against several loops over the same cells, with no read that needs a cut: one form, the loop of 6. A
+# coordinate is cut only where a read needs it, a digit alone or a quotient or a remainder; loops read only together
+# are one loop.
+# body
+for h in 0..6:
+  f32 x = load X[h]
+  T[h] = x
+# body xfail: loops read only together are not joined into one loop
+for a in 0..2:
+  for b in 0..3:
+    f32 x = load X[3 * a + b]
+    T[3 * a + b] = x
+# form
+for a0 in 0..6:
+  f32 in0 = load X[a0]
+  T[a0] = in0
