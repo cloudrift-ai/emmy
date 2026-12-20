@@ -208,5 +208,5 @@
   {"name":"k_linear_4dbff7.a296cd51dcda",
    "kernel":2,
    "pins":{"FAST_MATH":false},
-   "knobs":{"WORK":"","REDUCE":"","RASTER":""}}
+   "knobs":{"WORK":"","REDUCE":""}}
  ]}

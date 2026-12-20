@@ -26,6 +26,7 @@ from .schedule import (
     classic_state_keys,
     classic_state_tile_keys,
     node_id_spelling,
+    unspelled,
 )
 from .sites import stage_resolver
 
@@ -38,15 +39,26 @@ class ClassicScheduleCodec:
     transport decision per consumer node and one storage decision per carried state, under the same rule.
     Decoding accepts no aliases, missing direct values,
     or unknown fields.
+
+    ``offers`` are the values each site offers (the kernel's walk, ``_row.kernel_offers``): a site with one spells no
+    key (:func:`~.schedule.unspelled`), and a row that says nothing there takes that value. A value the site's catalog
+    does not hold, which only a pin names, is spelled. With no ``offers`` (a scheduled op's own wire) every key is.
     """
 
-    def __init__(self, context: ClassicScheduleContext) -> None:
+    def __init__(self, context: ClassicScheduleContext, offers: Mapping[str, tuple[str, ...]] | None = None) -> None:
         if not isinstance(context, ClassicScheduleContext):
             raise TypeError("classic codec requires a ClassicScheduleContext")
         self.context = context
         self.tile_op = context.tile_op
-        self._key_order = classic_keys(self.tile_op)
+        self._offers = offers
+        every = classic_keys(self.tile_op)
+        self._only = {key: value for key, value in unspelled(offers or {}).items() if key in every}
+        self._key_order = tuple(key for key in every if key not in self._only)
         self._keys = frozenset(self._key_order)
+
+    def on(self, context: ClassicScheduleContext) -> ClassicScheduleCodec:
+        """This codec over ``context``, a narrowing of its own: the same keys."""
+        return ClassicScheduleCodec(context, self._offers)
 
     def encode(self, schedule: ClassicSchedule) -> dict[str, str]:
         """Encode one accepted typed schedule in canonical scope order."""
@@ -55,6 +67,14 @@ class ClassicScheduleCodec:
 
     def _encode(self, schedule: ClassicSchedule) -> dict[str, str]:
         """Encode a schedule already accepted by this codec's context traversal."""
+        return self._spelled(self._every(schedule))
+
+    def _spelled(self, row: Mapping[str, str]) -> dict[str, str]:
+        """``row`` less each key whose site offers one value, at that value."""
+        return {key: value for key, value in row.items() if self._only.get(key) != value}
+
+    def _every(self, schedule: ClassicSchedule) -> dict[str, str]:
+        """Every key of the kernel's schedule, the keys a site with one value spells included."""
         row = {
             "WORK": schedule.kernel.work.spell(),
             "RASTER": schedule.kernel.raster.spell(),
@@ -98,7 +118,7 @@ class ClassicScheduleCodec:
                     row[after.stage_key(staged[0])] = choices.pop().stage.spell()
         if after.work is not None:
             row["WORK"] = after.work.spell()
-        return row
+        return self._spelled(row)
 
     def decode(self, row: Mapping[str, str]) -> ClassicSchedule:
         """Decode one complete canonical row and reject every other key set or schedule."""
@@ -108,6 +128,7 @@ class ClassicScheduleCodec:
     def _parse(self, row: Mapping[str, str]) -> ClassicSchedule:
         """Parse typed values before a reconstructed TileOp supplies materialization for validation."""
         self._check_keys(row)
+        row = {**self._only, **row}
 
         work = Work.parse(row["WORK"])
         nodes: dict[NodeId, NodeSchedule] = {}
@@ -165,6 +186,7 @@ class ClassicScheduleCodec:
             stage = next((classic_stage_key(self.tile_op, edge) for edge in self.tile_op.stage_edges if edge[0] == site), None)
             if stage in out:
                 out[stage] = ""
+        out = self._spelled(out)
         if not self._keys <= out.keys():
             return out
         parsed = self._parse(out)
@@ -205,7 +227,7 @@ class ClassicScheduleCodec:
         actual = set(row)
         if missing := expected - actual:
             raise ValueError(f"classic schedule row is missing {', '.join(sorted(missing))}")
-        if extra := actual - expected:
+        if extra := actual - expected - {key for key in self._only if key in row and row[key] != self._only[key]}:
             raise ValueError(f"classic schedule row has unknown keys {', '.join(sorted(extra))}")
 
     def keys(self) -> tuple[str, ...]:

@@ -31,7 +31,7 @@ from emmy.compiler.ir.schedule import Stage, Tile, Work
 from emmy.compiler.ir.schedule.packing import packed_readings
 from emmy.compiler.ir.schedule.staging import resolve_warp_stage
 from emmy.compiler.ir.stmt import Let, Load, parse_body
-from tests.compiler.helpers import compile_with_kernels, literal_classic_context, requires_cuda, requires_sm, statements
+from tests.compiler.helpers import compile_with_kernels, literal_classic_context, requires_cuda, requires_sm, rootmost_cuts, statements
 from tests.compiler.terms import contraction, projection
 
 
@@ -687,8 +687,9 @@ def test_a_pair_table_lookup_is_computed_not_read(tmp_path, place):
     from emmy.compiler.pipeline.search.pins import pinned_knobs
 
     g, _ = _nvfp4_matmul_graph(tmp_path, m=4, n=128, k=128)
-    with pinned_knobs({"PLACE": place}):
-        lowered = Pipeline.build(CUDA_PASSES).run(g, ctx=Context.from_target((7, 0)))
+    ctx = Context.from_target((7, 0))
+    with pinned_knobs({"PLACE": "fuse"} if place == "fuse" else rootmost_cuts(g, ctx)):
+        lowered = Pipeline.build(CUDA_PASSES).run(g, ctx=ctx)
     # A ``Load`` of the pair table is a lookup computed from its index, which the PTX compiler's tests hold: the
     # kernel compiles for the card.
     assert any(getattr(node.op, "kernel_source", None) for node in lowered.nodes.values())
@@ -712,7 +713,7 @@ def test_the_computed_pair_lookup_matches_the_decoded_oracle(tmp_path):
     g, (packed, scale_bits, s2) = _nvfp4_matmul_graph(tmp_path, m=m, n=n, k=k)
     x = (np.random.default_rng(11).standard_normal((m, k)) * 0.05).astype(np.float16)
     backend = CudaBackend()
-    with pinned_knobs({"PLACE": "cut", "FAST_MATH": False}):
+    with pinned_knobs({**rootmost_cuts(g), "FAST_MATH": False}):
         compiled = backend.compile(g)
     data = bind_constants(compiled, {"layer.weight": packed, "layer.weight_scale": scale_bits, "layer.weight_scale_2": s2})
     result, _ = backend.run(compiled, input_data={**data, "x": x})

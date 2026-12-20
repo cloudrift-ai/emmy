@@ -217,6 +217,18 @@ builds around, and the chunk tier stages its score's operands through the carrie
 offered, and every value built the same kernel. That also exempts a warp-group score from the rule that a `wgmma`
 tile needs a shared-memory stage: its descriptors read the carrier's slabs.
 
+A site with one legal value spells no key. What a site offers is its own catalog on the kernel's card, never the
+composed space: the kernel, its states and the card with no row, read under the widest precision policy
+(`sites.site_offers`), so the offer depends on neither a pin nor `FAST_MATH`. A key is spelled where its offer has more
+than one value (`schedule.unspelled` is the one place that rule is read). The walk of a kernel's decisions holds each
+site's offer per card (`_row.kernel_offers`), joined over the kernel's terms; the codec, the restamp and the featurizer
+all read it there, and no reader asks the catalog itself. The codec writes a row without its one-value keys and reads
+one back with them; a row that names a one-value site at another value (a row-only atom a pin names) keeps the key.
+Under a narrower policy a site that spells a key may be left one value: that is by design, since the key says what the
+site offers on the card, not what one regime leaves of it. The featurizer reads each site of the walk at the value the
+schedule takes there, the row's or the site's one value, so a feature is a function of the schedule, whatever keys the
+codec spells.
+
 Every value a site offers is one the kernel builder reads, so two rows of one kernel never spell one schedule twice.
 Where the builder reads only part of a value, the offer keeps one spelling of it and refuses the rest:
 
@@ -378,8 +390,10 @@ fresh piece re-enters the same rule. `030_cut` presents its restricted structura
 
 `STAGE` names where a site keeps a value it reads more than once: an operand reused along an axis, or a buffer of
 the kernel's own (a state's slots, a kept value). A kernel with such buffers has one more `STAGE` site for each, at
-its route `map.<n>/scan` for the `n`-th (`TileOp.state_routes`, `classic_state_keys`), never bare, so one state is
-spelled one way whatever storage it takes, and the buffers take one storage, spelled under every key. The kernel is offered on its terms
+its content, the name the lift gives the buffer (`s_<hex>`, the recurrence it stores; `TileOp.state_routes`,
+`classic_state_keys`), never bare and never a position, so one state is spelled one way whatever storage it takes and
+whatever its buffers are named. The buffers take one storage, spelled under every key: a row whose keys name two
+storages for the buffers of one kernel is not realized. The kernel is offered on its terms
 (`_row.schedule_terms`), and the storage says which. On the kernel itself its steps run inside one launch: direct
 keeps the buffers in global memory, and `d1/smem` keeps each in the shared memory of the block that owns it, at the
 cells one block holds (`own_shared_shapes`: the positions a free axis fills, the same in every store and load,
@@ -387,9 +401,10 @@ dropped); the schedule offers it where one block owns those cells with their rea
 two slots where it needs no more (`in_two_slots`). Where the kernel's steps are its outermost loop and each reads its
 state one step back, the kernel launched once a step is the other term (`_row.launched`): `serial` keeps the state in
 a global buffer, one launch per step, and `d1/reg` keeps it in registers, one slot without prefetch. Both are values
-over that term, and so is the split across the sequence (`REDUCE@map.<n>/scan`). A sweep width (`WORK=t<n>`) is offered to a
-kernel with buffers of its own though a store of them has no sweep (one value a head, as a state's seed): every lane
-runs every round, and stores the same value.
+over that term, and so is the split across the sequence (`REDUCE@s_<hex>`). A sweep width (`WORK=t<n>`) is offered to a
+kernel where some store has a sweep, or that runs its states itself (`output_sweep_works`): the threads of a block share
+out each sweep, and every lane runs the rest and stores the same value where a store has none (a scalar beside a sweep,
+a state's seed). A single-cell kernel is offered it the same way; with no width it runs on one thread.
 
 The `reg` transport names stored register intermediates. Reuse can span consumers or loop iterations; recurrence
 is not part of the transport's meaning. The current implementation supports this transport through the ordered
@@ -413,8 +428,8 @@ restore omitted unit coordinates against the seed tensor's bound shape before co
 
 `WORK=w<M>x1` assigns independent groups of sixteen value rows to warps. `TILE` names an FP16 atom with both
 C→A and C→B repacking support and `f1x<N>`, where `N` covers all state columns. The atom registry supplies
-the fragment geometry: eight columns for m16n8k16, sixteen for Volta m8n8k4. `STAGE=d1/reg` gives the carried state
-one register slot across steps; there is no shared-memory ring or operand prefetch. Equal loads, pointwise
+the fragment geometry: eight columns for m16n8k16, sixteen for Volta m8n8k4. `STAGE@<state>=d1/reg` gives the carried
+state one register slot across steps; there is no shared-memory ring or operand prefetch. Equal loads, pointwise
 operations, and products share FP32 register results within a step. Operand conversions stay beside each MMA
 to shorten their live ranges. All reads finish before the carried slot is updated.
 

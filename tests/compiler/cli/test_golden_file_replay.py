@@ -38,7 +38,7 @@ from emmy.compiler.pipeline.search.inventory import KernelInventory
 from emmy.compiler.pipeline.search.pins import pinned_knobs
 from emmy.compiler.pipeline.search.space import precision_pins
 from emmy.compiler.wire import kernel_tile
-from tests.compiler.helpers import inventory_document
+from tests.compiler.helpers import inventory_document, rootmost_cuts
 
 
 def _seam_key(tile, what: str) -> str:
@@ -377,7 +377,7 @@ def test_isolated_derived_piece_can_take_its_own_cut(tmp_path):
     taken = []
     watcher = KernelInventory(on_routing=lambda parent, arm, pieces, _ids: taken.append((parent, arm, pieces)))
     pipeline = Pipeline.build(["tile/cut"]).with_strategies(watcher)
-    with pinned_knobs({"PLACE": "cut"}):
+    with pinned_knobs(rootmost_cuts(selection.graph)):
         Run(pipeline=pipeline, ctx=Context.from_target(tuple(document.compute_cap))).resolve(
             selection.graph, lambda fork: next(fork.leaves())
         )
@@ -2186,7 +2186,7 @@ def test_record_replaces_a_proposal_with_explicit_off_defaults(proposed, realize
     assert merged.measurements == recorded.measurements and merged.knobs == recorded.knobs
 
 
-@pytest.mark.parametrize("decision", [{"UNROLL": "4"}, {"STAGE": "d1/smem"}, {"FAST_EXP": True}])
+@pytest.mark.parametrize("decision", [{"UNROLL": "4"}, {"STAGE": "d1/smem"}])
 def test_record_does_not_conflate_later_decisions(decision):
     proposal = Row(name="proposed", kernel=0, knobs={"WORK": "t256"})
     document = GoldenFile(compute_cap=(8, 9), rows=[proposal])
@@ -2204,6 +2204,7 @@ def test_record_does_not_conflate_later_decisions(decision):
 @pytest.mark.parametrize("fast", [False, True])
 @pytest.mark.parametrize("override", [None, "FAST_EXP", "COLD_CACHE"])
 def test_record_matches_effective_precision_and_preserves_stored_pins(fast, override):
+    """The regime is read off the pins, never the knobs: a row records it as a pin (``db.schedule_of``)."""
     proposal = Row(name="proposed", kernel=0, pins={"FAST_MATH": fast}, knobs={"WORK": "t256"})
     document = GoldenFile(compute_cap=(8, 9), rows=[proposal])
     recorded = replace(

@@ -47,9 +47,9 @@
   {"name":"k_sum_1_reduce.09e2c8d5932c",
    "kernel":1,
    "pins":{"FAST_MATH":false},
-   "knobs":{"WORK":"","REDUCE":"","RASTER":""}},
+   "knobs":{"WORK":"","REDUCE":""}},
   {"name":"k_sum_1_reduce.49ee2b456ffd",
    "kernel":2,
    "pins":{"FAST_MATH":false},
-   "knobs":{"WORK":"","REDUCE":"","RASTER":""}}
+   "knobs":{"WORK":"","REDUCE":""}}
  ]}

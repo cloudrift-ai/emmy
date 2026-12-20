@@ -356,17 +356,19 @@ def recurrence_unmeasured(fp: ForkPoint) -> object | None:
     is the cut of its steps (``steps_apart``), each recurrence the kernel of its own steps. An arm that keeps a
     recurrence inside a kernel is taken on evidence or a pin, never by the placement prior alone: the prior was fit
     on no such arm, and its pick kept a Gated DeltaNet chunk whole while recomputing the solve's value for every
-    cell of the chunk's state, past the watchdog. No size or speed bounds it. ``None`` for any other fork, and for a
-    kernel the schedule can launch once a step (``_row.launched``), whose steps no cut takes apart unmeasured."""
+    cell of the chunk's state, past the watchdog. No size or speed bounds it. ``None`` for any other fork, a fork the
+    pins decided (it offers one arm, not the ballot whose first arm is the fuse), and for a kernel the schedule can
+    launch once a step (``_row.launched``), whose steps no cut takes apart unmeasured."""
     from emmy.compiler.ir.tile import TileOp  # noqa: PLC0415
     from emmy.compiler.pipeline.passes.tile._row import one_step  # noqa: PLC0415
-    from emmy.compiler.pipeline.passes.tile._subroutine import steps_apart  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._subroutine import arm, steps_apart  # noqa: PLC0415
 
     tile = fp.root_op
-    if not isinstance(tile, TileOp) or not tile.own_buffers or one_step(tile) is not None:
+    ballot = len(fp.options) > 1 and dict(getattr(fp.options[0], "knobs", {})) == {"PLACE": "fuse"}
+    if not ballot or not isinstance(tile, TileOp) or not tile.own_buffers or one_step(tile) is not None:
         return None
     want = {seam.spelling: "cut" for seam in steps_apart(tile)}
-    return next((option for option in fp.options if want and getattr(option, "knobs", None) == want), None)
+    return arm(fp.match.root, want) if want else None
 
 
 def _require_evidence(fp: ForkPoint, why: str) -> None:
@@ -407,7 +409,7 @@ def _route_candidates(fp: ForkPoint, db) -> list[tuple[object, float]]:
         measured.extend((arm, us) for arm, us in db.priced_arms(fp.ctx, kernel, bindings=kernel_bindings(root)) if fork_ahead(root, arm))
     out: list[tuple[object, float]] = []
     for row, us in measured:
-        arm = spelled_arm(fp.options, row)
+        arm = spelled_arm(fp, row)
         if arm is not None:
             out.append((arm[0], us))
     if db is not None and db.has_perf(fp.ctx):
@@ -726,9 +728,13 @@ def greedy_decide(
             return pick(fp)
         from emmy.compiler.pipeline.pipeline import _choice_knobs  # noqa: PLC0415
 
-        live = [o for o in fp.options if not (_is_structural_option(o) and tile_identity(_choice_knobs(o, o, fp.root_op)) in node_blocked)]
-        narrowed = replace(fp, options=live)
+        def retired(option) -> bool:
+            return _is_structural_option(option) and tile_identity(_choice_knobs(option, option, fp.root_op)) in node_blocked
+
+        narrowed = replace(fp, options=[o for o in fp.options if not retired(o)])
         chosen = pick(narrowed)
+        if retired(chosen):  # a decision off the ballot (a measured row's, the policy's) built again: the retired one
+            chosen = kernel_set_ranking(narrowed, placement if fp.ctx.backend_name == "cuda" else None, failed(fp))[0]
         fp.score = narrowed.score
         return chosen
 

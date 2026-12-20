@@ -363,7 +363,7 @@ def scheduled(
     producer = workers.producer_warps if workers is not None else 0
     if work.producer != producer:
         raise ValueError(f"WORK producer band {work.producer} disagrees with WarpSpec producer band {producer}")
-    if knobs.get("WORK") != work.spell():
+    if knobs.get("WORK", work.spell()) != work.spell():  # a row spells no WORK where the kernel offers one
         raise ValueError("encoded WORK does not agree with the accepted classic schedule")
     return replace(
         tile,

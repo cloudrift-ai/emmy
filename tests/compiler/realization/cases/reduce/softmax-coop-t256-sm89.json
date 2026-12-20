@@ -33,5 +33,5 @@
   {"name":"k_softmax_557c32",
    "kernel":0,
    "pins":{"FAST_MATH":false},
-   "knobs":{"WORK":"t256","REDUCE":"coop","RASTER":""}}
+   "knobs":{"WORK":"t256","REDUCE":"coop"}}
  ]}

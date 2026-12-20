@@ -72,5 +72,5 @@
   {"name":"k_sdpa_linear_reduce_c532cd",
    "kernel":0,
    "pins":{"FAST_MATH":false},
-   "knobs":{"TILE@map.1/inner":"mma_m16n8k16_f16_f32/f8x1","TILE@map.1/inner.1/map.1/map.1/twist.1/inner":"","STAGE@map.1/inner":"d2/smem","WORK":"w1x2","RASTER":""}}
+   "knobs":{"TILE@map.1/inner":"mma_m16n8k16_f16_f32/f8x1","STAGE@map.1/inner":"d2/smem","WORK":"w1x2","RASTER":""}}
  ]}

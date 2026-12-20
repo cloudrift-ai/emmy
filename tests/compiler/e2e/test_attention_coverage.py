@@ -125,6 +125,7 @@ from tests.compiler.helpers import (
     requires_cuda,
     requires_hopper,
     requires_sm,
+    rootmost_everywhere,
     statements,
 )
 
@@ -762,9 +763,10 @@ def test_two_linears_tinyllama_shape(_chain_tile_pins):
     _assert_close(dpd, eager)
 
 
-def _run_self_attn_tinyllama(seq_len: int, threshold: float = 1e-4, *, direct: bool = False) -> None:
+def _run_self_attn_tinyllama(seq_len: int, threshold: float = 1e-4, *, direct: bool = False, cut: bool = False) -> None:
     """Run TinyLlama's ``LlamaAttention`` sub-module at ``seq_len`` and verify emmy matches
-    eager (forced MATH SDPA backend) within ``threshold``."""
+    eager (forced MATH SDPA backend) within ``threshold``. ``cut`` cuts every kernel of a ``direct`` compile, the
+    pieces included, at its root-most seam."""
     from transformers import AutoConfig, AutoModelForCausalLM  # noqa: PLC0415
 
     config = from_pretrained_or_skip(AutoConfig.from_pretrained, "TinyLlama/TinyLlama-1.1B-Chat-v1.0")
@@ -792,7 +794,8 @@ def _run_self_attn_tinyllama(seq_len: int, threshold: float = 1e-4, *, direct: b
         from emmy.compiler.pipeline import CUDA_PASSES, Pipeline  # noqa: PLC0415
         from emmy.compiler.pipeline.pipeline import Run  # noqa: PLC0415
 
-        compiled, _ = Run(pipeline=Pipeline.build(CUDA_PASSES), ctx=Context.probe()).resolve(graph, direct_classic_leaf)
+        decide = rootmost_everywhere(direct_classic_leaf) if cut else direct_classic_leaf
+        compiled, _ = Run(pipeline=Pipeline.build(CUDA_PASSES), ctx=Context.probe()).resolve(graph, decide)
     else:
         compiled = backend.compile(graph)
 
@@ -849,8 +852,7 @@ def test_full_self_attn_tinyllama():
     regression is in the RoPE elementwise kernel or its interaction with the attention numerics.
     Pin the bounded two-kernel scalar route: this is an accuracy test, not a cold-policy test."""
     torch.manual_seed(42)
-    with pinned_knobs({"PLACE": "cut"}):
-        _run_self_attn_tinyllama(seq_len=32, threshold=1e-4, direct=True)
+    _run_self_attn_tinyllama(seq_len=32, threshold=1e-4, direct=True, cut=True)
 
 
 @requires_cuda

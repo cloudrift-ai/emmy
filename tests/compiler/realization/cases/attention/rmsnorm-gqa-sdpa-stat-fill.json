@@ -88,5 +88,5 @@
   {"name":"k_sdpa_rms_norm_reduce_6cbfba",
    "kernel":0,
    "pins":{"FAST_MATH":true},
-   "knobs":{"TILE@map.1/twist":"","TILE@map.1/twist.1/inner":"","REDUCE@map.1/twist":"","REDUCE@map.1/twist.1/inner":"","REDUCE@map.1/twist.1/inner.1/map.3/map.1/reduce":"","REDUCE@map.1/twist.1/inner.2/map.3/map.1/reduce":"","STAGE@map.1/twist":"","STAGE@map.1/twist.1/inner":"","WORK":"","RASTER":""}}
+   "knobs":{"TILE@map.1/twist":"","TILE@map.1/twist.1/inner":"","REDUCE@map.1/twist":"","WORK":"","RASTER":""}}
  ]}

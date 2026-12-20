@@ -22,6 +22,7 @@ from emmy.compiler.ir.tensor.ir import ElementwiseOp
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import TILE_PASSES, Pipeline
 from emmy.compiler.pipeline.search.pins import pinned_knobs
+from tests.compiler.helpers import rootmost_cuts
 
 _RULE = "090_spell_store_rounding"
 
@@ -198,7 +199,7 @@ def test_public_copy_of_private_reduction_keeps_its_rounding_through_placement()
     kernel = next(node.op for node in fused.nodes.values() if isinstance(node.op, LoopOp))
     assert _conversions(kernel) == [F16]
 
-    with pinned_knobs({"PLACE": "cut"}):
+    with pinned_knobs(rootmost_cuts(graph, Context.from_target((7, 0)))):
         placed = Pipeline.build(TILE_PASSES).run(graph, ctx=Context.from_target((7, 0)))
     tiles = [node.op for node in placed.nodes.values() if isinstance(node.op, TileOp)]
     consumer = next(tile for tile in tiles if "out" in tile.outputs)

@@ -155,6 +155,10 @@ class CpuCodec:
     def keys() -> tuple[str, ...]:
         return _CpuSite.keys
 
+    def on(self, context: CpuContext) -> CpuCodec:
+        """This codec over ``context``, a narrowing of its own."""
+        return CpuCodec(context)
+
     def _encode(self, schedule: Schedule) -> dict[str, str]:
         return schedule.kernel.spell()
 

@@ -700,7 +700,8 @@ substitution's steps as dense matrix products is not the
 route: spelled so that its step is affine, 192 systems of 64 x 64 compose in 426 on an RTX 5090, where the recorded
 walk of the substitution runs 53. A blocked inverse has to keep each step's rank-one form. Two faults block the
 shorter routes. An inverse written as repeated squaring is rolled into a serial kernel whose compile takes 25 GB at
-a chunk of 64. And a bare `PLACE=cut` on this program gives wrong results, where each cut pinned alone is correct.
+a chunk of 64. And a cut of several seams at once on this program gave wrong results, where each cut pinned alone
+is correct.
 
 ## Recurrence with a dense step
 

@@ -279,6 +279,21 @@ def step_parameter(target: Subroutine) -> int | None:
     return names.index(step.name) if isinstance(step, Var) and step.name in names else None
 
 
+def stepped_at(body: Body, target: Subroutine) -> tuple[int, str, Subroutine, dict[int, Var]] | None:
+    """Where the value of a step ``target`` is stored in ``body``: its step parameter's place, the loop of ``body`` that
+    binds it, the recurrence its calls name, and the cells the loops around that loop bind (``cells_around``). ``None``
+    where no one loop of ``body`` is the step of one recurrence its calls name, or a loop around it binds no one cell
+    of every call."""
+    position = step_parameter(target)
+    named = [stmt for stmt in body.iter() if isinstance(stmt, Call) and stmt.target is target and stmt.recur is not None]
+    steps = {stmt.args[position] for stmt in named} if position is not None else set()
+    states = {stmt.recur for stmt in named}
+    loops = [stmt for stmt in body.iter() if isinstance(stmt, Loop) and Var(stmt.axis.name) in steps]
+    cells = [place for place in range(len(target.axes)) if place != position]
+    bound = cells_around(body, loops[0], named, cells) if len(steps) == len(loops) == len(states) == 1 else None
+    return None if bound is None else (position, loops[0].axis.name, next(iter(states)), bound)
+
+
 def cut_subroutines(
     body: Body,
     cuts: dict[Subroutine, str],
@@ -313,21 +328,12 @@ def cut_subroutines(
                     rounds[stmt.target] = max(rounds.get(stmt.target, 0), loop.axis.extent.as_static())
 
     def held_at(target: Subroutine) -> tuple[int, str, Subroutine, dict[int, Var]]:
-        """Where a value of a step of ``cuts`` is stored: its step parameter's place, the loop of ``body`` that
-        binds it, the recurrence its calls name, and the cells the loops around that loop bind (``cells_around``)."""
-        position = step_parameter(target)
-        named = [stmt for stmt in body.iter() if isinstance(stmt, Call) and stmt.target is target and stmt.recur is not None]
-        steps = {stmt.args[position] for stmt in named} if position is not None else set()
-        states = {stmt.recur for stmt in named}
-        loops = [stmt for stmt in body.iter() if isinstance(stmt, Loop) and Var(stmt.axis.name) in steps]
-        cells = [place for place in range(len(target.axes)) if place != position]
-        bound = cells_around(body, loops[0], named, cells) if len(steps) == len(loops) == len(states) == 1 else None
-        if bound is None:
+        if (found := stepped_at(body, target)) is None:
             raise ValueError(
                 f"the value of a step {target.name!r} is stored where one loop of the kernel is the step of the one "
                 "recurrence its calls name, and each loop around it binds one cell of every call"
             )
-        return position, loops[0].axis.name, next(iter(states)), bound
+        return found
 
     held = {target: held_at(target) for target in cuts if target.open}
 

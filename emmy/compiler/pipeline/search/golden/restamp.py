@@ -56,20 +56,20 @@ from emmy.compiler.graph import Graph, Node
 from emmy.compiler.ir.loop.ir import LoopOp
 from emmy.compiler.ir.pure.fold import Fold
 from emmy.compiler.ir.schedule.classic import ClassicScheduleCodec, ClassicScheduleContext
-from emmy.compiler.ir.schedule.classic.schedule import CLASSIC_FAMILIES, classic_keys
+from emmy.compiler.ir.schedule.classic.schedule import CLASSIC_FAMILIES, unspelled
 from emmy.compiler.ir.stmt import Body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import Pipeline
 from emmy.compiler.pipeline.knob import family_of
 from emmy.compiler.pipeline.knob import get as knob_of
 from emmy.compiler.pipeline.passes.tile._layout import settled_layouts
-from emmy.compiler.pipeline.passes.tile._row import pinned_terms, schedule_terms
+from emmy.compiler.pipeline.passes.tile._row import kernel_offers, pinned_terms, schedule_terms
 from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, joined_halves, joined_spelling, realize, region_seams, stored_as
 from emmy.compiler.pipeline.pipeline import Run
 from emmy.compiler.pipeline.search.bench_record import kernel_row
 from emmy.compiler.pipeline.search.db import RoutingRow, knobs_json, perf_key
 from emmy.compiler.pipeline.search.inventory import KernelInventory
-from emmy.compiler.pipeline.search.pins import composed_routes, decided, spelled_arm, unpinned_decisions
+from emmy.compiler.pipeline.search.pins import decided, spelled_arm, unpinned_decisions
 from emmy.compiler.pipeline.search.space import regime_pins
 from emmy.compiler.specialize import specialize_program
 from emmy.compiler.wire import declared_outputs, name_of, wire_class, wire_writes
@@ -189,7 +189,7 @@ def _replay(
         if fp.structural and isinstance(fp.root_op, TileOp):
             route = by_parent.get(ref_of.get(fp.root_op.identity_key(structural=False, with_io=True)))
             if route is not None:
-                arm = spelled_arm(fp.options, route.arm)
+                arm = spelled_arm(fp, route.arm)
                 if arm is not None:
                     return arm[0]
                 # The fresh parent does not offer the stored decision: the restamp drops it, and nothing under it
@@ -215,13 +215,8 @@ def _replay(
         out.append((route, same, kernels))
 
     pipeline = Pipeline.build(CUT_PASSES).with_strategies(KernelInventory(on_routing=on_routing))
-    composed = []
-    for route in path:
-        seams = decided(route.arm)
-        if len(seams) > 1 and (None, seams) not in composed:
-            composed.append((None, seams))
     graph = None
-    with unpinned_decisions(), composed_routes(composed), settled_layouts(settled):
+    with unpinned_decisions(), settled_layouts(settled):
         program = (
             document.executable(root, bindings or {}) if document is not None and (settled or bindings is not None) else root.program({})
         )
@@ -559,15 +554,22 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
         moved = fresh.get(ref) is not None and fresh[ref].exact_identity != _identity(document.kernel(ref))
         return f"{_label(document.kernel(ref))} was re-keyed" if moved else None
 
-    def keys_of(ref: int) -> frozenset[str] | None:
-        """The schedule keys the surviving kernel ``ref`` offers: the row keys of the tile this restamp built it as, on
-        every term the schedule pass offers it on (``schedule_terms``). ``None`` for a kernel this restamp did not
-        build (out of scope, or kept from the file)."""
-        identity = _identity(next(kernel for kernel in kernels if kernel.ref == ref))
-        tile = tiles.get(identity or "")
-        if tile is None:
-            return None
-        return frozenset(key for term, _, _ in schedule_terms(tile, ctx, tile.name) for key in classic_keys(term.scheduled()))
+    lifts: dict[tuple, TileOp | None] = {}
+
+    def tile_of(ref: int, bindings: dict) -> TileOp | None:
+        """The tile of the surviving kernel ``ref`` at ``bindings``: the one this restamp built it as, or, for a kernel
+        it carries unchanged, the stored body lifted at the row's sizes. ``None`` where the kernel is neither."""
+        key = (ref, tuple(sorted(bindings.items())))
+        if key not in lifts:
+            kernel = next(kernel for kernel in kernels if kernel.ref == ref)
+            tile = tiles.get(_identity(kernel) or "")
+            if tile is None and kernel.formed:
+                try:
+                    tile = kernel.op(bindings)
+                except Exception:  # noqa: BLE001 — a body the compiler stopped taking back keeps its rows as they are
+                    tile = None
+            lifts[key] = tile if isinstance(tile, TileOp) else None
+        return lifts[key]
 
     codecs: dict[tuple, ClassicScheduleCodec | None] = {}
 
@@ -578,19 +580,12 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
         neither, or a complete row does not decode (``golden realize`` names such a row)."""
         key = (ref, tuple(sorted(bindings.items())), tuple(sorted((k, str(v)) for k, v in knobs.items() if k.startswith("STAGE"))))
         if key not in codecs:
-            kernel = next(kernel for kernel in kernels if kernel.ref == ref)
-            tile = tiles.get(_identity(kernel) or "")
-            if tile is None and kernel.formed:
-                try:
-                    tile = kernel.op(bindings)
-                except Exception:  # noqa: BLE001 — a body the compiler stopped taking back keeps its rows as they are
-                    tile = None
-            scheduled = None
-            if isinstance(tile, TileOp):
+            tile, scheduled = tile_of(ref, bindings), None
+            if tile is not None:
                 (term, *_), *_ = pinned_terms(schedule_terms(tile, ctx, tile.name), {k: str(v) for k, v in knobs.items()})
                 scheduled = term.scheduled()
             classic = isinstance(getattr(scheduled, "op", None), Fold)
-            codecs[key] = ClassicScheduleCodec(ClassicScheduleContext(scheduled, ctx)) if classic else None
+            codecs[key] = ClassicScheduleCodec(ClassicScheduleContext(scheduled, ctx), _offers(tile, ctx)) if classic else None
         codec = codecs[key]
         if codec is None:
             return knobs
@@ -611,10 +606,20 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
         report.retired_keys.extend(f"{row.name} {key}" for key in retired)
         knobs = None if row.knobs is None else {key: value for key, value in row.knobs.items() if key not in retired}
         fresh_row = replace(row, kernel=stored_as[row.kernel], knobs=knobs)
-        offered_keys = keys_of(fresh_row.kernel) if fresh_row.knobs else None
+        # The keys of a kernel this restamp built, and of one it carries where the rows it carries are spelled too.
+        spelled_here = row.kernel in scope or traced is None or _identity(next(k for k in kernels if k.ref == fresh_row.kernel)) in tiles
+        tile = tile_of(fresh_row.kernel, fresh_row.bindings) if fresh_row.knobs and spelled_here else None
+        offered = None if tile is None else _offers(tile, ctx)
         changed = False
-        if offered_keys is not None:
-            moved, dropped = _respelled_keys(fresh_row.knobs, offered_keys)
+        if offered is not None:
+            # A key whose site offers one value spells nothing: a row that spells that value says it by leaving it out.
+            report.respelled_rows.extend(
+                f"{row.name} {key}={value!r}: its site offers this value alone"
+                for key, value in fresh_row.knobs.items()
+                if _alone(key, value, offered)
+            )
+            fresh_row = replace(fresh_row, knobs={key: value for key, value in fresh_row.knobs.items() if not _alone(key, value, offered)})
+            moved, dropped = _respelled_keys(fresh_row.knobs, frozenset(offered))
             changed = bool(dropped) or any(old != new for old, new in moved.items())
             report.respelled_rows.extend(f"{row.name} {old} -> {new}" for old, new in moved.items() if old != new)
             report.dropped_keys.extend(f"{row.name}: {key} names no site of {_label(document.kernel(row.kernel))}" for key in dropped)
@@ -882,6 +887,20 @@ def _respelled(
 def _scoped(key: str) -> bool:
     """Whether ``key`` names a site of a classic schedule family (``TILE@…``, ``REDUCE@…``, ``STAGE@…``)."""
     return "@" in key and family_of(key) in CLASSIC_FAMILIES
+
+
+def _alone(key: str, value: object, offered: Mapping[str, tuple[str, ...]]) -> bool:
+    """Whether a row's ``key`` at ``value`` says nothing a kernel offering ``offered`` does not: its site offers
+    ``value`` alone (``unspelled``), or it is a bare key of a family every site of which offers ``value`` alone."""
+    if key in offered or _scoped(key):
+        return unspelled(offered).get(key) == str(value)
+    family = [values for other, values in offered.items() if family_of(other) == family_of(key)]
+    return bool(family) and all(values == (str(value),) for values in family)
+
+
+def _offers(tile: TileOp, ctx) -> dict[str, tuple[str, ...]]:
+    """What each schedule key of ``tile``'s kernel offers on ``ctx``'s card, over every term it is offered on."""
+    return {key: values for *_, each in kernel_offers(tile, ctx) for key, values in each.items()}
 
 
 def _respelled_keys(knobs: Mapping[str, object], offered: frozenset[str]) -> tuple[dict[str, str], list[str]]:

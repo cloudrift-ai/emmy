@@ -32,10 +32,9 @@ from emmy.compiler.pipeline.passes.tile._subroutine import (
     outlined,
     realize,
     reduction,
-    rootmost,
     stored_as,
 )
-from emmy.compiler.pipeline.pipeline import Run, _is_structural_option, _structural_domain
+from emmy.compiler.pipeline.pipeline import ForkPoint, Run, _is_structural_option, _structural_domain
 from emmy.compiler.pipeline.search.db import RoutingRow
 from emmy.compiler.pipeline.search.golden import Measurements, Row, mint, restamp
 from emmy.compiler.pipeline.search.pins import pinned_knobs, spelled_arm, tracking_place_keys, unmatched_place_pins
@@ -199,15 +198,14 @@ for m in 0..8:
 
 
 def test_every_seam_is_an_unpinned_arm() -> None:
-    """The unpinned fork offers every cuttable seam as its own structural arm, spelled by the same
-    key the pin path resolves, the root-most seam first: a bare recorded cut takes the first cut arm."""
+    """The unpinned fork offers every cuttable seam as its own structural arm, spelled by the same key the pin path
+    resolves, in the order of the walk."""
     match, graph = _case_match("attention/rmsnorm-qk-sdpa-composed-cut.json")
     node = next(node for node in graph.nodes.values() if isinstance(node.op, TileOp))
     options = _CUT.rewrite(match, node)
     arms = [dict(option.knobs) for option in options if "cut" in option.knobs.values()]
     seams = cuttable_seams(node.op)
-    first = rootmost(node.op, seams)
-    assert len(seams) > 1 and [set(arm) for arm in arms] == [{seam.spelling} for seam in sorted(seams, key=lambda seam: seam is not first)]
+    assert len(seams) > 1 and [set(arm) for arm in arms] == [{seam.spelling} for seam in seams]
 
 
 # ---- the output regions ----------------------------------------------------------------------- #
@@ -538,6 +536,11 @@ def _contractions(tile: TileOp) -> int:
     return sum(site.node.as_contraction() is not None for site in sites(tile.op))
 
 
+def _first(tile: TileOp) -> Seam:
+    """The first subroutine seam of ``tile``'s kernel, in the walk's order."""
+    return next(seam for seam in cuttable_seams(tile) if seam.target is not None)
+
+
 def _site(seam: Seam) -> str:
     """``seam`` as a kernel pin names it after the kernel: ``PLACE@<kernel name>/<site>``."""
     return "/" + seam.spelling.removeprefix("PLACE@")
@@ -682,16 +685,13 @@ def test_the_piece_left_on_the_cut_kernels_node_takes_its_own_fork() -> None:
     assert len(_cuts(trace)) == 2 and _cuts(trace)[0] == parent
 
 
-def test_a_bare_cut_pin_cuts_each_kernel_no_cut_minted_once() -> None:
-    """A bare ``PLACE=cut`` names no site: it cuts the root-most seam of each kernel no cut minted, once, as
-    ``PLACE@<name>=cut`` does for the one kernel of that name. Every piece is a new kernel and takes its own fork."""
-    graph, root = _requant_kernel()
-    bare, trace, unmatched = _pinned_requant_cut({"PLACE": "cut"})
-    named, trace_named, _ = _pinned_requant_cut({f"PLACE@{root.op.name}": "cut"})
-
-    assert not unmatched
-    assert len(_cuts(trace)) == 1 and _cuts(trace_named) == _cuts(trace)
-    assert sorted(piece.name for piece in bare) == sorted(piece.name for piece in named)
+@pytest.mark.parametrize("pin", ["PLACE", "kernel"])
+def test_a_cut_pin_that_names_no_seam_is_refused(pin: str) -> None:
+    """``cut`` names its seam: a bare ``PLACE=cut``, and ``PLACE@<name>=cut`` with no seam after the kernel's name,
+    say which seam of no kernel."""
+    _, root = _requant_kernel()
+    with pytest.raises(ValueError, match="'cut' or 'keep' at a seam"):
+        _pinned_requant_cut({"PLACE" if pin == "PLACE" else f"PLACE@{root.op.name}": "cut"})
 
 
 def _child_piece(parent: dict[str, str], child: TileOp) -> tuple[dict[str, str], TileOp]:
@@ -702,14 +702,13 @@ def _child_piece(parent: dict[str, str], child: TileOp) -> tuple[dict[str, str],
     return first, _piece_on({**parent, **first}, node_id)
 
 
-@pytest.mark.parametrize("named", [True, False], ids=["site", "bare"])
-def test_each_piece_down_a_chain_of_cuts_takes_a_pin_of_its_own(named: bool) -> None:
+def test_each_piece_down_a_chain_of_cuts_takes_a_pin_of_its_own() -> None:
     """Every piece is a kernel of its own name, so a pin names one piece of a chain of cuts alone: here the child's
-    statistic is cut, then a piece that cut leaves, by its root-most seam or by no site at all."""
+    statistic is cut, then a piece that cut leaves, at a seam of its own."""
     parent, child = _codes_child()
     first, piece = _child_piece(parent, child)
-    seam = rootmost(piece, cuttable_seams(piece))
-    pins = {**parent, **first, f"PLACE@{piece.name}{_site(seam) if named else ''}": "cut"}
+    seam = _first(piece)
+    pins = {**parent, **first, f"PLACE@{piece.name}{_site(seam)}": "cut"}
 
     pieces, trace, unmatched = _pinned_requant_cut(pins)
 
@@ -726,7 +725,7 @@ def test_staged_child_cut_preserves_both_requant_outputs() -> None:
     graph.inputs, graph.outputs = list(root.inputs), list(root.buffer_names())
     parent, child = _codes_child()
     first, piece = _child_piece(parent, child)
-    second = {f"PLACE@{piece.name}{_site(rootmost(piece, cuttable_seams(piece)))}": "cut"}
+    second = {f"PLACE@{piece.name}{_site(_first(piece))}": "cut"}
     inputs = {
         name: np.full(tuple(dim.as_static() for dim in tensor.shape), 1, dtype=tensor.dtype.np) for name, tensor in root.op.inputs.items()
     }
@@ -749,13 +748,12 @@ def test_unknown_child_site_pin_stays_unmatched_and_terminates() -> None:
     assert len(pieces) == 3
 
 
-@pytest.mark.parametrize("suffix", (f"/{_NO_SEAM}", ""))
-def test_stale_child_site_pin_is_reported_unmatched(suffix: str) -> None:
+def test_stale_child_site_pin_is_reported_unmatched() -> None:
     from emmy.compiler.pipeline.search.pins import unreproducible_pin_flag
 
     graph, root = _requant_kernel()
     _, parent = _composed_arm(graph, root)
-    stale = f"PLACE@k_deadbeef0000{suffix}"
+    stale = f"PLACE@k_deadbeef0000/{_NO_SEAM}"
 
     pieces, trace, unmatched = _pinned_requant_cut({**parent, stale: "cut"})
 
@@ -829,13 +827,12 @@ for m in 0..8:
     assert len(_cuts(trace)) == 2
 
 
-@pytest.mark.parametrize("named", [True, False], ids=["site", "bare"])
-def test_the_piece_on_the_cut_kernels_node_takes_a_pin_of_its_own(named: bool) -> None:
+def test_the_piece_on_the_cut_kernels_node_takes_a_pin_of_its_own() -> None:
     _, root = _requant_kernel()
     parent = {_region(root.op, _CODES).spelling: "cut"}
     piece = _piece_on(parent, root.id)
-    seam = rootmost(piece, cuttable_seams(piece))
-    result, trace, unmatched = _pinned_requant_graph({**parent, f"PLACE@{piece.name}{_site(seam) if named else ''}": "cut"})
+    seam = _first(piece)
+    result, trace, unmatched = _pinned_requant_graph({**parent, f"PLACE@{piece.name}{_site(seam)}": "cut"})
 
     assert not unmatched
     assert len(trace) < 20
@@ -914,16 +911,15 @@ for m in 0..8:
 
 def test_an_output_region_and_its_complement_label_the_same_exact_kernel_set() -> None:
     """Of two output regions, cutting either leaves the same two pieces, and so does cutting both: the fork offers the
-    first region's arm alone, and a route that names both is the same kernel set under another spelling."""
+    first region's arm alone, and a decision that names both is the same kernel set under another spelling."""
+    from emmy.compiler.pipeline.passes.tile._subroutine import arm
     from emmy.compiler.pipeline.search.features import kernel_pieces
-    from emmy.compiler.pipeline.search.pins import composed_routes
     from emmy.compiler.pipeline.search.ranking import _place_ballot
 
     graph, node = _mimo_kernel()
     match = _match(graph, node)
     first, second = (seam.spelling for seam in cuttable_seams(node.op) if seam.outputs)
-    with composed_routes([(None, ((first, "cut"), (second, "cut")))]):
-        leaves = _CUT.rewrite(match, node, _CTX)
+    leaves = [*_CUT.rewrite(match, node, _CTX), arm(node, {first: "cut", second: "cut"})]
     with pinned_knobs({second: "cut"}):
         complement = _CUT.rewrite(match, node, _CTX)
     rows = [dict(leaf.knobs) for leaf in leaves]
@@ -955,7 +951,7 @@ def test_the_full_projection_cut_leaves_one_contraction_per_piece_on_a_grid() ->
         assert decisions < 30, "cut/fuse did not reach a fixpoint"
         regions = [seam for seam in cuttable_seams(fork.root_op) if seam.outputs]
         row = knobs if fork.root_op.identity_key(with_io=True) == parent else {regions[0].spelling: "cut"} if regions else {}
-        arm = spelled_arm(fork.options, row)
+        arm = spelled_arm(fork, row)
         assert arm is not None
         return arm[0]
 
@@ -1131,33 +1127,23 @@ def test_restamp_invalidates_whole_target_latency_when_a_descendant_changes(chan
 
 
 def test_a_recorded_route_selects_the_arm_spelling_its_whole_cut_set() -> None:
-    """A composed arm and the single-seam arms it composes all carry keys a composed row marks, so
-    only the cut-key SET tells them apart: a row spelling the whole set selects the composed arm, and
-    a row spelling one seam still selects that seam's own arm."""
+    """A row is one decision: a row spelling the whole cut set selects the composed arm, a row spelling one seam
+    that seam's own arm, and a row of seams the ballot holds no arm of the arm that takes it."""
     graph, node = _requant_kernel()
-    options = _CUT.rewrite(_match(graph, node), node)
+    match = _match(graph, node)
+    options = _CUT.rewrite(match, node)
+    fork = ForkPoint(match=match, options=options, root_op=node.op, ctx=_CTX)
     _, whole = _composed_arm(graph, node)
 
-    composed = spelled_arm(options, dict.fromkeys(whole, "cut"))
-    assert composed is not None and sorted(composed[1]) == sorted(whole)
+    composed = spelled_arm(fork, dict.fromkeys(whole, "cut"))
+    assert composed is not None and sorted(composed[1]) == sorted(whole) and any(composed[0] is option for option in options)
 
-    one = next(iter(sorted(whole)))
-    single = spelled_arm(options, {one: "cut"})
+    one, other = sorted(whole)[:2]
+    single = spelled_arm(fork, {one: "cut"})
     assert single is not None and list(single[1]) == [one]
-
-
-def test_a_bare_cut_is_one_decision_at_the_root_most_seam(monkeypatch) -> None:
-    """A bare ``PLACE=cut`` spells one cut — the root-most seam of the kernel it is recorded on — and is spent by it:
-    the pieces are read against their own rows, so the mint takes the one decision the recording took, not a cut at
-    every piece that offers a seam."""
-    monkeypatch.setenv("EMMY_FAST_MATH", "0")
-    document, route = _routed(_sdpa_document(_ROUTING_CARD), {"PLACE": "cut"})
-    assert route is not None and len(document.routing) == 1 and len(route.children) >= 2
-
-    [target] = _sdpa_document(_ROUTING_CARD).targets()
-    seam = rootmost(tile := target.op(), cuttable_seams(tile))
-    named, at = _routed(_sdpa_document(_ROUTING_CARD), {seam.spelling: "cut"})
-    assert [document.kernel(ref).exact_identity for ref in route.children] == [named.kernel(ref).exact_identity for ref in at.children]
+    pair = spelled_arm(fork, {one: "cut", other: "cut"})
+    assert pair is not None and pair[1] == {one: "cut", other: "cut"} and not any(pair[0] is option for option in options)
+    assert spelled_arm(fork, {one: "cut", "PLACE@s_ffffffffffff": "cut"}) is None, "a key of another kernel: not this one's"
 
 
 def test_cut_piece_sweeps_the_axis_its_row_statistic_is_invariant_in() -> None:
@@ -1542,3 +1528,41 @@ for a0 in 0..2:
     fragment = realize(root, (walk,))
     (steps,) = (node for node in fragment.nodes.values() if isinstance(node.op, TileOp) and node.output.name != "out")
     assert [str(tensor.dtype) for tensor in steps.outputs] == ["f32"]
+
+
+def test_a_measured_decision_of_two_seams_is_picked_from_the_db_with_no_pin() -> None:
+    """A decision of several seams is no arm of the ballot, but a measured one is still a candidate: its routing row
+    and its pieces' rows in the DB price it at the fork, and the compile takes it, with no pin, over the unmeasured
+    fused kernel. The pieces are the kernels the decision minted."""
+    from emmy.compiler.pipeline.search.db import SearchDB
+    from emmy.compiler.pipeline.search.golden import import_rows
+    from emmy.compiler.pipeline.search.policy.greedy import greedy_decide
+
+    graph = _norm_residual_graph()
+    document = inventory_document(graph)
+    [target] = document.targets()
+    tile = target.op()
+    two = [seam for seam in cuttable_seams(tile) if seam.target is not None][:2]
+    decision = {seam.spelling: "cut" for seam in two}
+    assert len(decision) == 2
+    alone = Graph()
+    for name, tensor in tile.inputs.items():
+        alone.add_node(InputOp(), [], tensor, node_id=name)
+    root = alone.add_node(tile, list(tile.inputs), next(iter(tile.outputs.values())), node_id=next(iter(tile.outputs)))
+    ballot = [option.knobs for option in _CUT._placement_forks(alone.nodes[root], tile)]
+    assert decision not in ballot, "the decision of two seams is no arm of the ballot"
+    document, route = _routed(document, decision)
+    assert route is not None and len(route.children) >= 2
+    ctx = Context.from_target((12, 0), gpu_name=document.gpu_name or None)
+    db = SearchDB()
+    import_rows(db, ctx, document, document.rows, source="golden:test")
+
+    def built(evidence) -> set[str]:
+        lowered = Pipeline.build(LOOP_PASSES).run(graph.copy(), ctx=ctx)
+        decide = greedy_decide(prior=None, placement_prior=None, db=evidence)
+        terminal, _ = Run(pipeline=Pipeline.build(["tile/lift", "tile/cut"]), ctx=ctx).resolve(lowered, decide)
+        return {node.op.identity_key(structural=False, with_io=True) for node in terminal.nodes.values() if isinstance(node.op, TileOp)}
+
+    pieces = {document.kernel(ref).exact_identity for ref in route.children}
+    assert pieces <= built(db)
+    assert not pieces <= built(None), "with nothing measured the fork takes its first arm, the fused kernel"

@@ -25,7 +25,7 @@ from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline.passes.tile import _compose_walk as compose_walk
 from emmy.compiler.pipeline.passes.tile._fromloop import carried, stored_form
 from emmy.compiler.pipeline.passes.tile._row import one_step
-from tests.compiler.helpers import recurrent, requires_cuda
+from tests.compiler.helpers import recurrent, requires_cuda, state_pins
 
 
 def _walk_body(batch: int, rows: int, start: str | None = None, whole: bool = False, batch_last: bool = False) -> Body:
@@ -223,7 +223,11 @@ def _traced(rows: int, batch: str = "3"):
     return Pipeline.build(LOOP_PASSES).run(graph), module
 
 
-SCAN = "REDUCE@map.1/scan"  # the site of the state the traced row loop carries
+def _scan(graph, value: str) -> dict[str, str]:
+    """``REDUCE`` at the site of the state the traced row loop carries, by its content."""
+    return state_pins(graph, {"REDUCE": value}, pins=_coefficients_stored(graph))
+
+
 _TO_THE_CUT = {"select": ["lift", "cut"]}
 
 
@@ -247,7 +251,7 @@ def _walk(rows: int, batch: str = "3"):
     from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
 
     graph, module = _traced(rows, batch)
-    with pinned_knobs({**_coefficients_stored(graph), SCAN: ""}):
+    with pinned_knobs({**_coefficients_stored(graph), **_scan(graph, "")}):
         cut = Pipeline.build(["tile/lift", "tile/cut"], **_TO_THE_CUT).run(graph)
     (node,) = (node for node in cut.nodes.values() if _carries(node.op))
     return cut, node, module
@@ -283,7 +287,8 @@ def test_the_split_fork_offers_a_traced_row_loop_its_steps_composed() -> None:
     undecided = replace(node, op=replace(node.op, split_consumed=False))
     forks = split_forks(Match(graph=cut, root_node_id=node.id, rule=None), undecided)
 
-    assert [fork.knobs for fork in forks] == [{SCAN: ""}, {SCAN: "g7k3"}]
+    scan = f"REDUCE@{node.op.state_routes[0]}"
+    assert [fork.knobs for fork in forks] == [{scan: ""}, {scan: "g7k3"}]
 
 
 @pytest.mark.parametrize(("rows", "pin", "batch"), [(8, "g7k3", "3"), (16, "g15k4", "3"), (8, "g7k3", "1, 3, 1")])
@@ -296,7 +301,7 @@ def test_the_split_of_a_traced_row_loop_leaves_no_kernel_that_carries_a_state(ro
     from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
 
     graph, module = _traced(rows, batch)
-    with pinned_knobs({**_coefficients_stored(graph), SCAN: pin}):
+    with pinned_knobs({**_coefficients_stored(graph), **_scan(graph, pin)}):
         cut = Pipeline.build(["tile/lift", "tile/cut"], **_TO_THE_CUT).run(graph)
 
     assert not any(_carries(node.op) for node in _kernels(cut))
@@ -312,7 +317,11 @@ def test_a_pin_that_names_another_width_of_a_row_walk_is_refused() -> None:
     from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
 
     graph, _ = _traced(8)
-    with pinned_knobs({**_coefficients_stored(graph), SCAN: "g7k1"}), pytest.raises(ValueError, match="one step a part, to every depth"):
+    refused = dict.fromkeys(_scan(graph, ""), "g7k1")  # the state's key, read where the cut takes the value
+    with (
+        pinned_knobs({**_coefficients_stored(graph), **refused}),
+        pytest.raises(ValueError, match="one step a part, to every depth"),
+    ):
         Pipeline.build(["tile/lift", "tile/cut"], **_TO_THE_CUT).run(graph)
 
 
@@ -342,7 +351,7 @@ def test_the_split_of_a_traced_row_loop_matches_pytorch_on_the_gpu() -> None:
 
     graph, module = _traced(16)
     arrays = _inputs(3, 16)
-    with pinned_knobs({"FAST_MATH": False, **_coefficients_stored(graph), SCAN: "g15k4"}):
+    with pinned_knobs({"FAST_MATH": False, **_coefficients_stored(graph), **_scan(graph, "g15k4")}):
         result, _ = run_program(Pipeline.build(LOWERING_PASSES).run(graph), arrays)
 
     want = module(torch.from_numpy(arrays["a"].copy())).numpy()

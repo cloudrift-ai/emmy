@@ -116,7 +116,7 @@
   {"name":"k_sdpa_linear_reduce_2923e4.c8f163b09f09",
    "kernel":2,
    "pins":{"FAST_MATH":false},
-   "knobs":{"TILE@map.1/twist":"mma_m16n8k16_f16_f32/f1x1","TILE@map.1/twist.1/inner":"mma_m16n8k16_f16_f32/f1x2","REDUCE@map.1/twist":"","REDUCE@map.1/twist.1/inner":"","STAGE@map.1/twist":"","STAGE@map.1/twist.1/inner":"","WORK":"w1x1","RASTER":""}},
+   "knobs":{"TILE@map.1/twist":"mma_m16n8k16_f16_f32/f1x1","TILE@map.1/twist.1/inner":"mma_m16n8k16_f16_f32/f1x2","REDUCE@map.1/twist":"","STAGE@map.1/twist":"","WORK":"w1x1","RASTER":""}},
   {"name":"k_sdpa_linear_reduce_2923e4.9f5f19749a37",
    "kernel":1,
    "pins":{"FAST_MATH":false},

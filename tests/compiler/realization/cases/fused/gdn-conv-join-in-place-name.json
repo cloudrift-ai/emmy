@@ -471,7 +471,7 @@
   {"name":"k_conv1d_linear_mean_reduce_8696ab.ccfb88a83f17.k_8c4731cc7151.k_8c4731cc7151.k_fcbdfdbc46de",
    "kernel":3,
    "pins":{"FAST_MATH":true},
-   "knobs":{"WORK":"","REDUCE":"","RASTER":""}},
+   "knobs":{"WORK":"","REDUCE":""}},
   {"name":"k_conv1d_linear_mean_reduce_8696ab.ccfb88a83f17.k_8c4731cc7151.k_8c4731cc7151.k_49f403611784",
    "kernel":4,
    "pins":{"FAST_MATH":true},
@@ -479,13 +479,13 @@
   {"name":"k_conv1d_linear_mean_reduce_8696ab.ccfb88a83f17.k_8c4731cc7151.k_8c4731cc7151.k_30726b476298",
    "kernel":5,
    "pins":{"FAST_MATH":true},
-   "knobs":{"WORK":"","TILE":"","RASTER":""}},
+   "knobs":{"TILE":""}},
   {"name":"k_conv1d_linear_mean_reduce_8696ab.ccfb88a83f17.k_8c4731cc7151.k_8c4731cc7151.k_9c5030fe5cfb",
    "kernel":6,
    "pins":{"FAST_MATH":true},
-   "knobs":{"REDUCE@map.1/map.1/map.1/reduce":"","REDUCE@map.1/map.1/map.1/reduce.1/inner":"","REDUCE@map.1/map.2/inner":"","REDUCE@map.3/map.1/inner":"","WORK":"","RASTER":""}},
+   "knobs":{"WORK":"","RASTER":""}},
   {"name":"k_conv1d_linear_mean_reduce_8696ab.ccfb88a83f17.k_8c4731cc7151.k_8c4731cc7151.k_6024c417c2cd",
    "kernel":7,
    "pins":{"FAST_MATH":true},
-   "knobs":{"WORK":"","TILE":"f4","RASTER":""}}
+   "knobs":{"TILE":"f4"}}
  ]}

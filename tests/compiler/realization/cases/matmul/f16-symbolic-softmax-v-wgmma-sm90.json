@@ -44,5 +44,5 @@
   {"name":"k_matmul_softmax_reduce_60ce07",
    "kernel":0,
    "pins":{"FAST_MATH":false},
-   "knobs":{"WORK":"w4x1","RASTER":"","TILE":"wgmma_m64n64k16_f16_f32/f1x16/k4","REDUCE":"","STAGE":"d1/smem-tma"}}
+   "knobs":{"WORK":"w4x1","RASTER":"","TILE":"wgmma_m64n64k16_f16_f32/f1x16/k4","STAGE":"d1/smem-tma"}}
  ]}
