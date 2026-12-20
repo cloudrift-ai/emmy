@@ -787,6 +787,19 @@ fn a_kernel_and_its_normal_form_give_one_answer() {
 /// Kernels whose normal form once computed another answer, read past what they read, or was not final.
 const REVIEWED: &[(&str, &str)] = &[
     (
+        "a guard implied by the ranges of the coordinates it reads (I6 B18 with the index on j)",
+        "for i in 0..2:
+  for j in i..2:
+    for k in j..2:
+      f32 x = load X[0 == k ? (0 == j ? 0 : 3) : 1]
+      f32 w = load W[k]
+      v = select:
+        x when 0 == k
+        w when true
+      t <- add(t, v) over k
+    O[i, j] = t",
+    ),
+    (
         "a reduction whose reads of its axis all stand in a loop that takes no trip (seed 25502222, shrunk)",
         "for i1 in 0..3:
   for k5 in (1 <= i1 ? i1 - 1 : 0)..2:
