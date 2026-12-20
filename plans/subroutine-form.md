@@ -836,6 +836,14 @@ Each goes to the PR of the four rules the user kept (under "Found after PR 9b"),
   read at its place, so where it was given still decides which read.
 - **Closed by #1609:** seed 21001682 (`store two`) and its shrunk kernel. A total two statements update was no
   reduction of its own, so its loop was not taken apart from a maximum beside it.
+- **Closed by #1609:** seed 25502222, refused on main and on #1608 (the merge, simplification and placement did not
+  settle). A minimum's only reads of its axis stood in a loop that takes no trip, so the demand step spelled them anew
+  each round, and the direction step read each spelling as the other way and turned the minimum back. A reduction's
+  way is now read off the statements that run (`for k15 in k7 + 1..1` in the shrunk kernel, a reviewed kernel).
+- **Closed by #1609:** reviewer kernel I6 B18, final on main and not on #1609 once #1608 was merged into it. A test
+  under its branch was decided by the branch's polyhedron without the ranges of the coordinates it reads, so `0 == j`
+  under `0 == j + k` stayed open where `1 == j` was refuted. The test now reads those ranges too, as the proof of a
+  taken cell does.
 - **Item 6, left.** Reading a bound on a quotient by a literal as the bound on its dividend, with an equality at an
   end of the quotient's values as the bound it is, closed `i / 2 < 1` against `i < 2` and changed five stored programs'
   forms. But the three slowest stored programs lowered 4.4 times slower (786 s against 178), so #1609 took it back.
@@ -852,8 +860,8 @@ Each goes to the PR of the four rules the user kept (under "Found after PR 9b"),
   out, so it is placed in one round and turned in the next (seed 21002444).
 - **Item 5, left:** not started. The release build of the extension carries no symbols, so a profile of the box check
   needs a build with them.
-- **Item 7, left:** #1609 adds no lowering time. All 506 stored programs lower in 1554 CPU seconds against main's 1625,
-  and the four slowest within a few percent of main. Where the time goes was not profiled (item 5).
+- **Item 7, left:** #1609 adds no lowering time to speak of. All 506 stored programs lower in 1556 CPU seconds against
+  main's 1539 (main with #1608), and the six slowest within 2% of main. Where the time goes was not profiled (item 5).
 - The 35 large differences of the typed check, by kind: an f16 sum rounded after reassociation; infinity minus itself
   (values are taken as finite); a literal folded at a narrow or declared type (`x - (x + 2)` of bytes folds to `-2`);
   a float sum truncated into a declared i32 (`(x + 0.1 + 3.0) - (x + 0.1)`, 2.9999998 in the source, 3.0 after
