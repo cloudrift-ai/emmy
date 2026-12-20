@@ -83,9 +83,10 @@ fn exact_through_f32(op: Operation) -> bool {
 }
 
 fn logical(op: Operation) -> Option<Opcode> {
+    // Over truth values a product is their and and a sum their or: torch adds truth values that way.
     Some(match op {
-        Operation::LogicalAnd | Operation::BitwiseAnd => Opcode::And,
-        Operation::LogicalOr | Operation::BitwiseOr => Opcode::Or,
+        Operation::LogicalAnd | Operation::BitwiseAnd | Operation::Multiply => Opcode::And,
+        Operation::LogicalOr | Operation::BitwiseOr | Operation::Add => Opcode::Or,
         Operation::BitwiseXor => Opcode::Xor,
         _ => return None,
     })
