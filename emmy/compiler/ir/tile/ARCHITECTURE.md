@@ -37,13 +37,14 @@ one `Accum` per state) or twisted (a recipe's program, `ir/pure/twist.py`), and 
 cross-partition merge statements.
 
 A fold's loop is a loop: it holds any store a loop holds. Its stores are the fold's `observe`, one lambda per round
-that binds what the round's lift binds (the axis, then every operand-bound param, in the lift's order) and then the
-carried state. Its results are fresh names only kernel-boundary `OutputSpec` writes consume, and the streamed store
-reconstitutes inside the reduce loop after the observer stmts (`observed_result_names` + the `observed=`
-reconstitution arm). What a store reads — the state, the axis, a load, a value of the step — is read off the
-observer's body, never asked of it: a **scan** is the observer that reads the state, and one that reads none is a
-plain store of the round. Every observed fold makes the stream order-visible and offers what a scan offers. A root without a provider chain offers a cooperative warp prefix scan beside the serial plan;
-register partials, transposed bands and cross-CTA splits remain unavailable.
+that binds every param of the fold's lift, in the lift's order (the axis, every operand-bound param, the coordinates
+it reads), and then the carried state. Its results are fresh names only kernel-boundary `OutputSpec` writes consume,
+and the streamed store reconstitutes inside the reduce loop after the observer stmts (`observed_result_names` + the
+`observed=` reconstitution arm). What a store reads — the state, the axis, a load, a value of the step — is read off
+the observer's body, never asked of it: a **scan** is the observer that reads the state, and one that reads none is a
+plain store of the round. Every observed fold makes the stream order-visible and offers what a scan offers. A root
+without a provider chain offers a cooperative warp prefix scan beside the serial plan; register partials, transposed
+bands, cross-CTA splits and a contraction's tile remain unavailable.
 
 A recurrence's steps are a loop of the kernel that holds it. The loop runs in order, because the kernel loads there what
 it stored at the round before (`Loop.reads_back`), and the state is one of the kernel's **own buffers**
@@ -157,8 +158,9 @@ The term holds no call. On that body the conversion is:
 4. every per-step `Write` peels into the observer — the fold gains `observe` with fresh `<value>__obs` results, and
    the store, rewritten to read the observed name, rides the stream position after the node, where output-spec
    extraction claims it as an ordinary boundary write. The observer takes the statements of what the stores read
-   that read the state; a value of the step a store reads beside them is a param of the round where the lift factors
-   it out, and copied into the observer where it stays in the lift;
+   that read the state; a value of the step a store reads beside them moves into the observer where the fold does
+   not read it, and is copied in where it does. What a store reads of an enclosing level closes the lift as the
+   step's reads do. A store under a loop of the step is no store of the round, and is refused;
 5. the loop of a recurrence's step, in its storing kernel, is peeled with the parallel loops as the kernel's serial
    axis where the kernel is the steps of its states and nothing else: its body lifts as any step does, each store into
    the state a store the boundary extracts beside the writes, each load of the state a slab. Every other loop of steps

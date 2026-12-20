@@ -175,8 +175,9 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
 - **Scan (prefix reduction)** — A reduction that also stores its running state at every step, such as `cumsum`. In
   Emmy a scan is a Fold whose **observer** reads the carried state. The observer is the stores of the fold's loop: a
   pure per-step function over the round and the carried state whose results only kernel-boundary output writes
-  consume; one that reads no state is a plain store of the round. A serial scan preserves every prefix directly. A cooperative warp scan
-  preserves the same prefixes by combining consecutive lane groups and carrying each group's final state forward.
+  consume; one that reads no state is a plain store of the round. A serial scan preserves every prefix directly. A
+  cooperative warp scan preserves the same prefixes by combining consecutive lane groups and carrying each group's
+  final state forward.
 - **Serial axis / lagged read** — The realization of a recurrence launched once a step: a `Placement.serial` axis is
   launched once per coordinate, in order, the coordinate a runtime `int` in the body, and each launch reads the state's
   buffer at the slot the launch before stored (the seed at the first) and stores the next slot. The state lives in the
