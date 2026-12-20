@@ -119,16 +119,17 @@ impl Lowerer {
             Expr::Builtin(_) => Some(VTy::I32),
             Expr::Literal(lit) => (lit.dtype == LitType::Bool).then_some(VTy::Bool),
             Expr::Cast(target, _) => self.cast_target(target).ok(),
-            Expr::Ternary(_, a, b) => self.infer(a).or_else(|| self.infer(b)),
+            // A choice computes at its two values' type, not at its test's.
+            _ if let Some((_, [a, b])) = expression.choice() => {
+                self.infer(a).or_else(|| self.infer(b))
+            }
             Expr::Apply(ElementwiseOp::Known(op), args) => {
                 let truth = comparison(*op).is_some()
                     || matches!(op, Operation::LogicalAnd | Operation::LogicalOr);
-                // A selection computes at its two values' type, not at its condition's.
-                let values = if *op == Operation::Where { 1 } else { 0 };
                 if truth {
                     Some(VTy::Bool)
                 } else {
-                    args.iter().skip(values).find_map(|arg| self.infer(arg))
+                    args.iter().find_map(|arg| self.infer(arg))
                 }
             }
             _ => None,

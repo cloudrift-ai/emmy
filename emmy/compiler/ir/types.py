@@ -404,9 +404,14 @@ class _Conversions:
         A nested operation stays in place where it computes at its reader's dtype (a node of one affine region), and
         is a definition of its own ahead of the reader otherwise."""
         op = node.operation
-        operands: list[tuple[Expression, DataType | None]] = []  # a literal has no dtype of its own
-        for o in node.operands:
+        operands: list[tuple[Expression, DataType | None]] = []  # a literal has no dtype of its own, nor a test
+        for position, o in enumerate(node.operands):
             if isinstance(o, Literal):
+                operands.append((o, None))
+            elif op.name == "where" and position == 0:
+                # A choice reads its test as a truth value at whatever dtype holds it, as a ``?:`` reads its condition.
+                if not isinstance(o, Var):
+                    o = Var(self.define(f"{name}__e", "0", self.value(name, o, BOOL, conversions, out), BOOL, out))
                 operands.append((o, None))
             elif isinstance(o, Var):
                 operands.append((o, self.dtype(o.name)))
