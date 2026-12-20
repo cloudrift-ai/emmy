@@ -292,6 +292,7 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
             // each reader's spelling and stay two values.
             let chosen = flatten_selects(&masks_as_selects(&simplify_under_demand(&next)?))?;
             next = plain_selects_as_wheres(&operations_into_choices(&chosen)?);
+            next = axes::one_loop_per_sum(&next)?;
         }
         // A round that gives back what it was given has settled too, though a step of it took the body apart and
         // placement put it back (the reductions of one loop, each in a loop of its own until the merge).
