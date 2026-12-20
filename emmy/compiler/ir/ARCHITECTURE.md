@@ -732,9 +732,12 @@ kernel before it compiles one: `check_types`, one flat index on every `Load`, `W
 dimensions do not define, no loop left asking for unrolling, and a layout and a role the lane-to-element table has on
 every fragment statement.
 
-`Select` uses the common dtype of its branch values, and type propagation gives its consumers that same dtype.
-Selecting between two FP16 values must preserve the rounding of a subsequent FP16 product; promoting the selection
-to FP32 would silently change the computation.
+A choice gives back one of its values unchanged, so it has their type: a `Select`, a `?:` and a `where` take the
+common dtype of their values, and type propagation gives their consumers that same dtype. A test gives a choice no
+type, and is read as a truth value at whatever dtype holds it, never converted; a `where`'s test that is no name is a
+truth value of its own. A `where` of two f16 values is f16 under any test, and computes there natively. Selecting
+between two FP16 values must preserve the rounding of a subsequent FP16 product; promoting the selection to FP32
+would silently change the computation.
 
 A typed `Let` also declares its value's dtype. Operand-edge and cone-statistic readers preserve that declaration,
 including when a static scalar load becomes a literal binding. An untyped binding remains unknown; the readers do
