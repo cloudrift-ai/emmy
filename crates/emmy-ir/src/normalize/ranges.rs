@@ -24,7 +24,7 @@ use super::{
     without_accum,
 };
 use crate::axis::{Axis, Dim, Range, SYMBOLIC_AXIS_HI};
-use crate::body::Body;
+use crate::body::{Body, free_names};
 use crate::elementwise::{AffineRole, Operation};
 use crate::expr::{
     Affine, Constraint, Expr, ExprClass, Expression, IntegerPolyhedron, SimplifyCtx, affine_form,
@@ -497,7 +497,7 @@ fn upward(body: &Body, ctx: &SimplifyCtx, path: &mut Path, mixed: &mut Vec<Path>
             // One trip goes no way. Its axis is a number, which a turned read would take for a place past it.
             && inner_ctx(ctx, &stmt).ranges.get(&l.axis.name).is_none_or(|at| at.lo < at.hi)
             // It folds one value every trip, whichever way it walks.
-            && l.body.free().contains(&l.axis.name)
+            && reads_running(&l.body, l.axis.name, &inner_ctx(ctx, &stmt))
             && walks_freely(&stmt)
         {
             walks = true;
@@ -554,7 +554,43 @@ fn goes_up(l: &Loop) -> bool {
         Statement::Recur(recur) => !recur.args.iter().any(tested),
         _ => !stmt.expressions().iter().any(|e| e.reads(axis)),
     };
-    !ways(&l.body, axis).1 && l.body.iter_stmts().iter().all(|stmt| placed(stmt))
+    !ways(&l.body, axis).1 && run(&l.body).iter().all(|stmt| placed(stmt))
+}
+
+/// Whether a statement of `body` that runs reads `axis` ([`run`]): a loop that takes no trip reads it by its range
+/// alone.
+fn reads_running(body: &Body, axis: Name, ctx: &SimplifyCtx) -> bool {
+    body.stmts().iter().any(|stmt| {
+        let shell = with_bodies(stmt, stmt.nested().iter().map(|_| Body::empty()).collect());
+        let dead = matches!(&**stmt, Statement::Loop(l) if l.walk().is_empty(ctx));
+        let inner = inner_ctx(ctx, stmt);
+        free_names(&shell).contains(&axis)
+            || !dead
+                && stmt
+                    .nested()
+                    .iter()
+                    .any(|child| reads_running(child, axis, &inner))
+    })
+}
+
+/// The statements of `body` that run, nested ones included: none inside a loop that takes no trip at any point of the
+/// loops of `body`. A read there reads nothing, so it says nothing of the way a loop around it goes.
+fn run(body: &Body) -> Vec<Arc<Statement>> {
+    fn walk(body: &Body, ctx: &SimplifyCtx, out: &mut Vec<Arc<Statement>>) {
+        for stmt in body.stmts() {
+            if matches!(&**stmt, Statement::Loop(l) if l.walk().is_empty(ctx)) {
+                continue;
+            }
+            out.push(stmt.clone());
+            let inner = inner_ctx(ctx, stmt);
+            stmt.nested()
+                .iter()
+                .for_each(|child| walk(child, &inner, out));
+        }
+    }
+    let mut out = Vec::new();
+    walk(body, &SimplifyCtx::empty(), &mut out);
+    out
 }
 
 /// Whether some read of `body` goes up with `axis`, and whether some read goes down.
@@ -586,7 +622,7 @@ fn ways(body: &Body, axis: Name) -> (bool, bool) {
         }
     }
     let mut out = (false, false);
-    for stmt in body.iter_stmts() {
+    for stmt in run(body) {
         let index = match &*stmt {
             Statement::Load(load) => &load.index,
             Statement::Call(call) => &call.args,

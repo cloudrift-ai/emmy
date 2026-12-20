@@ -787,6 +787,25 @@ fn a_kernel_and_its_normal_form_give_one_answer() {
 /// Kernels whose normal form once computed another answer, read past what they read, or was not final.
 const REVIEWED: &[(&str, &str)] = &[
     (
+        "a reduction whose reads of its axis all stand in a loop that takes no trip (seed 25502222, shrunk)",
+        "for i1 in 0..3:
+  for k5 in (1 <= i1 ? i1 - 1 : 0)..2:
+    for k7 in 0..2:
+      for k15 in k7 + 1..1:
+        f32 x17 = load W[2 - k15 - k5]
+        t16 <- add(t16, x17) over k15
+        f32 x21 = load W[k5]
+        t20 <- add(t20, x21) over k15
+      f32 v24 = t16 + t20
+      let f32 z25 = 0.0
+      v26 = select:
+        v24 when 1 <= k7
+        z25 when true
+      t14 <- add(t14, v26) over k7
+    t6 <- minimum(t6, t14) over k5
+  O29[i1] = t6",
+    ),
+    (
         "a ranged loop read at several places past its axis, placed from either end (seed 10504156, shrunk)",
         "for i1 in 0..2:
   for k2 in i1 + 1..3:
