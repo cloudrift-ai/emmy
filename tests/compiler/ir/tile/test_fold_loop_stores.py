@@ -341,6 +341,7 @@ _GDN = {"g": (4, 1), "beta": (4, 1), "k": (4, 32), "v": (4, 32), "q": (4, 32), "
 # name: (one-loop form, input shapes, output shapes, whether a store reads the carried state)
 CASES = {
     "plain": (_PLAIN, {"S": (4, 16)}, {"W": (4, 16), "Y": (4,)}, False),
+    "plain-k4096": (_PLAIN.replace("0..4", "0..64").replace("0..16", "0..4096"), {"S": (64, 4096)}, {"W": (64, 4096), "Y": (64,)}, False),
     "scan": (_SCAN, {"S": (4, 16)}, {"C": (4, 16), "Y": (4,)}, True),
     "mixed": (_MIXED, {"S": (4, 16)}, {"W": (4, 16), "C": (4, 16), "Y": (4,)}, True),
     "two-folds": (_TWO_FOLDS, {"S": (4, 16)}, {"W": (4, 16), "Y": (4,), "Z": (4,)}, False),
