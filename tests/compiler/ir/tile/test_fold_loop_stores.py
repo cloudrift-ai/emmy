@@ -78,6 +78,45 @@ for i in 0..4:
   Z[i] = m
 """
 
+# A store that reads a coordinate around the loop: a causal mask.
+_MASKED = """
+for i in 0..4:
+  for k in 0..16:
+    f32 x = load S[i, k]
+    z = 0 * x
+    v = select:
+      x when k <= i
+      z when k > i
+    acc <- add(acc, v) over k
+    W[i, k] = v
+  Y[i] = acc
+"""
+
+# A store of a value computed around the loop, which nothing else in the loop reads.
+_ENCLOSING = """
+for i in 0..4:
+  f32 c = load B[i]
+  for k in 0..16:
+    f32 x = load S[i, k]
+    acc <- add(acc, x) over k
+    v = c * x
+    W[i, k] = v
+  Y[i] = acc
+"""
+
+# A contraction beside a store of one of its operands.
+_CONTRACTION = """
+for i in 0..4:
+  for j in 0..8:
+    for k in 0..16:
+      f32 a = load A[i, k]
+      f32 b = load B[k, j]
+      p = a * b
+      acc <- add(acc, p) over k
+      W[i, j, k] = b
+    Y[i, j] = acc
+"""
+
 # The forms the one fusion path writes for the corpus's Gated DeltaNet cases, a fold beside a store over one loop: the
 # cut's pieces of ``gdn-recurrence-join`` (its first stores a load, its last a value of the step), the last of
 # ``gdn-recurrence-join-shared-key``, and the whole kernel of ``gdn-recurrence-state-kv``, whose store reads the state
@@ -238,6 +277,9 @@ CASES = {
     "scan": (_SCAN, {"S": (4, 16)}, {"C": (4, 16), "Y": (4,)}, True),
     "mixed": (_MIXED, {"S": (4, 16)}, {"W": (4, 16), "C": (4, 16), "Y": (4,)}, True),
     "two-folds": (_TWO_FOLDS, {"S": (4, 16)}, {"W": (4, 16), "Y": (4,), "Z": (4,)}, False),
+    "masked": (_MASKED, {"S": (4, 16)}, {"W": (4, 16), "Y": (4,)}, False),
+    "enclosing": (_ENCLOSING, {"B": (4,), "S": (4, 16)}, {"W": (4, 16), "Y": (4,)}, False),
+    "contraction": (_CONTRACTION, {"A": (4, 16), "B": (16, 8)}, {"W": (4, 8, 16), "Y": (4, 8)}, False),
     "gdn-recurrence-join/a-load": (
         _JOIN_LOAD,
         {"add__place_35b1fc27fd_0": (4, 1, 32, 32), "q": (4, 32), "w": (32,)},
@@ -308,6 +350,24 @@ def test_the_lift_reads_a_store_off_what_it_reads(name: str) -> None:
     read = {dep for stmt in fold.observe.body for dep in stmt.deps()}
     assert bool(read & set(state)) == reads_state
     assert WrittenOut(body=tile.loop_body).body.identity() == WrittenOut(body=body).body.identity()
+
+
+def test_a_store_under_a_loop_of_the_step_is_no_store_of_the_round() -> None:
+    """A store inside a nested fold's loop is that fold's: the outer fold's round holds no cell of it."""
+    body = parse_body(
+        """
+        for i in 0..4:
+          for k in 0..8:
+            for j in 0..16:
+              f32 x = load S[i, k, j]
+              a2 <- add(a2, x) over j
+              Q[i, k, j] = a2
+            acc <- add(acc, a2) over k
+          Y[i] = acc
+        """
+    )
+    with pytest.raises(ValueError, match="under a loop of its step"):
+        lift_loop_op(LoopOp(body=body), body=body)
 
 
 def _offers(graph: Graph) -> list[dict]:
