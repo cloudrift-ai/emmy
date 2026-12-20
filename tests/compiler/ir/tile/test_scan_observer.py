@@ -129,7 +129,7 @@ def test_scan_from_loop_lifts_the_per_step_store() -> None:
     fold, trailing = scan_from_loop(_scan_loop())
     assert fold.observe is not None and fold.observe.results == ("acc__obs",)
     assert len(trailing) == 1 and trailing[0].values == ("acc__obs",)
-    with pytest.raises(ValueError, match="scan, not a pure reduction"):
+    with pytest.raises(ValueError, match="not a pure reduction"):
         fold_from_loop(_scan_loop())
     # The derived step taps AFTER the combine: observer stmts trail the Accum.
     kinds = [type(s).__name__ for s in fold.step()]
