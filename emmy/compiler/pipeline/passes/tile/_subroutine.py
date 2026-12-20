@@ -603,11 +603,11 @@ def _repeats(args: tuple[Expression, ...], loops: dict[str, Dim]) -> bool:
     choice the range cannot narrow. A loop whose extent is known only at run time counts as more than one position
     where no argument names it, and is compared by name alone where one does."""
     named = {name for arg in args for name in arg.free_vars()} & set(loops)
-    if any(loops[name].as_static() != 1 for name in set(loops) - named):
+    if any(not loops[name].is_static or loops[name].as_static() != 1 for name in set(loops) - named):
         return True
-    static = {name: extent.as_static() for name, extent in loops.items() if extent.as_static() is not None}
-    if len(static) < len(loops):
+    if not all(extent.is_static for extent in loops.values()):
         return False
+    static = {name: extent.as_static() for name, extent in loops.items()}
     ranges = SimplifyCtx({name: Interval(0, extent - 1) for name, extent in static.items()})
     values = 1
     for arg in args:

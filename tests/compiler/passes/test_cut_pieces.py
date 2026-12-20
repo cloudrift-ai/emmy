@@ -984,23 +984,27 @@ def test_a_statistic_read_through_a_quotient_is_a_kernel_of_its_own_in_the_full_
 
 
 @pytest.mark.parametrize(
-    ("args", "repeats"),
+    ("args", "extent", "repeats"),
     [
-        ("a1 / 16, 0", True),  # a quotient by a number: 8 values over 128 positions
-        ("a1 % 16, 0", True),  # a remainder: 16 values
-        ("a1 / 1, 0", False),  # a quotient that takes every position
-        ("a1 / 256, a1", False),  # one value beside an argument that takes every position
-        ("a1 / 16, a1 % 16", False),  # together they take every position, though neither does alone
+        ("a1 / 16, 0", "128", True),  # a quotient by a number: 8 values over 128 positions
+        ("a1 % 16, 0", "128", True),  # a remainder: 16 values
+        ("a1 / 1, 0", "128", False),  # a quotient that takes every position
+        ("a1 / 256, a1", "128", False),  # one value beside an argument that takes every position
+        ("a1 / 16, a1 % 16", "128", False),  # together they take every position, though neither does alone
+        ("0, 0", "n", True),  # a loop of a run-time size that no argument names
+        ("a1 / 16, 0", "n", False),  # a loop of a run-time size that an argument names: no range to bound it by
     ],
 )
-def test_a_call_is_ahead_of_a_sweep_where_its_arguments_take_fewer_values_than_the_sweep_positions(args: str, repeats: bool) -> None:
+def test_a_call_is_ahead_of_a_sweep_where_its_arguments_take_fewer_values_than_the_sweep_positions(
+    args: str, extent: str, repeats: bool
+) -> None:
     body = parse_body(
         f"""
 sub s_block(p0 in 0..128, p1 in 0..16) -> acc0:
   for a0 in 0..16:
     v0 = load x[p0, 16 * p1 + a0]
     acc0 <- maximum(acc0, v0) over a0
-for a1 in 0..128:
+for a1 in 0..{extent}:
   v1 = call s_block[x]({args})
   y[a1] = v1
 """
