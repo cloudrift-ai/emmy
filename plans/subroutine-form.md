@@ -1182,6 +1182,10 @@ over digits, the state products tiled) and stage 2 (the solve's state updated in
   gave the cells the batch as a coordinate they share; it now writes the batch's loop around the tile, in order where
   the threads share it out. The walk of every offered row now also checks that the bound kernel reads no unbound
   name, and takes this kernel. Four loop orders of the batched product match eager on the card under four tiles.
+- The default pick with no pins at all is unchanged. Five toys (the linear state, its bf16 and grouped forms, two
+  heads, the batched einsum), each compiled with no pin and a fresh tune DB, pick the same kernels and schedules on
+  main and here, within 0.5 µs. With no pin the placement keeps no value, so no product rides a sweep. The slower
+  pick of program 7's kernel (2,114 µs against 544 pinned) needs its placement pinned; it is among PR 14's arms.
 - A ring of two slots feeds a tile over the sweep: the one-slot rule went with #1615's fix. A ring's last chunk
   prefetches a copy nothing reads, and over a sweep the next round fills the same slots at once: the binder now waits
   for a cp.async copy left in flight at the end of each round. Two rings in rounds back to back, by cp.async and the
@@ -1202,6 +1206,12 @@ over digits, the state products tiled) and stage 2 (the solve's state updated in
   16×16, and only those dead steps read it there. The decay sum's steps past 16 add nothing. About 290 µs of the
   scalar arm's 871: 206 of the solve, 78 of K·Kᵀ, 7 of the decay sum. FlashInfer's 63 µs is at 64 rows too.
 - `map.7`'s feed: at most 3 µs.
+- **A tile whose fragments a thread cannot hold.** `map.9`'s 26×2 tile holds 52 accumulators a thread, beside the
+  kernel's other values; the kernel takes 255 registers and spills (238k local-memory requests in the profile). The
+  offer could know before it offers the tile: it would read the fragment cells a thread holds at each site that is
+  live at once (the tile's units and registers, beside the other tiles of the same round) against the registers a
+  thread has under the kernel's `WORK` (65,536 a multiprocessor, over the block's threads, at most 255). Not fixed
+  here. Open, no PR yet.
 - A TMA ring of more than one slot over a sweep: its last box copy arrives on a barrier the next round
   initializes again. TMA feeds a tile over a sweep in one slot until the ring guards or waits for its last prefetch.
 
@@ -1222,6 +1232,10 @@ over digits, the state products tiled) and stage 2 (the solve's state updated in
    operand is now typed, so the site offers tensor-core cells and spells a key, and TMA is withheld there: a row that
    names TMA at such a site is no longer realized and is respelled or dropped. No stored kernel has a tile over the
    sweep.
+   From PR 13b: none. On every row of the hardware goldens and candidate files, each key's offered values are the same
+   on main (`b88c7646d`) and on PR 13b's head: the same keys, the same values, the same count of each. No stored
+   kernel has a product over a sweep that the new reading, the rings or the batch loop reach. No identity moves,
+   since PR 13b changes no Loop IR and no normalization, so the tune DB version stays.
 3. **Record first, then tune.** Each card replays its golden with the schedules the restamp kept. The old times are in
    git at `d4bbb796d`; an agent reads them beside the new ones when it decides what to tune. Both arms of every
    recurrence are recorded, and the kept arms, or the refit sees none. So are both ends of the sweep width on every
@@ -1231,6 +1245,10 @@ over digits, the state products tiled) and stage 2 (the solve's state updated in
    none of them. Its default pick takes 30 minutes on 32 workers: record it on its own, not beside other programs.
    And the chunk rule's kept kernel with a scalar tile over the sweep beside its scalar arm with the buffers in shared
    memory, which the prior, new to the site, picks 2.8 times slower.
+   From PR 13b: program 7's recurrence kernel with the PR 12 placement and `WORK=t16x8`, both with the tiles the
+   search picked before rings were offered (`map.9` f26x2, `map.8/map.1` f1x2, `map.15` f1x14, `map.7` f1x8:
+   544 µs) and with the prior's own pick once rings are offered (`map.9` f26x14 among others: 2,114 µs), so the
+   refit sees tiles over a sweep and rings at those sites.
 4. Fill the candidate files from what the runs measured.
 5. Refit both priors and run the whole reproduction gate. Remove `recurrence_unmeasured` for good. If the gate then
    fails on those kernels, the evidence or the features are short, and that is what gets fixed.
