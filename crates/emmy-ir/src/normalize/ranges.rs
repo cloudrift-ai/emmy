@@ -653,14 +653,12 @@ fn placed(read: &Arc<Statement>, ctx: &SimplifyCtx) -> Result<Arc<Statement>> {
     let Some(first) = pasts.first() else {
         return Ok(read.clone());
     };
-    // What the loops around do not say it stays inside of may be no coordinate, or past the axis.
-    let inside = |l: &Loop| {
-        let Range { start, end } = l.walk();
-        let holds = |low: Expression, high: Expression| {
-            let test = Expression::binary(Operation::LessEqual, low, high).simplify(ctx);
-            test.map(|test| test.is_truthy())
-        };
-        Ok(holds(Expression::int(0), start)? && holds(end, l.axis.extent.expression.clone())?)
+    // What the loops around do not say it stays inside of may be no coordinate. The moved range sizes its axis before
+    // its body is read under it, as the canonical spelling of a range does: an extent a round sized to the given range,
+    // or one the move leaves, bounds nothing.
+    let holds = |low: Expression, high: Expression| {
+        let test = Expression::binary(Operation::LessEqual, low, high).simplify(ctx);
+        test.map(|test| test.is_truthy())
     };
     if let Some(past) = first
         .as_ref()
@@ -669,11 +667,14 @@ fn placed(read: &Arc<Statement>, ctx: &SimplifyCtx) -> Result<Arc<Statement>> {
         if past.int_literal() == Some(0) {
             return Ok(read.clone());
         }
-        let moved = moved(read, past, ctx)?;
-        if let Statement::Loop(l) = &*moved
-            && inside(l)?
-        {
-            return Ok(moved);
+        if let Some(shifted) = shifted(read, past) {
+            let sized = over(&shifted, ctx)?;
+            let Range { start, end } = sized.walk();
+            if holds(Expression::int(0), start)?
+                && holds(end, sized.axis.extent.expression.clone())?
+            {
+                return simplify_stmt(&Arc::new(Statement::Loop(sized)), ctx);
+            }
         }
     }
     let start = l.walk().start;
@@ -696,22 +697,28 @@ fn placed(read: &Arc<Statement>, ctx: &SimplifyCtx) -> Result<Arc<Statement>> {
     )
 }
 
-/// `stmt`, a reduction over a range, over the range that stands `by` further along its axis, which that range sizes.
+/// `stmt`, a reduction over a range, over the range that stands `by` further along its axis.
 fn moved(stmt: &Arc<Statement>, by: &Expression, ctx: &SimplifyCtx) -> Result<Arc<Statement>> {
+    match shifted(stmt, by) {
+        Some(moved) => simplify_stmt(&Arc::new(Statement::Loop(moved)), ctx),
+        None => Ok(stmt.clone()),
+    }
+}
+
+/// The loop of `stmt` over the range that stands `by` further along its axis, its body read there, not yet simplified.
+fn shifted(stmt: &Arc<Statement>, by: &Expression) -> Option<Loop> {
     let of = |op, one| Expression::binary(op, one, by.clone());
     let back = |axis: &Arc<Axis>| of(Operation::Subtract, Expression::var(&axis.name));
     let sigma = (stmt.bound_axes().into_iter()).map(|axis| (axis.name, back(&axis)));
     let read = read_at(&Body::new(vec![stmt.clone()]), &sigma.collect());
     let Statement::Loop(l) = &*read.stmts()[0] else {
-        return Ok(stmt.clone());
+        return None;
     };
     let Range { start, end } = l.walk();
-    let moved = Loop {
+    Some(Loop {
         range: Some((of(Operation::Add, start), of(Operation::Add, end))),
         ..l.clone()
-    };
-    // The range sizes the axis before the body is read under it: an extent the range moved past bounds nothing.
-    simplify_stmt(&Arc::new(Statement::Loop(over(&moved, ctx)?)), ctx)
+    })
 }
 
 /// How far past the axis of `l` each place it reads by the axis stands, `None` for one that is no whole multiple of it.

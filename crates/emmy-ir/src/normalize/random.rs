@@ -927,6 +927,19 @@ const REVIEWED: &[(&str, &str)] = &[
     O17[i10, i11] = t13",
     ),
     (
+        "a guarded range counted from 0 keeps the extent it was given (review E1)",
+        "for i in 0..3:
+  for j in (1 <= i ? i - 1 : 0)..i + 1 of 3:
+    let i32 p = j
+    f32 x = load X[p]
+    s <- add(s, x) over j
+  let f32 z = 0.0
+  v = select:
+    s when 0 == i
+    z when true
+  O[i] = v",
+    ),
+    (
         "one fold over two loops read as one coordinate",
         "for i in 0..3:
   for a in 0..2:
