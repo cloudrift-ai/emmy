@@ -6,8 +6,8 @@
 //! order of what they compute, and each has its coordinates in storage order ([`storage_order`]).
 //!
 //! - *Rounds in order.* A loop that loads what it stores at another value of its axis runs its rounds in order
-//!   ([`in_rounds`]). It stands outside the other loops of the nests in it, and in one of its rounds its coordinate is
-//!   one value in all of them ([`Shared::same`]). It is never cut.
+//!   ([`in_rounds`]). The nests in it share it; it stands outside their other loops, and in one of its rounds its
+//!   coordinate is one value in all of them ([`apart`]).
 //!
 //! - *Digits.* A coordinate one nest reads by a quotient (`h / 3`) and another by its parts is compared by its digits,
 //!   cut by every divisor any nest reads it by ([`cut`]). Digits every nest reads together are one loop again
@@ -530,7 +530,10 @@ fn cut(nests: &[Nest], read: &[Read]) -> Vec<Vec<Option<Digits>>> {
     }
     // A loop that runs its rounds in order is never cut.
     let digits_of = |held: &Digit| {
-        let rounds = read[held.at.nest].rounds.contains(&held.at.index);
+        let rounds = read[held.at.nest]
+            .rounds
+            .values()
+            .any(|at| at.index == held.at.index);
         digits(held.extent.as_static()?, &by[&held.at]).filter(|_| !rounds)
     };
     read.iter()
@@ -576,8 +579,8 @@ struct Read {
     ctx: SimplifyCtx,
     /// The names bound in the nest's loops that are none of its coordinates.
     within: HashSet<Name>,
-    /// Which loops of the nest run their rounds in order.
-    rounds: BTreeSet<usize>,
+    /// The coordinate of each loop of the nest that runs its rounds in order, by which loop of the body it is.
+    rounds: BTreeMap<usize, Coordinate>,
 }
 
 /// The nests as they read their accesses, over the digits `cuts` gives their loops, if any.
@@ -684,7 +687,16 @@ impl Read {
             .collect::<Result<Vec<_>>>()?;
         let rounds = (nest.loops.iter().enumerate())
             .filter(|(_, around)| around.rounds)
-            .map(|(index, _)| index)
+            .map(|(index, around)| {
+                (
+                    around.node,
+                    Coordinate {
+                        nest: at,
+                        index,
+                        digit: 0,
+                    },
+                )
+            })
             .collect();
         Ok(Read {
             at,
@@ -717,7 +729,14 @@ fn before(read: &[Read]) -> Vec<BTreeSet<usize>> {
     let reads = |storing: &Read, other: &Read| {
         storing.stores().any(|own| {
             let mut loads = other.loads(own.buffer);
-            loads.any(|load| !apart((storing, own), (other, load), &|_| None, None))
+            loads.any(|load| {
+                !apart(
+                    (storing, own),
+                    (other, load),
+                    &one_round(storing, other),
+                    None,
+                )
+            })
         })
     };
     let storing = |other: &Read| {
@@ -738,7 +757,7 @@ fn stored_once(read: &[Read]) -> Result<()> {
     for (at, one) in stores.iter().enumerate() {
         let others = stores[at + 1..].iter();
         for other in others.filter(|other| other.1.buffer == one.1.buffer) {
-            if !apart(*one, *other, &|_| None, None) {
+            if !apart(*one, *other, &one_round(one.0, other.0), None) {
                 return Err(Error::Value(format!(
                     "two statements store {}, and nothing says they store other cells of it",
                     one.1.buffer
@@ -772,6 +791,15 @@ fn at_most(left: &Expression, right: &Expression, ctx: &SimplifyCtx) -> bool {
     Affine::difference(left, right, &|_| true)
         .and_then(|past| past.expression().range(ctx))
         .is_some_and(|past| past.hi <= 0)
+}
+
+/// The coordinate of `nest` a coordinate of `beside` is one value with: both in one loop of the body that runs its
+/// rounds in order, they run one round together.
+fn one_round<'a>(nest: &'a Read, beside: &'a Read) -> impl Fn(&Digit) -> Option<Name> + 'a {
+    move |held: &Digit| {
+        let (node, _) = beside.rounds.iter().find(|(_, at)| **at == held.at)?;
+        nest.rounds.contains_key(node).then_some(held.name)
+    }
 }
 
 /// Whether two accesses, each of its nest, touch other cells whatever the coordinates of the two are: one position of
@@ -872,14 +900,16 @@ impl Shared {
             before,
             rounds: BTreeSet::new(),
         };
-        for nest in read {
-            let rounds = nest
-                .coordinates
-                .iter()
-                .filter(|held| nest.rounds.contains(&held.at.index));
-            shared
-                .rounds
-                .extend(rounds.map(|held| shared.class[&held.at]));
+        // The nests in a loop that runs its rounds in order share it.
+        let mut rounds: BTreeMap<usize, Vec<Coordinate>> = BTreeMap::new();
+        for (node, at) in read.iter().flat_map(|nest| &nest.rounds) {
+            rounds.entry(*node).or_default().push(*at);
+        }
+        for held in rounds.values() {
+            shared.rounds.insert(shared.class[&held[0]]);
+            for at in &held[1..] {
+                shared.merge(shared.class[&held[0]], shared.class[at]);
+            }
         }
         shared
     }
@@ -967,17 +997,13 @@ impl Shared {
                         continue;
                     }
                     let (nest, beside) = (&read[storing.nest], &read[loading.nest]);
-                    // A loop that runs its rounds in order both stand in stands outside this one: in one of its rounds.
-                    let outer =
-                        |class: usize| self.rounds.contains(&class) && class != from && class != to;
-                    let (mine, theirs) = (self.same(nest, &outer), self.same(beside, &outer));
                     for own in nest.stores() {
                         for load in beside.loads(own.buffer) {
                             let pair = ((nest, own), (beside, load));
-                            if !apart(pair.0, pair.1, &mine, Some((storing, loading))) {
+                            if !apart(pair.0, pair.1, &|_| None, Some((storing, loading))) {
                                 return None;
                             }
-                            rounds |= !apart(pair.1, pair.0, &theirs, Some((loading, storing)));
+                            rounds |= !apart(pair.1, pair.0, &|_| None, Some((loading, storing)));
                         }
                     }
                 }
@@ -999,29 +1025,20 @@ impl Shared {
             return self.before[nest].contains(&on);
         }
         let (storing, loading) = (&read[on], &read[nest]);
-        let within = |class: usize| classes.contains(&class);
-        let same = self.same(storing, &within);
+        let same = |held: &Digit| {
+            let class = self.class[&held.at];
+            let mine = self.members[&class].iter().find(|at| at.nest == on);
+            let mine = mine.filter(|_| classes.contains(&class))?;
+            storing
+                .coordinates
+                .iter()
+                .find(|own| own.at == *mine)
+                .map(|own| own.name)
+        };
         storing.stores().any(|own| {
             let mut loads = loading.loads(own.buffer);
             loads.any(|load| !apart((storing, own), (loading, load), &same, None))
         })
-    }
-
-    /// The coordinate of `nest` a coordinate of another nest is one value with: both in a class `of` takes.
-    fn same<'a>(
-        &'a self,
-        nest: &'a Read,
-        of: &'a dyn Fn(usize) -> bool,
-    ) -> impl Fn(&Digit) -> Option<Name> + 'a {
-        move |held: &Digit| {
-            let class = self.class[&held.at];
-            let mine = self.members[&class].iter().find(|at| at.nest == nest.at);
-            let mine = mine.filter(|_| of(class))?;
-            nest.coordinates
-                .iter()
-                .find(|own| own.at == *mine)
-                .map(|own| own.name)
-        }
     }
 
     fn extent<'a>(&self, read: &'a [Read], held: &BTreeSet<Coordinate>) -> Option<&'a Dim> {
