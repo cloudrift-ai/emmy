@@ -940,6 +940,20 @@ const REVIEWED: &[(&str, &str)] = &[
   O[i] = v",
     ),
     (
+        "a ranged minimum read at a quotient of a sum with a multiple of its divisor (seed 8801365, at full size)",
+        "for i1 in 0..2:
+  for i2 in 0..2:
+    for k6 in i2 + 1..3:
+      for k8 in 0..1:
+        f32 x10 = load X[i1]
+        t9 <- maximum(t9, x10) over k8
+        f32 x12 = load X[(k6 + i2) / 2, k6]
+        t11 <- minimum(t11, x12) over k8
+      f32 v13 = t9 - t11
+      t7 <- minimum(t7, v13) over k6
+    O16[i1, i2] = t7",
+    ),
+    (
         "one fold over two loops read as one coordinate",
         "for i in 0..3:
   for a in 0..2:
