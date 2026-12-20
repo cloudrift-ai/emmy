@@ -210,17 +210,21 @@ def output_sweep_works(tile_op, nodes=()) -> frozenset[Work]:
     """The ``WORK`` values that may stripe the output sweeps of a kernel whose node choices ``nodes`` stay serial.
 
     The threads of a block share out each sweep, and every lane runs the rest of the body: a scalar store writes the
-    same value from each, a state's scalar seed included. So a kernel is offered the widths where some store has a
-    sweep, or where it runs its states itself and each round of its steps has the loops of a state's cells to share
-    (:attr:`TileOp.own_buffers`). A single-cell kernel is no exception: its free loops are shared as any sweep is. The
-    binder distributes a sweep only on its untiled, unpartitioned arm: a reduce it builds around (:func:`binds_root`)
-    takes another, so a tiled or cooperative choice's inventory must agree through the ordinary compatibility relation
-    instead, and a register fold, which claims none, leaves a sweep width beside it unread. A map's register strip is
-    applied after that arm and keeps it.
+    same value from each, a state's scalar seed included, so an atomic store with no sweep, which would add once a
+    lane, takes no width. A kernel is offered the widths where some store has a sweep, or where it runs its states
+    itself and each round of its steps has the loops of a state's cells to share (:attr:`TileOp.own_buffers`). A
+    single-cell kernel is no exception: its free loops are shared as any sweep is. The binder distributes a sweep only
+    on its untiled, unpartitioned arm: a reduce it builds around (:func:`binds_root`) takes another, so a tiled or
+    cooperative choice's inventory must agree through the ordinary compatibility relation instead, and a register
+    fold, which claims none, leaves a sweep width beside it unread. A map's register strip is applied after that arm
+    and keeps it.
     """
     own = () if tile_op.place.serial else tile_op.own_buffers
-    if any(isinstance(choice, ReductionSchedule) and binds_root(choice) for choice in nodes) or not (
-        own or any(spec.sweep for spec in tile_op.output_specs)
+    specs = tile_op.output_specs
+    if (
+        any(isinstance(choice, ReductionSchedule) and binds_root(choice) for choice in nodes)
+        or not (own or any(spec.sweep for spec in specs))
+        or any(spec.write.atomic and not spec.sweep for spec in specs)
     ):
         return frozenset()
     return frozenset(Work(kind="thread", units=(move.coop, 1)) for move in coop_reduce_moves() if move.coop > 1)
