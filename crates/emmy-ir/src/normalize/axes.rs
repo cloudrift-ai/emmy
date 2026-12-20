@@ -265,18 +265,15 @@ fn joined(l: &Loop) -> Option<Arc<Statement>> {
     let at =
         |operation, by| Expression::binary(operation, Expression::var(&name), Expression::int(by));
     let (divide, remainder) = (Operation::Divide, Operation::Remainder);
-    // An affine expression of the inner loop's own statements keeps a quotient unless it reads the two as one
-    // coordinate, `k * (low * a + b)` or `k * (a + high * b)`: no test bounds it there. That is read first, as it is
-    // cheap.
-    let entries: Vec<(i64, i64)> = (m.body.stmts().iter())
-        .flat_map(|stmt| stmt.own_expressions())
-        .filter_map(|e| Affine::of(&e, &|_| true))
-        .map(|sum| {
-            [a, b]
-                .map(|name| sum.terms.get(&name).copied().unwrap_or(0))
-                .into()
-        })
-        .collect();
+    // An affine expression under the two loops keeps a quotient unless it reads them as one coordinate,
+    // `k * (low * a + b)` or `k * (a + high * b)`: no test bounds it there, through loops alone. That is read first, as
+    // it is cheap.
+    let mut entries: Vec<(i64, i64)> = Vec::new();
+    under_loops(&m.body, &mut |stmt| {
+        let sums = (stmt.own_expressions().into_iter()).filter_map(|e| Affine::of(&e, &|_| true));
+        let entry = |sum: Affine| [a, b].map(|name| sum.terms.get(&name).copied().unwrap_or(0));
+        entries.extend(sums.map(entry).map(|[ka, kb]| (ka, kb)));
+    });
     for (of_a, of_b, (in_a, in_b)) in [
         (at(divide, low), at(remainder, low), (low, 1)),
         (at(remainder, high), at(divide, high), (1, high)),
@@ -298,6 +295,16 @@ fn joined(l: &Loop) -> Option<Arc<Statement>> {
         }
     }
     None
+}
+
+/// `f` on every statement of `body` and of the loops in it, at any depth, and on no statement under a test.
+fn under_loops(body: &Body, f: &mut dyn FnMut(&Statement)) {
+    for stmt in body.stmts() {
+        f(stmt);
+        if let Statement::Loop(inner) = &**stmt {
+            under_loops(&inner.body, f);
+        }
+    }
 }
 
 /// `l`, which ends in a loop that folds one state and an update of `l`'s own state by that state alone, as one fold over
