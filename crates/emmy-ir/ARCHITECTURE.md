@@ -256,11 +256,12 @@ other nests' too; each part keeps the place of the statement it was taken from.
 among them (`Facts`: a polyhedron beside the tests that are no constraint), and simplifies after. An index or a range
 takes what its guard says only where it then reads no cell the source does not: each branch of a choice in it at the
 points where its test sends the read there, and a range only where its loop takes a trip or reads no memory.
-`selects.rs` reads a
-branch beside the facts the tests ahead of it leave, and makes two branches side by side that bind one value one where
-the points their tests hold are one polyhedron (`IntegerPolyhedron::union`): a diagonal and the cells below it, a band
-in two parts. A bound has one spelling because `Constraint::scaled` divides it
-by the factor its coefficients share.
+`selects.rs` reads a branch beside the facts the tests ahead of it leave, and makes two branches that bind one value one
+where the points their tests hold are one polyhedron (`IntegerPolyhedron::union`) and every branch between them binds
+that value too or holds none of the later one's points: a diagonal and the cells below it, a band in two parts, pieces
+of a square in any order. This reads the branches of a select alone; two loops or two totals over ranges that are one
+range stay two, and so does a range that is one only as more than two pieces taken at once. A bound has one spelling
+because `Constraint::scaled` divides it by the factor its coefficients share.
 
 `normalize/repeated.rs` is the rule: the values of the written-out body in groups, each the values that are one
 subroutine, and each group asked whether it is repeated work (`repeated`). A group that is the subroutine of a repeated

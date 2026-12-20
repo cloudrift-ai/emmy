@@ -721,8 +721,10 @@ off, and its lines (`PROPOSALS.md` in the notes, "The rules of the form, one by 
   (`for j in i + 1..4` under `for i in 0..4`), stays in it. The trip question has to be asked of the loops a read leaves
   together, which needs an exact test of a point (#1608). The third, one loop for a sum of sums read as one coordinate,
   was built and taken out (branch `feature/sum-of-sums-one-loop`): it goes with the split of a coordinate. The fourth
-  is `IntegerPolyhedron::union` in the merge of select branches. Left: a union the join's bounds do not bound (a
-  diagonal less its first cell).
+  is `IntegerPolyhedron::union` in the merge of select branches, and reads those alone: two branches that bind one value
+  are one where their points are one polyhedron and no branch between them takes a point of the later one. Left: two
+  loops or two totals over ranges that are one range (a sum needs ranges apart, a maximum may overlap); a union the
+  join's bounds do not bound (a diagonal less its first cell); a square in five pieces, no two of which are a range.
 
 **Still open in the form:** rotary embedding and the running sum have 3 forms, the triangular solve 2 (3 at 5 tokens),
 causal attention 3, which may be 1 now that values may be assumed finite. Rows that do not divide evenly part, as do

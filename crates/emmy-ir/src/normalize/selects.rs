@@ -481,29 +481,36 @@ fn one_select(
             });
         }
     }
-    // Two branches side by side that bind one value are one, where the points their tests hold are one range.
-    for position in (0..branches.len().saturating_sub(1)).rev() {
-        if branches[position].value != branches[position + 1].value {
+    // Two branches that bind one value are one, where the points their tests hold are one range and every branch
+    // between them binds that value too or holds none of the later one's points: none of those is taken by another.
+    let polyhedron =
+        |branch: &SelectBranch| IntegerPolyhedron::of(&branch.select, &coordinates(ctx));
+    for later in (1..branches.len()).rev() {
+        let (next, other) = polyhedron(&branches[later]);
+        if !other.is_empty() {
             continue;
         }
-        let tests = [position, position + 1].map(|at| &branches[at].select);
-        let [(here, one), (next, other)] =
-            tests.map(|test| IntegerPolyhedron::of(test, &coordinates(ctx)));
-        if one.is_empty()
-            && other.is_empty()
-            && let Some(both) = here.union(&next)
-        {
-            let bounds = both.constraints().iter().map(|held| {
-                let op = match held.equality {
-                    true => Operation::Equal,
-                    false => Operation::LessEqual,
-                };
-                Expression::binary(op, Expression::int(0), held.sum.expression())
-            });
-            let test =
-                bounds.reduce(|one, other| Expression::binary(Operation::LogicalAnd, one, other));
-            branches[position].select = test.unwrap_or_else(|| truth(true)).simplify(ctx)?;
-            branches.remove(position + 1);
+        for earlier in (0..later).rev() {
+            let (here, one) = polyhedron(&branches[earlier]);
+            let alike = branches[earlier].value == branches[later].value;
+            if let Some(both) = here.union(&next).filter(|_| alike && one.is_empty()) {
+                let bounds = both.constraints().iter().map(|held| {
+                    let op = match held.equality {
+                        true => Operation::Equal,
+                        false => Operation::LessEqual,
+                    };
+                    Expression::binary(op, Expression::int(0), held.sum.expression())
+                });
+                let test = bounds
+                    .reduce(|one, other| Expression::binary(Operation::LogicalAnd, one, other));
+                branches[earlier].select = test.unwrap_or_else(|| truth(true)).simplify(ctx)?;
+                branches.remove(later);
+                break;
+            }
+            let apart = one.is_empty() && next.constraints().iter().any(|held| here.refutes(held));
+            if !alike && !apart {
+                break;
+            }
         }
     }
     // A branch that reads, where it holds, the cell the branch after it reads binds that branch's value.
@@ -1939,8 +1946,10 @@ for i in 0..8:
     }
 
     /// Two branches that bind one value are one where their tests together are one range: a diagonal and the cells
-    /// below it, two quadrants, a band in two parts. Two ranges with a row between, or two halves that leave a corner
-    /// out, stay two.
+    /// below it, two quadrants, two ranges that overlap, a band in two parts, ends that are coordinates, a range that
+    /// holds no point, and pieces of a square that are one only taken in an order other than the written one. A branch
+    /// between them that binds another value and may hold a point of the later one keeps them apart. Two ranges with a
+    /// row between, a corner left out, and a square in five pieces no two of which are a range, stay apart.
     #[test]
     fn two_ranges_that_together_are_one_range_are_one() {
         let chosen = |n: usize, tests: &str| {
@@ -1948,21 +1957,59 @@ for i in 0..8:
                 "for i in 0..{n}:\n  for j in 0..{n}:\n    x = load X[i, j]\n    y = load Y[i, j]\n    v = select:\n{tests}      y when true\n    O[i, j] = v"
             ))
         };
-        let parts = |one: &str, other: &str| format!("      x when {one}\n      x when {other}\n");
-        let whole = |one: &str| format!("      x when {one}\n");
-        assert_eq!(
-            chosen(4, &parts("i < j", "i == j")),
-            chosen(4, &whole("i <= j"))
-        );
-        assert_eq!(
-            chosen(4, &parts("i < 2 && j < 2", "i < 2 && 2 <= j")),
-            chosen(4, &whole("i < 2"))
-        );
-        let band = chosen(6, &parts("i <= j && j < i + 1", "i + 1 <= j && j < i + 3"));
-        assert_eq!(band, chosen(6, &whole("i <= j && j < i + 3")));
-        for apart in [parts("i < 1", "2 <= i"), parts("i < 2", "j < 2")] {
-            let kept = chosen(4, &apart);
-            assert_eq!(kept.matches("in0 when").count(), 2, "{kept}");
+        let of = |tests: &[&str]| {
+            tests
+                .iter()
+                .map(|test| format!("      x when {test}\n"))
+                .collect::<String>()
+        };
+        let one: [(usize, &[&str], &str); 10] = [
+            (4, &["i < j", "i == j"], "i <= j"),
+            (4, &["i < 2 && j < 2", "i < 2 && 2 <= j"], "i < 2"),
+            (4, &["i < 3 && j < 2", "1 <= i && j < 2"], "j < 2"),
+            (
+                6,
+                &["i <= j && j < i + 1", "i + 1 <= j && j < i + 3"],
+                "i <= j && j < i + 3",
+            ),
+            (6, &["j < i", "i <= j && j < i + 2"], "j < i + 2"),
+            (4, &["i < 2", "j < i && i < j"], "i < 2"),
+            (4, &["i < 2", "4 <= i"], "i < 2"),
+            (4, &["i == 1", "i == 0", "i == 2"], "i < 3"),
+            (
+                2,
+                &["i == 0 && j == 0", "i == 1", "i == 0 && j == 1"],
+                "true",
+            ),
+            (
+                3,
+                &["i == 0 && j == 0", "1 <= i && j < 2", "i == 0 && j == 1"],
+                "j < 2",
+            ),
+        ];
+        for (n, parts, whole) in one {
+            assert_eq!(chosen(n, &of(parts)), chosen(n, &of(&[whole])), "{parts:?}");
+        }
+        let between = "      x when i < 2\n      y when i == 2 && j == 0\n      x when 2 <= i\n";
+        let kept = chosen(4, between);
+        assert_eq!(kept.matches("in0 when").count(), 2, "{kept}");
+        let pinwheel = [
+            "i == 0 && j < 2",
+            "i < 2 && j == 2",
+            "i == 2 && 1 <= j",
+            "1 <= i && j == 0",
+            "i == 1 && j == 1",
+        ];
+        let apart: [(usize, &[&str], usize); 5] = [
+            (4, &["i < 1", "2 <= i"], 2),
+            (4, &["i < 2", "j < 2"], 2),
+            (4, &["i < 2 && j < 1", "i < 2 && 2 <= j"], 2),
+            (4, &["i < 2", "2 <= i && j < 3"], 2),
+            (3, &pinwheel, 5),
+        ];
+        for (n, parts, branches) in apart {
+            let kept = chosen(n, &of(parts));
+            assert_eq!(kept.matches("in0 when").count(), branches, "{kept}");
         }
     }
 }
