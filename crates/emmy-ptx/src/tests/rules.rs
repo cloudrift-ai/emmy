@@ -1756,6 +1756,56 @@ fn a_truth_value_converted_to_a_float_selects_one_or_zero() {
     );
 }
 
+/// A `where` computes at its values' type, half or integer, and reads its test as a truth value of any type.
+#[test]
+fn a_where_selects_at_its_values_type() {
+    let half = under_grid(
+        "
+        f16 x = load a[i]
+        bool c = x < 1.0
+        f16 v = where(c, x, 0.0)
+        f16 o[i] = v
+        ",
+        &[("a", Input, Some(F16)), ("o", Output, Some(F16))],
+        EXACT,
+    );
+    let long = under_grid(
+        "
+        i64 x = load a[i]
+        bool k = i < 7
+        i64 v = where(k, x, 3)
+        i64 o[i] = v
+        ",
+        &[
+            ("a", Input, Some(DType::I64)),
+            ("o", Output, Some(DType::I64)),
+        ],
+        EXACT,
+    );
+    assert_eq!(
+        half[2..],
+        [
+            "ld.global.nc.b16 %h0, [%rd3]",
+            "mov.b16 %h1, 15360",
+            "setp.lt.f16 %p0, %h0, %h1",
+            "mov.b16 %h2, 0",
+            "selp.b16 %h3, %h0, %h2, %p0",
+            "add.s64 %rd4, %rd1, %rd2",
+            "st.global.b16 [%rd4], %h3",
+        ]
+    );
+    assert_eq!(
+        long[2..],
+        [
+            "ld.global.nc.s64 %rd4, [%rd3]",
+            "setp.lt.s32 %p0, %r3, 7",
+            "selp.s64 %rd5, %rd4, 3, %p0",
+            "add.s64 %rd6, %rd1, %rd2",
+            "st.global.s64 [%rd6], %rd5",
+        ]
+    );
+}
+
 /// The 64-bit widening an index term carries where its buffer passes the 32-bit range is a conversion among
 /// integers: the product is computed at 64 bits.
 #[test]
