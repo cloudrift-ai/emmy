@@ -906,10 +906,11 @@ pub fn value_subroutine(
 }
 
 /// The value `body` stores to `output` as a subroutine over the cells it is stored at, and what else it reads. Its
-/// first parameters are the store's index, entry by entry: the coordinate an entry names, or a parameter of one
-/// position where the entry names none (the `0` of a size-one dimension). After them come the other coordinates
-/// the value reads, returned as they stand. `None` where the value is no subroutine ([`value_subroutine`]), or
-/// `body` does not store `output` once, one value a cell.
+/// first parameters are the store's index, entry by entry: the cell of the loops an entry spells as digits, each loop
+/// read as its digit of the parameter ([`digits_at`]), so a loop named alone is the parameter itself; or a parameter
+/// of one position where the entry is a constant (the `0` of a size-one dimension). After them come the other
+/// coordinates the value reads, returned as they stand. `None` where the value is no subroutine
+/// ([`value_subroutine`]), or `body` does not store `output` once, one value a cell.
 ///
 /// A cell the value does not read is a parameter all the same: a call of the subroutine names the cell it reads
 /// whatever the value there is computed from, and names it as an index of the buffer does. What tells the states of
