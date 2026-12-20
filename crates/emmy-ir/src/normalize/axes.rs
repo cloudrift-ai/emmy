@@ -209,7 +209,8 @@ fn over_digits(l: &Loop) -> Option<Arc<Statement>> {
         return None;
     }
     let (axis, extent) = (l.axis.name, l.axis.extent.as_static()?);
-    let digits = digits(extent, &divisors(&l.body, axis, extent))?;
+    let (stored, read) = divisors(&l.body, axis, extent);
+    let digits = digits(extent, stored.into_iter().chain(read))?;
     let mut taken = calls::names(&l.body);
     taken.insert(axis);
     let names: Vec<Name> = digits.iter().map(|_| fresh(&axis, &mut taken)).collect();
@@ -297,12 +298,17 @@ fn one_fold(l: &Loop) -> Option<Loop> {
 }
 
 /// The divisors of `extent` that `body` reads the coordinate `name` by, in a quotient or a remainder of an affine sum of
-/// it: `(k * name + rest) / d` reads it by `d` over what `d` shares with `k`. A divisor that does not divide the extent
-/// cuts no digit, so it reads nothing.
-fn divisors(body: &Body, name: Name, extent: i64) -> BTreeSet<i64> {
+/// it: `(k * name + rest) / d` reads it by `d` over what `d` shares with `k`. Those of a store's index come apart from
+/// those of the reads: a store holds one value per cell, so its index is the loops, and the reads are cut to fit it. A
+/// divisor that does not divide the extent cuts no digit, so it reads nothing.
+fn divisors(body: &Body, name: Name, extent: i64) -> (BTreeSet<i64>, BTreeSet<i64>) {
     use Operation::{Divide, FloorDivide, Remainder};
-    let mut out = BTreeSet::new();
+    let (mut stored, mut read) = (BTreeSet::new(), BTreeSet::new());
     body.walk(&mut |here| {
+        let out = match &**here.stmt() {
+            Statement::Write(_) => &mut stored,
+            _ => &mut read,
+        };
         for expression in here.stmt().own_expressions() {
             for term in expression.subterms() {
                 if let Some((Divide | FloorDivide | Remainder, left, right)) = term.as_binary()
@@ -320,20 +326,29 @@ fn divisors(body: &Body, name: Name, extent: i64) -> BTreeSet<i64> {
             }
         }
     });
-    out
+    (stored, read)
 }
 
 /// The digits of a coordinate, the highest first: the multiple of each and its extent.
 pub(crate) type Digits = Vec<(i64, i64)>;
 
-/// The digits a coordinate of `extent` has by `divisors`, or `None` where they cut it into no whole digits.
-pub(crate) fn digits(extent: i64, divisors: &BTreeSet<i64>) -> Option<Digits> {
-    let mut out = Vec::with_capacity(divisors.len() + 1);
-    let mut below = 1;
-    for end in divisors.iter().copied().chain([extent]) {
-        if end <= below || end % below != 0 {
-            return None;
+/// The digits a coordinate of `extent` has by `divisors`, taken in their order, or `None` where they cut it into no
+/// more than one digit. One that does not nest with those taken, dividing or a multiple of each, cuts nothing; a read
+/// by it keeps its quotient. The order is a store's divisors, then the others, each smaller first.
+pub(crate) fn digits(extent: i64, divisors: impl IntoIterator<Item = i64>) -> Option<Digits> {
+    let mut taken: BTreeSet<i64> = BTreeSet::new();
+    for divisor in divisors {
+        if 1 < divisor
+            && divisor < extent
+            && extent % divisor == 0
+            && taken.iter().all(|t| divisor % t == 0 || t % divisor == 0)
+        {
+            taken.insert(divisor);
         }
+    }
+    let mut out = Vec::with_capacity(taken.len() + 1);
+    let mut below = 1;
+    for end in taken.into_iter().chain([extent]) {
         out.push((below, end / below));
         below = end;
     }
@@ -691,6 +706,20 @@ mod tests {
         assert_eq!(final_form(digits), digits);
     }
 
+    /// Divisors that do not nest take one order: a store's first, then the reads', each smaller first. A loop of 6
+    /// read by `h / 2` and `h / 3` is cut by 2; one stored at `h / 3` and read at `h / 2` is cut by 3, so its store is
+    /// over its loops and the read keeps a quotient.
+    #[test]
+    fn divisors_that_do_not_nest_take_a_stores_first_then_the_smaller() {
+        let reads = "for h in 0..6:\n  f32 x = load X[h / 3]\n  f32 y = load Y[h / 2]\n  v = x + y\n  T[h] = v";
+        let normal = final_form(reads);
+        assert!(normal.contains("in 0..2:") && normal.contains("Y[a0]"), "{normal}");
+        let stored = "for h in 0..6:\n  f32 x = load X[h / 2, h % 2]\n  T[h / 3, h % 3] = x";
+        let normal = final_form(stored);
+        assert!(normal.contains("T[a0, a1] = "), "{normal}");
+        assert!(normal.contains(" / 2"), "{normal}");
+    }
+
     /// A divisor that does not divide the extent cuts no digit and leaves the cut by the others: a loop of 6 read by
     /// `h / 2`, and by 4 in `(4 * h + c) / 16`, is its loops of 3 and 2, as it is written over them.
     #[test]
@@ -864,8 +893,8 @@ for i in 0..4:
         assert_eq!(final_form(digits), digits);
     }
 
-    /// A divisor that does not divide the extent spells no digits, and neither do two that do not divide one another:
-    /// the loop keeps its quotient.
+    /// A divisor that does not divide the extent spells no digits: the loop keeps its quotient. Of two that do not
+    /// divide one another the smaller cuts the loop and the read by the other keeps its quotient.
     #[test]
     fn a_coordinate_keeps_its_quotient_where_no_digits_spell_it() {
         let apart = "for a0 in 0..7:
@@ -875,7 +904,12 @@ for i in 0..4:
         let crossed = "for a0 in 0..6:
   f32 in0 = load X[a0 / 3, a0 / 2]
   T[a0] = in0";
-        assert_eq!(final_form(crossed), crossed);
+        let cut = "for a0 in 0..3:
+  for a1 in 0..2:
+    f32 in0 = load X[(2 * a0 + a1) / 3, a0]
+    T[2 * a0 + a1] = in0";
+        assert_eq!(final_form(crossed), cut);
+        assert_eq!(final_form(cut), cut);
     }
 
     /// A reduction over a coordinate read by its digits is one over the digits.
