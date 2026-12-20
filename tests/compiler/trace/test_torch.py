@@ -180,24 +180,31 @@ def test_a_division_traces_to_the_quotient_its_rounding_mode_names(mode, operati
 
 
 @pytest.mark.parametrize(
-    ("form", "dtype", "scalar"),
-    [(lambda t: t == 2**24 + 1, "int64", "i64"), (lambda t: t > 0.5, "int64", "f32"), (lambda t: t > 0.5, "float16", "f32")],
+    ("form", "dtype", "scalar", "value"),
+    [
+        (lambda t: t == 2**53 + 1, "int64", "i64", 2**53 + 1),
+        (lambda t: t == 300, "uint8", "u8", 44),
+        (lambda t: t + 2**40, "int32", "i32", 0),
+        (lambda t: t > 0.5, "int64", "f32", 0.5),
+        (lambda t: t > 0.5, "float16", "f32", 0.5),
+    ],
 )
-def test_a_comparison_with_a_scalar_compares_in_the_tensors_domain(form, dtype, scalar):
-    """An integer scalar against an integer tensor is an integer of the tensor's dtype, as torch promotes them: 2**24 + 1
-    stays itself, where an f32 constant would round it to 2**24. A float scalar stays an f32 constant."""
+def test_a_scalar_is_held_as_torch_promotes_it(form, dtype, scalar, value):
+    """An integer scalar against an integer tensor is an integer of the tensor's dtype, as torch promotes them, held
+    whole and wrapped to that dtype as torch wraps it: 2**53 + 1 stays itself, where a float would round it, and 300
+    against a u8 tensor is 44. A float scalar a comparison reads stays an f32 constant."""
     import torch
 
     from emmy.compiler.ir.base import ConstantOp
     from emmy.compiler.trace.torch import trace_module
 
-    class Compare(torch.nn.Module):
+    class Scalar(torch.nn.Module):
         def forward(self, t):
             return form(t)
 
-    g = trace_module(Compare(), (torch.ones(2, dtype=getattr(torch, dtype)),))
+    g = trace_module(Scalar(), (torch.ones(2, dtype=getattr(torch, dtype)),))
     (constant,) = [n for n in g.nodes.values() if isinstance(n.op, ConstantOp)]
-    assert constant.outputs[0].dtype.name == scalar
+    assert (constant.outputs[0].dtype.name, constant.op.value) == (scalar, value)
 
 
 def test_trace_bool_mask_ops():

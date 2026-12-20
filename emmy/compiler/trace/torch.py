@@ -14,6 +14,8 @@ import math
 import operator
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
+
 from emmy.compiler.dtype import get as resolve_dtype
 from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.base import ConstantOp, InputOp
@@ -452,8 +454,15 @@ def _resolve_inputs(fx_node: Any, node_map: dict[str, NodeRef], g: Graph | None 
             # An open slice end (``sys.maxsize``) rounds past int64 as a float; any end past the dim means the same.
             if isinstance(a, int) and abs(a) > 2**62:
                 a = 2**62 if a > 0 else -(2**62)
+            # An integer scalar stays a whole number (a float rounds it past 2**53), wrapped to its dtype as torch
+            # wraps it: ``u == 300`` of a u8 tensor compares with 44.
+            np_dtype = np.dtype(resolve_dtype(dtype).np)
+            if isinstance(a, int) and np_dtype.kind in "iu":
+                bits = 8 * np_dtype.itemsize
+                a &= (1 << bits) - 1
+                a -= (1 << bits) if np_dtype.kind == "i" and a >> (bits - 1) else 0
             const_id = g.add_node(
-                op=ConstantOp(name=const_name, value=float(a)),
+                op=ConstantOp(name=const_name, value=a if isinstance(a, int) and np_dtype.kind in "iu" else float(a)),
                 inputs=[],
                 output=Tensor(const_name, (1,), dtype),
                 node_id=const_name,
