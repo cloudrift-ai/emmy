@@ -623,6 +623,26 @@ mod tests {
         assert_eq!(final_form(flat), final_form(digits));
     }
 
+    /// A recurrence is formed as the kernel that stores it, its body under loops over its parameters. A step that reads a
+    /// cell by a quotient cuts that loop into digits, and the store reads them back as the digits of the parameter.
+    #[test]
+    fn a_step_that_reads_its_cell_by_a_quotient_reads_the_digits_of_its_parameter() {
+        let normal = final_form(
+            "sub start(i in 0..4) -> z:
+  f32 z = load S[i]
+sub walk(t in 0..2, i in 0..4) -> s seed start[S]:
+  let i64 iq = i / 2
+  f32 a = load A[iq]
+  back = recur(t - 1, i)
+  s = a * back
+for i in 0..4:
+  s = call walk[A, S](1, i)
+  O[i] = s",
+        );
+        assert!(normal.contains("recur(p0 - 1, p1)"), "{normal}");
+        assert!(normal.contains("p1 / 2"), "{normal}");
+    }
+
     /// A coordinate read whole in a value of another type is the sum of its digits there, a sum of whole numbers: it
     /// takes the form that sum takes when the kernel is written over the digits.
     #[test]
