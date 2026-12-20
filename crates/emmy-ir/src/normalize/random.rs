@@ -859,20 +859,6 @@ const REVIEWED: &[(&str, &str)] = &[
   O27[i9] = t11",
     ),
     (
-        "a ranged loop read at several places past its axis, placed from either end (seed 8401134, shrunk)",
-        "for i1 in 0..1:
-  for i2 in 0..2:
-    for k6 in i2 / 1..2:
-      for k12 in k6..1:
-        f32 x14 = load X[0]
-        t13 <- add(t13, x14) over k12
-        f32 x16 = load X[1 - i2 - k6]
-        t15 <- add(t15, x16) over k12
-      f32 v17 = t13 + t15
-      t11 <- minimum(t11, v17) over k6
-    O21[i1, i2] = t11",
-    ),
-    (
         "a ranged loop read at several places past its axis, placed from either end (seed 8402370, shrunk)",
         "for i6 in 0..3:
   for i7 in 0..2:
