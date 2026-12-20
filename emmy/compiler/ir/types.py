@@ -445,10 +445,12 @@ class _Conversions:
         literals = [o for o in node.operands if isinstance(o, Literal)]
         whole = all(d in _WHOLE for d in named)
         if whole and promoted in _WHOLE:
-            # Integer algebra (integer literals alone included) computes at its declared width; declared a float, at
-            # its operands' promotion, as torch does, and the result converts once: ``(float)(a + b)``, never
-            # ``(float)a + (float)b``.
-            return result if result in INTEGER_NAMES else promoted
+            # Integer algebra (integer literals alone included) declared a wider integer computes at that width
+            # (``i32 v = -x`` of a byte does not wrap); declared a narrower one, a float, or a bitwise not, at its
+            # operands' promotion, as torch does, and the result converts once: ``(float)(a + b)``, never
+            # ``(float)a + (float)b``. The crate's ``computes`` says the same.
+            wider = result in INTEGER_NAMES and dtype_get(result).nbytes >= dtype_get(promoted).nbytes
+            return result if wider and op != "bitwise_not" else promoted
         if whole and named:
             if op in _INTEGER_OPERATORS and all(o.dtype != "float" for o in literals):
                 return dtype_promote("add", named)

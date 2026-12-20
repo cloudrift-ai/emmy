@@ -228,6 +228,7 @@ def _computed(line: str):
         ("v = c + x", _PAST_F32 + 1),
         ("v = c * 3 + x", _PAST_F32 + 3),
         ("v = where(c, 16777217, 2)", _PAST_F32),
+        ("v = where(c, c, 9) + x", _PAST_F32 + 1),
         ("v = x * 9 + i", _PAST_F32 * 9 + 1),
         ("v = (i64)k + x", _PAST_F32 + 3),
         ("v = maximum(where(c, x, y), 0)", _PAST_F32),

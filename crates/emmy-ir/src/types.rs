@@ -23,7 +23,8 @@ use crate::{Error, Name, Result};
 /// The dtype a value expression computes at: a name's dtype by `of` (f32 where it has none), and for an operation the
 /// promotion of its operands' dtypes ([`promote`]). A literal contributes no dtype (`2 * x` computes at `x`'s, as
 /// `x + x` does), so a value of literals alone is f32, or i32 where every literal is an integer; but a float literal
-/// over integer operands alone makes the operation a float one (`0.5 * code`). A choice ([`Expression::choice`])
+/// over integer operands alone makes the operation a float one (`0.5 * code`), and an integer literal over truth values
+/// alone an i32 one, as C promotes them (`where(c, d, 9)` is 9 where `c` fails). A choice ([`Expression::choice`])
 /// promotes its two values alone, as a `where`: its test gives it no type. A cast has its target's type:
 /// `(int)` is i32, `(long long)` i64. An operation the compiler knows no property of (an fp8 or fp4 conversion)
 /// promotes its operands as one with no integer form: the decode of an fp8 value is an f32.
@@ -51,12 +52,18 @@ pub fn promoted<E>(
         for operand in &operands {
             held.extend(named(operand, of)?);
         }
-        let floats = |e: &Expression| matches!(&**e, Expr::Literal(literal) if literal.dtype == LitType::Float);
+        let literal = |e: &Expression, of: LitType| matches!(&**e, Expr::Literal(literal) if literal.dtype == of);
         if !held.is_empty()
             && held.iter().all(|dtype| dtype.is_whole())
-            && operands.iter().any(floats)
+            && operands.iter().any(|e| literal(e, LitType::Float))
         {
             held.push(DType::F32);
+        }
+        if !held.is_empty()
+            && held.iter().all(|dtype| *dtype == DType::Bool)
+            && operands.iter().any(|e| literal(e, LitType::Int))
+        {
+            held.push(DType::I32);
         }
         Ok((!held.is_empty()).then(|| promote(op, &held)))
     }
@@ -263,18 +270,25 @@ pub(crate) fn computed_at(assign: &Assign, types: &HashMap<Name, DType>) -> Opti
 }
 
 /// The type the operation of `assign` computes at ahead of any conversion of what it gives: `f16` where its operands and
-/// its value are, and `f32` for any other floats. Integer algebra said to be another integer computes at that width, as
-/// the compiler types it: `i32 v = -x` of a byte does not wrap.
+/// its value are, and `f32` for any other floats. Integer algebra said to be a wider integer computes at that width, as
+/// the compiler types it: `i32 v = -x` of a byte does not wrap. Said to be a narrower one, or a bitwise not, it computes
+/// at its operands' type and converts, as torch does: `i32 v = x // y` of i64 values, `i64 v = bitwise_not(c)`.
 pub(crate) fn computes(assign: &Assign, types: &HashMap<Name, DType>) -> Option<DType> {
     let given = type_under(&assign.value, types);
     let algebra = || {
         let floats = |e: &Expression| matches!(e.as_literal(), Some(literal) if literal.dtype == LitType::Float);
         let operation = assign.value.operation();
-        operation.is_some_and(|(op, operands)| op.info().integer && !operands.iter().any(floats))
+        operation.is_some_and(|(op, operands)| {
+            op.info().integer && op != Operation::BitwiseNot && !operands.iter().any(floats)
+        })
     };
     match (given, assign.dtype) {
         (Some(DType::F16), Some(to)) if to != DType::F16 => Some(DType::F32),
-        (Some(from), Some(to)) if from.is_whole() && to.is_whole() && algebra() => Some(to),
+        (Some(from), Some(to))
+            if from.is_whole() && to.is_whole() && to.width() >= from.width() && algebra() =>
+        {
+            Some(to)
+        }
         _ => given,
     }
 }
@@ -624,7 +638,8 @@ mod tests {
             ("c * 3", DType::I32),
             ("c + e", DType::I32),
             ("c * e", DType::I32),
-            ("where(c, e, 0)", DType::Bool),
+            ("where(c, e, 0)", DType::I32),
+            ("where(c, e, true)", DType::Bool),
             ("c & true", DType::Bool),
             ("x * 9 + i", i64),
             ("(i64)n + n", i64),

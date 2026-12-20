@@ -59,7 +59,7 @@ impl DType {
             || (used <= digits && (least..=-least).contains(&exponent))
     }
 
-    fn width(self) -> i32 {
+    pub(crate) fn width(self) -> i32 {
         use DType::*;
         match self {
             Bool => 1,
