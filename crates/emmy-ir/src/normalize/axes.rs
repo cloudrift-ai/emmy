@@ -561,6 +561,19 @@ mod tests {
         assert_eq!(final_form(digits), digits);
     }
 
+    /// A coordinate read whole in a value of another type is the sum of its digits there, a sum of whole numbers: it
+    /// takes the form that sum takes when the kernel is written over the digits.
+    #[test]
+    fn a_coordinate_in_a_value_of_another_type_is_the_sum_of_its_digits() {
+        let digits = "for a in 0..2:\n  for b in 0..2:\n    i64 s = 2 * a + b\n    P[a, b] = s";
+        let flat = "for h in 0..4:\n  i64 s = h\n  P[h / 2, h % 2] = s";
+        assert_eq!(final_form(flat), final_form(digits));
+        // The sum appears once the quotient folds: `4 * (h / 4)` is `4 * a`.
+        let digits = "for a in 0..3:\n  for b in 0..4:\n    i64 i = load I[a, b]\n    bool v = i + 4 * a < 8\n    O[a, b] = v";
+        let flat = "for h in 0..12:\n  i64 i = load I[h / 4, h % 4]\n  bool v = i + 4 * (h / 4) < 8\n  O[h / 4, h % 4] = v";
+        assert_eq!(final_form(flat), final_form(digits));
+    }
+
     /// Divisors that divide one another cut the coordinate into as many digits.
     #[test]
     fn nested_divisors_cut_a_coordinate_into_every_digit() {
