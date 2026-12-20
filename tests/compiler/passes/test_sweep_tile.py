@@ -45,6 +45,12 @@ class Linear(nn.Module):
 m = Linear()
 m(torch.randn(4, 64, 32) * 0.3, torch.randn(4, 64, 32) * 0.3, torch.randn(4, 64, 32) * 0.3, torch.randn(4, 32, 32))
 """
+# The same, normalized over groups of sixteen columns: the output's column is read as two loops, its digits.
+_GROUP = _LINEAR.replace(
+    "            outs.append(o * torch.rsqrt((o * o).mean(-1, keepdim=True) + 1e-6))",
+    "            g = o.reshape(4, 16, 2, 16)\n"
+    "            outs.append((g * torch.rsqrt((g * g).mean(-1, keepdim=True) + 1e-6)).reshape(4, 16, 32))",
+)
 # Beside it, each chunk's scores of its queries against its keys: both operands run along the contraction in memory,
 # which is what a fragment read straight from memory takes. In 16-bit operands that product takes an mma tile.
 _BF16 = (
@@ -161,6 +167,37 @@ def test_a_product_over_the_sweep_offers_a_tile() -> None:
     assert any(leaf.knobs.get(key) for leaf in leaves for key in keys)
 
 
+def _state_site(piece: TileOp) -> int:
+    """The site over the sweep of the query against the state."""
+    (site,) = [
+        site
+        for site in _swept_sites(piece)
+        if any((slab := edge.as_slab()) is not None and slab.load.input.startswith("s_") for edge in piece.sites[site].node.operands)
+    ]
+    return site
+
+
+def test_a_coordinate_walked_by_its_digits_is_one_axis_of_the_tile() -> None:
+    """Where the program reads the output's column in groups, the state's side walks it as two loops, its digits. The
+    tile still takes the column as one axis, over the same extent as where one loop walks it, and the binder builds
+    that tile."""
+    tiled = {}
+    for code in (_LINEAR, _GROUP):
+        graph, keep, _, piece = _kept(code)
+        site = _state_site(piece)
+        node = piece.sites[site].node
+        sides = piece.grid_sched.swept_sides(node)
+        mn = piece.grid_sched.mn_of(node)
+        with pinned_knobs(_row(keep, piece, {classic_node_key(piece, "TILE", site): "f2x2"}, "t16x8")):
+            lowered = Pipeline.build([*TILE_PASSES, "lowering/materialize"]).run(graph, ctx=CTX)
+        (kernel_op,) = [node.op for node in lowered.nodes.values() if isinstance(node.op, KernelOp)]
+        units = {stmt.name for stmt in kernel_op.body.iter() if isinstance(stmt, Let)}
+        assert {f"{axis.name}_u" for axis in mn} <= units
+        tiled[code] = ([len(side) for side in sides], [axis.extent for axis in mn])
+    assert tiled[_LINEAR] == ([1, 1], tiled[_GROUP][1])
+    assert sorted(tiled[_GROUP][0]) == [1, 2]
+
+
 def test_a_tile_over_the_sweep_is_walked_inside_the_steps() -> None:
     """As the binder writes it, the tile's block axes are loops inside the loop of steps, and its units are read off
     the thread's position."""
@@ -259,13 +296,14 @@ def test_two_tiles_over_the_sweep_take_fragments_of_their_own() -> None:
         (_SHARED, "w2x2", "mma"),
         (_HEADS, "w1x2", "mma"),
         (_HEADS, "t16x8", "scalar"),
+        (_GROUP, "t16x8", "scalar"),
     ],
-    ids=["one", "two-blocks", "two", "shared-operand", "heads", "heads-scalar"],
+    ids=["one", "two-blocks", "two", "shared-operand", "heads", "heads-scalar", "column-by-digits"],
 )
 def test_a_tile_over_the_sweep_matches_eager_on_the_gpu(code: str, work: str, kind: str) -> None:
     """The products over the sweep take a tile inside the steps, beside the state's products on the scalar tier: one
-    product, one walked over two blocks, two products, two sharing an operand, and two heads in a block whose sweep
-    the threads share out."""
+    product, one walked over two blocks, two products, two sharing an operand, two heads in a block whose sweep
+    the threads share out, and a product whose column the program reads in groups, as two digit loops."""
     ctx = Context.probe()
     graph, keep, node, piece = _kept(code, ctx)
     if kind == "mma":
@@ -292,9 +330,10 @@ def test_a_tile_over_the_sweep_matches_eager_on_the_gpu(code: str, work: str, ki
         mns = [piece.grid_sched.mn_of(piece.sites[site].node) for site in _swept_sites(piece)]
         assert all({f"{axis.name}_u" for axis in mn} & units for mn in mns)
     with torch.no_grad():
-        eager = [out.double().cpu() for out in module.cuda()(*(tensor.cuda() for tensor in example))]
+        outs = module.cuda()(*(tensor.cuda() for tensor in example))
+    eager = [out.double().cpu() for out in (outs if isinstance(outs, tuple) else (outs,))]
     for have, want in zip(_run(compiled, example), eager, strict=True):
-        torch.testing.assert_close(torch.from_numpy(have).reshape(want.shape), want, rtol=2e-2, atol=2e-2)
+        torch.testing.assert_close(torch.from_numpy(have).double().reshape(want.shape), want, rtol=2e-2, atol=2e-2)
 
 
 def test_a_load_is_the_part_of_the_loop_it_stands_in() -> None:

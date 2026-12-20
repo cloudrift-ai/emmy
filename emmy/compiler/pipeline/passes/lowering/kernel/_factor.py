@@ -51,7 +51,7 @@ from emmy.compiler.dtype import F32, I32
 from emmy.compiler.ir.address import clamp_to
 from emmy.compiler.ir.axis import Axis, Window
 from emmy.compiler.ir.elementwise import ElementwiseImpl
-from emmy.compiler.ir.expression import BinaryExpression, Literal, TernaryExpression, Var
+from emmy.compiler.ir.expression import BinaryExpression, Expression, Interval, Literal, SimplifyCtx, TernaryExpression, Var
 from emmy.compiler.ir.kernel import Tile
 from emmy.compiler.ir.kernel.ir import Smem, Sync, TreeHalve, WarpBroadcast, WarpShuffle
 from emmy.compiler.ir.pure.fold import Fold
@@ -470,10 +470,14 @@ def _swept_tiled(op, ctx: Ctx) -> tuple:
     return tuple(site.node for site in sched.tile.sites if sched.tile.node_id(site.node) in swept and sched.tile_of(site.node) is not None)
 
 
-def _tiled_cell(c, tile, ctx: Ctx, epi: list, lead: tuple, frag_ns: str, *, store=None, inner=None, one_wave=False, workers=None):
+def _tiled_cell(
+    c, tile, ctx: Ctx, epi: list, lead: tuple, frag_ns: str, *, store=None, inner=None, one_wave=False, workers=None, site=None, axes=None
+):
     """A contraction's tile below its grid level: the unit tile, its state, its reduce region and its store sink.
-    The tiled arm of :func:`_bind` seals it over the launch and :func:`_swept_tiles` walks it over the sweep."""
-    root_site = ctx.sched.site_of(c)
+    The tiled arm of :func:`_bind` seals it over the launch and :func:`_swept_tiles` walks it over the sweep. ``site``
+    is the node the schedule holds, where ``c`` is it rewritten, over ``axes`` beside the kernel's."""
+    site = c if site is None else site
+    root_site = ctx.sched.site_of(site)
     # A tensor-core tile folds a rectangle of every position, so of the warp tiers the chunk tier alone reads a
     # range, and only its carrier's: the key bounds and the mask of the block a bound cuts. A scalar tile's thread
     # walks the range of its own cell, so it holds one register cell along each axis the range reads. The schedule
@@ -486,13 +490,13 @@ def _tiled_cell(c, tile, ctx: Ctx, epi: list, lead: tuple, frag_ns: str, *, stor
             raise UnbindableProjection(f"the tiled lowering of {root_site.path} folds every position of an axis that walks a range")
     if inner is not None and inner[0].range is not None:
         raise UnbindableProjection(f"the chunk of {root_site.path} covers a score that walks a range")
-    stage = ctx.sched.get("STAGE", c)
+    stage = ctx.sched.get("STAGE", site)
     # The cone's K seam, read straight off the inline operand node (``None`` for a gmem-``Load``
     # A — its whole body is the per-cell fill). The node's K with its extent: the term names it, the kernel's axis
     # table holds it.
     k_axis = ctx.sched.axis_of(c.axis)
-    seam = cone_seam(c.operands[0], k_axis.name, ctx.sched.tile.axes) if c.operands[0].as_slab() is None else None
-    axes = ctx.sched.tile.axes
+    axes = (*ctx.sched.tile.axes, *(axes or ()))
+    seam = cone_seam(c.operands[0], k_axis.name, axes) if c.operands[0].as_slab() is None else None
     state_decls, reduce_region = reduce_codegen(
         c, tile, stage, ctx.inputs, workers, seam, lead, frag_ns, k_axis=k_axis, axes=axes, inner=inner, one_wave=one_wave
     )
@@ -516,11 +520,25 @@ def _swept_tiles(op, ctx: Ctx, body: list[Statement], output_specs: tuple, lane:
             raise UnbindableProjection(f"the tile over the sweep at {ctx.sched.site_of(root).path} is no region's contraction")
         epi, owned = found
         tile = ctx.sched.tile_of(root)
-        names = {side.axis.name for side in tile.mn}
+        # A side whose sweep axes are the digits of one coordinate tiles that coordinate: its cell reads each digit
+        # off it, which the bounds fold back to the coordinate wherever the operand reads all of them.
+        coordinates, digits = [], {}
+        for side, placed in zip(ctx.sched.swept_sides(root), tile.mn, strict=True):
+            if len(side) > 1:
+                coordinates.append(placed.axis)
+                digits.update(_digits_read(side, placed.axis))
+        names = {side.axis.name for side in tile.mn} | set(digits)
         # The coordinates around the tile — the grid's, and the sweeps outside its own two — are shared by its cells.
         outer = tuple(dict.fromkeys(axis for spec in owned for axis in spec.sweep if axis.name not in names))
         frag_ns = f"_s{index}"
-        t, state_decls, reduce_region, sink = _tiled_cell(root, tile, ctx, epi, (*ctx.grid, *ctx.serial, *outer), frag_ns)
+        cell = root
+        if digits:
+            ranges = {axis.name: Interval(0, axis.extent.as_static() - 1) for axis in (*ctx.sched.tile.axes, *coordinates) if axis.extent.is_static}
+            sigma = Sigma(digits, folding=SimplifyCtx(ranges=ranges))
+            cell, epi = root.rewrite({}, sigma), [stmt.substitute(sigma) for stmt in epi]
+        t, state_decls, reduce_region, sink = _tiled_cell(
+            cell, tile, ctx, epi, (*ctx.grid, *ctx.serial, *outer), frag_ns, site=root, axes=tuple(coordinates)
+        )
         sealed = grid_tile(
             t,
             mn=tile.mn,
@@ -533,6 +551,17 @@ def _swept_tiles(op, ctx: Ctx, body: list[Statement], output_specs: tuple, lane:
         stmt = _respelled(_walked(sealed, {side.block for side in tile.mn}, lane), frag_ns)
         body = _spliced(body, owned, names, stmt, lane)
     return body
+
+
+def _digits_read(digits: tuple[Axis, ...], coordinate: Axis) -> dict[str, Expression]:
+    """Each of ``digits``, the highest first, read off the one ``coordinate`` they are the digits of."""
+    reads, below = {}, 1
+    for axis in reversed(digits):
+        position = BinaryExpression("/", Var(coordinate.name), Literal(below, "int")) if below > 1 else Var(coordinate.name)
+        last = axis is digits[0]
+        reads[axis.name] = position if last else BinaryExpression("%", position, Literal(axis.extent.as_static(), "int"))
+        below *= axis.extent.as_static()
+    return reads
 
 
 def _respelled(stmt: Statement, prefix: str) -> Statement:

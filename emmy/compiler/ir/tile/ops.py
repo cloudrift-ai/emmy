@@ -16,10 +16,12 @@ ahead of a lowering walk."""
 
 from __future__ import annotations
 
+import math
 from dataclasses import replace
 
 from emmy.compiler.dtype import get as get_dtype
-from emmy.compiler.ir.address import gmem_axis_step
+from emmy.compiler.ir.address import digits_of, gmem_axis_step
+from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.expression import Var, promoted_dtype
 from emmy.compiler.ir.pure.fold import (
     Fold,
@@ -239,12 +241,40 @@ class Sched:
         return bool({axis.name for spec in self.tile.output_specs for axis in spec.sweep} & node.free_axes)
 
     def swept_pair(self, node):
-        """The block's threads walk the sweep: each side of ``node`` tiles the one sweep axis of its own operand, or
-        ``None`` where a side owns none or several."""
+        """The block's threads walk the sweep: each side of ``node`` tiles the one sweep coordinate of its own operand
+        (:meth:`swept_sides`), as one axis over its digits, or ``None`` where a side has none."""
+        sides = self.swept_sides(node)
+        if sides is None:
+            return None
+        return tuple(
+            side[0] if len(side) == 1 else Axis(name="_".join(axis.name for axis in side), extent=math.prod(axis.extent.as_static() for axis in side))
+            for side in sides
+        )
+
+    def swept_sides(self, node):
+        """The sweep axes each side of ``node`` owns, the highest digit first, or ``None`` where a side owns none or
+        several that are not one coordinate. Several sweep axes are one coordinate where every index entry of the
+        side's operand that reads any of them reads all of them, as its digits (:func:`digits_of`), and in the same
+        way. A digit read alone, or two digits read apart, are not one coordinate."""
         view = node.as_contraction()
+        if view is None:
+            return None
         sweeps = {axis.name: axis for spec in self.tile.output_specs for axis in spec.sweep}
-        sides = [[sweeps[name] for name in sorted(axes) if name in sweeps] for axes in (view.left_axes, view.right_axes)] if view else []
-        return (sides[0][0], sides[1][0]) if sides and all(len(side) == 1 for side in sides) else None
+        sides = []
+        for operand, axes in zip(node.operands, (view.left_axes, view.right_axes)):
+            own = {name: sweeps[name] for name in sorted(axes) if name in sweeps}
+            if len(own) == 1:
+                sides.append(tuple(own.values()))
+                continue
+            if not own or not all(axis.extent.is_static for axis in own.values()):
+                return None
+            extents = {name: axis.extent.as_static() for name, axis in own.items()}
+            read = {digits_of(entry, extents) for load in loaded_buffers(operand) for entry in load.index if set(entry.free_vars()) & set(own)}
+            digits = next(iter(read)) if len(read) == 1 else None
+            if digits is None or set(digits) != set(own):
+                return None
+            sides.append(tuple(own[name] for name in digits))
+        return tuple(sides)
 
     def mn_of(self, node):
         """The ``(m, n)`` output axes a ``TILE`` slice at ``node``'s site tiles, or ``None`` where none does: the
@@ -550,6 +580,13 @@ def projection_regions(op: Fold, output_specs: tuple) -> tuple[tuple[Fold, Fold,
             raise UnbindableProjection("an output-tiled root must own each output specification independently")
         out.append((root, region, tail, stores))
     return tuple(out)
+
+
+def loaded_buffers(term):
+    """Every ``Load`` the STORED tree reads — each lift body's loads, through the operand edges."""
+    yield from term.lift.body.loads
+    for edge in term.operands:
+        yield from loaded_buffers(edge)
 
 
 def swept_projection(op: Fold, output_specs: tuple, root: Fold, axes: tuple) -> tuple[list[Statement], tuple] | None:

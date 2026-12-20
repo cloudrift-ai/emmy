@@ -7,7 +7,8 @@ import pytest
 from emmy.compiler.dim import Dim
 from emmy.compiler.dtype import BF16
 from emmy.compiler.graph import Tensor
-from emmy.compiler.ir.address import copies_aligned
+from emmy.compiler.ir.address import copies_aligned, digits_of
+from emmy.compiler.ir.expression import parse
 from emmy.compiler.ir.stmt import parse_body
 
 # --- copies_aligned --------------------------------------------------------------------------------------------------
@@ -57,3 +58,24 @@ def test_a_copy_is_aligned_only_when_its_whole_address_is(index, shape, chunk, p
 def test_an_unknown_buffer_is_not_proven() -> None:
     (load,) = parse_body("bf16 a = load x[m, k]")
     assert not copies_aligned(load, "k", 8, {})
+
+
+@pytest.mark.parametrize(
+    ("entry", "extents", "digits"),
+    [
+        ("a + 16 * b", {"a": 16, "b": 2}, ("b", "a")),
+        ("16 * b + a", {"a": 16, "b": 2}, ("b", "a")),
+        ("a + 4 * b + 32 * c", {"a": 4, "b": 8, "c": 3}, ("c", "b", "a")),
+        ("3 * h + g + 128", {"h": 16, "g": 3}, ("h", "g")),
+        ("a + 16 * b + 2048 * x", {"a": 16, "b": 8}, ("b", "a")),
+        ("a + 8 * b", {"a": 16, "b": 2}, None),
+        ("a + 32 * b", {"a": 16, "b": 2}, None),
+        ("2 * a + 32 * b", {"a": 16, "b": 2}, None),
+        ("a * b", {"a": 16, "b": 2}, None),
+    ],
+    ids=["two", "either-order", "three", "plus-a-constant", "plus-another-loop", "overlap", "gap", "no-unit-digit", "not-affine"],
+)
+def test_digits_of_reads_loops_in_full_range_as_one_coordinate(entry: str, extents: dict, digits) -> None:
+    """Loops are the digits of one coordinate where each multiple is the product of the extents below it, whatever
+    order the sum spells them in; an overlap, a gap or a missing unit digit is not."""
+    assert digits_of(parse(entry), extents) == digits

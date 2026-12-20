@@ -55,7 +55,7 @@ from emmy.compiler.ir.schedule.views import (
 from emmy.compiler.ir.stmt import Body, Cond, Load, Loop, OutputSpec, Statement, Subroutine, Write, in_store_order, written_out
 from emmy.compiler.ir.tile.boundary import apply_output_specs
 from emmy.compiler.ir.tile.normalize import normalize_fold_tree
-from emmy.compiler.ir.tile.ops import Sched, carries_partition, chain_members, kernel_roots, refused_roots
+from emmy.compiler.ir.tile.ops import Sched, carries_partition, chain_members, kernel_roots, loaded_buffers, refused_roots
 from emmy.compiler.ir.tile.path import Site, sites
 from emmy.compiler.ir.tile.state import Cells, state_cells
 
@@ -293,13 +293,6 @@ class ResidentState(NamedTuple):
         if len(places) != 2 or len(rows) != 1:
             return None
         return next(place for place in places if place != rows[0]), rows[0]
-
-
-def loaded_buffers(term):
-    """Every ``Load`` the STORED tree reads — each lift body's loads, through the operand edges."""
-    yield from term.lift.body.loads
-    for edge in term.operands:
-        yield from loaded_buffers(edge)
 
 
 @dataclass(frozen=True)
