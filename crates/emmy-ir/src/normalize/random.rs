@@ -7,7 +7,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 use super::normalize_body;
-use super::testing::{body, text};
+use super::testing::{afresh, body, text};
 use crate::Name;
 use crate::body::{Body, Seed, Subroutine};
 use crate::dtype::DType;
@@ -766,7 +766,7 @@ fn checked(given: &str) -> String {
             told()
         );
     }
-    let again = super::normalize_uncached(&body(&text(&normal))).unwrap();
+    let again = afresh(&text(&normal));
     assert!(
         again == normal || read_while_running(&body(given)),
         "{}\nagain:\n{}",

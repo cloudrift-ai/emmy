@@ -271,8 +271,8 @@ mod tests {
     use super::ordering_constraints;
     use crate::body::Body;
     use crate::identity::canonicalize_identity;
+    use crate::normalize::normalize_body;
     use crate::normalize::testing::*;
-    use crate::normalize::{normalize_body, normalize_uncached};
 
     /// Every order of `items`.
     #[test]
@@ -322,9 +322,7 @@ mod tests {
                 .map(|w| format!("\n    O_{w}[i, j] = acc_{w}"))
                 .concat()
         );
-        let forms: HashSet<String> = (0..8)
-            .map(|_| text(&normalize_uncached(&body(&spelled)).unwrap()))
-            .collect();
+        let forms: HashSet<String> = (0..8).map(|_| text(&afresh(&spelled))).collect();
         assert_eq!(forms.len(), 1);
     }
 

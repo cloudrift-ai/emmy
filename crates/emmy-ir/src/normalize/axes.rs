@@ -542,7 +542,7 @@ for j in 0..4:
         let first = text(&normalize_body(&body(one)).unwrap());
         let second = text(&normalize_body(&body(other)).unwrap());
         assert_eq!(first, second);
-        assert_eq!(text(&normalize_body(&body(&first)).unwrap()), first);
+        assert_eq!(text(&afresh(&first)), first);
     }
 
     /// A nest that stores one buffer with an axis first and another with that axis last, and loads the first a
