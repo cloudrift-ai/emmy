@@ -24,6 +24,11 @@ own work in its own PRs.
    - A buffer both nests read. The indices of the two loads give the map, and nothing is inlined. So `P[i, j]` and
      `Q[j, i]`, both reading `X[i, j]`, share their loops with one load of `X`.
    - Extents alone. A loop pairs with the first free loop of equal extent, in the order of the stored index.
+
+   Which map is taken where several align is a heuristic, and a session may replace it. The user: "any heuristic is
+   fine as long as it fulfills our design requirements." Those are: one final form however the body was written, every
+   loop shared that may be, the smallest form, read from the body alone with no size, cost or count, and fusion not
+   significantly heavier. The order above is main's today, not a decision.
 4. **Along a store and a load the value is inlined, whatever the index.** A reader may load the producer at a window or
    at several cells. The value is then computed at each read, and the loops do not map one to one. That stays as it is.
 5. **Every pair of kernels with no data path between them is a candidate.** Measured in #1610: all 506 stored programs
