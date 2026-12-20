@@ -1083,6 +1083,15 @@ What the session changes for the milestones:
     taking it while a prompt waits, in place of alternating. Waits for the RTX 5090: records of the new programs at 8
     and 16 (below), which expert regime each verify width takes on Qwen3.6, and the gate's throughput cells.
 
+    The new programs at `--target sm_120`, traced from both recipes' checkpoints with no card: every one lowers and
+    every kernel is offered schedules. The 27B adds 32 twins (28 besides the long-window attention, which shares their
+    kernels), 86 distinct kernels: at 24 and 48 rows the verify step's own (the Gated DeltaNet layer, 29 kernels a
+    width, rotary, attention, unfold, norm, greedy, accept, the drafter's next tokens and pick), at 8 and 16 the
+    drafter's later passes (prologue, rotary, attention, norm, greedy). Qwen3.6 adds 52 twins, 84 distinct kernels: the
+    same, its Gated DeltaNet layer 6 kernels a width, with router, experts (paged and staged), combine and head at every
+    width. Each lowered in at most 78 s here; the Gated DeltaNet twins are the slowest, so the record run is bounded by
+    them.
+
 25. **The concurrency bar met, and the batching rows promoted.** The bar's numbers were fixed with the owner from
     milestone 1's stock and plugin concurrency columns; this milestone closes the named gaps, promotes the batching
     programs' rows and refits — the second, smaller promotion: the stretch adds new programs, so nothing from 17
