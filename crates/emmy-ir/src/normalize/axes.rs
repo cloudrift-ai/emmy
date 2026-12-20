@@ -11,7 +11,7 @@ use super::{assign, canonicalize_expressions, substituted, with_bodies};
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, free_ssa};
 use crate::elementwise::Operation;
-use crate::expr::{Expr, Expression, affine_form};
+use crate::expr::{Affine, Expr, Expression, affine_form};
 use crate::field::AxisRef;
 use crate::numbering::{Chains, Key, descriptor, digest, role};
 use crate::statement::*;
@@ -276,6 +276,43 @@ pub(crate) fn spelled(digits: &[(i64, i64)], names: &[Name]) -> Expression {
     terms
         .reduce(|sum, term| Expression::binary(Operation::Add, sum, term))
         .unwrap_or_else(|| Expression::int(0))
+}
+
+/// The loops `entry`, an index entry, spells as the digits of one coordinate, the highest first, each with its value
+/// at the cell `at` of that coordinate: `at / s % n` for the digit of multiple `s` over `n` values, where the highest
+/// takes no `% n` and a multiple of one no `/ s`, so a loop the entry names alone is `at` itself. `extent` gives a
+/// loop's extent, and `None` for a name that is no loop. `None` where the entry is no such sum: it holds a constant,
+/// or a multiple is not the product of the extents of the digits below it.
+pub(crate) fn digits_at(
+    entry: &Expression,
+    extent: &dyn Fn(Name) -> Option<Dim>,
+    at: &Expression,
+) -> Option<Vec<(Name, Expression)>> {
+    let sum = Affine::of(entry, &|name| extent(name).is_some())?;
+    let mut terms: Vec<(i64, Name)> = (sum.terms.into_iter()).map(|(name, multiple)| (multiple, name)).collect();
+    terms.sort();
+    if sum.constant != 0 || terms.is_empty() {
+        return None;
+    }
+    let mut below = 1;
+    let mut out = Vec::with_capacity(terms.len());
+    for (place, (multiple, name)) in terms.iter().enumerate() {
+        if *multiple != below {
+            return None;
+        }
+        let mut digit = match multiple {
+            1 => at.clone(),
+            _ => Expression::binary(Operation::Divide, at.clone(), Expression::int(*multiple)),
+        };
+        if place + 1 < terms.len() {
+            let n = extent(*name)?.as_static()?;
+            digit = Expression::binary(Operation::Remainder, digit, Expression::int(n));
+            below *= n;
+        }
+        out.push((*name, digit));
+    }
+    out.reverse();
+    Some(out)
 }
 
 // --- the free-axis order ----------------------------------------------------------------------------------
