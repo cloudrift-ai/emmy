@@ -1142,8 +1142,11 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   division, since whether it becomes a product by a rounded reciprocal is the division knob's choice. A chain of named
   temps and one tree are one body up to the single-reader guard — a sum two statements read stays a definition — so
   the readers of the normal form (the tile lift, the kernel passes, the code generators) read one operation per
-  statement; the host renderer spells a nested value as temps of its own. In a Loop IR body the reader may stand in
-  a scope under the definition's: a sum is one region wherever its terms stand. Which scope holds a term follows from
+  statement; the host renderer spells a nested value as temps of its own. A reader written behind an update of a
+  total the definition read is joined where it reads none of that update: the statement that holds it moves up to the
+  definition with what it depends on, so where the text wrote it decides nothing, and a reader of the updated total
+  keeps the definition. In a Loop IR body the reader may stand in a scope under the definition's: a sum is one region
+  wherever its terms stand. Which scope holds a term follows from
   the loops around the value, so a sum joined in one scope alone was spelled one way where a loop held two of its
   terms outside and another way where all stood together, and the rule for what is a subroutine, which reads values
   as they are spelled, made the one computation two subroutines. The price is one addition a cell where a part of a
