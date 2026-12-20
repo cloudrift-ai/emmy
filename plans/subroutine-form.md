@@ -719,8 +719,11 @@ off, and its lines (`PROPOSALS.md` in the notes, "The rules of the form, one by 
   reduction stands in a loop of its own before the merge of sibling loops joins those that walk alike. Eleven pairs
   are a test. Left: a reduction or value that reads no coordinate, inside a loop that takes no trip at some row
   (`for j in i + 1..4` under `for i in 0..4`), stays in it. The trip question has to be asked of the loops a read leaves
-  together, which needs an exact test of a point (#1608). The third, one loop for a sum of sums read as one coordinate,
-  was built and taken out (branch `feature/sum-of-sums-one-loop`): it goes with the split of a coordinate. The fourth
+  together, which needs an exact test of a point (#1608). The third is not on main, and its pair is open: a sum over
+  `c in 0..8` read at `X[i, c]`, a sum over `a in 0..2` of a sum over `b in 0..4` read at `X[i, 4 * a + b]`, and one fold
+  over both loops are three final forms of one kernel. A rule for it is on the branch `feature/sum-of-sums-one-loop`
+  with those kernels as tests, and was taken out of #1609: it goes with the split of a coordinate, on the list "Two
+  forms, no general rule yet" (#1613). The fourth
   is `IntegerPolyhedron::union` in the merge of select branches, and reads those alone: two branches that bind one value
   are one where their points are one polyhedron and no branch between them takes a point of the later one. Left: two
   loops or two totals over ranges that are one range (a sum needs ranges apart, a maximum may overlap); a union the
