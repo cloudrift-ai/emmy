@@ -210,7 +210,8 @@ def test_sdpa_fold_tree_offers_a_paired_mma_row(unpinned, monkeypatch) -> None:
 @pytest.mark.parametrize(("tile", "paired"), (("f1x1", False), ("f1x1/k2", False), ("f1x1/k4", True)))
 def test_volta_sdpa_chunk_requires_a_full_c_fragment(tile, paired, unpinned, monkeypatch) -> None:
     """Volta can keep both attention contractions on tensor cores once the score fragment spans
-    the value MMA's 16-column K block. Smaller chunks cannot supply one complete A fragment."""
+    the value MMA's 16-column K block. Smaller chunks cannot supply one complete A fragment, and a pin naming
+    the site with one is an error that says so."""
     _pin(
         monkeypatch,
         **{
@@ -223,9 +224,12 @@ def test_volta_sdpa_chunk_requires_a_full_c_fragment(tile, paired, unpinned, mon
             "RASTER": "",
         },
     )
+    if not paired:
+        with pytest.raises(ValueError, match="is not a multiple of the atom's N"):
+            _rows(_sdpa_graph(), cc=(7, 0))
+        return
     rows = _rows(_sdpa_graph(), cc=(7, 0))
-    offered = any(sum(key.startswith("TILE@") and "mma_" in str(value) for key, value in row.items()) == 2 for row in rows)
-    assert offered is paired
+    assert any(sum(key.startswith("TILE@") and "mma_" in str(value) for key, value in row.items()) == 2 for row in rows)
 
 
 def test_global_classic_pins_restrict_every_applicable_site(unpinned, monkeypatch) -> None:

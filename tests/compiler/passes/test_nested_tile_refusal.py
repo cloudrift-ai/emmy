@@ -141,8 +141,10 @@ def test_block_maximum_offers_no_nested_matmul_tile(gpu_name, cap) -> None:
     assert not any(_tiled(leaf.knobs) for leaf in leaves)
 
     pins = {"TILE": "mma_m16n8k16_f16_f32/f1x2/k2", "WORK": "w1x1", "STAGE": "", "REDUCE": ""}
-    with pinned_knobs(pins), pytest.raises(ValueError, match="does not fold it"):
-        list(iter_leaves(classic_forks(tile, tile.knobs, ctx)))
+    clear_pin_refusals()
+    with pinned_knobs(pins):
+        assert not list(iter_leaves(classic_forks(tile, tile.knobs, ctx)))
+    assert "does not fold it" in (pin_refusal("TILE", pins["TILE"]) or "")
 
     with pinned_knobs({"PLACE": "fuse"}):
         compiled, bodies = compile_with_kernels(_block_maximum(), ctx=ctx, db=None)

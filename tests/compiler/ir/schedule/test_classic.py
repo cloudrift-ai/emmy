@@ -578,10 +578,23 @@ def test_a_hand_pinned_tile_bypasses_the_precision_policy_and_a_followed_row_doe
     assert all(choice.tile != tile for choice in policy_only.with_row(row).node_site(site).nodes)
 
 
-def test_a_hand_pinned_tile_the_site_does_not_offer_is_an_error() -> None:
-    """A pin naming a site and a tile the site does not offer raises at once with the site's reason, instead of
-    emptying the site and leaving the walk to find no schedule after every prefix of the others. A row the compile
-    follows keeps the quiet reading: it empties the site."""
+def test_a_tile_pin_naming_a_site_the_site_does_not_offer_is_an_error() -> None:
+    """A pin naming a site (``TILE@<route>``) and a tile the site does not offer raises at once with the site's reason,
+    instead of emptying the site and leaving the walk to find no schedule after every prefix of the others. A bare
+    ``TILE`` names no site: it reaches every kernel, and one that cannot take it empties its site. A row the compile
+    follows keeps the quiet reading too."""
+    from emmy.compiler.ir.tile.ops import sched_of
+
+    target = Context.from_target((12, 0))
+    tf32 = Tile(atom=ATOM_REGISTRY["mma_m16n8k8_tf32_f32"], units=(1, 4), regs=(2, 2)).spell()
+
+    attention = case_target_tile("attention/sdpa-hd128-softmax-v-mma.json")
+    carrier = next(site.node for site in attention.sites if site.node.chunked())
+    row = {"WORK": "w1x4", f"TILE@{sched_of(attention).site_of(carrier).path}": tf32}
+    with pytest.raises(ValueError, match="TILE pin TILE@.* is not offered at this site: atom mma_m16n8k8_tf32_f32 is not offered"):
+        next(iter(_enumerate_context(ClassicScheduleContext(attention, target, ClassicProblem(attention, target, row=row)))))
+    assert ClassicProblem(attention, target).with_row(row, strict=True).node_site(attention.node_id(carrier)).nodes == ()
+
     m, n = Axis("m", 8), Axis("n", 8)
     source = TileOp(
         op=_contraction(),
@@ -590,12 +603,8 @@ def test_a_hand_pinned_tile_the_site_does_not_offer_is_an_error() -> None:
         inputs={"a": Tensor("a", (8, 16), "f16"), "b": Tensor("b", (16, 8), "f16")},
         outputs={"out": Tensor("out", (8, 8), "f16")},
     )
-    target = Context.from_target((12, 0))
-    site = source.node_sites[0]
-    row = {"WORK": "w1x4", "TILE": Tile(atom=ATOM_REGISTRY["mma_m16n8k8_tf32_f32"], units=(1, 4), regs=(2, 2)).spell()}
-    with pytest.raises(ValueError, match="TILE pin .* is not offered at this site: atom mma_m16n8k8_tf32_f32 is not offered"):
-        next(iter(_enumerate_context(ClassicScheduleContext(source, target, ClassicProblem(source, target, row=row)))))
-    assert ClassicProblem(source, target).with_row(row, strict=True).node_site(site).nodes == ()
+    bare = {"WORK": "w1x4", "TILE": tf32}
+    assert not list(_enumerate_context(ClassicScheduleContext(source, target, ClassicProblem(source, target, row=bare))))
 
 
 def test_a_row_narrows_within_a_pin_and_never_lifts_it() -> None:

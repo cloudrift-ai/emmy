@@ -748,15 +748,17 @@ class ClassicNodeSite(Site[ClassicSchedule]):
             raise ValueError(f"STAGE pin {pinned!r} does not resolve for this contraction")
 
     def _check_tile_pin(self) -> None:
-        """A hand-pinned TILE this site does not offer is a wrong pin, not an empty pool: raised with the rule's own
-        reason the first time a prefix reads this site. An empty site would leave the walk to try every prefix of
-        the other sites before it found no schedule. A row the compile follows is not a hand pin."""
+        """A hand pin naming this site (``TILE@<route>``) and a tile the site does not offer is a wrong pin, not an
+        empty pool: raised with the rule's own reason the first time a prefix reads this site. An empty site would
+        leave the walk to try every prefix of the other sites before it found no schedule. A bare ``TILE`` names no
+        site: it reaches every kernel, and one that cannot take it empties its site. A row the compile follows is not
+        a hand pin."""
         problem = self.problem
         named = self._named("TILE")
         if named is None or not (problem.loud_pins and problem.validate_pins):
             return
         key = classic_node_key(problem.tile, "TILE", self.id)
-        if problem.followed(key) or any(choice.tile.spell() == named for choice in self.nodes):
+        if key == "TILE" or problem.followed(key) or any(choice.tile.spell() == named for choice in self.nodes):
             return
         raise ValueError(f"TILE pin {key}={named} is not offered at this site: {pin_refusal(key, named) or 'the site does not offer it'}")
 
