@@ -1920,3 +1920,52 @@ fn a_double_converts_exactly_out_and_rounds_back() {
     let has = |prefix: &str| got.iter().any(|line| line.starts_with(prefix));
     assert!(has("cvt.f64.f32") && has("cvt.rn.f32.f64"), "{got:#?}");
 }
+
+/// An operation over integers computes as integers, with the instruction of its own: no conversion to a float and
+/// back, which rounds past 2**24.
+#[test]
+fn an_operation_over_integers_runs_integer_instructions() {
+    let lowered = |line: &str| {
+        under_grid(
+            &format!(
+                "
+        i64 x = load a[i]
+        i64 y = load b[i]
+        bool c = x < y
+        bool e = y < 9
+        {line}
+        i64 o[i] = v
+        "
+            ),
+            &[
+                ("a", Input, Some(DType::I64)),
+                ("b", Input, Some(DType::I64)),
+                ("o", Output, Some(DType::I64)),
+            ],
+            EXACT,
+        )
+    };
+    for (line, instruction) in [
+        ("i64 v = maximum(x, y)", "max.s64 %rd8, %rd5, %rd7"),
+        ("i64 v = minimum(x, 3)", "min.s64 %rd8, %rd5, 3"),
+        ("i64 v = abs(x)", "abs.s64 %rd8, %rd5"),
+        ("i64 v = square(x)", "mul.lo.s64 %rd8, %rd5, %rd5"),
+        ("i64 v = bitwise_not(x)", "not.b64 %rd8, %rd5"),
+        ("bool d = c | e\n        i64 v = d", "or.pred %p2, %p0, %p1"),
+        (
+            "bool d = bitwise_not(c)\n        i64 v = d",
+            "not.pred %p2, %p0",
+        ),
+        ("i64 v = x + c", "add.s64 %rd9, %rd5, %rd8"),
+    ] {
+        let ptx = lowered(line);
+        assert!(
+            ptx.iter().any(|inst| inst == instruction),
+            "{line}: {ptx:?}"
+        );
+        assert!(
+            !ptx.iter().any(|inst| inst.contains("f32")),
+            "{line}: {ptx:?}"
+        );
+    }
+}

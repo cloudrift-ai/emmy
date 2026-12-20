@@ -239,6 +239,18 @@ impl Lowerer {
             Expr::Ternary(cond, if_true, if_false) => {
                 self.float_select(cond, if_true, if_false, ty, ctx)
             }
+            // The negation of a truth value a traced mask holds as a float: 1 where it is zero, else 0.
+            Expr::Apply(ElementwiseOp::Known(Operation::BitwiseNot), args) if args.len() == 1 => {
+                let holds = self.pred(&args[0], ctx)?;
+                let (one, zero) = (self.float_constant(ty, 1.0), self.float_constant(ty, 0.0));
+                let inst = Inst::new(
+                    Opcode::Selp,
+                    ty.held(),
+                    Vec::new(),
+                    vec![zero, one, holds.into()],
+                );
+                Ok(self.b.value(inst, ty.bank()).into())
+            }
             Expr::Apply(ElementwiseOp::Known(op), args) => {
                 let through = match ty {
                     VTy::F16 => !self.native_f16(*op),
@@ -260,20 +272,6 @@ impl Lowerer {
                 let code = self.e2m1_code(args, ctx)?;
                 let inst = Inst::new(Opcode::Cvt(Ty::U32), Ty::F32, Vec::new(), vec![code.into()]);
                 Ok(self.b.value(inst.rounded(Round::Rn), Bank::F32).into())
-            }
-            // The negation of a truth value a traced mask holds as a float: 1 where it is zero, else 0.
-            Expr::Apply(ElementwiseOp::Other(name), args)
-                if &**name == "bitwise_not" && args.len() == 1 =>
-            {
-                let holds = self.pred(&args[0], ctx)?;
-                let (one, zero) = (self.float_constant(ty, 1.0), self.float_constant(ty, 0.0));
-                let inst = Inst::new(
-                    Opcode::Selp,
-                    ty.held(),
-                    Vec::new(),
-                    vec![zero, one, holds.into()],
-                );
-                Ok(self.b.value(inst, ty.bank()).into())
             }
             Expr::Apply(ElementwiseOp::Other(name), _) => {
                 Err(self.no_rule(format_args!("the operation {name}")))
@@ -657,6 +655,18 @@ impl Lowerer {
                 let inst = Inst::new(opcode, Ty::Pred, Vec::new(), operands);
                 return Ok(self.b.value(inst, Bank::Pred));
             }
+        }
+        // The negation of a truth value: the predicate's complement.
+        if let Some((Operation::BitwiseNot, [x])) = expression.operation()
+            && self.infer(expression) == Some(VTy::Bool)
+        {
+            let inst = Inst::new(
+                Opcode::Not,
+                Ty::Pred,
+                Vec::new(),
+                vec![self.pred(x, ctx)?.into()],
+            );
+            return Ok(self.b.value(inst, Bank::Pred));
         }
         if let Expr::Cast(target, inner) = &**expression
             && self.cast_target(target)? == VTy::Bool
