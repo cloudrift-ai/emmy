@@ -983,6 +983,38 @@ for i30 in 0..1:
     Q[i, j] = u",
     ),
     (
+        "a sum of a total read between two updates, beside a reader of the second",
+        "for i in 0..3:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    f32 y = load Y[i, k]
+    acc <- add(acc, x) over k
+    t = acc + y
+    acc <- add(acc, y) over k
+    u = t + acc
+    w = t - y
+    U[i, k] = u
+    W[i, k] = w
+  O[i] = acc",
+    ),
+    (
+        "a reader of a sum behind an update that a total it updates reads",
+        "for i in 0..3:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    f32 y = load Y[i, k]
+    acc <- add(acc, x) over k
+    t = acc + y
+    acc <- add(acc, y) over k
+    b <- add(b, acc) over k
+    for j in 0..2:
+      f32 z = load Z[i, k, j]
+      w = t - z
+      b <- add(b, w) over k
+  O[i] = acc
+  B[i] = b",
+    ),
+    (
         "a guard of two tests over a choice",
         "for i in 0..2:
   for j in 0..2:

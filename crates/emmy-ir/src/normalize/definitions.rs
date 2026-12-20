@@ -8,11 +8,12 @@ use super::calls;
 use super::fold::read_counts;
 use super::{assign, folded, ties, with_bodies, without_accum};
 use crate::Name;
-use crate::body::Body;
+use crate::body::{Body, exposed_defines};
 use crate::dtype::DType;
 use crate::elementwise::Operation;
 use crate::expr::{Expr, ExprClass, Expression};
 use crate::normalize::canonical::{affine_node, affine_sum, affine_terms};
+use crate::order::ordering_constraints;
 use crate::statement::*;
 use crate::types::{computed_at, computes, type_under, value_types};
 
@@ -187,9 +188,11 @@ fn signs_in(
 
 /// Every affine definition read exactly once, by an expression of a later `Assign` at a place every node above which
 /// is affine, joined into that reader's region. The reader stands in the definition's scope, or with `across` in a
-/// scope under it. Nothing from the definition to the end of the statement that holds the reader may redefine a name
-/// the definition reads (a read of an accumulator between two updates observes the first). Both compute in one float
-/// type: a definition that is converted ahead of its reader keeps the rounding it has, and an integer one its wrap.
+/// scope under it. Where a name the definition reads is redefined ahead of the reader, the statement that holds the
+/// reader moves up to the definition with every statement between that it depends on, and none of those may redefine
+/// it (a read of an accumulator between two updates observes the first): what the reader reads says which value it
+/// sees, not where the text wrote it. Both compute in one float type: a definition that is converted ahead of its
+/// reader keeps the rounding it has, and an integer one its wrap.
 /// What they read may have another type where [`sums_at`] says so.
 /// `across` gives the types; a kernel states its own, and there one that says a type stays.
 fn merge_affine(
@@ -236,10 +239,6 @@ fn merge_affine(
             index += 1;
             continue;
         };
-        let mut between = Vec::new();
-        for stmt in &stmts[index + 1..=at] {
-            defined(stmt, &mut between);
-        }
         let held = HashMap::from([(definition.name, definition.value.clone())]);
         let joined = target.value.substitute(&held);
         let one_type = match across {
@@ -255,12 +254,33 @@ fn merge_affine(
             }),
             None => definition.dtype.is_none(),
         };
-        let redefined = between.iter().any(|name| definition.value.reads(*name));
-        if redefined || !one_type || !affine_path(&target.value, definition.name) {
+        let redefines = |j: &usize| {
+            exposed_defines(&stmts[*j])
+                .iter()
+                .any(|name| definition.value.reads(*name))
+        };
+        let moves = (index + 1..=at).any(|j| redefines(&j));
+        let mut moved = vec![at];
+        if moves {
+            let incoming = ordering_constraints(&body.rebuilt(stmts.clone()), true);
+            for j in (index + 1..at).rev() {
+                if moved.iter().any(|m| incoming[*m].contains(&j)) {
+                    moved.push(j);
+                }
+            }
+        }
+        if moved.iter().any(redefines) || !one_type || !affine_path(&target.value, definition.name)
+        {
             index += 1;
             continue;
         }
         stmts[at] = Statement::substitute(&stmts[at], &held);
+        if moves {
+            let (up, down): (Vec<usize>, Vec<usize>) =
+                (index + 1..=at).partition(|j| moved.contains(j));
+            let span: Vec<_> = up.iter().chain(&down).map(|j| stmts[*j].clone()).collect();
+            stmts.splice(index + 1..=at, span);
+        }
         stmts.remove(index);
     }
     body.rebuilt(stmts)
@@ -298,16 +318,6 @@ fn reader_of(stmt: &Arc<Statement>, name: Name, under: bool) -> Option<Arc<State
             .iter()
             .find_map(|inner| reader_of(inner, name, under))
     })
-}
-
-/// Every name `stmt` defines, the statements under it included.
-fn defined(stmt: &Statement, out: &mut Vec<Name>) {
-    out.extend(stmt.defines());
-    for body in stmt.nested() {
-        for inner in body.stmts() {
-            defined(inner, out);
-        }
-    }
 }
 
 /// Whether every node of `value` above an occurrence of `name` is an affine node, the root included: the occurrence
@@ -773,6 +783,52 @@ mod tests {
         assert_eq!(
             affine(&["o = subtract(x, x)"]),
             "let v0 = 0\nfor a0 in 0..8:\n  O[a0] = v0"
+        );
+    }
+
+    /// A reader of a sum is joined to it where what it reads holds its values, wherever the text wrote it: one written
+    /// behind a later update of a total the sum read, and reading none of that update, joins the sum as one written
+    /// ahead of the update does, and so does a loop that holds the reader, with what it depends on.
+    #[test]
+    fn a_reader_joins_a_sum_wherever_the_text_wrote_it() {
+        let head = "for i in 0..8:\n  for k in 0..4:\n    x = load X[i, k]\n    y = load Y[i, k]\n    \
+                    acc <- add(acc, x) over k\n    t = acc + y\n";
+        let update = "    acc <- add(acc, y) over k\n";
+        let form = |reader: &str, stored: &str, behind: bool| {
+            let (first, second) = if behind {
+                (update, reader)
+            } else {
+                (reader, update)
+            };
+            let given = format!("{head}{first}{second}  O[i] = acc{stored}");
+            let normal = text(&normalize_body(&body(&given)).unwrap());
+            crate::memo::clear_all();
+            assert_eq!(
+                text(&normalize_body(&body(&normal)).unwrap()),
+                normal,
+                "not final"
+            );
+            normal
+        };
+        for (reader, stored) in [
+            ("    w = t - y\n    W[i, k] = w\n", ""),
+            (
+                "    for j in 0..3:\n      z = load Z[i, k, j]\n      w = t - z\n      W[i, k, j] = w\n",
+                "",
+            ),
+            (
+                "    b <- add(b, y) over k\n    for j in 0..3:\n      z = load Z[i, k, j]\n      w = t - z\n      \
+                 b <- add(b, w) over k\n",
+                "\n  B[i] = b",
+            ),
+        ] {
+            let ahead = form(reader, stored, false);
+            assert_eq!(form(reader, stored, true), ahead);
+        }
+        let folded = form("    w = t - y\n    W[i, k] = w\n", "", true);
+        assert!(
+            folded.contains("v0 = acc0\n") && !folded.contains(" - "),
+            "{folded}"
         );
     }
 }
