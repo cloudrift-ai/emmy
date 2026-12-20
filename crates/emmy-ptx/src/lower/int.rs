@@ -338,7 +338,19 @@ impl Lowerer {
                 self.cast(inner, to, ctx)
             }
             _ if let Some((cond, [if_true, if_false])) = expression.choice() => {
-                self.int_select(cond, if_true, if_false, ctx)
+                // An index wrapped from below zero whose value is never below zero is that value.
+                if let Some((Operation::Less, [value, zero])) = cond.operation()
+                    && zero.int_literal() == Some(0)
+                    && self.non_negative(value, ctx)
+                {
+                    return self.int(if_false, ctx);
+                }
+                let pred = self.pred(cond, ctx)?;
+                let (a, b) = (self.int(if_true, ctx)?, self.int(if_false, ctx)?);
+                let ty = self.common(&a, if_true.range(ctx), &b, if_false.range(ctx));
+                let multiple = gcd(self.multiple(&a.op), self.multiple(&b.op));
+                let operands = vec![self.as_int(&a, ty), self.as_int(&b, ty), pred.into()];
+                Ok(self.int_value(Opcode::Selp, ty.arith(), ty, operands, multiple))
             }
             Expr::Apply(ElementwiseOp::Known(op), args) => {
                 self.int_apply(expression, *op, args, ctx)
@@ -422,29 +434,6 @@ impl Lowerer {
             (O::Copy | O::Positive, [x]) => self.int(x, ctx),
             _ => Err(self.no_rule(format_args!("the integer operation {op}"))),
         }
-    }
-
-    /// A choice between two integers at the type that holds both.
-    fn int_select(
-        &mut self,
-        cond: &Expression,
-        if_true: &Expression,
-        if_false: &Expression,
-        ctx: &SimplifyCtx,
-    ) -> Result<Val> {
-        // An index wrapped from below zero whose value is never below zero is that value.
-        if let Some((Operation::Less, [value, zero])) = cond.operation()
-            && zero.int_literal() == Some(0)
-            && self.non_negative(value, ctx)
-        {
-            return self.int(if_false, ctx);
-        }
-        let pred = self.pred(cond, ctx)?;
-        let (a, b) = (self.int(if_true, ctx)?, self.int(if_false, ctx)?);
-        let ty = self.common(&a, if_true.range(ctx), &b, if_false.range(ctx));
-        let multiple = gcd(self.multiple(&a.op), self.multiple(&b.op));
-        let operands = vec![self.as_int(&a, ty), self.as_int(&b, ty), pred.into()];
-        Ok(self.int_value(Opcode::Selp, ty.arith(), ty, operands, multiple))
     }
 
     /// The constant `op` gives two constants, as the simplifier folds it.
