@@ -205,11 +205,6 @@ pub(super) fn simplify_binary(
                 {
                     return Ok(q);
                 }
-                if non_negative(&left, ctx)
-                    && let Some(split) = multiples_out(&left, n, ctx)
-                {
-                    return split.simplify_as(ctx, class);
-                }
                 if op == Operation::FloorDivide
                     && left.range(ctx).is_some_and(|bounds| bounds.lo >= 0)
                 {
@@ -512,32 +507,6 @@ fn int_remainder(e: &Expression) -> Option<(&Expression, i64)> {
 
 fn non_negative(e: &Expression, ctx: &SimplifyCtx) -> bool {
     e.range(ctx).is_some_and(|range| range.lo >= 0)
-}
-
-/// `x / n` with the terms of `x` that are multiples of `n` taken out of the quotient, where what stays is not below zero:
-/// `(2 * a + b + 1) / 2` is `a + (b + 1) / 2`. `None` where no term or every term is a multiple. A literal stays, as the
-/// rule for the constant of a dividend reads it.
-fn multiples_out(x: &Expression, n: i64, ctx: &SimplifyCtx) -> Option<Expression> {
-    let mut each = Vec::new();
-    signed_terms(x, 1, &mut each);
-    let mut terms: Vec<(i64, Expression)> = Vec::new();
-    for (k, term) in each {
-        match terms.iter_mut().find(|(_, held)| *held == term) {
-            Some((held, _)) => *held = held.checked_add(k)?,
-            None => terms.push((k, term)),
-        }
-    }
-    let (multiples, rest): (Vec<_>, Vec<_>) = (terms.into_iter().filter(|(k, _)| *k != 0))
-        .partition(|(k, term)| k % n == 0 && term.as_literal().is_none());
-    if multiples.is_empty() || rest.is_empty() {
-        return None;
-    }
-    let rest = summed(rest);
-    non_negative(&rest, ctx).then(|| {
-        let taken = summed(multiples.into_iter().map(|(k, term)| (k / n, term)));
-        let quotient = Expression::binary(Operation::Divide, rest, Expression::int(n));
-        Expression::binary(Operation::Add, taken, quotient)
-    })
 }
 
 /// The terms of a sum with their integer coefficients, through additions, subtractions, negations and integer
@@ -1326,24 +1295,6 @@ mod tests {
         // A bound that leaves two values stays a bound, and one that leaves none is decided.
         assert_eq!(under_eight("6 <= i"), "6 <= i");
         assert_eq!(under_eight("8 <= i"), "0");
-    }
-
-    #[test]
-    fn a_multiple_of_the_divisor_leaves_the_quotient() {
-        let ctx = SimplifyCtx::empty()
-            .extend("a", Interval::new(0, 1), None)
-            .extend("b", Interval::new(0, 1), None);
-        let simplified = |text: &str| {
-            crate::expr::parse(text)
-                .unwrap()
-                .simplify(&ctx)
-                .unwrap()
-                .to_string()
-        };
-        assert_eq!(simplified("(2 * a + b + 1) / 2"), "a + (b + 1) / 2");
-        assert_eq!(simplified("(a + b + 1 + a) / 2"), "a + (b + 1) / 2");
-        // A rest that may be below zero keeps the quotient whole: a quotient of a negative value is not its floor.
-        assert_eq!(simplified("(2 * a - b) / 2"), "(2 * a - b) / 2");
     }
 
     #[test]
