@@ -205,7 +205,9 @@ fn over_digits(l: &Loop) -> Option<Arc<Statement>> {
     // The coordinate's place in what folds over it is its digits' (the substitution spells them so), and the outermost
     // seeds the fold.
     let folds = l.is_reduce();
-    let mut body = l.body.map_each(&mut |stmt| substituted(stmt, &axis, coordinate.clone()));
+    let mut body = l
+        .body
+        .map_each(&mut |stmt| substituted(stmt, &axis, coordinate.clone()));
     for (place, ((_, digit), name)) in digits.iter().zip(&names).enumerate().rev() {
         let seed = match place {
             0 => l.seed,
@@ -217,7 +219,9 @@ fn over_digits(l: &Loop) -> Option<Arc<Statement>> {
     body.stmts().first().cloned()
 }
 
-/// The divisors `body` reads the coordinate `name` of `extent` by, in a quotient or a remainder.
+/// The divisors of `extent` that `body` reads the coordinate `name` by, in a quotient or a remainder of an affine sum of
+/// it: `(k * name + rest) / d` reads it by `d` over what `d` shares with `k`. A divisor that does not divide the extent
+/// cuts no digit, so it reads nothing.
 fn divisors(body: &Body, name: Name, extent: i64) -> BTreeSet<i64> {
     use Operation::{Divide, FloorDivide, Remainder};
     let mut out = BTreeSet::new();
@@ -225,8 +229,14 @@ fn divisors(body: &Body, name: Name, extent: i64) -> BTreeSet<i64> {
         for expression in here.stmt().own_expressions() {
             for term in expression.subterms() {
                 if let Some((Divide | FloorDivide | Remainder, left, right)) = term.as_binary()
-                    && left.as_var() == Some(&name)
-                    && let Some(by) = right.int_literal().filter(|by| 1 < *by && *by < extent)
+                    && let Some(&k) = crate::expr::Affine::of(left, &|_| true)
+                        .as_ref()
+                        .and_then(|sum| sum.terms.get(&name))
+                    && let Some(d) = right.int_literal().filter(|d| *d > 1)
+                    && let by = d / crate::expr::simplify::gcd(k.abs(), d)
+                    && 1 < by
+                    && by < extent
+                    && extent % by == 0
                 {
                     out.insert(by);
                 }
@@ -538,7 +548,11 @@ mod tests {
         crate::memo::clear_all();
         let normal = text(&normalize_body(&body(source)).unwrap());
         crate::memo::clear_all();
-        assert_eq!(text(&normalize_body(&body(&normal)).unwrap()), normal, "not final");
+        assert_eq!(
+            text(&normalize_body(&body(&normal)).unwrap()),
+            normal,
+            "not final"
+        );
         normal
     }
 
@@ -561,6 +575,17 @@ mod tests {
         assert_eq!(final_form(digits), digits);
     }
 
+    /// A divisor that does not divide the extent cuts no digit and leaves the cut by the others: a loop of 6 read by
+    /// `h / 2`, and by 4 in `(4 * h + c) / 16`, is its loops of 3 and 2, as it is written over them.
+    #[test]
+    fn a_divisor_that_does_not_divide_the_extent_reads_nothing() {
+        let flat = "for h in 0..6:\n  for c in 0..4:\n    f32 x = load X[(4 * h + c) / 16]\n    f32 y = load Y[h / 2]\n    \
+                    v = x * y\n    O[h, c] = v";
+        let digits = "for a in 0..3:\n  for b in 0..2:\n    for c in 0..4:\n      f32 x = load X[(8 * a + 4 * b + c) / 16]\n      \
+                      f32 y = load Y[a]\n      v = x * y\n      O[2 * a + b, c] = v";
+        assert_eq!(final_form(flat), final_form(digits));
+    }
+
     /// A coordinate read whole in a value of another type is the sum of its digits there, a sum of whole numbers: it
     /// takes the form that sum takes when the kernel is written over the digits.
     #[test]
@@ -572,6 +597,30 @@ mod tests {
         let digits = "for a in 0..3:\n  for b in 0..4:\n    i64 i = load I[a, b]\n    bool v = i + 4 * a < 8\n    O[a, b] = v";
         let flat = "for h in 0..12:\n  i64 i = load I[h / 4, h % 4]\n  bool v = i + 4 * (h / 4) < 8\n  O[h / 4, h % 4] = v";
         assert_eq!(final_form(flat), final_form(digits));
+    }
+
+    /// A quotient or a remainder of any affine sum of a coordinate reads it by the divisor over what the divisor shares
+    /// with its multiple: `(3 - h) / 2` and `(h + 1) / 2` read `h` by 2. The loop is the loops of its digits, and the
+    /// quotient then takes its high digit out (`(2 * a + b + 1) / 2` is `a + (b + 1) / 2`): the kernel written over the
+    /// digits has the same form.
+    #[test]
+    fn a_quotient_of_a_sum_of_a_coordinate_reads_its_digits() {
+        for (a, b) in [
+            (
+                "for h in 0..4:\n  f32 y = load Y[(3 - h) / 2]\n  O[h] = y",
+                "for a in 0..2:\n  for b in 0..2:\n    f32 y = load Y[1 - a]\n    O[2 * a + b] = y",
+            ),
+            (
+                "for h in 0..4:\n  f32 x = load X[(h + 1) / 2]\n  f32 y = load Y[h % 2]\n  v = x * y\n  O[h] = v",
+                "for a in 0..2:\n  for b in 0..2:\n    f32 x = load X[a + (b + 1) / 2]\n    f32 y = load Y[b]\n    v = x * y\n    O[2 * a + b] = v",
+            ),
+            (
+                "for g in 0..4:\n  f32 x = load X[(3 - g) / 2, (3 - g) % 2]\n  O[g] = x",
+                "for c in 0..2:\n  for d in 0..2:\n    f32 x = load X[1 - c, 1 - d]\n    O[2 * c + d] = x",
+            ),
+        ] {
+            assert_eq!(final_form(a), final_form(b));
+        }
     }
 
     /// Divisors that divide one another cut the coordinate into as many digits.

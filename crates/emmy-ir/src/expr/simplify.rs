@@ -261,6 +261,12 @@ pub(super) fn simplify_binary(
                 {
                     return Ok(q);
                 }
+                if non_negative(&left, ctx)
+                    && let Some((q, low)) = above_multiple(&left, n, ctx)?
+                {
+                    let low = Expression::binary(Operation::Divide, low, right.clone());
+                    return Expression::binary(Operation::Add, low, q).simplify(ctx);
+                }
                 if op == Operation::FloorDivide
                     && left.range(ctx).is_some_and(|bounds| bounds.lo >= 0)
                 {
@@ -291,6 +297,12 @@ pub(super) fn simplify_binary(
                     && let Some((_, r)) = div_mod_decompose(&left, n, ctx)?
                 {
                     return Ok(r);
+                }
+                if non_negative(&left, ctx)
+                    && let Some((_, low)) = above_multiple(&left, n, ctx)?
+                {
+                    return Expression::binary(Operation::Remainder, low, right.clone())
+                        .simplify(ctx);
                 }
             } else if let Some(below) = mod_below_divisor(&left, &right, ctx)? {
                 return Ok(below);
@@ -752,6 +764,37 @@ pub(super) fn fold_digits(sum: &Expression, ctx: &SimplifyCtx) -> Result<Option<
         }
     }
     Ok(None)
+}
+
+/// An affine `x` as `n * q + low`: `q` the terms whose multiple `n` divides, divided, and the floor of the constant's
+/// share, and `low` the rest, which the ranges keep from below zero. Where `x` is not below zero either, its quotient by
+/// `n` is `q` and the quotient of `low`, and its remainder that of `low`: `(2 * a + b + 1) / 2` is `a + (b + 1) / 2`.
+/// `None` where nothing is a multiple of `n`, or `low` may fall below zero.
+fn above_multiple(
+    x: &Expression,
+    n: i64,
+    ctx: &SimplifyCtx,
+) -> Result<Option<(Expression, Expression)>> {
+    use super::polyhedron::Affine;
+    let Some(sum) = Affine::of(x, &|_| true) else {
+        return Ok(None);
+    };
+    let (mut q, mut low) = (Affine::default(), Affine::default());
+    for (name, multiple) in sum.terms {
+        match multiple % n {
+            0 => q.terms.insert(name, multiple / n),
+            _ => low.terms.insert(name, multiple),
+        };
+    }
+    (q.constant, low.constant) = (sum.constant.div_euclid(n), sum.constant.rem_euclid(n));
+    if q.terms.is_empty() && q.constant == 0 {
+        return Ok(None);
+    }
+    let low = low.expression().simplify(ctx)?;
+    if low.range(ctx).is_none_or(|bounds| bounds.lo < 0) {
+        return Ok(None);
+    }
+    Ok(Some((q.expression().simplify(ctx)?, low)))
 }
 
 /// `expression` as `n * q + r` with `0 <= r < n`, both proven from operand ranges: its quotient and its remainder by
@@ -1483,7 +1526,7 @@ mod tests {
             ("(i - 18) % 9", 18, "i % 9"),
             ("(i - 18) / 9", 17, "(i - 18) / 9"),
             ("(i - 18) % 9", 17, "(i - 18) % 9"),
-            ("(i - 17) / 9", 18, "(i - 17) / 9"),
+            ("(i - 17) / 9", 18, "(i + 1) / 9 + -2"),
         ] {
             let mut ctx = SimplifyCtx::empty();
             ctx.ranges.insert("i".into(), Interval::new(lo, 40));
