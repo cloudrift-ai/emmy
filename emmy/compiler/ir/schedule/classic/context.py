@@ -346,10 +346,8 @@ class ClassicScheduleContext(ScheduleContext[KernelSchedule, NodeSchedule, EdgeS
             self._refuse("kernel WORK does not realize the node choices")
         if not pick.kernel.raster.is_direct and pick.kernel.raster.orient not in self._rasters:
             self._refuse("RASTER requires a tiled contraction site")
-        if pick.kernel.work.kind == "direct" and any(
-            site in self.tile_op.swept_sites and choice.tile.is_tiled for site, choice in self.schedule.nodes.items()
-        ):
-            self._refuse("a tile over the sweep takes the block's threads, and the direct inventory shares out no sweep")
+        if (why := self._sweep_refusal(pick.kernel.work)) is not None:
+            self._refuse(why)
         if pick.kernel.work.producer and not self._producer_eligible:
             self._refuse("producer band is incompatible with the selected transport")
         shared = pick.kernel.state.transport == "smem"
@@ -459,7 +457,27 @@ class ClassicScheduleContext(ScheduleContext[KernelSchedule, NodeSchedule, EdgeS
             agrees
             and (not kernel.work.producer or self._producer_eligible)
             and (kernel.raster.is_direct or kernel.raster.orient in self._rasters)
+            and self._sweep_refusal(kernel.work) is None
         )
+
+    def _sweep_refusal(self, work: Work) -> str | None:
+        """Why the threads of ``work`` cannot walk this prefix's tiles over the sweep, or ``None``. The block's threads
+        are each such tile's cells (``_factor._walked``): there must be as many as the tile has, and a tile that stages
+        its operands meets every thread of the block at its barriers, so it takes all of them."""
+        tiled = [site for site, choice in self.schedule.nodes.items() if site in self.tile_op.swept_sites and choice.tile.is_tiled]
+        if not tiled:
+            return None
+        if work.kind == "direct":
+            return "a tile over the sweep takes the block's threads, and a kernel with no WORK shares out no sweep"
+        threads = work.count * (getattr(self.target, "warp_size", WARP_SIZE) if work.kind == "warp" else 1)
+        for site in tiled:
+            cells = self.schedule.nodes[site].tile.block_threads
+            if cells > threads:
+                return f"a tile over the sweep of {cells} threads under a WORK of {threads}"
+            staged = any(not self.schedule.edges[edge].stage.is_direct for edge in self.incident_edges(site) if edge in self.schedule.edges)
+            if staged and cells < threads:
+                return f"a tile over the sweep of {cells} threads that stages its operands under a WORK of {threads}"
+        return None
 
     def node_choice(self, site: NodeId) -> NodeSchedule:
         return self.schedule.nodes[site]

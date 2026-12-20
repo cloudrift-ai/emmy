@@ -776,7 +776,7 @@ class Placement:
         """The ``(m, n)`` output axes a ROOT (depth-1) contraction tiles — the grid's TRAILING
         pair — or ``None`` when the grid cannot supply them (unmapped, or rank < 2: the caller's
         untiled path). The one home of the depth-1 rule; :meth:`Tile.placed_on` and
-        :meth:`Sched._mn_for` both read it."""
+        :meth:`Sched.mn_of` both read it."""
         grid = tuple(self.grid)
         return (grid[-2], grid[-1]) if len(grid) >= 2 else None
 

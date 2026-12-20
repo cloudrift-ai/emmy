@@ -1010,7 +1010,7 @@ out).
 ## PR 13: a tensor-core tile in a kernel that runs its recurrences itself
 
 Draft #1606. A product whose output rides a store's sweep, a loop of the block the grid does not bind, takes the grid
-tile there: the block's threads walk it inside the loop of rounds, so a kernel that runs its recurrences itself puts its
+tile there: the block's threads walk it inside the loop of steps, so a kernel that runs its recurrences itself puts its
 products on tensor cores without leaving its launch. It is offered where the product's own region stores each cell once
 and loads none of what it stores, and the binder places it where the scalar lowering put that region's sweep.
 `_swept_root_refusal` keeps only that rule; its twin in the binder still refuses a cooperative or ILP reduce over the
@@ -1022,8 +1022,9 @@ found five miscompiles; the fixes are the rules below, and its nine programs the
 - There is one tile and two things it is laid over. The kernel's `WORK=w<m>x<n>` is the warp grid of the grid tile and
   of every tile over the sweep, read the same way, and the scalar sweeps share those threads. `TILE@<site>` is spelled
   as before. A site over the sweep that offered one value now offers several, so it spells a key.
-- A tile over the sweep fills one slot inside each step (`STAGE` depth 1) and never uses TMA. The direct `WORK` takes
-  none, and none is offered beside a scheduled root.
+- A tile over the sweep fills one slot inside each step (`STAGE` depth 1) and never uses TMA. A kernel with no `WORK`
+  takes none, and none is offered beside a scheduled root. Its cells are at most the `WORK`'s threads, and all of them
+  where it stages its operands: the binder asserts what the offer promised.
 - TMA never reads a buffer the kernel stores itself, at any site.
 
 **On the RTX 5090.** Golden program 7, arm B (the cuts FlashInfer's kernel takes as inputs, the values that read the
@@ -1047,9 +1048,10 @@ has no hole there. The default pick of program 7 now finishes, 36 kernels in 30 
   TMA alone: its operand `in27` fails the cp.async alignment check ("a slice's offset or a row stride"). TMA is now
   refused there twice: the site rides the sweep, and it reads a buffer of the kernel's own. It needs a narrower cp.async
   copy of `in27`, or both of the next two items. PR 13b.
-- A ring of more than one slot, and TMA, at a site over the sweep. The crate's `optimize_body` moves a fill loop that
-  reads nothing of its enclosing loop out of it, which is wrong when a later step of that loop overwrites the slab; a
-  ring there read a stale chunk. That is a fix in normalization, for its owner, before PR 13b offers a ring.
+- A ring of more than one slot, and TMA, at a site over the sweep. `optimize_body` wrongly moves a loop of async
+  copies that reads nothing of its enclosing loop out of it, even where that loop fills the same slab again; a ring
+  there read a stale chunk. The one-slot rule stands until that is fixed, in a PR of its own, and goes with the fix. No
+  corpus kernel on main reaches it. The smallest body is in the notes, `optimize-body-hoist.md`.
 - TMA of a buffer the kernel stores itself needs `fence.proxy.async` for global memory, which the PTX compiler does
   not emit. PR 13b.
 - A storage for each buffer of the kernel's own (item 2): one `STAGE@s_<hex>` key per buffer, keyed by the content of
@@ -1075,8 +1077,12 @@ has no hole there. The default pick of program 7 now finishes, 36 kernels in 30 
   `own_ports` then zips one port too many (`zip() argument 2 is longer than argument 1`). The live compile does not hit
   it; a corpus case or a golden row on a kept piece does. So the corpus case of the tile over the sweep is written and
   not added. PR 13b, first, then the case.
-- A row the binder rejects can leave an unlowered `TileOp` in the compiled graph when the greedy's retry takes no other
-  row. Seen once. A PR of its own.
+- Slabs named where they are made, for both arms, in place of their renaming after the walk; and the binder's check of
+  a dropped tile taking the swept sites as an argument. PR 13b.
+- The default pick of two toys, with no evidence, on the RTX 5090: the chunk rule's kept kernel (chunk 8, 2 heads)
+  takes 11.7 µs here against 4.1 µs on main. Both launch 128 threads: here its two products take a scalar tile over
+  the sweep and its kept buffers stay in global memory, where main keeps them in shared memory. The bf16 toy takes
+  33.3 µs against 36.4 µs, on mma tiles. PR 14 item 3.
 
 ## PR 14: everything put off
 
@@ -1102,6 +1108,8 @@ has no hole there. The default pick of program 7 now finishes, 36 kernels in 30 
    From PR 13: golden program 7 of `recipes/Qwen3.8-27B-NVFP4` with its arm B (the cuts and the kept values above),
    scalar and with the bf16 tile over the sweep, and its input norm at both ends of the sweep width, or the refit sees
    none of them. Its default pick takes 30 minutes on 32 workers: record it on its own, not beside other programs.
+   And the chunk rule's kept kernel with a scalar tile over the sweep beside its scalar arm with the buffers in shared
+   memory, which the prior, new to the site, picks 2.8 times slower.
 4. Fill the candidate files from what the runs measured.
 5. Refit both priors and run the whole reproduction gate. Remove `recurrence_unmeasured` for good. If the gate then
    fails on those kernels, the evidence or the features are short, and that is what gets fixed.

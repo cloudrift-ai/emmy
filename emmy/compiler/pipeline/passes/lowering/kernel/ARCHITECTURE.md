@@ -222,17 +222,17 @@ row). The other `UnbindableProjection` — a multi-root binding of a projection 
 (`ops.projection_regions`) — is a term fact the schedule context reads at the offer, so no enumerated row schedules a
 second root there and the decline is a bug, not a retry.
 
-A contraction whose output rides a sweep the grid does not bind (`Sched.swept`) takes the same four tiling levels and
+A tile over a sweep, a contraction whose output rides a sweep the grid does not bind (`Sched.swept`), takes the same four tiling levels and
 the same `grid_tile` as the tiled arm (`_tiled_cell`), inside the scalar lowering of its kernel (`_swept_tiles`). The
 block level is walked by loops of the block and the thread axes are read off the thread's position in the sweep's lane,
 the threads past the tile idle while it runs (a tile that stages its operands needs every thread at its barriers, so
 it takes the block's whole WORK). The tile stands where the scalar lowering placed its region's sweep, inside the loop
-of rounds, so the barriers `with_barriers` places between the rounds' statements fence it like any other. A sweep loop
+whose rounds run in order, so the barriers `with_barriers` places between the rounds' statements fence it like any other. A sweep loop
 the region shares with other outputs is split into runs of its body in order, the tile's run and a run of each other
 part: sweep iterations are independent, so each run keeps only its own stores and what they read. A sweep beside the
 tile's own two that the lane shares out over the threads (two heads in a block) is walked in order for the tile, since
-its cells are those threads. Each tile's fragments and slabs take names of their own (its fragment namespace), its
-slabs declared ahead of the loops that walk it.
+its cells are those threads. Each tile's fragments and slabs take names of their own, so two tiles in one kernel share none,
+its slabs declared ahead of the loops that walk it.
 The
 recursion, the binder, the reduce-axis tiling, and the shared-row staging apply live in `_factor.py`; the four tiling
 levels every tier seals through are `_tiling.py`, which knows a `Side` pair, integer counts and three callables — no

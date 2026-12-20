@@ -176,18 +176,19 @@ contraction's root, every one of them for a multi-output kernel, else the first 
 cones close over (`ops.chain_members`, which the binder's chain arm strides around one shared lane axis). A reduce
 NESTED under one of those lowers serially inside its reader, so it carries the serial fold only, as does a node whose
 reduce reads a boundary store's output sweep. A sweep the grid does not bind is a loop of the block, and a contraction
-whose output rides it takes the grid tile there, walked by that loop (`Sched.swept`): its cells are the block's
-threads, inside the loop of rounds where the kernel runs its recurrences itself. Each side tiles the one sweep axis
+whose output rides it takes the grid tile there, walked by that loop (`Sched.swept`), a tile over a sweep: its cells
+are the block's threads, inside the loop of steps where the kernel runs its recurrences itself. Each side tiles the one sweep axis
 of its own operand (`Sched.mn_of`); a side with none or several takes no tile. The tile binds its own region, never
 the kernel's root, so the shared-root rule does not count it, and it is offered only where that region stores its
 cells once (`ops.swept_projection`, the binder's own reading): a region that loads what it stores carries a state's
 steps inside the sweep, where a tile walked outside them would never see them. There is one tile and two things it
 can be laid over: the kernel's `WORK=w<m>x<n>` is the warp grid of the grid tile and of every tile over the sweep,
 read the same way, `TILE` is spelled the same, and the scalar sweeps share those threads. Its cells are the block's
-threads, so the direct inventory, which shares out no sweep, takes none. Its K loop runs once a block of it and once a
-round, so its operands fill one slot inside each step and never through TMA: a ring of two fills its first chunk ahead
-of the loop and ends with a fill in flight, and the kernel's optimized form moves a fill that reads nothing of a loop
-out of it. TMA reads no buffer the kernel stores itself at any site: the box copy reads in the async proxy, and
+threads, so a kernel with no `WORK`, which shares out no sweep, takes none. Its K loop runs once a block of it and once a
+round, and its operands fill one slot inside each step, never through TMA. That stands for a fault of the optimizer,
+not of the tile: a ring of two, TMA's too, fills its first chunk ahead of the K loop, and `optimize_body` wrongly moves
+a fill that reads nothing of a loop out of it even where the loop fills the same slab again later, so the next round
+would read what the last one left. The rule goes with that fix. TMA reads no buffer the kernel stores itself at any site: the box copy reads in the async proxy, and
 nothing fences the generic stores ahead of it. An observed root without a provider chain also offers cooperative
 widths up to one warp, with no register partials or transposition: the materializer retains every inclusive prefix.
 Whether a fill takes a root's cone over is the

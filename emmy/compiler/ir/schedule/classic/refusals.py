@@ -124,7 +124,7 @@ def _swept_root_refusal(tile: TileOp, node) -> str | None:
     coordinate the grid binds holds one cell a block, so no tile spans it."""
     if not tile.grid_sched.swept(node):
         return None
-    if tile.grid_sched.mn_of(node) is None:
+    if tile.grid_sched.swept_pair(node) is None:
         swept = sorted({axis.name for spec in tile.output_specs for axis in spec.sweep} & node.free_axes)
         return f"its output sweep {swept[0]!r} is a loop of the block, and its operands do not each own one sweep axis to tile"
     if _fragment_projection(tile, node)[0] is None:
@@ -257,14 +257,14 @@ def _node_refusal(tile: TileOp, target, node, fragment_epilogue: bool, packed: t
         return "the mma atom realizes only the (multiply, add) semiring instance"
     if not tile.loaded:
         return "no typed inputs expose operand dtypes"
-    if tile.grid_sched.swept(node):
-        # The pair is the sweep's, and each store of the region spells both.
-        if tile.grid_sched.mn_of(node) is None:
-            return "its operands do not each own one sweep axis for a fragment"
-    elif len(tile.place.free) < 2:
-        return "the grid supplies no output-axis pair for a fragment"
-    elif (why := _fragment_rows_refusal(tile)) is not None:
+    if (why := _swept_root_refusal(tile, node)) is not None:
         return why
+    # Over the sweep the pair is the sweep's, and each store of the region spells both; the grid's rules are the grid's.
+    if not tile.grid_sched.swept(node):
+        if len(tile.place.free) < 2:
+            return "the grid supplies no output-axis pair for a fragment"
+        if (why := _fragment_rows_refusal(tile)) is not None:
+            return why
     if not fragment_epilogue:
         return "the projection epilogue is not a per-fragment straight-line program"
     # The operand tuple in stored order — there is no named A/B role any more, and a nested
@@ -429,8 +429,8 @@ def _atom_families(tile: TileOp, target, node, tail: list, packed: tuple = (None
     a_is_load = a_edge.as_slab() is not None
     a_step = gmem_axis_step(a_edge.as_slab().load, node.axis, tile.loaded) if a_is_load else None
     shapes = {**tile.inputs, **tile.outputs}
-    # The axes the fragment's (m, n) land on, trailing last: the grid's, or the sweep's (:meth:`Sched.mn_of`).
-    landing = tile.grid_sched.mn_of(node) if tile.grid_sched.swept(node) else tile.place.free
+    # The axes the fragment's (m, n) land on, trailing last: the grid's, or the sweep's (:meth:`Sched.swept_pair`).
+    landing = tile.grid_sched.swept_pair(node) if tile.grid_sched.swept(node) else tile.place.free
 
     def bindable(names: tuple[str, ...]) -> tuple[str, ...]:
         return tuple(name for name in names if _atom_refusal(ATOM_REGISTRY[name], dtype, a_step, a_is_load, tail, landing, shapes) is None)
@@ -619,10 +619,11 @@ def _stage_candidates(tile: TileOp, target, node, choice: NodeSchedule, paged: M
         candidates = tuple(stage for stage in candidates if stage.transport != "smem-tma")
     if tile.grid_sched.swept(node):
         # A tile over the sweep runs its K loop once a block of it and once a round, inside loops of the block. A ring
-        # of two slots fills its first chunk ahead of the loop and ends with a fill in flight, and the kernel's
-        # optimized form (``optimize_body``) moves a fill that reads nothing of a loop out of it, so the next run reads
-        # what the last one left; a TMA ring arms its barriers again each run. One slot, filled and waited inside each
-        # step of the K loop, has neither.
+        # of two slots, TMA's too, fills its first chunk ahead of the K loop, and the kernel's optimized form
+        # (``optimize_body``) wrongly moves a fill that reads nothing of a loop out of it even where the loop fills the
+        # same slab again later, so the next round would read what the last one left. That is a fault of the
+        # optimizer, not of the tile: one slot, filled inside each step of the K loop, stands until it is fixed, and
+        # this rule goes with the fix.
         candidates = tuple(stage for stage in candidates if stage.depth == 1 and stage.transport != "smem-tma")
     if paged:
         from emmy.compiler.dim import spans_one_page  # noqa: PLC0415

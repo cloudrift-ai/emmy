@@ -561,10 +561,12 @@ def _walked(sealed: Tile, blocks: set[str], lane: Axis) -> Statement:
         position = BinaryExpression("/", Var(lane.name), Literal(stride, "int")) if stride > 1 else Var(lane.name)
         decode.insert(0, Let(name=axis.name, value=BinaryExpression("%", position, Literal(extent, "int")), dtype=I32))
         stride *= extent
-    if stride > lane.extent.as_static():
-        raise UnbindableProjection(f"a tile over the sweep needs {stride} threads, and the block has {lane.extent.as_static()}")
-    if stride < lane.extent.as_static() and any(isinstance(stmt, Sync) for stmt in sealed.body.iter()):
-        raise UnbindableProjection("a tile over the sweep that stages its operands needs every thread of the block at its barriers")
+    # The schedule offers a tile over the sweep only under a WORK that holds its cells, all of them where it stages
+    # its operands, since every thread of the block meets its barriers (``ClassicScheduleContext._sweep_refusal``).
+    assert stride <= lane.extent.as_static(), f"a tile over the sweep of {stride} threads in a block of {lane.extent.as_static()}"
+    assert stride == lane.extent.as_static() or not any(isinstance(stmt, Sync) for stmt in sealed.body.iter()), (
+        f"a tile over the sweep of {stride} threads with barriers in a block of {lane.extent.as_static()}"
+    )
     # A slab is the block's, declared once ahead of the loops that walk the tile.
     declared = tuple(stmt for stmt in sealed.body if isinstance(stmt, Smem))
     stmts: tuple = tuple(stmt for stmt in sealed.body if not isinstance(stmt, Smem))
@@ -576,7 +578,7 @@ def _walked(sealed: Tile, blocks: set[str], lane: Axis) -> Statement:
 
 def _spliced(body: list[Statement], owned: tuple, names: set[str], stmt: Statement, lane: Axis) -> list[Statement]:
     """``body`` with the loop over a tile's axes that holds its region's stores replaced by ``stmt``: the outermost
-    such loop, below the loops of rounds run in order.
+    such loop, below the loops whose rounds run in order.
 
     A sweep loop the region shares with another output's loop is split around it. Its iterations are independent,
     since the block's threads take them in any order, so each part keeps the order its statements had in each
@@ -645,12 +647,13 @@ def _split(loop: Loop, writes: set, stmt: Statement) -> list[Statement]:
 def _ordered(loop: Statement, writes: set) -> bool:
     """Whether the stores ``writes`` names go ahead of the others of ``loop``: where one part stores a buffer the
     other loads, the part that touched it first in an iteration; with no such buffer, the part whose store comes
-    first."""
-    parts = (_restricted([loop], writes), _restricted([loop], _writes(loop) - writes))
+    first. A load is a part's by its place in ``loop``, since two loads may be the same statement."""
+    parts = (_restricting([loop], writes), _restricting([loop], _writes(loop) - writes))
     if not parts[0] or not parts[1]:
         return True
-    stored = [{inner.output for inner in Body(tuple(part)).iter() if isinstance(inner, Write)} for part in parts]
-    loads = [{str(inner) for inner in Body(tuple(part)).iter() if isinstance(inner, Load)} for part in parts]
+    # Each part is ``loop`` restricted: one statement, with where it took its statements from.
+    stored = [{inner.output for inner in Body((part[0][0],)).iter() if isinstance(inner, Write)} for part in parts]
+    loads = [{at for at, inner in _kept(loop, part[0][1][1], ()) if isinstance(inner, Load)} for part in parts]
     order = set()
     for writer in (0, 1):
         for buffer in stored[writer]:
@@ -658,9 +661,9 @@ def _ordered(loop: Statement, writes: set) -> bool:
             # load ahead of it reads what was there before.
             touches = [
                 isinstance(inner, Write)
-                for inner in Body((loop,)).iter()
+                for at, inner in _placed(loop, ())
                 if (isinstance(inner, Write) and inner.output == buffer)
-                or (isinstance(inner, Load) and inner.input == buffer and str(inner) in loads[1 - writer])
+                or (isinstance(inner, Load) and inner.input == buffer and at in loads[1 - writer])
             ]
             if False not in touches:
                 continue
@@ -675,24 +678,54 @@ def _ordered(loop: Statement, writes: set) -> bool:
     return order.pop()
 
 
+def _placed(stmt: Statement, at: tuple):
+    """``stmt`` and every statement inside it, in order, each with its place: the body and the index in it of each
+    statement on the way down from ``stmt``."""
+    yield at, stmt
+    for which, body in enumerate(stmt.nested()):
+        for index, inner in enumerate(body):
+            yield from _placed(inner, (*at, which, index))
+
+
+def _kept(stmt: Statement, source, at: tuple):
+    """The statements of ``stmt`` a restriction keeps, with their places (:func:`_placed`): ``source`` is where it
+    took its statements from (:func:`_restricting`), ``None`` where it kept ``stmt`` whole."""
+    if source is None:
+        yield from _placed(stmt, at)
+        return
+    yield at, stmt
+    for which, (body, part) in enumerate(zip(stmt.nested(), source, strict=True)):
+        for index, inner in part:
+            yield from _kept(body[index], inner, (*at, which, index))
+
+
 def _restricted(stmts, keep: set) -> list[Statement]:
     """``stmts`` with only the stores ``keep`` names: a loop or condition left with no store and nothing read goes,
     and so does a statement whose names nothing left reads."""
-    out: list[Statement] = []
-    for candidate in stmts:
+    return [stmt for stmt, _ in _restricting(stmts, keep)]
+
+
+def _restricting(stmts, keep: set) -> list[tuple[Statement, tuple]]:
+    """:func:`_restricted`, each statement with where it came from: its index in ``stmts`` and, for each of its bodies,
+    the same of the statements it kept there, or ``None`` where it is the statement of ``stmts`` whole."""
+    out: list[tuple[Statement, tuple]] = []
+    for index, candidate in enumerate(stmts):
         if isinstance(candidate, Write):
             if (candidate.output, tuple(candidate.index)) in keep:
-                out.append(candidate)
+                out.append((candidate, (index, None)))
         elif not _writes(candidate):
-            out.append(candidate)
+            out.append((candidate, (index, None)))
         else:
-            out.append(candidate.with_bodies(tuple(Body(tuple(_restricted(inner, keep))) for inner in candidate.nested())))
+            parts = [_restricting(inner, keep) for inner in candidate.nested()]
+            bodies = tuple(Body(tuple(stmt for stmt, _ in part)) for part in parts)
+            out.append((candidate.with_bodies(bodies), (index, tuple(tuple(source for _, source in part) for part in parts))))
     while dead := [
-        c
-        for c in out
-        if not _writes(c) and not _scope_bindings(c) & {n for o in out if o is not c for i in Body((o,)).iter() for n in i.deps()}
+        at
+        for at, (c, _) in enumerate(out)
+        if not _writes(c)
+        and not _scope_bindings(c) & {n for other, (o, _) in enumerate(out) if other != at for i in Body((o,)).iter() for n in i.deps()}
     ]:
-        out = [c for c in out if c not in dead]
+        out = [pair for at, pair in enumerate(out) if at not in dead]
     return out
 
 

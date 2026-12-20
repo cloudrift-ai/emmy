@@ -217,7 +217,7 @@ class Sched:
         placement of its own. ``axes`` stays ``compare=False`` / ``repr=False``, so binding it here
         cannot reach ``spell()``, a stamped row, a golden or a prior key.
 
-        The pair is a function of the SITE (:meth:`_mn_for`), which is what makes one rule
+        The pair is a function of the SITE (:meth:`mn_of`), which is what makes one rule
         possible where there used to be three hand-written ``.at(...)`` calls."""
         if self.schedule is None or self.materialization is None:
             return None
@@ -230,7 +230,7 @@ class Sched:
         placed geometry). Already-placed and unplaceable plans pass through."""
         if plan is None or self.place is None or isinstance(plan, PlacedTile):
             return plan
-        mn = self._mn_for(node)
+        mn = self.mn_of(node)
         return plan.at(*mn) if mn is not None else plan
 
     def swept(self, node) -> bool:
@@ -238,11 +238,7 @@ class Sched:
         is walked by that loop, its cells the block's threads."""
         return bool({axis.name for spec in self.tile.output_specs for axis in spec.sweep} & node.free_axes)
 
-    def mn_of(self, node):
-        """The ``(m, n)`` output axes a ``TILE`` slice at ``node``'s site tiles, or ``None`` where none does."""
-        return self._swept_pair(node) if self.swept(node) else self._mn_for(node)
-
-    def _swept_pair(self, node):
+    def swept_pair(self, node):
         """The block's threads walk the sweep: each side of ``node`` tiles the one sweep axis of its own operand, or
         ``None`` where a side owns none or several."""
         view = node.as_contraction()
@@ -250,9 +246,10 @@ class Sched:
         sides = [[sweeps[name] for name in sorted(axes) if name in sweeps] for axes in (view.left_axes, view.right_axes)] if view else []
         return (sides[0][0], sides[1][0]) if sides and all(len(side) == 1 for side in sides) else None
 
-    def _mn_for(self, node):
-        """The cached ``(m, n)`` output axes for ``node``. Placement is a site fact: candidate
-        plans change tile sizes, never which output axes they tile."""
+    def mn_of(self, node):
+        """The ``(m, n)`` output axes a ``TILE`` slice at ``node``'s site tiles, or ``None`` where none does: the
+        sweep's where ``node`` rides one and has a pair there (:meth:`swept_pair`), else the grid's. Placement is a
+        site fact, cached: candidate plans change tile sizes, never which output axes they tile."""
         key = id(node)
         if key not in self._mn_by_id:
             self._mn_by_id[key] = self._derive_mn(node)
@@ -275,7 +272,7 @@ class Sched:
           the fragment clamps were built against.
         """
         free = tuple(self.place.free)
-        if self.swept(node) and (pair := self._swept_pair(node)) is not None:
+        if self.swept(node) and (pair := self.swept_pair(node)) is not None:
             return pair
         site = self.site_of(node)
         ancestors = tuple(candidate for candidate in self._all_sites() if site.under(candidate))
@@ -347,7 +344,7 @@ class Sched:
         # builds a ``(row, chunk)`` tile per chunk whichever operand the canonical form put in A,
         # so inherit its placed row axis even when batch axes follow it in the free-axis order.
         if parent.node.chunked():
-            consumer = self._mn_for(parent.node)
+            consumer = self.mn_of(parent.node)
             return (consumer[0], stream) if consumer is not None else None
         return orient((free[-2], stream))
 

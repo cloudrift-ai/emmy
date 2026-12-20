@@ -127,7 +127,7 @@ def test_computed_grouped_matvec_tiles_either_operand_orientation(mirrored, tile
     assert isinstance(tile, TileOp)
     view = tile.op.as_contraction()
     assert (view.left_axes, view.right_axes) == (({"g", "n"}, set()) if mirrored else (set(), {"g", "n"}))
-    assert tuple(axis.name for axis in tile.grid_sched._mn_for(tile.op)) == (("n", "_um") if mirrored else ("_um", "n"))
+    assert tuple(axis.name for axis in tile.grid_sched.mn_of(tile.op)) == (("n", "_um") if mirrored else ("_um", "n"))
     # Geometry must not reorder computed operands or their dependency-carrying bodies.
     assert tile.op.operands[0].exposes == (("wc",) if mirrored else ("ac",))
     rebuilt = TileOp(op=tile.op, place=tile.place, axes=tile.axes, output_specs=tile.output_specs)

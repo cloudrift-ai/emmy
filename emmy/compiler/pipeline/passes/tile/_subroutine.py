@@ -932,6 +932,7 @@ def realize(root: Node, seams, *, joins: tuple = (), keeps: tuple[Seam, ...] = (
         _, piece = cut_subroutines(whole, others, orders, last=last)
         pending.append((LoopOp(body=typed(piece, types)), tuple(workspaces[target] for target in targets), outputs))
     fragment = input_fragment(root, tile.inputs.__getitem__)
+    placed: set[str] = set()
     while pending:
         unwritten = {workspace for _, own, _ in pending for workspace in own}
         ready = [kernel for kernel in pending if not unwritten.difference(kernel[1]).intersection(kernel[0].inputs)]
@@ -940,7 +941,10 @@ def realize(root: Node, seams, *, joins: tuple = (), keeps: tuple[Seam, ...] = (
         for piece, own, outputs in ready:
             keeping = tuple(tensor for tensor in kept if tensor.name in outputs)
             _add_kernel(fragment, root, piece, outputs, renamed, tuple(tensors), own=(*(tensors[name] for name in own), *keeping))
+            placed.update(tensor.name for tensor in keeping)
         pending = [kernel for kernel in pending if not any(kernel is each for each in ready)]
+    if lost := [tensor.name for tensor in kept if tensor.name not in placed]:
+        raise ValueError(f"no kernel the cut of {tile.name!r} leaves holds the values {lost} to keep")
 
     _lift_pieces(fragment, tile, kept=frozenset(tensor.name for tensor in kept))
     for node in [node for node in fragment.nodes.values() if isinstance(node.op, TileOp)]:

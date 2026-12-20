@@ -684,7 +684,7 @@ class TileOp(Op):
         # and the mask of the block a bound cuts; any other contraction that walks one is no tile site.
         if node.range is not None and not node.chunked():
             return False
-        mn = self.grid_sched._mn_for(node)
+        mn = self.grid_sched.mn_of(node)
         if (
             mn is not None
             and all(not (axis.extent.is_static and axis.extent.as_static() == 1) for axis in mn)
@@ -786,7 +786,7 @@ class TileOp(Op):
     @cached_property
     def swept_sites(self) -> frozenset[NodeId]:
         """The contraction sites whose output rides a store's sweep, a loop of the block the grid does not bind
-        (:meth:`Sched.swept`): a tile there is walked by that loop. A map's register strip there is the sweep's own."""
+        (:meth:`Sched.swept`): a tile there is walked by that loop. A map's register strip is no product, so it is none."""
         return frozenset(
             site for site in self.node_sites if (node := self.sites[site].node).as_contraction() is not None and self.grid_sched.swept(node)
         )
