@@ -138,6 +138,7 @@ sibling stores.
 | The coordinate rule (cases 1, 2, 3) | #1600 to #1613, session `split-coordinates` | prototype stack |
 | The order of a fold's updates (case 4) | #1620, session `fold-updates-one-order` | a PR for main |
 | The tile's reading of a split coordinate | #1618 | in the main plan |
+| The Tile lift reads a store in a fold's loop that does not read the fold's value (case 7 needs it) | branch `feature/fold-loop-holds-stores`, a session of the main plan | a PR for main, ahead of the form change |
 | A smaller merge of sibling nests | #1614, #1616 | parked: the merge is to go, not to shrink |
 
 What the parked stack found stays useful: only the storing kernels of recurrences hold a store and a load of one buffer
@@ -172,5 +173,9 @@ to pass fails the run until the PR that made it pass removes its mark. A mark is
 - Every kernel whose form changes is re-keyed, and its measurements stop counting until a card measures it again. The
   last PR of `subroutine-form.md` owns that restamp and record.
 - After the coordinate rule, 181 stored kernels fold over more than one loop, which the Tile lift does not read yet.
+- The one-path prototype (#1625) breaks lowering in four more ways nobody has taken: the heads are no longer a shared
+  batch, a materialized kernel reads a loop name it never binds, the delta rule splits into 5 kernels where main has 3,
+  and a cut finds no subroutine ahead of the loop. The user gave the Tile lift's refusal of a store in a fold's loop to
+  the main plan's sessions ("Let the main execution orchestrator to fix the tile IR gap").
 - On the parked stack, 134 of 596 stored kernels shared fewer loops than on main. The one path must not lose them;
   "What the parked stack lost" below says what each needs.
