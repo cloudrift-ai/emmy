@@ -291,6 +291,9 @@ pub(super) fn simplify_binary(
                 if let Some(decided) = static_cmp(op, la, lb).or_else(apart) {
                     return Ok(Expression::int(decided as i64));
                 }
+                if integer && let Some(test) = dividend_test(op, &left, &right, ctx) {
+                    return test.simplify_as(ctx, class);
+                }
                 if let Some((low, high)) = met(op, la, lb) {
                     return Ok(pinned_sides(left, right, la, lb, low, high));
                 }
@@ -453,6 +456,46 @@ fn int_quotient(e: &Expression) -> Option<(&Expression, i64)> {
     let (op, x, d) = e.as_binary()?;
     let d = d.int_literal().filter(|d| *d > 1)?;
     op.is_division().then_some((x, d))
+}
+
+/// A test of a quotient of a value that is not below zero by an integer literal against a literal, as the test of its
+/// dividend: `i / 2 < 1` is `i < 2` and `2 <= i / 2` is `4 <= i`. An equality is the bound it is at an end of the
+/// quotient's values (`i / 2 == 0` is `i < 2` where `i / 2` is not below 0), and stays where it holds between them.
+fn dividend_test(
+    op: Operation,
+    left: &Expression,
+    right: &Expression,
+    ctx: &SimplifyCtx,
+) -> Option<Expression> {
+    let (op, quotient, c) = match (int_quotient(left), right.int_literal()) {
+        (Some(_), Some(c)) => (op, left, c),
+        _ => {
+            let flipped = match op {
+                Operation::Less => Operation::Greater,
+                Operation::LessEqual => Operation::GreaterEqual,
+                Operation::Greater => Operation::Less,
+                Operation::GreaterEqual => Operation::LessEqual,
+                _ => op,
+            };
+            (flipped, right, left.int_literal()?)
+        }
+    };
+    let (x, d) = int_quotient(quotient)?;
+    let values = quotient.range(ctx).filter(|_| non_negative(x, ctx))?;
+    let (below, quotient_bound) = match op {
+        Operation::Less => (true, c),
+        Operation::LessEqual => (true, c.checked_add(1)?),
+        Operation::Greater => (false, c.checked_add(1)?),
+        Operation::GreaterEqual => (false, c),
+        Operation::Equal if values.lo == i128::from(c) => (true, c.checked_add(1)?),
+        Operation::Equal if values.hi == i128::from(c) => (false, c),
+        _ => return None,
+    };
+    let bound = Expression::int(quotient_bound.checked_mul(d)?);
+    Some(match below {
+        true => Expression::binary(Operation::Less, x.clone(), bound),
+        false => Expression::binary(Operation::LessEqual, bound, x.clone()),
+    })
 }
 
 /// `e` as `x % c` by an integer literal `c > 1`: `(x, c)`.
@@ -1252,6 +1295,23 @@ mod tests {
         // A bound that leaves two values stays a bound, and one that leaves none is decided.
         assert_eq!(under_eight("6 <= i"), "6 <= i");
         assert_eq!(under_eight("8 <= i"), "0");
+    }
+
+    #[test]
+    fn a_test_of_a_quotient_by_a_literal_is_a_test_of_its_dividend() {
+        // A bound on the quotient of a row of eight by two, each spelled as the bound on the row itself.
+        for (quotient, row) in [
+            ("i / 2 < 1", "i < 2"),
+            ("i / 2 <= 1", "i < 4"),
+            ("2 <= i / 2", "4 <= i"),
+            ("1 < i / 2", "4 <= i"),
+            ("i / 2 == 0", "i < 2"),
+            ("i / 2 == 3", "6 <= i"),
+        ] {
+            assert_eq!(under_eight(quotient), under_eight(row), "{quotient}");
+        }
+        // An equality between the ends is one test of the quotient, where the row would be two.
+        assert_eq!(under_eight("i / 2 == 1"), "i / 2 == 1");
     }
 
     #[test]
