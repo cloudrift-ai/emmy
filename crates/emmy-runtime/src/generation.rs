@@ -1567,6 +1567,7 @@ impl Generator {
         ignore_eos: bool,
     ) -> Result<Vec<Vec<i64>>> {
         if let [request] = requests {
+            ensure!(!request.stopped, "generation is stopped");
             return Ok(vec![self.decode(request, capture, ignore_eos)?]);
         }
         let count = requests.len();

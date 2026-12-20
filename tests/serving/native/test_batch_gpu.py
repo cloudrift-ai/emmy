@@ -250,9 +250,10 @@ def test_a_short_request_beside_a_long_one_reads_its_own_region(pack):
 
 
 async def _generated(worker, prompts, temperatures, new, *, batched, capture=True):
-    """Each prompt's first ``new`` tokens and their rows of logits, and the most tokens a step gave a request: alone, each
-    request's own steps with drafting off (its chunks, then decode steps: the target's own tokens, which drafting
-    keeps), or ``batched``, every request from its first position in batched steps of the requests still generating.
+    """Each prompt's first ``new`` tokens and their rows of logits, and the most tokens a step of two requests or more
+    gave a request: alone, each request's own steps with drafting off (its chunks, then decode steps: the target's own
+    tokens, which drafting keeps), or ``batched``, every request from its first position in batched steps of the
+    requests still generating.
     The solo reference does not draft because a drafted Gated DeltaNet pack's one-request verify program takes its
     kernels from the prior, with no evidence, and one of them runs 15 s a step on the RTX 4080."""
     if not batched:
@@ -265,13 +266,12 @@ async def _generated(worker, prompts, temperatures, new, *, batched, capture=Tru
                 generated, logits = await worker.solo(request, capture)
                 tokens[index] += generated
                 rows[index] += [] if logits is None else list(logits.reshape(len(generated), -1))
-                most = max(most, len(generated))
     while batched and (live := [i for i in range(len(prompts)) if len(tokens[i]) < new]):
         generated, logits = await worker.batch([requests[i] for i in live], capture)
         for i, made, row in zip(live, generated, logits, strict=True):
             tokens[i] += made
             rows[i] += list(row) if made else []
-            most = max(most, len(made))
+            most = max(most, len(made)) if len(live) > 1 else most
     for request in requests:
         await worker.job(op="retire_generation", request=request)
     if not batched:

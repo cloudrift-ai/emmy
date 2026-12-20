@@ -1708,7 +1708,11 @@ def _steps(
     if not set(staged_widths) <= set(batch_widths) or any(b < 2 for b in batch_widths):
         raise ValueError("batch widths are two rows or more, and only a batch width stages its experts")
     if batch_widths and page_tokens != context_length:
-        raise ValueError("a batched step reads one page of cache a request")
+        if drafter is None:
+            raise ValueError("a batched step reads one page of cache a request")
+        # A pack that drafts serves its requests' verify steps one after another, as one without batched steps does.
+        logger.warning("a paged cache (%d tokens a page) holds no batched verify step", page_tokens)
+        batch_widths = ()
     if drafter is not None and drafter.drafts + 1 > decode_width:
         raise ValueError(f"a verify step of {drafter.drafts + 1} rows does not fit the decode width {decode_width}")
     towers, contract = {}, None
