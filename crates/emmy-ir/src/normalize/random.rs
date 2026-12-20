@@ -1822,6 +1822,24 @@ for i14 in 0..4:
   O[i] = v",
     ),
     (
+        // A whole number an index reads through another, one loop down, is read at the place too: given the guard,
+        // the direction step turned the loop back and forth.
+        "a range read under its guard whose load reads a whole number of a whole number of the walked axis",
+        "for i in 0..3:
+  for j in (1 <= i ? i - 1 : 0)..i + 1 of 3:
+    let i32 a = j
+    for m in 0..2 of 2:
+      let i32 p = a + m
+      f32 x = load X[p]
+      u <- add(u, x) over m
+    s <- add(s, u) over j
+  let f32 z = 0.0
+  v = select:
+    s when 0 == i
+    z when true
+  O[i] = v",
+    ),
+    (
         // The kernel's own subroutine holds cells no caller reads: `j < i` takes none of them.
         "an index read under its guard in a subroutine whose box holds cells no caller reads",
         "for i in 0..2:

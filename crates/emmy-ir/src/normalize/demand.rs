@@ -516,7 +516,7 @@ fn scope(
 }
 
 /// The names `stmt` reads at a place of memory, or a statement inside it does: an index, the arguments of a read of a
-/// subroutine, the range of a loop that reads memory.
+/// subroutine, the range of a loop that reads memory, and what a value inside `stmt` that one of them reads reads.
 fn placed(stmt: &Statement, out: &mut Vec<Name>) {
     match stmt {
         Statement::Loop(l) if reads_memory(&l.body) => {
@@ -530,8 +530,16 @@ fn placed(stmt: &Statement, out: &mut Vec<Name>) {
             out.extend(at.flat_map(|place| place.free_vars()));
         }
     }
+    // What a whole number a place reads is computed from is read at the place too.
     for child in stmt.nested() {
-        child.stmts().iter().for_each(|inner| placed(inner, out));
+        for inner in child.stmts().iter().rev() {
+            placed(inner, out);
+            if matches!(&**inner, Statement::Let(_) | Statement::Assign(_))
+                && inner.defines().iter().any(|name| out.contains(name))
+            {
+                out.extend(inner.deps());
+            }
+        }
     }
 }
 
