@@ -20,6 +20,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
+use super::mapping::divided;
 use super::nests::{digits, spelled};
 use super::outline::{Passed, sum_of, terms};
 use crate::Name;
@@ -276,14 +277,6 @@ struct Run {
 /// The name of the row at `place` in an argument whose rows were taken out of it.
 fn row_name(place: usize) -> Name {
     Name::new(&format!("_r{place}"))
-}
-
-/// `expression` as a quotient or a remainder by an integer above one: what is divided, by what, and whether it is
-/// the quotient.
-fn divided(expression: &Expression) -> Option<(&Expression, i64, bool)> {
-    let (op, left, by) = expression.as_binary()?;
-    let by = by.int_literal().filter(|by| *by > 1)?;
-    (op.is_division() || op == Operation::Remainder).then_some((left, by, op.is_division()))
 }
 
 /// Whether `expression` is a test and no number.
