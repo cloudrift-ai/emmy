@@ -501,6 +501,27 @@ def test_an_operation_over_long_integers_gives_what_torch_gives(case):
     np.testing.assert_array_equal(next(iter(result.outputs.values())).reshape(expected.shape), expected)
 
 
+@requires_cuda
+def test_a_16_bit_product_that_wraps_divides_as_a_negative_number():
+    """``i * 300`` of a loop index held in an i16 passes the type, so half of its values are negative: the compiler once
+    took the range of the product for the value's and divided it as an unsigned number."""
+    import torch
+
+    from emmy.compiler.backend.cuda.backend import CudaBackend
+    from emmy.compiler.trace.dynamic import build_torch_dynamic_shapes
+    from emmy.compiler.trace.torch import trace_module
+
+    class Case(torch.nn.Module):
+        def forward(self, x):
+            return (torch.arange(x.shape[0], dtype=torch.int16) * 300) // 3 + x
+
+    x = torch.arange(256, dtype=torch.int16)
+    backend = CudaBackend()
+    compiled = backend.compile(trace_module(Case(), (x,), dynamic_shapes=build_torch_dynamic_shapes([("rows", "x", 0)])))
+    result, _ = backend.run(compiled, input_data={"x": x.numpy()})
+    np.testing.assert_array_equal(next(iter(result.outputs.values())), Case()(x).numpy())
+
+
 def test_a_where_of_two_long_integers_selects_at_i64_under_a_truth_value():
     """A ``where`` of two i64 values under a bool test is an i64 selection. Its test once took part in its type, so it
     computed in f32, and an index past 2**24 came back another index."""

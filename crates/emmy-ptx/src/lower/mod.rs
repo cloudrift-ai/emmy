@@ -546,11 +546,7 @@ impl Lowerer {
                     .iter()
                     .any(|op| op.seed() == Some(value)) =>
             {
-                let (lowest, highest) = match ty {
-                    VTy::I32 => (i64::from(i32::MIN), i64::from(i32::MAX)),
-                    VTy::U32 => (0, i64::from(u32::MAX)),
-                    _ => (i64::MIN, i64::MAX),
-                };
+                let (lowest, highest) = int::bounds(ty);
                 Ok(Operand::Int(if value < 0.0 { lowest } else { highest }))
             }
             _ => Err(self.no_rule(format_args!("a state of {} seeded {value}", ty.text()))),
@@ -902,8 +898,8 @@ impl Lowerer {
         })
     }
 
-    /// Bind `name` to `value` at `dtype`. An integer's range joins the context, so the expressions that read the
-    /// name are sized by it.
+    /// Bind `name` to `value` at `dtype`. An integer's range ([`int::defined`]) joins the context, so the expressions
+    /// that read the name are sized by it.
     fn define(
         &mut self,
         name: Name,
@@ -928,7 +924,7 @@ impl Lowerer {
         if ty.is_int()
             && let Some(range) = range
         {
-            ctx.ranges.insert(name, range);
+            ctx.ranges.insert(name, int::defined(ty, range));
         }
         self.note_by_thread(&val, value);
         let val = self.named(val);

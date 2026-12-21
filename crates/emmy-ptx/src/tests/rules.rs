@@ -419,6 +419,33 @@ fn a_composite_over_integers_is_its_definition() {
     );
 }
 
+/// A value has the range of its expression only where its type holds every value of it, else the range of its type.
+/// `i * 300` passes an `i16`, so half of its values are negative and a quotient of one is a signed division; the
+/// negation of a coordinate is no value below zero once a `u32` holds it, so its maximum with 5 is the unsigned one.
+#[test]
+fn a_value_that_wraps_has_the_range_of_its_type() {
+    let quotient = under_grid(
+        "
+        i16 v = i * 300
+        i16 q = v // 3
+        i16 o[i] = q
+        ",
+        &[("o", Output, Some(I16))],
+        EXACT,
+    );
+    assert_eq!(quotient[4], "rem.s32 %r8, %r7, 3");
+    let larger = under_grid(
+        "
+        u32 v = -i
+        u32 m = maximum(v, 5)
+        u32 o[i] = m
+        ",
+        &[("o", Output, Some(U32))],
+        EXACT,
+    );
+    assert_eq!(larger[1], "max.u32 %r5, %r4, 5");
+}
+
 /// A grid decode over a symbolic size in 64 bits: the built-ins, the size, their sums, products and casts are never
 /// negative, so a quotient is the unsigned instruction with no floor correction, behind cicc's branch to the 32-bit
 /// one where both operands fit; a remainder of two 32-bit values widened is the 32-bit instruction; and a remainder

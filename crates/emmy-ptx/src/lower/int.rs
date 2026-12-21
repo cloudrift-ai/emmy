@@ -14,12 +14,30 @@ use crate::inst::{Bank, Base, Cmp, Inst, Opcode, Operand, Space, Special, Ty};
 /// The lanes of a warp.
 const WARP_SIZE: i64 = 32;
 
-/// Whether every value of `range` is one a register of `ty` holds.
-fn holds(ty: VTy, range: Interval) -> bool {
+/// The least and the greatest value of the integer type `ty`, as far as 64 bits hold them.
+pub(super) fn bounds(ty: VTy) -> (i64, i64) {
     match ty {
-        VTy::I32 => range.lo >= i128::from(i32::MIN) && range.hi <= i128::from(i32::MAX),
-        VTy::U32 => range.lo >= 0 && range.hi <= i128::from(u32::MAX),
-        _ => true,
+        VTy::I16 => (i64::from(i16::MIN), i64::from(i16::MAX)),
+        VTy::U16 => (0, i64::from(u16::MAX)),
+        VTy::I32 => (i64::from(i32::MIN), i64::from(i32::MAX)),
+        VTy::U32 => (0, i64::from(u32::MAX)),
+        _ => (i64::MIN, i64::MAX),
+    }
+}
+
+/// Whether every value of `range` is one of the integer type `ty`; 64 bits hold any the analysis gives.
+fn holds(ty: VTy, range: Interval) -> bool {
+    let (lowest, highest) = bounds(ty);
+    ty.is_wide() || (range.lo >= i128::from(lowest) && range.hi <= i128::from(highest))
+}
+
+/// The range of a value of the integer type `ty` that an expression of `range` defines: that range where the type holds
+/// every value of it, else the type's own, since a value it does not hold wrapped.
+pub(super) fn defined(ty: VTy, range: Interval) -> Interval {
+    let (lowest, highest) = bounds(ty);
+    match holds(ty, range) {
+        true => range,
+        false => Interval::new(lowest.into(), highest.into()),
     }
 }
 
