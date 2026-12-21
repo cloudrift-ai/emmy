@@ -1531,8 +1531,8 @@ for r in 0..4:
         );
     }
 
-    /// The loop that seeds an accumulator produces it, whether it folds it in its own body or under a condition and
-    /// whether the accumulator names its axes. A reader written ahead of the loop follows it.
+    /// The loop that seeds an accumulator produces it, whether or not the accumulator names its axes. A reader written
+    /// ahead of the loop follows it.
     #[test]
     fn a_reader_ahead_of_the_loop_that_seeds_what_it_reads_follows_it() {
         for src in [
@@ -1540,8 +1540,7 @@ for r in 0..4:
   O[i] = m
   for k in 0..4:
     x = load X[i, k]
-    if x < 4:
-      m <- maximum(m, x) over k",
+    m <- maximum(m, x) over k",
             "for i in 0..8:
   O[i] = m
   for k in 0..4:

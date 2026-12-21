@@ -1458,7 +1458,7 @@ for t in 0..8:
     }
 
     /// A block that updates a sum seeded ahead of it stays with the seed, though it reads nothing of the loop's axis:
-    /// a branch, a branch in a branch, a loop that does not seed. So does one seeded outside the loop, whose every
+    /// a branch, a branch in a branch, a loop that does not seed, a loop around a branch. So does one seeded outside the loop, whose every
     /// pass adds, and what reads the sum ahead of it.
     #[test]
     fn a_block_that_updates_a_sum_seeded_ahead_of_it_stays() {
@@ -1476,6 +1476,11 @@ for t in 0..8:
           for k in 0..3 seed=false:
             next = load Y[a, k]
             acc <- add(acc, next)",
+            "
+          for k in 0..3:
+            if k < 2:
+              next = load Y[a, k]
+              acc <- add(acc, next)",
         ] {
             unchanged(&format!(
                 "

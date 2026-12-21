@@ -310,27 +310,19 @@ pub fn ordering_constraints_within(
 /// place. Such an update is an effect on the scope around `stmt`: it is read where it stands, and it runs as often as
 /// it did. Any other state is a value `stmt` produces, which its readers follow.
 ///
-/// A state starts in `stmt` where another statement of it defines the name (an `Init`, a fragment's declaration), or
-/// where the loops of `stmt` around an update all seed and bind every axis the update folds. So a loop that does not
-/// seed folds into a state ahead of it, and so does one that folds an axis of a loop around `stmt` too.
+/// A state starts in `stmt` where a loop of `stmt` that seeds holds an update in its own body, which is what a loop
+/// seeds, or where another statement of it defines the name (an `Init`, a fragment's declaration). So a branch folds
+/// into a state ahead of it, and so does a loop that does not seed.
 pub(crate) fn updates_ahead(stmt: &Statement) -> HashSet<Name> {
-    /// Takes the states `stmt` starts out of `ahead`. `seeded` says whether every loop around it seeds, where there is
-    /// one, and `bound` the axes they bind.
-    fn started(
-        stmt: &Statement,
-        seeded: Option<bool>,
-        bound: &HashSet<Name>,
-        ahead: &mut HashSet<Name>,
-    ) {
-        if let Statement::Accum(a) = stmt {
-            if seeded == Some(true) && a.axes.iter().all(|axis| bound.contains(axis)) {
-                ahead.remove(&a.name);
-            }
-            return;
-        }
+    /// Takes the states `stmt` starts out of `ahead`; `seeded` says whether it stands in the body of a loop
+    /// that seeds.
+    fn started(stmt: &Statement, seeded: bool, ahead: &mut HashSet<Name>) {
         let nested = stmt.nested();
         if nested.is_empty() {
-            let updates = stmt.updates();
+            let updates = match stmt {
+                Statement::Accum(a) if !seeded => vec![a.name],
+                _ => stmt.updates(),
+            };
             for name in stmt.defines() {
                 if !updates.contains(&name) {
                     ahead.remove(&name);
@@ -338,15 +330,10 @@ pub(crate) fn updates_ahead(stmt: &Statement) -> HashSet<Name> {
             }
             return;
         }
-        let seeded = match stmt {
-            Statement::Loop(l) => Some(l.seed && seeded != Some(false)),
-            _ => seeded,
-        };
-        let mut inner = bound.clone();
-        inner.extend(stmt.binds_axes());
+        let seeded = matches!(stmt, Statement::Loop(l) if l.seed);
         for body in nested.iter().filter(|b| !b.defined_states().is_empty()) {
             for child in body.stmts() {
-                started(child, seeded, &inner, ahead);
+                started(child, seeded, ahead);
             }
         }
     }
@@ -356,7 +343,7 @@ pub(crate) fn updates_ahead(stmt: &Statement) -> HashSet<Name> {
         _ => ordered_sibling_defs(stmt).into_iter().collect(),
     };
     if !ahead.is_empty() {
-        started(stmt, None, &HashSet::new(), &mut ahead);
+        started(stmt, false, &mut ahead);
     }
     ahead
 }
