@@ -1009,12 +1009,15 @@ of a step there. Its parameters are what it reads of the coordinates bound outsi
 - **One way of reading is one subroutine.** The computation, its arguments over the parameters, and nothing else tell
   two values apart, and all of it is read off one value alone: no order of the values, no size and no count of cells
   decides it.
-- **A value at a place of another is a call of it.** A reduction at token `0`, where the tests and the offsets of the
-  token have folded, is read in another way than the reduction at any token, and is that one there. So is a value over
-  a row that is another value at a row of two coordinates that move together. The place is read off the indices and
-  the tests of the two (`Site::placed_at`), over the digits of the parameters, and that the two compute one thing there
-  is proved: they are one canonical subroutine. Of two that are each the other's, the one of fewer parameters is the
-  call. A parameter that stands for a whole axis of symbolic extent is given no place.
+- **A value at a place of another is a call of it.** A value at row `7` beside the value at any row is a call of it, and
+  so is a value over a row that is another value at a row of two coordinates that move together. The two are one
+  number of the value numbering with what stands at each place of an index apart, so their arguments stand place by
+  place: each parameter of the value called is what the other passes where the value called reads it as it is, and
+  that the two compute one thing there is proved: they are one canonical subroutine (`Site::call`). Nothing is solved
+  for, so a parameter read only inside a sum of digits (`8 * b + i`) is given by no argument, and a copy the simplifier
+  folded (a window at token `0`, its test an equality) is another number: the forms set marks both. The value called
+  is the one that takes the most of the others as calls. A parameter that stands for a whole axis of symbolic extent
+  is given no place.
 - **The box is what the calls read.** A parameter spans the values the calls read between them, from the least to the
   greatest, in the largest step that meets them all (`16 * k` alone is a value over `k`). Where the calls read one part
   of each multiple and nothing between (the first three rows of every 64), the multiple is one side of the box and the

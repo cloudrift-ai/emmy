@@ -11,7 +11,8 @@
 
 use super::values::numbered;
 use super::{
-    Chains, Key, Number, Numbering, Site, Value, hash_parts, offset_of, params_key, spelled_key,
+    Chains, Key, Number, Numbering, Parameters, Site, Value, argument_of, hash_parts, offset_of,
+    params_key, spelled_key,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -76,7 +77,7 @@ fn value_key((number, params): &Value) -> Key {
 
 /// What `body` gives, as one number, its buffers spelled by `input`.
 pub fn block_number(body: &Body, input: &dyn Fn(&Name) -> Key) -> Number {
-    numbered(body, input, Chains::Flat, false).number()
+    numbered(body, input, Chains::Flat, Parameters::Coordinates).number()
 }
 
 /// The value `name` of `body` as the block that stores it at the coordinates `around`, each of any extent: its number
@@ -88,8 +89,27 @@ pub fn value_in(
     around: &[Name],
     input: &dyn Fn(&Name) -> Key,
 ) -> Option<Value> {
-    let mut numbering = numbered(&over_any(body, around), input, Chains::Flat, false);
+    let mut numbering = numbered(
+        &over_any(body, around),
+        input,
+        Chains::Flat,
+        Parameters::Coordinates,
+    );
     numbering.values.remove(&name)
+}
+
+/// The value `name` of `body` numbered with arguments apart ([`Parameters::Arguments`]), at the coordinates `around`,
+/// each of any extent: its number and what stands at each of its arguments. `None` where it is no value, or an
+/// argument is no coordinate expression.
+pub fn arguments_in(body: &Body, name: Name, around: &[Name]) -> Option<(Number, Vec<Expression>)> {
+    let body = over_any(body, around);
+    let numbering = numbered(&body, &spelled_key, Chains::Flat, Parameters::Arguments);
+    let (number, params) = numbering.values.get(&name)?;
+    let at = |param| argument_of(param).map(|(_, at)| numbering.arguments[at].clone());
+    Some((
+        number.clone(),
+        params.iter().map(at).collect::<Option<_>>()?,
+    ))
 }
 
 fn over_any(body: &Body, around: &[Name]) -> Body {
@@ -283,7 +303,7 @@ pub struct Apart {
 
 impl Apart {
     pub fn of(body: &Body, input: &dyn Fn(&Name) -> Key) -> Apart {
-        let numbering = numbered(body, input, Chains::Flat, true);
+        let numbering = numbered(body, input, Chains::Flat, Parameters::Integers);
         let mut stores: Vec<(Number, Vec<Site>)> = (numbering.given(0, numbering.refs.len()))
             .into_iter()
             .map(|(number, params)| {
