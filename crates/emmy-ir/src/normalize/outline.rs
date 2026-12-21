@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::slice::from_ref;
 use std::sync::Arc;
 
-use super::arguments::{Parameter, levelled, made_of, parameter, side};
+use super::arguments::{Parameter, boxed, levelled, made_of, parameter};
 use super::canonical::{AffineTerms, affine_sum, value_canonical};
 use super::mapping::mappings;
 use super::subroutines::{RETURN, nest};
@@ -778,7 +778,7 @@ pub(super) fn sum_of(
 
 /// The parameters of the one subroutine of the values `sites`, which are read one way: what each stands over, what each
 /// parameter of the way is made of them, and what each site passes. A parameter stands over the values the sites read
-/// of it between them ([`side`]) and counts them from the first: the body has the least and the step, and a call takes
+/// of it between them ([`boxed`]) and counts them from the first: the body has the least and the step, and a call takes
 /// them off.
 fn parameters_of(sites: &[&Site]) -> (Vec<Dim>, HashMap<Name, Expression>, Vec<Vec<Expression>>) {
     let first = sites[0];
@@ -796,16 +796,19 @@ fn parameters_of(sites: &[&Site]) -> (Vec<Dim>, HashMap<Name, Expression>, Vec<V
             }
             continue;
         }
-        let side = side(&read.collect::<Vec<_>>());
-        let mut terms = Vec::new();
-        if side.count > 1 {
+        let (mut least, mut terms) = (0, Vec::new());
+        for side in boxed(read.collect()) {
+            least += side.least;
+            if side.count == 1 {
+                continue;
+            }
             terms.push((side.step, kept(extents.len())));
             extents.push(Dim::static_(side.count));
             for ((passed, at), site) in passed.iter_mut().zip(side.at).zip(sites) {
                 passed.push(summed(&at, &site.ctx));
             }
         }
-        stands.insert(parameter(place), sum_of(terms, side.least));
+        stands.insert(parameter(place), sum_of(terms, least));
     }
     (extents, stands, passed)
 }

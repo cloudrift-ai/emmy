@@ -14,7 +14,7 @@
 //! by: the two columns of a pair, read at `2 * j` and at `2 * j + 1`, are the columns read in one way. A test moves
 //! with what it compares, since a comparison is read as the difference of its sides ([`levelled`]).
 //!
-//! What the values of one way read of a parameter between them is its box ([`side`]).
+//! What the values of one way read of a parameter between them is its box ([`boxed`]).
 
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap};
@@ -135,9 +135,40 @@ pub(super) struct Side {
     pub(super) at: Vec<Expression>,
 }
 
-/// The values several values of one way read of a parameter between them, `read` what each does: from the least to the
-/// greatest in the largest step that meets them all.
-pub(super) fn side(read: &[Parameter]) -> Side {
+/// The values several values of one way read of a parameter between them, `read` what each does, as a sum of sides.
+/// Where every one reads it as a multiple of `by` and a rest below `by`, for a multiple `by` their digits go by, the
+/// parameter is its quotient and its remainder by `by`, a side each: the first three rows of every 64 are the blocks
+/// and three rows. A rest that takes every value below `by` is one run with the multiples again.
+pub(super) fn boxed(read: Vec<Parameter>) -> Vec<Side> {
+    let digits = read.iter().flat_map(|held| &held.digits);
+    let multiples: BTreeSet<i64> = digits.map(|digit| digit.by.abs()).collect();
+    for by in multiples.into_iter().rev() {
+        let pair = |held: &Parameter| {
+            let (above, digits) =
+                (held.digits.iter().cloned()).partition(|digit| digit.by % by == 0);
+            let offset = held.offset.rem_euclid(by);
+            let rest = Parameter { digits, offset };
+            let (lo, hi) = rest.ends();
+            let above = Parameter {
+                digits: above,
+                offset: held.offset - offset,
+            };
+            (0 <= lo && hi < by).then_some((above, rest))
+        };
+        let Some(pairs) = read.iter().map(pair).collect::<Option<Vec<_>>>() else {
+            continue;
+        };
+        let (above, rest): (Vec<_>, Vec<_>) = pairs.into_iter().unzip();
+        let run = side(&rest);
+        if run.count > 1 && run.step * run.count != by {
+            return boxed(above).into_iter().chain(boxed(rest)).collect();
+        }
+    }
+    vec![side(&read)]
+}
+
+/// The values of `read` from the least to the greatest, in the largest step that meets them all.
+fn side(read: &[Parameter]) -> Side {
     let least = read.iter().map(|held| held.ends().0).min().unwrap_or(0);
     let most = read.iter().map(|held| held.ends().1).max().unwrap_or(0);
     let step = read.iter().fold(0, |step, held| {
