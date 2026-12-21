@@ -1425,6 +1425,8 @@ def test_pins_that_name_buffers_for_shared_memory_no_row_can_hold_are_an_error()
     one = {"WORK": "", **named, next(iter(named)): ""}
     with pytest.raises(ValueError, match="takes a WORK of threads, not ''"):
         first(ClassicProblem(tile, ctx, row=one, **term.offer()))
+    with pytest.raises(ValueError, match="takes a WORK of threads"):
+        first(ClassicProblem(tile, ctx, row=one, validate_pins=False, **term.offer()))
 
 
 def test_a_row_the_lowered_kernel_has_no_room_for_is_not_taken(monkeypatch) -> None:

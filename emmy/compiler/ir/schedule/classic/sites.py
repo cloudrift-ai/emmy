@@ -862,7 +862,7 @@ class ClassicKernelSite(Site[ClassicSchedule]):
             total, room = sum(problem.state_bytes[route] for route in taken), problem.target.max_dynamic_smem
             sizes = ", ".join(f"{route} {problem.state_bytes[route]}" for route in sorted(taken))
             raise ValueError(f"the STAGE pins keep {total} bytes in shared memory, and a block has {room}: {sizes}")
-        if problem.work is not None and problem.strict("WORK") and not holds_state(problem.work, Raster()):
+        if problem.work is not None and not holds_state(problem.work, Raster()):
             raise ValueError(f"the STAGE pins keep buffers in shared memory, which takes a WORK of threads, not {problem.work.spell()!r}")
 
     def _held(self) -> Iterator[frozenset[str]]:
