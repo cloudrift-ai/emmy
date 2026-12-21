@@ -268,11 +268,9 @@ pub(super) fn within(
 /// `sites` by the value each is a call of: the values read one way are calls of one, and so is a value at a place of
 /// another ([`Site::call`]) where the subroutine reads no further than its calls between them ([`within`]); a buffer
 /// goes with another where they `rename`. The value the others are calls of is the one that takes the most of them,
-/// and of two that take as many the one of more parameters. The first value's first.
+/// and of two that take as many the one of more parameters.
 pub(super) fn by_value(sites: Vec<Site>, rename: bool) -> Result<Vec<Vec<Site>>> {
-    let order: HashMap<Name, usize> = sites.iter().map(Site::name).zip(0..).collect();
-    let several = sites.len() > 1;
-    let way = |site: Site| (several.then(|| site.way(rename)).flatten(), site);
+    let way = |site: Site| (site.way(rename), site);
     let mut left: Vec<(Option<Way>, Site)> = sites.into_iter().map(way).collect();
     // No order of the statements decides which value the others are calls of: of as many parameters, the one of the
     // greatest content.
@@ -340,7 +338,6 @@ pub(super) fn by_value(sites: Vec<Site>, rename: bool) -> Result<Vec<Vec<Site>>>
         left.retain(|(_, site)| group.iter().all(|held| held.name != site.name));
         groups.push(group);
     }
-    groups.sort_by_key(|sites| sites.iter().map(|site| order[&site.name]).min());
     Ok(groups)
 }
 
