@@ -234,15 +234,20 @@ The sessions' own numbers. This section replaces the weight figures above it whe
 
 - **Weight is no longer what holds either stack.** The new subroutine rule forms no kernel per candidate site. The cut
   half of the coordinate rule (#1640) lowers the stored programs in 2,553 s against 2,387 s on main, 7% more. The one
-  path (#1625), with its cut of a loop to meet a sibling's loops, takes 3,534 s against 3,254 s, 9% more. Without that
-  cut it costs what main does.
+  path (#1625) on top of the cut half takes 1.18 times main's processor time without its cut of a loop to meet a
+  sibling's loops by extent, and 1.44 times with it (an earlier figure of 9% here was wall time read as processor
+  time, and is withdrawn).
 - **What holds both is finality on top of the new subroutine rule.** The cut half leaves 5 stored forms not final
   (`slice_1` in two programs: one sum stands twice with two parameters swapped, a row `subroutines-by-comparison.md`
   lists as open; `add_89` in three: a row's norm inside a subroutine in one pass, one of its own in the next). The one
   path leaves 22 of 156 changed forms not final there, and its join is final by itself: both passes written out are
   one body. The fix is in the subroutine rule, which is that plan's.
-- **The cut that meets several loops stays.** A cut that meets one loop only gives one form too, but shares less in 14
-  stored kernels and leaves 15 forms not final where the kept one leaves 2.
+- **Open, the user's: whether the join cuts a loop by extent alone to meet a sibling's loops.** Measured on main, the
+  cut half and the one path together. With the cut: 5 stored kernels run more than twice main's operations (up to
+  10.6 times), 12 of 253 changed forms are not final, and 432 pairs of stores share a loop main never shared. Without
+  it: no kernel runs over 1.01 times main's operations, 3 of 207 are not final (the three `add_89`), and no kernel
+  shares less than on main. Given up without it: loops shared by extent alone, and one form for a sum over 32 beside a
+  sum over 4 x 8 with no buffer in common. Not yet measured: what the coordinate rule's join half loses without it.
 - **Past Loop IR the cut half is not refused.** 584 of the 596 kernels reached Kernel IR, none refused, the rest
   running. Nothing ran on a card. Picks change where the placement prior, fitted on main's pieces, prices the cut
   kernels' arms, so the priors are refitted with the stored files.
