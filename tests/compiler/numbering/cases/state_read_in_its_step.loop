@@ -23,6 +23,5 @@ for a0 in 0..3:
     v2 = acc0 * in1
     out[a0, a2] = v2
 # same
-acc0__0(p0__0, p0__0 - 1)
-acc0(a0, a0 - 1)
-constants: 0, 0
+acc0__0(p0__0)
+acc0(a0)

@@ -25,5 +25,5 @@ for a0 in 0..8:
     v8 = exp(acc2)
     v10 = v8 * v5
     out[a0, a2] = v10
-# apart xfail: the test's bound and each index are arguments of their own, so nothing ties the bound to the rows read
+# apart
 v2 v6
