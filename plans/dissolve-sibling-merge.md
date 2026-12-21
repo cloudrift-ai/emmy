@@ -165,9 +165,18 @@ Heuristics chosen so far, any of which a session may replace under the requireme
 - Where no loop of equal extent is free, a loop whose extent is a multiple of a sibling's free loop is cut so that one
   digit pairs with it. This shares loops main never shared; the count of stored kernels it changes is to be measured.
 
-Open on the coordinate rule: 16 stored forms are not final under the one-step rule (a value is a subroutine in one pass
-and inline in the next, and the order of a cut cell's digits follows the parameter order of the subroutine that holds
-it), and lowering the stored programs takes 535 s against 229 s on main, which breaks the condition on weight.
+State of the coordinate rule, after it was cut in two:
+
+- The cut half is final on all 194 forms it changes, lowers all 506 programs, and leaves no store with a quotient (35
+  kernels keep one in a read, main 233). It does not land yet: lowering the stored programs takes about 1.7 times
+  main's time. The cost is in the subroutine rule, which normalizes a recurrence's storing kernel once per candidate
+  site with one loop per parameter, and a cut recurrence has more parameters. A session of the main plan fixes that
+  cost on main (branch `feature/subroutine-rule-normalizes-once`: once per subroutine or memoized, no form changed).
+- The join half is not final. Two equal sums, one written over loops read only together and one over a single loop,
+  are found equal only on the second pass, once the first is a subroutine and its loops have joined. The fix is the
+  split stack's: the subroutine rule compares values by the form they take as subroutines.
+- Open, the user's: a reader that needs its loop cut and shares a loop of steps (a state over 8 steps, a reader of
+  `y[u / 4]` and the state). Cut both loops into the same digits in order, or keep the quotient and the shared loop.
 
 ## The test set
 
