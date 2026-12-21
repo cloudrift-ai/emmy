@@ -49,7 +49,7 @@ from emmy.compiler.ir.expression import (
     Var,
 )
 from emmy.compiler.ir.sigma import Sigma
-from emmy.compiler.ir.stmt import Body, Load, Loop, Write, simplify_body
+from emmy.compiler.ir.stmt import Accum, Body, Load, Loop, Statement, Write, simplify_body
 
 
 def _no_divmod_on(e: Expression, name: str) -> bool:
@@ -100,6 +100,53 @@ def _folds_clean(fused: Loop, fname: str, shapes: dict) -> bool:
     return True
 
 
+def _one_axis(outer: Loop, inner: Loop, stmts: tuple[Statement, ...], name: str) -> Loop:
+    """One loop ``name`` over the product of ``outer`` and ``inner``, ``outer`` the higher digit, around ``stmts``:
+    every ``p`` reads ``f / Q`` and every ``q`` reads ``f % Q``, and what reads the pair together folds back to
+    ``f``."""
+    p, q = outer.axis, inner.axis
+    f, below = Var(name), q.extent.expression
+    sigma = Sigma({p.name: BinaryExpression("//", f, below), q.name: BinaryExpression("%", f, below)})
+    axis = Axis(name, p.extent * q.extent)
+    (fused,) = simplify_body((outer.replace(axis=axis, body=Body(tuple(stmt.substitute(sigma) for stmt in stmts))),))
+    return fused
+
+
+def one_loop_a_fold(body: Body) -> Body:
+    """``body`` with every fold over several loops a fold over one, the flat coordinate of their product.
+
+    The normal form cuts a loop some operand reads by a quotient into the loops of its digits, and a fold over the
+    loop into one fold over all of them. The digits together take each value of the coordinate once, in order, so the
+    fold over the coordinate is the same reduction, and the one a term has: one axis, whose extent and offers do not
+    depend on where the coordinate was cut. What stands between the loops is computed in every round, as what stands
+    inside them is. A store or another fold there runs in some rounds alone and no round of the flat loop is one of
+    those, so it is refused."""
+
+    def joined(stmt: Statement) -> Statement:
+        if not isinstance(stmt, Loop):
+            return stmt.with_bodies(tuple(one_loop_a_fold(child) for child in nested)) if (nested := stmt.nested()) else stmt
+        stmt = stmt.replace(body=one_loop_a_fold(stmt.body))
+        p = stmt.axis.name
+        inner = next((s for s in stmt.body if isinstance(s, Loop) and any(p in a.axes for a in s.body if isinstance(a, Accum))), None)
+        if inner is None:
+            return stmt
+        q, folds = inner.axis.name, [s for s in inner.body if isinstance(s, Accum)]
+        *between, last = stmt.body
+        if (
+            last is not inner
+            or any(isinstance(s, Accum) for s in between)
+            or any(isinstance(s, Write) for s in Body(tuple(between)).iter())
+            or any(not {p, q} <= set(fold.axes) for fold in folds)
+            or any(loop.range is not None or loop.axis.window is not None for loop in (stmt, inner))
+        ):
+            raise ValueError(f"a fold over the loops {p!r} and {q!r} is no reduction over their product")
+        whole = tuple(s.replace(axes=tuple(axis for axis in s.axes if axis != q)) if isinstance(s, Accum) else s for s in inner.body)
+        # ``p`` stands around everything between the loops too, so no loop there has its name.
+        return _one_axis(stmt, inner, (*between, *whole), p)
+
+    return Body(tuple(joined(stmt) for stmt in body))
+
+
 def _fuse_pair(outer: Loop, inner: Loop, shapes: dict, between: tuple[Loop, ...] = ()) -> Loop | None:
     """The fused nest for a perfectly-nested free pair, or ``None`` when the pair declines. The
     free loops ``between`` them (outermost first) interchange outward: the fused axis sits where
@@ -116,12 +163,7 @@ def _fuse_pair(outer: Loop, inner: Loop, shapes: dict, between: tuple[Loop, ...]
         ax = getattr(s, "axis", None)
         if ax is not None and ax.name in (p.name, q.name):
             return None  # an inner loop shadows a pair name — substitution would capture
-    f = Var(q.name)
-    lit = Literal(small, "int")
-    sigma = Sigma({p.name: BinaryExpression("//", f, lit), q.name: BinaryExpression("%", f, lit)})
-    body = Body(tuple(s.substitute(sigma) for s in inner.body))
-    fused = Loop(axis=Axis(q.name, big * small), body=body, unroll=outer.unroll or inner.unroll, seed=inner.seed)
-    (fused,) = simplify_body((fused,))
+    fused = _one_axis(outer, inner, tuple(inner.body), q.name)
     if not _folds_clean(fused, q.name, shapes):
         return None
     for mid in reversed(between):

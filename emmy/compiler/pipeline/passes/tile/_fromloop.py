@@ -51,6 +51,7 @@ from emmy.compiler.ir.stmt import (
 )
 from emmy.compiler.ir.tile import Placement, TileOp, extract_output_specs
 from emmy.compiler.ir.tile.ir import guarded_store, loaded_buffers
+from emmy.compiler.pipeline.passes.tile._free_axes import one_loop_a_fold
 from emmy.compiler.structural import digest
 
 
@@ -1019,7 +1020,7 @@ def peeled_steps(body: Body, *, launched: bool = False) -> tuple[dict[str, State
     kernel is no such loop."""
     plain, states = stored_form(body)
     if launched:
-        free, serial, cell = _peel(plain, states)
+        free, serial, cell = _peel(one_loop_a_fold(plain), states)
         if not (
             states
             and serial
@@ -1032,7 +1033,7 @@ def peeled_steps(body: Body, *, launched: bool = False) -> tuple[dict[str, State
         summed, _ = running_sums(body)
         nests, seeds = storing_nests(summed)
         plain, _ = seeded(_typed_states(nests, summed), seeds)
-    free, serial, cell = _peel(plain, {})
+    free, serial, cell = _peel(one_loop_a_fold(plain), {})
     return {}, free, serial, cell
 
 
