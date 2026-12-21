@@ -1,7 +1,7 @@
 # Three rows of every 64, a block's first two and its last. Read on to the 64th row, the last is the row before the
 # next block, so the three parts are three rows in turn: the subroutine is over nine blocks and three rows from the
 # row before a block, not over the rows from a block's first to its last.
-# body xfail: the box of a parameter is one run from the least to the greatest; the multiples and the part read of each are not two
+# body
 for b in 0..8:
   for k in 0..8:
     x = load A[64 * b, k]
@@ -13,7 +13,7 @@ for b in 0..8:
   p = a * c
   q = p * d
   out[b] = q
-# form xfail: the box of a parameter is one run from the least to the greatest; the multiples and the part read of each are not two
+# form
 sub s_092559a13b26(p0 in 0..9, p1 in 0..3) -> acc0:
   for a0 in 0..8:
     in0 = load A[64 * p0 + p1 - 1, a0]

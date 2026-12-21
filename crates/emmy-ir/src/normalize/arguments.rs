@@ -20,11 +20,12 @@ use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
-use super::mapping::divided;
+use super::mapping::{Sums, divided, ends, pair, start};
 use super::outline::{Passed, sum_of, terms};
 use crate::Name;
 use crate::axis::{Axis, Dim};
 use crate::elementwise::Operation;
+use crate::expr::polyhedron::Affine;
 use crate::expr::{Expr, ExprClass, Expression, Interval, SimplifyCtx, gcd};
 use crate::normalize::affine_terms;
 
@@ -36,45 +37,55 @@ pub(super) enum Span {
     Axis(Dim),
 }
 
-/// One parameter at one value: a sum of multiples of digits, and an offset. A coordinate read as it is is the one
-/// digit of its parameter.
+/// One parameter at one value: a sum of multiples of digits, each under its name, and an offset. A coordinate read as
+/// it is is the one digit of its parameter.
 #[derive(Clone, Debug)]
 pub(super) struct Parameter {
-    pub(super) digits: Vec<Digit>,
-    offset: i64,
+    sum: Affine,
+    digits: Vec<Digit>,
 }
 
-/// One term of a parameter: the multiple, what is multiplied, of the coordinates around the value, and the values
-/// that takes.
+/// A coordinate the arguments of a value read, and a term of a parameter: a loop's, a digit of one, or an expression
+/// read whole. `value` is what it is of the coordinates around the value, and `span` the values that takes.
 #[derive(Clone, Debug)]
-pub(super) struct Digit {
-    by: i64,
-    pub(super) value: Expression,
-    pub(super) span: Span,
+struct Digit {
+    name: Name,
+    value: Expression,
+    span: Span,
 }
 
 impl Parameter {
     /// The parameter that is `value`, an expression of the coordinates `ctx` holds the ranges of; `None` where a term
     /// of it has no end.
     pub(super) fn of(value: &Expression, ctx: &SimplifyCtx) -> Option<Parameter> {
-        let (terms, offset) = terms(value, ctx).ok()?;
-        let digit = |(by, value): (i64, Expression)| {
+        let (terms, constant) = terms(value, ctx).ok()?;
+        let digit = |(_, value): &(i64, Expression)| {
             let span = value.exact_range(ctx).and_then(cells_of)?;
-            Some(Digit { by, value, span })
+            let (name, value) = (Name::new(&value.text()), value.clone());
+            Some(Digit { name, value, span })
         };
+        let digits: Vec<Digit> = terms.iter().map(digit).collect::<Option<_>>()?;
+        let terms = digits
+            .iter()
+            .zip(&terms)
+            .map(|(digit, (by, _))| (digit.name, *by));
+        let terms = terms.collect();
         Some(Parameter {
-            digits: terms.into_iter().map(digit).collect::<Option<_>>()?,
-            offset,
+            sum: Affine { terms, constant },
+            digits,
         })
+    }
+
+    /// Each digit with its multiple.
+    fn terms(&self) -> impl Iterator<Item = (i64, &Digit)> {
+        let digits = self.digits.iter();
+        digits.map(|digit| (self.sum.terms[&digit.name], digit))
     }
 
     /// The parameter as one expression of the coordinates around the value.
     pub(super) fn value(&self) -> Expression {
-        let digits = self.digits.iter();
-        sum_of(
-            digits.map(|digit| (digit.by, digit.value.clone())),
-            self.offset,
-        )
+        let terms = self.terms().map(|(by, digit)| (by, digit.value.clone()));
+        sum_of(terms, self.sum.constant)
     }
 
     /// The parameter over what a value is sought for where another is it, called `named`, and the ends of that: its
@@ -82,22 +93,11 @@ impl Parameter {
     /// together. `None` where it is an axis read as it is.
     pub(super) fn sought(&self, named: Name) -> Option<(Expression, Interval)> {
         let ends = |(lo, hi): (i64, i64)| Interval::new(lo.into(), hi.into());
-        match &self.digits[..] {
-            [
-                Digit {
-                    span: Span::Axis(_),
-                    ..
-                },
-            ] => None,
-            [
-                Digit {
-                    by,
-                    span: Span::Cells(lo, hi),
-                    ..
-                },
-            ] => Some((
-                sum_of([(*by, Expression::var(&named))], self.offset),
-                ends((*lo, *hi)),
+        match self.terms().collect::<Vec<_>>()[..] {
+            [(_, digit)] if matches!(digit.span, Span::Axis(_)) => None,
+            [(by, digit)] => Some((
+                sum_of([(by, Expression::var(&named))], self.sum.constant),
+                self.cells(&digit.name)?,
             )),
             _ => Some((Expression::var(&named), ends(self.ends()))),
         }
@@ -117,16 +117,33 @@ impl Parameter {
         }
     }
 
+    /// The least and the greatest value of the digit `name`: an axis read as it is counts as none.
+    fn cells(&self, name: &Name) -> Option<Interval> {
+        let digit = self.digits.iter().find(|digit| digit.name == *name)?;
+        Some(match digit.span {
+            Span::Cells(lo, hi) => Interval::new(lo.into(), hi.into()),
+            Span::Axis(_) => Interval::new(0, 0),
+        })
+    }
+
     /// The least and the greatest value.
     pub(super) fn ends(&self) -> (i64, i64) {
-        let ends = self.digits.iter().map(|digit| match digit.span {
-            Span::Cells(lo, hi) if digit.by > 0 => (digit.by * lo, digit.by * hi),
-            Span::Cells(lo, hi) => (digit.by * hi, digit.by * lo),
-            Span::Axis(_) => (0, 0),
-        });
-        ends.fold((self.offset, self.offset), |held, ends| {
-            (held.0 + ends.0, held.1 + ends.1)
-        })
+        let (lo, hi) = ends(&self.sum, &|name| self.cells(name)).unwrap_or_default();
+        (lo as i64, hi as i64)
+    }
+
+    /// The quotient, as the multiples of `by` it is, and the remainder of the parameter by `by`, the remainder from
+    /// `start` ([`pair`]). Whether they are those: the remainder stays within one `by` of `start`, and no digit goes
+    /// into both.
+    fn pair(&self, by: i64, start: i128) -> ([Parameter; 2], bool) {
+        let ([above, rest], within) = pair(&self.sum, by, start, &|name| self.cells(name));
+        let apart = !above.terms.keys().any(|name| rest.terms.contains_key(name));
+        let part = |sum: Affine| {
+            let read = |digit: &&Digit| sum.terms.contains_key(&digit.name);
+            let digits = self.digits.iter().filter(read).cloned().collect();
+            Parameter { sum, digits }
+        };
+        ([part(above.scaled(by)), part(rest)], within && apart)
     }
 }
 
@@ -140,31 +157,22 @@ pub(super) struct Side {
 }
 
 /// The values several values of one way read of a parameter between them, `read` what each does, as a sum of sides.
-/// Where every one reads it as a multiple of `by` and a rest below `by`, for a multiple `by` their digits go by, the
-/// parameter is its quotient and its remainder by `by`, a side each: the first three rows of every 64 are the blocks
-/// and three rows. A rest that takes every value below `by` is one run with the multiples again.
+/// Where every one reads it as a multiple of `by` and a remainder within one `by`, for a multiple `by` their digits
+/// go by, the parameter is its quotient and its remainder by `by` ([`Parameter::pair`]), a side each: the first three
+/// rows of every 64 are the blocks and three rows. The remainders start after the widest gap between them
+/// ([`start`]), so the rows before and after a block's first are three rows in turn. Remainders that take every
+/// value within one `by` are one run with the multiples again.
 pub(super) fn boxed(read: Vec<Parameter>) -> Vec<Side> {
-    let digits = read.iter().flat_map(|held| &held.digits);
-    let multiples: BTreeSet<i64> = digits.map(|digit| digit.by.abs()).collect();
+    let multiples = read.iter().flat_map(|held| held.sum.terms.values());
+    let multiples: BTreeSet<i64> = multiples.map(|by| by.abs()).collect();
     for by in multiples.into_iter().rev() {
-        let pair = |held: &Parameter| {
-            let (above, digits) =
-                (held.digits.iter().cloned()).partition(|digit| digit.by % by == 0);
-            let offset = held.offset.rem_euclid(by);
-            let rest = Parameter { digits, offset };
-            let (lo, hi) = rest.ends();
-            let above = Parameter {
-                digits: above,
-                offset: held.offset - offset,
-            };
-            (0 <= lo && hi < by).then_some((above, rest))
-        };
-        let Some(pairs) = read.iter().map(pair).collect::<Option<Vec<_>>>() else {
-            continue;
-        };
-        let (above, rest): (Vec<_>, Vec<_>) = pairs.into_iter().unzip();
+        let rests = read.iter().map(|held| held.pair(by, 0).0[1].ends());
+        let rests: Vec<(i128, i128)> = rests.map(|(lo, hi)| (lo.into(), hi.into())).collect();
+        let pairs = read.iter().map(|held| held.pair(by, start(&rests, by)));
+        let (pairs, within): (Vec<[Parameter; 2]>, Vec<bool>) = pairs.unzip();
+        let (above, rest): (Vec<_>, Vec<_>) = pairs.into_iter().map(<[Parameter; 2]>::into).unzip();
         let run = side(&rest);
-        if run.count > 1 && run.step * run.count != by {
+        if within.iter().all(|held| *held) && run.count > 1 && run.step * run.count != by {
             return boxed(above).into_iter().chain(boxed(rest)).collect();
         }
     }
@@ -176,17 +184,18 @@ fn side(read: &[Parameter]) -> Side {
     let least = read.iter().map(|held| held.ends().0).min().unwrap_or(0);
     let most = read.iter().map(|held| held.ends().1).max().unwrap_or(0);
     let step = read.iter().fold(0, |step, held| {
-        let digits = held
-            .digits
-            .iter()
-            .fold(step, |step, digit| gcd(step, digit.by));
-        gcd(digits, held.ends().0 - least)
+        let digits = held.sum.terms.values();
+        gcd(
+            digits.fold(step, |step, by| gcd(step, *by)),
+            held.ends().0 - least,
+        )
     });
     let step = step.max(1);
     let at = |held: &Parameter| {
-        let digits = held.digits.iter();
-        let terms = digits.map(|digit| (digit.by / step, digit.value.clone()));
-        sum_of(terms, (held.offset - least) / step)
+        let terms = held
+            .terms()
+            .map(|(by, digit)| (by / step, digit.value.clone()));
+        sum_of(terms, (held.sum.constant - least) / step)
     };
     Side {
         least,
@@ -258,7 +267,7 @@ pub(super) fn made_of(
                 .ranges
                 .get(&name)
                 .filter(|_| axes[&name].extent.is_static());
-            reading.coordinates.push(Coordinate {
+            reading.coordinates.push(Digit {
                 name,
                 value: Expression::var(&name),
                 span: cells.and_then(|range| cells_of(*range)).unwrap_or_else(own),
@@ -276,20 +285,11 @@ fn cells_of(range: Interval) -> Option<Span> {
     Some(Span::Cells(end(range.lo)?, end(range.hi)?))
 }
 
-/// A coordinate the arguments read: a loop's, a digit of one, or an expression read whole. `value` is what it is of
-/// the coordinates around the value.
-#[derive(Clone)]
-struct Coordinate {
-    name: Name,
-    value: Expression,
-    span: Span,
-}
-
 /// The arguments of one value, over the coordinates found so far.
 #[derive(Clone)]
 struct Reading {
     arguments: Vec<Expression>,
-    coordinates: Vec<Coordinate>,
+    coordinates: Vec<Digit>,
     /// How many coordinates were made: each is named by its number, so no two that ever stood share a name.
     made: usize,
     ctx: SimplifyCtx,
@@ -340,8 +340,8 @@ impl Reading {
         Name::new(&format!("_d{:04}", self.made + more))
     }
 
-    /// The arguments with the coordinate `gone` read through `made`, coordinates of its own.
-    fn replace(&mut self, gone: &Expression, by: &Expression, made: Vec<Coordinate>) {
+    /// The reading with `arguments` for its own, which read `made`, coordinates of their own.
+    fn replace(&mut self, arguments: Vec<Expression>, made: Vec<Digit>) {
         for held in &made {
             if let Span::Cells(lo, hi) = held.span {
                 let range = Interval::new(lo.into(), hi.into());
@@ -350,11 +350,7 @@ impl Reading {
         }
         self.made += made.len();
         self.coordinates.extend(made);
-        self.arguments = self
-            .arguments
-            .iter()
-            .map(|argument| self.spelled(&argument.replacing(gone, by)))
-            .collect();
+        self.arguments = arguments.iter().map(|held| self.spelled(held)).collect();
         let read: BTreeSet<Name> = self
             .arguments
             .iter()
@@ -363,63 +359,62 @@ impl Reading {
         self.coordinates.retain(|held| read.contains(&held.name));
     }
 
-    /// One coordinate less that is read by a divisor: its quotient `q` and its remainder `r` by the least such divisor
-    /// stand for it, as `by * q + r`, where what the arguments then read of the two is every value of each, the two
-    /// apart: the two cut it into whole digits, or the arguments read one of them no more, and no division still
-    /// reads the two together, as one by a divisor that does not nest with this one does. Any other coordinate is
-    /// read as it is. `false` where there is none.
+    /// One division less: its quotient `q` and its remainder `r` are names of their own, and the coordinate the sum
+    /// it divides reads is `by * q + r` less the rest of the sum, wherever it is read ([`Sums`]). The two are taken
+    /// only where they stand for one coordinate and what the arguments then read of them is every value of each,
+    /// the two apart: the two cut it into whole digits, or the arguments read one of them no more, and no division
+    /// still reads the two together, as one by a divisor that does not nest with this one does. A division whose
+    /// pair is not taken stays, computed from what it reads. `false` where none is taken.
     fn cut(&mut self) -> bool {
-        fn walk(expression: &Expression, name: Name, met: &mut BTreeSet<i64>) {
-            match divided(expression) {
-                Some((left, by, _)) if left.as_var() == Some(&name) => drop(met.insert(by)),
-                _ => expression.each_child(&mut |child| walk(child, name, met)),
-            }
+        fn dividends(expression: &Expression, out: &mut Vec<Vec<Name>>) {
+            out.extend(divided(expression).map(|(whole, ..)| whole.free_vars()));
+            expression.each_child(&mut |child| dividends(child, out));
         }
-        fn together(expression: &Expression, names: [Name; 2]) -> bool {
-            let reads = |(whole, ..): (&Expression, i64, bool)| {
-                let read = whole.free_vars();
-                names.iter().all(|name| read.contains(name))
+        let cells = |held: &Digit| match held.span {
+            Span::Cells(lo, hi) => Some((held.name, Interval::new(lo.into(), hi.into()))),
+            Span::Axis(_) => None,
+        };
+        let coordinates = self.coordinates.iter();
+        let values: HashMap<Name, Expression> = coordinates
+            .map(|held| (held.name, held.value.clone()))
+            .collect();
+        let mut refused = Vec::new();
+        loop {
+            let mut sums = Sums::default();
+            sums.ranges = self.coordinates.iter().filter_map(cells).collect();
+            (sums.refused, sums.before, sums.alone) = (refused.clone(), self.made, true);
+            let arguments = sums.spelled(&self.arguments);
+            let Some((rest, by, [q, r])) = sums.pairs.pop() else {
+                return false;
             };
-            let mut found = divided(expression).is_some_and(reads);
-            expression.each_child(&mut |child| found |= together(child, names));
-            found
-        }
-        for held in &self.coordinates {
-            let Span::Cells(lo, hi) = held.span else {
-                continue;
+            let of = |name: &Name| sums.ranges.get(name).copied();
+            let digit = |name: Name| {
+                let (value, span) = (
+                    sums.stands[&name].substitute(&values),
+                    of(&name).and_then(cells_of)?,
+                );
+                Some(Digit { name, value, span })
             };
-            let mut divisors = BTreeSet::new();
-            for argument in &self.arguments {
-                walk(argument, held.name, &mut divisors);
-            }
-            for by in divisors {
-                let [q, r] = [self.fresh(0), self.fresh(1)];
-                let over = |op| Expression::binary(op, held.value.clone(), Expression::int(by));
-                let made = vec![
-                    Coordinate {
-                        name: q,
-                        value: over(Operation::Divide),
-                        span: Span::Cells(lo.div_euclid(by), hi.div_euclid(by)),
-                    },
-                    Coordinate {
-                        name: r,
-                        value: over(Operation::Remainder),
-                        span: Span::Cells(0, by - 1),
-                    },
-                ];
-                let stood = sum_of([(by, Expression::var(&q)), (1, Expression::var(&r))], 0);
+            let one = matches!(rest.terms.values().collect::<Vec<_>>()[..], [at] if at.abs() == 1);
+            if let (true, Some(made), Some((lo, hi))) =
+                (one, digit(q).zip(digit(r)), ends(&rest, &of))
+            {
                 let mut cut = self.clone();
-                cut.replace(&Expression::var(&held.name), &stood, made);
+                cut.replace(arguments, vec![made.0, made.1]);
+                let mut divided = Vec::new();
+                (cut.arguments.iter()).for_each(|held| dividends(held, &mut divided));
                 let read = |name: Name| cut.coordinates.iter().any(|held| held.name == name);
-                let whole = lo.rem_euclid(by) == 0 && (hi + 1).rem_euclid(by) == 0;
-                let apart = !cut.arguments.iter().any(|held| together(held, [q, r]));
-                if apart && (whole || !read(r) || !read(q) && hi - lo + 1 >= by) {
+                let whole = lo == 0 && (hi + 1) % i128::from(by) == 0;
+                let apart = !divided
+                    .iter()
+                    .any(|read| read.contains(&q) && read.contains(&r));
+                if apart && (whole || !read(r) || !read(q) && hi - lo + 1 >= by.into()) {
                     *self = cut;
                     return true;
                 }
             }
+            refused.push((rest, by));
         }
-        false
     }
 
     /// One more expression with no affine form, or one that is divided, read as a coordinate: the first innermost
@@ -468,7 +463,11 @@ impl Reading {
                 continue;
             };
             let value = candidate.substitute(&values);
-            self.replace(&candidate, &stands, vec![Coordinate { name, value, span }]);
+            let arguments = self.arguments.iter();
+            let arguments = arguments
+                .map(|held| held.replacing(&candidate, &stands))
+                .collect();
+            self.replace(arguments, vec![Digit { name, value, span }]);
             return true;
         }
         false
@@ -595,17 +594,20 @@ impl Reading {
         let parameters = runs
             .iter()
             .enumerate()
-            .map(|(place, run)| Parameter {
-                digits: run
-                    .digits
-                    .iter()
-                    .map(|(place, by)| Digit {
-                        by: *by,
-                        value: self.coordinates[*place].value.clone(),
-                        span: self.coordinates[*place].span.clone(),
-                    })
-                    .collect(),
-                offset: moved.get(&place).copied().unwrap_or(0),
+            .map(|(place, run)| {
+                let digits = run.digits.iter();
+                let terms = digits.map(|(place, by)| (self.coordinates[*place].name, *by));
+                let constant = moved.get(&place).copied().unwrap_or(0);
+                let digits = run.digits.iter();
+                Parameter {
+                    sum: Affine {
+                        terms: terms.collect(),
+                        constant,
+                    },
+                    digits: digits
+                        .map(|(place, _)| self.coordinates[*place].clone())
+                        .collect(),
+                }
             })
             .collect();
         let stated: HashMap<Name, Expression> = offsets
