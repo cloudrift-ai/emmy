@@ -132,8 +132,13 @@ Left in the lowering (#1630's session):
 
 - **A store beside a twisted carrier.** The Tile lift refuses a store in the loop of an online softmax: a twist
   carries no observer. No decided form puts one there yet, and the count is not taken.
+- **A running sum whose loop stores more than its state.** The lift could read it as a scan, and keeps it a recurrence,
+  as main does. As a scan it is offered the serial reduce and the one-warp lanes alone, and loses the launch once a
+  step, a block over the cells, and the reduce schedules of its step's products: 9 schedules for 124 where two FP8
+  products stand beside the sum. The condition goes when a scan is offered those too.
 - **A recurrence's steps walked by several loops (case 8).** Where the kernel runs its steps in one launch, the lift
-  reads the hand-written shape today, in order. A running sum over digit loops comes with the fold over several loops.
+  reads the hand-written shape today, in order. A running sum over digit loops that stores its state alone comes with
+  the fold over several loops; one beside a reader of `y[a]`, as in the case, is a recurrence like any other.
   Two things are left. The launch once a step needs the steps as one serial axis over the product, each digit read off
   it; asked for it today, the lift raises an error. The two slots of a state, and the one slot of #1642, need the step
   read as the store's expression, not as one loop's name; until then the state keeps every slot, which is right and
