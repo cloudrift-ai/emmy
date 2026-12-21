@@ -1,0 +1,28 @@
+# A sum over the state of a recurrence the step reads, and the same sum the rest of the kernel reads, as the rule reads
+# the kernel: each recurrence in place, the nest that stores its state. One value, from the forms case
+# `value_of_a_step_read_beside_it`; the crate's reviewed kernels give the same pair with a product of the state.
+# body
+for p0__0 in 0..3:
+  for p1__0 in 0..4:
+    for a0__0 in 0..4:
+      in0__0 = load W[p0__0, a0__0]
+      v0__0 = load _held0[p0__0 - 1, a0__0]
+      v1__0 = in0__0 * v0__0
+      acc0__0 <- add(acc0__0, v1__0) over a0__0
+    in1__0 = load X[p0__0, p1__0]
+    v2__0 = acc0__0 + in1__0
+    _held0[p0__0, p1__0] = v2__0
+for a0 in 0..3:
+  for a1 in 0..4:
+    v0 = load _held0[a0 - 1, a1]
+    in0 = load W[a0, a1]
+    v1 = in0 * v0
+    acc0 <- add(acc0, v1) over a1
+  for a2 in 0..4:
+    in1 = load Q[a0, a2]
+    v2 = acc0 * in1
+    out[a0, a2] = v2
+# same xfail: the step reads the state ahead of its store and the kernel behind it, so the reads are two values
+acc0__0(p0__0, p0__0 - 1)
+acc0(a0, a0 - 1)
+constants: 0, 0
