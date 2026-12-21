@@ -824,6 +824,12 @@ impl PySubroutine {
         })
     }
 
+    /// The dtype of what it returns (`emmy_ir::types::returned_type`), by name; `None` where its body does not say it.
+    #[getter]
+    fn dtype(&self) -> Option<&'static str> {
+        emmy_ir::types::returned_type(&self.sub).map(|dtype| dtype.text())
+    }
+
     /// The buffers the body reads, each once.
     #[getter]
     fn buffers<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {

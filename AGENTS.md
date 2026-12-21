@@ -251,14 +251,18 @@ filename: no suffix means every stage must pass, `_xfail_<stage>` means it is a 
 Before adding a case, read `tests/compiler/realization/ARCHITECTURE.md` — it owns what earns a case, the knob spelling
 rules, and what deliberately stays in Python.
 
-### The fusion forms
+### The fusion and subroutine forms
 
-`tests/compiler/forms/` holds the forms loop fusion must give, as data: each case file is one computation, its
-spellings in Loop IR (a body for the normal form, kernels for kernel fusion) and the one final form they must all give.
-A decision about the form, the user's or one every rule of the form agrees with, earns a case; a form nobody decided
-does not. A header marked `xfail: <reason>` is a strict expected failure. **Never add a mark to make a red node
+`tests/compiler/forms/` holds the forms loop fusion and the rule for what is a subroutine must give, as data: each case
+file is one computation, its spellings in Loop IR (a body for the normal form, kernels for kernel fusion) and the one
+final form they must all give. A decision about the form, the user's or one every rule of the form agrees with, earns a
+case; a form nobody decided does not. A header marked `xfail: <reason>` is a strict expected failure. **Never add a mark to make a red node
 green**, and a marked node that passes loses its mark in the PR that made it pass. Before adding a case, read
 `tests/compiler/forms/ARCHITECTURE.md`.
+
+`tests/compiler/numbering/` holds, the same way and under the same marks, what the value numbering says of the values of
+one body: one value with what each passes, or values apart. A crate test replays it (`cargo test -p emmy-ir`), not
+pytest; read its `ARCHITECTURE.md` before adding a case.
 
 ### macOS: the suite exits 139 (SIGSEGV)
 

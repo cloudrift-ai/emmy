@@ -501,15 +501,19 @@ way that fails without it. What the design asks of them beyond the prototype:
    (page decisions, MoE router), and a cast of an integer to f32 in weight dequantization is now an explicit
    conversion, which main kept only in a buffer's type and fusion dropped. An address is computed in 64 bits whatever
    the cell count: each index part is widened as it is scaled, and a grid past 2**32 threads decodes in 64 bits (a PTX
-   test holds a 2**34-cell buffer). Left, each refused or exact in every stored program:
-   - `div(rounding_mode="trunc")` of integers is refused in the trace; it needs one table row and `div.s64`.
-   - `fmod` of integers computes in f32 and the PTX refuses it; `relu`, `floor`, `ceil` and `trunc` of integers
-     compute in f32 (no integer meaning in the table).
-   - u8 arithmetic has no PTX rule.
-   - A gather's row `(int)v` is held at 32 bits, which needs a table of more than 2**31 rows.
-   - The type pass gives a subroutine call's result no type, so Loop IR that still holds a call (a recurrence the
-     normal form keeps, as the MoE router's page count) types an integer sum over it at f32. No compiled kernel holds
-     one: a cut stores the recurrence's value and the kernel reads it back at i64.
+   test holds a 2**34-cell buffer). Left: a gather's row `(int)v` is held
+   at 32 bits, which needs a table of more than 2**31 rows.
+   **What #1617 left: done in #1648.** A quotient of integers rounded toward zero and `fmod` are rows of the
+   operation table, and the floor ones where the ranges prove neither side negative. `floor`, `ceil`, `trunc`, `round`
+   and `rint` of an integer are the integer (a `rounds` field), folded in the normal form. `relu` of an integer is
+   `maximum(x, 0)` at its type. A byte is an integer type of the PTX compiler beside the 16-bit ones: held in 32 bits,
+   computed there, kept to its low bits where it is defined. A call has the type of the value its subroutine returns.
+   Faults met on the way, all of main. The PTX compiler gave a value the range of its expression where its type does
+   not hold it, so a 16-bit product that wraps was divided as an unsigned number; a value now has its type's range
+   there, and keeps of its factors the powers of two alone. The negation, complement and shift left of a 16-bit value
+   kept bits past its type. A recurrence had its seed's type alone, so a count of i64 values from an integer zero was
+   an i32. Literals folded on another type than the operation's: past 2**24 on an f32 or a double, past 2**53 through a
+   double, past 64 bits as a float, and a constant its type does not hold kept its number. No stored kernel re-keys.
 4. A subroutine that only passes on another's result is merged into it (32 of the Gated DeltaNet chunks have one).
 5. A rewrite may assume that the values a kernel loads or computes are finite. Main already does where it folds
    `x - x` and `x * 0` to 0.
@@ -1301,6 +1305,10 @@ main and through main with the prototype's diff; the kernels and the probes are 
 
 ## PR 14: everything put off
 
+**On hold.** The user said on 2026-12-21 to hold PR 14 until they give a green light. The other line of work
+(`plans/dissolve-sibling-merge.md`: the coordinate rule and the one fusion path) still changes forms and re-keys
+kernels, so a restamp, a record and a refit run before it lands would be run again after it.
+
 1. Move the versions still to move: the featurizer, the dataset, the plan format.
    The featurizer gains a feature for a state launched once a step (`serial`), which it cannot tell from direct today
    (from PR 11), and stops reading a bare `STAGE` as a lone state's storage once the rows are respelled.
@@ -1345,6 +1353,11 @@ Done when: every hardware golden restamps to no change, the reproduction gate pa
 of expected failures is empty.
 
 **Known for the run:**
+- A kernel can keep its identity and lose the schedules its rows name. The identity is of the computation, and the
+  schedules a site offers have depended on how the body is spelled: a sum beside a store over one loop and over two
+  loops is one identity, `k_cfe47a2af2de`, offered 9 schedule rows in the one form and 95 in the other. So after the
+  form change `emmy golden realize` runs over every kernel of every golden and candidate file, not only the re-keyed
+  ones. The third Tile PR of the other plan's lowering list makes the two spellings offer one schedule space.
 - With no evidence the prior keeps the chunk rule's state in the output's kernel: 244 µs against 43 µs cut out.
 - 47 stored programs traced before #1546 keep unused constants, and an MXFP4 or EXL3 program traced afresh lowers to
   other kernels (#1548). Trace them again.

@@ -1,5 +1,5 @@
-"""Re-fuse adjacent free axes that a fused reshape split — the contraction-shape canonicalization every kernel
-forms through.
+"""Re-fuse the axes a coordinate was split into: adjacent free axes a fused reshape split — the contraction-shape
+canonicalization every kernel forms through — and the loops of one fold.
 
 A reshape fused into a producer splits one of the producer's output axes into a nest of two (an attention
 projection's ``view(batch, seq, heads, head_dim)`` carves N = 12288 into 24 × 512), so the kernel iterates the
@@ -21,6 +21,9 @@ back to an affine address, or the permuted ``[…, f/Q, …, f%Q]`` of a transpo
 exact on every scalar tier and whose warp-tier addressability is the scheduler's legality question
 (``ir.address.split_addressable``). Any access where a div/mod residue would otherwise survive — an axis used alone,
 a predicate over the pair — declines the pair, and the nest stands.
+
+The loops of one fold join by the same reindexing (:func:`one_loop_a_fold`), whatever reads them: a term's reduce has
+one axis.
 
 First, a flattened coordinate operands read through its quotient and remainder is split into its factors: neither
 operand owns the mixed coordinate, and restoring its factors makes each matrix role explicit.
@@ -49,7 +52,7 @@ from emmy.compiler.ir.expression import (
     Var,
 )
 from emmy.compiler.ir.sigma import Sigma
-from emmy.compiler.ir.stmt import Body, Load, Loop, Write, simplify_body
+from emmy.compiler.ir.stmt import Accum, Body, Load, Loop, Statement, Write, simplify_body
 
 
 def _no_divmod_on(e: Expression, name: str) -> bool:
@@ -100,6 +103,64 @@ def _folds_clean(fused: Loop, fname: str, shapes: dict) -> bool:
     return True
 
 
+def _one_axis(outer: Loop, inner: Loop, stmts: tuple[Statement, ...]) -> Loop:
+    """One loop over the product of ``outer`` and ``inner``, ``outer`` the higher digit, around ``stmts``. It takes
+    ``inner``'s name ``f``: every ``p`` reads ``f / Q`` and every ``q`` reads ``f % Q``, and what reads the pair
+    together folds back to ``f``."""
+    p, q = outer.axis, inner.axis
+    f, below = Var(q.name), q.extent.expression
+    sigma = Sigma({p.name: BinaryExpression("//", f, below), q.name: BinaryExpression("%", f, below)})
+    axis = Axis(q.name, p.extent * q.extent)
+    (fused,) = simplify_body((outer.replace(axis=axis, body=Body(tuple(stmt.substitute(sigma) for stmt in stmts))),))
+    return fused
+
+
+def one_loop_a_fold(body: Body) -> Body:
+    """``body`` with every fold over several loops a fold over one, the flat coordinate of their product.
+
+    The normal form cuts a loop some operand reads by a quotient into the loops of its digits, and a fold over the
+    loop into one fold over all of them. The digits together take each value of the coordinate once, in order, so the
+    fold over the coordinate is the same reduction, and the one a term has: one axis, whose extent and offers do not
+    depend on where the coordinate was cut. What the fold reads between the loops is computed in every round, as what
+    stands inside them is. The loop of a high digit may hold more: a fold over that digit alone, a store, a second
+    fold with low digits of its own. Each stands in a loop apart, with what it reads."""
+
+    def joined(stmt: Statement) -> tuple[Statement, ...]:
+        if nested := stmt.nested():
+            stmt = stmt.with_bodies(tuple(one_loop_a_fold(child) for child in nested))
+        if not isinstance(stmt, Loop):
+            return (stmt,)
+        p = stmt.axis.name
+        lower = [s for s in stmt.body if isinstance(s, Loop) and any(p in a.axes for a in s.body if isinstance(a, Accum))]
+        if not lower:
+            return (stmt,)
+        digits = {id(s) for s in lower}
+        rest = [s for s in stmt.body if id(s) not in digits and (isinstance(s, Accum) or Body((s,)).writes)]
+        parts = [*([s] for s in lower), *([rest] if rest else [])]
+        states = [name for part in parts for name in {a.name for a in Body(part).iter() if isinstance(a, Accum) and p in a.axes}]
+        ends = {id(s) for part in parts for s in part}
+        if len(parts) > 1 and stmt.reads_back:
+            raise ValueError(f"the loop over {p!r} reads what it stored a round before, and holds more than one fold")
+        out: list[Statement] = []
+        for part in parts:
+            reads = stmt.body.backward_cone(tuple(sorted(Body(part).free))).members
+            if len(set(states)) < len(states) or any(id(s) in ends for s in reads):
+                raise ValueError(f"a fold in the loop over {p!r} is read or updated apart from its last loop")
+            inner = part[0]
+            if id(inner) not in digits:
+                own = {id(s) for s in (*reads, *part)}
+                out.append(stmt.replace(body=Body(tuple(s for s in stmt.body if id(s) in own))))
+                continue
+            q = inner.axis.name
+            if any(isinstance(s, Accum) and not {p, q} <= set(s.axes) for s in inner.body) or q in Body(tuple(reads)).axis_names:
+                raise ValueError(f"the loops over {p!r} and {q!r} hold no fold over their product")
+            folded = (s.replace(axes=tuple(axis for axis in s.axes if axis != p)) if isinstance(s, Accum) else s for s in inner.body)
+            out.append(_one_axis(stmt, inner, (*reads, *folded)))
+        return tuple(out)
+
+    return Body(tuple(each for stmt in body for each in joined(stmt)))
+
+
 def _fuse_pair(outer: Loop, inner: Loop, shapes: dict, between: tuple[Loop, ...] = ()) -> Loop | None:
     """The fused nest for a perfectly-nested free pair, or ``None`` when the pair declines. The
     free loops ``between`` them (outermost first) interchange outward: the fused axis sits where
@@ -116,12 +177,7 @@ def _fuse_pair(outer: Loop, inner: Loop, shapes: dict, between: tuple[Loop, ...]
         ax = getattr(s, "axis", None)
         if ax is not None and ax.name in (p.name, q.name):
             return None  # an inner loop shadows a pair name — substitution would capture
-    f = Var(q.name)
-    lit = Literal(small, "int")
-    sigma = Sigma({p.name: BinaryExpression("//", f, lit), q.name: BinaryExpression("%", f, lit)})
-    body = Body(tuple(s.substitute(sigma) for s in inner.body))
-    fused = Loop(axis=Axis(q.name, big * small), body=body, unroll=outer.unroll or inner.unroll, seed=inner.seed)
-    (fused,) = simplify_body((fused,))
+    fused = _one_axis(outer, inner, tuple(inner.body))
     if not _folds_clean(fused, q.name, shapes):
         return None
     for mid in reversed(between):

@@ -350,6 +350,9 @@ impl ExprClass {
     }
 }
 
+/// Every whole number below it, of either sign, an `f32` holds exactly.
+const PAST_F32: u64 = 1 << 24;
+
 closed_set! {
     /// The type a literal is spelled in.
     pub enum LitType ("literal type") { Int = "int", Float = "float", Bool = "bool", }
@@ -1461,6 +1464,13 @@ impl Expression {
                 {
                     return Ok(operand.clone());
                 }
+                if let ElementwiseOp::Known(op) = name
+                    && let Some(floor) = op.floored()
+                    && let [x, y] = &new[..]
+                    && [x, y].iter().all(|e| simplify::non_negative(e, ctx))
+                {
+                    return Expression::binary(floor, x.clone(), y.clone()).simplify_as(ctx, class);
+                }
                 // A minimum or maximum that the ranges decide is the operand they pick: the ranges prove both integer.
                 if let ElementwiseOp::Known(op @ (Operation::Minimum | Operation::Maximum)) = name
                     && let [a, b] = &new[..]
@@ -1479,7 +1489,7 @@ impl Expression {
                 }
                 // An operation an index may hold (`maximum(1, 2)`, integer arithmetic) over integer literals is the
                 // integer the host computes — an index admits no float — except a quotient, whose inexact case is the
-                // field's class's to fold (`simplify_binary`).
+                // field's class's to fold (`simplify_binary`), and one of a number an `f32` may not hold.
                 if let ElementwiseOp::Known(op) = name
                     && *op != Operation::Divide
                     && ExprClass::Index.admits_operation(*op)
@@ -1494,6 +1504,8 @@ impl Expression {
                     && let Some(value) =
                         op.evaluate_f32(&values.iter().map(|v| *v as f32).collect::<Vec<f32>>())
                     && value.fract() == 0.0
+                    && values.iter().map(|v| v.unsigned_abs()).max() < Some(PAST_F32)
+                    && value.abs() < PAST_F32 as f32
                 {
                     return Ok(Expression::int(value as i64));
                 }
@@ -1852,6 +1864,41 @@ mod tests {
     fn a_quotient_chain_does_not_assume_unknown_operands_are_integer_indices() {
         let nested = int("(value / 128) / 2");
         assert_eq!(nested.simplify(&SimplifyCtx::empty()).unwrap(), nested);
+    }
+
+    /// An operation over integer literals is the integer it gives, and is left as written where an `f32`, which the fold
+    /// computes on, would round one of them.
+    #[test]
+    fn an_operation_over_integer_literals_folds_to_an_exact_integer() {
+        let simple = |text: &str| int(text).simplify(&SimplifyCtx::empty()).unwrap();
+        assert_eq!(simple("square(4095)"), int("16769025"));
+        assert_eq!(simple("maximum(16777217, 5)"), int("16777217"));
+        for kept in ["square(4097)", "abs(16777217)"] {
+            assert_eq!(simple(kept), int(kept));
+        }
+    }
+
+    /// A quotient rounded toward zero is the floor quotient where the ranges prove neither side negative, and takes no
+    /// rule of one anywhere else.
+    #[test]
+    fn a_quotient_rounded_toward_zero_is_the_floor_one_of_values_from_zero_up() {
+        let ctx = SimplifyCtx::empty()
+            .extend("k", Interval::new(0, 255), None)
+            .extend("n", Interval::new(-8, 255), None);
+        let simple = |text: &str| int(text).simplify(&ctx).unwrap();
+        assert_eq!(simple("trunc_divide(k, 8)"), simple("k // 8"));
+        assert_eq!(simple("trunc_divide(8 * k, 8)"), int("k"));
+        assert_eq!(simple("fmod(k + 512, 7)"), simple("(k + 512) % 7"));
+        for kept in [
+            "trunc_divide(n, 8)",
+            "trunc_divide(k, n)",
+            "trunc_divide(x, 1)",
+            "fmod(n, 8)",
+        ] {
+            assert_eq!(simple(kept), int(kept));
+        }
+        assert_eq!(simple("trunc_divide(-7, 2)"), int("-3"));
+        assert_eq!(simple("fmod(-7, 2)"), int("-1"));
     }
 
     #[test]

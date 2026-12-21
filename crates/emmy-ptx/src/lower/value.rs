@@ -801,7 +801,15 @@ impl Lowerer {
                 );
                 Ok(Val { op, ty: to })
             }
-            // A float truncates toward zero into an integer, as a C cast does.
+            // A float truncates toward zero into an integer, as a C cast does; a narrow one keeps the low bits of the
+            // 32-bit integer, as torch does.
+            (_, _) if from.is_float() && to.is_narrow() => {
+                let whole = self.cast(inner, VTy::I32, ctx)?;
+                Ok(Val {
+                    op: self.as_int(&whole, to),
+                    ty: to,
+                })
+            }
             (_, _) if from.is_float() => {
                 let operand = self.float(inner, from, ctx)?;
                 let ftz = self.precision.ftz && from == VTy::F32;

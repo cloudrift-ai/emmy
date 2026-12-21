@@ -282,7 +282,7 @@ impl Lowerer {
         for (name, reg) in write.values.iter().zip(regs) {
             let val = self.lookup(*name)?;
             let value = match (ty, val.ty) {
-                (VTy::U32, VTy::I32 | VTy::U32) => self.as_int(&val, VTy::U32),
+                (VTy::U32, held) if held.is_int() && !held.is_wide() => self.as_int(&val, VTy::U32),
                 (ty, held) if ty == held => val.op,
                 (ty, held) => {
                     let (ty, held) = (ty.text(), held.text());
