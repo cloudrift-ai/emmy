@@ -249,6 +249,35 @@ requires_sm90 = pytest.mark.skipif(
 requires_hopper = pytest.mark.skipif(device_compute_capability() != (9, 0), reason="wgmma runs on sm_90 only")
 
 
+def tile_shapes(leaf, sites) -> tuple:
+    """The atom and the units of the tile the offered row ``leaf`` lays at each of ``sites``, ``None`` where it lays
+    none. Rows that differ only in what this leaves out, their register counts, take one walk through the binder."""
+    tiles = [leaf.schedule.nodes[site].tile for site in sites]
+    return tuple((tile.atom.name, tile.units) if tile.is_tiled else None for tile in tiles)
+
+
+def binder_refusal(leaf, root) -> str | None:
+    """Why the binder cannot build the offered row ``leaf`` of the kernel at node ``root``: its refusal, or the names
+    the bound kernel reads that nothing binds, with the row. ``None`` where it builds the row."""
+    from importlib import import_module
+
+    from emmy.compiler.ir.stmt import Body
+    from emmy.compiler.ir.tile.ops import UnbindableProjection
+    from emmy.compiler.pipeline.passes.lowering.kernel._factor import factorize
+    from emmy.compiler.pipeline.passes.tile._fromloop import in_two_slots, own_ports, ported
+
+    unbound_names = import_module("emmy.compiler.pipeline.passes.lowering.materialize.010_materialize")._unbound_names
+    (tile,) = leaf.expand()
+    scheduled = in_two_slots(ported(tile, own_ports(tile, root.id))).scheduled()
+    try:
+        body = Body((factorize(scheduled, root),))
+    except UnbindableProjection as exc:
+        return f"{exc}: {dict(leaf.knobs)}"
+    if unbound := unbound_names(scheduled, root, body):
+        return f"reads names it never binds {sorted(unbound)}: {dict(leaf.knobs)}"
+    return None
+
+
 def direct_classic_leaf(fork_point):
     """Select the direct classic schedule without flattening the schedule tree."""
     from emmy.compiler.pipeline.fork import Fork

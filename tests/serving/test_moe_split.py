@@ -825,6 +825,55 @@ def test_laguna_checkpoint_names_map_to_builtin_transformers_modules():
     )
 
 
+@pytest.mark.parametrize("rows", [2, 4, 8, 16])
+def test_every_offered_row_of_a_slot_program_binds(rows):
+    """What the schedule offers the one kernel of a slot program, the binder builds, on every split of its reduction
+    the cut offers: no refusal, and no name the kernel reads unbound. A program the binder fails is a width the
+    runner boots without."""
+    from importlib import import_module
+
+    import torch
+
+    from emmy.compiler.context import Context
+    from emmy.compiler.ir.tile import TileOp
+    from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
+    from emmy.compiler.pipeline.fork import iter_leaves
+    from emmy.compiler.pipeline.passes.tile._split import split_forks
+    from emmy.compiler.pipeline.search.pins import pinned_knobs
+    from emmy.compiler.trace.huggingface import build_moe_slots_wrapper, build_moe_split_wrapper
+    from emmy.serving.gen_runner import trace_split
+    from tests.compiler.helpers import binder_refusal, tile_shapes
+    from tests.serving.helpers import olmoe_model
+
+    classic_forks = import_module("emmy.compiler.pipeline.passes.tile.schedule.040_schedule").classic_forks
+    ctx = Context.from_target((12, 0), gpu_name="NVIDIA GeForce RTX 5090")
+    layer = olmoe_model(1).model.layers[0]
+    experts = layer.mlp.experts
+    example = (torch.zeros(rows, 64), torch.zeros(rows, 2, dtype=torch.int64), experts.gate_up_proj.detach(), experts.down_proj.detach())
+    graph = trace_split(build_moe_slots_wrapper(build_moe_split_wrapper(layer)[2]), example, None)
+
+    def kernels(*cut):
+        lowered = Pipeline.build([*LOOP_PASSES, "tile/lift", *cut]).run(graph, ctx=ctx)
+        return [node for node in lowered.nodes.values() if isinstance(node.op, TileOp)]
+
+    (fused,) = kernels()
+    splits = [fork.knobs for fork in split_forks(None, fused)]
+    assert len(splits) > 1
+    refused = []
+    for split in splits:
+        with pinned_knobs({"PLACE": "fuse", **split}):
+            for root in kernels("tile/cut"):
+                kernel, seen = root.op, set()
+                for leaf in iter_leaves(classic_forks(kernel, kernel.knobs, ctx, node=root.id)):
+                    shapes = tile_shapes(leaf, sorted(kernel.family_sites["TILE"]))
+                    row = (shapes, *((key, str(value)) for key, value in leaf.knobs.items() if not key.startswith("TILE")))
+                    if row not in seen:
+                        seen.add(row)
+                        refused += [(split, refusal)] if (refusal := binder_refusal(leaf, root)) is not None else []
+                assert seen
+    assert refused == []
+
+
 def test_split_gate_up_expert_wrapper_matches_the_merged_form():
     """``split_gate_up`` takes gate and up as separate forward args — the EXL3 shape, where the
     merged weight has no single activation-side basis. Same math as the chunk-half form."""
