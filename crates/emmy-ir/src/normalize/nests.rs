@@ -5,10 +5,14 @@
 //! A nest is read alone: the free loops around one store and everything the store reads. The nests are taken in the
 //! order of what they compute, and each has its coordinates in storage order ([`storage_order`]).
 //!
+//! - *Digits.* A coordinate one nest reads by a quotient (`h / 3`) and another by its parts is compared by its digits,
+//!   cut by every divisor any nest reads it by ([`cut`]). Digits every nest reads together are one loop again
+//!   ([`rejoined`]).
 //! - *One coordinate.* Two coordinates correspond where the nests touch one buffer at one position by them, by the
 //!   same expression: first where one nest stores what the other loads, then where both load or both store. The
-//!   coordinates left go by their extent: each nest in turn gives each the first free coordinate of the nest joined so
-//!   far ([`by_extent`]). No two coordinates of one nest are one, nor two of different extents.
+//!   coordinates left go by their extent once they are cut, a digit to a digit and a whole loop to a whole loop: each
+//!   nest in turn gives each the first free coordinate of the nest joined so far ([`by_extent`]). No two coordinates of
+//!   one nest are one, nor two of different extents.
 //! - *What is legal* is asked of every correspondence first ([`Shared::refuse`]): a buffer one nest stores and another
 //!   touches is touched at the merged coordinate at every access, beside one value of every other name the two indices
 //!   read. The steps of a state run in order, so there a load of an earlier step is legal too.
@@ -24,14 +28,14 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use super::axes::{loop_over, nest_over, storage_order};
+use super::axes::{Digits, digits, loop_over, nest_over, spelled, storage_order};
 use super::ranges::{canonical_directions, reductions_to_turn};
 use super::siblings::reductions_apart;
 use super::{SHARED_FORMS, extend_simplify_ctx, operations, until_final};
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, Seed, Subroutine, exposed_defines, free_names};
 use crate::elementwise::Operation;
-use crate::expr::{Affine, Expr, Expression, SimplifyCtx};
+use crate::expr::{Affine, Expr, Expression, Interval, SimplifyCtx};
 use crate::numbering::{Chains, Form, Number, Place, digest, touches};
 use crate::statement::*;
 use crate::{Error, Name, Result};
@@ -63,9 +67,14 @@ pub fn merge_sibling_nests(body: &Body) -> Result<Body> {
     }
     keyed.sort_by(|(a, _), (b, _)| a.cmp(b));
     let nests: Vec<Nest> = keyed.into_iter().map(|(_, nest)| nest).collect();
-    let mut read = read_over(&nests)?;
+    let mut read = read_over(&nests, &vec![Vec::new(); nests.len()])?;
     stored_once(&read)?;
     let mut shared = Shared::of(&mut read)?;
+    let cuts = cut(&nests, &read, &shared);
+    if cuts.iter().flatten().any(Option::is_some) {
+        read = read_over(&nests, &cuts)?;
+        shared = Shared::of(&mut read)?;
+    }
     by_extent(&read, &mut shared);
     let waiting = |nests: &[usize]| {
         let stores = nests.iter().flat_map(|nest| read[*nest].stores());
@@ -73,7 +82,7 @@ pub fn merge_sibling_nests(body: &Body) -> Result<Body> {
     };
     let all: Vec<usize> = (0..nests.len()).collect();
     let order = shared.order(&read).ok_or_else(|| waiting(&all))?;
-    let loops = shared.sequences(&read, &order);
+    let loops = rejoined(shared.sequences(&read, &order));
     let tree = Tree::of(&loops, &shared.before(read.len())).map_err(|nests| waiting(&nests))?;
     Ok(
         match !shared.loads_ahead() && tree.stands(&nests, &read, &loops) {
@@ -240,17 +249,118 @@ impl Nest {
     }
 }
 
+// --- the digits of a coordinate ----------------------------------------------------------------------------
+
+/// The divisors `accesses` read the coordinate `name` by, in a quotient or a remainder.
+fn divisors(accesses: &[Access], name: Name) -> BTreeSet<i64> {
+    use Operation::{Divide, FloorDivide, Remainder};
+    accesses
+        .iter()
+        .flat_map(|access| &access.index)
+        .flat_map(|entry| entry.subterms())
+        .filter_map(|term| match term.as_binary() {
+            Some((Divide | FloorDivide | Remainder, left, right))
+                if left.as_var() == Some(&name) =>
+            {
+                right.int_literal().filter(|by| *by > 1)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The multiples in `entry`, an index that is the digits of one coordinate (`8 * g + j` with `j` below 8): each is one
+/// past what the ones below reach.
+fn multiples(entry: &Expression, loops: &[Around]) -> BTreeSet<i64> {
+    let extent_of = |name: Name| {
+        let around = loops.iter().find(|around| around.held.axis.name == name)?;
+        around.held.axis.extent.as_static()
+    };
+    let Some(Affine { terms, constant }) = affine(entry) else {
+        return BTreeSet::new();
+    };
+    if terms.len() < 2 || constant != 0 {
+        return BTreeSet::new();
+    }
+    let mut terms: Vec<(i64, Name)> = terms.into_iter().map(|(name, by)| (by, name)).collect();
+    terms.sort_unstable();
+    let mut out = BTreeSet::new();
+    let mut below = 1;
+    for (by, name) in terms {
+        match extent_of(name) {
+            Some(extent) if by == below => {
+                out.insert(below);
+                below *= extent;
+            }
+            _ => return BTreeSet::new(),
+        }
+    }
+    out.remove(&1);
+    out
+}
+
+/// Per nest, the digits each of its loops is cut into, where it is cut: by every divisor some nest reads the
+/// coordinate by, or one that is one with it. `read` and `shared` are the nests over their loops uncut. The steps of a
+/// state run in order: a loop over them is never cut.
+fn cut(nests: &[Nest], read: &[Read], shared: &Shared) -> Vec<Vec<Option<Digits>>> {
+    let mut by: HashMap<usize, BTreeSet<i64>> = HashMap::new();
+    for nest in read {
+        for held in &nest.coordinates {
+            let divisors = divisors(&nest.accesses, held.name);
+            by.entry(shared.class[&held.at])
+                .or_default()
+                .extend(divisors);
+        }
+    }
+    // The coordinates of one position of one buffer, and the digits an index there spells one by.
+    let mut positions: BTreeMap<Place, (BTreeSet<Coordinate>, BTreeSet<i64>)> = BTreeMap::new();
+    for (nest, read) in nests.iter().zip(read) {
+        for access in &read.accesses {
+            for (position, entry) in access.index.iter().enumerate() {
+                let held = positions.entry((access.buffer, position)).or_default();
+                held.1.extend(multiples(entry, &nest.loops));
+                if let (Some(_), [(_, one)]) = (entry.as_var(), &access.shapes[position].roles[..])
+                {
+                    held.0.insert(*one);
+                }
+            }
+        }
+    }
+    for (coordinates, multiples) in positions.values() {
+        for coordinate in coordinates {
+            let extent = read[coordinate.nest].coordinates[coordinate.index]
+                .extent
+                .as_static();
+            if let (Some(extent), Some(largest)) = (extent, multiples.last())
+                && *largest < extent
+            {
+                let class = shared.class[coordinate];
+                by.entry(class).or_default().extend(multiples);
+            }
+        }
+    }
+    let digits_of = |held: &Digit| {
+        let class = shared.class[&held.at];
+        let stepped = |at: &Coordinate| read[at.nest].steps.contains(at);
+        digits(held.extent.as_static()?, by[&class].iter().copied())
+            .filter(|_| !shared.members[&class].iter().any(stepped))
+    };
+    read.iter()
+        .map(|read| read.coordinates.iter().map(digits_of).collect())
+        .collect()
+}
+
 // --- what a nest touches -----------------------------------------------------------------------------------
 
-/// A coordinate: the nest, and the loop of it in storage order.
+/// A coordinate: the nest, the loop of it in storage order, and the digit of that loop, the highest first.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 struct Coordinate {
     nest: usize,
     index: usize,
+    digit: usize,
 }
 
-/// A coordinate of a nest, by its loop's name and extent.
-struct Held {
+struct Digit {
     at: Coordinate,
     name: Name,
     extent: Dim,
@@ -291,10 +401,10 @@ fn faces(one: &Form<Coordinate>, other: &Form<Coordinate>) -> bool {
         && roles.into_iter().all(|((one, _), (other, _))| one == other)
 }
 
-/// A nest as its accesses read it, over its coordinates.
+/// A nest as its accesses read it, over its coordinates cut into digits.
 struct Read {
     at: usize,
-    coordinates: Vec<Held>,
+    coordinates: Vec<Digit>,
     accesses: Vec<Access>,
     /// The range of each coordinate.
     ctx: SimplifyCtx,
@@ -384,29 +494,51 @@ fn loads_within(
     }
 }
 
-/// The nests as they read their accesses.
-fn read_over(nests: &[Nest]) -> Result<Vec<Read>> {
+/// The nests as they read their accesses, over the digits `cuts` gives their loops, if any.
+fn read_over(nests: &[Nest], cuts: &[Vec<Option<Digits>>]) -> Result<Vec<Read>> {
     let stored: HashSet<Name> = nests
         .iter()
         .flat_map(|nest| nest.flat().buffers().1.to_vec())
         .collect();
-    (nests.iter().enumerate())
-        .map(|(at, nest)| Read::of(at, nest, &stored))
+    (nests.iter().zip(cuts).enumerate())
+        .map(|(at, (nest, cuts))| Read::of(at, nest, cuts, &stored))
         .collect()
 }
 
 impl Read {
-    fn of(at: usize, nest: &Nest, stored: &HashSet<Name>) -> Result<Read> {
+    fn of(at: usize, nest: &Nest, cuts: &[Option<Digits>], stored: &HashSet<Name>) -> Result<Read> {
         let mut coordinates = Vec::new();
+        let mut spelled_by = HashMap::new();
         let mut ctx = SimplifyCtx::empty();
         for (index, around) in nest.loops.iter().enumerate() {
             let axis = &around.held.axis;
-            coordinates.push(Held {
-                at: Coordinate { nest: at, index },
-                name: axis.name,
-                extent: axis.extent.clone(),
-            });
-            ctx = extend_simplify_ctx(&ctx, axis);
+            let mut digit = |digit: usize, name: Name, extent: Dim| {
+                coordinates.push(Digit {
+                    at: Coordinate {
+                        nest: at,
+                        index,
+                        digit,
+                    },
+                    name,
+                    extent,
+                })
+            };
+            match cuts.get(index).and_then(Option::as_ref) {
+                None => {
+                    digit(0, axis.name, axis.extent.clone());
+                    ctx = extend_simplify_ctx(&ctx, axis);
+                }
+                Some(cut) => {
+                    let names: Vec<Name> = (0..cut.len())
+                        .map(|digit| Name::from(format!("{}__digit{digit}", axis.name).as_str()))
+                        .collect();
+                    for (place, ((_, extent), name)) in cut.iter().zip(&names).enumerate() {
+                        digit(place, *name, Dim::static_(*extent));
+                        ctx = ctx.extend(name, Interval::new(0, i128::from(*extent) - 1), None);
+                    }
+                    spelled_by.insert(axis.name, spelled(cut, &names));
+                }
+            }
         }
         let outermost = nest.loops.iter().map(|around| around.node).min();
         let mut within = HashSet::new();
@@ -446,6 +578,13 @@ impl Read {
         let accesses = found
             .into_iter()
             .map(|(buffer, stores, at, index)| {
+                let index = match spelled_by.is_empty() {
+                    true => index,
+                    false => index
+                        .iter()
+                        .map(|entry| entry.substitute(&spelled_by).simplify(&ctx))
+                        .collect::<Result<_>>()?,
+                };
                 let index: Vec<Expression> = match !stores && stored.contains(&buffer) {
                     true => (index.iter())
                         .map(|entry| unheld(entry).unwrap_or(entry).clone())
@@ -1062,7 +1201,8 @@ impl Shared {
                             .find(|held| held.nest == nest.at)?;
                         Some(Merged {
                             class: *class,
-                            own: *own,
+                            nests: self.members[class].iter().map(|held| held.nest).collect(),
+                            digits: vec![*own],
                         })
                     })
                     .collect()
@@ -1096,8 +1236,12 @@ fn touched_alike(read: &[Read]) -> BTreeSet<(Coordinate, Coordinate)> {
 }
 
 /// Each nest in turn gives each coordinate no nest before it has the first free coordinate of equal extent of the nest
-/// joined so far, in the order that nest's loops stand in.
+/// joined so far, in the order that nest's loops stand in. A loop is whole where some nest walks it whole, and meets
+/// only a whole loop; a digit meets only a digit: a chunk of 2 tokens would meet a digit where a chunk of 3 does not.
 fn by_extent(read: &[Read], shared: &mut Shared) {
+    let whole = |shared: &Shared, class: usize| {
+        (shared.members[&class].iter()).any(|at| digits_of(&read[at.nest], at.index).len() == 1)
+    };
     let mut joined: Vec<usize> = Vec::new();
     for nest in read {
         for held in &nest.coordinates {
@@ -1106,7 +1250,8 @@ fn by_extent(read: &[Read], shared: &mut Shared) {
                 continue;
             }
             let mut free = joined.clone();
-            free.retain(|other| shared.joins(read, *other, class));
+            let kind = whole(shared, class);
+            free.retain(|other| whole(shared, *other) == kind && shared.joins(read, *other, class));
             if free.len() > 1 {
                 let order = shared.order(read).unwrap_or_default();
                 free.sort_by_key(|other| order.iter().position(|held| held == other));
@@ -1128,11 +1273,45 @@ fn by_extent(read: &[Read], shared: &mut Shared) {
 
 // --- the nests over their loops ---------------------------------------------------------------------------
 
-/// A loop of a nest: the class it is, and the nest's coordinate it walks.
+/// A loop of a nest: the class it is, the nests that have it, and the digits of the nest's coordinate it walks.
 #[derive(Clone, Debug)]
 struct Merged {
     class: usize,
-    own: Coordinate,
+    nests: BTreeSet<usize>,
+    digits: Vec<Coordinate>,
+}
+
+/// `loops` with two loops one again where every nest that has one has the other next inside it, as the next digit of
+/// the same coordinate: a digit is a loop of its own only where some nest reads it apart.
+fn rejoined(mut loops: Vec<Vec<Merged>>) -> Vec<Vec<Merged>> {
+    let is_next = |pair: &[Merged], outer: usize, inner: usize| {
+        let (high, low) = (pair[0].digits[pair[0].digits.len() - 1], pair[1].digits[0]);
+        (pair[0].class, pair[1].class) == (outer, inner)
+            && pair[0].nests == pair[1].nests
+            && (high.index, high.digit + 1) == (low.index, low.digit)
+    };
+    loop {
+        let found = loops
+            .iter()
+            .flat_map(|nest| nest.windows(2))
+            .map(|pair| (pair[0].class, pair[1].class, &pair[0].nests))
+            .find(|(outer, inner, nests)| {
+                nests.iter().all(|nest| {
+                    loops[*nest]
+                        .windows(2)
+                        .any(|pair| is_next(pair, *outer, *inner))
+                })
+            });
+        let Some((outer, _, _)) = found else {
+            return loops;
+        };
+        for nest in &mut loops {
+            if let Some(at) = nest.iter().position(|held| held.class == outer) {
+                let low = nest.remove(at + 1);
+                nest[at].digits.extend(low.digits);
+            }
+        }
+    }
 }
 
 /// The loops the nests stand in: per nest, the loop it is in at each depth, by number, and the nests and loops of each
@@ -1287,7 +1466,7 @@ impl Tree {
                         .zip(held)
                         .zip(&nodes)
                         .all(|((merged, number), node)| {
-                            nest.loops[merged.own.index].node == *node
+                            nest.loops[merged.digits[0].index].node == *node
                                 && *node_of.entry(*number).or_insert(*node) == *node
                                 && *loop_of.entry(*node).or_insert(*number) == *number
                         })
@@ -1331,7 +1510,8 @@ impl Tree {
         for member in &self.scopes[&around] {
             match member {
                 Member::Nest(at, first) => {
-                    let sigma = self.coordinates(*at, &nests[*at], &loops[*at], name_of);
+                    let sigma =
+                        self.coordinates(*at, &nests[*at], &read[*at], &loops[*at], name_of);
                     // Each nest has its own copy of a value two read: the values it defines are named apart.
                     let names: HashMap<Name, Name> = nests[*at]
                         .flat()
@@ -1353,7 +1533,7 @@ impl Tree {
                         Some((nest, held.iter().position(|at| at == number)?))
                     });
                     let brought = |(nest, depth): &(usize, usize)| {
-                        let at = loops[*nest][*depth].own.index;
+                        let at = loops[*nest][*depth].digits[0].index;
                         &nests[*nest].loops[at].held.axis
                     };
                     // A window is the loop's whichever of its nests brings it, and so is a size hint: the largest
@@ -1370,13 +1550,27 @@ impl Tree {
                         continue;
                     };
                     let merged = &loops[nest][depth];
-                    let held = &nests[nest].loops[merged.own.index].held;
-                    let mut axis = held
-                        .axis
-                        .renamed(&mut |name| (name == held.axis.name).then(|| name_of(*number)));
-                    if hint.is_some() {
-                        Arc::make_mut(&mut axis).extent.hint = hint;
-                    }
+                    let held = &nests[nest].loops[merged.digits[0].index].held;
+                    let digits = digits_of(&read[nest], merged.digits[0].index);
+                    let axis = match merged.digits.len() == digits.len() {
+                        true => {
+                            let mut axis = held.axis.renamed(&mut |name| {
+                                (name == held.axis.name).then(|| name_of(*number))
+                            });
+                            if hint.is_some() {
+                                Arc::make_mut(&mut axis).extent.hint = hint;
+                            }
+                            axis
+                        }
+                        false => {
+                            let sizes = merged
+                                .digits
+                                .iter()
+                                .map(|at| digits[at.digit].extent.as_static());
+                            let extent = sizes.map(|size| size.unwrap_or(1)).product();
+                            Axis::new(&name_of(*number), Dim::static_(extent), None)
+                        }
+                    };
                     out.extend(loop_over(axis, inner, held).stmts().iter().cloned());
                 }
             }
@@ -1385,21 +1579,48 @@ impl Tree {
         Body::new(ahead)
     }
 
-    /// Each coordinate of the nest `at` as the name of the loop it is in.
+    /// Each coordinate of the nest `at` as the loops around it spell it.
     fn coordinates(
         &self,
         at: usize,
         nest: &Nest,
+        read: &Read,
         loops: &[Merged],
         name_of: &dyn Fn(usize) -> Name,
     ) -> HashMap<Name, Expression> {
-        let held = loops.iter().zip(&self.held[at]);
-        held.map(|(merged, number)| {
-            let name = nest.loops[merged.own.index].held.axis.name;
-            (name, Expression::var(&name_of(*number)))
-        })
-        .collect()
+        let mut out = HashMap::new();
+        for (index, around) in nest.loops.iter().enumerate() {
+            let digits = digits_of(read, index);
+            let size = |digit: usize| digits[digit].extent.as_static().unwrap_or(1);
+            let mut parts: Vec<(usize, Name)> = loops
+                .iter()
+                .zip(&self.held[at])
+                .filter(|(merged, _)| merged.digits[0].index == index)
+                .map(|(merged, number)| {
+                    (
+                        merged.digits[merged.digits.len() - 1].digit,
+                        name_of(*number),
+                    )
+                })
+                .collect();
+            parts.sort_unstable();
+            let multiples: Vec<(i64, i64)> = parts
+                .iter()
+                .map(|(last, _)| ((last + 1..digits.len()).map(size).product(), 0))
+                .collect();
+            let names: Vec<Name> = parts.into_iter().map(|(_, name)| name).collect();
+            out.insert(around.held.axis.name, spelled(&multiples, &names));
+        }
+        out
     }
+}
+
+/// The digits of the loop `index` of a nest, the highest first.
+fn digits_of(read: &Read, index: usize) -> Vec<&Digit> {
+    read.coordinates
+        .iter()
+        .filter(|held| held.at.index == index)
+        .collect()
 }
 
 /// Whether a nest waits on another by `before` in the loops of the classes `inside`.
@@ -1855,9 +2076,10 @@ for c in 0..8:
       in1 = load x[a0, a1 + 4 * a2]
       v0 = in0 + in1
       s[a0, a1 + 4 * a2] = v0
-for a3 in 0..8:
-  in2 = load s[7, a3]
-  out[a3] = in2";
+for a3 in 0..4:
+  for a4 in 0..2:
+    in2 = load s[7, a3 + 4 * a4]
+    out[a3 + 4 * a4] = in2";
         assert_eq!(merged(kernel), shared);
         assert_eq!(merged(shared), shared);
     }
@@ -2091,10 +2313,8 @@ for c in 0..8:
         assert_eq!(merged(shared), shared);
     }
 
-    /// `t8` is one nest whether it is stored in the loops of `t12` or in a loop of its own: the pair takes one form.
-    /// With the digit cut gone, `t8` meets the loop of six of `t16` when it stands in a loop of its own and stays in the
-    /// digits of `t12` when it stands in them, so the pair has two forms here: the merge reads a nest's loops as they
-    /// are written, not one loop for each coordinate the nest reads.
+    /// A whole loop meets no digit by extent: `t8` is one nest whether it is stored in the loops of `t12` or in a loop of
+    /// its own, and the loop of six of `t16` meets it in neither.
     #[test]
     fn a_whole_loop_meets_no_digit_by_extent() {
         let head = "for i in 0..6:
@@ -2121,12 +2341,21 @@ for p in 0..2:
     e = c - d
     t8[3 * p + q] = e
     t12[p, q] = e";
-        let (own, digits) = (
-            merged(&format!("{head}{own}")),
-            merged(&format!("{head}{digits}")),
-        );
-        assert_eq!(merged(&own), own);
-        assert_eq!(digits, own);
+        let shared = "for a0 in 0..6:
+  in0 = load y[a0]
+  v0 = tanh(in0)
+  t16[a0] = v0
+  t3[a0] = in0
+for a1 in 0..2:
+  for a2 in 0..3:
+    in1 = load y[-(3 * a1) - a2 + 5]
+    in2 = load x[3 * a1 + a2]
+    v1 = in1 - in2
+    t8[3 * a1 + a2] = v1
+    t12[a1, a2] = v1";
+        assert_eq!(merged(&format!("{head}{own}")), shared);
+        assert_eq!(merged(&format!("{head}{digits}")), shared);
+        assert_eq!(merged(shared), shared);
     }
 
     /// What one nest stores and the other loads says which loop is which, though all have one extent.
@@ -2170,7 +2399,11 @@ for c in 0..8:
     /// writes a sum's terms and a test's sides, so a shape that read it would move with the loops it decides.
     #[test]
     fn an_index_is_one_shape_whatever_order_it_is_written_in() {
-        let at = |index| Coordinate { nest: 0, index };
+        let at = |index| Coordinate {
+            nest: 0,
+            index,
+            digit: 0,
+        };
         let known = HashMap::from([(Name::from("a"), at(0)), (Name::from("b"), at(1))]);
         let shape = |index: &str| {
             let source = body(&format!("x = load X[{index}]"));
