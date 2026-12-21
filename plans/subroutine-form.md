@@ -1062,7 +1062,7 @@ out).
 - PR 11 broke a corpus case and nothing noticed. `reduce/sinkhorn-two-chains-sm70` runs a kernel as cut pieces. PR 11
   stopped the lift cutting a recurrence out, so the case compiled as one kernel and its other rows named kernels
   nothing formed. It still passed. The case now pins the cut by its seam. The check that would have caught it: a case
-  holds no row of a kernel its compile never forms. PR 12 counted them, 0 of 262; no test holds the count yet.
+  holds no row of a kernel its compile never forms. PR 12 counted them, 0 of 262; a test holds it now (below).
 - The nine GPU tests refused on main since #1511 were stale tests. They pinned a two-deep ring on a stream of one
   chunk, which is the one-deep ring since #1502. They pass again.
 - Three GPU serving tests fail on main and on the branch, older than this plan: in `test_gen_runner_gpu.py` the nodes
@@ -1082,15 +1082,15 @@ out).
   stored row.
 - `tests/serving/helpers.CUTS` pins a bare cut on four Gated DeltaNet runners, so the serving regen raises. Nothing in
   `make test` calls it. PR 14 item 6.
-- Each site's catalog is built twice in a compile, once by the walk and once by the schedule fork, 1 to 3% of a
-  compile. They share one when both read one term of the kernel with its ports named one way. PR 13 if it touches the
-  fork, else a PR of its own.
+- Each site's catalog was built twice in a compile, once by the walk and once by the schedule fork. Done in the PR on
+  `feature/one-catalog-per-site`: the walk names the buffers of the kernel's own by the node the fork names them by, and
+  the fork narrows the walk's problem.
 - A row whose keys name two storages for the states of one kernel is not realized. PR 13 item 2.
 - The wider reach of `keep`, a value a piece could compute ahead that is kept instead, is open. No code and no PR yet.
 - The prior can no longer pick a decision over several seams with no evidence, except the full projection. A measured
   one is picked from the tune DB. PR 14 item 3 records the ones the old ballot offered.
-- No test holds "a corpus case has no row of a kernel its compile never forms". The next PR that touches the corpus
-  harness adds it.
+- No test held "a corpus case has no row of a kernel its compile never forms". Done in the same PR. On PR 11's merge
+  commit the new check fails for `reduce/sinkhorn-two-chains-sm70` and for no other case.
 
 ## PR 13: a tensor-core tile in a kernel that runs its recurrences itself
 
@@ -1155,7 +1155,7 @@ has no hole there. The default pick of program 7 now finishes, 36 kernels in 30 
   reproduced and its source is not known. PR 13b starts with the repro and the record.
 - A state stored twice a step in a kernel launched once a step (from PR 11): not on this path, since program 7's arm
   runs in one launch. PR 13b.
-- Each site's catalog built twice a compile (from PR 12): this PR does not change the fork. A PR of its own.
+- Each site's catalog built twice a compile (from PR 12): this PR does not change the fork. Done since, see PR 12.
 - A tile for a side with two sweep axes or none (the kernel's other products), and a warp grid per site: one `WORK`
   for the kernel costs the scalar work around a 16-row tile its threads (64 threads, and the state update walking in
   8 rounds). PR 13b gives a side whose sweep axes are the digits of one coordinate, and a sweep loop of neither side

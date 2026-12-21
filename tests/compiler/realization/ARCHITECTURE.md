@@ -105,6 +105,12 @@ Three spelling rules decide what a case actually asserts:
   spelling for "compile at the hint, run at some other size", so a sweep of one symbolic kernel across many runtime
   sizes stays in Python.
 
+Every row is of a kernel the case's compile launches. A row of any other kernel is asked for by nothing: strict
+evidence never misses it, so a case whose lowering stopped forming the kernel it was written for would still pass every
+stage. `test_no_corpus_row_is_of_a_kernel_the_compile_never_forms` holds each case to it by exact identity, on any
+machine, whatever stage the case is open at; only a case open at `realized` is left out, since its compile takes no
+kernel set to compare with.
+
 ## Expectations live in the filename
 
 There is no manifest. Extending the corpus is writing one file:

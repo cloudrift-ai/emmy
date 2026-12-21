@@ -54,7 +54,6 @@ from emmy.compiler.context import Context
 from emmy.compiler.dim import Dim
 from emmy.compiler.graph import Graph, Node
 from emmy.compiler.ir.loop.ir import LoopOp
-from emmy.compiler.ir.pure.fold import Fold
 from emmy.compiler.ir.schedule.classic import ClassicScheduleCodec, ClassicScheduleContext
 from emmy.compiler.ir.schedule.classic.schedule import CLASSIC_FAMILIES, unspelled
 from emmy.compiler.ir.stmt import Body
@@ -63,7 +62,7 @@ from emmy.compiler.pipeline import Pipeline
 from emmy.compiler.pipeline.knob import family_of
 from emmy.compiler.pipeline.knob import get as knob_of
 from emmy.compiler.pipeline.passes.tile._layout import settled_layouts
-from emmy.compiler.pipeline.passes.tile._row import kernel_offers, pinned_terms, schedule_terms
+from emmy.compiler.pipeline.passes.tile._row import kernel_offers, pinned_terms
 from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, joined_halves, joined_spelling, realize, region_seams, stored_as
 from emmy.compiler.pipeline.pipeline import Run
 from emmy.compiler.pipeline.search.bench_record import kernel_row
@@ -580,12 +579,10 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
         neither, or a complete row does not decode (``golden realize`` names such a row)."""
         key = (ref, tuple(sorted(bindings.items())), tuple(sorted((k, str(v)) for k, v in knobs.items() if k.startswith("STAGE"))))
         if key not in codecs:
-            tile, scheduled = tile_of(ref, bindings), None
-            if tile is not None:
-                term, *_ = pinned_terms(schedule_terms(tile, ctx, tile.name), {k: str(v) for k, v in knobs.items()})
-                scheduled = term.tile.scheduled()
-            classic = isinstance(getattr(scheduled, "op", None), Fold)
-            codecs[key] = ClassicScheduleCodec(ClassicScheduleContext(scheduled, ctx), _offers(tile, ctx)) if classic else None
+            tile = tile_of(ref, bindings)
+            walked = () if tile is None else tuple(term for term, _ in kernel_offers(tile, ctx))
+            terms = pinned_terms(walked, {k: str(v) for k, v in knobs.items()})
+            codecs[key] = ClassicScheduleCodec(ClassicScheduleContext(terms[0].tile, ctx), _offers(tile, ctx)) if terms else None
         codec = codecs[key]
         if codec is None:
             return knobs
@@ -900,7 +897,7 @@ def _alone(key: str, value: object, offered: Mapping[str, tuple[str, ...]]) -> b
 
 def _offers(tile: TileOp, ctx) -> dict[str, tuple[str, ...]]:
     """What each schedule key of ``tile``'s kernel offers on ``ctx``'s card, over every term it is offered on."""
-    return {key: values for *_, each in kernel_offers(tile, ctx) for key, values in each.items()}
+    return {key: values for _, each in kernel_offers(tile, ctx) for key, values in each.items()}
 
 
 def _respelled_keys(knobs: Mapping[str, object], offered: frozenset[str]) -> tuple[dict[str, str], list[str]]:

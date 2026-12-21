@@ -1332,7 +1332,6 @@ def test_a_state_in_shared_memory_beside_one_in_global_memory_matches_eager_on_t
 def test_the_buffers_shared_memory_holds_fit_together() -> None:
     """Each buffer is offered shared memory where a block's room holds it alone, and no row keeps more there than the
     room holds together: with room for either state and not both, every row holds one, or none."""
-    from emmy.compiler.ir.schedule.classic import ClassicProblem  # noqa: PLC0415
     from emmy.compiler.pipeline.passes.tile._row import schedule_terms  # noqa: PLC0415
 
     (node,) = (node for node in _lifted(graph_from_code(_ONE_CHUNK)[0]).nodes.values() if isinstance(node.op, TileOp))
@@ -1340,11 +1339,11 @@ def test_the_buffers_shared_memory_holds_fit_together() -> None:
     def rows(room: int) -> tuple[dict[str, int], set[frozenset[str]]]:
         ctx = replace(Context.from_target((12, 0)), max_dynamic_smem=room)
         term = schedule_terms(node.op, ctx, node.id)[0]
-        site = ClassicProblem(term.tile.scheduled(), ctx, **term.offer()).kernel_site
+        site = term.kernel_site
         kernels = set(site.offered())
         assert len(kernels) <= site.bound and all(site.offers(kernel) for kernel in kernels)
         assert set(site.drawn(random.Random(0))) <= kernels
-        return dict(term.bytes), {kernel.held for kernel in kernels}
+        return dict(term.state_bytes), {kernel.held for kernel in kernels}
 
     taken, held = rows(1 << 20)
     first, second = map(frozenset, zip(taken))

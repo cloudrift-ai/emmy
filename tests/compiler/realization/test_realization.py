@@ -99,6 +99,16 @@ def test_case_derived_half_is_current(path):
     )
 
 
+@pytest.mark.parametrize("path", helpers.case_files(), ids=lambda path: path.relative_to(helpers.CASES_DIR).as_posix())
+def test_no_corpus_row_is_of_a_kernel_the_compile_never_forms(path):
+    """A case is written for its whole kernel set, so every kernel a row schedules is one the case's compile launches.
+    A lowering that stops cutting a kernel leaves the rows of its pieces behind, and no stage reads them."""
+    case = helpers.load_case(path)
+    if case.xfail_stage == "realized":
+        pytest.skip("open case: a compile that does not realize the case forms no kernel set to hold it to")
+    assert not (rows := helpers.unformed(case)), f"the compile forms no kernel of: {', '.join(rows)}"
+
+
 def test_volta_compute_fill_offers_no_prefetch_ring():
     """The Volta mma atom's compute fill stages at depth 1 only. Its depth-2 B prefetch ring copies
     with blocking copies (sm_70 has no cp.async) and returned silently wrong answers on a V100, so
@@ -131,8 +141,8 @@ def test_no_corpus_row_spells_a_key_its_site_offers_one_value_at(path):
         if not isinstance(tile, TileOp) or tile.op is None:
             continue
         terms = kernel_offers(tile, ctx)
-        offers = {key: values for *_, each in terms for key, values in each.items()}
+        offers = {key: values for _, each in terms for key, values in each.items()}
         spelled = {key for key in row.knobs if family_of(key) in ("WORK", "RASTER", *CLASSIC_FAMILIES)}
         assert not [key for key in spelled if len(offers.get(key, ())) == 1], row.name
-        for term, _, each in terms:
-            assert all(len(each[key]) > 1 for key in ClassicScheduleCodec(ClassicScheduleContext(term, ctx), each).keys())
+        for term, each in terms:
+            assert all(len(each[key]) > 1 for key in ClassicScheduleCodec(ClassicScheduleContext(term.tile, ctx), each).keys())

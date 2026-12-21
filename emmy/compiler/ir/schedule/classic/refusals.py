@@ -581,14 +581,8 @@ def fill_tma_moves(ctx) -> tuple[Stage, ...]:
     return tuple(stage for stage in stage_moves(warp=True, ctx=ctx) if stage.transport == "smem-tma" and stage.depth in depths)
 
 
-def _stage_candidates(tile: TileOp, target, node, choice: NodeSchedule, paged: Mapping = frozendict()) -> tuple[Stage, ...]:
-    """The transports one node choice can be fed by — the independent edge catalog.
-
-    ``paged`` is the kernel's paged buffers (``ClassicProblem.paged``): a transport that takes an
-    operand's base address cannot feed a paged one. A TMA descriptor encodes the address on the host,
-    so TMA never reads a page; a buffer of several pages resolves a page per element, which a cp.async
-    copy's per-thread addresses cannot either. The lowering refuses what the catalog would otherwise
-    let the search pick."""
+def _stage_candidates(tile: TileOp, target, node, choice: NodeSchedule) -> tuple[Stage, ...]:
+    """The transports one node choice can be fed by — the independent edge catalog."""
     direct = Stage.direct()
     if not choice.tile.is_tiled or (node.chunked() and not choice.tile.is_warp):
         # A chunked carrier's transport belongs to its own tier, which is the tensor-core one.
@@ -634,15 +628,22 @@ def _stage_candidates(tile: TileOp, target, node, choice: NodeSchedule, paged: M
         # copy nothing reads; the lowering waits for a cp.async one before the next round fills the slots again, but a
         # TMA one arrives on a barrier the next round initializes again under it.
         candidates = tuple(stage for stage in candidates if stage.transport != "smem-tma" or stage.depth == 1)
-    if paged:
-        from emmy.compiler.dim import spans_one_page  # noqa: PLC0415
-
-        read = {load.input for load in loaded_buffers(node)} & paged.keys()
-        if read:
-            split = any(not spans_one_page(tile.inputs[n].shape, *paging) for n, paging in paged.items() if n in read)
-            banned = {"smem-tma", "smem-async"} if split else {"smem-tma"}
-            candidates = tuple(stage for stage in candidates if stage.transport not in banned)
     return candidates
+
+
+def _paged_transports(tile: TileOp, node, paged: Mapping) -> frozenset[str]:
+    """The transports that cannot feed ``node`` where the kernel's buffers ``paged`` are paged (``ClassicProblem.paged``):
+    one that takes an operand's base address cannot feed a paged one. A TMA descriptor encodes the address on the host,
+    so TMA never reads a page; a buffer of several pages resolves a page per element, which a cp.async copy's per-thread
+    addresses cannot either. The lowering refuses what the catalog would otherwise let the search pick."""
+    from emmy.compiler.dim import spans_one_page  # noqa: PLC0415
+    from emmy.compiler.ir.tile.ir import loaded_buffers  # noqa: PLC0415 — the tile IR imports this package
+
+    read = paged.keys() & {load.input for load in loaded_buffers(node)} if paged else frozenset()
+    if not read:
+        return frozenset()
+    split = any(not spans_one_page(tile.inputs[name].shape, *paged[name]) for name in read)
+    return frozenset({"smem-tma", "smem-async"} if split else {"smem-tma"})
 
 
 def _multi_fold_direct_refusal(node: Fold, plan: Tile, stage: Stage) -> str | None:

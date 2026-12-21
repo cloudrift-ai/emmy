@@ -320,8 +320,8 @@ the head Fold admits.
 per node, the kernel site last — and each site projects its own catalog: direct, plain-reduction, scalar-contraction,
 precision-gated tensor-core, materialized-operand copy, computed-operand and multi-channel smem compute-fill, and
 kernel-global raster choices. `ClassicScheduleContext` alone composes their compatibility. The pass folds the
-environment's pins into one knob row (`pin_row`), builds the `ClassicProblem` over it, mints the search-pool
-identity, and offers the enumeration as ONE unexpanded lazy Fork root: nothing is enumerated until a consumer expands
+environment's pins into one knob row (`pin_row`), narrows the `ClassicProblem` of each of the kernel's terms to it (the
+walk's, `_row.kernel_offers`, so a site has one catalog a compile), mints the search-pool identity, and offers the enumeration as ONE unexpanded lazy Fork root: nothing is enumerated until a consumer expands
 the root, or narrows it to a row first. A cross-CTA split piece with several contraction schedule sites uses the same
 boundary. A split piece's partition receipt consumes the GRID stage before the row is built, so its `REDUCE` value
 reaches the sites without the `g<n>` half; neither the sites nor the Algorithm 1 traversal reads that structural

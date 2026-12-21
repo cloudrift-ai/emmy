@@ -18,15 +18,15 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import replace
 from functools import lru_cache
-from types import MappingProxyType
-from typing import NamedTuple
 
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.expression import Expression, Literal, Var, affine_form
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.pure import Fold
 from emmy.compiler.ir.schedule.choices import Stage, Tile, Work
+from emmy.compiler.ir.schedule.classic import ClassicProblem
 from emmy.compiler.ir.schedule.classic.schedule import classic_state_keys
+from emmy.compiler.ir.schedule.classic.sites import site_offers
 from emmy.compiler.ir.sigma import Sigma
 from emmy.compiler.ir.stmt import Body, Load, Loop, Statement, Write
 from emmy.compiler.ir.tile import TileOp
@@ -164,22 +164,9 @@ def lift_kernel(loop: LoopOp, *, shapes: Mapping | None = None, launched: bool =
     return replace(_store_ordered(tile), loop=given)
 
 
-class Term(NamedTuple):
-    """One term the classic schedule offers a kernel on, and where it may keep the kernel's own buffers
-    (``ClassicProblem.state_stages``, ``state_tiles``, ``state_bytes``)."""
-
-    tile: TileOp
-    stages: tuple[Stage, ...] = (Stage.direct(),)
-    tiles: tuple[Tile, ...] = ()
-    bytes: Mapping[str, int] = MappingProxyType({})
-
-    def offer(self) -> dict:
-        """What a ``ClassicProblem`` of this term takes of it."""
-        return {"state_stages": self.stages, "state_tiles": self.tiles, "state_bytes": self.bytes}
-
-
-def schedule_terms(tile: TileOp, ctx, prefix: str) -> tuple[Term, ...]:
-    """The terms the classic schedule offers ``tile`` on. The first is the kernel as
+def schedule_terms(tile: TileOp, ctx, prefix: str) -> tuple[ClassicProblem, ...]:
+    """The terms the classic schedule offers ``tile`` on, each scheduled (``TileOp.scheduled``) and as the problem of
+    its catalog on ``ctx``'s card: no row, under the widest precision policy. The first is the kernel as
     it is, each buffer of its own its node's port (``_fromloop.own_ports``, named under ``prefix`` where ``tile`` is
     bound to no node), its steps run in one launch: direct keeps a buffer in global memory, ``d1/smem`` in each
     block's shared memory. Where its steps are an outermost loop every launch can read a step back, the second is the
@@ -187,11 +174,17 @@ def schedule_terms(tile: TileOp, ctx, prefix: str) -> tuple[Term, ...]:
     back, and ``d1/reg`` in register fragments, which the lowering reads off the term of one step."""
     lifted = ported(tile, own_ports(tile, prefix))
     shared = _shared_bytes(lifted, ctx)
-    first = Term(lifted, (Stage.direct(), *((Stage(transport="smem"),) if shared else ())), bytes=shared)
-    if (once := launched(tile, prefix)) is None:
-        return (first,)
-    tiles = _resident_tiles(once, ctx)
-    return first, Term(once, (Stage(transport="serial"), *((Stage(transport="reg"),) if tiles else ())), tiles)
+    stages = (Stage.direct(), *((Stage(transport="smem"),) if shared else ()))
+    terms = [(lifted, {"state_stages": stages, "state_bytes": shared})]
+    if (once := launched(tile, prefix)) is not None:
+        tiles = _resident_tiles(once, ctx)
+        stages = (Stage(transport="serial"), *((Stage(transport="reg"),) if tiles else ()))
+        terms.append((once, {"state_stages": stages, "state_tiles": tiles}))
+    return tuple(
+        ClassicProblem(scheduled, ctx, allow_f32_as_bf16=True, **states)
+        for term, states in terms
+        if isinstance((scheduled := term.scheduled()).op, Fold)
+    )
 
 
 def _shared_bytes(tile: TileOp, ctx) -> dict[str, int]:
@@ -226,13 +219,13 @@ def _resident_tiles(tile: TileOp, ctx) -> tuple[Tile, ...]:
     )
 
 
-def pinned_terms(terms: tuple[Term, ...], row: Mapping[str, str]) -> tuple[Term, ...]:
+def pinned_terms(terms: tuple[ClassicProblem, ...], row: Mapping[str, str]) -> tuple[ClassicProblem, ...]:
     """The terms of ``terms`` (:func:`schedule_terms`) a ``row`` of knobs can schedule: those whose states may take
     the storage the row names for them at their keys; every term where the row names none."""
 
-    def takes(term: Term) -> bool:
+    def takes(term: ClassicProblem) -> bool:
         named = [row[key] for key in classic_state_keys(term.tile) if key in row]
-        return all(storage in {stage.spell() for stage in term.stages} for storage in named)
+        return all(storage in {stage.spell() for stage in term.state_stages} for storage in named)
 
     return tuple(term for term in terms if takes(term)) or terms
 
@@ -272,26 +265,24 @@ def one_step(tile: TileOp) -> TileOp | None:
     return walk["launched"]
 
 
-def kernel_offers(tile: TileOp, ctx) -> tuple[tuple[TileOp, tuple[Stage, ...], dict[str, tuple[str, ...]]], ...]:
-    """Each term the classic schedule offers ``tile`` on (:func:`schedule_terms`), scheduled, with the storage its
-    states may take and the values each of its keys offers on ``ctx``'s card: its site's catalog (``site_offers``),
-    joined over the kernel's terms, since a row schedules the kernel on one of them and says which by its states'
-    storage. A key whose site offers one value spells nothing (``unspelled``). Read once per kernel and card."""
-    from emmy.compiler.ir.schedule.classic.sites import ClassicProblem, site_offers  # noqa: PLC0415
-
+def kernel_offers(tile: TileOp, ctx, node: str = "") -> tuple[tuple[ClassicProblem, dict[str, tuple[str, ...]]], ...]:
+    """Each term the classic schedule offers ``tile`` on (:func:`schedule_terms`), with the values each of its keys
+    offers on ``ctx``'s card: its site's catalog (``site_offers``), joined over the kernel's terms, since a row
+    schedules the kernel on one of them and says which by its states' storage. A key whose site offers one value
+    spells nothing (``unspelled``). Read once per kernel and card, for the schedule fork too, which narrows the
+    term's problem: a site has one catalog. ``node`` names the buffers of the kernel's own where ``tile`` is bound to
+    no node; the same kernel read under two names is two readings."""
     walk = _walk(tile)
-    card = ("offers", ctx.hardware_id(), ctx.structural_key())
+    prefix = node or tile.name
+    card = ("offers", ctx.hardware_id(), ctx.structural_key(), *own_ports(tile, prefix).values())
     if card not in walk:
-        terms = [term._replace(tile=term.tile.scheduled()) for term in schedule_terms(tile, ctx, tile.name)]
-        terms = [term for term in terms if isinstance(term.tile.op, Fold)]
-        offers = [site_offers(ClassicProblem(term.tile, ctx, **term.offer())) for term in terms]
+        terms = schedule_terms(tile, ctx, prefix)
+        offers = [site_offers(term) for term in terms]
         joined: dict[str, set[str]] = {}
         for each in offers:
             for key, values in each.items():
                 joined.setdefault(key, set()).update(values)
-        walk[card] = tuple(
-            (term.tile, term.stages, {key: tuple(sorted(joined[key])) for key in each}) for term, each in zip(terms, offers, strict=True)
-        )
+        walk[card] = tuple((term, {key: tuple(sorted(joined[key])) for key in each}) for term, each in zip(terms, offers, strict=True))
     return walk[card]
 
 
