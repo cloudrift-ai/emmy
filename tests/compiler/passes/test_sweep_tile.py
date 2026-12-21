@@ -471,8 +471,8 @@ def test_a_loop_of_the_sweep_between_the_sides_stands_around_the_tile(tile: str)
         torch.testing.assert_close(torch.from_numpy(have).double().reshape(want.shape), want, rtol=1e-4, atol=1e-4)
 
 
-# Golden program 7's arm that leaves one kernel running both of its Gated DeltaNet recurrences (``k_ea892526d046``):
-# the cuts of what FlashInfer's kernel takes as inputs, and the values that read the recurrences kept.
+# Golden program 7's arm that leaves one kernel running both of its Gated DeltaNet recurrences: the cuts of what
+# FlashInfer's kernel takes as inputs, and the values that read the recurrences kept.
 _PROGRAM_7_ARM = dict(
     pin.split("=")
     for pin in (
@@ -480,10 +480,10 @@ _PROGRAM_7_ARM = dict(
         "PLACE@s_92b115fb672a.1=cut,PLACE@s_70eaf026222d=cut,PLACE@s_16e2514968c5=cut,PLACE@s_53f5275d1ff7=cut,"
         "PLACE@s_dffde2a1b851=cut,PLACE@s_2992e273b359=cut,PLACE@s_4fdc97db0869=cut,PLACE@s_92b115fb672a.2=cut,"
         "PLACE@s_2cbcd47f4e1e=cut,PLACE@s_f6a4080eb9b4=cut,PLACE@store.1=cut,PLACE@s_9163bb792db3=keep,"
-        "PLACE@s_6dea92b181e5=keep,PLACE@s_f834f62ac577=keep,PLACE@s_f73693a6d8b2=keep,PLACE@s_5b356e8f7f81=keep,"
-        "PLACE@s_991851a5eeb1=keep,PLACE@s_d79c458e467d=keep,PLACE@s_83b414135726=keep,PLACE@s_15c0a712305f=keep,"
-        "PLACE@s_efec9009ad78=keep,PLACE@s_fd3c8847c39c=keep,PLACE@s_762d295ae612=keep,PLACE@s_f2c663428dca=keep,"
-        "PLACE@s_fe7637623690=keep,PLACE@s_66cdac9b2480=keep,PLACE@s_f788602f9eb9=keep"
+        "PLACE@s_6dea92b181e5=keep,PLACE@s_f834f62ac577=keep,PLACE@s_f73693a6d8b2=keep,PLACE@s_176f8ceda344=keep,"
+        "PLACE@s_991851a5eeb1=keep,PLACE@s_4110eeae4d03=keep,PLACE@s_d09c752432bb=keep,PLACE@s_15c0a712305f=keep,"
+        "PLACE@s_efec9009ad78=keep,PLACE@s_9cbd71e3e943=keep,PLACE@s_a7bc417f5c28=keep,PLACE@s_9f4795592e4e=keep,"
+        "PLACE@s_ea295cbbc2d4=keep,PLACE@s_aa1bd1062f9d=keep,PLACE@s_353dd3045051=keep,PLACE@s_b568d1dd261a=keep"
     ).split(",")
 )
 

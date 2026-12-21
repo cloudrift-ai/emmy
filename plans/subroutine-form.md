@@ -889,6 +889,9 @@ Each goes to the PR of the four rules the user kept (under "Found after PR 9b"),
   tie yet.
 - **Found by #1609, on main too:** a loop that reads one way through a call reads both ways once the call is written
   out, so it is placed in one round and turned in the next (seed 21002444).
+- **Found by #1652's sweeps, on main too, fixed in a PR of its own:** `i / 2 < k && k == i` became `i == 1 && 1.5 == k`
+  in the kernel body (seed 50017242). A test of two integers now floors the quotient a number leaves in it. No stored
+  program, corpus kernel or normal form of a generator kernel changes.
 - **Item 5, left:** not started. The release build of the extension carries no symbols, so a profile of the box check
   needs a build with them.
 - **Item 7, left:** #1609 adds no lowering time to speak of. All 506 stored programs lower in 1556 CPU seconds against
@@ -1281,6 +1284,25 @@ Golden program 7's recurrence kernel on the RTX 5090, every arm matching eager:
 Measured again with #1652 and #1654 in: 155.2, 107.4, 930.0 and 279.7 for the 156.3, 108.0, 938.2 and 281.3 rows. Main
 on that day: 549.6 with stage 1's arm, 481.7 with the tiles of the 108.0 row, 1,424.1 for its own pick with the cuts pinned.
 
+**Main then moved the kernel (#1659), and every arm got slower, on main and here alike.** The step reads the decayed
+product K·Kᵀ·decay at row `s + 1` twice, in its sum and beside it. Both reads were calls of one subroutine,
+`s_eb5b555aa166`. Since #1659 the one in the sum calls a second, `s_da9fe29e0696`: the same value one row on. So the
+kernel computes the product twice. This is a fault on main, not a cost of the solve PR: plain main lists the same seams.
+The kernel is `k_781c3770be1b` now. Nine `PLACE` keys and two `STAGE@s_` keys of the values that read the state have new
+names, and one more value is kept. With the pins respelled and both copies kept, in µs, every arm matching eager:
+
+| arm | main before | main now | solve PR before | solve PR now |
+| --- | --- | --- | --- | --- |
+| the best tiles known | 481.7 | 583.5 | 107.4 | 162.7 |
+| the tiles of the 156.3 row | | | 155.2 | 210.5 |
+| stage 1's arm | 549.6 | 638.4 | | |
+| the compiler's own pick, the cuts pinned | 1,424.1 | 1,531.1 | 930.0 | 986.7 |
+| the same, `WORK=t16x8` pinned too | | | 279.7 | 482.4 |
+
+With the second copy not kept, the best tiles take 361. A 4 by 4 substitution shows the split with no padding; it is
+written as a forms case and handed to the owner of #1659. When the two are one again, the old names and times should
+come back.
+
 The own picks keep every buffer in global memory: no evidence covers the storage choice yet.
 
 Which buffers stay in global memory matters: 212 µs with the two products' outputs (`s_5f73f3712bf7`,
@@ -1372,6 +1394,10 @@ keep lost its barrier with that load, and a step that loads the state at another
   that starts ahead of a block is an effect to placement and to the order, whether the block is a branch or a loop that
   does not seed. The Loop IR normal form had the fault as well. No stored program and no corpus kernel changes. Left, on
   main too: a value that reads a running sum in two nested loops that do not seed is taken for one value.
+- The Loop IR normal form merged a loop that starts a sum with one beside it that goes on with another, so one of the
+  two sums lost its start or an update. It also made a subroutine of the sum so far, read in the loop around the one
+  that goes on with it, and dropped the update of one branch where the sum is read in the other. Fixed in a PR of its
+  own on top of the fix above. No stored program and no corpus kernel has these shapes.
 
 ## Lowering for the one fusion path
 
@@ -1444,7 +1470,9 @@ kernels, so a restamp, a record and a refit run before it lands would be run aga
    `map.5` on `f1x2` (156 µs), with none shared (271 µs), and with the solve's state alone left out, or the refit sees no
    storage choice per buffer. The best arm known has `map.9` on `f4x2` and `map.15` on `f1x8` beside those (108 µs, no
    spill). Record it, the arm it came from (156 µs), and the compiler's own picks (938 µs with the cuts pinned, 281 with
-   `WORK=t16x8` too).
+   `WORK=t16x8` too). Those times are from before #1659, which computes the decayed product twice (`s_da9fe29e0696`
+   beside `s_eb5b555aa166`): the same four arms take 163, 211, 987 and 482 µs since, with the pins respelled. Check first
+   whether that is fixed: a fix renames the keys again and gives the 108 µs kernel back.
 4. Fill the candidate files from what the runs measured.
 5. Refit both priors and run the whole reproduction gate. Remove `recurrence_unmeasured` for good. If the gate then
    fails on those kernels, the evidence or the features are short, and that is what gets fixed.

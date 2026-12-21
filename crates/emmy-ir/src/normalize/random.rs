@@ -2581,3 +2581,128 @@ fn a_run_of_commuting_updates_has_one_form_and_one_answer() {
         );
     }
 }
+
+/// Kernels where a number stands for the coordinate a quotient in a test reads: the test beside it holds it to one, its
+/// loop has one trip, a call gives it, a choice reads it on the side of the number. The test compares integers.
+const QUOTIENTS_IN_A_TEST: &[&str] = &[
+    "for i in 0..4:
+  for k in 0..2:
+    f32 x = load X[i, k]
+    f32 y = load Y[i, k]
+    v = select:
+      x when i / 2 < k && k == i
+      y when true
+    O[i, k] = v",
+    "for i in 0..8:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    f32 y = load Y[i, k]
+    v = select:
+      x when (5 - i) / 2 + 1 < k && i == 2 * k
+      y when i / 4 == k && i / 2 == 1
+      x when true
+    O[i, k] = v",
+    "for i in 1..2 of 4:
+  for k in 0..2:
+    f32 x = load X[i, k]
+    f32 y = load Y[i, k]
+    v = select:
+      x when i / 2 < k
+      y when true
+    O[i, k] = v",
+    "sub s(p in 0..4, q in 0..2) -> v:
+  f32 x = load X[p, q]
+  f32 y = load Y[p, q]
+  v = select:
+    x when p / 2 < q && q == p
+    y when true
+for k in 0..2:
+  f32 a = call s[X, Y](1, k)
+  f32 b = call s[X, Y](3, k)
+  f32 c = a - b
+  O[k] = c",
+    "for i in 0..4:
+  for k in 0..2:
+    f32 x = load X[i, k]
+    f32 y = load Y[i, k]
+    O[i, k] = y
+    if i / 2 < k && k == i:
+      P[i, k] = x",
+];
+
+#[test]
+fn a_quotient_in_a_test_floors_at_a_number() {
+    for kernel in QUOTIENTS_IN_A_TEST {
+        checked(kernel);
+        let optimized = crate::normalize::optimize_body(&body(kernel)).unwrap();
+        let (want, got) = (Run::of(&body(kernel)), Run::of(&optimized));
+        assert_eq!(want.stored, got.stored, "{kernel}\n\n{}", text(&optimized));
+    }
+}
+
+/// Kernels with loops that start their sums beside loops that go on with one started further out, and with a sum
+/// updated in several places and read while it runs.
+const STARTED_AND_CONTINUED: &[&str] = &[
+    // Two loops over one range, one that starts a sum and one that goes on with the other.
+    "for a in 0..3:
+  for k in 0..3:
+    for b in 0..2 seed=false:
+      f32 x = load Y[k]
+      s <- add(s, x) over k, b
+    for c in 0..2:
+      f32 y = load Y[k]
+      t <- add(t, y) over c
+    O[a, k] = t
+  P[a] = s",
+    // The same under a test, over two ranges.
+    "for a in 0..3:
+  for k in 0..3:
+    if a < 1:
+      for c in 0..3:
+        f32 x = load X[k]
+        t <- add(t, x) over c
+      O[a, k] = t
+      for b in 0..3 seed=false:
+        f32 y = load Y[b]
+        s <- add(s, y) over k, b
+  P[a] = s",
+    // The sum so far, read in the loop around the one that goes on with it: no value of the coordinates alone.
+    "for a in 0..3:
+  for k in 0..3:
+    for b in 0..2 seed=false:
+      for c in 0..2 seed=false:
+        f32 x = load Y[k]
+        s <- add(s, x) over k, b, c
+      f32 y = s * 0.5
+      W[a, k, b] = y",
+    "for a in 0..3:
+  for k in 0..3:
+    for b in 0..2 seed=false:
+      if b < 1:
+        f32 x = load X[k]
+        s <- add(s, x) over k, b
+      f32 y = s * 0.5
+      W[a, k, b] = y",
+    // A sum read where one branch updates it needs what the other adds, whatever leaves the loop beside it.
+    "for a in 0..3:
+  for k in 0..3:
+    f32 x = load X[k]
+    s <- add(s, x) over k
+    for c in 0..3:
+      if c < 2:
+        f32 y = load X[k]
+        t <- add(t, y) over c
+      else:
+        f32 z = load Y[a, k]
+        t <- add(t, z) over c
+        f32 w = t * 0.5
+        W[a, k, c] = w
+  O[a] = s",
+];
+
+#[test]
+fn a_loop_starts_its_sums_or_goes_on_with_them() {
+    for kernel in STARTED_AND_CONTINUED {
+        checked(kernel);
+    }
+}

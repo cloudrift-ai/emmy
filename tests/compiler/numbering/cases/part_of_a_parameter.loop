@@ -19,5 +19,5 @@ for j in 0..4:
     yk = exp(mk)
     last[j, a] = yk
 # same
-yg(h, i, h / 6)
-yk(6 * (j / 2) + a + 12, 0, j / 2 + 2)
+yg(h / 6, h % 6, i)
+yk(j / 2 + 2, a, 0)

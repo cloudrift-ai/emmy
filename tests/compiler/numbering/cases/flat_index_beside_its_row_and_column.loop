@@ -23,6 +23,5 @@ for n in 0..3:
     r <- add(r, f) over m
   out2[n] = r
 # same
-s(8 * i + j, i)
-t(m, m / 8)
-constants: 0, 0
+s(i, j)
+t(m / 8, m % 8)

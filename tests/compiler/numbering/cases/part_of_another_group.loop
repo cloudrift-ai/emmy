@@ -15,5 +15,5 @@ for j in 0..4:
     mk = xk * wk
     yk = exp(mk)
     last[j, a] = yk
-# apart xfail: each place of an index is an argument of its own, so nothing ties the group to the head it is read with
+# apart
 yg yk

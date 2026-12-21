@@ -395,6 +395,8 @@ mod arguments;
 pub mod axes;
 pub mod calls;
 pub mod canonical;
+#[cfg(test)]
+mod cases;
 mod cells;
 pub mod congruent;
 mod copies;
@@ -402,6 +404,7 @@ pub mod definitions;
 pub mod demand;
 pub mod fold;
 mod in_place;
+mod mapping;
 pub mod nests;
 pub mod outline;
 pub mod place;

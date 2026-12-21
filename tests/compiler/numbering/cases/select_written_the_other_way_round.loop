@@ -24,6 +24,6 @@ for a0 in 0..4:
     v6 = sigmoid(acc0)
     v7 = v5 * v6
     out[a0, a1] = v7
-# same xfail: a folded copy: its test is another comparison and its branches stand the other way round
-acc1(a1 + 1, a0 + 8)
-acc0(a0 + a1, a1 + 2)
+# same
+acc1(a0 + 8, a1 + 2)
+acc0(a1 + 2, a0 + a1 + 1)

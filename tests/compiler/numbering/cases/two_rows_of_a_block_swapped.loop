@@ -21,6 +21,5 @@ for b in 0..4:
       v = e - sb
       out[b, c, i, j] = v
 # same
-sa(8 * b + i, c + 4, 8 * b + j, c)
-sb(8 * b + i, c, 8 * b + j, c + 4)
-constants: 0, 0
+sa(c, 8 * b, i, j)
+sb(c, 8 * b, j, i)
