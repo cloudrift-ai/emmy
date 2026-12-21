@@ -370,8 +370,9 @@ fn admit<'a>(
 
 /// One batched turn over the running requests at `indices`, in arrival order: batched steps of
 /// at most the widest batched program's requests, a group of one, or every group of a generator
-/// with no batched programs, taking its own step. Returns each request's tokens. The text
-/// decoder owns each request's EOS, so a batched step stops none.
+/// with no batched programs, taking its own step. With a drafter the batched steps are verify
+/// steps. Returns each request's tokens. The text decoder owns each request's EOS, so a batched
+/// step stops none.
 fn together(
     generator: &mut Generator,
     running: &mut [Running],
@@ -393,12 +394,7 @@ fn together(
             .map(|(_, r)| &mut r.request)
             .collect();
         let tokens = generator.batch(&mut requests, true, true)?;
-        stepped.extend(
-            group
-                .iter()
-                .zip(tokens)
-                .map(|(&index, token)| (index, token.into_iter().collect())),
-        );
+        stepped.extend(group.iter().copied().zip(tokens));
     }
     Ok(stepped)
 }

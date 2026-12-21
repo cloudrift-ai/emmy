@@ -280,9 +280,31 @@ also takes the step's count of requests and gives every padded row the first row
 adds no copies. Its routed experts either page through decode's slots, reading the misses past them in place
 over the link, or stage as a grouped chunk does, at the widths the export names (`staged_widths`), which the card's
 measurements choose. A batched row embeds a text token, the prompt's while it lasts or the request's last selection:
-in a pack with images it takes its M-RoPE position alone, and an image request's prompt runs to its end alone. A
-generator that drafts loads no batched step: a step of drafting requests is a verify step, which batches later. The
+in a pack with images it takes its M-RoPE position alone, and an image request's prompt runs to its end alone. The
 worker's `generation_batch` runs one step of the requests it names.
+
+**Batched verify steps.** In a pack with a drafter each batch width is a batched verify step instead (`verify<width>`):
+`B (K + 1)` rows, each request's `K + 1` rows after the one before's, each request from its own position (`position` is
+one word a request) over its own region and blocks. The trunk's attention halves run at the narrowest width the pack
+holds that takes the rows, as a batched step's do (the 27B's 64 rows for 24 and 48; Qwen3.6's 64). The export leaves
+out, with a warning, a width whose rows no trunk width holds: at two drafts the default 16-row trunk holds none, and
+such a pack takes each request's verify step on its own. Its own programs are native twins named after their rows and
+`-verify` (`attend24-verify-native`): each Gated DeltaNet layer over the batch, through the plugin's program that keeps
+the state after each row with the requests as its batch, each row's state written into a block of its request's, the
+requests' first rows first; rotary, which stores each request's rows into its page at its positions and hands the query
+out per request and key-value head; attention, which folds each request's rows with their groups over its own page as a
+verify step does, its keys clamped to the request's last row, and an unfold per request; the final norm, head and greedy
+selection at every row; accept and pick per request; and the drafter: its first step over every row, its later steps one
+row a request in a batched step's form. It also takes the token after each row (`next_tokens`), which the drafter's
+first step embeds: a prompt token for a request whose row is still in its prompt, else -1, which the row's own pick
+takes. A routed layer's router takes the step's requests (`count`) and gives every row of a padded request the first
+row's experts; its experts stage at the widths in `staged_widths`, as a batched step's do. A request at temperature zero
+from its prompt's last token on drafts as in a verify step; any other request, one that samples or one whose row is
+still in its prompt, fills its first row and pads the rest, which write its cache past its position, as rejected rows
+do, and their states into the reserved block. It advances one position as a decode step does, keeps two blocks, and its
+region also holds a verify step's reach. The reserved region holds that reach too. One mixed step reads the weights
+once. A request whose reach no longer fits its region takes its own step, a decode step. A pack with a drafter loaded
+with it off (`--no-draft`) has no batched step.
 
 Each program has its own graph capture, recorded without executing a warmup. Replaying the graph advances the model
 exactly once,
@@ -391,22 +413,23 @@ the image's row, as the plugin's drafter does.
 
 ## Sampling contract
 
-Generation artifact version 17 ends the decode step and every prefill chunk at the FP32 logits and the greedy token, a
+Generation artifact version 19 ends the decode step and every prefill chunk at the FP32 logits and the greedy token, a
 chunk's of its last row, adds the prefill width, with a separate prefill program when that width exceeds one, names the
 cache buffers and the buffers a step carries with the ones their next values go to, which the request memory holds,
 reads the pages of every buffer the pager holds from the pack, reads the cache to the `cache_tokens` window through each
 range of windows' attention, for a pack with images names its tower (`vision`: its widths, the image token and the
-geometry the host writes the tower's inputs at, and its pools), and names the tokens a verify program drafts (`drafts`,
-zero without one). Every program's inputs are the position and the tokens it embeds, with a drafter the decode and
-prefill programs' also the token after each, and with images each row's M-RoPE position and image row (a verify step's
-only its rows' positions); the decode program's outputs are the logits and the lowest token ID among their maxima, which
-a compiled reduction selects on the device, a prefill program's its last row's, and the verify program's the logits and
-picks of its rows, the accepted count and each draft (`draft1` ...). At temperature zero the runtime downloads that
-token alone; at positive temperature it downloads the logits — one vocabulary-sized FP32 transfer per generated token,
-none for a chunk that generates none — and samples on the host. The head keeps its scores in FP32, so 16-bit rounding
-cannot create a false maximum tie. Older generation artifacts must be exported again; the underlying execution plan adds
-only the range an attention launch runs in (`size_range`). Temperature must be finite and nonnegative, and top-p must
-lie in `(0, 1]`. Nonfinite logits fail the request. Top-k is unsupported.
+geometry the host writes the tower's inputs at, and its pools), names the tokens a verify program drafts (`drafts`, zero
+without one), and names the batched steps' widths (`batch_sizes`), batched verify steps where it drafts. Every program's
+inputs are the position and the tokens it embeds, with a drafter the decode and prefill programs' also the token after
+each, and with images each row's M-RoPE position and image row (a verify step's only its rows' positions); the decode
+program's outputs are the logits and the lowest token ID among their maxima, which a compiled reduction selects on the
+device, a prefill program's its last row's, and the verify program's the logits and picks of its rows, the accepted
+count and each draft (`draft1` ...). At temperature zero the runtime downloads that token alone; at positive temperature
+it downloads the logits — one vocabulary-sized FP32 transfer per generated token, none for a chunk that generates none —
+and samples on the host. The head keeps its scores in FP32, so 16-bit rounding cannot create a false maximum tie. Older
+generation artifacts must be exported again; the underlying execution plan adds only the range an attention launch runs
+in (`size_range`). Temperature must be finite and nonnegative, and top-p must lie in `(0, 1]`. Nonfinite logits fail the
+request. Top-k is unsupported.
 
 Greedy selection is a traced module the compiler lowers with the reductions it has: the peak of the logits, then the
 largest negated token ID among the tokens at the peak, so ties resolve to the lowest ID. A nonfinite logit leaves no
@@ -485,8 +508,8 @@ stale schedule coverage, not a full-checkpoint qualification of the merged path.
 
 The serving foundation is implemented: standalone execution, cached generation, request reset, CUDA graph replay,
 and the [native HTTP adapter](../../../crates/emmy-server/ARCHITECTURE.md), on one GPU. Per-request regions, their
-reclamation and continuous batching of undrafted requests are built ("Concurrent requests: the design" below); batched
-verify steps, shared chunk and verify steps, and prefix reuse are not. The
+reclamation, continuous batching and batched verify steps are built ("Concurrent requests: the design" below); shared
+chunk and verify steps and prefix reuse are not. The
 [manual-schedule comparison](../../../experiments/Qwen3-0.6B/native_manual_schedules/RESULTS.md),
 [greedy comparison](../../../experiments/Qwen3-0.6B/native_greedy/RESULTS.md), and
 [prefill comparison](../../../experiments/Qwen3-0.6B/native_prefill/RESULTS.md) retain their revision-specific evidence.
@@ -585,9 +608,9 @@ device slots hold, so its expert kernels read their pages over the link.
 
 ## Concurrent requests: the design
 
-The owner approved this design on 2026-12-15. The request memory, its regions, their zeroing, the state blocks and the
-batched decode steps are built ("Execution and state"), and so is the scheduler (below); batched verify steps and shared
-chunk and verify steps are not. This section is the
+The owner approved this design on 2026-12-15. The request memory, its regions, their zeroing, the state blocks, the
+batched decode and verify steps are built ("Execution and state"), and so is the scheduler (below); shared chunk and
+verify steps are not. This section is the
 design the batching work follows, written first so the programs, the pack and the goldens move once. Every
 single-request program keeps its kernels and its rows. What changes under them is where a request's cache and state
 live.
@@ -735,9 +758,9 @@ prefill chunk where one fits, or any step of a prompt that carries an image: suc
 the batched programs embed text tokens only, and the runtime frees the tower's rows at the prompt's end, not at
 retirement, so the next image is admitted then. Three cases the design left open are settled as follows. A batched turn
 over more running requests than the widest batched program holds runs one batched step a group of that width, in
-arrival order. A generator that drafts loads no batched program (milestone 24), so its running requests take their own
-verify steps one after another; a group of one is that request's own step, today's decode or verify step. A batched
-step samples its positive-temperature rows on one host core, row after row (milestone 23). At `--max-num-seqs 1` the
+arrival order; a group of one is that request's own step, today's decode or verify step. A generator that drafts batches
+verify steps (milestone 24, "Batched verify steps" above), drafting and sampling requests in one step. A batched step
+samples its positive-temperature rows on one host core, row after row (milestone 23). At `--max-num-seqs 1` the
 server makes the calls it made before, and the request memory is one region of the whole context.
 
 **Selection, sampling and the drafter.** Greedy selection runs on the device at `B` rows and the host reads `B` tokens.
@@ -831,8 +854,9 @@ requires `--runner generate`, rejects `--stock`, and rejects unsupported engine 
 unchanged without `--native`. Dry-run prints preparation settings and the native command without downloading,
 compiling, or starting a process.
 
-`--max-num-seqs`, `--gpu-memory-utilization` and `--kv-cache-memory-bytes` pass to the server ("The scheduler",
-above). Above one request the prepared pack holds the batched steps at 8 and 16, unless it drafts. `--bench` uses the existing vLLM benchmark client, its concurrency `--max-num-seqs` by default; a higher one
-measures overload and receives busy responses. The client is an optional dependency; normal native serving does not
-import vLLM. Install the matching binaries from `make native-dist` before launching. See the
-[HTTP adapter contract](../../../crates/emmy-server/ARCHITECTURE.md) for API fields, cancellation, readiness, and tests.
+`--max-num-seqs`, `--gpu-memory-utilization` and `--kv-cache-memory-bytes` pass to the server ("The scheduler", above).
+Above one request the prepared pack holds the batched steps at 8 and 16, verify steps when it drafts. `--bench` uses the
+existing vLLM benchmark client, its concurrency `--max-num-seqs` by default; a higher one measures overload and receives
+busy responses. The client is an optional dependency; normal native serving does not import vLLM. Install the matching
+binaries from `make native-dist` before launching. See the [HTTP adapter
+contract](../../../crates/emmy-server/ARCHITECTURE.md) for API fields, cancellation, readiness, and tests.
