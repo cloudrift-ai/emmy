@@ -115,15 +115,9 @@ fn start_key(stmt: &Statement, scope: Option<(usize, usize)>) -> Key {
         Statement::Accum(a) => (Key::str(a.op.name()), a.dtype),
         _ => (Key::None, None),
     };
-    // Two folds are one only over the same loops: the outermost seeds each.
-    let axes = match stmt {
-        Statement::Accum(a) => Key::tuple(a.axes.iter().map(|axis| Key::str(axis.as_str()))),
-        _ => Key::None,
-    };
     Key::tuple([
         Key::str(stmt.ty().name()),
         op,
-        axes,
         Key::option(dtype.as_ref().map(|d| d.text())),
         match scope {
             Some((block, position)) => {

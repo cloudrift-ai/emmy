@@ -742,6 +742,21 @@ for i in 0..4:
         }
     }
 
+    /// A fold that repeats its update in a loop that seeds nothing and one that updates once are two folds of one value,
+    /// and a loop that goes on with a fold is not one with a loop that starts another.
+    #[test]
+    fn folds_of_one_value_over_other_loops_are_two() {
+        let repeated = "for a in 0..2:\n  f32 x = load X[a]\n  for b in 0..3 seed=false:\n    t <- add(t, x) over a, b\n  \
+                        u <- add(u, x) over a\nO[0] = t\nO[1] = u";
+        let normal = final_form(repeated);
+        assert_eq!(normal.matches(" <- ").count(), 2, "{normal}");
+        let started = "for k in 0..3:\n  f32 y = load Y[k]\n  f32 x = load X[k]\n  for b in 0..2 seed=false:\n    \
+                       s <- add(s, y) over k, b\n  for c in 0..2:\n    t <- add(t, x) over c\n  O[k] = t\nP[0] = s";
+        let normal = final_form(started);
+        assert_eq!(normal.matches("for ").count(), 3, "{normal}");
+        assert_eq!(normal.matches("seed=false").count(), 1, "{normal}");
+    }
+
     /// The high terms of a test share a factor that is neither coefficient: `4 * a + 6 * b + c < 8` is `2 * a + 3 * b <
     /// 4` for `c` in `0..2`, the form of the test with no low term.
     #[test]
