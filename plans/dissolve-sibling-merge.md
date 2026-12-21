@@ -205,6 +205,23 @@ State of the coordinate rule, after it was cut in two:
   the join half waits behind it. (A change to how the subroutine rule compares values was tried and dropped: it left
   the same 16 not final.)
 
+## The one path's weight and what its forms cost on a card
+
+Measured on #1625 by its session, 2026-12-21. Open until the numbers with #1645 in are back.
+
+- With the cut of a loop to meet a sibling's loops, the 16 forms the coordinate rule's join half left not final are all
+  final. That cut is what makes step 3 of the order of landing possible.
+- The same cut about doubles lowering time on large programs, and up to four times on one. The time is not in the
+  join: it is the subroutine rule forming a recurrence's kernel once per candidate site, and a cut recurrence has about
+  twenty times the sites (284 kernels formed on one program on main, 5,560 with the cut). That breaks the condition on
+  weight until the subroutine rule stops paying per site: #1645 removes repeated work there and
+  `subroutines-by-comparison.md` replaces the matcher.
+- Three stored kernels take the one-loop form of a fold beside a store. On a card that kernel, tuned, takes 5.34 us
+  against 1.39 us on main, and its untuned pick is a serial reduce at 316 us against 2.2 us, until the Tile side offers
+  such a loop the whole reduce catalog.
+- A kernel whose form changes can keep its exact identity while its schedule space changes. A golden's row would then
+  join the new kernel with a schedule the new form may not offer, so the restamp has to realize every such row.
+
 ## Other work in the same code
 
 `plans/subroutines-by-comparison.md` (the user's, first PR #1654) replaces the subroutine rule's own matcher: the rule
