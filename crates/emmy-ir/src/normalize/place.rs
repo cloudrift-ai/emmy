@@ -521,12 +521,16 @@ impl Placer<'_> {
         let mut hoisted = Vec::new();
         let mut taken: HashSet<usize> = HashSet::new();
         let mut remaining = Vec::new();
+        let mut bound: HashSet<Name> = HashSet::new();
         for (stmt, key) in children[0].0.clone() {
-            let index = key.as_ref().and_then(|k| in_else.get(k).copied());
+            let reads = Placer::reads(&stmt);
+            // What reads a name the branch goes on binding, a sum it starts, stays with it.
+            let stays = reads.iter().any(|name| bound.contains(name));
+            let index = (key.as_ref().filter(|_| !stays)).and_then(|k| in_else.get(k).copied());
             if let (Some(key), Some(index)) = (&key, index)
                 && !taken.contains(&index)
             {
-                let where_ = self.target(depth, &stmt, &Placer::reads(&stmt), &key.2);
+                let where_ = self.target(depth, &stmt, &reads, &key.2);
                 if where_ <= depth {
                     taken.insert(index);
                     for (other, own) in else_kept[index].0.defines().iter().zip(stmt.defines()) {
@@ -539,6 +543,7 @@ impl Placer<'_> {
                     continue;
                 }
             }
+            bound.extend(stmt.defines());
             remaining.push((stmt, key));
         }
         children[0].0 = remaining;

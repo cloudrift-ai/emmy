@@ -889,6 +889,12 @@ Each goes to the PR of the four rules the user kept (under "Found after PR 9b"),
   tie yet.
 - **Found by #1609, on main too:** a loop that reads one way through a call reads both ways once the call is written
   out, so it is placed in one round and turned in the next (seed 21002444).
+- **Found by #1652's sweeps, on main too, fixed in a PR of its own:** two reads of a running sum were taken for one value
+  where a loop inside a loop adds to the sum, in the two branches of a condition, at two loops' steps, and for two
+  sums that one loop adds the same to. The value numbering (#1581) now numbers a read by the loops that carry the sum,
+  by what the sum held where the loop was entered, and by the branch. A loop that updates two sums stood in the run of
+  commuting updates of one of them, whichever a hash map gave first, so a body's number could differ from one call to
+  the next; it stands in both.
 - **Found by #1652's sweeps, on main too, fixed in a PR of its own:** `i / 2 < k && k == i` became `i == 1 && 1.5 == k`
   in the kernel body (seed 50017242). A test of two integers now floors the quotient a number leaves in it. No stored
   program, corpus kernel or normal form of a generator kernel changes.
