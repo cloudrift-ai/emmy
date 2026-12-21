@@ -137,6 +137,7 @@ _BINARY_OP: dict[str, str] = {
 
 _INTEGER_BINARY_OP: dict[str, str] = {
     "floor_divide": "//",
+    "trunc_divide": "//",
     "remainder": "%",
     "mod": "%",
     "left_shift": "<<",

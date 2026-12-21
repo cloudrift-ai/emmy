@@ -53,6 +53,7 @@ _NAME_TO_FN: dict[str, object] = {
     "divide_rn_f32": np.divide,  # f32 reference division; CUDA keeps round-to-nearest under fast math
     "rsqrt": lambda x: 1.0 / np.sqrt(x),
     "relu": lambda x: np.maximum(0.0, x),
+    "trunc_divide": lambda x, y: (x - np.fmod(x, y)) // y,  # exact over integers of any size
     "sigmoid": lambda x: 1.0 / (1.0 + np.exp(-x)),
     "silu": lambda x: x / (1.0 + np.exp(-x)),
     "softplus": lambda x: np.logaddexp(0.0, x),

@@ -462,7 +462,8 @@ fn int_remainder(e: &Expression) -> Option<(&Expression, i64)> {
     (op == Operation::Remainder).then_some((x, c))
 }
 
-fn non_negative(e: &Expression, ctx: &SimplifyCtx) -> bool {
+/// Whether the ranges prove that no value of `e` is negative, and so that it is an integer.
+pub(super) fn non_negative(e: &Expression, ctx: &SimplifyCtx) -> bool {
     e.range(ctx).is_some_and(|range| range.lo >= 0)
 }
 

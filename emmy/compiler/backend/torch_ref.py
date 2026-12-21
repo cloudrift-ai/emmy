@@ -164,6 +164,7 @@ def _build_elementwise_table(validate: bool = True) -> dict[str, Callable]:
         "divide_rn_f32": lambda a: a[0].float() / a[1].float(),
         "true_divide": lambda a: a[0] / a[1],
         "floor_divide": lambda a: torch.floor_divide(a[0], a[1]),
+        "trunc_divide": lambda a: torch.div(a[0], a[1], rounding_mode="trunc"),
         "remainder": lambda a: torch.remainder(a[0], a[1]),
         "left_shift": lambda a: torch.bitwise_left_shift(a[0], a[1]),
         "right_shift": lambda a: torch.bitwise_right_shift(a[0], a[1]),

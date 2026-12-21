@@ -391,6 +391,7 @@ impl Lowerer {
             (O::LeftShift | O::RightShift, [x, y]) => self.shift(expression, op, x, y, ctx),
             (O::Divide | O::FloorDivide, [x, y]) => self.quotient(x, y, false, ctx),
             (O::Remainder | O::Mod, [x, y]) => self.quotient(x, y, true, ctx),
+            (O::TruncDivide, [x, y]) => self.truncated(op, x, y, ctx),
             (O::Minimum | O::Maximum, [x, y]) => {
                 let (a, b) = (self.int(x, ctx)?, self.int(y, ctx)?);
                 if let Some(folded) = self.folded(op, &a, &b)? {
@@ -454,6 +455,7 @@ impl Lowerer {
         let value = match op {
             Operation::Minimum => a.min(b),
             Operation::Maximum => a.max(b),
+            Operation::TruncDivide if b != 0 => a.wrapping_div(b),
             op => apply_binop(op, Num::Int(a), Num::Int(b))?.as_int()?,
         };
         Ok(Some(Val::int(value)))
@@ -705,6 +707,29 @@ impl Lowerer {
         Ok(self.int_value(Opcode::Add, at, ty, vec![base.op, correction.op], kept))
     }
 
+    /// A quotient rounded toward zero, or the remainder it leaves: what the divide instruction gives, and the floor
+    /// form where neither side is negative.
+    fn truncated(
+        &mut self,
+        op: Operation,
+        x: &Expression,
+        y: &Expression,
+        ctx: &SimplifyCtx,
+    ) -> Result<Val> {
+        let remainder = op != Operation::TruncDivide;
+        if self.non_negative(x, ctx) && self.non_negative(y, ctx) {
+            return self.quotient(x, y, remainder, ctx);
+        }
+        let (a, b) = (self.int(x, ctx)?, self.int(y, ctx)?);
+        if let Some(folded) = self.folded(op, &a, &b)? {
+            return Ok(folded);
+        }
+        let ty = self.common(&a, x.range(ctx), &b, y.range(ctx));
+        let operands = vec![self.as_int(&a, ty), self.as_int(&b, ty)];
+        let opcode = if remainder { Opcode::Rem } else { Opcode::Div };
+        Ok(self.int_value(opcode, ty.arith(), ty, operands, 1))
+    }
+
     /// Whether no value of `expression` is negative: its range says so, or it is a built-in, a symbolic size or a
     /// literal from zero up, or it is made of such values by sums, products, quotients, remainders by them,
     /// minima, maxima, selections, masks, shifts and casts. A sum or a product of them that wrapped past its
@@ -735,7 +760,13 @@ impl Lowerer {
             }
             _ => match expression.operation() {
                 Some((
-                    O::Add | O::Multiply | O::Divide | O::FloorDivide | O::Minimum | O::BitwiseOr,
+                    O::Add
+                    | O::Multiply
+                    | O::Divide
+                    | O::FloorDivide
+                    | O::TruncDivide
+                    | O::Minimum
+                    | O::BitwiseOr,
                     args,
                 )) => each(args),
                 Some((O::Maximum | O::BitwiseAnd, args)) => {

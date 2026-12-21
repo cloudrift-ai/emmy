@@ -356,6 +356,43 @@ Grid(axes=(i in 0..4096), decode=(block_idx.x * 256 + thread_idx.x), block_threa
     );
 }
 
+/// A quotient rounded toward zero is the divide instruction alone, by a power of two as by any divisor, since a shift
+/// rounds down. Where neither side is negative it is the floor quotient, and takes its forms.
+#[test]
+fn a_quotient_rounded_toward_zero_is_the_divide_instruction_alone() {
+    let got = under_grid(
+        "
+        i64 x = load b[i]
+        i64 q = trunc_divide(x, 2)
+        i64 r = trunc_divide(x, q)
+        i32 h = trunc_divide(i, 2)
+        i64 s = q + r + h
+        i64 o[i] = s
+        ",
+        &[
+            ("b", Input, Some(DType::I64)),
+            ("o", Output, Some(DType::I64)),
+        ],
+        EXACT,
+    );
+    let divisions: Vec<&String> = got
+        .iter()
+        .filter(|line| {
+            ["div", "rem", "shr", "setp"]
+                .iter()
+                .any(|op| line.starts_with(op))
+        })
+        .collect();
+    assert_eq!(
+        divisions,
+        [
+            "div.s64 %rd5, %rd4, 2",
+            "div.s64 %rd6, %rd4, %rd5",
+            "shr.s32 %r4, %r3, 1",
+        ]
+    );
+}
+
 /// A grid decode over a symbolic size in 64 bits: the built-ins, the size, their sums, products and casts are never
 /// negative, so a quotient is the unsigned instruction with no floor correction, behind cicc's branch to the 32-bit
 /// one where both operands fit; a remainder of two 32-bit values widened is the 32-bit instruction; and a remainder

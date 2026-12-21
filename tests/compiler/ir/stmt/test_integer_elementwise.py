@@ -62,6 +62,7 @@ _SYMBOL = {
     ("op", "symbol"),
     [
         ("floor_divide", "/"),
+        ("trunc_divide", "/"),
         ("remainder", "%"),
         ("left_shift", "<<"),
         ("right_shift", ">>"),
@@ -315,3 +316,34 @@ def test_an_operation_over_whole_numbers_gives_what_torch_gives(fn):
     got, dtype = _traced_run(fn, x, y, f)
     assert dtype == {torch.int64: "i64", torch.float32: "f32", torch.bool: "bool"}[want.dtype]
     assert want.reshape(-1).tolist() == [np.asarray(g).item() for g in got]
+
+
+_WIDE_X = [7, -7, 7, -7, 0, _PAST_F32, -(3 * 2**31 + 5), 2**40 + 3]
+_WIDE_Y = [2, 2, -2, -2, -3, 3, 7, -5]
+
+
+@pytest.mark.parametrize(
+    "fn",
+    [
+        pytest.param(lambda x, y, f: torch_div(x, y, "floor"), id="floor of x / y"),
+        pytest.param(lambda x, y, f: torch_div(x, y, "trunc"), id="trunc of x / y"),
+        pytest.param(lambda x, y, f: torch_div(x, 2, "trunc"), id="trunc of x / 2"),
+        pytest.param(lambda x, y, f: torch_div(x.abs(), 3, "trunc"), id="trunc of abs(x) / 3"),
+    ],
+)
+def test_a_quotient_of_integers_rounds_as_torch_rounds_it(fn):
+    """A quotient of integers rounds down or toward zero as it was traced: at operands of either sign, at zero, and at
+    values past 2**31 and past what an f32 holds."""
+    import torch
+
+    x, y = torch.tensor(_WIDE_X), torch.tensor(_WIDE_Y)
+    want = fn(x, y, None)
+    got, dtype = _traced_run(fn, x, y, torch.zeros(len(_WIDE_X)))
+    assert dtype == "i64"
+    assert want.tolist() == [int(g) for g in got]
+
+
+def torch_div(x, y, mode):
+    import torch
+
+    return torch.div(x, y, rounding_mode=mode)

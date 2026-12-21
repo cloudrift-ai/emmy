@@ -146,6 +146,7 @@ operations! {
     DivideFast = "divide_fast" { cluster: Some(E::Divide), eval: Eval::Binary(|a, b| a / b) },
     TrueDivide = "true_divide" { cluster: Some(E::Divide), eval: Eval::Binary(|a, b| a / b) },
     FloorDivide = "floor_divide" { cluster: Some(E::Divide), integer: true, eval: Eval::Binary(|a, b| (a / b).floor()), infix: Some(("//", 6)) },
+    TruncDivide = "trunc_divide" { cluster: Some(E::Divide), integer: true, eval: Eval::Binary(|a, b| (a / b).trunc()) },
     Remainder = "remainder" { cluster: Some(E::Divide), integer: true, eval: Eval::Binary(|a, b| a - (a / b).floor() * b), infix: Some(("%", 6)) },
     Mod = "mod" { cluster: Some(E::Divide), integer: true, eval: Eval::Binary(|a, b| a - (a / b).floor() * b) },
     Reciprocal = "reciprocal" { cluster: Some(E::Divide), eval: Eval::Unary(|x| 1.0 / x), definition: Some("1.0 / x") },
@@ -273,6 +274,15 @@ impl Operation {
 
     pub fn is_division(self) -> bool {
         matches!(self, Operation::Divide | Operation::FloorDivide)
+    }
+
+    /// The floor operation that an operation rounding its quotient toward zero is where neither operand is negative.
+    /// It is no floor quotient otherwise, so no rule of one reads it ([`Operation::is_division`]).
+    pub fn floored(self) -> Option<Operation> {
+        match self {
+            Operation::TruncDivide => Some(Operation::FloorDivide),
+            _ => None,
+        }
     }
 
     /// The row of the table: every property in one place.
@@ -441,6 +451,7 @@ mod tests {
                 "divide_fast",
                 "true_divide",
                 "floor_divide",
+                "trunc_divide",
                 "remainder",
                 "mod",
                 "reciprocal",

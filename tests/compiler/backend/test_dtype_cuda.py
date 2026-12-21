@@ -442,6 +442,8 @@ _PAST_F32 = 2**24 + 1  # the least whole number an f32 does not hold
         "count",
         "true_divide",
         "floor_divide",
+        "trunc_divide",
+        "trunc_divide_by_two",
         "remainder",
     ],
 )
@@ -472,6 +474,8 @@ def test_an_operation_over_long_integers_gives_what_torch_gives(case):
         "count": lambda x, y: (x > y).sum(),
         "true_divide": lambda x, y: torch.div(x, y),
         "floor_divide": lambda x, y: torch.div(x, y, rounding_mode="floor"),
+        "trunc_divide": lambda x, y: torch.div(x, y, rounding_mode="trunc"),
+        "trunc_divide_by_two": lambda x, y: torch.div(x, 2, rounding_mode="trunc"),
         "remainder": lambda x, y: x % y,
     }
 

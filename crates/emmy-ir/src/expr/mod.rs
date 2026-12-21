@@ -1461,6 +1461,13 @@ impl Expression {
                 {
                     return Ok(operand.clone());
                 }
+                if let ElementwiseOp::Known(op) = name
+                    && let Some(floor) = op.floored()
+                    && let [x, y] = &new[..]
+                    && [x, y].iter().all(|e| simplify::non_negative(e, ctx))
+                {
+                    return Expression::binary(floor, x.clone(), y.clone()).simplify_as(ctx, class);
+                }
                 // A minimum or maximum that the ranges decide is the operand they pick: the ranges prove both integer.
                 if let ElementwiseOp::Known(op @ (Operation::Minimum | Operation::Maximum)) = name
                     && let [a, b] = &new[..]
@@ -1852,6 +1859,26 @@ mod tests {
     fn a_quotient_chain_does_not_assume_unknown_operands_are_integer_indices() {
         let nested = int("(value / 128) / 2");
         assert_eq!(nested.simplify(&SimplifyCtx::empty()).unwrap(), nested);
+    }
+
+    /// A quotient rounded toward zero is the floor quotient where the ranges prove neither side negative, and takes no
+    /// rule of one anywhere else.
+    #[test]
+    fn a_quotient_rounded_toward_zero_is_the_floor_one_of_values_from_zero_up() {
+        let ctx = SimplifyCtx::empty()
+            .extend("k", Interval::new(0, 255), None)
+            .extend("n", Interval::new(-8, 255), None);
+        let simple = |text: &str| int(text).simplify(&ctx).unwrap();
+        assert_eq!(simple("trunc_divide(k, 8)"), simple("k // 8"));
+        assert_eq!(simple("trunc_divide(8 * k, 8)"), int("k"));
+        for kept in [
+            "trunc_divide(n, 8)",
+            "trunc_divide(k, n)",
+            "trunc_divide(x, 1)",
+        ] {
+            assert_eq!(simple(kept), int(kept));
+        }
+        assert_eq!(simple("trunc_divide(-7, 2)"), int("-3"));
     }
 
     #[test]
