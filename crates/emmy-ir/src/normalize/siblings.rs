@@ -939,7 +939,9 @@ mod tests {
         .unwrap();
         assert_eq!(out.len(), 1, "one nest of loops");
         let all = out.iter_stmts();
-        let accums = all.iter().filter(|stmt| matches!(&***stmt, Statement::Accum(_)));
+        let accums = all
+            .iter()
+            .filter(|stmt| matches!(&***stmt, Statement::Accum(_)));
         assert_eq!(accums.count(), 2);
         let stream_reads = all
             .iter()
