@@ -130,8 +130,13 @@ one it names is not refused; and the map that cuts a loop to meet a sibling's lo
 
 Left in the lowering (#1630's session):
 
-- **A store beside a twisted carrier.** The Tile lift refuses a store in the loop of an online softmax: a twist
-  carries no observer. No decided form puts one there yet, and the count is not taken.
+- **What the two spellings of one identity still do not share.** The lift reads a plain store of a fold's loop as a loop
+  beside the fold (#1663), so where the store stands decides nothing. Three things the normal form settles still do.
+  Which folds share a loop: a store that shares one with the second of two folds keeps the first in a loop apart, where
+  main gives the two folds one loop (`scaled-row` of the lift's tests). The order of the loops around a store: the
+  store of `gdn-recurrence-state-kv` reads the state transposed in the fold's loop, and main swaps its two loops. And
+  the seams of the cut, which reads the kernel's loops and not the lifted term: a value the fold and the store both read
+  is a seam in main's form, where two loops repeat it, and none in the one-loop form.
 - **A running sum whose loop stores more than its state.** The lift could read it as a scan, and keeps it a recurrence,
   as main does. As a scan it is offered the serial reduce and the one-warp lanes alone, and loses the launch once a
   step, a block over the cells, and the reduce schedules of its step's products: 9 schedules for 124 where two FP8
@@ -165,7 +170,8 @@ sibling stores.
 | The tile's reading of a split coordinate | #1618 | in the main plan |
 | The Tile lift reads a store in a fold's loop that does not read the fold's value (case 7 needs it) | #1630, branch `feature/fold-loop-holds-stores` | a PR for main, ahead of the form change: the fold's observer is the stores of its loop, binding what the lift binds and the state; a scan is the observer that reads the state. No stored kernel and no corpus case moves |
 | The Tile lift reads a fold over several loops as one reduction over the product of their ranges (the coordinate rule needs it) | #1647, branch `feature/fold-over-several-loops` | a PR for main. The lift reads the digit loops back as their one flat coordinate, so the Tile IR and the schedules stay as they are. Tried on #1613's stack: all 181 kernels lift |
-| A fold beside a store is offered every reduce schedule, and its route kind follows | the same session, a third PR | after the two above. Until it lands, case 7's join offers a scan's schedules only (the serial reduce and the one-warp lanes), and no cut takes the loop apart again |
+| A fold beside a store is offered the same schedules in one loop as in two | #1663, branch `feature/fold-loop-reduce-catalog` | a PR for main, after the two above. The lift reads a store that reads no running state as a loop beside the fold, so a fold's observer is a scan's stores alone again, as before #1630. Case 7's one-loop form is offered main's 95 schedules, 9 before, and each builds main's kernel |
+| A running sum that stores more than its state is a scan | the same session, a fourth PR | after #1663. A scan is offered the launch once a step, and with it the reduce schedules of its step's products; then the condition that keeps such a sum a recurrence goes |
 | A smaller merge of sibling nests | #1614, #1616 | parked: the merge is to go, not to shrink |
 
 What the parked stack found stays useful: only the storing kernels of recurrences hold a store and a load of one buffer
@@ -217,8 +223,8 @@ Measured on #1625 by its session, 2026-12-21. Open until the numbers with #1645 
   weight until the subroutine rule stops paying per site: #1645 removes repeated work there and
   `subroutines-by-comparison.md` replaces the matcher.
 - Three stored kernels take the one-loop form of a fold beside a store. On a card that kernel, tuned, takes 5.34 us
-  against 1.39 us on main, and its untuned pick is a serial reduce at 316 us against 2.2 us, until the Tile side offers
-  such a loop the whole reduce catalog.
+  against 1.39 us on main, and its untuned pick is a serial reduce at 316 us against 2.2 us. With #1663 the one-loop
+  form is offered main's schedules, and each builds main's kernel.
 - A kernel whose form changes can keep its exact identity while its schedule space changes. A golden's row would then
   join the new kernel with a schedule the new form may not offer, so the restamp has to realize every such row.
 

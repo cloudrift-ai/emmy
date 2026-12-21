@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 from dataclasses import replace
+from textwrap import indent
 
 import numpy as np
 import pytest
@@ -550,6 +551,18 @@ for {outer} in 0..4:
     acc <- add(acc, new) over {folded}
   Y[{outer}] = acc
 """
+
+
+@pytest.mark.parametrize(
+    "store",
+    ["v = n * x\nW[i, k] = v", "W[i, n] = x", "if n < 8:\n  W[i, k] = x", "y = load T[n]\nW[i, k] = y"],
+    ids=["value", "index", "guard", "gather"],
+)
+def test_a_store_that_reads_the_state_stays_with_its_fold(store: str) -> None:
+    """The state is read by the stored value, by the cell, by the guard or by a load ahead of the store."""
+    loop = "for i in 0..4:\n  for k in 0..16:\n    i32 x = load S[i, k]\n    n <- add(n, x) over k\n"
+    body = parse_body(loop + indent(store, "    ") + "\n  Y[i] = n")
+    assert stores_beside_folds(body) == body
 
 
 def test_a_scan_under_a_fold_is_refused() -> None:
