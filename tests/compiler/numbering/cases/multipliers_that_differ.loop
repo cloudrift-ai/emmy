@@ -1,0 +1,13 @@
+# Two sums of one row, one over every second column and one over every third: two values. What multiplies the
+# coordinate a sum folds over stays in its number.
+# body
+for i in 0..8:
+  for k in 0..8:
+    a = load X[i, 2 * k]
+    s <- add(s, a) over k
+    b = load X[i, 3 * k]
+    t <- add(t, b) over k
+  v = s - t
+  out[i] = v
+# apart
+s t

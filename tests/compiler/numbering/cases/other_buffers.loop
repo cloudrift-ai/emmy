@@ -1,0 +1,12 @@
+# The sum of a row of `X` and the sum of a row of `Y`: two values, where the buffers are named.
+# body
+for i in 0..8:
+  for k in 0..16:
+    a = load X[i, k]
+    s <- add(s, a) over k
+    b = load Y[i, k]
+    t <- add(t, b) over k
+  v = s - t
+  out[i] = v
+# apart
+s t

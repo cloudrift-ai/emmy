@@ -1,0 +1,23 @@
+# A head is scaled by the norm of its group of six. One site reads the head and the group from it; the other reads the
+# parts of the head, and its group alone: one value. Each place of an index is an argument of its own, so the group is
+# a parameter beside the head, and the row `X` and `W` are read at is one, since each value passes one thing at both.
+# From the forms case of the same name, which holds the decision that a value at one place is a call of the value at
+# any place.
+# body
+for i in 0..3:
+  for h in 0..24:
+    xg = load X[h, i]
+    wg = load W[i, h / 6]
+    mg = xg * wg
+    yg = exp(mg)
+    out[i, h] = yg
+for j in 0..4:
+  for a in 0..6:
+    xk = load X[6 * (j / 2) + a + 12, 0]
+    wk = load W[0, j / 2 + 2]
+    mk = xk * wk
+    yk = exp(mk)
+    last[j, a] = yk
+# same
+yg(h, i, h / 6)
+yk(6 * (j / 2) + a + 12, 0, j / 2 + 2)

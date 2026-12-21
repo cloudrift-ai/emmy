@@ -23,7 +23,8 @@ pub fn simplify_body(body: &Body) -> Result<Body> {
 }
 
 /// The constant `name` that holds the literal `value` at `dtype`: a float where the type is one, and the whole part of a
-/// float where an integer holds it.
+/// float where an integer holds it. A whole number is the value it has at the type, so no reader folds what the type
+/// does not hold.
 pub(crate) fn literal_as(name: Name, value: &Expression, dtype: Option<DType>) -> Arc<Statement> {
     let literal = value.as_literal().expect("a constant is a literal");
     let number = literal.value.as_f64();
@@ -32,8 +33,12 @@ pub(crate) fn literal_as(name: Name, value: &Expression, dtype: Option<DType>) -
     let value = match dtype {
         Some(dtype) if dtype.is_float() && !float => Expression::float(number),
         Some(dtype) if dtype.is_integer() && float && dtype.holds(number.trunc()) => {
-            Expression::int(number as i64)
+            Expression::int(dtype.wrapped(number as i64))
         }
+        Some(dtype) if literal.dtype == LitType::Int => match literal.value.int() {
+            Some(whole) => Expression::int(dtype.wrapped(whole)),
+            None => value.clone(),
+        },
         _ => value.clone(),
     };
     let whole = value
@@ -60,6 +65,12 @@ pub(crate) fn simplify_stmt(stmt: &Arc<Statement>, ctx: &SimplifyCtx) -> Result<
         // where the type is.
         Statement::Assign(a) if a.value.as_literal().is_some() => {
             Ok(literal_as(a.name, &a.value, a.dtype))
+        }
+        Statement::Let(held)
+            if let (Some(dtype), Some(value)) = (held.dtype, held.value.int_literal())
+                && dtype.wrapped(value) != value =>
+        {
+            Ok(literal_as(held.name, &held.value, held.dtype))
         }
         Statement::Select(s) => {
             let mut kept = decided(s);

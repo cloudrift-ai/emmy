@@ -1405,10 +1405,18 @@ mod tests {
 
     #[test]
     fn the_division_operations_share_a_clustered_identity() {
-        let keys: HashSet<String> = ["divide", "true_divide", "floor_divide", "remainder", "mod"]
-            .iter()
-            .map(|op| clustered_key(&binary(op, ("x", "y"))))
-            .collect();
+        let keys: HashSet<String> = [
+            "divide",
+            "true_divide",
+            "floor_divide",
+            "trunc_divide",
+            "remainder",
+            "fmod",
+            "mod",
+        ]
+        .iter()
+        .map(|op| clustered_key(&binary(op, ("x", "y"))))
+        .collect();
         assert_eq!(keys.len(), 1);
     }
 

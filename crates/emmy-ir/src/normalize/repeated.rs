@@ -15,17 +15,17 @@
 //! ones its value reads.
 
 use std::collections::{HashMap, HashSet};
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 use super::in_place::InPlace;
-use super::outline::{Shape, Site, Sites, by_subroutine, outline_value, outline_values, shape};
+use super::outline::{Shape, Site, Sites, by_value, outline_value, outline_values, shape};
 use super::{canonical_subroutine, folded, inner_ctx, without_accum};
 use crate::axis::Axis;
 use crate::body::Body;
 use crate::dtype::DType;
 use crate::elementwise::Operation;
 use crate::expr::{Expression, Num, SimplifyCtx};
+use crate::numbering::{Chains, Key, Number, Parameters, numbered};
 use crate::statement::{Assign, Statement};
 use crate::{Name, Result};
 
@@ -395,8 +395,8 @@ fn repeating(
 
 /// The values of `body` that are repeated work, each group the values that are one subroutine, in an order that puts
 /// a group after the groups its values are computed from, and how every value is read ([`Reads`]). `states` is the
-/// reading `body` is the one body of. Values are one subroutine where they are read one way ([`Site::read`]), or one of
-/// them is another at a place of its own ([`Site::placed_at`]).
+/// reading `body` is the one body of. Values are one subroutine where they are one number with what stands at the places of
+/// their indices apart, and every one of them but one is a call of that one ([`by_value`]).
 fn heads(body: &Body, states: &InPlace) -> Result<(Vec<Vec<Name>>, Reads)> {
     let reading = Readers::of(body);
     // Every value that computes, with the coordinates around it.
@@ -442,29 +442,39 @@ fn heads(body: &Body, states: &InPlace) -> Result<(Vec<Vec<Name>>, Reads)> {
     }
     walk(body, &mut Vec::new(), &mut consider);
 
-    let sketches = sketches(&reading.stmts);
-    let mut alike: HashMap<u64, usize> = HashMap::new();
-    for (name, _) in &values {
-        *alike.entry(sketches[name]).or_default() += 1;
+    // Values of one number, with what stands at the places of their indices apart and every buffer a caller passes
+    // unnamed, are one computation, at other places or over other buffers.
+    let passed = |buffer: &Name| match states.is_state(*buffer) {
+        true => Key::Str(*buffer),
+        false => Key::None,
+    };
+    let numbering = numbered(body, &passed, Chains::Flat, Parameters::Arguments);
+    let number = |name: &Name| numbering.values.get(name).map(|(number, _)| number.clone());
+    let mut alike: HashMap<Number, usize> = HashMap::new();
+    for number in values.iter().filter_map(|(name, _)| number(name)) {
+        *alike.entry(number).or_default() += 1;
     }
-    // The groups, by the place of their first value. A value whose sketch no other has is one of its own.
+    // The groups, by the place of their first value. A value whose number no other has is one of its own.
     let mut groups: Vec<(Vec<Name>, Vec<Site>)> = Vec::new();
-    let mut several: Vec<(u64, Vec<Site>)> = Vec::new();
+    let mut several: Vec<(Number, Vec<Site>)> = Vec::new();
     let mut sites = Sites::of(body, &[]);
     for (name, _) in &values {
-        let sketch = sketches[name];
-        let site = match alike[&sketch] > 1 {
-            true => sites.at(*name)?,
-            false => None,
+        let number = number(name).filter(|number| alike[number] > 1);
+        let site = match &number {
+            Some(_) => sites.at(*name)?,
+            None => None,
         };
-        match (site, several.iter_mut().find(|(held, _)| *held == sketch)) {
-            (None, _) => groups.push((vec![*name], Vec::new())),
-            (Some(site), Some((_, held))) => held.push(site),
-            (Some(site), None) => several.push((sketch, vec![site])),
+        let (Some(site), Some(number)) = (site, number) else {
+            groups.push((vec![*name], Vec::new()));
+            continue;
+        };
+        match several.iter_mut().find(|(held, _)| *held == number) {
+            Some((_, held)) => held.push(site),
+            None => several.push((number, vec![site])),
         }
     }
     for (_, sites) in several {
-        let held = by_subroutine(sites)?.into_iter();
+        let held = by_value(sites)?.into_iter();
         groups.extend(held.map(|sites| (sites.iter().map(Site::name).collect(), sites)));
     }
     let places: HashMap<Name, usize> = values.iter().map(|(name, _)| *name).zip(0..).collect();
@@ -520,28 +530,6 @@ fn heads(body: &Body, states: &InPlace) -> Result<(Vec<Vec<Name>>, Reads)> {
     reads.name(&groups);
     groups.retain(|group| reads.named.contains(&group[0]));
     Ok((ordered(groups, &reading), reads))
-}
-
-/// Per value, what its statements are and what they read of other values, with no coordinate, no buffer and no literal
-/// in it: two values that are read one way have one sketch, and most others are told apart by it at no cost.
-fn sketches(stmts: &[Arc<Statement>]) -> HashMap<Name, u64> {
-    let mut out: HashMap<Name, u64> = HashMap::new();
-    for stmt in stmts.iter().filter(|stmt| stmt.nested().is_empty()) {
-        let defined = stmt.defines();
-        let mut read: Vec<u64> = stmt
-            .deps()
-            .iter()
-            .filter(|name| !defined.contains(name))
-            .filter_map(|name| out.get(name).copied())
-            .collect();
-        read.sort_unstable();
-        for (place, name) in defined.iter().enumerate() {
-            let mut hasher = DefaultHasher::new();
-            (stmt.ty().name(), place, &read).hash(&mut hasher);
-            out.insert(*name, hasher.finish());
-        }
-    }
-    out
 }
 
 /// How one value is read: whether a loop repeats it under a reader that moves with that loop, and the values its

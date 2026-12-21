@@ -1544,12 +1544,9 @@ def _handle_call_function(g: Graph, fx_node: Any, node_map: dict[str, NodeRef], 
             input_ids = input_ids[:1]
         canonical = _ATEN_TO_NUMPY.get(op_name, op_name)
         if op_name == "div":
-            # ``rounding_mode`` says which quotient: none is the true one, "floor" the floor. No operation truncates.
+            # ``rounding_mode`` says which quotient: none is the true one, "floor" its floor, "trunc" it rounded to zero.
             mode = fx_node.args[2] if len(fx_node.args) > 2 else (fx_node.kwargs or {}).get("rounding_mode")
-            if mode == "trunc":
-                raise NotImplementedError("aten.div with rounding_mode='trunc' has no operation")
-            if mode == "floor":
-                canonical = "floor_divide"
+            canonical = {"floor": "floor_divide", "trunc": "trunc_divide"}.get(mode, canonical)
         # Disambiguate gelu's tanh approximation from the default erf form
         # — the FX node carries ``kwargs={'approximate': 'tanh'}`` only in
         # that case, and the decomposition rule keys on op name.

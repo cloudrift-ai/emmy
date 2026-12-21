@@ -1,0 +1,28 @@
+# A product read at a flat index `8 * i + j` and its row `i`, beside the same product at a cell `m` and its row
+# `m / 8`: one value, each passing the whole index at each place. From the forms cases
+# `flat_index_one_site_writes_whole` and `flat_index_of_no_whole_rows`, which hold the decision that a value at one
+# place is a call of the value at any place; which cells a subroutine spans is the rule's, not the comparison's.
+# body
+for i in 0..4:
+  for j in 0..8:
+    for k in 0..8:
+      a = load A[8 * i + j, k]
+      b = load B[i, k]
+      p = a * b
+      s <- add(s, p) over k
+    out[i, j] = s
+for n in 0..3:
+  for m in 0..31:
+    for k in 0..8:
+      c = load A[m, k]
+      d = load B[m / 8, k]
+      q = c * d
+      t <- add(t, q) over k
+    e = load C[n, m]
+    f = t * e
+    r <- add(r, f) over m
+  out2[n] = r
+# same
+s(8 * i + j, i)
+t(m, m / 8)
+constants: 0, 0

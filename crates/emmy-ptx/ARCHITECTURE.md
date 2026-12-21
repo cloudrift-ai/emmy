@@ -62,12 +62,11 @@ Integers are the one exception to "every conversion is a cast": their width and 
 statements still reach it with no dtype, the cooperative combine's `maximum` and an index `let` the chunk bounds
 write; each computes at its operands' type. A literal takes its reader's type.
 
-A comparison defines a `bool`. A
-byte (`u8`) is a buffer's element type only; an 8-bit float and a byte of two e2m1 codes stand in the low byte of a
-32-bit register, and no arithmetic reads them. A fragment is a local buffer of registers: `RegFragment` declares it,
-the tensor-core statements read and define its registers in place, and a `Load` or a `Write` that names it reaches one
-register by a constant index. A name some statement updates in place (a shuffle's state, a staged copy's registers) is
-found before lowering starts and is a state from where it is defined.
+A comparison defines a `bool`. An 8-bit float and a byte of two e2m1 codes stand in the low byte of a 32-bit register,
+and no arithmetic reads them. A fragment is a local buffer of registers: `RegFragment` declares it, the tensor-core statements read and define its
+registers in place, and a `Load` or a `Write` that names it reaches one register by a constant index. A name some
+statement updates in place (a shuffle's state, a staged copy's registers) is found before lowering starts and is a state
+from where it is defined.
 
 ## The instruction list
 
@@ -116,16 +115,21 @@ assembles without complaint and can give a right answer at one optimization leve
   the kernel lowering (`118_unroll_by_size`); a loop no unroll pass took stays unmarked, and ptxas decides its copies.
 - **Integers.** An expression is computed at the narrowest of `i32`, `u32` and `i64` that holds its range. A sum, a
   product or a bitwise operation runs at the type its own range needs; a division, a shift right, a minimum or a
-  comparison at the first type that holds both operands unchanged. A loaded byte, an 8-bit float's or a pair of
-  codes' included, is known to be 0 to 255, and an index wrapped from below zero (`i < 0 ? i + n : i`) whose value is
-  never below zero is that value.
+  comparison at the first type that holds both operands unchanged. A byte and a 16-bit integer are held extended in a
+  32-bit register and computed there, and a value of one keeps its low bits where it is defined, so it wraps as torch
+  has it. A loaded byte, an 8-bit float's or a pair of codes' included, is known to be 0 to 255. A value has the range
+  of its expression only where its declared type holds every value of it, and otherwise the range of the type: the
+  negation of a coordinate, held in a `u32`, is any `u32`. A value that may wrap keeps the factors of its expression
+  that are powers of two alone. An index wrapped from below zero (`i < 0 ? i + n : i`) whose value is never below zero
+  is that value.
 - **Truth values.** A truth value is a predicate. Its not, and its and, or and xor with another, are predicate
   instructions; so are a product or a minimum of two (their and) and a sum or a maximum of two (their or), as torch
   computes them.
-- **Division.** Integer `/` and `%` floor. By a power of two they are a shift and a mask; by another constant under a
-  32-bit dividend, a multiply-high and a shift; else the divide instruction, unsigned where neither side can be
-  negative (a grid value, a size, and their sums and products are not), and a 64-bit one branches to the 32-bit
-  instruction when both operands fit, as cicc does.
+- **Division.** Integer `/` and `%` floor; `trunc_divide` and `fmod` round toward zero, as the divide and the remainder
+  instructions do, and are the floor ones where neither side can be negative. By a power of two they are a shift and a
+  mask; by another constant under a 32-bit dividend, a multiply-high and a shift; else the divide instruction, unsigned
+  where neither side can be negative (a grid value, a size, and their sums and products are not), and a 64-bit one
+  branches to the 32-bit instruction when both operands fit, as cicc does.
 - **Addresses.** A flat index is split into its terms and its constant. Each term is scaled to bytes, widened and added
   to the base in 64 bits; the constant is the address's offset. A term of a loop's axis reads a 64-bit copy of the
   counter stepped beside it; in a loop marked for ptxas to keep, a multiple of the counter stepped by the term's bytes.
@@ -182,8 +186,9 @@ Each flushes to zero when the kernel's decision says (`tanh.approx` has no such 
 
 - **The combine program.** `WarpShuffle` and `TreeHalve` carry a program of statements over their state names; it goes
   through the same statement rules.
-- **Shuffles.** A shuffle moves 32 bits, so a 64-bit integer state crosses as its two halves. A butterfly halves its
-  stride; a prefix doubles it and steps the state under a predicate guard, so the warp does not split.
+- **Shuffles.** A shuffle moves 32 bits, so a 64-bit integer state crosses as its two halves, and a narrower integer
+  as the register that holds it. A butterfly halves its stride; a prefix doubles it and steps the state under a
+  predicate guard, so the warp does not split.
 - **The tree reduction.** Where each thread has a slot of its own, a halving step is a condition over the low half and
   a barrier. Where the lanes of a warp share a slot, the block's first lanes take one slot each and fold them by a
   butterfly under the mask of exactly those lanes, so no slot is read by one lane and written by another. A state
