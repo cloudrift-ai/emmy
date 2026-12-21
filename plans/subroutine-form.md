@@ -1303,6 +1303,10 @@ main and through main with the prototype's diff; the kernels and the probes are 
 
 ## PR 14: everything put off
 
+**On hold.** The user said on 2026-12-21 to hold PR 14 until they give a green light. The other line of work
+(`plans/dissolve-sibling-merge.md`: the coordinate rule and the one fusion path) still changes forms and re-keys
+kernels, so a restamp, a record and a refit run before it lands would be run again after it.
+
 1. Move the versions still to move: the featurizer, the dataset, the plan format.
    The featurizer gains a feature for a state launched once a step (`serial`), which it cannot tell from direct today
    (from PR 11), and stops reading a bare `STAGE` as a lone state's storage once the rows are respelled.
@@ -1354,6 +1358,11 @@ Done when: every hardware golden restamps to no change, the reproduction gate pa
 of expected failures is empty.
 
 **Known for the run:**
+- A kernel can keep its identity and lose the schedules its rows name. The identity is of the computation, and the
+  schedules a site offers have depended on how the body is spelled: a sum beside a store over one loop and over two
+  loops is one identity, `k_cfe47a2af2de`, offered 9 schedule rows in the one form and 95 in the other. So after the
+  form change `emmy golden realize` runs over every kernel of every golden and candidate file, not only the re-keyed
+  ones. The third Tile PR of the other plan's lowering list makes the two spellings offer one schedule space.
 - With no evidence the prior keeps the chunk rule's state in the output's kernel: 244 µs against 43 µs cut out.
 - 47 stored programs traced before #1546 keep unused constants, and an MXFP4 or EXL3 program traced afresh lowers to
   other kernels (#1548). Trace them again.

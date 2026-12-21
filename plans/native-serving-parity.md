@@ -1045,6 +1045,53 @@ What the session changes for the milestones:
     schedule's on both models, and each request in the design's agreement with its solo run, drafting and sampling
     requests mixed. Needs 22.
 
+    **Built locally (PR #1603), with no RTX 5090: the batched verify step and sampling requests in it; the shared chunk
+    and verify step is not built.** A pack that drafts holds `verify<B>` at widths 8 and 16 (`B (K + 1)` rows, 24 and 48
+    at two drafts) in place of `batch<B>`, at the narrowest trunk width that holds them; `--no-draft` loads neither.
+    Rows are request-major: rotary positions and the attention fold per request over its own one-page cache, the Gated
+    DeltaNet layer over `B` requests of `K + 1` tokens writing its per-token states token-major into each request's
+    blocks after its current one, accept and pick per request, the drafter's first pass over every row (a row's next
+    token is its prompt token, or its own pick) and its later passes one row a request; Qwen3.6's router counts live
+    requests, padded ones taking row 0's experts, and the experts stage at the widths the export names (`staged_widths`;
+    which regime per width is the card's call, unchanged from 21). A request that samples, or whose next row is still a
+    prompt token, fills its first row; its other rows pad, their states written into the padding region's block, and it
+    keeps two blocks. Its region holds the verify reach too, since its padded rows write cache past its position. A
+    request whose reach no longer fits its region runs alone. One running request still takes its own verify step. The
+    drafting switch above a concurrency is not added: nothing measured asks for it. Generation format 19.
+
+    Checked on the RTX 4080 (tiny Qwen3.5 with a Gated DeltaNet layer, one-row prefill; tiny Qwen3.5-MoE, 4-row chunks,
+    experts paged at 8 and staged at 16; both with a two-draft head that drafts the target's own pick): eleven requests
+    of 1 to 19 prompt tokens, every fourth sampled at 0.8, from their first position in batched verify steps: every
+    token equals the target's own (solo with drafting off), captured steps replay uncaptured ones bit for bit, a
+    request's rows are the same bit for bit beside a drafting neighbour, a sampling one or two, and drafts are accepted
+    (up to three tokens a step). Log-probabilities part from solo by median 2.6e-4, p99 4.2e-4, max 4.9e-4 nats (Gated
+    DeltaNet) and 0, 1.8e-3, 1.3e-2 (MoE); no bound is set. A short verifying request beside a long one past the window
+    step reads only its own region. Through the server, at 8 requests with room for three regions and at 32, prompts
+    mixed and every fifth sampled, every request's tokens equal its solo run's and memory after a long mixed run equals
+    its baseline. The solo reference decodes with drafting off because the Gated DeltaNet surrogate's one-request verify
+    program has one kernel, picked by the prior with no evidence (the whole layer in one thread block), at 15 s a step
+    on the RTX 4080; the batched verify steps over the same layer take 18 ms. Main's drafted Gated DeltaNet test still
+    does not finish: its 4-row chunk program prices every cut seam for over 40 minutes. Main's drafted image case fails
+    at export (the tile lift: "Loop IR effects cannot be represented as output specifications", on the image pack's
+    prefill attention).
+
+    What the shared step needs, not built: a program a layer over one request's chunk rows and the running requests'
+    verify rows together, at each chunk width and batch width. On the 27B that is 256 + 24 or 256 + 48 rows a step,
+    trunk widths no plugin twin holds, so new trunk twins and their records; a Gated DeltaNet program that runs the
+    chunk's rows under the chunked rule and the verify rows under the per-token one, writing the chunk's last state and
+    every verify row's; attention with one request's chunk fold beside the others' verify folds; and the scheduler
+    taking it while a prompt waits, in place of alternating. Waits for the RTX 5090: records of the new programs at 8
+    and 16 (below), which expert regime each verify width takes on Qwen3.6, and the gate's throughput cells.
+
+    The new programs at `--target sm_120`, traced from both recipes' checkpoints with no card: every one lowers and
+    every kernel is offered schedules. The 27B adds 32 twins (28 besides the long-window attention, which shares their
+    kernels), 86 distinct kernels: at 24 and 48 rows the verify step's own (the Gated DeltaNet layer, 29 kernels a
+    width, rotary, attention, unfold, norm, greedy, accept, the drafter's next tokens and pick), at 8 and 16 the
+    drafter's later passes (prologue, rotary, attention, norm, greedy). Qwen3.6 adds 52 twins, 84 distinct kernels: the
+    same, its Gated DeltaNet layer 6 kernels a width, with router, experts (paged and staged), combine and head at every
+    width. Each lowered in at most 78 s here; the Gated DeltaNet twins are the slowest, so the record run is bounded by
+    them.
+
 25. **The concurrency bar met, and the batching rows promoted.** The bar's numbers were fixed with the owner from
     milestone 1's stock and plugin concurrency columns; this milestone closes the named gaps, promotes the batching
     programs' rows and refits — the second, smaller promotion: the stretch adds new programs, so nothing from 17
