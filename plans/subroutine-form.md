@@ -1082,14 +1082,15 @@ out).
   stored row.
 - `tests/serving/helpers.CUTS` pins a bare cut on four Gated DeltaNet runners, so the serving regen raises. Nothing in
   `make test` calls it. PR 14 item 6.
-- Each site's catalog was built twice in a compile, once by the walk and once by the schedule fork. Done in the PR on
-  `feature/one-catalog-per-site`: the walk names the buffers of the kernel's own by the node the fork names them by, and
-  the fork narrows the walk's problem.
+- Each site's catalog was built twice in a compile, once by the walk and once by the schedule fork. Done in
+  #1650: the walk names the buffers of the kernel's own by the node the fork names them by, and the fork narrows the
+  walk's problem. No offer moved. It is a simpler design, not a faster one: the slow programs compile in the same
+  time to within half a percent, so the 1 to 3% written here before was too high.
 - A row whose keys name two storages for the states of one kernel is not realized. PR 13 item 2.
 - The wider reach of `keep`, a value a piece could compute ahead that is kept instead, is open. No code and no PR yet.
 - The prior can no longer pick a decision over several seams with no evidence, except the full projection. A measured
   one is picked from the tune DB. PR 14 item 3 records the ones the old ballot offered.
-- No test held "a corpus case has no row of a kernel its compile never forms". Done in the same PR. On PR 11's merge
+- No test held "a corpus case has no row of a kernel its compile never forms". Done in #1650. On PR 11's merge
   commit the new check fails for `reduce/sinkhorn-two-chains-sm70` and for no other case.
 
 ## PR 13: a tensor-core tile in a kernel that runs its recurrences itself
