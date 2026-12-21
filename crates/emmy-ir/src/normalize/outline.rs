@@ -950,7 +950,7 @@ pub fn stored_subroutine(body: &Body, output: Name) -> Result<Option<(Arc<Subrou
     };
     let read: Vec<Option<Name>> = at.iter().map(|held| held.as_var().copied()).collect();
     let called = |place| argument(target.axes.len() + place);
-    let Ok((cells, digits)) = stored_cells(&write.index, &around, &called) else {
+    let Ok((cells, digits)) = stored_cells(&write.index, around, &called) else {
         return Ok(None);
     };
     let mut taken: Vec<bool> = vec![false; read.len()];
