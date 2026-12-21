@@ -1271,10 +1271,9 @@ over digits, the state products tiled) and stage 2 (the solve's state updated in
   initializes again. TMA feeds a tile over a sweep in one slot until the ring guards or waits for its last prefetch.
 - `optimize_body` moved a branch that updates a sum out of the loop that seeds the sum, so the sum kept its first term
   alone. The solve's state in one slot (#1642) reaches it. Fixed in a PR of its own ahead of #1642: an update of a state
-  that starts ahead of a block is an effect to placement and to the order, whether the block is a branch or a
-  loop that does not seed. The Loop IR normal form had the fault as well. No stored program
-  and no corpus kernel changes. Left, on main too: a value that reads a running sum in two nested loops that do not seed
-  is taken for one value.
+  that starts ahead of a block is an effect to placement and to the order, whether the block is a branch or a loop that
+  does not seed. The Loop IR normal form had the fault as well. No stored program and no corpus kernel changes. Left, on
+  main too: a value that reads a running sum in two nested loops that do not seed is taken for one value.
 
 ## Lowering for the one fusion path
 
