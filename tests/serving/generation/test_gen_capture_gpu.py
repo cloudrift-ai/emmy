@@ -12,6 +12,7 @@ baked snapshot of the capture-time values.
 import pytest
 
 from emmy.compiler.dtype import F16
+from tests.serving import helpers
 
 # NOT perf-marked (correctness pin, must run under ``make test``; see tests/ARCHITECTURE.md).
 pytestmark = [pytest.mark.xdist_group("cuda")]
@@ -131,7 +132,7 @@ def test_run_device_aliased_input_backing_replays_live():
     assert torch.allclose(out, ref2, rtol=1e-2, atol=1e-2)
 
 
-def test_rider_split_inside_outer_capture_replays_live(built):
+def test_rider_split_inside_outer_capture_replays_live():
     """The chunk+decode twin row SPLIT (a rider-width step) under an outer torch CUDA-graph
     capture — the rider-top rung of whole-step chunk capture. Both halves run
     ``run_device(out=...)``, whose copies into the persistent shared joint destinations must
@@ -141,8 +142,11 @@ def test_rider_split_inside_outer_capture_replays_live(built):
     width (independent kernels — hence a tolerance, not bit equality)."""
     import torch
 
-    pair = built("llama.l1.rider")
-    runner, config = pair.runner, pair.config
+    if not torch.cuda.is_available():
+        pytest.skip("needs CUDA")
+    model = helpers.llama_model()
+    # The lane golden holds no row for some of this shape's kernels: the prior picks them beside the golden's rows.
+    runner, config = helpers.build("llama.l1.rider", model=model, strict=False), model.config
     assert runner.prefill_bucket == 32 and runner.rider_width == 16
     t = 48  # the rider top: chunk 32 + decode 16
     attn_width = config.num_attention_heads * 16  # head_dim = hidden / heads

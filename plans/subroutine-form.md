@@ -1069,11 +1069,17 @@ out).
   holds no row of a kernel its compile never forms. PR 12 counted them, 0 of 262; no test holds the count yet.
 - The nine GPU tests refused on main since #1511 were stale tests. They pinned a two-deep ring on a stream of one
   chunk, which is the one-deep ring since #1502. They pass again.
-- Three GPU serving tests fail on main and on the branch, older than this plan: in `test_gen_runner_gpu.py` the nodes
-  `test_bf16_nvfp4_native_mma_matches_numpy_with_quantization_tolerance` (`STAGE pin 'd2/smem-tma' does not resolve`)
-  and `test_sliced_experts_run_a_decode_step_through_the_decode_bucket_slot_program` (a shape of 2 against 16), and
-  `test_gen_capture_gpu.py::test_rider_split_inside_outer_capture_replays_live` (strict evidence with no measured row).
-  They get a PR of their own.
+- Three GPU serving tests failed on main and on the branch, older than this plan. A PR of their own fixed them:
+  - `test_gen_runner_gpu.py::test_bf16_nvfp4_native_mma_matches_numpy_with_quantization_tolerance` was a stale test, of
+    the same kind as the nine: its stream is one chunk. It pins the one-slot ring now.
+  - `test_gen_runner_gpu.py::test_sliced_experts_run_a_decode_step_through_the_decode_bucket_slot_program` caught a
+    fault of the kernel binder. Two levels of the projection around a tiled product read one value; the inner level
+    renamed its copy and the outer level's statements kept the old name. It takes a split as wide as the product's
+    whole K, so the test's experts (K of 32) reach it and real ones (512 and up) do not. One rename covers both levels
+    now. A corpus case and a walk of every row offered to the slot programs hold it.
+  - `test_gen_capture_gpu.py::test_rider_split_inside_outer_capture_replays_live` had lost its evidence: the restamp of
+    #1514 left kernels of the serving lane's golden with no row and no decision (PR 14 item 6 lists them). The test lets
+    the prior pick there until that item records the golden again.
 
 **Left, and where each goes.**
 - The pager's table update on the RTX 5090, a single-cell kernel run once a step in paged MoE serving, is slower: 8.13
@@ -1348,7 +1354,14 @@ kernels, so a restamp, a record and a refit run before it lands would be run aga
 5. Refit both priors and run the whole reproduction gate. Remove `recurrence_unmeasured` for good. If the gate then
    fails on those kernels, the evidence or the features are short, and that is what gets fixed.
 6. Restamp the recipe goldens. Recording them again is each model's own flow. Name the seams in
-   `tests/serving/helpers.CUTS` first, so the serving regen runs.
+   `tests/serving/helpers.CUTS` first, so the serving regen runs. Since #1514's restamp, 29 of the 290 kernels in the
+   lane's sm_120 golden have no row and no decision (none of 423 before it):
+   - `llama.l1.rider`: 1, in the program of any token count;
+   - `qwen3_5.gdn.l2`: 9; `qwen3_5.gdn.l2.bf16`: 6;
+   - `qwen3_5.hybrid.f16`: 10, six in the recurrence's programs and four in the attention layer's;
+   - `qwen3_5.hybrid.f16.verify3`: 3, in its programs of two and three rows.
+   No other runner and no wrapper has one. Once the regen covers them, the rider split test in `test_gen_capture_gpu.py`
+   goes back to strict evidence (it passes `strict=False` until then).
 7. Empty `tests/stale_goldens.py`, start the nightly fill again, rewrite the stale documents (about 35 places) and
    `AGENTS.md`, run the full suite and the other cards' goldens, and delete every host.
 

@@ -15,19 +15,17 @@ from emmy.compiler.ir.kernel import KernelOp
 from emmy.compiler.ir.kernel.ir import MmaSyncPtx, Smem
 from emmy.compiler.ir.schedule.classic.refusals import _swept_root_refusal
 from emmy.compiler.ir.schedule.classic.schedule import classic_node_key, classic_stage_key, classic_state_keys
-from emmy.compiler.ir.stmt import Body, Let, Load, Loop, Write, parse_body
+from emmy.compiler.ir.stmt import Let, Load, Loop, Write, parse_body
 from emmy.compiler.ir.tile import TileOp
-from emmy.compiler.ir.tile.ops import UnbindableProjection, loaded_buffers
+from emmy.compiler.ir.tile.ops import loaded_buffers
 from emmy.compiler.pipeline import LOOP_PASSES, TILE_PASSES, Pipeline
 from emmy.compiler.pipeline.fork import iter_leaves
-from emmy.compiler.pipeline.passes.lowering.kernel._factor import _ordered, factorize
-from emmy.compiler.pipeline.passes.tile._fromloop import in_two_slots, own_ports, ported
+from emmy.compiler.pipeline.passes.lowering.kernel._factor import _ordered
 from emmy.compiler.pipeline.passes.tile._subroutine import kernel_seams
 from emmy.compiler.pipeline.search.pins import pinned_knobs
-from tests.compiler.helpers import compile_with_kernels, requires_cuda
+from tests.compiler.helpers import binder_refusal, compile_with_kernels, requires_cuda, tile_shapes
 
 classic_forks = import_module("emmy.compiler.pipeline.passes.tile.schedule.040_schedule").classic_forks
-_unbound_names = import_module("emmy.compiler.pipeline.passes.lowering.materialize.010_materialize")._unbound_names
 
 # A linear state over four chunks of sixteen rows; each chunk's output is the query against the state the chunk before
 # left, normalized over its row. The norm mixes the state's columns, so the grid binds the batch alone and every
@@ -513,18 +511,11 @@ def _refused_rows(cut, node, pins: dict) -> tuple[list[str], bool]:
     refused, seen = [], set()
     with pinned_knobs(pins):
         for leaf in iter_leaves(classic_forks(piece, piece.knobs, CTX, node=node)):
-            tiles = tuple((tile.atom.name, tile.units) if (tile := leaf.schedule.nodes[site].tile).is_tiled else None for site in sites)
+            tiles = tile_shapes(leaf, sites)
             key = (tiles, str(leaf.knobs.get("WORK")), tuple(str(leaf.knobs.get(stage)) for stage in stages))
             if not any(tiles) or key in seen:
                 continue
             seen.add(key)
-            (tile,) = leaf.expand()
-            scheduled = in_two_slots(ported(tile, own_ports(tile, root.id))).scheduled()
-            try:
-                body = Body((factorize(scheduled, root),))
-            except UnbindableProjection as exc:
-                refused.append(f"{exc}: {dict(leaf.knobs)}")
-                continue
-            if unbound := _unbound_names(scheduled, root, body):
-                refused.append(f"reads names it never binds {sorted(unbound)}: {dict(leaf.knobs)}")
+            if (refusal := binder_refusal(leaf, root)) is not None:
+                refused.append(refusal)
     return refused, bool(seen)
