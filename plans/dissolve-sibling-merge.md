@@ -52,6 +52,13 @@ Each has a case in the test set (see "The test set"). The numbers are the ones u
 | 5 | A reader of a step of a state, written inside the loop of steps or after it | The reader shares the loop of steps |
 | 6 | Sharing a loop makes a value be computed more often | The loop is shared. Not a problem of the form |
 | 7 | A fold beside a store over the same loop | One loop. A fold's loop is a loop like any other |
+| 8 | A reader of a state that needs its loop cut (`y[u / 4]`) and shares the loop of steps | Both are cut: the loop of steps is walked by the same digits in order, the reader shares them, and no quotient is kept. Indices are affine everywhere (`s[4*a + b]`, the step before `s[4*a + b - 1]`). The recurrence keeps its one step parameter; only the loops that walk it are cut |
+
+Case 8 was decided on the principle behind case 3. The user: "We try to eliminate / and % and express them as affine
+indexing expressions", and "we wanted to express statements as affine form ... It is easier to work with". It needs
+three things: the join may cut a loop of steps to meet a reader's digits (rounds in row-major order over the digits are
+the same rounds); the check that sharing is legal compares rounds across a digit boundary, on the flat coordinate; and
+lowering reads steps walked by several loops. No stored kernel has this shape.
 
 Cases 1, 2 and 3 are one rule, the coordinate rule, built as one step that reads the cuts a body needs once and writes
 the loops from that. It was tried as two steps, a split and a join, and the join left 8 stored forms not final.
@@ -175,9 +182,6 @@ State of the coordinate rule, after it was cut in two:
 - The join half is not final. Two equal sums, one written over loops read only together and one over a single loop,
   are found equal only on the second pass, once the first is a subroutine and its loops have joined. The fix is the
   split stack's: the subroutine rule compares values by the form they take as subroutines.
-- Open, the user's: a reader that needs its loop cut and shares a loop of steps (a state over 8 steps, a reader of
-  `y[u / 4]` and the state). Cut both loops into the same digits in order, or keep the quotient and the shared loop.
-
 ## The test set
 
 `tests/compiler/forms/`: one file per case under `cases/`, one runner, and its `ARCHITECTURE.md`. A case holds the
