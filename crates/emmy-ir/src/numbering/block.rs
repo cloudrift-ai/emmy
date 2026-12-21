@@ -11,7 +11,8 @@
 
 use super::values::numbered;
 use super::{
-    Chains, Key, Number, Numbering, Site, Value, hash_parts, offset_of, params_key, spelled_key,
+    Chains, Key, Number, Numbering, Parameters, Site, Value, argument_of, hash_parts, offset_of,
+    params_key, spelled_key,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -76,7 +77,7 @@ fn value_key((number, params): &Value) -> Key {
 
 /// What `body` gives, as one number, its buffers spelled by `input`.
 pub fn block_number(body: &Body, input: &dyn Fn(&Name) -> Key) -> Number {
-    numbered(body, input, Chains::Flat, false).number()
+    numbered(body, input, Chains::Flat, Parameters::Coordinates).number()
 }
 
 /// The value `name` of `body` as the block that stores it at the coordinates `around`, each of any extent: its number
@@ -88,7 +89,12 @@ pub fn value_in(
     around: &[Name],
     input: &dyn Fn(&Name) -> Key,
 ) -> Option<Value> {
-    let mut numbering = numbered(&over_any(body, around), input, Chains::Flat, false);
+    let mut numbering = numbered(
+        &over_any(body, around),
+        input,
+        Chains::Flat,
+        Parameters::Coordinates,
+    );
     numbering.values.remove(&name)
 }
 
@@ -283,7 +289,7 @@ pub struct Apart {
 
 impl Apart {
     pub fn of(body: &Body, input: &dyn Fn(&Name) -> Key) -> Apart {
-        let numbering = numbered(body, input, Chains::Flat, true);
+        let numbering = numbered(body, input, Chains::Flat, Parameters::Integers);
         let mut stores: Vec<(Number, Vec<Site>)> = (numbering.given(0, numbering.refs.len()))
             .into_iter()
             .map(|(number, params)| {
@@ -314,6 +320,51 @@ impl Apart {
     pub fn values(&self) -> Vec<i64> {
         self.integers.iter().map(|site| site.value).collect()
     }
+}
+
+/// Values of one number with arguments apart ([`Parameters::Arguments`]), as calls of one value. An argument every
+/// value passes one constant at stays that constant; arguments every value passes one thing at are one parameter;
+/// every other argument is a parameter of its own. Arguments are taken by their places, so a value read at `(i, i)`
+/// is a call of one read at `(i, j)`.
+#[derive(Debug)]
+pub struct Calls {
+    /// The constants, in the order of their arguments.
+    pub constants: Vec<i64>,
+    /// Per value, what it passes for each parameter, the parameters in the order of their first arguments.
+    pub passed: Vec<Vec<Expression>>,
+}
+
+/// The [`Calls`] of `values` of `numbering`; `None` where they are not one number or a parameter is no argument.
+pub fn calls(numbering: &Numbering, values: &[&Value]) -> Option<Calls> {
+    let first = values.first()?;
+    let argument = |param| argument_of(param).map(|(form, at)| (form, &numbering.arguments[at]));
+    let mut taken = Vec::new();
+    for (number, params) in values {
+        if *number != first.0 || params.len() != first.1.len() {
+            return None;
+        }
+        taken.push(params.iter().map(argument).collect::<Option<Vec<_>>>()?);
+    }
+    let (mut constants, mut parameters) = (Vec::new(), Vec::<usize>::new());
+    for place in 0..first.1.len() {
+        let mut passed = taken.iter().map(|held| held[place].1.int_literal());
+        let constant = passed.next().flatten();
+        if constant.is_some() && passed.all(|other| other == constant) {
+            constants.extend(constant);
+            continue;
+        }
+        let one = |other: &usize| taken.iter().all(|held| held[*other].0 == held[place].0);
+        if !parameters.iter().any(one) {
+            parameters.push(place);
+        }
+    }
+    let passed = taken
+        .iter()
+        .map(|held| parameters.iter().map(|at| held[*at].1.clone()));
+    Some(Calls {
+        constants,
+        passed: passed.map(|held| held.collect()).collect(),
+    })
 }
 
 #[cfg(test)]
