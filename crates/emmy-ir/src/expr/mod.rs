@@ -350,6 +350,9 @@ impl ExprClass {
     }
 }
 
+/// Every whole number below it, of either sign, an `f32` holds exactly.
+const PAST_F32: u64 = 1 << 24;
+
 closed_set! {
     /// The type a literal is spelled in.
     pub enum LitType ("literal type") { Int = "int", Float = "float", Bool = "bool", }
@@ -1486,7 +1489,7 @@ impl Expression {
                 }
                 // An operation an index may hold (`maximum(1, 2)`, integer arithmetic) over integer literals is the
                 // integer the host computes — an index admits no float — except a quotient, whose inexact case is the
-                // field's class's to fold (`simplify_binary`).
+                // field's class's to fold (`simplify_binary`), and one of a number an `f32` may not hold.
                 if let ElementwiseOp::Known(op) = name
                     && *op != Operation::Divide
                     && ExprClass::Index.admits_operation(*op)
@@ -1501,6 +1504,8 @@ impl Expression {
                     && let Some(value) =
                         op.evaluate_f32(&values.iter().map(|v| *v as f32).collect::<Vec<f32>>())
                     && value.fract() == 0.0
+                    && values.iter().map(|v| v.unsigned_abs()).max() < Some(PAST_F32)
+                    && value.abs() < PAST_F32 as f32
                 {
                     return Ok(Expression::int(value as i64));
                 }
@@ -1859,6 +1864,18 @@ mod tests {
     fn a_quotient_chain_does_not_assume_unknown_operands_are_integer_indices() {
         let nested = int("(value / 128) / 2");
         assert_eq!(nested.simplify(&SimplifyCtx::empty()).unwrap(), nested);
+    }
+
+    /// An operation over integer literals is the integer it gives, and is left as written where an `f32`, which the fold
+    /// computes on, would round one of them.
+    #[test]
+    fn an_operation_over_integer_literals_folds_to_an_exact_integer() {
+        let simple = |text: &str| int(text).simplify(&SimplifyCtx::empty()).unwrap();
+        assert_eq!(simple("square(4095)"), int("16769025"));
+        assert_eq!(simple("maximum(16777217, 5)"), int("16777217"));
+        for kept in ["square(4097)", "abs(16777217)"] {
+            assert_eq!(simple(kept), int(kept));
+        }
     }
 
     /// A quotient rounded toward zero is the floor quotient where the ranges prove neither side negative, and takes no
