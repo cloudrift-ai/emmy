@@ -889,6 +889,14 @@ Each goes to the PR of the four rules the user kept (under "Found after PR 9b"),
   tie yet.
 - **Found by #1609, on main too:** a loop that reads one way through a call reads both ways once the call is written
   out, so it is placed in one round and turned in the next (seed 21002444).
+- **Found by #1652's sweeps, on main too, fixed in a PR of its own:** two reads of a running sum were taken for one value
+  where a loop inside a loop adds to the sum, in the two branches of a condition, at two loops' steps, and for two
+  sums that one loop adds the same to. The value numbering (#1581) now numbers a read by the loops that carry the sum,
+  by what the sum held where the loop was entered, and by the branch. A loop that updates two sums stood in the run of
+  commuting updates of one of them, whichever a hash map gave first, so a body's number could differ from one call to
+  the next; it stands in both.
+- **Left, on main too:** the normal form joins a loop that starts one sum with a loop that goes on with another, and one
+  `seed` flag cannot say both; and it drops the update of a sum started further out in a loop beside one that seeds.
 - **Item 5, left:** not started. The release build of the extension carries no symbols, so a profile of the box check
   needs a build with them.
 - **Item 7, left:** #1609 adds no lowering time to speak of. All 506 stored programs lower in 1556 CPU seconds against

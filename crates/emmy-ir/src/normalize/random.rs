@@ -294,6 +294,9 @@ impl Run {
                     let value = self.call(walk.expect("a step reads a recurrence"), &place, None);
                     at.insert(recur.name, value);
                 }
+                Statement::Init(init) => {
+                    at.insert(init.name, Num::Float(init.identity.0));
+                }
                 other => panic!("{} is not run here", other.ty()),
             }
         }
@@ -2528,5 +2531,163 @@ fn a_run_of_commuting_updates_has_one_form_and_one_answer() {
             "{kernel}\n{}",
             forms.into_iter().collect::<Vec<_>>().join("\n\n")
         );
+    }
+}
+
+/// Kernels that read a sum while it runs, where two reads look alike and hold two values.
+const READS_OF_A_RUNNING_SUM: &[&str] = &[
+    "for a in 0..3:
+  for b in 0..2:
+    f32 x = load Y[a, b]
+    f32 y = s * 0.5
+    W[a, b] = y
+    s <- add(s, x) over b
+    for k in 0..2 seed=false:
+      f32 z = s * 0.5
+      V[a, b, k] = z
+      f32 w = load X[a, k]
+      s <- add(s, w) over b, k
+  O[a] = s",
+    // Each update names the outer loop alone.
+    "for a in 0..3:
+  for b in 0..2:
+    f32 x = load Y[a, b]
+    f32 y = s * 0.5
+    W[a, b] = y
+    s <- add(s, x) over b
+    for j in 0..2 seed=false:
+      f32 z = s * 0.5
+      V[a, b, j] = z
+      for k in 0..2 seed=false:
+        f32 u = s * 0.5
+        U[a, b, j, k] = u
+        f32 w = load X[a, k]
+        s <- add(s, w) over b
+  O[a] = s",
+    // The loop inside updates nothing: its reads are the ones of the step around it.
+    "for a in 0..3:
+  for b in 0..2:
+    for m in 0..2:
+      f32 y = s * 0.5
+      W[a, b, m] = y
+    for k in 0..2 seed=false:
+      f32 z = s * 0.5
+      V[a, b, k] = z
+      f32 w = load X[a, k]
+      s <- add(s, w) over b, k
+    f32 x = load Y[a, b]
+    s <- add(s, x) over b
+  O[a] = s",
+    // One branch reads behind its update, the other ahead of it.
+    "for a in 0..3:
+  for b in 0..3:
+    f32 x = load Y[a, b]
+    f32 w = load X[a, b]
+    if b < 1:
+      s <- add(s, w) over b
+      f32 y = s * 0.5
+      W[a, b] = y
+    else:
+      f32 z = s * 0.5
+      V[a, b] = z
+      s <- add(s, x) over b
+    s <- add(s, x) over b
+  O[a] = s",
+    // Two sums, each with its own start, and one loop that adds the same to both.
+    "for a in 0..3:
+  for b in 0..2:
+    f32 x = load Y[a, b]
+    f32 y = load X[a, b]
+    s <- add(s, x) over b
+    t <- add(t, y) over b
+    for k in 0..2 seed=false:
+      f32 w = load X[a, k]
+      s <- add(s, w) over b, k
+      t <- add(t, w) over b, k
+      f32 p = s * 0.5
+      f32 q = t * 0.5
+      W[a, b, k] = p
+      V[a, b, k] = q
+  O[a] = s
+  P[a] = t",
+    // The sum up to one step of the outer loop, and the same sum up to one step of the inner.
+    "for a in 0..3:
+  for k in 0..2:
+    f32 x = load X[k]
+    s <- add(s, x) over k
+    f32 z = s * 0.5
+    V[a, k] = z
+    for j in 0..2:
+      f32 w = load X[j]
+      t <- add(t, w) over j
+      f32 y = t * 0.5
+      W[a, k, j] = y
+  O[a] = s",
+    // Two sums take one value first, and one of them another behind it.
+    "for a in 0..3:
+  for k in 0..3:
+    f32 x = load X[k]
+    s <- add(s, x) over k
+    t <- add(t, x) over k
+    f32 y = s * 0.5
+    W[a, k] = y
+    f32 w = load Y[a + 2]
+    s <- add(s, w) over k
+    f32 z = t * 0.5
+    V[a, k] = z
+  O[a] = s
+  P[a] = t",
+    // Two sums that start at two numbers.
+    "for a in 0..3:
+  init f32 s = 1.0
+  init f32 t = 2.0
+  for b in 0..3 seed=false:
+    f32 x = load X[a, b]
+    s <- add(s, x)
+    t <- add(t, x)
+  O[a] = s
+  P[a] = t",
+    // Each branch starts a sum of its own at one number.
+    "for a in 0..3:
+  if a < 2:
+    init f32 s = 2.0
+    f32 y = s * 0.5
+    W[a] = y
+    f32 x = load X[a]
+    s <- add(s, x)
+    O[a] = s
+  else:
+    init f32 t = 2.0
+    f32 z = t * 0.5
+    V[a] = z
+    f32 w = load Y[a]
+    t <- add(t, w)
+    P[a] = t",
+];
+
+#[test]
+fn two_reads_of_a_running_sum_are_two_values() {
+    for kernel in READS_OF_A_RUNNING_SUM {
+        let given = body(kernel);
+        let want = Run::of(&given).stored;
+        for (step, form) in [
+            ("normal", normalize_body(&given).unwrap()),
+            (
+                "optimized",
+                crate::normalize::optimize_body(&given).unwrap(),
+            ),
+        ] {
+            let got = Run::of(&form).stored;
+            assert_eq!(want.len(), got.len());
+            for (cell, want) in &want {
+                let near = (want - got[cell]).abs() <= 1e-4 * want.abs().max(1.0);
+                assert!(
+                    near,
+                    "{step} {cell:?}: {want}, {}\n{kernel}\n\n{}",
+                    got[cell],
+                    text(&form)
+                );
+            }
+        }
     }
 }

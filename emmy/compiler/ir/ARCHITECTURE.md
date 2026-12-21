@@ -1359,7 +1359,10 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   speculates.
   A read of a buffer or carried state the body writes carries the version it read — the writes before it on its path,
   with a loop's write counted on the back edge and a branch's not — so it never merges with a read of another version
-  nor moves above the write that made its own, and everything computed from it inherits the version. Stores,
+  nor moves above the write that made its own, and everything computed from it inherits the version. For a sum the
+  version is what it held where the loop was entered and the step of every loop that updates it, in from the loop that
+  starts it, so a read in the loop is the sum up to that step and a read behind the loop the whole sum. Each branch of
+  a condition starts from the version ahead of the condition. Stores,
   seeds and carried updates stay where they are, an ordered execution protocol holds everything after it
   behind it, and a binding rebound later represents no other value. A reduction is placed as a value is: a loop
   that folds several (sibling reduce loops over one range are one loop) moves no further than the one that reads
