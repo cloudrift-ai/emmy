@@ -3,6 +3,7 @@ full-projection cut, the restamp of nested cuts, and the cross-CTA splits of a c
 
 from __future__ import annotations
 
+import math
 from collections import Counter
 from dataclasses import replace
 from importlib import import_module
@@ -19,7 +20,7 @@ from emmy.compiler.ir.cuda.ir import CudaOp
 from emmy.compiler.ir.frontend.ir import SdpaOp, SoftmaxOp
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.assembly import definitions
-from emmy.compiler.ir.stmt import Call, Select, Statement, Write, parse_body
+from emmy.compiler.ir.stmt import Accum, Call, Select, Statement, Write, parse_body, written_out
 from emmy.compiler.ir.tensor.ir import ElementwiseOp
 from emmy.compiler.ir.tile import OutputSpec, Placement, TileOp
 from emmy.compiler.pipeline import CUDA_PASSES, LOOP_PASSES, TILE_PASSES, Match, Pipeline, Rule
@@ -27,6 +28,7 @@ from emmy.compiler.pipeline.knob import kernel_scoped, pinned_kernel
 from emmy.compiler.pipeline.passes.tile._subroutine import (
     PIECE,
     Seam,
+    _ahead_of_a_sweep,
     cuttable_seams,
     full_projection_seams,
     outlined,
@@ -452,12 +454,9 @@ def test_a_shared_epilogue_statement_refuses_the_output_region_cut() -> None:
 # ---- the full-projection cut --------------------------------------------------------------------- #
 
 
-def _requant_kernel() -> tuple[Graph, Node]:
-    """The gate and the up contraction of a serving MLP, their product stored over its block's largest magnitude, and
-    that magnitude stored beside it: a projection that owns more outputs than the binder can bind. The two stores
-    read the same reductions and share nothing past them."""
-    return _lifted(
-        """
+#: The gate and the up contraction of a serving MLP and their product, stored as codes over its block's largest
+#: magnitude; the block is 16 features of the row ``m``.
+_REQUANT_CODES = """
 for m in 0..128:
   for n in 0..128:
     for k in 0..256:
@@ -487,6 +486,17 @@ for m in 0..128:
       scale <- maximum(scale, magnitude) over r
     code = divide(product, scale)
     codes[m, n] = code
+"""
+
+_REQUANT_IO = {"x": (128, 256), "p_gate_weight": (256, 128), "p_up_weight": (256, 128)}
+
+
+def _requant_kernel() -> tuple[Graph, Node]:
+    """The requant codes and the block magnitude stored beside them: a projection that owns more outputs than the
+    binder can bind. The two stores read the same reductions and share nothing past them."""
+    return _lifted(
+        _REQUANT_CODES
+        + """
   for b in 0..8:
     for r2 in 0..16:
       for k5 in 0..256:
@@ -504,8 +514,28 @@ for m in 0..128:
       scale3 <- maximum(scale3, magnitude3) over r2
     scales[m, b] = scale3
 """,
-        {"x": (128, 256), "p_gate_weight": (256, 128), "p_up_weight": (256, 128)},
+        _REQUANT_IO,
         {"codes": (128, 128), "scales": (128, 8)},
+    )
+
+
+def _requant_beside_a_row_maximum() -> tuple[Graph, Node]:
+    """The requant codes beside the largest gate value of each row. Nothing else reads the block, so the codes keep
+    their column whole and read the block magnitude through the quotient ``n / 16``: each block's 16 cells call it."""
+    return _lifted(
+        _REQUANT_CODES
+        + """
+  for c in 0..128:
+    for k7 in 0..256:
+      xr = load x[m, k7]
+      gr = load p_gate_weight[k7, c]
+      gz = multiply(xr, gr)
+      g7 <- add(g7, gz) over k7
+    top <- maximum(top, g7) over c
+  rows[m] = top
+""",
+        _REQUANT_IO,
+        {"codes": (128, 128), "rows": (128,)},
     )
 
 
@@ -935,6 +965,51 @@ def test_an_output_region_and_its_complement_label_the_same_exact_kernel_set() -
     positives, _, _ = _place_ballot(leaves, rows, identity, Counter(identities(complement)), frozenset())
 
     assert sorted(positives) == cuts
+
+
+def test_a_statistic_read_through_a_quotient_is_a_kernel_of_its_own_in_the_full_projection() -> None:
+    """The block magnitude the codes read through ``n / 16`` is computed once ahead of the block's 16 cells, though
+    the call names as many loops as stand around it. The full projection makes it a kernel of its own, one cell a
+    block, and the codes' kernel folds nothing: left in it, each cell would fold its block's magnitude again."""
+    _, node = _requant_beside_a_row_maximum()
+    seams = full_projection_seams(node.op, cuttable_seams(node.op))
+    statistic = [seam for seam in seams if seam.target is not None and seam.target.axes[-1].extent == 8]
+    assert len(statistic) == 1
+
+    pieces = _piece_ops(realize(node, seams))
+    folds = {piece.name: {stmt.op.name for stmt in written_out(piece.loop.body).iter() if isinstance(stmt, Accum)} for piece in pieces}
+    (codes,) = [piece for piece in pieces if [spec.write.output for spec in piece.output_specs] == ["codes__placed"]]
+    assert not folds[codes.name]
+    assert [math.prod(_grid(piece)) for piece in pieces if "maximum" in folds[piece.name]] == [128 * 8, 128]
+
+
+@pytest.mark.parametrize(
+    ("args", "extent", "repeats"),
+    [
+        ("a1 / 16, 0", "128", True),  # a quotient by a number: 8 values over 128 positions
+        ("a1 % 16, 0", "128", True),  # a remainder: 16 values
+        ("a1 / 1, 0", "128", False),  # a quotient that takes every position
+        ("a1 / 256, a1", "128", False),  # one value beside an argument that takes every position
+        ("a1 / 16, a1 % 16", "128", False),  # together they take every position, though neither does alone
+        ("0, 0", "n", True),  # a loop of a run-time size that no argument names
+        ("a1 / 16, 0", "n", False),  # a loop of a run-time size that an argument names: no range to bound it by
+    ],
+)
+def test_a_call_is_ahead_of_a_sweep_where_its_arguments_take_fewer_values_than_the_sweep_positions(
+    args: str, extent: str, repeats: bool
+) -> None:
+    body = parse_body(
+        f"""
+sub s_block(p0 in 0..128, p1 in 0..16) -> acc0:
+  for a0 in 0..16:
+    v0 = load x[p0, 16 * p1 + a0]
+    acc0 <- maximum(acc0, v0) over a0
+for a1 in 0..{extent}:
+  v1 = call s_block[x]({args})
+  y[a1] = v1
+"""
+    )
+    assert bool(_ahead_of_a_sweep(body)) == repeats
 
 
 def test_the_full_projection_cut_leaves_one_contraction_per_piece_on_a_grid() -> None:

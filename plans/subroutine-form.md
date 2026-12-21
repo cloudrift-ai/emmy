@@ -1138,7 +1138,14 @@ main and through main with the prototype's diff; the kernels and the probes are 
   the prototype's form the products stand at other routes, the pins named nothing there, and the prior tiled them. It
   pins the bare `TILE` now, which reaches every product wherever the form places it. Nothing stored moves.
 - **Left with the other line:** the digit cut (`test_a_nest_that_reads_the_heads_in_groups_shares_their_batch`), and
-  the Tile lift reading a store in a fold's loop (#1630).
+  the Tile lift reading a store in a fold's loop (#1630). The four `test_cut_pieces` nodes that count the requant
+  kernel's pieces are the digit cut too: its decided form is main's, so they hold as written.
+- **A fault on main under them: a value computed ahead of a sweep was found by names.** The full-projection cut makes
+  each reduction computed once ahead of a sweep a kernel of its own. That was found where an argument named fewer
+  loops than stand around the call, so a quotient `n / 16` hid a block statistic that each of its block's 16 cells
+  folds again. A call is ahead of a sweep where the loops around its reader take more positions than its arguments
+  take values; the values are bounded by the integer range of each argument and the loops it names, so a quotient or
+  a remainder by a number, or a sum of them, is proved, and nothing is claimed where it is not.
 
 ## PR 14: everything put off
 
