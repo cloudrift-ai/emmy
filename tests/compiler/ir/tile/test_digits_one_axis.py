@@ -55,8 +55,9 @@ _PACKED = (
     {"Y": (32, 128)},
     [32, 128],
 )
-# Per-head attention scores: the query and the output hold the head whole, the keys its group. The head is a batch axis,
-# since both operands read it, so the row is one of size one.
+# The scores of one row's attention, spelled over a key-value head's group and row, and per query head: the query and the
+# output hold the head whole, the keys its group. Read as one axis, the head is a batch axis both operands read, and the
+# query's side keeps no free axis of its own for a tile to be laid over, so the axes are the group and the row.
 _PER_HEAD = (
     """
     for g in 0..4:
@@ -81,7 +82,7 @@ _PER_HEAD = (
     """,
     {"Q": (24, 64), "K": (128, 4, 64)},
     {"Y": (24, 128)},
-    [24, 1, 128],
+    [4, 6, 128],
 )
 # A value of the row stands between the two loops, and the output holds both digits as one coordinate.
 _BETWEEN = (
@@ -168,7 +169,7 @@ _STORED_FLAT = (
 )
 CASES = {
     "packed-weight": _PACKED,
-    "per-head": _PER_HEAD,
+    "one-row-attention": _PER_HEAD,
     "value-between": _BETWEEN,
     "reshaped-rows": _RESHAPED,
     "stored-flat": _STORED_FLAT,
