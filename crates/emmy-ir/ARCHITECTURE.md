@@ -221,7 +221,7 @@ no total of either starts from an infinity at a loop of no trip: a value is assu
 for `0`, which the start of a maximum is not. A range stands for a guard only where every total under it reads its
 start as the guarded value.
 
-`normalize/cells.rs` reads a recurrence's cells as one coordinate (`cells_as_coordinates`), right after the roll, by
+`normalize/cells.rs` reads a recurrence's cells as one coordinate (`cells_as_coordinates`), off the step written out, by
 the reading `normalize/axes.rs` gives a nest of loops: cut where the step or the seed needs it, one cell where they read
 the cells only together, and a cell of one value gone. The parameters, their arguments in every call and in every read
 a step back, and the cells of the seed change together. A recurrence is not written out, so one the lowering wrote and

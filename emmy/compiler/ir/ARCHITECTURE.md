@@ -901,7 +901,7 @@ buffers, and they gain no recurrence by it.
   the outer step: the step is a cell of it, after its own, and its seed the value the outer step starts it from.
 - **A recurrence's cells are a coordinate** (`cells_as_coordinates`), as a nest of loops is: cut into the cells of
   its digits where the step or the seed reads it alone, by a quotient or a remainder, and one cell where they read the
-  cells only together. The step is read through its calls, and again over the digits the cut gives, since it reads
+  cells only together. The step is read written out, and again over the digits the cut gives, since it reads
   itself at them, until it needs no more. Every call, every read a step back and the seed take the new cells. A cell
   of one value tells no cell from another and goes: a recurrence the lowering wrote over a size-one dimension and one
   the roll formed without it are one.

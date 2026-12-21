@@ -3,7 +3,7 @@
 //! The cells of a recurrence are a coordinate, as a nest of loops is ([`cells_as_coordinates`]): one coordinate over
 //! every cell of a literal extent, cut into the cells of its digits where the step or the seed reads it alone, by a
 //! quotient or a remainder, and one cell where they read the cells only together. A cell of one value tells no cell
-//! from another and goes. The step is read through its calls, and again over the digits the cut gives, since it reads
+//! from another and goes. The step is read written out, and again over the digits the cut gives, since it reads
 //! itself at them. The parameters change with their arguments in every call of the recurrence, in every read of it a
 //! step back and in its seed. A recurrence is not written out, so one the lowering wrote over a dimension of size one
 //! and one the roll formed without it are one recurrence this way, and so are a flat cell and the cells it spells.
@@ -23,7 +23,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::axes::{as_coordinate, digit_values, digits, divisors, radix};
-use super::calls::{expand_calls, object};
+use super::calls::object;
 use super::definitions::fresh;
 use super::outline::sum_of;
 use super::subroutines::canonical_calls;
@@ -119,8 +119,6 @@ fn coordinates(reading: &mut Reading, sub: &Arc<Subroutine>) -> Result<Vec<Group
         .copied()
         .zip(radix(&extents).into_iter().map(|(multiple, _)| multiple))
         .collect();
-    // The step reads its calls as their callees' cells; a callee that calls this recurrence back reads it as it is.
-    reading.found.insert(object(sub), kept.clone());
     let mut taken: HashSet<Name> = sub.params().into_iter().collect();
     let name = fresh(&Name::from("c"), &mut taken);
     // The step with its cells as the one coordinate, and the seed, which is read at the same cells, say what reads cut
@@ -154,18 +152,7 @@ fn coordinates(reading: &mut Reading, sub: &Arc<Subroutine>) -> Result<Vec<Group
         .into_iter()
         .chain(others.iter().copied().map(Group::kept))
         .collect();
-        // Written out, the step's values of a step read this recurrence.
-        let read = (reading.over(&sub.body, Some(&probe))?).map_stmts(&mut |stmt| match &**stmt {
-            Statement::Call(call) if call.target.is_open() && call.recur.is_none() => {
-                Some(Arc::new(Statement::Call(Call {
-                    recur: Some(SubroutineRef(sub.clone())),
-                    ..call.clone()
-                })))
-            }
-            _ => Some(stmt.clone()),
-        });
-        let read = expand_calls(&read)?;
-        let read = as_coordinate(&read, &names(sub, 0), &radix, &at);
+        let read = as_coordinate(&read_at(&sub.body, &probe), &names(sub, 0), &radix, &at);
         let (stored, more) = divisors(&read, name, below);
         let more: std::collections::BTreeSet<i64> = stored.union(&more).copied().collect();
         if more.is_subset(&cut) {
@@ -451,5 +438,26 @@ for t in 0..4:
         let normal = text(&normalize_body(&body(&apart)).unwrap());
         assert!(normal.contains("p2 in 0..4"), "{normal}");
         assert_eq!(text(&normalize_body(&body(&cut)).unwrap()), normal);
+    }
+
+    /// The step reads the cell `c` as `(4 * c + k) / 4 / 2`, which is `c / 2` once it is simplified: the cell is cut in
+    /// the first pass, so the form is final.
+    #[test]
+    fn a_cell_is_cut_by_the_quotient_its_step_simplifies_to() {
+        let kernel = "sub walk(t in 0..2, c in 0..4) -> s seed 0.0:
+  for k in 0..4:
+    f32 x = load A[(4 * c + k) / 4 / 2, k]
+    acc <- add(acc, x) over k
+  back = recur(t - 1, c)
+  f32 w = load W[t, c]
+  u = w * back
+  s = acc + u
+for c in 0..4:
+  s = call walk[A, W](1, c)
+  O[c] = s";
+        let normal = text(&normalize_body(&body(kernel)).unwrap());
+        assert!(normal.contains("recur(p0 - 1, p1, p2)"), "{normal}");
+        crate::memo::clear_all();
+        assert_eq!(text(&afresh(&normal)), normal);
     }
 }

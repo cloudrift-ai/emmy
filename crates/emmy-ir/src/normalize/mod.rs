@@ -111,13 +111,22 @@ pub(crate) fn operations(body: &Body) -> Result<Body> {
 pub fn written_out(body: &Body) -> Result<Body> {
     WRITTEN_FORMS.of(body, |body| {
         let (rolled, refused) = roll_chains(&windows_of_one(body)?)?;
-        let rolled = cells_as_coordinates(&merge_given_copies(&rolled)?)?;
+        let rolled = merge_given_copies(&rolled)?;
         // A chain that is no recurrence and cannot be written out is an error, and it says why the roll left it.
         let written = expanded(&rolled).map_err(|err| match (err, refused.is_empty()) {
             (Error::Value(message), false) => {
                 Error::Value(format!("{message}\n{}", refused.join("\n")))
             }
             (err, _) => err,
+        })?;
+        // A cell is cut by what its step reads once the step is written out and simplified: a quotient of it can be
+        // spelled through a call, or as a quotient of a sum. A step over other cells is simplified again.
+        let written = until_final(written, "the cells of the recurrences", |written| {
+            let cut = cells_as_coordinates(written)?;
+            match cut.ptr_eq(written) {
+                true => Ok(None),
+                false => expanded(&cut).map(Some),
+            }
         })?;
         // The order of a recurrence's cells is read off its step written out, so it is settled here and nowhere
         // else: the body read again holds each recurrence over the cells in the order of their content.
