@@ -16,6 +16,7 @@ use crate::dtype::DType;
 use crate::elementwise::Operation;
 use crate::expr::{Expr, ExprClass, Expression, LitType, SimplifyCtx};
 use crate::numbering::Key;
+use crate::order::updates_ahead;
 use crate::statement::*;
 use crate::types::{given_types, literal_binding, type_under, value_types};
 
@@ -400,7 +401,8 @@ fn literal_of(value: &Expression, read: bool) -> Option<Expression> {
 
 /// The totals of the loop `stmt` that fold nothing but the neutral element of their operation, from that element, each
 /// bound to the element: a sum of zeros is zero, however many of them the loop walks. An operation a kernel seeds with a
-/// stand-in for its neutral element (a maximum, from `-1e30`) folds to the stand-in there, and is left as it is.
+/// stand-in for its neutral element (a maximum, from `-1e30`) folds to the stand-in there, and is left as it is. So is a
+/// state that starts ahead of the loop: a binding behind the loop is not what a read ahead of it reads.
 fn neutral_totals(stmt: &Arc<Statement>) -> Vec<(Name, Arc<Statement>)> {
     let Statement::Loop(l) = &**stmt else {
         return Vec::new();
@@ -412,7 +414,10 @@ fn neutral_totals(stmt: &Arc<Statement>) -> Vec<(Name, Arc<Statement>)> {
         let op = a.op.known().filter(|_| l.seed && a.base.is_none())?;
         let neutral = op.info().neutral.filter(|by| op.seed() == Some(*by))?;
         let folded = a.value.as_literal()?.value.as_f64();
-        if folded != neutral || without_accum(stmt, a.name).is_none() {
+        if folded != neutral
+            || without_accum(stmt, a.name).is_none()
+            || updates_ahead(stmt).contains(&a.name)
+        {
             return None;
         }
         let total = Let {
@@ -1015,5 +1020,10 @@ for i in 0..4:
             let other = body(&format!("for k in 0..8:\n  {kept}\n{reader}"));
             assert_eq!(inline_literals(&other), other, "{kept}");
         }
+        // A sum that starts further out is read ahead of the loop too, so it keeps its fold.
+        let ahead = body(
+            "for i in 0..4:\n  out[i] = s\n  for k in 0..8:\n    s <- add(s, 0.0) over i, k\ntotal[0] = s",
+        );
+        assert_eq!(inline_literals(&ahead), ahead);
     }
 }
