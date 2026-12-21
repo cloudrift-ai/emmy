@@ -1,0 +1,41 @@
+# A sum over rows `i` of `X`, `i + j` of `Y` and `j` of `Z`, and the same sum at rows 10, 10 and 0. The second is the
+# first at a place of its own, but a subroutine over the box of both calls would read rows of `Y` up to 13, where the
+# kernel reads none past 10: a cell of the box no call is at could lie outside the buffer. Both stay in the kernel.
+# This case holds where the decision that a value at one place is a call of the value at any place stops.
+# body
+for i in 0..4:
+  for j in 0..4:
+    for k in 0..8:
+      a = load X[i, k]
+      b = load Y[i + j, k]
+      c = load Z[j, k]
+      p = a * b
+      q = p * c
+      s <- add(s, q) over k
+      d = load X[10, k]
+      e = load Y[10, k]
+      f = load Z[0, k]
+      r = d * e
+      u = r * f
+      t <- add(t, u) over k
+    v = s - t
+    out[i, j] = v
+# form
+for a0 in 0..8:
+  in0 = load X[10, a0]
+  in1 = load Y[10, a0]
+  v0 = in0 * in1
+  in2 = load Z[0, a0]
+  v1 = in2 * v0
+  acc0 <- add(acc0, v1) over a0
+for a1 in 0..4:
+  for a2 in 0..4:
+    for a3 in 0..8:
+      in3 = load X[a1, a3]
+      in4 = load Y[a1 + a2, a3]
+      v2 = in3 * in4
+      in5 = load Z[a2, a3]
+      v3 = in5 * v2
+      acc1 <- add(acc1, v3) over a3
+    v4 = acc1 - acc0
+    out[a1, a2] = v4

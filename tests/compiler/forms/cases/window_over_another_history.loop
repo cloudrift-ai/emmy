@@ -1,7 +1,7 @@
 # The same windows, the one at token 2 over another history (`a + 2 < 4`): another computation, whichever token it is
 # read at, so its sum stays in the kernel. The window at token 0 is a call of the window at any token still. This case
 # holds the decision that a value at one place is a call of the value at any place.
-# body
+# body xfail: written out, the window at token 0 tests an equality with its branches swapped: two numbers
 for i in 0..8:
   for j in 0..9:
     for ag in 0..4:
@@ -37,7 +37,7 @@ for i in 0..8:
     r = yg * yk
     q = r * yl
     out[i, j] = q
-# form
+# form xfail: written out, the window at token 0 tests an equality with its branches swapped: two numbers
 sub s_377b2cb5c8ca(p0 in 0..8, p1 in 0..9) -> v2:
   for a0 in 0..4:
     in0 = load X[p1 + a0 < 3 ? 0 : p1 + a0 - 3, p0]

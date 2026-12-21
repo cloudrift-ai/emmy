@@ -55,7 +55,7 @@ pub enum Parameters {
     /// [`Apart`]: super::Apart
     Integers,
     /// What stands at each place of an index, a constant as a coordinate expression is, and every other maximal
-    /// coordinate expression: each place an ARGUMENT of its own, whatever stands there ([`super::calls`]).
+    /// coordinate expression: each place an ARGUMENT of its own, whatever stands there ([`super::arguments_in`]).
     Arguments,
 }
 
@@ -1395,7 +1395,7 @@ pub fn argument_of(param: &Param) -> Option<(&Key, usize)> {
 /// [`value_numbers`], with the parameters `parameters` says: with integers apart, the copies of one step, which read
 /// at successive offsets and mask at successive bounds, number alike and differ in those parameters; with arguments
 /// apart, so do the values that differ only in what stands at the places of their indices.
-pub fn numbered(
+pub(crate) fn numbered(
     body: &Body,
     resource_key: &dyn Fn(&Name) -> Key,
     chains: Chains,

@@ -1,13 +1,58 @@
 //! The comparison cases (`tests/compiler/numbering/cases/`), replayed: each case a body and what the numbering with
 //! arguments apart says of some of its values.
 
-use super::{Chains, Parameters, Value, calls, numbered, spelled_key};
+use super::{Chains, Numbering, Parameters, Value, argument_of, numbered, spelled_key};
 use crate::Name;
 use crate::body::Body;
 use crate::expr::{Expression, SimplifyCtx};
 use crate::normalize::summed;
 use crate::statement::Statement;
 use crate::text::{parse_body, parse_statement};
+
+/// Values of one number with arguments apart ([`Parameters::Arguments`]), as calls of one value. An argument every
+/// value passes one constant at stays that constant; arguments every value passes one thing at are one parameter;
+/// every other argument is a parameter of its own. Arguments are taken by their places, so a value read at `(i, i)`
+/// is a call of one read at `(i, j)`.
+#[derive(Debug)]
+struct Calls {
+    /// The constants, in the order of their arguments.
+    constants: Vec<i64>,
+    /// Per value, what it passes for each parameter, the parameters in the order of their first arguments.
+    passed: Vec<Vec<Expression>>,
+}
+
+/// The [`Calls`] of `values` of `numbering`; `None` where they are not one number or a parameter is no argument.
+fn calls(numbering: &Numbering, values: &[&Value]) -> Option<Calls> {
+    let first = values.first()?;
+    let argument = |param| argument_of(param).map(|(form, at)| (form, &numbering.arguments[at]));
+    let mut taken = Vec::new();
+    for (number, params) in values {
+        if *number != first.0 || params.len() != first.1.len() {
+            return None;
+        }
+        taken.push(params.iter().map(argument).collect::<Option<Vec<_>>>()?);
+    }
+    let (mut constants, mut parameters) = (Vec::new(), Vec::<usize>::new());
+    for place in 0..first.1.len() {
+        let mut passed = taken.iter().map(|held| held[place].1.int_literal());
+        let constant = passed.next().flatten();
+        if constant.is_some() && passed.all(|other| other == constant) {
+            constants.extend(constant);
+            continue;
+        }
+        let one = |other: &usize| taken.iter().all(|held| held[*other].0 == held[place].0);
+        if !parameters.iter().any(one) {
+            parameters.push(place);
+        }
+    }
+    let passed = taken
+        .iter()
+        .map(|held| parameters.iter().map(|at| held[*at].1.clone()));
+    Some(Calls {
+        constants,
+        passed: passed.map(|held| held.collect()).collect(),
+    })
+}
 
 /// One section of a case under its body: the values it names are one value (`same`), each with what it passes for
 /// each parameter and the constants they all pass, or each another (`apart`).

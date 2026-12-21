@@ -15,17 +15,17 @@
 //! ones its value reads.
 
 use std::collections::{HashMap, HashSet};
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 use super::in_place::InPlace;
-use super::outline::{Shape, Site, Sites, by_subroutine, outline_value, outline_values, shape};
+use super::outline::{Shape, Site, Sites, by_value, outline_value, outline_values, shape};
 use super::{canonical_subroutine, folded, inner_ctx, without_accum};
 use crate::axis::Axis;
 use crate::body::Body;
 use crate::dtype::DType;
 use crate::elementwise::Operation;
 use crate::expr::{Expression, Num, SimplifyCtx};
+use crate::numbering::{Chains, Key, Number, Parameters, numbered};
 use crate::statement::{Assign, Statement};
 use crate::{Name, Result};
 
@@ -127,7 +127,7 @@ fn said(body: &Body) -> HashMap<Name, DType> {
 }
 
 /// Who reads the values of one body, and which coordinates each value moves with.
-pub(super) struct Readers {
+struct Readers {
     /// Per value, each statement that reads it: the value a copy defines, which passes its own readers on, or the
     /// statement's place in the pre-order walk.
     by: HashMap<Name, Vec<Reader>>,
@@ -154,7 +154,7 @@ enum Reader {
 
 impl Readers {
     /// The readers of `body`.
-    pub(super) fn of(body: &Body) -> Readers {
+    fn of(body: &Body) -> Readers {
         let defined: HashSet<Name> = body.defined().iter().copied().collect();
         let stmts = body.iter_stmts();
         let types = said(body);
@@ -395,60 +395,11 @@ fn repeating(
 
 /// The values of `body` that are repeated work, each group the values that are one subroutine, in an order that puts
 /// a group after the groups its values are computed from, and how every value is read ([`Reads`]). `states` is the
-/// reading `body` is the one body of. Values are one subroutine where they are read one way ([`Site::read`]), or one of
-/// them is another at a place of its own ([`Site::placed_at`]).
+/// reading `body` is the one body of. Values are one subroutine where they are one number with what stands at the places of
+/// their indices apart, and one of them is the general value and every other one is a call of it ([`by_value`]).
 fn heads(body: &Body, states: &InPlace) -> Result<(Vec<Vec<Name>>, Reads)> {
     let reading = Readers::of(body);
-    let values = candidates(body);
-    let sketches = sketches(&reading.stmts);
-    let mut alike: HashMap<u64, usize> = HashMap::new();
-    for (name, _) in &values {
-        *alike.entry(sketches[name]).or_default() += 1;
-    }
-    // The groups, by the place of their first value. A value whose sketch no other has is one of its own.
-    let mut groups: Vec<(Vec<Name>, Vec<Site>)> = Vec::new();
-    let mut several: Vec<(u64, Vec<Site>)> = Vec::new();
-    let mut sites = Sites::of(body, &[]);
-    for (name, _) in &values {
-        let sketch = sketches[name];
-        let site = match alike[&sketch] > 1 {
-            true => sites.at(*name)?,
-            false => None,
-        };
-        match (site, several.iter_mut().find(|(held, _)| *held == sketch)) {
-            (None, _) => groups.push((vec![*name], Vec::new())),
-            (Some(site), Some((_, held))) => held.push(site),
-            (Some(site), None) => several.push((sketch, vec![site])),
-        }
-    }
-    for (_, sites) in several {
-        let held = by_subroutine(sites)?.into_iter();
-        groups.extend(held.map(|sites| (sites.iter().map(Site::name).collect(), sites)));
-    }
-    let places: HashMap<Name, usize> = values.iter().map(|(name, _)| *name).zip(0..).collect();
-    groups.sort_by_key(|(names, _)| names.iter().map(|name| places[name]).min());
-    let shape_of = |(_, sites): &(Vec<Name>, Vec<Site>)| -> Option<Shape> {
-        let held: Vec<&Site> = sites.iter().collect();
-        let in_its_step = |value, buffer| states.in_its_step(value, buffer);
-        (!held.is_empty()).then(|| shape(&held, &in_its_step))?
-    };
-    let shapes: Vec<Option<Shape>> = groups.iter().map(shape_of).collect();
-    let mut groups: Vec<Vec<Name>> = groups.into_iter().map(|(values, _)| values).collect();
-    let shape_of = |group: usize| {
-        let alike = |shape: &Option<Shape>| shape.is_some() && *shape == shapes[group];
-        shapes.iter().position(alike).unwrap_or(group)
-    };
-    let shape_of: Vec<usize> = (0..groups.len()).map(shape_of).collect();
-    let mut reads = Reads::of(&reading, values, &groups, &shape_of);
-    reads.name(&groups);
-    groups.retain(|group| reads.named.contains(&group[0]));
-    Ok((ordered(groups, &reading), reads))
-}
-
-/// Every value of `body` that computes, with the coordinates around it, in the order of the walk: a reduction after
-/// the loop that folds it. A value under a condition is none, nor is a reduction its loop does not seed or another
-/// statement reads while it runs.
-pub(super) fn candidates(body: &Body) -> Vec<(Name, Vec<Name>)> {
+    // Every value that computes, with the coordinates around it.
     let mut values: Vec<(Name, Vec<Name>)> = Vec::new();
     let types = said(body);
     let mut consider = |name: Name, stmt: &Statement, stack: &[Name]| {
@@ -490,101 +441,122 @@ pub(super) fn candidates(body: &Body) -> Vec<(Name, Vec<Name>)> {
         }
     }
     walk(body, &mut Vec::new(), &mut consider);
-    values
-}
 
-/// Per value, what its statements are and what they read of other values, with no coordinate, no buffer and no literal
-/// in it: two values that are read one way have one sketch, and most others are told apart by it at no cost.
-fn sketches(stmts: &[Arc<Statement>]) -> HashMap<Name, u64> {
-    let mut out: HashMap<Name, u64> = HashMap::new();
-    for stmt in stmts.iter().filter(|stmt| stmt.nested().is_empty()) {
-        let defined = stmt.defines();
-        let mut read: Vec<u64> = stmt
-            .deps()
-            .iter()
-            .filter(|name| !defined.contains(name))
-            .filter_map(|name| out.get(name).copied())
-            .collect();
-        read.sort_unstable();
-        for (place, name) in defined.iter().enumerate() {
-            let mut hasher = DefaultHasher::new();
-            (stmt.ty().name(), place, &read).hash(&mut hasher);
-            out.insert(*name, hasher.finish());
+    // Values of one number, with what stands at the places of their indices apart and every buffer a caller passes
+    // unnamed, are one computation, at other places or over other buffers.
+    let passed = |buffer: &Name| match states.is_state(*buffer) {
+        true => Key::Str(*buffer),
+        false => Key::None,
+    };
+    let numbering = numbered(body, &passed, Chains::Flat, Parameters::Arguments);
+    let number = |name: &Name| numbering.values.get(name).map(|(number, _)| number.clone());
+    let mut alike: HashMap<Number, usize> = HashMap::new();
+    for number in values.iter().filter_map(|(name, _)| number(name)) {
+        *alike.entry(number).or_default() += 1;
+    }
+    // The groups, by the place of their first value. A value whose number no other has is one of its own.
+    let mut groups: Vec<(Vec<Name>, Vec<Site>)> = Vec::new();
+    let mut several: Vec<(Number, Vec<Site>)> = Vec::new();
+    let mut sites = Sites::of(body, &[]);
+    for (name, _) in &values {
+        let number = number(name).filter(|number| alike[number] > 1);
+        let site = match &number {
+            Some(_) => sites.at(*name)?,
+            None => None,
+        };
+        match (site, number, &mut several) {
+            (Some(site), Some(number), several) => {
+                match several.iter_mut().find(|(held, _)| *held == number) {
+                    Some((_, held)) => held.push(site),
+                    None => several.push((number, vec![site])),
+                }
+            }
+            _ => groups.push((vec![*name], Vec::new())),
         }
     }
-    out
+    for (_, sites) in several {
+        let held = by_value(sites)?.into_iter();
+        groups.extend(held.map(|sites| (sites.iter().map(Site::name).collect(), sites)));
+    }
+    let places: HashMap<Name, usize> = values.iter().map(|(name, _)| *name).zip(0..).collect();
+    groups.sort_by_key(|(names, _)| names.iter().map(|name| places[name]).min());
+    let shape_of = |(_, sites): &(Vec<Name>, Vec<Site>)| -> Option<Shape> {
+        let held: Vec<&Site> = sites.iter().collect();
+        let in_its_step = |value, buffer| states.in_its_step(value, buffer);
+        (!held.is_empty()).then(|| shape(&held, &in_its_step))?
+    };
+    let shapes: Vec<Option<Shape>> = groups.iter().map(shape_of).collect();
+    let mut groups: Vec<Vec<Name>> = groups.into_iter().map(|(values, _)| values).collect();
+    let mut of: HashMap<Name, Read> = HashMap::new();
+    let stacks: HashMap<Name, Vec<Name>> = values.into_iter().collect();
+    let mut folding: HashSet<Name> = HashSet::new();
+    for stmt in reading.stmts.iter().filter(|stmt| stmt.nested().is_empty()) {
+        let folds = matches!(**stmt, Statement::Accum(_))
+            || stmt.deps().iter().any(|name| folding.contains(name));
+        for name in stmt.defines() {
+            folding.extend(folds.then_some(name));
+            let mut read_from = Vec::new();
+            reading.of_value(name, &mut read_from);
+            let repeated = stacks.get(&name).is_some_and(|stack| {
+                let (read, moved) = (reading.read(name), reading.moved(name));
+                let repeating = repeating(stack, &read, &moved, &reading.extents);
+                let moves = reading.readers_move(&read_from);
+                !read_from.is_empty() && names_the_repetition(&repeating, moves.as_ref())
+            });
+            let into = (read_from.iter())
+                .map(|place| reading.stmts[*place].defines().first().copied())
+                .collect();
+            of.insert(name, Read { repeated, into });
+        }
+    }
+    let shape_of = |group: usize| {
+        let alike = |shape: &Option<Shape>| shape.is_some() && *shape == shapes[group];
+        shapes.iter().position(alike).unwrap_or(group)
+    };
+    let shape_of: Vec<usize> = (0..groups.len()).map(shape_of).collect();
+    let mut reads = Reads {
+        of,
+        shape_of: (groups.iter().zip(&shape_of))
+            .flat_map(|(group, shape)| group.iter().map(|name| (*name, *shape)))
+            .collect(),
+        shapes: (0..groups.len())
+            .map(|shape| {
+                let held = groups.iter().zip(&shape_of).filter(|(_, of)| **of == shape);
+                held.map(|(group, _)| group.clone()).collect()
+            })
+            .collect(),
+        folding,
+        named: HashSet::new(),
+    };
+    reads.name(&groups);
+    groups.retain(|group| reads.named.contains(&group[0]));
+    Ok((ordered(groups, &reading), reads))
 }
 
 /// How one value is read: whether a loop repeats it under a reader that moves with that loop, and the values its
 /// readers define, `None` for a store.
-pub(super) struct Read {
-    pub(super) repeated: bool,
+struct Read {
+    repeated: bool,
     into: Vec<Option<Name>>,
 }
 
 /// How the values of one body are read, and which of them are repeated work.
-pub(super) struct Reads {
-    pub(super) of: HashMap<Name, Read>,
+struct Reads {
+    of: HashMap<Name, Read>,
     /// Per value, the shape it has: how it is read whatever its buffers are called ([`shape`]).
     shape_of: HashMap<Name, usize>,
     /// Per shape, the groups of it, each over buffers of its own.
-    pub(super) shapes: Vec<Vec<Vec<Name>>>,
+    shapes: Vec<Vec<Vec<Name>>>,
     /// The values that are a reduction or are computed from one.
     folding: HashSet<Name>,
     /// The values that are repeated work.
-    pub(super) named: HashSet<Name>,
+    named: HashSet<Name>,
 }
 
 impl Reads {
-    /// How the values of the body `reading` reads are read: `values` are its [`candidates`], `groups` the values that
-    /// are one subroutine, and `shape_of` the first group of each group's shape.
-    pub(super) fn of(
-        reading: &Readers,
-        values: Vec<(Name, Vec<Name>)>,
-        groups: &[Vec<Name>],
-        shape_of: &[usize],
-    ) -> Reads {
-        let mut of: HashMap<Name, Read> = HashMap::new();
-        let stacks: HashMap<Name, Vec<Name>> = values.into_iter().collect();
-        let mut folding: HashSet<Name> = HashSet::new();
-        for stmt in reading.stmts.iter().filter(|stmt| stmt.nested().is_empty()) {
-            let folds = matches!(**stmt, Statement::Accum(_))
-                || stmt.deps().iter().any(|name| folding.contains(name));
-            for name in stmt.defines() {
-                folding.extend(folds.then_some(name));
-                let mut read_from = Vec::new();
-                reading.of_value(name, &mut read_from);
-                let repeated = stacks.get(&name).is_some_and(|stack| {
-                    let (read, moved) = (reading.read(name), reading.moved(name));
-                    let repeating = repeating(stack, &read, &moved, &reading.extents);
-                    let moves = reading.readers_move(&read_from);
-                    !read_from.is_empty() && names_the_repetition(&repeating, moves.as_ref())
-                });
-                let into = (read_from.iter())
-                    .map(|place| reading.stmts[*place].defines().first().copied())
-                    .collect();
-                of.insert(name, Read { repeated, into });
-            }
-        }
-        Reads {
-            of,
-            shape_of: (groups.iter().zip(shape_of))
-                .flat_map(|(group, shape)| group.iter().map(|name| (*name, *shape)))
-                .collect(),
-            shapes: (0..groups.len())
-                .map(|shape| {
-                    let held = groups.iter().zip(shape_of).filter(|(_, of)| **of == shape);
-                    held.map(|(group, _)| group.clone()).collect()
-                })
-                .collect(),
-            folding,
-            named: HashSet::new(),
-        }
-    }
-
     /// Finds the values of `groups` that are repeated work. Whether a value is computed twice follows from which of the
     /// values it goes into are subroutines: the largest set that says the same of itself.
-    pub(super) fn name(&mut self, groups: &[Vec<Name>]) {
+    fn name(&mut self, groups: &[Vec<Name>]) {
         self.named = groups.iter().flatten().copied().collect();
         loop {
             let kept = groups.iter().filter(|group| self.is_one(group));
@@ -699,17 +671,7 @@ fn ordered(found: Vec<Vec<Name>>, reading: &Readers) -> Vec<Vec<Name>> {
 
 /// `body` with the values that are repeated work made subroutines; `body` itself where it holds none.
 fn placed(body: &Body, states: &InPlace) -> Result<Body> {
-    #[cfg(test)]
-    let started = std::time::Instant::now();
     let (groups, reads) = heads(body, states)?;
-    #[cfg(test)]
-    super::by_number::compare::compared(
-        body,
-        states,
-        &groups,
-        &reads.shapes.concat(),
-        started.elapsed(),
-    );
     let mut out = body.clone();
     for group in groups {
         // The values the outline makes one subroutine are asked what their group was: three reads of a padded row under

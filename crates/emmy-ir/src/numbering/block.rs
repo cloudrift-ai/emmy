@@ -98,6 +98,20 @@ pub fn value_in(
     numbering.values.remove(&name)
 }
 
+/// The value `name` of `body` numbered with arguments apart ([`Parameters::Arguments`]), at the coordinates `around`,
+/// each of any extent: its number and what stands at each of its arguments. `None` where it is no value, or an
+/// argument is no coordinate expression.
+pub fn arguments_in(body: &Body, name: Name, around: &[Name]) -> Option<(Number, Vec<Expression>)> {
+    let body = over_any(body, around);
+    let numbering = numbered(&body, &spelled_key, Chains::Flat, Parameters::Arguments);
+    let (number, params) = numbering.values.get(&name)?;
+    let at = |param| argument_of(param).map(|(_, at)| numbering.arguments[at].clone());
+    Some((
+        number.clone(),
+        params.iter().map(at).collect::<Option<_>>()?,
+    ))
+}
+
 fn over_any(body: &Body, around: &[Name]) -> Body {
     let axes = around.iter().rev();
     axes.fold(body.clone(), |inner, name| {
@@ -320,51 +334,6 @@ impl Apart {
     pub fn values(&self) -> Vec<i64> {
         self.integers.iter().map(|site| site.value).collect()
     }
-}
-
-/// Values of one number with arguments apart ([`Parameters::Arguments`]), as calls of one value. An argument every
-/// value passes one constant at stays that constant; arguments every value passes one thing at are one parameter;
-/// every other argument is a parameter of its own. Arguments are taken by their places, so a value read at `(i, i)`
-/// is a call of one read at `(i, j)`.
-#[derive(Debug)]
-pub struct Calls {
-    /// The constants, in the order of their arguments.
-    pub constants: Vec<i64>,
-    /// Per value, what it passes for each parameter, the parameters in the order of their first arguments.
-    pub passed: Vec<Vec<Expression>>,
-}
-
-/// The [`Calls`] of `values` of `numbering`; `None` where they are not one number or a parameter is no argument.
-pub fn calls(numbering: &Numbering, values: &[&Value]) -> Option<Calls> {
-    let first = values.first()?;
-    let argument = |param| argument_of(param).map(|(form, at)| (form, &numbering.arguments[at]));
-    let mut taken = Vec::new();
-    for (number, params) in values {
-        if *number != first.0 || params.len() != first.1.len() {
-            return None;
-        }
-        taken.push(params.iter().map(argument).collect::<Option<Vec<_>>>()?);
-    }
-    let (mut constants, mut parameters) = (Vec::new(), Vec::<usize>::new());
-    for place in 0..first.1.len() {
-        let mut passed = taken.iter().map(|held| held[place].1.int_literal());
-        let constant = passed.next().flatten();
-        if constant.is_some() && passed.all(|other| other == constant) {
-            constants.extend(constant);
-            continue;
-        }
-        let one = |other: &usize| taken.iter().all(|held| held[*other].0 == held[place].0);
-        if !parameters.iter().any(one) {
-            parameters.push(place);
-        }
-    }
-    let passed = taken
-        .iter()
-        .map(|held| parameters.iter().map(|at| held[*at].1.clone()));
-    Some(Calls {
-        constants,
-        passed: passed.map(|held| held.collect()).collect(),
-    })
 }
 
 #[cfg(test)]
