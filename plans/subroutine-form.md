@@ -1264,6 +1264,12 @@ Golden program 7's recurrence kernel on the RTX 5090, every arm matching eager:
 | the zero sums skipped, 16 of the 18 buffers shared (all are 113 KB, the block has 99) | 168.2 |
 | the same, `map.5` on a tile (`TILE@map.5/map.1/inner=f1x2`, offered since stage 1) | 156.3 |
 | the same, K·Kᵀ on a tile too (tried, not landed) | 143.3 |
+| the 156.3 µs arm, `map.9` on `f4x2` in place of `f26x2` | 128.0 |
+| the same, `map.15` on `f1x8` in place of `f1x14` | 108.0 |
+| the compiler's own pick, only the cuts pinned | 938.2 |
+| the compiler's own pick, the cuts and `WORK=t16x8` pinned | 281.3 |
+
+The own picks keep every buffer in global memory: no evidence covers the storage choice yet.
 
 Which buffers stay in global memory matters: 212 µs with the two products' outputs (`s_5f73f3712bf7`,
 `s_b248df0bb5ed`) out, 257 with the solve's state out, both before the zero sums were skipped.
@@ -1340,12 +1346,13 @@ keep lost its barrier with that load, and a step that loads the state at another
   needed. Open: a decision. Few kernels are re-keyed: 4 of the RTX 5090 golden's 1,642 hold such a sum, and one of the
   103 in the recipe golden of `Qwen3.8-27B-NVFP4`.
 - `map.7`'s feed (a narrower cp.async copy of `in27`): 1 µs. Dropped.
-- **A tile whose fragments a thread cannot hold.** `map.9`'s 26×2 tile holds 52 accumulators a thread, beside the
-  kernel's other values; the kernel takes 255 registers and spills (238k local-memory requests in the profile). The
-  offer could know before it offers the tile: it would read the fragment cells a thread holds at each site that is
-  live at once (the tile's units and registers, beside the other tiles of the same round) against the registers a
-  thread has under the kernel's `WORK` (65,536 a multiprocessor, over the block's threads, at most 255). Not fixed
-  here. Open, no PR yet.
+- **The kernel's spill is `map.15`'s, and no rule on the tile's size finds it.** This list blamed `map.9`'s 26×2 tile of
+  52 accumulators. Moved one at a time, `map.9` spills about 250 bytes a thread under every tile, none included. With
+  `map.15` off `f1x14`, a tile of 14 accumulators, nothing spills, under `f26x2` either. The spill costs little: 128 to
+  122 µs with that site untiled. Nor may the offer refuse such a tile: register pressure is the evidence's to judge, and
+  the best known row of many kernels spills. Of 6,540 stored rows of the hardware goldens, compiled with today's code
+  and assembled with ptxas, 139 spill, on six cards. Refusing a scalar tile of 52 or more cells would drop 14 of the
+  rows, none of which spills, and find none of the 139. Closed: the two tiles above go to PR 14 as rows.
 - A TMA ring of more than one slot over a sweep: its last box copy arrives on a barrier the next round
   initializes again. TMA feeds a tile over a sweep in one slot until the ring guards or waits for its last prefetch.
 
@@ -1414,7 +1421,9 @@ main and through main with the prototype's diff; the kernels and the probes are 
    refit sees tiles over a sweep and rings at those sites.
    From the solve PR: the same kernel with every buffer but `s_5f73f3712bf7` and `s_b248df0bb5ed` in shared memory and
    `map.5` on `f1x2` (156 µs), with none shared (271 µs), and with the solve's state alone left out, or the refit sees no
-   storage choice per buffer.
+   storage choice per buffer. The best arm known has `map.9` on `f4x2` and `map.15` on `f1x8` beside those (108 µs, no
+   spill). Record it, the arm it came from (156 µs), and the compiler's own picks (938 µs with the cuts pinned, 281 with
+   `WORK=t16x8` too).
 4. Fill the candidate files from what the runs measured.
 5. Refit both priors and run the whole reproduction gate. Remove `recurrence_unmeasured` for good. If the gate then
    fails on those kernels, the evidence or the features are short, and that is what gets fixed.
