@@ -2867,3 +2867,29 @@ fn a_loop_starts_its_sums_or_goes_on_with_them() {
         checked(kernel);
     }
 }
+
+/// A kernel whose reduction reads by its axis and an inner loop's (`Y[k + m]`), where a loop further in has a range that
+/// reads the inner axis. The inner loop's axis is no place the outer range can move to: moved by it, the inner loop read
+/// its axis in its own range, and taking that range ran with no end.
+const MOVED_BY_AN_INNER_AXIS: &[&str] = &["for i in 0..2:
+  for k in 0..2:
+    for m in 0..3 - k of 3:
+      f32 y = load Y[m + k]
+      for n in (1 <= m ? m - 1 : 0)..m + 1 of 3:
+        f32 v = y * 0.5
+        t <- maximum(t, v) over m, n
+      f32 h = tanh(t)
+      u <- add(u, h) over m
+    let f32 z = inf
+    w = select:
+      u when i <= k
+      z when true
+    s <- minimum(s, w) over k
+  O[i] = s"];
+
+#[test]
+fn a_range_moves_by_no_inner_axis() {
+    for kernel in MOVED_BY_AN_INNER_AXIS {
+        checked(kernel);
+    }
+}
