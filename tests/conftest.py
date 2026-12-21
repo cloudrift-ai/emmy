@@ -164,10 +164,10 @@ _MALLOC_TRIM = getattr(ctypes.CDLL(None), "malloc_trim", None) if sys.platform =
 def _forget_compiles():
     """Empty the compiler's process-wide memos after every test and give the freed heap back to the system. The memos
     (the body memos, with the Python wrappers of the statements they hold; the pieces a cut lifted; the walk of each
-    kernel's decisions; the featurizer's schedule geometry) filled to their bounds in every worker and held 0.55 to 1.3 GB of it at the end of a CI run,
-    where a test meets its own bodies again and the next test seldom does. glibc keeps what a process frees until it
-    is asked to return it, 2 ms a test. Restamping thirty programs of the RTX 5090 golden ends at 0.35 GB with both
-    after each and at 0.8 GB with neither, in the same time."""
+    kernel's decisions; the featurizer's schedule geometry) filled to their bounds in every worker and held 0.55 to
+    1.3 GB of it at the end of a CI run, where a test meets its own bodies again and the next test seldom does. glibc
+    keeps what a process frees until it is asked to return it, 2 ms a test. Restamping thirty programs of the RTX 5090
+    golden ends at 0.35 GB with both after each and at 0.8 GB with neither, in the same time."""
     from emmy.emmy_ir import clear_memos  # noqa: PLC0415
 
     from emmy.compiler.pipeline.passes.tile._row import _WALKS, _lift_formed  # noqa: PLC0415
