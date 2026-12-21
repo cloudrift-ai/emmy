@@ -210,7 +210,7 @@ sibling stores.
 | Kernels with no data path between them are one region | #1610 | on main |
 | The test set of the forms above | session `fusion-form-cases` | being written; goes to main first |
 | The one path: core fusion merges by extent with no inlining | session `one-fusion-path` | prototype |
-| The coordinate rule, the cut half | #1600 to #1613 and #1640, session `split-coordinates` | prototype; all 506 programs lower, in 7% more time than on main; 5 of the 197 forms it changes are not final since #1654 |
+| The coordinate rule, the cut half | #1600 to #1613 and #1640, session `split-coordinates` | prototype; all 506 programs lower, in the time main takes; 5 of the 197 forms it changes are not final since #1654; waits for the Tile lift to read digits as one axis |
 | The coordinate rule, the join half | #1636, on top of #1640 | prototype; 13 forms not final, the cut half's 5 and 8 of its own; waits for the one path |
 | The order of a fold's updates (case 4) | #1620, #1633, session `fold-updates-one-order` | #1620 on main: the case's pair has one form. #1633 a PR for main: two updates at one depth have one form too (the forms case `two_updates_at_one_depth`) |
 | The tile's reading of a split coordinate | #1618 | in the main plan |
@@ -244,7 +244,8 @@ Heuristics chosen so far, any of which a session may replace under the requireme
 State of the coordinate rule, after it was cut in two:
 
 - The cut half lowers all 506 programs and leaves no store with a quotient (35 kernels keep one in a read, main 233).
-  Lowering the stored programs takes 7% longer than on main, summed over the programs in one run; it was 1.7 times.
+  Lowering the stored programs takes about the time main takes: 7% more in one run, 4% and 1% less in two later ones.
+  It was 1.7 times.
   Three causes were the stack's own and are fixed on it: a fold listed its loops by name, an argument kept its terms in
   the order the outer loops' names gave, and the storage order gave the high digit of a coordinate no place, so the
   merge of sibling nests put the loops in another order and every operation ran again. What is left is in the largest
@@ -253,19 +254,27 @@ State of the coordinate rule, after it was cut in two:
   In all five the second pass is final. Two (`slice_1` of the RTX 5090's 35B programs 78 and 79) hold one sum twice,
   with two parameters swapped: the open row "Operands of one number listed in two orders" of
   `subroutines-by-comparison.md`, left there for its iteration 2. Three (`add_89` of A100 434 and 435 and of the V100
-  GPTQ program 0) leave a row's norm inside a subroutine in the first pass and give it one of its own in the second; no
-  small kernel shows it yet.
+  GPTQ program 0) leave a row's norm inside a subroutine in the first pass and give it one of its own in the second.
+  It is the subroutine rule's alone: main's compiler, given the cut form's loops as the kernel, is not final either.
 - Eight kernels keep a loop cut for a read that has gone, the hyper-connection ones: one sum stands both over 16384 and
   over 4 x 4096 read only as `4096*a + b`. The join half leaves none.
-- **To decide: a fold of a fold as one fold (#1612).** It changes no stored kernel (measured before #1654). With it, the
-  pair sum of `test_flat_view_serves_block_and_pair_views_read_inside_a_wider_buffer` takes in a contraction that two
-  other outputs read, so the kernel computes it twice where main shares it, and the test fails. Without the rule that
-  test passes and no form case turns red. The rule carries a decision of the user's (`subroutine-form.md`: a sum of sums
-  and one fold over both are one computation), so the session does not take it out by itself.
-- The cut changes the kernels a split mints too, not the fused ones alone. A split matrix product's last piece stores
-  at `a / 4096` and `a % 4096` on main and over plain loops here, and the placement prior, fitted on main's pieces,
-  prices it 13 times higher and keeps the kernel whole. 20 kernels of one text on both take another pick. It is one
-  more reason for a refit after the forms settle.
+- **A fold of a fold is no longer read as one fold (#1612's rule is out).** It read the kernel written out, where every
+  reader has a copy of the inner fold, so it never saw that the fold is shared, and it computed one twice. It changed
+  no stored kernel and no form case. The pair the user decided on (`subroutine-form.md`: a sum of sums and one fold over
+  both are one computation) is open again and held as the marked case `sum_of_sums`.
+- **The first full suite on the cut half: 67 failures main does not have, 18 left.** One was a wrong answer: a chain
+  whose loop is cut lost its cell, in no stored kernel. It is fixed. 30 were the corpus's stored forms and the Tile
+  lift's own joined axis, which a kernel's written-out form cut again. Four are the goldens' nodes of the forms not
+  final above. **The other 14 wait for the Tile lift.**
+- **What the lift needs before the cut half can land: the digits of one coordinate read as one axis of a product's
+  side.** Main's form left a free loop whole where a program wrote it whole, so a product had its columns as one axis.
+  Cut, 2048 columns are 128 x 16 as soon as a block scale reads the high digit alone, and the lift joins two loops only
+  where nothing reads one alone. 99 of the 596 stored kernels show a product other axes than on main. Every one still
+  reaches Kernel IR, which is why the earlier check did not show it. Joining every pair that something reads whole is
+  not the rule: it leaves 47 kernels apart, and it joins a grouped attention's heads with their group, which one side
+  needs apart. #1618 decides it per side for the axes of a sweep; the grid's axes and a stored output need the same.
+- The 13 times higher price of a split's last piece was this fault too, not the placement prior: with the lift's axis
+  left joined the arm has main's price.
 - The join half adds 8 stored forms that are not final, the hyper-connection kernels: one computation has two final
   forms. A sum over a loop of 32 stands beside a sibling's loops of 4 x 8, or shares them as `X[8*a + b]`. As a
   subroutine the sum stands alone and its loops join into 32; written out again nothing cuts them to meet the sibling.
