@@ -11,24 +11,25 @@ use super::in_place::InPlace;
 use super::repeated::{Readers, Reads, candidates};
 use crate::Name;
 use crate::body::Body;
-use crate::numbering::{Chains, Key, Number, spelled_key, value_numbers};
+use crate::numbering::{Chains, Key, Number, Parameters, numbered, spelled_key};
 
 /// The values of `body` that are repeated work, each group the values that are one subroutine, by the place of their
 /// first value. `body` is the one body the rule reads, and `states` its recurrences ([`InPlace`]).
 pub(super) fn by_number(body: &Body, states: &InPlace) -> Vec<Vec<Name>> {
-    grouped(body, states, false)
+    grouped(body, states, false, Parameters::Coordinates)
 }
 
-/// [`by_number`], and where `loops`, a value a loop repeats repeated work as the rule says ([`Reads::of`]).
-fn grouped(body: &Body, states: &InPlace, loops: bool) -> Vec<Vec<Name>> {
+/// [`by_number`], with the values numbered with `parameters`, and where `loops`, a value a loop repeats repeated work
+/// as the rule says ([`Reads::of`]).
+fn grouped(body: &Body, states: &InPlace, loops: bool, parameters: Parameters) -> Vec<Vec<Name>> {
     let values = candidates(body);
     let names: Vec<Name> = values.iter().map(|(name, _)| *name).collect();
-    let mut groups = buckets(body, &names, &spelled_key);
+    let mut groups = buckets(body, &names, &spelled_key, parameters);
     let passed = |buffer: &Name| match states.is_state(*buffer) {
         true => Key::Str(*buffer),
         false => Key::None,
     };
-    let shapes = buckets(body, &names, &passed);
+    let shapes = buckets(body, &names, &passed, parameters);
     let shape: HashMap<Name, usize> = (shapes.iter().enumerate())
         .flat_map(|(at, held)| held.iter().map(move |name| (*name, at)))
         .collect();
@@ -45,10 +46,15 @@ fn grouped(body: &Body, states: &InPlace, loops: bool) -> Vec<Vec<Name>> {
     groups
 }
 
-/// `names` by their numbers in `body`, each buffer spelled by `buffer`: the groups in the order of their first values,
-/// each name once.
-fn buckets(body: &Body, names: &[Name], buffer: &dyn Fn(&Name) -> Key) -> Vec<Vec<Name>> {
-    let numbering = value_numbers(body, buffer, Chains::Flat);
+/// `names` by their numbers in `body`, each buffer spelled by `buffer` and the parameters as `parameters` says: the
+/// groups in the order of their first values, each name once.
+fn buckets(
+    body: &Body,
+    names: &[Name],
+    buffer: &dyn Fn(&Name) -> Key,
+    parameters: Parameters,
+) -> Vec<Vec<Name>> {
+    let numbering = numbered(body, buffer, Chains::Flat, parameters);
     let mut at: HashMap<Number, usize> = HashMap::new();
     let (mut out, mut seen): (Vec<Vec<Name>>, HashSet<Name>) = (Vec::new(), HashSet::new());
     for name in names.iter().filter(|name| seen.insert(**name)) {
@@ -74,8 +80,42 @@ pub(super) mod compare {
     use std::io::Write as _;
     use std::time::{Duration, Instant};
 
-    use super::{Body, InPlace, Name, buckets, by_number, candidates, grouped, spelled_key};
+    use super::{
+        Body, InPlace, Name, Parameters, buckets, by_number, candidates, grouped, spelled_key,
+    };
+    use crate::numbering::{Chains, Value, calls, numbered};
     use crate::text::body_text;
+
+    /// What each group of two or more values of `groups` passes, numbered with arguments apart ([`calls`]): the
+    /// constants and, per value, what it passes for each parameter, `null` where they are no calls of one value.
+    fn passed(body: &Body, groups: &[Vec<Name>]) -> String {
+        let numbering = numbered(body, &spelled_key, Chains::Flat, Parameters::Arguments);
+        let spelled = |group: &Vec<Name>| {
+            let values: Vec<&Value> = group
+                .iter()
+                .filter_map(|name| numbering.values.get(name))
+                .collect();
+            let Some(calls) = calls(&numbering, &values) else {
+                return "null".to_string();
+            };
+            let rows = (group.iter().zip(&calls.passed)).map(|(name, passed)| {
+                let passed: Vec<String> = passed.iter().map(|held| quoted(&held.text())).collect();
+                format!("{}:[{}]", quoted(&name.to_string()), passed.join(","))
+            });
+            let constants: Vec<String> = calls
+                .constants
+                .iter()
+                .map(|held| held.to_string())
+                .collect();
+            format!(
+                "{{\"constants\":[{}],\"passed\":{{{}}}}}",
+                constants.join(","),
+                rows.collect::<Vec<_>>().join(",")
+            )
+        };
+        let held = groups.iter().filter(|group| group.len() > 1).map(spelled);
+        format!("[{}]", held.collect::<Vec<_>>().join(","))
+    }
 
     fn quoted(text: &str) -> String {
         let mut out = String::from("\"");
@@ -103,12 +143,13 @@ pub(super) mod compare {
         )
     }
 
-    /// Appends `body`, the groups `heads` gave it in `took`, and the groups the table gives, with and without the
-    /// rule's loop check, to the log.
+    /// Appends `body`, the groups `heads` gave it in `took` and `all` it grouped before it asked which are repeated
+    /// work, and the groups the table gives, with and without the rule's loop check, to the log.
     pub(in crate::normalize) fn compared(
         body: &Body,
         states: &InPlace,
         heads: &[Vec<Name>],
+        all: &[Vec<Name>],
         took: Duration,
     ) {
         let Some(path) = std::env::var_os("SUBROUTINE_TABLE_LOG") else {
@@ -117,20 +158,32 @@ pub(super) mod compare {
         let started = Instant::now();
         let table = by_number(body, states);
         let table_took = started.elapsed();
-        let with_loops = grouped(body, states, true);
+        let with_loops = grouped(body, states, true, Parameters::Coordinates);
         let names: Vec<Name> = candidates(body).into_iter().map(|(name, _)| name).collect();
-        let numbered = buckets(body, &names, &spelled_key);
+        let numbered = buckets(body, &names, &spelled_key, Parameters::Coordinates);
+        let argued = Parameters::Arguments;
+        let started = Instant::now();
+        let arguments = grouped(body, states, false, argued);
+        let arguments_took = started.elapsed();
+        let arguments_loops = grouped(body, states, true, argued);
+        let argued = buckets(body, &names, &spelled_key, argued);
         let thread = std::thread::current();
         let line = format!(
-            "{{\"test\":{},\"body\":{},\"heads\":{},\"table\":{},\"table_loops\":{},\"buckets\":{},\"heads_us\":{},\"table_us\":{}}}\n",
+            "{{\"test\":{},\"body\":{},\"heads\":{},\"heads_all\":{},\"table\":{},\"table_loops\":{},\"buckets\":{},\"arguments\":{},\"arguments_loops\":{},\"arguments_buckets\":{},\"calls\":{},\"heads_us\":{},\"table_us\":{},\"arguments_us\":{}}}\n",
             quoted(thread.name().unwrap_or("")),
             quoted(&body_text(body).unwrap_or_default()),
             listed(heads),
+            listed(all),
             listed(&table),
             listed(&with_loops),
             listed(&numbered),
+            listed(&arguments),
+            listed(&arguments_loops),
+            listed(&argued),
+            passed(body, &argued),
             took.as_micros(),
             table_took.as_micros(),
+            arguments_took.as_micros(),
         );
         let mut file = std::fs::OpenOptions::new()
             .create(true)
@@ -140,16 +193,17 @@ pub(super) mod compare {
         file.write_all(line.as_bytes()).unwrap();
     }
 
-    /// Normalizes every section of every case file under `tests/compiler/forms/cases/`, each read as one body, in a
-    /// thread named after its case, so the log says which case each body is of. A section that does not normalize is
-    /// skipped.
+    /// Normalizes every section of every case file under `tests/compiler/forms/cases/`, or the folder
+    /// `SUBROUTINE_TABLE_CASES` names, each read as one body, in a thread named after its case, so the log says which
+    /// case each body is of. A section that does not normalize is skipped.
     #[test]
     #[ignore = "a harness: run with SUBROUTINE_TABLE_LOG set"]
     fn the_forms_cases_are_logged() {
-        let cases = concat!(
+        let forms = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../tests/compiler/forms/cases"
         );
+        let cases = std::env::var("SUBROUTINE_TABLE_CASES").unwrap_or(forms.to_string());
         let mut paths: Vec<_> = std::fs::read_dir(cases)
             .unwrap()
             .map(|entry| entry.unwrap().path())

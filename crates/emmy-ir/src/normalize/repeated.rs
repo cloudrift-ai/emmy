@@ -528,7 +528,7 @@ pub(super) struct Reads {
     /// Per value, the shape it has: how it is read whatever its buffers are called ([`shape`]).
     shape_of: HashMap<Name, usize>,
     /// Per shape, the groups of it, each over buffers of its own.
-    shapes: Vec<Vec<Vec<Name>>>,
+    pub(super) shapes: Vec<Vec<Vec<Name>>>,
     /// The values that are a reduction or are computed from one.
     folding: HashSet<Name>,
     /// The values that are repeated work.
@@ -703,7 +703,13 @@ fn placed(body: &Body, states: &InPlace) -> Result<Body> {
     let started = std::time::Instant::now();
     let (groups, reads) = heads(body, states)?;
     #[cfg(test)]
-    super::by_number::compare::compared(body, states, &groups, started.elapsed());
+    super::by_number::compare::compared(
+        body,
+        states,
+        &groups,
+        &reads.shapes.concat(),
+        started.elapsed(),
+    );
     let mut out = body.clone();
     for group in groups {
         // The values the outline makes one subroutine are asked what their group was: three reads of a padded row under
