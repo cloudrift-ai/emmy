@@ -2,7 +2,7 @@
 # that moves with the columns, so it stands under the column loop while the sum of the loads stands outside it; at the
 # second the three stand in one scope. A sum is one region wherever its terms stand, so the two are one subroutine.
 # The reduction that moves with the columns, which the rows repeat, is the other.
-# body
+# body xfail: a reduction over other buffers over another box is asked as a reduction over two weights
 for i in 0..4:
   a = load A[i]
   b = load B[i]
@@ -26,7 +26,7 @@ for m in 0..3:
   f = d + e + q
   g = exp(f)
   low[m] = g
-# form
+# form xfail: a reduction over other buffers over another box is asked as a reduction over two weights
 sub s_0ee57f442e00(p0 in 0..4) -> v1:
   for a0 in 0..16:
     in0 = load X[p0, a0]

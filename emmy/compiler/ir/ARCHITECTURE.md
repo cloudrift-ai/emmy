@@ -955,8 +955,7 @@ as it reads a buffer. Repeated work is:
 Values are one computation where they number alike with their coordinates left out, and such a group is one question: it
 is repeated work where its values go into two computations between them, or a loop repeats one. It is not where another
 computation carries it: each value has one reader, and the readers are one computation themselves. Over other buffers it
-is one computation still, where the two stand over one box: a reduction over two weights is two readings of one, and is
-a subroutine called twice. The
+is one computation still: a reduction over two weights is two readings of one, and is a subroutine called twice. The
 state of a recurrence is no buffer a caller passes, so a reduction a step folds over the state before it and one the
 kernel folds over the state are two. A number leaves out the tests a value takes, which the outline does not: the values
 it makes one subroutine are repeated work between them on the same terms, so three reads of a padded row, each under its

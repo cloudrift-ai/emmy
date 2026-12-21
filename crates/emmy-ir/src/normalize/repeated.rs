@@ -32,7 +32,7 @@ use crate::{Name, Result};
 /// it holds none.
 pub(crate) fn repeated_work(body: &Body) -> Result<Body> {
     let (reading, one) = InPlace::of(body)?;
-    let ruled = placed(&one, &reading)?;
+    let ruled = placed(&one)?;
     if ruled.ptr_eq(&one) {
         return Ok(body.clone());
     }
@@ -393,10 +393,9 @@ fn repeating(
 // --- which values are made subroutines ------------------------------------------------------------------
 
 /// The values of `body` that are repeated work, each group the values that are one subroutine, in an order that puts
-/// a group after the groups its values are computed from, and how every value is read ([`Reads`]). `states` is the
-/// reading `body` is the one body of. Values are one subroutine where every one of them but one is a call of that one
-/// ([`by_value`]), the buffers of each its own.
-fn heads(body: &Body, states: &InPlace) -> Result<(Vec<Vec<Name>>, Reads)> {
+/// a group after the groups its values are computed from, and how every value is read ([`Reads`]). Values are one
+/// subroutine where every one of them but one is a call of that one ([`by_value`]), the buffers of each its own.
+fn heads(body: &Body) -> Result<(Vec<Vec<Name>>, Reads)> {
     let reading = Readers::of(body);
     // Every value that computes, with the coordinates around it.
     let mut values: Vec<(Name, Vec<Name>)> = Vec::new();
@@ -480,18 +479,13 @@ fn heads(body: &Body, states: &InPlace) -> Result<(Vec<Vec<Name>>, Reads)> {
         }
     }
     // A call is of the value's type, over loops of the same extents, and reads buffers of the same kinds, each bound to
-    // one of its own. The state of a recurrence is no buffer a caller passes, and goes with itself alone.
+    // one of its own.
     let key = |name: &Name| {
         let (buffers, loops) = &read[name];
         let mut loops: Vec<Option<i64>> = (loops.iter())
             .map(|axis| reading.extents.get(axis).copied())
             .collect();
-        let mut buffers: Vec<_> = (buffers.iter())
-            .map(|buffer| match states.is_state(*buffer) {
-                true => (Some(*buffer), None),
-                false => (None, kinds.get(buffer).copied()),
-            })
-            .collect();
+        let mut buffers: Vec<_> = buffers.iter().map(|buffer| kinds.get(buffer)).collect();
         loops.sort();
         buffers.sort();
         (types.get(name).copied(), loops, buffers)
@@ -519,7 +513,7 @@ fn heads(body: &Body, states: &InPlace) -> Result<(Vec<Vec<Name>>, Reads)> {
                 None => groups.push(vec![name]),
             }
         }
-        let held = by_value(sites, &|buffer| !states.is_state(buffer))?;
+        let held = by_value(sites, true)?;
         groups.extend(
             held.iter()
                 .map(|sites| sites.iter().map(Site::name).collect()),
@@ -527,25 +521,13 @@ fn heads(body: &Body, states: &InPlace) -> Result<(Vec<Vec<Name>>, Reads)> {
     }
     let places: HashMap<Name, usize> = values.iter().map(|(name, _)| *name).zip(0..).collect();
     groups.sort_by_key(|names| names.iter().map(|name| places[name]).min());
-    // A value is part of a recurrence's step where it reads the state inside the step that stores it.
-    let in_step = (read.iter())
-        .filter(|(name, (buffers, _))| {
-            let own = |buffer: &Name| states.in_its_step(**name, *buffer) == Some(true);
-            buffers.iter().any(own)
-        })
-        .map(|(name, _)| *name)
-        .collect();
     let mut reads = Reads {
         of,
         group_of: (groups.iter().enumerate())
             .flat_map(|(at, group)| group.iter().map(move |name| (*name, at)))
             .collect(),
-        buffers: (read.into_iter())
-            .map(|(name, (buffers, _))| (name, buffers))
-            .collect(),
         groups,
         folding,
-        in_step,
         named: HashSet::new(),
     };
     reads.name();
@@ -569,12 +551,8 @@ struct Reads {
     /// The values that are one subroutine, each over buffers of its own, and the one of each value.
     groups: Vec<Vec<Name>>,
     group_of: HashMap<Name, usize>,
-    /// The buffers each value reads.
-    buffers: HashMap<Name, BTreeSet<Name>>,
     /// The values that are a reduction or are computed from one.
     folding: HashSet<Name>,
-    /// The values that are part of a recurrence's step.
-    in_step: HashSet<Name>,
     /// The values that are repeated work.
     named: HashSet<Name>,
 }
@@ -633,32 +611,12 @@ impl Reads {
         groups.collect::<HashSet<_>>().len() > 1
     }
 
-    /// Whether `values`, one computation at other places, are calls of a subroutine: they are repeated work, or compute
-    /// over buffers of their own what is. A reduction over two weights is repeated work of the two together. An
-    /// operation on two other buffers is another operation, and so is one that is part of a recurrence's step where the
-    /// other is not.
+    /// Whether `values`, one computation at other places, are calls of a subroutine: they are repeated work, or they
+    /// fold and compute over buffers of their own what is. A reduction over two weights is repeated work of the two
+    /// together.
     fn is_one(&self, values: &[Name]) -> bool {
         let group = &self.groups[self.group_of[&values[0]]];
-        let mut others: Vec<(&BTreeSet<Name>, Vec<Name>)> = Vec::new();
-        for name in group {
-            let buffers = &self.buffers[name];
-            match others.iter_mut().find(|(held, _)| *held == buffers) {
-                Some((_, values)) => values.push(*name),
-                None => others.push((buffers, vec![*name])),
-            }
-        }
-        let stepped = |values: &[Name]| values.iter().any(|name| self.in_step.contains(name));
-        let own = others
-            .iter()
-            .find(|(buffers, _)| *buffers == &self.buffers[&values[0]]);
-        let own = own.is_some_and(|(_, values)| stepped(values));
-        others.retain(|(buffers, held)| {
-            *buffers != &self.buffers[&values[0]] && stepped(held) == own
-        });
-        let folds = || !others.is_empty() && self.folding.contains(&values[0]);
-        self.repeated(values)
-            || others.iter().any(|(_, values)| self.repeated(values))
-            || folds() && self.repeated(group)
+        self.repeated(values) || self.folding.contains(&values[0]) && self.repeated(group)
     }
 }
 
@@ -711,8 +669,8 @@ fn ordered(found: Vec<Vec<Name>>, reading: &Readers) -> Vec<Vec<Name>> {
 }
 
 /// `body` with the values that are repeated work made subroutines; `body` itself where it holds none.
-fn placed(body: &Body, states: &InPlace) -> Result<Body> {
-    let (groups, reads) = heads(body, states)?;
+fn placed(body: &Body) -> Result<Body> {
+    let (groups, reads) = heads(body)?;
     let mut out = body.clone();
     for group in groups {
         // The values the outline makes one subroutine are asked what their group was: three reads of a padded row under

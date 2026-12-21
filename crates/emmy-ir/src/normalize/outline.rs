@@ -109,11 +109,11 @@ impl Site {
         self.name
     }
 
-    /// How the value is read ([`Way`]), a buffer `renames` takes left unnamed: two values read one way are one
+    /// How the value is read ([`Way`]), its buffers unnamed where they `rename`: two values read one way are one
     /// subroutine, called at the place of each.
-    fn way(&self, renames: &dyn Fn(Name) -> bool) -> Option<Way> {
+    fn way(&self, rename: bool) -> Option<Way> {
         let around: Vec<Name> = (0..self.arguments.len()).map(argument).collect();
-        let buffer = |name: &Name| match renames(*name) {
+        let buffer = |name: &Name| match rename {
             true => Key::None,
             false => Key::Str(*name),
         };
@@ -161,30 +161,12 @@ impl Site {
             .collect()
     }
 
-    /// Whether `other` and this value, where they read other buffers, stand over one box: only then are they one
-    /// subroutine bound to each.
-    fn over_one_box(&self, other: &Site) -> bool {
-        let buffers = |site: &Site| {
-            site.cone
-                .buffers()
-                .0
-                .iter()
-                .copied()
-                .collect::<HashSet<_>>()
-        };
-        buffers(self) == buffers(other) || parameters_of(&[self]).0 == parameters_of(&[other]).0
-    }
-
     /// `other` as a call of this value at a place of its own: each parameter, or the one digit of each, is what the
     /// accesses of the two say it is where they are one, each buffer with the one of the other it goes with
     /// ([`mappings`]), and that the two compute one thing there is proved: the kernels that store the two over the
     /// other's parameters, the buffers of this one renamed to the other's, have one normal form, exactly. A buffer goes
-    /// with another only where `renames` takes both. `None` where `other` is no such call.
-    pub(super) fn call(
-        &self,
-        other: &Site,
-        renames: &dyn Fn(Name) -> bool,
-    ) -> Result<Option<Site>> {
+    /// with another only where they `rename`. `None` where `other` is no such call.
+    pub(super) fn call(&self, other: &Site, rename: bool) -> Result<Option<Site>> {
         // A parameter that stands for a whole axis of symbolic extent is given no place.
         let mut unknowns: Vec<Unknown> = Vec::new();
         let mut values: HashMap<Name, Expression> = HashMap::new();
@@ -217,7 +199,7 @@ impl Site {
             &unknowns,
             &theirs,
             &over(&extents),
-            renames,
+            rename,
             &mut |at, bound| {
                 let at: HashMap<Name, Expression> = (values.iter())
                     .map(|(name, value)| (*name, value.substitute(at)))
@@ -229,16 +211,13 @@ impl Site {
                 let bound: HashMap<Name, Name> = bound.iter().map(|(a, b)| (*a, *b)).collect();
                 let mine = self.at(&at).rename_buffers(&bound);
                 let one = form(&mine, self.result)? == *wanted;
-                proved = one.then_some((at, bound));
+                proved = one.then_some(at);
                 Ok(one)
             },
         )?;
-        let Some((at, _)) = proved else {
+        let Some(at) = proved else {
             return Ok(None);
         };
-        if !self.over_one_box(other) {
-            return Ok(None);
-        }
         let kept = (0..extents.len()).map(kept_name);
         let passed: HashMap<Name, Expression> = kept.zip(places.into_iter().flatten()).collect();
         let parameters = (0..self.parameters.len())
@@ -295,12 +274,12 @@ pub(super) fn within(
 
 /// `sites` by the value each is a call of: the values read one way are calls of one, and so is a value at a place of
 /// another ([`Site::call`]) where the subroutine reads no further than its calls between them ([`within`]); a buffer
-/// goes with another where `renames` takes both. The value the others are calls of is the one that takes the most of
+/// goes with another where they `rename`. The value the others are calls of is the one that takes the most of
 /// them, and of two that take as many the one of more parameters, read more plainly. The first value's first.
-pub(super) fn by_value(sites: Vec<Site>, renames: &dyn Fn(Name) -> bool) -> Result<Vec<Vec<Site>>> {
+pub(super) fn by_value(sites: Vec<Site>, rename: bool) -> Result<Vec<Vec<Site>>> {
     let order: HashMap<Name, usize> = sites.iter().map(Site::name).zip(0..).collect();
     let several = sites.len() > 1;
-    let way = |site: Site| (several.then(|| site.way(renames)).flatten(), site);
+    let way = |site: Site| (several.then(|| site.way(rename)).flatten(), site);
     let mut left: Vec<(Option<Way>, Site)> = sites.into_iter().map(way).collect();
     // No order of the statements decides which value the others are calls of: of as many parameters read as plainly,
     // the one of the greatest content.
@@ -335,7 +314,7 @@ pub(super) fn by_value(sites: Vec<Site>, renames: &dyn Fn(Name) -> bool) -> Resu
             let mut group = vec![first.clone()];
             let mut far = vec![reach_of[&first.name].clone()];
             for (held, site) in left.iter().filter(|(_, site)| site.name != first.name) {
-                if way.is_some() && held == way && first.over_one_box(site) {
+                if way.is_some() && held == way {
                     group.push(site.clone());
                     far.push(reach_of[&site.name].clone());
                     continue;
@@ -345,7 +324,7 @@ pub(super) fn by_value(sites: Vec<Site>, renames: &dyn Fn(Name) -> bool) -> Resu
                     Entry::Occupied(held) => held.into_mut(),
                     Entry::Vacant(open) if refused.contains(&ways) => open.insert(None),
                     Entry::Vacant(open) => {
-                        let call = first.call(site, renames)?;
+                        let call = first.call(site, rename)?;
                         refused.extend(call.is_none().then_some(ways));
                         open.insert(call)
                     }
@@ -915,7 +894,7 @@ pub(super) fn outline_values(
             None => {}
         }
     }
-    let groups = by_value(sites, &|_| false)?;
+    let groups = by_value(sites, false)?;
     let mut rewritten = body.clone();
     let mut made = Vec::with_capacity(groups.len());
     for sites in &groups {

@@ -107,8 +107,9 @@ fn checked(body: &Body, verdict: &Verdict) -> Result<(), String> {
             .map(|site| match site.name() == general.name() {
                 true => Ok(Some(site.clone())),
                 false => {
-                    let moved =
-                        (general.call(site, &|_| false)).map_err(|error| error.to_string())?;
+                    let moved = general
+                        .call(site, false)
+                        .map_err(|error| error.to_string())?;
                     let far = [&reached(general), &reached(site)];
                     let kept = |moved: &Site| within(&far, from_ref(general), from_ref(moved));
                     Ok(moved.filter(kept))

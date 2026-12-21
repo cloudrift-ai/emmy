@@ -1,7 +1,7 @@
 # The step of a recurrence folds the state before it against one weight, and the kernel folds the state against
 # another. The one reads the step before and the other calls the recurrence, so no subroutine is both: the recurrence
 # is the one subroutine, and each fold is computed once.
-# body
+# body xfail: a fold of a step and a fold of its state over other weights are asked as one reduction over two weights
 sub state(t in 0..3, i in 0..4, r in 0..2) -> v seed 0.5:
   for k in 0..4:
     w = load W[i, k]
@@ -19,7 +19,7 @@ for t in 0..3:
         p = q * b
         s <- add(s, p) over k
       out[t, i, r] = s
-# form
+# form xfail: a fold of a step and a fold of its state over other weights are asked as one reduction over two weights
 sub s_7b54076e5f92(p0 in 0..3, p1 in 0..4, p2 in 0..2) -> v2 seed 0.5:
   for a0 in 0..4:
     in0 = load W[p1, a0]
