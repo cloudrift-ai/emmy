@@ -315,25 +315,39 @@ pub fn ordering_constraints_within(
 /// a fragment's declaration). So a branch folds into a state ahead of it, and so do a loop that does not seed and one
 /// that folds an axis of a loop around `stmt` too.
 pub(crate) fn updates_ahead(stmt: &Statement) -> HashSet<Name> {
-    /// Takes the states `stmt` starts out of `ahead`. `seeded` says whether it stands in the body of a loop that
-    /// seeds, and `bound` holds the axes bound around it.
-    fn started(stmt: &Statement, seeded: bool, bound: &HashSet<Name>, ahead: &mut HashSet<Name>) {
-        if let Statement::Accum(a) = stmt {
-            if seeded && a.axes.iter().all(|axis| bound.contains(axis)) {
-                ahead.remove(&a.name);
+    /// Takes the states the block `stmt` starts out of `ahead`; `bound` holds the axes bound around it.
+    fn started(stmt: &Statement, bound: &mut Vec<Name>, ahead: &mut HashSet<Name>) {
+        let outer = bound.len();
+        bound.extend(stmt.binds_axes());
+        for body in stmt.nested() {
+            if matches!(stmt, Statement::Loop(l) if l.seed) {
+                for child in body.stmts() {
+                    if let Statement::Accum(a) = &**child
+                        && a.axes.iter().all(|axis| bound.contains(axis))
+                    {
+                        ahead.remove(&a.name);
+                    }
+                }
             }
-            return;
+            if ahead.is_empty() || body.defined_states().is_empty() {
+                continue;
+            }
+            for child in body.stmts() {
+                if !child.nested().is_empty() {
+                    started(child, bound, ahead);
+                } else if !matches!(**child, Statement::Accum(_)) {
+                    let updates = child.updates();
+                    for name in child
+                        .defines()
+                        .iter()
+                        .filter(|name| !updates.contains(name))
+                    {
+                        ahead.remove(name);
+                    }
+                }
+            }
         }
-        let updates = stmt.updates();
-        for name in stmt.defines().iter().filter(|name| !updates.contains(name)) {
-            ahead.remove(name);
-        }
-        let seeded = matches!(stmt, Statement::Loop(l) if l.seed);
-        let mut inner = bound.clone();
-        inner.extend(stmt.binds_axes());
-        for child in stmt.nested().iter().flat_map(|body| body.stmts()) {
-            started(child, seeded, &inner, ahead);
-        }
+        bound.truncate(outer);
     }
     let mut ahead: HashSet<Name> = match stmt {
         Statement::Accum(a) => HashSet::from([a.name]),
@@ -341,7 +355,7 @@ pub(crate) fn updates_ahead(stmt: &Statement) -> HashSet<Name> {
         _ => ordered_sibling_defs(stmt).into_iter().collect(),
     };
     if !ahead.is_empty() {
-        started(stmt, false, &HashSet::new(), &mut ahead);
+        started(stmt, &mut Vec::new(), &mut ahead);
     }
     ahead
 }
