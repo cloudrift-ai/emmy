@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 from dataclasses import dataclass, replace
 from functools import lru_cache, partial
@@ -17,9 +18,11 @@ from emmy.compiler.dtype import F32, I64, get
 from emmy.serving.release import DTYPES, KV_CACHE_DTYPES, native_prefill_widths
 from emmy.serving.twins import LayoutScope, plan_layouts
 
+logger = logging.getLogger(__name__)
+
 #: The longest context native serves: the window of the checkpoints it has served.
 MAX_CONTEXT = 262144
-GENERATION_VERSION = 18
+GENERATION_VERSION = 19
 PREFILL_SIZE = 16
 MASK_FILL = -1e9
 #: The symbolic axis attention reads the cache to: how many of its leading positions a step attends over, which the
@@ -206,7 +209,7 @@ def validate_model(model, context_length, ckpt=None):
     return decoder
 
 
-def rope_module(heads, kv_heads, head_dim, rotary_dim, rows, cache_dtype, axes=None, grouped=False, batched=False):
+def rope_module(heads, kv_heads, head_dim, rotary_dim, rows, cache_dtype, axes=None, grouped=False, batched=False, requests=None):
     """Rotate q and k at their positions in FP32, round once to the model dtype, and store k and v into the
     cache at those positions in ``cache_dtype``: the model dtype, or FP8 e4m3 saturated to its largest finite
     value, as vLLM stores its FP8 cache with no scale. The caches come in and go out, written in place (the
@@ -225,8 +228,15 @@ def rope_module(heads, kv_heads, head_dim, rotary_dim, rows, cache_dtype, axes=N
     (:func:`attend_module`).
 
     ``batched`` is a batched step's: each row is a request of its own at its own position (``position`` is ``[rows]``),
-    and its cache is the row's page of ``[rows, context, kv_heads, head_dim]``, which it stores into at that position."""
+    and its cache is the row's page of ``[rows, context, kv_heads, head_dim]``, which it stores into at that position.
+    A batched verify step's ``rows`` are ``requests`` requests' rows, each request's in order from its own position
+    (``position`` is ``[requests]``), over its page of ``[requests, context, kv_heads, head_dim]``; its query comes per
+    request and key-value head, ``[requests, kv_heads, rows / requests, group, head_dim]``, the order its attention
+    folds."""
     import torch
+
+    # The rows of each request: more than one only in a batched verify step.
+    per = rows // requests if batched and requests else 1
 
     def store(x):
         if cache_dtype == x.dtype:
@@ -248,19 +258,29 @@ def rope_module(heads, kv_heads, head_dim, rotary_dim, rows, cache_dtype, axes=N
             return (rotated if passed is None else torch.cat((rotated, passed), dim=-1)).to(dtype)
 
         def forward(self, q, k, v, position, cosine, sine, keys, values, *mrope):
-            positions = position if batched else position + torch.arange(rows)
+            if per > 1:
+                positions = (position.unsqueeze(1) + torch.arange(per)).reshape(rows)
+            else:
+                positions = position if batched else position + torch.arange(rows)
             if axes is None:
                 c, s = cosine[positions].unsqueeze(1), sine[positions].unsqueeze(1)
             else:
                 index = torch.index_select(mrope[0], 1, self.axes)
                 c, s = torch.gather(cosine, 0, index).unsqueeze(1), torch.gather(sine, 0, index).unsqueeze(1)
             rotated = self.rotate(q, heads, c, s)
-            if grouped and rows > 1 and not batched:
+            if per > 1:
+                folded = rotated.view(requests, per, kv_heads, heads // kv_heads, head_dim).transpose(1, 2)
+                rotated = folded.reshape(rows, heads * head_dim)
+            elif grouped and rows > 1 and not batched:
                 rotated = rotated.view(rows, kv_heads, heads // kv_heads, head_dim).transpose(0, 1).reshape(rows, heads * head_dim)
             else:
                 rotated = rotated.view(rows, heads * head_dim)
             new_keys = store(self.rotate(k, kv_heads, c, s))
             new_values = store(v.view(rows, kv_heads, head_dim))
+            if per > 1:
+                index = positions.view(requests, per, 1, 1).expand(requests, per, kv_heads, head_dim)
+                shape = (requests, per, kv_heads, head_dim)
+                return rotated, keys.scatter(1, index, new_keys.view(shape)), values.scatter(1, index, new_values.view(shape))
             if batched:
                 index = positions.view(rows, 1, 1, 1).expand(rows, 1, kv_heads, head_dim)
                 return rotated, keys.scatter(1, index, new_keys.unsqueeze(1)), values.scatter(1, index, new_values.unsqueeze(1))
@@ -271,7 +291,7 @@ def rope_module(heads, kv_heads, head_dim, rotary_dim, rows, cache_dtype, axes=N
     return Rope()
 
 
-def attend_module(heads, kv_heads, head_dim, rows, grouped=False, batched=False):
+def attend_module(heads, kv_heads, head_dim, rows, grouped=False, batched=False, requests=None):
     """Causal grouped-query attention over the window's leading cache positions, every position past a row's own
     masked on the device. The scores, the softmax and the value expectation are FP32; only the output is rounded to
     the model dtype. The probabilities are not rounded to it first, as attention in the model dtype does: a cast
@@ -293,8 +313,27 @@ def attend_module(heads, kv_heads, head_dim, rows, grouped=False, batched=False)
     (``position`` is ``[rows]``), over its own page of the cache, ``[rows, window, kv_heads, head_dim]``. The window is
     the step's widest row's, so a shorter row's region can end inside it: each row reads its key and value at its key
     index clamped to its own position, so no read leaves the positions the row wrote, whatever the schedule, and the
-    mask drops the clamped keys."""
+    mask drops the clamped keys.
+
+    A batched verify step's ``rows`` are ``requests`` requests' rows: each request's rows fold with their groups as a
+    verify step's do, over its own page, its query ``[requests, kv_heads, rows / requests * group, head_dim]`` and its
+    output the same, which :func:`unfold_module` puts back in the rows' order. A request's keys are clamped to its last
+    row's position."""
     import torch
+
+    per = rows // requests if batched and requests else 1
+
+    class BatchedFolded(torch.nn.Module):
+        def forward(self, q, keys, values, position):
+            group, window = heads // kv_heads, keys.shape[1]
+            folded = q.view(requests, kv_heads, per * group, head_dim).float()
+            key = torch.arange(window).unsqueeze(0)
+            index = torch.minimum(key, (position + per - 1).unsqueeze(1))[:, :, None, None].expand(requests, window, kv_heads, head_dim)
+            k4, v4 = (t.gather(1, index).float().transpose(1, 2) for t in (keys, values))
+            row = torch.arange(per * group) // group
+            keep = key.unsqueeze(1) <= (position.view(requests, 1, 1) + row.view(1, -1, 1))
+            scores = torch.matmul(folded, k4.transpose(2, 3)) * head_dim**-0.5 + torch.where(keep, 0.0, MASK_FILL)[:, None, :, :]
+            return torch.matmul(torch.softmax(scores, dim=-1), v4).to(q.dtype)
 
     class Batched(torch.nn.Module):
         def forward(self, q, keys, values, position):
@@ -345,29 +384,42 @@ def attend_module(heads, kv_heads, head_dim, rows, grouped=False, batched=False)
             return torch.matmul(probabilities, v3).to(q.dtype).transpose(0, 1).reshape(rows, heads * head_dim)
 
     if batched:
-        return Batched()
+        return BatchedFolded() if per > 1 else Batched()
     return (Grouped() if rows == 1 else Folded()) if grouped else Attend()
 
 
-def unfold_module(kv_heads, rows):
+def unfold_module(kv_heads, rows, requests=1):
     """A verify step's attention output, which comes per key-value head (:func:`attend_module`), in the rows' order:
-    ``[rows, kv_heads, group, head_dim]``, the bytes of the ``[rows, heads * head_dim]`` the layer's ``post`` reads."""
+    ``[rows, kv_heads, group, head_dim]``, the bytes of the ``[rows, heads * head_dim]`` the layer's ``post`` reads. A
+    batched verify step's comes per request and key-value head."""
     import torch
 
     class Unfold(torch.nn.Module):
         def forward(self, attended):
+            if requests > 1:
+                return attended.view(requests, kv_heads, rows // requests, -1, attended.shape[-1]).transpose(1, 2)
             return attended.view(kv_heads, rows, -1, attended.shape[-1]).transpose(0, 1)
 
     return Unfold()
 
 
-def accept_module(drafts):
+def accept_module(drafts, requests=1):
     """How many of a verify step's ``drafts`` draft tokens the target's greedy choice confirms, decided on the device:
     the step's tokens are the token it continues from and the drafts, and draft ``j`` stands when the target's pick
     at every row before it is the draft that follows, so the count is that of the leading matches. A draft that
     matches by chance is the greedy token all the same. Also the positions the drafter's later steps run at: past the
-    last accepted row, one more each."""
+    last accepted row, one more each. A batched verify step's are each of its ``requests`` requests', whose rows follow
+    one another."""
     import torch
+
+    class Batched(torch.nn.Module):
+        def forward(self, picks, tokens, position):
+            picks, tokens = picks.view(requests, drafts + 1), tokens.view(requests, drafts + 1)
+            miss = (picks[:, :drafts] != tokens[:, 1:]).long()
+            ids = torch.arange(drafts)
+            inside = ids.unsqueeze(0) <= ids.unsqueeze(1)
+            accepted = (torch.where(inside, miss.unsqueeze(1), 0).amax(dim=2) == 0).long().sum(dim=1)
+            return (accepted, *(position + accepted + step for step in range(1, drafts)))
 
     class Accept(torch.nn.Module):
         def forward(self, picks, tokens, position):
@@ -378,15 +430,22 @@ def accept_module(drafts):
             accepted = (torch.where(inside, miss.unsqueeze(0), 0).amax(dim=1) == 0).long().sum(dim=0, keepdim=True)
             return (accepted, *(position + accepted + step for step in range(1, drafts)))
 
-    return Accept()
+    return Batched() if requests > 1 else Accept()
 
 
-def pick_module(drafts):
+def pick_module(drafts, requests=1):
     """The row of a verify step's drafter output after its last accepted row, which the drafter's next step reads;
     with the step's ``mrope`` positions, also the M-RoPE positions the drafter's later steps run at, past the last
     accepted row's, one more each: a verify step's rows are text past the prompt, whose three positions move
-    together."""
+    together. A batched verify step's are each of its ``requests`` requests', whose rows follow one another."""
     import torch
+
+    class Batched(torch.nn.Module):
+        def forward(self, rows, accepted, *mrope):
+            index = torch.arange(requests) * (drafts + 1) + accepted
+            if not mrope:
+                return rows.index_select(0, index)
+            return (rows.index_select(0, index), *(mrope[0].index_select(0, index) + step for step in range(1, drafts)))
 
     class Pick(torch.nn.Module):
         def forward(self, rows, accepted, *mrope):
@@ -394,7 +453,7 @@ def pick_module(drafts):
                 return rows[accepted]
             return (rows[accepted], *(mrope[0][accepted] + step for step in range(1, drafts)))
 
-    return Pick()
+    return Batched() if requests > 1 else Pick()
 
 
 def last_module():
@@ -411,7 +470,8 @@ def last_module():
 
 def next_module():
     """The token after each of a chunk's rows, which the drafter embeds as it writes its cache: the one the host
-    uploads, and past the prompt (-1) the chunk's own greedy pick, as a verify step's drafter takes the target's."""
+    uploads, and past the prompt (-1) the chunk's own greedy pick, as a verify step's drafter takes the target's. A
+    batched verify step's, each row's: a prompt token for a row still in its request's prompt, else its own pick."""
     import torch
 
     class Next(torch.nn.Module):
@@ -421,7 +481,7 @@ def next_module():
     return Next()
 
 
-def router_module(gate, rows, counted=False):
+def router_module(gate, rows, counted=False, per=1):
     """A MoE layer's router over the step's ``[rows, hidden]`` normalized rows, as Transformers'
     softmax top-k router computes it: the gate's linear in the model dtype, a softmax in FP32, the
     top ``k``, and the picked scores normalized to sum to one and rounded to the model dtype. The top
@@ -433,7 +493,7 @@ def router_module(gate, rows, counted=False):
     come out nonfinite and greedy selection fails the request. It returns the
     ``[rows, k]`` scores and the picks: one row's as a ``[k]`` selector, a chunk's as ``[rows, k]``. ``counted`` is a
     batched step's: it also takes the step's count of requests, and a padded row past them picks the first row's
-    experts, a request's, so padding adds no copies."""
+    experts, a request's, so padding adds no copies. A batched verify step's requests take ``per`` rows each."""
     import torch
     import torch.nn.functional as F
 
@@ -461,7 +521,8 @@ def router_module(gate, rows, counted=False):
             peaks = torch.zeros(rows, k + 1, device=xn.device).scatter(1, slot, probabilities)[:, :k]
             scores = (peaks / peaks.sum(dim=1, keepdim=True)).to(xn.dtype)
             if counted:
-                sel = torch.where(torch.arange(rows).unsqueeze(1) < count[0], sel, sel[:1])
+                request = torch.arange(rows) if per == 1 else torch.arange(rows) // per
+                sel = torch.where(request.unsqueeze(1) < count[0], sel, sel[:1])
             return scores, sel[0] if rows == 1 else sel
 
     return Router()
@@ -931,6 +992,7 @@ def _program(
     images=None,
     chunks=(),
     staged=(),
+    requests=1,
 ):
     """One program of ``kind``: ``decode``, the one-token step at ``rows == 1``; ``prefill``, a chunk of ``rows``
     prompt tokens that writes the cache and the next state and ends at its last row's logits and greedy token, the
@@ -955,6 +1017,15 @@ def _program(
     it also takes the step's count of requests (``count``), and its router gives a padded row the layer's first experts.
     Its routed experts stage where its width is in ``staged``, as a grouped chunk's do, and are paged through the slots
     otherwise. It writes no drafter's cache: a step of requests that draft is a verify step.
+
+    A verify step of ``requests`` above one is a batched verify step: each request's ``rows / requests`` rows, the token
+    it continues from and its drafts, follow one another (``tokens``), each request at its own position (``position``
+    is ``[requests]``) over its own cache page and state blocks, as a batched step's rows are; its outputs are every
+    row's logits and greedy token, and each request's accepted count and drafts. Its attention folds each request's
+    rows with their groups over its page, accept and pick work per request, and the drafter's later steps run one row
+    a request, as a batched step does. It also takes the token after each row (``next_tokens``), which the drafter's
+    first step embeds: a prompt token for a request whose row is still in its prompt, else -1, which the row's own pick
+    takes. Its routed experts take ``count``, the step's requests, and stage as a batched step of ``requests`` does.
 
     ``images`` is how many image rows the vision tower writes at most (its widest program's), for a step that
     takes images: the step then also takes each row's M-RoPE position (``mrope``, ``[rows, 3]``) and the image row it
@@ -981,22 +1052,26 @@ def _program(
     routed_layers = sum(bool(moe_block_parts(layer.mlp)) for layer in decoder.layers)
     prefill, verify, batch = kind == "prefill", kind == "verify", kind == "batch"
     drafts = drafter.drafts if verify else 0
+    # The requests the step serves: a batched step's rows, a batched verify step's ``requests``, else one. Their rows
+    # are each in a cache page and state blocks of their own.
+    requests = rows if batch else requests
+    batched = requests > 1
     # The step's position and the tokens it embeds, which the host uploads: the prompt's while it lasts, then the
     # previous step's selection; a verify step's are the token it continues from and the drafts. Past a verify step
     # the drafter needs no token from the host: it embeds the target's picks, then its own drafts.
-    inputs = ["position", "tokens", *(["next_tokens"] if drafter is not None and kind in ("decode", "prefill") else [])]
+    inputs = ["position", "tokens", *(["next_tokens"] if drafter is not None and (kind in ("decode", "prefill") or batched) else [])]
     merged = bool(images) and not verify and not batch
     inputs += ["mrope", "image_rows"] if merged else ["mrope"] if images else []
-    inputs += ["count"] if batch and routed_layers else []
+    inputs += ["count"] if batched and routed_layers else []
     drafted = [f"draft{j}" for j in range(1, drafts + 1)]
     outputs = ["logits", "token", *(["accepted", *drafted] if verify else [])]
     # The model dtype: every 16-bit activation, cache and weight the step holds, as the plugin serves it.
     td = model.dtype
-    tag = "-batch" if batch else ""
+    tag = "-batch" if batch else "-verify" if batched else ""
     step = _Step(get(str(td).removeprefix("torch.")), rows, context_length, ckpt, traced, shared, scopes, inputs, outputs, tag)
     h, heads, kv, d, vocab = cfg.hidden_size, cfg.num_attention_heads, cfg.num_key_value_heads, cfg.head_dim, cfg.vocab_size
     for name in inputs:
-        step.buffer(name, {"position": (rows if batch else 1,), "count": (1,), "mrope": (rows, 3)}.get(name, (rows,)), I64, "input")
+        step.buffer(name, {"position": (requests,), "count": (1,), "mrope": (rows, 3)}.get(name, (rows,)), I64, "input")
     if merged:
         step.buffer("images", (images, h), role="output")
     # A chunk's head reads its last row alone.
@@ -1004,7 +1079,7 @@ def _program(
     step.buffer("logits", (picks, vocab), F32, "output")
     step.buffer("token", (picks,), I64, "output")
     for name in outputs[2:]:
-        step.buffer(name, (1,), I64, "output")
+        step.buffer(name, (requests,), I64, "output")
 
     # Example inputs are distinct tensors: the tracer folds two arguments that share one into a
     # single aliased input. A windowed one's leading axis is the window, traced at its hint, or the step's rows where
@@ -1017,7 +1092,7 @@ def _program(
 
     def windowed():
         window = max(DEFAULT_SEQ_HINT, rows)
-        return torch.zeros(rows, window, kv, d, dtype=kv_dtype) if batch else torch.zeros(window, kv, d, dtype=kv_dtype)
+        return torch.zeros(requests, window, kv, d, dtype=kv_dtype) if batched else torch.zeros(window, kv, d, dtype=kv_dtype)
 
     def mixer_outputs(label, out, routed, n):
         # A MoE layer's mixer leaves its residual and the normalized rows its routed experts read; the
@@ -1065,7 +1140,7 @@ def _program(
         stages = paged and (any(map(grouped, chunks)) or bool(staged))
         stage = config.gen_expert_stage(gate.num_experts, listed, routed_layers) if stages else None
         if stage is not None:
-            slots, resident = 0 if (prefill and grouping) or (batch and rows in staged) else slots, stage
+            slots, resident = 0 if (prefill and grouping) or (batched and requests in staged) else slots, stage
         names = ["w_gate_up", "w_down", *(f"{name}_scale" for name in coded)]
         inputs = [f"{home}.{name}" for name in names]
         for weight, name in zip(inputs, names, strict=True):
@@ -1086,12 +1161,12 @@ def _program(
         picks = (k,) if n == 1 else (n, k)
         scores = step.buffer(f"{label}.scores", (n, k))
         sel = step.buffer(f"{label}.sel", picks, I64)
-        examples = (torch.zeros(n, h, dtype=td), *([scalar()] if batch else []))
+        examples = (torch.zeros(n, h, dtype=td), *([scalar()] if batched else []))
         step.compiled(
             prefix("router"),
-            router_module(gate, n, counted=batch),
+            router_module(gate, n, counted=batched, per=n // requests),
             examples,
-            [normed, *(["count"] if batch else [])],
+            [normed, *(["count"] if batched else [])],
             [scores, sel],
             cache,
             weights=weights and weights("router"),
@@ -1202,17 +1277,17 @@ def _program(
         rotated = step.buffer(f"{label}.rotated", (n, heads * d), role=unread)
         # The cache, written a chunk at a time at ``position`` — a scatter into the cache the rope program takes in
         # and hands back — and read to the window. A batched step's is a page of one request's cache a row.
-        whole = (n, context_length, kv, d) if batch else (context_length, kv, d)
+        whole = (requests, context_length, kv, d) if batched else (context_length, kv, d)
         keys, values = (step.buffer(f"{home}.{name}", whole, cache_type, "output") for name in ("keys", "values"))
         step.cache += [name for name in (keys, values) if name not in step.cache]
-        step.memory.update({name: (0, 1, None) if batch else (0, page_tokens, context_length) for name in (keys, values)})
-        examples = (head_rows(n, heads), head_rows(n, kv), head_rows(n, kv), torch.zeros(n if batch else 1, dtype=torch.int64))
+        step.memory.update({name: (0, 1, None) if batched else (0, page_tokens, context_length) for name in (keys, values)})
+        examples = (head_rows(n, heads), head_rows(n, kv), head_rows(n, kv), torch.zeros(requests, dtype=torch.int64))
         # The cache's examples are left unwritten: a batched step's is every row's whole context, gigabytes of host memory.
         examples += (*map(torch.zeros_like, tables), torch.empty(whole, dtype=kv_dtype), torch.empty(whole, dtype=kv_dtype))
         examples += (torch.zeros(n, 3, dtype=torch.int64),) if images else ()
         step.compiled(
             prefix("rope"),
-            rope_module(heads, kv, d, tables[0].shape[-1], n, kv_dtype, axes, grouped=not prefill, batched=batch),
+            rope_module(heads, kv, d, tables[0].shape[-1], n, kv_dtype, axes, grouped=not prefill, batched=batched, requests=requests),
             examples,
             [*names[:3], position, *rotary, keys, values, *([mrope] if images else [])],
             [rotated, keys, values],
@@ -1226,23 +1301,25 @@ def _program(
         # bytes, and a verify step's rows, folded into one axis with their groups, are put back in their order. Each
         # range of windows attends through its own program, priced there (:data:`WINDOW_RANGES`).
         attended = step.buffer(f"{label}.attention", (width, heads * d) if prefill else (width, kv, heads // kv, d))
-        folded = not prefill and not batch and n > 1
-        written = step.buffer(f"{label}.folded", (kv, n * (heads // kv), d)) if folded else attended
+        # A verify step's rows fold, a batched one's per request; one row a request does not.
+        folded = not prefill and n > requests
+        shape = (requests, kv, n // requests * (heads // kv), d) if batched else (kv, n * (heads // kv), d)
+        written = step.buffer(f"{label}.folded", shape) if folded else attended
         for priced in window_ranges(context_length):
             step.compiled(
                 prefix("attend"),
-                attend_module(heads, kv, d, n, grouped=not prefill, batched=batch),
-                (head_rows(n, heads), windowed(), windowed(), torch.zeros(n if batch else 1, dtype=torch.int64)),
+                attend_module(heads, kv, d, n, grouped=not prefill, batched=batched, requests=requests),
+                (head_rows(n, heads), windowed(), windowed(), torch.zeros(requests, dtype=torch.int64)),
                 [rotated, keys, values, position],
                 [written],
                 cache,
-                window=(("keys", int(batch)), ("values", int(batch))),
+                window=(("keys", int(batched)), ("values", int(batched))),
                 priced=priced,
                 rows=n,
             )
         if folded:
-            examples = (torch.zeros(kv, n * (heads // kv), d, dtype=td),)
-            step.compiled(prefix("unfold"), unfold_module(kv, n), examples, [written], [attended], cache, rows=n)
+            examples = (torch.zeros(shape, dtype=td),)
+            step.compiled(prefix("unfold"), unfold_module(kv, n, requests), examples, [written], [attended], cache, rows=n)
         outputs = mixer_outputs(label, out, routed, width)
         examples = (head_rows(width, heads), torch.zeros(width, h, dtype=td), *(head_rows(width, heads) for _ in gated))
         step.compiled(
@@ -1268,7 +1345,7 @@ def _program(
             # A batched step's rows are requests of their own, each reading its current block and writing its next one:
             # the layer over a batch, which the plugin does not have, a native twin in the layouts of the plugin's.
             mixer = layer.linear_attn
-            blocks = rows if batch else 1
+            blocks = requests
             shapes = {
                 "state": ((blocks, mixer.num_v_heads, mixer.head_k_dim, mixer.head_v_dim), F32, torch.float32),
                 "history": ((blocks, mixer.conv_dim, mixer.conv_kernel_size), step.dtype, td),
@@ -1279,10 +1356,10 @@ def _program(
             step.state.update(zip(state, nexts, strict=True))
             step.memory.update({name: (0, 1, None) for name in (*state, *nexts)})
             outputs = mixer_outputs(label, out, routed, rows)
-            x = torch.zeros(rows, 1, h, dtype=td) if batch else torch.zeros(1, rows, h, dtype=td)
+            x = torch.zeros(requests, rows // requests, h, dtype=td)
             examples = [x, *(torch.zeros(shape, dtype=dtype) for shape, _, dtype in shapes.values())]
             wrapper = build_gdn_state_wrapper(layer, rows=verify)
-            plugin = False if batch else None
+            plugin = False if batched else None
             step.compiled(f"gdn{index}", wrapper, examples, [hidden, *state], [*outputs, *nexts], cache, twin=True, plugin=plugin)
             hidden = experts(label, label, prefix, routed, split[2], *outputs, out, rows, read) if routed else outputs[0]
             continue
@@ -1376,21 +1453,32 @@ def _program(
     # The drafts the target confirms, decided on the device, then the next step's drafts: the drafter's first step over
     # every row, as its cache needs the rows the target confirmed, from its row past the last accepted one; each later
     # step over that row's draft. The block a Gated DeltaNet layer wrote after the last accepted row becomes current.
-    positions = [step.buffer(f"position{j}", (1,), I64) for j in range(2, drafts + 1)]
-    examples = (torch.zeros(rows, dtype=torch.int64), torch.zeros(rows, dtype=torch.int64), scalar())
-    step.compiled("accept", accept_module(drafts), examples, ["token", "tokens", "position"], ["accepted", *positions], cache)
-    rows_out = draft("mtp1", "token", normed, rows, "position")
-    picked = step.buffer("mtp1.picked", (1, h))
-    mropes = [step.buffer(f"mrope{j}", (1, 3), I64) if images else None for j in range(2, drafts + 1)]
-    examples = (torch.zeros(rows, h, dtype=td), scalar(), *([torch.zeros(rows, 3, dtype=torch.int64)] if images else []))
+    # A batched verify step's are per request, each request's rows after the one before; its drafter's later steps run
+    # one row a request.
+    positions = [step.buffer(f"position{j}", (requests,), I64) for j in range(2, drafts + 1)]
+    index = partial(torch.zeros, dtype=torch.int64)
+    examples = (index(rows), index(rows), index(requests))
+    accept = accept_module(drafts, requests)
+    step.compiled("accept", accept, examples, ["token", "tokens", "position"], ["accepted", *positions], cache, rows=rows)
+    nexts = "token"
+    if batched:
+        # A row still in its request's prompt writes the drafter's cache from the prompt's next token, which the host
+        # uploads; every other row from its own pick (-1).
+        nexts = step.buffer("next", (rows,), I64)
+        step.compiled("next", next_module(), (index(rows), index(rows)), ["next_tokens", "token"], [nexts], cache, rows=rows)
+    rows_out = draft("mtp1", nexts, normed, rows, "position")
+    picked = step.buffer("mtp1.picked", (requests, h))
+    mropes = [step.buffer(f"mrope{j}", (requests, 3), I64) if images else None for j in range(2, drafts + 1)]
+    examples = (torch.zeros(rows, h, dtype=td), index(requests), *([index(rows, 3)] if images else []))
     inputs = [rows_out, "accepted", *(["mrope"] if images else [])]
-    step.compiled("mtp1.pick", pick_module(drafts), examples, inputs, [picked, *filter(None, mropes)], cache, rows=rows)
+    pick = pick_module(drafts, requests)
+    step.compiled("mtp1.pick", pick, examples, inputs, [picked, *filter(None, mropes)], cache, rows=rows)
     for j, token in enumerate(drafted, start=1):
         if j > 1:
-            picked = draft(f"mtp{j}", drafted[j - 2], picked, 1, positions[j - 2], mrope=mropes[j - 2])
-        logits = step.buffer(f"mtp{j}.logits", (1, vocab), F32)
-        head(f"mtp{j}.head", picked, logits, 1)
-        greedy(f"mtp{j}.greedy", logits, token, 1)
+            picked = draft(f"mtp{j}", drafted[j - 2], picked, requests, positions[j - 2], mrope=mropes[j - 2])
+        logits = step.buffer(f"mtp{j}.logits", (requests, vocab), F32)
+        head(f"mtp{j}.head", picked, logits, requests)
+        greedy(f"mtp{j}.greedy", logits, token, requests)
     return step
 
 
@@ -1453,7 +1541,7 @@ def export_model(
                 # The tokens the verify step drafts; none without one.
                 "drafts": 0 if drafter is None else drafter.drafts,
                 # The batched steps' widths, narrowest first; a step runs at the narrowest that holds its requests.
-                "batch_sizes": sorted(set(batch_widths)),
+                "batch_sizes": sorted(n for n in set(batch_widths) if {f"batch{n}", f"verify{n}"} & programs.keys()),
                 **({"vision": contract} if contract else {}),
             }
         },
@@ -1620,7 +1708,11 @@ def _steps(
     if not set(staged_widths) <= set(batch_widths) or any(b < 2 for b in batch_widths):
         raise ValueError("batch widths are two rows or more, and only a batch width stages its experts")
     if batch_widths and page_tokens != context_length:
-        raise ValueError("a batched step reads one page of cache a request")
+        if drafter is None:
+            raise ValueError("a batched step reads one page of cache a request")
+        # A pack that drafts serves its requests' verify steps one after another, as one without batched steps does.
+        logger.warning("a paged cache (%d tokens a page) holds no batched verify step", page_tokens)
+        batch_widths = ()
     if drafter is not None and drafter.drafts + 1 > decode_width:
         raise ValueError(f"a verify step of {drafter.drafts + 1} rows does not fit the decode width {decode_width}")
     towers, contract = {}, None
@@ -1630,7 +1722,7 @@ def _steps(
         towers, contract = tower_programs(vision, model.dtype, cache, shared, scopes, traced)
     images = max(contract["widths"]) if contract else None
 
-    def program(kind, rows, width):
+    def program(kind, rows, width, requests=1):
         return _program(
             kind,
             model,
@@ -1650,6 +1742,7 @@ def _steps(
             images,
             prefill_sizes,
             staged_widths,
+            requests,
         )
 
     # The chunk widths, widest first: the prefill chunk and its quarters above the plugin's chunk, then the plugin's
@@ -1666,11 +1759,18 @@ def _steps(
     if drafter is not None:
         programs["verify"] = program("verify", drafter.drafts + 1, decode_width)
     # A batched step runs the attention halves at the narrowest width the pack already runs them at that holds its rows,
-    # padded as the plugin pads, so they add no programs.
+    # padded as the plugin pads, so they add no programs. With a drafter a batched step is a verify step of each request's
+    # rows (``verify<width>``).
     trunk = sorted({decode_width, *prefill_sizes})
     for n in sorted(set(batch_widths)):
-        width = next((w for w in trunk if w >= n), None)
+        rows = n if drafter is None else n * (drafter.drafts + 1)
+        width = next((w for w in trunk if w >= rows), None)
+        if width is None and drafter is not None:
+            # A pack that drafts and runs its trunk narrower than a verify step's rows serves its requests' verify steps
+            # one after another, as one without batched steps does.
+            logger.warning("no width the pack runs its trunk at (%s) holds a batched verify step of %d rows", trunk, rows)
+            continue
         if width is None:
-            raise ValueError(f"no width the pack runs its trunk at ({trunk}) holds a batch of {n}")
-        programs[f"batch{n}"] = program("batch", n, width)
+            raise ValueError(f"no width the pack runs its trunk at ({trunk}) holds a batched step of {rows} rows")
+        programs[f"batch{n}" if drafter is None else f"verify{n}"] = program("batch" if drafter is None else "verify", rows, width, n)
     return {**programs, **towers}, context_length, prefill_sizes, contract

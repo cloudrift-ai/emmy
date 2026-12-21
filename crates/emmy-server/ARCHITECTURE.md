@@ -78,15 +78,16 @@ transformers' processor's.
 
 ## Admission, scheduling, cancellation, and failures
 
-`--max-num-seqs` (one by default) owned semaphore permits bound the accepted requests; one travels with each worker
-job, and a request above them receives HTTP 429. The worker thread is the scheduler of the
-[native design](../../emmy/serving/native/ARCHITECTURE.md) ("Concurrent requests"). A thread of its own prepares
-each arrived prompt in arrival order and reports it started, so a slow preparation, an image URL's download (30 s at
-most), holds back only the requests after it, never a running one. The scheduler admits waiting requests in arrival
-order while the request memory holds the oldest one's region, so a request never passes an older one; a request
-leaves the queue only once admitted. Each turn it runs the oldest running request's own step (a prefill
-chunk, or a step of a prompt with an image), or one batched turn of every other running request, alternating while
-both wait. At one request this is the single request's chunks, then its decode or verify steps.
+`--max-num-seqs` (one by default) owned semaphore permits bound the accepted requests; one travels with each worker job,
+and a request above them receives HTTP 429. The worker thread is the scheduler of the [native
+design](../../emmy/serving/native/ARCHITECTURE.md) ("Concurrent requests"). A thread of its own prepares each arrived
+prompt in arrival order and reports it started, so a slow preparation, an image URL's download (30 s at most), holds
+back only the requests after it, never a running one. The scheduler admits waiting requests in arrival order while the
+request memory holds the oldest one's region, so a request never passes an older one; a request leaves the queue only
+once admitted. Each turn it runs the oldest running request's own step (a prefill chunk, a step of a prompt with an
+image, or a step whose verify reach no longer fits the request's region), or one batched turn of every other running
+request, batched verify steps where the pack drafts, alternating while both wait. At one request this is the single
+request's chunks, then its decode or verify steps.
 
 The request memory is one region of the whole context at `--max-num-seqs 1`, today's footprint, and
 `--kv-cache-memory-bytes` is refused there. Above one it is what `--gpu-memory-utilization` (0.9 by default) of the

@@ -153,14 +153,14 @@ def test_native_export_prepares_the_bundle_and_serves_nothing(monkeypatch, tmp_p
     assert positional[5] is True
     assert keywords["kv_cache_dtype"] == "fp8"
     assert keywords["batch_widths"] == ()
-    # Above one request the pack holds the batched steps, unless it drafts.
+    # Above one request the pack holds the batched steps, verify steps when it drafts.
     prepared.clear()
     launch(*arguments("--native", "--export", str(tmp_path / "wide"), "--max-num-seqs", "8"))
     assert prepared[0][1]["batch_widths"] == (8, 16)
     prepared.clear()
     drafted = ("--speculative-config", '{"method": "mtp", "num_speculative_tokens": 2}')
     launch(*arguments("--native", "--export", str(tmp_path / "drafted"), "--max-num-seqs", "8", *drafted))
-    assert prepared[0][1]["batch_widths"] == ()
+    assert prepared[0][1]["batch_widths"] == (8, 16)
 
 
 def test_native_export_and_an_existing_pack_are_exclusive():
