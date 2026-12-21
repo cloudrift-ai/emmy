@@ -144,6 +144,14 @@ def _nested_refusal(tile: TileOp, site: NodeId) -> str | None:
     return None
 
 
+def _observed_refusal(node) -> str | None:
+    """Why no tile realizes an observed contraction, whatever its plan: a tile folds a round's partials across its
+    cells, and the stores of the fold's loop read every round — or ``None``."""
+    return (
+        "a tile folds its cells' partials apart, and the stores of the fold's loop read every round" if node.observe is not None else None
+    )
+
+
 def _contraction_reductions(tile: TileOp, node, facts: ContractionFacts, target) -> tuple[Reduce, ...]:
     """The per-cell tier's reductions of a contraction: the plain-reduction catalog, since a
     contraction is a monoid with a ⊗ lift and inherits the same serial-only exclusions with no

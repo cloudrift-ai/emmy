@@ -197,7 +197,8 @@ once, so the binder waits for a cp.async copy left in flight at the end of each 
 the next round initializes again, so TMA feeds a tile over a sweep in one slot. TMA reads no buffer the kernel stores
 itself at any site: the box copy reads in the async proxy, and nothing fences the generic stores ahead of it. An
 observed root without a provider chain also offers cooperative widths up to one warp, with no register partials or
-transposition: the materializer retains every inclusive prefix. Whether a fill takes a root's cone over is the
+transposition: the materializer retains every inclusive prefix. An observed contraction takes no tile: a tile folds
+its cells' partials apart, and the stores of its loop read every round. Whether a fill takes a root's cone over is the
 SCHEDULE's answer and not the term's, so a contraction a tier could fold whole still offers its own row statistic the
 member catalog: the untiled tiers bind it as a fold beside the root, and reading the tier off the term left a
 cooperative reduce evaluating a 16384-wide statistic once per thread. The contraction per-cell tier reads that same
