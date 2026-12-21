@@ -16,7 +16,6 @@ for a0 in 0..3:
     in1 when true
   v5 = v2 * v4
   O[a0] = v5
-# same xfail: the products' operands stand in the order of what they pass, so the selects read the load at other places
-v2(0, 0 == a0 ? 0 : -a0 + 3, 0 == a0 ? 0 : -a0 + 3)
-v4(2, a0, -a0 + 2)
-constants: 0
+# same
+v2(0 == a0 ? 0 : -a0 + 3)
+v4(-a0 + 2)

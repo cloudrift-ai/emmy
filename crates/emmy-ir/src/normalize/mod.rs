@@ -395,6 +395,8 @@ mod arguments;
 pub mod axes;
 pub mod calls;
 pub mod canonical;
+#[cfg(test)]
+mod cases;
 mod cells;
 pub mod congruent;
 mod copies;

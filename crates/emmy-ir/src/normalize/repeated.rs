@@ -18,16 +18,13 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::in_place::InPlace;
-use super::outline::{
-    Shape, Site, Sites, by_value, operation, outline_value, outline_values, shape,
-};
+use super::outline::{Shape, Site, Sites, by_value, outline_value, outline_values, shape};
 use super::{canonical_subroutine, folded, inner_ctx, without_accum};
 use crate::axis::Axis;
 use crate::body::Body;
 use crate::dtype::DType;
 use crate::elementwise::Operation;
 use crate::expr::{Expression, Num, SimplifyCtx};
-use crate::numbering::{Chains, Key, Parameters, numbered};
 use crate::statement::{Assign, Statement};
 use crate::{Name, Result};
 
@@ -444,75 +441,31 @@ fn heads(body: &Body, states: &InPlace) -> Result<(Vec<Vec<Name>>, Reads)> {
     }
     walk(body, &mut Vec::new(), &mut consider);
 
-    // Values of one number, with what stands at the places of their indices apart and every buffer a caller passes
-    // unnamed, are one computation, at other places or over other buffers. A copy at one place may compute there with
-    // other operations what the value at any place does, where the simplifier folded what it reads: values that read
-    // the same buffers and compute their value by one operation are asked too. Each value is asked of the others it is
-    // joined to so ([`by_value`]).
-    let passed = |buffer: &Name| match states.is_state(*buffer) {
-        true => Key::Str(*buffer),
-        false => Key::None,
-    };
-    let numbering = numbered(body, &passed, Chains::Flat, Parameters::Arguments);
-    let mut read: HashMap<Name, (BTreeSet<Name>, String)> = HashMap::new();
+    // Values that read the same buffers are asked which is a call of which ([`by_value`]): a copy at one place may
+    // compute there with other operations what the value at any place does, where the simplifier folded it.
+    let mut read: HashMap<Name, BTreeSet<Name>> = HashMap::new();
     for stmt in reading.stmts.iter().filter(|stmt| stmt.nested().is_empty()) {
         let mut buffers: BTreeSet<Name> = stmt.external_reads().into_iter().collect();
         for name in stmt.deps() {
-            buffers.extend(
-                read.get(&name)
-                    .into_iter()
-                    .flat_map(|(held, _)| held)
-                    .copied(),
-            );
+            buffers.extend(read.get(&name).into_iter().flatten().copied());
         }
         for name in stmt.defines() {
-            read.insert(name, (buffers.clone(), operation(stmt)));
+            read.insert(name, buffers.clone());
         }
     }
-    let mut joined: Vec<usize> = (0..values.len()).collect();
-    fn root(joined: &mut [usize], at: usize) -> usize {
-        match joined[at] == at {
-            true => at,
-            false => {
-                joined[at] = root(joined, joined[at]);
-                joined[at]
-            }
-        }
-    }
-    let (mut by_number, mut by_reads) = (HashMap::new(), HashMap::new());
-    for (at, (name, _)) in values.iter().enumerate() {
-        let number = numbering.values.get(name).map(|(number, _)| number.clone());
-        let firsts = [
-            number.map(|number| *by_number.entry(number).or_insert(at)),
-            read.get(name)
-                .map(|reads| *by_reads.entry(reads.clone()).or_insert(at)),
-        ];
-        for first in firsts.into_iter().flatten() {
-            let (first, here) = (root(&mut joined, first), root(&mut joined, at));
-            joined[here] = first;
-        }
-    }
-    let roots: Vec<usize> = (0..values.len()).map(|at| root(&mut joined, at)).collect();
-    let mut alike: HashMap<usize, usize> = HashMap::new();
-    for held in &roots {
-        *alike.entry(*held).or_default() += 1;
-    }
-    // The groups, by the place of their first value. A value joined to no other is one of its own.
+    // The groups, by the place of their first value. Every value has its site, so a value over other buffers has the
+    // shape of the value it is over those ([`shape`]).
     let mut groups: Vec<(Vec<Name>, Vec<Site>)> = Vec::new();
-    let mut several: Vec<(usize, Vec<Site>)> = Vec::new();
+    let mut several: Vec<(&BTreeSet<Name>, Vec<Site>)> = Vec::new();
     let mut sites = Sites::of(body, &[]);
-    for ((name, _), joined) in values.iter().zip(&roots) {
-        let site = match alike[joined] > 1 {
-            true => sites.at(*name)?,
-            false => None,
-        };
-        let Some(site) = site else {
+    for (name, _) in &values {
+        let Some(site) = sites.at(*name)? else {
             groups.push((vec![*name], Vec::new()));
             continue;
         };
-        match several.iter_mut().find(|(held, _)| held == joined) {
+        match several.iter_mut().find(|(held, _)| **held == read[name]) {
             Some((_, held)) => held.push(site),
-            None => several.push((*joined, vec![site])),
+            None => several.push((&read[name], vec![site])),
         }
     }
     for (_, sites) in several {

@@ -26,7 +26,6 @@ for i in 0..4:
     q = sigmoid(sb)
     r = p * q
     out[i, j] = r
-# same xfail: the product's operands stand in the order of what they pass, so its test's rows give four parameters
+# same
 sa(j + 1, i + 8)
 sb(i + j, j + 2)
-constants: 0, 0

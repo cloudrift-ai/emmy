@@ -11,8 +11,7 @@
 
 use super::values::numbered;
 use super::{
-    Chains, Key, Number, Numbering, Parameters, Site, Value, hash_parts, offset_of, params_key,
-    spelled_key,
+    Chains, Key, Number, Numbering, Site, Value, hash_parts, offset_of, params_key, spelled_key,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -77,7 +76,7 @@ fn value_key((number, params): &Value) -> Key {
 
 /// What `body` gives, as one number, its buffers spelled by `input`.
 pub fn block_number(body: &Body, input: &dyn Fn(&Name) -> Key) -> Number {
-    numbered(body, input, Chains::Flat, Parameters::Coordinates).number()
+    numbered(body, input, Chains::Flat, false).number()
 }
 
 /// The value `name` of `body` as the block that stores it at the coordinates `around`, each of any extent: its number
@@ -89,12 +88,7 @@ pub fn value_in(
     around: &[Name],
     input: &dyn Fn(&Name) -> Key,
 ) -> Option<Value> {
-    let mut numbering = numbered(
-        &over_any(body, around),
-        input,
-        Chains::Flat,
-        Parameters::Coordinates,
-    );
+    let mut numbering = numbered(&over_any(body, around), input, Chains::Flat, false);
     numbering.values.remove(&name)
 }
 
@@ -289,7 +283,7 @@ pub struct Apart {
 
 impl Apart {
     pub fn of(body: &Body, input: &dyn Fn(&Name) -> Key) -> Apart {
-        let numbering = numbered(body, input, Chains::Flat, Parameters::Integers);
+        let numbering = numbered(body, input, Chains::Flat, true);
         let mut stores: Vec<(Number, Vec<Site>)> = (numbering.given(0, numbering.refs.len()))
             .into_iter()
             .map(|(number, params)| {

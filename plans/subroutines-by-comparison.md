@@ -40,6 +40,15 @@ The user's words, 2026-12-21:
   substitute, run normalizer. If we get same bodies, then we've proven that blocks are equal."
 - "Yes, merge them into one iteration and update the plan. Schedule this for execution after previous steps are
   merged."
+- "Why do we need numbering at all?" The answer reached with the orchestrator: correctness never needs the numbering
+  with arguments apart. The solver finds the mapping and the normalizer proves it. The plain numbering stays (the
+  normal form, fusion and kernel identity use it). Iteration 2 deletes the mode with arguments apart; the comparison
+  set is answered by the solve and the proof.
+- "It tends to be overly cautious and we need to cull the code aggressively." A device stays only where a named case of
+  the forms set, the comparison set or the crate tests goes red without it, or lowering the stored programs gets more
+  than 2% slower without it, measured.
+- "After this PR is merged, run an agent to audit the code and apply additional cuts. Regressions are ok, just more
+  texts and xfail marks."
 
 What follows from them:
 
@@ -60,6 +69,8 @@ What follows from them:
 7. **Finding and proving are two jobs.** The mapping is found from the accesses alone, by a solver. The normalizer
    proves it: the general value at the mapping, normalized, is the other value. The proof never needs to know how the
    mapping was found, and a wrong mapping only fails it.
+8. **No number is needed to find a call.** Since iteration 2 decided points 2 and 3 hold only as history: values are
+   asked by the buffers they read, the solver finds the mapping and the normalizer proves it.
 
 ## How an iteration goes
 
@@ -86,11 +97,12 @@ Until the user decides one of these, a session builds what the decided forms say
    (`part_of_another_group`, `window_over_another_history`, `two_taps_with_one_test`).
 3. **What a parameter is.** A place of an index, as the mapping gives it, or a digit of a coordinate, as the rule's
    parameters are built today. The answer decides how much of the code that builds parameters goes.
-4. **Folded copies: planned, iteration 2.** Where the simplifier folds a copy at a constant, its operations change and
-   no number is shared: the test of a window at one token becomes an equality and the branches swap. Iteration 2 finds
-   the mapping from the accesses and lets the normalizer prove it (decided point 7).
+4. **Folded copies: done in iteration 2.** Where the simplifier folds a copy at a constant, its operations change and
+   no number is shared: the test of a window at one token becomes an equality and the branches swap. Iteration 2 asks
+   values by the buffers they read, finds the mapping from the accesses and lets the normalizer prove it.
 5. **One mode or two.** The roll's step proof and the merge of copies number a body with its coordinate integers apart.
-   The prototype added a further mode beside it. Whether the new one can do the work of the old is not known.
+   The mode with arguments apart that iteration 1 added beside it is gone in iteration 2; the plain numbering and the
+   integers apart are left.
 6. **How far the dissolve goes.** The matching is about a quarter of the rule's code. The rest says which values are
    repeated work, keeps recurrences in place and writes the subroutines. What of that goes is decided as the iterations
    show what the mapping gives.
@@ -122,6 +134,14 @@ Read on main; a session verifies before relying on it.
   arguments agree. That is the solver of the user's sketch.
 - A plain number holds the constants of an index, and a coordinate expression is a parameter. The mode the roll reads
   takes the integer a coordinate expression adds apart; a bare constant and a coordinate still key differently there.
+- **What the rule asks since iteration 2.** Values that read the same buffers (`normalize/repeated.rs`) are asked
+  which is a call of which; no number takes part. The mapping (`normalize/mapping.rs`) pairs the accesses of one buffer
+  one by one, depth first; the loops of the two values go with one another in order. Each parameter of the general
+  value, or its one digit, is an unknown with its range; an affine entry is an equation, a choice gives the equations of
+  its two values where they contradict nothing, and an equation left free is pinned by the range of a parameter it
+  moves (`8 * b + i == 19`). The proof is the normal form of the two storing kernels over the other's parameters.
+  **Where that stops:** the pairings are searched, so a value whose accesses agree many ways costs one proof each, and
+  values that read one computation in loops of another order or number are no call of each other.
 
 ## What the code does today
 
@@ -204,10 +224,8 @@ goes.
 
 | Problem | Bodies | Cases | Taken by |
 | --- | --- | --- | --- |
-| A folded copy: the test became an equality and the branches swapped | 4 | forms `window_at_one_token`, `window_over_another_history`, `test_that_sometimes_holds`, the first body of `two_taps_of_a_window_as_one_sum`; comparison `window_at_one_token`, `select_written_the_other_way_round` | iteration 2 |
-| Operands of one number listed in two orders in two copies (checked: a variant whose products sort alike puts the selects in one bucket) | 1 | comparison `operands_in_another_order`, and `test_that_sometimes_holds`, its sums spelled as the forms case writes them, which get four parameters where two would do | iteration 2 |
-| A tie between a value's arguments: by place, two values the forms cases call another computation are one number. The rule keeps them apart, since no call is proved, so no form changes | 0 | comparison `part_of_another_group`, `window_over_another_history`, `two_taps_with_one_test` | open point 2 |
-| A parameter read only inside a sum of digits (`8 * b + i`, the parts of a head) is given by no argument, so no call is read off. The smallest body: `x = load X[8 * i + j]`, `w = load W[i]`, `e = x * w` beside `y = load X[13]`, `u = load W[1]`, `f = y * u`; main calls `e`'s subroutine at `(1, 5)` | 2, and 1 whose values are the same but whose subroutine is over the flat cell | forms `flat_index_one_site_writes_whole`, `part_of_a_parameter`, `two_rows_of_a_block_swapped` (which also needs the operands of one number paired) | iteration 2 |
+| Two copies at constants only, with no value at any row beside them: the mapping invents no parameter, so neither is a call of the other | 0 | comparison `two_taps_of_a_window` | open point 1 |
+| One computation read through loops of another number or order: one value holds two sums in one loop, the other in two loops at two depths, so the loops do not go with one another in order (the Gated DeltaNet layers of the stored programs give such pairs) | 0 | comparison `operands_that_read_one_value` | the audit after iteration 2 |
 
 ## The test sets
 
@@ -215,9 +233,11 @@ goes.
   #1654. It holds
   what the whole normal form gives. 17 cases carry the sentence "a value at one place is a call of the value at any
   place", so one search finds the decisions the old matcher made.
-- **The comparison set**, `tests/compiler/numbering/`, since #1654: 25 cases. A case is a body
-  and what the numbering must say of some of its values: one value, with what each passes, or values apart. A crate
-  test replays it; a pytest replay needs the numbering bound in the extension.
+- **The comparison set**, `tests/compiler/numbering/`, since #1654: 25 cases; 25 with #1659, which adds
+  `operands_that_read_one_value` and drops `fold_on_another_step` (folds the rule never asks, whose decision the
+  numbering's own test holds). Since #1659 a case is a body and what the rule's comparison says of some of its values:
+  calls of one of them, with what each passes for its parameters, or no call of one another. The crate test
+  `normalize::cases::the_comparison_cases_hold` replays it.
 
 Both sets use the same marks: a header that ends in `xfail: <reason>` is a strict expected failure. The sessions keep
 both sets, by the rules of "How an iteration goes".
@@ -228,10 +248,11 @@ both sets, by the rules of "How an iteration goes".
 | --- | --- | --- | --- |
 | 0 | The subroutine decisions as forms cases | #1638 | on main |
 | 1 | The numbering with arguments apart and its mapping; the comparison set; the rule's grouping and its match of a value at one place replaced by them, and the old matcher deleted | session `index-arguments`, branch `feature/comparison-constants-as-arguments`, #1654 | done: the old matcher is gone but for what the list under this table keeps; 7 forms cases marked |
-| 2 | The mapping is solved from the accesses (see "Iteration 2") | not started | after 1 is merged; next, since its causes touch the most stored kernels; the two-number pairs of the count are not its |
+| 2 | The mapping is solved from the accesses (see "Iteration 2"), and the numbering with arguments apart deleted | session `mapping-from-accesses`, branch `feature/subroutine-mapping-from-accesses`, #1659 | done: the reading by place and the mode are gone; the 7 forms marks of iteration 1 removed; the comparison set answered by the solve and the proof |
+| 2b | An agent audits the rule's code and the solver and cuts further; a cut may turn a decided case red, and each becomes a marked case with a row in "Unsolved" | not started | after 2 is merged |
 | 3 | A subroutine's parameters and a call's arguments come off the mapping, and the code that builds parameters to compare goes | not started | after 2; open point 3 |
-| 4 | One mode for the roll's step proof, the merge of copies and the rule | not started | after 1; open point 5 |
-| 5 | A recurrence's state read inside its step | #1654 | done: the numbering with arguments apart leaves out what a read stands behind, since the proof compares cones, which hold no store |
+| 4 | One mode for the roll's step proof, the merge of copies and the rule | in part by #1659 | the rule reads no mode; the roll's integers apart and the plain numbering are left (open point 5) |
+| 5 | A recurrence's state read inside its step | #1654 | done; since #1659 no number takes part, and the cones the proof compares hold no store |
 | 6 | The stored files: restamp, record, refit | PR 14 of `subroutine-form.md` | the last PR of the stack |
 
 **Iteration 2, the mapping solved from the accesses.**
@@ -263,7 +284,10 @@ both sets, by the rules of "How an iteration goes".
 
 The names iteration 2 sets to be gone, checked with grep when it finishes: in `normalize/outline.rs` the field
 `Site::places` and the reading by place in `Site::call` (the loop that took each parameter from the place the other
-value passes it at); in `numbering/block.rs` `arguments_in`, which built those places.
+value passes it at); in `numbering/block.rs` `arguments_in`, which built those places. With the owner's question of
+2026-12-21, the mode itself: `Parameters` with `Parameters::Arguments`, `argument_of`, `Numbering::arguments`, the
+`ARGUMENT` mark, `Context::summed` and `Context::folded` of the numbering, the replay's own mapping `calls` and `Calls`
+(the replay moves to `normalize/cases.rs`), and `InPlace::is_state`, which only the mode's key read.
 
 Iteration 1 is row 1. What went, checked with grep: in `normalize/outline.rs` the match `placed_at` with `solved`,
 `taken_apart`, `quotient`, `joined`, `bounds`, `Site::tests` and `Site::readings`; in `normalize/repeated.rs` the
