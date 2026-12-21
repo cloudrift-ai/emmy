@@ -1414,7 +1414,8 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   beside such a quotient is the value less a constant: `i % 4` is `i - 4` where a test says `i` is past the first
   block of two. The constant of a dividend keeps no divisor that every value has to spare: for `k` in `0..4`, `(5 - k)
   / 2` is `(3 - k) / 2 + 1`. A quotient of coordinates is an integer in a test as it is in an index: `5 / 3 == j` is
-  `1 == j`. Unsupported expressions compare structurally after these rewrites.
+  `1 == j`, and `i / 2 < k` where `i` is 1 is `0 < k`. In an assigned value `/` is the true division: `1 / 2` there is
+  0.5. Unsupported expressions compare structurally after these rewrites.
 - The canonical order comes from the value numbering. Within a scope, blocks without a side effect come first, then
   values, then every store, alone or in a block; ties break by the value — a leaf by its number and its coordinates
   spelled by binding depth, a block by what is stored or folded in it — with every buffer spelled by the role the body

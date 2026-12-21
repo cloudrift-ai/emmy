@@ -39,6 +39,18 @@ pub(super) fn fold_binop_literals(
     Ok(Some(Expression::float(folded.as_f64())))
 }
 
+/// The integer `e` with every quotient of two literals in it at its floor.
+fn floored(e: &Expression) -> Expression {
+    let e = e.map_children(&mut |child| floored(child));
+    match e.as_binary() {
+        Some((Operation::Divide, l, r)) => match (l.int_literal(), r.int_literal()) {
+            (Some(over), Some(by)) if by > 0 => Expression::int(over.div_euclid(by)),
+            _ => e,
+        },
+        _ => e,
+    }
+}
+
 pub(super) fn simplify_binary(
     this: &Expression,
     op: Operation,
@@ -48,8 +60,21 @@ pub(super) fn simplify_binary(
     class: ExprClass,
 ) -> Result<Expression> {
     let (orig_left, orig_right) = (left, right);
-    let left = left.simplify_as(ctx, class)?;
-    let right = right.simplify_as(ctx, class)?;
+    // A test of two integers holds an index's arithmetic, in a value too: a quotient in it floors, also where a number
+    // stands for the last coordinate it read. `i / 2 < k` where `i` is 1 is `0 < k`.
+    let whole = op.is_comparison() && left.has_range(ctx) && right.has_range(ctx);
+    let class = if whole { ExprClass::Index } else { class };
+    let side = |side: &Expression| {
+        let simple = side.simplify_as(ctx, class)?;
+        match whole
+            .then(|| floored(&simple))
+            .filter(|floor| *floor != simple)
+        {
+            Some(floor) => floor.simplify_as(ctx, class),
+            None => Ok(simple),
+        }
+    };
+    let (left, right) = (side(left)?, side(right)?);
     // The integer rules hold over integers: an index's operands, or a value's the ranges prove integer (a float has
     // no range), as a predicate over coordinates is.
     let integer = class == ExprClass::Index || (left.has_range(ctx) && right.has_range(ctx));
@@ -1573,5 +1598,28 @@ mod tests {
             over_coordinates.simplify(&ctx).unwrap(),
             "integer math over coordinates is an index's wherever it sits"
         );
+    }
+
+    /// A test of integers floors the quotient a number leaves in it; one of a float, and a value, keep the true quotient.
+    #[test]
+    fn a_quotient_in_a_test_of_integers_floors_at_a_number() {
+        let ctx = digits_ctx(0, 64);
+        let simple = |text: &str| {
+            let e = crate::expr::parse::parse(text).unwrap();
+            e.simplify_as(&ctx, ExprClass::Value).unwrap().text()
+        };
+        for (given, want) in [
+            ("1 / 2 + 1 == i", "1 == i"),
+            ("i == 3 && i / 2 < j", "i == 3 && 1 < j"),
+            ("i == 3 && (1 - i * 2) / 2 + 4 < j", "i == 3 && 1 < j"),
+            (
+                "i == 3 ? (i / 2 < j ? 7 : 8) : 9",
+                "i == 3 ? (1 < j ? 7 : 8) : 9",
+            ),
+            ("3 / 2 < x", "3 / 2 < x"),
+        ] {
+            assert_eq!(simple(given), simple(want), "{given}");
+        }
+        assert_eq!(simple("i == 3 ? i / 2 + 1 : 9"), "i == 3 ? 3 / 2 + 1 : 9");
     }
 }
