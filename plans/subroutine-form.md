@@ -824,6 +824,11 @@ Numbers for PR 14 and later readers:
 - Random kernels against main: `gen.py` over 120,000 seeds has no wrong answer where main has two, and 49 not final
   against 51. The typed check with bytes and float literals in sums drawn often, over 64,000 seeds: 35 differ by more
   than 1%, all of them on the earlier build too, where 243 did.
+- The free-axes rule (a coordinate the output shares with an operand is one axis, as long as each side of every
+  product keeps a free axis of its own) moves the free axes of 12 kernels of the hardware goldens' programs against
+  main, 2 in each of the six: one-row per-head attention, whose 24 heads are now 4 groups of 6 rows and 16 heads 2 of
+  8, as the grouped spelling reads them. No other kernel of those programs changes identity. Their measured rows may
+  name schedules the new axes do not offer; the realize step covers every kernel.
 
 What the reviews taught, for every later change to the form: the suite and the random kernels of the crate missed most
 of the above. Agents that read the rules and wrote kernels against them found the faults, and a generator written for

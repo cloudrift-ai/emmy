@@ -242,6 +242,13 @@ Measured on #1625 by its session, 2026-12-21. Open until the numbers with #1645 
   loop of its own and reads the input again. On a card that untuned pick takes 628.5 us, 232.4 us before, and the
   cooperative one 5.8 us against 5.9 us. No stored program has the shape. Where one takes it, the record run has to
   measure the cooperative and the wide arms, so that evidence and not the prior decides.
+- The Tile lift reads a coordinate the output shares with an operand as one axis, as long as each side of every
+  product keeps a free axis of its own: a tile is laid over one free axis of each side. On main's programs it moves 12
+  kernels, the one-row per-head attentions, to the grouped spelling's group and row. On the cut half it brings 232 of
+  the 250 kernels of the hardware goldens' programs whose free axes differ from main's back to main's; the 18 left are
+  those attentions and one join of two batch axes. 96 kernels (15 distinct) keep main's free axes but read a product's
+  own axes otherwise, among them gated-delta kernels that read 48 value heads as 16 key heads x 3: the lift refuses the
+  join where a reduction inside reads only the key head, and past the join something keeps the digits, not yet found.
 - A kernel whose form changes can keep its exact identity while its schedule space changes. A golden's row would then
   join the new kernel with a schedule the new form may not offer, so the restamp has to realize every such row.
 
