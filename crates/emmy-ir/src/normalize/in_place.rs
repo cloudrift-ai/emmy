@@ -161,6 +161,11 @@ impl InPlace {
         Some(self.owner.get(&value) == Some(state))
     }
 
+    /// Whether `buffer` is the state of a recurrence.
+    pub(super) fn is_state(&self, buffer: Name) -> bool {
+        self.buffers.contains_key(&buffer)
+    }
+
     /// The value the seed at `index`, whose nest is `nest`, only passes on, and the places of the recurrence it is
     /// passed, its step first: `None` where the seed computes, or passes on a value at other places than its cells.
     fn passed_on(&self, index: usize, nest: &Body) -> Result<Option<Passed>> {

@@ -1,7 +1,8 @@
-//! Where one value is another, read off their accesses alone: each access of the one goes with an access of the same
-//! buffer of the other, and an affine entry of its index set equal to the other's is an equation over the integers,
-//! solved for the parameters of the one: `8 * b + i == 19` with `i` below 8 has one answer. An entry that is not affine
-//! gives no equation. Whether the two compute one thing at an answer is the caller's to prove.
+//! Where one value is another, read off their accesses alone: each access of the one goes with an access of the buffer
+//! of the other its buffer goes with, and an affine entry of its index set equal to the other's is an equation over the
+//! integers, solved for the parameters of the one: `8 * b + i == 19` with `i` below 8 has one answer. An entry that is
+//! not affine gives no equation. A buffer both read goes with itself, and those only one reads go with one another in
+//! the order the two first read them. Whether the two compute one thing at an answer is the caller's to prove.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -18,15 +19,23 @@ use crate::{Name, Result};
 /// A parameter of the value a mapping is sought for: its name and the least and the greatest value it takes there.
 pub(super) type Unknown = (Name, i64, i64);
 
+/// Which buffer of the other value each buffer of the one goes with.
+pub(super) type Bound = BTreeMap<Name, Name>;
+
+/// What is told each answer: the values of the parameters and the buffers; it says whether to stop.
+type Found<'a> = dyn FnMut(&HashMap<Name, Expression>, &Bound) -> Result<bool> + 'a;
+
 /// Calls `found` with each value of the parameters `unknowns` of `mine` at which every access of `mine` is one of
-/// `theirs`, until it says to stop. `mine` reads its parameters by name, and `theirs` the coordinates `ctx` holds the
-/// ranges of, which a value is over. The loops of the two go with one another in order, of one extent each.
+/// `theirs`, and the buffers they go with, until it says to stop. `mine` reads its parameters by name, and `theirs` the
+/// coordinates `ctx` holds the ranges of, which a value is over. The loops of the two go with one another in order, of
+/// one extent each. A buffer goes with another only where `renames` takes both.
 pub(super) fn mappings(
     mine: &Body,
     unknowns: &[Unknown],
     theirs: &Body,
     ctx: &SimplifyCtx,
-    found: &mut dyn FnMut(&HashMap<Name, Expression>) -> Result<bool>,
+    renames: &dyn Fn(Name) -> bool,
+    found: &mut Found<'_>,
 ) -> Result<bool> {
     let (own, other) = (loops(mine), loops(theirs));
     if own.len() != other.len() || own.iter().zip(&other).any(|(a, b)| a.1 != b.1) {
@@ -36,14 +45,32 @@ pub(super) fn mappings(
     let theirs = theirs.map_each(&mut |stmt| Statement::rename(stmt, &spelled));
     let inner: Vec<Name> = own.into_iter().map(|(name, _)| name).collect();
     let empty = SimplifyCtx::empty();
+    let (mine, theirs) = (touches(mine, &empty), touches(&theirs, &empty));
+    let read = |touches: &[Touch], other: &[Touch]| {
+        let mut read: Vec<Name> = Vec::new();
+        for touch in touches {
+            if !read.contains(&touch.of) && other.iter().all(|held| held.of != touch.of) {
+                read.push(touch.of);
+            }
+        }
+        read
+    };
+    let (own, others) = (read(&mine, &theirs), read(&theirs, &mine));
+    if own.len() != others.len() || !own.iter().chain(&others).all(|name| renames(*name)) {
+        return Ok(false);
+    }
+    let mut bound: Bound = (mine.iter()).map(|touch| (touch.of, touch.of)).collect();
+    bound.extend(own.into_iter().zip(others));
     let solving = Solving {
         unknowns,
         inner: &inner,
         ctx,
+        bound: &bound,
     };
-    let (mine, theirs) = (touches(mine, &empty), touches(&theirs, &empty));
     let held = Equalities::default();
-    solving.search(&mine, &theirs, &held, &mut HashSet::new(), found)
+    solving.search(&mine, &theirs, &held, &mut HashSet::new(), &mut |at| {
+        found(at, &bound)
+    })
 }
 
 /// The loops of `body` in order, each with its extent.
@@ -61,6 +88,7 @@ struct Solving<'a> {
     unknowns: &'a [Unknown],
     inner: &'a [Name],
     ctx: &'a SimplifyCtx,
+    bound: &'a Bound,
 }
 
 impl Solving<'_> {
@@ -122,7 +150,9 @@ impl Solving<'_> {
                 None => Ok(false),
             };
         };
-        let alike = |other: &&Touch| other.of == first.of && other.index.len() == first.index.len();
+        let alike = |other: &&Touch| {
+            other.of == self.bound[&first.of] && other.index.len() == first.index.len()
+        };
         for other in theirs.iter().filter(alike) {
             let mut next = held.clone();
             let mut entries = first.index.iter().zip(other.index.iter());
