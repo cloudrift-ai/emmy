@@ -28,7 +28,7 @@ source lives outside the package:
 |---|---|
 | `compiler/e2e/` | end-to-end coverage matrices — the whole pipeline per regime (matmul / reduce / attention / fused), not per pass |
 | `compiler/realization/` | checked-in reproducers of pinned schedules, replayed as data (see its `ARCHITECTURE.md`) |
-| `compiler/forms/` | the forms loop fusion must give: Loop IR spellings and their one form, replayed as data (see its `ARCHITECTURE.md`) |
+| `compiler/forms/` | the forms loop fusion and the rule for what is a subroutine must give: Loop IR spellings and their one form, replayed as data (see its `ARCHITECTURE.md`) |
 | `compiler/numbering/` | what the value numbering says of values of one body, replayed as data by a crate test (see its `ARCHITECTURE.md`) |
 | `compiler/cli/` | `emmy <command>` as a subprocess, via the `run_cli` fixture |
 | `compiler/fixtures/` | checked-in traces and model configs, not tests |

@@ -1,0 +1,22 @@
+# Two products of two pairs of buffers, in one row. An operation on two other buffers is another operation; only a
+# reduction over two weights is repeated work of the two together. Neither product is a subroutine.
+# body
+for i in 0..4:
+  a = load A[i]
+  b = load B[i]
+  c = load C[i]
+  d = load D[i]
+  p = a * b
+  q = c * d
+  r = p - q
+  out[i] = r
+# form
+for a0 in 0..4:
+  in0 = load A[a0]
+  in1 = load B[a0]
+  v0 = in0 * in1
+  in2 = load C[a0]
+  in3 = load D[a0]
+  v1 = in2 * in3
+  v2 = v0 - v1
+  out[a0] = v2

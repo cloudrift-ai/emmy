@@ -1,0 +1,40 @@
+# Two rows of one buffer read alike, half a head apart, by a query head and by the key head sixteen on. Nothing but
+# their offsets tells the two arguments apart, `0` and `4`, and `128` and `132`: the two heads are one subroutine,
+# called at the head and sixteen on, and its two rows stand in one order however far on they are read.
+# body
+for h in 0..16:
+  for d in 0..4:
+    for k in 0..8:
+      x = load A[8 * h + d + 0, k]
+      a <- add(a, x) over k
+      y = load A[8 * h + d + 4, k]
+      b <- add(b, y) over k
+    v = a * b
+    w = exp(v)
+    q[h, d] = w
+for h in 0..16:
+  for d in 0..4:
+    for k in 0..8:
+      x = load A[8 * h + d + 128, k]
+      a <- add(a, x) over k
+      y = load A[8 * h + d + 132, k]
+      b <- add(b, y) over k
+    v = a * b
+    w = exp(v)
+    r[h, d] = w
+# form
+sub s_1463a01ab2ab(p0 in 0..256) -> acc0:
+  for a0 in 0..8:
+    in0 = load A[p0, a0]
+    acc0 <- add(acc0, in0) over a0
+sub s_9d6b4b277999(p0 in 0..32, p1 in 0..4) -> v3:
+  v0 = call s_1463a01ab2ab[A](8 * p0 + p1 + 4)
+  v1 = call s_1463a01ab2ab[A](8 * p0 + p1)
+  v2 = v0 * v1
+  v3 = exp(v2)
+for a0 in 0..16:
+  for a1 in 0..4:
+    v0 = call s_9d6b4b277999[A](a0, a1)
+    v1 = call s_9d6b4b277999[A](a0 + 16, a1)
+    q[a0, a1] = v0
+    r[a0, a1] = v1

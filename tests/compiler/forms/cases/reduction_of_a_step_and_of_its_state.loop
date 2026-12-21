@@ -1,0 +1,39 @@
+# The step of a recurrence folds the state before it against one weight, and the kernel folds the state against
+# another. The one reads the step before and the other calls the recurrence, so no subroutine is both: the recurrence
+# is the one subroutine, and each fold is computed once.
+# body
+sub state(t in 0..3, i in 0..4, r in 0..2) -> v seed 0.5:
+  for k in 0..4:
+    w = load W[i, k]
+    b = recur(t - 1, k, r)
+    p = w * b
+    s <- add(s, p) over k
+  u = load U[t, i]
+  v = s + u
+for t in 0..3:
+  for i in 0..4:
+    for r in 0..2:
+      for k in 0..4:
+        q = load Q[i, k]
+        b = call state[W, U](t, k, r)
+        p = q * b
+        s <- add(s, p) over k
+      out[t, i, r] = s
+# form
+sub s_7b54076e5f92(p0 in 0..3, p1 in 0..4, p2 in 0..2) -> v2 seed 0.5:
+  for a0 in 0..4:
+    in0 = load W[p1, a0]
+    v0 = recur(p0 - 1, a0, p2)
+    v1 = in0 * v0
+    acc0 <- add(acc0, v1) over a0
+  in1 = load U[p0, p1]
+  v2 = acc0 + in1
+for a0 in 0..3:
+  for a1 in 0..4:
+    for a2 in 0..2:
+      for a3 in 0..4:
+        v0 = call s_7b54076e5f92[W, U](a0, a3, a2)
+        in0 = load Q[a1, a3]
+        v1 = in0 * v0
+        acc0 <- add(acc0, v1) over a3
+      out[a0, a1, a2] = acc0
