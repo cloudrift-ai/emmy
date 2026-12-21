@@ -112,7 +112,8 @@ fn canonical(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
     // Formed over stand-ins, one per buffer in the order the identity of its storing kernel ranks them, and bound
     // back: one kernel offers the same seams whatever its buffers are called, and a recurrence, which stays in a
     // stored kernel, keeps one form.
-    let identity = canonicalize_identity(&storing(sub)?, false, None)?;
+    let stored = storing(sub)?;
+    let identity = canonicalize_identity(&stored, false, None)?;
     let mut ranked: Vec<Name> = identity
         .arguments
         .iter()
@@ -134,7 +135,9 @@ fn canonical(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
         .map(|(name, stand_in)| (*stand_in, *name))
         .collect();
     let spelled = sub.with_buffers(sub.buffers.iter().map(|name| stand_ins[name]).collect());
-    let canonical = self::formed(&spelled)?;
+    // The second pass starts from the form the first gave. Where that form is final, only the order of what commutes is
+    // taken anew over the stand-ins; where it is not, the pass takes it further.
+    let canonical = self::formed(&spelled, &operations(&stored.rename_buffers(&stand_ins))?)?;
     Ok(canonical.with_buffers(canonical.buffers.iter().map(|name| back[name]).collect()))
 }
 
@@ -170,11 +173,10 @@ fn storing(sub: &Subroutine) -> Result<Body> {
     Ok(stored)
 }
 
-/// The canonical form of `sub`, its buffers as it spells them.
-fn formed(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
-    let stored = storing(sub)?;
+/// The canonical form of `sub`, its buffers as it spells them, and `stored` the kernel that stores it.
+fn formed(sub: &Arc<Subroutine>, stored: &Body) -> Result<Arc<Subroutine>> {
     // The parameter loops are the ones around the store; what lies beside them is the subroutine's body.
-    let (mut flat, around, store) = unnest(&stored, &is_store)?;
+    let (mut flat, around, store) = unnest(stored, &is_store)?;
     let mut rename: HashMap<Name, Name> = HashMap::new();
     let mut axes = Vec::with_capacity(sub.axes.len());
     for (position, (entry, given)) in store.index.iter().zip(sub.axes.iter()).enumerate() {

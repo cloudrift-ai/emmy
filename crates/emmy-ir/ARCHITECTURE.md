@@ -353,12 +353,14 @@ naming a layout and a role the table has.
 
 ## Memos
 
-What a process remembers across bodies is five `memo::Memo`s: the normal forms, the forms of the operations, the
-written-out forms and the optimized forms (a `memo::Forms` each, in the normalization driver) and the identities
-(`identities` in `identity.rs`), each bounded by the weight its entries hold between them: an entry weighs the
-statements of the bodies it holds, `BODY_MEMO_WEIGHT` between them, since a whole-layer body is thousands of statements
-and a bound by entry count let a process that lowers many goldens hold gigabytes of normal forms. The caches are
-`quick_cache`'s: evicting by its one policy (S3-FIFO), sharded so no lock is held across a computation, and one asker
+What a process remembers across bodies is seven `memo::Memo`s: the normal forms, three of the forms of the operations,
+the written-out forms and the optimized forms (a `memo::Forms` each, in the normalization driver) and the identities
+(`identities` in `identity.rs`). The forms of the operations are kept by the body given, by that body under sequential
+names, since every step past the renaming reads those names alone and the rule for what is a subroutine meets one kernel
+under many, and over the loops its nests share. Each is bounded by the weight its entries hold between them: an entry
+weighs the statements of the bodies it holds, `BODY_MEMO_WEIGHT` between them, since a whole-layer body is thousands of
+statements and a bound by entry count let a process that lowers many goldens hold gigabytes of normal forms. The caches
+are `quick_cache`'s: evicting by its one policy (S3-FIFO), sharded so no lock is held across a computation, and one asker
 computes a missing value while a second asker of the same key waits for it (no normalization step recurses into
 `normalize_body`). A memo's key is the body's exact form, `body::MemoKey`: equal when the statements are and so is
 everything body equality leaves out, every axis's hint and window, every expression's literals and every number a field
@@ -375,7 +377,7 @@ wrapper. A purge of their dead entries walks the whole table, so the next one wa
 entries alive, never fewer than 1,024: an insert costs a constant share of the walks. (A purge due whenever the size was
 a multiple of 1,024 walked the table on every insert that reused a dead object's address, which a body made and dropped
 in a loop does every time: building one body took milliseconds once a few hundred thousand were alive.)
-`memo::clear_all` empties the five memos, and the extension's `clear_memos` does that and purges the wrapper tables of
+`memo::clear_all` empties the seven memos, and the extension's `clear_memos` does that and purges the wrapper tables of
 what only the memos kept alive. Nothing but time is lost, and only where a body comes back: the test suite calls it
 after every test, since a memo filled to its bound keeps its bodies and their statement wrappers in the worker to the
 end of the session. Because a normal form is kept under itself, the process that made a form cannot say whether it is
