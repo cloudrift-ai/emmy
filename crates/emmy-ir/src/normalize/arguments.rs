@@ -21,7 +21,6 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use super::mapping::divided;
-use super::nests::{digits, spelled};
 use super::outline::{Passed, sum_of, terms};
 use crate::Name;
 use crate::axis::{Axis, Dim};
@@ -244,6 +243,7 @@ fn cells_of(range: Interval) -> Option<Span> {
 
 /// A coordinate the arguments read: a loop's, a digit of one, or an expression read whole. `value` is what it is of
 /// the coordinates around the value.
+#[derive(Clone)]
 struct Coordinate {
     name: Name,
     value: Expression,
@@ -251,6 +251,7 @@ struct Coordinate {
 }
 
 /// The arguments of one value, over the coordinates found so far.
+#[derive(Clone)]
 struct Reading {
     arguments: Vec<Expression>,
     coordinates: Vec<Coordinate>,
@@ -327,71 +328,50 @@ impl Reading {
         self.coordinates.retain(|held| read.contains(&held.name));
     }
 
-    /// One coordinate less that is read by a divisor: cut into its digits where the divisors cut it into whole ones.
-    /// Any other coordinate is read as it is. `false` where there is none.
+    /// One coordinate less that is read by a divisor: its quotient `q` and its remainder `r` by the least such divisor
+    /// stand for it, as `by * q + r`, where what the arguments then read of the two is every value of each: the two
+    /// cut it into whole digits, or the arguments read one of them no more. Any other coordinate is read as it is.
+    /// `false` where there is none.
     fn cut(&mut self) -> bool {
+        fn walk(expression: &Expression, name: Name, met: &mut BTreeSet<i64>) {
+            match divided(expression) {
+                Some((left, by, _)) if left.as_var() == Some(&name) => drop(met.insert(by)),
+                _ => expression.each_child(&mut |child| walk(child, name, met)),
+            }
+        }
         for held in &self.coordinates {
             let Span::Cells(lo, hi) = held.span else {
                 continue;
             };
-            let (mut quotients, mut others, mut plain) = (BTreeSet::new(), BTreeSet::new(), false);
-            fn walk(expression: &Expression, name: Name, met: &mut dyn FnMut(Option<(i64, bool)>)) {
-                match divided(expression) {
-                    Some((left, by, quotient)) if left.as_var() == Some(&name) => {
-                        met(Some((by, quotient)))
-                    }
-                    _ if expression.as_var() == Some(&name) => met(None),
-                    _ => expression.each_child(&mut |child| walk(child, name, met)),
+            let mut divisors = BTreeSet::new();
+            for argument in &self.arguments {
+                walk(argument, held.name, &mut divisors);
+            }
+            for by in divisors {
+                let [q, r] = [self.fresh(0), self.fresh(1)];
+                let over = |op| Expression::binary(op, held.value.clone(), Expression::int(by));
+                let made = vec![
+                    Coordinate {
+                        name: q,
+                        value: over(Operation::Divide),
+                        span: Span::Cells(lo.div_euclid(by), hi.div_euclid(by)),
+                    },
+                    Coordinate {
+                        name: r,
+                        value: over(Operation::Remainder),
+                        span: Span::Cells(0, by - 1),
+                    },
+                ];
+                let stood = sum_of([(by, Expression::var(&q)), (1, Expression::var(&r))], 0);
+                let mut cut = self.clone();
+                cut.replace(&Expression::var(&held.name), &stood, made);
+                let read = |name: Name| cut.coordinates.iter().any(|held| held.name == name);
+                let whole = lo.rem_euclid(by) == 0 && (hi + 1).rem_euclid(by) == 0;
+                if whole || !read(r) || !read(q) && hi - lo + 1 >= by {
+                    *self = cut;
+                    return true;
                 }
             }
-            for argument in &self.arguments {
-                walk(argument, held.name, &mut |divisor| match divisor {
-                    Some((by, true)) => drop(quotients.insert(by)),
-                    Some((by, false)) => drop(others.insert(by)),
-                    None => plain = true,
-                });
-            }
-            if quotients.is_empty() && others.is_empty() {
-                continue;
-            }
-            let fresh = |at: usize| self.fresh(at);
-            let (gone, value) = (Expression::var(&held.name), held.value.clone());
-            let divisors: BTreeSet<i64> = quotients.union(&others).copied().collect();
-            let Some(digits) = digits(hi + 1, &divisors).filter(|_| lo == 0) else {
-                continue;
-            };
-            let names: Vec<Name> = (0..digits.len()).map(fresh).collect();
-            let whole = spelled(&digits, &names);
-            let made =
-                digits
-                    .iter()
-                    .zip(&names)
-                    .enumerate()
-                    .map(|(at, ((multiple, extent), name))| {
-                        let mut value = value.clone();
-                        if *multiple > 1 {
-                            value = Expression::binary(
-                                Operation::Divide,
-                                value,
-                                Expression::int(*multiple),
-                            );
-                        }
-                        if at > 0 {
-                            value = Expression::binary(
-                                Operation::Remainder,
-                                value,
-                                Expression::int(*extent),
-                            );
-                        }
-                        Coordinate {
-                            name: *name,
-                            value,
-                            span: Span::Cells(0, extent - 1),
-                        }
-                    });
-            let made = made.collect();
-            self.replace(&gone, &whole, made);
-            return true;
         }
         false
     }
@@ -435,7 +415,7 @@ impl Reading {
                 .iter()
                 .flat_map(|argument| argument.replacing(&candidate, &stands).free_vars())
                 .collect();
-            if read.iter().all(|name| beside.contains(name)) {
+            if read.iter().any(|name| beside.contains(name)) {
                 continue;
             }
             let Some(span) = candidate.exact_range(&self.ctx).and_then(cells_of) else {
