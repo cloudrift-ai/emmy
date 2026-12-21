@@ -307,14 +307,16 @@ impl Run {
         open: &mut Vec<Name>,
         walk: Option<&Arc<Subroutine>>,
     ) {
-        // The reductions whose outermost axis this is start again, each from what folding nothing gives.
-        for stmt in l.body.iter_stmts() {
-            if let Statement::Accum(accum) = &*stmt
-                && accum.axes.contains(&l.axis.name)
-                && !accum.axes.iter().any(|axis| open.contains(axis))
-            {
-                let nothing = accum.op.known().unwrap().seed().unwrap();
-                at.insert(accum.name, Num::Float(f64::from(nothing as f32)));
+        // A loop that seeds starts every reduction that escapes its body, each from what folding nothing gives.
+        if l.seed {
+            let started = l.body.escaping_states();
+            for stmt in l.body.iter_stmts() {
+                if let Statement::Accum(accum) = &*stmt
+                    && started.contains(&accum.name)
+                {
+                    let nothing = accum.op.known().unwrap().seed().unwrap();
+                    at.insert(accum.name, Num::Float(f64::from(nothing as f32)));
+                }
             }
         }
         let (first, last) = match &l.range {
@@ -2434,7 +2436,7 @@ const FOLDED_BY_A_LOOP_AND_BESIDE_IT: &[&str] = &[
 {part}
     m <- add(m, y) over k
 {part}
-    for j in 0..2:
+    for j in 0..2 seed=false:
       f32 z = load Z[i, j]
       m <- add(m, z) over k, j
 {part}

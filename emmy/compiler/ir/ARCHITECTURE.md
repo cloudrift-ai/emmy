@@ -681,7 +681,7 @@ names it recognizes the pair by canonical form (`Fold.fuse`), never by a stored 
 | `Let`                        | Pure binding of one `Expression` to a name: a scalar literal (the twisted carrier's injected `1`), a precomputed integer index, a `FlatIndex` offset. Scoped like an `Assign`; legal inside a stored `Lambda`. |
 | `Write`                      | Write an SSA value to output at `index`.                                                                          |
 | `Select` + `SelectBranch`    | Coord-predicated binding (replaces the old Mux).                                                                  |
-| `Loop`                       | Iteration block: `axis` + nested `body`, the `range` the axis walks when that is not `0..extent`, and the `step` it takes when that is not one (a kernel's lane-strided or chunked loop). |
+| `Loop`                       | Iteration block: `axis` + nested `body`, the `range` the axis walks when that is not `0..extent`, and the `step` it takes when that is not one (a kernel's lane-strided or chunked loop). `seed` says that it starts every sum its body holds, beside itself; one with `seed=false` goes on with a sum that started further out. |
 | `Cond`                       | If/else block over an `Expression` predicate.                                                                           |
 | `Statement`                       | Base class — every body statement subclasses it. Leaves and control-flow nodes live in `ir/stmt/`.               |
 
@@ -1349,8 +1349,7 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   see reads the first, a copy aliases its source, and a block without an effect moves with everything it still
   holds. An effect is the write of a buffer at any depth (a store, an async copy or a TMA load into shared memory, a
   fragment's store), an ordered protocol, or an update of a state that starts ahead of the block (`updates_ahead`): a
-  sum folded in a branch, in a loop that does not seed, or over an axis of a loop around the block too. A loop seeds
-  what its own body folds. The order reads the same answer: a read ahead of such a block reads the state before it.
+  sum folded in a branch or in a loop that does not seed. A loop that seeds starts every sum its body holds. The order reads the same answer: a read ahead of such a block reads the state before it.
   This one step is loop-invariant motion, load and expression dedup, copy-alias elimination and common-branch motion:
   a value both branches of a condition compute moves ahead of the condition, a branch alone never speculates.
   A read of a buffer or carried state the body writes carries the version it read — the writes before it on its path,

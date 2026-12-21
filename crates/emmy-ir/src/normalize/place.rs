@@ -1477,7 +1477,7 @@ for t in 0..8:
             next = load Y[a, k]
             acc <- add(acc, next)",
             "
-          for k in 0..3:
+          for k in 0..3 seed=false:
             if k < 2:
               next = load Y[a, k]
               acc <- add(acc, next)",

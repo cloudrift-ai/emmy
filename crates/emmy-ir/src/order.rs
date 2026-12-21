@@ -310,52 +310,47 @@ pub fn ordering_constraints_within(
 /// place. Such an update is an effect on the scope around `stmt`: it is read where it stands, and it runs as often as
 /// it did. Any other state is a value `stmt` produces, which its readers follow.
 ///
-/// A state starts in `stmt` where a loop of `stmt` that seeds holds an update in its own body, which is what a loop
-/// seeds, and `stmt` binds every axis the update folds; or where another statement of it defines the name (an `Init`,
-/// a fragment's declaration). So a branch folds into a state ahead of it, and so do a loop that does not seed and one
-/// that folds an axis of a loop around `stmt` too.
+/// A state starts in `stmt` where a loop of `stmt` that seeds folds it: such a loop starts every state that escapes its
+/// body ([`Body::escaping_states`]). It starts there too where another statement defines the name beside its updates (an
+/// `Init`, a fragment's declaration). So a branch folds into a state ahead of it, and so does a loop that does not seed.
 pub(crate) fn updates_ahead(stmt: &Statement) -> HashSet<Name> {
-    /// Takes the states the block `stmt` starts out of `ahead`; `bound` holds the axes bound around it.
-    fn started(stmt: &Statement, bound: &mut Vec<Name>, ahead: &mut HashSet<Name>) {
-        let outer = bound.len();
-        bound.extend(stmt.binds_axes());
-        for body in stmt.nested() {
-            if matches!(stmt, Statement::Loop(l) if l.seed) {
-                for child in body.stmts() {
-                    if let Statement::Accum(a) = &**child
-                        && a.axes.iter().all(|axis| bound.contains(axis))
-                    {
-                        ahead.remove(&a.name);
-                    }
-                }
-            }
-            if ahead.is_empty() || body.defined_states().is_empty() {
-                continue;
-            }
-            for child in body.stmts() {
-                if !child.nested().is_empty() {
-                    started(child, bound, ahead);
-                } else if !matches!(**child, Statement::Accum(_)) {
-                    let updates = child.updates();
-                    for name in child
-                        .defines()
-                        .iter()
-                        .filter(|name| !updates.contains(name))
-                    {
-                        ahead.remove(name);
-                    }
+    if let Statement::Accum(a) = stmt {
+        return HashSet::from([a.name]);
+    }
+    let nested = stmt.nested();
+    if nested.is_empty() {
+        return stmt.updates().into_iter().collect();
+    }
+    let mut ahead = HashSet::new();
+    for body in nested
+        .iter()
+        .filter(|body| !body.defined_states().is_empty())
+    {
+        let mut inside: HashSet<Name> = body
+            .stmts()
+            .iter()
+            .flat_map(|child| updates_ahead(child))
+            .collect();
+        if matches!(stmt, Statement::Loop(l) if l.seed) {
+            let started = body.escaping_states();
+            inside.retain(|name| !started.contains(name));
+        }
+        for child in body.stmts() {
+            if child.nested().is_empty()
+                && !matches!(**child, Statement::Accum(_))
+                && !inside.is_empty()
+            {
+                let updates = child.updates();
+                for name in child
+                    .defines()
+                    .iter()
+                    .filter(|name| !updates.contains(name))
+                {
+                    inside.remove(name);
                 }
             }
         }
-        bound.truncate(outer);
-    }
-    let mut ahead: HashSet<Name> = match stmt {
-        Statement::Accum(a) => HashSet::from([a.name]),
-        _ if stmt.nested().is_empty() => stmt.updates().into_iter().collect(),
-        _ => ordered_sibling_defs(stmt).into_iter().collect(),
-    };
-    if !ahead.is_empty() {
-        started(stmt, &mut Vec::new(), &mut ahead);
+        ahead.extend(inside);
     }
     ahead
 }
