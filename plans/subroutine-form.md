@@ -1367,7 +1367,8 @@ keep lost its barrier with that load, and a step that loads the state at another
   columns stands around the steps where a step reads the first column, since one thread walks the columns in order. The
   threads shared the columns out all the same. Now each thread runs that loop's rounds in order, like the steps', and
   shares out the loops inside. The review proposed to refuse the sweep width there; the lowering already had loops
-  that run in order, so nothing is refused and no offer changed. STORED_COUNT
+  that run in order, so nothing is refused and no offer changed. Of the 424 stored kernels with a recurrence, none
+  has such a loop, so no stored row lowers otherwise.
   A barrier each step of each column is slow where the columns are many. The schedule with the steps outside the
   columns has a barrier each step alone; it is not built, since no stored kernel needs it.
 - **Pins that ask for more shared memory than a block has** were a search of minutes that found nothing. They are an
