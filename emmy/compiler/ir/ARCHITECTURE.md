@@ -991,15 +991,17 @@ on folding, not a value that reads such an accumulator as far as its loop has ru
 recurrence a step back by `Recur`: the rule reads such a read as a load of the recurrence's nest, and makes the value
 of a step there. Its parameters are what it reads of the coordinates bound outside it:
 - **Digits, not coordinates.** What a value reads is its arguments: the whole expressions of the outside coordinates it
-  holds. A coordinate they read by a divisor is its quotient `q` and its remainder `r` by the least such divisor, as
-  `by * q + r` (`h / 3` beside `h` is the head's group and its place in the group), and what is left of the other
-  divisions is then a division of `q` or of `r`, cut the same way. The two stand for the coordinate only where what the
-  arguments then read of them is every value of each: they cut it into whole digits, or the arguments read one of them
-  no more (a row read as `m / 4` and `m / 8` is a value over `m / 4`, with `q / 2` in the body). A division that still
-  reads the two together, as one by a divisor that does not nest does, leaves the coordinate read as it is, and so does
-  a cut into digits that are not whole: a box over them would hold cells no loop walks. An argument is then a sum of
-  multiples of digits and an offset. A parameter is one digit, or the digits every argument reads only together: a flat
-  index of rows and columns is one parameter until something reads its row.
+  holds. A division in them is the quotient `q` and the remainder `r` the solver makes of every division (below), and
+  the coordinate the sum it divides reads is `by * q + r` less the rest of the sum, wherever it is read (`h / 3` beside
+  `h` is the head's group and its place in the group); what is left of another division is then a division of `q` or of
+  `r`, cut the same way. The two stand for the coordinate only where what the arguments then read of them is every
+  value of each: they cut it into whole digits, or the arguments read the remainder no more (a row read as `m / 4` and
+  `m / 8` is a value over `m / 4`, with `q / 2` in the body). A cut into digits that are not whole leaves the
+  coordinate read as it is: a box over them would hold cells no loop walks. So does a division that still reads the
+  two together, as one by a divisor that does not nest does: an open case, since the decided form of a loop read so
+  cuts it by the smaller divisor. An argument is then a sum of multiples of digits and an offset. A parameter is one
+  digit, or the digits every argument reads only together: a flat index of rows and columns is one parameter until
+  something reads its row.
 - **An expression with no affine form** (a clamp) is a digit of its own where it reads a coordinate nothing else reads,
   over the values it takes (`Expression::exact_range`, below). So a projection read at a padded token is the projection
   over the tokens. Where every coordinate it reads is read beside it too, it is computed in the body: a padded row
@@ -1024,8 +1026,10 @@ of a step there. Its parameters are what it reads of the coordinates bound outsi
   set equal to the other's is an equation over the integers, solved for the parameters of the value called, or
   the one digit of each. An entry is a sum of names, and one rule makes it so on both values: every sum an entry
   divides by a constant gets a quotient `q` and a remainder `r` of its own, with the one equation `sum == c * q + r`,
-  so a flat index `m` read beside its row `m / 8` is `8 * q + r` beside `q`. The same pair reads an equation the other
-  way: in `8 * b + i == m` with `i` below 8, `b` and `i` are the quotient and the remainder of `m`. Two entries that
+  so a flat index `m` read beside its row `m / 8` is `8 * q + r` beside `q`. The pair is written once (`pair`), with
+  the value the remainders start from, and a value's own parameters and the box read the same one. It reads an
+  equation the other way too: in `8 * b + i == m` with `i` below 8, `b` and `i` are the quotient and the remainder of
+  `m`, the remainder from the least value of `i`. Two entries that
   hold a choice say what their values say, each of the one against the same of the other, where that contradicts
   nothing (a window clamps the row it reads); any other part that is no sum gives no equation. A value that reads a
   loop of the values is no value of a parameter. The answer is proved: the kernels that store the two over the other's
@@ -1035,10 +1039,12 @@ of a step there. Its parameters are what it reads of the coordinates bound outsi
 - **The box is what the calls read.** A parameter spans the values the calls read between them, from the least to the
   greatest, in the largest step that meets them all (`16 * k` alone is a value over `k`). Where every call passes it
   as a multiple of `by` and a rest below `by`, for a multiple `by` its digits go by, it is its quotient and its
-  remainder by `by`, a side of the box each: the first three rows of every 64 are the blocks and three rows. A rest
-  that takes every value below `by` is one run with the multiples again. No start of the rest is searched for, so rows
-  read on both sides of a block's first row are one run. The box counts its steps from the least, as the loops of the
-  kernel that stores the subroutine do: the body has the least and the step, and a call takes them off.
+  remainder by `by`, a side of the box each: the first three rows of every 64 are the blocks and three rows. The
+  remainders start right after the widest gap the calls leave between them on the circle of `by`: rows `64 * b`,
+  `64 * b + 1` and `64 * b + 63` are three rows in turn from the row before a block. Of gaps of one width the start
+  that is the least remainder is taken. Remainders that take every value within one `by` are one run with the
+  multiples again. The box counts its steps from the least, as the loops of the kernel that stores the subroutine do:
+  the body has the least and the step, and a call takes them off.
 - **The order of the parameters is their roles'.** An argument's role is the number of the value with that argument
   singled out and every buffer left unnamed. The order the kernel states them in follows where its statements stand,
   which differs between two sites. Roles are compared by what they hold, never by a hash. Arguments of one role stand

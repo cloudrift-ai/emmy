@@ -1,20 +1,22 @@
 //! What the arguments of a value are made of: the parameters of the subroutine the value is, read off the value
 //! alone.
 //!
-//! An argument is an integer expression of the coordinates around a value. Every coordinate the arguments read is
-//! cut into digits by the divisors they read it by (a row read as `r / 16` and as `r % 16` is two digits), and an
-//! expression with no affine form that reads a coordinate nothing else reads (a clamp, a quotient no digit spells) is
-//! a digit of its own. Each argument is then a sum of multiples of digits and an offset. A parameter is one digit, or
-//! the digits every argument reads only together, as one sum: a flat index of rows and columns is one parameter until
-//! something reads its row. An expression with no affine form over coordinates that are all read beside it is
-//! computed from the parameters (a padded row beside the row shifted).
+//! An argument is an integer expression of the coordinates around a value. A coordinate the arguments read by a
+//! divisor is its quotient and its remainder, the pair the solver makes of every division
+//! ([`super::mapping::Sums`]), where the two cut it into whole digits (a row read as `r / 16` and as `r % 16` is two
+//! digits), and an expression with no affine form that reads a coordinate nothing else reads (a clamp, a quotient
+//! no digit spells) is a digit of its own. Each argument is then a sum of multiples of digits and an offset. A
+//! parameter is one digit, or the digits every argument reads only together, as one sum: a flat index of rows and
+//! columns is one parameter until something reads its row. An expression with no affine form over coordinates that
+//! are all read beside it is computed from the parameters (a padded row beside the row shifted).
 //!
 //! The offset is the value's and not the arguments': each parameter is moved so that the first argument that reads
 //! it has no offset, so a value read one step on is read the same way ([`made_of`]). So is the step a parameter goes
 //! by: the two columns of a pair, read at `2 * j` and at `2 * j + 1`, are the columns read in one way. A test moves
 //! with what it compares, since a comparison is read as the difference of its sides ([`levelled`]).
 //!
-//! What the values of one way read of a parameter between them is its box ([`boxed`]).
+//! What the values of one way read of a parameter between them is its box ([`boxed`]): the same pair, of what each
+//! passes.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap};
@@ -362,9 +364,9 @@ impl Reading {
     /// One division less: its quotient `q` and its remainder `r` are names of their own, and the coordinate the sum
     /// it divides reads is `by * q + r` less the rest of the sum, wherever it is read ([`Sums`]). The two are taken
     /// only where they stand for one coordinate and what the arguments then read of them is every value of each,
-    /// the two apart: the two cut it into whole digits, or the arguments read one of them no more, and no division
-    /// still reads the two together, as one by a divisor that does not nest with this one does. A division whose
-    /// pair is not taken stays, computed from what it reads. `false` where none is taken.
+    /// the two apart: the two cut it into whole digits, or the arguments read the remainder no more, and no
+    /// division still reads the two together, as one by a divisor that does not nest with this one does. A division
+    /// whose pair is not taken stays, computed from what it reads. `false` where none is taken.
     fn cut(&mut self) -> bool {
         fn dividends(expression: &Expression, out: &mut Vec<Vec<Name>>) {
             out.extend(divided(expression).map(|(whole, ..)| whole.free_vars()));
@@ -408,7 +410,7 @@ impl Reading {
                 let apart = !divided
                     .iter()
                     .any(|read| read.contains(&q) && read.contains(&r));
-                if apart && (whole || !read(r) || !read(q) && hi - lo + 1 >= by.into()) {
+                if apart && (whole || !read(r)) {
                     *self = cut;
                     return true;
                 }

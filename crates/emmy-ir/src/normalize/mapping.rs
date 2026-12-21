@@ -223,8 +223,8 @@ pub(super) struct Sums {
     /// The quotient and the remainder of each sum divided, by what is left of the sum under its divisor, in the order
     /// they were made.
     pub(super) pairs: Vec<(Affine, i64, [Name; 2])>,
-    /// Each part that is no sum, by its text.
-    parts: HashMap<String, Name>,
+    /// Each part that is no sum.
+    parts: HashMap<Expression, Name>,
     /// What each name made is of the names the entries read, where it reads no name sought.
     pub(super) stands: HashMap<Name, Expression>,
     /// The least and the greatest value of each name that has them.
@@ -308,7 +308,7 @@ impl Sums {
     /// The name of `part`, which is no sum.
     fn part(&mut self, part: &Expression) -> Name {
         let made = Name::new(&format!("_e{}", self.parts.len()));
-        let name = *self.parts.entry(part.text()).or_insert(made);
+        let name = *self.parts.entry(part.clone()).or_insert(made);
         let reads = part.free_vars();
         if !reads.iter().any(|read| self.sought.contains(read)) {
             self.stands.insert(name, part.clone());
