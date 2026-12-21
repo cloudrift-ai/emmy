@@ -1531,30 +1531,22 @@ for r in 0..4:
         );
     }
 
-    /// The loop that folds an accumulator produces it wherever it sits in the block: under a condition (the state
-    /// seeded ahead of the block, which is what its siblings may read), or as the loop itself when the accumulator
-    /// names no axes. A reader written ahead of the block follows the block.
+    /// The loop that seeds an accumulator produces it, whether it folds it in its own body or under a condition and
+    /// whether the accumulator names its axes. A reader written ahead of the loop follows it.
     #[test]
-    fn a_reader_ahead_of_the_block_holding_the_folding_loop_follows_it() {
+    fn a_reader_ahead_of_the_loop_that_seeds_what_it_reads_follows_it() {
         for src in [
             "for i in 0..8:
   O[i] = m
-  if i < 4:
-    for k in 0..4 seed=false:
-      x = load X[i, k]
+  for k in 0..4:
+    x = load X[i, k]
+    if x < 4:
       m <- maximum(m, x) over k",
             "for i in 0..8:
   O[i] = m
   for k in 0..4:
     x = load X[i, k]
     m <- maximum(m, x)",
-            "for i in 0..8:
-  O[i] = m
-  if i < 4:
-    for k in 0..4 seed=false:
-      for j in 0..2 seed=false:
-        x = load X[i, k, j]
-        m <- maximum(m, x) over k, j",
         ] {
             let normal = text(&normalize_body(&body(src)).unwrap());
             let update = normal.find("<-").expect(&normal);

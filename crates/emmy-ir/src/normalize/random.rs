@@ -2277,7 +2277,8 @@ fn a_test_of_sums_quotients_and_remainders_holds_where_it_held() {
 
 /// Kernels that fold one value both in a loop of their own and beside it, or that fold several values in one loop
 /// where only some statements fold each once: a loop is taken apart into its reductions only where each value is
-/// folded by one statement, at any depth. Each, with its parts in either order where it has two, computes what it says.
+/// folded by one statement, at any depth, and no update leaves the loop it is folded over. Each, with its parts in
+/// either order where it has two, computes what it says.
 const FOLDED_BY_A_LOOP_AND_BESIDE_IT: &[&str] = &[
     // A scan stored inside the inner loop, the other update beside it.
     "for i in 0..4:
@@ -2392,6 +2393,54 @@ const FOLDED_BY_A_LOOP_AND_BESIDE_IT: &[&str] = &[
   O[i] = n
   P[i] = p
   Q[i] = q",
+    // An update that reads nothing of the axis folded, under a test, under two and in a loop: it runs every pass.
+    "for i in 0..4:
+  f32 x = load X[i]
+  for k in 0..4:
+    f32 y = load Y[i, k]
+{part}
+    m <- add(m, y) over k
+{part}
+    if i < 2:
+      m <- add(m, x) over k
+{part}
+  O[i] = m",
+    "for i in 0..4:
+  f32 x = load X[i]
+  for k in 0..4:
+    f32 y = load Y[i, k]
+{part}
+    m <- add(m, y) over k
+{part}
+    if x < 0.5:
+      if 0 < i:
+        m <- add(m, x) over k
+{part}
+  O[i] = m",
+    "for i in 0..4:
+  for k in 0..4:
+    f32 y = load Y[i, k]
+{part}
+    m <- add(m, y) over k
+{part}
+    for j in 0..2 seed=false:
+      f32 z = load Z[i, j]
+      m <- add(m, z) over k, j
+{part}
+  O[i] = m",
+    // The same in a subroutine, called at two places.
+    "sub part(i in 0..4) -> m:
+  f32 x = load X[i]
+  for k in 0..4:
+    f32 y = load Y[i, k]
+    m <- add(m, y) over k
+    if i < 2:
+      m <- add(m, x) over k
+for i in 0..4:
+  f32 a = call part[X, Y](i)
+  f32 b = call part[X, Y](3 - i)
+  f32 c = a * b
+  O[i] = c",
 ];
 
 #[test]
