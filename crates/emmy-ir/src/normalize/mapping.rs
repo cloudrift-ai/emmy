@@ -422,36 +422,29 @@ impl Solving<'_> {
         // `by * name + rest == 0` with `by` of one: the name is `-by * rest`.
         let mut rest = sum.scaled(-by);
         rest.terms.remove(&name);
-        let terms = rest.terms.iter().map(|(name, at)| (*name, *at));
-        let (others, value): (BTreeMap<Name, i64>, BTreeMap<Name, i64>) =
-            terms.partition(|(name, _)| sought(name));
-        let multiple = others.values().fold(0, |held, at| gcd(held, *at)).abs();
+        let others = || rest.terms.iter().filter(|(name, _)| sought(name));
+        let multiple = others().fold(0, |held, (_, at)| gcd(held, *at)).abs();
         let ends = self.sums.ranges.get(&name).copied();
         let Some(ends) = ends.filter(|ends| ends.hi - ends.lo < i128::from(multiple)) else {
             // A parameter that reads a loop of the values, and no name still sought, is a value of none.
             let turns = self.unknowns.contains(&name)
-                && others.is_empty()
+                && multiple == 0
                 && rest.terms.keys().any(|read| self.sums.loops.contains(read));
             give(held, name, rest);
             return !turns;
         };
         // `name == value + multiple * x`, the name within one multiple of its least: it is the remainder of the
         // value by the multiple from that least, and `-x` the quotient.
-        let value = Affine {
-            terms: value,
-            constant: rest.constant,
-        };
+        let others: BTreeMap<Name, i64> =
+            others().map(|(name, at)| (*name, at / multiple)).collect();
+        let mut value = rest.clone();
+        value.terms.retain(|name, _| !others.contains_key(name));
         let Some([above, below]) = self.sums.pair(&value, multiple, ends.lo, held) else {
             return false;
         };
         give(held, name, stated(held, below));
-        let others = Affine {
-            terms: (others.into_iter())
-                .map(|(name, at)| (name, at / multiple))
-                .collect(),
-            constant: 0,
-        };
-        self.hold(held, others.plus(&above))
+        let (terms, constant) = (others, 0);
+        self.hold(held, Affine { terms, constant }.plus(&above))
     }
 
     /// [`mappings`] from the access `mine[0]` on, with what the pairs taken say. A way on that says what one taken

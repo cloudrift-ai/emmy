@@ -381,13 +381,15 @@ impl Reading {
             .map(|held| (held.name, held.value.clone()))
             .collect();
         let mut refused = Vec::new();
-        loop {
+        let mut divided = Vec::new();
+        (self.arguments.iter()).for_each(|held| dividends(held, &mut divided));
+        while !divided.is_empty() {
             let mut sums = Sums::default();
             sums.ranges = self.coordinates.iter().filter_map(cells).collect();
             (sums.refused, sums.before, sums.alone) = (refused.clone(), self.made, true);
             let arguments = sums.spelled(&self.arguments);
             let Some((rest, by, [q, r])) = sums.pairs.pop() else {
-                return false;
+                break;
             };
             let of = |name: &Name| sums.ranges.get(name).copied();
             let digit = |name: Name| {
@@ -417,6 +419,7 @@ impl Reading {
             }
             refused.push((rest, by));
         }
+        false
     }
 
     /// One more expression with no affine form, or one that is divided, read as a coordinate: the first innermost
