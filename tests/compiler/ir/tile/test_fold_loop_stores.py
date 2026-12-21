@@ -271,22 +271,6 @@ for a0 in 0..4:
       add[a0, a1, a2] = v0
     sum_2[a0, a1] = acc0
 """
-# A running sum (a recurrence called only at its own steps) whose loop also stores a value of the step.
-_RUNNING_SUM = """
-sub s_346afcc5d932(p0 in 0..2, p1 in 0..4) -> v0:
-  f32 in0 = load x[p0, p1]
-  v0 = exp(in0)
-sub s_5b3ece1a9092(p0 in 0..4, p1 in 0..2) -> v2 seed 0.0:
-  v0 = call s_346afcc5d932[x](p1, p0)
-  v1 = recur(p0 - 1, p1)
-  v2 = v0 + v1
-for a0 in 0..2:
-  for a1 in 0..4:
-    v0 = call s_346afcc5d932[x](a0, a1)
-    v1 = call s_5b3ece1a9092[x](a1, a0)
-    neg[a0, a1] = v0
-    out[a0, a1] = v1
-"""
 
 # The one fusion path's form of `test_cut_forks`' composed kernel: a normalized row stored beside a sum of squares,
 # the row's scale a value of the enclosing loop. Spelled in f32, as the test's buffers are.
@@ -338,6 +322,23 @@ for a0 in 0..8:
 
 _GDN = {"g": (4, 1), "beta": (4, 1), "k": (4, 32), "v": (4, 32), "q": (4, 32), "s": (4, 32, 32), "w": (32,)}
 
+# A running sum, a recurrence called only at its own steps, whose loop also stores a value of the step.
+_RUNNING_SUM = """
+sub s_346afcc5d932(p0 in 0..2, p1 in 0..4) -> v0:
+  f32 in0 = load x[p0, p1]
+  v0 = exp(in0)
+sub s_5b3ece1a9092(p0 in 0..4, p1 in 0..2) -> v2 seed 0.0:
+  v0 = call s_346afcc5d932[x](p1, p0)
+  v1 = recur(p0 - 1, p1)
+  v2 = v0 + v1
+for a0 in 0..2:
+  for a1 in 0..4:
+    v0 = call s_346afcc5d932[x](a0, a1)
+    v1 = call s_5b3ece1a9092[x](a1, a0)
+    neg[a0, a1] = v0
+    out[a0, a1] = v1
+"""
+
 # name: (one-loop form, input shapes, output shapes, whether a store reads the carried state)
 CASES = {
     "plain": (_PLAIN, {"S": (4, 16)}, {"W": (4, 16), "Y": (4,)}, False),
@@ -348,7 +349,6 @@ CASES = {
     "masked": (_MASKED, {"S": (4, 16)}, {"W": (4, 16), "Y": (4,)}, False),
     "enclosing": (_ENCLOSING, {"B": (4,), "S": (4, 16)}, {"W": (4, 16), "Y": (4,)}, False),
     "contraction": (_CONTRACTION, {"A": (4, 16), "B": (16, 8)}, {"W": (4, 8, 16), "Y": (4, 8)}, False),
-    "running-sum": (_RUNNING_SUM, {"x": (2, 4)}, {"neg": (2, 4), "out": (2, 4)}, True),
     "scaled-row": (
         _SCALED_ROW,
         {"q": (1, 2, 8, 16), "qw": (16,), "k": (1, 2, 8, 16)},
@@ -422,8 +422,7 @@ def _observers(tile: TileOp):
 @pytest.mark.parametrize("name", list(CASES))
 def test_the_lift_reads_a_store_off_what_it_reads(name: str) -> None:
     """The stores of a fold's loop are its observer, which binds the round as the lift does: whether a store reads
-    the carried state is read off its body. The term lowers back to the computation the two-loop form spells, a
-    running sum read as the accumulator of its loop."""
+    the carried state is read off its body. The term lowers back to the computation the two-loop form spells."""
     body, _, _, reads_state = _case(name)
     tile, _ = _lifted(name)
     (fold,) = _observers(tile)
@@ -431,8 +430,7 @@ def test_the_lift_reads_a_store_off_what_it_reads(name: str) -> None:
     assert fold.observe.params == (*fold.lift.params, *state)
     read = {dep for stmt in fold.observe.body for dep in stmt.deps()}
     assert bool(read & set(state)) == reads_state
-    summed, _ = running_sums(body)
-    assert WrittenOut(body=tile.loop_body).body.identity() == WrittenOut(body=summed).body.identity()
+    assert WrittenOut(body=tile.loop_body).body.identity() == WrittenOut(body=body).body.identity()
 
 
 def test_a_store_under_a_loop_of_the_step_is_no_store_of_the_round() -> None:
@@ -555,3 +553,16 @@ def test_a_step_launched_once_holds_a_store_beside_its_fold() -> None:
         got = dict(zip(kernel.outputs, got if isinstance(got, tuple) else (got,), strict=True))
         for buffer, expected in want.items():
             np.testing.assert_allclose(np.asarray(got[buffer]), expected, rtol=1e-5, atol=1e-5, err_msg=buffer)
+
+
+def test_a_running_sum_beside_a_store_stays_a_recurrence() -> None:
+    """A running sum whose loop stores its state alone is a scan. One whose loop stores a value of the step too stays
+    a recurrence: as a scan it would lose the launch once a step and the reduce schedules of its step's products."""
+    inputs, outputs = {"x": (2, 4)}, {"neg": (2, 4), "out": (2, 4)}
+    alone = _RUNNING_SUM.replace("    neg[a0, a1] = v0\n", "")
+    for text, scan in ((_RUNNING_SUM, False), (alone, True)):
+        body = expand_calls(parse_body(text))
+        io = {"inputs": {n: Tensor(n, s) for n, s in inputs.items()}}
+        io["outputs"] = {n: Tensor(n, s) for n, s in outputs.items() if f"{n}[" in text}
+        tile = lift_loop_op(LoopOp(body=body, **io), body=body)
+        assert (not tile.own_buffers, bool(_observers(tile)), bool(running_sums(body)[1])) == (scan, scan, scan)

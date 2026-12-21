@@ -805,24 +805,25 @@ def _suffixed(suffix: str, names: frozenset[str]):
 
 
 def _unobserved(body: Body, sums: dict[str, Subroutine]) -> set[Subroutine]:
-    """The sums, by the name of their accumulator, whose loop stores under a loop of the step, or stores a value
-    that loads or loops over the running state (``_observers``): the fold over the steps has no place for either."""
+    """The sums, by the name of their accumulator, whose loop stores more than the running state: a value that reads
+    anything beside the state and the step, or a store under a loop of the step. The fold over the steps could hold
+    the first (``_observer``), but as a scan it is offered the serial reduce and the lanes of one warp. The
+    recurrence keeps what a scan is not offered: the launch once a step, a block over the cells, and the reduce
+    schedules of the products in its step."""
     out: set[Subroutine] = set()
     for loop in body.iter():
         if not isinstance(loop, Loop):
             continue
-        accums = [stmt for stmt in loop.body if isinstance(stmt, Accum)]
-        stored = tuple(dict.fromkeys(value for stmt in loop.body if isinstance(stmt, Write) for value in stmt.values))
-        below = any(isinstance(inner, Write) for stmt in loop.body if stmt.nested() for inner in Body((stmt,)).iter())
-        if not (stored or below) or not any(stmt.name in sums for stmt in accums):
+        names = {stmt.name for stmt in loop.body if isinstance(stmt, Accum)}
+        if not names & sums.keys():
             continue
-        step = tuple(stmt for stmt in loop.body if not isinstance(stmt, (Accum, Write)))
-        try:
-            if below:
-                raise ValueError("a store under a loop of the step")
-            _observers(step, stored, tuple(stmt.name for stmt in accums), loop.axis.name)
-        except ValueError:
-            out.update(sums[stmt.name] for stmt in accums if stmt.name in sums)
+        step = Body(tuple(stmt for stmt in loop.body if not isinstance(stmt, (Accum, Write))))
+        stored = {value for stmt in loop.body if isinstance(stmt, Write) for value in stmt.values}
+        local = {name for stmt in step for name in stmt.defines()}
+        cone = Body(step.backward_cone(tuple(sorted(stored & local))).members)
+        below = any(isinstance(inner, Write) for inner in step.iter())
+        if below or any(isinstance(stmt, (Load, Loop)) for stmt in cone) or (cone.free | stored - local) - names - {loop.axis.name}:
+            out.update(sums[name] for name in names & sums.keys())
     return out
 
 
@@ -833,7 +834,7 @@ def running_sums(body: Body) -> tuple[Body, frozenset[Subroutine]]:
     only at its own steps, in a loop over them no other recurrence steps in, the call is the accumulator of that
     loop, observed at every step: the scan the lift reads as an observed fold (``scan_from_loop``). A sum called
     any other way stays a recurrence, and so does one another recurrence's step or seed reads (``fed``), and one whose
-    loop holds a store the fold's round cannot (``_unobserved``)."""
+    loop stores more than the running state (``_unobserved``)."""
     calls: dict[Subroutine, list[Call]] = {}
     for stmt in body.iter():
         if isinstance(stmt, Call) and stmt.target.seed is not None:
