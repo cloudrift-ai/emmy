@@ -1039,7 +1039,7 @@ fn called(body: &Body, name: Name, call: Arc<Statement>) -> Body {
 
 #[cfg(test)]
 mod tests {
-    use super::{outline_value, outline_values, value_subroutine};
+    use super::{Sites, outline_value, outline_values, value_subroutine};
     use crate::Name;
     use crate::identity::canonicalize_identity;
     use crate::normalize::testing::*;
@@ -1314,6 +1314,26 @@ for a3 in 0..8:
                 && kept.contains("load X[3 * p0 + p1, a0]")
                 && kept.contains("](a0, a1, a2)"),
             "{kept}"
+        );
+    }
+
+    /// An argument is one spelling whatever the coordinates around the value are called: its sum's terms stand by
+    /// their text, where `3 * a + b` comes before `8 * c + d` and `a14 + 3 * a6` behind it.
+    #[test]
+    fn an_argument_is_spelled_alike_under_any_names() {
+        let read = |[p, a, b, c, d]: [&str; 5]| {
+            let kernel = body(&format!(
+                "for {p} in 0..2:\n  for {a} in 0..16:\n    for {b} in 0..3:\n      for {c} in 0..16:\n        \
+                 for {d} in 0..8:\n          \
+                 x = load X[128 * ({p} < 1 ? 3 * {a} + {b} : 0) + ({p} < 1 ? 8 * {c} + {d} : 0), {p}, {a}, {b}, {c}, {d}]\n          \
+                 y = exp(x)\n          O[{p}, {a}, {b}, {c}, {d}] = y"
+            ));
+            let site = Sites::of(&kernel, &[]).at(Name::from("y")).unwrap();
+            site.unwrap().arguments
+        };
+        assert_eq!(
+            read(["a0", "a6", "a14", "a22", "a23"]),
+            read(["a0", "a176", "a184", "a192", "a193"])
         );
     }
 
