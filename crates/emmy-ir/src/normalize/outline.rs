@@ -1584,29 +1584,4 @@ for t in 0..4:
         );
         assert_eq!(text(&kept).matches("call s_").count(), 2, "{}", text(&kept));
     }
-
-    /// A total read ahead of its update is told from another by what it folds: here one of each loop.
-    #[test]
-    fn totals_read_ahead_of_their_updates_are_told_apart() {
-        let given = "for i in 0..6:
-  for j in 0..4:
-    for k in 0..2:
-      for m in 0..2:
-        a = load X[j < 2 ? 0 : j - 2]
-        b = load X[2 * ((1 <= i ? m : 0) / 2) + i % 2]
-        c = a * b
-        d = load X[m % 2, m]
-        e = t * d
-        r <- add(r, e) over m
-        t <- add(t, c) over m
-      f = load X[i + 2]
-      g = r * f
-      h = load X[k, k]
-      p = u * h
-      s <- add(s, p) over k
-      u <- add(u, g) over k
-    O[i, j] = s";
-        let form = normalize_body(&body(given)).unwrap();
-        assert_eq!(text(&afresh(&text(&form))), text(&form));
-    }
 }

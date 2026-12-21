@@ -1,0 +1,42 @@
+# A projection called at a column and at the column four on, given as a subroutine named and spelled two ways: one
+# subroutine for the two columns, over the rows of the weight and of the activation, called at each. The spelling of
+# the subroutine and of its parameters decides nothing.
+# body
+sub project(row in 0..3, col in 0..8) -> sum:
+  for k in 0..16:
+    xv = load x[row, k]
+    wv = load weight[col, k]
+    product = multiply(xv, wv)
+    sum <- add(sum, product) over k
+for k in 0..3:
+  for c in 0..8:
+    left = call project[x, weight](k, c)
+    right = call project[x, weight](k, (c + 4) % 8)
+    value = add(left, right)
+    out[k, c] = value
+# body
+sub dot(r in 0..3, col in 0..8) -> sum:
+  for k in 0..16:
+    xv = load x[r, k]
+    wv = load weight[col, k]
+    product = multiply(xv, wv)
+    sum <- add(sum, product) over k
+for k in 0..3:
+  for c in 0..8:
+    left = call dot[x, weight](k, c)
+    right = call dot[x, weight](k, (c + 4) % 8)
+    value = add(left, right)
+    out[k, c] = value
+# form
+sub s_da8036470bae(p0 in 0..8, p1 in 0..3) -> acc0:
+  for a0 in 0..16:
+    in0 = load weight[p0, a0]
+    in1 = load x[p1, a0]
+    v0 = in0 * in1
+    acc0 <- add(acc0, v0) over a0
+for a0 in 0..3:
+  for a1 in 0..8:
+    v0 = call s_da8036470bae[weight, x]((a1 + 4) % 8, a0)
+    v1 = call s_da8036470bae[weight, x](a1, a0)
+    v2 = v0 + v1
+    out[a0, a1] = v2

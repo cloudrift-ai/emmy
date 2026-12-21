@@ -1,0 +1,33 @@
+# A walk seeded by a subroutine that is one number and nothing else, spelled with its type and without: the seed is
+# written in place, and the walk is the one subroutine.
+# body
+sub start(i in 0..4) -> z:
+  let f32 z = 0.5
+sub walk(t in 0..3, i in 0..4) -> s seed start[]:
+  x = load X[t, i]
+  back = recur(t - 1, i)
+  s = x + back
+for t in 0..3:
+  for i in 0..4:
+    s = call walk[X](t, i)
+    out[t, i] = s
+# body
+sub start(i in 0..4) -> z:
+  z = 0.5
+sub walk(t in 0..3, i in 0..4) -> s seed start[]:
+  x = load X[t, i]
+  back = recur(t - 1, i)
+  s = x + back
+for t in 0..3:
+  for i in 0..4:
+    s = call walk[X](t, i)
+    out[t, i] = s
+# form
+sub s_d71e76f2527e(p0 in 0..3, p1 in 0..4) -> v1 seed 0.5:
+  in0 = load X[p0, p1]
+  v0 = recur(p0 - 1, p1)
+  v1 = in0 + v0
+for a0 in 0..3:
+  for a1 in 0..4:
+    v0 = call s_d71e76f2527e[X](a0, a1)
+    out[a0, a1] = v0

@@ -1,0 +1,25 @@
+# A product of two buffers at a row, and the product of the first read backwards with the second read forwards:
+# another computation, so neither is a subroutine.
+# body
+for i in 0..8:
+  xa = load X[i]
+  ya = load Y[i]
+  pa = xa * ya
+  ea = exp(pa)
+  xb = load X[7 - i]
+  yb = load Y[i]
+  pb = xb * yb
+  eb = exp(pb)
+  r = ea / eb
+  out[i] = r
+# form
+for a0 in 0..8:
+  in0 = load X[-a0 + 7]
+  in1 = load X[a0]
+  in2 = load Y[a0]
+  v0 = in1 * in2
+  v1 = exp(v0)
+  v2 = in0 * in2
+  v3 = exp(v2)
+  v4 = v1 / v3
+  out[a0] = v4
