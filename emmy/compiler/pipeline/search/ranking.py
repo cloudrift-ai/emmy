@@ -429,15 +429,15 @@ def _place_ballot(
     return positives, labels, carved
 
 
-def _resolve_placement(pool: GoldenPool, ctx: Context, routes: list, decide):
+def _resolve_placement(pool: GoldenPool, ctx: Context, decide):
     """The pool's program (its constant inputs restored) resolved through the lift and the cut pass under ``decide``,
-    with the pool's regime pinned, every kernel-decision pin withdrawn and ``routes`` registered as composed."""
+    with the pool's regime pinned and every kernel-decision pin withdrawn."""
     from emmy.compiler.ir.base import ConstantOp  # noqa: PLC0415
     from emmy.compiler.pipeline import Pipeline  # noqa: PLC0415
     from emmy.compiler.pipeline.pipeline import Run  # noqa: PLC0415
-    from emmy.compiler.pipeline.search.pins import composed_routes, unpinned_decisions  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.pins import unpinned_decisions  # noqa: PLC0415
 
-    with pinned_knobs(pool.pins), unpinned_decisions(), composed_routes(routes):
+    with pinned_knobs(pool.pins), unpinned_decisions():
         program = pool.kernel.program(pool.bindings)
         for name, wire in pool.placement_constants.items():
             program.nodes[name].op = ConstantOp.from_wire(wire)
@@ -447,13 +447,12 @@ def _resolve_placement(pool: GoldenPool, ctx: Context, routes: list, decide):
 
 
 def _recorded_kernel_set(
-    pool: GoldenPool, ctx: Context, decisions: dict[str, dict], cuts: dict[str, tuple[tuple[str, str], ...]], unmatched: list[str]
+    pool: GoldenPool, ctx: Context, decisions: dict[str, dict], unmatched: list[str]
 ) -> tuple[Counter, frozenset[str]]:
     """The kernel set the golden left below the pool's kernel, by exact identity with multiplicity, and the kernels
-    it cut on the way there. The walk that follows the golden ends in it: at a placement fork the recorded arm —
-    ``cuts``, the seams each decision cuts or keeps, registers a several-seam decision as one composed route under
-    its kernel's identity, so the one decision a pinned compile consumed those seams as is one arm, and a decision on
-    a piece is found by identity; a kernel with no decision stays fused, and every kernel stays unsplit and
+    it cut on the way there. The walk that follows the golden ends in it: at a placement fork it takes the decision
+    recorded on the kernel by its identity, whatever seams it names (``pins.spelled_arm``); a kernel with no decision
+    stays fused, and every kernel stays unsplit and
     folded, since a cut is decided before either. A kernel whose recorded cut is not on offer (a stale spelling)
     is named in ``unmatched`` and kept whole."""
     from emmy.compiler.pipeline.pipeline import NO_OPTION, _structural_domain  # noqa: PLC0415
@@ -469,7 +468,7 @@ def _recorded_kernel_set(
             return leaves[0]
         root = fp.root_op.with_io(fp.match.graph, fp.match.root)
         identity = root.identity_key(structural=False, with_io=True)
-        arm = spelled_arm(leaves, decisions.get(identity, {}))
+        arm = spelled_arm(fp, decisions.get(identity, {}))
         if arm is None:
             unmatched.append(identity[:12])
             return leaves[0]
@@ -477,8 +476,7 @@ def _recorded_kernel_set(
             cut.add(identity)
         return arm[0]
 
-    routes = [(identity, seams) for identity, seams in cuts.items() if len(seams) > 1]
-    terminal = _resolve_placement(pool, ctx, routes, decide)
+    terminal = _resolve_placement(pool, ctx, decide)
     left = Counter(key for op, _ in features.kernel_pieces(terminal) if (key := op.identity_key(structural=False, with_io=True)))
     return left, frozenset(cut)
 
@@ -512,7 +510,7 @@ def walk_placement(
     cuts = {identity: decided(arm) for identity, arm in decisions.items()}
     cuts = {identity: keys for identity, keys in cuts.items() if keys}
     recorded, continued = (
-        _recorded_kernel_set(pool, ctx, decisions, cuts, unmatched) if pool.kernel.exact_identity in cuts else (None, frozenset())
+        _recorded_kernel_set(pool, ctx, decisions, unmatched) if pool.kernel.exact_identity in cuts else (None, frozenset())
     )
     # What the golden's kernel set still holds below a kernel the walk cuts further, by its graph node id.
     pending: dict[str, Counter] = {}
@@ -538,7 +536,7 @@ def walk_placement(
                 return leaves[0]
         else:
             # A split or layout fork offers one kernel-set decision per arm; the first arm keeps the kernel as it is.
-            arm = spelled_arm(leaves, decisions.get(identity, {}))
+            arm = spelled_arm(fp, decisions.get(identity, {}))
             chosen = next((i for i, leaf in enumerate(leaves) if arm is not None and leaf is arm[0]), None)
             if chosen is None:
                 unmatched.append(identity[:12])
@@ -556,7 +554,7 @@ def walk_placement(
             # A seam is named by its content, so the seam a piece of this kernel was cut at is offered here too, and
             # cutting it first leaves other kernels than the golden's. Where the golden cut this kernel at one of the
             # positive seams, the walk follows that one.
-            arm = spelled_arm(leaves, decisions.get(identity, {}))
+            arm = spelled_arm(fp, decisions.get(identity, {}))
             followed = next((i for i in positives if arm is not None and leaves[i] is arm[0]), followed)
         pick = followed if prior is None else min(range(len(leaves)), key=prior.mean_scores_features(feats).__getitem__)
         forks.append(PlacementFork(tier, ShapeKey.from_s_features(features.stamps(root)).is_dyn, feats, labels, positives, pick))
@@ -572,7 +570,7 @@ def walk_placement(
                     pending[node_id] = pending[node_id.removesuffix("__placed")] = left
         return leaves[followed]
 
-    _resolve_placement(pool, ctx, [], decide)
+    _resolve_placement(pool, ctx, decide)
     return forks, unmatched
 
 

@@ -24,22 +24,13 @@ import pytest
 
 from emmy.compiler.graph import Graph
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.stmt import normalize_body, parse_body, written_out
+from emmy.compiler.ir.stmt import parse_body
 from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
 from emmy.compiler.pipeline.search.golden import GoldenFile
 from emmy.compiler.pipeline.search.golden.repository import _RECORDS_DIR, document_of, repository_golden_paths
 from emmy.compiler.specialize import specialize_program
-from tests.compiler.helpers import golden_lane
+from tests.compiler.helpers import golden_lane, one_form
 from tests.compiler.realization import helpers as corpus
-
-
-def _one_form(text: str) -> bool:
-    """Whether ``text`` spells a normal form that is final, and the kernel has no other: read and formed it is
-    itself, and so it is written out and formed again."""
-    body = normalize_body(parse_body(text))
-    whole = written_out(body)
-    again = normalize_body(whole)
-    return str(body) == str(again) == text and str(written_out(again)) == str(whole)
 
 
 def _kernels(program: Graph) -> dict[str, str]:
@@ -80,7 +71,7 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
 def test_every_kernel_of_a_golden_program_has_one_final_form(path: Path, index: int) -> None:
     kernels = _kernels(document_of(path).program(index))
     assert kernels
-    assert [name for name, text in kernels.items() if not _one_form(text)] == []
+    assert [name for name, text in kernels.items() if not one_form(text)] == []
 
 
 _LOWER = """
@@ -165,5 +156,5 @@ def test_every_corpus_kernel_is_stored_in_its_one_final_form() -> None:
             stored = [(node.get("attrs") or {}).get("body") for node in kernel.loop_ir["nodes"]]
             texts = ["\n".join(body) if isinstance(body, list) else body for body in stored if body is not None]
             assert texts, path.name
-            wrong += [(path.name, kernel.ref) for text in texts if not _one_form(str(parse_body(text)))]
+            wrong += [(path.name, kernel.ref) for text in texts if not one_form(str(parse_body(text)))]
     assert wrong == []

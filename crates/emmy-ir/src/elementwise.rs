@@ -54,7 +54,8 @@ pub struct OperationInfo {
     pub neutral: Option<f64>,
     /// The compute-unit cluster representative: the clustered identity collapses operations sharing a GPU unit.
     pub cluster: Option<Operation>,
-    /// Arithmetic on integer operands stays in the integer family (the dtype promotion rule).
+    /// The operation has an integer meaning: over whole operands alone it computes at their integer type (the dtype
+    /// promotion rule). A true division and the float functions have none.
     pub integer: bool,
     /// The copy alias: the one operation the alias reads of normalization (placement, the ties, the constant fold)
     /// read through. `positive` and `pad` also return their operand and are not aliases: marking them would move
@@ -130,12 +131,12 @@ operations! {
     Multiply = "multiply" { commutative: true, associative: true, neutral: Some(1.0), cluster: Some(E::Multiply), integer: true, affine: Some(AffineRole::Scale), eval: Eval::Binary(|a, b| a * b), infix: Some(("*", 6)) },
     Prod = "prod" { commutative: true, associative: true, neutral: Some(1.0), cluster: Some(E::Multiply) },
     Fma = "fma" { cluster: Some(E::Multiply) },
-    Square = "square" { cluster: Some(E::Multiply), eval: Eval::Unary(|x| x * x), definition: Some("x * x") },
-    Abs = "abs" { cluster: Some(E::Multiply), eval: Eval::Unary(f32::abs) },
-    Absolute = "absolute" { eval: Eval::Unary(f32::abs) },
+    Square = "square" { integer: true, cluster: Some(E::Multiply), eval: Eval::Unary(|x| x * x), definition: Some("x * x") },
+    Abs = "abs" { integer: true, cluster: Some(E::Multiply), eval: Eval::Unary(f32::abs) },
+    Absolute = "absolute" { integer: true, eval: Eval::Unary(f32::abs) },
     Fabs = "fabs" { eval: Eval::Unary(f32::abs) },
-    Maximum = "maximum" { commutative: true, associative: true, neutral: Some(f64::NEG_INFINITY), cluster: Some(E::Maximum), selecting: true, eval: Eval::Binary(|a, b| if a.is_nan() || b.is_nan() { f32::NAN } else { a.max(b) }) },
-    Minimum = "minimum" { commutative: true, associative: true, neutral: Some(f64::INFINITY), cluster: Some(E::Maximum), selecting: true, eval: Eval::Binary(|a, b| if a.is_nan() || b.is_nan() { f32::NAN } else { a.min(b) }) },
+    Maximum = "maximum" { integer: true, commutative: true, associative: true, neutral: Some(f64::NEG_INFINITY), cluster: Some(E::Maximum), selecting: true, eval: Eval::Binary(|a, b| if a.is_nan() || b.is_nan() { f32::NAN } else { a.max(b) }) },
+    Minimum = "minimum" { integer: true, commutative: true, associative: true, neutral: Some(f64::INFINITY), cluster: Some(E::Maximum), selecting: true, eval: Eval::Binary(|a, b| if a.is_nan() || b.is_nan() { f32::NAN } else { a.min(b) }) },
     Amax = "amax" { commutative: true, associative: true, neutral: Some(f64::NEG_INFINITY), cluster: Some(E::Maximum), selecting: true },
     Fmax = "fmax" { cluster: Some(E::Maximum), eval: Eval::Binary(f32::max) },
     Fmin = "fmin" { cluster: Some(E::Maximum), eval: Eval::Binary(f32::min) },
@@ -190,16 +191,17 @@ operations! {
     PowFast = "pow_fast" { cluster: Some(E::Exp), eval: Eval::Binary(f32::powf) },
     Power = "power" { cluster: Some(E::Exp), eval: Eval::Binary(f32::powf) },
     Relu = "relu" { cluster: Some(E::Exp), eval: Eval::Unary(|x| x.max(0.0)), definition: Some("maximum(0.0, x)") },
-    Where = "where" { eval: Eval::Ternary(|c, a, b| if c != 0.0 { a } else { b }) },
-    Copy = "copy" { cluster: Some(E::Copy), copies: true, eval: Eval::Unary(|x| x) },
+    Where = "where" { integer: true, eval: Eval::Ternary(|c, a, b| if c != 0.0 { a } else { b }) },
+    Copy = "copy" { integer: true, cluster: Some(E::Copy), copies: true, eval: Eval::Unary(|x| x) },
     Pad = "pad" { eval: Eval::Unary(|x| x) },
-    Positive = "positive" { eval: Eval::Unary(|x| x) },
+    Positive = "positive" { integer: true, eval: Eval::Unary(|x| x) },
     Bitcast = "bitcast" { eval: Eval::Unary(|x| x) },
     LeftShift = "left_shift" { integer: true, infix: Some(("<<", 4)) },
     RightShift = "right_shift" { integer: true, infix: Some((">>", 4)) },
     BitwiseAnd = "bitwise_and" { integer: true, infix: Some(("&", 4)) },
     BitwiseOr = "bitwise_or" { integer: true, infix: Some(("|", 4)) },
     BitwiseXor = "bitwise_xor" { integer: true, infix: Some(("^", 4)) },
+    BitwiseNot = "bitwise_not" { integer: true },
     Less = "less" { infix: Some(("<", 4)) },
     Greater = "greater" { infix: Some((">", 4)) },
     LessEqual = "less_equal" { infix: Some(("<=", 4)) },
@@ -212,9 +214,11 @@ operations! {
 }
 
 /// Spellings that mean an operation the renderers know under another name, normalized at construction.
-pub const ALIASES: [(&str, Operation); 2] = [
+pub const ALIASES: [(&str, Operation); 4] = [
     ("__rshift__", Operation::RightShift),
     ("bitwise_right_shift", Operation::RightShift),
+    ("max", Operation::Maximum),
+    ("min", Operation::Minimum),
 ];
 
 impl Operation {
@@ -491,6 +495,7 @@ mod tests {
                 "bitwise_and",
                 "bitwise_or",
                 "bitwise_xor",
+                "bitwise_not",
                 "less",
                 "greater",
                 "less_equal",

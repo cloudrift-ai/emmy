@@ -1,0 +1,31 @@
+# Two folds over the same loop: they share it, in either order.
+# body, kernels
+for i in 0..4:
+  for k in 0..16:
+    f32 s = load S[i, k]
+    m <- add(m, s) over k
+  Y[i] = m
+for i in 0..4:
+  for k in 0..16:
+    f32 s = load S[i, k]
+    n <- maximum(n, s) over k
+  Z[i] = n
+# body, kernels
+for i in 0..4:
+  for k in 0..16:
+    f32 s = load S[i, k]
+    n <- maximum(n, s) over k
+  Z[i] = n
+for i in 0..4:
+  for k in 0..16:
+    f32 s = load S[i, k]
+    m <- add(m, s) over k
+  Y[i] = m
+# form
+for a0 in 0..4:
+  for a1 in 0..16:
+    f32 in0 = load S[a0, a1]
+    acc0 <- add(acc0, in0) over a1
+    acc1 <- maximum(acc1, in0) over a1
+  Y[a0] = acc0
+  Z[a0] = acc1

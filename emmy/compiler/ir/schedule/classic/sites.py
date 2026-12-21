@@ -16,7 +16,7 @@ from frozendict import frozendict
 
 from emmy.compiler.ir.atom import ATOM_REGISTRY
 from emmy.compiler.ir.pure.fold import Fold
-from emmy.compiler.ir.schedule.base import ScheduleProblem, ScheduleRefused, Site, note_pin_refusal
+from emmy.compiler.ir.schedule.base import ScheduleProblem, ScheduleRefused, Site, note_pin_refusal, pin_refusal
 from emmy.compiler.ir.schedule.catalog import map_tile_moves, producer_band_moves, raster_moves
 from emmy.compiler.ir.schedule.choices import (
     PlacedTile,
@@ -47,6 +47,7 @@ from .refusals import (
     _multi_fold_direct_refusal,
     _needs_fill,
     _nested_refusal,
+    _observed_refusal,
     _paired_budget_refusal,
     _plan_node_refusal,
     _reduction_domain,
@@ -515,7 +516,7 @@ class ClassicNodeSite(Site[ClassicSchedule]):
             # A hand-pinned tile is an authored choice past the precision policy; a followed row is not.
             followed = self.id in tile.family_sites["TILE"] and self.problem.followed(classic_node_key(tile, "TILE", self.id))
             atoms = self.problem.policy_atoms(self.id) if followed else self.problem.atoms_of(self.id)
-            untiled = _swept_root_refusal(tile, node) or _nested_refusal(tile, self.id)
+            untiled = _swept_root_refusal(tile, node) or _nested_refusal(tile, self.id) or _observed_refusal(node)
             if untiled and (named := self._named("TILE")):  # every spelling but the empty one tiles
                 note_pin_refusal(classic_node_key(tile, "TILE", self.id), named, untiled)
 
@@ -690,6 +691,7 @@ class ClassicNodeSite(Site[ClassicSchedule]):
             pick,
             relation,
             roots=tile.shared_roots,
+            swept=tile.swept_sites,
             pairs=tile.chain_pairs,
             nests=tile.nested_tiles,
             allowed_works=self.problem.allowed_works,
@@ -722,6 +724,7 @@ class ClassicNodeSite(Site[ClassicSchedule]):
         """The choices whose tile-level facts extend a prefix with these compatibility facts — one filter per
         relation, kept, so every prefix that agrees on the facts reads the same answer."""
         self._check_stage_pin()
+        self._check_tile_pin()
         if relation.work is None:
             candidates = self.choices
         else:
@@ -744,6 +747,21 @@ class ClassicNodeSite(Site[ClassicSchedule]):
         pinned = None if self.stage_key is None else problem.row.get(self.stage_key)
         if pinned and problem.loud_pins and problem.validate_pins and not any(choice.supports for choice in self.choices):
             raise ValueError(f"STAGE pin {pinned!r} does not resolve for this contraction")
+
+    def _check_tile_pin(self) -> None:
+        """A hand pin naming this site (``TILE@<route>``) and a tile the site does not offer is a wrong pin, not an
+        empty pool: raised with the rule's own reason the first time a prefix reads this site. An empty site would
+        leave the walk to try every prefix of the other sites before it found no schedule. A bare ``TILE`` names no
+        site: it reaches every kernel, and one that cannot take it empties its site. A row the compile follows is not
+        a hand pin."""
+        problem = self.problem
+        named = self._named("TILE")
+        if named is None or not (problem.loud_pins and problem.validate_pins):
+            return
+        key = classic_node_key(problem.tile, "TILE", self.id)
+        if key == "TILE" or problem.followed(key) or any(choice.tile.spell() == named for choice in self.nodes):
+            return
+        raise ValueError(f"TILE pin {key}={named} is not offered at this site: {pin_refusal(key, named) or 'the site does not offer it'}")
 
 
 @dataclass(frozen=True, eq=False)
@@ -799,10 +817,7 @@ class ClassicKernelSite(Site[ClassicSchedule]):
         named = self.problem.row.get(keys[0])
         if named is None and (bare := self.problem.bare_pins.get("STAGE")) is not None:
             # A bare pin names one site of the kernel: the state offers its value beside direct, and
-            # ``unrealized_bare_pin`` asks the completed schedule which site carried it. No operand is kept in
-            # registers or launched once a step, so those values name the state alone.
-            if bare in ("d1/reg", "serial"):
-                return (spelled[bare],) if bare in spelled else ()
+            # ``unrealized_bare_pin`` asks the completed schedule which site carried it.
             return tuple(dict.fromkeys(stage for stage in (Stage.direct(), spelled.get(bare, Stage.direct())) if stage in catalog))
         if named in spelled:
             return (spelled[named],)
@@ -1107,3 +1122,36 @@ class ClassicProblem(ScheduleProblem[ClassicSchedule]):
             incident = len(self.tile.incident_edges[site.id])
             size *= len(site.nodes) * (len(site.edges) ** incident)
         return size
+
+
+def site_offers(problem: ClassicProblem) -> dict[str, tuple[str, ...]]:
+    """Each key the kernel's classic schedule spells (:func:`~.schedule.classic_keys`) with the values its site's own
+    catalog offers on the card, never the composed space: ``problem``'s kernel, states and card with no row, under
+    the widest precision policy, so what a site offers depends on neither a pin nor ``FAST_MATH``. Under a narrower
+    policy a site that spells a key may be left one value; that is by design."""
+    catalog = ClassicProblem(
+        problem.tile,
+        problem.target,
+        allow_f16_accumulate=True,
+        allow_fp8=True,
+        allow_tf32=True,
+        allow_f32_as_bf16=True,
+        state_tiles=problem.state_tiles,
+        state_stages=problem.state_stages,
+    )
+    tile, kernels = problem.tile, catalog.kernel_site.kernels
+
+    def offer(values) -> tuple[str, ...]:
+        return tuple(sorted({value.spell() for value in values}))
+
+    offers = {"WORK": offer(kernel.work for kernel in kernels), "RASTER": offer(kernel.raster for kernel in kernels)}
+    for site in catalog.node_sites:
+        if site.id in tile.family_sites["TILE"]:
+            offers[classic_node_key(tile, "TILE", site.id)] = offer(choice.tile for choice in site.nodes)
+        if site.id in tile.family_sites["REDUCE"]:
+            offers[classic_node_key(tile, "REDUCE", site.id)] = offer(c.reduce for c in site.nodes if isinstance(c, ReductionSchedule))
+        if site.stage_key is not None:
+            offers[site.stage_key] = offer(choice.stage for choice in site.edges)
+    offers.update(dict.fromkeys(classic_state_tile_keys(tile), offer(kernel.state_tile for kernel in kernels)))
+    offers.update(dict.fromkeys(classic_state_keys(tile), offer(kernel.state for kernel in kernels)))
+    return offers

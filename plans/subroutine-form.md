@@ -194,8 +194,11 @@ side by side.
   one nest the merge cannot order keeps its own loops without keeping the whole body from merging.
 - *Equal extents* are taken last, when the content matches of all nests are settled. Each nest, in the order of 9.0,
   gives each coordinate it has left to the first free coordinate of equal extent of the nest joined so far, in the
-  order that nest results in. A digit takes no match by extent: it is a part of a coordinate, and a chunk of 2 tokens
-  would match it where a chunk of 3 does not.
+  order that nest results in. They are taken after the cut, and a digit meets only a digit, a loop some nest walks
+  whole only such a loop: a digit is a part of a coordinate, and a chunk of 2 tokens would match it where a chunk of 3
+  does not. Two digits meet by their extent alone, whatever the rest of their coordinates are cut into, so the k, q
+  and v stores of a projection share the loop over the lanes of a head (PR 1596, which first put the rule in the
+  code: read as "a digit takes no match by extent", it parted 51 of 596 golden kernels; read so, 21).
 - *A coordinate read as a quotient* is split into digits first, by the one function 9.2 uses, and for all nests
   together: a divisor any nest reads a position by cuts every coordinate read there.
 
@@ -206,7 +209,8 @@ parallel loop their nests share (`reduce/disjoint-output-sweeps-work-sm70` is th
 the count: in `fused/gdn-conv-cut-inside-contraction` two of seven nests share nothing with the rest. With the order
 above, 1379 pairs of stores share more loops than today, 1231 the same, 19 others and 28 fewer. The 28 are the loop
 over two or three tokens in six short GDN chunks of the A100: 18 where an output copies the state after each step, so
-its token is the step, and 10 where a token was matched to a digit by extent, which the rule no longer does.
+its token is the step, and 10 where a token was matched to a digit by extent, which the rule no longer does. The
+code had no such rule until PR 1596, whose count is in the rule above.
 
 **A state's two slots are chosen after the nests are final.** Today `seeded` picks them by which reads share the step
 loop, and the body is written out again after that. A step that merges and parts nests must never see a buffer whose
@@ -463,6 +467,49 @@ way that fails without it. What the design asks of them beyond the prototype:
 1. A rewrite may change the sign of a zero in a sum.
 2. One chain of operations over different buffers stays written twice: no seam goes on what is computed once.
 3. `where` on two `f16` values gives `f16`. That is a small PR of its own.
+   **Done in #1607.** A choice (`?:`, `where`, a select) has the type of its two values; its test gives it none and
+   is read as a truth value of any type (`Expression::choice` in the crate). On main a `where`'s test took part, so
+   two f16 values gave f32 under a bool, integer or f32 test, and f16 under an f16 one. bf16 values still give f32,
+   as every bf16 operation does. An f16 mask by coordinates is now one form with its select, which closes "Open:
+   `f16` masks" of the rules below. No stored kernel holds a `where` of two f16 values. 25 of the 560 distinct
+   kernels the 506 stored programs lower to re-key, all of them i64 `where`s that now take i64 from their values
+   and say no type: the next token's choice, a MoE router's choice of experts, and the KV page decisions. On main
+   those computed in f32 under a bool test. Their indices stay far below 2**24, so that was latent, but the paging
+   program's eviction key, `(clock + 1) * (slots + 1) + slot`, grows with the pager's step counter: past 2**24, about
+   2**24 / (slots + 1) steps, main can give one slot to two pages or evict a page the step reads. Two of the 25 change
+   a value, that key's kernels, and only there; the other 23 give the same values. A traced f16 `where` keeps torch's
+   values on both builds (the trace declares it f16), and is now one `selp.b16`; a card test holds it to torch.
+   Left: a `maximum` or `minimum` of two integers still computes in f32, wrong past 2**24 as the `where` was, since
+   the operation table gives it no integer form; the paging kernels take i64 minima of page indices (a small PR of its
+   own; it re-keys integer maxima). An i64 sum with a bare loop index (`x * 9 + i`) is held as f32 after it, though
+   it stays i64 with the index named first; the stored paging key names it, and no sweep of the stored kernels ran. A
+   u8 statement has no PTX rule, a sum of two bytes on main too (the next PR that changes the PTX crate).
+   **Integers: done in #1617.** One rule, in the crate (`dtype::promote`, the `integer` field of the operation
+   table): an operation with an integer meaning whose operands are all whole numbers computes at their integer type.
+   A maximum, a minimum, an abs, a square, a copy, a bitwise not and a choice now have one. A loop index is an i32 and
+   a cast has its target's type. Over truth values alone, a bitwise operation, a maximum, a minimum or a choice keeps a
+   truth value; any other operation is an i32, as C promotes them, so `c + c` is `2 * c` as the normal form writes it,
+   and a count of truth values folds at i64 (`folded`). A true division and a float literal make the operation a
+   float one. Integer algebra declared a narrower integer, or a bitwise not, computes at its operands' type and
+   converts. The trace holds an integer scalar whole, wrapped to its tensor's dtype, traces
+   `div(rounding_mode="floor")` as a floor division and refuses `"trunc"`. Main was wrong at any size for a true
+   division of integers (7 / 2 gave 3.0), for a truncating one (-7 / 2 gave -4), and for `~x` of an integer (a logical
+   not: `~7` gave 0); past 2**24 for an integer maximum, minimum, abs, a truth value in a sum and a scalar in a
+   comparison (`x == 2**24 + 1`); past 2**53 for any integer scalar. No stored program reaches any of these at the
+   sizes it serves. 34 of the 560 distinct kernels re-key in 29 programs, none with another value: integer maxima and
+   minima lose a declared i64 (image-row clamps, page decisions), an `&` or `|` of truth values loses a declared bool
+   (page decisions, MoE router), and a cast of an integer to f32 in weight dequantization is now an explicit
+   conversion, which main kept only in a buffer's type and fusion dropped. An address is computed in 64 bits whatever
+   the cell count: each index part is widened as it is scaled, and a grid past 2**32 threads decodes in 64 bits (a PTX
+   test holds a 2**34-cell buffer). Left, each refused or exact in every stored program:
+   - `div(rounding_mode="trunc")` of integers is refused in the trace; it needs one table row and `div.s64`.
+   - `fmod` of integers computes in f32 and the PTX refuses it; `relu`, `floor`, `ceil` and `trunc` of integers
+     compute in f32 (no integer meaning in the table).
+   - u8 arithmetic has no PTX rule.
+   - A gather's row `(int)v` is held at 32 bits, which needs a table of more than 2**31 rows.
+   - The type pass gives a subroutine call's result no type, so Loop IR that still holds a call (a recurrence the
+     normal form keeps, as the MoE router's page count) types an integer sum over it at f32. No compiled kernel holds
+     one: a cut stores the recurrence's value and the kernel reads it back at i64.
 4. A subroutine that only passes on another's result is merged into it (32 of the Gated DeltaNet chunks have one).
 5. A rewrite may assume that the values a kernel loads or computes are finite. Main already does where it folds
    `x - x` and `x * 0` to 0.
@@ -692,8 +739,21 @@ off, and its lines (`PROPOSALS.md` in the notes, "The rules of the form, one by 
   does not read; a reduction that could stand in two loops stands in the first; a sum of a sum over two axes read only
   together is one loop; two ranges that together are one range are one. Each joins two spellings someone can write.
   The user decided on 2026-12-17 to keep them, since one computation has one form whatever its spelling. Neither main
-  nor PR 9b has them, so they come in a PR of their own.
+  nor PR 9b has them, so they come in a PR of their own. That PR also takes what PR 9c left ("Left by PR 9c").
 - The first two say for a reduction what placement says for a value. Next to try: one rule for both.
+- **What #1609 did with them.** The first two are placement on main: a reduction is placed as a value is, and every
+  reduction stands in a loop of its own before the merge of sibling loops joins those that walk alike. Eleven pairs
+  are a test. Left: a reduction or value that reads no coordinate, inside a loop that takes no trip at some row
+  (`for j in i + 1..4` under `for i in 0..4`), stays in it. The trip question has to be asked of the loops a read leaves
+  together, which needs an exact test of a point (#1608). The third is not on main, and its pair is open: a sum over
+  `c in 0..8` read at `X[i, c]`, a sum over `a in 0..2` of a sum over `b in 0..4` read at `X[i, 4 * a + b]`, and one fold
+  over both loops are three final forms of one kernel. A rule for it is on the branch `feature/sum-of-sums-one-loop`
+  with those kernels as tests, and was taken out of #1609: it goes with the split of a coordinate, on the list "Two
+  forms, no general rule yet" (#1613). The fourth
+  is `IntegerPolyhedron::union` in the merge of select branches, and reads those alone: two branches that bind one value
+  are one where their points are one polyhedron and no branch between them takes a point of the later one. Left: two
+  loops or two totals over ranges that are one range (a sum needs ranges apart, a maximum may overlap); a union the
+  join's bounds do not bound (a diagonal less its first cell); a square in five pieces, no two of which are a range.
 
 **Still open in the form:** rotary embedding and the running sum have 3 forms, the triangular solve 2 (3 at 5 tokens),
 causal attention 3, which may be 1 now that values may be assumed finite. Rows that do not divide evenly part, as do
@@ -706,9 +766,8 @@ and the cuts did not run on its commits.
 
 ### Left by PR 9b: PR 9c
 
-The user decided on 2026-12-18 to finalize PR 9b at commit `98ec74020` and to move what it left to a later PR. That PR
-is 9c. It comes before PR 14, since every item moves forms, and it can wait for PRs 10 to 13. Each item is given by a
-kernel, and the kernel becomes a test.
+The user decided on 2026-12-18 to finalize PR 9b at commit `98ec74020` and to move what it left to PR 9c (#1592). It
+took ten items, each given by a kernel that became a test.
 
 Where PR 9b stands against its base, on kernels neither had seen: 40,000 of the review's generator (ranged loops,
 guards and totals; `review9b/gen.py` beside the search's notes, `gen.py show SEED` prints one) and 36,000 of mixed
@@ -722,36 +781,156 @@ number types (now the test of typed forms in the suite).
 | not final | 1,130 | 27 |
 | typed kernels that differ | 140 | 25, all the rounding of an f16 sum |
 
-1. **One wrong answer** (seed 10604982, a long kernel). A guard over a product of a sum and a maximum becomes the range
-   of the loop the two share. Where the guard fails the loop takes no trip, and the product is 0 times minus infinity,
-   the start of the maximum: NaN where the source gives 0. The base is not final on this kernel and not wrong. A range
-   may stand for a guard only where every total under it reads its start as the guarded value.
-2. **One kernel refused** (seed 9401130): the rounds do not settle. PR 9b found two causes of this and mended both, a
-   test respelled for the branches under it and two rules for the extent of a ranged loop. This is a third.
-3. **Not final where the base is final:** 27 of 40,000 (seeds 9702925 in 8 lines, 10102512, 10504156, 9204218; the
-   author's 8201158, 8302795, 8305134, 8401134, 8402370, 8801365). Most are a reduction that can stand at more than
-   one place along its axis, or a subroutine whose parameters are split into digits in one round and not in the next.
-   Two rules for the place were tried and dropped: every such reduction counted from 0 mended two kernels and broke
-   five, and the place picked by the key of the value does not settle.
-4. **A literal less a byte** (`0.5 - x`) is written `-x + 0.5`, and the byte is negated at its own width: 102.5 for
-   -153.5. On main too. PR 9b mends the same fault where the byte is negated on a line of its own.
-5. **A subroutine's box may cover cells no call reads.** On main too. The check over every group of calls is right and
-   took the three slowest stored programs from 4 minutes to over 25, so it needs a cheaper reading of a group's box.
-6. **`i / 2 < 1` and `i < 2` are two forms.** On main too. The test of a quotient as the test of its value cost most of
-   the same time.
-7. **Lowering time.** The 815 stored programs take 14% more CPU than on the base at `35c4d5c29` (1,553 s to 1,773 s;
-   the three slowest about 102 s to 137 s each), and `98ec74020` adds 2.5% by its author's count. The first thing to
-   try is the rule named above that goes without a loss (`d480921c9`).
-8. **`max` and `min` are combines that select,** and the crate does not know the two spellings. Found by PR 10, which
-   has the Python side tell it. With the crate's own answer every softmax is re-keyed.
-9. **A kernel's integer max starts from a float** in the Loop IR runner (`-1e+30f`). Found by PR 10. On main too.
-10. **One more kernel that reads a cell its source does not,** on seeds neither build had seen (13703511, of about
-    20,000). On main too, so PR 9b's count of none holds for the seeds it ran, not for all.
+What PR 9c did with each:
 
-What the reviews taught, for 9c and every later change to the form: the suite and the random kernels of the crate
-missed all of the above. Agents that read the rules and wrote kernels against them found the faults, and a generator
-written for the thin spot (mixed types, ranged loops that take no trip) counted them. Compare against the base on the
-same seeds, and compare an infinity exactly.
+1. **Closed.** A range stands for a guard only where no total under it starts from an infinity at a loop that takes no
+   trip: the folds read `0 * x` as `0`, which is wrong for the start of a maximum. Seed 10604982 is right.
+2. **Closed by item 10's rule.** The direction step and the demand step turned a loop back and forth. A loop that
+   reads memory and takes no trip now keeps its range under demand, and the rounds settle on seed 9401130.
+3. **Partly closed.** Every reduction of a ranged loop stands in a loop of its own before directions and places are
+   taken, and the merge of sibling loops joins those that walk alike. A round has settled where it gives back the body
+   it was given. Seeds 9702925 and 9204218 are final; seven are not (below).
+4. **Closed: every sum computes at one type.** A sum of whole numbers inside a sum of another type is a value of its
+   own from the start of normalization, so `0.5 - 2 * x` and `0.5 * (x - y)` of bytes keep `2 * x` and `x - y` at the
+   byte's width. A sum is spelled so that each of its operations computes at its type: ahead of whole numbers of
+   another type it opens with a float offset or a term at its type (`0.5 - x`, `z + x + y`), and in an integer sum of
+   a wider type such a number added more than once is added that many times. The join of a sum into its readers
+   (#1598) keeps the same rule: it writes a definition through only where both compute at one type.
+5. **Left.** A subroutine's box check is slow; not started.
+6. **Left.** `i / 2 < 1` and `i < 2` are two forms. Reading `q / d < c` as `q < c * d` is exact, but over 120,000
+   random kernels it closed two forms and opened four, so it was taken back.
+7. **Left.** Lowering is still 14% slower than before PR 9b, and PR 9c adds about 5% of CPU time (below).
+8. **Closed.** `max` and `min` are names of `maximum` and `minimum` in the crate's operation table, so the binding's
+   flag went.
+9. **Closed.** A fold in the Loop IR runner starts from its operation's identity as its type holds it.
+10. **Closed.** The demand step reads an index under its guard only where each end of the new index is one the given
+    index reaches, branch by branch, and moves a range only where the walk is proved to take a trip or the loop reads
+    no memory. Seed 13703511 reads only what its source reads.
+
+The review of PR 9c also found a store the merge of nests dropped (seed 21000588, and its shrunk kernel on main too):
+where the direction step takes a nest's loop apart, the merge now takes each statement apart at its own place. Closed.
+
+Numbers for PR 14 and later readers:
+
+- No stored kernel changes identity from the sum rule: the 10,207 stored kernels (3,976 distinct bodies) of the
+  hardware and recipe goldens keep their identities. 110 change text from PR 9c's earlier spelling `1.0 - 2.0 * v`
+  back to main's `-(2.0 * v) + 1.0`.
+- Lowering against main: PR 9c's head before the sum rule took as long as main on the three slowest stored programs
+  (about 228 s each). The sum rule adds about 5% of CPU time.
+- Random kernels against main: `gen.py` over 120,000 seeds has no wrong answer where main has two, and 49 not final
+  against 51. The typed check with bytes and float literals in sums drawn often, over 64,000 seeds: 35 differ by more
+  than 1%, all of them on the earlier build too, where 243 did.
+
+What the reviews taught, for every later change to the form: the suite and the random kernels of the crate missed most
+of the above. Agents that read the rules and wrote kernels against them found the faults, and a generator written for
+the thin spot counted them. Compare against main on the same seeds, compare an infinity exactly, and read a form back
+with the memos empty.
+
+### Left by PR 9c
+
+Each goes to the PR of the four rules the user kept (under "Found after PR 9b"), with its kernel or seed as a test.
+
+- **Closed by #1608 (PR A), both wrong answers:** a guarded index read a cell its source could name but never takes
+  (`X[0 == k ? (0 == i ? 0 : 3) : 1]` under `0 == k`), and a range read under its guard widened inside its axis while
+  a load of `X[2 * i - 2 * j]` in it read past the buffer. The rule: a read moves only where every cell it then reads
+  lies between two cells the given read is proved to take, position by position, and a range moves only where every
+  read of memory inside it stays between two of the given walk. A cell is proved taken by a point where the read runs,
+  with exact eliminations over the integer polyhedron. The crate's random-kernel check now holds a form to the cells
+  the source reads, not to its buffer's widest index, and eight reviewed kernels hold the two faults and their
+  neighbours (a whole number of the walked axis, a stepped walk, a subroutine's box). What it costs: a read inside a
+  subroutine never moves by its parameter's box, since no caller is known to read every cell of it, and a guard whose
+  cells no point proves stays. No stored program changes form. Left, on main too and the same with it, from its
+  review: a step whose place is read from a `let` is wrong and not final (H7, K1, K2); a step read through a choice
+  reads past the source (H8, H9); two kernels raise that the rounds did not settle (J5, J7); one is not final (B13).
+  They go to the next PR of the form, each with its kernel.
+- **Not a fault, written down by #1609:** a loop of one trip written out seeds a maximum or minimum with ∓1e30, and
+  that is right: the compiler starts every maximum and minimum from ∓1e30 (the crate's runner, the kernel's render,
+  the protocol). The review's interpreter started from the exact infinity. Three reviewed kernels hold the compiler's
+  start. A start from the exact infinity changes what a kernel computes and moves stored forms: the user's decision,
+  and PR 14 if taken.
+- **Closed by #1609:** the order told two loads apart by buffer name where their indices differ only in an integer
+  (`x[a0]` beside `y[a0 + 1]`). Each numbering now decides in full, its integers too, before the next is read.
+- **Item 3, closed by #1609 but for two seeds:** five of the seven seeds are final at full size, and six shrunk. A
+  ranged reduction whose reads stand past its axis by several sums kept its range where one read was at its place; it
+  now counts its trips from 0. Left: seed 8401134, whose shrunk kernel reads one place past its axis by a sum that
+  leaves the axis. Counting such a range from 0 closed it but opened seed 21003486 (`store two`), which main has in
+  one form, and sizing the axis of the moved range instead put each copy of an unrolled chunk loop on an axis of its
+  own, so the merge of copies failed (`test_chunk_loop.py`): both were taken back, and such a range stays as it was
+  given, as on main. Left too: seed 8801365 at full size, since `(2 * a + b + 1) / 2` and `a + (b + 1) / 2` are two
+  spellings of one value and a subroutine's parameters stand in the order the spelling gives. Taking the multiple out
+  of the quotient closed it and opened ten other seeds, so it was taken back. And a range a guard bounds keeps one
+  read at its place, so where it was given still decides which read.
+- **Closed by #1609:** seed 21001682 (`store two`) and its shrunk kernel. A total two statements update was no
+  reduction of its own, so its loop was not taken apart from a maximum beside it. Where a loop or a test inside the
+  loop folds the total too, the loop stays whole, as #1631 made main keep it: #1609 first read folds off each
+  statement's own definitions and gave a wrong answer for a scan stored inside a nested loop after the update beside
+  it, now a reviewed kernel. Whether such a loop may be taken apart is a form question left open.
+- **Closed by #1609:** seed 25502222, refused on main and on #1608 (the merge, simplification and placement did not
+  settle). A minimum's only reads of its axis stood in a loop that takes no trip, so the demand step spelled them anew
+  each round, and the direction step read each spelling as the other way and turned the minimum back. A reduction's
+  way is now read off the statements that run (`for k15 in k7 + 1..1` in the shrunk kernel, a reviewed kernel).
+- **Closed by #1609:** reviewer kernel I6 B18, final on main and not on #1609 once #1608 was merged into it. A test
+  under its branch was decided by the branch's polyhedron without the ranges of the coordinates it reads, so `0 == j`
+  under `0 == j + k` stayed open where `1 == j` was refuted. The test now reads those ranges too, as the proof of a
+  taken cell does.
+- **Item 6, left.** Reading a bound on a quotient by a literal as the bound on its dividend, with an equality at an
+  end of the quotient's values as the bound it is, closed `i / 2 < 1` against `i < 2` and changed five stored programs'
+  forms. But the three slowest stored programs lowered 4.4 times slower (786 s against 178), so #1609 took it back.
+  An equality between the ends (`i / 2 == 1` against `2 <= i && i < 4`) would stay two forms under it.
+- **Left by #1609, final on main and not on #1609, with its shrunk kernel in the PR body.** Seed 31013916 (`store two`):
+  a sum counted from 0 calls a maximum at `0 == a ? 0 : a - 1`, whose box is taken as -1 to 1, so each round moves the
+  callee's parameter by 2. Without the count from 0 all seven item-3 seeds are open again, so #1609 keeps it. The fix
+  is the box of a choice, each branch under its test. Seed 31015054 was a second one until #1633 gave two updates of
+  one total one order: a subroutine whose parameters each read mirrored takes either direction. No rule decides that
+  tie yet.
+- **Found by #1609, on main too:** a loop that reads one way through a call reads both ways once the call is written
+  out, so it is placed in one round and turned in the next (seed 21002444).
+- **Item 5, left:** not started. The release build of the extension carries no symbols, so a profile of the box check
+  needs a build with them.
+- **Item 7, left:** #1609 adds no lowering time to speak of. All 506 stored programs lower in 1556 CPU seconds against
+  main's 1539 (main with #1608), and the six slowest within 2% of main. Where the time goes was not profiled (item 5).
+- The 35 large differences of the typed check, by kind: an f16 sum rounded after reassociation; infinity minus itself
+  (values are taken as finite); a literal folded at a narrow or declared type (`x - (x + 2)` of bytes folds to `-2`);
+  a float sum truncated into a declared i32 (`(x + 0.1 + 3.0) - (x + 0.1)`, 2.9999998 in the source, 3.0 after
+  reassociation).
+
+## Beside the numbered PRs: a sum is written into every sum that reads it
+
+A PR of its own, beside PRs 12 and 13. It re-keys 3 of the 761 distinct forms the stored programs
+lower to (`rtx5090_sm120.json` program 436, `a100_sm80.json` programs 386 and 387), so the tune DB's version moves in
+it and PR 14's restamp carries them.
+
+The fault: one computation had two final forms, since a sum joined its reader's sum only where exactly one statement
+read it, and how many read it depends on how the source was spelled. The rule, in the Loop IR normal form alone:
+
+- A sum is written into every sum that reads it, however many read it. A select takes in a select it picks the same
+  way. Two facts keep a sum a value for a reader: the two compute at different types, or a statement the reader depends
+  on updates a total the sum read (the rule of the PR beside this one, #1597, held for every reader).
+- Once the rounds have settled, one step makes a value of each part two sums share, largest first. A sum that holds two
+  parts of one size that share a term reads neither. The step always runs: no size, cost or count decides.
+
+A Kernel IR body keeps the single-reader step: no identity reads it, and without it a sum was computed at another width.
+
+**Left open by it,** each with its kernel:
+
+1. **Parts it does not share.** A part at another multiple: `t = a + b` stored and `u = 2 * t + c` is spelled
+   `2.0 * a + 2.0 * b + c`. A difference beside its opposite: `d = x - m` stored and `u = m - x + c` is spelled
+   `m + c - x`. Overlapping parts: `a + b`, `b + c` and `a + b + c` keep 4 additions where 3 would do. Sharing the first
+   two needs a rule for which of two parts is the value. On 400 random kernels of shared sums this is 1% more additions.
+2. **`1.0 *` in a sum whose loads state no type**: `t = a + b + 1.0` stored and `u = t + c` gives `1.0 * c + t`. No
+   stored kernel: every one types its loads.
+3. **Selects have the write-through and no step that shares.** The two `a100` kernels are 9% longer as Kernel IR text
+   (793 statements for 725) and run 11% fewer additions.
+4. **A value read by an index.** `load X[k + 1]` computes at the index width and `t = k + 1` at the value's, so the two
+   are two computations where the widths differ, and two forms is right there. The rule not built: an index reads a
+   value by its name, never a sum of values written inside it. All 124 stored forms that read a value in an index read
+   it by name.
+5. **A part of a sum that a loop repeats, with one sum reading it,** stays in the loop (`A[j] + B[j] + C[i, j]` under a
+   loop over `i`). With two readers it is a value and is moved out. Finding it is a rule about loops, not about parts.
+6. **Two faults on main that the PR found and did not fix.** Terms that cancel change the type a sum is computed at: a
+   sum of 16-bit terms with one 32-bit term adds at 32 bits, and at 16 bits where another spelling cancels that term (8
+   of 400 random kernels of mixed widths). And a Kernel IR body joins a 16-bit sum that states no type into its one
+   32-bit reader, since the step there tests no type.
 
 ## PR 10: the small pairs
 
@@ -861,45 +1040,258 @@ The row copy went: on the 64-row solve the one path takes 152.6 µs, the copy 40
 
 ## PR 12: one reading of a kernel's decisions
 
-One walk lists every seam with its legal values and every schedule site with its offer, and every reader takes it: the
-cut, the codec, the restamp, the pick, the features and the CPU backend.
+Merged as #1594 on 2026-12-20. One walk of a kernel lists its seams, each with the values it takes, and its schedule
+sites, each with the values its catalog offers on the card. The cut, the codec, the restamp, the pick, the featurizer
+and the CPU backend read it. Every name on this PR's list is gone, and the code is the same size (703 lines in, 702
+out).
 
-- **A seam takes `fuse`, `cut` or `keep`, in one decision.** Today the seams of a cut and those of a keep are two lists,
-  and a kernel that keeps a value takes no cut beside it, so golden program 7's arm needs two decisions in a row.
-- **Where `keep` is legal is read, not tried.** One ownership reading says which coordinate every access of a buffer
-  takes at one position. Today each candidate is lifted whole to find out, about 7 s each on golden program 7.
-- **A site with one legal value spells no key.**
-- **A state's storage is addressed by content,** like its seam, one key per buffer. This stage waits for PR 11.
-- **A pin that names no seam of a kernel says nothing about it.** A bare `PLACE=cut` goes; it means two things today.
-- **The CPU backend's cut rounds read the same walk** (D12, from PR 10).
-- **One spread of a cell's loops over a block** (D7, from PR 10). It changes the schedule space or rewrites every
-  single-cell kernel, so its kernels run on PR 13's card before it is merged.
-- **One answer to "is this row the schedule of that stored row"** (E11's second half, from PR 10), for a record's
-  write-back and the candidate build.
+**What a key and a pin say now.**
+- A seam takes `fuse`, `cut` or `keep` by one rule: `cut` where a piece can compute the value ahead of its readers,
+  `keep` where none can and one block owns each cell of the kept buffer with every reader. One decision may mix them.
+- The ballot is fuse, one arm per seam and value, and the full projection. Any other decision is built on request by
+  one function: a pin, a measured route, the policy's cut of the steps, the CPU's decision.
+- A site spells a key where its offer has more than one value, read on the card under its widest precision policy. So
+  a kernel's keys differ from card to card and do not depend on `FAST_MATH`.
+- A state's storage is keyed by the state's content: `STAGE@s_<hex>`, with `REDUCE@s_<hex>` and `TILE@s_<hex>`.
+- A pin that names nothing in a kernel says nothing about it. A bare `PLACE=cut` or `PLACE=keep` is refused.
+- The featurizer reads the walk's sites, each at the row's value or the site's one value, so no feature moved.
+- The pass that spread a single-cell kernel over 256 threads is gone. The sweep width `WORK=t<n>` does that, as a
+  choice, and an empty `WORK` on such a kernel now means one thread.
 
-Gone: `kept_seams`, `_keeps`, `owned_by_a_block`, `steps_apart` as an arm of its own, the process-wide list of composed
-routes, `map.<n>/scan`.
+**Found on the way.**
+- PR 11 broke a corpus case and nothing noticed. `reduce/sinkhorn-two-chains-sm70` runs a kernel as cut pieces. PR 11
+  stopped the lift cutting a recurrence out, so the case compiled as one kernel and its other rows named kernels
+  nothing formed. It still passed. The case now pins the cut by its seam. The check that would have caught it: a case
+  holds no row of a kernel its compile never forms. PR 12 counted them, 0 of 262; no test holds the count yet.
+- The nine GPU tests refused on main since #1511 were stale tests. They pinned a two-deep ring on a stream of one
+  chunk, which is the one-deep ring since #1502. They pass again.
+- Three GPU serving tests fail on main and on the branch, older than this plan: in `test_gen_runner_gpu.py` the nodes
+  `test_bf16_nvfp4_native_mma_matches_numpy_with_quantization_tolerance` (`STAGE pin 'd2/smem-tma' does not resolve`)
+  and `test_sliced_experts_run_a_decode_step_through_the_decode_bucket_slot_program` (a shape of 2 against 16), and
+  `test_gen_capture_gpu.py::test_rider_split_inside_outer_capture_replays_live` (strict evidence with no measured row).
+  They get a PR of their own.
 
-Done when: a test holds each reader to the one walk, and no kernel of the corpus offers a key with one value.
+**Left, and where each goes.**
+- The pager's table update on the RTX 5090, a single-cell kernel run once a step in paged MoE serving, is slower: 8.13
+  µs from its stored row against 0.86 µs, and 67.8 µs against 1.5 µs with no evidence, since the prior picks one
+  thread. With `WORK=t256` it takes 0.89 µs. PR 14 item 2 respells the rows, and item 3 records both ends.
+- About a third of the stored rows spell a key their kernel no longer offers (5,300 of 17,400 rows with knobs). A
+  restamp drops those keys. PR 14 item 2.
+- 46 rows key a state by its position, and 18 routing rows spell a bare `PLACE=cut`. The restamp would drop the first
+  and refuse the second. PR 14 item 2. PR 12's body has the counts by file, and how a single-cell kernel is read off a
+  stored row.
+- `tests/serving/helpers.CUTS` pins a bare cut on four Gated DeltaNet runners, so the serving regen raises. Nothing in
+  `make test` calls it. PR 14 item 6.
+- Each site's catalog is built twice in a compile, once by the walk and once by the schedule fork, 1 to 3% of a
+  compile. They share one when both read one term of the kernel with its ports named one way. PR 13 if it touches the
+  fork, else a PR of its own.
+- A row whose keys name two storages for the states of one kernel is not realized. PR 13 item 2.
+- The wider reach of `keep`, a value a piece could compute ahead that is kept instead, is open. No code and no PR yet.
+- The prior can no longer pick a decision over several seams with no evidence, except the full projection. A measured
+  one is picked from the tune DB. PR 14 item 3 records the ones the old ballot offered.
+- No test holds "a corpus case has no row of a kernel its compile never forms". The next PR that touches the corpus
+  harness adds it.
 
 ## PR 13: a tensor-core tile in a kernel that runs its recurrences itself
 
-1. **A tile whose cells are a block's threads over an output sweep.** Today a product is tiled only over the grid, so
-   every product of such a kernel is refused (`_swept_root_refusal`). The tile is general: any kernel with a sweep the
-   grid does not bind takes it, and the refusal goes with its twin in the binder.
-2. **A storage for each buffer.** Golden program 7's 19 kept values do not fit shared memory together.
-3. **Operands staged inside a round.**
-4. **`keep` for a value read in groups** (the FP4 group scale), which falls out of 9.1's split or is fixed there.
-5. **A trial record on one card, before PR 14 rents any.** #1539 found that the dense NVFP4 programs of 16 tokens could
-   not be recorded: the prior's pick hung. The whole family waits on them, on every card.
-6. **A cooperative reduce inside the loop of steps.** PR 11 schedules a state in shared memory on the whole kernel, which
-   offers no cooperative reduce inside its loop of steps today; its PR body has the cost on the card.
+Draft #1606. A product whose output rides a store's sweep, a loop of the block the grid does not bind, takes the grid
+tile there: the block's threads walk it inside the loop of steps, so a kernel that runs its recurrences itself puts its
+products on tensor cores without leaving its launch. It is offered where the product's own region stores each cell once
+and loads none of what it stores, and the binder places it where the scalar lowering put that region's sweep.
+`_swept_root_refusal` keeps only that rule; its twin in the binder still refuses a cooperative or ILP reduce over the
+sweep. A load of a buffer of the kernel's own types its operand, so a product of two kept values is offered tensor-core
+cells. A kernel keeps first and is cut after, so a kept value of a step survives the cut. A review by a second agent
+found five miscompiles; the fixes are the rules below, and its nine programs then passed 127 checks against eager.
 
-**Not in this plan:** FlashInfer's blocked inverse (another algorithm than the traced one, which no compiler chooses),
-warp groups with different roles in one kernel, and register storage at depth. Each is a project of its own.
+**What a key and a pin say now.**
+- There is one tile and two things it is laid over. The kernel's `WORK=w<m>x<n>` is the warp grid of the grid tile and
+  of every tile over the sweep, read the same way, and the scalar sweeps share those threads. `TILE@<site>` is spelled
+  as before. A site over the sweep that offered one value now offers several, so it spells a key.
+- A tile over the sweep fills one slot inside each step (`STAGE` depth 1) and never uses TMA. A kernel with no `WORK`
+  takes none, and none is offered beside a scheduled root. Its cells are at most the `WORK`'s threads, and all of them
+  where it stages its operands: the binder asserts what the offer promised.
+- TMA never reads a buffer the kernel stores itself, at any site.
 
-Done when: golden program 7's Gated DeltaNet kernel runs as one kernel with its products on tensor cores, by pins,
-correct on the RTX 5090. Its time goes beside today's 0.30 s and beside FlashInfer's.
+**On the RTX 5090.** Golden program 7, arm B (the cuts FlashInfer's kernel takes as inputs, the values that read the
+recurrences kept): its Gated DeltaNet kernel `k_ea892526d046` runs both recurrences in one launch, 48 blocks, and
+matches eager. Main refuses the arm, and main's default pick of the program did not finish. In µs:
+
+| arm | threads | recurrence kernel | program |
+| --- | --- | --- | --- |
+| scalar, `WORK=t128` | 128 | 871 | 2,200 |
+| the Gram product on a bf16 mma tile, `WORK=w1x2` | 64 | 856 | 2,182 |
+| the same, the input norm's row statistics at `WORK=t256` | 64 | 874 | 1,093 |
+| FlashInfer's recurrence, 64 rows (cited from the gaps plan, E3) | | 63 | |
+
+The products are not where the time goes: most likely the solve's forward substitution (63 steps through global
+memory, a barrier each), then the padded Gram products and the decay sums. The input norm's piece `k_38707ea26e05`
+is offered sweep widths up to `t512`, and the prior picks none: 1,071 µs at one thread, 38 µs at `t256`. PR 12's offer
+has no hole there. The default pick of program 7 now finishes, 36 kernels in 30 minutes with 32 workers.
+
+**Left, and where each goes.**
+- The kernel's second paired product (`map.7`, tf32) took a tensor-core tile before the review, at 1,247 µs, through
+  TMA alone: its operand `in27` fails the cp.async alignment check ("a slice's offset or a row stride"). TMA is now
+  refused there twice: the site rides the sweep, and it reads a buffer of the kernel's own. It needs a narrower cp.async
+  copy of `in27`, or both of the next two items. PR 13b.
+- A ring of more than one slot, and TMA, at a site over the sweep. `optimize_body` wrongly moves a loop of async
+  copies that reads nothing of its enclosing loop out of it, even where that loop fills the same slab again; a ring
+  there read a stale chunk. The one-slot rule stands until that is fixed, in a PR of its own, and goes with the fix. No
+  corpus kernel on main reaches it. The smallest body is in the notes, `optimize-body-hoist.md`. Fixed by #1615: a
+  statement has a side effect where it writes a buffer, so a loop of async copies, TMA loads or fragment stores stays
+  in its loop. PR 13b drops the one-slot rule.
+- TMA of a buffer the kernel stores itself needs `fence.proxy.async` for global memory, which the PTX compiler does
+  not emit. PR 13b.
+- A storage for each buffer of the kernel's own (item 2): one `STAGE@s_<hex>` key per buffer, keyed by the content of
+  the recurrence or kept value it holds, no key for the kernel as a whole, no key where the offer has one value. Each
+  buffer's shared memory is offered where it fits alone, and a complete row is declined in the schedule by one sum of
+  every buffer's bytes at the cells a block holds against the card's shared memory; what only the lowered kernel shows
+  (staged slabs beside the buffers) stays the lowering's to decline. Whether it gives the 32-row solve a shared-memory
+  row is open. PR 13b, with the respell counts by file for PR 14.
+- Operands staged inside a round (item 3), `keep` for a value read in groups (item 4), a cooperative reduce inside the
+  loop of steps (item 6). PR 13b.
+- The trial record (item 5, #1539). Not run. The default pick that crashed on main ("double free or corruption" in a
+  forked worker of the arm expansion, 32 workers, after 12 min 51 s) finished here with 32 workers; it finished on main's
+  c74644cad too, 36 kernels each. The crash came once, beside another 16-worker suite on the card; it is not
+  reproduced and its source is not known. PR 13b starts with the repro and the record.
+- A state stored twice a step in a kernel launched once a step (from PR 11): not on this path, since program 7's arm
+  runs in one launch. PR 13b.
+- Each site's catalog built twice a compile (from PR 12): this PR does not change the fork. A PR of its own.
+- A tile for a side with two sweep axes or none (the kernel's other products), and a warp grid per site: one `WORK`
+  for the kernel costs the scalar work around a 16-row tile its threads (64 threads, and the state update walking in
+  8 rounds). PR 13b gives a side whose sweep axes are the digits of one coordinate, and a sweep loop of neither side
+  between the sides' loops. A side with none, and the warp grid per site, are open, no PR yet.
+- A pin the schedule cannot realize is dropped with no error (a `TILE` pin on `map.7` above). PR 13b raises for a pin
+  that names a site.
+- A kept piece lifted from its stored Loop IR lists a kept buffer both as an output and as a buffer of its own, and
+  `own_ports` then zips one port too many (`zip() argument 2 is longer than argument 1`). The live compile does not hit
+  it; a corpus case or a golden row on a kept piece does. So the corpus case of the tile over the sweep is written and
+  not added. PR 13b, first, then the case.
+- Slabs named where they are made, for both arms, in place of their renaming after the walk; and the binder's check of
+  a dropped tile taking the swept sites as an argument. PR 13b.
+- The default pick of two toys, with no evidence, on the RTX 5090: the chunk rule's kept kernel (chunk 8, 2 heads)
+  takes 11.7 µs here against 4.1 µs on main. Both launch 128 threads: here its two products take a scalar tile over
+  the sweep and its kept buffers stay in global memory, where main keeps them in shared memory. The bf16 toy takes
+  33.3 µs against 36.4 µs, on mma tiles. PR 14 item 3.
+
+## PR 13b: where program 7's recurrence kernel spends its time
+
+In progress on `feature/tile-in-recurrence-kernel-b`. Measured first, before any code. Nsight Compute ran on the
+kernel `k_ea892526d046` (golden program 7, arm B). Each stretch of its SASS between two block barriers was matched to
+the profiler's timeline of instructions executed, and named by its loops in the Kernel IR. Shares of the scalar arm,
+871 µs:
+
+| stretch | share | µs | runs on |
+| --- | --- | --- | --- |
+| decay sum, 64 steps | 1.0% | 9 | the whole block |
+| K·Kᵀ·decay, 64×64 over 128, padded from 16×16 (the solve's seed; no tile site) | 9.5% | 83 | 64 threads |
+| the solve, 63 steps | 31.0% | 270 | 64 threads, one row each |
+| `map.5`, 16×16 over 128 (the bf16 tile site) | 2.4% | 21 | 16 threads |
+| `map.7`, the tf32 site | 0.4% | 3 | 16 threads |
+| `map.8`, v_new = k·S, 16×128 by 128×128 | 12.7% | 111 | 16 threads of one warp |
+| `map.9`, the output q·S and the chunk's own part | 29.6% | 258 | 16 threads of one warp |
+| norm, FP4 quantization, `map.15` the state update | 13.4% | 117 | mixed |
+
+- On a bf16 mma tile, `map.5` takes 2 µs. The two paired products are 24 µs together: `map.7`'s tile buys at most 3.
+- The products against the state run on 16 threads: the sweep is the 16 tokens. Each output column is spelled as
+  two axes (`a24 + 16·a25`, the FP4 quantization's groups of 16), so the state's side owns two axes of the sweep and
+  is offered no tile.
+- The solve keeps each thread's 64-cell row in global memory, in two slots. It copies the whole row each step, with
+  rows 64 floats apart: L1-bound. 48 of its 63 steps compute the padding the model's own code adds.
+- No row offers the solve's state in shared memory. The buffers index the head as `3·a0 + a1`, which
+  `own_shared_shapes` does not read as the block's own cells. And the 18 buffers together (123 KB) exceed the card's
+  99 KB, where the offer takes all or none. No seam cuts the solve out.
+- The two-dimensional thread WORKs the kernel offers are slower: `t16x8` 966 µs, `t16x16` 1,075, `t32x8` 1,559.
+
+**Done when, changed.** The plan's sentence ("both paired products on tensor cores") was written before anyone had
+measured. The paired products are 3% of the kernel. The goal behind the sentence is a one-launch kernel that stands
+beside FlashInfer's. Done when, for PR 13b: the products against the state (`map.8`, `map.9`, `map.15`) take
+tiles, and the solve's state is not copied whole each step. Both by pins and matching eager on the card, with the
+table of shares before and after. `map.7`'s feed comes last and may be left, named with its 3 µs. Stage 1 (the axis
+over digits, the state products tiled) and stage 2 (the solve's state updated in place) may each be a PR.
+
+**Done (stage 1).**
+- A kept piece lifted from its stored Loop IR no longer gets a second port for a kept buffer it holds under its own
+  name. The lift pass passes the node's names to `state_ports`, as the cut does. The corpus case
+  `scan/recurrence-mma-tile-over-the-sweep` is added; its offer check failed before the fix.
+- A coordinate walked by several loops as its digits is one axis of a tile over the sweep. `digits_of` (in
+  `ir/address.py`) reads the loops an index entry adds as the digits of one coordinate: each loop once, the lowest at
+  a multiple of one, each next at the product of the extents below it. `Sched.swept_sides` takes a side's sweep axes
+  as one coordinate where every index entry of the side's operand that reads any of them reads all of them that way.
+  The binder rewrites the tile's own cell with each digit read off the coordinate; the bounds fold the operand's
+  index back to it. A toy product normalized in groups takes the same tile as the one normalized over its row.
+- `map.8`'s two products, `map.9` and `map.15` are now offered tiles over the sweep. Only scalar register tiles at
+  three of them: their region's epilogue holds another product or the chunk's own attention, which is no
+  straight-line program per fragment. `map.15` is offered mma too.
+- A TILE pin that names a site (`TILE@<route>`) the site does not offer raises at once with the site's reason.
+  Before, it emptied the site, and the walk ran for minutes on this kernel before it found no schedule. A bare `TILE`
+  reaches every kernel, and a kernel with one tile site spells its key bare too, so such a pin keeps the quiet
+  reading: a kernel that cannot take it empties its site.
+- A sweep loop that is neither side of a tile over the sweep, standing between the loops of its two sides, stands
+  around the tile. Found on main from PR 13 by PR 12's session: `einsum("bik,bkj->ibj")` beside an unrelated product,
+  fused into one kernel with no grid, was offered `TILE=f26x2` and `f1x2` under `WORK=t16x8` and failed at
+  materialize, its batch `a1` bound by no loop. The binder lays the tile where the outer side's loop stood and already
+  gave the cells the batch as a coordinate they share; it now writes the batch's loop around the tile, in order where
+  the threads share it out. The walk of every offered row now also checks that the bound kernel reads no unbound
+  name, and takes this kernel. Four loop orders of the batched product match eager on the card under four tiles.
+- The default pick with no pins at all is unchanged. Five toys (the linear state, its bf16 and grouped forms, two
+  heads, the batched einsum), each compiled with no pin and a fresh tune DB, pick the same kernels and schedules on
+  main and here, within 0.5 µs. With no pin the placement keeps no value, so no product rides a sweep. The slower
+  pick of program 7's kernel (2,114 µs against 544 pinned) needs its placement pinned; it is among PR 14's arms.
+- A ring of two slots feeds a tile over the sweep: the one-slot rule went with #1615's fix. A ring's last chunk
+  prefetches a copy nothing reads, and over a sweep the next round fills the same slots at once: the binder now waits
+  for a cp.async copy left in flight at the end of each round. Two rings in rounds back to back, by cp.async and the
+  state's two-slot fill, were wrong without that wait and match eager with it, as a test on the card.
+
+**Left, and where each goes.**
+- **A fold that lists several digit loops** (the 181 kernels of the other line's coordinate split). Stage 1 reads a
+  product's output axis only. The K side needs the same two pieces at the lift (`scan_from_loop`): a reduce nest
+  whose `Accum` lists several loops becomes one fold axis over the product of their extents, its body reading each
+  digit off the coordinate. Exact whatever the operands read, since the digits in full range are a bijection with
+  the coordinate. The grid tile's sides need nothing: it tiles one digit and leaves the other as a grid axis.
+- **Stage 2, the solve's state in place.** The forward substitution's step `p0` writes only row `p0 + 1`. It reads
+  its own cell and the cells of its own column in rows up to `p0`, which no position writes in that step. So it
+  qualifies for an update in one slot, with nothing copied. Then the solve's storage, with `block_positions` reading
+  `3·a0 + a1`.
+- **A piece computes cells no reader reads.** The solve's only reader takes its final state at rows and columns
+  below 16, and row i reads only rows below it. So steps 15 to 62 (rows 16 to 63) are dead. K·Kᵀ is zero outside
+  16×16, and only those dead steps read it there. The decay sum's steps past 16 add nothing. About 290 µs of the
+  scalar arm's 871: 206 of the solve, 78 of K·Kᵀ, 7 of the decay sum. FlashInfer's 63 µs is at 64 rows too.
+- `map.7`'s feed: at most 3 µs.
+- **A tile whose fragments a thread cannot hold.** `map.9`'s 26×2 tile holds 52 accumulators a thread, beside the
+  kernel's other values; the kernel takes 255 registers and spills (238k local-memory requests in the profile). The
+  offer could know before it offers the tile: it would read the fragment cells a thread holds at each site that is
+  live at once (the tile's units and registers, beside the other tiles of the same round) against the registers a
+  thread has under the kernel's `WORK` (65,536 a multiprocessor, over the block's threads, at most 255). Not fixed
+  here. Open, no PR yet.
+- A TMA ring of more than one slot over a sweep: its last box copy arrives on a barrier the next round
+  initializes again. TMA feeds a tile over a sweep in one slot until the ring guards or waits for its last prefetch.
+
+## Lowering for the one fusion path
+
+The one-path prototype (#1625) broke lowering in four ways. Each was sorted by running the test's own graph through
+main and through main with the prototype's diff; the kernels and the probes are in the notes, `lowering-breaks.md`.
+
+- **Symptoms of the prototype's form, sent back.** Its tie rule put a loop of steps outside the batch, so a state's
+  seed and steps shared no loop and the lift had no grid; the join dropped a loop's window, so a split piece lost its
+  partition receipt and a bare `REDUCE` pin split it again; a call of a recurrence was read as no read of the state's
+  cells. At the prototype's 52649653f all three pass. "A cut finds no subroutine ahead of the loop" was the first: the
+  cut found the same piece, and the prior then split the kernel of the steps it was given.
+- **A fault on main, in #1618.** A tile over a sweep that holds a loop on neither side of the tile bound no loop for
+  it. Main reaches it with no prototype: a batched product whose batch stands between its two output loops, in a
+  kernel with no grid.
+- **A test that spelled a route.** The every-value-kept case of
+  `test_a_buffer_held_in_shared_memory_is_no_buffer_the_launch_owns` said "no tile" at main's two product sites. On
+  the prototype's form the products stand at other routes, the pins named nothing there, and the prior tiled them. It
+  pins the bare `TILE` now, which reaches every product wherever the form places it. Nothing stored moves.
+- **Left with the other line:** the digit cut (`test_a_nest_that_reads_the_heads_in_groups_shares_their_batch`), and
+  the Tile lift reading a store in a fold's loop (#1630). The four `test_cut_pieces` nodes that count the requant
+  kernel's pieces are the digit cut too: its decided form is main's, so they hold as written.
+- **A fault on main under them: a value computed ahead of a sweep was found by names.** The full-projection cut makes
+  each reduction computed once ahead of a sweep a kernel of its own. That was found where an argument named fewer
+  loops than stand around the call, so a quotient `n / 16` hid a block statistic that each of its block's 16 cells
+  folds again. A call is ahead of a sweep where the loops around its reader take more positions than its arguments
+  take values; the values are bounded by the integer range of each argument and the loops it names, so a quotient or
+  a remainder by a number, or a sum of them, is proved, and nothing is claimed where it is not.
 
 ## PR 14: everything put off
 
@@ -909,15 +1301,37 @@ correct on the RTX 5090. Its time goes beside today's 0.30 s and beside FlashInf
    Before the refit, write "a row with no sizes counts at every size" once (E12's second half, from PR 10): it changes
    the training set by a few kernels.
 2. Restamp every golden and candidate file from main's. Take the test functions of PR 8 off the list.
-   Before the restamp, respell the rows PR 11 names: a state's empty `STAGE` value that meant a launch a step becomes
-   `serial` (44 rows), and a bare `STAGE` on a recurrence kernel takes the state's key (up to 15 rows).
+   Before the restamp, respell by hand the rows whose spelling changed its meaning. From PR 11: a state's empty
+   `STAGE` value that meant a launch a step becomes `serial` (44 rows). From PR 12: a state keyed by its position takes
+   its content key (46 rows), a bare `PLACE=cut` names its seam (18 rows), and an empty `WORK` on a single-cell kernel
+   with a free loop becomes `WORK=t256` (67 rows). The keys of one-value sites need no hand: the restamp drops them.
+   From PR 13: 172 golden rows over 105 kernels and 1 candidate row, every one a kernel with a product that reads a
+   buffer of its own (A100 29, H100 28, RTX 4090 38, RTX 5090 29, RTX PRO 6000 19, V100 29; A100's candidates 1). Their
+   operand is now typed, so the site offers tensor-core cells and spells a key, and TMA is withheld there: a row that
+   names TMA at such a site is no longer realized and is respelled or dropped. No stored kernel has a tile over the
+   sweep.
+   From PR 13b: none. On every row of the hardware goldens and candidate files, each key's offered values are the same
+   on main (`b88c7646d`) and on PR 13b's head: the same keys, the same values, the same count of each. No stored
+   kernel has a product over a sweep that the new reading, the rings or the batch loop reach. No identity moves,
+   since PR 13b changes no Loop IR and no normalization, so the tune DB version stays.
 3. **Record first, then tune.** Each card replays its golden with the schedules the restamp kept. The old times are in
    git at `d4bbb796d`; an agent reads them beside the new ones when it decides what to tune. Both arms of every
-   recurrence are recorded, and the kept arms, or the refit sees none.
+   recurrence are recorded, and the kept arms, or the refit sees none. So are both ends of the sweep width on every
+   single-cell kernel, a launch a step beside one launch, and the decisions over several seams the old ballot offered.
+   From PR 13: golden program 7 of `recipes/Qwen3.8-27B-NVFP4` with its arm B (the cuts and the kept values above),
+   scalar and with the bf16 tile over the sweep, and its input norm at both ends of the sweep width, or the refit sees
+   none of them. Its default pick takes 30 minutes on 32 workers: record it on its own, not beside other programs.
+   And the chunk rule's kept kernel with a scalar tile over the sweep beside its scalar arm with the buffers in shared
+   memory, which the prior, new to the site, picks 2.8 times slower.
+   From PR 13b: program 7's recurrence kernel with the PR 12 placement and `WORK=t16x8`, both with the tiles the
+   search picked before rings were offered (`map.9` f26x2, `map.8/map.1` f1x2, `map.15` f1x14, `map.7` f1x8:
+   544 µs) and with the prior's own pick once rings are offered (`map.9` f26x14 among others: 2,114 µs), so the
+   refit sees tiles over a sweep and rings at those sites.
 4. Fill the candidate files from what the runs measured.
 5. Refit both priors and run the whole reproduction gate. Remove `recurrence_unmeasured` for good. If the gate then
    fails on those kernels, the evidence or the features are short, and that is what gets fixed.
-6. Restamp the recipe goldens. Recording them again is each model's own flow.
+6. Restamp the recipe goldens. Recording them again is each model's own flow. Name the seams in
+   `tests/serving/helpers.CUTS` first, so the serving regen runs.
 7. Empty `tests/stale_goldens.py`, start the nightly fill again, rewrite the stale documents (about 35 places) and
    `AGENTS.md`, run the full suite and the other cards' goldens, and delete every host.
 

@@ -21,5 +21,5 @@
   {"name":"k_relu_pointwise",
    "kernel":0,
    "pins":{"FAST_MATH":false},
-   "knobs":{"WORK":"","TILE":"","RASTER":""}}
+   "knobs":{"TILE":""}}
  ]}

@@ -164,13 +164,13 @@
   {"name":"k_sdpa_rms_norm_reduce_64db54.4c3336ca44eb.k_8b010813255a",
    "kernel":3,
    "pins":{"FAST_MATH":false},
-   "knobs":{"WORK":"","REDUCE":"","RASTER":""}},
+   "knobs":{"WORK":"","REDUCE":""}},
   {"name":"k_sdpa_rms_norm_reduce_64db54.4c3336ca44eb.k_d8943e44f4be",
    "kernel":1,
    "pins":{"FAST_MATH":false},
-   "knobs":{"WORK":"","TILE":"f2","RASTER":""}},
+   "knobs":{"TILE":"f2"}},
   {"name":"k_sdpa_rms_norm_reduce_64db54.4c3336ca44eb.k_d8b7d4f6f046",
    "kernel":2,
    "pins":{"FAST_MATH":false},
-   "knobs":{"TILE@map.1/twist":"","TILE@map.1/twist.1/inner":"","REDUCE@map.1/twist":"coop-t","REDUCE@map.1/twist.1/inner":"","STAGE@map.1/twist":"","STAGE@map.1/twist.1/inner":"","WORK":"t32","RASTER":""}}
+   "knobs":{"TILE@map.1/twist":"","TILE@map.1/twist.1/inner":"","REDUCE@map.1/twist":"coop-t","STAGE@map.1/twist":"","WORK":"t32","RASTER":""}}
  ]}

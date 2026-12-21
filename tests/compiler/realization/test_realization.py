@@ -111,3 +111,28 @@ def test_volta_compute_fill_offers_no_prefetch_ring():
     (row,) = case.rows
     ringed = replace(case.document, rows=[replace(row, knobs={**row.knobs, "STAGE": "d2/smem"})])
     assert helpers.realized(replace(case, document=ringed)) is not None, "the depth-2 ring is not"
+
+
+@pytest.mark.parametrize("path", helpers.case_files(), ids=lambda path: path.relative_to(helpers.CASES_DIR).as_posix())
+def test_no_corpus_row_spells_a_key_its_site_offers_one_value_at(path):
+    """A site with one legal value spells no key: every schedule key a case's row spells is one whose site offers
+    more than one value on the case's card (the kernel's walk, ``_row.kernel_offers``), and the codec spells the same
+    keys."""
+    from emmy.compiler.ir.schedule.classic import ClassicScheduleCodec, ClassicScheduleContext
+    from emmy.compiler.ir.schedule.classic.schedule import CLASSIC_FAMILIES
+    from emmy.compiler.ir.tile import TileOp
+    from emmy.compiler.pipeline.knob import family_of
+    from emmy.compiler.pipeline.passes.tile._row import kernel_offers
+
+    case = helpers.load_case(path)
+    ctx = case.context()
+    for row in case.rows:
+        tile = case.document.kernel(row.kernel).op(row.bindings)
+        if not isinstance(tile, TileOp) or tile.op is None:
+            continue
+        terms = kernel_offers(tile, ctx)
+        offers = {key: values for *_, each in terms for key, values in each.items()}
+        spelled = {key for key in row.knobs if family_of(key) in ("WORK", "RASTER", *CLASSIC_FAMILIES)}
+        assert not [key for key in spelled if len(offers.get(key, ())) == 1], row.name
+        for term, _, each in terms:
+            assert all(len(each[key]) > 1 for key in ClassicScheduleCodec(ClassicScheduleContext(term, ctx), each).keys())

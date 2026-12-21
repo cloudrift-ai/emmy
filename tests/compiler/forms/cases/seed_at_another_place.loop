@@ -1,0 +1,55 @@
+# The same value and walk, the seed reading the value at `5 - a`: at another place the seed says which one, so it is a
+# subroutine of its own, the third.
+# body
+sub value(i in 0..6, j in 0..5) -> r:
+  for e in 0..8:
+    x = load X[i, e]
+    w = load W[e, j]
+    p = x * w
+    s <- add(s, p) over e
+  r = exp(s)
+sub start(a in 0..6, b in 0..5) -> r:
+  r = call value[X, W](5 - a, b)
+sub walk(t in 0..4, a in 0..6, b in 0..5) -> r seed start[X, W]:
+  back = recur(t - 1, a, b)
+  k = load K[t]
+  m = back * k
+  r = sin(m)
+for a in 0..6:
+  for b in 0..5:
+    v = call walk[K, X, W](3, a, b)
+    out[a, b] = v
+for a in 0..6:
+  for g in 0..7:
+    for b in 0..5:
+      v = call value[X, W](a, b)
+      c = load C[g, b]
+      m = v * c
+      s <- add(s, m) over b
+    two[a, g] = s
+# form
+sub s_a9ee9ceee82a(p0 in 0..6, p1 in 0..5) -> v1:
+  for a0 in 0..8:
+    in0 = load W[a0, p1]
+    in1 = load X[p0, a0]
+    v0 = in0 * in1
+    acc0 <- add(acc0, v0) over a0
+  v1 = exp(acc0)
+sub s_e403d7ff1ed8(p0 in 0..6, p1 in 0..5) -> v0:
+  v0 = call s_a9ee9ceee82a[W, X](-p0 + 5, p1)
+sub s_342f7e875fb1(p0 in 0..4, p1 in 0..6, p2 in 0..5) -> v2 seed s_e403d7ff1ed8[W, X]:
+  in0 = load K[p0]
+  v0 = recur(p0 - 1, p1, p2)
+  v1 = in0 * v0
+  v2 = sin(v1)
+for a0 in 0..6:
+  for a1 in 0..7:
+    for a2 in 0..5:
+      v0 = call s_a9ee9ceee82a[W, X](a0, a2)
+      in0 = load C[a1, a2]
+      v1 = in0 * v0
+      acc0 <- add(acc0, v1) over a2
+    two[a0, a1] = acc0
+  for a3 in 0..5:
+    v2 = call s_342f7e875fb1[K, W, X](3, a0, a3)
+    out[a0, a3] = v2

@@ -49,9 +49,9 @@
   {"name":"k_mean_6e1b56.09e2c8d5932c",
    "kernel":1,
    "pins":{"FAST_MATH":false},
-   "knobs":{"WORK":"","REDUCE":"","RASTER":""}},
+   "knobs":{"WORK":"","REDUCE":""}},
   {"name":"k_mean_6e1b56.5d4c000cf60d",
    "kernel":2,
    "pins":{"FAST_MATH":false},
-   "knobs":{"WORK":"","REDUCE":"","RASTER":""}}
+   "knobs":{"WORK":"","REDUCE":""}}
  ]}

@@ -389,7 +389,7 @@ expressions among other things is read by a subclass of `Parser`, which takes ea
 | `IntegerPolyhedron`                                                          | The one reading of a condition: the integer points a conjunction of affine comparisons over loop coordinates holds at, built a constraint at a time (GLOSSARY). The normal form spells a condition from it, and every step or pass that asks what a condition says (a range, a pinned coordinate, whether a test follows or cannot hold) asks it; none matches a spelling. |
 | `promoted_dtype`                                                             | The dtype a value computes at: the table's promotion of its named operands, node by node; a literal contributes none. The rule is the crate's (`types.rs`), which the merge of a sum's terms asks too. |
 | `assigned_dtype`                                                             | The dtype an assignment that says none computes at: `promoted_dtype`, but f32 for an f16 square or power. The compiler stamps it and the normal form reads it. |
-| `folded_dtype`                                                               | The dtype a fold holds: a max or a min its values' own, any other the widest of their kind (i64 for an integer, f32 for a float). The compiler stamps it, the cut types a reduction's workspace by it, and the normal form reads it. |
+| `folded_dtype`                                                               | The dtype a fold by an operation (its name) holds: a max or a min its values' own, any other the widest of their kind (i64 for an integer, f32 for a float). The compiler stamps it, the cut types a reduction's workspace by it, and the normal form reads it. |
 
 ## `frontend/ir.py`
 
@@ -697,10 +697,9 @@ a composite function (`sigmoid`, `relu`, `square`, `reciprocal`) is its definiti
 generators read for the statements that keep one operation (`FragmentApply`, a carried program). An approximate
 instruction is an operation a kernel body names (`exp_fast`, `divide_fast`, `reciprocal_fast`, `sqrt_fast`,
 `log_fast`, …, picked by `130_approximate_math`): the PTX compiler writes the hardware's approximate instruction,
-with `.ftz` when the kernel flushes to zero, and the host reference computes it exactly. Boolean masks retain the
-historical f32 SSA convention, so Torch's `bitwise_not` spelling is a logical zero-test (`mask == 0`); explicitly
-bool-stamped values use the same semantics. Integer complement is not inferred from that name and fails closed until
-it has a typed consumer.
+with `.ftz` when the kernel flushes to zero, and the host reference computes it exactly. `bitwise_not` is the
+integer complement of an integer and the logical not of a truth value; a mask held as a float keeps the zero-test
+(`mask == 0`).
 
 No code generator decides a type. A body reaches it typed in full by `ir/types.py`, the one place the conversion rules
 live, over the crate's promotion rule (`promoted_dtype`). `stamp_types` gives each `Load` and `Write` its dtype by
@@ -709,13 +708,17 @@ widest of their kind, i64 for an integer and f32 for a float, as torch sums), an
 for an assignment (`assigned_dtype`): the promotion, but f32 for an f16 square or power, which the normal form reads as
 well. The tile lift alone reads the promotion of a square, to type the values a cut stores. `explicit_conversions` then
 makes every operation take its operands at the dtype it computes at: natively at f16 where the target has the operation
-there (`target.native_f16_ops`) and every operand is f16, over integers where every operand is one, else in f32 with the
-result converted once. A value read at another dtype gets a
+there (`target.native_f16_ops`) and every operand is f16, as integers where the operation has an integer meaning and
+every operand is a whole number (the crate's `dtype::promote`: a maximum, an abs, a bitwise not, a truth value in a
+sum; a true division and a float literal make it a float one), else in f32 with the result converted once. Integer
+algebra declared a wider integer computes at that width; declared a narrower one, or a bitwise not, it computes at its
+operands' type and converts, as torch does. A value read at another dtype gets a
 definition of its own, `name = (dtype)source`, a `CastExpression` whose target is the dtype's name; a `Write`, an
 `Accum` and the branches of a `Select` read names already at their dtype, so `Write.value_dtype` is also the buffer's
 element type. A comparison defines a truth value (`bool`): declared another dtype, a mask kept as a number, it is
 converted once. A literal operand is spelled at its operation's dtype. A name the body only reads (an axis, a symbolic
-size, a thread coordinate) is an integer. The nodes of one affine region compute at one dtype and stay one definition.
+size, a thread coordinate) is an integer. The nodes of one affine region compute at one dtype and stay one definition;
+a sum of whole numbers inside a sum of another type is a definition of its own from the start of normalization.
 The normal form joins a definition into its reader's region only where both compute at one type and no two
 whole-number terms of another type than the sum would meet in it: two such terms, or one negated ahead of every added
 one, compute at their own type, and a byte wraps. `check_types` (the crate's `types` module, exported by the statement package) is the same property as
@@ -731,9 +734,12 @@ kernel before it compiles one: `check_types`, one flat index on every `Load`, `W
 dimensions do not define, no loop left asking for unrolling, and a layout and a role the lane-to-element table has on
 every fragment statement.
 
-`Select` uses the common dtype of its branch values, and type propagation gives its consumers that same dtype.
-Selecting between two FP16 values must preserve the rounding of a subsequent FP16 product; promoting the selection
-to FP32 would silently change the computation.
+A choice gives back one of its values unchanged, so it has their type: a `Select`, a `?:` and a `where` take the
+common dtype of their values, and type propagation gives their consumers that same dtype. A test gives a choice no
+type, and is read as a truth value at whatever dtype holds it, never converted; a `where`'s test that is no name is a
+truth value of its own. A `where` of two f16 values is f16 under any test, and computes there natively. Selecting
+between two FP16 values must preserve the rounding of a subsequent FP16 product; promoting the selection to FP32
+would silently change the computation.
 
 A typed `Let` also declares its value's dtype. Operand-edge and cone-statistic readers preserve that declaration,
 including when a static scalar load becomes a literal binding. An untyped binding remains unknown; the readers do
@@ -1134,24 +1140,37 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   any operation) is a definition of its own ahead of its reader, and an `Accum` sums a name or a literal. An affine
   region is one node, as a sum is one operation: `canonicalize_expressions` spells every expression in affine form —
   like terms summed, zero terms dropped, the constant last, in the coefficient domain of its field's class (an index
-  folds integer literals alone and keeps a quotient a term, a value folds any literal and a division by a float
-  literal whose reciprocal is exact, a power of two, into the product by it) — and this step joins an affine
-  definition read exactly once, inside an affine reader, into the reader's region, so `x + x`, `2 * x` and `t = 3 * x;
-  s = t + x; o = s - x` are one body, `x / 2.0` and `0.5 * x` another, and `x - x` is `0`. The affine form
-  reassociates a sum, which every reduce schedule does already. It decides no rounding a knob owns: `x / 3.0` stays a
-  division, since whether it becomes a product by a rounded reciprocal is the division knob's choice. A chain of named
-  temps and one tree are one body up to the single-reader guard — a sum two statements read stays a definition — so
-  the readers of the normal form (the tile lift, the kernel passes, the code generators) read one operation per
-  statement; the host renderer spells a nested value as temps of its own. A reader written behind an update of a
-  total the definition read is joined where it reads none of that update: the statement that holds it moves up to the
-  definition with what it depends on, so where the text wrote it decides nothing, and a reader of the updated total
-  keeps the definition. In a Loop IR body the reader may stand in a scope under the definition's: a sum is one region
-  wherever its terms stand. Which scope holds a term follows from
-  the loops around the value, so a sum joined in one scope alone was spelled one way where a loop held two of its
-  terms outside and another way where all stood together, and the rule for what is a subroutine, which reads values
-  as they are spelled, made the one computation two subroutines. The price is one addition a cell where a part of a
-  sum stood outside a loop. A kernel's scopes are its schedule, so in a Kernel IR body (`optimize_body`) a sum joins
-  its reader in its own scope alone.
+  folds integer literals alone and keeps a quotient a term, a value folds any literal and a division by a float literal
+  whose reciprocal is exact, a power of two, into the product by it) — and this step writes an affine definition into
+  the affine reader that reads it, so `x + x`, `2 * x` and `t = 3 * x; s = t + x; o = s - x` are one body, `x / 2.0` and
+  `0.5 * x` another, and `x - x` is `0`. The affine form reassociates a sum, which every reduce schedule does already.
+  It decides no rounding a knob owns: `x / 3.0` stays a division, since whether it becomes a product by a rounded
+  reciprocal is the division knob's choice. The readers of the normal form (the tile lift, the kernel passes, the code
+  generators) read one operation per statement; the host renderer spells a nested value as temps of its own. In a Loop
+  IR body a sum is written into every sum that reads it, however many read it: how many statements read a value depends
+  on how the source was spelled, so no such count reaches the form, and a chain of named temps and one tree are one
+  body. The definition stays for the readers that are no sum, and goes where none is left. Two facts of the computation
+  keep a sum a value for a reader: the two compute at different types, or a statement the reader depends on updates a
+  total the sum read. A reader written behind such an update is joined where it reads none of it: the statement that
+  holds it moves up to the definition with what it depends on, so where the text wrote it decides nothing, and a reader
+  of the updated total keeps the definition. The reader may stand in a scope under the definition's: a sum is one region
+  wherever its terms stand. Which scope holds a term follows from the loops around the value, so a sum joined in one
+  scope alone was spelled one way where a loop held two of its terms outside and another way where all stood together,
+  and the rule for what is a subroutine, which reads values as they are spelled, made the one computation two
+  subroutines. The price is one addition a cell where a part of a sum stood outside a loop and one sum alone reads it.
+  What two sums share is a value again. Once the rounds of the form have settled, `common_parts` makes a value of each
+  part two sums hold: the terms, the constant among them, at the same multiples, where they compute something (an
+  addition, or a product by a literal). A part every term of which is added is also the part of a sum that takes every
+  one of them away, and that sum takes the value away, so no value is a negated sum. The largest parts go first. A sum
+  that holds two parts of one size that share a term reads neither: which of the two it would read is no fact of the
+  computation. A part that is the whole of a sum is read as that sum; any other is a new value, where two sums at least
+  read it. A sum reads a part only where writing the part through again gives the sum back, so the types decide as they
+  do there and the form is final. The step always runs, with no size, cost or count test, and it stands after the rounds
+  since it is the inverse of the writing through. It leaves three things unshared, and each costs an addition or a
+  product where it occurs: a part held at another multiple (`2 * (a + b)` beside `a + b`), a difference beside its
+  opposite (`x - m` beside `m - x`), and the parts of a sum that overlap. A kernel's scopes are its schedule and it
+  states its types, so in a Kernel IR body (`optimize_body`) a sum joins its reader in its own scope alone, and only
+  where exactly one statement reads it; no part becomes a value there, since a new value would state no type.
 - `canonical_ranges` — every range a loop states takes one spelling: its bounds simplified under the loops around
   it, no range where it is the whole axis, and the extent the least end the analysis proves, of the range or of its
   sums, below what the extent states or past it: a body moved to other coordinates (a step of a walk, a value at the
@@ -1211,12 +1230,14 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   so a read turned and the same read unturned are spelled alike. A load reads memory on every trip, so its index drops a
   guard (`p ? i : 0`, what a scatter's lowering writes so a read no branch takes stays inside its buffer) only where the
   unguarded index is proved inside the buffer. A body states no shape of a buffer but what its indices say: the guarded
-  index reads inside it at every point, and so does every index between two it takes. A guard of the place the whole
-  value is read at stays, where the reads beside this one keep it. A step reads a recurrence, and a loop walks its
-  range, on the same terms. A masked step and its unmasked twin are one body after this step, so they have one schedule
-  space.
-- `flatten_selects` — a select says each thing it tests once. A select that picks another select nothing else reads
-  holds that select's branches, each under its own test; a branch that reads, where it holds, the cell the branch
+  index reads inside it at every point, and so does every index between two it takes, each proved by a point where the
+  read runs. A guard of the place the whole value is read at stays, where the reads beside this one keep it. A step
+  reads a recurrence on the same terms, and a loop walks a new range only where every read of memory inside it stays
+  between two its given walk makes, so a normal form reads no cell its source does not. A read of memory runs whoever
+  reads its value, so the whole numbers its index or a loop's range reads are not read under that value's tests. A
+  masked step and its unmasked twin are one body after this step, so they have one schedule space.
+- `flatten_selects` — a select says each thing it tests once. A select that picks another select holds that select's
+  branches, each under its own test, whoever else reads the inner one; a branch that reads, where it holds, the cell the branch
   after it reads binds that branch's value (where the test's polyhedron pins the row to `s + 2`, a read of row
   `s + 2` is a read of row `i`); two branches side by side that bind one value, the second under no test, are one, and
   so are two with a third between them that the first keeps a part from.
@@ -1275,8 +1296,9 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   - **Which coordinates are one** is read off the buffers the nests touch. Two coordinates correspond where one nest
     stores and the other loads a buffer at one position by the same expression of them; then where both load or both
     store it so. The order an expression is written in says nothing, at any depth, since the loops the last round chose
-    wrote it. What is left goes by extent: each nest in turn gives each coordinate the first free one of equal extent of
-    the nest joined so far.
+    wrote it. What is left goes by extent, once the digits are cut: each nest in turn gives each coordinate the first
+    free one of equal extent of the nest joined so far, a digit to a digit and a loop some nest walks whole to such a
+    loop, since a chunk of 2 tokens would meet a digit where a chunk of 3 does not.
   - **What is legal is asked first.** A buffer one nest stores and another touches is touched at the merged coordinate at
     every access, else the two coordinates are never one, whatever else speaks for them. An index that reads a loaded
     value (`b[k + i]`) is met only by one that reads the same value, computed ahead of both nests.
@@ -1324,8 +1346,10 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   coordinates and holds its operands. Values are told apart by number (the value numbering below): the same function
   of the same coordinate expressions is one value whatever it is called, so a second computation a scope can already
   see reads the first, a copy aliases its source, and a block without a side effect moves with everything it still
-  holds. This one step is loop-invariant motion, load and expression dedup, copy-alias elimination and common-branch
-  motion: a value both branches of a condition compute moves ahead of the condition, a branch alone never speculates.
+  holds. A side effect is the write of a buffer at any depth: a store, an async copy or a TMA load into shared memory,
+  a fragment's store. This one step is loop-invariant motion, load and expression dedup, copy-alias elimination and
+  common-branch motion: a value both branches of a condition compute moves ahead of the condition, a branch alone never
+  speculates.
   A read of a buffer or carried state the body writes carries the version it read — the writes before it on its path,
   with a loop's write counted on the back edge and a branch's not — so it never merges with a read of another version
   nor moves above the write that made its own, and everything computed from it inherits the version. Stores,
@@ -1397,6 +1421,11 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   left blank, and by those numbers only where the shapes tie, so a kernel at two sizes is in one order
   (`test_a_kernel_has_the_same_form_at_two_sizes`). Dependency and effect constraints
   (`order.ordering_constraints`) bound the order; a heap-based Kahn sort takes the least-priority ready statement.
+  Updates of one accumulator by one commutative and associative combine, each term of the accumulator's type, with no
+  read of the running value between them, bound nothing among themselves: an update beside a loop that holds another
+  stands after that loop, whichever was written first. To the value numbering such updates are a set, as a commutative
+  operation's operands are: each is numbered on the value ahead of them and the value behind them is all of theirs, so
+  two that only their buffers tell apart (two leaf updates of one loop over two buffers) order by those buffers.
   Names are then given sequentially, a commutative operation lists its operands by value and then by those names, and
   a final axis unification restores shared reduction dimensions without merging dependent loops. The order is final
   on its own output because nothing it sorts by reads what it decides: a statement's shape and a block's spelled
@@ -1593,7 +1622,9 @@ it in-process via cppyy / Cling (cached by the rendered source), then calls it w
 output array. One output returns an array; multiple outputs return a tuple in the operation's graph-populated ABI
 order. Each Write's own scope determines its output shape, so independent sibling nests may reuse axis names with
 different extents. This powers `LoopOp.forward`, so post-fusion graphs run through the default `Backend.run` topo-walk
-like any pre-fusion graph.
+like any pre-fusion graph. A fold starts from its operation's identity as its type holds it (`ElementwiseImpl.seed`): an
+integer type holds no infinity and no stand-in for one, so an integer maximum starts from the type's lowest value and a
+minimum from its highest, as a scan's seed and the PTX compiler's integer states do.
 
 ## `tile/`
 

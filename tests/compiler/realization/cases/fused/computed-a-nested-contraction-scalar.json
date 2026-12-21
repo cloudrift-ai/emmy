@@ -36,5 +36,5 @@
   {"name":"k_linear_reduce_e145ac",
    "kernel":0,
    "pins":{"FAST_MATH":false},
-   "knobs":{"WORK":"t16x8","RASTER":"","TILE@inner":"f4x8","TILE@inner.1/inner":"","REDUCE@inner":"","REDUCE@inner.1/inner":"","STAGE@inner":"d1/smem","STAGE@inner.1/inner":""}}
+   "knobs":{"WORK":"t16x8","RASTER":"","TILE@inner":"f4x8","REDUCE@inner":"","STAGE@inner":"d1/smem"}}
  ]}

@@ -337,7 +337,7 @@ impl Lowerer {
                 }
                 self.cast(inner, to, ctx)
             }
-            Expr::Ternary(cond, if_true, if_false) => {
+            _ if let Some((cond, [if_true, if_false])) = expression.choice() => {
                 // An index wrapped from below zero whose value is never below zero is that value.
                 if let Some((Operation::Less, [value, zero])) = cond.operation()
                     && zero.int_literal() == Some(0)
@@ -425,6 +425,16 @@ impl Lowerer {
                         Ok(self.int_value(Opcode::Abs, ty.arith(), ty, vec![a.op], multiple))
                     }
                 }
+            }
+            // A square is the product of the value with itself, wrapping as any product does.
+            (O::Square, [x]) => self.wrapping(expression, O::Multiply, x, x, ctx),
+            (O::BitwiseNot, [x]) => {
+                let a = self.int(x, ctx)?;
+                if let Some(value) = a.op.int() {
+                    return Ok(Val::int(!value));
+                }
+                let operand = self.register(&a).into();
+                Ok(self.int_value(Opcode::Not, bits(a.ty), a.ty, vec![operand], 1))
             }
             (O::BitwiseCount, [x]) => {
                 let a = self.int(x, ctx)?;

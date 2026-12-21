@@ -94,18 +94,19 @@ def test_a_carried_kernels_pool_offers_both_storages_and_a_golden_lands_on_its_o
     learn either, and a golden row recorded in shared storage lands on that row, not on the global one of its
     schedule; one that spells no storage was measured in global storage and lands there."""
     from emmy.compiler.pipeline.search.dataset import GoldenRow, KernelDef, regime_of
-    from tests.compiler.passes.test_shared_carry import _PINS, _SCAN
+    from tests.compiler.passes.test_shared_carry import _PINS, _scan
     from tests.compiler.passes.test_shared_carry import _graph as carried_state_graph
 
     graph = carried_state_graph()
+    scan = _scan(graph)
     kernel = KernelDef(loop_ir=graph.to_wire(), formed=True)
     ctx = Context.from_target((7, 0), gpu_name=CARDS[(7, 0)], precision={})
     schedule = {k: v for k, v in _PINS.items() if k in ("WORK", "REDUCE")}
     with pinned_knobs({"FAST_MATH": True}):
         file_side = enumerate_graph(graph, ctx, prefer=schedule)
-    arms = {str(row[_SCAN]) for row in file_side.rows if all(str(row.get(k)) == v for k, v in schedule.items())}
+    arms = {str(row[scan]) for row in file_side.rows if all(str(row.get(k)) == v for k, v in schedule.items())}
     assert arms == {"", "serial", "d1/smem"}
-    shared, legacy = GoldenRow({**schedule, _SCAN: "d1/smem"}, 1.0, "golden:a"), GoldenRow(dict(schedule), 1.05, "golden:b")
+    shared, legacy = GoldenRow({**schedule, scan: "d1/smem"}, 1.0, "golden:a"), GoldenRow(dict(schedule), 1.05, "golden:b")
     pool = GoldenPool(CARDS[(7, 0)], (7, 0), regime_of(False, {"FAST_MATH": True}), kernel, {}, (shared, legacy))
     db_side = enumerate_pool(pool, pool_context(pool))
     assert [tile_signature(r) for r in db_side.rows] == [tile_signature(r) for r in file_side.rows]

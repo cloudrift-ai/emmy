@@ -84,5 +84,5 @@
   {"name":"k_unsqueeze_reduce_c9fc91",
    "kernel":0,
    "pins":{"FAST_MATH":true},
-   "knobs":{"TILE@map.1/inner":"","TILE@map.1/inner.2/map.3/map.1/inner":"","REDUCE@map.1/inner":"coop/r4","REDUCE@map.1/inner.2/map.3/map.1/inner":"coop/r2","STAGE@map.1/inner":"","STAGE@map.1/inner.2/map.3/map.1/inner":"","WORK":"t8x16","RASTER":""}}
+   "knobs":{"TILE@map.1/inner":"","REDUCE@map.1/inner":"coop/r4","REDUCE@map.1/inner.2/map.3/map.1/inner":"coop/r2","STAGE@map.1/inner":"","WORK":"t8x16","RASTER":""}}
  ]}

@@ -36,6 +36,31 @@ def recurrent(body, seeds: Mapping[str, str | float]):
     return body
 
 
+def afresh(text: str, *, written: bool = False):
+    """The normal form of the body ``text`` spells, or of it written out, taken as a process that has normalized
+    nothing takes it: every memo emptied first. A memo keeps each normal form under itself, so a form normalized again
+    in the process that made it is answered by the memo, and a check that it is final passes with nothing normalized.
+    Every check that a form is final reads it again through here."""
+    from emmy.emmy_ir import clear_memos
+
+    from emmy.compiler.ir.stmt import normalize_body, parse_body, written_out
+
+    clear_memos()
+    body = parse_body(text)
+    return normalize_body(written_out(body) if written else body)
+
+
+def one_form(text: str) -> bool:
+    """Whether ``text`` spells a normal form that is final, and the kernel has no other: read and formed it is
+    itself, and so it is written out and formed again."""
+    from emmy.compiler.ir.stmt import written_out
+
+    body = afresh(text)
+    whole = written_out(body)
+    again = afresh(text, written=True)
+    return str(body) == str(again) == text and str(written_out(again)) == str(whole)
+
+
 def golden_lane(path: Path) -> tuple:
     """The marks of a node that reads the repository golden at ``path``. The default suite holds the RTX 5090's
     goldens alone; every other card's runs nightly under ``-m goldens``, because all of them together outlast the
@@ -448,6 +473,88 @@ def compile_with_kernels(graph, *, ctx=None, passes=None, decide=None, **run):
 
         compiled, _ = Run(pipeline=pipeline, ctx=ctx or Context.probe()).resolve(graph, decide)
     return compiled, recorder.kernels(compiled)
+
+
+def _rootmost(tile):
+    """``tile``'s root-most subroutine seam: the fewest calls away from the kernel's stores, the first in the walk's
+    order among those. A recurrence's seed is as far as its recurrence: no call names it, and the recurrence starts
+    from it."""
+    from emmy.compiler.ir.stmt import Call, Subroutine
+    from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, outlined
+
+    depth: dict = {}
+    frontier, level = [outlined(tile)], 1
+    while frontier:
+        called = [call.target for stmts in frontier for call in stmts.iter_of_type(Call)]
+        seeds = (target.seed for target in called if isinstance(target.seed, Subroutine))
+        found = [target for target in (*called, *seeds) if target not in depth]
+        depth.update((target, level) for target in found)
+        frontier, level = [target.body for target in dict.fromkeys(found)], level + 1
+    return min((seam for seam in cuttable_seams(tile) if seam.target is not None), key=lambda seam: depth[seam.target], default=None)
+
+
+def rootmost_cuts(graph, ctx=None) -> dict[str, str]:
+    """The ``PLACE`` pins that cut each kernel of ``graph`` at its root-most subroutine seam (:func:`_rootmost`):
+    lifted first where ``graph`` holds no tile yet. The pieces the cuts leave take their own forks."""
+    from emmy.compiler.ir.tile import TileOp
+    from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
+
+    if not any(isinstance(node.op, TileOp) for node in graph.nodes.values()):
+        graph = Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(graph.copy(), ctx=ctx, db=None)
+    tiles = [node.op.with_io(graph, node) for node in graph.nodes.values() if isinstance(node.op, TileOp) and node.op.op is not None]
+    return {seam.spelling: "cut" for seam in map(_rootmost, tiles) if seam is not None}
+
+
+def rootmost_everywhere(decide):
+    """``decide``, but at each placement fork the cut of the kernel at its root-most seam (:func:`_rootmost`), its
+    pieces included, until no kernel has a seam to cut: each kernel is cut a value at a time from its stores in."""
+    from emmy.compiler.pipeline.passes.tile._subroutine import arm
+    from emmy.compiler.pipeline.pipeline import _structural_domain
+
+    def at(fork):
+        if _structural_domain(fork.options) == ("PLACE",) and (seam := _rootmost(fork.match.root.op)) is not None:
+            return arm(fork.match.root, {seam.spelling: "cut"})
+        return decide(fork)
+
+    return at
+
+
+def state_key(family: str, graph, ctx=None) -> str:
+    """``family``'s key at the storage of the one state the one kernel ``graph`` lifts to keeps: the state's content
+    (``TileOp.state_routes``), lifted first where ``graph`` holds no tile yet."""
+    from emmy.compiler.ir.tile import TileOp
+    from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
+
+    if not any(isinstance(node.op, TileOp) for node in graph.nodes.values()):
+        graph = Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(graph.copy(), ctx=ctx, db=None)
+    ((route,),) = (node.op.state_routes for node in graph.nodes.values() if isinstance(node.op, TileOp) and node.op.state_routes)
+    return f"{family}@{route}"
+
+
+def state_pins(graph, values: Mapping[str, str], ctx=None, pins: Mapping[str, object] | None = None) -> dict[str, str]:
+    """Each ``family: value`` of ``values`` at the storage of every state the kernels of ``graph`` keep, uncut and as
+    every kernel the cut pass forms under ``pins`` and these keys: a state's key is its content's
+    (``TileOp.state_routes``), so a pin names the state of one computation, never a position. The keys are taken
+    again until the kernels they leave name no other state, since a value pinned on a state can change the cut that
+    forms the others."""
+    from emmy.compiler.ir.tile import TileOp
+    from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
+    from emmy.compiler.pipeline.search.inventory import KernelInventory
+    from emmy.compiler.pipeline.search.pins import pinned_knobs
+
+    keys: dict[str, str] = {}
+    while True:
+        formed: list = []
+        watcher = KernelInventory(on_routing=lambda parent, _arm, pieces, _ids, formed=formed: formed.extend((parent, *pieces)))
+        with pinned_knobs({**(pins or {}), **keys}):
+            lifted = Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(graph.copy(), ctx=ctx, db=None)
+            cut = Pipeline.build(["tile/cut"]).with_strategies(watcher).run(lifted.copy(), ctx=ctx, db=None)
+        formed += [node.op for each in (lifted, cut) for node in each.nodes.values()]
+        routes = {route for op in formed if isinstance(op, TileOp) for route in op.state_routes}
+        found = {**keys, **{f"{family}@{route}": value for family, value in values.items() for route in sorted(routes)}}
+        if found == keys:
+            return keys
+        keys = found
 
 
 def launched(lifted):

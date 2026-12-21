@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::{distinct_names, with_bodies};
-use crate::body::{Body, free_names};
+use crate::body::{Body, free_names, ordered_sibling_defs};
 use crate::expr::Expression;
 use crate::numbering::{Key, expression_key};
 use crate::order::ordering_constraints;
@@ -196,7 +196,7 @@ pub(super) fn every_reduction_apart(body: &Body, of: &dyn Fn(&Loop) -> bool) -> 
 
 /// The statements of each reduction a loop over `body` folds, the ones that read one another while they run as one, and
 /// what the body stores as one with the reductions it reads and the ones that store or load it back, the last; none where they
-/// are one or a state is no reduction of its own.
+/// are one or a loop or a test inside the body folds a state.
 fn reductions(body: &Body) -> Result<Vec<Body>> {
     let states = body.escaping_states();
     let folds = |stmt: &Statement| {
@@ -204,19 +204,38 @@ fn reductions(body: &Body) -> Result<Vec<Body>> {
             .into_iter()
             .filter(|name| states.contains(name))
     };
-    let order: Vec<Name> = body.stmts().iter().flat_map(|stmt| folds(stmt)).collect();
-    // A state two statements fold is no reduction of its own.
-    if order.len() != states.len() {
+    // What a statement folds counts at any depth: a loop or a test that updates a state inside it folds it too, and the
+    // loop that holds it stays whole. Where every update is a statement of this body, the updates of one state are
+    // one reduction.
+    let nested = body.stmts().iter().any(|stmt| {
+        let deep = ordered_sibling_defs(stmt).into_iter();
+        deep.filter(|name| states.contains(name)).count() != folds(stmt).count()
+    });
+    if nested {
         return Ok(Vec::new());
+    }
+    let mut order: Vec<Name> = Vec::new();
+    for state in body.stmts().iter().flat_map(|stmt| folds(stmt)) {
+        if !order.contains(&state) {
+            order.push(state);
+        }
     }
     let mut parts: Vec<(HashSet<Name>, BTreeSet<usize>)> = Vec::new();
     for state in order {
-        let (cone, _) = body.backward_cone(&[state]);
+        // Every update of a total is its, with what each update reads: a total updated twice is one reduction.
+        let own: BTreeSet<usize> = (0..body.len())
+            .filter(|index| folds(&body.stmts()[*index]).any(|folded| folded == state))
+            .collect();
+        let read: Vec<Name> = (own.iter())
+            .flat_map(|index| free_names(&body.stmts()[*index]))
+            .collect();
+        let (cone, _) = body.backward_cone(&read);
         let mut held: (HashSet<Name>, BTreeSet<usize>) = (
             cone.iter()
                 .flat_map(|member| folds(member.stmt()))
+                .chain([state])
                 .collect(),
-            cone.iter().map(|member| member.index).collect(),
+            cone.iter().map(|member| member.index).chain(own).collect(),
         );
         let (joined, apart): (Vec<_>, Vec<_>) = parts
             .into_iter()

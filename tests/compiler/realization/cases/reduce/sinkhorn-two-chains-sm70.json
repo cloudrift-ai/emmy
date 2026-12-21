@@ -1,5 +1,5 @@
 {"compute_cap": [7, 0],
- "note": "Six Sinkhorn half-rounds that share one epsilon, in the order row, column, column, row, row, column, the reciprocal and the multiply spelled apart. The two column steps are one step taken twice and so are the two row steps: two recurrences of two steps, the second starting from the last state of the first. The normal form rolls the first in the fused kernel. The lift cuts it out, the kernel it leaves is formed again, and the second chain starts from a buffer there and rolls: the case fails at `realized` if the lift stops cutting after the first, with a recurrence whose steps are not the kernel's outermost loop. Until the roll was a step of the normal form the half-rounds stayed unrolled, and this file held a cut of that one kernel, where a value derived from a workspace load must not share a name with the one still computed in place (found on the DeepSeek V4 post-attention Sinkhorn kernel on a V100). That kernel is no longer formed.",
+ "note": "Six Sinkhorn half-rounds that share one epsilon, in the order row, column, column, row, row, column, the reciprocal and the multiply spelled apart. The two column steps are one step taken twice and so are the two row steps: two recurrences of two steps, the second starting from the last state of the first. The normal form rolls both in the fused kernel. Since the lift stopped cutting a recurrence out (a kernel runs its steps itself, and launching it once a step is a schedule choice), the case records the cut of that kernel at the seam of the first chain, `PLACE@s_e769815e9d2c=cut`, and the cut of each half at its recurrences: the seed, each chain's steps, and the last half-round run as kernels of their own, each row on its own kernel. Until the roll was a step of the normal form the half-rounds stayed unrolled, and this file held a cut of that one kernel, where a value derived from a workspace load must not share a name with the one still computed in place (found on the DeepSeek V4 post-attention Sinkhorn kernel on a V100). That kernel is no longer formed.",
  "programs": [
   {"inputs":["x"],"outputs":["mul_5"],"nodes":[
    {"id":"add_1_c1","op":"constant","attrs":{"name":"add_1_c1","value":1e-06},"outputs":[["add_1_c1","f32",[1]]]},
@@ -139,19 +139,152 @@
     "      v0 = call s_6e6326624768[mul_5__s_a8c2d6a30847__seed](a0, a2, a1)",
     "      mul_5__s_a8c2d6a30847[a1, a2] = v0"
    ]},"inputs":["mul_5__s_a8c2d6a30847__seed"],"outputs":[["mul_5__s_a8c2d6a30847","f32",[4,4]]]}
+  ]},"formed":true},
+  {"loop_ir":{"inputs":["x"],"outputs":["mul_5__place_e3c5390604_0"],"nodes":[
+   {"id":"x","op":"input","outputs":[["x","f32",[1,1,4,4]]]},
+   {"id":"mul_5__place_e3c5390604_0","op":"loop","attrs":{"body":[
+    "sub s_2d48c8ac87f2(p0 in 0..4) -> v1:",
+    "  for a0 in 0..4:",
+    "    f32 in0 = load x[0, 0, p0, a0]",
+    "    acc0 <- add(acc0, in0) over a0",
+    "  v0 = acc0 + 9.999999974752427e-07",
+    "  v1 = reciprocal(v0)",
+    "sub s_199518c67d61(p0 in 0..4, p1 in 0..4) -> v1:",
+    "  v0 = call s_2d48c8ac87f2[x](p1)",
+    "  f32 in0 = load x[0, 0, p1, p0]",
+    "  v1 = in0 * v0",
+    "sub s_46071b92d547(p0 in 0..2, p1 in 0..4, p2 in 0..4) -> v4 seed s_199518c67d61[x]:",
+    "  for a0 in 0..4:",
+    "    v0 = recur(p0 - 1, p1, a0)",
+    "    acc0 <- add(acc0, v0) over a0",
+    "  v1 = acc0 + 9.999999974752427e-07",
+    "  v2 = reciprocal(v1)",
+    "  v3 = recur(p0 - 1, p1, p2)",
+    "  v4 = v2 * v3",
+    "for a0 in 0..4:",
+    "  for a1 in 0..4:",
+    "    v0 = call s_46071b92d547[x](1, a1, a0)",
+    "    mul_5__place_e3c5390604_0[a0, a1] = v0"
+   ]},"inputs":["x"],"outputs":[["mul_5__place_e3c5390604_0","f32",[4,4]]]}
+  ]},"formed":true},
+  {"loop_ir":{"inputs":["mul_5__place_e3c5390604_0"],"outputs":["mul_5"],"nodes":[
+   {"id":"mul_5__place_e3c5390604_0","op":"input","outputs":[["mul_5__place_e3c5390604_0","f32",[4,4]]]},
+   {"id":"mul_5","op":"loop","attrs":{"body":[
+    "sub s_986d1b532670(p0 in 0..4, p1 in 0..4) -> in0:",
+    "  f32 in0 = load mul_5__place_e3c5390604_0[p0, p1]",
+    "sub s_c2ed95647ff6(p0 in 0..2, p1 in 0..4, p2 in 0..4) -> v4 seed s_986d1b532670[mul_5__place_e3c5390604_0]:",
+    "  for a0 in 0..4:",
+    "    v0 = recur(p0 - 1, p1, a0)",
+    "    acc0 <- add(acc0, v0) over a0",
+    "  v1 = acc0 + 9.999999974752427e-07",
+    "  v2 = reciprocal(v1)",
+    "  v3 = recur(p0 - 1, p1, p2)",
+    "  v4 = v2 * v3",
+    "sub s_a0766061355a(p0 in 0..4) -> v2:",
+    "  for a0 in 0..4:",
+    "    v0 = call s_c2ed95647ff6[mul_5__place_e3c5390604_0](1, a0, p0)",
+    "    acc0 <- add(acc0, v0) over a0",
+    "  v1 = acc0 + 9.999999974752427e-07",
+    "  v2 = reciprocal(v1)",
+    "for a0 in 0..4:",
+    "  for a1 in 0..4:",
+    "    v0 = call s_a0766061355a[mul_5__place_e3c5390604_0](a1)",
+    "    v1 = call s_c2ed95647ff6[mul_5__place_e3c5390604_0](1, a0, a1)",
+    "    v2 = v0 * v1",
+    "    mul_5[0, 0, a0, a1] = v2"
+   ]},"inputs":["mul_5__place_e3c5390604_0"],"outputs":[["mul_5","f32",[1,1,4,4]]]}
+  ]},"formed":true},
+  {"loop_ir":{"inputs":["mul_5__place_e3c5390604_0__place_de30b3bc73_0"],"outputs":["mul_5__place_e3c5390604_0__place_ec89a94f8e_0"],"nodes":[
+   {"id":"mul_5__place_e3c5390604_0__place_de30b3bc73_0","op":"input","outputs":[["mul_5__place_e3c5390604_0__place_de30b3bc73_0","f32",[4,4]]]},
+   {"id":"mul_5__place_e3c5390604_0__place_ec89a94f8e_0","op":"loop","attrs":{"body":[
+    "sub s_0a5376201c30(p0 in 0..4, p1 in 0..4) -> in0:",
+    "  f32 in0 = load mul_5__place_e3c5390604_0__place_de30b3bc73_0[p1, p0]",
+    "sub s_d1a5dee46c4d(p0 in 0..2, p1 in 0..4, p2 in 0..4) -> v4 seed s_0a5376201c30[mul_5__place_e3c5390604_0__place_de30b3bc73_0]:",
+    "  for a0 in 0..4:",
+    "    v0 = recur(p0 - 1, p1, a0)",
+    "    acc0 <- add(acc0, v0) over a0",
+    "  v1 = acc0 + 9.999999974752427e-07",
+    "  v2 = reciprocal(v1)",
+    "  v3 = recur(p0 - 1, p1, p2)",
+    "  v4 = v2 * v3",
+    "for a0 in 0..2:",
+    "  for a1 in 0..4:",
+    "    for a2 in 0..4:",
+    "      v0 = call s_d1a5dee46c4d[mul_5__place_e3c5390604_0__place_de30b3bc73_0](a0, a2, a1)",
+    "      mul_5__place_e3c5390604_0__place_ec89a94f8e_0[a1, a2] = v0"
+   ]},"inputs":["mul_5__place_e3c5390604_0__place_de30b3bc73_0"],"outputs":[["mul_5__place_e3c5390604_0__place_ec89a94f8e_0","f32",[4,4]]]}
+  ]},"formed":true},
+  {"loop_ir":{"inputs":["mul_5__place_e3c5390604_0__place_ec89a94f8e_0"],"outputs":["mul_5__place_e3c5390604_0"],"nodes":[
+   {"id":"mul_5__place_e3c5390604_0__place_ec89a94f8e_0","op":"input","outputs":[["mul_5__place_e3c5390604_0__place_ec89a94f8e_0","f32",[4,4]]]},
+   {"id":"mul_5__place_e3c5390604_0","op":"loop","attrs":{"body":[
+    "for a0 in 0..4:",
+    "  for a1 in 0..4:",
+    "    f32 in0 = load mul_5__place_e3c5390604_0__place_ec89a94f8e_0[a0, a1]",
+    "    mul_5__place_e3c5390604_0[a0, a1] = in0"
+   ]},"inputs":["mul_5__place_e3c5390604_0__place_ec89a94f8e_0"],"outputs":[["mul_5__place_e3c5390604_0","f32",[4,4]]]}
+  ]},"formed":true},
+  {"loop_ir":{"inputs":["mul_5__place_e3c5390604_0"],"outputs":["mul_5__place_3a335444d6_0"],"nodes":[
+   {"id":"mul_5__place_e3c5390604_0","op":"input","outputs":[["mul_5__place_e3c5390604_0","f32",[4,4]]]},
+   {"id":"mul_5__place_3a335444d6_0","op":"loop","attrs":{"body":[
+    "sub s_986d1b532670(p0 in 0..4, p1 in 0..4) -> in0:",
+    "  f32 in0 = load mul_5__place_e3c5390604_0[p0, p1]",
+    "sub s_c2ed95647ff6(p0 in 0..2, p1 in 0..4, p2 in 0..4) -> v4 seed s_986d1b532670[mul_5__place_e3c5390604_0]:",
+    "  for a0 in 0..4:",
+    "    v0 = recur(p0 - 1, p1, a0)",
+    "    acc0 <- add(acc0, v0) over a0",
+    "  v1 = acc0 + 9.999999974752427e-07",
+    "  v2 = reciprocal(v1)",
+    "  v3 = recur(p0 - 1, p1, p2)",
+    "  v4 = v2 * v3",
+    "for a0 in 0..2:",
+    "  for a1 in 0..4:",
+    "    for a2 in 0..4:",
+    "      v0 = call s_c2ed95647ff6[mul_5__place_e3c5390604_0](a0, a1, a2)",
+    "      mul_5__place_3a335444d6_0[a1, a2] = v0"
+   ]},"inputs":["mul_5__place_e3c5390604_0"],"outputs":[["mul_5__place_3a335444d6_0","f32",[4,4]]]}
+  ]},"formed":true},
+  {"loop_ir":{"inputs":["mul_5__place_3a335444d6_0"],"outputs":["mul_5"],"nodes":[
+   {"id":"mul_5__place_3a335444d6_0","op":"input","outputs":[["mul_5__place_3a335444d6_0","f32",[4,4]]]},
+   {"id":"mul_5","op":"loop","attrs":{"body":[
+    "sub s_cad01254390c(p0 in 0..4) -> v1:",
+    "  for a0 in 0..4:",
+    "    f32 in0 = load mul_5__place_3a335444d6_0[a0, p0]",
+    "    acc0 <- add(acc0, in0) over a0",
+    "  v0 = acc0 + 9.999999974752427e-07",
+    "  v1 = reciprocal(v0)",
+    "for a0 in 0..4:",
+    "  for a1 in 0..4:",
+    "    v0 = call s_cad01254390c[mul_5__place_3a335444d6_0](a1)",
+    "    f32 in0 = load mul_5__place_3a335444d6_0[a0, a1]",
+    "    v1 = in0 * v0",
+    "    mul_5[0, 0, a0, a1] = v1"
+   ]},"inputs":["mul_5__place_3a335444d6_0"],"outputs":[["mul_5","f32",[1,1,4,4]]]}
   ]},"formed":true}
+ ],
+ "routing": [
+  {"parent":0,"arm":{"PLACE@s_e769815e9d2c":"cut"},"children":[3,4]},
+  {"parent":3,"arm":{"PLACE@s_fea984b228d4":"cut","PLACE@s_d859167b6ca2":"cut"},"children":[1,5,6]},
+  {"parent":4,"arm":{"PLACE@s_c2ed95647ff6":"cut"},"children":[7,8]}
  ],
  "rows": [
   {"name":"k_mul_5_reduce.fdb4ee14a5fd.89ea879caf74.k_a5a60de24892",
    "kernel":1,
    "pins":{"FAST_MATH":false},
-   "knobs":{"WORK":"","REDUCE":"","RASTER":""}},
-  {"name":"k_mul_5_reduce.fdb4ee14a5fd.89ea879caf74.k_20c80af048ca",
-   "kernel":0,
+   "knobs":{"WORK":"","REDUCE":""}},
+  {"name":"k_mul_5_reduce.fdb4ee14a5fd.89ea879caf74.k_20c80af048ca.k_8ccacaf59506",
+   "kernel":6,
    "pins":{"FAST_MATH":false},
-   "knobs":{"WORK":"","REDUCE":"","RASTER":""}},
-  {"name":"k_mul_5_reduce.fdb4ee14a5fd.89ea879caf74.k_230e1bf0b8a7",
-   "kernel":2,
+   "knobs":{"TILE":""}},
+  {"name":"k_mul_5_reduce.fdb4ee14a5fd.89ea879caf74.k_20c80af048ca.k_f85df2fb3bd4",
+   "kernel":8,
    "pins":{"FAST_MATH":false},
-   "knobs":{"REDUCE@map.1/reduce":"","REDUCE@map.2/reduce":"","WORK":"","RASTER":""}}
+   "knobs":{"WORK":"","REDUCE":""}},
+  {"name":"k_mul_5_reduce.fdb4ee14a5fd.89ea879caf74.k_20c80af048ca.k_f45d605471f7",
+   "kernel":5,
+   "pins":{"FAST_MATH":false},
+   "knobs":{"STAGE@s_d1a5dee46c4d":"","WORK":"","REDUCE":""}},
+  {"name":"k_mul_5_reduce.fdb4ee14a5fd.89ea879caf74.k_20c80af048ca.k_8af3abfbb8d5",
+   "kernel":7,
+   "pins":{"FAST_MATH":false},
+   "knobs":{"STAGE@s_c2ed95647ff6":"","WORK":"","REDUCE":""}}
  ]}

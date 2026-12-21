@@ -37,5 +37,5 @@
   {"name":"k_sum_1_reduce.50e3d2cac54c",
    "kernel":1,
    "pins":{"FAST_MATH":false},
-   "knobs":{"WORK":"","REDUCE":"","RASTER":""}}
+   "knobs":{"WORK":"","REDUCE":""}}
  ]}

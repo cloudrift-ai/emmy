@@ -69,5 +69,5 @@
   {"name":"k_linear_2dcd0c.28b342e368a5.cbca61599951",
    "kernel":2,
    "pins":{"FAST_MATH":false},
-   "knobs":{"WORK":"","REDUCE":"","RASTER":""}}
+   "knobs":{"WORK":"","REDUCE":""}}
  ]}

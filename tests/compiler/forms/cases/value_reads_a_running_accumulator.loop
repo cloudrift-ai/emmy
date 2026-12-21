@@ -1,0 +1,31 @@
+# A running maximum, read at each step by the weight of a sum the same loop folds, under a loop the weights do not
+# read. The weight is repeated by that loop, but it is no value of its coordinates: it reads the maximum as far as the
+# loop has run. It is no subroutine, and the kernel folds the maximum once.
+# body
+for i in 0..4:
+  for c in 0..8:
+    for j in 0..16:
+      x = load X[i, j]
+      m = maximum(run, x)
+      d = run - m
+      run <- maximum(run, x) over j
+      e = exp(d)
+      v = load V[j, c]
+      p = v * e
+      s <- add(s, p) over j
+    out[i, c] = s
+    top[i, c] = run
+# form
+for a0 in 0..4:
+  for a1 in 0..8:
+    for a2 in 0..16:
+      in0 = load X[a0, a2]
+      v0 = maximum(acc1, in0)
+      v1 = acc1 - v0
+      v2 = exp(v1)
+      in1 = load V[a2, a1]
+      v3 = in1 * v2
+      acc0 <- add(acc0, v3) over a2
+      acc1 <- maximum(acc1, in0) over a2
+    out[a0, a1] = acc0
+    top[a0, a1] = acc1

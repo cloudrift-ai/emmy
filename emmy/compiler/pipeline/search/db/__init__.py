@@ -239,7 +239,7 @@ _OBSOLETE_TABLES = (
 #: The schema and cached identities (``PRAGMA user_version``): kernel wire, exact kernel identity and context key, and
 #: what a context's regime measures. A file holding another is re-created; bump when any changes. The DB tests pin
 #: kernel and context identities.
-VERSION = 37  # A recurrence is lifted as a loop of its term and a seed that is a number is written in place: those kernels move.
+VERSION = 46  # One form for more spellings of a reduction: two ranges of one value, a range from 0.
 
 # What one perf read selects, in ``_row_to_perf`` order: the context's columns, then the row's.
 _PERF_SEL = "c.gpu_name, c.arch, c.backend, p.kernel, p.bindings, p.schedule, p.status, p.us, p.error, p.source, c.cold_cache, c.precision"
@@ -266,6 +266,40 @@ def perf_key(bindings, knobs) -> tuple[str, str]:
     """Which measurements of a kernel in one context (the card, and the regime the pins spell: ``space.regime_pins``)
     are one ``perf`` row, of which the DB keeps one (:meth:`SearchDB.record_perf_row`): the sizes and the schedule."""
     return knobs_json(bindings), row_text(_schedule_row(dict(knobs)))
+
+
+def schedule_of(knobs) -> tuple[tuple[str, str], ...]:
+    """A row's schedule, the one answer to whether two rows of a kernel in one context are one schedule: its knobs,
+    each value as its knob reads it (``Knob.parse``: ``0x4`` is ``4``; a schedule family's value is its exact
+    spelling). A knob at its default or OFF value is left out, since a golden row spells only what its record pinned
+    while a tune's row spells every knob the kernel carries. A regime knob is left out too: a tune's row stamps the
+    regime among its knobs, and the regime is the context's, read off the pins (``space.regime_pins``)."""
+    from emmy.compiler.pipeline.knob import SCHEDULE_FAMILIES, get, is_off_value, values_equal  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.space import REGIME_KNOBS  # noqa: PLC0415
+
+    regime = {knob.name for knob in REGIME_KNOBS}
+
+    def read(family: str, value) -> str:
+        knob = get(family)
+        if family in SCHEDULE_FAMILIES or knob is None:
+            return str(value) if family in SCHEDULE_FAMILIES else str(value).strip().casefold()
+        try:
+            return repr(knob.parse(str(value).strip()))
+        except ValueError:
+            return str(value).strip().casefold()
+
+    out = []
+    for key, value in dict(knobs or {}).items():
+        family = family_of(key)
+        knob = get(family)
+        if (
+            family in regime
+            or is_off_value(family, value)
+            or (knob is not None and knob.hints and values_equal(family, knob.hints[0], value))
+        ):
+            continue
+        out.append((str(key), read(family, value)))
+    return tuple(sorted(out))
 
 
 def _wire_json(wire: dict) -> str:
@@ -778,13 +812,6 @@ class SearchDB:
                 gpu.by_name(n) is None for [n] in self._conn.execute("SELECT gpu_name FROM context WHERE backend = 'cuda'")
             ),
         }
-
-    def decisions_on(self, parent: str) -> list[dict]:
-        """Every kernel-set decision stored on the kernel of exact identity ``parent``, each its arm: what offers a
-        composed arm (every seam it names cut, or every value kept) to a later compile of that kernel, without
-        decoding any wire."""
-        rows = self._conn.execute("SELECT DISTINCT arm FROM routing WHERE parent = ? ORDER BY arm", (parent,))
-        return [json.loads(arm) for (arm,) in rows]
 
     # ------------------------------------------------------------------
     # House-keeping

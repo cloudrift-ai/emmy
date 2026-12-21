@@ -415,8 +415,10 @@ before it explain the machinery that order leans on; the ones after it are the g
 
 Ranking always happens in one place: the greedy pick asks a single `Prior`. Forks carry no score of their own, and
 nothing builds or scores a `TileOp` merely to rank it — the one featurizer (`features.Featurizer`) turns the kernel
-and the row's knob values straight into features. Several older per-variant scoring mechanisms were removed in favor
-of this single path and the design it retired.
+and the row's knob values straight into features. It reads the schedule, not the keys: a site with one legal value
+spells no key (`ir/schedule/ARCHITECTURE.md`), so the featurizer walks the kernel's sites and reads each at the row's
+value or the site's one value. Several older per-variant scoring mechanisms were removed in favor of this single path
+and the design it retired.
 
 That one path has one model: the `OfflinePrior` that ships with the repo, which `load_prior` builds from its weights
 artifact. It is the *cold* ranker — what answers on a machine that has no measurement of the kernel, a freshly rented
@@ -460,8 +462,8 @@ several-seam cut a golden recorded is the kernel set it left: at the kernel's fo
 of that set is positive, the deepest first, and each piece the set does not hold yet re-enters the walk owing what is
 left to carve, until it is itself a piece of the set and stays whole; a naturally offered arm leaving exactly that set is positive instead of the
 seams. A split fork's positive is the width the golden took; the first arm, which keeps the kernel as it is, is the
-positive where it took none. A composed route — the one decision a pinned compile consumed several seams as — steers
-no walk and is no arm: a cold compile never sees one. A kernel set no single-seam walk reaches is skipped by name.
+positive where it took none. A decision of several seams — the one a pinned compile took them as — steers no walk and
+is no arm of the ballot: a cold compile never offers one. A kernel set no single-seam walk reaches is skipped by name.
 Dataset version 6 requires re-exporting older labels; the feature vocabulary and artifact version are unchanged. A
 fork's group carries the report tier of its domain — `place`, `split` or `layout` — or `dyn` where the kernel has a
 symbolic axis, as every golden group of a symbolic kernel does. The tier comes from the root kernel's derived shape
@@ -618,11 +620,8 @@ offered arms, and computes a piece's exact identity only where a kernel's measur
 card's compile skips both.
 `greedy._route_candidates` maps measured rows and priced decisions to the pass's OWN arms (`pins.spelled_arm`).
 A schedule row prices fused / unsplit. A later layout decision prices fuse at a placement fork so replay reaches
-that layout; it does not price a later split fork. A cut route prices the composed arm cutting exactly its offered
-seams, or the first offered seam it marks. The cut pass offers composed arms beside single seams wherever a stored
-decision names them (`pins.composed_routes`, registered by `GreedyStrategy.run` under the parent's exact identity).
-A split route prices the offered plan matching the `g<n>` half of its `REDUCE` value. Cut seams absent from the
-ballot decide nothing. The fastest measured arm wins; strict evidence refuses an unmeasured fork with multiple
+that layout; it does not price a later split fork. A cut route prices the arm of its decision (`pins.spelled_arm`): the
+ballot's arm where the decision is one, else the arm `arm` builds for it. A split route prices the offered plan matching the `g<n>` half of its `REDUCE` value. A route whose seams are not all the kernel's decides nothing. The fastest measured arm wins; strict evidence refuses an unmeasured fork with multiple
 arms. A hand pin leaving one arm decides it, allowing a kernel set to be recorded before its routing row exists;
 the strict check then falls on the pieces. With no measured arm,
 the fork goes to the placement prior (`kernel_set_ranking`: the first of the arms by their `P_*` rows, the arm that
@@ -786,7 +785,7 @@ and the pick is the plain argmin over the matching measured rows.
 
 **Retries are decide-wrappers over a deterministic re-resolve** — every other choice replays identically (cheap
 non-chronological backtracking, no snapshots). A fragment kernel's refused row blocklists at that piece's own schedule
-fork, so the composed route replays while the piece re-ranks, across as many retries as the piece has rows. Only once
+fork, so the route of several seams replays while the piece re-ranks, across as many retries as the piece has rows. Only once
 no row of it binds is a structural pick retired, and only one: the cut that minted the piece (the trace's `Decision`
 records the ids a splice minted), blocklisted by its decision identity at its own fork, where the decide withdraws
 that splice and decides the fork again over the remaining arms with the same evidence — so a disqualified fused side
@@ -1071,7 +1070,9 @@ one way in.
   format and copies its golden's programs, kernels and decisions; its rows are the candidates alone, and join the
   golden's rows on the kernel's exact identity, the sizes and the regime. A candidate is never a schedule its golden
   holds: two rows are one schedule when they agree on every knob that is not at its default or OFF value and is no
-  regime knob, since a tune's row spells every knob its kernel carries and a golden row only what its record pinned.
+  regime knob, each read as its knob parses it, since a tune's row spells every knob its kernel carries and a golden
+  row only what its record pinned (`db.schedule_of`). A record's write-back asks the same question of the row it
+  replaces, beside the kernel, the sizes and the regime its pins name.
   `candidates.build` fills a file from the DB instance the card's tunes wrote (`SearchDB.measured`, the group's
   kernel on the card, in its regime and at its sizes) and keeps the rows it already holds. It is not a repository
   golden: no compile, import, fit or gate reads it. The schedule export reads it when `--candidates` names it, to
@@ -1161,9 +1162,9 @@ takes the new timings. Matching includes later decisions and ignores only declar
 compare by their effective regime, so recording fills an existing proposal while preserving its name and stored
 pin spelling. Recorded this way, a strict-evidence compile picks the same kernel set again from the file's rows alone
 (no tune DB, no prior). A routing row the unpinned cut pass does not take again is
-refused before anything is written, since the next restamp would drop it. A composed cut leaves its children open,
-so a cut pinned on one of them by its name (`PLACE@k_<hash>/<seam>`) records as a later decision on that child. The pin
-spells the child's own seams after its name, or none for its root-most seam (`PLACE@k_<hash>=cut`); the child's name
+refused before anything is written, since the next restamp would drop it. A cut of several seams leaves its children
+open, so a cut pinned on one of them by its name (`PLACE@k_<hash>/<seam>`) records as a later decision on that child.
+The pin spells the child's own seams after its name; the child's name
 is read off a dump or a first compile. The strict record needs rows for the pieces
 that cut mints — a piece's cross-CTA split fork refuses with none — so the child is benched first under the pin
 alone (`run --golden PATH --kernel CHILD --bench` with `EMMY_KNOBS=PLACE@<child>=cut` at the tune standard, which writes its
@@ -1325,7 +1326,7 @@ names an explicit file, whose GPU header is checked against the live device.
    match it. `PLACE` is consumed before CUDA emission, so the final greedy resolution's placement receipts ride the
    compiled graph as attribution and supply its realized side. Bare `PLACE=fuse` accepts an empty placement trace;
    a site-scoped pin still requires its site. A kernel pin (`PLACE@k_<hash>…`) also retains the exact source key the
-   cut pass applied, including a root-most cut without a site suffix. The `g<n>` cross-CTA stage of a `REDUCE` value is
+   cut pass applied. The `g<n>` cross-CTA stage of a `REDUCE` value is
    structural and cannot be read off a knob stamp, so the check skips it. A split replaces the kernel it splits, and
    `knob.consume_kernel_row` strips the schedule row from the pieces it mints — no piece may carry the `g<n>` it came
    from — so the receipt is the piece's sliced reduce axis, not a stamp. Only that stage is exempt: the rest of the
@@ -1575,8 +1576,8 @@ itself) is a seam whose one arm is `keep`: the kernel computes it once into a bu
 consumed by the graph splice and therefore is not stamped on either fresh kernel; exact routing replay reads it from
 the structural decision trace. A pinned cut decides the one fork its pins name; the pieces it leaves are kernels of
 their own names, re-enter placement and take their own fork, which a kernel pin naming them
-(`PLACE@k_<hash>[/<seam>]`), evidence or the prior decides. Bare `PLACE=cut` cuts the root-most seam of each kernel
-no cut minted, once, and never reaches a piece.
+(`PLACE@k_<hash>/<seam>`), evidence or the prior decides. A pin names its seam: a bare `PLACE=cut` is refused, and a
+pin that names no seam of a kernel says nothing about it.
 
 **`WORK`** (STR codec) — the kernel-global **worker inventory**, spelled exactly once per row (step 7):
 `w<M>x<N>[+p<np>]` (warps — the mma tier; `+p<np>` the dedicated producer band the retired per-row `WSPEC` key
@@ -1647,7 +1648,7 @@ retired `ring` flag compiled byte-identically with and without it), and `smem` /
 never spelled. See `lowering/kernel/ARCHITECTURE.md`.
 
 `STAGE` names where a site keeps a value it reads more than once. A staged operand is one such value; a buffer of the
-kernel's own (a state's slots, a kept value) is another, with a site at the route of each, `map.<n>/scan`, never bare
+kernel's own (a state's slots, a kept value) is another, with a site at the content of each, `s_<hex>`, never bare
 (`ir/schedule/ARCHITECTURE.md`). That site takes four values:
 
 - empty — the buffers live in global memory and the steps run inside one launch, on every kernel.

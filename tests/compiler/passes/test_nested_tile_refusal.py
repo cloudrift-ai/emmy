@@ -26,7 +26,7 @@ from emmy.compiler.pipeline import LOOP_PASSES, TILE_PASSES, Pipeline
 from emmy.compiler.pipeline.fork import iter_leaves
 from emmy.compiler.pipeline.passes.lowering.kernel._factor import factorize
 from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op
-from emmy.compiler.pipeline.passes.tile._row import schedule_terms
+from emmy.compiler.pipeline.passes.tile._row import kernel_offers
 from emmy.compiler.pipeline.search.pins import pinned_knobs
 from emmy.compiler.pipeline.search.pool import PoolSample
 from emmy.compiler.pipeline.search.ranking import enumerate_graph
@@ -166,14 +166,13 @@ def test_an_output_tiled_root_offers_no_tile_on_the_matmul_in_its_cone(gpu_name,
     (nested,) = (site for _root, site in tile.nested_tiles)
     tile_key, stage_key = (f"{family}@{tile.sites[nested].path}" for family in ("TILE", "STAGE"))
 
+    # The nested site offers its one value alone, so no row spells its keys.
     leaves = iter_leaves(classic_forks(tile, tile.knobs, ctx))
-    assert not any(leaf.knobs[tile_key] or leaf.knobs[stage_key] for leaf in leaves)
+    assert not any(tile_key in leaf.knobs or stage_key in leaf.knobs for leaf in leaves)
     assert any(_tiled(leaf.knobs) for leaf in iter_leaves(classic_forks(tile, tile.knobs, ctx))), "the root still tiles"
 
-    clear_pin_refusals()
-    with pinned_knobs({tile_key: "mma_m16n8k16_f16_f32/f1x2"}):
-        assert not list(iter_leaves(classic_forks(tile, tile.knobs, ctx)))
-    assert "does not fold it" in (pin_refusal(tile_key, "mma_m16n8k16_f16_f32/f1x2") or "")
+    with pinned_knobs({tile_key: "mma_m16n8k16_f16_f32/f1x2"}), pytest.raises(ValueError, match="does not fold it"):
+        list(iter_leaves(classic_forks(tile, tile.knobs, ctx)))
 
 
 @pytest.mark.parametrize(("gpu_name", "cap"), _CARDS)
@@ -193,10 +192,8 @@ def test_a_norm_statistic_offers_no_tile_on_the_product_it_recomputes(gpu_name, 
     assert any(choice.tile.is_tiled for choice in problem.node_site(root).nodes), "the root still tiles"
 
     key = f"TILE@{tile.sites[nested].path}"
-    clear_pin_refusals()
-    with pinned_knobs({key: "f4x8", "WORK": "t16x8"}):
-        assert not list(iter_leaves(classic_forks(tile, tile.knobs, ctx)))
-    assert "does not fold it" in (pin_refusal(key, "f4x8") or "")
+    with pinned_knobs({key: "f4x8", "WORK": "t16x8"}), pytest.raises(ValueError, match="does not fold it"):
+        list(iter_leaves(classic_forks(tile, tile.knobs, ctx)))
 
 
 @pytest.mark.parametrize("value", ["mma_m16n8k16_f16_f32/f1x2/k2", "mma_m16n8k16_f16_f16/f1x2"])
@@ -239,10 +236,10 @@ def test_the_codec_respells_a_value_the_builder_does_not_read(graph, pins, spell
     (tile,) = (node.op for node in cut.nodes.values() if isinstance(node.op, TileOp))
     with pinned_knobs(pins):
         leaf = next(iter_leaves(classic_forks(tile, tile.knobs, ctx))).knobs
-    ((term, _, _),) = schedule_terms(tile, ctx, tile.name)  # a kernel with no state is offered on itself alone
-    codec = ClassicScheduleCodec(ClassicScheduleContext(term.scheduled(), ctx))
+    ((term, _, offers),) = kernel_offers(tile, ctx)  # a kernel with no state is offered on itself alone
+    codec = ClassicScheduleCodec(ClassicScheduleContext(term, ctx), offers)
     row = {key: leaf[key] for key in codec.keys()}
-    assert {key: row[key] for key in spelled} != spelled
+    assert {key: row.get(key) for key in spelled} != spelled
     assert codec.canonical({**row, **spelled}) == row
 
 
@@ -285,7 +282,7 @@ def test_a_chunk_score_keeps_its_tile_and_takes_no_transport(cap, pins, graph) -
     with pinned_knobs(pins):
         rows = enumerate_graph(graph(), ctx).rows
     assert rows
-    assert {row["STAGE@map.1/twist.1/inner"] for row in rows} == {""}
+    assert not any("STAGE@map.1/twist.1/inner" in row for row in rows), "the score's site offers no transport, so it spells no key"
 
 
 def test_binder_refuses_a_transport_below_the_root(monkeypatch) -> None:

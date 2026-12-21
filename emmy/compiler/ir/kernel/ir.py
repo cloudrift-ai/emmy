@@ -181,7 +181,7 @@ def decode_tile(tile: Tile) -> Grid:
     ``G`` block-tiles of the grouped axis share an operand slab in L2). Every decode is simplified under the launch's
     ranges, so a block axis reads ``block_idx.x`` alone and a thread axis ``thread_idx.x`` alone, and one whose
     arithmetic can pass 2^31 - 1 is computed in 64 bits. A ``Cond`` masks the ids past the cell count where the launch
-    does not cover it exactly (never on a spread single cell, whose every thread runs the body). A thread coordinate
+    does not cover it exactly. A thread coordinate
     the body reads (``THREAD_COORDS``) is bound ahead of it, a value like any other."""
     cells = tile_cells(tile)
     count = tile_n_dim(tile).expression
@@ -196,7 +196,7 @@ def decode_tile(tile: Tile) -> Grid:
             decode[i] = value
     body = tile.body
     guard = BinaryExpression("<", gid, count).simplify(launch)
-    if not tile.spread and not (isinstance(guard, Literal) and guard.value):
+    if not (isinstance(guard, Literal) and guard.value):
         body = Body((Cond(cond=_settled(guard, launch), body=body),))
     read = free_names(tile)
     coords = tuple(Let(name, value, dtype=I32) for name, value in THREAD_COORDS.items() if name in read)

@@ -1,4 +1,4 @@
-"""A state kept in register fragments (``STAGE=d1/reg``) by the kernel launched once a step: the steps as one loop
+"""A state kept in register fragments (``STAGE@<state>=d1/reg``) by the kernel launched once a step: the steps as one loop
 inside the CTA."""
 
 from dataclasses import replace
@@ -22,7 +22,7 @@ from emmy.compiler.pipeline import CUDA_PASSES, Pipeline
 from emmy.compiler.pipeline.passes.lowering.kernel._registers import Unresident, resident_walk
 from emmy.compiler.pipeline.passes.tile._row import _resident_tiles, launched, one_step
 from emmy.compiler.pipeline.search.pins import pinned_knobs
-from tests.compiler.helpers import compile_with_kernels, recurrent, requires_cuda, statements
+from tests.compiler.helpers import compile_with_kernels, recurrent, requires_cuda, state_pins, statements
 
 _HEADS, _STEPS = 2, 3
 
@@ -95,10 +95,10 @@ for a0 in 0..{_STEPS}:
     return graph
 
 
-def _row(n: int, atom: str = "mma_m16n8k16_f16_f32") -> dict:
+def _row(n: int, atom: str = "mma_m16n8k16_f16_f32", **layout) -> dict:
     """A register row of the kernel whole: no cut, and no split across the sequence, whose pieces hold no state."""
-    pins = {"PLACE": "fuse", "REDUCE@map.1/scan": "", "WORK": "w2x1", "STAGE": "d1/reg", "TILE": f"{atom}/f1x{n // 8}/k4"}
-    return {"FAST_MATH": True, **pins}
+    pins = {"FAST_MATH": True, "PLACE": "fuse", "WORK": "w2x1", "TILE": f"{atom}/f1x{n // 8}/k4"}
+    return {**pins, **state_pins(_graph(n, **layout), {"REDUCE": "", "STAGE": "d1/reg"}, pins=pins)}
 
 
 def _feed(n: int, seed: int = 0) -> dict:
@@ -242,7 +242,7 @@ def test_a_seed_tensor_keeps_its_own_layout_whatever_order_the_cells_of_the_stat
     for the state's matrix. A seed tensor that keeps the value ahead of the key seeds the same state as one laid out
     as the state is."""
     atom = "mma_m16n8k16_f16_f32"
-    with pinned_knobs(_row(32, atom)):
+    with pinned_knobs(_row(32, atom, seed_turned=True)):
         compiled = Pipeline.build(CUDA_PASSES).run(_graph(32, seed_turned=True), ctx=Context.probe())
     feed = _feed(32)
     got = np.asarray(CudaBackend().run(compiled, input_data=dict(feed))[0].outputs["out"], dtype=np.float64)
@@ -252,7 +252,7 @@ def test_a_seed_tensor_keeps_its_own_layout_whatever_order_the_cells_of_the_stat
 @requires_cuda
 def test_a_state_stored_with_its_row_ahead_of_its_column_runs_in_registers_too():
     atom = "mma_m16n8k16_f16_f32"
-    with pinned_knobs(_row(32, atom)):
+    with pinned_knobs(_row(32, atom, row_first=True)):
         compiled = Pipeline.build(CUDA_PASSES).run(_graph(32, row_first=True), ctx=Context.probe())
     feed = _feed(32)
     got = np.asarray(CudaBackend().run(compiled, input_data=dict(feed))[0].outputs["out"], dtype=np.float64)

@@ -21,7 +21,7 @@ from emmy.compiler.ir.kernel.ir import FragmentLoad, Smem, WarpShuffle
 from emmy.compiler.ir.schedule.packing import match_packed_kblock_b
 from emmy.compiler.ir.schedule.views import cone_seam
 from emmy.compiler.ir.stmt import Assign, Body, Let, Load, Loop, Write, parse_body
-from tests.compiler.helpers import compile_with_kernels, requires_cuda, requires_sm, statements
+from tests.compiler.helpers import compile_with_kernels, requires_cuda, requires_sm, rootmost_cuts, statements
 
 pytest.importorskip("torch")
 
@@ -42,11 +42,11 @@ def _linear(tmp_path, *, m=16, k=256, n=256, dtype="bfloat16"):
     return graph, bundle, ckpt
 
 
-def _pins(place: str, stage: str, *, atom: str = K16_BF16, chunk: str = "k8", reduce: str = "") -> dict:
+def _pins(place: str, stage: str, *, graph=None, atom: str = K16_BF16, chunk: str = "k8", reduce: str = "") -> dict:
     # The reduction is pinned, unsplit by default: a split is the kernel-set pick's call, which a prior refit moves.
-    # The bare cut cuts the root-most seam once, the one at the frontier.
+    # The cut cuts ``graph``'s kernel at its root-most seam, the one at the frontier.
     return {
-        "PLACE": place,
+        **({"PLACE": "fuse"} if place == "fuse" else rootmost_cuts(graph)),
         "REDUCE": reduce,
         "WORK": "w1x4",
         "TILE": f"{atom}/f1x1/{chunk}",
@@ -119,7 +119,7 @@ def test_the_cut_linear_lowers_to_the_fp8_byte_slab(tmp_path):
     """Under a copy stage the weight stages as raw e4m3 bytes in padded rows beside an f32 scale
     slab, and one drain reads both; no 16-bit weight tile and no packed-pair table appear."""
     graph, _, _ = _linear(tmp_path)
-    kernels = _lower(graph, _pins("cut", "d2/smem-async"))
+    kernels = _lower(graph, _pins("cut", "d2/smem-async", graph=graph))
     b_loads = [load for load in statements(kernels, FragmentLoad) if load.role == "b"]
     assert b_loads and all(
         load.staged and load.b_trans and (load.src_dtype, load.dtype) == (F8E4M3, BF16) and load.scale_buffer == "_bs_smem"
@@ -135,7 +135,7 @@ def test_a_split_slice_one_block_long_lowers_to_the_fp8_byte_slab(tmp_path):
     """Each slice of a split of K into the scale blocks reads one scale per row: the same byte slab and scale slab
     as the unsplit matmul's, whose chunk is one block long too. A slice is one chunk, so its ring is one slot."""
     graph, _, _ = _linear(tmp_path)
-    kernels = _lower(graph, _pins("cut", "d1/smem-async", reduce="g2k"))
+    kernels = _lower(graph, _pins("cut", "d1/smem-async", graph=graph, reduce="g2k"))
     b_loads = [load for load in statements(kernels, FragmentLoad) if load.role == "b"]
     assert b_loads and all((load.src_dtype, load.scale_buffer) == (F8E4M3, "_bs_smem") for load in b_loads)
     assert {smem.name: math.prod(smem.extents) for smem in statements(kernels, Smem)}["_bs_smem"] == 32
@@ -240,9 +240,10 @@ def test_the_byte_slab_matches_the_compute_fill_bit_for_bit(tmp_path, dtype, ato
     the matmul agrees to the bit on either copy transport and either fragment dtype, whole or split
     into slices of one scale block or half of one."""
     graph, bundle, ckpt = _linear(tmp_path, k=512, n=512, dtype=dtype)
-    pins = dict(atom=atom, reduce=reduce, chunk="k4" if reduce == "g8k" else "k8")
-    staged = _run(graph.copy(), bundle, ckpt, _pins("cut", stage, **pins))
-    filled = _run(graph.copy(), bundle, ckpt, _pins("cut", "d1/smem", **pins))
+    # Each slice streams two chunks, so a two-slot ring is one: a stream of one chunk holds one slot whatever the pin.
+    pins = dict(atom=atom, reduce=reduce, chunk={"": "k8", "g4k": "k4", "g8k": "k2"}[reduce])
+    staged = _run(graph.copy(), bundle, ckpt, _pins("cut", stage, graph=graph, **pins))
+    filled = _run(graph.copy(), bundle, ckpt, _pins("cut", "d1/smem", graph=graph, **pins))
     assert np.array_equal(staged, filled)
 
 
@@ -254,7 +255,7 @@ def test_the_fused_quantize_matches_the_cut_one_bit_for_bit(tmp_path):
     value, so fusing it into the matmul's fill changes nothing the tensor cores see."""
     graph, bundle, ckpt = _linear(tmp_path, k=512, n=512)
     fused = _run(graph.copy(), bundle, ckpt, _pins("fuse", "d2/smem-async"))
-    cut = _run(graph.copy(), bundle, ckpt, _pins("cut", "d2/smem-async"))
+    cut = _run(graph.copy(), bundle, ckpt, _pins("cut", "d2/smem-async", graph=graph))
     assert np.array_equal(fused, cut)
 
 

@@ -127,5 +127,5 @@
   {"name":"k_stack_reduce",
    "kernel":0,
    "pins":{"FAST_MATH":true},
-   "knobs":{"WORK":"","RASTER":"","REDUCE@map.1/map.1/inner":"","REDUCE@map.3/inner":"","REDUCE@map.3/inner.2/map.1/inner":"","STAGE@map.1/scan":""}}
+   "knobs":{"WORK":"","RASTER":"","STAGE@s_f74de15dd9c6":""}}
  ]}

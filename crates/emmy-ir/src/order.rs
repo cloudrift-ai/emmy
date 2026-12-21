@@ -1,6 +1,7 @@
 //! Dependency order for statement bodies: the constraints every sibling order must respect (a definition ahead of
-//! its reads, a buffer's write ahead of the reads and writes that follow it, an accumulator's updates in sequence,
-//! a barrier pinned relative to every sibling), and the stable dependency sort that runs ahead of normalization.
+//! its reads, a buffer's write ahead of the reads and writes that follow it, an accumulator's updates in sequence
+//! where they do not commute, a barrier pinned relative to every sibling), and the stable dependency sort that runs
+//! ahead of normalization.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -8,7 +9,10 @@ use std::sync::Arc;
 use crate::Name;
 use crate::Result;
 use crate::body::{Body, free_ssa, loop_parts, ordered_sibling_defs};
+use crate::dtype::DType;
+use crate::elementwise::ElementwiseOp;
 use crate::statement::Statement;
+use crate::types::type_under;
 
 /// The buffers a statement reads and writes and the accumulators it updates, over its whole subtree.
 fn resources(stmt: &Statement) -> (HashSet<Name>, HashSet<Name>, HashSet<Name>) {
@@ -34,50 +38,61 @@ fn resources(stmt: &Statement) -> (HashSet<Name>, HashSet<Name>, HashSet<Name>) 
     (reads, writes, state)
 }
 
-/// A no-dataflow, non-pure leaf: an ordered execution protocol (a barrier, an async commit), pinned relative to
-/// every sibling.
-pub fn is_protocol(stmt: &Statement) -> bool {
-    !stmt.is_pure()
-        && stmt.nested().is_empty()
-        && stmt.defines().is_empty()
-        && stmt.deps().is_empty()
+/// The combine of `stmt`'s updates of the accumulator `name`, where they are all it does with it: every `Accum` of
+/// `name` it holds combines by one operation that is commutative and associative, its term is of the accumulator's
+/// type under `types` (so no conversion rounds it on the way in), and nothing in it reads `name` or updates it in place.
+/// Two such updates by one combine give one value in either order, up to the reassociation of a sum.
+fn commuting_update(
+    stmt: &Statement,
+    name: Name,
+    types: &HashMap<Name, DType>,
+) -> Option<ElementwiseOp> {
+    let mut combine = None;
+    let mut alone = true;
+    let mut visit = |member: &Statement| {
+        alone &= !member.deps().contains(&name) && !member.updates().contains(&name);
+        if let Statement::Accum(a) = member
+            && a.name == name
+        {
+            alone &= *combine.get_or_insert_with(|| a.op.clone()) == a.op
+                && type_under(&a.value, types) == types.get(&name).copied();
+        }
+    };
+    visit(stmt);
+    for body in stmt.nested() {
+        body.walk(&mut |here| visit(here.stmt()));
+    }
+    combine.filter(|op| alone && op.commutative() && op.associative())
 }
 
-/// Dependency and, when requested, effect predecessors for one lexical scope. A name bound more than once in the
-/// scope reads lexically: its bindings keep their source order, a read binds the definition before it, or the first one
-/// when none precedes it (a scope is order-free), and precedes every later binding of the name. An accumulator is read
-/// where it stands: ahead of its update the step before, behind it the updated value.
-pub fn ordering_constraints(body: &Body, effects: bool) -> Vec<HashSet<usize>> {
-    ordering_constraints_within(body, effects, &HashSet::new())
-}
-
-/// [`ordering_constraints`] of a scope inside one that binds `outer`: a read of an outer name ahead of every binding
-/// of it in the scope reads the outer one, and stays ahead of those bindings (a lambda's body rebinding a parameter).
-pub fn ordering_constraints_within(
+/// What each statement of `body` defines and reads, the statements that define each name, and how those sites define
+/// it: every site an accumulator's update, or bindings (a producer among them: the loop that folds the name).
+#[allow(clippy::type_complexity)]
+fn scope_sites(
     body: &Body,
-    effects: bool,
-    outer: &HashSet<Name>,
-) -> Vec<HashSet<usize>> {
+) -> (
+    Vec<(Vec<Name>, HashSet<Name>)>,
+    HashMap<Name, Vec<usize>>,
+    HashMap<Name, Site>,
+) {
     let stmts = body.stmts();
     let defs_uses: Vec<(Vec<Name>, HashSet<Name>)> = stmts
         .iter()
         .map(|stmt| (ordered_sibling_defs(stmt), free_ssa(stmt)))
         .collect();
-    let mut definitions: HashMap<&Name, Vec<usize>> = HashMap::new();
+    let mut definitions: HashMap<Name, Vec<usize>> = HashMap::new();
     for (index, (defines, _)) in defs_uses.iter().enumerate() {
         for name in defines {
-            definitions.entry(name).or_default().push(index);
+            definitions.entry(*name).or_default().push(index);
         }
     }
-    // How each name's sites define it: every site an accumulator's update, or bindings (a producer among them: the
-    // loop that folds the name).
     let site_kinds: Vec<HashMap<Name, Site>> = stmts.iter().map(|stmt| site_kinds(stmt)).collect();
-    let kinds: HashMap<&Name, Site> = definitions
+    let kinds = definitions
         .iter()
         .map(|(name, sites)| {
             let kind_at = |site: &usize| {
                 site_kinds[*site]
-                    .get(*name)
+                    .get(name)
                     .copied()
                     .unwrap_or(Site::Binding)
             };
@@ -90,7 +105,117 @@ pub fn ordering_constraints_within(
             (*name, kind)
         })
         .collect();
+    (defs_uses, definitions, kinds)
+}
+
+/// The runs of each accumulator's updates in `body` that commute under the kernel's value types `types`: sites one
+/// after another that update it by one commutative and associative combine and do nothing else with it
+/// ([`commuting_update`]), with no read of it between them. Each run by its sites, in source order.
+fn runs(
+    body: &Body,
+    defs_uses: &[(Vec<Name>, HashSet<Name>)],
+    definitions: &HashMap<Name, Vec<usize>>,
+    kinds: &HashMap<Name, Site>,
+    types: &HashMap<Name, DType>,
+) -> Vec<(Name, Vec<usize>)> {
+    let stmts = body.stmts();
+    let mut out: Vec<(Name, Vec<usize>)> = Vec::new();
+    for (name, sites) in definitions {
+        if kinds.get(name) != Some(&Site::Accumulator) {
+            continue;
+        }
+        let mut touches: Vec<usize> = (0..stmts.len())
+            .filter(|index| defs_uses[*index].1.contains(name))
+            .chain(sites.iter().copied())
+            .collect();
+        touches.sort_unstable();
+        touches.dedup();
+        let mut open: Option<ElementwiseOp> = None;
+        for touch in touches {
+            let combine = Some(touch)
+                .filter(|touch| sites.contains(touch))
+                .and_then(|touch| commuting_update(&stmts[touch], *name, types));
+            match (open.take(), combine) {
+                (Some(open_op), Some(combine)) if open_op == combine => {
+                    out.last_mut().expect("an open run").1.push(touch);
+                    open = Some(open_op);
+                }
+                (_, Some(combine)) => {
+                    out.push((*name, vec![touch]));
+                    open = Some(combine);
+                }
+                (_, None) => {}
+            }
+        }
+    }
+    out
+}
+
+/// The runs of two or more commuting updates of one accumulator in `body` (see [`ordering_constraints_within`]):
+/// to the numbering they are a set, each update read on the value ahead of the run.
+pub(crate) fn commuting_runs(body: &Body, types: &HashMap<Name, DType>) -> Vec<(Name, Vec<usize>)> {
+    let (defs_uses, definitions, kinds) = scope_sites(body);
+    let mut runs = runs(body, &defs_uses, &definitions, &kinds, types);
+    runs.retain(|(_, run)| run.len() > 1);
+    runs
+}
+
+/// A no-dataflow, non-pure leaf: an ordered execution protocol (a barrier, an async commit), pinned relative to
+/// every sibling.
+pub fn is_protocol(stmt: &Statement) -> bool {
+    !stmt.is_pure()
+        && stmt.nested().is_empty()
+        && stmt.defines().is_empty()
+        && stmt.deps().is_empty()
+}
+
+/// Dependency and, when requested, effect predecessors for one lexical scope. A name bound more than once in the
+/// scope reads lexically: its bindings keep their source order, a read binds the definition before it, or the first one
+/// when none precedes it (a scope is order-free), and precedes every later binding of the name. An accumulator is read
+/// where it stands: ahead of its update the step before, behind it the updated value. An accumulator's updates keep
+/// their order.
+pub fn ordering_constraints(body: &Body, effects: bool) -> Vec<HashSet<usize>> {
+    ordering_constraints_within(body, effects, &HashSet::new(), None)
+}
+
+/// [`ordering_constraints`] of a scope inside one that binds `outer`: a read of an outer name ahead of every binding
+/// of it in the scope reads the outer one, and stays ahead of those bindings (a lambda's body rebinding a parameter).
+/// Under the kernel's value types `types`, updates of one accumulator that commute ([`commuting_update`]), with
+/// nothing between them that reads it, do not wait on each other: the order of their combines changes no value but by
+/// the reassociation every reduction takes.
+pub fn ordering_constraints_within(
+    body: &Body,
+    effects: bool,
+    outer: &HashSet<Name>,
+    types: Option<&HashMap<Name, DType>>,
+) -> Vec<HashSet<usize>> {
+    let stmts = body.stmts();
+    let (defs_uses, definitions, kinds) = scope_sites(body);
     let sites_of = |name: &Name| definitions.get(name).map_or(&[][..], |v| &v[..]);
+    // A run is one site to the rules below: no update of it waits on another, and what follows the run waits on all
+    // of it.
+    let mut first_of: HashMap<(Name, usize), usize> = HashMap::new();
+    for (name, run) in types.map_or_else(Vec::new, |types| {
+        runs(body, &defs_uses, &definitions, &kinds, types)
+    }) {
+        for site in &run {
+            first_of.insert((name, *site), run[0]);
+        }
+    }
+    let one_run = |name: &Name, a: usize, b: usize| {
+        let first = |site: usize| first_of.get(&(*name, site));
+        first(a).is_some_and(|run| first(b) == Some(run))
+    };
+    let run_of = |name: &Name, site: usize| -> Vec<usize> {
+        match first_of.contains_key(&(*name, site)) {
+            true => sites_of(name)
+                .iter()
+                .copied()
+                .filter(|other| one_run(name, site, *other))
+                .collect(),
+            false => vec![site],
+        }
+    };
     // A read binds the update or binding before it. Ahead of every one: an accumulator reads the step before, a binding
     // that reads its own name reads the name outside the scope, and any other read binds the first binding (a scope
     // is order-free).
@@ -111,14 +236,20 @@ pub fn ordering_constraints_within(
     for (index, (_, uses)) in defs_uses.iter().enumerate() {
         incoming.push(
             uses.iter()
-                .filter_map(|name| defining_stmt(name, index))
+                .filter_map(|name| defining_stmt(name, index).map(|site| run_of(name, site)))
+                .flatten()
                 .collect(),
         );
     }
     // The bindings of one name keep their source order: a binding that reads forward still sits where it was written.
     for name in definitions.keys() {
         for pair in sites_of(name).windows(2) {
-            incoming[pair[1]].insert(pair[0]);
+            if one_run(name, pair[0], pair[1]) {
+                continue;
+            }
+            for later in run_of(name, pair[1]) {
+                incoming[later].extend(run_of(name, pair[0]));
+            }
         }
     }
     // A read precedes every update or binding of its name after the one it binds: a value read between two stays
@@ -138,7 +269,8 @@ pub fn ordering_constraints_within(
         let accesses: Vec<_> = stmts.iter().map(|stmt| resources(stmt)).collect();
         let mut last_write: HashMap<Name, usize> = HashMap::new();
         let mut readers: HashMap<Name, HashSet<usize>> = HashMap::new();
-        let mut last_state: HashMap<Name, usize> = HashMap::new();
+        // Each touch of an accumulator's state waits on the touch before it, or on what that run waited on.
+        let mut last_state: HashMap<Name, (usize, Vec<usize>)> = HashMap::new();
         for (index, (reads, writes, state)) in accesses.iter().enumerate() {
             for name in reads {
                 if let Some(&writer) = last_write.get(name) {
@@ -158,10 +290,13 @@ pub fn ordering_constraints_within(
                 last_write.insert(*name, index);
             }
             for name in state {
-                if let Some(&previous) = last_state.get(name) {
-                    incoming[index].insert(previous);
-                }
-                last_state.insert(*name, index);
+                let before = match last_state.get(name) {
+                    Some((previous, before)) if one_run(name, *previous, index) => before.clone(),
+                    Some((previous, _)) => run_of(name, *previous),
+                    None => Vec::new(),
+                };
+                incoming[index].extend(before.iter().copied());
+                last_state.insert(*name, (index, before));
             }
         }
         let protocol: HashSet<usize> = (0..stmts.len())
@@ -271,8 +406,8 @@ mod tests {
     use super::ordering_constraints;
     use crate::body::Body;
     use crate::identity::canonicalize_identity;
+    use crate::normalize::normalize_body;
     use crate::normalize::testing::*;
-    use crate::normalize::{normalize_body, normalize_uncached};
 
     /// Every order of `items`.
     #[test]
@@ -322,9 +457,7 @@ mod tests {
                 .map(|w| format!("\n    O_{w}[i, j] = acc_{w}"))
                 .concat()
         );
-        let forms: HashSet<String> = (0..8)
-            .map(|_| text(&normalize_uncached(&body(&spelled)).unwrap()))
-            .collect();
+        let forms: HashSet<String> = (0..8).map(|_| text(&afresh(&spelled))).collect();
         assert_eq!(forms.len(), 1);
     }
 
@@ -533,5 +666,63 @@ mod tests {
         assert_ne!(left_leads(&first, "X"), left_leads(&second, "z_input"));
         assert_eq!(structural_key(&first), structural_key(&second));
         assert_eq!(exact_key(&first), exact_key(&second));
+    }
+
+    /// Two updates of one sum, one beside the loop that holds the other: one form, whichever was written first, as for
+    /// the maximum of the forms case `two_updates_of_one_fold`. A sum commutes by reassociation.
+    #[test]
+    fn two_updates_of_one_sum_take_one_order() {
+        let kernel = "
+for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+{part}
+    m <- add(m, x) over k
+{part}
+    for j in 0..2 seed=false:
+      f32 y = load Y[i, k, j]
+      m <- add(m, y) over k, j
+{part}
+  O[i] = m";
+        let [written, other] = both_orders(kernel).map(|given| text(&afresh(&given)));
+        assert_eq!(written, other);
+        assert_eq!(text(&afresh(&written)), written);
+    }
+
+    /// Two updates at one depth that only their buffers tell apart, and two tests that each hold one: one form,
+    /// whichever was written first. The numbering reads the updates of a run as a set.
+    #[test]
+    fn two_updates_at_one_depth_take_one_order() {
+        let kernels = [
+            "
+for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    f32 y = load Y[i, k]
+{part}
+    m <- maximum(m, x) over k
+{part}
+    m <- maximum(m, y) over k
+{part}
+  O[i] = m",
+            "
+for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    f32 y = load Y[i, k]
+{part}
+    if k < 2:
+      m <- add(m, x) over k
+{part}
+    if k < 3:
+      m <- add(m, y) over k
+{part}
+  O[i] = m",
+        ];
+        for kernel in kernels {
+            let [written, other] = both_orders(kernel).map(|given| text(&afresh(&given)));
+            assert_eq!(written, other);
+            assert_eq!(text(&afresh(&written)), written);
+        }
     }
 }

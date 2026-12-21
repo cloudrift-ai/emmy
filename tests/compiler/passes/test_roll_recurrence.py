@@ -34,9 +34,19 @@ from emmy.compiler.pipeline import CUDA_PASSES, LOOP_PASSES, TILE_PASSES, Pipeli
 from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op
 from emmy.compiler.pipeline.passes.tile._row import one_step
 from emmy.compiler.pipeline.passes.tile._split import state_ports
-from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, kept_seams, output_map, realize, region_seams
+from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, kernel_seams, output_map, realize, region_seams
 from emmy.compiler.tensor import Tensor
-from tests.compiler.helpers import compile_with_kernels, host_kernel, launched, launched_walk, requires_cuda, statements, text, uncut
+from tests.compiler.helpers import (
+    compile_with_kernels,
+    host_kernel,
+    launched,
+    launched_walk,
+    requires_cuda,
+    state_pins,
+    statements,
+    text,
+    uncut,
+)
 from tests.compiler.ir.loop.gated_delta_rule import by_hand
 
 _CUT = import_module("emmy.compiler.pipeline.passes.tile.cut.030_cut")
@@ -274,7 +284,40 @@ def test_where_nothing_is_measured_the_pick_cuts_the_steps_of_a_kernel_with_a_gr
     options = _CUT._placement_forks(whole, whole.op)
     assert {"PLACE": "fuse"} in [option.knobs for option in options]
     _, pins = launched(lifted)
-    assert recurrence_unmeasured(SimpleNamespace(root_op=whole.op, options=options)).knobs == pins
+    fork = SimpleNamespace(root_op=whole.op, options=options, match=SimpleNamespace(root=whole))
+    assert recurrence_unmeasured(fork).knobs == pins
+    assert recurrence_unmeasured(SimpleNamespace(**{**vars(fork), "options": options[1:2]})) is None, "a fork the pins decided is no ballot"
+
+
+def test_a_retired_cut_of_the_steps_is_not_built_again_by_the_policy() -> None:
+    """The policy builds its cut of the steps off the ballot (``greedy.recurrence_unmeasured``). Once a retry retires
+    that decision at the kernel's fork, the fork decides again over the rest: the decision is not built again."""
+    from emmy.compiler.pipeline.pipeline import Run, _choice_knobs  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.policy.greedy import greedy_decide, tile_identity  # noqa: PLC0415
+
+    graph = graph_from_code(_BESIDE)[0]
+    _, pins = launched(_lifted(graph_from_code(_BESIDE)[0]))
+    taken: list[dict] = []
+
+    def watching(decide):
+        def at(fork):
+            chosen = decide(fork)
+            if fork.root_op is not None and fork.root_op.own_buffers:
+                taken.append((fork.node_id, dict(chosen.knobs), tile_identity(_choice_knobs(chosen, chosen, fork.root_op))))
+            return chosen
+
+        return at
+
+    pipeline = Pipeline.build([*LOOP_PASSES, "tile/lift", "tile/cut"])
+    Run(pipeline=pipeline, ctx=Context.from_target((12, 0))).resolve(
+        graph.copy(), watching(greedy_decide(prior=None, placement_prior=None))
+    )
+    ((node_id, knobs, identity),) = taken[:1]
+    assert knobs == pins, "unretired, the policy cuts the steps apart"
+    taken.clear()
+    retired = greedy_decide({node_id: {identity}}, prior=None, placement_prior=None)
+    Run(pipeline=pipeline, ctx=Context.from_target((12, 0))).resolve(graph.copy(), watching(retired))
+    assert taken and taken[0][1] != pins
 
 
 @requires_cuda
@@ -907,7 +950,7 @@ def test_where_nothing_is_measured_the_pick_cuts_out_a_recurrence_its_kernel_has
     graph, _, (module, _, _) = graph_from_code(_NESTED.format(t=32, d=d, chunk=8))
     whole = _one_kernel(_lifted(graph_from_code(_NESTED.format(t=32, d=d, chunk=8))[0]))
     assert not whole.place.free and one_step(whole) is None, "no grid, and no launch a step"
-    with pinned_knobs({"REDUCE@map.1/scan": ""}):
+    with pinned_knobs(state_pins(graph, {"REDUCE": ""})):
         graph = Pipeline.build([*LOOP_PASSES, "tile/lift", "tile/cut"]).run(graph)
     walks = {node_id: one_step(node.op) for node_id, node in graph.nodes.items() if isinstance(node.op, TileOp)}
     (rows_id, rows), (_, chunks) = sorted(
@@ -964,7 +1007,8 @@ def test_the_kernel_of_the_rows_matches_eager_under_a_work_split_over_both_its_a
         tensor.name: (rng.standard_normal(tuple(dim.as_static() for dim in tensor.shape)) * 0.3).astype(np.float32)
         for tensor in map(graph.buffer, graph.inputs)
     }
-    with pinned_knobs({"FAST_MATH": False, "WORK": "t16x8", "TILE@map.1/inner": "f1", "STAGE@map.1/scan": "serial"}):
+    pins = {"FAST_MATH": False, "WORK": "t16x8", "TILE@map.1/inner": "f1"}
+    with pinned_knobs({**pins, **state_pins(graph, {"STAGE": "serial"}, pins=pins)}):
         compiled = Pipeline.build(CUDA_PASSES).run(graph)
         result, _ = run_program(compiled, arrays)
 
@@ -1064,11 +1108,12 @@ _HELD = {
     "gated": (_GATED_DELTA_RULE.replace("chunk_size=4", "chunk_size=8").replace("16, 2", "32, 2"), ("q", "k", "v", "g", "beta"), 3),
     "one chunk": (_ONE_CHUNK, ("q", "k", "v", "g", "beta"), 2),
 }
-_IN_SHARED_MEMORY = {"WORK": "t32", "STAGE@map.1/scan": "d1/smem"}
 
 
 def _held_pins(case: str) -> dict:
-    return {**_IN_SHARED_MEMORY, **(_HEADS_APART if case == "grouped" else {})}
+    """Each buffer of the kernel's own in shared memory, at a sweep width."""
+    pins = {"FAST_MATH": False, "WORK": "t32", **(_HEADS_APART if case == "grouped" else {})}
+    return {**pins, **state_pins(graph_from_code(_HELD[case][0])[0], {"STAGE": "d1/smem"}, pins=pins)}
 
 
 def _held(kernel: KernelOp) -> set[str]:
@@ -1084,7 +1129,7 @@ def _held(kernel: KernelOp) -> set[str]:
 @pytest.mark.parametrize("case", list(_HELD))
 def test_a_sweep_width_keeps_the_buffers_of_the_kernels_own_in_shared_memory_on_the_gpu(case: str) -> None:
     """A block a head holds every cell of its head's states, so each buffer of the kernel's own may live in the
-    block's shared memory (``STAGE@map.<n>/scan=d1/smem``, one storage for all of them), the head the grid binds
+    block's shared memory (``STAGE@<state>=d1/smem`` at each, one storage for all of them), the head the grid binds
     dropped from its index: the delta rule's state, and the gated delta rule's decays' running sum, rows and chunks.
     In one chunk the decays' seed is one value a head, which every lane of the block stores. No buffer of the
     kernel's own is left in global memory, and the outputs match eager."""
@@ -1101,8 +1146,8 @@ def test_a_buffer_held_in_shared_memory_is_no_buffer_the_launch_owns(case: str) 
     from emmy.compiler.backend.plan import plan_from_graph  # noqa: PLC0415
 
     if case == "every value kept":
-        pins = _every_value_kept(_lifted(graph_from_code(_ONE_CHUNK)[0]))
-        code, buffers = _ONE_CHUNK, 2 + len(pins)
+        pins, buffers = _every_value_held()
+        code = _ONE_CHUNK
     else:
         (code, _, buffers), pins = _HELD[case], _held_pins(case)
     compiled, node_id, kernel = _steps(code, pins, Context.from_target((12, 0)))
@@ -1127,7 +1172,15 @@ def test_a_state_kept_in_global_memory_is_a_buffer_the_launch_owns() -> None:
 def _every_value_kept(lifted) -> dict[str, str]:
     """The ``PLACE`` pins that keep every value the kernel of ``lifted`` that runs its recurrences can keep."""
     (node,) = (node for node in lifted.nodes.values() if isinstance(node.op, TileOp) and node.op.own_buffers)
-    return {seam.spelling: "keep" for seam in kept_seams(node.op)}
+    return {seam.spelling: "keep" for seam in kernel_seams(node.op) if "keep" in seam.values}
+
+
+def _every_value_held() -> tuple[dict[str, str], int]:
+    """The pins that keep every value of the chunk rule's kernel, and how many buffers of its own it holds in shared
+    memory: its two states and one a kept value. Its products take no tile, so the storage is the prior's only
+    choice: the bare pin reaches every product, wherever the form places it."""
+    keep = _every_value_kept(_lifted(graph_from_code(_ONE_CHUNK)[0]))
+    return {**keep, "TILE": ""}, 2 + len(keep)
 
 
 def test_a_kernel_that_runs_its_recurrences_keeps_every_value_that_reads_one() -> None:
@@ -1235,9 +1288,9 @@ for t in 0..n:
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
 def test_a_kernel_that_keeps_every_value_that_reads_a_recurrence_matches_eager_on_the_gpu() -> None:
-    pins = _every_value_kept(_lifted(graph_from_code(_ONE_CHUNK)[0]))
+    pins, buffers = _every_value_held()
     _, kernel = _steps_on_the_gpu(_ONE_CHUNK, pins, ("q", "k", "v", "g", "beta"))
-    assert len(_held(kernel)) == 2 + len(pins)
+    assert len(_held(kernel)) == buffers
 
 
 @pytest.mark.parametrize(("chunk", "tokens"), [(4, 32), (8, 32), (64, 256)])

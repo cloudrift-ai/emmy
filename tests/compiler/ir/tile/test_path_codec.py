@@ -8,11 +8,9 @@ names a subroutine, never a route."""
 
 from __future__ import annotations
 
-import pytest
-
 from emmy.compiler.ir.pure import Fold
 from emmy.compiler.ir.stmt import parse_body
-from emmy.compiler.ir.tile.path import kind, parse_key, sites
+from emmy.compiler.ir.tile.path import kind, sites
 from emmy.compiler.pipeline.passes.tile._fromloop import fold_from_loop
 from tests.compiler.terms import contraction, projection, slab
 
@@ -39,33 +37,6 @@ def _norm_linear_tree() -> tuple[Fold, Fold, Fold]:
     product = contraction("k", cone, (slab("b_e", "W", "k", "n"), "acc"))
     root = projection((product,), parse_body("o = relu(acc)"))
     return root, product, stat
-
-
-# ---- the grammar --------------------------------------------------------------------------------- #
-
-
-def test_a_key_is_departures_then_the_arrival() -> None:
-    key = parse_key("TILE@map.1/inner.2/map")
-    assert key.family == "TILE" and key.hops == (("map", 1), ("inner", 2)) and key.target == "map"
-    assert parse_key("TILE").bare and parse_key("REDUCE@reduce").hops == () and parse_key("REDUCE@reduce").target == "reduce"
-
-
-@pytest.mark.parametrize(
-    ("key", "reason"),
-    [
-        ("TILE@cone", "names the node arrived at by kind"),
-        ("TILE@in.a", "names the node arrived at by kind"),
-        ("TILE@=x17", "names the node arrived at by kind"),
-        ("TILE@map.1/fold", "names the node arrived at by kind"),
-        ("TILE@map/inner", "needs a 1-based operand index"),
-        ("TILE@map.0/inner", "needs a 1-based operand index"),
-        ("TILE@map.01/inner", "needs a 1-based operand index"),
-        ("TILE@a.1/inner", "unknown path segment"),
-    ],
-)
-def test_a_segment_off_the_grammar_is_rejected(key: str, reason: str) -> None:
-    with pytest.raises(ValueError, match=reason):
-        parse_key(key)
 
 
 # ---- the walker ---------------------------------------------------------------------------------- #

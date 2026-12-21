@@ -1,0 +1,23 @@
+# A state, and a reader of the step before at another cell: one nest, the reader's load before the store.
+# body
+for t in 0..8:
+  for i in 0..4:
+    f32 old = load s[t, i]
+    f32 x = load X[t, i]
+    new = old + x
+    s[t + 1, i] = new
+for t in 0..8:
+  for j in 0..4:
+    f32 v = load s[t, 3 - j]
+    w = v * 2
+    out[t, j] = w
+# form
+for a0 in 0..8:
+  for a1 in 0..4:
+    f32 in0 = load s[a0, -a1 + 3]
+    v0 = 2 * in0
+    f32 in1 = load s[a0, a1]
+    f32 in2 = load X[a0, a1]
+    v1 = in1 + in2
+    s[a0 + 1, a1] = v1
+    out[a0, a1] = v0

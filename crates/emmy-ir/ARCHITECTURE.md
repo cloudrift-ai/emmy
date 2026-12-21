@@ -84,7 +84,10 @@ parent's imports.
   simplifier folds through, or any other C type the renderer spells. A value the crate only carries stays a name: a
   slab's swizzle, a tile's raster orientation. An elementwise operation is `ElementwiseOp::Known(Operation)` or
   `ElementwiseOp::Other(name)`, a spelling only a renderer knows; the dtype promotion reads an `Other` as an operation
-  with no property, so an fp8 or fp4 conversion promotes its operands as one with no integer form. The known
+  with no property, so an fp8 or fp4 conversion promotes its operands as one with no integer form. A spelling that
+  means a known operation (`ALIASES`: `max` and `min` for `maximum` and `minimum`, a right shift's two names) is that
+  operation from construction on, on both sides of the extension, so a fold spelled `max` selects as `maximum` does.
+  The known
   operations are one declaration (`operations!` in `elementwise.rs`): each variant with its spelling and its
   properties, which generates the enum, its `Display`/`FromStr` pair and the table `OPS` the enum indexes, one
   `OperationInfo` row per operation
@@ -174,7 +177,9 @@ numbering, and the order ranks a product's operands through the statement object
 two sides enter the digest in content order (an operand's whole value, its number with its parameters), keyed twice:
 once to learn the order on state rolled back, once in it, so a parameter or buffer first met inside the node takes the
 index the content gives it. Two loads of one buffer that tie on rank order the normal form by their names, and the
-identity stays the same whatever the buffers are called.
+identity stays the same whatever the buffers are called. Updates of one accumulator that commute with nothing reading it between them
+(`order::commuting_runs`) are a set in the same way: each is numbered on the value ahead of them, the value behind them
+is every update's value in the order of what each computes, and a read behind them reads every one.
 
 The normal form is two layers (`normalize/mod.rs`), which the IR `ARCHITECTURE.md` specifies: `written_out`, a chain of
 values that are one step rolled into a recurrence, every call but a recurrence's expanded, the normal form of the
@@ -184,7 +189,9 @@ names or among the statements (`roll_statements`) rolled, the copies among those
 again. The rule names values and respells none, so the kept form written out is the
 kernel the rule read. The operations layer keeps that true by its order: each round places its values, so equal values
 are one, and only then reads what a value is read under (`simplify_under_demand`). A value written once per reader, as
-a subroutine expanded at two calls writes it, would otherwise take each reader's spelling and stay two values.
+a subroutine expanded at two calls writes it, would otherwise take each reader's spelling and stay two values. A round
+has settled where it gives back the body it was given, though a step of it took the body apart and placement put it
+back.
 
 `normalize/roll.rs` is the roll (`roll_chains`): the values of the body as given, the chains among those alike but
 for their integers, each step written out between two states and held to the step proof, and the recurrence written
@@ -209,7 +216,10 @@ are cut out of the body as kernels (`slice`), read with what two of them share a
 shared value by its content), and the one body
 they are is written back at the site (`Site::with`). `merge_given_copies` runs the two rules on the body as the join
 gives it, between the roll and the writing out, and `merge_copies` on the body written out. Both ask who reads a copy
-of the whole kernel, so the operations, which take one body at a time, merge none.
+of the whole kernel, so the operations, which take one body at a time, merge none. Two bodies are one kernel only where
+no total of either starts from an infinity at a loop of no trip: a value is assumed finite, so the folds take `0 * x`
+for `0`, which the start of a maximum is not. A range stands for a guard only where every total under it reads its
+start as the guarded value.
 
 `normalize/cells.rs` drops a recurrence's cell of one value (`drop_single_cells`), right after the roll: the
 parameter, its argument in every call and in every read a step back, and the cell of the seed. A recurrence is not
@@ -217,33 +227,53 @@ written out, so one the lowering wrote would keep the cell and one the roll form
 
 `normalize/calls.rs` expands a call (`expand_calls`): the subroutine's body in place of the call, at its arguments,
 under names of its own, each statement at the outermost loop around the call that binds what it reads, a read of memory
-no further out than a loop that may take no trip. A subroutine is
-expanded once per demand: a second call at the same arguments, simplified under the loops around it, reads the value of
-the first for as long as the scope that holds it is open, since a layer reads one producer along many paths. A nest that
-would grow past 256 statements for each statement the body has is refused: a chain of subroutines each read at several
-cells, which only a recurrence holds. The bound is one nest's, since the nests beside it are work of their own.
-Placement and the merges of sibling loops then share what two expanded bodies have in common. The merge of reduce loops
-(`normalize/siblings.rs`) takes those of a scope one walk at a time (extent, range and step), parts a loop whose
-reductions stand at places of their own (`reductions_apart`) and makes the loops at one place of their chain of
-dependences one loop. `normalize/ranges.rs` gives each reduction its direction with every one in a loop of its own, and
-hands the body back as it was where none turns. One whose reads all go down over a range a guard bounds, at the smallest
-or largest of sides, turns over its axis (`turned`): its range stands mirrored in the axis, so no read carries the
-range's bounds, and a convolution from its newest tap is the one from its oldest. Any other turns over its range. It
-then moves to the places it reads only where every one is proved inside its axis (`placed`), as one whose reads all
-go up does, wherever a round left it; where its reads stand apart, it stays where one is at its place, else starts at
-0. One that reads both ways counts its
-trips from 0 and turns over them. A loop around such a one, where that one's range reads its axis, is decided first,
-with the loops inside read both ways; only a tie decides those inside under each of its ways. It also gives a guarded
-reduction the range its guard leaves (`guards_as_ranges`). The merge of nests (`normalize/nests.rs`) is the step between
-two runs of the operations: it takes what each store computes as a nest of its own and puts the nests back over the
-loops they share, `cut` giving each coordinate its digits, `Shared` saying which coordinates are one, and `Tree` which
-nests stand in one loop. A nest is compared by its reductions each in its own loop and direction, since the loop they
-stand in holds other nests' too.
+no further out than a loop that may take no trip. A subroutine is expanded once per demand: a second call at the same
+arguments, simplified under the loops around it, reads the value of the first for as long as the scope that holds it is
+open, since a layer reads one producer along many paths. A nest that would grow past 256 statements for each statement
+the body has is refused: a chain of subroutines each read at several cells, which only a recurrence holds. The bound is
+one nest's, since the nests beside it are work of their own. Placement and the merges of sibling loops then share what
+two expanded bodies have in common. The merge of reduce loops (`normalize/siblings.rs`) takes those of a scope one walk
+at a time (extent, range and step), parts a loop whose reductions stand at places of their own (`reductions_apart`; a
+total two statements update is one reduction, with what each update reads, and a loop or a test inside the loop that
+folds a total keeps the loop whole, since what a statement folds counts at any depth) and makes the loops at one place
+of their chain of dependences one loop. `normalize/ranges.rs` gives each reduction its direction and its place with
+every one of a loop that turns or walks a range in a loop of its own, and hands the body back as it was where none
+moves. So the place of a reduction does not wait on which others the source wrote in its loop, and neither does the rule
+for what is a subroutine, which reads it there: a minimum read at `k % 2` counts its trips from 0 beside a sum read at
+`k`, which stands at `i..5`. One whose reads all go down over a range a guard bounds, at the smallest or largest of
+sides, turns over its axis (`turned`): its range stands mirrored in the axis, so no read carries the range's bounds, and
+a convolution from its newest tap is the one from its oldest. Any other turns over its range. It then moves to the
+places it reads only where every one is proved inside its axis (`placed`), as one whose reads all go up does, wherever a
+round left it; where that place leaves its axis it stays as it was given, so the copies of one loop at several places
+stay one copy. Where its reads stand apart it starts at 0, so where the range was given decides nothing; a range a guard
+bounds keeps one read at its place, so the guard stays out of every read. One that reads both ways counts its trips from
+0 and turns over them. Its way is read off the statements that run: a read inside a loop that takes no trip reads
+nothing, so it says nothing of the way. A loop around such a one, where that one's range reads its axis, is decided
+first, with the loops inside read both ways; only a tie decides those inside under each of its ways. It also gives a
+guarded reduction the range its guard leaves (`guards_as_ranges`). The merge of nests (`normalize/nests.rs`) is the step
+between two runs of the operations: it takes what each store computes as a nest of its own and puts the nests back over
+the loops they share, `cut` giving each coordinate its digits, `Shared` saying which coordinates are one, and `Tree`
+which nests stand in one loop. A nest is compared by its reductions each in its own loop and direction, since the loop
+they stand in holds other nests' too; each part keeps the place of the statement it was taken from.
 
 `normalize/demand.rs` gathers what every value is read under from the whole body first, its readers in the scopes below
-among them (`Facts`: a polyhedron beside the tests that are no constraint), and simplifies after. `selects.rs` reads a
-branch beside the facts the tests ahead of it leave. A bound has one spelling because `Constraint::scaled` divides it
-by the factor its coefficients share.
+among them (`Facts`: a polyhedron beside the tests that are no constraint), and simplifies after. An index or a range
+takes what its guard says only where it then reads no cell the source does not: each cell it reads lies between two the
+given read is proved to take, position by position, and a range moves only where its loop takes a trip or reads no
+memory, and every read of memory inside it stays between two of the given walk. A cell is proved taken by a point where
+the read runs (`taken_at`): every choice in a test or an index split into its cases, each coordinate in its range, a
+stepped walk at its steps, and an integer point the polyhedron proves by exact eliminations
+(`IntegerPolyhedron::has_point`). A test is decided where the polyhedron, with the range of each coordinate the test
+reads, implies or refutes it, so `0 == j` and `1 == j` under `0 == j + k` are decided alike. A subroutine's parameter
+proves nothing, since no caller is known to read every cell of its box. A read of memory runs whoever reads its value,
+so the whole numbers its place is computed from are read wherever the read runs (`placed`), and a moved walk's places
+are read through the whole numbers its loop computes. `selects.rs` reads a branch beside the facts the tests ahead of it
+leave, and makes two branches that bind one value one where the points their tests hold are one polyhedron
+(`IntegerPolyhedron::union`) and every branch between them binds that value too or holds none of the later one's points:
+a diagonal and the cells below it, a band in two parts, pieces of a square in any order. This reads the branches of a
+select alone; two loops or two totals over ranges that are one range stay two, and so does a range that is one only as
+more than two pieces taken at once. A bound has one spelling because `Constraint::scaled` divides it by the factor its
+coefficients share.
 
 `normalize/repeated.rs` is the rule: the values of the written-out body in groups, each the values that are one
 subroutine, and each group asked whether it is repeated work (`repeated`). A group that is the subroutine of a repeated
@@ -343,16 +373,33 @@ in a loop does every time: building one body took milliseconds once a few hundre
 `memo::clear_all` empties the five memos, and the extension's `clear_memos` does that and purges the wrapper tables of
 what only the memos kept alive. Nothing but time is lost, and only where a body comes back: the test suite calls it
 after every test, since a memo filled to its bound keeps its bodies and their statement wrappers in the worker to the
-end of the session.
+end of the session. Because a normal form is kept under itself, the process that made a form cannot say whether it is
+final: the memo answers without normalizing anything. So every check that a form is final reads it back from its text
+with every memo emptied first, as a process that has normalized nothing: `testing::afresh` in the crate,
+`tests.compiler.helpers.afresh` in the Python tests.
 
 The canonical order decides what the digest leaves open, and the lift of a body into terms reads that order: sibling
 regions are addressed by position in every recorded cut decision, and a product's operand order is its orientation
 where neither operand owns an output axis. `normalize/ties.rs` states the two rules that stand ahead of the value, each
 with its reason: among siblings a scope may place either way, the blocks that store nothing, then the values, then the
 stores; among the operands of a commutative operation, the accumulators, then the loads and the copies that widen them,
-then the computed values with the deeper cone first. Then both go by value. Changing a rule moves identities: a restamp
-decision.
-The order permutes and names, and the operand order inside a value reads the ranks the order gives. It reads what each
+then the computed values with the deeper cone first. Then both go by value, one numbering after the other, each in full:
+by role first, so two loads that differ in an integer of their index (`x[i]` beside `y[i + 1]`) stand in the order of
+their indices whatever their buffers are called. Changing a rule moves identities: a restamp decision.
+The order permutes and names, and the operand order inside a value reads the ranks the order gives.
+
+Every sum computes at one type. An operation reads its operands at their own types, so a sum of bytes inside a sum of
+another type wraps at the byte's width before it meets the rest: `0.5 - 2 * x` and `0.5 * (x - y)` of bytes are not
+`0.5 - 2.0 * x` and `0.5 * x - 0.5 * y`. Before the operations take any sum apart, such a sum is a value of its own
+(`sums_at_one_type`), as the join of two statements already keeps it; what a statement's own sum computes at is what
+`computes` says. A sum then spells its terms so that every operation computes at the sum's type. Where its first term
+is a narrow term (a whole number of another type than the sum) negated alone, or its first two are narrow, it opens
+with what gives it its type: a float offset (`0.5 - x`, `0.5 + y - x`), else a term at the sum's type (`z + x + y`). In
+an integer sum of a wider type, a narrow term added more than once is added that many times, since an integer literal
+gives a product no type and `2 * x` of a byte wraps. A spelling that does not know the sum's type takes every term of
+a sum a float literal feeds as narrow. A sum with no narrow term keeps its order, and an index stays `-a0 + 7`.
+
+The order reads what each
 statement computes, and no step ahead of it reads the order. So the normal form of the operations (`operations`) runs
 those steps until one whole round leaves the body alone, and takes the order once, of the body they leave. For the
 order to be one, a number must not read what the order decides: the numbering keys a

@@ -1,0 +1,48 @@
+# A running sum per head and chunk, and a walk over the chunks that starts from it and reads it at every step: a
+# recurrence, and one that calls another. Each is given with the head ahead of the chunk and after it, in its
+# parameters, its seed's, its reads of itself and its calls: one form, its cells in the order of their content.
+# body
+sub G(i in 0..8, h in 0..2, c in 0..4) -> s seed 0.0:
+  x = load g[4 * c + i, h]
+  back = recur(i - 1, h, c)
+  s = x + back
+sub first(u in 0..2, v in 0..4) -> f:
+  f = call G[g](7, u, 0)
+sub W(t in 0..3, u in 0..2, v in 0..4) -> s seed first[g]:
+  x = call G[g](t, u, v)
+  back = recur(t - 1, u, v)
+  s = x * back
+for a in 0..2:
+  for b in 0..4:
+    p = call W[g](2, a, b)
+    out[a, b] = p
+# body
+sub G(i in 0..8, c in 0..4, h in 0..2) -> s seed 0.0:
+  x = load g[4 * c + i, h]
+  back = recur(i - 1, c, h)
+  s = x + back
+sub first(v in 0..4, u in 0..2) -> f:
+  f = call G[g](7, 0, u)
+sub W(t in 0..3, v in 0..4, u in 0..2) -> s seed first[g]:
+  x = call G[g](t, v, u)
+  back = recur(t - 1, v, u)
+  s = x * back
+for a in 0..2:
+  for b in 0..4:
+    p = call W[g](2, b, a)
+    out[a, b] = p
+# form
+sub s_6145aa57ad8e(p0 in 0..8, p1 in 0..2, p2 in 0..4) -> v1 seed 0.0:
+  in0 = load g[p0 + 4 * p2, p1]
+  v0 = recur(p0 - 1, p1, p2)
+  v1 = in0 + v0
+sub s_7fbd05e6f0e8(p0 in 0..2, p1 in 0..4) -> v0:
+  v0 = call s_6145aa57ad8e[g](7, p0, 0)
+sub s_30e9aff1408d(p0 in 0..3, p1 in 0..2, p2 in 0..4) -> v2 seed s_7fbd05e6f0e8[g]:
+  v0 = call s_6145aa57ad8e[g](p0, p1, p2)
+  v1 = recur(p0 - 1, p1, p2)
+  v2 = v0 * v1
+for a0 in 0..2:
+  for a1 in 0..4:
+    v0 = call s_30e9aff1408d[g](2, a0, a1)
+    out[a0, a1] = v0

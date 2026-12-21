@@ -561,12 +561,12 @@ def test_fp4_tma_copies_each_stored_buffer_by_box_ahead_of_the_mma(tmp_path, cha
 @pytest.mark.xdist_group("cuda")
 @pytest.mark.skipif((device_compute_capability() or (0, 0))[0] != 12, reason="block-scaled FP4 mma requires sm_12x")
 @pytest.mark.parametrize("channels", [1, 2])
-@pytest.mark.parametrize(("ring", "k"), [("d1", 4096), ("d2/p2", 4096), ("d3", 4096), ("d4/p2", 4096), ("d2", 256)])
+@pytest.mark.parametrize(("ring", "k"), [("d1", 4096), ("d2/p2", 4096), ("d3", 4096), ("d4/p2", 4096), ("d2", 512)])
 def test_fp4_tma_matches_cp_async_bit_for_bit(tmp_path, channels, ring, k):
     """Only the copy mechanism differs between the two transports, so on the same buffers, tile,
     ring depth and register buffering the outputs agree to the bit, launch after launch. Sixteen
-    chunks wrap every ring and flip each slot's barrier parity more than once; a single chunk never
-    reaches the ring's steady state. 24 rows leave the second M tile partial, where the box
+    chunks wrap every ring and flip each slot's barrier parity more than once; two chunks fill a
+    two-slot ring once and never wrap it. 24 rows leave the second M tile partial, where the box
     zero-fills the rows cp.async clamps. Separately, the output stays within the cell's declared gap
     to the numpy reference."""
     from emmy.compiler.backend.cuda.backend import CudaBackend
@@ -652,7 +652,7 @@ def _pair_refusal(tile, ctx, con, pair):
     """Why static node facts rule out every tensor-core atom, asked with ``pair`` as the reading."""
     from emmy.compiler.ir.schedule.classic import refusals as sched
 
-    tail, states = sched._fragment_projection(tile)
+    tail, states = sched._fragment_projection(tile, con)
     return sched._node_refusal(tile, ctx, con, sched._fragment_epilogue_ok(tail, states), (None, pair))
 
 

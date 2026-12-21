@@ -1,0 +1,22 @@
+# The nests of the case above with nothing in common: the second reads Y[i, j]. With no buffer to give the map, the
+# loops pair by extent in the order of the stored index, so Q is stored in order and Y is read transposed.
+# body, kernels
+for i in 0..8:
+  for j in 0..8:
+    f32 x = load X[i, j]
+    p = x * 2
+    P[i, j] = p
+for j in 0..8:
+  for i in 0..8:
+    f32 y = load Y[i, j]
+    q = y + 1
+    Q[j, i] = q
+# form
+for a0 in 0..8:
+  for a1 in 0..8:
+    f32 in0 = load X[a0, a1]
+    v0 = 2 * in0
+    f32 in1 = load Y[a1, a0]
+    v1 = in1 + 1
+    P[a0, a1] = v0
+    Q[a0, a1] = v1

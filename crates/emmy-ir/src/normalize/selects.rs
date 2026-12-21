@@ -1,7 +1,7 @@
 //! The select step: a select says each thing it tests once, in one statement.
 //!
-//! - A select that picks another select nothing else reads is one select: the inner branches each under the outer
-//!   branch's test.
+//! - A select that picks another select is one select, whoever else reads the inner one: the inner branches each
+//!   under the outer branch's test.
 //! - A branch that reads, where it holds, the very cell the branch after it reads is that branch: where the test
 //!   says the row is `s + 2`, a read of row `s + 2` is a read of row `i`.
 //! - Two branches side by side that bind one value, the second under no test, are one. So are two with a third between
@@ -204,7 +204,7 @@ pub(crate) fn masks_as_selects(body: &Body) -> Body {
             None => arm.as_literal().map(|_| dtype),
         });
         let given: Option<Vec<DType>> = given.collect();
-        if promote(Some(Operation::Add), &given?) != dtype {
+        if promote(Some(Operation::Where), &given?) != dtype {
             return None;
         }
         let tests = [test.clone(), truth(true)];
@@ -399,22 +399,14 @@ pub(crate) fn spliced(body: &Body, by: &mut dyn FnMut(&Arc<Statement>) -> Option
 /// `body` with every select of a select written as one select, and every branch that binds what the next one binds
 /// folded into it.
 pub fn flatten_selects(body: &Body) -> Result<Body> {
-    let reads = read_counts(body, &HashSet::new());
     let (mut selects, mut loads) = (HashMap::new(), HashMap::new());
-    scope(
-        body,
-        &reads,
-        &mut selects,
-        &mut loads,
-        &SimplifyCtx::empty(),
-    )
+    scope(body, &mut selects, &mut loads, &SimplifyCtx::empty())
 }
 
 /// One scope of `body`, beside the selects and the cells the scopes around it hold: a select another one picks may
 /// stand further out than it.
 fn scope(
     body: &Body,
-    reads: &HashMap<Name, usize>,
     selects: &mut HashMap<Name, Select>,
     loads: &mut HashMap<Name, Cell>,
     ctx: &SimplifyCtx,
@@ -427,7 +419,7 @@ fn scope(
             let inner = inner_ctx(ctx, &stmt);
             let bodies: Result<Vec<Body>> = nested
                 .iter()
-                .map(|child| scope(child, reads, selects, loads, &inner))
+                .map(|child| scope(child, selects, loads, &inner))
                 .collect();
             stmt = with_bodies(&stmt, bodies?);
         }
@@ -439,7 +431,7 @@ fn scope(
                 loads.insert(recur.name, Cell::Recur(recur.args.to_vec()));
             }
             Statement::Select(select) => {
-                let one = one_select(select, selects, loads, reads, ctx)?;
+                let one = one_select(select, selects, loads, ctx)?;
                 if one != *select {
                     stmt = Arc::new(Statement::Select(one.clone()));
                 }
@@ -456,18 +448,16 @@ fn one_select(
     select: &Select,
     selects: &HashMap<Name, Select>,
     loads: &HashMap<Name, Cell>,
-    reads: &HashMap<Name, usize>,
     ctx: &SimplifyCtx,
 ) -> Result<Select> {
-    // A branch that picks a select nothing else reads holds that select's branches, each under the branch's test.
+    // A branch that picks a select holds that select's branches, each under the branch's test.
     let mut branches: Vec<SelectBranch> = Vec::new();
     for branch in select.branches.iter() {
         let inner = selects.get(&branch.value).filter(|inner| {
-            reads.get(&branch.value) == Some(&1)
-                && inner
-                    .branches
-                    .last()
-                    .is_some_and(|last| last.select.is_truthy())
+            inner
+                .branches
+                .last()
+                .is_some_and(|last| last.select.is_truthy())
         });
         let Some(inner) = inner else {
             branches.push(branch.clone());
@@ -489,6 +479,38 @@ fn one_select(
                 value: held.value,
                 select,
             });
+        }
+    }
+    // Two branches that bind one value are one, where the points their tests hold are one range and every branch
+    // between them binds that value too or holds none of the later one's points: none of those is taken by another.
+    let polyhedron =
+        |branch: &SelectBranch| IntegerPolyhedron::of(&branch.select, &coordinates(ctx));
+    for later in (1..branches.len()).rev() {
+        let (next, other) = polyhedron(&branches[later]);
+        if !other.is_empty() {
+            continue;
+        }
+        for earlier in (0..later).rev() {
+            let (here, one) = polyhedron(&branches[earlier]);
+            let alike = branches[earlier].value == branches[later].value;
+            if let Some(both) = here.union(&next).filter(|_| alike && one.is_empty()) {
+                let bounds = both.constraints().iter().map(|held| {
+                    let op = match held.equality {
+                        true => Operation::Equal,
+                        false => Operation::LessEqual,
+                    };
+                    Expression::binary(op, Expression::int(0), held.sum.expression())
+                });
+                let test = bounds
+                    .reduce(|one, other| Expression::binary(Operation::LogicalAnd, one, other));
+                branches[earlier].select = test.unwrap_or_else(|| truth(true)).simplify(ctx)?;
+                branches.remove(later);
+                break;
+            }
+            let apart = one.is_empty() && next.constraints().iter().any(|held| here.refutes(held));
+            if !alike && !apart {
+                break;
+            }
         }
     }
     // A branch that reads, where it holds, the cell the branch after it reads binds that branch's value.
@@ -1387,28 +1409,34 @@ for c in 0..{steps}:
 
     #[test]
     fn a_mask_is_one_choice_however_it_is_spelled() {
-        // A causal mask over scores: a test of the two coordinates, its opposite with the branches turned, a select.
-        let masked = |mask: &str| {
-            normal(&format!(
-                "for i in 0..4:\n  for j in 0..4:\n    f32 x = load X[i, j]\n    f32 y = load Y[i, j]\n{mask}    out[i, j] = v"
-            ))
-        };
-        let select = masked(
-            "    let f32 n = -2.5\n    v = select:\n      x when j <= i\n      n when true\n",
-        );
-        for mask in [
-            "    let f32 n = -2.5\n    v = select:\n      n when i < j\n      x when true\n",
-            "    let bool t = j <= i\n    v = where(t, x, -2.5)\n",
-            "    let bool t = i < j\n    v = where(t, -2.5, x)\n",
-        ] {
-            assert_eq!(masked(mask), select);
+        // A causal mask over scores: a test of the two coordinates, its opposite with the branches turned, a select. Of
+        // f16 scores too: a choice has the type of its values, whatever its test is.
+        for dtype in ["f32", "f16"] {
+            let masked = |mask: &str| {
+                normal(&format!(
+                    "for i in 0..4:\n  for j in 0..4:\n    {dtype} x = load X[i, j]\n    {dtype} y = load Y[i, j]\n{mask}    out[i, j] = v"
+                ))
+            };
+            let select = masked(&format!(
+                "    let {dtype} n = -2.5\n    v = select:\n      x when j <= i\n      n when true\n"
+            ));
+            for mask in [
+                format!(
+                    "    let {dtype} n = -2.5\n    v = select:\n      n when i < j\n      x when true\n"
+                ),
+                "    let bool t = j <= i\n    v = where(t, x, -2.5)\n".to_string(),
+                "    let bool t = i < j\n    v = where(t, -2.5, x)\n".to_string(),
+                "    let t = i < j\n    v = where(t, -2.5, x)\n".to_string(),
+            ] {
+                assert_eq!(masked(&mask), select, "{dtype}: {mask}");
+            }
+            // A test of two values is a value: what it picks stays an operation.
+            let values = masked("    t = y <= x\n    v = where(t, x, -2.5)\n");
+            assert!(
+                values.contains("where(") && !values.contains("select"),
+                "{values}"
+            );
         }
-        // A test of two values is a value: what it picks stays an operation.
-        let values = masked("    t = y <= x\n    v = where(t, x, -2.5)\n");
-        assert!(
-            values.contains("where(") && !values.contains("select"),
-            "{values}"
-        );
     }
 
     #[test]
@@ -1480,11 +1508,17 @@ for i in 0..8:
     }
 
     #[test]
-    fn a_select_another_statement_reads_stays_whole() {
+    fn a_select_another_statement_reads_is_taken_in_like_any_other() {
         let seen = text(
             &flatten_selects(&body(&NESTED.replace("out[i, j] = v", "out[i, j] = inner"))).unwrap(),
         );
-        assert!(seen.contains("inner when s + 2 == i"), "{seen}");
+        // The inner select stays for its other reader, and the select that picks it holds its branches.
+        assert!(seen.contains("inner = select:"), "{seen}");
+        let chosen = seen.split("v = select:").nth(1).unwrap_or_default();
+        assert!(
+            chosen.contains("new when") && !chosen.contains("inner when"),
+            "{seen}"
+        );
     }
 
     #[test]
@@ -1635,7 +1669,7 @@ for i in 0..8:
 
     fn normal(given: &str) -> String {
         let normal = crate::normalize::normalize_body(&body(given)).unwrap();
-        let again = crate::normalize::normalize_uncached(&normal).unwrap();
+        let again = crate::normalize::testing::afresh(&text(&normal));
         assert!(
             again == normal,
             "the normal form is final:\n{}\nagain:\n{}",
@@ -1855,6 +1889,36 @@ for c in 0..4:
     }
 
     #[test]
+    fn a_range_stands_for_a_guard_only_where_its_totals_start_from_a_number() {
+        // Where the guard fails the product is nothing either way, but the maximum over a range that takes no trip
+        // there is its start, minus infinity, and the product there would be no number: the maximum keeps its whole
+        // axis. A sum starts from zero, and its range does stand for the guard.
+        let guarded = |op: &str| {
+            normal(&format!(
+                "
+for i in 0..4:
+  for k in 0..2:
+    f32 x = load X[k]
+    t <- {op}(t, x) over k
+  let f32 z = 0.0
+  g = select:
+    t when 0 < i / 2
+    z when true
+  f32 w = load W[0]
+  f32 u = load W[i / 2]
+  f32 d = w - u
+  f32 v = g * d
+  O[i] = v
+"
+            ))
+        };
+        let maximum = guarded("maximum");
+        assert!(!maximum.contains("0..2 * "), "{maximum}");
+        let sum = guarded("add");
+        assert!(sum.contains("0..2 * "), "{sum}");
+    }
+
+    #[test]
     fn the_side_of_an_inner_choice_the_outer_one_gives_anyway_is_the_last() {
         let choice = |inner: &str| {
             let given = format!(
@@ -1879,5 +1943,73 @@ for i in 0..8:
         assert_eq!(choice("      old when j == 7\n      new when true"), one);
         let first = choice("      new when 0 < j\n      old when true");
         assert_eq!(choice("      old when j == 0\n      new when true"), first);
+    }
+
+    /// Two branches that bind one value are one where their tests together are one range: a diagonal and the cells
+    /// below it, two quadrants, two ranges that overlap, a band in two parts, ends that are coordinates, a range that
+    /// holds no point, and pieces of a square that are one only taken in an order other than the written one. A branch
+    /// between them that binds another value and may hold a point of the later one keeps them apart. Two ranges with a
+    /// row between, a corner left out, and a square in five pieces no two of which are a range, stay apart.
+    #[test]
+    fn two_ranges_that_together_are_one_range_are_one() {
+        let chosen = |n: usize, tests: &str| {
+            normal(&format!(
+                "for i in 0..{n}:\n  for j in 0..{n}:\n    x = load X[i, j]\n    y = load Y[i, j]\n    v = select:\n{tests}      y when true\n    O[i, j] = v"
+            ))
+        };
+        let of = |tests: &[&str]| {
+            tests
+                .iter()
+                .map(|test| format!("      x when {test}\n"))
+                .collect::<String>()
+        };
+        let one: [(usize, &[&str], &str); 10] = [
+            (4, &["i < j", "i == j"], "i <= j"),
+            (4, &["i < 2 && j < 2", "i < 2 && 2 <= j"], "i < 2"),
+            (4, &["i < 3 && j < 2", "1 <= i && j < 2"], "j < 2"),
+            (
+                6,
+                &["i <= j && j < i + 1", "i + 1 <= j && j < i + 3"],
+                "i <= j && j < i + 3",
+            ),
+            (6, &["j < i", "i <= j && j < i + 2"], "j < i + 2"),
+            (4, &["i < 2", "j < i && i < j"], "i < 2"),
+            (4, &["i < 2", "4 <= i"], "i < 2"),
+            (4, &["i == 1", "i == 0", "i == 2"], "i < 3"),
+            (
+                2,
+                &["i == 0 && j == 0", "i == 1", "i == 0 && j == 1"],
+                "true",
+            ),
+            (
+                3,
+                &["i == 0 && j == 0", "1 <= i && j < 2", "i == 0 && j == 1"],
+                "j < 2",
+            ),
+        ];
+        for (n, parts, whole) in one {
+            assert_eq!(chosen(n, &of(parts)), chosen(n, &of(&[whole])), "{parts:?}");
+        }
+        let between = "      x when i < 2\n      y when i == 2 && j == 0\n      x when 2 <= i\n";
+        let kept = chosen(4, between);
+        assert_eq!(kept.matches("in0 when").count(), 2, "{kept}");
+        let pinwheel = [
+            "i == 0 && j < 2",
+            "i < 2 && j == 2",
+            "i == 2 && 1 <= j",
+            "1 <= i && j == 0",
+            "i == 1 && j == 1",
+        ];
+        let apart: [(usize, &[&str], usize); 5] = [
+            (4, &["i < 1", "2 <= i"], 2),
+            (4, &["i < 2", "j < 2"], 2),
+            (4, &["i < 2 && j < 1", "i < 2 && 2 <= j"], 2),
+            (4, &["i < 2", "2 <= i && j < 3"], 2),
+            (3, &pinwheel, 5),
+        ];
+        for (n, parts, branches) in apart {
+            let kept = chosen(n, &of(parts));
+            assert_eq!(kept.matches("in0 when").count(), branches, "{kept}");
+        }
     }
 }

@@ -108,5 +108,5 @@
   {"name":"k_slice_unsqueeze_reduce_034e35",
    "kernel":0,
    "pins":{"FAST_MATH":false},
-   "knobs":{"WORK":"t128","REDUCE":"","RASTER":""}}
+   "knobs":{"WORK":"t128","RASTER":""}}
  ]}

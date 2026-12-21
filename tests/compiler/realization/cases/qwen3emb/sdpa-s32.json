@@ -52,5 +52,5 @@
   {"name":"k_sdpa_cfdc4b",
    "kernel":0,
    "pins":{"FAST_MATH":false},
-   "knobs":{"TILE@map.1/twist":"f1","TILE@map.1/twist.1/inner":"","WORK":"t32x16","REDUCE":"","STAGE":"","RASTER":""}}
+   "knobs":{"TILE@map.1/twist":"f1","TILE@map.1/twist.1/inner":"","WORK":"t32x16","REDUCE":"","RASTER":""}}
  ]}

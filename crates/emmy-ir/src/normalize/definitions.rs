@@ -12,7 +12,7 @@ use crate::body::{Body, exposed_defines};
 use crate::dtype::DType;
 use crate::elementwise::Operation;
 use crate::expr::{Expr, ExprClass, Expression};
-use crate::normalize::canonical::{affine_node, affine_sum, affine_terms};
+use crate::normalize::canonical::{AffineTerms, affine_node, affine_sum, affine_terms};
 use crate::order::ordering_constraints;
 use crate::statement::*;
 use crate::types::{computed_at, computes, type_under, value_types};
@@ -29,7 +29,8 @@ pub fn one_operation_per_definition(body: &Body, exposed: &HashSet<Name>) -> Bod
 }
 
 /// [`one_operation_per_definition`] of a Loop IR body, where a sum is one region wherever its terms stand: an affine
-/// definition joins its one reader in a scope under its own too. Which scope holds a term follows from the loops
+/// definition joins every sum that reads it, however many do, in a scope under its own too, and what two sums then
+/// share is a value again by [`common_parts`]. Which scope holds a term follows from the loops
 /// around the value, so the same sum under other loops would be spelled as another value, and what is a subroutine
 /// is read off the values as they are spelled. A kernel's scopes are its schedule: a sum its passes wrote in an outer
 /// scope stays there.
@@ -39,21 +40,15 @@ pub(crate) fn one_region_per_sum(body: &Body) -> Body {
 
 fn definitions(body: &Body, exposed: &HashSet<Name>, across: bool) -> Body {
     let mut taken = calls::names(body);
-    let split = scope(body, &mut taken);
+    let split = scope(body, Split::All, &mut taken);
     let counts = read_counts(&split, exposed);
-    let types = match across {
-        true => value_types(&split),
-        false => HashMap::new(),
-    };
-    merge_affine(&split, &counts, across.then_some(&types))
+    let types = across.then(|| value_types(&split));
+    merge_affine(&split, &counts, types.as_ref())
 }
 
-/// `body` with the sign of a factor the sign of the product, and the sign of what a sum folds the sign of the sum.
-/// Rounding is symmetric, so both are exact but for the sign of a zero, which a reduction takes from its seed already.
-/// A sign moves outwards until a sum of terms takes it in, whoever else reads what it is taken off.
-pub(crate) fn signs_outwards(body: &Body) -> Body {
-    let mut taken = calls::names(body);
-    // A state read while it runs has another value at each read, and is spelled into no other place.
+/// The states of `body` that are read while they run. Such a state has another value at each read, and what reads
+/// it is spelled into no other place.
+fn running_states(body: &Body) -> HashSet<Name> {
     let mut running: HashSet<Name> = HashSet::new();
     body.walk(&mut |here| {
         if let Statement::Loop(l) = &**here.stmt() {
@@ -64,6 +59,15 @@ pub(crate) fn signs_outwards(body: &Body) -> Body {
             running.extend(l.body.defined_states().iter().filter(runs));
         }
     });
+    running
+}
+
+/// `body` with the sign of a factor the sign of the product, and the sign of what a sum folds the sign of the sum.
+/// Rounding is symmetric, so both are exact but for the sign of a zero, which a reduction takes from its seed already.
+/// A sign moves outwards until a sum of terms takes it in, whoever else reads what it is taken off.
+pub(crate) fn signs_outwards(body: &Body) -> Body {
+    let mut taken = calls::names(body);
+    let running = running_states(body);
     let mut types: Option<HashMap<Name, DType>> = None;
     let mut signed: HashMap<Name, Expression> = HashMap::new();
     for stmt in body.iter_stmts() {
@@ -186,15 +190,17 @@ fn signs_in(
     body.rebuilt(out)
 }
 
-/// Every affine definition read exactly once, by an expression of a later `Assign` at a place every node above which
-/// is affine, joined into that reader's region. The reader stands in the definition's scope, or with `across` in a
-/// scope under it. Where a name the definition reads is redefined ahead of the reader, the statement that holds the
-/// reader moves up to the definition with every statement between that it depends on, and none of those may redefine
-/// it (a read of an accumulator between two updates observes the first): what the reader reads says which value it
-/// sees, not where the text wrote it. Both compute in one float type: a definition that is converted ahead of its
-/// reader keeps the rounding it has, and an integer one its wrap.
-/// What they read may have another type where [`sums_at`] says so.
-/// `across` gives the types; a kernel states its own, and there one that says a type stays.
+/// Every affine definition written through into each later `Assign` that reads it at a place every node above which
+/// is affine, however many read it. The reader stands in the definition's scope, or with `across` in a scope under
+/// it. The definition stays for the readers that are no sum, and goes where none is left. Two things keep a
+/// definition a value for a reader, each read off the computation. Where a name the definition reads is redefined
+/// ahead of the reader, the statement that holds the reader moves up to the definition with every statement between
+/// that it depends on, and none of those may redefine it (a read of an accumulator between two updates observes the
+/// first): what the reader reads says which value it sees, not where the text wrote it. And both compute in one
+/// type: a definition that is converted ahead of its reader keeps the rounding it has, and an integer one its wrap;
+/// what they read may have another type where [`sums_at`] says so.
+/// `across` gives the types. A kernel states its own and computes every value once: there a definition joins the one
+/// sum that reads it, where it says no type.
 fn merge_affine(
     body: &Body,
     counts: &HashMap<Name, usize>,
@@ -220,70 +226,289 @@ fn merge_affine(
         .collect();
     let mut index = 0;
     while index < stmts.len() {
-        let Statement::Assign(definition) = &*stmts[index] else {
-            index += 1;
+        index += 1;
+        let Statement::Assign(definition) = &*stmts[index - 1].clone() else {
             continue;
         };
-        let joins =
-            counts.get(&definition.name).copied() == Some(1) && affine_node_of(&definition.value);
-        let reader = stmts
-            .iter()
-            .enumerate()
-            .skip(index + 1)
-            .find_map(|(at, stmt)| Some((at, reader_of(stmt, definition.name, across.is_some())?)));
-        let Some((at, reader)) = reader.filter(|_| joins) else {
-            index += 1;
+        let name = definition.name;
+        let once = counts.get(&name).copied() == Some(1);
+        if !affine_node_of(&definition.value) || !(once || across.is_some()) {
             continue;
+        }
+        let read = |stmts: &[Arc<Statement>]| {
+            let reads = |stmt: &Arc<Statement>| crate::body::free_names(stmt).contains(&name);
+            stmts.iter().any(reads)
         };
-        let Statement::Assign(target) = &*reader else {
-            index += 1;
-            continue;
+        let redefines = |stmt: &Arc<Statement>| {
+            let defines = exposed_defines(stmt);
+            defines.iter().any(|name| definition.value.reads(*name))
         };
-        let held = HashMap::from([(definition.name, definition.value.clone())]);
-        let joined = target.value.substitute(&held);
-        let one_type = match across {
-            Some(types) => computed_at(definition, types).is_some_and(|own| match own {
-                Some(own) => {
-                    let target = Assign {
-                        value: joined.clone(),
-                        ..target.clone()
-                    };
-                    computes(&target, types) == Some(own) && sums_at(&joined, types)
+        let was_read = read(&stmts[index..]);
+        let mut behind = false;
+        for at in index..stmts.len() {
+            let through = written_through(&stmts[at], definition, across);
+            behind |= redefines(&stmts[at]);
+            if through == stmts[at] {
+                continue;
+            }
+            let mut moved = vec![at];
+            if behind {
+                let incoming = ordering_constraints(&body.rebuilt(stmts.clone()), true);
+                for j in (index..at).rev() {
+                    if moved.iter().any(|m| incoming[*m].contains(&j)) {
+                        moved.push(j);
+                    }
                 }
-                None => sums_at(&joined, types),
-            }),
-            None => definition.dtype.is_none(),
+            }
+            if moved.iter().any(|j| redefines(&stmts[*j])) {
+                continue;
+            }
+            stmts[at] = through;
+            if behind {
+                let (up, down): (Vec<usize>, Vec<usize>) =
+                    (index..=at).partition(|j| moved.contains(j));
+                let span: Vec<_> = up.iter().chain(&down).map(|j| stmts[*j].clone()).collect();
+                stmts.splice(index..=at, span);
+            }
+        }
+        // A definition no statement read is not this step's to drop.
+        if was_read && !read(&stmts[index..]) {
+            index -= 1;
+            stmts.remove(index);
+        }
+    }
+    body.rebuilt(stmts)
+}
+
+/// `stmt` with `definition` written into the sum it is where that reads it, and with `across` into the sums under it.
+fn written_through(
+    stmt: &Arc<Statement>,
+    definition: &Assign,
+    across: Option<&HashMap<Name, DType>>,
+) -> Arc<Statement> {
+    let name = definition.name;
+    if let Statement::Assign(target) = &**stmt {
+        let joined = Some(target)
+            .filter(|target| affine_path(&target.value, name))
+            .and_then(|target| joined(definition, target, across));
+        return joined.map_or(stmt.clone(), |joined| Arc::new(Statement::Assign(joined)));
+    }
+    let nested = stmt.nested();
+    if across.is_none() || !nested.iter().any(|body| body.free().contains(&name)) {
+        return stmt.clone();
+    }
+    let under = |inner: &Arc<Statement>| written_through(inner, definition, across);
+    let bodies = nested
+        .iter()
+        .map(|body| body.rebuilt(body.stmts().iter().map(under).collect()));
+    with_bodies(stmt, bodies.collect())
+}
+
+/// `target`, a sum that reads `definition` at a place every node above which is affine, with the definition written
+/// through: `None` where the two do not compute in one type (see [`merge_affine`]).
+fn joined(
+    definition: &Assign,
+    target: &Assign,
+    across: Option<&HashMap<Name, DType>>,
+) -> Option<Assign> {
+    let held = HashMap::from([(definition.name, definition.value.clone())]);
+    let joined = target.value.substitute(&held);
+    let one_type = match across {
+        Some(types) => computed_at(definition, types).is_some_and(|own| match own {
+            Some(own) => {
+                let target = Assign {
+                    value: joined.clone(),
+                    ..target.clone()
+                };
+                computes(&target, types) == Some(own) && sums_at(&joined, types)
+            }
+            None => sums_at(&joined, types),
+        }),
+        None => definition.dtype.is_none(),
+    };
+    one_type.then(|| {
+        // Like terms are one term here, so a chain of sums each read twice does not double at a link.
+        let form = affine_terms(&joined, ExprClass::Value);
+        Assign {
+            value: affine_sum(form, &|_| ties::unranked()),
+            ..target.clone()
+        }
+    })
+}
+
+/// `body` with the common part of two sums a value of its own: the one step that shares what [`merge_affine`] wrote
+/// through. A part is the terms, the constant among them, that two sums hold at the same multiples, where they compute
+/// something: an addition, or a product by a literal. A value is no negated sum, as [`signs_outwards`] leaves none: a
+/// part every term of which is added is also the part of a sum that takes every one of them away, and that sum takes
+/// its value away. The sums are those of one scope that read no running state, each against the others and against
+/// the sums of the scopes around it. The largest parts are taken first. A sum that holds two of them that share a term
+/// reads neither: which of the two it would read is no fact of the computation. A part that is the whole of a sum is
+/// read as that sum; any other is a new value ahead of its first reader, where two sums at least read it. A sum reads
+/// a part only where writing the part through again gives the sum back ([`joined`]), so the types decide here as they
+/// do there, and the form is final. The step is the Loop IR normal form's: a kernel body states its types, and a new
+/// value there would have none.
+pub(crate) fn common_parts(body: &Body) -> Body {
+    let mut taken = calls::names(body);
+    let (types, running) = (value_types(body), running_states(body));
+    parts_in(body, &[], &types, &running, &mut taken)
+}
+
+type Term = (f64, Expression);
+
+/// The terms of `value`, its constant one of them, and whether a float literal fed it.
+fn terms_of(value: &Expression) -> (Vec<Term>, bool) {
+    let mut form = affine_terms(value, ExprClass::Value);
+    if form.offset != 0.0 {
+        form.terms.push((form.offset, Expression::float(1.0)));
+    }
+    (form.terms, form.float)
+}
+
+/// The sum of `terms` as [`terms_of`] gives them.
+fn sum_of(mut terms: Vec<Term>, float: bool) -> Expression {
+    let constant = terms
+        .iter()
+        .position(|(_, term)| term.as_literal().is_some());
+    let offset = constant.map_or(0.0, |at| terms.remove(at).0);
+    let form = AffineTerms {
+        terms,
+        offset,
+        float,
+    };
+    affine_sum(form, &|_| ties::unranked())
+}
+
+/// The sign at which `terms` holds every term of `part`: the opposite one only for a part that adds every term.
+fn holds(terms: &[Term], part: &[Term]) -> Option<f64> {
+    let signs = [1.0, -1.0];
+    let signs = &signs[..1 + usize::from(part.iter().all(|(times, _)| *times > 0.0))];
+    let held = |sign: f64| {
+        let held = |(times, term): &Term| terms.contains(&(sign * times, term.clone()));
+        part.iter().all(held)
+    };
+    signs.iter().copied().find(|sign| held(*sign))
+}
+
+fn parts_in(
+    body: &Body,
+    outer: &[Assign],
+    types: &HashMap<Name, DType>,
+    running: &HashSet<Name>,
+    taken: &mut HashSet<Name>,
+) -> Body {
+    let same =
+        |one: &[Term], other: &[Term]| one.len() == other.len() && holds(one, other) == Some(1.0);
+    let meet = |one: &[Term], other: &[Term]| {
+        let met = |(_, term): &Term| other.iter().any(|(_, held)| held == term);
+        one.iter().any(met)
+    };
+    let sums = |stmts: &[Arc<Statement>]| -> Vec<(usize, Assign)> {
+        let runs = |name: &Name| running.contains(name);
+        let sum = |(at, stmt): (usize, &Arc<Statement>)| match &**stmt {
+            Statement::Assign(a)
+                if affine_node_of(&a.value) && !a.value.free_vars().iter().any(runs) =>
+            {
+                Some((at, a.clone()))
+            }
+            _ => None,
         };
-        let redefines = |j: &usize| {
-            exposed_defines(&stmts[*j])
-                .iter()
-                .any(|name| definition.value.reads(*name))
-        };
-        let moves = (index + 1..=at).any(|j| redefines(&j));
-        let mut moved = vec![at];
-        if moves {
-            let incoming = ordering_constraints(&body.rebuilt(stmts.clone()), true);
-            for j in (index + 1..at).rev() {
-                if moved.iter().any(|m| incoming[*m].contains(&j)) {
-                    moved.push(j);
+        stmts.iter().enumerate().filter_map(sum).collect()
+    };
+    let mut stmts: Vec<Arc<Statement>> = body.stmts().to_vec();
+    'parts: loop {
+        let here = sums(&stmts);
+        let values = || outer.iter().chain(here.iter().map(|(_, sum)| sum));
+        let mut parts: Vec<Vec<Term>> = Vec::new();
+        for (_, one) in &here {
+            let (mine, _) = terms_of(&one.value);
+            for other in values().filter(|other| other.name != one.name) {
+                let (their, _) = terms_of(&other.value);
+                // What both hold, and what one adds and the other takes away.
+                for (sign, added) in [(1.0, None), (-1.0, Some(true)), (-1.0, Some(false))] {
+                    let shared = |(times, term): &&Term| {
+                        added.is_none_or(|added| added == (*times > 0.0))
+                            && their.contains(&(sign * times, term.clone()))
+                    };
+                    let mut part: Vec<Term> = mine.iter().filter(shared).cloned().collect();
+                    let scales =
+                        |(times, term): &Term| times.abs() != 1.0 && term.as_literal().is_none();
+                    if part.len() < 2 && !part.iter().any(scales) {
+                        continue;
+                    }
+                    if part.iter().all(|(times, _)| *times < 0.0) {
+                        part.iter_mut().for_each(|(times, _)| *times = -*times);
+                    }
+                    if !parts.iter().any(|known| same(known, &part)) {
+                        parts.push(part);
+                    }
                 }
             }
         }
-        if moved.iter().any(redefines) || !one_type || !affine_path(&target.value, definition.name)
-        {
-            index += 1;
-            continue;
+        parts.sort_by_key(|part| std::cmp::Reverse(part.len()));
+        for part in &parts {
+            let rival = |other: &&Vec<Term>| {
+                other.len() == part.len() && !same(other, part) && meet(other, part)
+            };
+            let whole = values().find(|value| same(&terms_of(&value.value).0, part));
+            let mut value = whole.cloned();
+            let mut next = stmts.clone();
+            let mut first = None;
+            let mut readers = usize::from(whole.is_some());
+            for (at, holder) in &here {
+                let (mine, float) = terms_of(&holder.value);
+                let rivals = || parts.iter().filter(rival);
+                let Some(sign) = holds(&mine, part)
+                    .filter(|_| whole.is_none_or(|whole| whole.name != holder.name))
+                    .filter(|_| !rivals().any(|other| holds(&mine, other).is_some()))
+                else {
+                    continue;
+                };
+                let value = value.get_or_insert_with(|| Assign {
+                    name: fresh(&holder.name, taken),
+                    value: sum_of(part.clone(), float),
+                    dtype: None,
+                });
+                let mut rest = mine.clone();
+                rest.retain(|term| !meet(std::slice::from_ref(term), part));
+                rest.push((sign, Expression::var(&value.name)));
+                let read = Assign {
+                    value: sum_of(rest, float),
+                    ..holder.clone()
+                };
+                let back = joined(value, &read, Some(types)).map(|back| terms_of(&back.value));
+                if back.is_some_and(|(back, mark)| mark == float && same(&back, &mine)) {
+                    next[*at] = Arc::new(Statement::Assign(read));
+                    first.get_or_insert(*at);
+                    readers += 1;
+                }
+            }
+            if let (Some(value), Some(first), true) = (value, first, readers > 1) {
+                // A new value stands ahead of its first reader: its terms are terms of that reader.
+                if whole.is_none() {
+                    next.insert(first, Arc::new(Statement::Assign(value)));
+                }
+                stmts = next;
+                continue 'parts;
+            }
         }
-        stmts[at] = Statement::substitute(&stmts[at], &held);
-        if moves {
-            let (up, down): (Vec<usize>, Vec<usize>) =
-                (index + 1..=at).partition(|j| moved.contains(j));
-            let span: Vec<_> = up.iter().chain(&down).map(|j| stmts[*j].clone()).collect();
-            stmts.splice(index + 1..=at, span);
-        }
-        stmts.remove(index);
+        break;
     }
-    body.rebuilt(stmts)
+    let around: Vec<Assign> = outer
+        .iter()
+        .cloned()
+        .chain(sums(&stmts).into_iter().map(|(_, sum)| sum))
+        .collect();
+    let mut under = |stmt: &Arc<Statement>| {
+        let nested = stmt.nested();
+        let bodies = nested
+            .iter()
+            .map(|child| parts_in(child, &around, types, running, taken));
+        match nested.is_empty() {
+            true => stmt.clone(),
+            false => with_bodies(stmt, bodies.collect()),
+        }
+    };
+    body.rebuilt(stmts.iter().map(&mut under).collect())
 }
 
 /// Whether the sum `value` computes what it does in whatever order its terms are added. Two whole-number terms of
@@ -305,21 +530,6 @@ fn sums_at(value: &Expression, types: &HashMap<Name, DType>) -> bool {
     matches!(other[..], [] | [1.0]) || other == [-1.0] && adds
 }
 
-/// The statement an expression of whose reads `name`: `stmt`, or with `under` the first one under it.
-fn reader_of(stmt: &Arc<Statement>, name: Name, under: bool) -> Option<Arc<Statement>> {
-    if stmt.expressions().iter().any(|e| e.reads(name)) {
-        return Some(stmt.clone());
-    }
-    if !under {
-        return None;
-    }
-    stmt.nested().iter().find_map(|body| {
-        body.stmts()
-            .iter()
-            .find_map(|inner| reader_of(inner, name, under))
-    })
-}
-
 /// Whether every node of `value` above an occurrence of `name` is an affine node, the root included: the occurrence
 /// sits inside the value's affine region.
 fn affine_path(value: &Expression, name: Name) -> bool {
@@ -337,7 +547,20 @@ fn affine_path(value: &Expression, name: Name) -> bool {
             .all(|child| affine_path(child, name))
 }
 
-fn scope(body: &Body, taken: &mut HashSet<Name>) -> Body {
+/// Every sum of a Loop IR body computed at one type: a sum of whole numbers inside a sum of another type is a value of
+/// its own, ahead of its reader. Read before any step takes a sum apart, a value as it is written is what it computes,
+/// and the steps that take a sum apart then put back only terms of one type.
+pub(crate) fn sums_at_one_type(body: &Body) -> Body {
+    let types = value_types(body);
+    let split = scope(body, Split::Narrow(&types), &mut calls::names(body));
+    match split == *body {
+        true => body.clone(),
+        false => split,
+    }
+}
+
+/// `body` with what `how` splits off each value defined ahead of it.
+fn scope(body: &Body, how: Split, taken: &mut HashSet<Name>) -> Body {
     let mut out: Vec<Arc<Statement>> = Vec::new();
     for stmt in body.stmts() {
         let nested = stmt.nested();
@@ -346,12 +569,20 @@ fn scope(body: &Body, taken: &mut HashSet<Name>) -> Body {
         } else {
             with_bodies(
                 stmt,
-                nested.iter().map(|child| scope(child, taken)).collect(),
+                nested
+                    .iter()
+                    .map(|child| scope(child, how, taken))
+                    .collect(),
             )
         };
         match &*stmt {
             Statement::Assign(a) => {
-                let value = split(&a.value, &a.name, affine_node_of(&a.value), &mut out, taken);
+                let said = match how {
+                    Split::Narrow(types) => computes(a, types),
+                    Split::All => None,
+                };
+                let region = how.region(&a.value, said);
+                let value = split(&a.value, &a.name, how, region, &mut out, taken);
                 out.push(if value == a.value {
                     stmt.clone()
                 } else {
@@ -360,7 +591,7 @@ fn scope(body: &Body, taken: &mut HashSet<Name>) -> Body {
             }
             Statement::Accum(acc) => {
                 // An accumulation sums a name or a literal: its value's operation is a definition ahead of it.
-                let value = part(&acc.value, &acc.name, false, &mut out, taken);
+                let value = part(&acc.value, &acc.name, how, None, &mut out, taken);
                 out.push(if value == acc.value {
                     stmt.clone()
                 } else {
@@ -376,30 +607,69 @@ fn scope(body: &Body, taken: &mut HashSet<Name>) -> Body {
     body.rebuilt(out)
 }
 
+/// What [`scope`] defines ahead of a value: every node below its root but those of the root's affine region (`All`),
+/// or only each sum of whole numbers inside a sum of another type, by the body's types (`Narrow`).
+#[derive(Clone, Copy)]
+enum Split<'a> {
+    All,
+    Narrow(&'a HashMap<Name, DType>),
+}
+
+impl Split<'_> {
+    /// The type of the affine region `value` opens, where it opens one: `said`, what its statement computes at, where
+    /// `value` is a statement's ([`computes`]), else the type its operands give it. `Some(None)` where no type is told.
+    fn region(self, value: &Expression, said: Option<DType>) -> Option<Option<DType>> {
+        affine_node_of(value).then(|| match self {
+            Split::All => None,
+            Split::Narrow(types) => said.or_else(|| type_under(value, types)),
+        })
+    }
+
+    /// Whether the affine `node` joins the region of a sum computed at `sum`: a sum computes at one type, so a sum of
+    /// whole numbers of another type is a definition of its own, as it would be read from one (a byte wraps). A sum
+    /// of a type the body does not say takes every node in.
+    fn joins(self, node: &Expression, sum: Option<DType>) -> bool {
+        match (self, sum) {
+            (Split::Narrow(types), Some(sum)) => {
+                type_under(node, types).is_none_or(|own| !own.is_whole() || own == sum)
+            }
+            _ => true,
+        }
+    }
+}
+
 /// `value` with every node below its root defined ahead of it, except the nodes of the root's own affine region when
-/// the root is one (`in_affine`).
+/// the root opens one (`region`, its type).
 fn split(
     value: &Expression,
     base: &Name,
-    in_affine: bool,
+    how: Split,
+    region: Option<Option<DType>>,
     out: &mut Vec<Arc<Statement>>,
     taken: &mut HashSet<Name>,
 ) -> Expression {
-    value.map_children(&mut |child| part(child, base, in_affine, out, taken))
+    value.map_children(&mut |child| part(child, base, how, region, out, taken))
 }
 
 /// `node` with the nodes below it defined, itself defined too unless it is a name, a literal or a node of the
-/// enclosing affine region.
+/// enclosing affine region; where the split is `Narrow`, only a sum that leaves the region it stands in is.
 fn part(
     node: &Expression,
     base: &Name,
-    in_affine: bool,
+    how: Split,
+    region: Option<Option<DType>>,
     out: &mut Vec<Arc<Statement>>,
     taken: &mut HashSet<Name>,
 ) -> Expression {
-    let affine = affine_node_of(node);
-    let rebuilt = split(node, base, affine, out, taken);
-    if matches!(&*rebuilt, Expr::Var(_) | Expr::Literal(_)) || (in_affine && affine) {
+    let joins = region.is_some_and(|sum| affine_node_of(node) && how.joins(node, sum));
+    let own = match joins {
+        true => region,
+        false => how.region(node, None),
+    };
+    let rebuilt = split(node, base, how, own, out, taken);
+    let leaves = region.is_some() && affine_node_of(node) && !joins;
+    let defined = matches!(how, Split::All) || leaves;
+    if matches!(&*rebuilt, Expr::Var(_) | Expr::Literal(_)) || joins || !defined {
         return rebuilt;
     }
     let name = fresh(base, taken);
@@ -636,44 +906,98 @@ mod tests {
         );
     }
 
-    /// The single-reader guard: an affine value two statements read stays a definition, and so does one a
-    /// non-affine node reads, however its reader spells the same sum again.
+    /// A sum is written into every sum that reads it, so a sum that is stored and read on and the same sum written
+    /// twice are one form, and what cancels in a reader cancels however many read the sum.
     #[test]
-    fn a_shared_affine_value_stays_a_definition() {
-        let loads =
-            "for i in 0..8:\n  x = load X[i]\n  s = load S[i]\n  y = load Y[i]\n  z = load Z[i]\n";
-        let shared = text(
-            &crate::normalize::written_out(&body(&format!(
-                "{loads}  t = add(x, s)\n  u = add(t, y)\n  v = subtract(t, z)\n  O[i] = u\n  P[i] = v"
-            )))
-            .unwrap(),
+    fn a_sum_is_written_into_every_sum_that_reads_it() {
+        let seen = |source: &str| text(&normalize_body(&body(source)).unwrap());
+        let sum = "  f32 x = load X[{i}]\n  f32 z = load Z[{i}]\n  f32 v = x + z\n";
+        let named = format!(
+            "for i in 0..6:\n{}  f32 w = v - z\n  T[i] = w\n  S[i] = v",
+            sum.replace("{i}", "i")
         );
+        let twice = format!(
+            "for i in 0..6:\n{}  S[i] = v\nfor j in 0..6:\n{}  f32 w = v - z\n  T[j] = w",
+            sum.replace("{i}", "i"),
+            sum.replace("{i}", "j")
+        );
+        assert_eq!(seen(&named), seen(&twice));
+        assert_eq!(
+            seen(&named),
+            "for a0 in 0..6:
+  f32 in0 = load Z[a0]
+  f32 in1 = load X[a0]
+  v0 = in0 + in1
+  S[a0] = v0
+  T[a0] = in1"
+        );
+        // A reader that is no sum keeps the value, and the sum beside it reads the value by its name.
+        assert_eq!(
+            seen(
+                "for i in 0..8:\n  x = load X[i]\n  s = load S[i]\n  w = (x + s) + exp(x + s)\n  O[i] = w"
+            ),
+            "for a0 in 0..8:
+  in0 = load S[a0]
+  in1 = load X[a0]
+  v0 = in0 + in1
+  v1 = exp(v0)
+  v2 = v1 + v0
+  O[a0] = v2"
+        );
+        // Each reader is joined by what it reads: of two readers behind an update of a total the sum read, the one
+        // that reads none of the update joins the sum, and the one that reads the updated total keeps the value.
+        let total = seen(
+            "for i in 0..8:\n  for k in 0..4:\n    x = load X[i, k]\n    y = load Y[i, k]\n    \
+             acc <- add(acc, x) over k\n    t = acc + y\n    acc <- add(acc, y) over k\n    u = t + acc\n    \
+             w = t - y\n    U[i, k] = u\n    W[i, k] = w\n  O[i] = acc",
+        );
+        let joined = "    v0 = acc0\n    v1 = acc0 + in1\n    acc0 <- add(acc0, in1) over a1\n    v2 = acc0 + v1\n";
+        assert!(total.contains(joined), "{total}");
+    }
+
+    /// What two sums share is a value again, whether the source named it or spelled it in each: at the same
+    /// multiples, or added in one and taken away in the other, where the value is the part that adds.
+    #[test]
+    fn a_common_part_of_two_sums_is_a_value() {
+        let seen = |sums: &str| {
+            let loads = "  f32 x = load X[i]\n  f32 s = load S[i]\n  f32 y = load Y[i]\n  f32 z = load Z[i]\n";
+            let stores = "  O[i] = u\n  P[i] = v";
+            text(
+                &normalize_body(&body(&format!("for i in 0..8:\n{loads}{sums}\n{stores}")))
+                    .unwrap(),
+            )
+        };
+        let shared = seen("  t = x + s\n  u = t + y\n  v = t - z");
+        assert_eq!(seen("  u = x + s + y\n  v = x + s - z"), shared);
         assert!(
             shared.contains("v0 = in0 + in1\n")
                 && shared.contains("v1 = v0 - in2\n")
                 && shared.contains("v2 = in3 + v0\n"),
             "{shared}"
         );
-        let twice = text(
-            &normalize_body(&body(
-                "for i in 0..8:
-  x = load X[i]
-  s = load S[i]
-  w = (x + s) + exp(x + s)
-  O[i] = w",
-            ))
-            .unwrap(),
+        let across = seen("  u = x + s + y\n  v = z - x - s");
+        assert_eq!(seen("  t = x + s\n  u = t + y\n  v = z - t"), across);
+        assert!(
+            across.contains("v0 = in0 + in1\n") && across.contains(" - v0\n"),
+            "{across}"
         );
-        assert_eq!(
-            twice,
-            "for a0 in 0..8:
-  in0 = load S[a0]
-  in1 = load X[a0]
-  v0 = in0 + in1
-  v1 = exp(v0)
-  v2 = in0 + in1 + v1
-  O[a0] = v2"
-        );
+    }
+
+    /// A sum that holds two parts of one size that share a term reads neither: which of the two it would read is no
+    /// fact of the computation.
+    #[test]
+    fn a_sum_reads_neither_of_two_parts_that_share_a_term() {
+        let seen = |last: &str| {
+            let loads = "  f32 a = load A[i]\n  f32 b = load B[i]\n  f32 c = load C[i]\n";
+            let source = format!(
+                "for i in 0..8:\n{loads}  u = a + b\n  v = b + c\n  w = {last}\n  O[i] = u\n  P[i] = v\n  Q[i] = w"
+            );
+            text(&normalize_body(&body(&source)).unwrap())
+        };
+        let whole = seen("a + b + c");
+        assert_eq!(seen("u + c"), whole);
+        assert_eq!(seen("a + v"), whole);
+        assert!(whole.contains("v2 = in0 + in1 + in2\n"), "{whole}");
     }
 
     /// An alias names nothing of its own and a literal is a literal: placement and the literal inlining read both
@@ -742,9 +1066,8 @@ mod tests {
             };
             let given = format!("{head}{first}{second}  O[i] = acc{stored}");
             let normal = text(&normalize_body(&body(&given)).unwrap());
-            crate::memo::clear_all();
             assert_eq!(
-                text(&normalize_body(&body(&normal)).unwrap()),
+                text(&crate::normalize::testing::afresh(&normal)),
                 normal,
                 "not final"
             );

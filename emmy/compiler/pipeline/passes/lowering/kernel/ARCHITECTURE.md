@@ -220,7 +220,20 @@ operand and projection together, and a cooperative / ILP row — whose lanes the
 declines via `UnbindableProjection` (`RuleSkipped(reject=True)` at the pass boundary; the greedy retries the next
 row). The other `UnbindableProjection` — a multi-root binding of a projection whose outputs do not partition by root
 (`ops.projection_regions`) — is a term fact the schedule context reads at the offer, so no enumerated row schedules a
-second root there and the decline is a bug, not a retry. The
+second root there and the decline is a bug, not a retry.
+
+A tile over a sweep, a contraction whose output rides a sweep the grid does not bind (`Sched.swept`), takes the same four tiling levels and
+the same `grid_tile` as the tiled arm (`_tiled_cell`), inside the scalar lowering of its kernel (`_swept_tiles`). The
+block level is walked by loops of the block and the thread axes are read off the thread's position in the sweep's lane,
+the threads past the tile idle while it runs (a tile that stages its operands needs every thread at its barriers, so
+it takes the block's whole WORK). The tile stands where the scalar lowering placed its region's sweep, inside the loop
+whose rounds run in order, so the barriers `with_barriers` places between the rounds' statements fence it like any other. A sweep loop
+the region shares with other outputs is split into runs of its body in order, the tile's run and a run of each other
+part: sweep iterations are independent, so each run keeps only its own stores and what they read. A sweep beside the
+tile's own two that the lane shares out over the threads (two heads in a block) is walked in order for the tile, since
+its cells are those threads. Each tile's fragments and slabs take names of their own, so two tiles in one kernel share none,
+its slabs declared ahead of the loops that walk it.
+The
 recursion, the binder, the reduce-axis tiling, and the shared-row staging apply live in `_factor.py`; the four tiling
 levels every tier seals through are `_tiling.py`, which knows a `Side` pair, integer counts and three callables — no
 node kinds, no algebra, no `Ctx`. That is the decide/realize seam: the tile schedule picks the plan, `_tiling` is
@@ -983,10 +996,10 @@ cooperative / shared-row templates emit (body-level only — a slab `Smem` decl 
 prologue `Sync` is correctly retained; `with_bodies` preserves the cooperative tile's `block_threads`). A `Sync`
 that stands after a store of one of the kernel's own buffers in global memory and ahead of a load of it is kept
 too: it fences a value the kernel keeps, which no shared-memory statement announces.
-`115_spread_one_cell` runs after it: a kernel with no grid axis is one cell, which the scalar tier ran on thread 0
-alone, so each free loop at the top of its body (no carrier) strides over the CTA's threads, every thread runs the
-rest, and a `Sync` precedes a statement reading a buffer an earlier spread loop wrote. It decides nothing and moves
-no identity — the pager's decision kernels, a count beside per-slot stores, went from 39 µs to under 5 µs on the 5090.
+A kernel with no grid axis is one cell. Its free loops are output sweeps like any kernel's: the sweep width
+(`WORK=t<n>`, `ir/schedule/ARCHITECTURE.md`) shares them over a block's threads, every thread runs the rest and stores
+the same scalar, and the materializer's barrier stands ahead of a statement reading a buffer another thread wrote. With
+no sweep width the cell runs on one thread; the width is a schedule value the evidence picks, never a fixed spread.
 
 `045_merge_select_loads` and `047_reuse_lane_loads` keep a cooperative row's reads to one per cell. A concatenation
 lowers to a coordinate `Select` whose branches read the same buffers at different offsets, each clamped in range; when

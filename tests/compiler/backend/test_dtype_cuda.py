@@ -108,7 +108,7 @@ def test_scalar_fp16_matmul_widens_products_before_accumulation():
     a = np.array([[300, 300, 1.001]], dtype=np.float16)
     b = np.array([[300], [-300], [1.001]], dtype=np.float16)
     backend = CudaBackend()
-    with pinned_knobs({"TILE": "", "REDUCE": "", "PLACE": ""}):
+    with pinned_knobs({"TILE": "", "REDUCE": "", "PLACE": "fuse"}):
         compiled = backend.compile(graph)
     result, _ = backend.run(compiled, input_data={"a": a, "b": b})
     np.testing.assert_array_equal(result.outputs["out"], a @ b)
@@ -368,3 +368,135 @@ def test_a_comparison_declared_a_float_converts_its_truth_value():
     check_types(body, {"A": "f16"})
     with pytest.raises(TypeError, match="a comparison defines a f32 value"):
         check_types(Body(parse_body("f32 a = load A[i]\nf32 m = a < 0.0")), {"A": "f32"})
+
+
+def test_a_where_of_two_halves_selects_at_f16_and_reads_its_test_as_it_stands():
+    """A choice gives back one of its values, so it computes at their dtype whatever its test is: a ``where`` of two f16
+    values is f16 natively, a test is read as a truth value, never converted, and one that is no name is a truth value
+    of its own. Declared f32, the values are converted to it and the test still is not."""
+    from emmy.compiler.ir.stmt import Body, check_types, parse_body, pretty_body
+    from emmy.compiler.ir.types import explicit_conversions
+    from emmy.compiler.target import native_f16_ops
+
+    def typed(text: str) -> list[str]:
+        body = explicit_conversions(
+            Body(parse_body(f"f16 a = load A[i]\nf16 b = load B[i]\n{text}")), {"A": dt.F16, "B": dt.F16}, native_f16_ops()
+        )
+        check_types(body, {"A": "f16", "B": "f16"})
+        return list(pretty_body(body))[2:]
+
+    assert typed("let k = i < 2\nv = where(k, a, b)") == ["let k = i < 2", "f16 v = where(k, a, b)"]
+    assert typed("v = where(a > 0.0, a, 0.0)") == ["f32 a__f32 = (f32)a", "bool v__e0 = a__f32 > 0.0", "f16 v = where(v__e0, a, 0.0)"]
+    assert typed("bool c = a < b\nf32 v = where(c, a, b)")[-1] == "f32 v = where(c, a__f32, b__f32)"
+
+
+@requires_cuda
+def test_a_where_of_two_halves_and_what_reads_it_round_as_torch_does():
+    """``where(a > 0, a, b) * a + b`` on f16 is three f16 operations in torch, each rounded, and so it is on the card:
+    the ``where`` selects between the halves as they stand, and a product past 65504 is inf, even where the sum after
+    it would come back in range."""
+    import torch
+
+    from emmy.compiler.backend.cuda.backend import CudaBackend
+    from emmy.compiler.ir.cuda import CudaOp
+    from emmy.compiler.trace.torch import trace_module
+
+    class Chain(torch.nn.Module):
+        def forward(self, a, b):
+            return torch.where(a > 0, a, b) * a + b
+
+    rng = np.random.default_rng(0)
+    a = torch.from_numpy((rng.standard_normal(1024) * 4).astype(np.float16))
+    b = torch.from_numpy((rng.standard_normal(1024) * 4).astype(np.float16))
+    a[:2], b[:2] = torch.tensor([300.0, 1.001]), torch.tensor([-30000.0, 1.0])
+    backend = CudaBackend()
+    compiled = backend.compile(trace_module(Chain(), (a, b)))
+    sources = "\n".join(n.op.kernel_source for n in compiled.nodes.values() if isinstance(n.op, CudaOp))
+    assert "selp.b16" in sources and "selp.f32" not in sources, sources
+    result, _ = backend.run(compiled, input_data={"a": a.numpy(), "b": b.numpy()})
+    out = next(iter(result.outputs.values())).reshape(-1)
+    expected = Chain()(a, b).numpy()
+    assert np.isinf(expected[0]) and np.isinf(out[0])
+    np.testing.assert_array_equal(out, expected)
+
+
+_PAST_F32 = 2**24 + 1  # the least whole number an f32 does not hold
+
+
+@requires_cuda
+@pytest.mark.parametrize(
+    "case",
+    [
+        "maximum",
+        "clamp",
+        "abs",
+        "bitwise_not",
+        "truth_plus",
+        "truth_or",
+        "truth_and",
+        "truth_not",
+        "truth_sum",
+        "truth_times_float",
+        "index_sum",
+        "scalar_equal",
+        "count",
+        "true_divide",
+        "floor_divide",
+        "remainder",
+    ],
+)
+def test_an_operation_over_long_integers_gives_what_torch_gives(case):
+    """i64 operations traced from torch, at values an f32 does not hold and with negative operands: each computes as
+    integers and gives torch's value exactly. A truth value with an integer is that integer, and the sum of two truth
+    values their or, as torch has it. A true division is a float one, as torch's is: each operand converted to f32
+    first (`3 * 2**24 + 3` over 3 is 16777218, not the exact quotient rounded), and no approximate division."""
+    import torch
+
+    from emmy.compiler.backend.cuda.backend import CudaBackend
+    from emmy.compiler.pipeline.search.pins import pinned_knobs
+    from emmy.compiler.trace.torch import trace_module
+
+    forms = {
+        "maximum": lambda x, y: torch.maximum(x, y),
+        "clamp": lambda x, y: x.clamp(min=-3, max=2**40),
+        "abs": lambda x, y: x.abs(),
+        "bitwise_not": lambda x, y: ~x,
+        "truth_plus": lambda x, y: (x > y) + x,
+        "truth_or": lambda x, y: (x > 0) | (y > 0),
+        "truth_and": lambda x, y: (x > 0) & (y > 0),
+        "truth_not": lambda x, y: ~(x > 0),
+        "truth_sum": lambda x, y: (x > 0) + (y > 0),
+        "truth_times_float": lambda x, y: (x > y) * y.float(),
+        "index_sum": lambda x, y: x * 9 + torch.arange(x.shape[0]),
+        "scalar_equal": lambda x, y: x == 2**24,
+        "count": lambda x, y: (x > y).sum(),
+        "true_divide": lambda x, y: torch.div(x, y),
+        "floor_divide": lambda x, y: torch.div(x, y, rounding_mode="floor"),
+        "remainder": lambda x, y: x % y,
+    }
+
+    class Case(torch.nn.Module):
+        def forward(self, x, y):
+            return forms[case](x, y)
+
+    x = torch.tensor([_PAST_F32, -_PAST_F32, 7, -7, 2**40 + 3, 0, 5, -1, 3 * 2**24 + 3], dtype=torch.int64)
+    y = torch.tensor([2, 3, -2, 2, 5, 1, _PAST_F32, -4, 3], dtype=torch.int64)
+    backend = CudaBackend()
+    with pinned_knobs({"FAST_DIV": False}):
+        compiled = backend.compile(trace_module(Case(), (x, y)))
+        result, _ = backend.run(compiled, input_data={"x": x.numpy(), "y": y.numpy()})
+    expected = Case()(x, y).numpy()
+    np.testing.assert_array_equal(next(iter(result.outputs.values())).reshape(expected.shape), expected)
+
+
+def test_a_where_of_two_long_integers_selects_at_i64_under_a_truth_value():
+    """A ``where`` of two i64 values under a bool test is an i64 selection. Its test once took part in its type, so it
+    computed in f32, and an index past 2**24 came back another index."""
+    from emmy.compiler.ir.stmt import Body, check_types, parse_body, pretty_body
+    from emmy.compiler.ir.types import explicit_conversions
+    from emmy.compiler.target import native_f16_ops
+
+    text = "i64 x = load X[i]\ni64 y = load Y[i]\nbool c = i < 2\nv = where(c, x, y)\ni64 O[i] = v"
+    body = explicit_conversions(Body(parse_body(text)), {"X": dt.I64, "Y": dt.I64, "O": dt.I64}, native_f16_ops())
+    check_types(body, {"X": "i64", "Y": "i64", "O": "i64"})
+    assert list(pretty_body(body))[3:] == ["i64 v = where(c, x, y)", "i64 O[i] = v"]

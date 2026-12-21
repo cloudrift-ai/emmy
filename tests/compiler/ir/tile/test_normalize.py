@@ -328,7 +328,7 @@ def test_matvec_keeps_its_unit_row_beside_grouped_columns() -> None:
     tile = _tile(product, k, free=(group, n), output_specs=(_spec("out[0, group, n] = acc"),))
 
     assert tuple(axis.name for axis in tile.place.free) == ("_um", "group", "n")
-    assert tuple(axis.name for axis in tile.grid_sched._mn_for(tile.op)) == ("_um", "n")
+    assert tuple(axis.name for axis in tile.grid_sched.mn_of(tile.op)) == ("_um", "n")
     assert tile.family_sites["TILE"] == (0,)
     rebuilt = TileOp(op=tile.op, place=tile.place, axes=tile.axes, output_specs=tile.output_specs)
     assert rebuilt.place == tile.place
@@ -407,7 +407,7 @@ def test_unit_row_requires_every_output_root_to_be_rowless(second_has_row, mirro
     if not second_has_row:
         for site in tile.sites:
             if (view := site.node.as_contraction()) is not None:
-                m, n = tile.grid_sched._mn_for(site.node)
+                m, n = tile.grid_sched.mn_of(site.node)
                 assert (m.name, n.name) == (("n", "_um") if view.left_axes else ("_um", "n"))
 
 

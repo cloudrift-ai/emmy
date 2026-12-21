@@ -13,6 +13,7 @@ once, from its own body, and a further cut of it is the same rewrite of that bod
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, replace
 from functools import lru_cache
 
@@ -21,14 +22,14 @@ from emmy.compiler.dtype import F32
 from emmy.compiler.dtype import get as get_dtype
 from emmy.compiler.graph import Graph, Node
 from emmy.compiler.ir.elementwise import ElementwiseImpl
-from emmy.compiler.ir.expression import Literal, Var, promoted_dtype
+from emmy.compiler.ir.expression import Expression, Interval, Literal, SimplifyCtx, Var, promoted_dtype
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.assembly import (
-    NotSupported,
     cut_subroutines,
     definitions,
     own_steps,
     recurrences,
+    stepped_at,
     storing,
     storing_value,
     typed,
@@ -58,9 +59,9 @@ from emmy.compiler.ir.stmt import (
     written_out,
 )
 from emmy.compiler.ir.tile import TileOp
-from emmy.compiler.ir.tile.ir import loaded_buffers
 from emmy.compiler.ir.tile.ops import assign_dtype, owns_outputs_it_cannot_bind
 from emmy.compiler.ir.types import folded_dtype
+from emmy.compiler.pipeline.fork import DeferredFork
 from emmy.compiler.pipeline.knob import consume_kernel_row
 from emmy.compiler.pipeline.passes.tile._fromloop import node_ports, read_whole
 from emmy.compiler.pipeline.passes.tile._row import lift_kernel
@@ -84,13 +85,16 @@ JOIN = "+"
 
 @dataclass(frozen=True)
 class Seam:
-    """One place a kernel can be cut: a subroutine whose value a piece stores (``target``), or the outputs a piece
-    takes with what only they read (``outputs``). ``spelling`` is its ``PLACE`` key: the subroutine's name, which is
-    its content's, or ``store.<n>`` for the region of the kernel's ``n``-th output, in the order of :func:`_listed`."""
+    """One place a kernel can be cut or can keep a value: a subroutine whose value a piece stores or the kernel keeps
+    (``target``), the outputs a piece takes with what only they read (``outputs``), or both, joined in one piece.
+    ``spelling`` is its ``PLACE`` key: the subroutine's name, which is its content's, ``store.<n>`` for the region of
+    the kernel's ``n``-th output, in the order of :func:`_listed`, or the two joined (:func:`joined_spelling`).
+    ``values`` are the values the key takes, ``fuse`` first."""
 
     spelling: str
     target: Subroutine | None = None
     outputs: tuple[str, ...] = ()
+    values: tuple[str, ...] = ("fuse", "cut")
 
 
 def workspace_orders(body: Body, targets, units: tuple[int, ...] = ()) -> dict[Subroutine, tuple[int | None, ...]]:
@@ -208,8 +212,13 @@ def outlined(tile: TileOp) -> Body:
     """The body of ``tile``'s kernel a cut rewrites: every seam a call of its subroutine. The subroutines are the
     kernel's own, and each reduction it reads once, which the kernel keeps written out, is made one here, as its
     reader takes it (``reductions_outlined``)."""
+    return _outlined_body(tile.loop.body)
+
+
+def _outlined_body(body: Body) -> Body:
+    """:func:`outlined` of a kernel's Loop ``body``."""
     # A value of a step is no seam: the cut reads the kernel with each computed where it is read.
-    body = steps_written_out(tile.loop.body)
+    body = steps_written_out(body)
     return _outlined(body.exact_hash, body)
 
 
@@ -308,22 +317,35 @@ def _only_copied(body: Body, target: Subroutine) -> bool:
 
 
 def cuttable_seams(tile: TileOp) -> tuple[Seam, ...]:
-    """Every seam of ``tile``'s kernel: the subroutines it keeps and the reductions it folds, at any depth, and its
-    output regions where it has several. A subroutine with no parameter that folds nothing is a scalar the kernel
-    computes in passing, and one that only loads copies global memory: storing either removes no work. A subroutine
-    that calls a recurrence runs inside the step, after the step before it, so its own kernel would run every step
-    ahead of the first. One the kernel only copies to its outputs is the kernel itself (:func:`_only_copied`).
-
-    A recurrence is a seam where the kernel is not the kernel of its steps already (``own_steps``). Uncut, its steps
-    are a loop of the kernel's term and its state a buffer of the kernel's own. Cut, it is the kernel of its own steps,
-    which stores every one, or the last where nothing reads another, and what read it reads that workspace. Its seed is
-    a seam like any subroutine: a seed the kernel computes, cut, is a buffer the state starts from."""
+    """The seams of ``tile``'s kernel a cut takes (:func:`kernel_seams`): each value a piece can compute ahead of its
+    readers, and the kernel's output regions where it has several."""
     if tile.loop is None:
         return ()
+    return (*(seam for seam in _value_seams(tile) if "cut" in seam.values), *region_seams(tile))
+
+
+def _value_seams(tile: TileOp) -> list[Seam]:
+    """Each value of ``tile``'s kernel that is a seam, with the values its key takes, by one rule: ``cut`` where a
+    piece can compute the value ahead of its readers, ``keep`` where none can and the kernel can store it once for
+    them (:func:`_can_keep`).
+
+    A piece computes ahead what the kernel keeps and the reductions it folds, at any depth. A subroutine with no
+    parameter that folds nothing is a scalar the kernel computes in passing, and one that only loads copies global
+    memory: storing either removes no work. One the kernel only copies to its outputs is the kernel itself
+    (:func:`_only_copied`). A recurrence is a seam where the kernel is not the kernel of its steps already
+    (``own_steps``). Uncut, its steps are a loop of the kernel's term and its state a buffer of the kernel's own. Cut,
+    it is the kernel of its own steps, which stores every one, or the last where nothing reads another, and what read
+    it reads that workspace. Its seed is a seam like any subroutine: a seed the kernel computes, cut, is a buffer the
+    state starts from.
+
+    No piece computes ahead a value of a step, which reads its recurrence a step back, or a value that calls a
+    recurrence, which runs inside the step, after the step before it. In a kernel that runs its recurrences itself
+    either is kept: the kernel computes it once into a buffer of its own and every reader loads it
+    (:func:`kept_kernel`)."""
     body = outlined(tile)
     carried = recurrences(body)
     stored = _stored_whole(body)
-    offered = [
+    ahead = [
         target
         for target in definitions(body)
         if target not in stored
@@ -334,19 +356,29 @@ def cuttable_seams(tile: TileOp) -> tuple[Seam, ...]:
         and not _only_copied(body, target)
     ]
     # A seed the kernel computes is a value ahead of the first step: no call names it, its recurrence starts from it.
-    offered.extend(target.seed for target in carried if not read_whole(target.seed) and target.seed not in offered)
+    ahead.extend(target.seed for target in carried if not read_whole(target.seed) and target.seed not in ahead)
     # Read as the lift reads the kernel, where every call of a recurrence stands in the kernel's own statements. The
     # outlined kernel holds the same recurrences in the same order, each over the subroutines it keeps.
     written = steps_written_out(tile.loop.body)
     own = own_steps(written)
-    offered.extend(target for read, target in zip(recurrences(written), carried, strict=True) if read not in own)
-    return (*_spelled(tile, offered), *region_seams(tile))
+    ahead.extend(target for read, target in zip(recurrences(written), carried, strict=True) if read not in own)
+    behind: list[Subroutine] = []
+    if tile.own_buffers:
+        raw = tile.loop.body
+        steps = recurrences(raw)
+        stepped = [stmt.target for stmt in raw.iter() if isinstance(stmt, Call) and stmt.recur is not None]
+        reading = [target for target in definitions(raw) if target not in steps and target.seed is None and recurrences(target.body)]
+        behind = [target for target in dict.fromkeys((*stepped, *reading)) if target not in ahead]
+    seams = _spelled(tile, [*ahead, *behind])
+    known: dict = {}
+    kept = [replace(seam, values=("fuse", "keep")) for seam in seams[len(ahead) :] if _can_keep(tile, seam.target, known)]
+    return [*seams[: len(ahead)], *kept]
 
 
 def steps_apart(tile: TileOp) -> tuple[Seam, ...]:
     """The seams that make each recurrence ``tile``'s kernel runs itself the kernel of its own steps: every recurrence
     seam, and the seam of every seed the kernel computes for one, so the kernel of the steps starts from a buffer.
-    Cut together, they are the pick where none of the kernel's arms is measured (``greedy.recurrence_unmeasured``)."""
+    Cut together, they are the policy's decision where none of the kernel's arms is measured (``greedy.recurrence_unmeasured``)."""
     seams = [seam for seam in cuttable_seams(tile) if seam.target is not None]
     seeds = {seam.target.seed for seam in seams if seam.target.seed is not None}
     return tuple(seam for seam in seams if seam.target.seed is not None or seam.target in seeds)
@@ -367,23 +399,6 @@ def _spelled(tile: TileOp, offered: list[Subroutine]) -> list[Seam]:
     ]
 
 
-def kept_seams(tile: TileOp) -> tuple[Seam, ...]:
-    """The values ``tile``'s kernel can keep, each a seam spelled ``keep``: a value of a step, and a value that
-    reads a recurrence the kernel runs itself. Neither is a seam of a cut: a value of a step reads its recurrence a
-    step back, so no kernel of its own can compute it ahead of the steps, and a value that reads a recurrence runs
-    after its steps. Kept, the kernel computes the value once into a buffer of its own and every reader loads it
-    (:func:`kept_kernel`). Offered where that kernel is one the lift holds, with a type for the buffer, and one block
-    owns each cell of the buffer with every reader of it."""
-    if tile.loop is None or not tile.own_buffers:
-        return ()
-    body = tile.loop.body
-    carried = recurrences(body)
-    stepped = [stmt.target for stmt in body.iter() if isinstance(stmt, Call) and stmt.recur is not None]
-    reading = [target for target in definitions(body) if target not in carried and target.seed is None and recurrences(target.body)]
-    targets = list(dict.fromkeys((*stepped, *reading)))
-    return tuple(seam for seam in _spelled(tile, targets) if _keeps(tile, seam.target))
-
-
 def kept_kernel(tile: TileOp, kept: dict[Subroutine, str]) -> tuple[LoopOp, tuple[Tensor, ...]]:
     """The Loop kernel of ``tile`` with each value of ``kept`` kept in its buffer, and those buffers. A value of a
     step is stored once a step, at the head of the loop that is the step of its recurrence; any other value is
@@ -391,6 +406,14 @@ def kept_kernel(tile: TileOp, kept: dict[Subroutine, str]) -> tuple[LoopOp, tupl
     value, one in a recurrence's step too, loads its buffer (``cut_subroutines``); the rest of the kernel is written
     out. A buffer is laid out as the kernel walks it. The kernel stores and loads it: an output no other kernel
     reads."""
+    body, tensors = _keeping(tile, kept)
+    outputs = {**tile.loop.outputs, **{tensor.name: tensor for tensor in tensors}}
+    return replace(tile.loop, body=written_out(body), outputs=outputs), tensors
+
+
+def _keeping(tile: TileOp, kept: dict[Subroutine, str]) -> tuple[Body, tuple[Tensor, ...]]:
+    """:func:`kept_kernel`'s body before it is written out: every other subroutine of the kernel stays called, the
+    same subroutine where it reads no kept value, so a cut of the same decision finds it."""
     body = tile.loop.body
     orders = walk_orders(body, tuple(kept))
     known: dict = {}
@@ -404,34 +427,114 @@ def kept_kernel(tile: TileOp, kept: dict[Subroutine, str]) -> tuple[LoopOp, tupl
         tensors.append(Tensor(name=workspace, shape=tuple(target.axes[place].extent for place in orders[target]), dtype=dtype))
     pieces, rest = cut_subroutines(body, kept, orders)
     ahead = (stmt for target in definitions(body) if kept.get(target) in pieces for stmt in pieces[kept[target]])
-    reading = written_out(typed(Body((*ahead, *rest)), {tensor.name: tensor.dtype for tensor in tensors}))
-    outputs = {**tile.loop.outputs, **{tensor.name: tensor for tensor in tensors}}
-    return replace(tile.loop, body=reading, outputs=outputs), tuple(tensors)
+    return typed(Body((*ahead, *rest)), {tensor.name: tensor.dtype for tensor in tensors}), tuple(tensors)
 
 
-def _keeps(tile: TileOp, target: Subroutine) -> bool:
-    """Whether ``tile``'s kernel can keep the value ``target`` (:func:`kept_seams`): one block of the kept kernel
-    owns every cell of the kept buffer with its readers."""
-    try:
-        loop, (tensor,) = kept_kernel(tile, {target: f"{tile.name}__kept"})
-        kept = lift_kernel(loop)
-    except (ValueError, NotSupported):
+def _can_keep(tile: TileOp, target: Subroutine, known: dict) -> bool:
+    """Whether ``tile``'s kernel can keep the value ``target`` (:func:`kernel_seams`), read off its body: a type says what
+    the buffer holds, a value of a step has one loop of the kernel to be stored in (``stepped_at``), and one block owns
+    each cell of the buffer with every reader of it (:func:`_owned`)."""
+    body = tile.loop.body
+    states = {stmt.recur for stmt in body.iter() if isinstance(stmt, Call) and stmt.target is target and stmt.recur is not None}
+    state = value_dtype(next(iter(states)), tile.inputs, known) if len(states) == 1 else None
+    if workspace_dtype(target, tile.inputs, known, state) is None:
         return False
-    return owned_by_a_block(kept, tensor.name)
+    return (not target.open or stepped_at(body, target) is not None) and _owned(tile, target)
 
 
-def owned_by_a_block(tile: TileOp, buffer: str) -> bool:
-    """Whether one block of ``tile`` owns each cell of ``buffer``, which it stores, and every reader of that cell:
-    the store names every grid axis of more than one cell as a coordinate of its own, and every load reads those
-    coordinates at the same axes. A cell another block read would need a launch of its own ahead of the readers."""
-    grid = {axis.name for axis in tile.place.free if axis.extent != 1}
-    stores = [spec.write for spec in tile.output_specs if spec.write.output == buffer]
-    loads = [load for load in loaded_buffers(tile.op) if load.input == buffer]
-    for store in stores:
-        places = {index.name: at for at, index in enumerate(store.index) if isinstance(index, Var) and index.name in grid}
-        if set(places) != grid or any(load.index[at] != Var(name) for load in loads for name, at in places.items()):
+def _owned(tile: TileOp, target: Subroutine) -> bool:
+    """Whether one block of ``tile``'s kernel owns each cell of ``target``'s value with every reader of it, once the
+    value is kept: each loop of the grid (:func:`_grid`) that a call of it reads, every call takes bare at one same
+    parameter. The buffer is stored over the parameters, so its store names that loop there too. A loop of the grid
+    no call reads leaves the kept kernel's grid. A cell another block read would need a launch of its own ahead of
+    the readers."""
+    if (grid := _grid(tile)) is None:
+        return False
+    reading = [args for called, args in _rooted_calls(tile.loop.body) if called is target]
+    for loop in grid:
+        places = {frozenset(at for at, arg in enumerate(args) if arg == loop) for args in reading}
+        if any(loop in _read(args) for args in reading) and (len(places) != 1 or len(next(iter(places))) != 1):
             return False
-    return bool(stores)
+    return True
+
+
+def _grid(tile: TileOp) -> set[str] | None:
+    """The loops of ``tile``'s Loop body that its grid is: keeping a value adds a store and its loads and no loop, so
+    the kept kernel's grid is the kernel's own. The lift reads the kernel written out, under names of its own, so a
+    grid axis is found where a store's coordinate reads it, as the loops the body's store of that buffer reads at the
+    same place (``3 - i`` reads ``i``; a flat ``4 * t + i`` reads both). Where a place reads more than the axis, every
+    loop it reads counts: a loop too many only asks more of the readers. ``None`` where a grid axis is read by no
+    store."""
+    loops = {loop.axis.name for loop in tile.loop.body.iter_of_type(Loop)}
+    stores: dict[str, set] = {}
+    for write in tile.loop.body.iter_of_type(Write):
+        stores.setdefault(write.output, set()).add(write.index)
+    axes = {axis.name for axis in tile.place.free if axis.extent != 1}
+    reached: set[str] = set()
+    grid: set[str] = set()
+    for spec in tile.output_specs:
+        for at, index in enumerate(spec.write.index):
+            if read := index.free_vars() & axes:
+                reached |= read
+                grid |= {name for written in stores.get(spec.write.output, ()) for name in written[at].free_vars() & loops}
+    return grid if reached == axes else None
+
+
+def _rooted_calls(body: Body) -> list[tuple[Subroutine, tuple]]:
+    """Every call ``body`` reaches, with its arguments as the loops of ``body`` they read: a loop by its name where the
+    argument is that loop bare, the set of names an expression of ``body`` reads, and ``None`` for anything else. A
+    parameter of a subroutine is the loop every call of it binds it to bare, and a recurrence's parameter the loop
+    every step of it binds it to (a ``recur`` of the value of a step that names it). Read to a fixpoint, since a
+    recurrence and the value of its step reach each other: a parameter no call has bound yet binds nothing."""
+    owners = (None, *reversed(definitions(body)))
+    steps: dict[Subroutine, dict[Subroutine, None]] = {}
+    for owner in owners:
+        for call in (body if owner is None else owner.body).iter_of_type(Call):
+            if call.recur is not None:
+                steps.setdefault(call.target, {})[call.recur] = None
+    seen: dict[Subroutine, list[set]] = {}
+    while True:
+        out: list[tuple[Subroutine, tuple]] = []
+        before = {target: [set(each) for each in found] for target, found in seen.items()}
+        for owner in owners:
+            if owner is None:
+                stmts, names = body, None
+            else:
+                found = seen.get(owner, [set() for _ in owner.axes])
+                stmts = owner.body
+                names = {axis.name: _bare(each) for axis, each in zip(owner.axes, found, strict=True)}
+            for stmt in stmts.iter():
+                if not isinstance(stmt, Call | Recur):
+                    continue
+                if names is None:
+                    args = tuple(arg.name if isinstance(arg, Var) else frozenset(arg.free_vars()) for arg in stmt.args)
+                else:
+                    args = tuple(names.get(arg.name) if isinstance(arg, Var) else None for arg in stmt.args)
+                for called in (stmt.target,) if isinstance(stmt, Call) else steps.get(owner, ()):
+                    if isinstance(stmt, Call):
+                        out.append((called, tuple(None if arg is _UNBOUND else arg for arg in args)))
+                    for each, arg in zip(seen.setdefault(called, [set() for _ in called.axes]), args, strict=True):
+                        if arg is not _UNBOUND:
+                            each.add(arg if isinstance(arg, str) else None)
+        if seen == before:
+            return out
+
+
+#: A parameter no call has bound yet, while :func:`_rooted_calls` reads to its fixpoint.
+_UNBOUND = object()
+
+
+def _bare(found: set) -> object:
+    """What a parameter is that its calls bind to each loop of ``found``: that loop where it is one, ``None`` where it
+    is more or no loop, and unbound where no call has bound it yet."""
+    if not found:
+        return _UNBOUND
+    return next(iter(found)) if len(found) == 1 else None
+
+
+def _read(args: tuple) -> set[str]:
+    """The loops a call's rooted arguments (:func:`_rooted_calls`) read, bare or through an expression."""
+    return {name for arg in args if arg is not None for name in ((arg,) if isinstance(arg, str) else arg)}
 
 
 def _folds(target: Subroutine) -> bool:
@@ -467,45 +570,50 @@ def region_seams(tile: TileOp, cut: tuple = ()) -> tuple[Seam, ...]:
     )
 
 
-def rootmost(tile: TileOp, seams) -> Seam | None:
-    """The subroutine among ``seams`` the fewest calls away from the kernel's stores, the first of them in
-    dependency order: the seam a bare ``PLACE=cut`` names. A recurrence's seed is as far as its recurrence: no call
-    names it, and the recurrence starts from it."""
-    depth: dict[Subroutine, int] = {}
-    frontier, level = [outlined(tile)], 1
-    while frontier:
-        called = [call.target for stmts in frontier for call in stmts.iter_of_type(Call)]
-        seeds = (target.seed for target in called if isinstance(target.seed, Subroutine))
-        found = [target for target in (*called, *seeds) if target not in depth]
-        depth.update((target, level) for target in found)
-        frontier, level = [target.body for target in dict.fromkeys(found)], level + 1
-    stored = [seam for seam in seams if seam.target is not None]
-    return min(stored, key=lambda seam: depth[seam.target], default=None)
-
-
 def _ahead_of_a_sweep(body: Body) -> set[Subroutine]:
-    """The subroutines of ``body`` some statement reads under more loops than the call names coordinates: a value
-    computed once ahead of a sweep that does not move it, like a row's statistic. The call itself stands where
-    placement holds it, ahead of the sweep; its reader is what stands inside."""
+    """The subroutines of ``body`` some statement calls more often than its arguments take values: a value computed
+    once ahead of a sweep that does not move it, like a row's statistic. The call itself stands where placement holds
+    it, ahead of the sweep; its reader is what stands inside. A call proved to repeat is one :func:`_repeats` finds."""
     found: set[Subroutine] = set()
     for stmts, bound in ((body, ()), *((target.body, target.axes) for target in definitions(body))):
         called = {call.name: call for call in stmts.iter_of_type(Call)}
 
-        def walk(scope: Body, around: tuple[str, ...], called=called) -> None:
+        def walk(scope: Body, around: dict[str, Dim], called=called) -> None:
             for stmt in scope:
-                inner = (*around, stmt.axis.name) if isinstance(stmt, Loop) else around
+                inner = {**around, stmt.axis.name: stmt.axis.extent} if isinstance(stmt, Loop) else around
                 for nested in stmt.nested():
                     walk(nested, inner)
                 if stmt.nested():
                     continue
                 for name in Body((stmt,)).ssa_uses:
-                    if (call := called.get(name)) is not None:
-                        named = {name for arg in call.args for name in arg.free_vars()}
-                        if len(set(around)) > len(named):
-                            found.add(call.target)
+                    if (call := called.get(name)) is not None and _repeats(call.args, around):
+                        found.add(call.target)
 
-        walk(stmts, tuple(axis.name for axis in bound))
+        walk(stmts, {axis.name: axis.extent for axis in bound})
     return found
+
+
+def _repeats(args: tuple[Expression, ...], loops: dict[str, Dim]) -> bool:
+    """Whether ``args`` take fewer values over ``loops`` than the loops take positions, so a call of them computes
+    one value more than once. The values are bounded from above, never guessed: the loops an argument names take
+    every position, and an argument takes no more values than its integer range holds over static loops. So the
+    proved cases are a loop no argument names, and an argument whose range is smaller than the loops it names: a
+    quotient or a remainder by a number, or any affine sum of them. What is not proved stays where it is: a quotient
+    by a coordinate, two arguments that together take fewer values than each bound allows, an argument through a
+    choice the range cannot narrow. A loop whose extent is known only at run time counts as more than one position
+    where no argument names it, and is compared by name alone where one does."""
+    named = {name for arg in args for name in arg.free_vars()} & set(loops)
+    if any(not loops[name].is_static or loops[name].as_static() != 1 for name in set(loops) - named):
+        return True
+    if not all(extent.is_static for extent in loops.values()):
+        return False
+    static = {name: extent.as_static() for name, extent in loops.items()}
+    ranges = SimplifyCtx({name: Interval(0, extent - 1) for name, extent in static.items()})
+    values = 1
+    for arg in args:
+        spread = arg.range(ranges)
+        values *= min(math.prod(static[name] for name in arg.free_vars() & named), spread.hi - spread.lo + 1 if spread else math.inf)
+    return values < math.prod(static.values())
 
 
 def _sums_products(target: Subroutine) -> bool:
@@ -539,16 +647,20 @@ def full_projection_seams(tile: TileOp, seams) -> tuple[Seam, ...]:
     return chosen if len(chosen) > 1 else ()
 
 
-def kernel_seams(tile: TileOp) -> tuple[tuple[str, tuple[str, ...]], ...]:
-    """Every seam of ``tile``'s kernel with the values its ``PLACE`` key takes, the one list of them: each seam a cut
-    takes (:func:`cuttable_seams`, an output region among them), ``fuse`` or ``cut``; each value the kernel can keep
-    (:func:`kept_seams`), ``fuse`` or ``keep``; each subroutine and output region a cut may join
-    (:func:`join_pairs`), ``fuse`` or ``cut``. A decision of several seams is a set of these keys, no key of its own."""
-    seams = cuttable_seams(tile)
+def kernel_seams(tile: TileOp) -> tuple[Seam, ...]:
+    """Every seam of ``tile``'s kernel with the values its ``PLACE`` key takes, the one list of them: each value that is
+    a seam, ``fuse`` and ``cut`` where a piece can compute it ahead of its readers, ``fuse`` and ``keep`` where none
+    can (:func:`_value_seams`); each output region, where the kernel has several, and each subroutine and output region
+    a cut may join (:func:`join_pairs`), ``fuse`` or ``cut``. A decision of several seams is a set of these keys, no
+    key of its own."""
+    if tile.loop is None:
+        return ()
+    values = _value_seams(tile)
+    cuts = (*(seam for seam in values if "cut" in seam.values), *region_seams(tile))
     return (
-        *((seam.spelling, ("fuse", "cut")) for seam in seams),
-        *((seam.spelling, ("fuse", "keep")) for seam in kept_seams(tile)),
-        *((joined_spelling(producer, region), ("fuse", "cut")) for producer, region in join_pairs(tile, seams)),
+        *cuts,
+        *(seam for seam in values if "keep" in seam.values),
+        *(Seam(joined_spelling(producer, region), producer.target, region.outputs) for producer, region in join_pairs(tile, cuts)),
     )
 
 
@@ -715,18 +827,81 @@ def _buffers(body: Body) -> set[str]:
     return {load.input for load in body.loads} | {name for target in definitions(body) for name in target.buffers}
 
 
-def realize(root: Node, seams, *, joins: tuple = ()) -> Graph:
+def arm(root: Node, decision, seams: tuple[Seam, ...] | None = None) -> DeferredFork | None:
+    """The one arm that takes ``decision`` on ``root``'s kernel: each key one of its seams (:func:`kernel_seams`,
+    ``seams`` where the caller read them already), with a value the seam takes. Every seam it cuts is cut in one
+    realization, a joined pair in one piece, and every value it keeps is kept by the kernel the cut leaves holding it.
+    A decision that cuts and keeps nothing fuses: the kernel stays as it is. ``None`` where a key names no seam of
+    this kernel, or a value its seam does not take: the decision is another kernel's."""
+    tile: TileOp = root.op
+    taken = {str(key): str(value) for key, value in decision.items() if value != "fuse"}
+    if not taken:
+        return DeferredFork(lambda: replace(tile, placement_decided=True), dict(decision) or {"PLACE": "fuse"})
+    resolved = _resolved(tile, kernel_seams(tile) if seams is None else seams, taken)
+    if resolved is None:
+        return None
+    cut, joins, kept = resolved
+    if cut:
+        return DeferredFork(lambda: realize(root, cut, joins=joins, keeps=kept), taken, structural=True, output=output_map(root))
+    return DeferredFork(lambda: realize_kept(root, kept), taken, structural=True, output=output_map(root))
+
+
+def _resolved(tile: TileOp, seams: tuple[Seam, ...], decision: dict[str, str]):
+    """The seams ``decision`` cuts, the pairs it joins and the seams of the values it keeps, or ``None`` where a
+    key is no seam of ``seams`` taking its value. An output region is read with the subroutines the decision cuts
+    already stored, as one decision cuts them: a value two stores call keeps them in one region until it is cut."""
+    named = {seam.spelling: seam for seam in seams}
+    targets = tuple(
+        dict.fromkeys(
+            named[half].target
+            for key, value in decision.items()
+            if value == "cut"
+            for half in joined_halves(key)
+            if half in named and named[half].outputs == ()
+        )
+    )
+    regions = {seam.spelling: seam for seam in region_seams(tile, targets)} if targets else {}
+    cut: list[Seam] = []
+    joins: list[tuple[Seam, Seam]] = []
+    kept: list[Seam] = []
+    for key, value in decision.items():
+        seam = regions.get(key, named.get(key))
+        if seam is None or value not in seam.values:
+            return None
+        if value == "keep":
+            kept.append(seam)
+            continue
+        found = [seam]
+        if seam.target is not None and seam.outputs:
+            producer, region = joined_halves(key)
+            found = [named[producer], Seam(region, outputs=seam.outputs)]
+            joins.append((found[0], found[1]))
+        cut.extend(each for each in found if each.spelling not in {chosen.spelling for chosen in cut})
+    return tuple(cut), tuple(joins), tuple(kept)
+
+
+def realize(root: Node, seams, *, joins: tuple = (), keeps: tuple[Seam, ...] = ()) -> Graph:
     """The fragment that replaces ``root``'s kernel cut at ``seams``: one piece per subroutine, storing its
     workspace, one per output region, storing the kernel's own outputs, and the piece that keeps the rest. Several
     seams are one composed decision. ``joins`` pairs a subroutine with an output region, both among ``seams``: one
-    kernel stores both.
+    kernel stores both. ``keeps`` are the values of the same decision the kernel keeps. It keeps them first
+    (:func:`kept_kernel`) and is cut after: a value a piece stores reads no kept value, since one it read would read
+    a recurrence the kernel runs, so each seam is the same on the kernel that keeps them. Each kept buffer goes with
+    the rest of the kernel, which loads it, and that piece's placement is decided, as a kernel that keeps a value's is.
 
     Every piece leaves its placement open, so it can decide the seams it still holds. A cut never erases an earlier
     cross-CTA decision: every piece inherits the parent's split receipt. Every kernel the cut leaves is a new kernel
     and carries the :data:`PIECE` hint."""
     tile: TileOp = root.op
-    body = outlined(tile)
+    kept: tuple[Tensor, ...] = ()
+    if keeps:
+        reading, kept = _keeping(tile, {seam.target: f"{root.id}__kept_{seam_token(tile, seam.spelling)}" for seam in keeps})
+        body = _outlined_body(reading)
+    else:
+        body = outlined(tile)
     stored = [seam for seam in seams if seam.target is not None]
+    if lost := [seam.spelling for seam in stored if seam.target not in body.reached()]:
+        raise ValueError(f"keeping the values of the kernel {root.id!r} changes the values it cuts at {lost}")
     owning = [seam for seam in seams if seam.outputs]
     workspaces = {seam.target: f"{root.id}__place_{seam_token(tile, seam.spelling)}_0" for seam in stored}
     held = (*tile.place.serial, *tile.place.free)
@@ -762,7 +937,7 @@ def realize(root: Node, seams, *, joins: tuple = ()) -> Graph:
     # its own below, once it is lifted.
     renamed = output_map(root)
     taken = [name for seam in owning for name in seam.outputs]
-    regions = (*(seam.outputs for seam in owning), tuple(name for name in renamed if name not in taken))
+    regions = (*(seam.outputs for seam in owning), (*(name for name in renamed if name not in taken), *(tensor.name for tensor in kept)))
     joined = [(producer.target, region.outputs[0]) for producer, region in joins]
     kernels = _kernels_of(body, workspaces, regions, joined, *cut_subroutines(body, workspaces, orders, last=last))
 
@@ -779,34 +954,40 @@ def realize(root: Node, seams, *, joins: tuple = ()) -> Graph:
         _, piece = cut_subroutines(whole, others, orders, last=last)
         pending.append((LoopOp(body=typed(piece, types)), tuple(workspaces[target] for target in targets), outputs))
     fragment = input_fragment(root, tile.inputs.__getitem__)
+    placed: set[str] = set()
     while pending:
         unwritten = {workspace for _, own, _ in pending for workspace in own}
         ready = [kernel for kernel in pending if not unwritten.difference(kernel[1]).intersection(kernel[0].inputs)]
         if not ready:
             raise ValueError(f"the pieces of the kernel {root.id!r} read each other's workspaces in a cycle")
         for piece, own, outputs in ready:
-            _add_kernel(fragment, root, piece, outputs, renamed, tuple(tensors), own=tuple(tensors[name] for name in own))
+            keeping = tuple(tensor for tensor in kept if tensor.name in outputs)
+            _add_kernel(fragment, root, piece, outputs, renamed, tuple(tensors), own=(*(tensors[name] for name in own), *keeping))
+            placed.update(tensor.name for tensor in keeping)
         pending = [kernel for kernel in pending if not any(kernel is each for each in ready)]
+    if lost := [tensor.name for tensor in kept if tensor.name not in placed]:
+        raise ValueError(f"no kernel the cut of {tile.name!r} leaves holds the values {lost} to keep")
 
-    _lift_pieces(fragment, tile)
+    _lift_pieces(fragment, tile, kept=frozenset(tensor.name for tensor in kept))
     for node in [node for node in fragment.nodes.values() if isinstance(node.op, TileOp)]:
         node.op = node.op.with_io(fragment, node)
     return fragment
 
 
-def _lift_pieces(fragment: Graph, tile: TileOp, **decided) -> None:
+def _lift_pieces(fragment: Graph, tile: TileOp, kept: frozenset[str] = frozenset(), **decided) -> None:
     """Lift every Loop kernel of ``fragment``, the pieces that replace ``tile``'s kernel: each a new kernel, with the
-    parent's split receipt and ``decided`` of its own decisions taken."""
+    parent's split receipt and ``decided`` of its own decisions taken. A piece that stores one of the buffers ``kept``
+    holds the values the decision kept: its placement is decided, as the kernel that keeps a value's is."""
     for node in fragment.nodes.values():
         if isinstance(node.op, LoopOp):
-            loop = node.op.with_io(fragment, node)
-            lifted = lift_kernel(loop)
+            lifted = lift_kernel(node.op.with_io(fragment, node))
+            taken = {**decided, "placement_decided": True} if kept & {tensor.name for tensor in node.outputs} else dict(decided)
             node.op = replace(
                 lifted,
                 op=rewrite_twisted(lifted.op, lifted.axes),
                 split_consumed=tile.split_taken,
                 knobs=consume_kernel_row(lifted.knobs),
-                **decided,
+                **taken,
             )
             node.hints.set(PIECE, True)
             # A piece with buffers of its own owns their ports, laid out as the piece stores them.
@@ -829,12 +1010,12 @@ def _add_kernel(fragment: Graph, root: Node, piece: LoopOp, outputs, renamed: di
     fragment.outputs.extend(renamed[name] for name in ordered)
 
 
-def realize_kept(root: Node, seams) -> Graph:
-    """The fragment that replaces ``root``'s kernel with the one kernel that keeps the values at ``seams``
+def realize_kept(root: Node, keeps: tuple[Seam, ...]) -> Graph:
+    """The fragment that replaces ``root``'s kernel with the one kernel that keeps the values of the seams ``keeps``
     (:func:`kept_kernel`). It is a new kernel, like a piece of a cut. Its placement is decided: a further cut of a
     kernel that loads what it stores is not offered."""
     tile: TileOp = root.op
-    loop, tensors = kept_kernel(tile, {seam.target: f"{root.id}__kept_{seam_token(tile, seam.spelling)}" for seam in seams})
+    loop, tensors = kept_kernel(tile, {seam.target: f"{root.id}__kept_{seam_token(tile, seam.spelling)}" for seam in keeps})
     renamed = output_map(root)
     fragment = input_fragment(root, tile.inputs.__getitem__)
     # A state's port is its kernel's own buffer: the kept kernel takes its own, once it is lifted.

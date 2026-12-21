@@ -14,7 +14,7 @@ fail loudly, at the first segment whose kind is not what stands there.
 
 A placement key names no route: a seam is a subroutine of the kernel's outlined body, spelled by
 its content (``pipeline/passes/tile/_subroutine.py``). The classic schedule codec owns which site a
-schedule key resolves to; this module owns the walk and the grammar.
+schedule key resolves to; this module owns the walk and the route each site spells.
 """
 
 from __future__ import annotations
@@ -97,44 +97,10 @@ def sites(root) -> tuple[Site, ...]:
     return tuple(result)
 
 
-@dataclass(frozen=True)
-class _Key:
-    family: str
-    hops: tuple[tuple[str, int], ...]
-    target: str | None  # the arrival's kind; ``None`` for a bare key
-
-    @property
-    def bare(self) -> bool:
-        return self.target is None
-
-
-def parse_key(key: str) -> _Key:
-    """Split a knob key into its family, its departures and the arrival's kind, rejecting any segment
-    off the grammar."""
-    family, at, suffix = key.partition("@")
-    if not at:
-        return _Key(family=family, hops=(), target=None)
-    if not suffix:
-        raise ValueError(f"knob key {key!r} has an empty @-suffix")
-    *departures, arrival = suffix.split("/")
-    if arrival not in KINDS:
-        raise ValueError(f"knob key {key!r}: the last segment names the node arrived at by kind, one of {KINDS}, not {arrival!r}")
-    hops: list[tuple[str, int]] = []
-    for comp in departures:
-        label, dot, index = comp.partition(".")
-        if label not in KINDS:
-            raise ValueError(f"knob key {key!r}: unknown path segment {label!r} (kinds are {KINDS})")
-        if not dot or not index.isdigit() or int(index) < 1 or str(int(index)) != index:
-            raise ValueError(f"knob key {key!r}: departure {comp!r} needs a 1-based operand index, <kind>.<index>")
-        hops.append((label, int(index)))
-    return _Key(family=family, hops=tuple(hops), target=arrival)
-
-
 __all__ = [
     "KINDS",
     "Site",
     "UnknownSiteError",
     "kind",
-    "parse_key",
     "sites",
 ]

@@ -63,7 +63,7 @@
   {"name":"k_linear_57a5ae.7d7012ef6970",
    "kernel":2,
    "pins":{"FAST_MATH":false},
-   "knobs":{"WORK":"","RASTER":""}},
+   "knobs":{}},
   {"name":"k_linear_57a5ae.f9e1084fe5fb",
    "kernel":1,
    "pins":{"FAST_MATH":false},

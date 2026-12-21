@@ -1503,6 +1503,133 @@ for t in 0..8:
         );
     }
 
+    /// The optimized form of a round that fills `slab` with `fill`, reads it, and fills `slab[0]` again before it
+    /// reads it once more.
+    fn refilled_round(fill: &str) -> Body {
+        let fill: String = fill
+            .lines()
+            .map(|line| format!("        {line}\n"))
+            .collect();
+        let given = format!(
+            "
+      Smem(name=slab, extents=(8))
+      for r in 0..4:
+{fill}        CpAsyncWait
+        Sync
+        x = load slab[0]
+        O[r] = x
+        Sync
+        CpAsyncCopy(smem=slab, smem_index=(0), src=X, src_index=(r), nbytes=16)
+        CpAsyncWait
+        Sync
+        y = load slab[0]
+        P[r] = y
+        Sync
+"
+        );
+        crate::normalize::optimize_uncached(&body(&given)).unwrap()
+    }
+
+    /// A fill that reads nothing of the round still writes the slab the round writes again, so it stays in the round:
+    /// out of it, every round but the first would read what the last one left.
+    fn stays_in_the_round(fill: &str) {
+        let out = refilled_round(fill);
+        assert_eq!(statement_types(&out), ["Smem", "Loop"], "{}", text(&out));
+        let round = inner(&out.stmts()[1]);
+        assert_eq!(text(&round.slice(0, 1)), fill.trim_end(), "{}", text(&out));
+    }
+
+    #[test]
+    fn a_loop_of_async_copies_stays_in_the_round_that_fills_its_slab_again() {
+        stays_in_the_round(
+            "for c in 0..2:\n  CpAsyncCopy(smem=slab, smem_index=(c), src=X, src_index=(c), nbytes=16)",
+        );
+    }
+
+    #[test]
+    fn a_guarded_loop_of_async_copies_stays_in_the_round() {
+        stays_in_the_round(
+            "if thread_idx.x < 32:\n  for c in 0..2:\n    CpAsyncCopy(smem=slab, smem_index=(c), src=X, src_index=(c), nbytes=16)",
+        );
+    }
+
+    /// A TMA load, bare and as the kernel lowering writes it, under a test for one thread.
+    #[test]
+    fn a_loop_of_tma_loads_stays_in_the_round() {
+        stays_in_the_round(
+            "for c in 0..2:\n  TmaLoad(smem=slab, smem_index=(c), desc=d, coords=(c), mbar=mb)",
+        );
+        stays_in_the_round(
+            "for c in 0..2:\n  if 0 == thread_idx.x:\n    TmaLoad(smem=slab, smem_index=(c), desc=d, coords=(c), mbar=mb)",
+        );
+    }
+
+    #[test]
+    fn a_loop_of_fragment_stores_stays_in_the_round() {
+        stays_in_the_round(
+            "for c in 0..2:\n  RegStore(dst_buffer=slab, dst_index=(c), frag=f, shape=(16, 8, 16))",
+        );
+    }
+
+    /// A read of the slab reads nothing of the round, but stands behind a fill of it in the round, so it stays there:
+    /// its version of the slab is the one the round's fill wrote.
+    #[test]
+    fn a_read_of_a_slab_stays_in_the_loop_that_fills_it() {
+        for fill in [
+            "for c in 0..2:\n  CpAsyncCopy(smem=slab, smem_index=(c), src=X, src_index=(r, c), nbytes=16)",
+            "for c in 0..2:\n  if 0 == thread_idx.x:\n    TmaLoad(smem=slab, smem_index=(c), desc=d, coords=(r, c), mbar=mb)",
+        ] {
+            let fill: String = fill
+                .lines()
+                .map(|line| format!("        {line}\n"))
+                .collect();
+            let given = format!(
+                "
+      Smem(name=slab, extents=(8))
+      for r in 0..4:
+{fill}        CpAsyncWait
+        Sync
+        x = load slab[0]
+        O[r] = x
+        Sync
+"
+            );
+            let out = crate::normalize::optimize_uncached(&body(&given)).unwrap();
+            assert_eq!(statement_types(&out), ["Smem", "Loop"], "{}", text(&out));
+            assert_eq!(
+                statement_types(&inner(&out.stmts()[1])),
+                ["Loop", "CpAsyncWait", "Sync", "Load", "Write", "Sync"],
+                "{}",
+                text(&out)
+            );
+        }
+    }
+
+    /// Two reads of one cell with a fill of the cell between them are two values, whatever spells the fill.
+    #[test]
+    fn two_reads_of_a_cell_are_two_values_across_a_fill_of_it() {
+        for fill in [
+            "CpAsyncCopy(smem=slab, smem_index=(0), src=X, src_index=(1), nbytes=16)",
+            "for c in 0..2:\n  CpAsyncCopy(smem=slab, smem_index=(c), src=X, src_index=(c), nbytes=16)",
+            "if 0 == thread_idx.x:\n  TmaLoad(smem=slab, smem_index=(0), desc=d, coords=(1), mbar=mb)",
+            "for c in 0..2:\n  RegStore(dst_buffer=slab, dst_index=(c), frag=f, shape=(16, 8, 16))",
+        ] {
+            let fill: String = fill.lines().map(|line| format!("      {line}\n")).collect();
+            let out = crate::normalize::optimize_uncached(&body(&format!(
+                "
+      Smem(name=slab, extents=(8))
+      x = load slab[0]
+      O[0] = x
+{fill}      y = load slab[0]
+      P[0] = y
+"
+            )))
+            .unwrap();
+            let loads = count(&out, &|stmt| matches!(stmt, Statement::Load(_)));
+            assert_eq!(loads, 2, "{}", text(&out));
+        }
+    }
+
     #[test]
     fn a_value_of_unwritten_storage_is_shared_across_a_barrier() {
         // A cooperative reduce reads its row ahead of the combine's barrier and its projection reads it again
@@ -1777,6 +1904,261 @@ for t in 0..8:
             let columns = form.find("in 0..2:").unwrap();
             assert!(form.find("load X[a0, a1]").unwrap() < columns, "{form}");
             assert_eq!(form.matches(" over ").count(), 3, "{form}");
+        }
+    }
+
+    /// A reduction stands outside a loop it does not read, and one that could stand in two loops stands in the first:
+    /// each pair is one kernel spelled with the reduction in and out, or early and late.
+    #[test]
+    fn a_reduction_stands_outside_the_loops_it_does_not_read_and_in_the_first_it_could() {
+        let pairs = [
+            (
+                "for i in 0..4:
+  for k in 0..8:
+    f32 a = load X[k]
+    s <- add(s, a) over k
+  f32 b = load Y[i]
+  v = b * s
+  O[i] = v",
+                "for k in 0..8:
+  f32 a = load X[k]
+  s <- add(s, a) over k
+for i in 0..4:
+  f32 b = load Y[i]
+  v = b * s
+  O[i] = v",
+            ),
+            (
+                "for i in 0..4:
+  for k in 0..8:
+    f32 a = load X[k]
+    s <- add(s, a) over k
+    f32 c = load Z[i, k]
+    t <- add(t, c) over k
+  v = t * s
+  O[i] = v",
+                "for k in 0..8:
+  f32 a = load X[k]
+  s <- add(s, a) over k
+for i in 0..4:
+  for k in 0..8:
+    f32 c = load Z[i, k]
+    t <- add(t, c) over k
+  v = t * s
+  O[i] = v",
+            ),
+            (
+                "for i in 0..4:
+  for k in 0..16:
+    f32 a = load X[i, k]
+    p = a * a
+    s <- add(s, p) over k
+  r = rsqrt(s)
+  for k in 0..16:
+    f32 a = load X[i, k]
+    f32 b = load Y[i, k]
+    q = a * b
+    t <- add(t, q) over k
+    z = a * r
+    u <- add(u, z) over k
+  v = t * u
+  O[i] = v",
+                "for i in 0..4:
+  for k in 0..16:
+    f32 a = load X[i, k]
+    p = a * a
+    s <- add(s, p) over k
+    f32 b = load Y[i, k]
+    q = a * b
+    t <- add(t, q) over k
+  r = rsqrt(s)
+  for k in 0..16:
+    f32 a = load X[i, k]
+    z = a * r
+    u <- add(u, z) over k
+  v = t * u
+  O[i] = v",
+            ),
+            (
+                "for i in 0..3:
+  for j in 0..4:
+    for k in 0..8:
+      f32 a = load X[i, k]
+      s <- add(s, a) over k
+    f32 b = load Y[i, j]
+    w = b * s
+    t <- add(t, w) over j
+  O[i] = t",
+                "for i in 0..3:
+  for k in 0..8:
+    f32 a = load X[i, k]
+    s <- add(s, a) over k
+  for j in 0..4:
+    f32 b = load Y[i, j]
+    w = b * s
+    t <- add(t, w) over j
+  O[i] = t",
+            ),
+            (
+                "for i in 0..3:
+  for j in 0..4:
+    for k in 0..8:
+      f32 a = load X[i, k]
+      s <- add(s, a) over k
+    f32 b = load Y[j]
+    w = b * s
+    O[i, j] = w",
+                "for i in 0..3:
+  for k in 0..8:
+    f32 a = load X[i, k]
+    s <- add(s, a) over k
+  for j in 0..4:
+    f32 b = load Y[j]
+    w = b * s
+    O[i, j] = w",
+            ),
+            (
+                "for i in 0..4:
+  for j in i..4:
+    for k in 0..8:
+      f32 a = load X[i, k]
+      m <- maximum(m, a) over k
+    f32 b = load Y[i, j]
+    w = b * m
+    O[i, j] = w",
+                "for i in 0..4:
+  for k in 0..8:
+    f32 a = load X[i, k]
+    m <- maximum(m, a) over k
+  for j in i..4:
+    f32 b = load Y[i, j]
+    w = b * m
+    O[i, j] = w",
+            ),
+            (
+                "for i in 0..4:
+  for k in 0..16:
+    f32 a = load X[i, k]
+    s <- add(s, a) over k
+  O[i] = s
+  for k in 0..16:
+    f32 b = load Y[i, k]
+    t <- add(t, b) over k
+  P[i] = t",
+                "for i in 0..4:
+  for k in 0..16:
+    f32 a = load X[i, k]
+    s <- add(s, a) over k
+    f32 b = load Y[i, k]
+    t <- add(t, b) over k
+  O[i] = s
+  P[i] = t",
+            ),
+            (
+                "for i in 0..3:
+  for k in 0..8:
+    f32 a = load X[i, k]
+    s <- add(s, a) over k
+  for j in 0..4:
+    for k in 0..8:
+      f32 b = load Y[i, k]
+      t <- add(t, b) over k
+    f32 c = load Z[j]
+    w = c * s
+    w2 = w * t
+    O[i, j] = w2",
+                "for i in 0..3:
+  for k in 0..8:
+    f32 a = load X[i, k]
+    s <- add(s, a) over k
+    f32 b = load Y[i, k]
+    t <- add(t, b) over k
+  for j in 0..4:
+    f32 c = load Z[j]
+    w = c * s
+    w2 = w * t
+    O[i, j] = w2",
+            ),
+            (
+                "for i in 0..4:
+  for k in i..8:
+    f32 a = load X[i, k]
+    s <- add(s, a) over k
+  r = rsqrt(s)
+  for k in i..8:
+    f32 a = load X[i, k]
+    f32 b = load Y[i, k]
+    q = a * b
+    t <- add(t, q) over k
+    z = a * r
+    u <- add(u, z) over k
+  v = t * u
+  O[i] = v",
+                "for i in 0..4:
+  for k in i..8:
+    f32 a = load X[i, k]
+    s <- add(s, a) over k
+    f32 b = load Y[i, k]
+    q = a * b
+    t <- add(t, q) over k
+  r = rsqrt(s)
+  for k in i..8:
+    f32 a = load X[i, k]
+    z = a * r
+    u <- add(u, z) over k
+  v = t * u
+  O[i] = v",
+            ),
+            (
+                "for i in 0..4:
+  for k in 0..8:
+    f32 a = load X[i, k]
+    s <- add(s, a) over k
+    O[i, k] = s
+  for k in 0..8:
+    f32 b = load Y[i, k]
+    t <- add(t, b) over k
+  P[i] = t",
+                "for i in 0..4:
+  for k in 0..8:
+    f32 a = load X[i, k]
+    s <- add(s, a) over k
+    O[i, k] = s
+    f32 b = load Y[i, k]
+    t <- add(t, b) over k
+  P[i] = t",
+            ),
+            (
+                "for i in 0..4:
+  for k in 0..8:
+    f32 a = load X[i, k]
+    s <- add(s, a) over k
+  r = rsqrt(s)
+  for k in 0..8:
+    f32 a = load X[i, k]
+    z = a * r
+    O[i, k] = z
+  for k in 0..8:
+    f32 b = load Y[i, k]
+    t <- add(t, b) over k
+  P[i] = t",
+                "for i in 0..4:
+  for k in 0..8:
+    f32 a = load X[i, k]
+    s <- add(s, a) over k
+    f32 b = load Y[i, k]
+    t <- add(t, b) over k
+  r = rsqrt(s)
+  for k in 0..8:
+    f32 a = load X[i, k]
+    z = a * r
+    O[i, k] = z
+  P[i] = t",
+            ),
+        ];
+        let normal = |given: &str| text(&crate::normalize::normalize_body(&body(given)).unwrap());
+        for (one, other) in pairs {
+            assert_eq!(normal(one), normal(other), "{one}");
         }
     }
 }

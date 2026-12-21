@@ -471,9 +471,8 @@ def test_every_kernel_of_a_cut_is_named_by_its_own_identity() -> None:
 
 def test_a_recorded_cut_is_taken_again_and_a_stale_route_mints_nothing() -> None:
     """A routing row's arm is taken again on the fresh parent by the restamp's mint: a seam the parent offers mints
-    the pieces; a key that names no subroutine of the parent decides nothing, and a route naming one beside a real
-    seam is not the decision the fresh parent takes. It takes the one seam, whose pieces the route stores, so the
-    restamp spells the route by that seam and keeps the pieces and their rows."""
+    the pieces; a key that names no subroutine of the parent decides nothing, and so does a route naming one beside a
+    real seam: a route is one decision of its kernel, and that one names a seam the parent does not have."""
     score = _sdpa_score()
     document, route = _routed(_sdpa_document(), {score: "cut"})
     assert route is not None and len(route.children) >= 2
@@ -482,12 +481,8 @@ def test_a_recorded_cut_is_taken_again_and_a_stale_route_mints_nothing() -> None
 
     document, route = _routed(_sdpa_document(), {_STALE: "cut"})
     assert route is None, "a key that names no subroutine of the kernel decides nothing"
-    partial = {score: "cut", _STALE: "cut"}
-    document, route = _routed(_sdpa_document(), partial)
-    assert route is not None, "the fresh parent takes the one seam it offers"
-    fresh, report = restamp(document)
-    assert fresh.routing == [replace(route, arm={score: "cut"})] and not report.dropped_routes
-    assert fresh.kernels == document.kernels and fresh.rows == document.rows
+    document, route = _routed(_sdpa_document(), {score: "cut", _STALE: "cut"})
+    assert route is None, "a decision of seams the parent does not all have is another kernel's"
 
 
 def test_a_moved_seam_is_re_spelled_by_the_pieces_it_minted() -> None:
@@ -816,7 +811,7 @@ def test_softmax_statistic_cut_is_offered_and_pinned_cut_lowers() -> None:
     assert [call.target for call in denominator.target.body.iter_of_type(Call)] == [exponent.target]
     offered = _offered(_softmax_graph())
     assert {"PLACE": "fuse"} in offered and all({seam.spelling: "cut"} in offered for seam in (maximum, exponent, denominator))
-    lowered = _lower_cut(_softmax_graph(), "PLACE", Context.probe())  # the root-most seam: the exponent
+    lowered = _lower_cut(_softmax_graph(), exponent.spelling, Context.probe())
     cuda = _kernels(lowered)
     assert len(cuda) == 2
     values = np.linspace(-3, 3, 128, dtype=np.float16).reshape(4, 32)
@@ -882,16 +877,6 @@ def test_scoped_place_cut_is_consumed_once_by_both_pieces() -> None:
     assert {"fuse", "cut"} <= {value for option in options for value in option.knobs.values()}
 
 
-def test_bare_place_cut_is_consumed_once_by_both_pieces() -> None:
-    fragment = _nested_attention_cut({"PLACE": "cut"})
-    node = _piece_with_seam(fragment)
-
-    assert not node.op.placement_decided
-    with pinned_knobs({"PLACE": "cut"}):
-        options = _CUT.rewrite(_match(fragment, node), node)
-    assert {"fuse", "cut"} <= {value for option in options for value in option.knobs.values()}, "the piece takes its own fork"
-
-
 def test_unpinned_place_keeps_offering_fuse_and_recursive_cuts() -> None:
     fragment = _nested_attention_cut({})
     node = _piece_with_seam(fragment)
@@ -932,20 +917,6 @@ def test_composed_scoped_place_pins_cut_together_and_foreign_pins_are_skipped() 
     assert any(set(node.inputs) & {producer.id for producer in producers} for node in producers)
 
 
-def test_bare_and_scoped_place_cuts_compose_in_one_decision() -> None:
-    match, graph = _case_match(_COMPOSED)
-    normed_k = _seam(graph.nodes[match.root_node_id].op, reads={"k", "kw"}, reduces=False)
-    pins = {"PLACE": "cut", normed_k.spelling: "cut"}
-
-    with pinned_knobs(pins):
-        fork = _CUT.rewrite(match, graph.nodes[match.root_node_id])
-
-    assert len(fork.knobs) == 2 and set(fork.knobs.values()) == {"cut"}
-    (fragment,) = fork.expand()
-    pieces = _pieces(fragment)
-    assert len(pieces) == 3 and not any(node.op.placement_decided for node in pieces)
-
-
 def test_a_joined_pin_whose_region_reads_the_subroutine_is_refused_by_name() -> None:
     """A joined cut hands one piece a subroutine and an output region that does not read it. Both outputs here read
     the normalized row, so a key that joins it with either region names two seams no joined cut offers."""
@@ -961,27 +932,6 @@ def test_a_joined_pin_whose_region_reads_the_subroutine_is_refused_by_name() -> 
     assert not join_pairs(root.op, seams)
     with pinned_knobs({joined_spelling(normed, region): "cut"}), pytest.raises(ValueError, match="joins two seams no joined cut offers"):
         _CUT.rewrite(_match(lifted, root), root)
-
-
-def test_a_composed_route_skips_a_bare_key() -> None:
-    """A composed route is registered for EVERY kernel of the compile, so most of its keys address another one. A
-    scoped key that names no subroutine of this kernel is skipped already; a BARE key must be too: it names no seam,
-    so a kernel with several cannot say which it meant, and asking this one about it is asking about somebody else.
-    Letting that question out ended the compile over another kernel's evidence: every strict decode of a golden
-    holding one bare and one scoped routing row for the same kernel set died here, and so would the deploy compile
-    reading it."""
-    from emmy.compiler.pipeline.search.pins import composed_routes  # noqa: PLC0415
-
-    lifted, root = _lifted(_norm_residual_graph())
-    seams = cuttable_seams(root.op)
-    assert len(seams) > 1
-
-    with composed_routes([(None, (("PLACE", "cut"), (seams[0].spelling, "cut")))]):
-        options = _CUT.rewrite(_match(lifted, root), root, _CTX)
-
-    assert [dict(option.knobs) for option in options] == [{"PLACE": "fuse"}, *({seam.spelling: "cut"} for seam in seams)], (
-        "the ordinary fuse and single-seam arms stand, and no arm cuts under the unattributable bare key"
-    )
 
 
 def test_import_files_each_row_under_the_kernel_it_decides(monkeypatch) -> None:

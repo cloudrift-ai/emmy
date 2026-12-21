@@ -413,7 +413,7 @@ mod tests {
     /// `given` in one reading is final: its normal form reads back as itself.
     fn final_form(given: &str) -> String {
         let once = normal(given);
-        assert_eq!(normal(&once), once, "{given}");
+        assert_eq!(text(&afresh(&once)), once, "{given}");
         once
     }
 

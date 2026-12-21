@@ -12,12 +12,14 @@ from emmy.compiler import dtype as dt  # noqa: E402
 from emmy.compiler.backend.cpu import CpuBackend  # noqa: E402
 from emmy.compiler.backend.cpu.codegen import Unsupported  # noqa: E402
 from emmy.compiler.backend.numpy import NumpyBackend  # noqa: E402
+from emmy.compiler.context import Context  # noqa: E402
 from emmy.compiler.dim import Dim  # noqa: E402
 from emmy.compiler.dtype import decode_bf16, encode_bf16  # noqa: E402
 from emmy.compiler.graph import Graph, Tensor  # noqa: E402
 from emmy.compiler.ir.base import InputOp  # noqa: E402
 from emmy.compiler.ir.frontend.ir import MatmulOp, RmsNormOp, SoftmaxOp  # noqa: E402
 from emmy.compiler.ir.tensor.ir import ElementwiseOp, ReduceOp  # noqa: E402
+from emmy.compiler.ir.tile import TileOp  # noqa: E402
 
 
 def _native_available() -> bool:
@@ -84,6 +86,18 @@ CASES = [
     (_softmax, ["pointwise", "pointwise", "row reduction", "row reduction"]),
     (_rmsnorm, ["pointwise", "row reduction"]),  # the scale is computed once ahead of the sweep: no seam
 ]
+
+
+@pytest.mark.parametrize(("make", "strategies"), CASES, ids=[make.__name__.strip("_") for make, _ in CASES])
+def test_one_pass_of_the_cut_places_every_seam(make, strategies) -> None:
+    """Every kernel the CPU's cut leaves, each piece of a piece included, is decided at its own fork off its own
+    seams: none is left with a seam the CPU would cut."""
+    from emmy.compiler.backend.cpu.backend import _cut_everywhere, placement  # noqa: PLC0415
+
+    cut = _cut_everywhere(make(dt.F32), Context.from_target((12, 0)))
+    tiles = [node.op.with_io(cut, node) for node in cut.nodes.values() if isinstance(node.op, TileOp) and node.op.op is not None]
+    assert len(tiles) == len(strategies) and not any(placement(cut, tile) for tile in tiles)
+
 
 # Large enough that every piece splits across threads.
 PARALLEL = [

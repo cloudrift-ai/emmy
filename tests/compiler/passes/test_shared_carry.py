@@ -1,5 +1,6 @@
 """A shared carried state preserves old cells across every chunk of an ordered update."""
 
+import os
 from dataclasses import replace
 from importlib import import_module
 
@@ -20,14 +21,18 @@ from emmy.compiler.ir.tile.state import own_cells
 from emmy.compiler.pipeline import CUDA_PASSES, Pipeline
 from emmy.compiler.pipeline.passes.tile._fromloop import stored_form
 from emmy.compiler.pipeline.search.pins import pinned_knobs
-from tests.compiler.helpers import compile_with_kernels, recurrent, requires_cuda, statements, text
+from tests.compiler.helpers import compile_with_kernels, recurrent, requires_cuda, state_pins, statements, text
 
 shared = import_module("emmy.compiler.pipeline.passes.lowering.materialize.035_shared_carry")
 #: A row both terms take: the kernel in one launch offers no cooperative reduce inside its steps.
 _PINS = {"PLACE": "fuse", "WORK": "t512", "REDUCE": "", "FAST_MATH": True}
-#: Where a row spells the state's storage: at the carrying fold. The step stages an operand too, masked or not: the
-#: normal form reads a masked step's operands as the unmasked step does, so both have the two stage sites.
-_SCAN = "STAGE@map.1/scan"
+
+
+def _scan(graph=None) -> str:
+    """Where a row spells the state's storage: at the state, by its content. The step stages an operand too, masked or
+    not: the normal form reads a masked step's operands as the unmasked step does, so both have the two stage sites."""
+    (key,) = state_pins(_graph() if graph is None else graph, {"STAGE": ""})
+    return key
 
 
 def _body(n=40, *, masked=True, extra_reader=False, last=False, batch_inside=False, seed_turned=False):
@@ -121,7 +126,7 @@ def test_shared_storage_reads_the_seed_where_no_step_has_been():
     plain, _ = stored_form(LoopOp(body=_body()).body)
     assert [load.input for load in plain.loads].count("seed") == 1, "the normal form spells the coefficient's row as the seed's"
 
-    with pinned_knobs({**_PINS, _SCAN: "d1/smem"}):
+    with pinned_knobs({**_PINS, _scan(): "d1/smem"}):
         compiled, kernels = compile_with_kernels(_graph(), ctx=Context.from_target((7, 0)))
     assert _port_untouched(kernels)
 
@@ -129,10 +134,11 @@ def test_shared_storage_reads_the_seed_where_no_step_has_been():
 def test_shared_storage_reads_a_seed_tensor_laid_out_another_way_than_the_state():
     """Which dim of the seed tensor a cell of the state stands at is what the seed's own index says. A seed tensor
     that keeps the column ahead of the row fills the same shared state, and the steps read only what it holds."""
-    with pinned_knobs({**_PINS, _SCAN: "d1/smem"}):
+    scan = _scan(_graph(seed_turned=True))
+    with pinned_knobs({**_PINS, scan: "d1/smem"}):
         compiled, kernels = compile_with_kernels(_graph(seed_turned=True), ctx=Context.from_target((7, 0)))
     (op,) = (node.op for node in compiled.nodes.values() if isinstance(node.op, CudaOp))
-    assert not op.serial and op.knobs[_SCAN] == "d1/smem"
+    assert not op.serial and op.knobs[scan] == "d1/smem"
     assert _port_untouched(kernels)
 
 
@@ -141,7 +147,7 @@ def test_a_seed_tensor_laid_out_another_way_seeds_the_same_shared_state():
     backend = CudaBackend()
     programs = []
     for turned in (True, False):
-        with pinned_knobs({**_PINS, "WORK": "t128", "REDUCE": "", _SCAN: "d1/smem"}):
+        with pinned_knobs({**_PINS, "WORK": "t128", "REDUCE": "", _scan(_graph(seed_turned=turned)): "d1/smem"}):
             programs.append(Pipeline.build(CUDA_PASSES).run(_graph(seed_turned=turned), ctx=Context.probe()))
     array = (np.random.default_rng(0).standard_normal((2, 40, 40)) * 0.03).astype(np.float32)
     turned = backend.run(programs[0], input_data={"seed": np.ascontiguousarray(array.transpose(0, 2, 1))})[0].outputs["out"]
@@ -151,12 +157,12 @@ def test_a_seed_tensor_laid_out_another_way_seeds_the_same_shared_state():
 def test_shared_storage_keeps_the_steps_inside_one_launch():
     """Each block holds its cells of the state in shared memory and runs every step: the launch takes no step, and
     the state's port, which no other kernel reads, leaves the node."""
-    with pinned_knobs({**_PINS, _SCAN: "d1/smem"}):
+    with pinned_knobs({**_PINS, _scan(): "d1/smem"}):
         compiled, kernels = compile_with_kernels(_graph(), ctx=Context.from_target((7, 0)))
     (op,) = (node.op for node in compiled.nodes.values() if isinstance(node.op, CudaOp))
     assert not op.serial
     assert op.arg_order == ("seed", "out")
-    assert op.knobs[_SCAN] == "d1/smem"
+    assert op.knobs[_scan()] == "d1/smem"
     (kernel,) = kernels.values()
     assert [smem.name for smem in statements(kernel, Smem) if smem.name.endswith("__held")]
     assert len(compiled.nodes["out"].outputs) == 1
@@ -171,15 +177,18 @@ def test_both_terms_spell_the_state_at_one_key_and_the_step_s_operand_at_its_own
 
     ctx = Context.from_target((7, 0))
     tile = Pipeline.build(["tile/lift"]).run(_graph(), ctx=ctx).nodes["out"].op
-    offered = {classic_keys(term)[4:]: tuple(stage.spell() for stage in stages) for term, stages, _ in schedule_terms(tile, ctx, "out")}
-    assert offered == {("STAGE@map.2/map.1/inner", _SCAN): ("", "d1/smem"), ("STAGE@map.1/inner", _SCAN): ("serial",)}
+    offered = {
+        tuple(key for key in classic_keys(term) if key.startswith("STAGE")): tuple(stage.spell() for stage in stages)
+        for term, stages, _ in schedule_terms(tile, ctx, "out")
+    }
+    assert offered == {("STAGE@map.2/map.1/inner", _scan()): ("", "d1/smem"), ("STAGE@map.1/inner", _scan()): ("serial",)}
 
 
 def test_shared_storage_requires_room_for_the_state():
     target = replace(Context.from_target((7, 0)), max_dynamic_smem=10000)
     compiled = Pipeline.build(CUDA_PASSES).run(_graph(), ctx=target)
     (op,) = (node.op for node in compiled.nodes.values() if isinstance(node.op, CudaOp))
-    assert op.knobs[_SCAN] != "d1/smem", "the schedule offers no shared storage the card has no room for"
+    assert op.knobs[_scan()] != "d1/smem", "the schedule offers no shared storage the card has no room for"
 
 
 def test_recorded_shared_storage_is_picked_again_without_a_pin(tmp_path):
@@ -192,7 +201,7 @@ def test_recorded_shared_storage_is_picked_again_without_a_pin(tmp_path):
     path = tmp_path / "state.json"
     document.dump(path)
     target = document.targets()[0]
-    with pinned_knobs({**_PINS, _SCAN: "d1/smem"}):
+    with pinned_knobs({**_PINS, _scan(): "d1/smem"}):
         compiled = Pipeline.build(CUDA_PASSES).run(target.program({}), ctx=Context.from_target((7, 0), gpu_name=card), db=None)
         nodes = [n for n in compiled.nodes.values() if isinstance(n.op, CudaOp)]
         record_greedy_pick(
@@ -203,11 +212,11 @@ def test_recorded_shared_storage_is_picked_again_without_a_pin(tmp_path):
             reference_backend="same-input-greedy",
         )
     measured = GoldenFile.load(path)
-    assert measured.rows[-1].knobs[_SCAN] == "d1/smem"
+    assert measured.rows[-1].knobs[_scan()] == "d1/smem"
     with sole_evidence([measured]), config.strict_evidence_override(True):
         replay = Pipeline.build(CUDA_PASSES).run(target.program({}), ctx=Context.from_target((7, 0), gpu_name=card), db=None)
     [op] = [n.op for n in replay.nodes.values() if isinstance(n.op, CudaOp)]
-    assert op.knobs[_SCAN] == "d1/smem" and not op.serial
+    assert op.knobs[_scan()] == "d1/smem" and not op.serial
 
 
 def test_launched_once_a_step_the_kernel_reads_the_state_s_port_one_launch_back():
@@ -215,7 +224,7 @@ def test_launched_once_a_step_the_kernel_reads_the_state_s_port_one_launch_back(
     before stored in it, and stores the next."""
     lifted = Pipeline.build(["tile/lift"]).run(_graph(), ctx=Context.from_target((7, 0)))
     (port,) = [t.name for t in lifted.nodes["out"].outputs if t.name != "out"]
-    with pinned_knobs({**_PINS, _SCAN: "serial"}):
+    with pinned_knobs({**_PINS, _scan(): "serial"}):
         compiled, kernels = compile_with_kernels(_graph(), ctx=Context.from_target((7, 0)))
     (op,) = (node.op for node in compiled.nodes.values() if isinstance(node.op, CudaOp))
     (kernel,) = kernels.values()
@@ -243,7 +252,7 @@ def test_shared_storage_keeps_intermediate_casts():
     array = (np.random.default_rng(0).standard_normal((2, 40, 40)) * 0.03).astype(np.float32)
     outputs = []
     for storage in ("", "d1/smem"):
-        with pinned_knobs({**_PINS, _SCAN: storage}):
+        with pinned_knobs({**_PINS, _scan(graph): storage}):
             compiled = Pipeline.build(CUDA_PASSES).run(graph, ctx=Context.probe())
         outputs.append(CudaBackend().run(compiled, input_data={"seed": array})[0].outputs["out"])
     np.testing.assert_array_equal(*outputs)
@@ -256,7 +265,7 @@ def test_shared_state_does_not_round_the_seed_before_its_first_use():
     array = np.random.default_rng(0).standard_normal((2, 40, 40)) * 0.03
     outputs = []
     for storage in ("", "d1/smem"):
-        with pinned_knobs({**_PINS, _SCAN: storage}):
+        with pinned_knobs({**_PINS, _scan(graph): storage}):
             compiled = Pipeline.build(CUDA_PASSES).run(graph, ctx=Context.probe())
         outputs.append(CudaBackend().run(compiled, input_data={"seed": array})[0].outputs["out"])
     np.testing.assert_array_equal(*outputs)
@@ -270,7 +279,7 @@ def test_shared_state_matches_the_global_state_on_the_same_inputs(dtype, masked)
     backend = CudaBackend()
     candidates = []
     for storage in ("", "d1/smem"):
-        with pinned_knobs({**_PINS, _SCAN: storage}):
+        with pinned_knobs({**_PINS, _scan(graph): storage}):
             candidates.append(Pipeline.build(CUDA_PASSES).run(graph, ctx=Context.probe()))
     for seed in (0, 1):
         array = (np.random.default_rng(seed).standard_normal((2, 40, 40)) * 0.03).astype(dtype.np)
@@ -283,10 +292,10 @@ def test_a_state_stored_with_its_batch_inside_takes_shared_storage(masked):
     """Where the batch stands in the state's store is a layout. The step is the same, so a block owns the same
     batch and shared memory holds the same matrix: the kernel runs its steps inside one launch, as the scan with its
     batch first does."""
-    with pinned_knobs({**_PINS, _SCAN: "d1/smem"}):
+    with pinned_knobs({**_PINS, _scan(_graph(masked=masked, batch_inside=True)): "d1/smem"}):
         compiled = Pipeline.build(CUDA_PASSES).run(_graph(masked=masked, batch_inside=True), ctx=Context.from_target((7, 0)))
     (op,) = (node.op for node in compiled.nodes.values() if isinstance(node.op, CudaOp))
-    assert not op.serial and op.knobs[_SCAN] == "d1/smem"
+    assert not op.serial and op.knobs[_scan(_graph(masked=masked, batch_inside=True))] == "d1/smem"
 
 
 @requires_cuda
@@ -296,10 +305,10 @@ def test_a_state_stored_with_its_batch_inside_matches_the_one_stored_batch_first
     programs = []
     for inside, storage in ((True, "d1/smem"), (False, "")):
         # A row every card offers: the shared one must be realized, or the two programs are one kernel twice.
-        with pinned_knobs({**_PINS, "WORK": "t128", "REDUCE": "", _SCAN: storage}):
+        with pinned_knobs({**_PINS, "WORK": "t128", "REDUCE": "", _scan(_graph(masked=masked, batch_inside=inside)): storage}):
             programs.append(Pipeline.build(CUDA_PASSES).run(_graph(masked=masked, batch_inside=inside), ctx=Context.probe()))
     (shared_op,) = (node.op for node in programs[0].nodes.values() if isinstance(node.op, CudaOp))
-    assert not shared_op.serial and shared_op.knobs[_SCAN] == "d1/smem"
+    assert not shared_op.serial and shared_op.knobs[_scan(_graph(masked=masked, batch_inside=True))] == "d1/smem"
     array = (np.random.default_rng(0).standard_normal((2, 40, 40)) * 0.03).astype(np.float32)
     turned = backend.run(programs[0], input_data={"seed": np.ascontiguousarray(array.transpose(1, 0, 2))})[0].outputs["out"]
     np.testing.assert_array_equal(turned, backend.run(programs[1], input_data={"seed": array})[0].outputs["out"])
@@ -350,7 +359,7 @@ def test_a_block_a_column_matches_the_ordered_launches():
         with pinned_knobs({"PLACE": "fuse", "FAST_MATH": False, "STAGE": storage}):
             programs.append(Pipeline.build(CUDA_PASSES).run(_column_step(), ctx=Context.probe()))
     (shared_op,) = (node.op for node in programs[0].nodes.values() if isinstance(node.op, CudaOp))
-    assert not shared_op.serial and shared_op.knobs[_SCAN] == "d1/smem"
+    assert not shared_op.serial and shared_op.knobs[_scan(_column_step())] == "d1/smem"
     assert shared_op.grid[0] == (32,), "one block a column, where the place of the column gave one block for the state"
     seed = (np.random.default_rng(0).random((32, 32)) + 0.1).astype(np.float32)
     held, launched = (backend.run(program, input_data={"seed": seed})[0].outputs["out"] for program in programs)
@@ -365,16 +374,16 @@ def test_a_bare_stage_pin_names_the_state_where_it_is_the_kernel_s_one_stage_sit
     with pinned_knobs({"PLACE": "fuse", "FAST_MATH": False, "STAGE": storage}):
         compiled = Pipeline.build(CUDA_PASSES).run(_column_step(), ctx=Context.from_target((12, 0)))
     (op,) = (node.op for node in compiled.nodes.values() if isinstance(node.op, CudaOp))
-    assert op.knobs[_SCAN] == storage and bool(op.serial) == (storage == "serial")
+    assert op.knobs[_scan(_column_step())] == storage and bool(op.serial) == (storage == "serial")
 
 
 def test_ordered_launches_store_a_scan_s_last_state_at_the_last_launch_alone():
     """A store the step does not index is stored over by the next launch, so only the last launch writes it."""
-    with pinned_knobs({**_PINS, _SCAN: "serial"}):
+    with pinned_knobs({**_PINS, _scan(_graph(last=True)): "serial"}):
         compiled, kernels = compile_with_kernels(_graph(last=True), ctx=Context.from_target((7, 0)))
     (op,) = (node.op for node in compiled.nodes.values() if isinstance(node.op, CudaOp))
     (kernel,) = kernels.values()
-    assert op.serial and op.knobs[_SCAN] == "serial"
+    assert op.serial and op.knobs[_scan(_graph(last=True))] == "serial"
     guarded = {id(store) for cond in statements(kernel, Cond) if "2 == " in str(cond.cond) for store in cond.nested()[0].iter()}
     stores = [store for store in statements(kernel, Write) if store.output == "out"]
     assert stores and all(id(store) in guarded for store in stores)
@@ -388,9 +397,35 @@ def test_a_scan_that_keeps_its_last_state_matches_the_last_step_of_one_that_keep
     outputs = []
     for last in (False, True):
         # A row every card since Volta realizes, so the storage under test is the one compiled.
-        with pinned_knobs({**_PINS, "WORK": "t128", "REDUCE": "", _SCAN: storage}):
+        with pinned_knobs({**_PINS, "WORK": "t128", "REDUCE": "", _scan(_graph(masked=masked, last=last)): storage}):
             compiled = Pipeline.build(CUDA_PASSES).run(_graph(masked=masked, last=last), ctx=Context.probe())
         (op,) = (node.op for node in compiled.nodes.values() if isinstance(node.op, CudaOp))
-        assert op.knobs[_SCAN] == storage
+        assert op.knobs[_scan(_graph(masked=masked, last=last))] == storage
         outputs.append(CudaBackend().run(compiled, input_data={"seed": array})[0].outputs["out"])
     np.testing.assert_array_equal(outputs[0][2], outputs[1])
+
+
+def _renamed_graph():
+    """:func:`_graph` with every buffer under another name: the seed ``h0`` and the output ``ys``."""
+    graph = Graph()
+    graph.add_node(InputOp(), [], Tensor("h0", (2, 40, 40), F32), node_id="h0")
+    graph.add_node(
+        LoopOp(body=_body()).rename_buffers({"seed": "h0", "out": "ys"}), ["h0"], Tensor("ys", (3, 2, 40, 40), F32), node_id="ys"
+    )
+    graph.inputs, graph.outputs = ["h0"], ["ys"]
+    return graph
+
+
+def test_a_state_s_key_is_its_content_whatever_its_buffers_are_named_and_whatever_the_hash_seed() -> None:
+    """A state's storage is addressed by what it stores: the same key under two namings of the program's buffers, and
+    in a process of another hash seed."""
+    import subprocess  # noqa: PLC0415
+    import sys  # noqa: PLC0415
+
+    key = _scan()
+    assert key.startswith("STAGE@s_") and _scan(_renamed_graph()) == key
+    probe = "from tests.compiler.passes.test_shared_carry import _scan, _renamed_graph; print(_scan(), _scan(_renamed_graph()))"
+    for seed in ("0", "1"):
+        env = {**os.environ, "PYTHONHASHSEED": seed}
+        printed = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=True, env=env).stdout.split()
+        assert printed[-2:] == [key, key], seed

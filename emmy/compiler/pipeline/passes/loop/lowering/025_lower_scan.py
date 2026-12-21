@@ -9,9 +9,6 @@ readers as it merges any recurrence. The lift reads a running sum back as one or
 
 from __future__ import annotations
 
-import numpy as np
-
-from emmy.compiler.dtype import INTEGER_NAMES
 from emmy.compiler.graph import Graph, Node
 from emmy.compiler.ir.elementwise import ElementwiseImpl, reduce_canon
 from emmy.compiler.ir.expression import BinaryExpression, Literal, Var, apply
@@ -60,12 +57,8 @@ def rewrite(match: Match, root: Node) -> Graph | None:
         )
     )
     held = folded_dtype(combine, source.dtype)
-    if held.name in INTEGER_NAMES:
-        # An integer type holds no infinity: a max's identity is its lowest value, a min's its highest.
-        bounds = np.iinfo(held.np)
-        identity = Literal(int(min(max(combine.identity, bounds.min), bounds.max)), "int")
-    else:
-        identity = Literal(combine.identity)
+    start = combine.seed(held)
+    identity = Literal(start, "int") if isinstance(start, int) else Literal(start)
     seed = Subroutine("seed", cells, Body((Assign("seed", identity, dtype=held),)), "seed")
     running = canonical_subroutine(Subroutine(f"loop_{root.id}", (scan_axis, *cells), step, "sum", seed))
     return lowered(graph, root, axes, (Call("sum", running, at), Write(output=f"loop_{root.id}", index=index, values=("sum",))))

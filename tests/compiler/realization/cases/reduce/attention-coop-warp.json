@@ -51,5 +51,5 @@
   {"name":"k_sdpa_075fec",
    "kernel":0,
    "pins":{"FAST_MATH":false},
-   "knobs":{"TILE@map.1/twist":"","TILE@map.1/twist.1/inner":"","REDUCE@map.1/twist":"coop","REDUCE@map.1/twist.1/inner":"","STAGE@map.1/twist":"","STAGE@map.1/twist.1/inner":"","WORK":"t32","RASTER":""}}
+   "knobs":{"TILE@map.1/twist":"","TILE@map.1/twist.1/inner":"","REDUCE@map.1/twist":"coop","WORK":"t32","RASTER":""}}
  ]}

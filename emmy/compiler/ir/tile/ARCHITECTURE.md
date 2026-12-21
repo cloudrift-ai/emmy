@@ -25,7 +25,7 @@ error.
 | `lift` | pure per-element `Lambda`; nested reductions occupy their original structural position here |
 | `init` / `combine` | componentwise monoid read mechanically from the loop's `Accum` statements |
 | `operands` | explicit materialized or computed inputs used by later transforms |
-| `observe` | optional per-step observer — the scan spelling: a pure `λ(k, state…)` evaluated after each combine |
+| `observe` | optional observer — the stores of the loop's round: a pure `λ(round…, state…)` evaluated after each combine |
 
 `Fold.defines()` exposes the fold results to its containing lambda. This is what lets later statements in an SDPA
 cell read the maximum, denominator, or nested QK result without extracting or relocating any subtree.
@@ -36,11 +36,16 @@ A stored `combine` is read, never annotated: `Lambda.components()` says whether 
 one `Accum` per state) or twisted (a recipe's program, `ir/pure/twist.py`), and `Fold.merge` realizes either as the
 cross-partition merge statements.
 
-A fold with an `observe` is a **scan**: the observer binds `(axis, *state)` positionally, its results are fresh names
-only kernel-boundary `OutputSpec` writes consume, and the streamed store reconstitutes inside the reduce loop after
-the observer stmts (`observed_result_names` + the `observed=` reconstitution arm). An observed fold makes the stream
-order-visible. A root without a provider chain offers a cooperative warp prefix scan beside the serial plan;
-register partials, transposed bands and cross-CTA splits remain unavailable.
+A fold's loop is a loop: it holds any store a loop holds. Its stores are the fold's `observe`, one lambda per round
+that binds every param of the fold's lift, in the lift's order (the axis, every operand-bound param, the coordinates
+it reads), and then the carried state. Its results are fresh names only kernel-boundary `OutputSpec` writes consume,
+and the streamed store reconstitutes inside the reduce loop after the observer stmts (`observed_result_names` + the
+`observed=` reconstitution arm). What a store reads — the state, the axis, a load, a value of the step — is read off
+the observer's body, never asked of it: a **scan** is the observer that reads the state, and one that reads none is a
+plain store of the round. Every observed fold makes the stream order-visible and offers what a scan offers, so its
+route kind is `scan`: the kind follows the offers. A root without a provider chain offers a cooperative warp prefix
+scan beside the serial plan; register partials, transposed bands, cross-CTA splits and a contraction's tile remain
+unavailable.
 
 A recurrence's steps are a loop of the kernel that holds it. The loop runs in order, because the kernel loads there what
 it stored at the round before (`Loop.reads_back`), and the state is one of the kernel's **own buffers**
@@ -79,7 +84,7 @@ alike, one map for every row of a batch, names no one row. Nothing guesses it fr
 register storage and no split.
 
 A kernel that holds a recurrence takes the cuts of any kernel at the seams whose cone reads no state (`030_cut`), and
-a state has one kernel-set decision of its own, the **split across the sequence** (`REDUCE@map.1/scan=g<n>k[<p>]`,
+a state has one kernel-set decision of its own, the **split across the sequence** (`REDUCE@s_<hex>=g<n>k[<p>]`,
 bare where the step has no reduction of its own; offered by `030_cut` through `_split.realize_carry_split`). It needs
 the step AFFINE in the state and column-wise (`Fold.affine`, asked of the step with the state's name, cells, next
 value and row: every load of the state keeps the cell's own coordinate at every position but one, and the map does
@@ -146,15 +151,18 @@ in [`ir/schedule/ARCHITECTURE.md`](../schedule/ARCHITECTURE.md).
 is repeated work, and the lift reads it with its subroutines written out and the normal form taken again (`written_out`,
 `ir/ARCHITECTURE.md`): a fold is formed from a reduce loop, and which reductions share a loop is settled by that normal
 form. Two projections against one operand are one loop with two accumulators there, and so one fold with two states.
-The term holds no call. On that body the conversion is:
+The term holds no call. A fold over several loops is first the fold over the flat coordinate of their product
+(`one_loop_a_fold`), so a `Fold` that reduces has one axis. On that body the conversion is:
 
 1. recursively lift nested reductions in place;
 2. remove the current loop's `Accum` statements from its step body;
 3. build the `lift`, `init`, and `combine` directly from those accumulators;
-4. a per-step `Write` over the carried state (the shape `running_sums` reads a running sum's recurrence back to) peels
-   into an observer — the fold gains `observe` with fresh `<state>__obs` results, and the store, rewritten to read the
-   observed name, rides the stream position after the node, where output-spec extraction claims it as an ordinary
-   boundary write;
+4. every per-step `Write` peels into the observer — the fold gains `observe` with fresh `<value>__obs` results, and
+   the store, rewritten to read the observed name, rides the stream position after the node, where output-spec
+   extraction claims it as an ordinary boundary write. The observer takes the statements of what the stores read
+   that read the state; a value of the step a store reads beside them moves into the observer where the fold does
+   not read it, and is copied in where it does. What a store reads of an enclosing level closes the lift as the
+   step's reads do. A store under a loop of the step is no store of the round, and is refused;
 5. the loop of a recurrence's step, in its storing kernel, is peeled with the parallel loops as the kernel's serial
    axis where the kernel is the steps of its states and nothing else: its body lifts as any step does, each store into
    the state a store the boundary extracts beside the writes, each load of the state a slab. Every other loop of steps
@@ -533,9 +541,11 @@ choice. Construction rejects missing, extra, mismatched, or partly attached fact
   row the binder would refuse is never enumerated.
 - `ClassicScheduleCodec` is the sole wire boundary. Kernel keys are bare `WORK` / `RASTER`. A node family is bare when
   it has one applicable site and carries the site's route (`TILE@map.1/twist.1/inner`) only when ambiguous. `STAGE` is
-  one value per consumer node, and one more at the state's route (`map.1/scan`) for the storage of a carried state, and
-  follows the same rule; register storage spells its geometry as the `TILE` of that route. Decode requires the full key
-  set and rejects aliases, missing direct values, unknown keys, and semantically refused schedules.
+  one value per consumer node, and one more at the state's content (`STAGE@s_<hex>`) for the storage of a carried
+  state, and
+  follows the same rule; register storage spells its geometry as the `TILE` of that route. A site with one legal value
+  spells no key (`ir/schedule/ARCHITECTURE.md`). Decode requires the full key set of the sites with more than one value
+  and rejects aliases, missing direct values, unknown keys, and semantically refused schedules.
 
 Structural choices are deliberately outside this algebra. A cut or split changes the kernel set first; every fresh
 kernel then constructs a fresh problem and fresh sites. Search ranks encoded accepted leaves and materialization

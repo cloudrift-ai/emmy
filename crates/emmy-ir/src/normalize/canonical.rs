@@ -9,12 +9,14 @@ use super::simplify::sides_turned;
 use super::ties;
 use super::{refilled, with_bodies};
 use crate::body::{Body, free_names, unique};
+use crate::dtype::DType;
 use crate::elementwise::{AffineRole, Operation};
 use crate::expr::{Constraint, Expr, ExprClass, Expression, IntegerPolyhedron, LitType};
 use crate::field::Rewriter;
 use crate::numbering::{Chains, Key, Numbering, role_key, roles, spelled_key, value_numbers};
 use crate::order::ordering_constraints_within;
 use crate::statement::*;
+use crate::types::{computes, type_under, value_types};
 use crate::{Name, Result};
 
 // --- sequential names -----------------------------------------------------------------------------------
@@ -238,8 +240,14 @@ fn renamed(body: &Body, kept: Option<HashSet<Name>>) -> Body {
 
 /// `body` with every scope's members in the canonical order: dependency-valid, then by the sibling's category and by
 /// what it gives under each of `numberings` in turn. `outer` are the names the scope around the body
-/// binds (`ordering_constraints_within`).
-fn ordered(body: &Body, numberings: &[Numbering], outer: &HashSet<Name>) -> Result<Body> {
+/// binds, and `types` the kernel's value types, under which updates of one accumulator may commute
+/// (`ordering_constraints_within`).
+fn ordered(
+    body: &Body,
+    numberings: &[Numbering],
+    outer: &HashSet<Name>,
+    types: Option<&HashMap<Name, DType>>,
+) -> Result<Body> {
     let rebuilt = body.try_map_each(&mut |stmt| {
         let nested = stmt.nested();
         if nested.is_empty() {
@@ -247,21 +255,24 @@ fn ordered(body: &Body, numberings: &[Numbering], outer: &HashSet<Name>) -> Resu
         }
         let bodies: Result<Vec<Body>> = nested
             .iter()
-            .map(|child| ordered(child, numberings, &HashSet::new()))
+            .map(|child| ordered(child, numberings, &HashSet::new(), types))
             .collect();
         Ok(with_bodies(stmt, bodies?))
     })?;
-    let priorities: Vec<Key> = (0..body.len())
+    // Each numbering decides in full, its integers too, before the next one is read. One key ranks every shape ahead
+    // of every integer, so there the numbering by the buffers' names would order `x[i]` and `y[i + 1]` ahead of
+    // their indices.
+    let priorities: Vec<Vec<Key>> = (0..body.len())
         .map(|index| {
             let here = body.at(index);
             let category = Key::Int(ties::sibling_category(here.stmt()));
             let trees = numberings
                 .iter()
                 .map(|numbering| Key::Num(numbering.statement(&here)));
-            Key::tuple([category].into_iter().chain(trees))
+            [category].into_iter().chain(trees).collect()
         })
         .collect();
-    let incoming = ordering_constraints_within(&rebuilt, true, outer);
+    let incoming = ordering_constraints_within(&rebuilt, true, outer, types);
     let order =
         rebuilt.topological_permutation(&incoming, Some(&|index| priorities[index].clone()))?;
     Ok(rebuilt.rebuilt(
@@ -283,7 +294,7 @@ pub fn fragment_order(body: &Body, outer: &HashSet<Name>) -> Result<Body> {
     }
     let unnamed = value_numbers(body, &|_| Key::None, Chains::Flat);
     let named = value_numbers(body, &spelled_key, Chains::Flat);
-    ordered(body, &[unnamed, named], outer)
+    ordered(body, &[unnamed, named], outer, None)
 }
 
 pub fn canonical_order(body: &Body) -> Result<Body> {
@@ -295,7 +306,12 @@ pub fn canonical_order(body: &Body) -> Result<Body> {
     if role.values().collect::<HashSet<_>>().len() < role.len() {
         numberings.push(value_numbers(&stmts, &spelled_key, Chains::Flat));
     }
-    let placed = ordered(&stmts, &numberings, &HashSet::new())?;
+    let placed = ordered(
+        &stmts,
+        &numberings,
+        &HashSet::new(),
+        Some(&value_types(&stmts)),
+    )?;
     let result = rename_ssa_sequential(&placed);
     let operand = ties::operand_ranks(&placed, &result, &numberings[0]);
     let operand_key = |name: &Name| operand.get(name).cloned().unwrap_or_else(ties::unranked);
@@ -311,19 +327,39 @@ fn canonical_fields(
     stmt: &Arc<Statement>,
     rank: &dyn Fn(&Name) -> Key,
     coordinate: Option<Coordinate>,
+    types: &HashMap<Name, DType>,
 ) -> Arc<Statement> {
-    struct Canonical<'a>(&'a dyn Fn(&Name) -> Key, Option<Coordinate<'a>>);
+    struct Canonical<'a> {
+        rank: &'a dyn Fn(&Name) -> Key,
+        coordinate: Option<Coordinate<'a>>,
+        types: &'a HashMap<Name, DType>,
+        said: Option<DType>,
+    }
     impl Rewriter for Canonical<'_> {
         fn expression(&mut self, roles: Roles, expression: &Expression) -> Expression {
+            let class = class_of(roles).unwrap_or(ExprClass::Value);
+            let said = self.said.filter(|_| class == ExprClass::Value);
             value_canonical(
                 expression,
-                self.0,
-                class_of(roles).unwrap_or(ExprClass::Value),
-                self.1,
+                self.rank,
+                class,
+                self.coordinate,
+                Some(self.types),
+                said,
             )
         }
     }
-    let mut new = stmt.rewrite_fields(&mut Canonical(rank, coordinate));
+    // An assignment that says its type may compute its outermost operation at it ([`computes`]).
+    let said = match &**stmt {
+        Statement::Assign(assign) => computes(assign, types),
+        _ => None,
+    };
+    let mut new = stmt.rewrite_fields(&mut Canonical {
+        rank,
+        coordinate,
+        types,
+        said,
+    });
     if let Statement::Select(select) = &new
         && let [one, other] = &select.branches[..]
         && other.select.is_truthy()
@@ -383,13 +419,16 @@ pub(crate) fn value_canonical(
     rank: &dyn Fn(&Name) -> Key,
     class: ExprClass,
     coordinate: Option<Coordinate>,
+    types: Option<&HashMap<Name, DType>>,
+    said: Option<DType>,
 ) -> Expression {
     let class = if integers(e, coordinate) {
         ExprClass::Index
     } else {
         class
     };
-    let e = e.map_children(&mut |child| value_canonical(child, rank, class, coordinate));
+    let e =
+        e.map_children(&mut |child| value_canonical(child, rank, class, coordinate, types, None));
     if let Expr::Ternary(test, if_true, if_false) = &*e
         && let Some(end) = turned(test, class, coordinate)
     {
@@ -418,7 +457,26 @@ pub(crate) fn value_canonical(
         };
     }
     if affine_node(op, args, class) {
-        return affine_sum(affine_terms(&e, class), rank);
+        let form = affine_terms(&e, class);
+        // A sum of a type the body does not say is spelled as one whose types are not known.
+        let typed = types.filter(|_| class == ExprClass::Value);
+        return match typed.and_then(|types| Some((types, said.or_else(|| type_under(&e, types))?)))
+        {
+            Some((types, sum)) => {
+                let narrow = |term: &Expression| {
+                    type_under(term, types).is_some_and(|own| own.is_whole() && own != sum)
+                };
+                spelled_sum(
+                    form,
+                    rank,
+                    Some(SumType {
+                        dtype: sum,
+                        narrow: &narrow,
+                    }),
+                )
+            }
+            None => affine_sum(form, rank),
+        };
     }
     if let [left, right] = args {
         // A remainder by one is zero and a floor division by one is its dividend for integers — an index is one; a
@@ -849,6 +907,25 @@ fn like_terms(terms: Vec<(f64, Expression)>) -> Vec<(f64, Expression)> {
 /// The sum an affine form spells, its terms the added ahead of the subtracted and by `rank` among each: the one
 /// spelling of a sum in the normal form, and the one every reader that takes a sum apart and puts it back uses.
 pub fn affine_sum(form: AffineTerms, rank: &dyn Fn(&Name) -> Key) -> Expression {
+    spelled_sum(form, rank, None)
+}
+
+/// The type a sum computes at, as the body says it, and which of its terms compute at a type of their own: whole
+/// numbers of another type than the sum.
+#[derive(Clone, Copy)]
+struct SumType<'a> {
+    dtype: DType,
+    narrow: &'a dyn Fn(&Expression) -> bool,
+}
+
+/// [`affine_sum`] of a sum computed at the type `typed` says. With no such word, every term of a sum a float literal
+/// feeds may compute at a type of its own.
+fn spelled_sum(
+    form: AffineTerms,
+    rank: &dyn Fn(&Name) -> Key,
+    typed: Option<SumType>,
+) -> Expression {
+    let narrow = typed.map(|sum| sum.narrow);
     let AffineTerms {
         terms,
         offset,
@@ -872,7 +949,45 @@ pub fn affine_sum(form: AffineTerms, rank: &dyn Fn(&Name) -> Key) -> Expression 
     // of each by rank: two of them are two operands, so no coefficient is left to order by.
     merged.sort_by_cached_key(|(c, term)| (*c < 0.0, ranked(term, rank)));
     let spells_none = offset == 0.0 && merged.iter().all(|(c, _)| c.abs() == 1.0);
+    // An operation reads its operands at their own types: a byte negated alone, or two added, wrap at the byte's
+    // width before they meet the type of the sum. So a sum whose first term is such a term negated alone, or whose
+    // first two are, opens with what gives it its type: a float offset (`0.5 - x`, `0.5 + x - y`), or else its first
+    // term that computes at the sum's type, a float-scaled one among them (`2.0 * z + x + y`, `z + x + y`). Every
+    // operation of the sum as spelled then computes at the sum's type. An integer offset gives a sum no type, and an
+    // index stays `-a0 + 7`.
+    // In an integer sum, a whole number of another type, added more than once beside other terms, is added that many
+    // times: an integer literal gives a product no type, so `2 * x` of a byte inside a sum of a wider type would wrap
+    // at the byte's width. A product that is the whole sum is its outermost operation, which computes at the sum's.
+    if let Some(SumType { dtype, narrow }) = typed
+        && dtype.is_whole()
+        && (merged.len() > 1 || offset != 0.0)
+        && merged.iter().any(|(c, term)| c.abs() > 1.0 && narrow(term))
+    {
+        merged = merged
+            .into_iter()
+            .flat_map(|(c, term)| match c.abs() > 1.0 && narrow(&term) {
+                true => vec![(c.signum(), term); c.abs() as usize],
+                false => vec![(c, term)],
+            })
+            .collect();
+    }
+    let bare = |(c, term): &(f64, Expression)| {
+        c.abs() == 1.0 && narrow.map_or(float, |narrow| narrow(term))
+    };
+    let leads_bare = !(float && spells_none)
+        && merged
+            .first()
+            .is_some_and(|first| bare(first) && (first.0 < 0.0 || merged.get(1).is_some_and(bare)));
+    let typed = merged.iter().position(|term| !bare(term));
     let mut out: Option<Expression> = None;
+    let mut offset = offset;
+    if leads_bare && float && offset != 0.0 {
+        out = Some(literal(offset));
+        offset = 0.0;
+    } else if leads_bare && let Some(at) = typed {
+        let scaled = merged.remove(at);
+        merged.insert(0, scaled);
+    }
     for (index, (coefficient, term)) in merged.into_iter().enumerate() {
         let magnitude = if coefficient.abs() == 1.0 && !(float && spells_none && index == 0) {
             term
@@ -901,11 +1016,12 @@ pub fn affine_sum(form: AffineTerms, rank: &dyn Fn(&Name) -> Key) -> Expression 
 /// Every value expression of `body`'s statements in its canonical spelling under the names as they stand (see
 /// [`value_canonical`]): what a hand-written program and a derived one compare by once their names agree.
 pub fn canonical_values(body: &Body) -> Body {
+    let types = known_types(body, &[]);
     Body::new(
         body.stmts()
             .iter()
             // A fragment binds no axis: its names are values, and it holds no condition over coordinates.
-            .map(|stmt| canonical_fields(stmt, &|name: &Name| Key::Str(*name), None))
+            .map(|stmt| canonical_fields(stmt, &|name: &Name| Key::Str(*name), None, &types))
             .collect(),
     )
 }
@@ -959,7 +1075,30 @@ fn canonical_under(
         _ => Vec::new(),
     };
     let axes = [axes, &parameters].concat();
-    let axes = &axes[..];
+    let types = known_types(body, &axes);
+    typed_under(body, &axes, rank, conditions, &types)
+}
+
+/// The types of `body`'s values as far as the body says them: a coordinate of `axes` or of a loop is an integer, and
+/// a value the body reads from outside has a type the body does not know.
+fn known_types(body: &Body, axes: &[Name]) -> HashMap<Name, DType> {
+    let mut types = value_types(body);
+    for name in body.free() {
+        if !axes.contains(name) {
+            types.remove(name);
+        }
+    }
+    types
+}
+
+/// [`canonical_under`] with the `types` of the body's values.
+fn typed_under(
+    body: &Body,
+    axes: &[Name],
+    rank: &dyn Fn(&Name, Option<usize>) -> Key,
+    conditions: bool,
+    types: &HashMap<Name, DType>,
+) -> Body {
     let coordinate = |name: Name| axes.iter().rposition(|axis| *axis == name);
     let out: Vec<Arc<Statement>> = body
         .stmts()
@@ -969,6 +1108,7 @@ fn canonical_under(
                 stmt,
                 &|name: &Name| rank(name, coordinate(*name)),
                 conditions.then_some(&coordinate),
+                types,
             );
             let nested = rewritten.nested();
             if nested.is_empty() {
@@ -978,7 +1118,7 @@ fn canonical_under(
             bound.extend(stmt.bound_axes().iter().map(|axis| axis.name));
             let bodies = nested
                 .iter()
-                .map(|child| canonical_under(child, &bound, rank, conditions))
+                .map(|child| typed_under(child, &bound, rank, conditions, types))
                 .collect();
             with_bodies(&rewritten, bodies)
         })
@@ -1001,6 +1141,39 @@ mod tests {
             .iter()
             .map(|stmt| stmt.defines()[0].to_string())
             .collect())
+    }
+
+    /// Two loads whose indices differ only in an integer stand in the order of their indices, not of their buffers'
+    /// names: a kernel and the same kernel over renamed buffers are one identity, and compile to one source.
+    #[test]
+    fn loads_that_differ_in_an_integer_stand_in_the_order_of_their_indices() {
+        let alone = "for i in 0..8:
+  f32 a = load X[i]
+  f32 b = load Y[i + 1]
+  c = a * b
+  O[i] = c";
+        let read_twice = "for i in 0..4:
+  for k in 0..8:
+    f32 a = load X[i, k]
+    f32 b = load Y[i, k + 1]
+    c = a * b
+    d = a - b
+    s <- add(s, c) over k
+    O[i, k] = d
+  P[i] = s";
+        for kernel in [alone, read_twice] {
+            let renamed = kernel
+                .replace("X[", "T[")
+                .replace("Y[", "X[")
+                .replace("T[", "Y[");
+            let one = text(&normalize_body(&body(kernel)).unwrap());
+            let other = text(&normalize_body(&body(&renamed)).unwrap());
+            let other = other
+                .replace("X[", "T[")
+                .replace("Y[", "X[")
+                .replace("T[", "Y[");
+            assert_eq!(one, other);
+        }
     }
 
     #[test]
@@ -1975,7 +2148,7 @@ for r in 0..4:
                 "for a0 in 0..2:\n  for a2 in 0..4:\n    in0 = load A[a2]\n    in1 = load B[a2, a0]\n    f32 v0 = {spelling}\n    acc0 <- add(acc0, v0) over a2\n  O[a0] = acc0"
             ));
             let once = normalize_uncached(&given).unwrap();
-            assert_eq!(normalize_uncached(&once).unwrap(), once, "{}", text(&once));
+            assert_eq!(afresh(&text(&once)), once, "{}", text(&once));
         }
     }
 
@@ -2381,5 +2554,19 @@ for r in 0..4:
         };
         assert_eq!(read("4 * (i / 4) + i % 4"), read("i"));
         assert_eq!(read("i % 4 + 4"), read("i"));
+    }
+
+    #[test]
+    fn a_float_sum_keeps_the_product_of_a_coordinate() {
+        let given = body("for i in 0..4:\n  i32 l = load L[i]\n  v = l / 4 + 16 * i\n  O[i] = v");
+        let spelled = text(&optimize_uncached(&given).unwrap());
+        assert!(spelled.contains("16 * "), "{spelled}");
+    }
+
+    #[test]
+    fn a_sum_of_a_type_the_body_does_not_say_keeps_its_products() {
+        let given = body("i32 k = load K[0]\nv = r - 64 * k\nO[0] = v");
+        let spelled = text(&canonical_values(&given));
+        assert!(spelled.contains("64 * "), "{spelled}");
     }
 }

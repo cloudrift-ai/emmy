@@ -133,20 +133,30 @@ def test_the_prescan_asks_each_catalog_question_once(case, unpinned, monkeypatch
     re-resolves every stage once per member of a list those same catalogs produce — seconds per
     lowered kernel while the fork above reads a single row. The sampled enumeration exhausts every
     leaf, so a reintroduced per-branch re-ask shows up here as a repeated question, not as a slow
-    test somebody eventually notices."""
+    test somebody eventually notices. The offer of the kernel's keys (``site_offers``) reads each site's catalog
+    once more, once per kernel and card, under no row: that reading is held to asking once too."""
     asked: list[tuple] = []
-    original = _sites.ClassicNodeSite.nodes.func
+    original, offers = _sites.ClassicNodeSite.nodes.func, _sites.site_offers
+    offering = [False]
 
     def spy(site):
-        asked.append((site.problem.tile, site.node))  # strong refs, so ids below cannot alias freed objects
+        asked.append((offering[0], site.problem.tile, site.node))  # strong refs, so ids below cannot alias freed objects
         return original(site)
+
+    def offer(problem):
+        offering[0] = True
+        try:
+            return offers(problem)
+        finally:
+            offering[0] = False
 
     spied = functools.cached_property(spy)
     spied.__set_name__(_sites.ClassicNodeSite, "nodes")
     monkeypatch.setattr(_sites.ClassicNodeSite, "nodes", spied)
+    monkeypatch.setattr(_sites, "site_offers", offer)
     assert _rows(FIXTURES[case]())
     assert asked, "the fixture built no catalog at all"
-    keys = [(id(tile), id(node)) for tile, node in asked]
+    keys = [(offered, id(tile), id(node)) for offered, tile, node in asked]
     repeats = len(keys) - len(set(keys))
     assert not repeats, f"a site was asked its options {repeats} time(s) over ({len(keys)} calls)"
 
@@ -200,7 +210,8 @@ def test_sdpa_fold_tree_offers_a_paired_mma_row(unpinned, monkeypatch) -> None:
 @pytest.mark.parametrize(("tile", "paired"), (("f1x1", False), ("f1x1/k2", False), ("f1x1/k4", True)))
 def test_volta_sdpa_chunk_requires_a_full_c_fragment(tile, paired, unpinned, monkeypatch) -> None:
     """Volta can keep both attention contractions on tensor cores once the score fragment spans
-    the value MMA's 16-column K block. Smaller chunks cannot supply one complete A fragment."""
+    the value MMA's 16-column K block. Smaller chunks cannot supply one complete A fragment, and a pin naming
+    the site with one is an error that says so."""
     _pin(
         monkeypatch,
         **{
@@ -213,9 +224,12 @@ def test_volta_sdpa_chunk_requires_a_full_c_fragment(tile, paired, unpinned, mon
             "RASTER": "",
         },
     )
+    if not paired:
+        with pytest.raises(ValueError, match="is not a multiple of the atom's N"):
+            _rows(_sdpa_graph(), cc=(7, 0))
+        return
     rows = _rows(_sdpa_graph(), cc=(7, 0))
-    offered = any(sum(key.startswith("TILE@") and "mma_" in str(value) for key, value in row.items()) == 2 for row in rows)
-    assert offered is paired
+    assert any(sum(key.startswith("TILE@") and "mma_" in str(value) for key, value in row.items()) == 2 for row in rows)
 
 
 def test_global_classic_pins_restrict_every_applicable_site(unpinned, monkeypatch) -> None:
@@ -254,6 +268,29 @@ def test_an_observed_fold_offers_serial_and_warp_prefix_scans(unpinned) -> None:
             assert Work.parse(row["WORK"]).units[0] <= 32
 
 
+def test_a_row_read_against_its_kernel_is_held_to_the_walks_offer(unpinned) -> None:
+    """A row meets its kernel where the codec decodes it on the walk's offer (``_row.kernel_offers``): a value its
+    site does not offer is refused, a key of another kernel is refused, and a site that offers one value spells no
+    key, at that value or another."""
+    from emmy.compiler.ir.schedule.classic import ClassicScheduleCodec, ClassicScheduleContext  # noqa: PLC0415
+    from emmy.compiler.pipeline import LOOP_PASSES, Pipeline  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._row import kernel_offers  # noqa: PLC0415
+
+    ctx = Context.from_target(_CC)
+    graph = FIXTURES["flash_pair"]()
+    lifted = Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(graph.copy(), ctx=ctx)
+    (tile,) = (node.op.with_io(lifted, node) for node in lifted.nodes.values() if isinstance(node.op, TileOp))
+    ((term, _, offers),) = kernel_offers(tile, ctx)
+    codec = ClassicScheduleCodec(ClassicScheduleContext(term, ctx), offers)
+    (one, *_) = [key for key, values in offers.items() if len(values) == 1]
+    row = {key: value for key, value in _rows(graph)[0].items() if key in codec.keys()}
+    codec.decode(row)
+    assert "t7" not in offers["WORK"] and "REDUCE@map.2/reduce" not in offers
+    for refused in ({"WORK": "t7"}, {"REDUCE@map.2/reduce": ""}, {one: offers[one][0]}, {one: "coop"}):
+        with pytest.raises(ValueError):
+            codec.decode({**row, **refused})
+
+
 def test_every_computed_statistic_receives_a_node_id(unpinned, monkeypatch) -> None:
     """A score contraction's computed B operand cone closes over its per-key statistic
     (``normalize_fold_tree``'s reduce-body closing), and the walk keys that relocated fold as an
@@ -273,18 +310,30 @@ def test_every_computed_statistic_receives_a_node_id(unpinned, monkeypatch) -> N
         f"{_NORM}(torch.randn(1, 2, 8, 16, dtype=torch.float16)), "
         "torch.randn(1, 2, 8, 16, dtype=torch.float16))"
     )
+    offered: dict[str, set[str]] = {}
+    offers = _sites.site_offers
+
+    def offer(problem):
+        out = offers(problem)
+        for key, values in out.items():
+            offered.setdefault(key, set()).update(values)
+        return out
+
+    monkeypatch.setattr(_sites, "site_offers", offer)
     rows = _rows(graph)
     assert rows, "the fused attention kernel must still enumerate"
-    reduce_keys = {key for row in rows for key in row if key.startswith("REDUCE@")}
     # Four reduce sites, each keyed by its route: the twisted carrier, the score contraction under
     # its weight cone, and the two norm statistics under the score's Q and K cones. ONE score node —
     # the cone the carrier's product multiplies by carries it, so no second binder reaches it.
-    assert reduce_keys == {
+    sites = {key for key in offered if key.startswith("REDUCE@")}
+    assert sites == {
         "REDUCE@map.1/twist",
         "REDUCE@map.1/twist.1/inner",
         "REDUCE@map.1/twist.1/inner.1/map.2/map.1/reduce",
         "REDUCE@map.1/twist.1/inner.2/map.2/map.1/reduce",
     }
+    # A row spells the sites that offer more than one value.
+    assert {key for row in rows for key in row if key.startswith("REDUCE@")} == {key for key in sites if len(offered[key]) > 1}
 
 
 # --- a root's member reduce domain -------------------------------------------------------------- #
@@ -573,7 +622,7 @@ def test_a_scoped_partition_pin_on_a_serial_only_chain_site_enumerates_nothing(u
     # transposed band included, which only a root may carry.
     assert {str(row[member_key]) for row in unpinned_rows} == {choice.spell() for choice in _classic._reduction_domain(tile, member, ctx)}
     assert any(choice.coop_transposed for choice in _classic._reduction_domain(tile, member, ctx))
-    assert {str(row[nested_key]) for row in unpinned_rows} == {""}, "the nested fold is serial-only"
+    assert all(nested_key not in row for row in unpinned_rows), "the nested fold is serial-only: one value, no key"
 
     assert rows({nested_key: "coop"}) == [], "a partition scoped to a serial-only site must enumerate nothing"
     assert rows({member_key: "coop"}), "the direct member's own site still enumerates under the same value"

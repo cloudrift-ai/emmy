@@ -430,13 +430,12 @@ def knob_features(knobs: dict) -> dict[str, float]:
 
 
 def _state_key(kernel: Op, knobs: Mapping) -> str | None:
-    """The key ``knobs`` spells the storage of ``kernel``'s one carried state under, or ``None``: the carrying
-    fold's route, or the bare ``STAGE`` of a kernel whose step stages no operand."""
+    """The key ``knobs`` spells the storage of ``kernel``'s one carried state under, or ``None``: the state's
+    content (:attr:`TileOp.state_routes`)."""
     tile = kernel_tile(kernel)
     routes = tile.state_routes if tile is not None else ()
-    if len(routes) != 1:
-        return None
-    return next((key for key in (f"STAGE@{routes[0]}", "STAGE") if key in knobs), None)
+    key = f"STAGE@{routes[0]}" if len(routes) == 1 else None
+    return key if key in knobs else None
 
 
 class Featurizer:
@@ -463,6 +462,8 @@ class Featurizer:
         base = {**self.base, **stamps(kernel)}
         if pieces is None and self.warp_eligible(kernel):
             base["S_warp_eligible"] = 1.0
+        if pieces is None:
+            knobs = self.schedule(kernel, knobs)
         if (key := _state_key(kernel, knobs)) is not None:
             # A carried state's storage is no operand fill: the row prices it as its own facts.
             base["D_state_shared"] = float(knobs[key] == "d1/smem")
@@ -478,6 +479,25 @@ class Featurizer:
             # where the pieces do work the kernel never did, as dense maps composed for a rank-one step.
             of_pieces["P_varying_ratio"] = of_pieces["P_sum_ext_varying_trips"] / base["S_ext_varying_trips"]
         return {**knob_features({**base, **knobs}), **of_pieces}
+
+    def schedule(self, kernel: Op, knobs: Mapping) -> Mapping:
+        """``knobs``, a schedule row of ``kernel``, read at the sites of the kernel's walk (``_row.kernel_offers``): at
+        each, the value the row takes there, which is the row's where it spells the site's key and the site's one value
+        where the site spells none. The row's term is the one whose states take the storage it names. A key the row
+        spells that names no site of the walk (a row spelled before the walk) is read as it is spelled. A kernel no
+        classic schedule stands behind, and a featurizer given no card, keep the row as it is."""
+        from emmy.compiler.ir.schedule.classic.schedule import classic_state_keys  # noqa: PLC0415
+        from emmy.compiler.pipeline.passes.tile._row import kernel_offers  # noqa: PLC0415
+
+        tile = kernel_tile(kernel)
+        if tile is None or tile.op is None or self.ctx is None or self.ctx.backend_name == "cpu":
+            return knobs
+        row = {str(key): str(value) for key, value in knobs.items()}
+        for term, stages, offers in kernel_offers(tile, self.ctx):
+            if all(row[key] in {stage.spell() for stage in stages} for key in classic_state_keys(term) if key in row):
+                sites = {key: knobs.get(key, values[0]) for key, values in offers.items() if key in knobs or len(values) == 1}
+                return {**{key: value for key, value in knobs.items() if key not in offers}, **sites}
+        return knobs
 
     def warp_eligible(self, kernel: Op) -> bool:
         """Whether the classic schedule space of ``kernel`` holds a warp plan on this card — the scheduling

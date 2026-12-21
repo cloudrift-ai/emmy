@@ -55,7 +55,7 @@ from emmy.compiler.ir.schedule.views import (
 from emmy.compiler.ir.stmt import Body, Cond, Load, Loop, OutputSpec, Statement, Subroutine, Write, in_store_order, written_out
 from emmy.compiler.ir.tile.boundary import apply_output_specs
 from emmy.compiler.ir.tile.normalize import normalize_fold_tree
-from emmy.compiler.ir.tile.ops import Sched, carries_partition, chain_members, kernel_roots, refused_roots
+from emmy.compiler.ir.tile.ops import Sched, carries_partition, chain_members, kernel_roots, loaded_buffers, refused_roots
 from emmy.compiler.ir.tile.path import Site, sites
 from emmy.compiler.ir.tile.state import Cells, state_cells
 
@@ -295,13 +295,6 @@ class ResidentState(NamedTuple):
         return next(place for place in places if place != rows[0]), rows[0]
 
 
-def loaded_buffers(term):
-    """Every ``Load`` the STORED tree reads — each lift body's loads, through the operand edges."""
-    yield from term.lift.body.loads
-    for edge in term.operands:
-        yield from loaded_buffers(edge)
-
-
 @dataclass(frozen=True)
 class TileOp(Op):
     """One scheduled map/reduce kernel (see module docstring).
@@ -488,6 +481,12 @@ class TileOp(Op):
         return tuple(dict.fromkeys(spec.write.output for spec in self.output_specs if spec.write.output in loaded))
 
     @cached_property
+    def loaded(self) -> frozendict:
+        """The tensors this kernel's loads read, by name: its inputs, and the buffers of its own (:attr:`own_buffers`)
+        it stores and loads again."""
+        return frozendict({**self.inputs, **{name: self.outputs[name] for name in self.own_buffers if name in self.outputs}})
+
+    @cached_property
     def carries(self) -> bool:
         """Whether this kernel carries a state (:attr:`states`), so its steps run in order along its serial axis and
         the kernel stays one kernel — the classic schedule realizes the steps as one launch each over a state buffer,
@@ -496,15 +495,20 @@ class TileOp(Op):
 
     @cached_property
     def state_routes(self) -> tuple[str, ...]:
-        """The route each carried state this kernel keeps between steps is addressed by, its own or, for its serial
-        form (:attr:`Placement.serial`), those of the carrying kernel that form was lifted from. A kernel that runs its
-        states itself keeps each of its own buffers (:attr:`own_buffers`) the same way, so each is a route too. A state
-        is a value the kernel reads again at every step, so each route is a ``STAGE`` site. No node of the term is the
-        state, so the route is a spelling: ``map.<n>/scan`` for the ``n``-th state, which is what every stored row
-        names."""
+        """The address of the storage of each buffer this kernel keeps between steps: its content, the name the lift
+        gives it (a state stored by ``storing_nests``, named as the recurrence it stores), whatever port a later form
+        of the kernel keeps it in. A carried state (:attr:`states`) is one, its own or, for its serial form
+        (:attr:`Placement.serial`), the carrying kernel's; so is a buffer of the kernel's own (:attr:`own_buffers`)
+        where it runs its states itself. Each is a ``STAGE`` site, one key per buffer: no node of the term is the
+        state, so the address is the content's, never a position or a buffer name."""
         carrying = self._carrying
-        count = len(carrying.states) if carrying is not None else 0 if self.place.serial else len(self.own_buffers)
-        return tuple(f"map.{position + 1}/scan" for position in range(count))
+        if carrying is not None:
+            return tuple(spec.write.output for spec in carrying.states)
+        if self.place.serial or not self.own_buffers:
+            return ()
+        lifted = [op for op in self.source_chain() if isinstance(op, TileOp)][-1]
+        assert len(lifted.own_buffers) == len(self.own_buffers), "a later form of a kernel keeps the buffers it was lifted with"
+        return lifted.own_buffers
 
     @cached_property
     def resident_state(self) -> ResidentState | None:
@@ -673,7 +677,7 @@ class TileOp(Op):
         # and the mask of the block a bound cuts; any other contraction that walks one is no tile site.
         if node.range is not None and not node.chunked():
             return False
-        mn = self.grid_sched._mn_for(node)
+        mn = self.grid_sched.mn_of(node)
         if (
             mn is not None
             and all(not (axis.extent.is_static and axis.extent.as_static() == 1) for axis in mn)
@@ -771,6 +775,14 @@ class TileOp(Op):
         if not isinstance(self.op, Fold):
             return frozenset()
         return frozenset(self.node_id(root) for root in refused_roots(self.op, tuple(self.output_specs)))
+
+    @cached_property
+    def swept_sites(self) -> frozenset[NodeId]:
+        """The contraction sites whose output rides a store's sweep, a loop of the block the grid does not bind
+        (:meth:`Sched.swept`): a tile there is walked by that loop. A map's register strip is no product, so it is none."""
+        return frozenset(
+            site for site in self.node_sites if (node := self.sites[site].node).as_contraction() is not None and self.grid_sched.swept(node)
+        )
 
     @cached_property
     def chain_pairs(self) -> tuple[tuple[NodeId, NodeId], ...]:

@@ -178,7 +178,7 @@
   {"name":"k_bda66ecbd2b7.k_afb9fa022269",
    "kernel":1,
    "pins":{"FAST_MATH":false},
-   "knobs":{"TILE@map.1/twist.1/inner":"","TILE@map.2/map.1/twist.1/inner":"","TILE@map.2/map.2/inner":"","REDUCE@map.1/twist":"coop","REDUCE@map.1/twist.1/inner":"","REDUCE@map.1/twist.1/inner.1/map.2/map.1/reduce":"","REDUCE@map.2/map.1/twist":"","REDUCE@map.2/map.1/twist.1/inner":"","REDUCE@map.2/map.2/inner":"","STAGE@map.1/twist.1/inner":"","STAGE@map.2/map.1/twist.1/inner":"","STAGE@map.2/map.2/inner":"","WORK":"t64","RASTER":""}},
+   "knobs":{"REDUCE@map.1/twist":"coop","WORK":"t64","RASTER":""}},
   {"name":"k_bda66ecbd2b7.k_0389669cd565",
    "kernel":2,
    "pins":{"FAST_MATH":false},

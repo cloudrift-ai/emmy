@@ -67,7 +67,7 @@ def _lower(source: bool, *, grouped: bool = False, tile: bool = False, workers: 
                 (option for option in point.options if all(value == want for value in option.knobs.values())),
                 key=lambda item: len(item.knobs),
             )
-            assert spelled_arm(point.options, option.knobs)[0] is option
+            assert spelled_arm(point, option.knobs)[0] is option
             return option
         return next((option for option in point.options if not _is_structural_option(option)), point.options[0])
 
@@ -384,7 +384,11 @@ def test_a_reader_still_to_cut_prices_a_layout_arm_by_the_cut_recorded_on_it() -
     # What a recording leaves: the second reader cut, its pieces in the source layout, every kernel measured.
     db = SearchDB()
     inventory = KernelInventory(on_routing=lambda parent, arm, pieces, _ids: record_routing(db, parent, arm, pieces))
-    with evidence_scope([]), pinned_knobs({"PLACE": "cut", "LAYOUT@w": "source"}):
+    from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams  # noqa: PLC0415
+
+    reader = graph.nodes["z"]
+    seam = next(seam for seam in cuttable_seams(reader.op.with_io(graph, reader)) if seam.target is not None)
+    with evidence_scope([]), pinned_knobs({seam.spelling: "cut", "LAYOUT@w": "source"}):
         recorded = Pipeline.build(["tile/cut"]).with_strategies(inventory).run(graph.copy(), ctx=ctx)
 
     def measure(tile) -> None:

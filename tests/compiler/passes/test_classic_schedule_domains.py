@@ -101,8 +101,8 @@ def _pointwise() -> TileOp:
     return TileOp(op=root, place=Placement(free=(n,)), axes=(n,))
 
 
-def _sweep_tile(*sweeps: tuple[Axis, ...], own: tuple[str, ...] = (), serial: tuple = ()):
-    specs = tuple(OutputSpec(parse_body(f"out{i}[] = v{i}")[0], sweep=sweep) for i, sweep in enumerate(sweeps))
+def _sweep_tile(*sweeps: tuple[Axis, ...], own: tuple[str, ...] = (), serial: tuple = (), atomic: tuple[int, ...] = ()):
+    specs = tuple(OutputSpec(parse_body(f"out{i}[] {'+=' if i in atomic else '='} v{i}")[0], sweep=sweep) for i, sweep in enumerate(sweeps))
     place = SimpleNamespace(serial=serial)
     return SimpleNamespace(family_sites={"TILE": (), "REDUCE": (0,)}, output_specs=specs, own_buffers=own, place=place)
 
@@ -118,19 +118,24 @@ def test_disjoint_output_sweeps_offer_worker_widths() -> None:
     assert "t128" in _sweep_work((Axis("n", 16),), (Axis("p", 32),))
 
 
-def test_a_scalar_output_suppresses_sweep_worker_widths() -> None:
-    """A scalar sibling would be repeated by lanes, so mixed outputs stay serial."""
-    assert _sweep_work((Axis("n", 16),), ()) == set()
+def test_a_scalar_store_beside_a_sweep_keeps_the_widths() -> None:
+    """Every lane runs the rest of the body, so a scalar sibling store writes one value from each: the widths stay."""
+    assert "t128" in _sweep_work((Axis("n", 16),), ())
 
 
-def test_a_scalar_store_of_a_buffer_of_the_kernels_own_keeps_the_widths() -> None:
+def test_an_atomic_store_with_no_sweep_takes_no_width() -> None:
+    """An atomic store would add once a lane, so a kernel with one beside a sweep stays serial."""
+    assert not output_sweep_works(_sweep_tile((Axis("n", 16),), (), atomic=(1,)))
+    assert "t128" in {work.spell() for work in output_sweep_works(_sweep_tile((Axis("n", 16),), atomic=(0,)))}
+
+
+def test_a_kernel_that_runs_its_states_keeps_the_widths_with_no_sweep() -> None:
     """In a kernel that runs its states itself inside one launch, every lane runs each round that stores and loads a
-    buffer of its own, so a scalar store into one (a state's seed, one value a head) leaves the widths offered. A
-    kernel that runs one launch a step has no such rounds, and keeps them serial."""
-    mixed = ((Axis("n", 16),), ())
-    widths = {work.spell() for work in output_sweep_works(_sweep_tile(*mixed, own=("out1",)))}
+    buffer of its own, so a kernel whose stores have no sweep is offered the widths for the loops of a state's cells.
+    A kernel that runs one launch a step has no such rounds."""
+    widths = {work.spell() for work in output_sweep_works(_sweep_tile((), own=("out0",)))}
     assert "t128" in widths
-    assert not output_sweep_works(_sweep_tile(*mixed, own=("out1",), serial=(Axis("t", 4),)))
+    assert not output_sweep_works(_sweep_tile((), own=("out0",), serial=(Axis("t", 4),)))
 
 
 @pytest.mark.parametrize("reduce", ["coop", "r2"])
@@ -1104,7 +1109,7 @@ def test_grouped_matvec_does_not_tile_two_axes_of_one_operand(heads):
         output_specs=(OutputSpec(parse_body("out[head, channel] = acc")[0]),),
     )
     assert tile.contractions and tile.family_sites["TILE"]
-    row, column = tile.grid_sched._mn_for(tile.op)
+    row, column = tile.grid_sched.mn_of(tile.op)
     assert row.extent.as_static() == 1 and column.name == "channel"
     assert heads == 1 or row.name != "head"
 
@@ -1122,3 +1127,27 @@ def test_two_output_tiled_roots_merge_into_one_grid_binding() -> None:
     )
     assert merged.axes == (m,)
     assert [stmt.defines() for stmt in merged.body] == [("v0",), ("v1",)]
+
+
+def test_two_cards_in_one_process_read_their_own_offers() -> None:
+    """The walk's memo keys a kernel's offers by the card: what one card offers is never what another reads, in either
+    order and on a second ask."""
+    from emmy.compiler.pipeline.passes.tile._row import kernel_offers
+    from tests.compiler.helpers import case_target_tile
+
+    tile = case_target_tile("matmul/f16-mma-f16acc-tma.json")
+    blackwell, volta = Context.from_target((12, 0)), Context.from_target((7, 0))
+
+    def stages(ctx):
+        return {
+            value
+            for *_, offers in kernel_offers(tile, ctx)
+            for key, values in offers.items()
+            if key.startswith("STAGE")
+            for value in values
+        }
+
+    first = stages(blackwell)
+    assert any("tma" in value for value in first)
+    assert not any("tma" in value for value in stages(volta))
+    assert stages(blackwell) == first

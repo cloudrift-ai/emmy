@@ -38,5 +38,5 @@
   {"name":"k_unsqueeze_411b21",
    "kernel":0,
    "pins":{"FAST_MATH":false},
-   "knobs":{"WORK":"t512","REDUCE":"coop-t/n8","RASTER":""}}
+   "knobs":{"WORK":"t512","REDUCE":"coop-t/n8"}}
  ]}

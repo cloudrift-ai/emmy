@@ -1,0 +1,23 @@
+# A total and a reader of the total as two kernels with the buffer T between them, T read by no other kernel: kernel
+# fusion joins them along T, the reader reads the finished total, and T is not stored.
+# kernels
+for i in 0..8:
+  for k in 0..16:
+    f32 s = load S[i, k]
+    acc <- add(acc, s) over k
+  T[i] = acc
+for i in 0..8:
+  for k in 0..16:
+    f32 s = load S[i, k]
+    f32 t = load T[i]
+    r = s / t
+    R[i, k] = r
+# form
+for a0 in 0..8:
+  for a1 in 0..16:
+    f32 in0 = load S[a0, a1]
+    acc0 <- add(acc0, in0) over a1
+  for a2 in 0..16:
+    f32 in1 = load S[a0, a2]
+    v0 = in1 / acc0
+    R[a0, a2] = v0

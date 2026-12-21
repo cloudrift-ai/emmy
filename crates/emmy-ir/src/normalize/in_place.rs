@@ -421,7 +421,7 @@ impl Back<'_> {
 #[cfg(test)]
 mod tests {
     use crate::normalize::testing::*;
-    use crate::normalize::{normalize_body, steps_written_out, written_out};
+    use crate::normalize::{normalize_body, steps_written_out};
 
     /// A state over four cells, each step a sum over the state before. The step computes the sum once for its four
     /// cells, and the output reads the same sum of every step.
@@ -454,7 +454,7 @@ for c in 0..3:
         assert_eq!(spelled.matches(") recur s_").count(), 1, "{spelled}");
         assert_eq!(spelled.matches("acc0 <- ").count(), 1, "{spelled}");
         // The form is final, from the kernel written out and from the one the cut reads.
-        let again = normalize_body(&written_out(&normal).unwrap()).unwrap();
+        let again = written_out_afresh(&text(&normal));
         assert!(again == normal, "{spelled}\n{}", text(&again));
         let closed = steps_written_out(&normal).unwrap();
         assert!(!text(&closed).contains(") recur s_"), "{}", text(&closed));
@@ -469,62 +469,5 @@ for c in 0..3:
             "{}",
             text(&closed)
         );
-    }
-
-    /// A value over two cells that starts a walk, read at `(a, b)` by the seed, and that a product reads too.
-    fn started(at: &str) -> String {
-        format!(
-            "sub value(i in 0..6, j in 0..5) -> r:
-  for e in 0..8:
-    x = load X[i, e]
-    w = load W[e, j]
-    p = x * w
-    s <- add(s, p) over e
-  r = exp(s)
-sub start({cells}) -> r:
-  r = call value[X, W]({at})
-sub walk(t in 0..4, {cells}) -> r seed start[X, W]:
-  back = recur(t - 1, {cell})
-  k = load K[t]
-  m = back * k
-  r = sin(m)
-for a in 0..6:
-  for b in 0..5:
-    v = call walk[K, X, W](3, {cell})
-    out[a, b] = v
-for a in 0..6:
-  for g in 0..7:
-    for b in 0..5:
-      v = call value[X, W](a, b)
-      c = load C[g, b]
-      m = v * c
-      s <- add(s, m) over b
-    two[a, g] = s",
-            cells = "a in 0..6, b in 0..5",
-            cell = "a, b",
-        )
-    }
-
-    #[test]
-    fn a_seed_that_only_passes_on_a_value_is_that_value() {
-        let normal = normalize_body(&body(&started("a, b"))).unwrap();
-        let spelled = text(&normal);
-        assert_eq!(spelled.matches("sub s_").count(), 2, "{spelled}");
-        let turned = started("a, b")
-            .replace("(a in 0..6, b in 0..5)", "(b in 0..5, a in 0..6)")
-            .replace(
-                "t in 0..4, a in 0..6, b in 0..5",
-                "t in 0..4, b in 0..5, a in 0..6",
-            )
-            .replace("recur(t - 1, a, b)", "recur(t - 1, b, a)")
-            .replace("(3, a, b)", "(3, b, a)");
-        assert!(
-            normalize_body(&body(&turned)).unwrap() == normal,
-            "{spelled}"
-        );
-        assert!(normalize_body(&normal).unwrap() == normal, "{spelled}");
-        // At another place it says which one.
-        let other = text(&normalize_body(&body(&started("5 - a, b"))).unwrap());
-        assert_eq!(other.matches("sub s_").count(), 3, "{other}");
     }
 }

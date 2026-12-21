@@ -1,0 +1,35 @@
+# A state and a reader of each step. The reader shares the loop of steps, whether it is written after that loop or
+# inside it.
+# body
+for t in 0..8:
+  for i in 0..4:
+    f32 old = load s[t, i]
+    f32 x = load X[t, i]
+    new = old + x
+    s[t + 1, i] = new
+for t in 0..8:
+  for i in 0..4:
+    f32 v = load s[t + 1, i]
+    e = exp(v)
+    out[t, i] = e
+# body
+for t in 0..8:
+  for i in 0..4:
+    f32 old = load s[t, i]
+    f32 x = load X[t, i]
+    new = old + x
+    s[t + 1, i] = new
+  for j in 0..4:
+    f32 v = load s[t + 1, j]
+    e = exp(v)
+    out[t, j] = e
+# form
+for a0 in 0..8:
+  for a1 in 0..4:
+    f32 in0 = load s[a0, a1]
+    f32 in1 = load X[a0, a1]
+    v0 = in0 + in1
+    s[a0 + 1, a1] = v0
+    f32 in2 = load s[a0 + 1, a1]
+    v1 = exp(in2)
+    out[a0, a1] = v1

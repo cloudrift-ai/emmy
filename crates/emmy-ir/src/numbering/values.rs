@@ -5,14 +5,16 @@ use std::sync::Arc;
 
 use super::{Key, Number, Param, Tag, block_number, expression_key, hash_parts, params_key};
 use crate::Name;
-use crate::body::{Body, Seed, StmtRef, Subroutine};
+use crate::body::{Body, Seed, StmtRef, Subroutine, ordered_sibling_defs};
+use crate::dtype::DType;
 use crate::elementwise::Operation;
 use crate::expr::{Expr, ExprClass, ExprType, Expression, Num, affine_form};
 use crate::normalize::subroutines::{RETURN, nest};
 use crate::normalize::{affine_node, affine_terms};
-use crate::order::is_protocol;
+use crate::order::{commuting_runs, is_protocol};
 use crate::statement::Statement;
 use crate::text::structural_text;
+use crate::types::value_types;
 
 /// One body's numbering, by statement ordinal in pre-order.
 #[derive(Default, Debug)]
@@ -135,7 +137,8 @@ struct Context<'a> {
     carried: HashSet<Name>,
     steps: &'a HashMap<Name, State>,
     binding: Vec<Name>,
-    defined_by: HashMap<Name, usize>,
+    /// The statements whose value a read of each name takes: every update of a run behind one.
+    defined_by: HashMap<Name, Vec<usize>>,
     depths_of: HashMap<Param, Vec<usize>>,
     /// Whether the integer a coordinate expression adds is a parameter of its own ([`Apart`](super::Apart)).
     apart: bool,
@@ -150,6 +153,9 @@ struct Context<'a> {
     behind: Option<Number>,
     /// The conditions around the statement.
     guards: Vec<Key>,
+    /// The body numbered, and its value types once a scope asks for them: the runs of commuting updates read them.
+    kernel: &'a Body,
+    types: std::cell::OnceCell<HashMap<Name, DType>>,
 }
 
 /// An accumulator as a read of it ahead of its update sees it: the value of the step before.
@@ -802,7 +808,7 @@ impl Context<'_> {
         self.out.sources[ordinal] = stmt
             .deps()
             .iter()
-            .filter_map(|name| self.defined_by.get(name).copied())
+            .flat_map(|name| self.defined_by.get(name).cloned().unwrap_or_default())
             .collect();
         // Two names one statement defines are two values (a vector load's lanes, a row reduce's top and bottom
         // halves): each is the statement's value at its position.
@@ -817,7 +823,7 @@ impl Context<'_> {
             };
             self.out.values.insert(*name, own.clone());
             self.env.insert(*name, own);
-            self.defined_by.insert(*name, ordinal);
+            self.defined_by.insert(*name, vec![ordinal]);
         }
         self.out.numbers[ordinal] = Some(value);
     }
@@ -900,9 +906,68 @@ impl Context<'_> {
         ])
     }
 
+    /// The runs of two or more commuting updates of one accumulator in the scope `body`
+    /// ([`commuting_runs`](crate::order::commuting_runs)): none where no state is updated by two of its statements.
+    fn runs(&self, body: &Body) -> Vec<(Name, Vec<usize>)> {
+        let mut seen = HashSet::new();
+        let mut twice = (body.stmts().iter()).flat_map(|stmt| ordered_sibling_defs(stmt));
+        match twice.any(|name| body.defined_states().contains(&name) && !seen.insert(name)) {
+            true => commuting_runs(body, self.types.get_or_init(|| value_types(self.kernel))),
+            false => Vec::new(),
+        }
+    }
+
+    /// Updates that commute are a set: each reads the accumulator as it stood ahead of its run, and behind the run the
+    /// accumulator is every update's value, in the order of what each computes.
     fn visit(&mut self, body: &Body) {
         self.carried.extend(body.defined_states().iter().cloned());
+        let runs = self.runs(body);
+        let run_of: HashMap<usize, usize> = (runs.iter().enumerate())
+            .flat_map(|(run, (_, sites))| sites.iter().map(move |site| (*site, run)))
+            .collect();
+        let mut held: Vec<(Option<Value>, Vec<Value>, Vec<usize>)> =
+            vec![(None, Vec::new(), Vec::new()); runs.len()];
         for index in 0..body.len() {
+            let run = run_of.get(&index).map(|run| (*run, runs[*run].0));
+            if let Some((run, name)) = run {
+                match (runs[run].1[0] == index, held[run].0.clone()) {
+                    (true, _) => held[run].0 = self.env.get(&name).cloned(),
+                    (false, Some(ahead)) => self.env.insert(name, ahead),
+                    (false, None) => self.env.remove(&name),
+                }
+            }
+            self.visit_statement(body, index);
+            let Some((run, name)) = run else {
+                continue;
+            };
+            if let Some(value) = self.env.get(&name).cloned() {
+                held[run].1.push(value);
+            }
+            held[run]
+                .2
+                .extend(self.defined_by.get(&name).cloned().unwrap_or_default());
+            if runs[run].1.last() == Some(&index) {
+                let mut members = std::mem::take(&mut held[run].1);
+                members.sort_by_cached_key(|value| {
+                    Key::tuple([Key::Num(value.0.clone()), params_key(&value.1)])
+                });
+                let numbers = members.iter().map(|value| Key::Num(value.0.clone()));
+                let number = hash_parts([Key::tag(Tag::Reduce), Key::tuple(numbers)]);
+                let params: Vec<Param> = members.into_iter().flat_map(|value| value.1).collect();
+                self.out
+                    .values
+                    .insert(name, (number.clone(), params.clone()));
+                self.env.insert(name, (number, params));
+                let mut sources = std::mem::take(&mut held[run].2);
+                sources.sort_unstable();
+                sources.dedup();
+                self.defined_by.insert(name, sources);
+            }
+        }
+    }
+
+    fn visit_statement(&mut self, body: &Body, index: usize) {
+        {
             let here = body.at(index);
             let stmt = here.stmt().clone();
             let ordinal = self.out.refs.len();
@@ -1092,7 +1157,7 @@ impl Context<'_> {
                     self.out.sources[ordinal] = stmt
                         .deps()
                         .iter()
-                        .filter_map(|name| self.defined_by.get(name).copied())
+                        .flat_map(|name| self.defined_by.get(name).cloned().unwrap_or_default())
                         .collect();
                     let bound = stmt.bound_axes();
                     let opened = self.env.open();
@@ -1252,6 +1317,8 @@ pub(super) fn numbered(
             written: body.buffers().1.iter().copied().collect(),
             behind: None,
             guards: Vec::new(),
+            kernel: body,
+            types: std::cell::OnceCell::new(),
         };
         context.visit(body);
         let out = context.out;

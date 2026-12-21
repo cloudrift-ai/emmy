@@ -213,9 +213,9 @@
   {"name":"k_mean_e934a3.5ab3d806c685.k_d8786d15971d",
    "kernel":1,
    "pins":{"FAST_MATH":false},
-   "knobs":{"WORK":"t16","REDUCE":"coop/v2","RASTER":""}},
+   "knobs":{"WORK":"t16","REDUCE":"coop/v2"}},
   {"name":"k_mean_e934a3.5ab3d806c685.k_d6fc594b209b",
    "kernel":2,
    "pins":{"FAST_MATH":false},
-   "knobs":{"WORK":"","RASTER":"","REDUCE":""}}
+   "knobs":{"WORK":"","REDUCE":""}}
  ]}

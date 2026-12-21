@@ -3,6 +3,8 @@ evidence pick and the golden replay."""
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from emmy.compiler.pipeline.fork import DeferredFork
@@ -52,34 +54,37 @@ def _arm(knobs: dict, *, structural: bool = False) -> DeferredFork:
     return DeferredFork(materialize=lambda: None, knobs=knobs, structural=structural)
 
 
+def _fork(options: list):
+    """A fork offering ``options`` on a kernel with no seam: a decision its ballot holds no arm of names nothing."""
+    return SimpleNamespace(leaves=lambda: iter(options), match=SimpleNamespace(root=SimpleNamespace(op=SimpleNamespace(loop=None))))
+
+
 def test_a_placement_fork_reads_cut_fuse_and_stale_rows() -> None:
     fuse, cut_a, cut_b = (
         _arm({"PLACE": "fuse"}),
         _arm({"PLACE@s_0123456789ab": "cut"}, structural=True),
         _arm({"PLACE@s_ba9876543210": "cut"}, structural=True),
     )
-    options = [fuse, cut_a, cut_b]
+    fork = _fork([fuse, cut_a, cut_b])
 
-    assert spelled_arm(options, {"PLACE@s_ba9876543210": "cut", "WORK": "t8"}) == (cut_b, {"PLACE@s_ba9876543210": "cut"})
-    assert spelled_arm(options, {"PLACE": "cut"}) == (cut_a, {"PLACE@s_0123456789ab": "cut"}), "a bare cut is the root-most offered seam"
-    assert spelled_arm(options, {"WORK": "t8", "TILE": "f2"}) == (fuse, {"PLACE": "fuse"}), "a schedule row says the kernel ran fused"
-    assert spelled_arm(options, {"PLACE@s_0123456789ab": "fuse"}) == (fuse, {"PLACE": "fuse"})
-    assert spelled_arm(options, {}) == (fuse, {"PLACE": "fuse"}), "an empty receipt row says the same"
-    assert spelled_arm(options, {"PLACE@s_ffffffffffff": "cut"}) is None, "a cut this kernel does not offer decides nothing"
+    assert spelled_arm(fork, {"PLACE@s_ba9876543210": "cut", "WORK": "t8"}) == (cut_b, {"PLACE@s_ba9876543210": "cut"})
+    assert spelled_arm(fork, {"PLACE": "cut"}) is None, "a bare cut names no seam"
+    assert spelled_arm(fork, {"WORK": "t8", "TILE": "f2"}) == (fuse, {"PLACE": "fuse"}), "a schedule row says the kernel ran fused"
+    assert spelled_arm(fork, {"PLACE@s_0123456789ab": "fuse"}) == (fuse, {"PLACE": "fuse"})
+    assert spelled_arm(fork, {}) == (fuse, {"PLACE": "fuse"}), "an empty receipt row says the same"
+    assert spelled_arm(fork, {"PLACE@s_ffffffffffff": "cut"}) is None, "a cut this kernel does not offer decides nothing"
 
 
 def test_a_placement_fork_reads_the_row_that_keeps_a_value_of_a_step() -> None:
-    """A value of a step has one arm, spelled ``keep``. A row that marks it takes that arm, and a bare cut, which
-    names the root-most cut, never does."""
+    """A value of a step has one arm, spelled ``keep``. A row that marks it takes that arm."""
     fuse, cut, keep = (
         _arm({"PLACE": "fuse"}),
         _arm({"PLACE@s_0123456789ab": "cut"}, structural=True),
         _arm({"PLACE@s_ba9876543210": "keep"}, structural=True),
     )
-    assert spelled_arm([fuse, cut, keep], {"PLACE@s_ba9876543210": "keep", "WORK": "t8"}) == (keep, {"PLACE@s_ba9876543210": "keep"})
-    assert spelled_arm([fuse, cut, keep], {"PLACE": "cut"}) == (cut, {"PLACE@s_0123456789ab": "cut"})
-    assert spelled_arm([fuse, keep], {"PLACE": "cut"}) is None, "a kernel with nothing to cut takes no bare cut"
-    assert spelled_arm([fuse, keep], {"WORK": "t8"}) == (fuse, {"PLACE": "fuse"})
+    fork = _fork([fuse, cut, keep])
+    assert spelled_arm(fork, {"PLACE@s_ba9876543210": "keep", "WORK": "t8"}) == (keep, {"PLACE@s_ba9876543210": "keep"})
+    assert spelled_arm(fork, {"WORK": "t8"}) == (fuse, {"PLACE": "fuse"})
 
 
 def test_a_split_fork_reads_the_cross_cta_half_alone() -> None:
@@ -88,23 +93,19 @@ def test_a_split_fork_reads_the_cross_cta_half_alone() -> None:
         _arm({"REDUCE@inner": "g2k"}, structural=True),
         _arm({"REDUCE@inner": "g2a"}, structural=True),
     )
-    options = [unsplit, g2k, g2a]
+    fork = _fork([unsplit, g2k, g2a])
 
-    assert spelled_arm(options, {"REDUCE": "g2a/coop", "WORK": "t32"}) == (g2a, {"REDUCE@inner": "g2a"})
-    assert spelled_arm(options, {"REDUCE@inner": "g2k"}) == (g2k, {"REDUCE@inner": "g2k"})
-    assert spelled_arm(options, {"REDUCE": "coop"}) == (unsplit, {"REDUCE@inner": ""}), "no cross-CTA half: the kernel ran whole"
-    assert spelled_arm(options, {"WORK": "t32", "TILE": "f2"}) == (unsplit, {"REDUCE@inner": ""}), (
-        "a schedule row measured the kernel whole"
-    )
-    assert spelled_arm(options, {"REDUCE": "g8k"}) is None, "a split this kernel does not offer decides nothing"
+    assert spelled_arm(fork, {"REDUCE": "g2a/coop", "WORK": "t32"}) == (g2a, {"REDUCE@inner": "g2a"})
+    assert spelled_arm(fork, {"REDUCE@inner": "g2k"}) == (g2k, {"REDUCE@inner": "g2k"})
+    assert spelled_arm(fork, {"REDUCE": "coop"}) == (unsplit, {"REDUCE@inner": ""}), "no cross-CTA half: the kernel ran whole"
+    assert spelled_arm(fork, {"WORK": "t32", "TILE": "f2"}) == (unsplit, {"REDUCE@inner": ""}), "a schedule row measured the kernel whole"
+    assert spelled_arm(fork, {"REDUCE": "g8k"}) is None, "a split this kernel does not offer decides nothing"
 
 
 def test_a_row_marking_several_offered_seams_spells_the_composed_arm() -> None:
-    """A pinned compile consumes every scoped PLACE pin that resolves on a kernel as ONE composed
-    decision, and ``run --record-greedy`` writes it as one row naming every seam: where the fork
-    offers that composed arm beside its single seams, the row spells the composed arm — never the
-    first single seam it happens to mark. A single-seam row still spells its single arm, a seam
-    another kernel offers is free, and a fork offering no composed arm reads as before."""
+    """A row is one decision of its kernel: where the ballot holds an arm of that decision, the row spells it — the
+    composed arm for a row naming several seams, never the first single seam it happens to mark — and one seam's
+    row its single arm. Every key names a seam of the kernel, or the row is another kernel's."""
     fuse, cut_a, cut_b, cut_ab = (
         _arm({"PLACE": "fuse"}),
         _arm({"PLACE@s_0123456789ab": "cut"}, structural=True),
@@ -112,13 +113,12 @@ def test_a_row_marking_several_offered_seams_spells_the_composed_arm() -> None:
         _arm({"PLACE@s_0123456789ab": "cut", "PLACE@store.1": "cut"}, structural=True),
     )
     both = {"PLACE@s_0123456789ab": "cut", "PLACE@store.1": "cut"}
-    options = [fuse, cut_a, cut_b, cut_ab]
+    fork = _fork([fuse, cut_a, cut_b, cut_ab])
 
-    assert spelled_arm(options, both) == (cut_ab, both)
-    assert spelled_arm(options, {**both, "WORK": "t8"}) == (cut_ab, both)
-    assert spelled_arm(options, {**both, "PLACE@s_ffffffffffff": "cut"}) == (cut_ab, both), "a seam this kernel does not offer is free"
-    assert spelled_arm(options, {"PLACE@s_0123456789ab": "cut"}) == (cut_a, {"PLACE@s_0123456789ab": "cut"}), "one seam: its single arm"
-    assert spelled_arm([fuse, cut_a, cut_b], both) == (cut_a, {"PLACE@s_0123456789ab": "cut"}), "no composed arm offered: as before"
+    assert spelled_arm(fork, both) == (cut_ab, both)
+    assert spelled_arm(fork, {**both, "WORK": "t8"}) == (cut_ab, both)
+    assert spelled_arm(fork, {**both, "PLACE@s_ffffffffffff": "cut"}) is None, "a seam this kernel does not offer"
+    assert spelled_arm(fork, {"PLACE@s_0123456789ab": "cut"}) == (cut_a, {"PLACE@s_0123456789ab": "cut"}), "one seam: its single arm"
 
 
 def test_unpinned_decisions_withdraws_live_decision_pins_and_restores_them(monkeypatch) -> None:

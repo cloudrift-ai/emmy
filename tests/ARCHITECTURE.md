@@ -21,13 +21,14 @@ because `emmy/compiler/pipeline/search/` has them, so a test for `policy/greedy.
 deploy-pick order invariance, or a process-wide cache over two subsystems — sit at the level that owns all of
 them, not inside one arbitrary child.
 
-Eight directories break the `emmy/` mirror deliberately, because their organizing axis is the *kind* of test or their
+Nine directories break the `emmy/` mirror deliberately, because their organizing axis is the *kind* of test or their
 source lives outside the package:
 
 | Directory | Axis |
 |---|---|
 | `compiler/e2e/` | end-to-end coverage matrices — the whole pipeline per regime (matmul / reduce / attention / fused), not per pass |
 | `compiler/realization/` | checked-in reproducers of pinned schedules, replayed as data (see its `ARCHITECTURE.md`) |
+| `compiler/forms/` | the forms loop fusion and the rule for what is a subroutine must give: Loop IR spellings and their one form, replayed as data (see its `ARCHITECTURE.md`) |
 | `compiler/cli/` | `emmy <command>` as a subprocess, via the `run_cli` fixture |
 | `compiler/fixtures/` | checked-in traces and model configs, not tests |
 | `perf/` | GPU perf comparison vs PyTorch, gated by the `perf` marker (see `tests/perf/ARCHITECTURE.md`) |
@@ -342,7 +343,8 @@ never by its `k_` name, which moves with the normal form while the file stays as
 
 The form gates (`tests/compiler/ir/stmt/implementation/test_normal_form_is_final.py`) need no stored kernel, so a stale
 file does not silence them. They lower each distinct traced program of the repository goldens and hold every Loop IR
-kernel to one final form: read back from its text, and written out and formed again, it is itself. The default lane
+kernel to one final form: read back from its text, and written out and formed again, it is itself, each with every
+memo emptied first (`helpers.afresh`), since a memo keeps a normal form under itself and would answer. The default lane
 holds the RTX 5090's programs to it, the `goldens` lane every program, and there five hash seeds must give the same
 text too. One more test on that lane holds a program at two sizes to the same form with only its numbers moved: a
 symbolic program bound twice, or one layer the goldens hold traced at two widths a power of two apart (at another ratio

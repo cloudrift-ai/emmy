@@ -18,10 +18,9 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import replace
 from functools import lru_cache
-from math import prod
 
 from emmy.compiler.ir.axis import Axis
-from emmy.compiler.ir.expression import BinaryExpression, Expression, Literal, Var, affine_form
+from emmy.compiler.ir.expression import Expression, Literal, Var, affine_form
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.pure import Fold
 from emmy.compiler.ir.schedule.choices import Stage, Tile, Work
@@ -212,13 +211,10 @@ def _resident_tiles(tile: TileOp, ctx) -> tuple[Tile, ...]:
 
 def pinned_terms(terms: tuple, row: Mapping[str, str]) -> tuple:
     """The terms of ``terms`` (:func:`schedule_terms`) a ``row`` of knobs can schedule: those whose states may take
-    the storage the row names for them, at their key or bare where no operand takes the value (``d1/reg``,
-    ``serial``); every term where the row names none."""
+    the storage the row names for them at their keys; every term where the row names none."""
 
     def takes(term: TileOp, stages: tuple) -> bool:
         named = [row[key] for key in classic_state_keys(term) if key in row]
-        if not named and row.get("STAGE") in ("d1/reg", "serial"):
-            named = [row["STAGE"]]
         return all(storage in {stage.spell() for stage in stages} for storage in named)
 
     return tuple(term for term in terms if takes(*term[:2])) or terms
@@ -239,8 +235,8 @@ def one_step(tile: TileOp) -> TileOp | None:
     rewritten (``_twist``) as every kernel's is before its schedule (``020_twisted``)."""
     if tile.op is None or not tile.own_buffers or (loop := formed_from(tile)) is None:
         return None
-    found = _LAUNCHED.get(id(tile))
-    if found is None or found[0] is not tile:
+    walk = _walk(tile)
+    if "launched" not in walk:
         carrying = lift_kernel(loop, shapes=io_shapes(tile), launched=True)
         if carrying is not None:
             carrying = replace(
@@ -255,15 +251,49 @@ def one_step(tile: TileOp) -> TileOp | None:
                 placement_decided=tile.placement_decided,
                 layout_decided=tile.layout_decided,
             )
-        if len(_LAUNCHED) > 512:
-            _LAUNCHED.clear()
-        found = _LAUNCHED[id(tile)] = (tile, carrying)
+        walk["launched"] = carrying
+    return walk["launched"]
+
+
+def kernel_offers(tile: TileOp, ctx) -> tuple[tuple[TileOp, tuple[Stage, ...], dict[str, tuple[str, ...]]], ...]:
+    """Each term the classic schedule offers ``tile`` on (:func:`schedule_terms`), scheduled, with the storage its
+    states may take and the values each of its keys offers on ``ctx``'s card: its site's catalog (``site_offers``),
+    joined over the kernel's terms, since a row schedules the kernel on one of them and says which by its states'
+    storage. A key whose site offers one value spells nothing (``unspelled``). Read once per kernel and card."""
+    from emmy.compiler.ir.schedule.classic.sites import ClassicProblem, site_offers  # noqa: PLC0415
+
+    walk = _walk(tile)
+    card = ("offers", ctx.hardware_id(), ctx.structural_key())
+    if card not in walk:
+        terms = [
+            (scheduled, stages, tiles)
+            for term, stages, tiles in schedule_terms(tile, ctx, tile.name)
+            if isinstance((scheduled := term.scheduled()).op, Fold)
+        ]
+        offers = [site_offers(ClassicProblem(term, ctx, state_stages=stages, state_tiles=tiles)) for term, stages, tiles in terms]
+        joined: dict[str, set[str]] = {}
+        for each in offers:
+            for key, values in each.items():
+                joined.setdefault(key, set()).update(values)
+        walk[card] = tuple(
+            (term, stages, {key: tuple(sorted(joined[key])) for key in each}) for (term, stages, _), each in zip(terms, offers, strict=True)
+        )
+    return walk[card]
+
+
+def _walk(tile: TileOp) -> dict:
+    """What is read once of ``tile``'s kernel: its launched lift (:func:`one_step`) and, per card, its sites' offers
+    (:func:`kernel_offers`). Kept by the kernel's ``id`` beside the kernel itself, so an ``id`` is never read for
+    another object; a kernel is no key (``Op`` holds no hash), and nothing of it is stored on the op."""
+    found = _WALKS.get(id(tile))
+    if found is None or found[0] is not tile:
+        if len(_WALKS) > 512:
+            _WALKS.clear()
+        found = _WALKS[id(tile)] = (tile, {})
     return found[1]
 
 
-#: Each kernel's launched lift by the kernel's ``id``, beside the kernel that keeps the ``id`` its own: a kernel is
-#: no key (``Op`` holds no hash), and the schedule, the split and the readers of its sites each ask for it.
-_LAUNCHED: dict[int, tuple[TileOp, TileOp | None]] = {}
+_WALKS: dict[int, tuple[TileOp, dict]] = {}
 
 
 def _stores(tile: TileOp) -> set[str] | None:
@@ -341,9 +371,7 @@ def _align_owned_sweeps(piece: TileOp) -> TileOp:
     if len(anchor) == 1 and all(len(sweep) == 1 for sweep in sweeps):
         if any(sweep[0].extent != anchor[0].extent or form(sweep[0].window) != form(anchor[0].window) for sweep in sweeps):
             return piece
-    elif any(axis.window is not None or not axis.extent.is_static for axis in axes) or any(
-        prod(axis.extent.as_static() for axis in sweep) != prod(axis.extent.as_static() for axis in anchor) for sweep in sweeps
-    ):
+    elif any(axis.window is not None or not axis.extent.is_static for axis in axes):
         return piece
     for (region, _, stores), sweep in zip(regions, sweeps, strict=True):
         owned = {axis.name for axis in sweep}
@@ -371,23 +399,13 @@ def _align_owned_sweeps(piece: TileOp) -> TileOp:
             return piece
 
     def sigma(sweep: tuple[Axis, ...], mapping: dict[str, Var]) -> Sigma | None:
+        # The axes left pair one to one: a sweep read as the quotient and remainder of another is a digit of it, and
+        # the merge of sibling nests matches no digit to a whole loop, so a flattened alignment would be parted again.
         remaining = tuple(axis for axis in sweep if axis.name not in mapping)
         available = tuple(axis for axis in anchor if axis.name not in {expression.name for expression in mapping.values()})
-        if prod(axis.extent.as_static() for axis in remaining) != prod(axis.extent.as_static() for axis in available):
+        if [axis.extent for axis in remaining] != [axis.extent for axis in available]:
             return None
-        flat = Var(available[0].name) if available else Literal(0, "int")
-        for axis in available[1:]:
-            flat = flat * Literal(axis.extent.as_static(), "int") + Var(axis.name)
-        substitution: dict[str, Expression] = dict(mapping)
-        for i, axis in enumerate(remaining):
-            stride = prod(follower.extent.as_static() for follower in remaining[i + 1 :])
-            expression = flat
-            if stride > 1:
-                expression = BinaryExpression("/", expression, Literal(stride, "int"))
-            if i:
-                expression = BinaryExpression("%", expression, Literal(axis.extent.as_static(), "int"))
-            substitution[axis.name] = expression
-        return Sigma(substitution)
+        return Sigma({**mapping, **{axis.name: Var(other.name) for axis, other in zip(remaining, available, strict=True)}})
 
     def loads(region: Fold) -> tuple[Load, ...]:
         return tuple(

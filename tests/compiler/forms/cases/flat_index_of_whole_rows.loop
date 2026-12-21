@@ -1,0 +1,41 @@
+# One site reads a flat index as a row and a column, beside the row; the other reads it whole, beside its quotient by
+# eight, over all 32 cells. Of whole rows the flat index is a row and a column: the subroutine is over the rows and
+# the columns, and the site that reads it whole calls it at the quotient and the remainder.
+# body
+for i in 0..4:
+  for j in 0..8:
+    for k in 0..8:
+      a = load A[8 * i + j, k]
+      b = load B[i, k]
+      p = a * b
+      s <- add(s, p) over k
+    out[i, j] = s
+for n in 0..3:
+  for m in 0..32:
+    for k in 0..8:
+      c = load A[m, k]
+      d = load B[m / 8, k]
+      q = c * d
+      t <- add(t, q) over k
+    e = load C[n, m]
+    f = t * e
+    r <- add(r, f) over m
+  out2[n] = r
+# form
+sub s_874b666a9289(p0 in 0..4, p1 in 0..8) -> acc0:
+  for a0 in 0..8:
+    in0 = load A[8 * p0 + p1, a0]
+    in1 = load B[p0, a0]
+    v0 = in0 * in1
+    acc0 <- add(acc0, v0) over a0
+for a0 in 0..3:
+  for a1 in 0..32:
+    v0 = call s_874b666a9289[A, B](a1 / 8, a1 % 8)
+    in0 = load C[a0, a1]
+    v1 = in0 * v0
+    acc0 <- add(acc0, v1) over a1
+  out2[a0] = acc0
+for a2 in 0..4:
+  for a3 in 0..8:
+    v2 = call s_874b666a9289[A, B](a2, a3)
+    out[a2, a3] = v2

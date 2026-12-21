@@ -11,7 +11,7 @@ import torch
 from emmy.commands.trace import graph_from_code
 from emmy.compiler.ir.cuda import CudaOp
 from emmy.compiler.pipeline.search.pins import pinned_knobs
-from tests.compiler.helpers import compile_with_kernels, requires_cuda, uncut
+from tests.compiler.helpers import compile_with_kernels, requires_cuda, state_pins, uncut
 from tests.compiler.passes.test_roll_recurrence import _GATED_DELTA_RULE, _INVERSE, _ONE_CHUNK, _delta, _inputs
 
 _CASES = {
@@ -23,14 +23,15 @@ _CASES = {
 
 #: Each state in global memory, and no reduction split across the steps (a walk, which leaves no state): a kernel
 #: whose steps are its outermost loop is launched once a step.
-_LAUNCHED = {"FAST_MATH": False, "REDUCE": "", "STAGE": "", "STAGE@map.1/scan": "serial"}
+_LAUNCHED = ({"FAST_MATH": False, "REDUCE": "", "STAGE": ""}, {"STAGE": "serial"})
 #: Each state in shared memory, the steps of the whole kernel run inside one launch.
-_ONE_LAUNCH = {"FAST_MATH": False, "WORK": "t32", "STAGE@map.1/scan": "d1/smem"}
+_ONE_LAUNCH = ({"FAST_MATH": False, "WORK": "t32"}, {"STAGE": "d1/smem"})
 
 
-def _compiled(code: str, pins: dict, **kwargs):
+def _compiled(code: str, pins: tuple[dict, dict], **kwargs):
     graph, _, (module, _, _) = graph_from_code(code)
-    with pinned_knobs(pins):
+    common, at_states = pins
+    with pinned_knobs({**common, **state_pins(graph, at_states, pins=common)}):
         compiled, _ = compile_with_kernels(graph, **kwargs)
     return graph, module, compiled
 

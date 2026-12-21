@@ -119,6 +119,9 @@ assembles without complaint and can give a right answer at one optimization leve
   comparison at the first type that holds both operands unchanged. A loaded byte, an 8-bit float's or a pair of
   codes' included, is known to be 0 to 255, and an index wrapped from below zero (`i < 0 ? i + n : i`) whose value is
   never below zero is that value.
+- **Truth values.** A truth value is a predicate. Its not, and its and, or and xor with another, are predicate
+  instructions; so are a product or a minimum of two (their and) and a sum or a maximum of two (their or), as torch
+  computes them.
 - **Division.** Integer `/` and `%` floor. By a power of two they are a shift and a mask; by another constant under a
   32-bit dividend, a multiply-high and a shift; else the divide instruction, unsigned where neither side can be
   negative (a grid value, a size, and their sums and products are not), and a 64-bit one branches to the 32-bit

@@ -7,7 +7,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 use super::normalize_body;
-use super::testing::{body, text};
+use super::testing::{afresh, body, both_orders, permutations, text};
 use crate::Name;
 use crate::body::{Body, Seed, Subroutine};
 use crate::dtype::DType;
@@ -28,9 +28,6 @@ struct Run {
     /// The least and the last place read of each dimension of each buffer.
     read: HashMap<(Name, usize), (i64, i64)>,
     stored: HashMap<(Name, Vec<i64>), f64>,
-    /// Whether a loop walks its whole axis where its range reads another: a load may be read at every place its loops
-    /// reach, as a test around the value skips no load either.
-    whole: bool,
     /// The values of the subroutines called so far, by the subroutine, the recurrence it reads, and the place.
     called: HashMap<(usize, usize, Vec<i64>), Num>,
 }
@@ -168,11 +165,8 @@ fn evaluated(e: &Expression, at: &Values, types: &Types, stated: Option<DType>) 
 }
 
 impl Run {
-    fn of(kernel: &Body, whole: bool) -> Run {
-        let mut run = Run {
-            whole,
-            ..Run::default()
-        };
+    fn of(kernel: &Body) -> Run {
+        let mut run = Run::default();
         let types = value_types(kernel);
         run.body(kernel, &mut Values::new(), &types, &mut Vec::new(), None);
         run
@@ -222,6 +216,13 @@ impl Run {
         for stmt in kernel.stmts() {
             match &**stmt {
                 Statement::Loop(l) => self.trips(l, at, types, open, walk),
+                Statement::Cond(c) => {
+                    let taken = match evaluated(&c.cond, at, types, None).truthy() {
+                        true => &c.body,
+                        false => &c.else_body,
+                    };
+                    self.body(taken, at, types, open, walk);
+                }
                 Statement::Load(load) => {
                     let place = (load.input, Self::place(&load.index, at));
                     for (dimension, at) in place.1.iter().enumerate() {
@@ -316,16 +317,13 @@ impl Run {
                 at.insert(accum.name, Num::Float(f64::from(nothing as f32)));
             }
         }
-        let (from, to) = match &l.range {
-            Some((from, to))
-                if !self.whole || (from.as_literal().is_some() && to.as_literal().is_some()) =>
-            {
+        let (first, last) = match &l.range {
+            Some((from, to)) => {
                 let place = Self::place(&[from.clone(), to.clone()], at);
-                (Num::Int(place[0]), Num::Int(place[1]))
+                (place[0], place[1])
             }
-            _ => (Num::Int(0), Num::Int(l.axis.extent.as_static().unwrap())),
+            None => (0, l.axis.extent.as_static().unwrap()),
         };
-        let (first, last) = (from.as_int().unwrap(), to.as_int().unwrap());
         let inside = first >= 0 && last <= l.axis.extent.as_static().unwrap();
         assert!(inside || last <= first, "a range leaves its axis");
         open.push(l.axis.name);
@@ -744,11 +742,10 @@ impl Made {
 /// for what [`read_while_running`] says.
 fn checked(given: &str) -> String {
     let normal = normalize_body(&body(given)).unwrap_or_else(|e| panic!("{e}\n{given}"));
-    let (want, got) = (Run::of(&body(given), false), Run::of(&normal, false));
-    let reached = Run::of(&body(given), true).read;
+    let (want, got) = (Run::of(&body(given)), Run::of(&normal));
     let told = || format!("{given}\n\n{}", text(&normal));
     for (buffer, (least, last)) in &got.read {
-        let (from, to) = reached[buffer];
+        let (from, to) = want.read[buffer];
         let inside = *least >= from.min(0) && *last <= to;
         assert!(inside, "{buffer:?} is read at {least}..={last}\n{}", told());
     }
@@ -766,7 +763,7 @@ fn checked(given: &str) -> String {
             told()
         );
     }
-    let again = super::normalize_uncached(&body(&text(&normal))).unwrap();
+    let again = afresh(&text(&normal));
     assert!(
         again == normal || read_while_running(&body(given)),
         "{}\nagain:\n{}",
@@ -796,6 +793,500 @@ fn a_kernel_and_its_normal_form_give_one_answer() {
 
 /// Kernels whose normal form once computed another answer, read past what they read, or was not final.
 const REVIEWED: &[(&str, &str)] = &[
+    (
+        "a scan stored inside a nested loop after the update beside it, which a total updated twice took apart",
+        "for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    m <- maximum(m, x) over k
+    for j in 0..2 seed=false:
+      f32 y = load Y[i, k, j]
+      m <- maximum(m, y) over k, j
+      S[i, k, j] = m
+  O[i] = m",
+    ),
+    (
+        "a guard implied by the ranges of the coordinates it reads (I6 B18 with the index on j)",
+        "for i in 0..2:
+  for j in i..2:
+    for k in j..2:
+      f32 x = load X[0 == k ? (0 == j ? 0 : 3) : 1]
+      f32 w = load W[k]
+      v = select:
+        x when 0 == k
+        w when true
+      t <- add(t, v) over k
+    O[i, j] = t",
+    ),
+    (
+        "a reduction whose reads of its axis all stand in a loop that takes no trip (seed 25502222, shrunk)",
+        "for i1 in 0..3:
+  for k5 in (1 <= i1 ? i1 - 1 : 0)..2:
+    for k7 in 0..2:
+      for k15 in k7 + 1..1:
+        f32 x17 = load W[2 - k15 - k5]
+        t16 <- add(t16, x17) over k15
+        f32 x21 = load W[k5]
+        t20 <- add(t20, x21) over k15
+      f32 v24 = t16 + t20
+      let f32 z25 = 0.0
+      v26 = select:
+        v24 when 1 <= k7
+        z25 when true
+      t14 <- add(t14, v26) over k7
+    t6 <- minimum(t6, t14) over k5
+  O29[i1] = t6",
+    ),
+    (
+        "a ranged loop read at several places past its axis, placed from either end (seed 10504156, shrunk)",
+        "for i1 in 0..2:
+  for k2 in i1 + 1..3:
+    for k4 in 0..2:
+      f32 x6 = load X[k2, k2 + k4]
+      t5 <- add(t5, x6) over k4
+    let f32 z9 = 0.0
+    v10 = select:
+      z9 when (k2 + i1) % 2 == 1
+      t5 when true
+    t3 <- add(t3, v10) over k2
+  O11[i1] = t3",
+    ),
+    (
+        "a ranged loop read at several places past its axis, placed from either end (seed 8201158, shrunk)",
+        "for i1 in 0..2:
+  for k2 in i1 + 1..3:
+    for k4 in 0..2:
+      f32 x6 = load W[k2]
+      t5 <- maximum(t5, x6) over k4
+      f32 x10 = load W[0, i1]
+      t9 <- maximum(t9, x10) over k4
+      f32 x12 = load W[k2 + k4]
+      t11 <- maximum(t11, x12) over k4
+    f32 v13 = t5 * t9
+    f32 v14 = v13 - t11
+    t3 <- minimum(t3, v14) over k2
+  O15[i1] = t3",
+    ),
+    (
+        "a ranged loop read at several places past its axis, placed from either end (seed 8302795, shrunk)",
+        "for i1 in 0..2:
+  for k2 in i1 + 1..3:
+    for k4 in 0..2:
+      f32 x8 = load X[k2]
+      t7 <- add(t7, x8) over k4
+    f32 x12 = load X[i1 <= k2 ? k2 - i1 : 0]
+    f32 v13 = t7 + x12
+    t3 <- maximum(t3, v13) over k2
+  O14[i1] = t3",
+    ),
+    (
+        "a ranged loop read at several places past its axis, placed from either end (seed 8305134, shrunk)",
+        "for i9 in 0..2:
+  for k10 in i9 + 1..3:
+    for k12 in 0..1:
+      f32 x14 = load Y[k10 + 1 - k12]
+      t13 <- add(t13, x14) over k12
+      f32 x16 = load X[k10]
+      t15 <- minimum(t15, x16) over k12
+      f32 x18 = load Y[0]
+      let f32 z19 = 0.0
+      v20 = select:
+        z19 when i9 / 2 < i9
+        x18 when true
+      t17 <- add(t17, v20) over k12
+    f32 v21 = t13 - t15
+    f32 v22 = v21 - t17
+    t11 <- maximum(t11, v22) over k10
+  O27[i9] = t11",
+    ),
+    (
+        "a ranged loop read at several places past its axis, placed from either end (seed 8402370, shrunk)",
+        "for i6 in 0..3:
+  for i7 in 0..2:
+    for k8 in (1 <= i6 ? i6 - 1 : 0)..4:
+      f32 x10 = load X[k8 / 2]
+      f32 x11 = load X[k8]
+      f32 v12 = x10 + x11
+      let f32 z13 = 0.1
+      v14 = select:
+        z13 when k8 == i7
+        v12 when true
+      t9 <- maximum(t9, v14) over k8
+    O15[i6, i7] = t9",
+    ),
+    (
+        "a ranged loop read at several places past its axis, placed from either end (seed 8801365, shrunk)",
+        "for i1 in 0..2:
+  for i2 in 0..2:
+    for k6 in i2 + 1..3:
+      for k8 in 0..1:
+        f32 x10 = load X[i1]
+        t9 <- maximum(t9, x10) over k8
+        f32 x12 = load X[(k6 + i2) / 1, k6]
+        t11 <- minimum(t11, x12) over k8
+      f32 v13 = t9 - t11
+      t7 <- minimum(t7, v13) over k6
+    O16[i1, i2] = t7",
+    ),
+    (
+        "a ranged loop read one place past its axis, which a round sized to its range (seed 8801365, shrunk another way)",
+        "for i1 in 0..2:
+  for i2 in 0..2:
+    for k6 in i2 + 1..3:
+      for k8 in 0..1:
+        f32 x10 = load X[i1]
+        t9 <- maximum(t9, x10) over k8
+        f32 x12 = load X[k6]
+        t11 <- minimum(t11, x12) over k8
+      f32 v13 = t9 - t11
+      t7 <- minimum(t7, v13) over k6
+    O16[i1, i2] = t7",
+    ),
+    (
+        "a ranged maximum beside a store of what it folds, read one place past its axis (seed 21003486, store two)",
+        "for i10 in 0..1:
+  for i11 in 0..2:
+    for k12 in i11 + 1..3:
+      f32 x14 = load W[k12]
+      f32 v15 = tanh(x14)
+      t13 <- maximum(t13, v15) over k12
+      B16[i10, i11, k12] = v15
+    O17[i10, i11] = t13",
+    ),
+    (
+        "a guarded range counted from 0 keeps the extent it was given (review E1)",
+        "for i in 0..3:
+  for j in (1 <= i ? i - 1 : 0)..i + 1 of 3:
+    let i32 p = j
+    f32 x = load X[p]
+    s <- add(s, x) over j
+  let f32 z = 0.0
+  v = select:
+    s when 0 == i
+    z when true
+  O[i] = v",
+    ),
+    (
+        "a total updated twice beside a maximum its loop walks the other way",
+        "for i in 0..2:
+  for k in 0..i + 1 of 2:
+    f32 x = load X[4 - k]
+    t <- maximum(t, x) over k
+    f32 y = load Y[i]
+    s <- add(s, y) over k
+    f32 w = load X[i]
+    s <- add(s, w) over k
+  f32 v = t * s
+  O[i] = v",
+    ),
+    (
+        "a maximum of a maximum beside a total updated twice, once with zero (seed 21001682, flags store two)",
+        "for i1 in 0..2:
+  for k2 in 0..i1 + 1 of 2:
+    for k4 in i1 + 1..3:
+      f32 x6 = load X[4 - k4 - k2]
+      f32 x7 = load X[k4]
+      f32 v8 = x6 - x7
+      t5 <- maximum(t5, v8) over k4
+    t3 <- maximum(t3, t5) over k2
+    let f32 z16 = 0.0
+    t10 <- add(t10, z16) over k2
+    f32 x18 = load X[i1]
+    t10 <- add(t10, x18) over k2
+  f32 v19 = t3 * t10
+  O21[i1] = v19",
+    ),
+    // A maximum or a minimum starts from the stand-in `seed` gives (`-1e30`, `1e30`) wherever it runs: in a kernel,
+    // in the Loop IR runner and written out of a loop of one trip. A spelled infinity meets that start, not an
+    // infinite one, so these hold the form to the start the compiler runs.
+    (
+        "a minimum over one trip of a spelled infinity",
+        "for i in 0..2:
+  for k in 0..1 of 2:
+    f32 x = load X[i, k]
+    let f32 n = inf
+    g = select:
+      n when i < 1
+      x when true
+    t <- minimum(t, g) over k
+  O[i] = t",
+    ),
+    (
+        "a maximum of no trip times a choice of zero where it takes none",
+        "for i in 0..4:
+  for k in i..2 of 2:
+    f32 x = load X[k]
+    t <- maximum(t, x) over k
+  f32 w = load W[i]
+  let f32 z = 0.0
+  g = select:
+    z when 2 <= i
+    w when true
+  f32 v = t * g
+  O[i] = v",
+    ),
+    (
+        "a maximum of no trip less itself",
+        "for i in 0..4:
+  for k in i..2 of 2:
+    f32 x = load X[k]
+    t <- maximum(t, x) over k
+  f32 v = t - t
+  O[i] = v",
+    ),
+    (
+        "a ranged walk read only at the row its guard picks, which main moved past the cells it reads (seed 20303270, shrunk)",
+        "for i1 in 0..1:
+  for k2 in 0..3:
+    for k4 in (1 <= k2 ? k2 - 1 : 0)..2:
+      f32 x6 = load W[3 - k4 - k2]
+      t5 <- maximum(t5, x6) over k4
+    let f32 z17 = 0.0
+    v18 = select:
+      t5 when k2 == i1
+      z17 when true
+    t3 <- add(t3, v18) over k2
+  O[i1] = t3",
+    ),
+    (
+        "a test pinned by two bounds once a coordinate is read in, under two spellings (seed 21605499, shrunk)",
+        "for i1 in 0..2:
+  for k8 in 0..4:
+    f32 x11 = load X[k8 < i1 ? k8 : i1, 13 - k8 - i1]
+    for k14 in (1 <= k8 ? k8 - 1 : 0)..k8 + 1 of 4:
+      f32 x16 = load W[1, 0 == k14 ? i1 : 1]
+      t15 <- add(t15, x16) over k14
+      f32 x18 = load X[2 * k14, 13 - k14 - i1]
+      t17 <- add(t17, x18) over k14
+    f32 v19 = t15 + t17
+    let f32 z20 = 0.0
+    v21 = select:
+      v19 when 0 == k8
+      z20 when true
+    t13 <- add(t13, v21) over k8
+  O26[i1] = t13",
+    ),
+    (
+        "an index read under its guard where the loop starts at the coordinate it reads",
+        "for i in 0..3:
+  for k in i..3:
+    f32 x = load X[0 == k ? i : 1]
+    f32 w = load W[k]
+    v = select:
+      x when 0 == k
+      w when true
+    t <- add(t, v) over k
+  O[i] = t",
+    ),
+    (
+        "a range read under its guard where it takes no trip",
+        "for k in 0..3:
+  for j in (1 <= k ? k - 1 : 0)..1:
+    f32 x = load W[k]
+    s <- add(s, x) over j
+  let f32 z = 0.0
+  v = select:
+      z when k != 0
+      s when true
+  t <- add(t, v) over k
+O[0] = t",
+    ),
+    (
+        "a range read under demand where its loop takes no trip, under a loop the direction step reverses",
+        "for i in 0..3:
+  for k in (1 <= i ? i - 1 : 0)..i + 1 of 3:
+    for j in 0..2:
+      f32 x = load W[0]
+      let f32 z = 0.0
+      v = select:
+        x when j - 1 < k - 1
+        z when true
+      s <- add(s, v) over j
+    let f32 y = 0.0
+    w = select:
+      s when 0 == i
+      y when true
+    t <- add(t, w) over k
+  O[i] = t",
+    ),
+    (
+        "a reduction placed on its own beside one whose read places the loop",
+        "for i in 0..4:
+  for k in i..5:
+    f32 x = load X[(5 - i) / 2, k % 2]
+    t <- minimum(t, x) over k
+    f32 y = load X[k, i < 2 ? i : 0]
+    s <- add(s, y) over k
+  f32 v = t + s
+  O[i] = v",
+    ),
+    (
+        "a loop whose reductions are taken apart and merged again each round",
+        "for i1 in 0..3:
+  for k2 in (1 <= i1 ? i1 - 1 : 0)..i1 + 1 of 4:
+    f32 x4 = load X[i1, (k2 + i1) / 2]
+    t3 <- add(t3, x4) over k2
+    f32 x6 = load W[i1 + 5 - k2, 9 - i1 - k2]
+    f32 x7 = load Y[9 - k2, k2]
+    f32 v8 = x6 * x7
+    t5 <- minimum(t5, v8) over k2
+    for k10 in k2..5:
+      f32 x12 = load W[k10, k10]
+      t11 <- minimum(t11, x12) over k10
+      f32 x14 = load Y[10 - k10 - k2, k10]
+      t13 <- minimum(t13, x14) over k10
+      f32 x16 = load W[k10, k10]
+      t15 <- add(t15, x16) over k10
+    f32 v17 = t11 + t13
+    f32 v18 = v17 * t15
+    t9 <- minimum(t9, v18) over k2
+  f32 v19 = t3 + t5
+  f32 v20 = v19 - t9
+  O21[i1] = v20",
+    ),
+    (
+        "a nest whose loop the direction step takes apart keeps its store",
+        "for i1 in 0..2:
+  for k2 in 0..3:
+    for k4 in 0..2:
+      f32 x10 = load X[k2 + i1]
+      t9 <- add(t9, x10) over k4
+      f32 x13 = load Y[k2 <= k4 ? k4 - k2 : 0]
+      t9 <- add(t9, x13) over k4
+    t3 <- maximum(t3, t9) over k2
+    f32 x21 = load X[0]
+    t20 <- minimum(t20, x21) over k2
+  f32 v22 = t3 - t20
+  O23[i1] = v22
+  for k24 in 0..3:
+    f32 x26 = load X[0]
+    t25 <- add(t25, x26) over k24
+    f32 x27 = load X[0]
+    t25 <- add(t25, x27) over k24
+  O29[i1] = t25
+for i30 in 0..1:
+  for i31 in 0..2:
+    for k32 in i31..1:
+      f32 x34 = load W[0]
+      t33 <- add(t33, x34) over k32
+    O38[i30, i31] = t33",
+    ),
+    (
+        "a literal less a byte",
+        "for i in 0..4:
+  u8 x = load U[i]
+  f32 v = 0.5 - x
+  f32 w = -1.5 - x
+  O[i] = v
+  P[i] = w",
+    ),
+    (
+        "two bytes a float literal meets first",
+        "for i in 0..4:
+  for j in 0..4:
+    u8 x = load X[i, j]
+    u8 y = load Y[j, i]
+    f32 v = 0.5 - x + y
+    f32 w = 0.5 - y + x
+    f32 u = x - 0.5 - y
+    f32 t = x + 0.5 + y
+    O[i, j] = v
+    P[i, j] = w
+    Q[i, j] = u
+    R[i, j] = t",
+    ),
+    (
+        "a byte sum and a byte product a float literal meets after them",
+        "for i in 0..4:
+  for j in 0..4:
+    u8 x = load X[i, j]
+    u8 y = load Y[j, i]
+    f32 v = 0.5 - 2 * x
+    f32 w = 2 * x + 0.5
+    f32 u = 0.5 * (x - y)
+    f32 t = x + y + 0.5
+    O[i, j] = v
+    P[i, j] = w
+    Q[i, j] = u
+    R[i, j] = t",
+    ),
+    (
+        "two bytes a float value meets first",
+        "for i in 0..4:
+  for j in 0..4:
+    u8 x = load X[i, j]
+    u8 y = load Y[j, i]
+    f32 z = load Z[i, j]
+    f32 v = z - x - y
+    f32 w = z + x + y
+    f32 u = 0.5 * (x - y) + z
+    O[i, j] = v
+    P[i, j] = w
+    Q[i, j] = u",
+    ),
+    (
+        "integers an f16 value or a float literal meets first",
+        "for i in 0..4:
+  for j in 0..4:
+    i32 n = load N[i, j]
+    i32 m = load M[j, i]
+    f16 h = load H[i, j]
+    v = h - n - m
+    f16 w = 0.5 - n + m
+    let b = i < j
+    f32 u = 0.5 - b + n
+    O[i, j] = v
+    P[i, j] = w
+    Q[i, j] = u",
+    ),
+    (
+        "a byte sum in a statement that says a wider integer",
+        "for i in 0..4:
+  for j in 0..4:
+    u8 x = load X[i, j]
+    i32 n = load N[i, j]
+    i32 v = x + 2 * x
+    i32 w = x + n + x
+    i32 u = x * 3
+    O[i, j] = v
+    P[i, j] = w
+    Q[i, j] = u",
+    ),
+    (
+        "a byte sum a statement of its own that float sums read",
+        "for i in 0..4:
+  for j in 0..4:
+    u8 x = load X[i, j]
+    u8 y = load Y[j, i]
+    u8 s = x + y
+    u8 d = x - y
+    f32 v = 0.5 - s
+    f32 w = 0.5 - d
+    f32 u = 1.5 - s + d
+    t = x - y
+    f32 r = 0.25 - t
+    f32 q = 2.0 * t + 0.5
+    O[i, j] = v
+    P[i, j] = w
+    Q[i, j] = u
+    R[i, j] = r
+    S[i, j] = q",
+    ),
+    (
+        "two float sums that share a byte part",
+        "for i in 0..4:
+  for j in 0..4:
+    u8 x = load X[i, j]
+    u8 y = load Y[j, i]
+    f32 v = 0.5 - x + y
+    f32 w = 1.5 - x + y
+    f32 u = 0.5 + x + y
+    f32 z = 2.5 + x + y
+    O[i, j] = v
+    P[i, j] = w
+    Q[i, j] = u
+    R[i, j] = z",
+    ),
     (
         "a sum of a total read between two updates, beside a reader of the second",
         "for i in 0..3:
@@ -1531,13 +2022,249 @@ for i14 in 0..4:
   O20[i14] = t16
   O21[i14] = t16",
     ),
+    (
+        // Where `k == 0` the loop from `i` says `i == 0`, so the source never reads `X[3]`.
+        "an index read under its guard where the guard's branch sends it to a cell no trip takes",
+        "for i in 0..2:
+  for k in i..2:
+    f32 x = load X[0 == k ? (0 == i ? 0 : 3) : 1]
+    f32 w = load W[k]
+    v = select:
+      x when 0 == k
+      w when true
+    t <- add(t, v) over k
+  O[i] = t",
+    ),
+    (
+        // The walk widens inside its axis, but at `i = 2` and `j = 0` the load reads `X[4]`, past `X[2]`.
+        "a range read under its guard that stays inside its axis and reads past the cells a load takes",
+        "for i in 0..3:
+  for j in (1 <= i ? i - 1 : 0)..i + 1 of 3:
+    f32 x = load X[2 * i - 2 * j]
+    s <- add(s, x) over j
+  let f32 z = 0.0
+  v = select:
+    s when 0 == i
+    z when true
+  O[i] = v",
+    ),
+    (
+        // A whole number the loop computes is read at the place of the load that reads it: the walk keeps reading it.
+        "a range read under its guard whose load reads a whole number of the walked axis",
+        "for i in 0..3:
+  for j in (1 <= i ? i - 1 : 0)..i + 1 of 3:
+    let i32 p = j
+    f32 x = load X[p]
+    s <- add(s, x) over j
+  let f32 z = 0.0
+  v = select:
+    s when 0 == i
+    z when true
+  O[i] = v",
+    ),
+    (
+        "an index read through a whole number its guard would send to a cell no trip takes",
+        "for i in 0..2:
+  for k in i..2:
+    let i32 p = 0 == k ? (0 == i ? 0 : 3) : 1
+    f32 x = load X[p]
+    f32 w = load W[k]
+    v = select:
+      x when 0 == k
+      w when true
+    t <- add(t, v) over k
+  O[i] = t",
+    ),
+    (
+        "a range whose start is a whole number its guard would widen past the cells a load takes",
+        "for i in 0..3:
+  let i32 n = 1 <= i ? i - 1 : 0
+  for j in n..i + 1 of 3:
+    f32 x = load X[2 * i - 2 * j]
+    s <- add(s, x) over j
+  let f32 z = 0.0
+  v = select:
+    s when 0 == i
+    z when true
+  O[i] = v",
+    ),
+    (
+        "a range whose end is a whole number its guard would widen past the cells a load takes",
+        "for i in 0..3:
+  let i32 e = 0 == i ? 3 : 1
+  for j in 0..e of 3:
+    f32 x = load X[3 * i + j]
+    s <- add(s, x) over j
+  let f32 z = 0.0
+  v = select:
+    s when 0 == i
+    z when true
+  O[i] = v",
+    ),
+    (
+        // A whole number an index reads through another, one loop down, is read at the place too: given the guard,
+        // the direction step turned the loop back and forth.
+        "a range read under its guard whose load reads a whole number of a whole number of the walked axis",
+        "for i in 0..3:
+  for j in (1 <= i ? i - 1 : 0)..i + 1 of 3:
+    let i32 a = j
+    for m in 0..2 of 2:
+      let i32 p = a + m
+      f32 x = load X[p]
+      u <- add(u, x) over m
+    s <- add(s, u) over j
+  let f32 z = 0.0
+  v = select:
+    s when 0 == i
+    z when true
+  O[i] = v",
+    ),
+    (
+        // The kernel's own subroutine holds cells no caller reads: `j < i` takes none of them.
+        "an index read under its guard in a subroutine whose box holds cells no caller reads",
+        "for i in 0..2:
+  for j in i..2:
+    for k in j..2:
+      f32 x = load X[0 == k ? (0 == i ? 0 : 3) : 1]
+      f32 w = load W[k]
+      v = select:
+        x when 0 == k
+        w when true
+      t <- add(t, v) over k
+    O[i, j] = t",
+    ),
 ];
 
 #[test]
 fn the_reviewed_kernels_give_one_answer() {
-    for (name, kernel) in REVIEWED {
-        let checked = std::panic::catch_unwind(|| checked(kernel));
-        assert!(checked.is_ok(), "{name}");
+    let failed: Vec<&str> = (REVIEWED.iter())
+        .filter(|(_, kernel)| std::panic::catch_unwind(|| checked(kernel)).is_err())
+        .map(|(name, _)| *name)
+        .collect();
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// Kernels that update one fold twice, written to break the rule that such updates commute: each with its two parts
+/// in either order computes what it says, and its normal form is final. Some commute (one maximum, one minimum over
+/// infinities); the others must not, for a read or a store of the running value between them, a term that is converted
+/// on its way in, or a loop that reads the running value.
+const TWO_UPDATES: &[&str] = &[
+    "for i in 0..8:
+  for k in 0..4:
+    x = load X[i, k]
+    r = m * 2
+    R[i, k] = r
+    if k < 2:
+{part}
+      m <- maximum(m, x) over k
+{part}
+      for j in 0..2 seed=false:
+        y = load Y[i, k, j]
+        m <- maximum(m, y) over k, j
+{part}
+  O[i] = m",
+    "for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    let f32 p = inf
+    let f32 n = -inf
+    v = select:
+      p when x < 0.0
+      n when 0.5 < x
+      x when true
+    if k < 3:
+{part}
+      m <- minimum(m, v) over k
+{part}
+      for j in 0..2 seed=false:
+        f32 y = load Y[i, k, j]
+        w = select:
+          n when y < -0.5
+          y when true
+        m <- minimum(m, w) over k, j
+{part}
+  O[i] = m",
+    "for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    f32 y = load Y[i, k]
+{part}
+    m <- add(m, x) over k
+    r = m * 2
+    R[i, k] = r
+{part}
+    m <- add(m, y) over k
+{part}
+  O[i] = m",
+    "for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    f32 y = load Y[i, k]
+{part}
+    m <- maximum(m, x) over k
+    R[i, k] = m
+{part}
+    m <- maximum(m, y) over k
+{part}
+  O[i] = m",
+    "for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    let f32 z = -inf
+    v = select:
+      z when k == 1
+      x when true
+{part}
+    m <- add(m, v) over k
+{part}
+    for j in 0..2 seed=false:
+      u8 y = load Y[i, k, j]
+      m <- add(m, y) over k, j
+{part}
+  O[i] = m",
+    "for i in 0..4:
+  for k in 0..4:
+    i32 a = load A[i, k]
+{part}
+    m <- maximum(m, a) over k
+{part}
+    for j in 0..2 seed=false:
+      u8 y = load Y[i, k, j]
+      m <- maximum(m, y) over k, j
+{part}
+  O[i] = m",
+    "for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+{part}
+    m <- add(m, x) over k
+{part}
+    for j in 0..2 seed=false:
+      f32 y = load Y[i, k, j]
+      z = m * y
+      m <- add(m, z) over k, j
+{part}
+  O[i] = m",
+    "for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    f32 y = load Y[i, k]
+    z = m * y
+{part}
+    m <- add(m, x) over k
+{part}
+    m <- add(m, z) over k
+{part}
+  O[i] = m",
+];
+
+#[test]
+fn two_updates_of_one_fold_give_one_answer_in_either_order() {
+    for kernel in TWO_UPDATES {
+        for given in both_orders(kernel) {
+            let normal = checked(&given);
+            assert_eq!(text(&afresh(&normal)), normal, "{given}");
+        }
     }
 }
 
@@ -1545,5 +2272,261 @@ fn the_reviewed_kernels_give_one_answer() {
 fn a_test_of_sums_quotients_and_remainders_holds_where_it_held() {
     for seed in 0..400 {
         checked(&Made::test(seed));
+    }
+}
+
+/// Kernels that fold one value both in a loop of their own and beside it, or that fold several values in one loop
+/// where only some statements fold each once: a loop is taken apart into its reductions only where each value is
+/// folded by one statement, at any depth. Each, with its parts in either order where it has two, computes what it says.
+const FOLDED_BY_A_LOOP_AND_BESIDE_IT: &[&str] = &[
+    // A scan stored inside the inner loop, the other update beside it.
+    "for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+{part}
+    for j in 0..2 seed=false:
+      f32 y = load Y[i, k, j]
+      m <- maximum(m, y) over k, j
+      S[i, k, j] = m
+{part}
+    m <- maximum(m, x) over k
+{part}
+  O[i] = m",
+    // The running value read beside the two updates.
+    "for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+{part}
+    m <- maximum(m, x) over k
+{part}
+    r = m * 2
+    R[i, k] = r
+    for j in 0..2 seed=false:
+      f32 y = load Y[i, k, j]
+      m <- maximum(m, y) over k, j
+{part}
+  O[i] = m",
+    // Two levels down, and a minimum over infinities.
+    "for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    let f32 p = inf
+    let f32 n = -inf
+    v = select:
+      n when x < 0.0
+      p when 0.5 < x
+      x when true
+{part}
+    for j in 0..2 seed=false:
+      for l in 0..2 seed=false:
+        f32 y = load Y[i, k, j, l]
+        w = select:
+          p when y < -0.5
+          y when true
+        m <- minimum(m, w) over k, j, l
+{part}
+    m <- minimum(m, v) over k
+{part}
+    S[i, k] = m
+  O[i] = m",
+    // One update under a test, the running value read between.
+    "for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    f32 y = load Y[i, k]
+{part}
+    m <- add(m, x) over k
+    r = m * 2
+    R[i, k] = r
+{part}
+    if k < 2:
+      m <- add(m, y) over k
+{part}
+  O[i] = m",
+    // Three updates beside a loop that folds a value of its own: as many updates as values.
+    "for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    f32 y = load Y[i, k]
+    m <- maximum(m, x) over k
+    m <- maximum(m, y) over k
+    p <- add(p, x) over k
+    for j in 0..2 seed=false:
+      f32 z = load Z[i, k, j]
+      n <- add(n, z) over k, j
+  for k in 0..4:
+    f32 w = load W[i, k]
+    q <- maximum(q, w) over k
+  O[i] = m
+  P[i] = p
+  N[i] = n
+  Q[i] = q",
+    // A loop that folds a value of its own beside a scan of another: two reductions, each folded once.
+    "for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+{part}
+    p <- add(p, x) over k
+    R[i, k] = p
+{part}
+    for j in 0..2 seed=false:
+      f32 z = load Z[i, k, j]
+      n <- add(n, z) over k, j
+{part}
+  O[i] = n
+  P[i] = p",
+    // The same beside a sibling loop of the walk, so the merge reads the loop's parts.
+    "for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+{part}
+    p <- add(p, x) over k
+{part}
+    for j in 0..2 seed=false:
+      f32 z = load Z[i, k, j]
+      n <- add(n, z) over k, j
+{part}
+  for k in 0..4:
+    f32 y = load Y[i, k]
+    q <- maximum(q, y) over k
+  O[i] = n
+  P[i] = p
+  Q[i] = q",
+];
+
+#[test]
+fn a_fold_updated_by_a_loop_and_beside_it_gives_one_answer() {
+    for kernel in FOLDED_BY_A_LOOP_AND_BESIDE_IT {
+        let spellings = match kernel.contains("{part}") {
+            true => both_orders(kernel).to_vec(),
+            false => vec![kernel.to_string()],
+        };
+        for given in spellings {
+            let normal = checked(&given);
+            assert_eq!(text(&afresh(&normal)), normal, "{given}");
+        }
+    }
+}
+
+/// Kernels with a run of updates of one fold that commute, written to break the numbering that reads the run as a
+/// set: each spelling, its parts in any order, computes what it says and has one form, which is final.
+const COMMUTING_RUNS: &[&str] = &[
+    // Two equal updates: two terms, not one.
+    "for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    f32 y = load Y[i, k]
+{part}
+    m <- add(m, x) over k
+{part}
+    m <- add(m, x) over k
+{part}
+    m <- add(m, y) over k
+{part}
+  O[i] = m",
+    // Two equal tests, each holding one update.
+    "for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    f32 y = load Y[i, k]
+{part}
+    if k < 2:
+      m <- add(m, x) over k
+{part}
+    if k < 2:
+      m <- add(m, x) over k
+{part}
+    if k < 3:
+      m <- add(m, y) over k
+{part}
+  O[i] = m",
+    // One buffer at two places, and a minimum over infinities.
+    "for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    f32 w = load X[i, 3 - k]
+    let f32 p = inf
+    let f32 n = -inf
+    v = select:
+      n when x < 0.0
+      p when 0.5 < x
+      x when true
+{part}
+    m <- minimum(m, v) over k
+{part}
+    m <- minimum(m, w) over k
+{part}
+    m <- minimum(m, x) over k
+{part}
+  O[i] = m",
+    // A term read off the running value ahead of the run, and a read and an update behind it.
+    "for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    f32 y = load Y[i, k]
+    f32 z = load Z[i, k]
+    u = m * y
+{part}
+    m <- add(m, x) over k
+{part}
+    m <- add(m, u) over k
+{part}
+    m <- add(m, z) over k
+{part}
+    r = m * 2
+    R[i, k] = r
+    m <- add(m, y) over k
+  O[i] = m",
+    // Two updates beside a loop that holds a third.
+    "for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    f32 y = load Y[i, k]
+{part}
+    m <- maximum(m, x) over k
+{part}
+    m <- maximum(m, y) over k
+{part}
+    for j in 0..2 seed=false:
+      f32 z = load Z[i, k, j]
+      m <- maximum(m, z) over k, j
+{part}
+  O[i] = m",
+    // Two runs of two folds, one through the other's terms.
+    "for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    f32 y = load Y[i, k]
+{part}
+    m <- maximum(m, x) over k
+{part}
+    n <- add(n, y) over k
+{part}
+    m <- maximum(m, y) over k
+{part}
+    n <- add(n, x) over k
+{part}
+  O[i] = m
+  P[i] = n",
+];
+
+#[test]
+fn a_run_of_commuting_updates_has_one_form_and_one_answer() {
+    for kernel in COMMUTING_RUNS {
+        let pieces: Vec<&str> = kernel.split("{part}\n").collect();
+        let (head, tail) = (pieces[0], pieces[pieces.len() - 1]);
+        let mut forms = HashSet::new();
+        for parts in permutations(&pieces[1..pieces.len() - 1]) {
+            let given = format!("{head}{}{tail}", parts.concat());
+            let normal = checked(&given);
+            assert_eq!(text(&afresh(&normal)), normal, "{given}");
+            forms.insert(normal);
+        }
+        assert_eq!(
+            forms.len(),
+            1,
+            "{kernel}\n{}",
+            forms.into_iter().collect::<Vec<_>>().join("\n\n")
+        );
     }
 }

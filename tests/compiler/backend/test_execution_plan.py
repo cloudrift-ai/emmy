@@ -111,6 +111,33 @@ def test_a_buffer_stored_over_another_rides_the_plan():
     assert all("alias" not in b for b in plan_to_dict(plan)["buffers"] if b["name"] != "y")
 
 
+def test_a_scatter_into_a_value_folded_to_a_constant_stores_over_a_copy():
+    """At fixed sizes a value built from literals alone folds to a constant, which the host uploads once and reads
+    back unchanged. A scatter into it stores over a copy, so the runtime builds the plan, and what it computes is
+    torch's."""
+    import torch
+
+    from emmy import emmy_runtime
+    from emmy.compiler.backend.cuda.backend import CudaBackend
+    from emmy.compiler.backend.loop.backend import LoopBackend
+    from emmy.compiler.context import Context
+    from emmy.compiler.trace.torch import trace_module
+
+    class Scatter(torch.nn.Module):
+        def forward(self, at, rows):
+            return (torch.zeros(5, dtype=torch.int64) + 7).index_copy(0, at, rows)
+
+    at, rows = torch.tensor([3, 0]), torch.tensor([-1, -2])
+    graph = trace_module(Scatter(), (at, rows))
+    plan = plan_from_graph(CudaBackend().compile(graph.copy(), ctx=Context.from_target((12, 0))))
+    roles = {b.name: b.role for b in plan.buffers}
+    assert [roles[b.alias] for b in plan.buffers if b.alias] == ["scratch"]
+    emmy_runtime.Program(json.dumps(plan_to_dict(plan)))
+    backend = LoopBackend()
+    result, _ = backend.run(backend.compile(graph), input_data={"at": at.numpy(), "rows": rows.numpy()})
+    np.testing.assert_array_equal(result.outputs[graph.outputs[0]], Scatter()(at, rows).numpy())
+
+
 def test_plan_json_spells_a_non_finite_constant_as_a_string():
     """JSON has no number for infinity; the runtime reads ``"-inf"`` where Python would write ``-Infinity``."""
     plan = dataclasses.replace(plan_from_graph(_sample_graph()), constants={"fill": float("-inf")})

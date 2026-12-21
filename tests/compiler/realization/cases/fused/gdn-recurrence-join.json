@@ -170,9 +170,9 @@
   {"name":"k_mean_a43cda.8a4af0c2b2de",
    "kernel":1,
    "pins":{"FAST_MATH":true},
-   "knobs":{"TILE@map.1/inner":"","TILE@map.1/inner.2/map.3/map.1/inner":"","REDUCE@map.1/inner":"","REDUCE@map.1/inner.2/map.3/map.1/inner":"","STAGE@map.1/inner":"","STAGE@map.1/inner.2/map.3/map.1/inner":"","WORK":"","RASTER":""}},
+   "knobs":{"TILE@map.1/inner":"","REDUCE@map.1/inner":"","REDUCE@map.1/inner.2/map.3/map.1/inner":"","STAGE@map.1/inner":"","WORK":"","RASTER":""}},
   {"name":"k_mean_a43cda.7cb71ce4fd16",
    "kernel":2,
    "pins":{"FAST_MATH":true},
-   "knobs":{"WORK":"","REDUCE":"","RASTER":""}}
+   "knobs":{"WORK":"","REDUCE":""}}
  ]}

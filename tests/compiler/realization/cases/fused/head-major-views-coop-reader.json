@@ -128,5 +128,5 @@
   {"name":"k_reshape_slice_unsqueeze_reduce_7146d5.81d0ef37d22d",
    "kernel":2,
    "pins":{"FAST_MATH":true},
-   "knobs":{"REDUCE@map.1/reduce":"coop","REDUCE@map.2/reduce":"","WORK":"t32","RASTER":""}}
+   "knobs":{"REDUCE@map.1/reduce":"coop","WORK":"t32"}}
  ]}

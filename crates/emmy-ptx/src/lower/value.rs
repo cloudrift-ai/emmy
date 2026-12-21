@@ -83,9 +83,15 @@ fn exact_through_f32(op: Operation) -> bool {
 }
 
 fn logical(op: Operation) -> Option<Opcode> {
+    // Over truth values a product or a minimum is their and, a sum or a maximum their or, as torch computes them.
     Some(match op {
-        Operation::LogicalAnd | Operation::BitwiseAnd => Opcode::And,
-        Operation::LogicalOr | Operation::BitwiseOr => Opcode::Or,
+        Operation::LogicalAnd
+        | Operation::BitwiseAnd
+        | Operation::Multiply
+        | Operation::Minimum => Opcode::And,
+        Operation::LogicalOr | Operation::BitwiseOr | Operation::Add | Operation::Maximum => {
+            Opcode::Or
+        }
         Operation::BitwiseXor => Opcode::Xor,
         _ => return None,
     })
@@ -119,16 +125,17 @@ impl Lowerer {
             Expr::Builtin(_) => Some(VTy::I32),
             Expr::Literal(lit) => (lit.dtype == LitType::Bool).then_some(VTy::Bool),
             Expr::Cast(target, _) => self.cast_target(target).ok(),
-            Expr::Ternary(_, a, b) => self.infer(a).or_else(|| self.infer(b)),
+            // A choice computes at its two values' type, not at its test's.
+            _ if let Some((_, [a, b])) = expression.choice() => {
+                self.infer(a).or_else(|| self.infer(b))
+            }
             Expr::Apply(ElementwiseOp::Known(op), args) => {
                 let truth = comparison(*op).is_some()
                     || matches!(op, Operation::LogicalAnd | Operation::LogicalOr);
-                // A selection computes at its two values' type, not at its condition's.
-                let values = if *op == Operation::Where { 1 } else { 0 };
                 if truth {
                     Some(VTy::Bool)
                 } else {
-                    args.iter().skip(values).find_map(|arg| self.infer(arg))
+                    args.iter().find_map(|arg| self.infer(arg))
                 }
             }
             _ => None,
@@ -238,6 +245,18 @@ impl Lowerer {
             Expr::Ternary(cond, if_true, if_false) => {
                 self.float_select(cond, if_true, if_false, ty, ctx)
             }
+            // The negation of a truth value a traced mask holds as a float: 1 where it is zero, else 0.
+            Expr::Apply(ElementwiseOp::Known(Operation::BitwiseNot), args) if args.len() == 1 => {
+                let holds = self.pred(&args[0], ctx)?;
+                let (one, zero) = (self.float_constant(ty, 1.0), self.float_constant(ty, 0.0));
+                let inst = Inst::new(
+                    Opcode::Selp,
+                    ty.held(),
+                    Vec::new(),
+                    vec![zero, one, holds.into()],
+                );
+                Ok(self.b.value(inst, ty.bank()).into())
+            }
             Expr::Apply(ElementwiseOp::Known(op), args) => {
                 let through = match ty {
                     VTy::F16 => !self.native_f16(*op),
@@ -259,20 +278,6 @@ impl Lowerer {
                 let code = self.e2m1_code(args, ctx)?;
                 let inst = Inst::new(Opcode::Cvt(Ty::U32), Ty::F32, Vec::new(), vec![code.into()]);
                 Ok(self.b.value(inst.rounded(Round::Rn), Bank::F32).into())
-            }
-            // The negation of a truth value a traced mask holds as a float: 1 where it is zero, else 0.
-            Expr::Apply(ElementwiseOp::Other(name), args)
-                if &**name == "bitwise_not" && args.len() == 1 =>
-            {
-                let holds = self.pred(&args[0], ctx)?;
-                let (one, zero) = (self.float_constant(ty, 1.0), self.float_constant(ty, 0.0));
-                let inst = Inst::new(
-                    Opcode::Selp,
-                    ty.held(),
-                    Vec::new(),
-                    vec![zero, one, holds.into()],
-                );
-                Ok(self.b.value(inst, ty.bank()).into())
             }
             Expr::Apply(ElementwiseOp::Other(name), _) => {
                 Err(self.no_rule(format_args!("the operation {name}")))
@@ -656,6 +661,18 @@ impl Lowerer {
                 let inst = Inst::new(opcode, Ty::Pred, Vec::new(), operands);
                 return Ok(self.b.value(inst, Bank::Pred));
             }
+        }
+        // The negation of a truth value: the predicate's complement.
+        if let Some((Operation::BitwiseNot, [x])) = expression.operation()
+            && self.infer(expression) == Some(VTy::Bool)
+        {
+            let inst = Inst::new(
+                Opcode::Not,
+                Ty::Pred,
+                Vec::new(),
+                vec![self.pred(x, ctx)?.into()],
+            );
+            return Ok(self.b.value(inst, Bank::Pred));
         }
         if let Expr::Cast(target, inner) = &**expression
             && self.cast_target(target)? == VTy::Bool

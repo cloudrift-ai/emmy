@@ -1,0 +1,20 @@
+# A loop of 6 beside loops 2 x 3 over the same cells of X, where U stores at the digits alone: the loop of 6 is cut
+# into the digits, and the one nest loads X once.
+# body, kernels
+for h in 0..6:
+  f32 x = load X[h]
+  t = x * 2
+  T[h] = t
+for a in 0..2:
+  for b in 0..3:
+    f32 x = load X[3 * a + b]
+    u = x + 1
+    U[a, b] = u
+# form
+for a0 in 0..2:
+  for a1 in 0..3:
+    f32 in0 = load X[3 * a0 + a1]
+    v0 = 2 * in0
+    v1 = in0 + 1
+    T[3 * a0 + a1] = v0
+    U[a0, a1] = v1

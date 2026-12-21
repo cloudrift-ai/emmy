@@ -43,7 +43,7 @@ from emmy.compiler.pipeline.fork import Fork, exact_schedule_leaf, iter_leaves
 # pass. Pin reads / knob-key spelling ride the enumerator's helpers instead; the family NAMES below
 # are plain strings and a function, which that scan does not see.
 from emmy.compiler.pipeline.knob import family_pins, kernel_pin, schedule_pin_fingerprint
-from emmy.compiler.pipeline.passes.tile._row import pinned_terms, schedule_terms
+from emmy.compiler.pipeline.passes.tile._row import kernel_offers, pinned_terms, schedule_terms
 from emmy.compiler.pipeline.passes.tile._subroutine import PIECE
 from emmy.compiler.pipeline.schedule import fork_schedule
 from emmy.compiler.structural import digest
@@ -113,11 +113,12 @@ def classic_forks(
     kernel is offered on each of its terms (``_row.schedule_terms``)."""
     row = pin_row(tile.name, split_consumed=tile.split_taken, published=published)
     terms = pinned_terms(schedule_terms(tile, ctx, node), row)
+    offers = {key: values for *_, each in kernel_offers(tile, ctx) for key, values in each.items()}
     forks = [
         fork
         for term, catalog, tiles in terms
         if catalog
-        for fork in _term_forks(term, knobs, ctx, row, catalog, tiles, kernel_set=kernel_set, published=published, paged=paged)
+        for fork in _term_forks(term, knobs, ctx, row, catalog, tiles, offers, kernel_set=kernel_set, published=published, paged=paged)
     ]
     if kernel_set and published and any(family_pins(family) for family in _FAMILIES) and next(iter_leaves(forks), None) is None:
         # Pins published to every piece of a cut take where they fit, but values that fit a site one at a time
@@ -135,13 +136,15 @@ def _term_forks(
     row: dict,
     state_stages: tuple,
     state_tiles: tuple,
+    offers: dict,
     *,
     kernel_set: bool,
     published: bool,
     paged: dict | None,
 ) -> list[Fork]:
     """The schedule fork of the kernel on one term ``tile`` (:func:`classic_forks`) under the pins ``row``, its
-    states offered ``state_stages`` and, in registers, ``state_tiles``."""
+    states offered ``state_stages`` and, in registers, ``state_tiles``, its rows spelled at the keys whose sites
+    ``offers`` more than one value."""
     from emmy.compiler.pipeline.search.space import precision_policy  # noqa: PLC0415
 
     catalog = () if published else ("catalog",)  # a pool without the published pins is another pool
@@ -175,7 +178,7 @@ def _term_forks(
         _strict_row_keys=named,
     )
     context = ClassicScheduleContext(tile, ctx, problem)
-    codec = ClassicScheduleCodec(context)
+    codec = ClassicScheduleCodec(context, offers)
     pool_id = digest(
         tile.identity_key(with_io=True) or "",
         ctx.structural_key(),
