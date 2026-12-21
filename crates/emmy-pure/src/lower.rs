@@ -7,7 +7,7 @@
 //! are evaluated over, ties in declaration order — and the reduce loop of each term on the way down. A boundary store
 //! follows the term that defines the value it writes, at that term's scope. The free loops form a tree: a term's
 //! operands sit on its path, so what a term reads is always in scope, and a shared term defines its names once per
-//! scope. Its stores stand at its own scope alone. Kernel identity digests what this returns.
+//! scope. Its stores stand at its own scope alone, so a cell is stored once. Kernel identity digests what this returns.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
