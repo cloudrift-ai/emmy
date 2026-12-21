@@ -1098,7 +1098,7 @@ has no hole there. The default pick of program 7 now finishes, 36 kernels in 30 
   row is open. PR 13b, with the respell counts by file for PR 14.
 - Operands staged inside a round (item 3), `keep` for a value read in groups (item 4), a cooperative reduce inside the
   loop of steps (item 6). PR 13b.
-- The trial record (item 5, #1539). Not run. The default pick that crashed on main ("double free or corruption" in a
+- The trial record (item 5, #1539). Run with the solve PR, below. The default pick that crashed on main ("double free or corruption" in a
   forked worker of the arm expansion, 32 workers, after 12 min 51 s) finished here with 32 workers; it finished on main's
   c74644cad too, 36 kernels each. The crash came once, beside another 16-worker suite on the card; it is not
   reproduced and its source is not known. PR 13b starts with the repro and the record.
@@ -1230,6 +1230,37 @@ to the bench:
 | `map.8` | 110 | 30 |
 | `map.9` | 73 | 33 |
 | norm, FP4, `map.15` | 65 | 32 |
+
+**The trial record (#1539), run on the RTX 5090** into a scratch copy of the NVFP4 golden: the dense programs of 16
+tokens, each root benched once from the compiler's own pick, then recorded with `--record-greedy --strict`.
+
+| program | roots | time | the kernels' sum, µs |
+| --- | --- | --- | --- |
+| 1, after the attention | 4, all recorded | 10 min | 90 |
+| 4, the attention's projections | 2, both recorded | 5 min | 1,247 |
+| 7, the recurrence layer | 3 recorded, the recurrence's own root refused | 43 min | 345 |
+| 6, the recurrence layer at one token (7's records need it) | 3 recorded, 1 refused | 20 min | 250 |
+
+- The recurrence's root runs as 15 kernels in 253 µs, 156 of them the recurrence kernel, and a strict compile then picks
+  exactly that set from the tune DB alone. It was seeded from this section's pins, not from the prior's own pick.
+- **A root with FP4 codes among its outputs cannot pass the strict record.** 237 of 6,144 scale codes differ from
+  eager's, by one code. Against the exact reference this kernel set is nearer than eager is (the state's largest error
+  4.3e-4 against 4.9e-4; 392 missed codes against 421). A plain bench judges by that reference and passes; `--strict`
+  holds a rounded code to one fixed tolerance. PR 14 needs the strict record to judge as the plain bench does.
+- **Restamp before recording.** On the stale file the pins name no seam of the stored body, the root stays one kernel and
+  hangs. After the restamp the same pins give the set above.
+- **Record narrow to wide, every seed first.** A strict record compiles the narrower programs and the other roots from
+  evidence, so a root whose siblings have no rows yet is refused. A second pass over the refused ones took them all but the
+  two above.
+
+**Three wrong results a review found.** Two are fixed in the solve PR: a state whose steps load no cell but the one they
+keep lost its barrier with that load, and a step that loads the state at another column read a reused slot (on main too).
+- **Not fixed there:** `optimize_body` moves a branch that updates a sum out of the loop that seeds the sum. On main. A
+  short sum whose range depends on the step is written out with a test around each late term, and such a branch moved
+  above a loop it reads nothing of. A state in one slot reaches it. The fix is five lines in `normalize/place.rs`, with a
+  test, as #1615's was; it is ready as a patch and must merge before the solve PR.
+- **Open on main:** under a sweep width, the threads share out the columns of a state whose step reads another column,
+  and read it before it is computed. No repository kernel is known to have the shape.
 
 **Left, and where each goes.**
 - **A fold that lists several digit loops** (the 181 kernels of the other line's coordinate split). Stage 1 reads a
