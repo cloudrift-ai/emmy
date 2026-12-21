@@ -225,6 +225,10 @@ Measured on #1625 by its session, 2026-12-21. Open until the numbers with #1645 
 - Three stored kernels take the one-loop form of a fold beside a store. On a card that kernel, tuned, takes 5.34 us
   against 1.39 us on main, and its untuned pick is a serial reduce at 316 us against 2.2 us. With #1663 the one-loop
   form is offered main's schedules, and each builds main's kernel.
+- A scan beside a plain store, when its schedule is one thread a row, walks the row twice since #1663: the store has a
+  loop of its own and reads the input again. On a card that untuned pick takes 628.5 us, 232.4 us before, and the
+  cooperative one 5.8 us against 5.9 us. No stored program has the shape. Where one takes it, the record run has to
+  measure the cooperative and the wide arms, so that evidence and not the prior decides.
 - A kernel whose form changes can keep its exact identity while its schedule space changes. A golden's row would then
   join the new kernel with a schedule the new form may not offer, so the restamp has to realize every such row.
 
