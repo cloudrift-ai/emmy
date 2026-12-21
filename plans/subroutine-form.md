@@ -1375,8 +1375,8 @@ keep lost its barrier with that load, and a step that loads the state at another
 - **Open: the schedule with the steps outside the columns.** In order, a barrier ends each step of each column, and
   only what is inside a column is shared out. A row a step reading the column-0 cell of the row before (64 × 8 × 1024,
   five steps) takes 372 µs at `t256` and 313 µs at `t8`, where main's wrong arm took 17 µs and eager takes 19 µs. With
-  the steps outside the columns and a barrier each step, it would be right at about main's speed. No stored kernel needs
-  it.
+  the steps outside the columns and a barrier each step, it should be right at about 17 µs. No stored kernel has the
+  shape, so nothing served is slower. Next after #1667.
 - **Pins that ask for more shared memory than a block has** were a search of minutes that found nothing. They are an
   error now, with the sizes.
 
@@ -1492,6 +1492,9 @@ kernels, so a restamp, a record and a refit run before it lands would be run aga
    search picked before rings were offered (`map.9` f26x2, `map.8/map.1` f1x2, `map.15` f1x14, `map.7` f1x8:
    544 µs) and with the prior's own pick once rings are offered (`map.9` f26x14 among others: 2,114 µs), so the
    refit sees tiles over a sweep and rings at those sites.
+   From #1667: a program that stores a row a step and reads the column-0 cell the step before stored (64 × 8 × 1024,
+   five steps, kept whole), at one thread (6,727 µs), `t8` (313 µs) and `t256` (372 µs). With no evidence the prior
+   picks one thread, the slowest right arm, on main too.
    From the solve PR: the same kernel with every buffer but `s_5f73f3712bf7` and `s_b248df0bb5ed` in shared memory and
    `map.5` on `f1x2` (156 µs), with none shared (271 µs), and with the solve's state alone left out, or the refit sees no
    storage choice per buffer. The best arm known has `map.9` on `f4x2` and `map.15` on `f1x8` beside those (108 µs, no
