@@ -10,14 +10,17 @@ use super::{affine_terms, summed};
 use crate::axis::Dim;
 use crate::body::Body;
 use crate::elementwise::Operation;
-use crate::expr::polyhedron::{Affine, Equalities};
-use crate::expr::{ExprClass, Expression, SimplifyCtx};
+use crate::expr::polyhedron::Affine;
+use crate::expr::{ExprClass, Expression, SimplifyCtx, gcd};
 use crate::numbering::{Touch, touches};
 use crate::statement::Statement;
 use crate::{Name, Result};
 
 /// A parameter of the value a mapping is sought for: its name and the least and the greatest value it takes there.
 pub(super) type Unknown = (Name, i64, i64);
+
+/// What the pairs taken say: each parameter an equality holds at a coefficient of one, as a sum of the other names.
+type Pinned = BTreeMap<Name, Affine>;
 
 /// Which buffer of the other value each buffer of the one goes with.
 pub(super) type Bound = BTreeMap<Name, Name>;
@@ -67,7 +70,7 @@ pub(super) fn mappings(
         ctx,
         bound: &bound,
     };
-    let held = Equalities::default();
+    let held = Pinned::new();
     solving.search(&mine, &theirs, &held, &mut HashSet::new(), &mut |at| {
         found(at, &bound)
     })
@@ -112,11 +115,46 @@ impl Solving<'_> {
         Some((!loops).then_some(Affine { terms, constant }))
     }
 
+    /// `held` with `sum == 0` too: a parameter it holds at a coefficient of one is that sum of the other names. `false`
+    /// where it contradicts what is held, or holds its parameters at larger coefficients only.
+    fn hold(&self, held: &mut Pinned, mut sum: Affine) -> bool {
+        for (name, value) in held.iter() {
+            if let Some(by) = sum.terms.remove(name) {
+                sum = sum.plus(&value.scaled(by));
+            }
+        }
+        // `16 * x == 16 * y` is `x == y`.
+        let shared = (sum.terms.values())
+            .fold(sum.constant, |held, by| gcd(held, *by))
+            .abs();
+        if shared > 1 {
+            sum.terms.values_mut().for_each(|by| *by /= shared);
+            sum.constant /= shared;
+        }
+        let pivot = sum
+            .terms
+            .iter()
+            .find(|(name, by)| self.unknown(**name) && by.abs() == 1);
+        let Some((name, by)) = pivot.map(|(name, by)| (*name, *by)) else {
+            return sum.terms.is_empty() && sum.constant == 0;
+        };
+        // `by * name + rest == 0` with `by` of one: the name is `-by * rest`.
+        let mut value = sum.scaled(-by);
+        value.terms.remove(&name);
+        for pinned in held.values_mut() {
+            if let Some(times) = pinned.terms.remove(&name) {
+                *pinned = pinned.plus(&value.scaled(times));
+            }
+        }
+        held.insert(name, value);
+        true
+    }
+
     /// `held` with what `mine == theirs` says; `false` where an affine entry contradicts it. A choice that is not
     /// affine says what its two values say, where that contradicts nothing: a window clamps the row it reads.
-    fn equate(&self, mine: &Expression, theirs: &Expression, held: &mut Equalities) -> bool {
+    fn equate(&self, mine: &Expression, theirs: &Expression, held: &mut Pinned) -> bool {
         match self.difference(mine, theirs) {
-            Some(Some(sum)) => return held.hold(sum, &|name| self.unknown(name)),
+            Some(Some(sum)) => return self.hold(held, sum),
             Some(None) => return false,
             None => {}
         }
@@ -137,8 +175,8 @@ impl Solving<'_> {
         &self,
         mine: &[Touch],
         theirs: &[Touch],
-        held: &Equalities,
-        seen: &mut HashSet<(usize, Equalities)>,
+        held: &Pinned,
+        seen: &mut HashSet<(usize, Pinned)>,
         found: &mut dyn FnMut(&HashMap<Name, Expression>) -> Result<bool>,
     ) -> Result<bool> {
         if !seen.insert((mine.len(), held.clone())) {
@@ -167,20 +205,17 @@ impl Solving<'_> {
     /// Each parameter's value where `held` pins it, the ones it leaves free pinned by the range of a parameter that
     /// moves with them: a parameter `i` below 8 that is `19 - 8 * b` leaves `b` one value. `None` where a parameter is
     /// left free.
-    fn values(&self, held: &Equalities) -> Option<HashMap<Name, Expression>> {
-        if !held.left.is_empty() {
-            return None;
-        }
+    fn values(&self, held: &Pinned) -> Option<HashMap<Name, Expression>> {
         let mut given: HashMap<Name, Expression> = HashMap::new();
         let spelled =
             |sum: &Affine, given: &HashMap<Name, Expression>| sum.expression().substitute(given);
-        while held.pinned.len() + given.len() < self.unknowns.len() {
+        while held.len() + given.len() < self.unknowns.len() {
             // A free parameter `x` and one it moves, `y == rest + by * x` with `y` between its ends: where `by` is as
             // wide as the ends are apart, one `x` holds.
             let free = |name: &Name| {
-                self.unknown(*name) && !held.pinned.contains_key(name) && !given.contains_key(name)
+                self.unknown(*name) && !held.contains_key(name) && !given.contains_key(name)
             };
-            let (x, value) = held.pinned.iter().find_map(|(y, sum)| {
+            let (x, value) = held.iter().find_map(|(y, sum)| {
                 let mut moved = sum.terms.iter().filter(|(name, _)| free(name));
                 let ((x, by), None) = (moved.next()?, moved.next()) else {
                     return None;
@@ -204,10 +239,7 @@ impl Solving<'_> {
             })?;
             given.insert(x, value);
         }
-        let pinned = held
-            .pinned
-            .iter()
-            .map(|(name, sum)| (*name, spelled(sum, &given)));
+        let pinned = held.iter().map(|(name, sum)| (*name, spelled(sum, &given)));
         let values = given.clone().into_iter().chain(pinned);
         Some(
             values
