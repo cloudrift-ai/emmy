@@ -991,11 +991,15 @@ on folding, not a value that reads such an accumulator as far as its loop has ru
 recurrence a step back by `Recur`: the rule reads such a read as a load of the recurrence's nest, and makes the value
 of a step there. Its parameters are what it reads of the coordinates bound outside it:
 - **Digits, not coordinates.** What a value reads is its arguments: the whole expressions of the outside coordinates it
-  holds. Every coordinate they read is cut into digits by the divisors they read it by (`h / 3` beside `h` is the
-  head's group and its place in the group). An argument is then a sum of multiples of digits and an offset. A parameter
-  is one digit, or the digits every argument reads only together: a flat index of rows and columns is one parameter
-  until something reads its row. A coordinate that no divisor cuts into whole digits is read as it is, since a box over
-  its digits would hold cells no loop walks.
+  holds. A coordinate they read by a divisor is its quotient `q` and its remainder `r` by the least such divisor, as
+  `by * q + r` (`h / 3` beside `h` is the head's group and its place in the group), and what is left of the other
+  divisions is then a division of `q` or of `r`, cut the same way. The two stand for the coordinate only where what the
+  arguments then read of them is every value of each: they cut it into whole digits, or the arguments read one of them
+  no more (a row read as `m / 4` and `m / 8` is a value over `m / 4`, with `q / 2` in the body). A division that still
+  reads the two together, as one by a divisor that does not nest does, leaves the coordinate read as it is, and so does
+  a cut into digits that are not whole: a box over them would hold cells no loop walks. An argument is then a sum of
+  multiples of digits and an offset. A parameter is one digit, or the digits every argument reads only together: a flat
+  index of rows and columns is one parameter until something reads its row.
 - **An expression with no affine form** (a clamp) is a digit of its own where it reads a coordinate nothing else reads,
   over the values it takes (`Expression::exact_range`, below). So a projection read at a padded token is the projection
   over the tokens. Where every coordinate it reads is read beside it too, it is computed in the body: a padded row
@@ -1016,22 +1020,29 @@ of a step there. Its parameters are what it reads of the coordinates bound outsi
   simplifier folded (a window at token `0`, its test an equality and its branches swapped). Values of one type, over
   loops of the same extents, are asked. Where one is the other is read off their
   accesses alone (`normalize/mapping.rs`): each access of the value called goes with an access of the buffer of the
-  other its buffer goes with (itself, where both read it; else the one first read in the same order), and an affine
-  entry set equal to the other's is an equation over the integers, solved for the parameters of the value called, or
-  the one digit of each; every one must be pinned by an equation that holds it at a coefficient of one. An entry that
-  is not affine gives no equation. The answer is proved: the kernels that store
-  the two over the other's parameters have one normal form (`Site::call`). Nothing invents a parameter, so two copies at
-  constants with no value at any row beside them are no call of each other. The value called is the one that takes the
-  most of the others as calls. A parameter that stands for a whole axis of symbolic extent is given no place.
+  other its buffer goes with (itself, where both read it; else the one first read in the same order), and an entry
+  set equal to the other's is an equation over the integers, solved for the parameters of the value called, or
+  the one digit of each. An entry is a sum of names, and one rule makes it so on both values: every sum an entry
+  divides by a constant gets a quotient `q` and a remainder `r` of its own, with the one equation `sum == c * q + r`,
+  so a flat index `m` read beside its row `m / 8` is `8 * q + r` beside `q`. The same pair reads an equation the other
+  way: in `8 * b + i == m` with `i` below 8, `b` and `i` are the quotient and the remainder of `m`. Two entries that
+  hold a choice say what their values say, each of the one against the same of the other, where that contradicts
+  nothing (a window clamps the row it reads); any other part that is no sum gives no equation. A value that reads a
+  loop of the values is no value of a parameter. The answer is proved: the kernels that store the two over the other's
+  parameters have one normal form (`Site::call`). Nothing invents a parameter, so two copies at constants with no value
+  at any row beside them are no call of each other. The value called is the one that takes the most of the others as
+  calls. A parameter that stands for a whole axis of symbolic extent is given no place.
 - **The box is what the calls read.** A parameter spans the values the calls read between them, from the least to the
-  greatest, in the largest step that meets them all (`16 * k` alone is a value over `k`). The box counts its steps from
-  the least, as the loops of the kernel that stores the subroutine do: the body has the least and the step, and a call
-  takes them off.
+  greatest, in the largest step that meets them all (`16 * k` alone is a value over `k`). Where every call passes it
+  as a multiple of `by` and a rest below `by`, for a multiple `by` its digits go by, it is its quotient and its
+  remainder by `by`, a side of the box each: the first three rows of every 64 are the blocks and three rows. A rest
+  that takes every value below `by` is one run with the multiples again. No start of the rest is searched for, so rows
+  read on both sides of a block's first row are one run. The box counts its steps from the least, as the loops of the
+  kernel that stores the subroutine do: the body has the least and the step, and a call takes them off.
 - **The order of the parameters is their roles'.** An argument's role is the number of the value with that argument
   singled out and every buffer left unnamed. The order the kernel states them in follows where its statements stand,
-  which differs between two sites. Roles are compared by what they hold, never by a hash. Arguments of one role are
-  told apart by the buffers they index, and those that tells apart neither stand in the order the kernel states them.
-  The parameters stand in the order the arguments read them.
+  which differs between two sites. Roles are compared by what they hold, never by a hash. Arguments of one role stand
+  in the order the kernel states them. The parameters stand in the order the arguments read them.
 - **The body is the normal form of one scope.** Every parameter is bound around the whole body, so the body is the
   normal form of the one scope that binds them all. It is read off the subroutine's storing kernel, where placement
   holds a value in the loop of the last parameter it reads; taken as it stands there, which values stood together

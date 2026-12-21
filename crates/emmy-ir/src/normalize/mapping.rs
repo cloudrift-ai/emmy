@@ -10,7 +10,8 @@
 //! a sum of that pair, and a remainder divided again is cut again. The same pair reads an equation the other way: in
 //! `8 * b + i == m` with `i` below 8, `b` and `i` are the quotient and the remainder of `m`. A part of an entry that
 //! is no sum (a choice, a product of two coordinates) is a name too, and an equation that still reads one says
-//! nothing. A choice is one of its two values at every trip, so an entry that holds one is also tried as each.
+//! nothing. Two entries that hold a choice say what their values say, each of the one against the same of the other,
+//! where that contradicts nothing: a window clamps the row it reads.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -33,8 +34,8 @@ pub(super) type Bound = BTreeMap<Name, Name>;
 /// What is told each answer: the values of the parameters and the buffers; it says whether to stop.
 type Found<'a> = dyn FnMut(&HashMap<Name, Expression>, &Bound) -> Result<bool> + 'a;
 
-/// One access: its buffer and the entries of its index. An entry is the sum of names it is, and after that the sums
-/// it is at each value of the choices it holds.
+/// One access: its buffer and the entries of its index. An entry is the sum of names it is, and after that, where it
+/// holds a choice, the sums it is at each value of the choices.
 type Access = (Name, Vec<Vec<Affine>>);
 
 /// Calls `found` with each value of the parameters `unknowns` of `mine` at which every access of `mine` is one of
@@ -333,8 +334,12 @@ impl Solving<'_> {
         let multiple = others.values().fold(0, |held, at| gcd(held, *at)).abs();
         let ends = self.ranges.get(&name).copied();
         let Some(ends) = ends.filter(|ends| ends.hi - ends.lo < i128::from(multiple)) else {
+            // A parameter that reads a loop of the values, and no name still sought, is a value of none.
+            let turns = self.unknowns.contains(&name)
+                && others.is_empty()
+                && rest.terms.keys().any(|read| self.loops.contains(read));
             give(held, name, rest);
-            return true;
+            return !turns;
         };
         // `name == value + multiple * x`, the name within one multiple of its least: less its least, it is the
         // remainder of the value by the multiple, and `-x` the quotient.
@@ -377,29 +382,23 @@ impl Solving<'_> {
         let to = self.bound[&first.0];
         let alike = |other: &&Access| other.0 == to && other.1.len() == first.1.len();
         for other in theirs.iter().filter(alike) {
-            // What the entries say together, each as the sum it is or as one of the sums its choices make it.
-            let mut ways = vec![held.clone()];
-            for (mine, theirs) in first.1.iter().zip(&other.1) {
-                let mut longer: Vec<Pinned> = Vec::new();
-                for (held, mine) in ways
-                    .iter()
-                    .flat_map(|held| mine.iter().map(move |sum| (held, sum)))
-                {
-                    for theirs in theirs {
-                        let mut next = held.clone();
-                        if self.hold(&mut next, mine.plus(&theirs.scaled(-1)))
-                            && !longer.contains(&next)
-                        {
-                            longer.push(next);
-                        }
+            // What the entries say together. Two entries that hold a choice say what their values say, each of the
+            // one against the same of the other, where that contradicts nothing held.
+            let mut next = held.clone();
+            let fits = first.1.iter().zip(&other.1).all(|(mine, theirs)| {
+                if mine.len() == 1 || mine.len() != theirs.len() {
+                    return self.hold(&mut next, mine[0].plus(&theirs[0].scaled(-1)));
+                }
+                for (mine, theirs) in mine[1..].iter().zip(&theirs[1..]) {
+                    let mut with = next.clone();
+                    if self.hold(&mut with, mine.plus(&theirs.scaled(-1))) {
+                        next = with;
                     }
                 }
-                ways = longer;
-            }
-            for next in &ways {
-                if self.search(rest, theirs, next, seen, found)? {
-                    return Ok(true);
-                }
+                true
+            });
+            if fits && self.search(rest, theirs, &next, seen, found)? {
+                return Ok(true);
             }
         }
         Ok(false)
