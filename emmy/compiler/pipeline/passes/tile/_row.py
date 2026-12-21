@@ -289,12 +289,14 @@ def kernel_offers(tile: TileOp, ctx, node: str = "") -> tuple[tuple[ClassicProbl
 def _walk(tile: TileOp) -> dict:
     """What is read once of ``tile``'s kernel: its launched lift (:func:`one_step`) and, per card, its sites' offers
     (:func:`kernel_offers`). Kept by the kernel's ``id`` beside the kernel itself, so an ``id`` is never read for
-    another object; a kernel is no key (``Op`` holds no hash), and nothing of it is stored on the op."""
-    found = _WALKS.get(id(tile))
+    another object; a kernel is no key (``Op`` holds no hash), and nothing of it is stored on the op. The kernels read
+    last are kept: a walk holds what its problems derived of every site, about a megabyte."""
+    found = _WALKS.pop(id(tile), None)
     if found is None or found[0] is not tile:
-        if len(_WALKS) > 512:
-            _WALKS.clear()
-        found = _WALKS[id(tile)] = (tile, {})
+        found = (tile, {})
+        if len(_WALKS) >= 128:
+            del _WALKS[next(iter(_WALKS))]
+    _WALKS[id(tile)] = found
     return found[1]
 
 
