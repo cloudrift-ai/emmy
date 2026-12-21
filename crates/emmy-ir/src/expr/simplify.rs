@@ -5,29 +5,60 @@ use std::collections::HashMap;
 use std::hash::Hash;
 use std::sync::Arc;
 
-use super::{Expr, ExprClass, Expression, Lit, LitType, Num, Operation, apply_binop};
+use super::{Expr, ExprClass, Expression, Lit, LitType, Num, Operation, PAST_F32, apply_binop};
 use crate::{Name, Result};
 
 use std::collections::BTreeMap;
 
 // --- the simplifier's helpers ---------------------------------------------------------------------
 
+/// The low 64 bits of a sum, a difference or a product of two integers.
+pub fn wrapping(op: Operation, left: Num, right: Num) -> Option<i64> {
+    let (left, right) = (left.int()?, right.int()?);
+    match op {
+        Operation::Add => Some(left.wrapping_add(right)),
+        Operation::Subtract => Some(left.wrapping_sub(right)),
+        Operation::Multiply => Some(left.wrapping_mul(right)),
+        _ => None,
+    }
+}
+
+/// What a true division gives of two integers: the quotient of the two as an `f32` holds them, as it computes them.
+/// Any that an `f32` holds exactly keep their quotient unrounded, which every reader rounds to its own type.
+pub fn true_quotient(left: i64, right: i64) -> f64 {
+    match left.unsigned_abs().max(right.unsigned_abs()) < PAST_F32 {
+        true => left as f64 / right as f64,
+        false => f64::from(left as f32 / right as f32),
+    }
+}
+
 /// The literal two literals fold to, or `None` for a quotient of integers that does not divide exactly: whether that
 /// is an integer quotient or a float is the field's class's to say, and the canonical form folds it there.
+/// An integer the operation of a float reads is the `f32` it computes on. A sum, a difference or a product of a value
+/// that passes 64 bits keeps the low ones, which are the low bits of the result at every integer type.
 pub(super) fn fold_binop_literals(
     op: Operation,
     left: &Lit,
     right: &Lit,
+    class: ExprClass,
 ) -> Result<Option<Expression>> {
     let both_int = left.dtype == LitType::Int && right.dtype == LitType::Int;
     if op == Operation::Divide
         && both_int
         && let (Some(l), Some(r)) = (left.value.int(), right.value.int())
-        && (r == 0 || l % r != 0)
+        && (r == 0 || l % r != 0 || class == ExprClass::Value && l.unsigned_abs() >= PAST_F32)
     {
         return Ok(None);
     }
-    let folded = apply_binop(op, left.value, right.value)?;
+    let floats = [left, right].iter().any(|lit| lit.dtype == LitType::Float);
+    let read = |lit: &Lit| match lit.value.int() {
+        Some(value) if floats => Num::Float(f64::from(value as f32)),
+        _ => lit.value,
+    };
+    let folded = match (class, wrapping(op, left.value, right.value)) {
+        (ExprClass::Value, Some(kept)) if both_int => Num::Int(kept),
+        _ => apply_binop(op, read(left), read(right))?,
+    };
     if let Num::Bool(flag) = folded {
         return Ok(Some(Expression::int(flag as i64)));
     }
@@ -54,7 +85,7 @@ pub(super) fn simplify_binary(
     // no range), as a predicate over coordinates is.
     let integer = class == ExprClass::Index || (left.has_range(ctx) && right.has_range(ctx));
     if let (Some(l), Some(r)) = (left.as_literal(), right.as_literal())
-        && let Some(folded) = fold_binop_literals(op, l, r)?
+        && let Some(folded) = fold_binop_literals(op, l, r, class)?
     {
         return Ok(folded);
     }

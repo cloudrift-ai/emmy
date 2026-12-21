@@ -4,7 +4,7 @@
 
 use emmy_ir::Result;
 use emmy_ir::elementwise::{ElementwiseOp, Operation};
-use emmy_ir::expr::{Builtin, Expr, Expression, Interval, Num, SimplifyCtx, apply_binop};
+use emmy_ir::expr::{Builtin, Expr, Expression, Interval, Num, SimplifyCtx, apply_binop, wrapping};
 use emmy_ir::fragment::volta_slab_index;
 
 use super::memory::Buffer;
@@ -498,7 +498,10 @@ impl Lowerer {
             Operation::Maximum => a.max(b),
             Operation::TruncDivide if b != 0 => a.wrapping_div(b),
             Operation::Fmod if b != 0 => a.wrapping_rem(b),
-            op => apply_binop(op, Num::Int(a), Num::Int(b))?.as_int()?,
+            op => match wrapping(op, Num::Int(a), Num::Int(b)) {
+                Some(kept) => kept,
+                None => apply_binop(op, Num::Int(a), Num::Int(b))?.as_int()?,
+            },
         };
         Ok(Some(Val::int(value)))
     }

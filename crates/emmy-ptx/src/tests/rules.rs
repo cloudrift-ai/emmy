@@ -542,6 +542,25 @@ fn a_value_that_may_wrap_is_a_multiple_of_a_power_of_two_alone() {
     assert!(remainder("i * 3", 3));
 }
 
+/// A product of two integer literals that passes 64 bits is the low ones, as the instruction gives them.
+#[test]
+fn a_product_of_literals_wraps_at_64_bits() {
+    let body = "
+        i64 x = load b[i]
+        i64 v = x + 1099511627779 * 16777217
+        i64 o[i] = v
+        ";
+    let params = [
+        ("b", Input, Some(DType::I64)),
+        ("o", Output, Some(DType::I64)),
+    ];
+    let got = under_grid(body, &params, EXACT);
+    assert!(
+        got.iter().any(|line| line.contains("1099561959427")),
+        "{got:?}"
+    );
+}
+
 /// A grid decode over a symbolic size in 64 bits: the built-ins, the size, their sums, products and casts are never
 /// negative, so a quotient is the unsigned instruction with no floor correction, behind cicc's branch to the 32-bit
 /// one where both operands fit; a remainder of two 32-bit values widened is the 32-bit instruction; and a remainder

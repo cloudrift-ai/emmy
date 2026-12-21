@@ -117,9 +117,11 @@ assembles without complaint and can give a right answer at one optimization leve
   product or a bitwise operation runs at the type its own range needs; a division, a shift right, a minimum or a
   comparison at the first type that holds both operands unchanged. A byte and a 16-bit integer are held extended in a
   32-bit register and computed there, and a value of one keeps its low bits where it is defined, so it wraps as torch
-  has it. A loaded byte, an 8-bit float's or a pair of codes' included, is known to be 0 to 255. A value keeps the range
-  of its expression only where its type holds it: the negation of a coordinate, held in a `u32`, has none. An index
-  wrapped from below zero (`i < 0 ? i + n : i`) whose value is never below zero is that value.
+  has it. A loaded byte, an 8-bit float's or a pair of codes' included, is known to be 0 to 255. A value has the range
+  of its expression only where its declared type holds every value of it, and otherwise the range of the type: the
+  negation of a coordinate, held in a `u32`, is any `u32`. A value that may wrap keeps the factors of its expression
+  that are powers of two alone. An index wrapped from below zero (`i < 0 ? i + n : i`) whose value is never below zero
+  is that value.
 - **Truth values.** A truth value is a predicate. Its not, and its and, or and xor with another, are predicate
   instructions; so are a product or a minimum of two (their and) and a sum or a maximum of two (their or), as torch
   computes them.

@@ -1099,10 +1099,12 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   A cross-CTA partition coordinate occupies the workspace's leading index, so the same rule keeps it outside the axes
   it partitions without a naming convention.
 
-- `simplify_body` and `inline_literals` — an operation whose operands are all literals folds to the value it computes,
-  the operations over what it folds to in the same pass, and an `Assign` whose value is a literal becomes a `Let` of it
+- `simplify_body` and `inline_literals` — an operation whose operands are all literals folds to the value it computes
+  at the type it computes at (a sum of integers wraps at 64 bits, a true division reads its operands at f32), the
+  operations over what it folds to in the same pass, and an `Assign` whose value is a literal becomes a `Let` of it
   at the statement's own dtype, so a rounding the program performed still happens where it did and nothing computes past
-  it; an untyped integer constant stays untyped (the integer `0` of `x - x`), a float one is f32. `inline_literals`
+  it, and a constant of a whole type is the value the type holds (300 in a byte is 44); an untyped integer constant
+  stays untyped (the integer `0` of `x - x`), a float one is f32. `inline_literals`
   spells a `Let` of a float literal at the default precision, or of an integer literal with no declared width, into the
   expressions that read it, and the `Let` goes once nothing reads it; a `Let` at another precision stays a binding. With
   `x - x → 0` from the affine fold, the one-key softmax weight `exp(s - s) / exp(s - s)` is the literal `1.0` and the
