@@ -955,7 +955,8 @@ as it reads a buffer. Repeated work is:
 Values are one computation where they number alike with their coordinates left out, and such a group is one question: it
 is repeated work where its values go into two computations between them, or a loop repeats one. It is not where another
 computation carries it: each value has one reader, and the readers are one computation themselves. Over other buffers it
-is one computation still: a reduction over two weights is two readings of one, and is a subroutine called twice. The
+is one computation still, where the two stand over one box: a reduction over two weights is two readings of one, and is
+a subroutine called twice. The
 state of a recurrence is no buffer a caller passes, so a reduction a step folds over the state before it and one the
 kernel folds over the state are two. A number leaves out the tests a value takes, which the outline does not: the values
 it makes one subroutine are repeated work between them on the same terms, so three reads of a padded row, each under its
@@ -1013,11 +1014,12 @@ of a step there. Its parameters are what it reads of the coordinates bound outsi
   decides it.
 - **A value at a place of another is a call of it.** A value at row `7` beside the value at any row is a call of it, and
   so is a value over a row that is another value at a row of two coordinates that move together, and a copy the
-  simplifier folded (a window at token `0`, its test an equality and its branches swapped). Values that read the same
-  buffers, of one type and over loops of the same extents, are asked. Where one is the other is read off their accesses
-  alone (`normalize/mapping.rs`): each access of the value called goes with an access of the same buffer of the other,
-  and an affine entry set equal to the other's is an equation over the integers, solved for the parameters of the value
-  called, or the one digit of each, so `8 * b + i` at row `19` with `i` below 8 is block 2 and row 3. An entry that is
+  simplifier folded (a window at token `0`, its test an equality and its branches swapped). Values of one type, over
+  loops of the same extents, that read buffers of the same kinds are asked. Where one is the other is read off their
+  accesses alone (`normalize/mapping.rs`): each access of the value called goes with an access of the buffer of the
+  other its buffer goes with (itself, where both read it; else the one first read in the same order), and an affine
+  entry set equal to the other's is an equation over the integers, solved for the parameters of the value called, or
+  the one digit of each, so `8 * b + i` at row `19` with `i` below 8 is block 2 and row 3. An entry that is
   not affine gives no equation, but a choice gives those of its two values. The answer is proved: the kernels that store
   the two over the other's parameters have one normal form (`Site::call`). Nothing invents a parameter, so two copies at
   constants with no value at any row beside them are no call of each other. The value called is the one that takes the

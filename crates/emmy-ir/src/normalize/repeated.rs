@@ -14,7 +14,6 @@
 //! Each such value is made a subroutine ([`super::outline`]), the values it reads first, so a subroutine calls the
 //! ones its value reads.
 
-use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -441,8 +440,11 @@ fn heads(body: &Body, states: &InPlace) -> Result<(Vec<Vec<Name>>, Reads)> {
         }
     }
     walk(body, &mut Vec::new(), &mut consider);
+    let stacks: HashMap<Name, Vec<Name>> = values.iter().cloned().collect();
 
-    // What each value reads: the buffers, and the loops that fold what it reads.
+    // How each value is read, and what it reads: the buffers, and the loops that fold what it reads.
+    let mut of: HashMap<Name, Read> = HashMap::new();
+    let mut folding: HashSet<Name> = HashSet::new();
     let mut read: HashMap<Name, (BTreeSet<Name>, BTreeSet<Name>)> = HashMap::new();
     let mut kinds: HashMap<Name, (usize, Option<&str>)> = HashMap::new();
     for stmt in reading.stmts.iter().filter(|stmt| stmt.nested().is_empty()) {
@@ -458,8 +460,23 @@ fn heads(body: &Body, states: &InPlace) -> Result<(Vec<Vec<Name>>, Reads)> {
             held.0.extend(buffers.iter().copied());
             held.1.extend(loops.iter().copied());
         }
+        let folds = matches!(**stmt, Statement::Accum(_))
+            || stmt.deps().iter().any(|name| folding.contains(name));
         for name in stmt.defines() {
             read.insert(name, held.clone());
+            folding.extend(folds.then_some(name));
+            let mut read_from = Vec::new();
+            reading.of_value(name, &mut read_from);
+            let repeated = stacks.get(&name).is_some_and(|stack| {
+                let (read, moved) = (reading.read(name), reading.moved(name));
+                let repeating = repeating(stack, &read, &moved, &reading.extents);
+                let moves = reading.readers_move(&read_from);
+                !read_from.is_empty() && names_the_repetition(&repeating, moves.as_ref())
+            });
+            let into = (read_from.iter())
+                .map(|place| reading.stmts[*place].defines().first().copied())
+                .collect();
+            of.insert(name, Read { repeated, into });
         }
     }
     // A call is of the value's type, over loops of the same extents, and reads buffers of the same kinds, each bound to
@@ -482,12 +499,10 @@ fn heads(body: &Body, states: &InPlace) -> Result<(Vec<Vec<Name>>, Reads)> {
     let mut keyed: Vec<Vec<Name>> = Vec::new();
     let mut at: HashMap<_, usize> = HashMap::new();
     for (name, _) in &values {
-        match at.entry(key(name)) {
-            Entry::Occupied(held) => keyed[*held.get()].push(*name),
-            Entry::Vacant(open) => {
-                open.insert(keyed.len());
-                keyed.push(vec![*name]);
-            }
+        let place = *at.entry(key(name)).or_insert(keyed.len());
+        match keyed.get_mut(place) {
+            Some(held) => held.push(*name),
+            None => keyed.push(vec![*name]),
         }
     }
     let mut groups: Vec<Vec<Name>> = Vec::new();
@@ -512,28 +527,6 @@ fn heads(body: &Body, states: &InPlace) -> Result<(Vec<Vec<Name>>, Reads)> {
     }
     let places: HashMap<Name, usize> = values.iter().map(|(name, _)| *name).zip(0..).collect();
     groups.sort_by_key(|names| names.iter().map(|name| places[name]).min());
-    let mut of: HashMap<Name, Read> = HashMap::new();
-    let stacks: HashMap<Name, Vec<Name>> = values.into_iter().collect();
-    let mut folding: HashSet<Name> = HashSet::new();
-    for stmt in reading.stmts.iter().filter(|stmt| stmt.nested().is_empty()) {
-        let folds = matches!(**stmt, Statement::Accum(_))
-            || stmt.deps().iter().any(|name| folding.contains(name));
-        for name in stmt.defines() {
-            folding.extend(folds.then_some(name));
-            let mut read_from = Vec::new();
-            reading.of_value(name, &mut read_from);
-            let repeated = stacks.get(&name).is_some_and(|stack| {
-                let (read, moved) = (reading.read(name), reading.moved(name));
-                let repeating = repeating(stack, &read, &moved, &reading.extents);
-                let moves = reading.readers_move(&read_from);
-                !read_from.is_empty() && names_the_repetition(&repeating, moves.as_ref())
-            });
-            let into = (read_from.iter())
-                .map(|place| reading.stmts[*place].defines().first().copied())
-                .collect();
-            of.insert(name, Read { repeated, into });
-        }
-    }
     // A value is part of a recurrence's step where it reads the state inside the step that stores it.
     let in_step = (read.iter())
         .filter(|(name, (buffers, _))| {
@@ -547,8 +540,7 @@ fn heads(body: &Body, states: &InPlace) -> Result<(Vec<Vec<Name>>, Reads)> {
         group_of: (groups.iter().enumerate())
             .flat_map(|(at, group)| group.iter().map(move |name| (*name, at)))
             .collect(),
-        buffers: read
-            .into_iter()
+        buffers: (read.into_iter())
             .map(|(name, (buffers, _))| (name, buffers))
             .collect(),
         groups,

@@ -282,13 +282,18 @@ as its reader takes it (`reductions_outlined`). `normalize/outline.rs` makes a v
 well: `value_subroutine`, the value over the bare coordinates it reads, and `outline_values`, the canonical subroutines
 of values read at other places. `normalize/arguments.rs` says what the arguments of one value are made of: the digits of
 the coordinates they read, the parameters those are, and the offset, which is the call's (`made_of`). The rule asks
-the values that read the same buffers, of one type and over loops of the same extents, which is a call of which. Two
-values are one subroutine where the computation and its arguments over the parameters are equal (`Way`), or where one
-is a call of the other (`Site::call`, `by_value`): `normalize/mapping.rs` reads where one is the other off their
-accesses, each affine index entry of the one set equal to the other's an equation over the integers (`Equalities`,
-beside the integer polyhedron), solved for the parameters of the one or the one digit of each; and the kernels that
-store the two over the other's parameters have one normal form. Each pair is asked once, and a value that is no call of
-another answers for every value read as it is. A call whose box would read past what the calls read between them is
+the values of one type, over loops of the same extents, that read buffers of the same kinds (the length of an index and
+the type a load says; the state of a recurrence by its name), which is a call of which; a value no other one shares
+that with gets no site. Two values are one subroutine where the computation and its arguments over the parameters are
+equal (`Way`), or where one is a call of the other (`Site::call`, `by_value`): `normalize/mapping.rs` reads where one is
+the other off their accesses, a buffer both read with itself and the others with one another in the order the two
+first read them, each affine index entry of the one set equal to the other's an equation over the integers
+(`Equalities`, beside the integer polyhedron), solved for the parameters of the one or the one digit of each; and the
+kernels that store the two over the other's parameters, the buffers of the one renamed, have one normal form. While the
+rule groups, a buffer goes with another and a way of reading leaves the buffers unnamed, so values over other buffers
+that are one subroutine bound to each, over one box, are one group; when the outline makes the subroutines, each
+buffer goes with itself. Each pair is asked once, and a value that is no call of another answers for every value read
+as it is. A call whose box would read past what the calls read between them is
 none (`within`). A value that stands under a condition, that is an accumulation a later loop goes on folding, that
 reads an accumulator while it runs or that reads a recurrence a step back by `Recur` is no subroutine.
 `normalize/in_place.rs` gives the rule the one body it reads: each recurrence and its seed as the nest that stores them,
