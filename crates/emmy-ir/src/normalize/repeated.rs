@@ -456,16 +456,18 @@ fn heads(body: &Body, states: &InPlace) -> Result<(Vec<Vec<Name>>, Reads)> {
     // The groups, by the place of their first value. Every value has its site, so a value over other buffers has the
     // shape of the value it is over those ([`shape`]).
     let mut groups: Vec<(Vec<Name>, Vec<Site>)> = Vec::new();
-    let mut several: Vec<(&BTreeSet<Name>, Vec<Site>)> = Vec::new();
+    let mut several: Vec<(_, Vec<Site>)> = Vec::new();
     let mut sites = Sites::of(body, &[]);
     for (name, _) in &values {
         let Some(site) = sites.at(*name)? else {
             groups.push((vec![*name], Vec::new()));
             continue;
         };
-        match several.iter_mut().find(|(held, _)| **held == read[name]) {
+        // A call is of the value's type, over loops of the same extents.
+        let key = (&read[name], types.get(name), site.extents());
+        match several.iter_mut().find(|(held, _)| *held == key) {
             Some((_, held)) => held.push(site),
-            None => several.push((&read[name], vec![site])),
+            None => several.push((key, vec![site])),
         }
     }
     for (_, sites) in several {

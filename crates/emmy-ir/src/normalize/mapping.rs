@@ -3,9 +3,10 @@
 //! solved for the parameters of the one: `8 * b + i == 19` with `i` below 8 has one answer. An entry that is not affine
 //! gives no equation. Whether the two compute one thing at an answer is the caller's to prove.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::{affine_terms, summed};
+use crate::axis::Dim;
 use crate::body::Body;
 use crate::elementwise::Operation;
 use crate::expr::polyhedron::{Affine, Equalities};
@@ -27,14 +28,6 @@ pub(super) fn mappings(
     ctx: &SimplifyCtx,
     found: &mut dyn FnMut(&HashMap<Name, Expression>) -> Result<bool>,
 ) -> Result<bool> {
-    let loops = |body: &Body| {
-        let stmts = body.iter_stmts().into_iter();
-        let loops = stmts.filter_map(|stmt| match &*stmt {
-            Statement::Loop(l) => Some((l.axis.name, l.axis.extent.clone())),
-            _ => None,
-        });
-        loops.collect::<Vec<_>>()
-    };
     let (own, other) = (loops(mine), loops(theirs));
     if own.len() != other.len() || own.iter().zip(&other).any(|(a, b)| a.1 != b.1) {
         return Ok(false);
@@ -49,7 +42,18 @@ pub(super) fn mappings(
         ctx,
     };
     let (mine, theirs) = (touches(mine, &empty), touches(&theirs, &empty));
-    solving.search(&mine, &theirs, &Equalities::default(), found)
+    let held = Equalities::default();
+    solving.search(&mine, &theirs, &held, &mut HashSet::new(), found)
+}
+
+/// The loops of `body` in order, each with its extent.
+pub(super) fn loops(body: &Body) -> Vec<(Name, Dim)> {
+    let stmts = body.iter_stmts().into_iter();
+    let loops = stmts.filter_map(|stmt| match &*stmt {
+        Statement::Loop(l) => Some((l.axis.name, l.axis.extent.clone())),
+        _ => None,
+    });
+    loops.collect()
 }
 
 /// What a mapping is sought over: the parameters, and the loops of the first value, which the second's are spelled as.
@@ -99,14 +103,19 @@ impl Solving<'_> {
         true
     }
 
-    /// [`mappings`] from the access `mine[0]` on, with what the pairs taken say.
+    /// [`mappings`] from the access `mine[0]` on, with what the pairs taken say. A way on that says what one taken
+    /// before said at this access leads where that one led.
     fn search(
         &self,
         mine: &[Touch],
         theirs: &[Touch],
         held: &Equalities,
+        seen: &mut HashSet<(usize, Equalities)>,
         found: &mut dyn FnMut(&HashMap<Name, Expression>) -> Result<bool>,
     ) -> Result<bool> {
+        if !seen.insert((mine.len(), held.clone())) {
+            return Ok(false);
+        }
         let Some((first, rest)) = mine.split_first() else {
             return match self.values(held) {
                 Some(values) => found(&values),
@@ -118,7 +127,7 @@ impl Solving<'_> {
             let mut next = held.clone();
             let mut entries = first.index.iter().zip(other.index.iter());
             let fits = entries.all(|(mine, theirs)| self.equate(mine, theirs, &mut next));
-            if fits && self.search(rest, theirs, &next, found)? {
+            if fits && self.search(rest, theirs, &next, seen, found)? {
                 return Ok(true);
             }
         }

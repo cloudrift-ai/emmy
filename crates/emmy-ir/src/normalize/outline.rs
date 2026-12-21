@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use super::arguments::{Parameter, boxed, levelled, made_of, parameter};
 use super::canonical::{AffineTerms, affine_sum, value_canonical};
-use super::mapping::{Unknown, mappings};
+use super::mapping::{Unknown, loops, mappings};
 use super::subroutines::{RETURN, nest};
 use super::ties::unranked;
 use super::{
@@ -31,10 +31,10 @@ use super::{
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, Subroutine};
 use crate::elementwise::Operation;
-use crate::expr::{Expr, ExprClass, Expression, SimplifyCtx, affine_form};
+use crate::expr::{Expr, ExprClass, Expression, Interval, SimplifyCtx, affine_form};
 use crate::field::{Axes, Exprs, Rewriter};
 use crate::numbering::{
-    Key, Value, expression_key, places, reach, role, spelled_key, touches, value_in,
+    Key, Place, Value, expression_key, places, reach, role, spelled_key, touches, value_in,
 };
 use crate::statement::{Call, Roles, Statement};
 use crate::{Name, Result};
@@ -168,6 +168,14 @@ impl Site {
             .collect()
     }
 
+    /// The extents of the loops of the value's cone, in order, which a call's are ([`mappings`]).
+    pub(super) fn extents(&self) -> Vec<Dim> {
+        loops(&self.cone)
+            .into_iter()
+            .map(|(_, extent)| extent)
+            .collect()
+    }
+
     /// `other` as a call of this value at a place of its own: each parameter, or the one digit of each, is what the
     /// accesses of the two say it is where they are one ([`mappings`]), and that the two compute one thing there is
     /// proved: the kernels that store the two over the other's parameters have one normal form. `None` where `other`
@@ -244,17 +252,31 @@ fn over(extents: &[Dim]) -> SimplifyCtx {
     })
 }
 
+/// How far the value `site` reads each place of a buffer: `None` where an entry has no ends.
+pub(super) fn reached(site: &Site) -> BTreeMap<Place, Option<Interval>> {
+    let held = places(touches(&site.at(&site.passed()), &site.ctx));
+    held.iter()
+        .map(|(place, entries)| (*place, reach(entries)))
+        .collect()
+}
+
 /// Whether the subroutine of `moved` and of the values `sites`, which are read one way, reads no further than the sites
-/// and the values `given`, which `moved` are, do between them. Its box spans what each passes, and a cell of the box
-/// that none of them is at, or one read under a test that does not hold there, could lie outside the buffer.
-pub(super) fn within(sites: &[Site], given: &[Site], moved: &[Site]) -> bool {
-    let each = sites.iter().chain(given);
-    let each = places(each.flat_map(|site| touches(&site.at(&site.passed()), &site.ctx)));
+/// and the values `given`, which `moved` are, do between them: `reached` is how far each of those reads ([`reached`]).
+/// Its box spans what each passes, and a cell of the box that none of them is at, or one read under a test that does
+/// not hold there, could lie outside the buffer.
+pub(super) fn within(
+    reached: &[&BTreeMap<Place, Option<Interval>>],
+    sites: &[Site],
+    moved: &[Site],
+) -> bool {
     let all: Vec<&Site> = sites.iter().chain(moved).collect();
     let (extents, stands, _) = parameters_of(&all);
     let whole = places(touches(&sites[0].at(&stands), &over(&extents)));
     whole.iter().all(|(place, whole)| {
-        let each = each.get(place).and_then(|each| reach(each));
+        let mut each = reached.iter().filter_map(|held| held.get(place).copied());
+        let first = each.next().flatten();
+        let each =
+            first.and_then(|first| each.try_fold(first, |held, range| Some(held.hull(range?))));
         each.zip(reach(whole))
             .is_some_and(|(each, whole)| each.hull(whole) == each)
     })
@@ -282,24 +304,61 @@ pub(super) fn by_value(sites: Vec<Site>) -> Result<Vec<Vec<Site>>> {
             Reverse(content),
         )
     });
+    // Values read one way are one value at their places: where one is no call of a value, none is of one read as it.
+    let (mut class, mut firsts) = (HashMap::new(), Vec::new());
+    for (at, (site, way)) in left.iter().enumerate() {
+        let alike = firsts
+            .iter()
+            .find(|held: &&usize| way.is_some() && left[**held].1 == *way);
+        let first = *alike.unwrap_or(&at);
+        firsts.extend((first == at).then_some(at));
+        class.insert(site.name, first);
+    }
+    let mut refused: HashSet<(usize, usize)> = HashSet::new();
+    let reach_of: HashMap<Name, _> = left
+        .iter()
+        .map(|(site, _)| (site.name, reached(site)))
+        .collect();
     let mut groups: Vec<Vec<Site>> = Vec::new();
+    // Whether one value is a call of another does not change as the groups are taken: each pair is asked once.
+    let mut calls: HashMap<(Name, Name), Option<Site>> = HashMap::new();
     while !left.is_empty() {
-        let taken = |general: usize| {
-            let (first, way) = &left[general];
+        let mut groups_of = Vec::with_capacity(left.len());
+        for (general, (first, way)) in left.iter().enumerate() {
             let mut group = vec![first.clone()];
+            let mut far = vec![reach_of[&first.name].clone()];
             for (_, (site, held)) in left.iter().enumerate().filter(|(at, _)| *at != general) {
                 if way.is_some() && held == way {
                     group.push(site.clone());
-                } else if let Some(moved) = first.call(site)?
-                    && within(&group, from_ref(site), from_ref(&moved))
+                    far.push(reach_of[&site.name].clone());
+                    continue;
+                }
+                let ways = (class[&first.name], class[&site.name]);
+                let call = match calls.entry((first.name, site.name)) {
+                    Entry::Occupied(held) => held.into_mut(),
+                    Entry::Vacant(open) if refused.contains(&ways) => open.insert(None),
+                    Entry::Vacant(open) => {
+                        let call = first.call(site)?;
+                        refused.extend(call.is_none().then_some(ways));
+                        open.insert(call)
+                    }
+                };
+                let given: Vec<_> = far.iter().chain([&reach_of[&site.name]]).collect();
+                if let Some(moved) = call
+                    && within(&given, &group, from_ref(moved))
                 {
-                    group.push(moved);
+                    group.push(moved.clone());
+                    far.push(reached(moved));
                 }
             }
-            Ok(group)
-        };
-        let groups_of = (0..left.len()).map(|general| Ok((general, taken(general)?)));
-        let groups_of = groups_of.collect::<Result<Vec<_>>>()?.into_iter();
+            // A value that takes every other one takes the most, and the first such is the one taken.
+            let all = group.len() == left.len();
+            groups_of.push((general, group));
+            if all {
+                break;
+            }
+        }
+        let groups_of = groups_of.into_iter();
         let (_, group) = groups_of
             .max_by_key(|(at, group)| (group.len(), Reverse(*at)))
             .unwrap();

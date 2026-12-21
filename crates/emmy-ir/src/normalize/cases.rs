@@ -4,7 +4,7 @@
 
 use std::slice::from_ref;
 
-use super::outline::{Site, Sites, within};
+use super::outline::{Site, Sites, reached, within};
 use crate::Name;
 use crate::body::Body;
 use crate::expr::{Expression, SimplifyCtx};
@@ -108,8 +108,8 @@ fn checked(body: &Body, verdict: &Verdict) -> Result<(), String> {
                 true => Ok(Some(site.clone())),
                 false => {
                     let moved = general.call(site).map_err(|error| error.to_string())?;
-                    let kept =
-                        |moved: &Site| within(from_ref(general), from_ref(site), from_ref(moved));
+                    let far = [&reached(general), &reached(site)];
+                    let kept = |moved: &Site| within(&far, from_ref(general), from_ref(moved));
                     Ok(moved.filter(kept))
                 }
             });

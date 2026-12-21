@@ -26,7 +26,7 @@ use crate::Name;
 use crate::elementwise::Operation;
 
 /// An affine sum over integer coordinates: `Σ coefficient · name + constant`, with no zero coefficient.
-#[derive(Clone, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Default)]
 pub struct Affine {
     pub terms: BTreeMap<Name, i64>,
     pub constant: i64,
@@ -629,7 +629,7 @@ impl IntegerPolyhedron {
 /// holds at a coefficient of one, as a sum of the other names, and the equalities left, which hold their unknowns at
 /// larger coefficients only. [`IntegerPolyhedron::has_point`] eliminates every name alike to tell whether a point is
 /// left; these are eliminated for the unknowns alone, so each is a sum of the other names wherever those stand.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq, Eq, Hash)]
 pub struct Equalities {
     pub pinned: BTreeMap<Name, Affine>,
     pub left: Vec<Affine>,
