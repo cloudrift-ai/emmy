@@ -22,14 +22,15 @@ sub s_94d653505fcc(p0 in 0..12) -> acc0:
   for a0 in 0..8:
     in0 = load X[16 * p0, a0]
     acc0 <- add(acc0, in0) over a0
-for a0 in 0..64:
-  v0 = call s_94d653505fcc[X](a0 / 16 + 4)
-  v1 = call s_94d653505fcc[X](a0 / 16 + 8)
-  v2 = call s_94d653505fcc[X](a0 / 16)
-  in0 = load O[a0]
-  v3 = in0 * v2
-  v4 = v1 - in0
-  v5 = in0 + v0
-  v6 = v3 * v5
-  v7 = v6 * v4
-  out[a0] = v7
+for a0 in 0..4:
+  v0 = call s_94d653505fcc[X](a0)
+  v1 = call s_94d653505fcc[X](a0 + 4)
+  v2 = call s_94d653505fcc[X](a0 + 8)
+  for a1 in 0..16:
+    in0 = load O[16 * a0 + a1]
+    v3 = in0 * v0
+    v4 = v2 - in0
+    v5 = in0 + v1
+    v6 = v3 * v5
+    v7 = v6 * v4
+    out[16 * a0 + a1] = v7

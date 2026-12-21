@@ -25,6 +25,7 @@ sub s_fdb2a0aea636(p0 in 0..8, p1 in 0..2) -> v2:
   v1 = call s_7c9d7964cfda[A, B](p1, 2 * p0)
   v2 = v0 * v1
 for a0 in 0..4:
-  for a1 in 0..16:
-    v0 = call s_fdb2a0aea636[A, B](a1 % 8, a1 / 8)
-    out[a0, a1] = v0
+  for a1 in 0..2:
+    for a2 in 0..8:
+      v0 = call s_fdb2a0aea636[A, B](a2, a1)
+      out[a0, 8 * a1 + a2] = v0

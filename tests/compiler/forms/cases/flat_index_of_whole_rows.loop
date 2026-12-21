@@ -29,13 +29,14 @@ sub s_874b666a9289(p0 in 0..4, p1 in 0..8) -> acc0:
     v0 = in0 * in1
     acc0 <- add(acc0, v0) over a0
 for a0 in 0..3:
-  for a1 in 0..32:
-    v0 = call s_874b666a9289[A, B](a1 / 8, a1 % 8)
-    in0 = load C[a0, a1]
-    v1 = in0 * v0
-    acc0 <- add(acc0, v1) over a1
+  for a1 in 0..4:
+    for a2 in 0..8 seed=false:
+      v0 = call s_874b666a9289[A, B](a1, a2)
+      in0 = load C[a0, 8 * a1 + a2]
+      v1 = in0 * v0
+      acc0 <- add(acc0, v1) over a1, a2
   out2[a0] = acc0
-for a2 in 0..4:
-  for a3 in 0..8:
-    v2 = call s_874b666a9289[A, B](a2, a3)
-    out[a2, a3] = v2
+for a3 in 0..4:
+  for a4 in 0..8:
+    v2 = call s_874b666a9289[A, B](a3, a4)
+    out[a3, a4] = v2
