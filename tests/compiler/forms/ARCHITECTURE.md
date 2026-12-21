@@ -72,3 +72,10 @@ merge of copies, the making of one value a subroutine): those read one step, or 
 the whole form. A PR that deletes such a step moves the forms its tests held that are decisions into this set.
 `tests/compiler/passes/test_maximal_fusion.py` guards the fusion invariant, and `test_one_form_per_computation.py`
 holds spellings of one computation in PyTorch to one kernel and to the right answer; neither starts from Loop IR.
+
+**What this set does not see.** Neither this set, the comparison set (`tests/compiler/numbering/`) nor the crate's
+tests run the cut pass, and the cut pass pins its decisions to subroutines by name: a cut is recorded at a seam that is a
+call. A change to which values are subroutines can turn a pinned cut into one no longer taken, or re-spell its key,
+while every case here holds. Such a change runs the pass tests (`tests/compiler/passes/`) and the realization corpus
+(`tests/compiler/realization/`, with `make test-corpus-regen` where only the stored derived halves are stale) before it
+lands.
