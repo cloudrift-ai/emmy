@@ -35,6 +35,7 @@ use crate::numbering::{
     Key, Number, Value, arguments_in, expression_key, places, reach, role, spelled_key, touches,
     value_in,
 };
+use crate::order::updates_ahead;
 use crate::statement::{Call, Roles, Statement};
 use crate::{Name, Result};
 
@@ -461,12 +462,12 @@ fn cone_of(body: &Body, name: Name, around: &[Arc<Axis>]) -> Result<Option<Cone>
         .free()
         .iter()
         .any(|read| !bound.contains(read) && body.defined().contains(read));
-    // So is an accumulation the cone holds beside the value and not under a loop of its own: the value stands in
-    // the loop that folds it and reads it as far as that loop has run, which is no value of the coordinates alone.
-    let carried = parts.iter().any(|part| {
-        part.stmts()
-            .iter()
-            .any(|stmt| matches!(**stmt, Statement::Accum(_)))
+    // So is an accumulation the cone holds and does not start, beside the value, in a branch or in a loop that does not
+    // seed: the value stands in the loop that folds it and reads it as far as that loop has run, which is no value of the
+    // coordinates alone.
+    let carried = cone.stmts().iter().any(|stmt| {
+        let mut ahead = updates_ahead(stmt).into_iter();
+        matches!(**stmt, Statement::Accum(_)) || ahead.any(|name| !starts(&cone, name))
     });
     // And so is an accumulation a later loop goes on folding: the value after its first loop is part of one
     // accumulation, which the kernel holds whole.
@@ -480,6 +481,12 @@ fn cone_of(body: &Body, name: Name, around: &[Arc<Axis>]) -> Result<Option<Cone>
         cone,
         loops.into_iter().map(|(_, stmt)| stmt).collect(),
     )))
+}
+
+/// Whether a statement of the scope `body` starts the accumulation `name` ahead of the updates beside it.
+fn starts(body: &Body, name: Name) -> bool {
+    let mut stmts = body.stmts().iter();
+    stmts.any(|stmt| matches!(&**stmt, Statement::Init(init) if init.name == name))
 }
 
 /// What turns a cone's reads of the coordinates outside it into parameters.

@@ -1274,6 +1274,10 @@ over digits, the state products tiled) and stage 2 (the solve's state updated in
   that starts ahead of a block is an effect to placement and to the order, whether the block is a branch or a loop that
   does not seed. The Loop IR normal form had the fault as well. No stored program and no corpus kernel changes. Left, on
   main too: a value that reads a running sum in two nested loops that do not seed is taken for one value.
+- The Loop IR normal form merged a loop that starts a sum with one beside it that goes on with another, so one of the
+  two sums lost its start or an update. It also made a subroutine of the sum so far, read in the loop around the one
+  that goes on with it, and dropped the update of one branch where the sum is read in the other. Fixed in a PR of its
+  own on top of the fix above. No stored program and no corpus kernel has these shapes.
 
 ## Lowering for the one fusion path
 
