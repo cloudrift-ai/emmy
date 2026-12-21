@@ -1,0 +1,10 @@
+# One row divided by zero and by negative zero: two values. A literal is read by its bits, so a signed zero is no zero.
+# body
+for i in 0..4:
+  f32 a = load X[i]
+  f32 p = divide(a, 0.0)
+  f32 q = divide(a, -0.0)
+  f32 v = p + q
+  out[i] = v
+# apart
+p q
