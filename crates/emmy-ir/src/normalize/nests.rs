@@ -31,7 +31,7 @@ use std::sync::Arc;
 use super::axes::{loop_over, nest_over, storage_order};
 use super::ranges::{canonical_directions, reductions_to_turn};
 use super::siblings::reductions_apart;
-use super::{extend_simplify_ctx, operations, until_final};
+use super::{SHARED_FORMS, extend_simplify_ctx, operations, until_final};
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, Seed, Subroutine, exposed_defines, free_names};
 use crate::elementwise::Operation;
@@ -42,12 +42,14 @@ use crate::{Error, Name, Result};
 
 /// The normal form of `body`'s operations over the loops its nests share ([`merge_sibling_nests`]).
 pub(crate) fn operations_over_shared_loops(body: &Body) -> Result<Body> {
-    until_final(operations(body)?, "the merge of sibling nests", |out| {
-        let merged = merge_sibling_nests(out)?;
-        match merged.ptr_eq(out) {
-            true => Ok(None),
-            false => operations(&merged).map(Some),
-        }
+    SHARED_FORMS.of(body, |body| {
+        until_final(operations(body)?, "the merge of sibling nests", |out| {
+            let merged = merge_sibling_nests(out)?;
+            match merged.ptr_eq(out) {
+                true => Ok(None),
+                false => operations(&merged).map(Some),
+            }
+        })
     })
 }
 
