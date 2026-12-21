@@ -1,0 +1,23 @@
+# A walk seeded by one number at f16, another type than a literal has: the seed stays a subroutine.
+# body
+sub start(i in 0..4) -> z:
+  let f16 z = 0.5
+sub walk(t in 0..3, i in 0..4) -> s seed start[]:
+  x = load X[t, i]
+  back = recur(t - 1, i)
+  s = x + back
+for t in 0..3:
+  for i in 0..4:
+    s = call walk[X](t, i)
+    out[t, i] = s
+# form
+sub s_bf613f760df4(p0 in 0..4) -> v0:
+  let f16 v0 = 0.5
+sub s_085b4c13aaea(p0 in 0..3, p1 in 0..4) -> v1 seed s_bf613f760df4[]:
+  in0 = load X[p0, p1]
+  v0 = recur(p0 - 1, p1)
+  v1 = in0 + v0
+for a0 in 0..3:
+  for a1 in 0..4:
+    v0 = call s_085b4c13aaea[X](a0, a1)
+    out[a0, a1] = v0

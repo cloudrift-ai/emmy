@@ -1,0 +1,42 @@
+# A running sum over the places of a chunk, read at two places by a product, its buffer holding a dimension of size
+# one. The recurrence is given over that dimension too, as the lowering stores it, and over the cells that tell one
+# value from another alone: one form. The parameter of one value tells no cell from another, and goes.
+# body
+sub G(i in 0..8, b in 0..1, h in 0..2) -> s seed 0.0:
+  x = load g[0, i, h]
+  back = recur(i - 1, 0, h)
+  s = x + back
+for a in 0..8:
+  for c in 0..2:
+    for d in 0..8:
+      p = call G[g](a, 0, c)
+      q = call G[g](d, 0, c)
+      r = p * q
+      acc <- add(acc, r) over d
+    out[0, a, c] = acc
+# body
+sub G(i in 0..8, h in 0..2) -> s seed 0.0:
+  x = load g[0, i, h]
+  back = recur(i - 1, h)
+  s = x + back
+for a in 0..8:
+  for c in 0..2:
+    for d in 0..8:
+      p = call G[g](a, c)
+      q = call G[g](d, c)
+      r = p * q
+      acc <- add(acc, r) over d
+    out[0, a, c] = acc
+# form
+sub s_d514df6a0f89(p0 in 0..8, p1 in 0..2) -> v1 seed 0.0:
+  in0 = load g[0, p0, p1]
+  v0 = recur(p0 - 1, p1)
+  v1 = in0 + v0
+for a0 in 0..8:
+  for a1 in 0..2:
+    v0 = call s_d514df6a0f89[g](a0, a1)
+    for a2 in 0..8:
+      v1 = call s_d514df6a0f89[g](a2, a1)
+      v2 = v0 * v1
+      acc0 <- add(acc0, v2) over a2
+    out[0, a0, a1] = acc0

@@ -59,6 +59,20 @@ impl DType {
             || (used <= digits && (least..=-least).contains(&exponent))
     }
 
+    /// The value a whole number has at this type: its low bits, and for a truth value whether it is any but zero.
+    pub fn wrapped(self, value: i64) -> i64 {
+        use DType::*;
+        match self {
+            Bool => i64::from(value != 0),
+            U8 => i64::from(value as u8),
+            I16 => i64::from(value as i16),
+            U16 => i64::from(value as u16),
+            I32 => i64::from(value as i32),
+            U32 => i64::from(value as u32),
+            _ => value,
+        }
+    }
+
     pub(crate) fn width(self) -> i32 {
         use DType::*;
         match self {

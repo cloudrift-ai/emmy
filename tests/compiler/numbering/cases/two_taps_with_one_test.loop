@@ -1,0 +1,24 @@
+# Two taps whose tests do not move with their rows: the second reads the row one step on, but its test is not the
+# first's one step on. Two computations, from the forms case of the same name. Written out, the second test is
+# `0 == t`, and the two numbers differ for that alone.
+# body
+for t in 0..12:
+  for c in 0..16:
+    a = load H[c, t < 3 ? t + 1 : 0]
+    b = load X[c, t < 3 ? 0 : t - 3]
+    s = select:
+      a when t < 3
+      b when true
+    d = load H[c, t < 1 ? t + 2 : 0]
+    e = load X[c, t < 1 ? 0 : t - 2]
+    u = select:
+      d when t < 1
+      e when true
+    w = load P[c, 0]
+    y = load P[c, 1]
+    f = w * s
+    g = y * u
+    one[t, c] = f
+    two[t, c] = g
+# apart
+s u

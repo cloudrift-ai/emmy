@@ -79,6 +79,8 @@ pub fn inner_ctx(ctx: &SimplifyCtx, stmt: &Statement) -> SimplifyCtx {
 /// reads it back instead of taking it again.
 pub static NORMAL_FORMS: Forms = Forms::new(true);
 pub(crate) static OPERATION_FORMS: Forms = Forms::new(true);
+pub(crate) static RENAMED_FORMS: Forms = Forms::new(false);
+pub(crate) static SHARED_FORMS: Forms = Forms::new(true);
 pub(crate) static WRITTEN_FORMS: Forms = Forms::new(false);
 pub static OPTIMIZED_FORMS: Forms = Forms::new(false);
 
@@ -222,18 +224,30 @@ fn operations_uncached(body: &Body) -> Result<Body> {
     // Motion can put two lexical bindings of one name in one scope; the order keeps their lexical reading and the
     // sequential names tell them apart.
     let first = rename_ssa_sequential(&topological_sort(body)?);
+    // Every step from here on reads the names the body has now, so the copies of one kernel that differ in the names
+    // they were given are formed once.
+    RENAMED_FORMS.of(&first, operations_of_renamed)
+}
+
+/// The normal form of the operations of `first`, which holds its statements in dependency order under sequential
+/// names, its calls canonical.
+fn operations_of_renamed(first: &Body) -> Result<Body> {
     // The split feeds the steps ahead of it, so the steps run again after a split that changed the body, until one
     // whole round leaves it alone. The order permutes and names, and ranks the operands inside a value by the places
     // it gave. It reads what each statement computes and no step ahead of it reads the order, so it is taken once, of
     // the body the rounds leave.
-    let settled = until_final(first, "the normal form of the operations", |stmts| {
-        let prepared = prepare_body(stmts)?;
-        let split = one_region_per_sum(&signs_outwards(&fold_trivial_selects(&prepared)));
-        if split != prepared {
-            return Ok(Some(split));
-        }
-        Ok((prepared != *stmts).then_some(prepared))
-    })?;
+    let settled = until_final(
+        first.clone(),
+        "the normal form of the operations",
+        |stmts| {
+            let prepared = prepare_body(stmts)?;
+            let split = one_region_per_sum(&signs_outwards(&fold_trivial_selects(&prepared)));
+            if split != prepared {
+                return Ok(Some(split));
+            }
+            Ok((prepared != *stmts).then_some(prepared))
+        },
+    )?;
     // The common parts of the sums are values, prepared and ordered like any other. The step is the inverse of the
     // writing through, so inside the rounds the two would undo each other; and it reads a body whose equal values
     // are one, in its one order.
@@ -395,6 +409,8 @@ mod arguments;
 pub mod axes;
 pub mod calls;
 pub mod canonical;
+#[cfg(test)]
+mod cases;
 mod cells;
 pub mod congruent;
 mod copies;
@@ -402,6 +418,7 @@ pub mod definitions;
 pub mod demand;
 pub mod fold;
 mod in_place;
+mod mapping;
 pub mod nests;
 pub mod outline;
 pub mod place;
@@ -567,37 +584,6 @@ for i in 0..4:
     }
 
     #[test]
-    fn copies_that_are_calls_of_one_value_are_merged_once_the_value_is_named() {
-        use crate::normalize::testing::{body, indented, text};
-        // Two taps of a window over a history and new rows. Written out, the second reads the history at two rows in
-        // three and is no copy of the first; both are the value at a slot of the window.
-        let window = |v: &str, at: &str, tap: &str| {
-            format!(
-                "  a{v} = load h[{at} < 3 ? {at} : 0]
-  b{v} = load x[{at} < 3 ? 0 : {at} - 3]
-  c{v} = select:
-    a{v} when {at} < 3
-    b{v} when true
-  d{v} = load w[{tap}]
-  p{v} = c{v} * d{v}
-"
-            )
-        };
-        let apart = format!(
-            "for i in 0..4:\n{}{}  v = p0 + p1\n  u = exp(v)\n  o[i] = u",
-            window("0", "i", "0"),
-            window("1", "i + 1", "1")
-        );
-        let summed = format!(
-            "for i in 0..4:\n  for t in 0..2:\n{}\n    s <- add(s, p0) over t\n  u = exp(s)\n  o[i] = u",
-            indented(&window("0", "i + t", "t"))
-        );
-        let seen = text(&normalize_body(&body(&apart)).unwrap());
-        assert_eq!(text(&normalize_body(&body(&summed)).unwrap()), seen);
-        assert_eq!(text(&testing::afresh(&seen)), seen);
-    }
-
-    #[test]
     fn a_normal_form_holds_its_calls_and_names_each_subroutine_by_content() {
         let text = |name: &str, row: &str| {
             format!(
@@ -688,90 +674,6 @@ for a0 in 0..4:
         )
         .unwrap();
         assert_ne!(name(&normal), name(&seeded));
-    }
-
-    /// Two recurrences of one step over `[W, U]`, one seeded from `W` and one from `U`: the seed's buffers are part
-    /// of the name, so they stay two, each with its own seed.
-    #[test]
-    fn a_recurrence_seeded_from_another_buffer_is_another_recurrence() {
-        let text = "sub sw(q in 0..8) -> c:
-  c = load W[0, q, 0]
-sub su(q in 0..8) -> c:
-  c = load U[0, q, 0]
-sub walk_w(t in 0..4, i in 0..8) -> v seed sw[W]:
-  x = recur(t - 1, i)
-  w = load W[t, i, 0]
-  u = load U[t, i, 0]
-  y = x * w
-  v = y + u
-sub walk_u(t in 0..4, i in 0..8) -> v seed su[U]:
-  x = recur(t - 1, i)
-  w = load W[t, i, 0]
-  u = load U[t, i, 0]
-  y = x * w
-  v = y + u
-for a0 in 0..4:
-  for a1 in 0..8:
-    p = call walk_w[W, U](a0, a1)
-    q = call walk_u[W, U](a0, a1)
-    d = p - q
-    out[a0, a1] = d";
-        let normal = normalize_body(&parse_body(text).unwrap()).unwrap();
-        let mut seeds = Vec::new();
-        normal.walk(&mut |here| {
-            if let Statement::Call(call) = &**here.stmt() {
-                seeds.push(
-                    call.target
-                        .seed
-                        .as_ref()
-                        .and_then(crate::body::Seed::value)
-                        .unwrap()
-                        .buffers
-                        .to_vec(),
-                );
-            }
-        });
-        seeds.sort();
-        assert_eq!(
-            seeds,
-            [vec![Name::from("U")], vec![Name::from("W")]],
-            "{}",
-            body_text(&normal).unwrap()
-        );
-        let spelled = body_text(&normal).unwrap();
-        assert_eq!(
-            spelled,
-            body_text(&normalize_body(&parse_body(&spelled).unwrap()).unwrap()).unwrap()
-        );
-    }
-
-    /// Two recurrences that differ only in their names, called at the same arguments, are one recurrence and one
-    /// call: a recurrence is named by its content.
-    #[test]
-    fn twin_recurrences_are_one_call() {
-        let text = "sub sw(q in 0..8) -> c:
-  c = load W[0, q, 0]
-sub first(t in 0..4, i in 0..8) -> v seed sw[W]:
-  x = recur(t - 1, i)
-  w = load W[t, i, 0]
-  v = x * w
-sub second(s in 0..4, r in 0..8) -> h seed sw[W]:
-  g = recur(s - 1, r)
-  f = load W[s, r, 0]
-  h = g * f
-for a0 in 0..4:
-  for a1 in 0..8:
-    p = call first[W](a0, a1)
-    q = call second[W](a0, a1)
-    d = p + q
-    out[a0, a1] = d";
-        let normal = body_text(&normalize_body(&parse_body(text).unwrap()).unwrap()).unwrap();
-        assert_eq!(normal.matches(" = call ").count(), 1, "{normal}");
-        assert_eq!(
-            normal.matches("\nsub ").count() + usize::from(normal.starts_with("sub ")),
-            2,
-            "{normal}"
-        );
     }
 
     /// A recurrence stays in a stored kernel: the identity of a body calling it does not move with the names of the

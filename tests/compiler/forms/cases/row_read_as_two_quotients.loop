@@ -1,0 +1,28 @@
+# A product reads its row as `m / 4` in one operand and as `m / 8` in the other: a value over the three quotients by
+# four, which give the quotient by eight. The ten rows repeat it, and the sum of it, at those quotients.
+# body
+for m in 0..10:
+  for j in 0..3:
+    for k in 0..7:
+      x = load X[m / 4, k]
+      y = load Y[m / 8, k]
+      p = x * y
+      w = load W[k, j]
+      q = p * w
+      acc <- add(acc, q) over k
+    out[m, j] = acc
+# form
+sub s_0b70dfe2387e(p0 in 0..3, p1 in 0..7) -> v0:
+  in0 = load Y[p0 / 2, p1]
+  in1 = load X[p0, p1]
+  v0 = in0 * in1
+sub s_7bbaa4e9b750(p0 in 0..3, p1 in 0..3) -> acc0:
+  for a0 in 0..7:
+    v0 = call s_0b70dfe2387e[Y, X](p0, a0)
+    in0 = load W[a0, p1]
+    v1 = in0 * v0
+    acc0 <- add(acc0, v1) over a0
+for a0 in 0..10:
+  for a1 in 0..3:
+    v0 = call s_7bbaa4e9b750[Y, X, W](a0 / 4, a1)
+    out[a0, a1] = v0

@@ -1,0 +1,25 @@
+# A product reads two rows of a block, then the same two swapped: one value. The product's operands are one number,
+# so it orders them by what they pass, and each sum passes four arguments, one per place of the two reads it keeps.
+# From the forms case of the same name, which holds the decision that a value at one place is a call of the value at
+# any place.
+# body
+for b in 0..4:
+ for c in 0..4:
+  for i in 0..8:
+    for j in 0..8:
+      for k in 0..16:
+        qa = load X[8 * b + i, c + 4, k]
+        ra = load X[8 * b + j, c, k]
+        pa = qa * ra
+        sa <- add(sa, pa) over k
+      for k in 0..16:
+        qb = load X[8 * b + j, c + 4, k]
+        rb = load X[8 * b + i, c, k]
+        pb = qb * rb
+        sb <- add(sb, pb) over k
+      e = exp(sa)
+      v = e - sb
+      out[b, c, i, j] = v
+# same
+sa(c, 8 * b, i, j)
+sb(c, 8 * b, j, i)

@@ -112,7 +112,8 @@ fn canonical(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
     // Formed over stand-ins, one per buffer in the order the identity of its storing kernel ranks them, and bound
     // back: one kernel offers the same seams whatever its buffers are called, and a recurrence, which stays in a
     // stored kernel, keeps one form.
-    let identity = canonicalize_identity(&storing(sub)?, false, None)?;
+    let stored = storing(sub)?;
+    let identity = canonicalize_identity(&stored, false, None)?;
     let mut ranked: Vec<Name> = identity
         .arguments
         .iter()
@@ -134,7 +135,9 @@ fn canonical(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
         .map(|(name, stand_in)| (*stand_in, *name))
         .collect();
     let spelled = sub.with_buffers(sub.buffers.iter().map(|name| stand_ins[name]).collect());
-    let canonical = self::formed(&spelled)?;
+    // The second pass starts from the form the first gave. Where that form is final, only the order of what commutes is
+    // taken anew over the stand-ins; where it is not, the pass takes it further.
+    let canonical = self::formed(&spelled, &operations(&stored.rename_buffers(&stand_ins))?)?;
     Ok(canonical.with_buffers(canonical.buffers.iter().map(|name| back[name]).collect()))
 }
 
@@ -170,11 +173,10 @@ fn storing(sub: &Subroutine) -> Result<Body> {
     Ok(stored)
 }
 
-/// The canonical form of `sub`, its buffers as it spells them.
-fn formed(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
-    let stored = storing(sub)?;
+/// The canonical form of `sub`, its buffers as it spells them, and `stored` the kernel that stores it.
+fn formed(sub: &Arc<Subroutine>, stored: &Body) -> Result<Arc<Subroutine>> {
     // The parameter loops are the ones around the store; what lies beside them is the subroutine's body.
-    let (mut flat, around, store) = unnest(&stored, &is_store)?;
+    let (mut flat, around, store) = unnest(stored, &is_store)?;
     let mut rename: HashMap<Name, Name> = HashMap::new();
     let mut axes = Vec::with_capacity(sub.axes.len());
     for (position, (entry, given)) in store.index.iter().zip(sub.axes.iter()).enumerate() {
@@ -340,46 +342,6 @@ mod tests {
         }
     }
 
-    /// A seed that is one number and nothing else is written in place; one that reads a buffer, or is a number at
-    /// another type than a literal has, stays a subroutine.
-    #[test]
-    fn a_seed_of_one_number_is_written_in_place() {
-        let walked = |seed: &str, buffers: &str| {
-            text(
-                &normalize_body(&body(&format!(
-                    "sub start(i in 0..4) -> z:
-  {seed}
-sub walk(t in 0..3, i in 0..4) -> s seed start[{buffers}]:
-  x = load X[t, i]
-  back = recur(t - 1, i)
-  s = x + back
-for t in 0..3:
-  for i in 0..4:
-    s = call walk[X{}](t, i)
-    out[t, i] = s",
-                    if buffers.is_empty() {
-                        String::new()
-                    } else {
-                        format!(", {buffers}")
-                    }
-                )))
-                .unwrap(),
-            )
-        };
-        for number in ["let f32 z = 0.5", "z = 0.5"] {
-            let seen = walked(number, "");
-            assert!(
-                seen.contains(" seed 0.5:") && seen.matches("sub ").count() == 1,
-                "{seen}"
-            );
-            assert_eq!(text(&afresh(&seen)), seen);
-        }
-        for value in [("z = load S[i]", "S"), ("let f16 z = 0.5", "")] {
-            let seen = walked(value.0, value.1);
-            assert_eq!(seen.matches("sub ").count(), 2, "{seen}");
-        }
-    }
-
     /// A subroutine's body is the normal form of the one scope that binds its parameters. Two reductions over one
     /// range are one loop there, whichever parameter each reads and whatever order the parameters stand in: under
     /// loops over the parameters one of them would stand in the outer loop and the other in the inner one.
@@ -444,32 +406,5 @@ for i in 0..4:
         assert!(called(&read).canonical.is_none());
         let back = with_contents(&read, &canonical_contents(&normal).unwrap()).unwrap();
         assert!(Arc::ptr_eq(&called(&back), &kept));
-    }
-
-    /// The sum turns in the scope its row is a parameter of, and its test is spelled over the two there as anywhere.
-    #[test]
-    fn a_test_over_a_parameter_takes_the_spelling_of_any_coordinate() {
-        let normal = normalize_body(&body(
-            "for i in 0..6:
-  for j in 0..4:
-    for k in 0..2:
-      v3 = load A[0]
-      v4 = load B[0]
-      v5 = select:
-        v3 when k < i + 1
-        v4 when true
-      v6 = load X[(0 == k ? i + 2 * k : 0) / 2]
-      v7 = v5 * v6
-      t0 <- add(t0, v7) over k
-    O[i, j] = t0
-for i in 0..3:
-  for j in 0..4:
-    v23 = load B[0]
-    P[i, j] = v23",
-        ))
-        .unwrap();
-        let sub = text(&called(&normal).body);
-        assert!(sub.contains("when 0 == p0 + a0"), "{sub}");
-        assert_eq!(afresh(&text(&normal)), normal, "{}", text(&normal));
     }
 }

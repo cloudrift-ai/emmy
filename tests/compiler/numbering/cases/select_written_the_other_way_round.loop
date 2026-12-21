@@ -1,0 +1,29 @@
+# The two sums of the forms case `test_that_sometimes_holds` as the rule reads them, written out: the simplifier wrote
+# the first sum's test as an equality, with the branches the other way round. The same computation, from that case,
+# which holds the decision that a value at one place is a call of the value at any place.
+# body
+let f32 v0 = 0.0
+for a0 in 0..4:
+  for a1 in 0..8:
+    for a2 in 0..4:
+      in0 = load X[a0 + 8, a2]
+      in1 = load X[a0 + a1, a2]
+      in2 = load X[a1 + 1, a2]
+      v1 = in0 * in2
+      in3 = load X[a1 + 2, a2]
+      v2 = in1 * in3
+      v3 = select:
+        v2 when a0 < 2
+        v0 when true
+      acc0 <- add(acc0, v3) over a2
+      v4 = select:
+        v0 when a0 + 7 == a1
+        v1 when true
+      acc1 <- add(acc1, v4) over a2
+    v5 = exp(acc1)
+    v6 = sigmoid(acc0)
+    v7 = v5 * v6
+    out[a0, a1] = v7
+# same
+acc1(a0 + 8, a1 + 2)
+acc0(a1 + 2, a0 + a1 + 1)

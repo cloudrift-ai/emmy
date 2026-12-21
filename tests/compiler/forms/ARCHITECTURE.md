@@ -1,21 +1,24 @@
-# The fusion forms
+# The fusion and subroutine forms
 
-The forms loop fusion must give, kept as data. A case is one computation: one or more spellings of it in Loop IR, and
-the one form every spelling must give. `test_forms.py` replays every case file under `cases/`. It reads no golden and
-needs no GPU, and the whole set runs in about a second.
+The forms loop fusion and the rule for what is a subroutine must give, kept as data. A case is one computation: one or
+more spellings of it in Loop IR, and the one form every spelling must give. `test_forms.py` replays every case file
+under `cases/`. It reads no golden and needs no GPU, and the whole set runs in a few seconds.
 
 This directory is kind-organized in the sense `tests/ARCHITECTURE.md` sanctions: a case spans the normal form of a Loop
 IR body (the `emmy-ir` crate) and kernel fusion (the `loop/fusion` pass), and every case shares one runner.
 
 ## What earns a case
 
-A decision about the form a kernel takes when its nests may share loops: the user's, or a form main gives that every
-rule of the form agrees with. The rules every expected form follows:
+A decision about the form a kernel takes when its nests may share loops, or about which of its values are subroutines,
+over which parameters and called where: the user's, or a form main gives that every rule of the form agrees with. The
+rules every expected form follows:
 
 - Fusion is maximal and the form the smallest: nests share every loop they may share. Work that sharing repeats is for
   a later cut to remove, never a reason not to share.
 - One computation has one form, however it is written.
 - Indices are affine where they can be: a loop read by a quotient or a remainder is cut into the loops of its digits.
+- A value is a subroutine only where it is repeated work. Its parameters are the expressions it reads, over what its
+  calls read between them.
 - No size, cost or count decides a form, and no rule is for one shape.
 
 A form nobody decided is not a case: it goes on the list of open questions of the work that meets it. One case per
@@ -65,7 +68,7 @@ the mark may correct those to what the compiler writes, and says so.
 ## Beside this set
 
 The crate keeps a unit test beside each step of the normal form (the merge of sibling nests, the cut into digits, the
-merge of copies): those read one step, not the whole form. A PR that deletes such a step moves the forms its tests held
-that are decisions into this set. `tests/compiler/passes/test_maximal_fusion.py` guards the fusion invariant, and
-`test_one_form_per_computation.py` holds spellings of one computation in PyTorch to one kernel and to the right answer;
-neither starts from Loop IR.
+merge of copies, the making of one value a subroutine): those read one step, or a result the form does not show, not
+the whole form. A PR that deletes such a step moves the forms its tests held that are decisions into this set.
+`tests/compiler/passes/test_maximal_fusion.py` guards the fusion invariant, and `test_one_form_per_computation.py`
+holds spellings of one computation in PyTorch to one kernel and to the right answer; neither starts from Loop IR.

@@ -681,7 +681,7 @@ names it recognizes the pair by canonical form (`Fold.fuse`), never by a stored 
 | `Let`                        | Pure binding of one `Expression` to a name: a scalar literal (the twisted carrier's injected `1`), a precomputed integer index, a `FlatIndex` offset. Scoped like an `Assign`; legal inside a stored `Lambda`. |
 | `Write`                      | Write an SSA value to output at `index`.                                                                          |
 | `Select` + `SelectBranch`    | Coord-predicated binding (replaces the old Mux).                                                                  |
-| `Loop`                       | Iteration block: `axis` + nested `body`, the `range` the axis walks when that is not `0..extent`, and the `step` it takes when that is not one (a kernel's lane-strided or chunked loop). |
+| `Loop`                       | Iteration block: `axis` + nested `body`, the `range` the axis walks when that is not `0..extent`, and the `step` it takes when that is not one (a kernel's lane-strided or chunked loop). `seed` says that it starts every sum its body holds, beside itself; one with `seed=false` goes on with a sum that started further out. |
 | `Cond`                       | If/else block over an `Expression` predicate.                                                                           |
 | `Statement`                       | Base class — every body statement subclasses it. Leaves and control-flow nodes live in `ir/stmt/`.               |
 
@@ -706,13 +706,15 @@ live, over the crate's promotion rule (`promoted_dtype`). `stamp_types` gives ea
 promotion, each `Accum` the type its fold holds (`folded_dtype`: a max or a min its values' own, any other fold the
 widest of their kind, i64 for an integer and f32 for a float, as torch sums), and each `Assign` by the crate's rule
 for an assignment (`assigned_dtype`): the promotion, but f32 for an f16 square or power, which the normal form reads as
-well. The tile lift alone reads the promotion of a square, to type the values a cut stores. `explicit_conversions` then
-makes every operation take its operands at the dtype it computes at: natively at f16 where the target has the operation
-there (`target.native_f16_ops`) and every operand is f16, as integers where the operation has an integer meaning and
-every operand is a whole number (the crate's `dtype::promote`: a maximum, an abs, a bitwise not, a truth value in a
-sum; a true division and a float literal make it a float one), else in f32 with the result converted once. Integer
-algebra declared a wider integer computes at that width; declared a narrower one, or a bitwise not, it computes at its
-operands' type and converts, as torch does. A value read at another dtype gets a
+well. A call has the type of the value its subroutine returns (`Subroutine.dtype`), a recurrence the promotion of its
+seed and its step. The tile lift alone reads the promotion of a square, to type the values a cut stores.
+`explicit_conversions` then makes every operation take its operands at the dtype it computes at: natively at f16 where
+the target has the operation there (`target.native_f16_ops`) and every operand is f16, as integers where the operation
+has an integer meaning and every operand is a whole number (the crate's `dtype::promote`: a maximum, an abs, a bitwise
+not, a truth value in a sum, a quotient or a remainder rounded either way; a true division and a float literal make it a
+float one; an integer rounded is the integer itself, and the normal form folds the rounding away), else in f32 with the
+result converted once. Integer algebra declared a wider integer computes at that width; declared a narrower one, or a
+bitwise not, it computes at its operands' type and converts, as torch does. A value read at another dtype gets a
 definition of its own, `name = (dtype)source`, a `CastExpression` whose target is the dtype's name; a `Write`, an
 `Accum` and the branches of a `Select` read names already at their dtype, so `Write.value_dtype` is also the buffer's
 element type. A comparison defines a truth value (`bool`): declared another dtype, a mask kept as a number, it is
@@ -1009,12 +1011,17 @@ of a step there. Its parameters are what it reads of the coordinates bound outsi
 - **One way of reading is one subroutine.** The computation, its arguments over the parameters, and nothing else tell
   two values apart, and all of it is read off one value alone: no order of the values, no size and no count of cells
   decides it.
-- **A value at a place of another is a call of it.** A reduction at token `0`, where the tests and the offsets of the
-  token have folded, is read in another way than the reduction at any token, and is that one there. So is a value over
-  a row that is another value at a row of two coordinates that move together. The place is read off the indices and
-  the tests of the two (`Site::placed_at`), over the digits of the parameters, and that the two compute one thing there
-  is proved: they are one canonical subroutine. Of two that are each the other's, the one of fewer parameters is the
-  call. A parameter that stands for a whole axis of symbolic extent is given no place.
+- **A value at a place of another is a call of it.** A value at row `7` beside the value at any row is a call of it, and
+  so is a value over a row that is another value at a row of two coordinates that move together, and a copy the
+  simplifier folded (a window at token `0`, its test an equality and its branches swapped). Values that read the same
+  buffers, of one type and over loops of the same extents, are asked. Where one is the other is read off their accesses
+  alone (`normalize/mapping.rs`): each access of the value called goes with an access of the same buffer of the other,
+  and an affine entry set equal to the other's is an equation over the integers, solved for the parameters of the value
+  called, or the one digit of each, so `8 * b + i` at row `19` with `i` below 8 is block 2 and row 3. An entry that is
+  not affine gives no equation, but a choice gives those of its two values. The answer is proved: the kernels that store
+  the two over the other's parameters have one normal form (`Site::call`). Nothing invents a parameter, so two copies at
+  constants with no value at any row beside them are no call of each other. The value called is the one that takes the
+  most of the others as calls. A parameter that stands for a whole axis of symbolic extent is given no place.
 - **The box is what the calls read.** A parameter spans the values the calls read between them, from the least to the
   greatest, in the largest step that meets them all (`16 * k` alone is a value over `k`). Where the calls read one part
   of each multiple and nothing between (the first three rows of every 64), the multiple is one side of the box and the
@@ -1097,15 +1104,18 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   A cross-CTA partition coordinate occupies the workspace's leading index, so the same rule keeps it outside the axes
   it partitions without a naming convention.
 
-- `simplify_body` and `inline_literals` — an operation whose operands are all literals folds to the value it computes,
-  the operations over what it folds to in the same pass, and an `Assign` whose value is a literal becomes a `Let` of it
+- `simplify_body` and `inline_literals` — an operation whose operands are all literals folds to the value it computes
+  at the type it computes at (a sum of integers wraps at 64 bits, a true division reads its operands at f32), the
+  operations over what it folds to in the same pass, and an `Assign` whose value is a literal becomes a `Let` of it
   at the statement's own dtype, so a rounding the program performed still happens where it did and nothing computes past
-  it; an untyped integer constant stays untyped (the integer `0` of `x - x`), a float one is f32. `inline_literals`
+  it, and a constant of a whole type is the value the type holds (300 in a byte is 44); an untyped integer constant
+  stays untyped (the integer `0` of `x - x`), a float one is f32. `inline_literals`
   spells a `Let` of a float literal at the default precision, or of an integer literal with no declared width, into the
   expressions that read it, and the `Let` goes once nothing reads it; a `Let` at another precision stays a binding. With
   `x - x → 0` from the affine fold, the one-key softmax weight `exp(s - s) / exp(s - s)` is the literal `1.0` and the
-  product by it is `1.0 * v`. A reduction that folds nothing but the neutral value of its operation is that value, and
-  zero over a value is zero: both are read as literals in the same pass, so a chain of them settles at any length.
+  product by it is `1.0 * v`. A reduction that folds nothing but the neutral value of its operation is that value, where
+  the loop that folds it starts it, and zero over a value is zero: both are read as literals in the same pass, so a
+  chain of them settles at any length.
 - `fold_trivial_selects` — a `Select` whose branches all bind one value is a copy of it.
 - `fold_literal_wheres` — a `where` whose test is a literal, in place or by a `Let`, is the operand it takes, as a
   ternary of a literal test is its branch: `where(false, -inf, x)` is `x`. A mask leaves one where a test above it
@@ -1328,28 +1338,31 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
 
   The merge runs between two runs of the other steps, since a merged loop makes equal values one and a placed value can
   free a loop, until neither changes the body.
-- `merge_sibling_reduce_loops` — the reduce loops of one scope that walk alike (one extent, one range, one step) are one
-  loop wherever none waits on another. A scope is read one walk at a time, in an order of the walks that compares their
-  shapes first and their sizes last: two walks of one shape stand by their sizes. Each loop of the walk stands at its
-  place: how many loops of the walk the longest chain of dependences that ends in it holds, through any statement
-  (`ordering_constraints`: names, a buffer's version, accumulator and carried state, protocols). The loops at one place
-  are one loop, whatever they load, and count as one for the next walk. So the result does not depend on the order the
-  statements were written in, and a second reading changes nothing. A loop whose reductions stand at places of their own
-  is a loop for each first, so a reduction stands where what it reads lets it, whichever loop held it. Softmax's sum
-  reads its maximum and stands at the second place, so the two loops stay two, each with an axis of its own: an axis
-  name says nothing about a loop beside it. The two matmuls of `silu(x@Wg) * (x@Wu)` stand at one place, and so do the
-  statistics of two inputs. What a loop waits on moves above the merged loop. Two bodies that bind one name for two
-  values, as copies of one computation do, get names of their own first. A parent merge exposes the child reductions to
-  the same rule, so parents go before children. The merge removes the second traversal, normalization then the duplicate
-  loads, and the lowering passes stage both weight tensors alike.
+- `merge_sibling_reduce_loops` — the reduce loops of one scope that walk alike (one extent, one range, one step, and
+  both start their sums or both go on with them) are one loop wherever none waits on another. A scope is read one walk
+  at a time, in an order of the walks that compares their shapes first and their sizes last: two walks of one shape
+  stand by their sizes. Each loop of the walk stands at its place: how many loops of the walk the longest chain of
+  dependences that ends in it holds, through any statement (`ordering_constraints`: names, a buffer's version,
+  accumulator and carried state, protocols). The loops at one place are one loop, whatever they load, and count as one
+  for the next walk. So the result does not depend on the order the statements were written in, and a second reading
+  changes nothing. A loop whose reductions stand at places of their own is a loop for each first, so a reduction stands
+  where what it reads lets it, whichever loop held it. Softmax's sum reads its maximum and stands at the second place,
+  so the two loops stay two, each with an axis of its own: an axis name says nothing about a loop beside it. The two
+  matmuls of `silu(x@Wg) * (x@Wu)` stand at one place, and so do the statistics of two inputs. What a loop waits on
+  moves above the merged loop. Two bodies that bind one name for two values, as copies of one computation do, get names
+  of their own first. A parent merge exposes the child reductions to the same rule, so parents go before children. The
+  merge removes the second traversal, normalization then the duplicate loads, and the lowering passes stage both weight
+  tensors alike.
 - `place_values` — every pure value once, at the shallowest loop scope on its consumers' path that binds its
   coordinates and holds its operands. Values are told apart by number (the value numbering below): the same function
   of the same coordinate expressions is one value whatever it is called, so a second computation a scope can already
-  see reads the first, a copy aliases its source, and a block without a side effect moves with everything it still
-  holds. A side effect is the write of a buffer at any depth: a store, an async copy or a TMA load into shared memory,
-  a fragment's store. This one step is loop-invariant motion, load and expression dedup, copy-alias elimination and
-  common-branch motion: a value both branches of a condition compute moves ahead of the condition, a branch alone never
-  speculates.
+  see reads the first, a copy aliases its source, and a block without an effect moves with everything it still
+  holds. An effect is the write of a buffer at any depth (a store, an async copy or a TMA load into shared memory, a
+  fragment's store), an ordered protocol, or an update of a state that starts ahead of the block (`updates_ahead`): a
+  sum folded in a branch or in a loop that does not seed. A loop that seeds starts every sum its body holds. The order
+  reads the same answer: a read ahead of such a block reads the state before it. This one step is loop-invariant motion,
+  load and expression dedup, copy-alias elimination and common-branch motion: a value both branches of a condition
+  compute moves ahead of the condition, a branch alone never speculates.
   A read of a buffer or carried state the body writes carries the version it read — the writes before it on its path,
   with a loop's write counted on the back edge and a branch's not — so it never merges with a read of another version
   nor moves above the write that made its own, and everything computed from it inherits the version. Stores,
@@ -1411,7 +1424,8 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   beside such a quotient is the value less a constant: `i % 4` is `i - 4` where a test says `i` is past the first
   block of two. The constant of a dividend keeps no divisor that every value has to spare: for `k` in `0..4`, `(5 - k)
   / 2` is `(3 - k) / 2 + 1`. A quotient of coordinates is an integer in a test as it is in an index: `5 / 3 == j` is
-  `1 == j`. Unsupported expressions compare structurally after these rewrites.
+  `1 == j`, and `i / 2 < k` where `i` is 1 is `0 < k`. In an assigned value `/` is the true division: `1 / 2` there is
+  0.5. Unsupported expressions compare structurally after these rewrites.
 - The canonical order comes from the value numbering. Within a scope, blocks without a side effect come first, then
   values, then every store, alone or in a block; ties break by the value — a leaf by its number and its coordinates
   spelled by binding depth, a block by what is stored or folded in it — with every buffer spelled by the role the body

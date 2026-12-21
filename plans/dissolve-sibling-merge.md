@@ -137,12 +137,11 @@ Left in the lowering (#1630's session):
   step, a block over the cells, and the reduce schedules of its step's products: 9 schedules for 124 where two FP8
   products stand beside the sum. The condition goes when a scan is offered those too.
 - **A recurrence's steps walked by several loops (case 8).** Where the kernel runs its steps in one launch, the lift
-  reads the hand-written shape today, in order. A running sum over digit loops that stores its state alone comes with
-  the fold over several loops; one beside a reader of `y[a]`, as in the case, is a recurrence like any other.
-  Two things are left. The launch once a step needs the steps as one serial axis over the product, each digit read off
-  it; asked for it today, the lift raises an error. The two slots of a state, and the one slot of #1642, need the step
-  read as the store's expression, not as one loop's name; until then the state keeps every slot, which is right and
-  larger.
+  reads the hand-written shape today, in order. A running sum is no exception: a call at the digits of a step is not
+  read as a scan, so it stays a recurrence too. Two things are left. The launch once a step needs the steps as one
+  serial axis over the product, each digit read off it; asked for it today, the lift raises an error. The two slots of a
+  state, and the one slot of #1642, need the step read as the store's expression, not as one loop's name; until then the
+  state keeps every slot, which is right and larger.
 
 Core fusion's inlining refuses three things today. None is decided:
 
@@ -165,7 +164,7 @@ sibling stores.
 | The order of a fold's updates (case 4) | #1620, #1633, session `fold-updates-one-order` | #1620 on main: the case's pair has one form. #1633 a PR for main: two updates at one depth have one form too (the forms case `two_updates_at_one_depth`) |
 | The tile's reading of a split coordinate | #1618 | in the main plan |
 | The Tile lift reads a store in a fold's loop that does not read the fold's value (case 7 needs it) | #1630, branch `feature/fold-loop-holds-stores` | a PR for main, ahead of the form change: the fold's observer is the stores of its loop, binding what the lift binds and the state; a scan is the observer that reads the state. No stored kernel and no corpus case moves |
-| The Tile lift reads a fold over several loops as one reduction over the product of their ranges (the coordinate rule needs it) | the same session, a second PR | after the one above; #1618 does not cover it |
+| The Tile lift reads a fold over several loops as one reduction over the product of their ranges (the coordinate rule needs it) | #1647, branch `feature/fold-over-several-loops` | a PR for main. The lift reads the digit loops back as their one flat coordinate, so the Tile IR and the schedules stay as they are. Tried on #1613's stack: all 181 kernels lift |
 | A fold beside a store is offered every reduce schedule, and its route kind follows | the same session, a third PR | after the two above. Until it lands, case 7's join offers a scan's schedules only (the serial reduce and the one-warp lanes), and no cut takes the loop apart again |
 | A smaller merge of sibling nests | #1614, #1616 | parked: the merge is to go, not to shrink |
 
@@ -192,10 +191,12 @@ Heuristics chosen so far, any of which a session may replace under the requireme
 State of the coordinate rule, after it was cut in two:
 
 - The cut half is final on all 194 forms it changes, lowers all 506 programs, and leaves no store with a quotient (35
-  kernels keep one in a read, main 233). It does not land yet: lowering the stored programs takes about 1.7 times
-  main's time. The cost is in the subroutine rule, which normalizes a recurrence's storing kernel once per candidate
-  site with one loop per parameter, and a cut recurrence has more parameters. A session of the main plan fixes that
-  cost on main (branch `feature/subroutine-rule-normalizes-once`: once per subroutine or memoized, no form changed).
+  kernels keep one in a read, main 233). It does not land yet for its weight: lowering the stored programs took 516 s
+  against 358 s on main in one run. Where the weight was looked for, in order: two faults of the stack's own in the
+  value numbering (a fold's loops, and an argument's terms, were read by loop name, so two copies of one value got two
+  numbers), fixed on the stack; repeated work in the subroutine rule on main's form, fixed on main in #1645 with no
+  form changed; and what is left, writing a kernel out for fusion's join on the cut form (`written_out`, 84% of the
+  slowest program after both fixes). A session of the main plan diagnoses that next and sorts it by owner.
 - The join half is not final on 16 stored forms, and the cause is not the subroutine rule: one computation has two
   final forms. A sum over a loop of 32 stands beside a sibling's loops of 4 x 8, or shares them as `X[8*a + b]`. As a
   subroutine the sum stands alone and its loops join into 32; written out again nothing cuts them to meet the sibling.
@@ -203,6 +204,58 @@ State of the coordinate rule, after it was cut in two:
   another nest whose extents multiply to a divisor of its own, with no buffer in common. The one path builds that map;
   the join half waits behind it. (A change to how the subroutine rule compares values was tried and dropped: it left
   the same 16 not final.)
+
+## The one path's weight and what its forms cost on a card
+
+Measured on #1625 by its session, 2026-12-21. Open until the numbers with #1645 in are back.
+
+- With the cut of a loop to meet a sibling's loops, the 16 forms the coordinate rule's join half left not final are all
+  final. That cut is what makes step 3 of the order of landing possible.
+- The same cut about doubles lowering time on large programs, and up to four times on one. The time is not in the
+  join: it is the subroutine rule forming a recurrence's kernel once per candidate site, and a cut recurrence has about
+  twenty times the sites (284 kernels formed on one program on main, 5,560 with the cut). That breaks the condition on
+  weight until the subroutine rule stops paying per site: #1645 removes repeated work there and
+  `subroutines-by-comparison.md` replaces the matcher.
+- Three stored kernels take the one-loop form of a fold beside a store. On a card that kernel, tuned, takes 5.34 us
+  against 1.39 us on main, and its untuned pick is a serial reduce at 316 us against 2.2 us, until the Tile side offers
+  such a loop the whole reduce catalog.
+- A kernel whose form changes can keep its exact identity while its schedule space changes. A golden's row would then
+  join the new kernel with a schedule the new form may not offer, so the restamp has to realize every such row.
+
+## Where it stands, 2026-12-21, on main with the new subroutine rule (#1654)
+
+The sessions' own numbers. This section replaces the weight figures above it where they differ.
+
+- **Weight is no longer what holds either stack.** The new subroutine rule forms no kernel per candidate site. The cut
+  half of the coordinate rule (#1640) lowers the stored programs in 2,553 s against 2,387 s on main, 7% more. The one
+  path (#1625) on top of the cut half takes 1.18 times main's processor time without its cut of a loop to meet a
+  sibling's loops by extent, and 1.44 times with it (an earlier figure of 9% here was wall time read as processor
+  time, and is withdrawn).
+- **What holds both is finality on top of the new subroutine rule.** The cut half leaves 5 stored forms not final
+  (`slice_1` in two programs: one sum stands twice with two parameters swapped, a row `subroutines-by-comparison.md`
+  lists as open; `add_89` in three: a row's norm inside a subroutine in one pass, one of its own in the next). The one
+  path leaves 22 of 156 changed forms not final there, and its join is final by itself: both passes written out are
+  one body. The fix is in the subroutine rule, which is that plan's.
+- **Open, the user's: whether the join cuts a loop by extent alone to meet a sibling's loops.** Measured on main, the
+  cut half and the one path together. With the cut: 5 stored kernels run more than twice main's operations (up to
+  10.6 times), 12 of 253 changed forms are not final, and 432 pairs of stores share a loop main never shared. Without
+  it: no kernel runs over 1.01 times main's operations, 3 of 207 are not final (the three `add_89`), and no kernel
+  shares less than on main. Given up without it: loops shared by extent alone, and one form for a sum over 32 beside a
+  sum over 4 x 8 with no buffer in common. Not yet measured: what the coordinate rule's join half loses without it.
+- **Past Loop IR the cut half is not refused.** 584 of the 596 kernels reached Kernel IR, none refused, the rest
+  running. Nothing ran on a card. Picks change where the placement prior, fitted on main's pieces, prices the cut
+  kernels' arms, so the priors are refitted with the stored files.
+- **The cut half changes the form of 232 stored kernels.** Their measured rows stop counting until the restamp, which
+  the user holds.
+
+## Other work in the same code
+
+`plans/subroutines-by-comparison.md` (the user's, first PR #1654) replaces the subroutine rule's own matcher: the rule
+finds its values with the value numbering, with constants as arguments. It touches this work in three places. The value
+numbering is where the split stack's two numbering fixes are. The subroutine rule's code is where the weight of the cut
+half was first looked for, and where the fault "a value the subroutine rule decides on too early" (below) waits. And it
+keeps marked cases of its own in the forms set, which the cut and the one path may turn. Whoever lands second merges
+main and follows the set's rule for marks.
 
 ## Known faults of the form that nobody owns yet
 
@@ -241,10 +294,10 @@ to pass fails the run until the PR that made it pass removes its mark. A mark is
 
 - Every kernel whose form changes is re-keyed, and its measurements stop counting until a card measures it again. The
   last PR of `subroutine-form.md` owns that restamp and record.
-- After the coordinate rule, 181 stored kernels fold over more than one loop, which the Tile lift does not read yet:
-  one refusal in the lift, before any schedule ("reduce loop has no Accum"). 152 are plain kernels whose reduction
-  loop is cut into digits, 29 are storing kernels. Some reads take only some of the fold's digits, so #1618's proof of
-  one axis from loops read together does not cover them. Nothing breaks after the lift. On that stack 16 programs do
+- After the coordinate rule, 181 stored kernels fold over more than one loop: 152 plain kernels whose reduction loop is
+  cut into digits, 29 storing kernels. With #1647 the Tile lift reads all of them, as the fold over the flat
+  coordinate. For 114 that is the term it forms from main's form; the others keep free loops or shared reductions of
+  the split form. On that stack 16 programs do
   more arithmetic after the cut, the worst about 10 times; a later cut removes it.
 - The lowering breaks of the one-path prototype (#1625) are sorted; the user gave them to the main plan's sessions.
   Three are symptoms of the prototype's form and go back to its session: its tie rule puts the loop of steps outside the

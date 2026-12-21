@@ -1,0 +1,21 @@
+# The product of any row of `X` with any row of `Y`, beside the product of the rows of one number: one value, the
+# second passing the column at both rows. Arguments are taken by their places and never joined by what they are, so a
+# read at `(j, j)` is one value with a read at `(i, j)`. From the forms case of the same name, which holds the decision
+# that a value at one place is a call of the value at any place.
+# body
+for i in 0..8:
+  for j in 0..8:
+    for k in 0..16:
+      a = load X[i, k]
+      b = load Y[j, k]
+      p = a * b
+      s <- add(s, p) over k
+      c = load X[j, k]
+      d = load Y[j, k]
+      q = c * d
+      t <- add(t, q) over k
+    v = s - t
+    out[i, j] = v
+# same
+s(i, j)
+t(j, j)

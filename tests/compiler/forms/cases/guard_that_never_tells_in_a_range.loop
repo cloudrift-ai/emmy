@@ -1,0 +1,33 @@
+# A maximum over the steps behind `j`, its row read at `0 < k ? 0 : k`, which is row 0 at every step. The guard folds
+# only once the value is a subroutine of its own, and the range moves to where the places it reads are only after that.
+# It is the maximum that reads row 0 as it is, so it is the same subroutine: a subroutine takes its settled form,
+# however many steps lead to it.
+# body
+for i in 0..2:
+  for j in 0..4:
+    for k in (1 <= j ? j - 1 : 0)..j + 1 of 4:
+      f32 x = load X[0 < k ? 0 : k, k]
+      t <- maximum(t, x) over k
+    f32 y = load W[i, j]
+    f32 v = t * y
+    O[i, j] = v
+# body
+for i in 0..2:
+  for j in 0..4:
+    for k in (1 <= j ? j - 1 : 0)..j + 1 of 4:
+      f32 x = load X[0, k]
+      t <- maximum(t, x) over k
+    f32 y = load W[i, j]
+    f32 v = t * y
+    O[i, j] = v
+# form
+sub s_5f7428f4ab60(p0 in 0..4) -> acc0:
+  for a0 in 0 == p0 ? 0 : p0 - 1..p0 + 1 of 4:
+    f32 in0 = load X[0, a0]
+    acc0 <- maximum(acc0, in0) over a0
+for a0 in 0..2:
+  for a1 in 0..4:
+    v0 = call s_5f7428f4ab60[X](a1)
+    f32 in0 = load W[a0, a1]
+    v1 = in0 * v0
+    O[a0, a1] = v1

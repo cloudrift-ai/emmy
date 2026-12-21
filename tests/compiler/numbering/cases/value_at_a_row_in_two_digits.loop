@@ -1,0 +1,20 @@
+# The product of any row of `X` with any row of `Y`, beside a row of `X` in two digits, `8 * i + j`: one value, the
+# second passing the whole index where the first passes its row. From the forms case of the same name, which holds the
+# decision that a value at one place is a call of the value at any place.
+# body
+for i in 0..8:
+  for j in 0..8:
+    for k in 0..16:
+      a = load X[i, k]
+      b = load Y[j, k]
+      p = a * b
+      s <- add(s, p) over k
+      c = load X[8 * i + j, k]
+      d = load Y[j, k]
+      q = c * d
+      t <- add(t, q) over k
+    v = s - t
+    out[i, j] = v
+# same
+s(i, j)
+t(8 * i + j, j)

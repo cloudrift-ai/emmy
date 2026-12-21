@@ -1,0 +1,37 @@
+# The same sum and gate under an outer loop, the sum read by the product with a weight too. The sum goes into two
+# computations, so it is a subroutine of its own, and the gated value that calls it is the other.
+# body
+for c in 0..2:
+  for i in 0..4:
+    for j in 0..8:
+      for k in 0..16:
+        x = load X[i, k]
+        w = load W[k, j]
+        p = x * w
+        s <- add(s, p) over k
+      a = sigmoid(s)
+      b = a * s
+      m = load M[c, i]
+      u = m * b
+      v = u - s
+      out[c, i, j] = v
+# form
+sub s_150043525ad0(p0 in 0..4, p1 in 0..8) -> acc0:
+  for a0 in 0..16:
+    in0 = load W[a0, p1]
+    in1 = load X[p0, a0]
+    v0 = in0 * in1
+    acc0 <- add(acc0, v0) over a0
+sub s_442e0a715804(p0 in 0..4, p1 in 0..8) -> v2:
+  v0 = call s_150043525ad0[W, X](p0, p1)
+  v1 = sigmoid(v0)
+  v2 = v1 * v0
+for a0 in 0..2:
+  for a1 in 0..4:
+    in0 = load M[a0, a1]
+    for a2 in 0..8:
+      v0 = call s_442e0a715804[W, X](a1, a2)
+      v1 = in0 * v0
+      v2 = call s_150043525ad0[W, X](a1, a2)
+      v3 = v1 - v2
+      out[a0, a1, a2] = v3

@@ -124,27 +124,33 @@ pub fn folded(selecting: bool, value: DType) -> DType {
 /// value whose operands do not all say their types has none here, but where the others decide it ([`type_under`]): a
 /// load says its buffer's once the loops are joined.
 pub fn value_types(body: &Body) -> HashMap<Name, DType> {
-    types_of(body, &mut Returned::new(), &mut |_, _| ())
+    types_of(body, None, &mut Returned::new(), &mut |_, _| ())
 }
 
 /// The type each statement of `body` that says one would have if it said none, by its object, with those ahead of it
 /// as they are.
 pub(crate) fn given_types(body: &Body) -> HashMap<*const Statement, DType> {
     let mut given = HashMap::new();
-    types_of(body, &mut Returned::new(), &mut |stmt, dtype| {
+    types_of(body, None, &mut Returned::new(), &mut |stmt, dtype| {
         given.extend(dtype().map(|dtype| (Arc::as_ptr(stmt), dtype)));
     });
     given
 }
 
-/// The types of what subroutines return, each read once, by its object.
-pub(crate) type Returned = HashMap<usize, Option<DType>>;
+/// The types of what subroutines return, each read once, by its object and the type of the state it reads a step back.
+pub(crate) type Returned = HashMap<(usize, Option<DType>), Option<DType>>;
 
 /// What is told each statement that says its type, with the type its operands give it.
 type Said<'a> = &'a mut dyn FnMut(&Arc<Statement>, &mut dyn FnMut() -> Option<DType>);
 
-/// [`value_types`], which tells `said` each statement that says its type.
-fn types_of(body: &Body, made: &mut Returned, said: Said) -> HashMap<Name, DType> {
+/// [`value_types`] of a body that reads a recurrence of the type `state` a step back, which tells `said` each statement
+/// that says its type.
+fn types_of(
+    body: &Body,
+    state: Option<DType>,
+    made: &mut Returned,
+    said: Said,
+) -> HashMap<Name, DType> {
     let coordinates = body.axis_names().iter().chain(body.free());
     let mut types: HashMap<Name, DType> = coordinates.map(|name| (*name, DType::I32)).collect();
     let mut literals: HashMap<Name, Expression> = HashMap::new();
@@ -161,7 +167,16 @@ fn types_of(body: &Body, made: &mut Returned, said: Said) -> HashMap<Name, DType
             }
         };
         let mut given = || match &**stmt {
+            // A value of a step reads the recurrence the call names, or the one whose step holds the call.
+            Statement::Call(call) if call.target.is_open() => {
+                let state = match &call.recur {
+                    Some(recurrence) => returned(&recurrence.0, made),
+                    None => state,
+                };
+                returns(&call.target.0, state, made)
+            }
             Statement::Call(call) => returned(&call.target.0, made),
+            Statement::Recur(_) => state,
             Statement::Assign(assign) => of(&assign.value),
             Statement::Let(held) => of(&held.value),
             Statement::Accum(accum) => {
@@ -208,23 +223,46 @@ pub(crate) fn literal_binding(stmt: &Statement) -> Option<(&Name, &Expression)> 
     through.then_some((name, value))
 }
 
-/// The type of what `sub` returns, read once: a recurrence starts from its seed and has its type, a number's the one a
-/// binding of it says none takes.
+/// The type of what `sub` returns, as [`value_types`] gives a call of it; `None` where its body does not say it.
+pub fn returned_type(sub: &Arc<Subroutine>) -> Option<DType> {
+    returned(sub, &mut Returned::new())
+}
+
+/// The type of what `sub` returns, read once. A recurrence is its seed or what its step returns, so it has the promotion
+/// of the two, the step reading it at that type: a count of i64 values from an integer zero is an i64, and none where no
+/// one type is both.
 pub(crate) fn returned(sub: &Arc<Subroutine>, made: &mut Returned) -> Option<DType> {
-    let key = Arc::as_ptr(sub) as usize;
+    let key = (Arc::as_ptr(sub) as usize, None);
     if let Some(found) = made.get(&key) {
         return *found;
     }
-    let dtype = match &sub.seed {
+    let seeded = match &sub.seed {
         Some(Seed::Value(seed)) => returned(seed, made),
         Some(Seed::Number(number)) => type_under(
             &Expression::literal(number.value, number.dtype),
             &HashMap::new(),
         ),
-        None => types_of(&sub.body, made, &mut |_, _| ())
-            .get(&sub.result)
-            .copied(),
+        None => return returns(sub, None, made),
     };
+    let mut held = |state: DType| {
+        returns(sub, Some(state), made).map(|step| promote(Some(Operation::Where), &[state, step]))
+    };
+    let dtype = seeded
+        .and_then(&mut held)
+        .filter(|state| held(*state) == Some(*state));
+    made.insert(key, dtype);
+    dtype
+}
+
+/// The type of what the body of `sub` returns where the recurrence it reads a step back has the type `state`.
+fn returns(sub: &Arc<Subroutine>, state: Option<DType>, made: &mut Returned) -> Option<DType> {
+    let key = (Arc::as_ptr(sub) as usize, state);
+    if let Some(found) = made.get(&key) {
+        return *found;
+    }
+    let dtype = types_of(&sub.body, state, made, &mut |_, _| ())
+        .get(&sub.result)
+        .copied();
     made.insert(key, dtype);
     dtype
 }
@@ -545,6 +583,23 @@ mod tests {
     fn check(source: &str) -> Result<()> {
         let buffers = HashMap::from([(Name::new("O"), DType::F16), (Name::new("A"), DType::F16)]);
         check_types(&parse_body(source).unwrap(), &buffers)
+    }
+
+    #[test]
+    fn a_recurrence_has_the_type_that_holds_its_seed_and_its_step() {
+        for (seed, step, held) in [
+            ("0", "i64", Some(DType::I64)),
+            ("0", "i32", Some(DType::I32)),
+            ("0", "f32", Some(DType::F32)),
+            ("0.0", "f16", Some(DType::F32)),
+            ("0.0", "i64", Some(DType::F32)),
+        ] {
+            let text = format!(
+                "sub f(k in 0..4) -> s seed {seed}:\n  p = recur(k - 1)\n  {step} a = load A[k]\n  s = p + a\nfor k in 0..4:\n  x = call f[A](k)\n  O[k] = x"
+            );
+            let types = value_types(&parse_body(&text).unwrap());
+            assert_eq!(types.get(&Name::new("x")).copied(), held, "{text}");
+        }
     }
 
     #[test]

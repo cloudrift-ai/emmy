@@ -281,16 +281,21 @@ one over other buffers is a call of it too. Beside the rule stands the kernel th
 as its reader takes it (`reductions_outlined`). `normalize/outline.rs` makes a value a subroutine, in two layers as
 well: `value_subroutine`, the value over the bare coordinates it reads, and `outline_values`, the canonical subroutines
 of values read at other places. `normalize/arguments.rs` says what the arguments of one value are made of: the digits of
-the coordinates they read, the parameters those are, and the offset, which is the call's (`made_of`). Two values are one
-subroutine where the computation and its arguments over the parameters are equal (`Way`), or where one is the other at a
-place (`Site::placed_at`, `by_subroutine`): each index of the one solved for the parameters the other reads there, and
-the two held to one canonical subroutine. A value that stands under a condition, that is an accumulation a later loop
-goes on folding, that reads an accumulator while it runs or that reads a recurrence a step back by `Recur` is no
-subroutine. `normalize/in_place.rs` gives the rule the one body it reads: each recurrence and its seed as the nest that
-stores them, a read of a recurrence a load of that nest's buffer. Read back, a subroutine a step reaches that reads the
-step's state is a value of the step. `expand_step_values` writes those out again and leaves every other call, which is
-the kernel the cut reads (`steps_written_out`). `normalize/subroutines.rs` holds the canonical form of a subroutine and
-the one object per content and buffer binding; a body's text does not say which of its subroutines are canonical, so
+the coordinates they read, the parameters those are, and the offset, which is the call's (`made_of`). The rule asks
+the values that read the same buffers, of one type and over loops of the same extents, which is a call of which. Two
+values are one subroutine where the computation and its arguments over the parameters are equal (`Way`), or where one
+is a call of the other (`Site::call`, `by_value`): `normalize/mapping.rs` reads where one is the other off their
+accesses, each affine index entry of the one set equal to the other's an equation over the integers (`Equalities`,
+beside the integer polyhedron), solved for the parameters of the one or the one digit of each; and the kernels that
+store the two over the other's parameters have one normal form. Each pair is asked once, and a value that is no call of
+another answers for every value read as it is. A call whose box would read past what the calls read between them is
+none (`within`). A value that stands under a condition, that is an accumulation a later loop goes on folding, that
+reads an accumulator while it runs or that reads a recurrence a step back by `Recur` is no subroutine.
+`normalize/in_place.rs` gives the rule the one body it reads: each recurrence and its seed as the nest that stores them,
+a read of a recurrence a load of that nest's buffer. Read back, a subroutine a step reaches that reads the step's state
+is a value of the step. `expand_step_values` writes those out again and leaves every other call, which is the kernel the
+cut reads (`steps_written_out`). `normalize/subroutines.rs` holds the canonical form of a subroutine and the one object
+per content and buffer binding; a body's text does not say which of its subroutines are canonical, so
 `canonical_contents` and `with_contents` carry that beside the text where a body is pickled. Every step is the crate's
 because the normal form runs it: no knob, pin or evidence reaches it. Under the numbering with integers apart the order
 reads an integer taken apart as one mark first, whatever it is, so the copies of one step lay their sides alike; the
@@ -348,12 +353,14 @@ naming a layout and a role the table has.
 
 ## Memos
 
-What a process remembers across bodies is five `memo::Memo`s: the normal forms, the forms of the operations, the
-written-out forms and the optimized forms (a `memo::Forms` each, in the normalization driver) and the identities
-(`identities` in `identity.rs`), each bounded by the weight its entries hold between them: an entry weighs the
-statements of the bodies it holds, `BODY_MEMO_WEIGHT` between them, since a whole-layer body is thousands of statements
-and a bound by entry count let a process that lowers many goldens hold gigabytes of normal forms. The caches are
-`quick_cache`'s: evicting by its one policy (S3-FIFO), sharded so no lock is held across a computation, and one asker
+What a process remembers across bodies is seven `memo::Memo`s: the normal forms, three of the forms of the operations,
+the written-out forms and the optimized forms (a `memo::Forms` each, in the normalization driver) and the identities
+(`identities` in `identity.rs`). The forms of the operations are kept by the body given, by that body under sequential
+names, since every step past the renaming reads those names alone and the rule for what is a subroutine meets one kernel
+under many, and over the loops its nests share. Each is bounded by the weight its entries hold between them: an entry
+weighs the statements of the bodies it holds, `BODY_MEMO_WEIGHT` between them, since a whole-layer body is thousands of
+statements and a bound by entry count let a process that lowers many goldens hold gigabytes of normal forms. The caches
+are `quick_cache`'s: evicting by its one policy (S3-FIFO), sharded so no lock is held across a computation, and one asker
 computes a missing value while a second asker of the same key waits for it (no normalization step recurses into
 `normalize_body`). A memo's key is the body's exact form, `body::MemoKey`: equal when the statements are and so is
 everything body equality leaves out, every axis's hint and window, every expression's literals and every number a field
@@ -370,7 +377,7 @@ wrapper. A purge of their dead entries walks the whole table, so the next one wa
 entries alive, never fewer than 1,024: an insert costs a constant share of the walks. (A purge due whenever the size was
 a multiple of 1,024 walked the table on every insert that reused a dead object's address, which a body made and dropped
 in a loop does every time: building one body took milliseconds once a few hundred thousand were alive.)
-`memo::clear_all` empties the five memos, and the extension's `clear_memos` does that and purges the wrapper tables of
+`memo::clear_all` empties the seven memos, and the extension's `clear_memos` does that and purges the wrapper tables of
 what only the memos kept alive. Nothing but time is lost, and only where a body comes back: the test suite calls it
 after every test, since a memo filled to its bound keeps its bodies and their statement wrappers in the worker to the
 end of the session. Because a normal form is kept under itself, the process that made a form cannot say whether it is

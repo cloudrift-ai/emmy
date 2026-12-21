@@ -1,4 +1,4 @@
-"""The forms loop fusion must give, replayed from the case files under ``cases/``.
+"""The forms loop fusion and the rule for what is a subroutine must give, replayed from the case files under ``cases/``.
 
 Each case is a computation: one or more spellings of it in Loop IR, and the one form every spelling must give. A body is
 read as one kernel and takes its normal form; a set of kernels is one kernel per top-level statement, joined by kernel

@@ -36,18 +36,8 @@ impl Elem {
     /// A byte and a 16-bit integer are integers extended in a 32-bit register; a bool is a byte in memory and a
     /// predicate in a register. An 8-bit or 4-bit float is its bits in a register, which only a conversion reads.
     pub(super) fn of(dtype: DType) -> Option<Elem> {
-        let (ty, mem) = match dtype {
-            DType::U8 => (VTy::I32, Ty::U8),
-            DType::F8E4M3 | DType::F8E5M2 | DType::F4E2M1x2 => (VTy::of(dtype)?, Ty::U8),
-            DType::U64 => (VTy::U64, Ty::U64),
-            DType::I16 => (VTy::I16, Ty::S16),
-            DType::U16 => (VTy::U16, Ty::U16),
-            DType::Bool => (VTy::Bool, Ty::U8),
-            dtype => {
-                let ty = VTy::of(dtype)?;
-                (ty, ty.held())
-            }
-        };
+        let ty = VTy::of(dtype)?;
+        let mem = ty.stored();
         Some(Elem { dtype, ty, mem })
     }
 
@@ -63,14 +53,6 @@ impl Elem {
     /// at a time at most, each element a register of its own.
     fn is_short(self) -> bool {
         matches!(self.dtype, DType::I16 | DType::U16)
-    }
-
-    /// Whether a load gives a value of the element and a store takes one.
-    pub(super) fn has_value(self) -> bool {
-        matches!(
-            self.dtype,
-            DType::U8 | DType::I16 | DType::U16 | DType::Bool
-        ) || VTy::of(self.dtype).is_some()
     }
 }
 
@@ -380,9 +362,6 @@ impl Lowerer {
             Some(dtype) => dtype,
             None => return Err(self.refuse("a value carries no dtype")),
         };
-        if !elem.has_value() {
-            return Err(self.no_rule(format_args!("a load of {}", elem.dtype)));
-        }
         if dtype != elem.dtype {
             let (input, stored) = (load.input, elem.dtype);
             return Err(self.refuse(format_args!("{input} holds {stored}")));
@@ -530,9 +509,6 @@ impl Lowerer {
         let (elem, output) = (buffer.elem, write.output);
         if !buffer.writable {
             return Err(self.refuse(format_args!("{output} is an input")));
-        }
-        if !elem.has_value() {
-            return Err(self.no_rule(format_args!("a store of {}", elem.dtype)));
         }
         let lanes = write.values.len();
         // A run of a paged buffer may cross a page: it is stored one element at a time.

@@ -1,0 +1,29 @@
+# A causal window at any token, beside the window at token 2 over another history (`a + 2 < 4`, written `a < 2`):
+# another computation, from the forms case of the same name. The body is as the rule reads it, written out.
+# body
+for a0 in 0..8:
+  for a1 in 0..4:
+    in1 = load X[a1 < 2 ? 0 : a1 - 2, a0]
+    in2 = load H[a0, a1 < 2 ? a1 + 2 : 0]
+    in4 = load C[a0, a1]
+    v2 = select:
+      in2 when a1 < 2
+      in1 when true
+    v3 = in4 * v2
+    acc1 <- add(acc1, v3) over a1
+  v5 = exp(acc1)
+  for a2 in 0..9:
+    for a3 in 0..4:
+      in5 = load X[a2 + a3 < 3 ? 0 : a2 + a3 - 3, a0]
+      in6 = load H[a0, a2 + a3 < 3 ? a2 + a3 : 0]
+      in7 = load C[a0, a3]
+      v6 = select:
+        in6 when a2 + a3 < 3
+        in5 when true
+      v7 = in7 * v6
+      acc2 <- add(acc2, v7) over a3
+    v8 = exp(acc2)
+    v10 = v8 * v5
+    out[a0, a2] = v10
+# apart
+v2 v6

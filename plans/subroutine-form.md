@@ -501,15 +501,19 @@ way that fails without it. What the design asks of them beyond the prototype:
    (page decisions, MoE router), and a cast of an integer to f32 in weight dequantization is now an explicit
    conversion, which main kept only in a buffer's type and fusion dropped. An address is computed in 64 bits whatever
    the cell count: each index part is widened as it is scaled, and a grid past 2**32 threads decodes in 64 bits (a PTX
-   test holds a 2**34-cell buffer). Left, each refused or exact in every stored program:
-   - `div(rounding_mode="trunc")` of integers is refused in the trace; it needs one table row and `div.s64`.
-   - `fmod` of integers computes in f32 and the PTX refuses it; `relu`, `floor`, `ceil` and `trunc` of integers
-     compute in f32 (no integer meaning in the table).
-   - u8 arithmetic has no PTX rule.
-   - A gather's row `(int)v` is held at 32 bits, which needs a table of more than 2**31 rows.
-   - The type pass gives a subroutine call's result no type, so Loop IR that still holds a call (a recurrence the
-     normal form keeps, as the MoE router's page count) types an integer sum over it at f32. No compiled kernel holds
-     one: a cut stores the recurrence's value and the kernel reads it back at i64.
+   test holds a 2**34-cell buffer). Left: a gather's row `(int)v` is held
+   at 32 bits, which needs a table of more than 2**31 rows.
+   **What #1617 left: done in #1648.** A quotient of integers rounded toward zero and `fmod` are rows of the
+   operation table, and the floor ones where the ranges prove neither side negative. `floor`, `ceil`, `trunc`, `round`
+   and `rint` of an integer are the integer (a `rounds` field), folded in the normal form. `relu` of an integer is
+   `maximum(x, 0)` at its type. A byte is an integer type of the PTX compiler beside the 16-bit ones: held in 32 bits,
+   computed there, kept to its low bits where it is defined. A call has the type of the value its subroutine returns.
+   Faults met on the way, all of main. The PTX compiler gave a value the range of its expression where its type does
+   not hold it, so a 16-bit product that wraps was divided as an unsigned number; a value now has its type's range
+   there, and keeps of its factors the powers of two alone. The negation, complement and shift left of a 16-bit value
+   kept bits past its type. A recurrence had its seed's type alone, so a count of i64 values from an integer zero was
+   an i32. Literals folded on another type than the operation's: past 2**24 on an f32 or a double, past 2**53 through a
+   double, past 64 bits as a float, and a constant its type does not hold kept its number. No stored kernel re-keys.
 4. A subroutine that only passes on another's result is merged into it (32 of the Gated DeltaNet chunks have one).
 5. A rewrite may assume that the values a kernel loads or computes are finite. Main already does where it folds
    `x - x` and `x * 0` to 0.
@@ -885,10 +889,19 @@ Each goes to the PR of the four rules the user kept (under "Found after PR 9b"),
   tie yet.
 - **Found by #1609, on main too:** a loop that reads one way through a call reads both ways once the call is written
   out, so it is placed in one round and turned in the next (seed 21002444).
-- **Item 5, left:** not started. The release build of the extension carries no symbols, so a profile of the box check
-  needs a build with them.
-- **Item 7, left:** #1609 adds no lowering time to speak of. All 506 stored programs lower in 1556 CPU seconds against
-  main's 1539 (main with #1608), and the six slowest within 2% of main. Where the time goes was not profiled (item 5).
+- **Found by #1652's sweeps, on main too, fixed in a PR of its own:** `i / 2 < k && k == i` became `i == 1 && 1.5 == k`
+  in the kernel body (seed 50017242). A test of two integers now floors the quotient a number leaves in it. No stored
+  program, corpus kernel or normal form of a generator kernel changes.
+- **Item 5, no cost of its own (#1645):** the box check is at most 2% of `add_89` in its cut form. What made PR 9b's
+  stricter check slow is what it left behind, more groups of values to compare with each other. The stricter check is not on
+  main and was not tried again, so a box may still cover cells no call reads.
+- **Item 7, partly closed (#1645):** #1609 added no lowering time to speak of. The operations of one kernel were
+  formed again under other names of its values: 751 of 3,734 times for the program of the slowest kernel (`add_89`).
+  They are now formed once. A subroutine's second pass starts from the form its first gave, so one whose first form is
+  not final is settled in one pass where main took two (forms case `guard_that_never_tells_in_a_range`); no stored
+  program has one. The three slowest stored programs take 13% to 14% fewer instructions, three more 7% to 10% fewer.
+  What is left is not in the rule for what is a subroutine: on the cut of the coordinate rule (#1640) with #1645,
+  comparing values is 4% of the slowest program and writing the kernel out (`written_out`) 84%.
 - The 35 large differences of the typed check, by kind: an f16 sum rounded after reassociation; infinity minus itself
   (values are taken as finite); a literal folded at a narrow or declared type (`x - (x + 2)` of bytes folds to `-2`);
   a float sum truncated into a declared i32 (`(x + 0.1 + 3.0) - (x + 0.1)`, 2.9999998 in the source, 3.0 after
@@ -1065,11 +1078,17 @@ out).
   holds no row of a kernel its compile never forms. PR 12 counted them, 0 of 262; a test holds it now (below).
 - The nine GPU tests refused on main since #1511 were stale tests. They pinned a two-deep ring on a stream of one
   chunk, which is the one-deep ring since #1502. They pass again.
-- Three GPU serving tests fail on main and on the branch, older than this plan: in `test_gen_runner_gpu.py` the nodes
-  `test_bf16_nvfp4_native_mma_matches_numpy_with_quantization_tolerance` (`STAGE pin 'd2/smem-tma' does not resolve`)
-  and `test_sliced_experts_run_a_decode_step_through_the_decode_bucket_slot_program` (a shape of 2 against 16), and
-  `test_gen_capture_gpu.py::test_rider_split_inside_outer_capture_replays_live` (strict evidence with no measured row).
-  They get a PR of their own.
+- Three GPU serving tests failed on main and on the branch, older than this plan. A PR of their own fixed them:
+  - `test_gen_runner_gpu.py::test_bf16_nvfp4_native_mma_matches_numpy_with_quantization_tolerance` was a stale test, of
+    the same kind as the nine: its stream is one chunk. It pins the one-slot ring now.
+  - `test_gen_runner_gpu.py::test_sliced_experts_run_a_decode_step_through_the_decode_bucket_slot_program` caught a
+    fault of the kernel binder. Two levels of the projection around a tiled product read one value; the inner level
+    renamed its copy and the outer level's statements kept the old name. It takes a split as wide as the product's
+    whole K, so the test's experts (K of 32) reach it and real ones (512 and up) do not. One rename covers both levels
+    now. A corpus case and a walk of every row offered to the slot programs hold it.
+  - `test_gen_capture_gpu.py::test_rider_split_inside_outer_capture_replays_live` had lost its evidence: the restamp of
+    #1514 left kernels of the serving lane's golden with no row and no decision (PR 14 item 6 lists them). The test lets
+    the prior pick there until that item records the golden again.
 
 **Left, and where each goes.**
 - The pager's table update on the RTX 5090, a single-cell kernel run once a step in paged MoE serving, is slower: 8.13
@@ -1269,6 +1288,28 @@ Golden program 7's recurrence kernel on the RTX 5090, every arm matching eager:
 | the compiler's own pick, only the cuts pinned | 938.2 |
 | the compiler's own pick, the cuts and `WORK=t16x8` pinned | 281.3 |
 
+Measured again with #1652 and #1654 in: 155.2, 107.4, 930.0 and 279.7 for the 156.3, 108.0, 938.2 and 281.3 rows. Main
+on that day: 549.6 with stage 1's arm, 481.7 with the tiles of the 108.0 row, 1,424.1 for its own pick with the cuts pinned.
+
+**Main then moved the kernel (#1659), and every arm got slower, on main and here alike.** The step reads the decayed
+product K·Kᵀ·decay at row `s + 1` twice, in its sum and beside it. Both reads were calls of one subroutine,
+`s_eb5b555aa166`. Since #1659 the one in the sum calls a second, `s_da9fe29e0696`: the same value one row on. So the
+kernel computes the product twice. This is a fault on main, not a cost of the solve PR: plain main lists the same seams.
+The kernel is `k_781c3770be1b` now. Nine `PLACE` keys and two `STAGE@s_` keys of the values that read the state have new
+names, and one more value is kept. With the pins respelled and both copies kept, in µs, every arm matching eager:
+
+| arm | main before | main now | solve PR before | solve PR now |
+| --- | --- | --- | --- | --- |
+| the best tiles known | 481.7 | 583.5 | 107.4 | 162.7 |
+| the tiles of the 156.3 row | | | 155.2 | 210.5 |
+| stage 1's arm | 549.6 | 638.4 | | |
+| the compiler's own pick, the cuts pinned | 1,424.1 | 1,531.1 | 930.0 | 986.7 |
+| the same, `WORK=t16x8` pinned too | | | 279.7 | 482.4 |
+
+With the second copy not kept, the best tiles take 361. A 4 by 4 substitution shows the split with no padding; it is
+written as a forms case and handed to the owner of #1659. When the two are one again, the old names and times should
+come back.
+
 The own picks keep every buffer in global memory: no evidence covers the storage choice yet.
 
 Which buffers stay in global memory matters: 212 µs with the two products' outputs (`s_5f73f3712bf7`,
@@ -1313,12 +1354,12 @@ tokens, each root benched once from the compiler's own pick, then recorded with 
 
 **Three wrong results a review found.** Two are fixed in the solve PR: a state whose steps load no cell but the one they
 keep lost its barrier with that load, and a step that loads the state at another column read a reused slot (on main too).
-- **Not fixed there:** `optimize_body` moves a branch that updates a sum out of the loop that seeds the sum. On main. A
-  short sum whose range depends on the step is written out with a test around each late term, and such a branch moved
-  above a loop it reads nothing of. A state in one slot reaches it. The fix is five lines in `normalize/place.rs`, with a
-  test, as #1615's was; it is ready as a patch and must merge before the solve PR.
+- The third was on main and is fixed there by #1652: `optimize_body` moved a branch that updates a sum out of the loop
+  that seeds the sum. A state in one slot reached it. The last list below says what #1652 left.
 - **Open on main:** under a sweep width, the threads share out the columns of a state whose step reads another column,
-  and read it before it is computed. No repository kernel is known to have the shape.
+  and read it before it is computed. No repository kernel is known to have the shape. Of 4,200 random recurrences run
+  on both trees, 166 are wrong under a sweep on both. 144 more that main gets wrong the solve PR gets right, 99 of them
+  on one thread, and it gets none wrong that main has right. No race is on a state in one slot.
 
 **Left, and where each goes.**
 - **A fold that lists several digit loops** (the 181 kernels of the other line's coordinate split). Stage 1 reads a
@@ -1355,6 +1396,15 @@ keep lost its barrier with that load, and a step that loads the state at another
   rows, none of which spills, and find none of the 139. Closed: the two tiles above go to PR 14 as rows.
 - A TMA ring of more than one slot over a sweep: its last box copy arrives on a barrier the next round
   initializes again. TMA feeds a tile over a sweep in one slot until the ring guards or waits for its last prefetch.
+- `optimize_body` moved a branch that updates a sum out of the loop that seeds the sum, so the sum kept its first term
+  alone. The solve's state in one slot (#1642) reaches it. Fixed in a PR of its own ahead of #1642: an update of a state
+  that starts ahead of a block is an effect to placement and to the order, whether the block is a branch or a loop that
+  does not seed. The Loop IR normal form had the fault as well. No stored program and no corpus kernel changes. Left, on
+  main too: a value that reads a running sum in two nested loops that do not seed is taken for one value.
+- The Loop IR normal form merged a loop that starts a sum with one beside it that goes on with another, so one of the
+  two sums lost its start or an update. It also made a subroutine of the sum so far, read in the loop around the one
+  that goes on with it, and dropped the update of one branch where the sum is read in the other. Fixed in a PR of its
+  own on top of the fix above. No stored program and no corpus kernel has these shapes.
 
 ## Lowering for the one fusion path
 
@@ -1384,6 +1434,10 @@ main and through main with the prototype's diff; the kernels and the probes are 
   a remainder by a number, or a sum of them, is proved, and nothing is claimed where it is not.
 
 ## PR 14: everything put off
+
+**On hold.** The user said on 2026-12-21 to hold PR 14 until they give a green light. The other line of work
+(`plans/dissolve-sibling-merge.md`: the coordinate rule and the one fusion path) still changes forms and re-keys
+kernels, so a restamp, a record and a refit run before it lands would be run again after it.
 
 1. Move the versions still to move: the featurizer, the dataset, the plan format.
    The featurizer gains a feature for a state launched once a step (`serial`), which it cannot tell from direct today
@@ -1423,12 +1477,21 @@ main and through main with the prototype's diff; the kernels and the probes are 
    `map.5` on `f1x2` (156 µs), with none shared (271 µs), and with the solve's state alone left out, or the refit sees no
    storage choice per buffer. The best arm known has `map.9` on `f4x2` and `map.15` on `f1x8` beside those (108 µs, no
    spill). Record it, the arm it came from (156 µs), and the compiler's own picks (938 µs with the cuts pinned, 281 with
-   `WORK=t16x8` too).
+   `WORK=t16x8` too). Those times are from before #1659, which computes the decayed product twice (`s_da9fe29e0696`
+   beside `s_eb5b555aa166`): the same four arms take 163, 211, 987 and 482 µs since, with the pins respelled. Check first
+   whether that is fixed: a fix renames the keys again and gives the 108 µs kernel back.
 4. Fill the candidate files from what the runs measured.
 5. Refit both priors and run the whole reproduction gate. Remove `recurrence_unmeasured` for good. If the gate then
    fails on those kernels, the evidence or the features are short, and that is what gets fixed.
 6. Restamp the recipe goldens. Recording them again is each model's own flow. Name the seams in
-   `tests/serving/helpers.CUTS` first, so the serving regen runs.
+   `tests/serving/helpers.CUTS` first, so the serving regen runs. Since #1514's restamp, 29 of the 290 kernels in the
+   lane's sm_120 golden have no row and no decision (none of 423 before it):
+   - `llama.l1.rider`: 1, in the program of any token count;
+   - `qwen3_5.gdn.l2`: 9; `qwen3_5.gdn.l2.bf16`: 6;
+   - `qwen3_5.hybrid.f16`: 10, six in the recurrence's programs and four in the attention layer's;
+   - `qwen3_5.hybrid.f16.verify3`: 3, in its programs of two and three rows.
+   No other runner and no wrapper has one. Once the regen covers them, the rider split test in `test_gen_capture_gpu.py`
+   goes back to strict evidence (it passes `strict=False` until then).
 7. Empty `tests/stale_goldens.py`, start the nightly fill again, rewrite the stale documents (about 35 places) and
    `AGENTS.md`, run the full suite and the other cards' goldens, and delete every host.
 
@@ -1436,6 +1499,11 @@ Done when: every hardware golden restamps to no change, the reproduction gate pa
 of expected failures is empty.
 
 **Known for the run:**
+- A kernel can keep its identity and lose the schedules its rows name. The identity is of the computation, and the
+  schedules a site offers have depended on how the body is spelled: a sum beside a store over one loop and over two
+  loops is one identity, `k_cfe47a2af2de`, offered 9 schedule rows in the one form and 95 in the other. So after the
+  form change `emmy golden realize` runs over every kernel of every golden and candidate file, not only the re-keyed
+  ones. The third Tile PR of the other plan's lowering list makes the two spellings offer one schedule space.
 - With no evidence the prior keeps the chunk rule's state in the output's kernel: 244 µs against 43 µs cut out.
 - 47 stored programs traced before #1546 keep unused constants, and an MXFP4 or EXL3 program traced afresh lowers to
   other kernels (#1548). Trace them again.
