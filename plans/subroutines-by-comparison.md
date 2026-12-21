@@ -113,8 +113,8 @@ Until the user decides one of these, a session builds what the decided forms say
 8. **Which of two nested shares is named.** In `selects::tests::copies_merge_where_the_select_alone_reads_two_of_them`
    main names the products of a sum and an `exp`, iteration 1 the sums and the `exp`s, called at offsets: both exact.
    No forms case decides it.
-9. **What the comparison costs.** Lowering the stored programs takes 8.4% longer than on main (see "Measured"). The
-   calls are 42 s of the 126 s more. Most of the rest is that every value now needs its site: the search pairs the
+9. **What the comparison costs.** Lowering the stored programs takes 7.7% longer than on main (see "Measured"). The
+   calls are 43 s of the 115 s more. Most of the rest is that every value now needs its site: the search pairs the
    accesses of one buffer only, so a value over other buffers is found through its shape, and a shape needs the site
    of every value, whose arguments are ordered by their roles, a numbering of the cone for each computation not seen
    before (on RTX 5090 program 433, 7.7 s of 35 s, where main takes 24 to 27 s for the whole program). Main built
@@ -246,13 +246,13 @@ path a loop over the tokens with calls at `a0 + a5`. By file: 13 of each of the 
 rtxpro6000_se hardware goldens and 8 of v100_sxm2; of the recipes, Qwen3.6-35B-A3B-FP8 3, Qwen3.8-27B-AWQ-INT4 6 and
 2, Qwen3.8-27B-FP8 2, 2, 2, 3 and 3, Qwen3.8-27B-GPTQ-Int4 1, Qwen3.8-27B-NVFP4-NVIDIA 6, Qwen3.8-27B-NVFP4 1 and
 Qwen3.8-27B 2. Over the 537 programs the rule asks 32,313 pairs, the search visits 164,528 states and the normal form
-proves 8,706 calls in 12,204 proofs: 42.1 s summed, 39.6 s of it in the proofs.
+proves 8,706 calls in 12,204 proofs: 42.5 s summed, 40.0 s of it in the proofs.
 
-Lowering the 537 programs took 1,499.0 s on main and 1,624.9 s on the branch (+8.4%; open point 9). The cause iteration
+Lowering the 537 programs took 1,499.0 s on main and 1,613.8 s on the branch (+7.7%; open point 9). The cause iteration
 1 could not find by sampling is the mode with arguments apart: it ties the arguments of two operands where they read one
 statement and not where they read two equal statements, so in programs 418 and 419, where one copy holds the normalized
 token's projections in one loop and the other in loops at two depths, the two had two numbers. The comparison set holds
-it as `operands_that_read_one_value`. The crate's code outside tests, against main: +532 −371, the solver and its
+it as `operands_that_read_one_value`. The crate's code outside tests, against main: +533 −371, the solver and its
 equalities 256 of the added lines; under `emmy/` documentation only.
 
 Before it settled on the check it ships, iteration 1 replayed the forms set against the crate with five ways to match.
@@ -282,9 +282,10 @@ goes.
   #1654. It holds
   what the whole normal form gives. 17 cases carry the sentence "a value at one place is a call of the value at any
   place", so one search finds the decisions the old matcher made.
-- **The comparison set**, `tests/compiler/numbering/`, since #1654: 25 cases; 25 with #1659, which adds
-  `operands_that_read_one_value` and drops `fold_on_another_step` (folds the rule never asks, whose decision the
-  numbering's own test holds). Since #1659 a case is a body and what the rule's comparison says of some of its values:
+- **The comparison set**, `tests/compiler/numbering/`, since #1654: 25 cases; 26 with #1659, which adds
+  `operands_that_read_one_value` and `signed_zeros` (a literal read by its bits: the suite found the proof taking `0.0`
+  and `-0.0` as one) and drops `fold_on_another_step` (folds the rule never asks, whose decision the numbering's own
+  test holds). Since #1659 a case is a body and what the rule's comparison says of some of its values:
   calls of one of them, with what each passes for its parameters, or no call of one another. The crate test
   `normalize::cases::the_comparison_cases_hold` replays it.
 
@@ -297,7 +298,7 @@ both sets, by the rules of "How an iteration goes".
 | --- | --- | --- | --- |
 | 0 | The subroutine decisions as forms cases | #1638 | on main |
 | 1 | The numbering with arguments apart and its mapping; the comparison set; the rule's grouping and its match of a value at one place replaced by them, and the old matcher deleted | session `index-arguments`, branch `feature/comparison-constants-as-arguments`, #1654 | done: the old matcher is gone but for what the list under this table keeps; 7 forms cases marked |
-| 2 | The mapping is solved from the accesses (see "Iteration 2"), and the numbering with arguments apart deleted | session `mapping-from-accesses`, branch `feature/subroutine-mapping-from-accesses`, #1659 | done: the reading by place and the mode are gone; the 7 forms marks of iteration 1 removed; the comparison set answered by the solve and the proof; lowering 8.4% slower than main (open point 9) |
+| 2 | The mapping is solved from the accesses (see "Iteration 2"), and the numbering with arguments apart deleted | session `mapping-from-accesses`, branch `feature/subroutine-mapping-from-accesses`, #1659 | done: the reading by place and the mode are gone; the 7 forms marks of iteration 1 removed; the comparison set answered by the solve and the proof; lowering 7.7% slower than main (open point 9) |
 | 2b | An agent audits the rule's code and the solver and cuts further; a cut may turn a decided case red, and each becomes a marked case with a row in "Unsolved" | not started | after 2 is merged |
 | 3 | A subroutine's parameters and a call's arguments come off the mapping, and the code that builds parameters to compare goes | not started | after 2; open point 3 |
 | 4 | One mode for the roll's step proof, the merge of copies and the rule | in part by #1659 | the rule reads no mode; the roll's integers apart and the plain numbering are left (open point 5) |
