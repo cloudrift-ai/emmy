@@ -206,6 +206,15 @@ State of the coordinate rule, after it was cut in two:
   the join half waits behind it. (A change to how the subroutine rule compares values was tried and dropped: it left
   the same 16 not final.)
 
+## Other work in the same code
+
+`plans/subroutines-by-comparison.md` (the user's, first PR #1654) replaces the subroutine rule's own matcher: the rule
+finds its values with the value numbering, with constants as arguments. It touches this work in three places. The value
+numbering is where the split stack's two numbering fixes are. The subroutine rule's code is where the weight of the cut
+half was first looked for, and where the fault "a value the subroutine rule decides on too early" (below) waits. And it
+keeps marked cases of its own in the forms set, which the cut and the one path may turn. Whoever lands second merges
+main and follows the set's rule for marks.
+
 ## Known faults of the form that nobody owns yet
 
 Kept here so they are not lost. None touches a stored kernel. Each has a smallest kernel in the notes named.
