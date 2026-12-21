@@ -1367,8 +1367,9 @@ keep lost its barrier with that load, and a step that loads the state at another
   columns stands around the steps where a step reads the first column, since one thread walks the columns in order. The
   threads shared the columns out all the same. Now each thread runs that loop's rounds in order, like the steps', and
   shares out the loops inside. The review proposed to refuse the sweep width there; the lowering already had loops
-  that run in order, so nothing is refused and no offer changed. Of the 424 stored kernels with a recurrence, none
-  has such a loop, so no stored row lowers otherwise.
+  that run in order, so nothing is refused and no offer changed. No stored kernel's code changes: the 424 stored
+  kernels with a recurrence, lowered under each row and under `WORK=t128`, run no other loop in order, and the
+  corpus's PTX is the same on both trees.
   On the card, 168 random recurrences at 128 × 128 under every offered width: main 68 runs wrong, the fix none. The tune
   DB version moves to 50, since a row main measured for such a kernel timed racing code.
 - **Open: the schedule with the steps outside the columns.** In order, a barrier ends each step of each column, and
