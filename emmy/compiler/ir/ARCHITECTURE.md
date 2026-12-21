@@ -1104,8 +1104,9 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   spells a `Let` of a float literal at the default precision, or of an integer literal with no declared width, into the
   expressions that read it, and the `Let` goes once nothing reads it; a `Let` at another precision stays a binding. With
   `x - x → 0` from the affine fold, the one-key softmax weight `exp(s - s) / exp(s - s)` is the literal `1.0` and the
-  product by it is `1.0 * v`. A reduction that folds nothing but the neutral value of its operation is that value, and
-  zero over a value is zero: both are read as literals in the same pass, so a chain of them settles at any length.
+  product by it is `1.0 * v`. A reduction that folds nothing but the neutral value of its operation is that value, where
+  the loop that folds it starts it, and zero over a value is zero: both are read as literals in the same pass, so a
+  chain of them settles at any length.
 - `fold_trivial_selects` — a `Select` whose branches all bind one value is a copy of it.
 - `fold_literal_wheres` — a `where` whose test is a literal, in place or by a `Let`, is the operand it takes, as a
   ternary of a literal test is its branch: `where(false, -inf, x)` is `x`. A mask leaves one where a test above it
