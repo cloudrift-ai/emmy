@@ -7,12 +7,12 @@ from importlib import import_module
 import numpy as np
 import pytest
 
-from emmy.compiler.dtype import F8E4M3, F32, U32
+from emmy.compiler.dtype import F8E4M3, F16, F32, I64, U32
 from emmy.compiler.graph import Node, Tensor
 from emmy.compiler.ir.kernel import KernelOp
 from emmy.compiler.ir.loop.render import RenderCtx
 from emmy.compiler.ir.stmt import Statement, normalize_body, parse_body
-from emmy.compiler.ir.types import explicit_conversions
+from emmy.compiler.ir.types import explicit_conversions, value_dtypes
 from tests.compiler.helpers import render_typed
 
 
@@ -365,3 +365,30 @@ def test_a_whole_number_rounded_is_itself(op):
     assert dtype == "f32" and got == getattr(torch, op)(f).tolist()
     whole = normalize_body(parse_body(f"i64 x = load X[0]\nv = {op}(x)\nO[0] = v"))
     assert op not in str(whole), whole
+
+
+def test_a_call_has_the_type_of_the_value_its_subroutine_returns():
+    """A sum over what a subroutine returns folds at that value's type: over integers it is an i64 sum, exact past 2**24,
+    where a call of no known type had it an f32 one."""
+    text = """
+sub f(k in 0..4) -> p:
+    i64 a = load A[k]
+    p = a * 3
+sub h(k in 0..4) -> s:
+    f16 b = load B[k]
+    s = exp(b)
+for k in 0..4:
+    x = call f[A](k)
+    y = call h[B](k)
+    total <- add(total, x) over k
+    most <- maximum(most, y) over k
+O[] = total
+P[] = most
+"""
+    dtypes = {"A": I64, "B": F16, "O": I64, "P": F16}
+    body = parse_body(text)
+    types = value_dtypes(body)
+    assert (types["total"], types["most"]) == (I64, F16)
+    typed = str(explicit_conversions(body, dtypes, frozenset())).splitlines()
+    assert "  i64 total <- add(total, x) over k" in typed, typed
+    assert "  f16 most <- maximum(most, y) over k" in typed, typed

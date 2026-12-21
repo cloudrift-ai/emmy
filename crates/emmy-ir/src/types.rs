@@ -208,6 +208,11 @@ pub(crate) fn literal_binding(stmt: &Statement) -> Option<(&Name, &Expression)> 
     through.then_some((name, value))
 }
 
+/// The type of what `sub` returns, as [`value_types`] gives a call of it; `None` where its body does not say it.
+pub fn returned_type(sub: &Arc<Subroutine>) -> Option<DType> {
+    returned(sub, &mut Returned::new())
+}
+
 /// The type of what `sub` returns, read once: a recurrence starts from its seed and has its type, a number's the one a
 /// binding of it says none takes.
 pub(crate) fn returned(sub: &Arc<Subroutine>, made: &mut Returned) -> Option<DType> {
