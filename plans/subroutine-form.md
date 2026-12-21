@@ -741,6 +741,19 @@ off, and its lines (`PROPOSALS.md` in the notes, "The rules of the form, one by 
   The user decided on 2026-12-17 to keep them, since one computation has one form whatever its spelling. Neither main
   nor PR 9b has them, so they come in a PR of their own. That PR also takes what PR 9c left ("Left by PR 9c").
 - The first two say for a reduction what placement says for a value. Next to try: one rule for both.
+- **What #1609 did with them.** The first two are placement on main: a reduction is placed as a value is, and every
+  reduction stands in a loop of its own before the merge of sibling loops joins those that walk alike. Eleven pairs
+  are a test. Left: a reduction or value that reads no coordinate, inside a loop that takes no trip at some row
+  (`for j in i + 1..4` under `for i in 0..4`), stays in it. The trip question has to be asked of the loops a read leaves
+  together, which needs an exact test of a point (#1608). The third is not on main, and its pair is open: a sum over
+  `c in 0..8` read at `X[i, c]`, a sum over `a in 0..2` of a sum over `b in 0..4` read at `X[i, 4 * a + b]`, and one fold
+  over both loops are three final forms of one kernel. A rule for it is on the branch `feature/sum-of-sums-one-loop`
+  with those kernels as tests, and was taken out of #1609: it goes with the split of a coordinate, on the list "Two
+  forms, no general rule yet" (#1613). The fourth
+  is `IntegerPolyhedron::union` in the merge of select branches, and reads those alone: two branches that bind one value
+  are one where their points are one polyhedron and no branch between them takes a point of the later one. Left: two
+  loops or two totals over ranges that are one range (a sum needs ranges apart, a maximum may overlap); a union the
+  join's bounds do not bound (a diagonal less its first cell); a square in five pieces, no two of which are a range.
 
 **Still open in the form:** rotary embedding and the running sum have 3 forms, the triangular solve 2 (3 at 5 tokens),
 causal attention 3, which may be 1 now that values may be assumed finite. Rows that do not divide evenly part, as do
@@ -830,14 +843,52 @@ Each goes to the PR of the four rules the user kept (under "Found after PR 9b"),
   review: a step whose place is read from a `let` is wrong and not final (H7, K1, K2); a step read through a choice
   reads past the source (H8, H9); two kernels raise that the rounds did not settle (J5, J7); one is not final (B13).
   They go to the next PR of the form, each with its kernel.
-- A loop of one trip written out seeds a maximum or minimum with the ±1e30 stand-in, which a spelled infinity does not
-  survive, and a start of -inf times a computed zero folds to 0. On main too.
-- The order tells two loads apart by buffer name where their indices differ only in integers (`x[a0]` beside
-  `y[a0 + 1]`), so two kernels of one identity can compile to two sources. On main too.
-- Item 3: seeds 10504156, 8201158, 8302795, 8305134, 8401134, 8402370 and 8801365 are not final, as on main.
-- Seed 21001682 (flags `store two`) is not final here and final on main; its shrunk kernel, a maximum of a maximum
-  beside a total updated twice with one update adding `0.0`, is not final on main too.
-- Items 5, 6 and 7 above.
+- **Not a fault, written down by #1609:** a loop of one trip written out seeds a maximum or minimum with ∓1e30, and
+  that is right: the compiler starts every maximum and minimum from ∓1e30 (the crate's runner, the kernel's render,
+  the protocol). The review's interpreter started from the exact infinity. Three reviewed kernels hold the compiler's
+  start. A start from the exact infinity changes what a kernel computes and moves stored forms: the user's decision,
+  and PR 14 if taken.
+- **Closed by #1609:** the order told two loads apart by buffer name where their indices differ only in an integer
+  (`x[a0]` beside `y[a0 + 1]`). Each numbering now decides in full, its integers too, before the next is read.
+- **Item 3, closed by #1609 but for two seeds:** five of the seven seeds are final at full size, and six shrunk. A
+  ranged reduction whose reads stand past its axis by several sums kept its range where one read was at its place; it
+  now counts its trips from 0. Left: seed 8401134, whose shrunk kernel reads one place past its axis by a sum that
+  leaves the axis. Counting such a range from 0 closed it but opened seed 21003486 (`store two`), which main has in
+  one form, and sizing the axis of the moved range instead put each copy of an unrolled chunk loop on an axis of its
+  own, so the merge of copies failed (`test_chunk_loop.py`): both were taken back, and such a range stays as it was
+  given, as on main. Left too: seed 8801365 at full size, since `(2 * a + b + 1) / 2` and `a + (b + 1) / 2` are two
+  spellings of one value and a subroutine's parameters stand in the order the spelling gives. Taking the multiple out
+  of the quotient closed it and opened ten other seeds, so it was taken back. And a range a guard bounds keeps one
+  read at its place, so where it was given still decides which read.
+- **Closed by #1609:** seed 21001682 (`store two`) and its shrunk kernel. A total two statements update was no
+  reduction of its own, so its loop was not taken apart from a maximum beside it. Where a loop or a test inside the
+  loop folds the total too, the loop stays whole, as #1631 made main keep it: #1609 first read folds off each
+  statement's own definitions and gave a wrong answer for a scan stored inside a nested loop after the update beside
+  it, now a reviewed kernel. Whether such a loop may be taken apart is a form question left open.
+- **Closed by #1609:** seed 25502222, refused on main and on #1608 (the merge, simplification and placement did not
+  settle). A minimum's only reads of its axis stood in a loop that takes no trip, so the demand step spelled them anew
+  each round, and the direction step read each spelling as the other way and turned the minimum back. A reduction's
+  way is now read off the statements that run (`for k15 in k7 + 1..1` in the shrunk kernel, a reviewed kernel).
+- **Closed by #1609:** reviewer kernel I6 B18, final on main and not on #1609 once #1608 was merged into it. A test
+  under its branch was decided by the branch's polyhedron without the ranges of the coordinates it reads, so `0 == j`
+  under `0 == j + k` stayed open where `1 == j` was refuted. The test now reads those ranges too, as the proof of a
+  taken cell does.
+- **Item 6, left.** Reading a bound on a quotient by a literal as the bound on its dividend, with an equality at an
+  end of the quotient's values as the bound it is, closed `i / 2 < 1` against `i < 2` and changed five stored programs'
+  forms. But the three slowest stored programs lowered 4.4 times slower (786 s against 178), so #1609 took it back.
+  An equality between the ends (`i / 2 == 1` against `2 <= i && i < 4`) would stay two forms under it.
+- **Left by #1609, final on main and not on #1609, with its shrunk kernel in the PR body.** Seed 31013916 (`store two`):
+  a sum counted from 0 calls a maximum at `0 == a ? 0 : a - 1`, whose box is taken as -1 to 1, so each round moves the
+  callee's parameter by 2. Without the count from 0 all seven item-3 seeds are open again, so #1609 keeps it. The fix
+  is the box of a choice, each branch under its test. Seed 31015054 was a second one until #1633 gave two updates of
+  one total one order: a subroutine whose parameters each read mirrored takes either direction. No rule decides that
+  tie yet.
+- **Found by #1609, on main too:** a loop that reads one way through a call reads both ways once the call is written
+  out, so it is placed in one round and turned in the next (seed 21002444).
+- **Item 5, left:** not started. The release build of the extension carries no symbols, so a profile of the box check
+  needs a build with them.
+- **Item 7, left:** #1609 adds no lowering time to speak of. All 506 stored programs lower in 1556 CPU seconds against
+  main's 1539 (main with #1608), and the six slowest within 2% of main. Where the time goes was not profiled (item 5).
 - The 35 large differences of the typed check, by kind: an f16 sum rounded after reassociation; infinity minus itself
   (values are taken as finite); a literal folded at a narrow or declared type (`x - (x + 2)` of bytes folds to `-2`);
   a float sum truncated into a declared i32 (`(x + 0.1 + 3.0) - (x + 0.1)`, 2.9999998 in the source, 3.0 after

@@ -975,7 +975,7 @@ impl Fold {
                         _ => stmts.push(stmt.clone()),
                     }
                 }
-                if let Some(observe) = self.observe() {
+                if let Some(observe) = self.applied_observer()? {
                     stmts.extend(observe.body().stmts().iter().cloned());
                 }
                 Body::new(stmts)

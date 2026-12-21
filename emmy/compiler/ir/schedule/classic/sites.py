@@ -49,6 +49,7 @@ from .refusals import (
     _multi_fold_direct_refusal,
     _needs_fill,
     _nested_refusal,
+    _observed_refusal,
     _paired_budget_refusal,
     _plan_node_refusal,
     _reduction_domain,
@@ -518,7 +519,7 @@ class ClassicNodeSite(Site[ClassicSchedule]):
             # A hand-pinned tile is an authored choice past the precision policy; a followed row is not.
             followed = self.id in tile.family_sites["TILE"] and self.problem.followed(classic_node_key(tile, "TILE", self.id))
             atoms = self.problem.policy_atoms(self.id) if followed else self.problem.atoms_of(self.id)
-            untiled = _swept_root_refusal(tile, node) or _nested_refusal(tile, self.id)
+            untiled = _swept_root_refusal(tile, node) or _nested_refusal(tile, self.id) or _observed_refusal(node)
             if untiled and (named := self._named("TILE")):  # every spelling but the empty one tiles
                 note_pin_refusal(classic_node_key(tile, "TILE", self.id), named, untiled)
 

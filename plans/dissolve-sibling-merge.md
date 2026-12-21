@@ -52,6 +52,13 @@ Each has a case in the test set (see "The test set"). The numbers are the ones u
 | 5 | A reader of a step of a state, written inside the loop of steps or after it | The reader shares the loop of steps |
 | 6 | Sharing a loop makes a value be computed more often | The loop is shared. Not a problem of the form |
 | 7 | A fold beside a store over the same loop | One loop. A fold's loop is a loop like any other |
+| 8 | A reader of a state that needs its loop cut (`y[u / 4]`) and shares the loop of steps | Both are cut: the loop of steps is walked by the same digits in order, the reader shares them, and no quotient is kept. Indices are affine everywhere (`s[4*a + b]`, the step before `s[4*a + b - 1]`). The recurrence keeps its one step parameter; only the loops that walk it are cut |
+
+Case 8 was decided on the principle behind case 3. The user: "We try to eliminate / and % and express them as affine
+indexing expressions", and "we wanted to express statements as affine form ... It is easier to work with". It needs
+three things: the join may cut a loop of steps to meet a reader's digits (rounds in row-major order over the digits are
+the same rounds); the check that sharing is legal compares rounds across a digit boundary, on the flat coordinate; and
+lowering reads steps walked by several loops. No stored kernel has this shape.
 
 Cases 1, 2 and 3 are one rule, the coordinate rule, built as one step that reads the cuts a body needs once and writes
 the loops from that. It was tried as two steps, a split and a join, and the join left 8 stored forms not final.
@@ -121,6 +128,22 @@ No kernel of the 134 turned on a fold's loop, a reader of a step, a tie broken b
 Still open there: the check does not read the loads inside a call of a recurrence, so a call that reads a step past the
 one it names is not refused; and the map that cuts a loop to meet a sibling's loop from extents alone is being built.
 
+Left in the lowering (#1630's session):
+
+- **A store beside a twisted carrier.** The Tile lift refuses a store in the loop of an online softmax: a twist
+  carries no observer. No decided form puts one there yet, and the count is not taken.
+- **A running sum whose loop stores more than its state.** The lift could read it as a scan, and keeps it a recurrence,
+  as main does. As a scan it is offered the serial reduce and the one-warp lanes alone, and loses the launch once a
+  step, a block over the cells, and the reduce schedules of its step's products: 9 schedules for 124 where two FP8
+  products stand beside the sum. The condition goes when a scan is offered those too.
+- **A recurrence's steps walked by several loops (case 8).** Where the kernel runs its steps in one launch, the lift
+  reads the hand-written shape today, in order. A running sum over digit loops that stores its state alone comes with
+  the fold over several loops; one beside a reader of `y[a]`, as in the case, is a recurrence like any other.
+  Two things are left. The launch once a step needs the steps as one serial axis over the product, each digit read off
+  it; asked for it today, the lift raises an error. The two slots of a state, and the one slot of #1642, need the step
+  read as the store's expression, not as one loop's name; until then the state keeps every slot, which is right and
+  larger.
+
 Core fusion's inlining refuses three things today. None is decided:
 
 - A store whose index is not plain loop names, such as `T[3*a + b]`. The coordinate rule covers digits only.
@@ -141,8 +164,9 @@ sibling stores.
 | The coordinate rule (cases 1, 2, 3) | #1600 to #1613, session `split-coordinates` | prototype stack |
 | The order of a fold's updates (case 4) | #1620, #1633, session `fold-updates-one-order` | #1620 on main: the case's pair has one form. #1633 a PR for main: two updates at one depth have one form too (the forms case `two_updates_at_one_depth`) |
 | The tile's reading of a split coordinate | #1618 | in the main plan |
-| The Tile lift reads a store in a fold's loop that does not read the fold's value (case 7 needs it) | branch `feature/fold-loop-holds-stores`, a session of the main plan | a PR for main, ahead of the form change |
+| The Tile lift reads a store in a fold's loop that does not read the fold's value (case 7 needs it) | #1630, branch `feature/fold-loop-holds-stores` | a PR for main, ahead of the form change: the fold's observer is the stores of its loop, binding what the lift binds and the state; a scan is the observer that reads the state. No stored kernel and no corpus case moves |
 | The Tile lift reads a fold over several loops as one reduction over the product of their ranges (the coordinate rule needs it) | the same session, a second PR | after the one above; #1618 does not cover it |
+| A fold beside a store is offered every reduce schedule, and its route kind follows | the same session, a third PR | after the two above. Until it lands, case 7's join offers a scan's schedules only (the serial reduce and the one-warp lanes), and no cut takes the loop apart again |
 | A smaller merge of sibling nests | #1614, #1616 | parked: the merge is to go, not to shrink |
 
 What the parked stack found stays useful: only the storing kernels of recurrences hold a store and a load of one buffer
@@ -165,9 +189,32 @@ Heuristics chosen so far, any of which a session may replace under the requireme
 - Where no loop of equal extent is free, a loop whose extent is a multiple of a sibling's free loop is cut so that one
   digit pairs with it. This shares loops main never shared; the count of stored kernels it changes is to be measured.
 
-Open on the coordinate rule: 16 stored forms are not final under the one-step rule (a value is a subroutine in one pass
-and inline in the next, and the order of a cut cell's digits follows the parameter order of the subroutine that holds
-it), and lowering the stored programs takes 535 s against 229 s on main, which breaks the condition on weight.
+State of the coordinate rule, after it was cut in two:
+
+- The cut half is final on all 194 forms it changes, lowers all 506 programs, and leaves no store with a quotient (35
+  kernels keep one in a read, main 233). It does not land yet: lowering the stored programs takes about 1.7 times
+  main's time. The cost is in the subroutine rule, which normalizes a recurrence's storing kernel once per candidate
+  site with one loop per parameter, and a cut recurrence has more parameters. A session of the main plan fixes that
+  cost on main (branch `feature/subroutine-rule-normalizes-once`: once per subroutine or memoized, no form changed).
+- The join half is not final on 16 stored forms, and the cause is not the subroutine rule: one computation has two
+  final forms. A sum over a loop of 32 stands beside a sibling's loops of 4 x 8, or shares them as `X[8*a + b]`. As a
+  subroutine the sum stands alone and its loops join into 32; written out again nothing cuts them to meet the sibling.
+  The shared form is the decided one, so the join must cut a loop into several digits to meet the free loops of
+  another nest whose extents multiply to a divisor of its own, with no buffer in common. The one path builds that map;
+  the join half waits behind it. (A change to how the subroutine rule compares values was tried and dropped: it left
+  the same 16 not final.)
+
+## Known faults of the form that nobody owns yet
+
+Kept here so they are not lost. None touches a stored kernel. Each has a smallest kernel in the notes named.
+
+- **A loop walked backwards.** `T[1 - h] = X[h]` and `T[h] = X[1 - h]` are two final forms of one computation, on main
+  too. No stored kernel indexes a loop backwards. Note: the split stack's `split-form-stack.md`.
+- **A value the subroutine rule decides on too early.** A fold whose select never holds in the loop's range is a
+  total of 0. On main the first pass still makes it a subroutine, whose body then folds to 0; the second pass writes
+  the call out and stores 0, and only that form is final. The rule decides before the value has taken what its range
+  says of it. From a generator seed; note: the end of `rules-design.md` in the main plan's notes. The session that
+  changes the subroutine rule's cost (#1645) is in that code, so a fix waits for it.
 
 ## The test set
 

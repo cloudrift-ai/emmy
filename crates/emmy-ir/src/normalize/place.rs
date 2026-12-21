@@ -1906,4 +1906,259 @@ for t in 0..8:
             assert_eq!(form.matches(" over ").count(), 3, "{form}");
         }
     }
+
+    /// A reduction stands outside a loop it does not read, and one that could stand in two loops stands in the first:
+    /// each pair is one kernel spelled with the reduction in and out, or early and late.
+    #[test]
+    fn a_reduction_stands_outside_the_loops_it_does_not_read_and_in_the_first_it_could() {
+        let pairs = [
+            (
+                "for i in 0..4:
+  for k in 0..8:
+    f32 a = load X[k]
+    s <- add(s, a) over k
+  f32 b = load Y[i]
+  v = b * s
+  O[i] = v",
+                "for k in 0..8:
+  f32 a = load X[k]
+  s <- add(s, a) over k
+for i in 0..4:
+  f32 b = load Y[i]
+  v = b * s
+  O[i] = v",
+            ),
+            (
+                "for i in 0..4:
+  for k in 0..8:
+    f32 a = load X[k]
+    s <- add(s, a) over k
+    f32 c = load Z[i, k]
+    t <- add(t, c) over k
+  v = t * s
+  O[i] = v",
+                "for k in 0..8:
+  f32 a = load X[k]
+  s <- add(s, a) over k
+for i in 0..4:
+  for k in 0..8:
+    f32 c = load Z[i, k]
+    t <- add(t, c) over k
+  v = t * s
+  O[i] = v",
+            ),
+            (
+                "for i in 0..4:
+  for k in 0..16:
+    f32 a = load X[i, k]
+    p = a * a
+    s <- add(s, p) over k
+  r = rsqrt(s)
+  for k in 0..16:
+    f32 a = load X[i, k]
+    f32 b = load Y[i, k]
+    q = a * b
+    t <- add(t, q) over k
+    z = a * r
+    u <- add(u, z) over k
+  v = t * u
+  O[i] = v",
+                "for i in 0..4:
+  for k in 0..16:
+    f32 a = load X[i, k]
+    p = a * a
+    s <- add(s, p) over k
+    f32 b = load Y[i, k]
+    q = a * b
+    t <- add(t, q) over k
+  r = rsqrt(s)
+  for k in 0..16:
+    f32 a = load X[i, k]
+    z = a * r
+    u <- add(u, z) over k
+  v = t * u
+  O[i] = v",
+            ),
+            (
+                "for i in 0..3:
+  for j in 0..4:
+    for k in 0..8:
+      f32 a = load X[i, k]
+      s <- add(s, a) over k
+    f32 b = load Y[i, j]
+    w = b * s
+    t <- add(t, w) over j
+  O[i] = t",
+                "for i in 0..3:
+  for k in 0..8:
+    f32 a = load X[i, k]
+    s <- add(s, a) over k
+  for j in 0..4:
+    f32 b = load Y[i, j]
+    w = b * s
+    t <- add(t, w) over j
+  O[i] = t",
+            ),
+            (
+                "for i in 0..3:
+  for j in 0..4:
+    for k in 0..8:
+      f32 a = load X[i, k]
+      s <- add(s, a) over k
+    f32 b = load Y[j]
+    w = b * s
+    O[i, j] = w",
+                "for i in 0..3:
+  for k in 0..8:
+    f32 a = load X[i, k]
+    s <- add(s, a) over k
+  for j in 0..4:
+    f32 b = load Y[j]
+    w = b * s
+    O[i, j] = w",
+            ),
+            (
+                "for i in 0..4:
+  for j in i..4:
+    for k in 0..8:
+      f32 a = load X[i, k]
+      m <- maximum(m, a) over k
+    f32 b = load Y[i, j]
+    w = b * m
+    O[i, j] = w",
+                "for i in 0..4:
+  for k in 0..8:
+    f32 a = load X[i, k]
+    m <- maximum(m, a) over k
+  for j in i..4:
+    f32 b = load Y[i, j]
+    w = b * m
+    O[i, j] = w",
+            ),
+            (
+                "for i in 0..4:
+  for k in 0..16:
+    f32 a = load X[i, k]
+    s <- add(s, a) over k
+  O[i] = s
+  for k in 0..16:
+    f32 b = load Y[i, k]
+    t <- add(t, b) over k
+  P[i] = t",
+                "for i in 0..4:
+  for k in 0..16:
+    f32 a = load X[i, k]
+    s <- add(s, a) over k
+    f32 b = load Y[i, k]
+    t <- add(t, b) over k
+  O[i] = s
+  P[i] = t",
+            ),
+            (
+                "for i in 0..3:
+  for k in 0..8:
+    f32 a = load X[i, k]
+    s <- add(s, a) over k
+  for j in 0..4:
+    for k in 0..8:
+      f32 b = load Y[i, k]
+      t <- add(t, b) over k
+    f32 c = load Z[j]
+    w = c * s
+    w2 = w * t
+    O[i, j] = w2",
+                "for i in 0..3:
+  for k in 0..8:
+    f32 a = load X[i, k]
+    s <- add(s, a) over k
+    f32 b = load Y[i, k]
+    t <- add(t, b) over k
+  for j in 0..4:
+    f32 c = load Z[j]
+    w = c * s
+    w2 = w * t
+    O[i, j] = w2",
+            ),
+            (
+                "for i in 0..4:
+  for k in i..8:
+    f32 a = load X[i, k]
+    s <- add(s, a) over k
+  r = rsqrt(s)
+  for k in i..8:
+    f32 a = load X[i, k]
+    f32 b = load Y[i, k]
+    q = a * b
+    t <- add(t, q) over k
+    z = a * r
+    u <- add(u, z) over k
+  v = t * u
+  O[i] = v",
+                "for i in 0..4:
+  for k in i..8:
+    f32 a = load X[i, k]
+    s <- add(s, a) over k
+    f32 b = load Y[i, k]
+    q = a * b
+    t <- add(t, q) over k
+  r = rsqrt(s)
+  for k in i..8:
+    f32 a = load X[i, k]
+    z = a * r
+    u <- add(u, z) over k
+  v = t * u
+  O[i] = v",
+            ),
+            (
+                "for i in 0..4:
+  for k in 0..8:
+    f32 a = load X[i, k]
+    s <- add(s, a) over k
+    O[i, k] = s
+  for k in 0..8:
+    f32 b = load Y[i, k]
+    t <- add(t, b) over k
+  P[i] = t",
+                "for i in 0..4:
+  for k in 0..8:
+    f32 a = load X[i, k]
+    s <- add(s, a) over k
+    O[i, k] = s
+    f32 b = load Y[i, k]
+    t <- add(t, b) over k
+  P[i] = t",
+            ),
+            (
+                "for i in 0..4:
+  for k in 0..8:
+    f32 a = load X[i, k]
+    s <- add(s, a) over k
+  r = rsqrt(s)
+  for k in 0..8:
+    f32 a = load X[i, k]
+    z = a * r
+    O[i, k] = z
+  for k in 0..8:
+    f32 b = load Y[i, k]
+    t <- add(t, b) over k
+  P[i] = t",
+                "for i in 0..4:
+  for k in 0..8:
+    f32 a = load X[i, k]
+    s <- add(s, a) over k
+    f32 b = load Y[i, k]
+    t <- add(t, b) over k
+  r = rsqrt(s)
+  for k in 0..8:
+    f32 a = load X[i, k]
+    z = a * r
+    O[i, k] = z
+  P[i] = t",
+            ),
+        ];
+        let normal = |given: &str| text(&crate::normalize::normalize_body(&body(given)).unwrap());
+        for (one, other) in pairs {
+            assert_eq!(normal(one), normal(other), "{one}");
+        }
+    }
 }
