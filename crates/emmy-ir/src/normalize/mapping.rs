@@ -28,13 +28,13 @@ type Found<'a> = dyn FnMut(&HashMap<Name, Expression>, &Bound) -> Result<bool> +
 /// Calls `found` with each value of the parameters `unknowns` of `mine` at which every access of `mine` is one of
 /// `theirs`, and the buffers they go with, until it says to stop. `mine` reads its parameters by name, and `theirs` the
 /// coordinates `ctx` holds the ranges of, which a value is over. The loops of the two go with one another in order, of
-/// one extent each. A buffer goes with another only where they `rename`.
+/// one extent each. A buffer goes with another only where `renames` takes both.
 pub(super) fn mappings(
     mine: &Body,
     unknowns: &[Name],
     theirs: &Body,
     ctx: &SimplifyCtx,
-    rename: bool,
+    renames: &dyn Fn(Name) -> bool,
     found: &mut Found<'_>,
 ) -> Result<bool> {
     let (own, other) = (loops(mine), loops(theirs));
@@ -55,7 +55,7 @@ pub(super) fn mappings(
         read
     };
     let (own, others) = (read(&mine, &theirs), read(&theirs, &mine));
-    if own.len() != others.len() || !rename && !own.is_empty() {
+    if own.len() != others.len() || !own.iter().chain(&others).all(|name| renames(*name)) {
         return Ok(false);
     }
     let mut bound: Bound = (mine.iter()).map(|touch| (touch.of, touch.of)).collect();
