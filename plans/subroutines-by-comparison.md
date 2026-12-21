@@ -73,9 +73,11 @@ Until the user decides one of these, a session builds what the decided forms say
    (`part_of_another_group`, `window_over_another_history`, `two_taps_with_one_test`).
 3. **What a parameter is.** A place of an index, as the mapping gives it, or a digit of a coordinate, as the rule's
    parameters are built today. The answer decides how much of the code that builds parameters goes.
-4. **Folded copies.** Where the simplifier folds a copy at a constant, its operations change and no mapping exists: the
-   test of a window at one token becomes an equality and the branches swap. They are marked cases for now. Whether a
-   later iteration brings them back, by guessing the place, substituting and simplifying, is not decided.
+4. **Folded copies: planned, row 7.** Where the simplifier folds a copy at a constant, its operations change and no
+   mapping exists: the test of a window at one token becomes an equality and the branches swap. The user, 2026-12-21:
+   "So in general we can run normalization once parameter values are assigned, and normalizer should equalize both even
+   if they're spelled differently and prove equality?", and "So should we add it as a next phase in the plan?"; the
+   orchestrator answered yes to both. Row 7 says how.
 5. **One mode or two.** The roll's step proof and the merge of copies number a body with its coordinate integers apart.
    The prototype added a further mode beside it. Whether the new one can do the work of the old is not known.
 6. **How far the dissolve goes.** The matching is about a quarter of the rule's code. The rest says which values are
@@ -201,6 +203,23 @@ both sets, by the rules of "How an iteration goes".
 | 4 | One mode for the roll's step proof, the merge of copies and the rule | not started | after 1; open point 5 |
 | 5 | A recurrence's state read inside its step | not started | not assigned |
 | 6 | The stored files: restamp, record, refit | PR 14 of `subroutine-form.md` | the last PR of the stack |
+| 7 | A folded copy is a call: the pair to try and its values found from the body | not started | next after 1, unless the count of stored kernels shows another cause touches more (see below) |
+
+**Row 7, folded copies.** A folded copy already passes the proof: the general value at the copy's place, normalized, is
+the copy. What is missing is the pair to try and the values, since the numbers differ and the places do not line up.
+The iteration finds them from the body: where two values load one buffer, and at one place of that buffer's index the
+general value has a bare parameter and the other a constant, the constant is a candidate for that parameter. Every
+parameter of the general value needs a candidate, or the same coordinate expression on both sides. Then the proof as
+today, and the box check.
+
+- It does not try every value of a parameter's range. That was suggested to the user and withdrawn: a limit on the
+  range would let a size decide the form, which AGENTS.md rules out.
+- It leaves a copy that spells no constant at such a place, like row 0 of a flat index. That stays marked, with the
+  row of a parameter read only inside a sum of digits.
+- It reports the marks it removes from the four folded forms cases; its cost, as the pairs it proves on the stored
+  programs and the time to lower them against the iteration before; and whether the six Gated DeltaNet chunk kernels of
+  the RTX 5090 golden (programs 101, 102, 154, 155, 426, 427) become calls. In those, the query path's convolution is
+  written once per token at a fixed token beside the keys' and values' convolution over the tokens.
 
 Iteration 1 is row 1. What went, checked with grep: in `normalize/outline.rs` the match `placed_at` with `solved`,
 `taken_apart`, `quotient`, `joined`, `bounds`, `Site::tests` and `Site::readings`; in `normalize/repeated.rs` the
