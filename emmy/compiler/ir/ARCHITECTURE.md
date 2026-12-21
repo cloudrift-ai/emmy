@@ -1297,7 +1297,7 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   call names that step as a number. A forward substitution reads its coefficients from the row it is about to define,
   so they are no part of its state and the step is affine in what is. Which copy of the value a kernel reads is where
   its bytes come from, and that is a lowering's to say: a kernel that keeps its state in shared memory serves such a
-  read from the state it holds (`lowering/materialize/035_shared_carry`).
+  read from the state it holds (`lowering/materialize/010_materialize`).
 - `merge_sibling_nests` — the nests of a kernel share the loops that are one coordinate. A nest is what one store
   computes, read alone: the free loops around the store, in storage order, and every statement it needs. The nests are
   taken in the order of what they compute. So the loops of a kernel follow from what its stores compute, never from how

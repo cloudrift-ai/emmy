@@ -1,9 +1,8 @@
 # Kernel lowering — `TileOp` → `KernelOp`
 
 This stage turns a scheduled `TileOp` into a `KernelOp` (a thread-bound CUDA-IR body), then runs a short chain of
-Kernel-IR peepholes over it. It is two passes. `lowering/materialize` holds the rules that can splice: `010_materialize`,
-`030_stamp_types` and `035_shared_carry` (a kernel whose ports nothing reads leaves either through a fragment that drops
-them). A splice restarts its pass's scan, and every rule after it would visit each kernel again, a rewrite that
+Kernel-IR peepholes over it. It is two passes. `lowering/materialize` holds the rules that can splice: `010_materialize`
+(a kernel whose ports nothing reads leaves it through a fragment that drops them) and `030_stamp_types`. A splice restarts its pass's scan, and every rule after it would visit each kernel again, a rewrite that
 skipped a kernel early then rewriting the body a later rule left. `lowering/kernel` holds the rewrites, and no rule
 splices there, so its scan runs once: each rule visits each kernel once, in order. The CUDA lowering (`lowering/cuda`) compiles the `KernelOp` to PTX afterwards, after one
 rule of its own: `007_decode_grid` turns the `Tile` into a `Grid` whose axes hold their decode as
@@ -845,13 +844,17 @@ the two apply paths stay distinct on a coop-K contraction.
 
 ## Shared carried state
 
-`035_shared_carry` realizes the shared storage a row's `STAGE=d1/smem` asks for. A recurrence is always a loop of
-the term whose state is a buffer of the kernel's own, so the kernel already runs its steps inside one launch: under
-`d1/smem` the pass moves each of its own buffers into a 16-byte aligned shared buffer of the block, the positions the
-block coordinates fill dropped from every index (`_held`), and its global port goes. The schedule offers the value
-only where one block owns every cell of each such buffer with its readers and shared memory has room for them
-(`_row.schedule_terms`), so the pass decides nothing. The barriers that already stand between a store of an own
-buffer and its loads stand as they are, and a state the lowering keeps in two slots is held in two. The scheduled
+`010_materialize` realizes the shared storage a row's `STAGE=d1/smem` asks for. A recurrence is always a loop of
+the term whose state is a buffer of the kernel's own, so the kernel already runs its steps inside one launch: a buffer
+whose key says `d1/smem` moves into a 16-byte aligned shared buffer of the block, the positions the
+block coordinates fill dropped from every index (`_held`), and its global port goes. The other buffers stay in global
+memory. Each row of a shared buffer is one column longer than the state's: threads that load rows apart then meet on
+no bank, where a power-of-two row would put them all on one. The schedule offers the value
+only where one block owns every cell of the buffer with its readers and shared memory has room for it
+(`_row.schedule_terms`), so the lowering chooses nothing. It declines a row the kernel has no room for once its staged
+operands stand beside the buffers. The node then stays a `TileOp`, so no kernel is built that keeps a buffer elsewhere
+than its row says. The barriers that already stand between a store of an own
+buffer and its loads stand as they are, and a state is held in the slots the lowering keeps it in. The scheduled
 reduction and its combine order remain unchanged. This changes kernel lowering, not Loop or Tile canonicalization, so
 the kernel keeps its identity. Requested snapshots and externally read ports remain global outputs. Evidence picks
 between shared and global storage, and between one launch and a launch a step; ownership, supported geometry and the
@@ -1016,8 +1019,9 @@ buffer an input of the launch is read through the non-coherent path (`ld.global.
 shares memory with its inputs.
 
 `090_guard_reductions` propagates coordinate demand backward through pure scalar expressions and selects. A scalar
-reduction whose result is read only under an enclosing-coordinate predicate becomes a zero-trip loop elsewhere.
-Its identity seed stays outside the loop. Stores, synchronization, warp operations and predicates depending on values
+reduction whose result is read only under an enclosing-coordinate predicate becomes a zero-trip loop elsewhere. So
+does one whose every term is its identity there: each term of a product over a padded operand is a select against
+zero, and outside what was padded the whole sum is zero. Its identity seed stays outside the loop. Stores, synchronization, warp operations and predicates depending on values
 computed later cannot be guarded this way.
 
 This pass also supplies the coordinate-demand transform for transposed cooperative reductions. They guard their

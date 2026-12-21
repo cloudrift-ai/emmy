@@ -1168,7 +1168,7 @@ has no hole there. The default pick of program 7 now finishes, 36 kernels in 30 
   row is open. PR 13b, with the respell counts by file for PR 14.
 - Operands staged inside a round (item 3), `keep` for a value read in groups (item 4), a cooperative reduce inside the
   loop of steps (item 6). PR 13b.
-- The trial record (item 5, #1539). Not run. The default pick that crashed on main ("double free or corruption" in a
+- The trial record (item 5, #1539). Run with the solve PR, below. The default pick that crashed on main ("double free or corruption" in a
   forked worker of the arm expansion, 32 workers, after 12 min 51 s) finished here with 32 workers; it finished on main's
   c74644cad too, 36 kernels each. The crash came once, beside another 16-worker suite on the card; it is not
   reproduced and its source is not known. PR 13b starts with the repro and the record.
@@ -1261,27 +1261,138 @@ over digits, the state products tiled) and stage 2 (the solve's state updated in
   for a cp.async copy left in flight at the end of each round. Two rings in rounds back to back, by cp.async and the
   state's two-slot fill, were wrong without that wait and match eager with it, as a test on the card.
 
+**Done (the solve PR, #1642).**
+- **A state in one slot.** A recurrence kept two slots and copied its whole state each step. Where no load of the step
+  reads a cell the step changes, its own cell included, one slot holds it and nothing is copied. The rule is
+  stricter than "no cell another position writes": the block's threads may run a round more than once. No knob.
+- **A storage for each buffer of the kernel's own.** One `STAGE@s_<hex>` key per buffer, named by the content of what
+  it holds; none where the offer has one value. A row is declined in the schedule where the buffers it shares do not fit
+  together, and a row the lowered kernel has no room for is refused: before, on main too, it was compiled from global
+  memory under a `d1/smem` label. `block_positions` reads `3·a0 + a1` as the block's own cell.
+- **A sum whose every term is zero is skipped,** as one nothing reads was: K·Kᵀ outside the 16 tokens.
+- **No cooperative reduce inside the loop of steps.** The solve is 17 µs of 168, and 14 of those are the padded steps.
+
+Golden program 7's recurrence kernel on the RTX 5090, every arm matching eager:
+
+| | µs |
+| --- | --- |
+| main, stage 1's arm | 541.6 |
+| the state in one slot | 316.7 |
+| the zero sums skipped, no buffer shared | 270.9 |
+| the zero sums skipped, 16 of the 18 buffers shared (all are 113 KB, the block has 99) | 168.2 |
+| the same, `map.5` on a tile (`TILE@map.5/map.1/inner=f1x2`, offered since stage 1) | 156.3 |
+| the same, K·Kᵀ on a tile too (tried, not landed) | 143.3 |
+| the 156.3 µs arm, `map.9` on `f4x2` in place of `f26x2` | 128.0 |
+| the same, `map.15` on `f1x8` in place of `f1x14` | 108.0 |
+| the compiler's own pick, only the cuts pinned | 938.2 |
+| the compiler's own pick, the cuts and `WORK=t16x8` pinned | 281.3 |
+
+Measured again with #1652 and #1654 in: 155.2, 107.4, 930.0 and 279.7 for the 156.3, 108.0, 938.2 and 281.3 rows. Main
+on that day: 549.6 with stage 1's arm, 481.7 with the tiles of the 108.0 row, 1,424.1 for its own pick with the cuts pinned.
+
+**Main then moved the kernel (#1659), and every arm got slower, on main and here alike.** The step reads the decayed
+product K·Kᵀ·decay at row `s + 1` twice, in its sum and beside it. Both reads were calls of one subroutine,
+`s_eb5b555aa166`. Since #1659 the one in the sum calls a second, `s_da9fe29e0696`: the same value one row on. So the
+kernel computes the product twice. This is a fault on main, not a cost of the solve PR: plain main lists the same seams.
+The kernel is `k_781c3770be1b` now. Nine `PLACE` keys and two `STAGE@s_` keys of the values that read the state have new
+names, and one more value is kept. With the pins respelled and both copies kept, in µs, every arm matching eager:
+
+| arm | main before | main now | solve PR before | solve PR now |
+| --- | --- | --- | --- | --- |
+| the best tiles known | 481.7 | 583.5 | 107.4 | 162.7 |
+| the tiles of the 156.3 row | | | 155.2 | 210.5 |
+| stage 1's arm | 549.6 | 638.4 | | |
+| the compiler's own pick, the cuts pinned | 1,424.1 | 1,531.1 | 930.0 | 986.7 |
+| the same, `WORK=t16x8` pinned too | | | 279.7 | 482.4 |
+
+With the second copy not kept, the best tiles take 361. A 4 by 4 substitution shows the split with no padding; it is
+written as a forms case and handed to the owner of #1659. When the two are one again, the old names and times should
+come back.
+
+The own picks keep every buffer in global memory: no evidence covers the storage choice yet.
+
+Which buffers stay in global memory matters: 212 µs with the two products' outputs (`s_5f73f3712bf7`,
+`s_b248df0bb5ed`) out, 257 with the solve's state out, both before the zero sums were skipped.
+
+**The stretches, read again.** The profiler counts a thread's wait at a barrier at the first instruction after it. The
+tables above charge that wait to the wrong stretch: the one after the slow one. Charged to the slow one, in µs, scaled
+to the bench:
+
+| stretch | main | 168.2 µs arm |
+| --- | --- | --- |
+| decay sum | 12 | 4 |
+| K·Kᵀ·decay | 140 | 35 |
+| the solve | 108 | 17 |
+| `map.5` | 31 | 17 |
+| `map.7` | 2 | 1 |
+| `map.8` | 110 | 30 |
+| `map.9` | 73 | 33 |
+| norm, FP4, `map.15` | 65 | 32 |
+
+**The trial record (#1539), run on the RTX 5090** into a scratch copy of the NVFP4 golden: the dense programs of 16
+tokens, each root benched once from the compiler's own pick, then recorded with `--record-greedy --strict`.
+
+| program | roots | time | the kernels' sum, µs |
+| --- | --- | --- | --- |
+| 1, after the attention | 4, all recorded | 10 min | 90 |
+| 4, the attention's projections | 2, both recorded | 5 min | 1,247 |
+| 7, the recurrence layer | 3 recorded, the recurrence's own root refused | 43 min | 345 |
+| 6, the recurrence layer at one token (7's records need it) | 3 recorded, 1 refused | 20 min | 250 |
+
+- The recurrence's root runs as 15 kernels in 253 µs, 156 of them the recurrence kernel, and a strict compile then picks
+  exactly that set from the tune DB alone. It was seeded from this section's pins, not from the prior's own pick.
+- **A root with FP4 codes among its outputs cannot pass the strict record.** 237 of 6,144 scale codes differ from
+  eager's, by one code. Against the exact reference this kernel set is nearer than eager is (the state's largest error
+  4.3e-4 against 4.9e-4; 392 missed codes against 421). A plain bench judges by that reference and passes; `--strict`
+  holds a rounded code to one fixed tolerance. PR 14 needs the strict record to judge as the plain bench does.
+- **Restamp before recording.** On the stale file the pins name no seam of the stored body, the root stays one kernel and
+  hangs. After the restamp the same pins give the set above.
+- **Record narrow to wide, every seed first.** A strict record compiles the narrower programs and the other roots from
+  evidence, so a root whose siblings have no rows yet is refused. A second pass over the refused ones took them all but the
+  two above.
+
+**Three wrong results a review found.** Two are fixed in the solve PR: a state whose steps load no cell but the one they
+keep lost its barrier with that load, and a step that loads the state at another column read a reused slot (on main too).
+- The third was on main and is fixed there by #1652: `optimize_body` moved a branch that updates a sum out of the loop
+  that seeds the sum. A state in one slot reached it. The last list below says what #1652 left.
+- **Open on main:** under a sweep width, the threads share out the columns of a state whose step reads another column,
+  and read it before it is computed. No repository kernel is known to have the shape. Of 4,200 random recurrences run
+  on both trees, 166 are wrong under a sweep on both. 144 more that main gets wrong the solve PR gets right, 99 of them
+  on one thread, and it gets none wrong that main has right. No race is on a state in one slot.
+
 **Left, and where each goes.**
 - **A fold that lists several digit loops** (the 181 kernels of the other line's coordinate split). Stage 1 reads a
   product's output axis only. The K side needs the same two pieces at the lift (`scan_from_loop`): a reduce nest
   whose `Accum` lists several loops becomes one fold axis over the product of their extents, its body reading each
   digit off the coordinate. Exact whatever the operands read, since the digits in full range are a bijection with
   the coordinate. The grid tile's sides need nothing: it tiles one digit and leaves the other as a grid axis.
-- **Stage 2, the solve's state in place.** The forward substitution's step `p0` writes only row `p0 + 1`. It reads
-  its own cell and the cells of its own column in rows up to `p0`, which no position writes in that step. So it
-  qualifies for an update in one slot, with nothing copied. Then the solve's storage, with `block_positions` reading
-  `3·a0 + a1`.
-- **A piece computes cells no reader reads.** The solve's only reader takes its final state at rows and columns
-  below 16, and row i reads only rows below it. So steps 15 to 62 (rows 16 to 63) are dead. K·Kᵀ is zero outside
-  16×16, and only those dead steps read it there. The decay sum's steps past 16 add nothing. About 290 µs of the
-  scalar arm's 871: 206 of the solve, 78 of K·Kᵀ, 7 of the decay sum. FlashInfer's 63 µs is at 64 rows too.
-- `map.7`'s feed: at most 3 µs.
-- **A tile whose fragments a thread cannot hold.** `map.9`'s 26×2 tile holds 52 accumulators a thread, beside the
-  kernel's other values; the kernel takes 255 registers and spills (238k local-memory requests in the profile). The
-  offer could know before it offers the tile: it would read the fragment cells a thread holds at each site that is
-  live at once (the tile's units and registers, beside the other tiles of the same round) against the registers a
-  thread has under the kernel's `WORK` (65,536 a multiprocessor, over the block's threads, at most 255). Not fixed
-  here. Open, no PR yet.
+- **The 48 padded steps of the solve.** The model's code pads the 16 tokens to 64 rows, solves, and slices the first 16
+  rows of the solution (`slice_630`, dimension 2 from 0 to 16, right after the last step of the solve). That slice is
+  the one reader. In the fused kernel it is a load of the state's last slot at `[63, head, 15 - a11, a12]`, `a11` and
+  `a12` below 16. A compile can see the rest from three facts it already reads: the integer range of that load's row is
+  0 to 15; step `k` writes row `k + 1` alone; and it reads rows up to `k`. So the rows read are closed under the steps
+  that write them, steps 15 to 62 write rows no one reads, and the loop can end at 15. The first place that holds all
+  three is the fused Loop IR, where the state is a recurrence and its reader stands beside it. A shorter recurrence is
+  another computation with another identity, so it belongs to the normal form (work is only ever removed) or to a pass
+  ahead of the cut, never to the lowering. **It is worth 14 µs of 168 now**, not the 290 of the scalar arm: the row
+  copies are gone, and the zero cells of K·Kᵀ are no longer summed. Measured with those steps and columns cut by hand
+  in the lowered kernel; the output still matches eager.
+- **K·Kᵀ takes no tile, because its zero test stands inside the sum.** A product over a padded operand is written
+  `Σ select(in range, a·b, 0)`, which is no contraction, so 16 of the block's 128 threads sum it while the others wait.
+  The test reads no step of the sum, so `select(in range, Σ a·b, 0)` is the same value and a contraction. Tried in the
+  lift: the site is offered every tile, and a 2×4 one takes the kernel from 156 to 143 µs, matching eager. Not landed: a
+  cut piece's identity is read off its own form, so the kernel is renamed, and a whole root and its piece then hold one
+  computation in two forms. The form is the normal form's to choose; with it there, the guard on a sum of zeros is not
+  needed. Open: a decision. Few kernels are re-keyed: 4 of the RTX 5090 golden's 1,642 hold such a sum, and one of the
+  103 in the recipe golden of `Qwen3.8-27B-NVFP4`.
+- `map.7`'s feed (a narrower cp.async copy of `in27`): 1 µs. Dropped.
+- **The kernel's spill is `map.15`'s, and no rule on the tile's size finds it.** This list blamed `map.9`'s 26×2 tile of
+  52 accumulators. Moved one at a time, `map.9` spills about 250 bytes a thread under every tile, none included. With
+  `map.15` off `f1x14`, a tile of 14 accumulators, nothing spills, under `f26x2` either. The spill costs little: 128 to
+  122 µs with that site untiled. Nor may the offer refuse such a tile: register pressure is the evidence's to judge, and
+  the best known row of many kernels spills. Of 6,540 stored rows of the hardware goldens, compiled with today's code
+  and assembled with ptxas, 139 spill, on six cards. Refusing a scalar tile of 52 or more cells would drop 14 of the
+  rows, none of which spills, and find none of the 139. Closed: the two tiles above go to PR 14 as rows.
 - A TMA ring of more than one slot over a sweep: its last box copy arrives on a barrier the next round
   initializes again. TMA feeds a tile over a sweep in one slot until the ring guards or waits for its last prefetch.
 - `optimize_body` moved a branch that updates a sum out of the loop that seeds the sum, so the sum kept its first term
@@ -1342,6 +1453,8 @@ kernels, so a restamp, a record and a refit run before it lands would be run aga
    operand is now typed, so the site offers tensor-core cells and spells a key, and TMA is withheld there: a row that
    names TMA at such a site is no longer realized and is respelled or dropped. No stored kernel has a tile over the
    sweep.
+   From the solve PR (#1642): the storage key of a kept value is its content and no longer the graph node's name. No
+   golden or candidate row stores the old spelling; the one corpus case that did is respelled.
    From PR 13b: none. On every row of the hardware goldens and candidate files, each key's offered values are the same
    on main (`b88c7646d`) and on PR 13b's head: the same keys, the same values, the same count of each. No stored
    kernel has a product over a sweep that the new reading, the rings or the batch loop reach. No identity moves,
@@ -1359,6 +1472,13 @@ kernels, so a restamp, a record and a refit run before it lands would be run aga
    search picked before rings were offered (`map.9` f26x2, `map.8/map.1` f1x2, `map.15` f1x14, `map.7` f1x8:
    544 µs) and with the prior's own pick once rings are offered (`map.9` f26x14 among others: 2,114 µs), so the
    refit sees tiles over a sweep and rings at those sites.
+   From the solve PR: the same kernel with every buffer but `s_5f73f3712bf7` and `s_b248df0bb5ed` in shared memory and
+   `map.5` on `f1x2` (156 µs), with none shared (271 µs), and with the solve's state alone left out, or the refit sees no
+   storage choice per buffer. The best arm known has `map.9` on `f4x2` and `map.15` on `f1x8` beside those (108 µs, no
+   spill). Record it, the arm it came from (156 µs), and the compiler's own picks (938 µs with the cuts pinned, 281 with
+   `WORK=t16x8` too). Those times are from before #1659, which computes the decayed product twice (`s_da9fe29e0696`
+   beside `s_eb5b555aa166`): the same four arms take 163, 211, 987 and 482 µs since, with the pins respelled. Check first
+   whether that is fixed: a fix renames the keys again and gives the 108 µs kernel back.
 4. Fill the candidate files from what the runs measured.
 5. Refit both priors and run the whole reproduction gate. Remove `recurrence_unmeasured` for good. If the gate then
    fails on those kernels, the evidence or the features are short, and that is what gets fixed.

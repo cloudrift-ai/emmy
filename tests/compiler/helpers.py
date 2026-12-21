@@ -264,11 +264,11 @@ def binder_refusal(leaf, root) -> str | None:
     from emmy.compiler.ir.stmt import Body
     from emmy.compiler.ir.tile.ops import UnbindableProjection
     from emmy.compiler.pipeline.passes.lowering.kernel._factor import factorize
-    from emmy.compiler.pipeline.passes.tile._fromloop import in_two_slots, own_ports, ported
+    from emmy.compiler.pipeline.passes.tile._fromloop import in_fewest_slots, own_ports, ported
 
     unbound_names = import_module("emmy.compiler.pipeline.passes.lowering.materialize.010_materialize")._unbound_names
     (tile,) = leaf.expand()
-    scheduled = in_two_slots(ported(tile, own_ports(tile, root.id))).scheduled()
+    scheduled = in_fewest_slots(ported(tile, own_ports(tile, root.id)))[0].scheduled()
     try:
         body = Body((factorize(scheduled, root),))
     except UnbindableProjection as exc:

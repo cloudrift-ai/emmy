@@ -10,19 +10,23 @@ epilogue — so the bilinear reading is canonical by construction. There is no r
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
+from functools import partial, reduce
 from itertools import count
 from math import prod
 from typing import NamedTuple
 
 from emmy.compiler.dim import Dim
+from emmy.compiler.ir.address import digits_of
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.elementwise import ElementwiseImpl
 from emmy.compiler.ir.expression import (
     BinaryExpression,
     Expression,
+    IntegerPolyhedron,
     Literal,
+    SimplifyCtx,
     Var,
     apply,
 )
@@ -1080,16 +1084,17 @@ def _lift_loop_op(op: LoopOp, body, launched: bool) -> TileOp | None:
 
 
 def shared_state_bytes(shape: tuple[int, ...], dtype) -> int:
-    """Shared memory a buffer of ``shape`` takes, each row padded by one column."""
-    return prod(shape[:-1]) * (shape[-1] + 1) * dtype.nbytes
+    """Shared memory a buffer of ``shape`` takes, each row padded by one column and the whole to 16 bytes."""
+    return -(-prod(shape[:-1]) * (shape[-1] + 1) * dtype.nbytes // 16) * 16
 
 
-def block_positions(indices, block: Collection[str]) -> tuple[int, ...] | None:
-    """The positions of a buffer's index that the ``block`` coordinates fill, the same in each of ``indices`` (every
-    store and load of the buffer), or ``None`` where an access reaches a cell another block stores: it spells a
-    ``block`` coordinate anywhere else. Dropped, the rest of the index is the cells one block holds alone."""
+def block_positions(indices, block: Mapping[str, int]) -> tuple[int, ...] | None:
+    """The positions of a buffer's index that the ``block`` coordinates (each with its extent, 0 where that is
+    symbolic) fill, alone or as the digits of one coordinate, the same in each of ``indices`` (every store and load of
+    the buffer), or ``None`` where an access reaches a cell another block stores: it spells a ``block`` coordinate
+    anywhere else. Dropped, the rest of the index is the cells one block holds alone."""
     first = indices[0]
-    positions = tuple(at for at, entry in enumerate(first) if isinstance(entry, Var) and entry.name in block)
+    positions = tuple(at for at, entry in enumerate(first) if set(entry.free_vars()) <= set(block) and digits_of(entry, block))
     for index in indices:
         for at, entry in enumerate(index):
             if (entry != first[at]) if at in positions else bool(set(entry.free_vars()) & set(block)):
@@ -1097,14 +1102,14 @@ def block_positions(indices, block: Collection[str]) -> tuple[int, ...] | None:
     return positions
 
 
-def own_shared_shapes(tile: TileOp) -> dict[str, tuple[int, ...]] | None:
-    """For a kernel that runs its states itself, a cell of its free axes a block (a sweep width): each of its own
-    buffers (:attr:`TileOp.own_buffers`) by the static shape of the cells one block holds, the positions its free
-    axes fill dropped (:func:`block_positions`). ``None`` where a block reaches another's cells or a shape is
-    symbolic: shared memory cannot hold those buffers."""
-    if tile.place.serial or not tile.own_buffers:
-        return None
-    free = {axis.name for axis in tile.place.free}
+def own_shared_shapes(tile: TileOp) -> dict[str, tuple[int, ...]]:
+    """For a kernel that runs its states itself, a cell of its free axes a block (a sweep width): the buffers of its
+    own (:attr:`TileOp.own_buffers`) shared memory can hold, each by the static shape of the cells one block holds, the
+    positions its free axes fill dropped (:func:`block_positions`). One a block reaches another's cells of, or of a
+    symbolic shape, is none of them."""
+    if tile.place.serial:
+        return {}
+    free = {axis.name: axis.extent.as_static() if axis.extent.is_static else 0 for axis in tile.place.free}
     loads = list(loaded_buffers(tile.op))
     shapes = {}
     for name in tile.own_buffers:
@@ -1112,9 +1117,8 @@ def own_shared_shapes(tile: TileOp) -> dict[str, tuple[int, ...]] | None:
         indices += [load.index for load in loads if load.input == name]
         positions = block_positions(indices, free)
         held = [dim for at, dim in enumerate(tile.outputs[name].shape) if positions is not None and at not in positions]
-        if positions is None or not held or any(not dim.is_static for dim in held):
-            return None
-        shapes[name] = tuple(dim.as_static() for dim in held)
+        if held and all(dim.is_static for dim in held):
+            shapes[name] = tuple(dim.as_static() for dim in held)
     return shapes
 
 
@@ -1212,61 +1216,195 @@ def _renamed(tile: TileOp, buffers: dict[str, str], source: TileOp) -> TileOp:
 
 def _accessed(tile: TileOp, accessed: Callable[[Load | Write], Load | Write]) -> TileOp:
     """``tile`` with every load of the term and every store as ``accessed`` gives it."""
-    done: dict[int, Fold] = {}
 
     def named(stmt: Statement) -> Statement:
         return accessed(stmt) if isinstance(stmt, Load) else stmt
 
+    specs = tuple(replace(spec, write=accessed(spec.write)) for spec in tile.output_specs)
+    return replace(tile, op=_restated(tile.op, lambda body: body.map(named)), output_specs=specs)
+
+
+def _restated(op: Fold, restated: Callable[[Body], Body]) -> Fold:
+    """The term ``op`` with the body of each step as ``restated`` gives it: a step reads the coordinates its body
+    names, and what its operands give it."""
+    done: dict[int, Fold] = {}
+
     def over(node: Fold) -> Fold:
         if id(node) not in done:
             operands = tuple(over(edge) for edge in node.operands)
-            body = node.lift.body.map(named)
+            body = restated(node.lift.body)
             changed = body != node.lift.body or any(new is not old for new, old in zip(operands, node.operands, strict=True))
-            lift = node.lift if body == node.lift.body else Lambda.closing(node.lift.params, body, node.lift.results)
+            given = node.lift.params[: sum(len(edge.exposes) for edge in node.operands)]
+            lift = node.lift if body == node.lift.body else Lambda.closing(given, body, node.lift.results)
             done[id(node)] = node.replace(operands=operands, lift=lift) if changed else node
         return done[id(node)]
 
-    specs = tuple(replace(spec, write=accessed(spec.write)) for spec in tile.output_specs)
-    return replace(tile, op=over(tile.op), output_specs=specs)
+    return over(op)
 
 
-def in_two_slots(tile: TileOp) -> TileOp:
-    """``tile``, whose buffers have their node's names (:func:`own_ports`), with two slots for each state it runs
-    itself that needs no more: a step stores the slot after its own and loads either of the two, and every other load
-    is of the last slot, so a step stores over the slot two steps back, which nothing loads again. It stores one cell
-    many times, which no body of a kernel may: it is how the kernel's memory is laid out, taken where the term is
-    lowered to Kernel IR and where shared memory is sized for it."""
-    if tile.place.serial or not tile.own_buffers:
-        return tile
-    body = tile.stored_body
-    loops = [stmt for stmt in body.iter() if isinstance(stmt, Loop)]
+def in_fewest_slots(tile: TileOp) -> tuple[TileOp, frozenset[str]]:
+    """``tile``, whose buffers have their node's names (:func:`own_ports`), with each state it runs itself in the
+    fewest slots one launch needs, and the states it holds in one. It is how the kernel's memory is laid out, taken
+    where the term is lowered to Kernel IR and where shared memory is sized for it: a step stores over a cell an
+    earlier one stored, which no body of a kernel may.
 
-    def two(name: str) -> bool:
-        slots = tile.outputs[name].shape[0]
-        steps = [
-            (loop, Var(loop.axis.name))
-            for loop in loops
-            if any(write.output == name and write.index[0] == next_step(Var(loop.axis.name)) for write in Body(loop.body).writes)
-        ]
-        if len(steps) != 1:
-            return False
-        ((loop, step),) = steps
-        last = Literal(slots.as_static() - 1, "int") if slots.is_static else (slots - 1).expression
-        within = [load.index[0] for load in Body(loop.body).loads if load.input == name]
-        early = [load for load in body.loads if load.input == name and load.index[0] != last]
-        return len(early) == len(within) and all(at in (step, next_step(step)) for at in within)
-
-    found = {name for name in tile.own_buffers if two(name)}
+    A state whose step loads no slot but its own and the one it stores, and which is loaded after the steps at the last
+    slot alone, needs two: a step stores over the slot two steps back, which nothing loads again. It needs one where a
+    step changes no cell it loads (:func:`_changed_alone`): the step stores the cells it changes, and the others stand.
+    The accesses of such a state inside its steps still name the term's slots, which say that the rounds of the loop
+    run in order; :func:`in_one_slot` drops them from the body the schedule is written into."""
+    slots: dict[str, int] = {}
+    for name in tile.own_buffers:
+        if (loop := _steps(tile, name)) is not None:
+            alone = _changed_alone(tile, name, loop)
+            slots[name], tile = (2, tile) if alone is None else (1, alone)
 
     def slot(access: Load | Write) -> Load | Write:
-        if (access.input if isinstance(access, Load) else access.output) not in found:
+        count = slots.get(access.input if isinstance(access, Load) else access.output)
+        if count is None or (count == 1 and not isinstance(access.index[0], Literal)):
             return access
         at = access.index[0]
-        held = Literal(at.value % 2, "int") if isinstance(at, Literal) else BinaryExpression("%", at, Literal(2, "int"))
+        held = Literal(at.value % count, "int") if isinstance(at, Literal) else BinaryExpression("%", at, Literal(count, "int"))
         return access.replace(index=(held, *access.index[1:]))
 
-    shapes = {name: replace(tensor, shape=(Dim(2), *tensor.shape[1:])) for name, tensor in tile.outputs.items() if name in found}
-    return replace(_accessed(tile, slot), outputs={**tile.outputs, **shapes}) if found else tile
+    if not slots:
+        return tile, frozenset()
+    shapes = {name: replace(tile.outputs[name], shape=(Dim(count), *tile.outputs[name].shape[1:])) for name, count in slots.items()}
+    held = replace(_accessed(tile, slot), outputs={**tile.outputs, **shapes})
+    return held, frozenset(name for name, count in slots.items() if count == 1)
+
+
+def in_one_slot(body: Body, states: Collection[str]) -> Body | None:
+    """``body``, the Kernel IR of a term :func:`in_fewest_slots` gave, with every load and store of ``states`` of their
+    one slot. ``None`` where another statement reads or writes one of them: the address it holds names the slot."""
+
+    def held(stmt: Statement) -> Statement:
+        if isinstance(stmt, Load | Write) and (stmt.input if isinstance(stmt, Load) else stmt.output) in states:
+            return stmt.replace(index=(Literal(0, "int"), *stmt.index[1:]))
+        return stmt
+
+    touching = [stmt for stmt in body.iter() if not stmt.nested() and {*stmt.external_reads(), *stmt.external_writes()} & set(states)]
+    return body.map(held) if all(isinstance(stmt, Load | Write) for stmt in touching) else None
+
+
+def _steps(tile: TileOp, name: str) -> Loop | None:
+    """The loop of the steps of ``name``, a state ``tile`` runs itself, where a step loads no slot but its own and the
+    one it stores, at the position the loops around the steps are at, and every other load is of the last slot; ``None``
+    where that does not hold. The steps of another position have all run, or none has: a load there wants the slot of an
+    earlier step."""
+    if tile.place.serial:
+        return None
+    body, slots = tile.stored_body, tile.outputs[name].shape[0]
+    steps = [
+        (loop, write)
+        for loop in body.iter()
+        if isinstance(loop, Loop)
+        for write in Body(loop.body).writes
+        if write.output == name and write.index[0] == next_step(Var(loop.axis.name))
+    ]
+    if len(steps) != 1:
+        return None
+    ((loop, write),) = steps
+    step, inside = Var(loop.axis.name), {inner.axis.name for inner in Body((loop,)).iter_of_type(Loop)}
+    last = Literal(slots.as_static() - 1, "int") if slots.is_static else (slots - 1).expression
+    within = [load.index for load in Body(loop.body).loads if load.input == name]
+    early = [load for load in body.loads if load.input == name and load.index[0] != last]
+    around = [dim for dim, at in enumerate(write.index) if at.free_vars() - inside]
+    here = all(at[0] in (step, next_step(step)) and all(at[dim] == write.index[dim] for dim in around) for at in within)
+    return loop if here and len(early) == len(within) else None
+
+
+def _changed_alone(tile: TileOp, name: str, loop: Loop) -> TileOp | None:
+    """``tile`` with each step of its state ``name``, a round of ``loop``, storing the cells it changes alone, where it
+    changes no cell it loads; ``None`` where that is not proved.
+
+    A step stores a new value where one test of the cell holds, and elsewhere the cell as the step before left it. No
+    other load of the state in the step is of a cell the test names, whatever position the loops around the load and
+    around the store are at. So the state can stand in one slot under every schedule: what a round loads is the same
+    before and after each of its stores, whichever thread runs them and however many run the same one. A step that
+    loads a cell it changes keeps its second slot, even where it is the cell's own old value: a thread that runs a
+    round another ran already would load the cell changed. So does one that loads no cell of the state but the one it
+    keeps: that load is what says the rounds run in order (``Loop.reads_back``), and the one slot drops it. The forward
+    substitution of a triangular solve is held in one slot: a step changes one row and loads the rows above it."""
+    (spec,) = (spec for spec in tile.output_specs if spec.write.output == name and not isinstance(spec.write.index[0], Literal))
+    write, step = spec.write, loop.axis.name
+    round_ = [(stmt, around) for stmt, around in _placed(tile.stored_body) if loop in around and not stmt.nested()]
+    named = {defined: stmt for stmt, _ in round_ for defined in stmt.defines()}
+    select = named.get(write.values[0])
+    if spec.when is not None or not isinstance(select, Select) or len(select.branches) != 2:
+        return None
+    test, new, kept = select.branches[0].select, select.branches[0].value, named.get(select.branches[1].value)
+    if not isinstance(kept, Load) or kept.input != name or kept.index != (Var(step), *write.index[1:]):
+        return None
+    # The cell kept is loaded once, for the select, and the select is what the store alone reads.
+    if sum(defined in stmt.deps() for defined in (kept.name, select.name) for stmt, _ in round_) != 2:
+        return None
+
+    def within(loops: Iterable[Loop], at: Mapping[str, Expression]) -> list[Expression]:
+        """The tests that each of ``loops`` is in its range, its position the one ``at`` gives it."""
+        walks = [(at.get(each.axis.name, Var(each.axis.name)), *each.walk()[:2]) for each in loops]
+        ends = [BinaryExpression("<", position, end.substitute(at)) for position, _, end in walks]
+        return [BinaryExpression("<=", start.substitute(at), position) for position, start, _ in walks] + ends
+
+    def points(tests: list[Expression], axes: Iterable[str]) -> IntegerPolyhedron:
+        return IntegerPolyhedron.of(reduce(partial(BinaryExpression, "&&"), tests), {*axes, *tile.extents})[0]
+
+    if not any(isinstance(stmt, Load) and stmt.input == name and stmt is not kept for stmt, _ in round_):
+        return None
+
+    ((_, storing),) = [(stmt, around) for stmt, around in round_ if stmt == write]
+    axes = [each.axis.name for each in storing]
+    elsewhere = {axis: Var(f"{axis}__stored") for axis in axes if axis != step}
+    changed = [test.substitute(elsewhere), *within(storing, elsewhere)]
+    for load, around in round_:
+        if isinstance(load, Load) and load.input == name and load is not kept:
+            same = [
+                BinaryExpression("==", cell.substitute(elsewhere), at) for cell, at in zip(write.index[1:], load.index[1:], strict=True)
+            ]
+            names = (*axes, *(var.name for var in elsewhere.values()), *(each.axis.name for each in around))
+            tests = [*changed, *same, *within(around, {})]
+            if load.index[0] != Var(step) or not any(map(points(tests, names).refutes, tests)):
+                return None
+
+    alone = _restated(
+        tile.op,
+        lambda body: (
+            Body(Assign(select.name, Var(new)) if stmt == select else stmt for stmt in body if stmt != kept) if select in body else body
+        ),
+    )
+    # A cell the test pins to the step is one position of its loop, which the store is under only where its value is.
+    inner = {each.axis.name: each for each in storing[storing.index(loop) + 1 :]}
+    pinned: dict[str, Expression] = {}
+    for axis, past in points([test], (step, *inner)).pinned_to(step):
+        at = {axis: (Var(step) + Literal(past, "int")).simplify(SimplifyCtx.empty())}
+        if (
+            axis in inner
+            and axis not in _value_axes(alone, select.name)
+            and all(map(points(within(storing, {}), axes).implies, within((inner[axis],), at)))
+        ):
+            pinned.update(at)
+    spec_alone = replace(
+        spec,
+        write=write.replace(index=tuple(cell.substitute(pinned) for cell in write.index)),
+        sweep=tuple(axis for axis in spec.sweep if axis.name not in pinned),
+        when=test.substitute(pinned).simplify(SimplifyCtx.empty()),
+    )
+    return replace(tile, op=alone, output_specs=tuple(spec_alone if each is spec else each for each in tile.output_specs))
+
+
+def _placed(body: Body, around: tuple[Loop, ...] = ()) -> Iterator[tuple[Statement, tuple[Loop, ...]]]:
+    """Every statement of ``body``, at any depth, and the loops around it, outermost first."""
+    for stmt in body:
+        yield stmt, around
+        for nested in stmt.nested():
+            yield from _placed(nested, (*around, stmt) if isinstance(stmt, Loop) else around)
+
+
+def _value_axes(op: Fold, name: str) -> frozenset[str]:
+    """The coordinates the term of ``op`` that defines ``name`` is evaluated over."""
+    if any(name in stmt.defines() for stmt in op.lift.body):
+        return op.free_axes
+    return frozenset().union(*(_value_axes(edge, name) for edge in op.operands))
 
 
 __all__ = [
@@ -1276,7 +1414,8 @@ __all__ = [
     "buffer_seed",
     "carries",
     "fold_from_loop",
-    "in_two_slots",
+    "in_fewest_slots",
+    "in_one_slot",
     "lift_body",
     "lift_loop_op",
     "node_ports",

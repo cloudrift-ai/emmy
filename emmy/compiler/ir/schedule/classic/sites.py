@@ -7,9 +7,11 @@ supports it touches, never a site's product."""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Mapping
+import random
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
-from functools import cached_property
+from functools import cached_property, partial
+from itertools import combinations, islice
 from typing import TYPE_CHECKING
 
 from frozendict import frozendict
@@ -167,7 +169,8 @@ class _LocalSupport:
 
 #: Every non-direct storage a carried state has a spelling for.
 _RESIDENT = Stage(transport="reg")
-_STATE_STAGES = (Stage(transport="serial"), Stage(transport="smem"), _RESIDENT)
+_SHARED = Stage(transport="smem")
+_STATE_STAGES = (Stage(transport="serial"), _SHARED, _RESIDENT)
 
 
 def _producers(tile_op) -> frozenset[NodeId]:
@@ -779,17 +782,90 @@ class ClassicKernelSite(Site[ClassicSchedule]):
 
     @cached_property
     def kernels(self) -> tuple[KernelSchedule, ...]:
-        states = self._states()
+        """The kernel choices, those that keep buffers in shared memory with one choice of buffers each: every
+        inventory, raster and storage the kernel may take (:meth:`offered` has every choice of buffers)."""
+        return tuple(self._each(lambda: islice(self._held(), 1)))
+
+    def offered(self) -> Iterator[KernelSchedule]:
+        """Every kernel choice, a choice of the buffers shared memory holds at a time: a pool is walked, never built."""
+        return self._each(self._held)
+
+    def drawn(self, rng: random.Random) -> Iterator[KernelSchedule]:
+        """The kernel choices, those that keep buffers in shared memory with one draw of the buffers each: of the ones
+        that may be there, each as likely as not, while they fit."""
+        return self._each(partial(self._drawn, rng))
+
+    def offers(self, kernel: KernelSchedule) -> bool:
+        """Whether :meth:`offered` has ``kernel``."""
+        if not kernel.held:
+            return kernel in self._unshared
+        named, free = self._shareable
         return (
-            *(
-                KernelSchedule(work, raster, state)
-                for work in self._works()
-                for raster in self._rasters()
-                for state in states
-                if state.transport in ("direct", "serial") or (state.transport == "smem" and holds_state(work, raster))
-            ),
-            *(self._in_registers() if _RESIDENT in states else ()),
+            replace(kernel, state=Stage.direct(), held=frozenset()) in self._sharing
+            and named <= kernel.held <= named | set(free)
+            and self._fits(kernel.held)
         )
+
+    @cached_property
+    def bound(self) -> int:
+        """At most how many kernel choices there are."""
+        return len(self._unshared) + len(self._sharing) * (2 ** len(self._shareable[1]) if any(self._shareable) else 0)
+
+    def _each(self, held: Callable[[], Iterable[frozenset[str]]]) -> Iterator[KernelSchedule]:
+        states = self._states()
+        for work in self._works():
+            for raster in self._rasters():
+                for state in states:
+                    if state == _SHARED:
+                        yield from (KernelSchedule(work, raster, state, held=each) for each in held() if holds_state(work, raster))
+                    elif state != _RESIDENT:
+                        yield KernelSchedule(work, raster, state)
+        if _RESIDENT in states:
+            yield from self._in_registers()
+
+    @cached_property
+    def _unshared(self) -> frozenset[KernelSchedule]:
+        return frozenset(kernel for kernel in self.kernels if not kernel.held)
+
+    @cached_property
+    def _sharing(self) -> frozenset[KernelSchedule]:
+        """The kernel choices that may keep buffers in shared memory, none of them there."""
+        return frozenset(replace(kernel, state=Stage.direct(), held=frozenset()) for kernel in self.kernels if kernel.held)
+
+    @cached_property
+    def _shareable(self) -> tuple[frozenset[str], tuple[str, ...]]:
+        """The buffers of the kernel's own the row keeps in shared memory, and the others that may be there: each one
+        a block's room holds alone (:attr:`ClassicProblem.state_bytes`). A bare pin takes every one of them."""
+        problem, spelled = self.problem, _SHARED.spell()
+        bytes_, bare = problem.state_bytes, problem.bare_pins.get("STAGE")
+        keyed = dict(zip(problem.tile.state_routes, classic_state_keys(problem.tile), strict=True))
+        if bare is not None and not any(key in problem.row for key in keyed.values()):
+            return frozenset(bytes_) if bare == spelled else frozenset(), ()
+        named = {route: problem.row.get(key) for route, key in keyed.items()}
+        taken = frozenset(route for route in bytes_ if named[route] == spelled)
+        return taken, tuple(route for route in bytes_ if route not in taken and named[route] != Stage.direct().spell())
+
+    def _fits(self, held: Iterable[str]) -> bool:
+        return sum(self.problem.state_bytes[route] for route in held) <= self.problem.target.max_dynamic_smem
+
+    def _held(self) -> Iterator[frozenset[str]]:
+        """Each choice of the buffers shared memory holds together, the most first."""
+        named, free = self._shareable
+        for count in range(len(free), -1, -1):
+            for more in combinations(free, count):
+                if (held := named | set(more)) and self._fits(held):
+                    yield held
+
+    def _drawn(self, rng: random.Random) -> Iterator[frozenset[str]]:
+        named, free = self._shareable
+        held = set(named)
+        for route in rng.sample(free, len(free)):
+            if self._fits((*held, route)) and (len(free) == 1 or rng.random() < 0.5):
+                held.add(route)
+        if not held and free:
+            held.add(rng.choice(free))
+        if held and self._fits(held):
+            yield frozenset(held)
 
     def _in_registers(self) -> tuple[KernelSchedule, ...]:
         """The kernel choices that keep the state in registers: warps to a CTA and a fragment geometry the state's
@@ -808,22 +884,29 @@ class ClassicKernelSite(Site[ClassicSchedule]):
         )
 
     def _states(self) -> tuple[Stage, ...]:
-        """Where the states may be kept, one storage for all of them (:attr:`ClassicProblem.state_stages`)."""
+        """The storages the row leaves the kernel, of :attr:`ClassicProblem.state_stages`: shared memory where some
+        buffer may be there, global memory where the row keeps none there."""
         keys = classic_state_keys(self.problem.tile)
         catalog = self.problem.state_stages
         if not keys:
             return catalog
         spelled = {stage.spell(): stage for stage in catalog}
-        named = self.problem.row.get(keys[0])
-        if named is None and (bare := self.problem.bare_pins.get("STAGE")) is not None:
-            # A bare pin names one site of the kernel: the state offers its value beside direct, and
+        if (bare := self.problem.bare_pins.get("STAGE")) is not None and not any(key in self.problem.row for key in keys):
+            # A bare pin names one site of the kernel: the states offer its value beside direct, and
             # ``unrealized_bare_pin`` asks the completed schedule which site carried it.
             return tuple(dict.fromkeys(stage for stage in (Stage.direct(), spelled.get(bare, Stage.direct())) if stage in catalog))
-        if named in spelled:
-            return (spelled[named],)
         # A value no state takes (an operand transport published to every kernel) names another site.
-        addressed = named in {stage.spell() for stage in _STATE_STAGES}
-        return () if addressed and self.problem.strict(keys[0]) else catalog
+        ours = {stage.spell() for stage in _STATE_STAGES}
+        for route, key in zip(self.problem.tile.state_routes, keys, strict=True):
+            named = self.problem.row.get(key)
+            offered = named in spelled and (named != _SHARED.spell() or route in self.problem.state_bytes)
+            if named in ours and not offered and self.problem.strict(key):
+                return ()
+        if _SHARED in catalog:
+            taken, free = self._shareable
+            return tuple(stage for stage in catalog if (not taken if stage != _SHARED else taken or free))
+        named = self.problem.row.get(keys[0])
+        return (spelled[named],) if named in spelled else catalog
 
     def _inventories(self) -> Iterator[Work]:
         for site in self.problem.node_sites:
@@ -898,10 +981,6 @@ class ClassicKernelSite(Site[ClassicSchedule]):
         # it, the reading the restriction gave the ``gn`` values.
         return tuple(Raster.parse(value) for value in values if not value.startswith("gn"))
 
-    @cached_property
-    def kernel_set(self) -> frozenset[KernelSchedule]:
-        return frozenset(self.kernels)
-
 
 @dataclass(frozen=True, eq=False)
 class ClassicProblem(ScheduleProblem[ClassicSchedule]):
@@ -933,11 +1012,13 @@ class ClassicProblem(ScheduleProblem[ClassicSchedule]):
     #: fragments cannot evaluate declines the row where it is lowered. Empty where :attr:`state_stages` holds no
     #: register storage.
     state_tiles: tuple[Tile, ...] = ()
-    #: The storage the kernel's states may take. Direct is global memory: one launch for a kernel that runs its
-    #: steps itself, a launch a step for the kernel launched once a step. Shared memory keeps each buffer of the
-    #: kernel's own at the cells a block holds, registers the state of a kernel launched once a step where
+    #: The storages the kernel's own buffers may take. Direct is global memory: one launch for a kernel that runs its
+    #: steps itself, a launch a step for the kernel launched once a step. Shared memory keeps buffers of
+    #: :attr:`state_bytes` at the cells a block holds, registers the state of a kernel launched once a step where
     #: :attr:`state_tiles` offers a geometry.
     state_stages: tuple[Stage, ...] = (Stage.direct(),)
+    #: The buffers of the kernel's own a block's shared memory has room for alone, by route, and the bytes each takes.
+    state_bytes: Mapping[str, int] = field(default_factory=frozendict)
     #: Row keys whose values must be accepted exactly. Strict replay adds only the keys it supplies,
     #: leaving unrelated inherited pins under their original published-row reading.
     _strict_row_keys: frozenset[str] = frozenset()
@@ -1107,7 +1188,7 @@ class ClassicProblem(ScheduleProblem[ClassicSchedule]):
             }
         return {
             **{classic_stage_key(tile, edge): schedule.edges[edge].stage.spell() for edge in tile.stage_edges},
-            **dict.fromkeys(classic_state_keys(tile), schedule.kernel.state.spell()),
+            **{key: schedule.kernel.storage(route).spell() for route, key in zip(tile.state_routes, classic_state_keys(tile), strict=True)},
         }
 
     @cached_property
@@ -1117,7 +1198,7 @@ class ClassicProblem(ScheduleProblem[ClassicSchedule]):
 
     @cached_property
     def bound(self) -> int:
-        size = len(self.kernel_site.kernels)
+        size = self.kernel_site.bound
         for site in self.node_sites:
             incident = len(self.tile.incident_edges[site.id])
             size *= len(site.nodes) * (len(site.edges) ** incident)
@@ -1138,6 +1219,7 @@ def site_offers(problem: ClassicProblem) -> dict[str, tuple[str, ...]]:
         allow_f32_as_bf16=True,
         state_tiles=problem.state_tiles,
         state_stages=problem.state_stages,
+        state_bytes=problem.state_bytes,
     )
     tile, kernels = problem.tile, catalog.kernel_site.kernels
 
@@ -1153,5 +1235,8 @@ def site_offers(problem: ClassicProblem) -> dict[str, tuple[str, ...]]:
         if site.stage_key is not None:
             offers[site.stage_key] = offer(choice.stage for choice in site.edges)
     offers.update(dict.fromkeys(classic_state_tile_keys(tile), offer(kernel.state_tile for kernel in kernels)))
-    offers.update(dict.fromkeys(classic_state_keys(tile), offer(kernel.state for kernel in kernels)))
+    shared = {_SHARED} if any(kernel.held for kernel in kernels) else set()
+    unshared = {kernel.state for kernel in kernels if not kernel.held}
+    for route, key in zip(tile.state_routes, classic_state_keys(tile), strict=True):
+        offers[key] = offer(unshared | (shared if route in problem.state_bytes else set()))
     return offers

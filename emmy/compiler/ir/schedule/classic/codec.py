@@ -94,8 +94,8 @@ class ClassicScheduleCodec:
             row[classic_stage_key(self.tile_op, edges[0])] = stages.pop().spell()
         for key in classic_state_tile_keys(self.tile_op):
             row[key] = schedule.kernel.state_tile.spell()
-        for key in classic_state_keys(self.tile_op):
-            row[key] = schedule.kernel.state.spell()
+        for route, key in zip(self.tile_op.state_routes, classic_state_keys(self.tile_op), strict=True):
+            row[key] = schedule.kernel.storage(route).spell()
         return row
 
     def delta(self, before: ClassicScheduleContext, after: ClassicScheduleContext) -> dict[str, str]:
@@ -149,13 +149,15 @@ class ClassicScheduleCodec:
                 else Tile()
             )
             nodes[site] = ProjectionSchedule(tile) if reduce is None else ReductionSchedule(tile, reduce)
-        # The states take one storage, spelled under each state's key.
-        states = {Stage.parse(row[key]) for key in classic_state_keys(self.tile_op)} or {Stage.direct()}
+        # Each buffer of the kernel's own is in shared memory or in global memory; any other storage is all of theirs.
+        kept = dict(zip(self.tile_op.state_routes, (Stage.parse(row[key]) for key in classic_state_keys(self.tile_op)), strict=True))
+        held = frozenset(route for route, stage in kept.items() if stage.transport == "smem")
+        states = {stage for route, stage in kept.items() if route in held or not (held and stage.is_direct)} or {Stage.direct()}
         geometry = next((row[key] for key in classic_state_tile_keys(self.tile_op)), "")
         if len(states) != 1:
-            raise ValueError("a kernel keeps every state it holds in one storage")
+            raise ValueError("the storages a row names for the buffers of the kernel's own go together in no kernel")
         return Schedule(
-            KernelSchedule(work, Raster.parse(row["RASTER"]), states.pop(), Tile.parse(geometry, work) if geometry else Tile()),
+            KernelSchedule(work, Raster.parse(row["RASTER"]), states.pop(), Tile.parse(geometry, work) if geometry else Tile(), held),
             nodes,
             {
                 edge: EdgeSchedule(Stage.parse(row[classic_stage_key(self.tile_op, edge)]))
