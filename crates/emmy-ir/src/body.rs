@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use crate::expr::{Expression, Lit, Num};
 use crate::field::{Axes, AxisRef, Exprs, Names, Visitor};
 use crate::numbering::{Key, Number, expression_key, subroutine_number};
+use crate::order::updates_ahead;
 use crate::statement::{Roles, Statement, StatementType};
 use crate::{Error, Name, Result, infallible, locked};
 
@@ -712,6 +713,10 @@ impl Body {
                     }
                 };
                 needed.extend(free_names(&stmt));
+                // A block that goes on with a state needs every other update of it.
+                if !stmt.nested().is_empty() {
+                    needed.extend(updates_ahead(&stmt));
+                }
                 kept.push(stmt);
             }
             if !dropped[mark..].iter().any(|name| needed.contains(name)) {

@@ -1339,20 +1339,21 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
 
   The merge runs between two runs of the other steps, since a merged loop makes equal values one and a placed value can
   free a loop, until neither changes the body.
-- `merge_sibling_reduce_loops` — the reduce loops of one scope that walk alike (one extent, one range, one step) are one
-  loop wherever none waits on another. A scope is read one walk at a time, in an order of the walks that compares their
-  shapes first and their sizes last: two walks of one shape stand by their sizes. Each loop of the walk stands at its
-  place: how many loops of the walk the longest chain of dependences that ends in it holds, through any statement
-  (`ordering_constraints`: names, a buffer's version, accumulator and carried state, protocols). The loops at one place
-  are one loop, whatever they load, and count as one for the next walk. So the result does not depend on the order the
-  statements were written in, and a second reading changes nothing. A loop whose reductions stand at places of their own
-  is a loop for each first, so a reduction stands where what it reads lets it, whichever loop held it. Softmax's sum
-  reads its maximum and stands at the second place, so the two loops stay two, each with an axis of its own: an axis
-  name says nothing about a loop beside it. The two matmuls of `silu(x@Wg) * (x@Wu)` stand at one place, and so do the
-  statistics of two inputs. What a loop waits on moves above the merged loop. Two bodies that bind one name for two
-  values, as copies of one computation do, get names of their own first. A parent merge exposes the child reductions to
-  the same rule, so parents go before children. The merge removes the second traversal, normalization then the duplicate
-  loads, and the lowering passes stage both weight tensors alike.
+- `merge_sibling_reduce_loops` — the reduce loops of one scope that walk alike (one extent, one range, one step, and
+  both start their sums or both go on with them) are one loop wherever none waits on another. A scope is read one walk
+  at a time, in an order of the walks that compares their shapes first and their sizes last: two walks of one shape
+  stand by their sizes. Each loop of the walk stands at its place: how many loops of the walk the longest chain of
+  dependences that ends in it holds, through any statement (`ordering_constraints`: names, a buffer's version,
+  accumulator and carried state, protocols). The loops at one place are one loop, whatever they load, and count as one
+  for the next walk. So the result does not depend on the order the statements were written in, and a second reading
+  changes nothing. A loop whose reductions stand at places of their own is a loop for each first, so a reduction stands
+  where what it reads lets it, whichever loop held it. Softmax's sum reads its maximum and stands at the second place,
+  so the two loops stay two, each with an axis of its own: an axis name says nothing about a loop beside it. The two
+  matmuls of `silu(x@Wg) * (x@Wu)` stand at one place, and so do the statistics of two inputs. What a loop waits on
+  moves above the merged loop. Two bodies that bind one name for two values, as copies of one computation do, get names
+  of their own first. A parent merge exposes the child reductions to the same rule, so parents go before children. The
+  merge removes the second traversal, normalization then the duplicate loads, and the lowering passes stage both weight
+  tensors alike.
 - `place_values` — every pure value once, at the shallowest loop scope on its consumers' path that binds its
   coordinates and holds its operands. Values are told apart by number (the value numbering below): the same function
   of the same coordinate expressions is one value whatever it is called, so a second computation a scope can already
