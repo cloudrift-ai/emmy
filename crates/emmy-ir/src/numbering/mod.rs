@@ -14,6 +14,8 @@
 
 pub mod advance;
 pub mod block;
+#[cfg(test)]
+mod cases;
 pub mod congruence;
 pub mod digest;
 pub mod key;

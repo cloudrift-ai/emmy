@@ -1,0 +1,16 @@
+# Two states seeded alike that fold one value last, where an earlier step folds another row into one of them: two
+# values. The first folds two loads, the second one load twice, so the second reads one place where the first reads
+# two. From the numbering's own test that a fold on a held value numbers with that value.
+# body
+init f32 p = -1e+30
+init f32 q = -1e+30
+f32 a = load A[0]
+f32 b = load A[1]
+f32 p <- maximum(p, a)
+f32 q <- maximum(q, b)
+f32 p <- maximum(p, b)
+f32 q <- maximum(q, b)
+f32 O[0] = p
+f32 O[1] = q
+# apart
+p q

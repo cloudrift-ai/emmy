@@ -1,0 +1,22 @@
+# The product of one row of both buffers, at any row and at row 3: one value over the row, which both read at one
+# place. The arguments are taken by their places, and each value passes one thing at both rows, so they are one
+# parameter. From the forms case of the same name, which holds the decision that a value at one place is a call of the
+# value at any place.
+# body
+for i in 0..8:
+  for j in 0..8:
+    for k in 0..16:
+      a = load X[i, k]
+      b = load Y[i, k]
+      p = a * b
+      s <- add(s, p) over k
+      c = load X[3, k]
+      d = load Y[3, k]
+      q = c * d
+      t <- add(t, q) over k
+    v = s - t
+    out[i, j] = v
+# same
+s(i)
+t(3)
+constants: 0, 0

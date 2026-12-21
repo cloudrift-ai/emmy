@@ -1,0 +1,31 @@
+# A causal window at any token, and the window at token 0 as the rule reads it, written out: the simplifier, knowing
+# the range of the tap, turned the test into an equality and swapped the branches. The same computation, from the
+# forms case of the same name, which holds the decision that a value at one place is a call of the value at any place.
+# body
+for a0 in 0..8:
+  in0 = load X[0, a0]
+  for a1 in 0..4:
+    in3 = load H[a0, a1 < 3 ? a1 : 0]
+    in4 = load C[a0, a1]
+    v0 = select:
+      in0 when 3 == a1
+      in3 when true
+    v1 = in4 * v0
+    acc0 <- add(acc0, v1) over a1
+  v4 = exp(acc0)
+  for a2 in 0..9:
+    for a3 in 0..4:
+      in5 = load X[a2 + a3 < 3 ? 0 : a2 + a3 - 3, a0]
+      in6 = load H[a0, a2 + a3 < 3 ? a2 + a3 : 0]
+      in7 = load C[a0, a3]
+      v6 = select:
+        in6 when a2 + a3 < 3
+        in5 when true
+      v7 = in7 * v6
+      acc2 <- add(acc2, v7) over a3
+    v8 = exp(acc2)
+    v9 = v4 * v8
+    out[a0, a2] = v9
+# same xfail: a folded copy: its test is another comparison and its branches stand the other way round
+acc0(a0)
+acc2(a0)

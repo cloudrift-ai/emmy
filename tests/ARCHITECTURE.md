@@ -21,7 +21,7 @@ because `emmy/compiler/pipeline/search/` has them, so a test for `policy/greedy.
 deploy-pick order invariance, or a process-wide cache over two subsystems — sit at the level that owns all of
 them, not inside one arbitrary child.
 
-Nine directories break the `emmy/` mirror deliberately, because their organizing axis is the *kind* of test or their
+Ten directories break the `emmy/` mirror deliberately, because their organizing axis is the *kind* of test or their
 source lives outside the package:
 
 | Directory | Axis |
@@ -29,6 +29,7 @@ source lives outside the package:
 | `compiler/e2e/` | end-to-end coverage matrices — the whole pipeline per regime (matmul / reduce / attention / fused), not per pass |
 | `compiler/realization/` | checked-in reproducers of pinned schedules, replayed as data (see its `ARCHITECTURE.md`) |
 | `compiler/forms/` | the forms loop fusion must give: Loop IR spellings and their one form, replayed as data (see its `ARCHITECTURE.md`) |
+| `compiler/numbering/` | what the value numbering says of values of one body, replayed as data by a crate test (see its `ARCHITECTURE.md`) |
 | `compiler/cli/` | `emmy <command>` as a subprocess, via the `run_cli` fixture |
 | `compiler/fixtures/` | checked-in traces and model configs, not tests |
 | `perf/` | GPU perf comparison vs PyTorch, gated by the `perf` marker (see `tests/perf/ARCHITECTURE.md`) |
