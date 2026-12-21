@@ -106,17 +106,20 @@ both follow from decisions above.
 
 No kernel of the 134 turned on a fold's loop, a reader of a step, a tie broken by content, or a buffer both nests read.
 
-## Open: what the one path must still answer
+## Answered by the one-path prototype
 
-These have no decided solution. A session that reaches one reports the smallest kernel and what the path lacks.
+#1625 is a draft and none of this is on main yet. What the plan had as open, and the prototype's answer:
 
-- **A fold's own loop.** It is inside the producer, not one of its parameters, so the inlining does not see it. The
-  form is decided (case 7); how the one path pairs that loop is not.
-- **A load of an earlier round.** It cannot be replaced by a value. Only the 42 storing kernels of recurrences hold a
-  store and a load of one buffer in one body, and one writer makes them. Either the one path treats the loop of steps as
-  an ordinary shared loop that keeps its order, or that writer writes the shared loops itself.
-- **The check that sharing is legal.** Sharing a loop across data is legal where each round reads only what that round
-  or an earlier one stores. One check, written once.
+- **A fold's own loop.** A fold at the end of a nest's loops pairs with the next loop of its extent in a nest that
+  stands in those loops. A fold beside a store shares its loop, and the form case passes.
+- **A load of an earlier round.** A body that loads what it stores goes through the same join. No second path is kept
+  for the storing kernel of a recurrence.
+- **The check that sharing is legal.** One check: along the loops two nests share, outermost first, a load reads a cell
+  its store fills in the same round or an earlier one. Where a shared loop breaks that, those two loops are kept apart
+  and the map is built again.
+
+Still open there: the check does not read the loads inside a call of a recurrence, so a call that reads a step past the
+one it names is not refused; and the map that cuts a loop to meet a sibling's loop from extents alone is being built.
 
 Core fusion's inlining refuses three things today. None is decided:
 
