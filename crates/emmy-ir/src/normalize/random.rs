@@ -2743,7 +2743,6 @@ fn two_reads_of_a_running_sum_are_two_values() {
     }
 }
 
-
 /// Kernels with loops that start their sums beside loops that go on with one started further out, and with a sum
 /// updated in several places and read while it runs.
 const STARTED_AND_CONTINUED: &[&str] = &[
