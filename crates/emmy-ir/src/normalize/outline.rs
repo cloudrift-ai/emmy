@@ -29,7 +29,7 @@ use super::{
     with_bodies, without_accum,
 };
 use crate::axis::{Axis, Dim};
-use crate::body::{Body, Subroutine};
+use crate::body::{Body, MemoKey, Subroutine};
 use crate::elementwise::Operation;
 use crate::expr::{Expr, ExprClass, Expression, Interval, SimplifyCtx, affine_form};
 use crate::field::{Axes, Exprs, Rewriter};
@@ -178,8 +178,8 @@ impl Site {
 
     /// `other` as a call of this value at a place of its own: each parameter, or the one digit of each, is what the
     /// accesses of the two say it is where they are one ([`mappings`]), and that the two compute one thing there is
-    /// proved: the kernels that store the two over the other's parameters have one normal form. `None` where `other`
-    /// is no such call.
+    /// proved: the kernels that store the two over the other's parameters have one normal form, exactly. `None` where
+    /// `other` is no such call.
     pub(super) fn call(&self, other: &Site) -> Result<Option<Site>> {
         // A parameter that stands for a whole axis of symbolic extent is given no place.
         let mut unknowns: Vec<Unknown> = Vec::new();
@@ -199,11 +199,12 @@ impl Site {
         {
             return Ok(None);
         }
-        // The other over the coordinates of its subroutine.
+        // The other over the coordinates of its subroutine, and the normal form with its literals by their bits: a
+        // signed zero is no zero.
         let (extents, stands, places) = parameters_of(&[other]);
-        let form = |cone: &Body, result: Name| {
+        let form = |cone: &Body, result: Name| -> Result<MemoKey> {
             let target = subroutine(cone, result, &extents, kept_name)?;
-            operations(&nest(&target, RETURN))
+            Ok(MemoKey(operations(&nest(&target, RETURN))?))
         };
         let theirs = other.at(&stands);
         let (mut wanted, mut proved) = (None, None);
