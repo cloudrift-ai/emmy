@@ -11,7 +11,9 @@ use super::{refilled, with_bodies};
 use crate::body::{Body, free_names, unique};
 use crate::dtype::DType;
 use crate::elementwise::{AffineRole, Operation};
-use crate::expr::{Constraint, Expr, ExprClass, Expression, IntegerPolyhedron, LitType};
+use crate::expr::{
+    Constraint, Expr, ExprClass, Expression, IntegerPolyhedron, LitType, true_quotient,
+};
 use crate::field::Rewriter;
 use crate::numbering::{Chains, Key, Numbering, role_key, roles, spelled_key, value_numbers};
 use crate::order::ordering_constraints_within;
@@ -453,7 +455,7 @@ pub(crate) fn value_canonical(
     {
         return match class {
             ExprClass::Index => Expression::int((l as f64 / r as f64).floor() as i64),
-            ExprClass::Value => Expression::float(l as f64 / r as f64),
+            ExprClass::Value => Expression::float(true_quotient(l, r)),
         };
     }
     if affine_node(op, args, class) {
@@ -815,14 +817,26 @@ fn adds(form: &AffineTerms) -> bool {
     form.terms.len() + usize::from(form.offset != 0.0) > 1
 }
 
-/// The affine form's terms: collected through additions, subtractions, negations and literal factors or divisors.
+/// Every whole number below it, of either sign, a coefficient and an offset hold exactly.
+const PAST_F64: f64 = 9007199254740992.0;
+
+/// The affine form's terms: collected through additions, subtractions, negations and literal factors or divisors. A sum
+/// of whole numbers whose coefficients and constants may pass what a coefficient holds is one term, itself.
 pub fn affine_terms(e: &Expression, class: ExprClass) -> AffineTerms {
-    fn collect(e: &Expression, scale: f64, class: ExprClass, out: &mut AffineTerms) {
+    fn collect(
+        e: &Expression,
+        scale: f64,
+        class: ExprClass,
+        out: &mut AffineTerms,
+        reach: &mut f64,
+    ) {
         if let Expr::Literal(lit) = &**e
             && lit.dtype != LitType::Bool
             && (class == ExprClass::Value || lit.dtype == LitType::Int)
         {
-            out.offset += scale * lit.value.as_f64();
+            let value = scale * lit.value.as_f64();
+            out.offset += value;
+            *reach += value.abs();
             out.float |= lit.dtype == LitType::Float;
             return;
         }
@@ -831,17 +845,17 @@ pub fn affine_terms(e: &Expression, class: ExprClass) -> AffineTerms {
         {
             match (op.info().affine, args) {
                 (Some(AffineRole::Sum), [a, b]) => {
-                    collect(a, scale, class, out);
-                    collect(b, scale, class, out);
+                    collect(a, scale, class, out, reach);
+                    collect(b, scale, class, out, reach);
                     return;
                 }
                 (Some(AffineRole::Difference), [a, b]) => {
-                    collect(a, scale, class, out);
-                    collect(b, -scale, class, out);
+                    collect(a, scale, class, out, reach);
+                    collect(b, -scale, class, out, reach);
                     return;
                 }
                 (Some(AffineRole::Negation), [a]) => {
-                    collect(a, -scale, class, out);
+                    collect(a, -scale, class, out, reach);
                     return;
                 }
                 (Some(AffineRole::Scale), [a, b]) => {
@@ -865,14 +879,14 @@ pub fn affine_terms(e: &Expression, class: ExprClass) -> AffineTerms {
                             out.terms.push((scale * factor.signum(), whole));
                             return;
                         }
-                        collect(operand, scale * factor, class, out);
+                        collect(operand, scale * factor, class, out, reach);
                         return;
                     }
                 }
                 (Some(AffineRole::Quotient), [a, b]) => {
                     if let Expr::Literal(lit) = &**b {
                         out.float = true;
-                        collect(a, scale / lit.value.as_f64(), class, out);
+                        collect(a, scale / lit.value.as_f64(), class, out, reach);
                         return;
                     }
                 }
@@ -880,13 +894,21 @@ pub fn affine_terms(e: &Expression, class: ExprClass) -> AffineTerms {
             }
         }
         out.terms.push((scale, e.clone()));
+        *reach += scale.abs();
     }
     let mut out = AffineTerms {
         terms: Vec::new(),
         offset: 0.0,
         float: false,
     };
-    collect(e, 1.0, class, &mut out);
+    // What the magnitudes of the coefficients and the constants add up to: no partial sum of them is larger.
+    let mut reach = 0.0;
+    collect(e, 1.0, class, &mut out, &mut reach);
+    if !out.float && reach >= PAST_F64 {
+        out.terms = vec![(1.0, e.clone())];
+        out.offset = 0.0;
+        return out;
+    }
     out.terms = like_terms(out.terms);
     out
 }
@@ -938,7 +960,7 @@ fn spelled_sum(
     // the code's width. A sum that would spell no literal at all (`1.0 * x`, `x + 0.0`, `x - 8.0 + 8.0`) keeps one on
     // its first term, `1.0 * x`, for the same reason.
     let literal = |value: f64| {
-        if !float && value.fract() == 0.0 && value.abs() < 9007199254740992.0 {
+        if !float && value.fract() == 0.0 && value.abs() < PAST_F64 {
             Expression::int(value as i64)
         } else {
             Expression::float(value)

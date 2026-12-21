@@ -155,10 +155,10 @@ def test_trace_binary_ops():
     assert "divide" in fns
 
 
-@pytest.mark.parametrize(("mode", "operation"), [(None, "divide"), ("floor", "floor_divide")])
+@pytest.mark.parametrize(("mode", "operation"), [(None, "divide"), ("floor", "floor_divide"), ("trunc", "trunc_divide")])
 def test_a_division_traces_to_the_quotient_its_rounding_mode_names(mode, operation):
-    """``torch.div`` with no rounding mode is the true quotient and with ``"floor"`` the floor; no operation truncates,
-    so ``"trunc"`` is refused rather than computed as either."""
+    """``torch.div`` with no rounding mode is the true quotient, with ``"floor"`` its floor and with ``"trunc"`` the
+    quotient rounded toward zero."""
     import torch
 
     from emmy.compiler.ir.tensor.ir import ElementwiseOp
@@ -175,8 +175,6 @@ def test_a_division_traces_to_the_quotient_its_rounding_mode_names(mode, operati
     x, y = torch.tensor([7, -7]), torch.tensor([2, 2])
     g = trace_module(Div(mode), (x, y))
     assert {n.op.name for n in g.nodes.values() if isinstance(n.op, ElementwiseOp)} == {operation}
-    with pytest.raises(NotImplementedError, match="trunc"):
-        trace_module(Div("trunc"), (x, y))
 
 
 @pytest.mark.parametrize(

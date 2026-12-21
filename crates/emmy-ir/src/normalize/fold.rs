@@ -134,11 +134,12 @@ fn either(one: [bool; 2], other: [bool; 2]) -> [bool; 2] {
     [one[0] || other[0], one[1] || other[1]]
 }
 
-/// An operation on its neutral value is its other operand, and the larger of a value and itself is the value: `0.0 + x`,
-/// `1.0 * x`, `max(-inf, x)`, `max(x, x)`. The type must stay what it is. A float literal makes an operation over
-/// integers a float one, and a typed constant gives it its width, so an operation another type comes of stays as
-/// written. So does one over a value whose type nothing says (a load ahead of the join). A value that is a
-/// literal whatever it reads ([`Infinities::literal`]) is that literal, at the type it computes at.
+/// An operation on its neutral value is its other operand, the larger of a value and itself is the value, and a whole
+/// number rounded is itself: `0.0 + x`, `1.0 * x`, `max(-inf, x)`, `max(x, x)`, the floor of an integer. The type must
+/// stay what it is. A float literal makes an operation over integers a float one, and a typed constant gives it its
+/// width, so an operation another type comes of stays as written. So does one over a value whose type nothing says (a
+/// load ahead of the join). A value that is a literal whatever it reads ([`Infinities::literal`]) is that literal, at the
+/// type it computes at.
 pub fn fold_neutral_operands(body: &Body) -> Body {
     // The names bound to a constant: one with a type of its own is not spelled into its readers.
     let mut constants: HashMap<Name, f64> = HashMap::new();
@@ -196,9 +197,28 @@ pub fn fold_neutral_operands(body: &Body) -> Body {
 /// `body` with every value and every total saying its type, where its operands give it one, and every whole-number
 /// branch of a choice at the choice's type. The first step of the operations: a rule that gives a statement other operands then
 /// leaves its type what it was, and one that writes a statement says the type. A copy says a type only where it
-/// converts, so placement reads through any other.
+/// converts, so placement reads through any other. A value of integer literals alone says none: a literal is a number
+/// its reader gives a type, whatever 32 bits hold.
 pub(crate) fn state_types(body: &Body) -> Body {
     let types = value_types(body);
+    let mut bare: HashSet<Name> = HashSet::new();
+    body.walk(&mut |here| {
+        if let Statement::Assign(Assign {
+            name,
+            value,
+            dtype: None,
+        })
+        | Statement::Let(Let {
+            name,
+            value,
+            dtype: None,
+        }) = &**here.stmt()
+            && value.free_vars().iter().all(|read| bare.contains(read))
+            && types.get(name) == Some(&DType::I32)
+        {
+            bare.insert(*name);
+        }
+    });
     let mut taken = calls::names(body);
     spliced(body, &mut |stmt| match &**stmt {
         // A sum of f16 values said to be wider computes at f32, and an operation inside it at its own type. Its f16
@@ -233,7 +253,8 @@ pub(crate) fn state_types(body: &Body) -> Body {
             Some(Body::new(out))
         }
         Statement::Assign(a) => {
-            let own = a.dtype.or_else(|| types.get(&a.name).copied());
+            let known = || types.get(&a.name).filter(|_| !bare.contains(&a.name));
+            let own = a.dtype.or_else(|| known().copied());
             let copied = |name: Name| types.get(&name).copied() == own;
             let dtype = own.filter(|_| !a.value.as_var().is_some_and(|read| copied(*read)));
             (dtype != a.dtype).then(|| Body::new(vec![assign(&a.name, a.value.clone(), dtype)]))
@@ -280,14 +301,16 @@ pub(crate) fn drop_computed_types(body: &Body) -> Body {
     })
 }
 
-/// The operand an operation is: the other one where one is its neutral value, and either of two equal ones of an
-/// operation that picks one. `literal` gives the number an operand is.
+/// The operand an operation is: the other one where one is its neutral value, either of two equal ones of an operation
+/// that picks one, and the one of an operation that rounds it. `literal` gives the number an operand is, and
+/// [`one_type`] says whether the types let the operation be it.
 fn other_operand(
     e: &Expression,
     literal: &dyn Fn(&Expression) -> Option<f64>,
 ) -> Option<Expression> {
-    let (op, [one, other]) = e.operation()? else {
-        return None;
+    let (op, args) = e.operation()?;
+    let [one, other] = args else {
+        return args.first().filter(|_| op.info().rounds).cloned();
     };
     let neutral = |e: &Expression| literal(e).is_some_and(|value| op.info().neutral == Some(value));
     match () {
@@ -298,9 +321,12 @@ fn other_operand(
     }
 }
 
-/// Whether `value` computes at the type `e` does, where both are known.
+/// Whether `value`, an operand `e` is, computes at the type `e` does, where both are known, and holds whole numbers
+/// where `e` rounds it.
 fn one_type(value: &Expression, e: &Expression, types: &HashMap<Name, DType>) -> bool {
-    type_under(value, types).is_some_and(|dtype| type_under(e, types) == Some(dtype))
+    let rounds = e.operation().is_some_and(|(op, _)| op.info().rounds);
+    type_under(value, types)
+        .is_some_and(|dtype| type_under(e, types) == Some(dtype) && (dtype.is_whole() || !rounds))
 }
 
 /// `e`, an operation on literals and names, as the literal or the name it is whatever the names hold.
@@ -1014,6 +1040,62 @@ for i in 0..4:
         ] {
             let other = body(&format!("for k in 0..8:\n  {kept}\n{reader}"));
             assert_eq!(inline_literals(&other), other, "{kept}");
+        }
+    }
+
+    /// An operation over literals folds to what the operation gives at the type it computes at: integers wrap and keep
+    /// every digit, an integer a float operation reads is the `f32` it is there, and a value holds what its type holds.
+    #[test]
+    fn an_operation_over_literals_folds_at_the_type_it_computes_at() {
+        let normal = |given: &str| text(&normalize_body(&body(given)).unwrap());
+        for (given, value) in [
+            ("i64 v = 9007199254740993 - 1", "9007199254740992"),
+            ("i64 v = 1099511627779 * 16777217", "1099561959427"),
+            ("i64 v = 9223372036854775807 + 1", "-9223372036854775808"),
+            ("f32 v = 50331651 / 3", "16777218.0"),
+            ("f32 v = 7 / 2", "3.5"),
+            ("bool v = 16777217 == 16777216.0", "1"),
+            ("bool v = 16777217 > 16777216.0", "0"),
+            ("i32 a = 2147483652 + 1\nbool v = a < 100", "1"),
+            (
+                "i32 a = 2147483647\ni32 b = a + 1\ni64 v = b + 1",
+                "-2147483647",
+            ),
+        ] {
+            let seen = normal(&format!("{given}\nO[] = v"));
+            assert!(seen.contains(&format!("v0 = {value}\n")), "{given}: {seen}");
+        }
+        for (given, value) in [
+            // A constant is what its type holds of it.
+            (
+                "f32 x = load A[]\nu8 a = 255 + 1\nv = where(a, x, 2.0)",
+                "f32 v0 = 2.0",
+            ),
+            (
+                "i64 x = load A[]\nu8 a = 299 + 1\ni64 v = x + a",
+                "u8 v0 = 44",
+            ),
+            // A literal nobody gave a type is a number, whatever 32 bits hold.
+            (
+                "i64 x = load A[]\ni64 v = x + 3000000000 * 3",
+                "in0 + 9000000000",
+            ),
+            (
+                "i64 x = load A[]\na = 3000000000 + 1\nv = maximum(x, a)",
+                "maximum(3000000001, in0)",
+            ),
+            // A sum of whole numbers no coefficient holds is left as it is written.
+            (
+                "i64 x = load A[]\ni64 v = x + 9007199254740993 + 2",
+                "in0 + 9007199254740993 + 2",
+            ),
+            (
+                "i64 x = load A[]\ni64 v = x * 9007199254740993 * 3",
+                "in0 * 9007199254740993 * 3",
+            ),
+        ] {
+            let seen = normal(&format!("{given}\nO[] = v"));
+            assert!(seen.contains(value), "{given}: {seen}");
         }
     }
 }
