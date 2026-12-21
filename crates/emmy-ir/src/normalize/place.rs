@@ -151,11 +151,11 @@ impl Placer<'_> {
     /// Whether the block `stmt` has an effect, which runs where it stands and as often: it writes a buffer, reaches an
     /// ordered protocol (a barrier), or updates a state that starts ahead of it, which would leave the seed and the
     /// other updates behind.
-    fn stays(stmt: &Arc<Statement>) -> bool {
-        let members = Body::new(vec![stmt.clone()]).iter_stmts();
+    fn stays(stmt: &Statement) -> bool {
+        let mut members = stmt.nested().into_iter().flat_map(|body| body.iter_stmts());
         stmt.has_side_effects()
-            || members.iter().any(|member| is_protocol(member))
             || !updates_ahead(stmt).is_empty()
+            || members.any(|member| is_protocol(&member))
     }
     fn reads(stmt: &Statement) -> HashSet<Name> {
         let mut out: HashSet<Name> = stmt.deps().into_iter().collect();

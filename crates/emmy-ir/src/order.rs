@@ -314,25 +314,28 @@ pub fn ordering_constraints_within(
 /// where the loops of `stmt` around an update all seed and bind every axis the update folds. So a loop that does not
 /// seed folds into a state ahead of it, and so does one that folds an axis of a loop around `stmt` too.
 pub(crate) fn updates_ahead(stmt: &Statement) -> HashSet<Name> {
-    fn walk(
+    /// Takes the states `stmt` starts out of `ahead`. `seeded` says whether every loop around it seeds, where there is
+    /// one, and `bound` the axes they bind.
+    fn started(
         stmt: &Statement,
         seeded: Option<bool>,
         bound: &HashSet<Name>,
-        updated: &mut HashSet<Name>,
-        started: &mut HashSet<Name>,
+        ahead: &mut HashSet<Name>,
     ) {
         if let Statement::Accum(a) = stmt {
-            updated.insert(a.name);
             if seeded == Some(true) && a.axes.iter().all(|axis| bound.contains(axis)) {
-                started.insert(a.name);
+                ahead.remove(&a.name);
             }
             return;
         }
-        let updates = stmt.updates();
-        started.extend(stmt.defines().iter().filter(|name| !updates.contains(name)));
-        updated.extend(updates);
         let nested = stmt.nested();
         if nested.is_empty() {
+            let updates = stmt.updates();
+            for name in stmt.defines() {
+                if !updates.contains(&name) {
+                    ahead.remove(&name);
+                }
+            }
             return;
         }
         let seeded = match stmt {
@@ -341,14 +344,21 @@ pub(crate) fn updates_ahead(stmt: &Statement) -> HashSet<Name> {
         };
         let mut inner = bound.clone();
         inner.extend(stmt.binds_axes());
-        for child in nested.iter().flat_map(|body| body.stmts()) {
-            walk(child, seeded, &inner, updated, started);
+        for body in nested.iter().filter(|b| !b.defined_states().is_empty()) {
+            for child in body.stmts() {
+                started(child, seeded, &inner, ahead);
+            }
         }
     }
-    let (mut updated, mut started) = (HashSet::new(), HashSet::new());
-    walk(stmt, None, &HashSet::new(), &mut updated, &mut started);
-    updated.retain(|name| !started.contains(name));
-    updated
+    let mut ahead: HashSet<Name> = match stmt {
+        Statement::Accum(a) => HashSet::from([a.name]),
+        _ if stmt.nested().is_empty() => stmt.updates().into_iter().collect(),
+        _ => ordered_sibling_defs(stmt).into_iter().collect(),
+    };
+    if !ahead.is_empty() {
+        started(stmt, None, &HashSet::new(), &mut ahead);
+    }
+    ahead
 }
 
 /// Stable recursive dependency sort used before structural normalization. A name bound twice in one scope, which
