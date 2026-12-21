@@ -239,7 +239,7 @@ def test_a_kernel_that_holds_a_recurrence_parts_its_outputs_where_they_share_no_
 def _steps(code: str, pins: dict, ctx: Context | None = None) -> tuple[Graph, str, KernelOp]:
     """``code`` compiled for the card under ``pins``, every placement fork beyond them keeping what its kernel holds
     (the live card's context unless ``ctx`` names one): the program, and the node id and Kernel IR of the one kernel
-    that runs the steps itself, a loop whose rounds run in order inside one launch."""
+    that runs the steps itself, which stores and loads its state inside one launch."""
     from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
 
     graph, _, _ = graph_from_code(code)
@@ -248,9 +248,7 @@ def _steps(code: str, pins: dict, ctx: Context | None = None) -> tuple[Graph, st
     ((node_id, kernel),) = (
         (node_id, kernels[node_id])
         for node_id, node in compiled.nodes.items()
-        if isinstance(node.op, CudaOp)
-        and not node.op.serial
-        and any(isinstance(stmt, Loop) and stmt.reads_back for stmt in kernels[node_id].body.iter())
+        if isinstance(node.op, CudaOp) and not node.op.serial and node.op.own_buffers
     )
     return compiled, node_id, kernel
 
@@ -483,7 +481,7 @@ def test_an_integer_running_sum_is_a_scan() -> None:
 def test_a_port_holds_a_slot_for_every_step_of_a_symbolic_count() -> None:
     """Launched once a step, a recurrence over ``seq_len`` steps stores step ``t`` in slot ``t + 1`` of its port: the
     port has ``1 + seq_len`` slots, the slot of the seed among them. In one launch it needs two."""
-    from emmy.compiler.pipeline.passes.tile._fromloop import in_two_slots, own_ports, ported  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._fromloop import in_fewest_slots, own_ports, ported  # noqa: PLC0415
     from emmy.compiler.pipeline.passes.tile._row import launched as launched_once  # noqa: PLC0415
 
     graph, _, _ = graph_from_code(_SHIFTED_COUNT, dynamic_shapes={"m": {1: torch.export.Dim("seq_len", min=2, max=4096)}})
@@ -492,7 +490,8 @@ def test_a_port_holds_a_slot_for_every_step_of_a_symbolic_count() -> None:
     (port,) = own_ports(node.op, node.id).values()
     once = launched_once(node.op, node.id)
     assert once is not None and str(once.outputs[port].shape[0]) == "1 + seq_len"
-    assert in_two_slots(ported(node.op, own_ports(node.op, node.id))).outputs[port].shape[0] == 2
+    held, in_place = in_fewest_slots(ported(node.op, own_ports(node.op, node.id)))
+    assert held.outputs[port].shape[0] == 2 and not in_place
 
 
 def test_an_integer_state_is_kept_at_its_own_type() -> None:
@@ -772,12 +771,84 @@ def _state_shapes(graph) -> tuple[list[int], list[int]]:
     return found[0], found[1]
 
 
-def test_a_state_read_by_the_next_step_alone_keeps_two_slots() -> None:
-    """A step reads the slot of the step before, and the reader the last slot after the steps. The term holds a slot
-    for the seed and for every step, so it stores each cell once, and Kernel IR keeps two slots, each step storing
-    over the slot two steps back."""
+def test_a_triangular_solve_is_updated_in_place() -> None:
+    """A step of the solve stores one row and reads the rows above it, so its state stands in one slot. The term holds a
+    slot for the seed and for every step, so it stores each cell once."""
     term, kernel = _state_shapes(graph_from_code(_INVERSE.format(n=8))[0])
-    assert term == [8, 2, 8, 8] and kernel == [2, 2, 8, 8], "the slots, then the batch and the cells"
+    assert term == [8, 2, 8, 8] and kernel == [1, 2, 8, 8], "the slots, then the batch and the cells"
+
+
+# A step stores the cells its test names and keeps the others: what it loads decides the slots.
+_CHANGED = {
+    "the cells below the one it stores": ("i == p0 + 1", "for j in 0..p0 + 1 of 5", "j", 1),
+    "the cell it stores": ("i == p0 + 1", "for j in 0..p0 + 2 of 6", "j", 2),
+    "a neighbour's cell the same step stores": ("i <= p0", "for j in 0..1", "5 - i", 2),
+}
+
+
+def _changed(case: str):
+    """A recurrence over five steps whose step stores the cells one test names, and its steps by hand."""
+    test, loop, read, slots = _CHANGED[case]
+    text = f"""\
+sub start(b in 0..2, i in 0..6) -> v0:
+  v0 = load x[b, i]
+sub state(p0 in 0..5, b in 0..2, i in 0..6) -> v4 seed start[x]:
+  in0 = load k[p0, b, i]
+  {loop}:
+    v1 = recur(p0 - 1, b, {read})
+    in1 = load w[p0, j]
+    v2 = in1 * v1
+    acc <- add(acc, v2) over j
+  v3 = acc + in0
+  old = recur(p0 - 1, b, i)
+  v4 = select:
+    v3 when {test}
+    old when true
+for b in 0..2:
+  for i in 0..6:
+    v0 = call state[k, w, x](4, b, i)
+    last[b, i] = v0
+"""
+    shapes = {"x": (2, 6), "k": (5, 2, 6), "w": (5, 6)}
+    graph = Graph()
+    for name, shape in shapes.items():
+        graph.add_node(InputOp(), [], Tensor(name, shape, "f32"), node_id=name)
+    graph.add_node(LoopOp(body=parse_body(text)), list(shapes), Tensor("last", (2, 6), "f32"), node_id="last")
+    graph.inputs, graph.outputs = list(shapes), ["last"]
+    rng = np.random.default_rng(0)
+    given = {name: rng.random(shape, dtype=np.float32) for name, shape in shapes.items()}
+    state = given["x"]
+    for p0 in range(5):
+        old, state = state, state.copy()
+        for i in range(6):
+            reads = {"5 - i": [5 - i], "j": range(int(loop.split("p0 + ")[1][0]) + p0) if "p0" in loop else ()}[read]
+            if eval(test, {"i": i, "p0": p0}):
+                state[:, i] = sum(given["w"][p0, j] * old[:, at] for j, at in enumerate(reads)) + given["k"][p0, :, i]
+    return graph, given, state, slots
+
+
+@pytest.mark.parametrize("case", _CHANGED)
+def test_a_state_needs_a_second_slot_where_a_step_loads_a_cell_it_stores(case: str) -> None:
+    graph, given, state, slots = _changed(case)
+    term, kernel = _state_shapes(graph)
+    assert term == [6, 2, 6] and kernel == [slots, 2, 6], "the slots, then the batch and the cells"
+    np.testing.assert_allclose(_run(_lifted(graph), given)["last"], state, rtol=1e-5)
+
+
+@requires_cuda
+@pytest.mark.xdist_group("cuda")
+@pytest.mark.parametrize("work", ["", "t8"])
+@pytest.mark.parametrize("case", _CHANGED)
+def test_a_state_in_its_fewest_slots_matches_on_the_gpu(case: str, work: str) -> None:
+    """Under a sweep width every thread of the block runs every round."""
+    from emmy.compiler.backend.cuda.program import run_program  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
+
+    graph, given, state, _ = _changed(case)
+    with pinned_knobs({"FAST_MATH": False, "WORK": work, "STAGE": ""}):
+        compiled, _ = compile_with_kernels(graph, decide=uncut())
+        result, _ = run_program(compiled, given)
+    np.testing.assert_allclose(np.asarray(result.outputs["last"]).reshape(2, 6), state, rtol=1e-5)
 
 
 def test_a_state_read_at_an_earlier_step_after_the_steps_keeps_every_slot() -> None:
@@ -856,7 +927,7 @@ for b in 0..2:
 
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
-def test_a_state_in_two_slots_matches_eager_on_the_gpu() -> None:
+def test_a_triangular_solve_updated_in_place_matches_eager_on_the_gpu() -> None:
     from emmy.compiler.backend.cuda.program import run_program  # noqa: PLC0415
     from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
 

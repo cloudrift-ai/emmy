@@ -21,7 +21,7 @@ from emmy.compiler.ir.tile.ops import UnbindableProjection, loaded_buffers
 from emmy.compiler.pipeline import LOOP_PASSES, TILE_PASSES, Pipeline
 from emmy.compiler.pipeline.fork import iter_leaves
 from emmy.compiler.pipeline.passes.lowering.kernel._factor import _ordered, factorize
-from emmy.compiler.pipeline.passes.tile._fromloop import in_two_slots, own_ports, ported
+from emmy.compiler.pipeline.passes.tile._fromloop import in_fewest_slots, own_ports, ported
 from emmy.compiler.pipeline.passes.tile._subroutine import kernel_seams
 from emmy.compiler.pipeline.search.pins import pinned_knobs
 from tests.compiler.helpers import compile_with_kernels, requires_cuda
@@ -519,7 +519,7 @@ def _refused_rows(cut, node, pins: dict) -> tuple[list[str], bool]:
                 continue
             seen.add(key)
             (tile,) = leaf.expand()
-            scheduled = in_two_slots(ported(tile, own_ports(tile, root.id))).scheduled()
+            scheduled = in_fewest_slots(ported(tile, own_ports(tile, root.id)))[0].scheduled()
             try:
                 body = Body((factorize(scheduled, root),))
             except UnbindableProjection as exc:

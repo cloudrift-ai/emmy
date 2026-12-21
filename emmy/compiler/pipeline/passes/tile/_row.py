@@ -32,7 +32,7 @@ from emmy.compiler.ir.tile.ops import UnbindableProjection, output_regions
 from emmy.compiler.ir.tile.path import sites
 from emmy.compiler.pipeline.passes.tile._free_axes import canonical_free_axes
 from emmy.compiler.pipeline.passes.tile._fromloop import (
-    in_two_slots,
+    in_fewest_slots,
     lift_loop_op,
     own_ports,
     own_shared_shapes,
@@ -181,9 +181,9 @@ def schedule_terms(tile: TileOp, ctx, prefix: str) -> tuple[tuple[TileOp, tuple[
 
 def _shared_state_fits(tile: TileOp, ctx) -> bool:
     """Whether shared memory can keep every buffer of ``tile``'s own, beside nothing else: at the cells one block
-    holds (:func:`own_shared_shapes`), a state in two slots where it needs no more (:func:`in_two_slots`). What only
+    holds (:func:`own_shared_shapes`), a state in the slots one launch needs (:func:`in_fewest_slots`). What only
     the lowered kernel shows is the kernel lowering's to decline."""
-    shapes = own_shared_shapes(in_two_slots(tile))
+    shapes = own_shared_shapes(in_fewest_slots(tile)[0])
     if shapes is None:
         return False
     return sum(shared_state_bytes(shape, tile.outputs[name].dtype) for name, shape in shapes.items()) <= ctx.max_dynamic_smem

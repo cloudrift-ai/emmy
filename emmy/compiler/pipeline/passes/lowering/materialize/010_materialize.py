@@ -48,9 +48,9 @@ def rewrite(match: Match, root: Node, ctx=None) -> KernelOp | None:
     # request is a bug — the materializer only lowers single-launch kernels.
     if tile.schedule is not None and tile.schedule.kernel.state.transport == "reg":
         return _in_registers(match, root, tile)
-    from emmy.compiler.pipeline.passes.tile._fromloop import in_two_slots, own_ports, ported  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._fromloop import in_fewest_slots, in_one_slot, own_ports, ported  # noqa: PLC0415
 
-    tile = in_two_slots(ported(tile, own_ports(tile, root.id)))
+    tile, in_place = in_fewest_slots(ported(tile, own_ports(tile, root.id)))
     node, root = root, replace(root, outputs=tuple(tile.outputs.get(tensor.name, tensor) for tensor in root.outputs))
     # The schedule addressed the kernel with each range left on its term (``TileOp.scheduled``), and every tier
     # reads a range itself: as the bounds of its loop, or as the chunks it walks and the mask of the block a bound cuts.
@@ -64,7 +64,8 @@ def rewrite(match: Match, root: Node, ctx=None) -> KernelOp | None:
             # an earlier one wrote reads cells other threads wrote, so a barrier stands ahead of it: a kept value.
             own = own_buffers(materialized.body, (tensor.name for tensor in root.outputs))
             materialized = materialized.with_bodies((Body(with_barriers(materialized.body, lambda _: True, own)),))
-        body = Body((materialized,))
+        if (body := in_one_slot(Body((materialized,)), in_place)) is None:
+            raise RuleSkipped("the schedule reads a state updated in place through an address of its slots", reject=True)
         unbound = _unbound_names(tile, root, body)
         assert not unbound, f"materialize: kernel {tile.name!r} reads names it never binds: {sorted(unbound)}"
         kernel = KernelOp(body=body, serial=tuple(tile.place.serial))
