@@ -681,7 +681,7 @@ names it recognizes the pair by canonical form (`Fold.fuse`), never by a stored 
 | `Let`                        | Pure binding of one `Expression` to a name: a scalar literal (the twisted carrier's injected `1`), a precomputed integer index, a `FlatIndex` offset. Scoped like an `Assign`; legal inside a stored `Lambda`. |
 | `Write`                      | Write an SSA value to output at `index`.                                                                          |
 | `Select` + `SelectBranch`    | Coord-predicated binding (replaces the old Mux).                                                                  |
-| `Loop`                       | Iteration block: `axis` + nested `body`, the `range` the axis walks when that is not `0..extent`, and the `step` it takes when that is not one (a kernel's lane-strided or chunked loop). |
+| `Loop`                       | Iteration block: `axis` + nested `body`, the `range` the axis walks when that is not `0..extent`, and the `step` it takes when that is not one (a kernel's lane-strided or chunked loop). `seed` says that it starts every sum its body holds, beside itself; one with `seed=false` goes on with a sum that started further out. |
 | `Cond`                       | If/else block over an `Expression` predicate.                                                                           |
 | `Statement`                       | Base class — every body statement subclasses it. Leaves and control-flow nodes live in `ir/stmt/`.               |
 
@@ -1111,8 +1111,9 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   spells a `Let` of a float literal at the default precision, or of an integer literal with no declared width, into the
   expressions that read it, and the `Let` goes once nothing reads it; a `Let` at another precision stays a binding. With
   `x - x → 0` from the affine fold, the one-key softmax weight `exp(s - s) / exp(s - s)` is the literal `1.0` and the
-  product by it is `1.0 * v`. A reduction that folds nothing but the neutral value of its operation is that value, and
-  zero over a value is zero: both are read as literals in the same pass, so a chain of them settles at any length.
+  product by it is `1.0 * v`. A reduction that folds nothing but the neutral value of its operation is that value, where
+  the loop that folds it starts it, and zero over a value is zero: both are read as literals in the same pass, so a
+  chain of them settles at any length.
 - `fold_trivial_selects` — a `Select` whose branches all bind one value is a copy of it.
 - `fold_literal_wheres` — a `where` whose test is a literal, in place or by a `Let`, is the operand it takes, as a
   ternary of a literal test is its branch: `where(false, -inf, x)` is `x`. A mask leaves one where a test above it
@@ -1352,11 +1353,13 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
 - `place_values` — every pure value once, at the shallowest loop scope on its consumers' path that binds its
   coordinates and holds its operands. Values are told apart by number (the value numbering below): the same function
   of the same coordinate expressions is one value whatever it is called, so a second computation a scope can already
-  see reads the first, a copy aliases its source, and a block without a side effect moves with everything it still
-  holds. A side effect is the write of a buffer at any depth: a store, an async copy or a TMA load into shared memory,
-  a fragment's store. This one step is loop-invariant motion, load and expression dedup, copy-alias elimination and
-  common-branch motion: a value both branches of a condition compute moves ahead of the condition, a branch alone never
-  speculates.
+  see reads the first, a copy aliases its source, and a block without an effect moves with everything it still
+  holds. An effect is the write of a buffer at any depth (a store, an async copy or a TMA load into shared memory, a
+  fragment's store), an ordered protocol, or an update of a state that starts ahead of the block (`updates_ahead`): a
+  sum folded in a branch or in a loop that does not seed. A loop that seeds starts every sum its body holds. The order
+  reads the same answer: a read ahead of such a block reads the state before it. This one step is loop-invariant motion,
+  load and expression dedup, copy-alias elimination and common-branch motion: a value both branches of a condition
+  compute moves ahead of the condition, a branch alone never speculates.
   A read of a buffer or carried state the body writes carries the version it read — the writes before it on its path,
   with a loop's write counted on the back edge and a branch's not — so it never merges with a read of another version
   nor moves above the write that made its own, and everything computed from it inherits the version. Stores,
