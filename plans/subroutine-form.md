@@ -889,6 +889,9 @@ Each goes to the PR of the four rules the user kept (under "Found after PR 9b"),
   tie yet.
 - **Found by #1609, on main too:** a loop that reads one way through a call reads both ways once the call is written
   out, so it is placed in one round and turned in the next (seed 21002444).
+- **Found by #1652's sweeps, on main too, fixed in a PR of its own:** `i / 2 < k && k == i` became `i == 1 && 1.5 == k`
+  in the kernel body (seed 50017242). A test of two integers now floors the quotient a number leaves in it. No stored
+  program, corpus kernel or normal form of a generator kernel changes.
 - **Item 5, left:** not started. The release build of the extension carries no symbols, so a profile of the box check
   needs a build with them.
 - **Item 7, left:** #1609 adds no lowering time to speak of. All 506 stored programs lower in 1556 CPU seconds against
