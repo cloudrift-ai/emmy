@@ -7,15 +7,23 @@ digit reads the coordinate, and one that reads a part of them reads its quotient
 
 from __future__ import annotations
 
+from dataclasses import replace
+from textwrap import dedent, indent
+
 import numpy as np
 import pytest
 
-from emmy.compiler.graph import Tensor
+from emmy.compiler.graph import Graph, Tensor
+from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
 from emmy.compiler.ir.stmt import expand_calls, parse_body
 from emmy.compiler.ir.tile import TileOp
+from emmy.compiler.pipeline import Pipeline
 from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op
+from emmy.compiler.pipeline.passes.tile._row import launched
+from tests.compiler.helpers import host_kernel, recurrent, requires_cuda
+from tests.compiler.ir.tile.test_fold_loop_stores import _compiled, _offers
 
 _RNG = np.random.default_rng(0)
 
@@ -216,6 +224,109 @@ def test_a_fold_over_digit_loops_lifts_as_the_fold_over_their_coordinate(name: s
         got = execute_loop_op_cpp(LoopOp(body=body, inputs=tile.inputs, outputs=tile.outputs), inputs, shapes)
         for (buffer, expected), array in zip(want.items(), got if isinstance(got, tuple) else (got,), strict=True):
             np.testing.assert_allclose(array, expected, rtol=1e-5, atol=1e-5, err_msg=buffer)
+
+
+def _sampled(graph: Graph) -> list[dict]:
+    """About 40 of the schedules the kernel's sites offer, spread evenly: a contraction offers hundreds."""
+    offers = _offers(graph)
+    return offers[:: max(1, len(offers) // 40)]
+
+
+def _program(name: str) -> tuple[Graph, dict, dict]:
+    """A program of the one kernel the case's digit loops lift to, its inputs and its answers."""
+    digits, _, inputs, answer = CASES[name]
+    want = answer(**inputs)
+    graph = Graph()
+    for buffer, array in inputs.items():
+        graph.add_node(InputOp(), [], Tensor(buffer, array.shape), node_id=buffer)
+    outputs = [Tensor(buffer, array.shape) for buffer, array in want.items()]
+    graph.add_node(_lifted(digits, inputs, want), list(inputs), outputs=outputs, node_id=next(iter(want)))
+    graph.inputs, graph.outputs = list(inputs), list(want)
+    return graph, inputs, want
+
+
+@pytest.mark.parametrize("name", list(CASES))
+def test_the_offered_schedules_build(name: str) -> None:
+    """A schedule the kernel's sites offer lowers, and ptxas assembles it where it is installed."""
+    from emmy.compiler.backend.cuda import ptxas  # noqa: PLC0415
+
+    graph, _, _ = _program(name)
+    for pins in _sampled(graph):
+        _, kernel = _compiled(graph, pins)
+        if ptxas.ptxas_path() is not None:
+            ptxas.compile_to_cubin(kernel.kernel_source, kernel.kernel_name)
+
+
+@requires_cuda
+@pytest.mark.xdist_group("cuda")
+@pytest.mark.parametrize("name", list(CASES))
+def test_the_offered_schedules_give_the_answers_on_the_gpu(name: str) -> None:
+    """A schedule the kernel's sites offer computes what the digit loops spell."""
+    from emmy.compiler.backend.cuda.backend import CudaBackend  # noqa: PLC0415
+
+    graph, inputs, want = _program(name)
+    for pins in _sampled(graph):
+        result, _ = CudaBackend().run(_compiled(graph, pins)[0], input_data=inputs)
+        for buffer, expected in want.items():
+            np.testing.assert_allclose(np.asarray(result.outputs[buffer]), expected, rtol=1e-4, atol=1e-4, err_msg=f"{buffer} under {pins}")
+
+
+def _recurrence(sum_: str) -> Graph:
+    """The graph of ``S[t] = A[t] @ S[t - 1] + B[t]`` from ``S0``, the sum of its step spelled ``sum_``."""
+    step = f"""
+        for t in 0..3:
+          for r in 0..6:
+{indent(dedent(sum_), " " * 12)}
+            f32 b = load B[t, r]
+            n = add(acc, b)
+            S[t, r] = n
+            out[t, r] = n
+    """
+    graph = Graph()
+    for name, shape in (("A", (3, 6, 2, 3)), ("B", (3, 6)), ("S0", (6,))):
+        graph.add_node(InputOp(), [], Tensor(name, shape), node_id=name)
+    graph.add_node(LoopOp(body=recurrent(step, {"S": "S0"})), ["A", "B", "S0"], outputs=[Tensor("out", (3, 6))], node_id="out")
+    graph.inputs, graph.outputs = ["A", "B", "S0"], ["out"]
+    return graph
+
+
+def test_the_step_of_a_recurrence_folds_over_digit_loops() -> None:
+    """A storing kernel is peeled as its steps in one launch, and as one step for a launch each. The fold of the step is
+    one over its flat coordinate either way, and both compute the recurrence."""
+    digits = """
+        for a in 0..2:
+          for b in 0..3 seed=false:
+            f32 x = load A[t, r, a, b]
+            f32 s = load S[t - 1, 3*a + b]
+            p = multiply(x, s)
+            acc <- add(acc, p) over a, b
+    """
+    flat = """
+        for h in 0..6:
+          f32 x = load A[t, r, h / 3, h % 3]
+          f32 s = load S[t - 1, h]
+          p = multiply(x, s)
+          acc <- add(acc, p) over h
+    """
+    rng = np.random.default_rng(0)
+    arrays = {name: rng.standard_normal(shape).astype(np.float32) for name, shape in (("A", (3, 6, 2, 3)), ("B", (3, 6)), ("S0", (6,)))}
+    want, state = np.zeros((3, 6), np.float32), arrays["S0"]
+    for t in range(3):
+        want[t] = state = arrays["A"][t].reshape(6, 6) @ state + arrays["B"][t]
+    keys = []
+    for spelling in (digits, flat):
+        lifted = Pipeline.build(["tile/lift"], select=["lift"]).run(_recurrence(spelling))
+        (node,) = (node for node in lifted.nodes.values() if isinstance(node.op, TileOp))
+        tile = replace(node.op, outputs=dict(zip(node.buffer_names(), node.outputs, strict=True)))
+        serial = launched(tile, node.id)
+        # The state's buffer is named by the subroutine as it was written, so the kernels are compared without it.
+        keys.append((tile.loop_body.identity().key, serial.loop_body.identity().key))
+        shapes = {tensor.name: tuple(dim.as_static() for dim in tensor.shape) for tensor in node.outputs}
+        for kernel in (host_kernel(node), LoopOp(body=serial.loop_body)):
+            got = execute_loop_op_cpp(kernel, arrays, {name: shape for name, shape in shapes.items() if name in kernel.outputs})
+            got = dict(zip(kernel.outputs, got if isinstance(got, tuple) else (got,), strict=True))
+            np.testing.assert_allclose(np.asarray(got["out"]), want, rtol=1e-5, atol=1e-5)
+    assert keys[0] == keys[1]
 
 
 @pytest.mark.parametrize("more", ["O[i, a] = acc", "acc <- add(acc, y) over a"], ids=["read", "updated"])

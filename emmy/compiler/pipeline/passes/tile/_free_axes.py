@@ -1,5 +1,5 @@
-"""Re-fuse adjacent free axes that a fused reshape split — the contraction-shape canonicalization every kernel
-forms through.
+"""Re-fuse the axes a coordinate was split into: adjacent free axes a fused reshape split — the contraction-shape
+canonicalization every kernel forms through — and the loops of one fold.
 
 A reshape fused into a producer splits one of the producer's output axes into a nest of two (an attention
 projection's ``view(batch, seq, heads, head_dim)`` carves N = 12288 into 24 × 512), so the kernel iterates the
@@ -21,6 +21,9 @@ back to an affine address, or the permuted ``[…, f/Q, …, f%Q]`` of a transpo
 exact on every scalar tier and whose warp-tier addressability is the scheduler's legality question
 (``ir.address.split_addressable``). Any access where a div/mod residue would otherwise survive — an axis used alone,
 a predicate over the pair — declines the pair, and the nest stands.
+
+The loops of one fold join by the same reindexing (:func:`one_loop_a_fold`), whatever reads them: a term's reduce has
+one axis.
 
 First, a flattened coordinate operands read through its quotient and remainder is split into its factors: neither
 operand owns the mixed coordinate, and restoring its factors makes each matrix role explicit.
