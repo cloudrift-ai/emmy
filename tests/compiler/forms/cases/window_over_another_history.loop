@@ -1,0 +1,68 @@
+# The same windows, the one at token 2 over another history (`a + 2 < 4`): another computation, whichever token it is
+# read at, so its sum stays in the kernel. The window at token 0 is a call of the window at any token still. This case
+# holds the decision that a value at one place is a call of the value at any place.
+# body
+for i in 0..8:
+  for j in 0..9:
+    for ag in 0..4:
+      hg = load H[i, ag + j < 3 ? ag + j : 0]
+      xg = load X[ag + j < 3 ? 0 : ag + j - 3, i]
+      cg = load C[i, ag]
+      wg = select:
+        hg when ag + j < 3
+        xg when true
+      pg = cg * wg
+      sg <- add(sg, pg) over ag
+    yg = exp(sg)
+    for ak in 0..4:
+      hk = load H[i, ak + 0 < 3 ? ak + 0 : 0]
+      xk = load X[ak + 0 < 3 ? 0 : ak + 0 - 3, i]
+      ck = load C[i, ak]
+      wk = select:
+        hk when ak + 0 < 3
+        xk when true
+      pk = ck * wk
+      sk <- add(sk, pk) over ak
+    yk = exp(sk)
+    for al in 0..4:
+      hl = load H[i, al + 2 < 4 ? al + 2 : 0]
+      xl = load X[al + 2 < 4 ? 0 : al + 2 - 4, i]
+      cl = load C[i, al]
+      wl = select:
+        hl when al + 2 < 4
+        xl when true
+      pl = cl * wl
+      sl <- add(sl, pl) over al
+    yl = exp(sl)
+    r = yg * yk
+    q = r * yl
+    out[i, j] = q
+# form
+sub s_377b2cb5c8ca(p0 in 0..8, p1 in 0..9) -> v2:
+  for a0 in 0..4:
+    in0 = load X[p1 + a0 < 3 ? 0 : p1 + a0 - 3, p0]
+    in1 = load H[p0, p1 + a0 < 3 ? p1 + a0 : 0]
+    in2 = load C[p0, a0]
+    v0 = select:
+      in1 when p1 + a0 < 3
+      in0 when true
+    v1 = in2 * v0
+    acc0 <- add(acc0, v1) over a0
+  v2 = exp(acc0)
+for a0 in 0..8:
+  for a1 in 0..4:
+    in0 = load X[a1 < 2 ? 0 : a1 - 2, a0]
+    in1 = load H[a0, a1 < 2 ? a1 + 2 : 0]
+    in2 = load C[a0, a1]
+    v0 = select:
+      in1 when a1 < 2
+      in0 when true
+    v1 = in2 * v0
+    acc0 <- add(acc0, v1) over a1
+  v2 = exp(acc0)
+  v3 = call s_377b2cb5c8ca[X, H, C](a0, 0)
+  for a2 in 0..9:
+    v4 = call s_377b2cb5c8ca[X, H, C](a0, a2)
+    v5 = v3 * v4
+    v6 = v5 * v2
+    out[a0, a2] = v6

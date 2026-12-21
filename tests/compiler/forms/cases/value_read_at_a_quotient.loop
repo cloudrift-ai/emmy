@@ -1,0 +1,51 @@
+# The sum of a group of sixteen is read by every one of its sixteen columns, and once more at the group itself: one
+# subroutine over the rows and the four groups, called at the group and at the quotient of the column. The square it
+# folds has one reader once the two sums are one subroutine, and is written into it. The operand the sum scales is the
+# other subroutine.
+# body
+for i in 0..8:
+  for c in 0..3:
+    for g in 0..4:
+      for e in 0..16:
+        x = load X[i, 16 * g + e]
+        s = x * x
+        t <- add(t, s) over e
+      w = load W2[g, c]
+      u = t * w
+      left <- add(left, u) over g
+    for k in 0..64:
+      for e in 0..16:
+        y = load X[i, 16 * (k / 16) + e]
+        r = y * y
+        z <- add(z, r) over e
+      own = load X[i, k]
+      scaled = z * own
+      m = load W1[k, c]
+      n = m * scaled
+      right <- add(right, n) over k
+    v = left + right
+    out[i, c] = v
+# form
+sub s_63705a299524(p0 in 0..8, p1 in 0..4) -> acc0:
+  for a0 in 0..16:
+    in0 = load X[p0, 16 * p1 + a0]
+    v0 = in0 * in0
+    acc0 <- add(acc0, v0) over a0
+sub s_1542fec0185d(p0 in 0..4, p1 in 0..16, p2 in 0..8) -> v1:
+  v0 = call s_63705a299524[X](p2, p0)
+  in0 = load X[p2, 16 * p0 + p1]
+  v1 = in0 * v0
+for a0 in 0..8:
+  for a1 in 0..3:
+    for a2 in 0..4:
+      v0 = call s_63705a299524[X](a0, a2)
+      in0 = load W2[a2, a1]
+      v1 = in0 * v0
+      acc0 <- add(acc0, v1) over a2
+    for a3 in 0..64:
+      v2 = call s_1542fec0185d[X](a3 / 16, a3 % 16, a0)
+      in1 = load W1[a3, a1]
+      v3 = in1 * v2
+      acc1 <- add(acc1, v3) over a3
+    v4 = acc0 + acc1
+    out[a0, a1] = v4

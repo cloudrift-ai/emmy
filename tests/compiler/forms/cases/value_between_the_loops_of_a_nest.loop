@@ -1,0 +1,29 @@
+# A value of a column read under the rows, given between the loops of the nest and given inside both. It is one nest:
+# the first layer orders it before the rule reads which loop repeats what. The store puts the rows outside, where they
+# repeat the value of the column: one subroutine over the columns.
+# body
+for j in 0..4:
+  y = load Y[j]
+  e = exp(y)
+  for i in 0..8:
+    x = load X[i, j]
+    z = x * e
+    out[i, j] = z
+# body
+for j in 0..4:
+  for i in 0..8:
+    y = load Y[j]
+    e = exp(y)
+    x = load X[i, j]
+    z = x * e
+    out[i, j] = z
+# form
+sub s_ba276e351300(p0 in 0..4) -> v0:
+  in0 = load Y[p0]
+  v0 = exp(in0)
+for a0 in 0..8:
+  for a1 in 0..4:
+    v0 = call s_ba276e351300[Y](a1)
+    in0 = load X[a0, a1]
+    v1 = in0 * v0
+    out[a0, a1] = v1

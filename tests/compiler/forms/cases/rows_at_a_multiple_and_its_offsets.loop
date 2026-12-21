@@ -1,0 +1,35 @@
+# Three blocks of one weight at rows 0, 64 and 128, each read at every sixteenth row, and the sum of such a row read
+# by sixteen columns: one subroutine over the twelve rows the blocks read between them, called at the column's group
+# moved by its block. It does not stand over the 177 rows from the first to the last.
+# body
+for k in 0..64:
+  for e in 0..8:
+    y0 = load X[16 * (k / 16), e]
+    z0 <- add(z0, y0) over e
+    y1 = load X[16 * (k / 16) + 64, e]
+    z1 <- add(z1, y1) over e
+    y2 = load X[16 * (k / 16) + 128, e]
+    z2 <- add(z2, y2) over e
+  own = load O[k]
+  a = z0 * own
+  b = z1 + own
+  d = z2 - own
+  u = a * b
+  v = u * d
+  out[k] = v
+# form
+sub s_94d653505fcc(p0 in 0..12) -> acc0:
+  for a0 in 0..8:
+    in0 = load X[16 * p0, a0]
+    acc0 <- add(acc0, in0) over a0
+for a0 in 0..64:
+  v0 = call s_94d653505fcc[X](a0 / 16 + 4)
+  v1 = call s_94d653505fcc[X](a0 / 16 + 8)
+  v2 = call s_94d653505fcc[X](a0 / 16)
+  in0 = load O[a0]
+  v3 = in0 * v2
+  v4 = v1 - in0
+  v5 = in0 + v0
+  v6 = v3 * v5
+  v7 = v6 * v4
+  out[a0] = v7

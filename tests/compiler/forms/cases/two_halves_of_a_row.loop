@@ -1,0 +1,31 @@
+# A projection read at its first eight columns and at the eight behind them, in one loop: one subroutine over the
+# sixteen rows of the weight, called at the column and eight on. The two operands of the product are indexed alike, so
+# the content does not say which parameter is which: the calls agree by the buffers each parameter indexes.
+# body
+for i in 0..4:
+  for j in 0..8:
+    for k in 0..64:
+      x = load X[i, k]
+      low = load W[j, k]
+      high = load W[j + 8, k]
+      p = x * low
+      a <- add(a, p) over k
+      q = x * high
+      b <- add(b, q) over k
+    g = sigmoid(b)
+    v = a * g
+    out[i, j] = v
+# form
+sub s_b51e294264c0(p0 in 0..16, p1 in 0..4) -> acc0:
+  for a0 in 0..64:
+    in0 = load W[p0, a0]
+    in1 = load X[p1, a0]
+    v0 = in0 * in1
+    acc0 <- add(acc0, v0) over a0
+for a0 in 0..4:
+  for a1 in 0..8:
+    v0 = call s_b51e294264c0[W, X](a1, a0)
+    v1 = call s_b51e294264c0[W, X](a1 + 8, a0)
+    v2 = sigmoid(v1)
+    v3 = v2 * v0
+    out[a0, a1] = v3

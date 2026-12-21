@@ -1,0 +1,33 @@
+# A head is scaled by the norm of its group of six. One site reads the head and the group from it; the other reads the
+# parts of the head, and its group alone. A read that says a part of a parameter agrees with the one that says it
+# whole: one subroutine, called at both. This case holds the decision that
+# a value at one place is a call of the value at any place.
+# body
+for i in 0..3:
+  for h in 0..24:
+    xg = load X[h, i]
+    wg = load W[i, h / 6]
+    mg = xg * wg
+    yg = exp(mg)
+    out[i, h] = yg
+for j in 0..4:
+  for a in 0..6:
+    xk = load X[6 * (j / 2) + a + 12, 0]
+    wk = load W[0, j / 2 + 2]
+    mk = xk * wk
+    yk = exp(mk)
+    last[j, a] = yk
+# form
+sub s_866f61dd7bca(p0 in 0..4, p1 in 0..6, p2 in 0..3) -> v1:
+  in0 = load X[6 * p0 + p1, p2]
+  in1 = load W[p2, p0]
+  v0 = in0 * in1
+  v1 = exp(v0)
+for a0 in 0..4:
+  for a1 in 0..6:
+    v0 = call s_866f61dd7bca[X, W](a0 / 2 + 2, a1, 0)
+    last[a0, a1] = v0
+for a2 in 0..3:
+  for a3 in 0..24:
+    v1 = call s_866f61dd7bca[X, W](a3 / 6, a3 % 6, a2)
+    out[a2, a3] = v1

@@ -1,0 +1,31 @@
+# Two recurrences that differ only in their names, called at the same arguments: a recurrence is named by its content,
+# so they are one recurrence and one call.
+# body
+sub sw(q in 0..8) -> c:
+  c = load W[0, q, 0]
+sub first(t in 0..4, i in 0..8) -> v seed sw[W]:
+  x = recur(t - 1, i)
+  w = load W[t, i, 0]
+  v = x * w
+sub second(s in 0..4, r in 0..8) -> h seed sw[W]:
+  g = recur(s - 1, r)
+  f = load W[s, r, 0]
+  h = g * f
+for a0 in 0..4:
+  for a1 in 0..8:
+    p = call first[W](a0, a1)
+    q = call second[W](a0, a1)
+    d = p + q
+    out[a0, a1] = d
+# form
+sub s_a85e5e7f8180(p0 in 0..8) -> in0:
+  in0 = load W[0, p0, 0]
+sub s_d5729cd2b193(p0 in 0..4, p1 in 0..8) -> v1 seed s_a85e5e7f8180[W]:
+  in0 = load W[p0, p1, 0]
+  v0 = recur(p0 - 1, p1)
+  v1 = in0 * v0
+for a0 in 0..4:
+  for a1 in 0..8:
+    v0 = call s_d5729cd2b193[W](a0, a1)
+    v1 = 2 * v0
+    out[a0, a1] = v1
