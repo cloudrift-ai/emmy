@@ -1,0 +1,21 @@
+# A projection over rows flattened from eight rows of three heads: the activation is read at the quotient of the row
+# and the weight at its remainder. Neither load moves with the flat row, and the two together take every row once, so
+# the reduction is no repeated work and no subroutine.
+# body
+for i in 0..24:
+  for d in 0..4:
+    for k in 0..16:
+      x = load X[0, i // 3, k]
+      w = load W[i % 3 * 4 + d, k]
+      p = x * w
+      a <- add(a, p) over k
+    out[i, d] = a
+# form
+for a0 in 0..24:
+  for a1 in 0..4:
+    for a2 in 0..16:
+      in0 = load X[0, a0 / 3, a2]
+      in1 = load W[4 * (a0 % 3) + a1, a2]
+      v0 = in0 * in1
+      acc0 <- add(acc0, v0) over a2
+    out[a0, a1] = acc0

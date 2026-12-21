@@ -4,7 +4,7 @@
 
 use emmy_ir::Result;
 use emmy_ir::elementwise::{ElementwiseOp, Operation};
-use emmy_ir::expr::{Builtin, Expr, Expression, Interval, Num, SimplifyCtx, apply_binop};
+use emmy_ir::expr::{Builtin, Expr, Expression, Interval, Num, SimplifyCtx, apply_binop, wrapping};
 use emmy_ir::fragment::volta_slab_index;
 
 use super::memory::Buffer;
@@ -14,12 +14,31 @@ use crate::inst::{Bank, Base, Cmp, Inst, Opcode, Operand, Space, Special, Ty};
 /// The lanes of a warp.
 const WARP_SIZE: i64 = 32;
 
-/// Whether every value of `range` is one a register of `ty` holds.
-fn holds(ty: VTy, range: Interval) -> bool {
+/// The least and the greatest value of the integer type `ty`, as far as 64 bits hold them.
+pub(super) fn bounds(ty: VTy) -> (i64, i64) {
     match ty {
-        VTy::I32 => range.lo >= i128::from(i32::MIN) && range.hi <= i128::from(i32::MAX),
-        VTy::U32 => range.lo >= 0 && range.hi <= i128::from(u32::MAX),
-        _ => true,
+        VTy::U8 => (0, i64::from(u8::MAX)),
+        VTy::I16 => (i64::from(i16::MIN), i64::from(i16::MAX)),
+        VTy::U16 => (0, i64::from(u16::MAX)),
+        VTy::I32 => (i64::from(i32::MIN), i64::from(i32::MAX)),
+        VTy::U32 => (0, i64::from(u32::MAX)),
+        _ => (i64::MIN, i64::MAX),
+    }
+}
+
+/// Whether every value of `range` is one of the integer type `ty`; 64 bits hold any the analysis gives.
+fn holds(ty: VTy, range: Interval) -> bool {
+    let (lowest, highest) = bounds(ty);
+    ty.is_wide() || (range.lo >= i128::from(lowest) && range.hi <= i128::from(highest))
+}
+
+/// The range of a value of the integer type `ty` that an expression of `range` defines: that range where the type holds
+/// every value of it, else the type's own, since a value it does not hold wrapped.
+pub(super) fn defined(ty: VTy, range: Interval) -> Interval {
+    let (lowest, highest) = bounds(ty);
+    match holds(ty, range) {
+        true => range,
+        false => Interval::new(lowest.into(), highest.into()),
     }
 }
 
@@ -62,6 +81,15 @@ pub(super) fn gcd(mut a: i64, mut b: i64) -> i64 {
 /// The largest power of two `value` is a multiple of, held to 2^16; zero is a multiple of every one.
 fn low_power(value: i64) -> i64 {
     1 << value.trailing_zeros().min(16)
+}
+
+/// What a sum or a product that is a multiple of `multiple` stays a multiple of at the type it computes at: `multiple`
+/// where its range is known, which that type holds, else the power of two in it, the one factor a wrap keeps.
+fn kept_multiple(expression: &Expression, multiple: i64, ctx: &SimplifyCtx) -> i64 {
+    match expression.range(ctx) {
+        Some(_) => multiple,
+        None => 1 << multiple.trailing_zeros().min(62),
+    }
 }
 
 /// The exponent of `value` when it is a power of two above one.
@@ -184,11 +212,11 @@ impl Lowerer {
     }
 
     /// `val` as an operand of an instruction at `to`: a 32-bit value is widened by its own sign, a 64-bit one keeps
-    /// its low half, a 16-bit one keeps its low 16 bits extended by its own sign, and a constant is the constant.
+    /// its low half, a narrower one keeps its low bits extended by its own sign, and a constant is the constant.
     pub(super) fn as_int(&mut self, val: &Val, to: VTy) -> Operand {
         let wide = |ty: VTy| ty.is_wide();
-        if matches!(to, VTy::I16 | VTy::U16) && val.ty != to {
-            return self.narrowed_to_16(val, to);
+        if to.is_narrow() && val.ty != to {
+            return self.narrowed_int(val, to);
         }
         match &val.op {
             Operand::Int(value) => Operand::Int(match to {
@@ -217,13 +245,15 @@ impl Lowerer {
         }
     }
 
-    /// The low 16 bits of `val`, extended to 32 by their sign for an `i16` and by zeros for a `u16`.
-    fn narrowed_to_16(&mut self, val: &Val, to: VTy) -> Operand {
+    /// The low bits of `val` that `to` keeps, extended to 32 by their sign for an `i16` and by zeros for a `u16` or a
+    /// `u8`.
+    fn narrowed_int(&mut self, val: &Val, to: VTy) -> Operand {
+        let mask = if to == VTy::U8 { 0xff } else { 0xffff };
         if let Some(value) = val.op.int() {
             return Operand::Int(if to == VTy::I16 {
                 i64::from(value as i16)
             } else {
-                i64::from(value as u16)
+                value & mask
             });
         }
         let low = self.as_int(val, VTy::U32);
@@ -231,10 +261,10 @@ impl Lowerer {
             Opcode::And,
             Ty::B32,
             VTy::U32,
-            vec![low, Operand::Int(0xffff)],
+            vec![low, Operand::Int(mask)],
             1,
         );
-        if to == VTy::U16 {
+        if to != VTy::I16 {
             return low.op;
         }
         let high = self.int_value(
@@ -265,7 +295,11 @@ impl Lowerer {
     ) -> VTy {
         let fits = |val: &Val, range: Option<Interval>, ty: VTy| match val.op.int() {
             Some(value) => holds(ty, Interval::new(i128::from(value), i128::from(value))),
-            None => val.ty == ty || range.is_some_and(|range| holds(ty, range)),
+            None => {
+                let (lowest, highest) = bounds(val.ty);
+                let range = range.unwrap_or(Interval::new(lowest.into(), highest.into()));
+                val.ty == ty || holds(ty, range)
+            }
         };
         let wide = if a.ty == VTy::U64 || b.ty == VTy::U64 {
             VTy::U64
@@ -391,6 +425,7 @@ impl Lowerer {
             (O::LeftShift | O::RightShift, [x, y]) => self.shift(expression, op, x, y, ctx),
             (O::Divide | O::FloorDivide, [x, y]) => self.quotient(x, y, false, ctx),
             (O::Remainder | O::Mod, [x, y]) => self.quotient(x, y, true, ctx),
+            (O::TruncDivide | O::Fmod, [x, y]) => self.truncated(op, x, y, ctx),
             (O::Minimum | O::Maximum, [x, y]) => {
                 let (a, b) = (self.int(x, ctx)?, self.int(y, ctx)?);
                 if let Some(folded) = self.folded(op, &a, &b)? {
@@ -410,14 +445,14 @@ impl Lowerer {
                 if let Some(value) = a.op.int() {
                     return Ok(Val::int(value.wrapping_neg()));
                 }
-                let ty = expression.range(ctx).map_or(a.ty, narrowest);
+                let ty = expression.range(ctx).map_or(a.ty.register(), narrowest);
                 let (operand, multiple) = (self.as_int(&a, ty), self.multiple(&a.op));
                 let at = if ty.is_wide() { Ty::S64 } else { Ty::S32 };
                 Ok(self.int_value(Opcode::Neg, at, ty, vec![operand], multiple))
             }
             (O::Abs | O::Absolute, [x]) => {
                 let a = self.int(x, ctx)?;
-                match (a.op.int(), a.ty) {
+                match (a.op.int(), a.ty.register()) {
                     (Some(value), _) => Ok(Val::int(value.wrapping_abs())),
                     (None, VTy::U32) => Ok(a),
                     (None, ty) => {
@@ -426,15 +461,14 @@ impl Lowerer {
                     }
                 }
             }
-            // A square is the product of the value with itself, wrapping as any product does.
-            (O::Square, [x]) => self.wrapping(expression, O::Multiply, x, x, ctx),
             (O::BitwiseNot, [x]) => {
                 let a = self.int(x, ctx)?;
                 if let Some(value) = a.op.int() {
                     return Ok(Val::int(!value));
                 }
                 let operand = self.register(&a).into();
-                Ok(self.int_value(Opcode::Not, bits(a.ty), a.ty, vec![operand], 1))
+                let ty = a.ty.register();
+                Ok(self.int_value(Opcode::Not, bits(ty), ty, vec![operand], 1))
             }
             (O::BitwiseCount, [x]) => {
                 let a = self.int(x, ctx)?;
@@ -442,7 +476,15 @@ impl Lowerer {
                 Ok(self.int_value(Opcode::Popc, bits(a.ty), VTy::I32, vec![operand], 1))
             }
             (O::Copy | O::Positive, [x]) => self.int(x, ctx),
-            _ => Err(self.no_rule(format_args!("the integer operation {op}"))),
+            _ => {
+                // A composite is its definition in primitive operations, as it is over floats.
+                if let [operand] = args
+                    && let Some(definition) = op.definition(operand)?
+                {
+                    return self.int(&definition, ctx);
+                }
+                Err(self.no_rule(format_args!("the integer operation {op}")))
+            }
         }
     }
 
@@ -454,7 +496,12 @@ impl Lowerer {
         let value = match op {
             Operation::Minimum => a.min(b),
             Operation::Maximum => a.max(b),
-            op => apply_binop(op, Num::Int(a), Num::Int(b))?.as_int()?,
+            Operation::TruncDivide if b != 0 => a.wrapping_div(b),
+            Operation::Fmod if b != 0 => a.wrapping_rem(b),
+            op => match wrapping(op, Num::Int(a), Num::Int(b)) {
+                Some(kept) => kept,
+                None => apply_binop(op, Num::Int(a), Num::Int(b))?.as_int()?,
+            },
         };
         Ok(Some(Val::int(value)))
     }
@@ -477,14 +524,17 @@ impl Lowerer {
             .range(ctx)
             .map_or_else(|| wider(a.ty, b.ty), narrowest);
         let (ma, mb) = (self.multiple(&a.op), self.multiple(&b.op));
+        let kept = |multiple| kept_multiple(expression, multiple, ctx);
         if op == Operation::Multiply {
-            return Ok(self.product_of(&a, &b, ty, ma.saturating_mul(mb)));
+            return Ok(self.product_of(&a, &b, ty, kept(ma.saturating_mul(mb))));
         }
         let operands = vec![self.as_int(&a, ty), self.as_int(&b, ty)];
         Ok(match op {
-            Operation::Add => self.int_value(Opcode::Add, ty.arith(), ty, operands, gcd(ma, mb)),
+            Operation::Add => {
+                self.int_value(Opcode::Add, ty.arith(), ty, operands, kept(gcd(ma, mb)))
+            }
             Operation::Subtract => {
-                self.int_value(Opcode::Sub, ty.arith(), ty, operands, gcd(ma, mb))
+                self.int_value(Opcode::Sub, ty.arith(), ty, operands, kept(gcd(ma, mb)))
             }
             // The low zero bits both operands share stay zero under any bitwise operation; a mask keeps the
             // zero bits of either side.
@@ -545,13 +595,14 @@ impl Lowerer {
         }
         let count = self.as_int(&b, VTy::I32);
         if op == Operation::LeftShift {
-            let ty = expression.range(ctx).map_or(a.ty, narrowest);
+            let ty = expression.range(ctx).map_or(a.ty.register(), narrowest);
             let multiple = match b.op.int() {
                 Some(shift @ 0..=62) => self.multiple(&a.op).saturating_mul(1 << shift),
                 _ => 1,
             };
             let operands = vec![self.as_int(&a, ty), count];
-            return Ok(self.int_value(Opcode::Shl, bits(ty), ty, operands, multiple));
+            let kept = kept_multiple(expression, multiple, ctx);
+            return Ok(self.int_value(Opcode::Shl, bits(ty), ty, operands, kept));
         }
         let value = self.register(&a).into();
         Ok(self.int_value(Opcode::Shr, a.ty.arith(), a.ty, vec![value, count], 1))
@@ -705,6 +756,29 @@ impl Lowerer {
         Ok(self.int_value(Opcode::Add, at, ty, vec![base.op, correction.op], kept))
     }
 
+    /// A quotient rounded toward zero, or the remainder it leaves: what the divide instruction gives, and the floor
+    /// form where neither side is negative.
+    fn truncated(
+        &mut self,
+        op: Operation,
+        x: &Expression,
+        y: &Expression,
+        ctx: &SimplifyCtx,
+    ) -> Result<Val> {
+        let remainder = op == Operation::Fmod;
+        if self.non_negative(x, ctx) && self.non_negative(y, ctx) {
+            return self.quotient(x, y, remainder, ctx);
+        }
+        let (a, b) = (self.int(x, ctx)?, self.int(y, ctx)?);
+        if let Some(folded) = self.folded(op, &a, &b)? {
+            return Ok(folded);
+        }
+        let ty = self.common(&a, x.range(ctx), &b, y.range(ctx));
+        let operands = vec![self.as_int(&a, ty), self.as_int(&b, ty)];
+        let opcode = if remainder { Opcode::Rem } else { Opcode::Div };
+        Ok(self.int_value(opcode, ty.arith(), ty, operands, 1))
+    }
+
     /// Whether no value of `expression` is negative: its range says so, or it is a built-in, a symbolic size or a
     /// literal from zero up, or it is made of such values by sums, products, quotients, remainders by them,
     /// minima, maxima, selections, masks, shifts and casts. A sum or a product of them that wrapped past its
@@ -735,14 +809,21 @@ impl Lowerer {
             }
             _ => match expression.operation() {
                 Some((
-                    O::Add | O::Multiply | O::Divide | O::FloorDivide | O::Minimum | O::BitwiseOr,
+                    O::Add
+                    | O::Multiply
+                    | O::Divide
+                    | O::FloorDivide
+                    | O::TruncDivide
+                    | O::Minimum
+                    | O::BitwiseOr,
                     args,
                 )) => each(args),
                 Some((O::Maximum | O::BitwiseAnd, args)) => {
                     args.iter().any(|arg| self.non_negative(arg, ctx))
                 }
-                // A floor remainder takes the divisor's sign.
+                // A floor remainder takes the divisor's sign, and one of a quotient rounded toward zero the dividend's.
                 Some((O::Remainder | O::Mod, [_, divisor])) => self.non_negative(divisor, ctx),
+                Some((O::Fmod, [value, _])) => self.non_negative(value, ctx),
                 Some((O::RightShift | O::LeftShift, [value, _])) => self.non_negative(value, ctx),
                 Some((O::Copy | O::Positive, [value])) => self.non_negative(value, ctx),
                 _ => false,
@@ -755,10 +836,9 @@ impl Lowerer {
         match &**expression {
             Expr::Cast(target, inner)
                 if self.cast_target(target).is_ok_and(VTy::is_wide)
-                    && matches!(
-                        self.infer(inner),
-                        Some(VTy::I32 | VTy::U32 | VTy::I16 | VTy::U16)
-                    ) =>
+                    && self
+                        .infer(inner)
+                        .is_some_and(|ty| ty.is_int() && !ty.is_wide()) =>
             {
                 inner
             }

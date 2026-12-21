@@ -1,0 +1,11 @@
+# The product and the sum of two rows: two values.
+# body
+for i in 0..8:
+  a = load X[i]
+  b = load Y[i]
+  p = a * b
+  q = a + b
+  v = p - q
+  out[i] = v
+# apart
+p q

@@ -249,25 +249,25 @@ def _factorize(op, ctx: Ctx, tail: tuple, out_val: str, store=None, output_specs
             placed = list(root.lower(axes=axes))
             siblings = [stmt for edge in op.operands if edge is not root for stmt in edge.lower(axes=axes) if stmt not in placed]
             siblings = _one_value_per_name([*placed, *siblings])[len(placed) :]
+            own = frozenset()
         else:
             # The root's results keep their names (the cell's own accumulators, the values its step
             # defines per cell); everything else its lowering defines — the cone's statistic a
-            # sibling shares — is read through the sibling's copy, by the step too.
-            lowered = [stmt for edge in op.operands if edge is not root for stmt in edge.lower(axes=axes)]
+            # sibling shares — is read through the sibling's copy, by the step too, and by the tail an outer
+            # level left, which reads any value this projection passes through (an expert's selected index).
+            siblings = [stmt for edge in op.operands if edge is not root for stmt in edge.lower(axes=axes)]
             own = {name for stmt in root.lower(axes=axes) for name in stmt.defines()} - set(root.exposes)
             # A value only the tiled root defines lives inside its cells' K loop, where no copy reaches: a projection
             # reading one has nothing to read, so the row is declined and the greedy retries the next.
-            private = own - {name for stmt in lowered for name in stmt.defines()}
-            if read := private & {name for stmt in (*lowered, *step) for name in stmt.deps()}:
+            private = own - {name for stmt in siblings for name in stmt.defines()}
+            if read := private & {name for stmt in (*siblings, *step) for name in stmt.deps()}:
                 raise UnbindableProjection(f"the projection reads {sorted(read)}, which only the tiled root defines")
-            aside = lambda name: f"{name}__aside" if name in own else name  # noqa: E731
-            siblings = [stmt.rename(aside) for stmt in lowered]
-            step = [stmt.rename(aside) for stmt in step]
         proj = list(dict.fromkeys([*siblings, *step]))
         # A STREAMED store (values = an observer's results) rides the recursion down to the leaf
         # so the scalar arm can splice it into the observed fold's reduce loop — applying it here
-        # would land it in the projection tail, after a loop that is not yet emitted.
-        observed = observed_result_names(op)
+        # would land it in the projection tail, after a loop that is not yet emitted. One a sibling's
+        # fold observes stands in the sibling's loop, which is emitted here.
+        observed = observed_result_names(root)
         streamed = tuple(spec for spec in output_specs if set(spec.write.values) <= observed)
         streamed_ids = {id(spec) for spec in streamed}
         plain = tuple(spec for spec in output_specs if id(spec) not in streamed_ids)
@@ -281,9 +281,10 @@ def _factorize(op, ctx: Ctx, tail: tuple, out_val: str, store=None, output_specs
             _refuse_partitioned_sweep(root, ctx, swept)
             return _bind(op, ctx, tail, out_val, store, output_specs=output_specs)
         if plain:
-            proj = apply_output_specs(proj, plain)
+            proj = apply_output_specs(proj, plain, observed=observed_result_names(op))
         # Two peel levels may each carry a sibling's copy of one shared cone; a statement is one value.
-        joined = tuple(_one_value_per_name(dict.fromkeys((*proj, *tail))))
+        around = [stmt.rename(lambda name: f"{name}__aside" if name in own else name) for stmt in (*proj, *tail)]
+        joined = tuple(_one_value_per_name(dict.fromkeys(around)))
         return _factorize(root, ctx, tail=joined, out_val=out_val, store=store, output_specs=streamed)
     if output_specs and isinstance(op, Fold) and op.axis is None:
         # A zero-axis root with no operand edge still owns a real projection body. Reconstitute

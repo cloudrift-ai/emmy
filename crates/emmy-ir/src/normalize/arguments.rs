@@ -91,12 +91,6 @@ impl Parameter {
         }
     }
 
-    /// The largest step from its least value that meets every value.
-    pub(super) fn step(&self) -> i64 {
-        let digits = self.digits.iter();
-        digits.fold(0, |step, digit| gcd(step, digit.by)).max(1)
-    }
-
     /// The least and the greatest value.
     pub(super) fn ends(&self) -> (i64, i64) {
         let ends = self.digits.iter().map(|digit| match digit.span {

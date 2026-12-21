@@ -14,7 +14,7 @@ use emmy_ir::dtype::DType;
 
 use super::common::{A_O, EXACT, FUSED, Params, SM_120, assemble, code, lowered, refusal};
 use crate::ParamKind::{Input, Int, Output};
-use DType::{BF16, Bool, F16, F32, I16, I32, U16, U32};
+use DType::{BF16, Bool, F16, F32, I16, I32, U8, U16, U32};
 
 /// One thread per element of 4,096, with no tail to guard.
 const GRID: &str =
@@ -353,6 +353,211 @@ Grid(axes=(i in 0..4096), decode=(block_idx.x * 256 + thread_idx.x), block_threa
     assert_eq!(
         sized[4..6],
         ["add.s32 %r5, %r4, 1", "rem.u32 %r6, %r5, %r0"]
+    );
+}
+
+/// A quotient rounded toward zero, and the remainder it leaves, are the divide instruction alone, by a power of two as
+/// by any divisor, since a shift rounds down. Where neither side is negative they are the floor ones, and take their
+/// forms.
+#[test]
+fn a_quotient_rounded_toward_zero_is_the_divide_instruction_alone() {
+    let got = under_grid(
+        "
+        i64 x = load b[i]
+        i64 q = trunc_divide(x, 2)
+        i64 r = trunc_divide(x, q)
+        i32 h = trunc_divide(i, 2)
+        i64 m = fmod(x, 4)
+        i32 l = fmod(i, 4)
+        i64 s = q + r + h + m + l
+        i64 o[i] = s
+        ",
+        &[
+            ("b", Input, Some(DType::I64)),
+            ("o", Output, Some(DType::I64)),
+        ],
+        EXACT,
+    );
+    let divisions: Vec<&String> = got
+        .iter()
+        .filter(|line| {
+            ["div", "rem", "shr", "and", "setp"]
+                .iter()
+                .any(|op| line.starts_with(op))
+        })
+        .collect();
+    assert_eq!(
+        divisions,
+        [
+            "div.s64 %rd5, %rd4, 2",
+            "div.s64 %rd6, %rd4, %rd5",
+            "shr.s32 %r4, %r3, 1",
+            "rem.s64 %rd7, %rd4, 4",
+            "and.b32 %r5, %r3, 3",
+        ]
+    );
+}
+
+/// A byte is computed in 32 bits and kept to its low 8 where it is defined, so its arithmetic wraps, and what reads it
+/// sees no negative value and none past 255.
+#[test]
+fn a_byte_wraps_where_it_is_defined() {
+    let got = under_grid(
+        "
+        u8 a = load b[i]
+        u8 c = load b[i + 1]
+        u8 s = a + c
+        u8 p = a * c
+        u8 n = -s
+        u8 m = maximum(p, n)
+        u8 w = n < m ? a : m
+        i32 h = n // 4
+        f32 f = (f32)h
+        u8 t = (u8)f
+        i32 u = t + h
+        u8 o[i] = w
+        i32 q[i] = u
+        ",
+        &[
+            ("b", Input, Some(U8)),
+            ("o", Output, Some(U8)),
+            ("q", Output, Some(I32)),
+        ],
+        EXACT,
+    );
+    let arithmetic: Vec<&str> = got
+        .iter()
+        .map(String::as_str)
+        .filter(|line| !line.contains("%rd"))
+        .collect();
+    assert_eq!(
+        arithmetic,
+        [
+            "add.s32 %r6, %r4, %r5",
+            "and.b32 %r7, %r6, 255",
+            "mul.lo.s32 %r8, %r4, %r5",
+            "and.b32 %r9, %r8, 255",
+            "neg.s32 %r10, %r7",
+            "and.b32 %r11, %r10, 255",
+            "max.s32 %r12, %r9, %r11",
+            "and.b32 %r13, %r12, 255",
+            "setp.lt.s32 %p0, %r11, %r13",
+            "selp.s32 %r14, %r4, %r13, %p0",
+            "and.b32 %r15, %r14, 255",
+            "shr.s32 %r16, %r11, 2",
+            "cvt.rn.f32.s32 %f0, %r16",
+            "cvt.rzi.s32.f32 %r17, %f0",
+            "and.b32 %r18, %r17, 255",
+            "add.s32 %r19, %r18, %r16"
+        ]
+    );
+}
+
+/// A composite operation over integers is its definition, as it is over floats: a square is a product, and a `relu`
+/// the larger of the value and zero.
+#[test]
+fn a_composite_over_integers_is_its_definition() {
+    let got = under_grid(
+        "
+        i32 x = load b[i]
+        i32 a = relu(x)
+        i32 q = square(x)
+        i32 s = a + q
+        i32 o[i] = s
+        ",
+        &[("b", Input, Some(I32)), ("o", Output, Some(I32))],
+        EXACT,
+    );
+    assert_eq!(
+        got[3..5],
+        ["max.s32 %r5, 0, %r4", "mul.lo.s32 %r6, %r4, %r4"]
+    );
+}
+
+/// A value has the range of its expression only where its type holds every value of it, else the range of its type.
+/// `i * 300` passes an `i16`, so half of its values are negative and a quotient of one is a signed division; the
+/// negation of a coordinate is no value below zero once a `u32` holds it, so its maximum with 5 is the unsigned one.
+#[test]
+fn a_value_that_wraps_has_the_range_of_its_type() {
+    let quotient = under_grid(
+        "
+        i16 v = i * 300
+        i16 q = v // 3
+        i16 o[i] = q
+        ",
+        &[("o", Output, Some(I16))],
+        EXACT,
+    );
+    assert_eq!(quotient[4], "rem.s32 %r8, %r7, 3");
+    let larger = under_grid(
+        "
+        u32 v = -i
+        u32 m = maximum(v, 5)
+        u32 o[i] = m
+        ",
+        &[("o", Output, Some(U32))],
+        EXACT,
+    );
+    assert_eq!(larger[1], "max.u32 %r5, %r4, 5");
+}
+
+/// The negation, the complement and the shift left of a 16-bit integer may pass 16 bits in the register that holds it, so
+/// each keeps its low bits before anything reads it.
+#[test]
+fn a_16_bit_value_keeps_its_low_bits_whatever_defines_it() {
+    for value in ["-x", "bitwise_not(x)", "x << 3"] {
+        let body = format!(
+            "\n        u16 x = load b[i]\n        u16 v = {value}\n        u16 q = v // 2\n        u16 o[i] = q\n        "
+        );
+        let params = [("b", Input, Some(U16)), ("o", Output, Some(U16))];
+        let got = under_grid(&body, &params, EXACT);
+        assert!(
+            got.contains(&"and.b32 %r6, %r5, 65535".to_string()),
+            "{value}: {got:?}"
+        );
+    }
+}
+
+/// A product or a sum that may pass its type is a multiple of no more than a power of two: `x * 3` of a large `x` wraps
+/// to a number 3 does not divide, and to one 4 divides where 4 is the factor. One whose range its type holds keeps its
+/// factor.
+#[test]
+fn a_value_that_may_wrap_is_a_multiple_of_a_power_of_two_alone() {
+    let remainder = |value: &str, by: i64| {
+        let body = format!(
+            "
+        i32 x = load b[i]
+        i32 v = {value}
+        i32 r = v % {by}
+        i32 o[i] = r
+        "
+        );
+        let params = [("b", Input, Some(I32)), ("o", Output, Some(I32))];
+        let got = under_grid(&body, &params, EXACT);
+        got.contains(&"mov.s32 %r6, 0".to_string()) || got.contains(&"mov.s32 %r5, 0".to_string())
+    };
+    assert!(!remainder("x * 3", 3));
+    assert!(!remainder("x * 3 + 6", 3));
+    assert!(remainder("x * 4", 4));
+    assert!(remainder("i * 3", 3));
+}
+
+/// A product of two integer literals that passes 64 bits is the low ones, as the instruction gives them.
+#[test]
+fn a_product_of_literals_wraps_at_64_bits() {
+    let body = "
+        i64 x = load b[i]
+        i64 v = x + 1099511627779 * 16777217
+        i64 o[i] = v
+        ";
+    let params = [
+        ("b", Input, Some(DType::I64)),
+        ("o", Output, Some(DType::I64)),
+    ];
+    let got = under_grid(body, &params, EXACT);
+    assert!(
+        got.iter().any(|line| line.contains("1099561959427")),
+        "{got:?}"
     );
 }
 

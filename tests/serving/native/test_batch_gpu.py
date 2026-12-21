@@ -1,4 +1,5 @@
-"""Batched decode: several requests a step, one row each, against each request's solo run."""
+"""Batched steps: several requests a step, one row each or a verify step's rows each, against each request's solo
+run."""
 
 import asyncio
 import contextlib
@@ -37,16 +38,21 @@ def _log_softmax(logits):
 class _Worker:
     """The native worker over a pack, one job at a time."""
 
-    def __init__(self, worker, tmp_path):
-        self.worker, self.tmp_path = worker, tmp_path
+    def __init__(self, worker, tmp_path, root):
+        self.worker, self.tmp_path, self.root = worker, tmp_path, root
 
     async def job(self, **command):
         return await self.worker.run_job(command, wall_timeout_s=120)
 
-    async def admit(self, prompt, budget=None):
+    async def load(self, draft=True):
+        """Load the pack, its verify program drafting or, with ``draft`` off, every step decoding one token."""
+        await self.job(op="load_generation", root=str(self.root), memory=MEMORY, draft=draft)
+
+    async def admit(self, prompt, budget=None, temperature=0.0):
         path = self.tmp_path / "prompt.bin"
         np.asarray(prompt, np.int64).tofile(path)
-        result = await self.job(op="start_generation", prompt=str(path), keep=True, budget=budget)
+        sampling = {"temperature": temperature, "top_p": 1.0, "seed": 3}
+        result = await self.job(op="start_generation", prompt=str(path), keep=True, budget=budget, sampling=sampling)
         return result["request"]
 
     async def solo(self, request, capture, prefill=True):
@@ -58,20 +64,23 @@ class _Worker:
         return result["tokens"], rows
 
     async def batch(self, requests, capture):
-        """One batched step of ``requests``: each one's token (``None`` inside its prompt) and its row of logits."""
+        """One batched step of ``requests``: each one's tokens (none inside its prompt) and its rows of logits, one a
+        token, or its one row inside its prompt."""
         logits = self.tmp_path / "batch.bin"
         result = await self.job(op="generation_batch", requests=requests, capture=capture, logits=str(logits))
-        return result["tokens"], np.fromfile(logits, np.float32).reshape(len(requests), -1)
+        counts = [max(1, len(tokens)) for tokens in result["tokens"]]
+        rows = np.fromfile(logits, np.float32).reshape(sum(counts), -1)
+        return result["tokens"], np.split(rows, np.cumsum(counts)[:-1])
 
 
 def _run(root, tmp_path, scenario):
     async def run():
-        worker = NativeWorker(executable=shutil.which("emmy-runtime-worker"))
+        worker = _Worker(NativeWorker(executable=shutil.which("emmy-runtime-worker")), tmp_path, root)
         try:
-            await worker.run_job({"op": "load_generation", "root": str(root), "memory": MEMORY}, wall_timeout_s=120)
-            return await scenario(_Worker(worker, tmp_path))
+            await worker.load()
+            return await scenario(worker)
         finally:
-            await worker.aclose()
+            await worker.worker.aclose()
 
     return asyncio.run(run())
 
@@ -91,7 +100,7 @@ async def _teacher_forced(worker, sequences, capture, solo):
             live = [i for i, sequence in enumerate(sequences) if at < len(sequence)]
             _, logits = await worker.batch([requests[i] for i in live], capture)
             for i, row in zip(live, logits, strict=True):
-                rows[i].append(row)
+                rows[i].append(row[0])
     for request in requests:
         await worker.job(op="retire_generation", request=request)
     return [np.stack(r) for r in rows]
@@ -102,22 +111,25 @@ def _parted(solo, batched):
     return np.concatenate([np.abs(_log_softmax(b) - _log_softmax(s)).max(axis=-1) for s, b in zip(solo, batched, strict=True)])
 
 
-@pytest.fixture(scope="module", params=["gdn", "paged-experts"])
+@pytest.fixture(scope="module", params=["gdn", "paged-experts", "gdn-drafted", "paged-experts-drafted"])
 def pack(request, tmp_path_factory):
     """A tiny Qwen3.5 with a Gated DeltaNet layer beside an attention layer, one-row prefill, at a context past the
     window step, so a long request's window passes a short one's region; or a Qwen3.5-MoE of three attention layers,
     32 experts a layer and two picks a row, like Qwen3.6 in the fixed-slot form at both widths, its experts paged at
     16 of 32 a layer, so the slots hold one row's picks, the batched steps read the misses in place at width 8 and
     stage at width 16, and the router's padded rows pick the two resident experts it starts with. Both batch at
-    widths 8 and 16 over the trunk's 16-row decode width."""
+    widths 8 and 16 over the trunk's 16-row decode width. Drafted (``-drafted``), each with a one-layer
+    multi-token-prediction head drafting two tokens, which drafts the target's own pick again: its batched steps are
+    verify steps of three rows a request, 24 and 48 rows over a 64-row decode width."""
     if not shutil.which("emmy-runtime-worker"):
         pytest.skip("build native worker and add it to PATH")
     tmp_path = tmp_path_factory.mktemp(request.param)
+    drafted = request.param.endswith("-drafted")
     with pytest.MonkeyPatch.context() as patch:
         patch.setenv("EMMY_REDUCE", "")
         patch.setenv("EMMY_GEN_M1_TIER", "0")
-        patch.setenv("EMMY_GEN_DECODE_BUCKET", "16")
-        if request.param == "gdn":
+        patch.setenv("EMMY_GEN_DECODE_BUCKET", "64" if drafted else "16")
+        if request.param.startswith("gdn"):
             context, prefill, staged = 8192, 1, ()
             model = qwen3_5_model(max_position_embeddings=context, layer_types=["linear_attention", "full_attention"]).to(torch.float16)
         else:
@@ -128,9 +140,23 @@ def pack(request, tmp_path_factory):
             )
             model = model.to(torch.bfloat16)
         model.config._attn_implementation = "eager"
+        drafter = None
+        if drafted:
+            from emmy.serving.native.prepare import load_drafter
+            from tests.serving.helpers import add_mtp_head
+
+            model.save_pretrained(tmp_path / "checkpoint")
+            add_mtp_head(tmp_path / "checkpoint", repeats=True)
+            drafter, _ = load_drafter(str(tmp_path / "checkpoint"), None, model, 2)
         with gpu_lock(), evidence_scope(strict=False):
             root = export_model(
-                model, tmp_path / "pack", context_length=context, prefill_size=prefill, batch_widths=(8, 16), staged_widths=staged
+                model,
+                tmp_path / "pack",
+                context_length=context,
+                prefill_size=prefill,
+                batch_widths=(8, 16),
+                staged_widths=staged,
+                drafter=drafter,
             )
     return request.param, root, tmp_path
 
@@ -142,6 +168,8 @@ def test_batched_steps_agree_with_solo_steps(pack):
     the uncaptured ones bit for bit. Then each request prefills alone, as a running request does, and decodes in
     batched steps: a generated token differs from its solo run's only where the solo run's top two are near tied."""
     kind, root, tmp_path = pack
+    if kind.endswith("-drafted"):
+        pytest.skip("a drafted pack's batched steps are verify steps")
     new, rng = 8, np.random.default_rng(0)
     prompts = [rng.integers(2, 64, size=n).tolist() for n in (1, 2, 3, 4, 5, 7, 9, 11, 13, 16, 19)]
 
@@ -170,7 +198,7 @@ def test_batched_steps_agree_with_solo_steps(pack):
             live = [i for i in range(len(prompts)) if len(decoded[i]) < new]
             tokens, _ = await worker.batch([requests[i] for i in live], capture=True)
             for i, token in zip(live, tokens, strict=True):
-                decoded[i].append(token)
+                decoded[i] += token
         return greedy, solo_logits, solo, batched, decoded
 
     greedy, solo_logits, solo, batched, decoded = _run(root, tmp_path, scenario)
@@ -195,7 +223,7 @@ def test_a_short_request_beside_a_long_one_reads_its_own_region(pack):
     beside another long request, whose region and whose padded rows' garbage differ."""
     kind, root, tmp_path = pack
     if kind != "gdn":
-        pytest.skip("the window passes a region only past the window step")
+        pytest.skip("the window passes a region only past the window step; a drafted pack's batched steps verify")
     rng = np.random.default_rng(1)
     short = rng.integers(2, 64, size=24).tolist()
     longs = [rng.integers(2, 64, size=4100 + n).tolist() for n in (0, 7)]
@@ -208,7 +236,7 @@ def test_a_short_request_beside_a_long_one_reads_its_own_region(pack):
             # The long request runs alone up to past the window step, then beside the short one.
             for _ in range(4097):
                 await worker.solo(other, capture=True, prefill=False)
-            rows = [(await worker.batch([request, other], capture=True))[1][0] for _ in short]
+            rows = [(await worker.batch([request, other], capture=True))[1][0][0] for _ in short]
             beside.append(np.stack(rows))
             for r in (request, other):
                 await worker.job(op="retire_generation", request=r)
@@ -219,6 +247,144 @@ def test_a_short_request_beside_a_long_one_reads_its_own_region(pack):
     parted = _parted([solo], [beside[0]])
     print(f"{kind} short beside long: parted by max {parted.max():.2e}")
     assert np.isfinite(parted).all() and parted.max() < LOOSE
+
+
+async def _generated(worker, prompts, temperatures, new, *, batched, capture=True):
+    """Each prompt's first ``new`` tokens and their rows of logits, and the most tokens a step of two requests or more
+    gave a request: alone, each request's own steps with drafting off (its chunks, then decode steps: the target's own
+    tokens, which drafting keeps), or ``batched``, every request from its first position in batched steps of the
+    requests still generating.
+    The solo reference does not draft because a drafted Gated DeltaNet pack's one-request verify program takes its
+    kernels from the prior, with no evidence, and one of them runs 15 s a step on the RTX 4080."""
+    if not batched:
+        await worker.load(draft=False)
+    requests = [await worker.admit(p, budget=new, temperature=t) for p, t in zip(prompts, temperatures, strict=True)]
+    tokens, rows, most = [[] for _ in prompts], [[] for _ in prompts], 0
+    if not batched:
+        for index, request in enumerate(requests):
+            while len(tokens[index]) < new:
+                generated, logits = await worker.solo(request, capture)
+                tokens[index] += generated
+                rows[index] += [] if logits is None else list(logits.reshape(len(generated), -1))
+    while batched and (live := [i for i in range(len(prompts)) if len(tokens[i]) < new]):
+        generated, logits = await worker.batch([requests[i] for i in live], capture)
+        for i, made, row in zip(live, generated, logits, strict=True):
+            tokens[i] += made
+            rows[i] += list(row) if made else []
+            most = max(most, len(made)) if len(live) > 1 else most
+    for request in requests:
+        await worker.job(op="retire_generation", request=request)
+    if not batched:
+        await worker.load()
+    return [t[:new] for t in tokens], [np.stack(r[:new]) for r in rows], most
+
+
+def _agreement(kind, solo, batched, temperatures):
+    """Each request's tokens are its solo run's but where the solo run's top two are near tied, and a greedy request's
+    rows, while its tokens agree, part from the solo run's by a loose bound; prints how far they part."""
+    (solo_tokens, solo_rows, _), (tokens, rows, _) = solo, batched
+    parted = []
+    for index, temperature in enumerate(temperatures):
+        differ = next((j for j, (a, b) in enumerate(zip(tokens[index], solo_tokens[index], strict=True)) if a != b), None)
+        agreed = len(tokens[index]) if differ is None else differ
+        parted.append(_parted([solo_rows[index][:agreed]], [rows[index][:agreed]]))
+        if differ is not None:
+            assert temperature == 0.0, (index, tokens[index], solo_tokens[index])
+            top = np.sort(_log_softmax(solo_rows[index][differ]))[-2:]
+            print(f"{kind}: request {index} token {differ} differs, solo top two {top[1] - top[0]:.2e} apart")
+            assert top[1] - top[0] < LOOSE
+    parted = np.concatenate(parted)
+    print(f"{kind}: {parted.size} rows, log-probability parted by median {np.median(parted):.2e}, "
+          f"p99 {np.percentile(parted, 99):.2e}, max {parted.max():.2e}")  # fmt: skip
+    assert np.isfinite(parted).all() and parted.max() < LOOSE
+
+
+def test_batched_verify_steps_agree_with_solo_runs(pack):
+    """Eleven requests of mixed prompt lengths, every fourth sampled at temperature 0.8, from their first position in
+    batched verify steps (eleven requests at width 16, fewer at width 8 as they end, the last alone): a prompt token
+    rides its request's first row, a drafting request takes the drafts its target confirms, a sampling one samples
+    its first row. Each request's tokens are its solo run's, which decodes with drafting off, but at a near tie;
+    its rows part from the solo run's by a loose bound; captured steps replay the uncaptured ones bit for bit; and
+    some request accepted a draft."""
+    kind, root, tmp_path = pack
+    if not kind.endswith("-drafted"):
+        pytest.skip("an undrafted pack's batched steps decode one row a request")
+    # Twenty tokens: the Gated DeltaNet model first repeats a token, which is when a draft stands, at the nine-token
+    # prompt's seventeenth.
+    new, rng = 20, np.random.default_rng(0)
+    lengths = (1, 2, 3, 4, 5, 7, 9, 11, 13, 16, 19)
+    prompts = [([5, 6, 7] * 7)[:n] if i % 3 == 0 else rng.integers(2, 64, size=n).tolist() for i, n in enumerate(lengths)]
+    temperatures = [0.8 if i % 4 == 3 else 0.0 for i in range(len(prompts))]
+
+    async def scenario(worker):
+        solo = await _generated(worker, prompts, temperatures, new, batched=False)
+        batched = {c: await _generated(worker, prompts, temperatures, new, batched=True, capture=c) for c in (True, False)}
+        return solo, batched
+
+    solo, batched = _run(root, tmp_path, scenario)
+    assert batched[True][0] == batched[False][0]
+    for captured, replayed in zip(batched[True][1], batched[False][1], strict=True):
+        np.testing.assert_array_equal(captured, replayed)
+    _agreement(kind, solo, batched[True], temperatures)
+    print(f"{kind}: at most {batched[True][2]} tokens a step")
+    assert batched[True][2] > 1
+
+
+def test_a_requests_verify_rows_do_not_depend_on_its_neighbours(pack):
+    """A drafting request beside a drafting neighbour, beside the same neighbour sampling, which drafts nothing and
+    pads its rows, and beside two neighbours: its tokens and rows are the same bit for bit, so one request's accepted
+    drafts, or none, change nothing of another's."""
+    kind, root, tmp_path = pack
+    if not kind.endswith("-drafted"):
+        pytest.skip("an undrafted pack's batched steps decode one row a request")
+    new, rng = 12, np.random.default_rng(5)
+    mine, other = [5, 6, 7] * 3, rng.integers(2, 64, size=9).tolist()
+    sides = [([other], [0.0]), ([other], [0.8]), ([other, mine], [0.0, 0.0])]
+
+    async def scenario(worker):
+        return [await _generated(worker, [mine, *p], [0.0, *t], new, batched=True) for p, t in sides]
+
+    runs = _run(root, tmp_path, scenario)
+    for tokens, rows, _ in runs[1:]:
+        assert tokens[0] == runs[0][0][0]
+        np.testing.assert_array_equal(rows[0], runs[0][1][0])
+
+
+def test_a_short_verifying_request_beside_a_long_one_reads_its_own_region(pack):
+    """The verify steps' form of the short-beside-long check: a short request's region ends at the window step, and a
+    long request past it sets the step's window to the context. The short request's verify rows read only the positions
+    it wrote: its tokens and rows are the same bit for bit beside either of two long requests, and agree with its solo
+    run's."""
+    kind, root, tmp_path = pack
+    if kind != "gdn-drafted":
+        pytest.skip("the window passes a region only past the window step")
+    rng = np.random.default_rng(1)
+    short = rng.integers(2, 64, size=24).tolist()
+    longs = [rng.integers(2, 64, size=4100 + n).tolist() for n in (0, 7)]
+    new = 8
+
+    async def scenario(worker):
+        solo = await _generated(worker, [short], [0.0], new, batched=False)
+        beside = []
+        for long in longs:
+            request, other = await worker.admit(short, budget=new), await worker.admit(long)
+            # The long request runs alone up to past the window step, then beside the short one.
+            for _ in range(4097):
+                await worker.solo(other, capture=True, prefill=False)
+            tokens, rows = [], []
+            while len(tokens) < new:
+                made, logits = await worker.batch([request, other], capture=True)
+                tokens += made[0]
+                rows += list(logits[0]) if made[0] else []
+            beside.append((tokens[:new], np.stack(rows[:new])))
+            for r in (request, other):
+                await worker.job(op="retire_generation", request=r)
+        return solo, beside
+
+    solo, beside = _run(root, tmp_path, scenario)
+    assert beside[0][0] == beside[1][0]
+    np.testing.assert_array_equal(beside[0][1], beside[1][1])
+    _agreement(f"{kind} short beside long", solo, ([beside[0][0]], [beside[0][1]], 0), [0.0])
 
 
 #: Tokens the server's requests generate: ``ignore_eos`` makes every request run its whole budget.
@@ -336,7 +502,7 @@ def _device_memory(server):
 def _prompts(kind, count, seed):
     """``count`` prompts of mixed lengths that fit the pack's context with the output budget."""
     rng = np.random.default_rng(seed)
-    lengths = (1, 2, 3, 5, 9, 17, 33, 300, 700, 1500) if kind == "gdn" else (1, 2, 3, 5, 9, 17, 25, 33, 40)
+    lengths = (1, 2, 3, 5, 9, 17, 33, 300, 700, 1500) if kind.startswith("gdn") else (1, 2, 3, 5, 9, 17, 25, 33, 40)
     return [rng.integers(2, 64, size=lengths[i % len(lengths)]).tolist() for i in range(count)]
 
 
@@ -355,7 +521,7 @@ def _report(name, results, started):
 def test_server_batches_concurrent_requests(pack):
     """The server at 8 and 32 requests, prompt lengths mixed, every fifth request sampled at temperature 0.8: at 8
     with room for three regions, so most requests wait for one; at 32 with the memory the utilization gives. Every
-    request's tokens are its solo run's, served one request at a time; requests cancelled mid-stream free their
+    request's tokens are its solo run's, served one request at a time with drafting off; requests cancelled mid-stream free their
     regions (a server with room for one region at a time still serves the next request), and the server's device
     memory after a long mixed run is what it held after the first batch."""
     kind, root, tmp_path = pack
@@ -371,7 +537,8 @@ def test_server_batches_concurrent_requests(pack):
             assert got == solo[index], (index, temperatures[index], got, solo[index])
 
     with gpu_lock():
-        with _server(root, log) as (base, _):
+        # A drafted pack's solo run decodes with drafting off: the target's own tokens, which drafting keeps.
+        with _server(root, log, *(["--no-draft"] if kind.endswith("-drafted") else [])) as (base, _):
             solo = [_tokens(asyncio.run(_together(base, [p], temperatures=[t])))[0] for p, t in zip(prompts, temperatures, strict=True)]
         assert all(len(tokens) == BUDGET for tokens in solo)
         with _server(root, log, "--max-num-seqs", "8", "--kv-cache-memory-bytes", str(3 * window)) as (base, server):

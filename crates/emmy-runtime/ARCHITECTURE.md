@@ -333,18 +333,32 @@ current block, and the blocks its next value goes to, one a row for a verify ste
 current block and writes the next into the block after it; after the step the block after the last accepted row is
 current, so nothing copies state between steps.
 
-**Batched steps.** A pack whose key lists `batch_sizes` holds a batched program at each (`batch<rows>`), which loads
-onto decode's memory as prefill does, unless the generator drafts. `batch` takes several request records and runs one
-step of them at the narrowest width that holds them, one row a request: each row's position, the token it embeds and,
-in a pack with a tower, its M-RoPE position, and with routed experts the count of the step's requests. A step of one
-request is `step` itself. A batched program's tables hold one entry a row: a cache buffer is one page a row, the row's
-request's region, and a state buffer and its next value are the row's request's current block and the one after it.
-The rows past the step's requests point at a padding region of one position and one block, taken at load before any
-request and counted in the default allocation, which nothing reads back. The window is the widest row's; each row's
-program clamps its reads to its own position (native `ARCHITECTURE.md`, "Batched steps"). A batched program whose
-experts stage shares the staging memory with the chunks that stage, since they run one at a time. Each row then
-advances as a decode step does: a row inside its prompt generates nothing, and at positive temperature its row of logits
-is sampled on the host.
+**Batched steps.** A pack whose key lists `batch_sizes` holds a batched program at each, which loads onto decode's
+memory as prefill does: a batched decode program (`batch<rows>`), or in a pack with a drafter a batched verify program
+(`verify<requests>`), which a generator with its drafter off does not load. `batch` takes several request records and
+runs one step of them at the narrowest width that holds them, one row a request: each row's position, the token it
+embeds and, in a pack with a tower, its M-RoPE position, and with routed experts the count of the step's requests. A
+step of one request is the request's own decode or verify step. A batched program's tables hold one entry a row: a cache
+buffer is one page a row, the row's request's region, and a state buffer and its next value are the row's request's
+current block and the one after it. The rows past the step's requests point at a padding region of one position and one
+block, taken at load before any request and counted in the default allocation, which nothing reads back. The window is
+the widest row's; each row's program clamps its reads to its own position (native `ARCHITECTURE.md`, "Batched steps"). A
+batched program whose experts stage shares the staging memory with the chunks that stage, since they run one at a time.
+Each row then advances as a decode step does: a row inside its prompt generates nothing, and at positive temperature its
+row of logits is sampled on the host.
+
+A batched verify step gives each request `drafts + 1` rows from its position and returns each request's tokens. A
+request at temperature zero from its prompt's last token on drafts: its rows are the token it continues from and its
+last step's drafts, the host takes its picks through its accepted count, its block after the last accepted row becomes
+current and its next drafts are kept, as `verify` does for one request. Any other request fills its first row and pads
+the rest, and advances as a decode step does. Its tables point every row of a request at its region, and the state its
+rows keep at its blocks after the current one, row after row with the requests' first rows first, the order the Gated
+DeltaNet program keeps them in; a padded row of a request that does not draft writes its state into the reserved
+block. The token after each row, which the drafter's first step embeds, is the prompt's for a row still in its
+prompt, else -1, the row's own pick. Where a generator's batched steps verify, every request's region holds a verify
+step's reach, and so does the reserved region; a request whose reach no longer fits its region is `alone` and takes
+its own decode step. `logits` and `batch_logits` give each request's rows of its tokens, or its one row inside its
+prompt.
 
 With state a prefill chunk is taken only where every row is a prompt token, since no later step overwrites what a row
 past the prompt folds into the state. Every chunk also fits the request's region, not just the context, since a padded
@@ -412,7 +426,8 @@ prompt token's three M-RoPE positions (little-endian i64).
 
 The worker adds `load_generation` (`draft: false` leaves a pack's verify program unloaded), `start_generation`,
 `generation_step`, `generation_batch`, `retire_generation`, `generation_memory` and `generate`. `generation_batch` runs
-one batched step of the requests it names, in order, and writes every row's logits, a row inside its prompt included.
+one batched step of the requests it names, in order, answers each request's tokens and writes each request's rows of
+logits, a row inside its prompt included.
 `start_generation` admits a request with an optional output `budget` and answers its number; it retires the request the
 steps took before unless `keep` holds it, and `generation_step` takes the request a `request` number names, so a test
 can keep several regions at once. `generation_memory` answers the request memory's free bytes and runs and the device's

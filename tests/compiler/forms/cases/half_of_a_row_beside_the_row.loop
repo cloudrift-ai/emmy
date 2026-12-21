@@ -1,0 +1,23 @@
+# A projection read at its own column, `8 * h + d`, and at the column half a head on, where a test keeps the column in
+# the head. Both are the column, so one subroutine is over the 32 columns.
+# body
+for h in 0..4:
+  for d in 0..8:
+    for k in 0..16:
+      x = load A[8 * h + d, k]
+      a <- add(a, x) over k
+      y = load A[8 * h + (d < 4 ? d : 0) + 4, k]
+      c <- add(c, y) over k
+    v = a * c
+    out[h, d] = v
+# form
+sub s_190350794f3b(p0 in 0..32) -> acc0:
+  for a0 in 0..16:
+    in0 = load A[p0, a0]
+    acc0 <- add(acc0, in0) over a0
+for a0 in 0..4:
+  for a1 in 0..8:
+    v0 = call s_190350794f3b[A]((a1 < 4 ? a1 : 0) + 8 * a0 + 4)
+    v1 = call s_190350794f3b[A](8 * a0 + a1)
+    v2 = v0 * v1
+    out[a0, a1] = v2

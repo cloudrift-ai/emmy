@@ -442,7 +442,13 @@ _PAST_F32 = 2**24 + 1  # the least whole number an f32 does not hold
         "count",
         "true_divide",
         "floor_divide",
+        "trunc_divide",
+        "trunc_divide_by_two",
         "remainder",
+        "fmod",
+        "fmod_by_four",
+        "relu",
+        "floor",
     ],
 )
 def test_an_operation_over_long_integers_gives_what_torch_gives(case):
@@ -472,7 +478,13 @@ def test_an_operation_over_long_integers_gives_what_torch_gives(case):
         "count": lambda x, y: (x > y).sum(),
         "true_divide": lambda x, y: torch.div(x, y),
         "floor_divide": lambda x, y: torch.div(x, y, rounding_mode="floor"),
+        "trunc_divide": lambda x, y: torch.div(x, y, rounding_mode="trunc"),
+        "trunc_divide_by_two": lambda x, y: torch.div(x, 2, rounding_mode="trunc"),
         "remainder": lambda x, y: x % y,
+        "fmod": lambda x, y: x.fmod(y),
+        "fmod_by_four": lambda x, y: x.fmod(4),
+        "relu": lambda x, y: x.relu(),
+        "floor": lambda x, y: x.floor() + x.ceil() + x.trunc() + y,
     }
 
     class Case(torch.nn.Module):
@@ -485,6 +497,67 @@ def test_an_operation_over_long_integers_gives_what_torch_gives(case):
     with pinned_knobs({"FAST_DIV": False}):
         compiled = backend.compile(trace_module(Case(), (x, y)))
         result, _ = backend.run(compiled, input_data={"x": x.numpy(), "y": y.numpy()})
+    expected = Case()(x, y).numpy()
+    np.testing.assert_array_equal(next(iter(result.outputs.values())).reshape(expected.shape), expected)
+
+
+@requires_cuda
+def test_a_16_bit_product_that_wraps_divides_as_a_negative_number():
+    """``i * 300`` of a loop index held in an i16 passes the type, so half of its values are negative: the compiler once
+    took the range of the product for the value's and divided it as an unsigned number."""
+    import torch
+
+    from emmy.compiler.backend.cuda.backend import CudaBackend
+    from emmy.compiler.trace.dynamic import build_torch_dynamic_shapes
+    from emmy.compiler.trace.torch import trace_module
+
+    class Case(torch.nn.Module):
+        def forward(self, x):
+            return (torch.arange(x.shape[0], dtype=torch.int16) * 300) // 3 + x
+
+    x = torch.arange(256, dtype=torch.int16)
+    backend = CudaBackend()
+    compiled = backend.compile(trace_module(Case(), (x,), dynamic_shapes=build_torch_dynamic_shapes([("rows", "x", 0)])))
+    result, _ = backend.run(compiled, input_data={"x": x.numpy()})
+    np.testing.assert_array_equal(next(iter(result.outputs.values())), Case()(x).numpy())
+
+
+_BYTE_FORMS = {
+    "sum": lambda x, y: x + y,
+    "product": lambda x, y: x * y,
+    "choice": lambda x, y: x.where(x > y, y),
+    "difference": lambda x, y: x - y,
+    "negation": lambda x, y: -x,
+    "complement": lambda x, y: ~x,
+    "shift": lambda x, y: (x + y) >> 1,
+    "quotient": lambda x, y: (x + y) // 3,
+    "maximum_of_sum": lambda x, y: (x + y).maximum(y),
+    "test_of_sum": lambda x, y: (x + y) < y,
+    "float_of_sum": lambda x, y: (x + y).float() * 0.5,
+    "largest": lambda x, y: (x + y).amax(),
+    "total": lambda x, y: (x * y).sum(),
+}
+
+
+@requires_cuda
+@pytest.mark.parametrize("case", _BYTE_FORMS)
+def test_an_operation_over_bytes_wraps_as_torch_wraps_it(case):
+    """A u8 value is computed in 32 bits and kept to its low 8: what is stored and what the kernel reads of it are both
+    torch's, at every pair of bytes a carry, a borrow and a product pass 255 at."""
+    import torch
+
+    from emmy.compiler.backend.cuda.backend import CudaBackend
+    from emmy.compiler.trace.torch import trace_module
+
+    class Case(torch.nn.Module):
+        def forward(self, x, y):
+            return _BYTE_FORMS[case](x, y)
+
+    x = torch.arange(256, dtype=torch.uint8)
+    y = torch.tensor([0, 1, 7, 100, 128, 200, 254, 255], dtype=torch.uint8).repeat(32)
+    backend = CudaBackend()
+    compiled = backend.compile(trace_module(Case(), (x, y)))
+    result, _ = backend.run(compiled, input_data={"x": x.numpy(), "y": y.numpy()})
     expected = Case()(x, y).numpy()
     np.testing.assert_array_equal(next(iter(result.outputs.values())).reshape(expected.shape), expected)
 

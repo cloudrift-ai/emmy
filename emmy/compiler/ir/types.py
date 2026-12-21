@@ -24,7 +24,7 @@ from emmy.compiler.dtype import BOOL, F16, F32, I32, INTEGER_NAMES, DataType
 from emmy.compiler.dtype import get as dtype_get
 from emmy.compiler.ir.expression import CastExpression, Expression, Literal, TernaryExpression, Var, assigned_dtype, promoted_dtype
 from emmy.compiler.ir.expression import folded_dtype as _folded_dtype
-from emmy.compiler.ir.stmt import Accum, Assign, Body, Init, Let, Load, Select, SelectBranch, Statement, Write, dtype_promote
+from emmy.compiler.ir.stmt import Accum, Assign, Body, Call, Init, Let, Load, Select, SelectBranch, Statement, Write, dtype_promote
 
 #: The comparisons: whatever their operands compute at, each yields a truth value.
 _COMPARISONS = frozenset({"equal", "not_equal", "greater", "less", "greater_equal", "less_equal"})
@@ -60,6 +60,7 @@ def stamp_types(body: Body, buf_dtypes: dict[str, DataType], known: dict[str, Da
       contributes no dtype, so ``2 * x`` computes at ``x``'s), but a square ``x * x`` or a ``pow`` of f16 takes f32.
     - ``Accum`` takes the dtype its fold holds (:func:`folded_dtype`).
     - ``Write`` takes its value's dtype.
+    - A ``Call``, which declares none, has the dtype of the value its subroutine returns (``Subroutine.dtype``).
 
     ``known`` types the names the body reads and something else defines.
     """
@@ -86,7 +87,7 @@ def _defined(body: Body) -> frozenset[str]:
 
 
 def _seed_explicit_dtypes(body: Body, ctx: _StampCtx) -> None:
-    """Register explicit SSA types before inference.
+    """Register explicit SSA types before inference: what a statement declares, and what a subroutine returns to a call.
 
     Materialization can place a typed definition in a sibling body visited after one of its uses. Each inference walk
     still performs promotion in execution order, but no longer mistakes that known integer input for f32. The caller
@@ -97,6 +98,8 @@ def _seed_explicit_dtypes(body: Body, ctx: _StampCtx) -> None:
             ctx.ssa_dtypes.update((name, s.dtype) for name in s.names)
         elif isinstance(s, (Assign, Accum, Init, Let)) and s.dtype is not None:
             ctx.ssa_dtypes[s.name] = s.dtype
+        elif isinstance(s, Call) and s.target.dtype is not None:
+            ctx.ssa_dtypes[s.name] = dtype_get(s.target.dtype)
         for nested in s.nested():
             _seed_explicit_dtypes(nested, ctx)
 
