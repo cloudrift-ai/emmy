@@ -135,7 +135,8 @@ fn canonical(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
         .map(|(name, stand_in)| (*stand_in, *name))
         .collect();
     let spelled = sub.with_buffers(sub.buffers.iter().map(|name| stand_ins[name]).collect());
-    // The storing kernel is formed already: over the stand-ins only the order of what commutes is taken anew.
+    // The second pass starts from the form the first gave. Where that form is final, only the order of what commutes is
+    // taken anew over the stand-ins; where it is not, the pass takes it further.
     let canonical = self::formed(&spelled, &operations(&stored.rename_buffers(&stand_ins))?)?;
     Ok(canonical.with_buffers(canonical.buffers.iter().map(|name| back[name]).collect()))
 }
