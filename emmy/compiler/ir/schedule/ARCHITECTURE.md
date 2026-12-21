@@ -352,8 +352,8 @@ row — the loud direction; under `validate_pins=False`, the reading a row publi
 multi-kernel target takes, the site keeps its catalog instead. A warp-group tile its grid cannot feed, a transport
 the card cannot run, a hand-pinned transport no support resolves, and a `TILE` pin naming a site (`TILE@<route>`)
 the site does not offer raise with the rule's own message (`loud_pins`). So do pins that keep more of the kernel's own
-buffers in shared memory than a block has room for (`STAGE@s_<hex>=d1/smem`), in a piece of a cut too, since the key
-names a buffer by its content. The descent's `with_row` turns that off: a stale row is answered by an empty site and the
+buffers in shared memory than a block has room for (`STAGE@s_<hex>=d1/smem`), or name one beside a `WORK` that shares
+out no sweep, in a piece of a cut too, since the key names a buffer by its content. The descent's `with_row` turns that off: a stale row is answered by an empty site and the
 caller re-decides. Strict complete-row decode does not take that tolerant catalog fallback: once parsing or an intrinsic
 check fails, the empty site is returned without walking the catalog.
 

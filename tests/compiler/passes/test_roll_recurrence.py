@@ -1399,7 +1399,7 @@ def test_the_buffers_shared_memory_holds_fit_together() -> None:
     assert rows(max(taken.values())) == (taken, {frozenset(), first, second})
 
 
-def test_pins_that_keep_more_in_shared_memory_than_a_block_has_are_an_error() -> None:
+def test_pins_that_name_buffers_for_shared_memory_no_row_can_hold_are_an_error() -> None:
     """Refused with the sizes where the schedule first reads the kernel, in a piece of a cut too, since each key names
     one buffer by its content: no other row of the kernel is tried. A row the compile follows is refused quietly."""
     from emmy.compiler.ir.schedule.classic import ClassicProblem, ClassicScheduleContext  # noqa: PLC0415
@@ -1412,7 +1412,8 @@ def test_pins_that_keep_more_in_shared_memory_than_a_block_has_are_an_error() ->
     ctx = replace(Context.from_target((12, 0)), max_dynamic_smem=room)
     term = schedule_terms(node.op, ctx, node.id)[0]
     tile = term.tile.scheduled()
-    row = {"WORK": "t8", **dict.fromkeys(classic_state_keys(tile), "d1/smem")}
+    named = dict.fromkeys(classic_state_keys(tile), "d1/smem")
+    row = {"WORK": "t8", **named}
 
     def first(problem: ClassicProblem):
         return next(ClassicScheduleContext(tile, ctx, problem).extensions(), None)
@@ -1421,6 +1422,9 @@ def test_pins_that_keep_more_in_shared_memory_than_a_block_has_are_an_error() ->
         with pytest.raises(ValueError, match=f"keep {sum(sizes.values())} bytes in shared memory, and a block has {room}: "):
             first(ClassicProblem(tile, ctx, row=row, validate_pins=validate, **term.offer()))
     assert ClassicProblem(tile, ctx, **term.offer()).with_row(row, strict=True).kernel_site.kernels == ()
+    one = {"WORK": "", **named, next(iter(named)): ""}
+    with pytest.raises(ValueError, match="takes a WORK of threads, not ''"):
+        first(ClassicProblem(tile, ctx, row=one, **term.offer()))
 
 
 def test_a_row_the_lowered_kernel_has_no_room_for_is_not_taken(monkeypatch) -> None:
