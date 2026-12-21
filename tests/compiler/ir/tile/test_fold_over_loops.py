@@ -136,7 +136,62 @@ _OBSERVED = (
     {"X": _random(4, 16)},
     lambda X: {"W": 2 * X.reshape(4, 2, 8), "C": X.cumsum(1).reshape(4, 2, 8), "Y": X.sum(1), "Z": X.max(1)},
 )
-CASES = {"one-digit-read": _ONE_DIGIT_READ, "two-digits": _TWO_DIGITS, "three-digits": _THREE_DIGITS, "observed": _OBSERVED}
+# The loop of the high digit holds more than the fold: a store, a fold over that digit alone, a fold with low digits of
+# its own, and a value two of them read.
+_SHARED_HIGH_DIGIT = (
+    """
+    for i in 0..4:
+      for a in 0..2:
+        f32 x = load X[i, a]
+        v = exp(x)
+        O[i, a] = v
+        part <- add(part, v) over a
+        for b in 0..3 seed=false:
+          f32 z = load Z[3 * a + b]
+          t = v * z
+          acc <- add(acc, t) over a, b
+        for c in 0..5 seed=false:
+          f32 w = load W[a, c]
+          best <- maximum(best, w) over a, c
+      Y[i] = acc
+      P[i] = part
+      M[i] = best
+    """,
+    """
+    for i in 0..4:
+      for a in 0..2:
+        f32 x = load X[i, a]
+        v = exp(x)
+        O[i, a] = v
+        part <- add(part, v) over a
+      for h in 0..6:
+        f32 y = load X[i, h / 3]
+        u = exp(y)
+        f32 z = load Z[h]
+        t = u * z
+        acc <- add(acc, t) over h
+      for g in 0..10:
+        f32 w = load W[g / 5, g % 5]
+        best <- maximum(best, w) over g
+      Y[i] = acc
+      P[i] = part
+      M[i] = best
+    """,
+    {"X": _random(4, 2), "Z": _random(6), "W": _random(2, 5)},
+    lambda X, Z, W: {
+        "O": np.exp(X),
+        "Y": np.exp(X) @ Z.reshape(2, 3).sum(1),
+        "P": np.exp(X).sum(1),
+        "M": np.full(4, W.max()),
+    },
+)
+CASES = {
+    "one-digit-read": _ONE_DIGIT_READ,
+    "two-digits": _TWO_DIGITS,
+    "three-digits": _THREE_DIGITS,
+    "observed": _OBSERVED,
+    "shared-high-digit": _SHARED_HIGH_DIGIT,
+}
 
 
 def _lifted(text: str, inputs: dict, outputs: dict) -> TileOp:
@@ -150,32 +205,34 @@ def _lifted(text: str, inputs: dict, outputs: dict) -> TileOp:
 
 @pytest.mark.parametrize("name", list(CASES))
 def test_a_fold_over_digit_loops_lifts_as_the_fold_over_their_coordinate(name: str) -> None:
-    """The digit loops lift to the term of the one loop, and the term computes what the digit loops spell."""
+    """The digit loops lift to the term of the one loop, and both compute what the digit loops spell."""
     digits, flat, inputs, answer = CASES[name]
     want = answer(**inputs)
     tile, one = _lifted(digits, inputs, want), _lifted(flat, inputs, want)
     assert tile.loop_body.identity() == one.loop_body.identity()
-    assert [axis.extent for axis in tile.axes] == [axis.extent for axis in one.axes]
+    assert sorted(axis.extent.as_static() for axis in tile.axes) == sorted(axis.extent.as_static() for axis in one.axes)
     shapes = {buffer: array.shape for buffer, array in want.items()}
-    got = execute_loop_op_cpp(LoopOp(body=tile.loop_body, inputs=tile.inputs, outputs=tile.outputs), inputs, shapes)
-    for (buffer, expected), array in zip(want.items(), got if isinstance(got, tuple) else (got,), strict=True):
-        np.testing.assert_allclose(array, expected, rtol=1e-5, atol=1e-5, err_msg=buffer)
+    for body in (expand_calls(parse_body(digits)), tile.loop_body):
+        got = execute_loop_op_cpp(LoopOp(body=body, inputs=tile.inputs, outputs=tile.outputs), inputs, shapes)
+        for (buffer, expected), array in zip(want.items(), got if isinstance(got, tuple) else (got,), strict=True):
+            np.testing.assert_allclose(array, expected, rtol=1e-5, atol=1e-5, err_msg=buffer)
 
 
-@pytest.mark.parametrize("between", ["O[i, a] = x", "part <- add(part, x) over a"], ids=["store", "fold"])
-def test_what_runs_in_some_rounds_alone_is_no_statement_of_the_flat_round(between: str) -> None:
-    """A store or a fold between the loops runs once for each trip of the high digit."""
+@pytest.mark.parametrize("more", ["O[i, a] = acc", "acc <- add(acc, y) over a"], ids=["read", "updated"])
+def test_a_fold_is_read_and_updated_in_its_own_loops_alone(more: str) -> None:
+    """A store of the high digit's loop that reads the fold's state reads a part of the sum, and an update there runs in
+    some rounds of the product alone."""
     body = parse_body(
         f"""
         for i in 0..4:
           for a in 0..2:
-            f32 x = load X[i, a]
-            {between}
+            f32 y = load Y[a]
             for b in 0..3 seed=false:
-              f32 z = load Z[a, b]
-              acc <- add(acc, z) over a, b
-          Y[i] = acc
+              f32 x = load X[i, a, b]
+              acc <- add(acc, x) over a, b
+            {more}
+          Z[i] = acc
         """
     )
-    with pytest.raises(ValueError, match="no reduction over their product"):
+    with pytest.raises(ValueError, match="read or updated apart"):
         lift_loop_op(LoopOp(body=body), body=body)

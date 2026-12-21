@@ -100,14 +100,14 @@ def _folds_clean(fused: Loop, fname: str, shapes: dict) -> bool:
     return True
 
 
-def _one_axis(outer: Loop, inner: Loop, stmts: tuple[Statement, ...], name: str) -> Loop:
-    """One loop ``name`` over the product of ``outer`` and ``inner``, ``outer`` the higher digit, around ``stmts``:
-    every ``p`` reads ``f / Q`` and every ``q`` reads ``f % Q``, and what reads the pair together folds back to
-    ``f``."""
+def _one_axis(outer: Loop, inner: Loop, stmts: tuple[Statement, ...]) -> Loop:
+    """One loop over the product of ``outer`` and ``inner``, ``outer`` the higher digit, around ``stmts``. It takes
+    ``inner``'s name ``f``: every ``p`` reads ``f / Q`` and every ``q`` reads ``f % Q``, and what reads the pair
+    together folds back to ``f``."""
     p, q = outer.axis, inner.axis
-    f, below = Var(name), q.extent.expression
+    f, below = Var(q.name), q.extent.expression
     sigma = Sigma({p.name: BinaryExpression("//", f, below), q.name: BinaryExpression("%", f, below)})
-    axis = Axis(name, p.extent * q.extent)
+    axis = Axis(q.name, p.extent * q.extent)
     (fused,) = simplify_body((outer.replace(axis=axis, body=Body(tuple(stmt.substitute(sigma) for stmt in stmts))),))
     return fused
 
@@ -118,33 +118,44 @@ def one_loop_a_fold(body: Body) -> Body:
     The normal form cuts a loop some operand reads by a quotient into the loops of its digits, and a fold over the
     loop into one fold over all of them. The digits together take each value of the coordinate once, in order, so the
     fold over the coordinate is the same reduction, and the one a term has: one axis, whose extent and offers do not
-    depend on where the coordinate was cut. What stands between the loops is computed in every round, as what stands
-    inside them is. A store or another fold there runs in some rounds alone and no round of the flat loop is one of
-    those, so it is refused."""
+    depend on where the coordinate was cut. What the fold reads between the loops is computed in every round, as what
+    stands inside them is. The loop of a high digit may hold more: a fold over that digit alone, a store, a second
+    fold with low digits of its own. Each stands in a loop apart, with what it reads."""
 
-    def joined(stmt: Statement) -> Statement:
+    def joined(stmt: Statement) -> tuple[Statement, ...]:
+        if nested := stmt.nested():
+            stmt = stmt.with_bodies(tuple(one_loop_a_fold(child) for child in nested))
         if not isinstance(stmt, Loop):
-            return stmt.with_bodies(tuple(one_loop_a_fold(child) for child in nested)) if (nested := stmt.nested()) else stmt
-        stmt = stmt.replace(body=one_loop_a_fold(stmt.body))
+            return (stmt,)
         p = stmt.axis.name
-        inner = next((s for s in stmt.body if isinstance(s, Loop) and any(p in a.axes for a in s.body if isinstance(a, Accum))), None)
-        if inner is None:
-            return stmt
-        q, folds = inner.axis.name, [s for s in inner.body if isinstance(s, Accum)]
-        *between, last = stmt.body
-        if (
-            last is not inner
-            or any(isinstance(s, Accum) for s in between)
-            or any(isinstance(s, Write) for s in Body(tuple(between)).iter())
-            or any(not {p, q} <= set(fold.axes) for fold in folds)
-            or any(loop.range is not None or loop.axis.window is not None for loop in (stmt, inner))
-        ):
-            raise ValueError(f"a fold over the loops {p!r} and {q!r} is no reduction over their product")
-        whole = tuple(s.replace(axes=tuple(axis for axis in s.axes if axis != q)) if isinstance(s, Accum) else s for s in inner.body)
-        # ``p`` stands around everything between the loops too, so no loop there has its name.
-        return _one_axis(stmt, inner, (*between, *whole), p)
+        lower = [s for s in stmt.body if isinstance(s, Loop) and any(p in a.axes for a in s.body if isinstance(a, Accum))]
+        if not lower:
+            return (stmt,)
+        digits = {id(s) for s in lower}
+        rest = [s for s in stmt.body if id(s) not in digits and (isinstance(s, Accum) or Body((s,)).writes)]
+        parts = [*([s] for s in lower), *([rest] if rest else [])]
+        states = [name for part in parts for name in {a.name for a in Body(part).iter() if isinstance(a, Accum) and p in a.axes}]
+        ends = {id(s) for part in parts for s in part}
+        if len(parts) > 1 and stmt.reads_back:
+            raise ValueError(f"the loop over {p!r} reads what it stored a round before, and holds more than one fold")
+        out: list[Statement] = []
+        for part in parts:
+            reads = stmt.body.backward_cone(tuple(sorted(Body(part).free))).members
+            if len(set(states)) < len(states) or any(id(s) in ends for s in reads):
+                raise ValueError(f"a fold in the loop over {p!r} is read or updated apart from its last loop")
+            inner = part[0]
+            if id(inner) not in digits:
+                own = {id(s) for s in (*reads, *part)}
+                out.append(stmt.replace(body=Body(tuple(s for s in stmt.body if id(s) in own))))
+                continue
+            q = inner.axis.name
+            if any(isinstance(s, Accum) and not {p, q} <= set(s.axes) for s in inner.body) or q in Body(tuple(reads)).axis_names:
+                raise ValueError(f"the loops over {p!r} and {q!r} hold no fold over their product")
+            folded = (s.replace(axes=tuple(axis for axis in s.axes if axis != p)) if isinstance(s, Accum) else s for s in inner.body)
+            out.append(_one_axis(stmt, inner, (*reads, *folded)))
+        return tuple(out)
 
-    return Body(tuple(joined(stmt) for stmt in body))
+    return Body(tuple(each for stmt in body for each in joined(stmt)))
 
 
 def _fuse_pair(outer: Loop, inner: Loop, shapes: dict, between: tuple[Loop, ...] = ()) -> Loop | None:
@@ -163,7 +174,7 @@ def _fuse_pair(outer: Loop, inner: Loop, shapes: dict, between: tuple[Loop, ...]
         ax = getattr(s, "axis", None)
         if ax is not None and ax.name in (p.name, q.name):
             return None  # an inner loop shadows a pair name — substitution would capture
-    fused = _one_axis(outer, inner, tuple(inner.body), q.name)
+    fused = _one_axis(outer, inner, tuple(inner.body))
     if not _folds_clean(fused, q.name, shapes):
         return None
     for mid in reversed(between):

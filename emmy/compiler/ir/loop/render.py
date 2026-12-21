@@ -8,7 +8,7 @@ conversions are the identity. ``render_stmt`` dispatches on the statement type; 
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 from functools import singledispatch
 from itertools import count
@@ -488,13 +488,23 @@ def _(node: Loop, ctx: RenderCtx) -> list[str]:
     return out
 
 
+def _folds(node: Loop, axis: str) -> Iterator[Accum]:
+    """The folds of the loop over ``axis``: those in the body of ``node``, that loop or one of its folds' lower loops,
+    which seed nothing (``acc <- add(acc, x) over a, b``)."""
+    for s in node.body:
+        if isinstance(s, Accum) and (node.axis.name == axis or axis in s.axes):
+            yield s
+        elif isinstance(s, Loop) and not s.seed:
+            yield from _folds(s, axis)
+
+
 def _seeds(node: Loop, ctx: RenderCtx) -> list[str]:
-    """``<dtype> <acc> = identity;`` for each distinct ``Accum`` fold in the loop's immediate body: the seed rides on
+    """``<dtype> <acc> = identity;`` for each distinct ``Accum`` fold of the loop (``_folds``): the seed rides on
     the fold, derived from ``op.identity``. A nested fold re-declares per enclosing iteration."""
     out: list[str] = []
     seen: set[str] = set()
-    for s in node.body:
-        if isinstance(s, Accum) and s.name not in seen:
+    for s in _folds(node, node.axis.name):
+        if s.name not in seen:
             seen.add(s.name)
             dtype = s.dtype or F32
             start = s.op.seed(dtype)
