@@ -134,12 +134,6 @@ pub(crate) fn summed(index: &Expression, ctx: &SimplifyCtx) -> Expression {
 }
 
 impl Site {
-    /// How many terms the arguments have: a value that reads each of its parameters plainly has the fewest.
-    fn terms_read(&self) -> usize {
-        let terms = |held: &Expression| affine_terms(held, ExprClass::Index).terms.len();
-        self.arguments.iter().map(terms).sum()
-    }
-
     /// The cone with each parameter what `at` says it is.
     fn at(&self, at: &HashMap<Name, Expression>) -> Body {
         let stated = self.arguments.iter().enumerate();
@@ -274,22 +268,18 @@ pub(super) fn within(
 
 /// `sites` by the value each is a call of: the values read one way are calls of one, and so is a value at a place of
 /// another ([`Site::call`]) where the subroutine reads no further than its calls between them ([`within`]); a buffer
-/// goes with another where they `rename`. The value the others are calls of is the one that takes the most of
-/// them, and of two that take as many the one of more parameters, read more plainly. The first value's first.
+/// goes with another where they `rename`. The value the others are calls of is the one that takes the most of them,
+/// and of two that take as many the one of more parameters. The first value's first.
 pub(super) fn by_value(sites: Vec<Site>, rename: bool) -> Result<Vec<Vec<Site>>> {
     let order: HashMap<Name, usize> = sites.iter().map(Site::name).zip(0..).collect();
     let several = sites.len() > 1;
     let way = |site: Site| (several.then(|| site.way(rename)).flatten(), site);
     let mut left: Vec<(Option<Way>, Site)> = sites.into_iter().map(way).collect();
-    // No order of the statements decides which value the others are calls of: of as many parameters read as plainly,
-    // the one of the greatest content.
+    // No order of the statements decides which value the others are calls of: of as many parameters, the one of the
+    // greatest content.
     left.sort_by_cached_key(|(way, site)| {
         let content = way.as_ref().map(|way| way.content.clone());
-        (
-            Reverse(site.parameters.len()),
-            site.terms_read(),
-            Reverse(content),
-        )
+        (Reverse(site.parameters.len()), Reverse(content))
     });
     // Values read one way are one value at their places: where one is no call of a value, none is of one read as it.
     let mut class: HashMap<Name, usize> = HashMap::new();

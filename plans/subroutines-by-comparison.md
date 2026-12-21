@@ -274,7 +274,9 @@ goes.
 | Problem | Bodies | Cases | Taken by |
 | --- | --- | --- | --- |
 | Two copies at constants only, with no value at any row beside them: the mapping invents no parameter, so neither is a call of the other | 0 | comparison `two_taps_of_a_window` | open point 1 |
-| One computation read through loops of another number or order: one value holds two sums in one loop, the other in two loops at two depths, so the loops do not go with one another in order (the Gated DeltaNet layers of the stored programs give such pairs) | 0 | comparison `operands_that_read_one_value` | the audit after iteration 2 |
+| One computation read through loops of another number or order: one value holds two sums in one loop, the other in two loops at two depths, so the loops do not go with one another in order (the Gated DeltaNet layers of the stored programs give such pairs) | 0 | comparison `operands_that_read_one_value` | no row: the audit (2b) did not take it |
+| A reduction over other buffers that stands over another box: the grouping asks every reduction over buffers of one kind as a reduction over two weights, whatever box each stands over | not counted | forms `value_under_other_loops` | no row yet; cut by 2b |
+| A fold of a recurrence's step and a fold of its state outside the step, over other weights: the grouping asks them as one reduction over two weights | not counted | forms `reduction_of_a_step_and_of_its_state` | no row yet; cut by 2b |
 
 ## The test sets
 

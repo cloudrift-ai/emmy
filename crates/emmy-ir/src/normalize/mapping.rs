@@ -77,7 +77,7 @@ pub(super) fn mappings(
 }
 
 /// The loops of `body` in order, each with its extent.
-pub(super) fn loops(body: &Body) -> Vec<(Name, Dim)> {
+fn loops(body: &Body) -> Vec<(Name, Dim)> {
     let stmts = body.iter_stmts().into_iter();
     let loops = stmts.filter_map(|stmt| match &*stmt {
         Statement::Loop(l) => Some((l.axis.name, l.axis.extent.clone())),
