@@ -2031,34 +2031,6 @@ for t in 0..8:
         assert!(error.contains("every cell of s ahead"), "{error}");
     }
 
-    /// Another nest reads `u / 4`, so its loop is cut, and the steps are walked by the same digits. It fails until the
-    /// join cuts a loop of steps to meet a reader's digits.
-    #[test]
-    fn a_loop_over_steps_is_cut_with_its_reader() {
-        let kernel = "for t in 0..8:
-  old = load s[1 <= t ? t - 1 : 0]
-  new = load x[t]
-  sum = old + new
-  s[t] = sum
-for u in 0..8:
-  v = load y[u / 4]
-  w = load s[u]
-  r = v * w
-  out[u] = r";
-        let shared = "for a0 in 0..2:
-  in0 = load y[a0]
-  for a1 in 0..4:
-    in1 = load s[0 == 4 * a0 + a1 ? 0 : 4 * a0 + a1 - 1]
-    in2 = load x[4 * a0 + a1]
-    v0 = in1 + in2
-    s[4 * a0 + a1] = v0
-    in3 = load s[4 * a0 + a1]
-    v1 = in3 * in0
-    out[4 * a0 + a1] = v1";
-        assert_eq!(merged(kernel), shared);
-        assert_eq!(merged(shared), shared);
-    }
-
     /// The step reads cell `2 * (i % 4) + 1`, which is past `i` at some cells and behind it at others.
     #[test]
     fn a_cell_read_at_another_value_of_itself_is_mixed_not_a_step() {

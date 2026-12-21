@@ -1,0 +1,27 @@
+# A sum over one loop of a sum over another, and one sum over both: one computation, so one form, the sum over both
+# loops.
+# body xfail: a fold of a fold is not read as one fold over both loops
+for a in 0..2:
+  f32 w = load W[a]
+  for b in 0..4:
+    f32 x = load X[a, b]
+    y = w * x
+    s <- add(s, y) over b
+  t <- add(t, s) over a
+O[0] = t
+# body
+for a in 0..2:
+  f32 w = load W[a]
+  for b in 0..4 seed=false:
+    f32 x = load X[a, b]
+    y = w * x
+    t <- add(t, y) over a, b
+O[0] = t
+# form
+for a0 in 0..2:
+  f32 in0 = load W[a0]
+  for a1 in 0..4 seed=false:
+    f32 in1 = load X[a0, a1]
+    v0 = in0 * in1
+    acc0 <- add(acc0, v0) over a0, a1
+O[0] = acc0

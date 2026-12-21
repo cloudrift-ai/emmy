@@ -220,9 +220,13 @@ impl Site {
         let (flat, around, store) = taken_off(&merged)?;
         // The loops around the statement are the ones around the copy's store, told by the index of the store: each
         // loop an entry spells is its digit of the statement's loop.
-        let extent = |name: Name| (around.iter().find(|axis| axis.name == name)).map(|axis| axis.extent.clone());
+        let extent = |name: Name| {
+            (around.iter().find(|axis| axis.name == name)).map(|axis| axis.extent.clone())
+        };
         let mut here: HashMap<Name, Expression> = (store.index.iter().zip(&self.axes))
-            .flat_map(|(at, axis)| digits_at(at, &extent, &Expression::var(axis)).unwrap_or_default())
+            .flat_map(|(at, axis)| {
+                digits_at(at, &extent, &Expression::var(axis)).unwrap_or_default()
+            })
             .collect();
         here.insert(Name::from(PLACE), place.clone());
         let mut stmts: Vec<Arc<Statement>> =

@@ -950,7 +950,9 @@ pub fn stored_subroutine(body: &Body, output: Name) -> Result<Option<(Arc<Subrou
     };
     let read: Vec<Option<Name>> = at.iter().map(|held| held.as_var().copied()).collect();
     let mut taken: Vec<bool> = vec![false; read.len()];
-    let extent = |name: Name| (around.iter().rfind(|axis| axis.name == name)).map(|axis| axis.extent.clone());
+    let extent = |name: Name| {
+        (around.iter().rfind(|axis| axis.name == name)).map(|axis| axis.extent.clone())
+    };
     let mut named = HashSet::new();
     let mut digit_of: HashMap<Name, Expression> = HashMap::new();
     let mut axes: Vec<Arc<Axis>> = Vec::with_capacity(write.index.len());
@@ -967,7 +969,10 @@ pub fn stored_subroutine(body: &Body, output: Name) -> Result<Option<(Arc<Subrou
         let positions = match &digits[..] {
             [] => Dim::static_(1),
             [(name, _)] => extent(*name).unwrap(),
-            _ => match (digits.iter()).map(|(name, _)| extent(*name).and_then(|dim| dim.as_static())).product() {
+            _ => match (digits.iter())
+                .map(|(name, _)| extent(*name).and_then(|dim| dim.as_static()))
+                .product()
+            {
                 Some(product) => Dim::static_(product),
                 None => return Ok(None),
             },
@@ -1206,8 +1211,7 @@ for a3 in 0..8:
         // Which parameter comes first is their roles' to say.
         assert!(
             kept.contains("(p0 in 0..2, p1 in 0..8) -> v1:") && kept.contains("](a0, a2)")
-                || kept.contains("(p0 in 0..8, p1 in 0..2) -> v1:")
-                    && kept.contains("](a2, a0)"),
+                || kept.contains("(p0 in 0..8, p1 in 0..2) -> v1:") && kept.contains("](a2, a0)"),
             "{kept}"
         );
     }

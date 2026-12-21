@@ -15,7 +15,6 @@ use crate::expr::{Affine, Expr, Expression, affine_form};
 use crate::field::AxisRef;
 use crate::numbering::{Chains, Key, descriptor, digest, role};
 use crate::statement::*;
-use crate::types::value_types;
 use crate::{Name, Result};
 
 // --- size-one axes ----------------------------------------------------------------------------------------
@@ -182,23 +181,12 @@ pub fn drop_size_one_reduce_axes(body: &Body) -> Body {
 
 /// Every loop that its body reads by a quotient or a remainder (`h / 3`, `h % 3`) as the loops of the coordinate's
 /// digits, the highest outermost, the coordinate they spell (`3 * q + r`) where it stood: the quotient then folds to
-/// the digit above and the remainder to the digits below, so an index reads its loops by sums alone. A fold of a fold
-/// of one operation, the outer one reading the inner alone, is one fold over both loops, as a fold over a loop of digits
-/// is: a sum of sums is the sum over both. A loop keeps its quotient where a divisor does not divide its extent, or does
-/// not nest with those taken before it ([`digits`]). A loop that walks a range or steps is
-/// kept as it is.
+/// the digit above and the remainder to the digits below, so an index reads its loops by sums alone. A loop keeps its
+/// quotient where a divisor does not divide its extent, or does not nest with those taken before it ([`digits`]). A loop
+/// that walks a range or steps is kept as it is.
 pub fn split_coordinates(body: &Body) -> Body {
     body.map(&mut |stmt| match &**stmt {
-        Statement::Loop(l) => {
-            let folded = one_fold(l).map(|l| Arc::new(Statement::Loop(l)));
-            let l = match folded.as_deref() {
-                Some(Statement::Loop(folded)) => folded,
-                _ => l,
-            };
-            Some(vec![
-                over_digits(l).or(folded).unwrap_or_else(|| stmt.clone()),
-            ])
-        }
+        Statement::Loop(l) => Some(vec![over_digits(l).unwrap_or_else(|| stmt.clone())]),
         _ => Some(vec![stmt.clone()]),
     })
 }
@@ -230,71 +218,6 @@ fn over_digits(l: &Loop) -> Option<Arc<Statement>> {
         body = loop_over(axis, body, &Loop { seed, ..l.clone() });
     }
     body.stmts().first().cloned()
-}
-
-/// `l`, which ends in a loop that folds one state and an update of `l`'s own state by that state alone, as one fold over
-/// both loops: the inner loop seeds nothing, and its update updates the outer state at the inner one's type. `None`
-/// where the inner state is read in its loop, or the two folds differ in their operation or their type.
-fn one_fold(l: &Loop) -> Option<Loop> {
-    let [before @ .., inner, outer] = l.body.stmts() else {
-        return None;
-    };
-    let (Statement::Loop(m), Statement::Accum(total)) = (&**inner, &**outer) else {
-        return None;
-    };
-    let state = *total.value.as_var()?;
-    let ahead = Body::new(before.to_vec());
-    if !m.seed
-        || total.base.is_some()
-        || m.body.escaping_states() != HashSet::from([state])
-        || !ahead.escaping_states().is_empty()
-    {
-        return None;
-    }
-    // Nothing reads either state but the updates, and the two fold in one type where the inner one's is known.
-    let types = value_types(&l.body);
-    let held = |accum: &Accum| accum.dtype.or_else(|| types.get(&accum.name).copied());
-    let reads = |stmt: &Statement, name: Name| {
-        stmt.expressions().iter().any(|e| e.reads(name)) || stmt.deps().contains(&name)
-    };
-    let mut alone = true;
-    Body::new(l.body.stmts()[..before.len() + 1].to_vec()).walk(&mut |here| {
-        let stmt = here.stmt();
-        alone &= !reads(stmt, state) && !reads(stmt, total.name);
-        if let Statement::Accum(accum) = &**stmt
-            && accum.name == state
-        {
-            alone &= accum.op == total.op && accum.base.is_none();
-            alone &= held(accum).is_none_or(|inner| Some(inner) == held(total));
-        }
-    });
-    if !alone {
-        return None;
-    }
-    let body = m.body.map_stmts(&mut |stmt| match &**stmt {
-        Statement::Accum(accum) if accum.name == state => {
-            let mut axes = [&accum.axes[..], &total.axes[..]].concat();
-            axes.sort();
-            axes.dedup();
-            Some(Arc::new(Statement::Accum(Accum {
-                name: total.name,
-                axes: axes.into(),
-                ..accum.clone()
-            })))
-        }
-        _ => Some(stmt.clone()),
-    });
-    let m = Loop {
-        body,
-        seed: false,
-        ..m.clone()
-    };
-    let mut stmts = before.to_vec();
-    stmts.push(Arc::new(Statement::Loop(m)));
-    Some(Loop {
-        body: l.body.rebuilt(stmts),
-        ..l.clone()
-    })
 }
 
 /// The divisors of `extent` that `body` reads the coordinate `name` by, in a quotient or a remainder of an affine sum of
@@ -715,7 +638,10 @@ mod tests {
     fn divisors_that_do_not_nest_take_a_stores_first_then_the_smaller() {
         let reads = "for h in 0..6:\n  f32 x = load X[h / 3]\n  f32 y = load Y[h / 2]\n  v = x + y\n  T[h] = v";
         let normal = final_form(reads);
-        assert!(normal.contains("in 0..2:") && normal.contains("Y[a0]"), "{normal}");
+        assert!(
+            normal.contains("in 0..2:") && normal.contains("Y[a0]"),
+            "{normal}"
+        );
         let stored = "for h in 0..6:\n  f32 x = load X[h / 2, h % 2]\n  T[h / 3, h % 3] = x";
         let normal = final_form(stored);
         assert!(normal.contains("T[a0, a1] = "), "{normal}");
@@ -791,17 +717,15 @@ for i in 0..4:
     }
 
     /// A fold over several loops repeats its update at every trip of each: the loop of a coordinate the value does not
-    /// read stays. A sum over two rows of a sum over three cells is the sum over all six trips.
+    /// read stays, so a sum over two rows and three cells is the sum over all six trips.
     #[test]
     fn a_fold_stands_in_every_loop_it_folds_over() {
-        let sums = "for c in 0..2:\n  for a in 0..3:\n    f32 x = load X[a]\n    s <- add(s, x) over a\n  t <- add(t, s) over c\nO[0] = t";
         let both = "for c in 0..2:\n  for a in 0..3 seed=false:\n    f32 x = load X[a]\n    t <- add(t, x) over c, a\nO[0] = t";
-        let normal = final_form(sums);
+        let normal = final_form(both);
         assert!(
             normal.contains("for a0 in 0..2:") && normal.contains("over a0, a1"),
             "{normal}"
         );
-        assert_eq!(final_form(both), normal);
     }
 
     /// A fold over a row and its cells and a fold over the cells alone are two folds: one is seeded once, the other at
@@ -831,33 +755,6 @@ for i in 0..4:
             final_form(&test("4 * a + 6 * b + c")),
             final_form(&test("4 * a + 6 * b"))
         );
-    }
-
-    /// A sum of sums over two loops and one fold over both have one form: the fold over both.
-    #[test]
-    fn a_sum_of_sums_is_one_fold_over_both_loops() {
-        for op in ["add", "maximum"] {
-            let sums = format!(
-                "for i in 0..3:\n  for a in 0..2:\n    for b in 0..4:\n      x = load X[i, 4 * a + b]\n      \
-                 s <- {op}(s, x) over b\n    t <- {op}(t, s) over a\n  O[i] = t"
-            );
-            let both = format!(
-                "for i in 0..3:\n  for a in 0..2:\n    for b in 0..4 seed=false:\n      x = load X[i, 4 * a + b]\n      \
-                 t <- {op}(t, x) over a, b\n  O[i] = t"
-            );
-            assert_eq!(final_form(&sums), final_form(&both));
-            assert!(final_form(&both).contains("seed=false"));
-        }
-    }
-
-    /// A value of one digit alone between the loops keeps both: the sum of sums is one fold over the two loops.
-    #[test]
-    fn a_digit_read_alone_keeps_its_loop() {
-        let sums = "for a in 0..2:\n  w = load W[a]\n  for b in 0..4:\n    x = load X[4 * a + b]\n    y = w * x\n    \
-                    s <- add(s, y) over b\n  t <- add(t, s) over a\nO[0] = t";
-        let normal = final_form(sums);
-        assert_eq!(normal.matches("for ").count(), 2, "{normal}");
-        assert_eq!(normal.matches(" <- ").count(), 1, "{normal}");
     }
 
     /// A test of a coordinate cut into digits is a test of the high digit where the low one cannot move it across the
