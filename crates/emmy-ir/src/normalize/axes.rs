@@ -332,6 +332,49 @@ pub(crate) fn digits_at(
     Some(out)
 }
 
+/// The cells of a store at `index` by their axes, `None` for an entry of one position, and what each loop of `around`,
+/// the loops around the store, reads of them.
+pub(super) type StoredCells = (Vec<Option<Arc<Axis>>>, HashMap<Name, Expression>);
+
+/// The cells a store at `index` fills, the one at entry `i` named `called(i)`. An entry spells a cell by the loops of
+/// its digits, one loop where the cell was not cut, and each loop reads its digit of the cell ([`digits_at`]). An
+/// error where an entry is neither that nor a constant, or two spell one loop: such a store is not one value a cell.
+pub(super) fn stored_cells(
+    index: &[Expression],
+    around: &[Arc<Axis>],
+    called: &dyn Fn(usize) -> Name,
+) -> Result<StoredCells> {
+    let axis = |name: Name| around.iter().rfind(|axis| axis.name == name);
+    let extent = |name: Name| axis(name).map(|axis| axis.extent.clone());
+    let mut digit_of: HashMap<Name, Expression> = HashMap::new();
+    let mut cells = Vec::with_capacity(index.len());
+    for (place, entry) in index.iter().enumerate() {
+        if entry.int_literal().is_some() {
+            cells.push(None);
+            continue;
+        }
+        let refused = || crate::Error::Value(format!("the entry {entry} of a store is no cell"));
+        let cell = called(place);
+        let digits = digits_at(entry, &extent, &Expression::var(&cell)).ok_or_else(refused)?;
+        cells.push(Some(match &digits[..] {
+            [(name, _)] => axis(*name)
+                .ok_or_else(refused)?
+                .renamed(&mut |_| Some(cell)),
+            _ => {
+                let positions = digits.iter().map(|(name, _)| extent(*name)?.as_static());
+                let positions: Option<i64> = positions.product();
+                Axis::new(&cell, Dim::static_(positions.ok_or_else(refused)?), None)
+            }
+        }));
+        for (name, digit) in digits {
+            if digit_of.insert(name, digit).is_some() {
+                return Err(refused());
+            }
+        }
+    }
+    Ok((cells, digit_of))
+}
+
 // --- the free-axis order ----------------------------------------------------------------------------------
 
 /// Where one free axis stands in a store, row-major: how many positions of the index are inside the innermost one that
