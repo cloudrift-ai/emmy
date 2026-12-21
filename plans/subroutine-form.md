@@ -1104,7 +1104,8 @@ out).
 - Each site's catalog was built twice in a compile, once by the walk and once by the schedule fork. Done in
   #1650: the walk names the buffers of the kernel's own by the node the fork names them by, and the fork narrows the
   walk's problem. No offer moved. It is a simpler design, not a faster one: the slow programs compile in the same
-  time to within half a percent, so the 1 to 3% written here before was too high.
+  time to within half a percent, so the 1 to 3% written here before was too high. A large restamp peaks about 100 MB
+  higher.
 - A row whose keys name two storages for the states of one kernel is not realized. PR 13 item 2.
 - The wider reach of `keep`, a value a piece could compute ahead that is kept instead, is open. No code and no PR yet.
 - The prior can no longer pick a decision over several seams with no evidence, except the full projection. A measured
