@@ -360,21 +360,13 @@ pub(super) fn by_value(sites: Vec<Site>, renames: &dyn Fn(Name) -> bool) -> Resu
     Ok(groups)
 }
 
-/// The places of the arguments `passed` of the value `name` of `cone`, each a coordinate `_q<n>`, in the order of their
-/// roles. An argument's role is the number of the value where that argument is the outer coordinate and one other
-/// coordinate stands for all the rest, with every buffer left unnamed: two sites of one computation give their
+/// The places of the arguments of the value `name` of `cone`, `count` of them, each a coordinate `_q<n>`, in the order
+/// of their roles. An argument's role is the number of the value where that argument is the outer coordinate and one
+/// other coordinate stands for all the rest, with every buffer left unnamed: two sites of one computation give their
 /// arguments the same roles. The order the cone states them in follows where its statements stand and how its
 /// operands were ranked in the kernel, which differs between two sites of one computation. Arguments of one role, the
-/// two operands' rows of a product of two matrices, are told apart by the buffers they index, in the order `ranks`
-/// the body first reads those. Arguments that neither tells apart stand in the order the cone states them.
-fn by_role(
-    cone: &Body,
-    name: Name,
-    passed: &[Passed],
-    ranks: &HashMap<Name, usize>,
-    known: &mut ArgumentRoles,
-) -> Result<Vec<usize>> {
-    let count = passed.len();
+/// two operands' rows of a product of two matrices, stand in the order the cone states them.
+fn by_role(cone: &Body, name: Name, count: usize, known: &mut ArgumentRoles) -> Result<Vec<usize>> {
     let mut order: Vec<usize> = (0..count).collect();
     if count < 2 {
         return Ok(order);
@@ -389,26 +381,9 @@ fn by_role(
             open.insert((0..count).map(role).collect::<Result<_>>()?)
         }
     };
-    let indexed = |place: usize| {
-        let name = argument(place);
-        let mut buffers: Vec<usize> = cone
-            .iter_stmts()
-            .iter()
-            .filter(|stmt| stmt.nested().is_empty())
-            .filter(|stmt| {
-                stmt.own_expressions()
-                    .iter()
-                    .any(|expression| expression.free_vars().contains(&name))
-            })
-            .flat_map(|stmt| stmt.external_reads())
-            .filter_map(|buffer| ranks.get(&buffer).copied())
-            .collect();
-        buffers.sort_unstable();
-        buffers
-    };
     // Roles are compared by what they hold, which is the same in every process: a name hashes by where it is kept,
     // and no order may follow that.
-    order.sort_by_cached_key(|place| (roles[*place].clone(), indexed(*place)));
+    order.sort_by_cached_key(|place| roles[*place].clone());
     Ok(order)
 }
 
@@ -678,8 +653,6 @@ pub(super) struct Sites<'a> {
     body: &'a Body,
     /// The coordinates the body stands under.
     around: &'a [Arc<Axis>],
-    /// The order the body first reads its buffers in.
-    ranks: HashMap<Name, usize>,
     roles: ArgumentRoles,
 }
 
@@ -688,7 +661,6 @@ impl<'a> Sites<'a> {
         Sites {
             body,
             around,
-            ranks: body.buffers().0.iter().copied().zip(0..).collect(),
             roles: HashMap::new(),
         }
     }
@@ -698,7 +670,7 @@ impl<'a> Sites<'a> {
         let Some((cone, passed, axes, ctx)) = opened(self.body, name, self.around, true)? else {
             return Ok(None);
         };
-        let order = by_role(&cone, name, &passed, &self.ranks, &mut self.roles)?;
+        let order = by_role(&cone, name, passed.len(), &mut self.roles)?;
         let places: HashMap<Name, Expression> = order
             .iter()
             .enumerate()

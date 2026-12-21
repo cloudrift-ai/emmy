@@ -364,15 +364,25 @@ impl Reading {
     }
 
     /// One coordinate less that is read by a divisor: its quotient `q` and its remainder `r` by the least such divisor
-    /// stand for it, as `by * q + r`, where what the arguments then read of the two is every value of each: the two
-    /// cut it into whole digits, or the arguments read one of them no more. Any other coordinate is read as it is.
-    /// `false` where there is none.
+    /// stand for it, as `by * q + r`, where what the arguments then read of the two is every value of each, the two
+    /// apart: the two cut it into whole digits, or the arguments read one of them no more, and no division still
+    /// reads the two together, as one by a divisor that does not nest with this one does. Any other coordinate is
+    /// read as it is. `false` where there is none.
     fn cut(&mut self) -> bool {
         fn walk(expression: &Expression, name: Name, met: &mut BTreeSet<i64>) {
             match divided(expression) {
                 Some((left, by, _)) if left.as_var() == Some(&name) => drop(met.insert(by)),
                 _ => expression.each_child(&mut |child| walk(child, name, met)),
             }
+        }
+        fn together(expression: &Expression, names: [Name; 2]) -> bool {
+            let reads = |(whole, ..): (&Expression, i64, bool)| {
+                let read = whole.free_vars();
+                names.iter().all(|name| read.contains(name))
+            };
+            let mut found = divided(expression).is_some_and(reads);
+            expression.each_child(&mut |child| found |= together(child, names));
+            found
         }
         for held in &self.coordinates {
             let Span::Cells(lo, hi) = held.span else {
@@ -402,7 +412,8 @@ impl Reading {
                 cut.replace(&Expression::var(&held.name), &stood, made);
                 let read = |name: Name| cut.coordinates.iter().any(|held| held.name == name);
                 let whole = lo.rem_euclid(by) == 0 && (hi + 1).rem_euclid(by) == 0;
-                if whole || !read(r) || !read(q) && hi - lo + 1 >= by {
+                let apart = !cut.arguments.iter().any(|held| together(held, [q, r]));
+                if apart && (whole || !read(r) || !read(q) && hi - lo + 1 >= by) {
                     *self = cut;
                     return true;
                 }
@@ -450,7 +461,7 @@ impl Reading {
                 .iter()
                 .flat_map(|argument| argument.replacing(&candidate, &stands).free_vars())
                 .collect();
-            if read.iter().any(|name| beside.contains(name)) {
+            if read.iter().all(|name| beside.contains(name)) {
                 continue;
             }
             let Some(span) = candidate.exact_range(&self.ctx).and_then(cells_of) else {
