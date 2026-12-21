@@ -451,8 +451,9 @@ for c in 0..3:
 
     #[test]
     // A known gap: the step reads the state ahead of its store and the kernel behind it, so the two values are two
-    // numbers (the comparison case `state_read_in_its_step`). The mark goes when they are one.
-    #[should_panic]
+    // numbers (the comparison case `state_read_in_its_step`), and the kernel folds the sum itself. The mark goes when
+    // they are one.
+    #[should_panic(expected = "acc0 <- add(acc0, v1) over a1")]
     fn a_value_a_step_and_the_rest_of_the_kernel_read_is_one_subroutine() {
         let normal = normalize_body(&body(SHARED)).unwrap();
         let spelled = text(&normal);

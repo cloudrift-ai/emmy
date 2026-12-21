@@ -1012,10 +1012,10 @@ of a step there. Its parameters are what it reads of the coordinates bound outsi
 - **A value at a place of another is a call of it.** A value at row `7` beside the value at any row is a call of it, and
   so is a value over a row that is another value at a row of two coordinates that move together. The two are one
   number of the value numbering with what stands at each place of an index apart, so their arguments stand place by
-  place: each parameter of the general value is what the other passes where the general value reads it as it is, and
+  place: each parameter of the value called is what the other passes where the value called reads it as it is, and
   that the two compute one thing there is proved: they are one canonical subroutine (`Site::call`). Nothing is solved
   for, so a parameter read only inside a sum of digits (`8 * b + i`) is given by no argument, and a copy the simplifier
-  folded (a window at token `0`, its test an equality) is another number: the forms set marks both. The general value
+  folded (a window at token `0`, its test an equality) is another number: the forms set marks both. The value called
   is the one that takes the most of the others as calls. A parameter that stands for a whole axis of symbolic extent
   is given no place.
 - **The box is what the calls read.** A parameter spans the values the calls read between them, from the least to the

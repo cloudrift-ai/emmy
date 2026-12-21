@@ -172,6 +172,10 @@ impl Site {
         let (Some((mine, here)), Some((theirs, there))) = (&self.places, &other.places) else {
             return Ok(None);
         };
+        // A parameter that stands for a whole axis of symbolic extent is given no place.
+        if (self.parameters.iter().chain(&other.parameters)).any(|held| held.axis().is_some()) {
+            return Ok(None);
+        }
         if mine != theirs || here.len() != there.len() {
             return Ok(None);
         }
@@ -248,20 +252,27 @@ fn within(sites: &[Site], given: &[Site], moved: &[Site]) -> bool {
 /// parameters, read more plainly. The first value's first.
 pub(super) fn by_value(sites: Vec<Site>) -> Result<Vec<Vec<Site>>> {
     let order: HashMap<Name, usize> = sites.iter().map(Site::name).zip(0..).collect();
-    let mut left = sites;
-    left.sort_by_cached_key(|site| (Reverse(site.parameters.len()), site.terms_read()));
+    let several = sites.len() > 1;
+    let way = |site: Site| {
+        let way = several.then(|| site.read()).flatten();
+        (site, way)
+    };
+    let mut left: Vec<(Site, Option<Way>)> = sites.into_iter().map(way).collect();
+    // No order of the statements decides which value the others are calls of: of as many parameters read as plainly,
+    // the one of the least content.
+    left.sort_by_cached_key(|(site, way)| {
+        let content = way.as_ref().map(|way| way.content.clone());
+        (Reverse(site.parameters.len()), site.terms_read(), content)
+    });
     let mut groups: Vec<Vec<Site>> = Vec::new();
     while !left.is_empty() {
-        let ways: Vec<Option<Way>> = match left.len() {
-            1 => vec![None],
-            _ => left.iter().map(Site::read).collect(),
-        };
         let taken = |general: usize| {
-            let mut group = vec![left[general].clone()];
-            for (at, site) in left.iter().enumerate().filter(|(at, _)| *at != general) {
-                if ways[general].is_some() && ways[at] == ways[general] {
+            let (first, way) = &left[general];
+            let mut group = vec![first.clone()];
+            for (_, (site, held)) in left.iter().enumerate().filter(|(at, _)| *at != general) {
+                if way.is_some() && held == way {
                     group.push(site.clone());
-                } else if let Some(moved) = group[0].call(site)?
+                } else if let Some(moved) = first.call(site)?
                     && within(&group, from_ref(site), from_ref(&moved))
                 {
                     group.push(moved);
@@ -274,7 +285,7 @@ pub(super) fn by_value(sites: Vec<Site>) -> Result<Vec<Vec<Site>>> {
         let (_, group) = groups_of
             .max_by_key(|(at, group)| (group.len(), Reverse(*at)))
             .unwrap();
-        left.retain(|site| group.iter().all(|held| held.name != site.name));
+        left.retain(|(site, _)| group.iter().all(|held| held.name != site.name));
         groups.push(group);
     }
     groups.sort_by_key(|sites| sites.iter().map(|site| order[&site.name]).min());

@@ -396,7 +396,7 @@ fn repeating(
 /// The values of `body` that are repeated work, each group the values that are one subroutine, in an order that puts
 /// a group after the groups its values are computed from, and how every value is read ([`Reads`]). `states` is the
 /// reading `body` is the one body of. Values are one subroutine where they are one number with what stands at the places of
-/// their indices apart, and one of them is the general value and every other one is a call of it ([`by_value`]).
+/// their indices apart, and every one of them but one is a call of that one ([`by_value`]).
 fn heads(body: &Body, states: &InPlace) -> Result<(Vec<Vec<Name>>, Reads)> {
     let reading = Readers::of(body);
     // Every value that computes, with the coordinates around it.
@@ -464,14 +464,13 @@ fn heads(body: &Body, states: &InPlace) -> Result<(Vec<Vec<Name>>, Reads)> {
             Some(_) => sites.at(*name)?,
             None => None,
         };
-        match (site, number, &mut several) {
-            (Some(site), Some(number), several) => {
-                match several.iter_mut().find(|(held, _)| *held == number) {
-                    Some((_, held)) => held.push(site),
-                    None => several.push((number, vec![site])),
-                }
-            }
-            _ => groups.push((vec![*name], Vec::new())),
+        let (Some(site), Some(number)) = (site, number) else {
+            groups.push((vec![*name], Vec::new()));
+            continue;
+        };
+        match several.iter_mut().find(|(held, _)| *held == number) {
+            Some((_, held)) => held.push(site),
+            None => several.push((number, vec![site])),
         }
     }
     for (_, sites) in several {

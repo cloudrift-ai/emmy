@@ -16,9 +16,11 @@ Where a reduce folds part of an index, what the index adds to the coordinates it
 coordinates and the integer together. A loop's extent and range, a multiple of a coordinate a reduce folds over, and
 every constant of a value stay in the number.
 
-Values of one number are calls of one value (`calls`): an argument every value passes one constant at stays that
-constant, arguments every value passes one thing at are one parameter, and every other argument is a parameter of its
-own.
+The replay reads values of one number as calls of one value (`calls`): an argument every value passes one constant at
+stays that constant, arguments every value passes one thing at are one parameter, and every other argument is a
+parameter of its own. One number does not prove a call: the subroutine rule proves each call by one canonical
+subroutine, and builds the subroutine's parameters as it did before; this mapping is the replay's alone until the rule
+reads it.
 
 ## What earns a case
 
