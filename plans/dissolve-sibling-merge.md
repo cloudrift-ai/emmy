@@ -179,9 +179,14 @@ State of the coordinate rule, after it was cut in two:
   main's time. The cost is in the subroutine rule, which normalizes a recurrence's storing kernel once per candidate
   site with one loop per parameter, and a cut recurrence has more parameters. A session of the main plan fixes that
   cost on main (branch `feature/subroutine-rule-normalizes-once`: once per subroutine or memoized, no form changed).
-- The join half is not final. Two equal sums, one written over loops read only together and one over a single loop,
-  are found equal only on the second pass, once the first is a subroutine and its loops have joined. The fix is the
-  split stack's: the subroutine rule compares values by the form they take as subroutines.
+- The join half is not final on 16 stored forms, and the cause is not the subroutine rule: one computation has two
+  final forms. A sum over a loop of 32 stands beside a sibling's loops of 4 x 8, or shares them as `X[8*a + b]`. As a
+  subroutine the sum stands alone and its loops join into 32; written out again nothing cuts them to meet the sibling.
+  The shared form is the decided one, so the join must cut a loop into several digits to meet the free loops of
+  another nest whose extents multiply to a divisor of its own, with no buffer in common. The one path builds that map;
+  the join half waits behind it. (A change to how the subroutine rule compares values was tried and dropped: it left
+  the same 16 not final.)
+
 ## The test set
 
 `tests/compiler/forms/`: one file per case under `cases/`, one runner, and its `ARCHITECTURE.md`. A case holds the
