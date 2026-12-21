@@ -498,18 +498,19 @@ def golden_document():
     return replace(document, compute_cap=tuple(Context.probe().compute_capability), gpu_name=None, rows=rows)
 
 
-def build(runner_id: str, *, model=None, plan_cache=None, **overrides):
+def build(runner_id: str, *, model=None, plan_cache=None, strict: bool = True, **overrides):
     """Build one :data:`RUNNERS` shape under the lane's golden.
 
     ``plan_cache`` is the session's when a caller has one; leave it ``None`` where a boot must be
     a real one — the pack round-trip asserts that its FIRST boot compiles and its second loads the
     pack, and a warm template cache would decide the first boot for it. ``model`` reuses a module
-    the caller already built, for the tests that boot the same weights twice.
+    the caller already built, for the tests that boot the same weights twice. ``strict=False`` lets
+    the prior pick what the golden holds no row for (:func:`evidence_scope`).
     """
     from emmy.serving.gen_runner import EmmyGenRunner
 
     make_model, kwargs = RUNNERS[runner_id]
-    with evidence_scope():
+    with evidence_scope(strict=strict):
         return EmmyGenRunner.from_model(make_model() if model is None else model, plan_cache=plan_cache, **{**kwargs, **overrides})
 
 
