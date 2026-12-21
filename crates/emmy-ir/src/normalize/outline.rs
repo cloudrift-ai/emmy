@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use super::arguments::{Parameter, levelled, made_of, parameter, side};
 use super::canonical::{AffineTerms, affine_sum, value_canonical};
-use super::mapping::{Unknown, mappings};
+use super::mapping::mappings;
 use super::subroutines::{RETURN, nest};
 use super::ties::unranked;
 use super::{
@@ -163,10 +163,11 @@ impl Site {
     /// with another only where they `rename`. `None` where `other` is no such call.
     pub(super) fn call(&self, other: &Site, rename: bool) -> Result<Option<Site>> {
         // A parameter that stands for a whole axis of symbolic extent is given no place.
-        let mut unknowns: Vec<Unknown> = Vec::new();
+        let mut unknowns: Vec<Name> = Vec::new();
         let mut values: HashMap<Name, Expression> = HashMap::new();
         for (place, held) in self.parameters.iter().enumerate() {
-            let Some((value, unknown)) = held.sought(Name::new(&format!("_d{place}"))) else {
+            let unknown = Name::new(&format!("_d{place}"));
+            let Some(value) = held.sought(unknown) else {
                 return Ok(None);
             };
             unknowns.push(unknown);

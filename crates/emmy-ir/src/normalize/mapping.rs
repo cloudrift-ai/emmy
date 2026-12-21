@@ -16,9 +16,6 @@ use crate::numbering::{Touch, touches};
 use crate::statement::Statement;
 use crate::{Name, Result};
 
-/// A parameter of the value a mapping is sought for: its name and the least and the greatest value it takes there.
-pub(super) type Unknown = (Name, i64, i64);
-
 /// What the pairs taken say: each parameter an equality holds at a coefficient of one, as a sum of the other names.
 type Pinned = BTreeMap<Name, Affine>;
 
@@ -34,7 +31,7 @@ type Found<'a> = dyn FnMut(&HashMap<Name, Expression>, &Bound) -> Result<bool> +
 /// one extent each. A buffer goes with another only where they `rename`.
 pub(super) fn mappings(
     mine: &Body,
-    unknowns: &[Unknown],
+    unknowns: &[Name],
     theirs: &Body,
     ctx: &SimplifyCtx,
     rename: bool,
@@ -86,14 +83,14 @@ fn loops(body: &Body) -> Vec<(Name, Dim)> {
 
 /// What a mapping is sought over: the parameters, and the buffers of the second each of the first's goes with.
 struct Solving<'a> {
-    unknowns: &'a [Unknown],
+    unknowns: &'a [Name],
     ctx: &'a SimplifyCtx,
     bound: &'a Bound,
 }
 
 impl Solving<'_> {
     fn unknown(&self, name: Name) -> bool {
-        self.unknowns.iter().any(|(held, ..)| *held == name)
+        self.unknowns.contains(&name)
     }
 
     /// `mine - theirs` as a sum of names; `None` where it is no sum.
@@ -189,7 +186,7 @@ impl Solving<'_> {
 
     /// Each parameter's value where `held` pins it; `None` where one is left free.
     fn values(&self, held: &Pinned) -> Option<HashMap<Name, Expression>> {
-        let value = |(name, ..): &Unknown| {
+        let value = |name: &Name| {
             let sum = held.get(name)?.expression();
             Some((*name, summed(&sum, self.ctx)))
         };

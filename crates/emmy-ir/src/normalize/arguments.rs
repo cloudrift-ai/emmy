@@ -77,10 +77,10 @@ impl Parameter {
         )
     }
 
-    /// The parameter over what a value is sought for where another is it, called `named`, with the least and the
-    /// greatest value that takes: its one digit, so a block read as `8 * b` keeps its step, or the parameter whole,
-    /// whose digits are read only together. `None` where it is an axis read as it is.
-    pub(super) fn sought(&self, named: Name) -> Option<(Expression, (Name, i64, i64))> {
+    /// The parameter over what a value is sought for where another is it, called `named`: its one digit, so a block
+    /// read as `8 * b` keeps its step, or the parameter whole, whose digits are read only together. `None` where it is
+    /// an axis read as it is.
+    pub(super) fn sought(&self, named: Name) -> Option<Expression> {
         match &self.digits[..] {
             [
                 Digit {
@@ -91,17 +91,11 @@ impl Parameter {
             [
                 Digit {
                     by,
-                    span: Span::Cells(least, most),
+                    span: Span::Cells(..),
                     ..
                 },
-            ] => {
-                let value = sum_of([(*by, Expression::var(&named))], self.offset);
-                Some((value, (named, *least, *most)))
-            }
-            _ => {
-                let (least, most) = self.ends();
-                Some((Expression::var(&named), (named, least, most)))
-            }
+            ] => Some(sum_of([(*by, Expression::var(&named))], self.offset)),
+            _ => Some(Expression::var(&named)),
         }
     }
 
