@@ -883,6 +883,59 @@ for b in 0..2:
     assert term == kernel == [6, 2, 4]
 
 
+@pytest.mark.parametrize("test", ["in0 < 0.5", "i == p0 + 1"])
+def test_a_state_whose_steps_load_no_cell_but_the_one_they_keep_holds_two_slots(test: str) -> None:
+    """The load of the cell kept is what says the steps run in order, so the slot it reads stands."""
+    text = f"""\
+sub start(b in 0..2, i in 0..6) -> v0:
+  v0 = load x[b, i]
+sub state(p0 in 0..5, b in 0..2, i in 0..6) -> v2 seed start[x]:
+  in0 = load k[p0, b, i]
+  v1 = in0 * 2.0
+  old = recur(p0 - 1, b, i)
+  v2 = select:
+    v1 when {test}
+    old when true
+for b in 0..2:
+  for i in 0..6:
+    v0 = call state[k, x](4, b, i)
+    last[b, i] = v0
+"""
+    graph = Graph()
+    graph.add_node(InputOp(), [], Tensor("x", (2, 6), "f32"), node_id="x")
+    graph.add_node(InputOp(), [], Tensor("k", (5, 2, 6), "f32"), node_id="k")
+    graph.add_node(LoopOp(body=parse_body(text)), ["x", "k"], Tensor("last", (2, 6), "f32"), node_id="last")
+    graph.inputs, graph.outputs = ["x", "k"], ["last"]
+    assert _state_shapes(graph)[1] == [2, 2, 6]
+
+
+def test_a_state_read_at_another_position_of_a_loop_around_its_steps_keeps_every_slot() -> None:
+    """Column 0's steps have all run when column 1's start, and its step ``p0`` wants what column 0 held at ``p0``."""
+    text = """\
+sub start(b in 0..2, i in 0..6, j in 0..6) -> v0:
+  v0 = load x[b, i, j]
+sub state(p0 in 0..5, b in 0..2, i in 0..6, j in 0..6) -> v2 seed start[x]:
+  in0 = load k[p0, b, i, j]
+  r0 = recur(p0 - 1, b, p0 + 1, 0)
+  v1 = in0 + r0
+  old = recur(p0 - 1, b, i, j)
+  v2 = select:
+    v1 when i == p0
+    old when true
+for b in 0..2:
+  for i in 0..6:
+    for j in 0..6:
+      v0 = call state[k, x](4, b, i, j)
+      last[b, i, j] = v0
+"""
+    graph = Graph()
+    graph.add_node(InputOp(), [], Tensor("x", (2, 6, 6), "f32"), node_id="x")
+    graph.add_node(InputOp(), [], Tensor("k", (5, 2, 6, 6), "f32"), node_id="k")
+    graph.add_node(LoopOp(body=parse_body(text)), ["x", "k"], Tensor("last", (2, 6, 6), "f32"), node_id="last")
+    graph.inputs, graph.outputs = ["x", "k"], ["last"]
+    assert _state_shapes(graph)[1] == [6, 2, 6, 6]
+
+
 @pytest.mark.parametrize("read", ["a0", "a0 - 1"])
 def test_a_state_in_two_slots_is_read_in_its_step_by_the_nest_of_another_output(read: str) -> None:
     """What a step outputs is stored in a nest of its own, which reads the state at this step or the one before, at

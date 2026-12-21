@@ -1249,23 +1249,29 @@ def in_one_slot(body: Body, states: Collection[str]) -> Body | None:
 
 def _steps(tile: TileOp, name: str) -> Loop | None:
     """The loop of the steps of ``name``, a state ``tile`` runs itself, where a step loads no slot but its own and the
-    one it stores and every other load is of the last slot, ``None`` where that does not hold."""
+    one it stores, at the position the loops around the steps are at, and every other load is of the last slot; ``None``
+    where that does not hold. The steps of another position have all run, or none has: a load there wants the slot of an
+    earlier step."""
     if tile.place.serial:
         return None
     body, slots = tile.stored_body, tile.outputs[name].shape[0]
     steps = [
-        (loop, Var(loop.axis.name))
+        (loop, write)
         for loop in body.iter()
         if isinstance(loop, Loop)
-        and any(write.output == name and write.index[0] == next_step(Var(loop.axis.name)) for write in Body(loop.body).writes)
+        for write in Body(loop.body).writes
+        if write.output == name and write.index[0] == next_step(Var(loop.axis.name))
     ]
     if len(steps) != 1:
         return None
-    ((loop, step),) = steps
+    ((loop, write),) = steps
+    step, inside = Var(loop.axis.name), {inner.axis.name for inner in Body((loop,)).iter_of_type(Loop)}
     last = Literal(slots.as_static() - 1, "int") if slots.is_static else (slots - 1).expression
-    within = [load.index[0] for load in Body(loop.body).loads if load.input == name]
+    within = [load.index for load in Body(loop.body).loads if load.input == name]
     early = [load for load in body.loads if load.input == name and load.index[0] != last]
-    return loop if len(early) == len(within) and all(at in (step, next_step(step)) for at in within) else None
+    around = [dim for dim, at in enumerate(write.index) if at.free_vars() - inside]
+    here = all(at[0] in (step, next_step(step)) and all(at[dim] == write.index[dim] for dim in around) for at in within)
+    return loop if here and len(early) == len(within) else None
 
 
 def _changed_alone(tile: TileOp, name: str, loop: Loop) -> TileOp | None:
@@ -1277,8 +1283,9 @@ def _changed_alone(tile: TileOp, name: str, loop: Loop) -> TileOp | None:
     around the store are at. So the state can stand in one slot under every schedule: what a round loads is the same
     before and after each of its stores, whichever thread runs them and however many run the same one. A step that
     loads a cell it changes keeps its second slot, even where it is the cell's own old value: a thread that runs a
-    round another ran already would load the cell changed. The forward substitution of a triangular solve is held in
-    one slot: a step changes one row and loads the rows above it."""
+    round another ran already would load the cell changed. So does one that loads no cell of the state but the one it
+    keeps: that load is what says the rounds run in order (``Loop.reads_back``), and the one slot drops it. The forward
+    substitution of a triangular solve is held in one slot: a step changes one row and loads the rows above it."""
     (spec,) = (spec for spec in tile.output_specs if spec.write.output == name and not isinstance(spec.write.index[0], Literal))
     write, step = spec.write, loop.axis.name
     round_ = [(stmt, around) for stmt, around in _placed(tile.stored_body) if loop in around and not stmt.nested()]
@@ -1301,6 +1308,9 @@ def _changed_alone(tile: TileOp, name: str, loop: Loop) -> TileOp | None:
 
     def points(tests: list[Expression], axes: Iterable[str]) -> IntegerPolyhedron:
         return IntegerPolyhedron.of(reduce(partial(BinaryExpression, "&&"), tests), {*axes, *tile.extents})[0]
+
+    if not any(isinstance(stmt, Load) and stmt.input == name and stmt is not kept for stmt, _ in round_):
+        return None
 
     ((_, storing),) = [(stmt, around) for stmt, around in round_ if stmt == write]
     axes = [each.axis.name for each in storing]
