@@ -32,7 +32,8 @@ pub struct Numbering {
     pub ends: Vec<usize>,
     pub touching: HashMap<Name, Vec<usize>>,
     pub buffers: Vec<Name>,
-    /// The accumulators read ahead of their update, each once: the value there is the one of the step before.
+    /// The accumulators whose value of the step before is read, by a statement ahead of their update or by an update
+    /// that goes on from it, each once.
     pub states: Vec<Name>,
     /// Name → the value it holds last.
     pub values: HashMap<Name, Value>,
@@ -139,6 +140,8 @@ struct Context<'a> {
     fresh: HashMap<Name, f64>,
     /// How many updates the run of commuting ones each state is in the middle of has, those in its loops counted.
     together: HashMap<Name, usize>,
+    /// The states a statement reads ahead of their update; an update that goes on from the step before is no such read.
+    read_ahead: HashSet<Name>,
     path: Vec<usize>,
     carried: HashSet<Name>,
     steps: &'a HashMap<Name, State>,
@@ -627,6 +630,14 @@ impl Context<'_> {
     }
 
     fn operand(&mut self, name: &Name, ops: &mut Vec<Value>) -> Key {
+        if self.env.get(name).is_none() && self.carried.contains(name) {
+            self.read_ahead.insert(*name);
+        }
+        self.held_here(name, ops)
+    }
+
+    /// What `name` holds where the statement stands, as an operand.
+    fn held_here(&mut self, name: &Name, ops: &mut Vec<Value>) -> Key {
         if let Some(value) = self.env.get(name).cloned() {
             let value = self.running(name, value);
             ops.push(value);
@@ -1133,7 +1144,7 @@ impl Context<'_> {
                             state.updates > self.together.get(&s.name).copied().unwrap_or(1)
                         }) =>
                         {
-                            self.operand(&s.name, &mut ops)
+                            self.held_here(&s.name, &mut ops)
                         }
                         _ => Key::None,
                     };
@@ -1427,9 +1438,10 @@ pub(super) fn numbered(
 ) -> Numbering {
     // What a state holds is what its update computes, which may read another state so: the body is numbered again under
     // what the states were found to be, twice for each of them, as many times as it takes to tell two bodies of that
-    // many states apart.
+    // many states apart. An update that goes on from what the others left needs fewer: once a round tells no more states
+    // apart than the one before it, no later one does.
     let mut steps = states_of(body);
-    let mut round = 0;
+    let (mut round, mut apart_before) = (0, 1);
     loop {
         let mut context = Context {
             out: Numbering::default(),
@@ -1442,6 +1454,7 @@ pub(super) fn numbered(
             entered: ScopedValues::default(),
             fresh: HashMap::new(),
             together: HashMap::new(),
+            read_ahead: HashSet::new(),
             path: Vec::new(),
             carried: HashSet::new(),
             steps: &steps,
@@ -1458,10 +1471,14 @@ pub(super) fn numbered(
             types: std::cell::OnceCell::new(),
         };
         context.visit(body);
-        let out = context.out;
-        if round == 2 * out.states.len() {
+        let (out, read_ahead) = (context.out, context.read_ahead);
+        let ahead = out.states.iter().filter(|name| read_ahead.contains(name));
+        let held: HashSet<_> = out.states.iter().map(|name| out.values.get(name)).collect();
+        let settled = round >= 2 * ahead.count() && held.len() == apart_before;
+        if round == 2 * out.states.len() || settled {
             return out;
         }
+        apart_before = held.len();
         round += 1;
         for name in &out.states {
             let held = steps
