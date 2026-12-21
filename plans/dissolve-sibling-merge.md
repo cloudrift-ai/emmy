@@ -242,7 +242,8 @@ to pass fails the run until the PR that made it pass removes its mark. A mark is
   last PR of `subroutine-form.md` owns that restamp and record.
 - After the coordinate rule, 181 stored kernels fold over more than one loop: 152 plain kernels whose reduction loop is
   cut into digits, 29 storing kernels. With #1647 the Tile lift reads all of them, as the fold over the flat
-  coordinate, which is the term it forms from main's form today. On that stack 16 programs do
+  coordinate. For 114 that is the term it forms from main's form; the others keep free loops or shared reductions of
+  the split form. On that stack 16 programs do
   more arithmetic after the cut, the worst about 10 times; a later cut removes it.
 - The lowering breaks of the one-path prototype (#1625) are sorted; the user gave them to the main plan's sessions.
   Three are symptoms of the prototype's form and go back to its session: its tie rule puts the loop of steps outside the
