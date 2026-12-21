@@ -1073,6 +1073,9 @@ out).
     renamed its copy and the outer level's statements kept the old name. It takes a split as wide as the product's
     whole K, so the test's experts (K of 32) reach it and real ones (512 and up) do not. One rename covers both levels
     now. A corpus case and a walk of every row offered to the slot programs hold it.
+  - The same step refuses rows it can build, where the projection's own statements define the value it reads. A PR of its
+    own narrows that to a value nothing around the tiled product defines, with a corpus case. It is the one change here
+    that moves a default pick.
   - `test_gen_capture_gpu.py::test_rider_split_inside_outer_capture_replays_live` had lost its evidence: the restamp of
     #1514 left kernels of the serving lane's golden with no row and no decision (PR 14 item 6 lists them). The test lets
     the prior pick there until that item records the golden again.
@@ -1337,6 +1340,9 @@ kernels, so a restamp, a record and a refit run before it lands would be run aga
    search picked before rings were offered (`map.9` f26x2, `map.8/map.1` f1x2, `map.15` f1x14, `map.7` f1x8:
    544 µs) and with the prior's own pick once rings are offered (`map.9` f26x14 among others: 2,114 µs), so the
    refit sees tiles over a sweep and rings at those sites.
+   From the narrower refusal: the binder builds rows it used to refuse, and the prior picks one of them for a kernel of
+   the four-chunk recurrence in `test_recurrence_realizations.py` launched once a step (`WORK=t16x8`, inner tile f4x4:
+   5.5 µs, where a kernel on no tile takes 2.9). Record both.
 4. Fill the candidate files from what the runs measured.
 5. Refit both priors and run the whole reproduction gate. Remove `recurrence_unmeasured` for good. If the gate then
    fails on those kernels, the evidence or the features are short, and that is what gets fixed.
