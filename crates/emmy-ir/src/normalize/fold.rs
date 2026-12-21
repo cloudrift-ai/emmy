@@ -135,10 +135,11 @@ fn either(one: [bool; 2], other: [bool; 2]) -> [bool; 2] {
 }
 
 /// An operation on its neutral value is its other operand, the larger of a value and itself is the value, and a whole
-/// number rounded is itself: `0.0 + x`, `1.0 * x`, `max(-inf, x)`, `max(x, x)`, the floor of an integer. The type must stay what it is. A float literal makes an operation over
-/// integers a float one, and a typed constant gives it its width, so an operation another type comes of stays as
-/// written. So does one over a value whose type nothing says (a load ahead of the join). A value that is a
-/// literal whatever it reads ([`Infinities::literal`]) is that literal, at the type it computes at.
+/// number rounded is itself: `0.0 + x`, `1.0 * x`, `max(-inf, x)`, `max(x, x)`, the floor of an integer. The type must
+/// stay what it is. A float literal makes an operation over integers a float one, and a typed constant gives it its
+/// width, so an operation another type comes of stays as written. So does one over a value whose type nothing says (a
+/// load ahead of the join). A value that is a literal whatever it reads ([`Infinities::literal`]) is that literal, at the
+/// type it computes at.
 pub fn fold_neutral_operands(body: &Body) -> Body {
     // The names bound to a constant: one with a type of its own is not spelled into its readers.
     let mut constants: HashMap<Name, f64> = HashMap::new();

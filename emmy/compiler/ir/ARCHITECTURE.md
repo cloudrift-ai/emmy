@@ -706,13 +706,15 @@ live, over the crate's promotion rule (`promoted_dtype`). `stamp_types` gives ea
 promotion, each `Accum` the type its fold holds (`folded_dtype`: a max or a min its values' own, any other fold the
 widest of their kind, i64 for an integer and f32 for a float, as torch sums), and each `Assign` by the crate's rule
 for an assignment (`assigned_dtype`): the promotion, but f32 for an f16 square or power, which the normal form reads as
-well. The tile lift alone reads the promotion of a square, to type the values a cut stores. `explicit_conversions` then
-makes every operation take its operands at the dtype it computes at: natively at f16 where the target has the operation
-there (`target.native_f16_ops`) and every operand is f16, as integers where the operation has an integer meaning and
-every operand is a whole number (the crate's `dtype::promote`: a maximum, an abs, a bitwise not, a truth value in a
-sum; a true division and a float literal make it a float one), else in f32 with the result converted once. Integer
-algebra declared a wider integer computes at that width; declared a narrower one, or a bitwise not, it computes at its
-operands' type and converts, as torch does. A value read at another dtype gets a
+well. A call has the type of the value its subroutine returns (`Subroutine.dtype`), a recurrence the promotion of its
+seed and its step. The tile lift alone reads the promotion of a square, to type the values a cut stores.
+`explicit_conversions` then makes every operation take its operands at the dtype it computes at: natively at f16 where
+the target has the operation there (`target.native_f16_ops`) and every operand is f16, as integers where the operation
+has an integer meaning and every operand is a whole number (the crate's `dtype::promote`: a maximum, an abs, a bitwise
+not, a truth value in a sum, a quotient or a remainder rounded either way; a true division and a float literal make it a
+float one; an integer rounded is the integer itself, and the normal form folds the rounding away), else in f32 with the
+result converted once. Integer algebra declared a wider integer computes at that width; declared a narrower one, or a
+bitwise not, it computes at its operands' type and converts, as torch does. A value read at another dtype gets a
 definition of its own, `name = (dtype)source`, a `CastExpression` whose target is the dtype's name; a `Write`, an
 `Accum` and the branches of a `Select` read names already at their dtype, so `Write.value_dtype` is also the buffer's
 element type. A comparison defines a truth value (`bool`): declared another dtype, a mask kept as a number, it is
