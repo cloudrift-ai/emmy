@@ -257,11 +257,10 @@ def _factorize(op, ctx: Ctx, tail: tuple, out_val: str, store=None, output_specs
             # level left, which reads any value this projection passes through (an expert's selected index).
             siblings = [stmt for edge in op.operands if edge is not root for stmt in edge.lower(axes=axes)]
             own = {name for stmt in root.lower(axes=axes) for name in stmt.defines()} - set(root.exposes)
-            # A value only the tiled root defines lives inside its cells' K loop, where no copy reaches: a statement
-            # around the root reading one has nothing to read, so the row is declined and the greedy retries the next.
-            outside = (*siblings, *step, *tail)
-            private = own - {name for stmt in outside for name in stmt.defines()}
-            if read := private & {name for stmt in outside for name in stmt.deps()}:
+            # A value only the tiled root defines lives inside its cells' K loop, where no copy reaches: a projection
+            # reading one has nothing to read, so the row is declined and the greedy retries the next.
+            private = own - {name for stmt in siblings for name in stmt.defines()}
+            if read := private & {name for stmt in (*siblings, *step) for name in stmt.deps()}:
                 raise UnbindableProjection(f"the projection reads {sorted(read)}, which only the tiled root defines")
         proj = list(dict.fromkeys([*siblings, *step]))
         # A STREAMED store (values = an observer's results) rides the recursion down to the leaf
