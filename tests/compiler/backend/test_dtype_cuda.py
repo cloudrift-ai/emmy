@@ -522,6 +522,46 @@ def test_a_16_bit_product_that_wraps_divides_as_a_negative_number():
     np.testing.assert_array_equal(next(iter(result.outputs.values())), Case()(x).numpy())
 
 
+_BYTE_FORMS = {
+    "sum": lambda x, y: x + y,
+    "product": lambda x, y: x * y,
+    "choice": lambda x, y: x.where(x > y, y),
+    "difference": lambda x, y: x - y,
+    "negation": lambda x, y: -x,
+    "complement": lambda x, y: ~x,
+    "shift": lambda x, y: (x + y) >> 1,
+    "quotient": lambda x, y: (x + y) // 3,
+    "maximum_of_sum": lambda x, y: (x + y).maximum(y),
+    "test_of_sum": lambda x, y: (x + y) < y,
+    "float_of_sum": lambda x, y: (x + y).float() * 0.5,
+    "largest": lambda x, y: (x + y).amax(),
+    "total": lambda x, y: (x * y).sum(),
+}
+
+
+@requires_cuda
+@pytest.mark.parametrize("case", _BYTE_FORMS)
+def test_an_operation_over_bytes_wraps_as_torch_wraps_it(case):
+    """A u8 value is computed in 32 bits and kept to its low 8: what is stored and what the kernel reads of it are both
+    torch's, at every pair of bytes a carry, a borrow and a product pass 255 at."""
+    import torch
+
+    from emmy.compiler.backend.cuda.backend import CudaBackend
+    from emmy.compiler.trace.torch import trace_module
+
+    class Case(torch.nn.Module):
+        def forward(self, x, y):
+            return _BYTE_FORMS[case](x, y)
+
+    x = torch.arange(256, dtype=torch.uint8)
+    y = torch.tensor([0, 1, 7, 100, 128, 200, 254, 255], dtype=torch.uint8).repeat(32)
+    backend = CudaBackend()
+    compiled = backend.compile(trace_module(Case(), (x, y)))
+    result, _ = backend.run(compiled, input_data={"x": x.numpy(), "y": y.numpy()})
+    expected = Case()(x, y).numpy()
+    np.testing.assert_array_equal(next(iter(result.outputs.values())).reshape(expected.shape), expected)
+
+
 def test_a_where_of_two_long_integers_selects_at_i64_under_a_truth_value():
     """A ``where`` of two i64 values under a bool test is an i64 selection. Its test once took part in its type, so it
     computed in f32, and an index past 2**24 came back another index."""

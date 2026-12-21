@@ -14,7 +14,7 @@ use emmy_ir::dtype::DType;
 
 use super::common::{A_O, EXACT, FUSED, Params, SM_120, assemble, code, lowered, refusal};
 use crate::ParamKind::{Input, Int, Output};
-use DType::{BF16, Bool, F16, F32, I16, I32, U16, U32};
+use DType::{BF16, Bool, F16, F32, I16, I32, U8, U16, U32};
 
 /// One thread per element of 4,096, with no tail to guard.
 const GRID: &str =
@@ -394,6 +394,61 @@ fn a_quotient_rounded_toward_zero_is_the_divide_instruction_alone() {
             "shr.s32 %r4, %r3, 1",
             "rem.s64 %rd7, %rd4, 4",
             "and.b32 %r5, %r3, 3",
+        ]
+    );
+}
+
+/// A byte is computed in 32 bits and kept to its low 8 where it is defined, so its arithmetic wraps, and what reads it
+/// sees no negative value and none past 255.
+#[test]
+fn a_byte_wraps_where_it_is_defined() {
+    let got = under_grid(
+        "
+        u8 a = load b[i]
+        u8 c = load b[i + 1]
+        u8 s = a + c
+        u8 p = a * c
+        u8 n = -s
+        u8 m = maximum(p, n)
+        u8 w = n < m ? a : m
+        i32 h = n // 4
+        f32 f = (f32)h
+        u8 t = (u8)f
+        i32 u = t + h
+        u8 o[i] = w
+        i32 q[i] = u
+        ",
+        &[
+            ("b", Input, Some(U8)),
+            ("o", Output, Some(U8)),
+            ("q", Output, Some(I32)),
+        ],
+        EXACT,
+    );
+    let arithmetic: Vec<&str> = got
+        .iter()
+        .map(String::as_str)
+        .filter(|line| !line.contains("%rd"))
+        .collect();
+    assert_eq!(
+        arithmetic,
+        [
+            "add.s32 %r6, %r4, %r5",
+            "and.b32 %r7, %r6, 255",
+            "mul.lo.s32 %r8, %r4, %r5",
+            "and.b32 %r9, %r8, 255",
+            "neg.s32 %r10, %r7",
+            "and.b32 %r11, %r10, 255",
+            "max.s32 %r12, %r9, %r11",
+            "and.b32 %r13, %r12, 255",
+            "setp.lt.s32 %p0, %r11, %r13",
+            "selp.s32 %r14, %r4, %r13, %p0",
+            "and.b32 %r15, %r14, 255",
+            "shr.s32 %r16, %r11, 2",
+            "cvt.rn.f32.s32 %f0, %r16",
+            "cvt.rzi.s32.f32 %r17, %f0",
+            "and.b32 %r18, %r17, 255",
+            "add.s32 %r19, %r18, %r16"
         ]
     );
 }

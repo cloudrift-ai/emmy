@@ -17,6 +17,7 @@ const WARP_SIZE: i64 = 32;
 /// The least and the greatest value of the integer type `ty`, as far as 64 bits hold them.
 pub(super) fn bounds(ty: VTy) -> (i64, i64) {
     match ty {
+        VTy::U8 => (0, i64::from(u8::MAX)),
         VTy::I16 => (i64::from(i16::MIN), i64::from(i16::MAX)),
         VTy::U16 => (0, i64::from(u16::MAX)),
         VTy::I32 => (i64::from(i32::MIN), i64::from(i32::MAX)),
@@ -211,11 +212,11 @@ impl Lowerer {
     }
 
     /// `val` as an operand of an instruction at `to`: a 32-bit value is widened by its own sign, a 64-bit one keeps
-    /// its low half, a 16-bit one keeps its low 16 bits extended by its own sign, and a constant is the constant.
+    /// its low half, a narrower one keeps its low bits extended by its own sign, and a constant is the constant.
     pub(super) fn as_int(&mut self, val: &Val, to: VTy) -> Operand {
         let wide = |ty: VTy| ty.is_wide();
-        if matches!(to, VTy::I16 | VTy::U16) && val.ty != to {
-            return self.narrowed_to_16(val, to);
+        if to.is_narrow() && val.ty != to {
+            return self.narrowed_int(val, to);
         }
         match &val.op {
             Operand::Int(value) => Operand::Int(match to {
@@ -244,13 +245,15 @@ impl Lowerer {
         }
     }
 
-    /// The low 16 bits of `val`, extended to 32 by their sign for an `i16` and by zeros for a `u16`.
-    fn narrowed_to_16(&mut self, val: &Val, to: VTy) -> Operand {
+    /// The low bits of `val` that `to` keeps, extended to 32 by their sign for an `i16` and by zeros for a `u16` or a
+    /// `u8`.
+    fn narrowed_int(&mut self, val: &Val, to: VTy) -> Operand {
+        let mask = if to == VTy::U8 { 0xff } else { 0xffff };
         if let Some(value) = val.op.int() {
             return Operand::Int(if to == VTy::I16 {
                 i64::from(value as i16)
             } else {
-                i64::from(value as u16)
+                value & mask
             });
         }
         let low = self.as_int(val, VTy::U32);
@@ -258,10 +261,10 @@ impl Lowerer {
             Opcode::And,
             Ty::B32,
             VTy::U32,
-            vec![low, Operand::Int(0xffff)],
+            vec![low, Operand::Int(mask)],
             1,
         );
-        if to == VTy::U16 {
+        if to != VTy::I16 {
             return low.op;
         }
         let high = self.int_value(
@@ -292,7 +295,11 @@ impl Lowerer {
     ) -> VTy {
         let fits = |val: &Val, range: Option<Interval>, ty: VTy| match val.op.int() {
             Some(value) => holds(ty, Interval::new(i128::from(value), i128::from(value))),
-            None => val.ty == ty || range.is_some_and(|range| holds(ty, range)),
+            None => {
+                let (lowest, highest) = bounds(val.ty);
+                let range = range.unwrap_or(Interval::new(lowest.into(), highest.into()));
+                val.ty == ty || holds(ty, range)
+            }
         };
         let wide = if a.ty == VTy::U64 || b.ty == VTy::U64 {
             VTy::U64
@@ -826,10 +833,9 @@ impl Lowerer {
         match &**expression {
             Expr::Cast(target, inner)
                 if self.cast_target(target).is_ok_and(VTy::is_wide)
-                    && matches!(
-                        self.infer(inner),
-                        Some(VTy::I32 | VTy::U32 | VTy::I16 | VTy::U16)
-                    ) =>
+                    && self
+                        .infer(inner)
+                        .is_some_and(|ty| ty.is_int() && !ty.is_wide()) =>
             {
                 inner
             }
