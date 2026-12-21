@@ -10,7 +10,7 @@
 //! a sum of that pair, and a remainder divided again is cut again. The same pair reads an equation the other way: in
 //! `8 * b + i == m` with `i` below 8, `b` and `i` are the quotient and the remainder of `m`. A part of an entry that
 //! is no sum (a choice, a product of two coordinates) is a name too, and an equation that still reads one says
-//! nothing.
+//! nothing. A choice is one of its two values at every trip, so an entry that holds one is also tried as each.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -33,8 +33,9 @@ pub(super) type Bound = BTreeMap<Name, Name>;
 /// What is told each answer: the values of the parameters and the buffers; it says whether to stop.
 type Found<'a> = dyn FnMut(&HashMap<Name, Expression>, &Bound) -> Result<bool> + 'a;
 
-/// One access: its buffer and the entries of its index, each a sum of names.
-type Access = (Name, Vec<Affine>);
+/// One access: its buffer and the entries of its index. An entry is the sum of names it is, and after that the sums
+/// it is at each value of the choices it holds.
+type Access = (Name, Vec<Vec<Affine>>);
 
 /// Calls `found` with each value of the parameters `unknowns` of `mine` at which every access of `mine` is one of
 /// `theirs`, and the buffers they go with, until it says to stop. `mine` reads its parameters by name, each between
@@ -90,7 +91,9 @@ pub(super) fn mappings(
     let mut accesses = |touches: &[Touch]| -> Vec<Access> {
         let mut entries = |touch: &Touch| {
             let entries = touch.index.iter();
-            entries.map(|entry| solving.sum(entry, &mut held)).collect()
+            entries
+                .map(|entry| solving.entry(entry, &mut held))
+                .collect()
         };
         (touches.iter())
             .map(|touch| (touch.of, entries(touch)))
@@ -177,18 +180,50 @@ impl Solving<'_> {
             constant: form.offset as i64,
         };
         for (by, part) in &form.terms {
-            let part = match (part.as_var(), divided(part)) {
-                (Some(name), _) => one(*name),
-                (None, Some((whole, by, quotient))) => {
-                    let whole = self.sum(whole, held);
-                    let [above, rest] = self.pair(&whole, by, held);
-                    if quotient { above } else { rest }
-                }
-                _ => one(self.part(part)),
-            };
-            sum = sum.plus(&part.scaled(*by as i64));
+            sum = sum.plus(&self.term(part, held).scaled(*by as i64));
         }
         stated(held, sum)
+    }
+
+    /// One term of a sum: a name, the quotient or the remainder of a sum, or a part that is no sum.
+    fn term(&mut self, part: &Expression, held: &mut Pinned) -> Affine {
+        match (part.as_var(), divided(part)) {
+            (Some(name), _) => one(*name),
+            (None, Some((whole, by, quotient))) => {
+                let whole = self.sum(whole, held);
+                let [above, rest] = self.pair(&whole, by, held);
+                if quotient { above } else { rest }
+            }
+            _ => one(self.part(part)),
+        }
+    }
+
+    /// `expression` as a sum of names ([`Solving::sum`]), and after it the sums it is where each choice among its
+    /// terms is one of its values: at every trip a choice is one of the two.
+    fn entry(&mut self, expression: &Expression, held: &mut Pinned) -> Vec<Affine> {
+        let form = affine_terms(expression, ExprClass::Index);
+        let mut sums = vec![self.sum(expression, held)];
+        if form.terms.iter().any(|(_, part)| part.choice().is_some()) {
+            let mut chosen = vec![Affine {
+                terms: BTreeMap::new(),
+                constant: form.offset as i64,
+            }];
+            for (by, part) in &form.terms {
+                let values = match part.choice() {
+                    Some((_, values)) => values.map(|value| self.sum(value, held)).to_vec(),
+                    None => vec![self.term(part, held)],
+                };
+                let longer = |sum: &Affine| {
+                    let values = values.iter();
+                    values
+                        .map(|value| sum.plus(&value.scaled(*by as i64)))
+                        .collect::<Vec<_>>()
+                };
+                chosen = chosen.iter().flat_map(longer).collect();
+            }
+            sums.extend(chosen);
+        }
+        sums
     }
 
     /// The name of `part`, which is no sum.
@@ -342,12 +377,29 @@ impl Solving<'_> {
         let to = self.bound[&first.0];
         let alike = |other: &&Access| other.0 == to && other.1.len() == first.1.len();
         for other in theirs.iter().filter(alike) {
-            let mut next = held.clone();
-            let mut entries = first.1.iter().zip(&other.1);
-            let fits =
-                entries.all(|(mine, theirs)| self.hold(&mut next, mine.plus(&theirs.scaled(-1))));
-            if fits && self.search(rest, theirs, &next, seen, found)? {
-                return Ok(true);
+            // What the entries say together, each as the sum it is or as one of the sums its choices make it.
+            let mut ways = vec![held.clone()];
+            for (mine, theirs) in first.1.iter().zip(&other.1) {
+                let mut longer: Vec<Pinned> = Vec::new();
+                for (held, mine) in ways
+                    .iter()
+                    .flat_map(|held| mine.iter().map(move |sum| (held, sum)))
+                {
+                    for theirs in theirs {
+                        let mut next = held.clone();
+                        if self.hold(&mut next, mine.plus(&theirs.scaled(-1)))
+                            && !longer.contains(&next)
+                        {
+                            longer.push(next);
+                        }
+                    }
+                }
+                ways = longer;
+            }
+            for next in &ways {
+                if self.search(rest, theirs, next, seen, found)? {
+                    return Ok(true);
+                }
             }
         }
         Ok(false)
