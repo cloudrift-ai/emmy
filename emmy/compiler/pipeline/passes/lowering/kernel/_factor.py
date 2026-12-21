@@ -51,9 +51,9 @@ from emmy.compiler.dtype import F32, I32
 from emmy.compiler.ir.address import clamp_to
 from emmy.compiler.ir.axis import Axis, Window
 from emmy.compiler.ir.elementwise import ElementwiseImpl
-from emmy.compiler.ir.expression import BinaryExpression, Literal, TernaryExpression, Var
+from emmy.compiler.ir.expression import BinaryExpression, Expression, Interval, Literal, SimplifyCtx, TernaryExpression, Var
 from emmy.compiler.ir.kernel import Tile
-from emmy.compiler.ir.kernel.ir import Smem, Sync, TreeHalve, WarpBroadcast, WarpShuffle
+from emmy.compiler.ir.kernel.ir import CpAsyncCommit, CpAsyncWait, Smem, Sync, TreeHalve, WarpBroadcast, WarpShuffle
 from emmy.compiler.ir.pure.fold import Fold
 from emmy.compiler.ir.schedule import Raster, Work
 from emmy.compiler.ir.schedule.classic.schedule import binds_root
@@ -470,10 +470,14 @@ def _swept_tiled(op, ctx: Ctx) -> tuple:
     return tuple(site.node for site in sched.tile.sites if sched.tile.node_id(site.node) in swept and sched.tile_of(site.node) is not None)
 
 
-def _tiled_cell(c, tile, ctx: Ctx, epi: list, lead: tuple, frag_ns: str, *, store=None, inner=None, one_wave=False, workers=None):
+def _tiled_cell(
+    c, tile, ctx: Ctx, epi: list, lead: tuple, frag_ns: str, *, store=None, inner=None, one_wave=False, workers=None, site=None, axes=None
+):
     """A contraction's tile below its grid level: the unit tile, its state, its reduce region and its store sink.
-    The tiled arm of :func:`_bind` seals it over the launch and :func:`_swept_tiles` walks it over the sweep."""
-    root_site = ctx.sched.site_of(c)
+    The tiled arm of :func:`_bind` seals it over the launch and :func:`_swept_tiles` walks it over the sweep. ``site``
+    is the node the schedule holds, where ``c`` is it rewritten, over ``axes`` beside the kernel's."""
+    site = c if site is None else site
+    root_site = ctx.sched.site_of(site)
     # A tensor-core tile folds a rectangle of every position, so of the warp tiers the chunk tier alone reads a
     # range, and only its carrier's: the key bounds and the mask of the block a bound cuts. A scalar tile's thread
     # walks the range of its own cell, so it holds one register cell along each axis the range reads. The schedule
@@ -486,13 +490,13 @@ def _tiled_cell(c, tile, ctx: Ctx, epi: list, lead: tuple, frag_ns: str, *, stor
             raise UnbindableProjection(f"the tiled lowering of {root_site.path} folds every position of an axis that walks a range")
     if inner is not None and inner[0].range is not None:
         raise UnbindableProjection(f"the chunk of {root_site.path} covers a score that walks a range")
-    stage = ctx.sched.get("STAGE", c)
+    stage = ctx.sched.get("STAGE", site)
     # The cone's K seam, read straight off the inline operand node (``None`` for a gmem-``Load``
     # A — its whole body is the per-cell fill). The node's K with its extent: the term names it, the kernel's axis
     # table holds it.
     k_axis = ctx.sched.axis_of(c.axis)
-    seam = cone_seam(c.operands[0], k_axis.name, ctx.sched.tile.axes) if c.operands[0].as_slab() is None else None
-    axes = ctx.sched.tile.axes
+    axes = (*ctx.sched.tile.axes, *(axes or ()))
+    seam = cone_seam(c.operands[0], k_axis.name, axes) if c.operands[0].as_slab() is None else None
     state_decls, reduce_region = reduce_codegen(
         c, tile, stage, ctx.inputs, workers, seam, lead, frag_ns, k_axis=k_axis, axes=axes, inner=inner, one_wave=one_wave
     )
@@ -516,11 +520,26 @@ def _swept_tiles(op, ctx: Ctx, body: list[Statement], output_specs: tuple, lane:
             raise UnbindableProjection(f"the tile over the sweep at {ctx.sched.site_of(root).path} is no region's contraction")
         epi, owned = found
         tile = ctx.sched.tile_of(root)
-        names = {side.axis.name for side in tile.mn}
+        # A side whose sweep axes are the digits of one coordinate tiles that coordinate: its cell reads each digit
+        # off it, which the bounds fold back to the coordinate wherever the operand reads all of them.
+        coordinates, digits = [], {}
+        for side, placed in zip(ctx.sched.swept_sides(root), tile.mn, strict=True):
+            if len(side) > 1:
+                coordinates.append(placed.axis)
+                digits.update(_digits_read(side, placed.axis))
+        names = {side.axis.name for side in tile.mn} | set(digits)
         # The coordinates around the tile — the grid's, and the sweeps outside its own two — are shared by its cells.
         outer = tuple(dict.fromkeys(axis for spec in owned for axis in spec.sweep if axis.name not in names))
         frag_ns = f"_s{index}"
-        t, state_decls, reduce_region, sink = _tiled_cell(root, tile, ctx, epi, (*ctx.grid, *ctx.serial, *outer), frag_ns)
+        cell = root
+        if digits:
+            known = (*ctx.sched.tile.axes, *coordinates)
+            ranges = {axis.name: Interval(0, axis.extent.as_static() - 1) for axis in known if axis.extent.is_static}
+            sigma = Sigma(digits, folding=SimplifyCtx(ranges=ranges))
+            cell, epi = root.rewrite({}, sigma), [stmt.substitute(sigma) for stmt in epi]
+        t, state_decls, reduce_region, sink = _tiled_cell(
+            cell, tile, ctx, epi, (*ctx.grid, *ctx.serial, *outer), frag_ns, site=root, axes=tuple(coordinates)
+        )
         sealed = grid_tile(
             t,
             mn=tile.mn,
@@ -535,14 +554,28 @@ def _swept_tiles(op, ctx: Ctx, body: list[Statement], output_specs: tuple, lane:
     return body
 
 
+def _digits_read(digits: tuple[Axis, ...], coordinate: Axis) -> dict[str, Expression]:
+    """Each of ``digits``, the highest first, read off the one ``coordinate`` they are the digits of."""
+    reads, below = {}, 1
+    for axis in reversed(digits):
+        position = BinaryExpression("/", Var(coordinate.name), Literal(below, "int")) if below > 1 else Var(coordinate.name)
+        last = axis is digits[0]
+        reads[axis.name] = position if last else BinaryExpression("%", position, Literal(axis.extent.as_static(), "int"))
+        below *= axis.extent.as_static()
+    return reads
+
+
 def _respelled(stmt: Statement, prefix: str) -> Statement:
     """``stmt`` with each shared-memory buffer it declares spelled under ``prefix``: the slabs of two tiles in one
-    kernel take two names. The loads and stores of a buffer rename with it (``rename_buffers``)."""
+    kernel take two names. The loads and stores of a buffer rename with it (``rename_buffers``), and so does the
+    barrier a TMA fill names (``mbar``), which is a buffer of its own."""
     names = {inner.name: f"{prefix}{inner.name}" for inner in Body((stmt,)).iter() if isinstance(inner, Smem)}
 
     def walk(inner: Statement) -> Statement:
         if isinstance(inner, Smem):
             return inner.replace(name=names[inner.name])
+        if getattr(inner, "mbar", None) in names:
+            inner = inner.replace(mbar=names[inner.mbar])
         if inner.nested():
             return inner.with_bodies(tuple(Body(tuple(walk(child) for child in body)) for body in inner.nested()))
         return inner
@@ -570,6 +603,10 @@ def _walked(sealed: Tile, blocks: set[str], lane: Axis) -> Statement:
     # A slab is the block's, declared once ahead of the loops that walk the tile.
     declared = tuple(stmt for stmt in sealed.body if isinstance(stmt, Smem))
     stmts: tuple = tuple(stmt for stmt in sealed.body if not isinstance(stmt, Smem))
+    if any(isinstance(stmt, CpAsyncCommit) for stmt in Body(stmts).iter()):
+        # A ring's last chunk prefetches a copy nothing reads, and a grid tile's K loop runs once, so nothing waits for
+        # it. Here the next round fills the same slots again at once: the copy left in flight must land first.
+        stmts = (*stmts, CpAsyncWait(group=0))
     for axis in reversed(tuple(axis for axis in sealed.axes if axis.name in blocks)):
         stmts = (Loop(axis=axis, body=Body(stmts)),)
     # The guard scopes the thread coordinates too: each tile reads its own under the names its atom spells.
@@ -578,7 +615,8 @@ def _walked(sealed: Tile, blocks: set[str], lane: Axis) -> Statement:
 
 def _spliced(body: list[Statement], owned: tuple, names: set[str], stmt: Statement, lane: Axis) -> list[Statement]:
     """``body`` with the loop over a tile's axes that holds its region's stores replaced by ``stmt``: the outermost
-    such loop, below the loops whose rounds run in order.
+    such loop, below the loops whose rounds run in order. A sweep loop inside it that is none of the tile's axes
+    stands around ``stmt`` (:func:`_around`).
 
     A sweep loop the region shares with another output's loop is split around it. Its iterations are independent,
     since the block's threads take them in any order, so each part keeps the order its statements had in each
@@ -597,7 +635,7 @@ def _spliced(body: list[Statement], owned: tuple, names: set[str], stmt: Stateme
                 if found:
                     raise UnbindableProjection("the stores of a tile over the sweep stand in two loops over its axes")
                 found = True
-                out.extend(_split(candidate, writes, stmt))
+                out.extend(_split(candidate, writes, _around(candidate, writes, names, stmt, lane)))
             elif isinstance(candidate, Loop) and lane.name in candidate.walk()[0].free_vars():
                 first, end, _ = candidate.walk()
                 if first != Var(lane.name):
@@ -615,6 +653,32 @@ def _spliced(body: list[Statement], owned: tuple, names: set[str], stmt: Stateme
     if not found:
         raise UnbindableProjection("no loop over the tile's axes holds its region's stores")
     return spliced
+
+
+def _around(loop: Loop, writes: set, names: set[str], stmt: Statement, lane: Axis) -> Statement:
+    """``stmt`` inside each loop that ``loop`` holds the stores ``writes`` names under and that walks none of the tile's
+    axes ``names``, the outermost outside: a batch both operands index, or any sweep beside the tile's two. The tile's
+    cells read its coordinate as one they share, and the iterations of a sweep are independent, so its loop may stand
+    around the tile. One the threads ``lane`` counts share out is walked in order, since the tile's cells are those
+    threads."""
+    around, inner = [], loop
+    while len(holding := [child for child in inner.body if _writes(child) & writes]) == 1 and isinstance(holding[0], Loop):
+        inner = holding[0]
+        if inner.axis.name not in names:
+            around.append(inner)
+    loops = (inner for inner in Body((loop,)).iter() if isinstance(inner, Loop) and inner.axis.name not in names)
+    beside = {inner.axis.name for inner in loops if _writes(inner) & writes}
+    if beside != {inner.axis.name for inner in around}:
+        raise UnbindableProjection(f"a sweep beside a tile over the sweep stands apart from its stores: {sorted(beside)}")
+    for outer in reversed(around):
+        first, end, _ = outer.walk()
+        if lane.name not in first.free_vars():
+            stmt = outer.with_bodies((Body((stmt,)),))
+            continue
+        if first != Var(lane.name):
+            raise UnbindableProjection(f"a tile over the sweep inside the sweep {outer.axis.name} that starts past 0")
+        stmt = Loop.strided(axis=outer.axis, start=Literal(0, "int"), step=Literal(1, "int"), body=Body((stmt,)), end=end)
+    return stmt
 
 
 def _writes(stmt: Statement) -> set:
