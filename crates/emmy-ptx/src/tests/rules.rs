@@ -446,6 +446,30 @@ fn a_value_that_wraps_has_the_range_of_its_type() {
     assert_eq!(larger[1], "max.u32 %r5, %r4, 5");
 }
 
+/// A product or a sum that may pass its type is a multiple of no more than a power of two: `x * 3` of a large `x` wraps
+/// to a number 3 does not divide, and to one 4 divides where 4 is the factor. One whose range its type holds keeps its
+/// factor.
+#[test]
+fn a_value_that_may_wrap_is_a_multiple_of_a_power_of_two_alone() {
+    let remainder = |value: &str, by: i64| {
+        let body = format!(
+            "
+        i32 x = load b[i]
+        i32 v = {value}
+        i32 r = v % {by}
+        i32 o[i] = r
+        "
+        );
+        let params = [("b", Input, Some(I32)), ("o", Output, Some(I32))];
+        let got = under_grid(&body, &params, EXACT);
+        got.contains(&"mov.s32 %r6, 0".to_string()) || got.contains(&"mov.s32 %r5, 0".to_string())
+    };
+    assert!(!remainder("x * 3", 3));
+    assert!(!remainder("x * 3 + 6", 3));
+    assert!(remainder("x * 4", 4));
+    assert!(remainder("i * 3", 3));
+}
+
 /// A grid decode over a symbolic size in 64 bits: the built-ins, the size, their sums, products and casts are never
 /// negative, so a quotient is the unsigned instruction with no floor correction, behind cicc's branch to the 32-bit
 /// one where both operands fit; a remainder of two 32-bit values widened is the 32-bit instruction; and a remainder

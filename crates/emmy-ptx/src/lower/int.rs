@@ -82,6 +82,15 @@ fn low_power(value: i64) -> i64 {
     1 << value.trailing_zeros().min(16)
 }
 
+/// What a sum or a product that is a multiple of `multiple` stays a multiple of at the type it computes at: `multiple`
+/// where its range is known, which that type holds, else the power of two in it, the one factor a wrap keeps.
+fn kept_multiple(expression: &Expression, multiple: i64, ctx: &SimplifyCtx) -> i64 {
+    match expression.range(ctx) {
+        Some(_) => multiple,
+        None => 1 << multiple.trailing_zeros().min(62),
+    }
+}
+
 /// The exponent of `value` when it is a power of two above one.
 fn power_of_two(value: i64) -> Option<i64> {
     (value > 1 && value & (value - 1) == 0).then(|| i64::from(value.trailing_zeros()))
@@ -504,14 +513,17 @@ impl Lowerer {
             .range(ctx)
             .map_or_else(|| wider(a.ty, b.ty), narrowest);
         let (ma, mb) = (self.multiple(&a.op), self.multiple(&b.op));
+        let kept = |multiple| kept_multiple(expression, multiple, ctx);
         if op == Operation::Multiply {
-            return Ok(self.product_of(&a, &b, ty, ma.saturating_mul(mb)));
+            return Ok(self.product_of(&a, &b, ty, kept(ma.saturating_mul(mb))));
         }
         let operands = vec![self.as_int(&a, ty), self.as_int(&b, ty)];
         Ok(match op {
-            Operation::Add => self.int_value(Opcode::Add, ty.arith(), ty, operands, gcd(ma, mb)),
+            Operation::Add => {
+                self.int_value(Opcode::Add, ty.arith(), ty, operands, kept(gcd(ma, mb)))
+            }
             Operation::Subtract => {
-                self.int_value(Opcode::Sub, ty.arith(), ty, operands, gcd(ma, mb))
+                self.int_value(Opcode::Sub, ty.arith(), ty, operands, kept(gcd(ma, mb)))
             }
             // The low zero bits both operands share stay zero under any bitwise operation; a mask keeps the
             // zero bits of either side.
@@ -578,7 +590,8 @@ impl Lowerer {
                 _ => 1,
             };
             let operands = vec![self.as_int(&a, ty), count];
-            return Ok(self.int_value(Opcode::Shl, bits(ty), ty, operands, multiple));
+            let kept = kept_multiple(expression, multiple, ctx);
+            return Ok(self.int_value(Opcode::Shl, bits(ty), ty, operands, kept));
         }
         let value = self.register(&a).into();
         Ok(self.int_value(Opcode::Shr, a.ty.arith(), a.ty, vec![value, count], 1))
