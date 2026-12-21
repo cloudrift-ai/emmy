@@ -8,7 +8,9 @@
 //! A body is a BLOCK ([`block`]): what it gives is the numbers of its stores, sorted. Two bodies are compared by
 //! that, with the buffers spelled as the question needs: by name, by place, by nothing, by role, or with one picked
 //! out. The integers a block reads at may stand apart from its number, and then say how far two copies lie from one
-//! another.
+//! another. So may what stands at each place of an index, a constant as a coordinate expression is: then two values of
+//! one number are one computation, each with what it passes at each place, which is what the subroutine rule compares
+//! by.
 //!
 //! Statements are numbered by position in the pre-order walk, so no statement is keyed by object identity.
 

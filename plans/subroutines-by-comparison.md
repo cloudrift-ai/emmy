@@ -81,6 +81,13 @@ Until the user decides one of these, a session builds what the decided forms say
 6. **How far the dissolve goes.** The matching is about a quarter of the rule's code. The rest says which values are
    repeated work, keeps recurrences in place and writes the subroutines. What of that goes is decided as the iterations
    show what the mapping gives.
+7. **A value at a row between the rows of a stepped parameter.** `exp(X[2 * j, a])` and `exp(X[1, a])`: main keeps them
+   apart, since its solver keeps the parameter's step of 2; iteration 1 makes the second a call of the first over rows
+   0 to 2, which is exact (2 bodies of `sums::tests::a_body_that_reads_a_row_twice_is_final_after_one_reading`). No
+   forms case decides it.
+8. **Which of two nested shares is named.** In `selects::tests::copies_merge_where_the_select_alone_reads_two_of_them`
+   main names the products of a sum and an `exp`, iteration 1 the sums and the `exp`s, called at offsets: both exact.
+   No forms case decides it.
 
 The check the first iteration builds for points 1 and 2 is a proposal, not a decision: the values of one number are one
 subroutine only where one of them is the general value and every other one is a call of it. The places give what each
@@ -141,6 +148,10 @@ apart.
 - 208 bodies get a join main does not make: 190 are open point 1, the rest open point 2 and mixtures.
 - The numbering grew by about 126 lines of code and has three modes. The table took 2.0 s, the rule 19.2 s.
 
+**Iteration 1** (#1654). Over 1,263 bodies the crate's tests and the forms cases give both main and the branch, the rule
+names the same values on 1,251. Of the 12 others, 9 are held by marked cases (see "Unsolved") and 3 are open points 7
+and 8. The crate's code outside tests: +342 −416 lines, before the documentation; nothing under `emmy/`.
+
 ## Unsolved
 
 One row per marked case or per group of them. A session adds a row when it marks a case and removes it when the mark
@@ -148,16 +159,18 @@ goes.
 
 | Problem | Bodies | Cases | Taken by |
 | --- | --- | --- | --- |
-| A folded copy: the test became an equality and the branches swapped | 4 | `window_at_one_token` and others, to be listed by iteration 1 | open point 4 |
-| A recurrence's state read inside its step does not match the same read outside | 2 | to be written by iteration 1 | not assigned |
-| Operands of one number listed in two orders in two copies | 1 | written by the prototype; cause to be checked | iteration 2, the solver |
+| A folded copy: the test became an equality and the branches swapped | 4 | forms `window_at_one_token`, `window_over_another_history`, `test_that_sometimes_holds`, the first body of `two_taps_of_a_window_as_one_sum`; comparison `window_at_one_token`, `select_written_the_other_way_round` | open point 4 |
+| A recurrence's state read inside its step does not match the same read outside: the step reads it ahead of its store, the kernel behind | 2 | forms `value_of_a_step_read_beside_it`; crate test `a_value_a_step_and_the_rest_of_the_kernel_read_is_one_subroutine` (`should_panic`); comparison `state_read_in_its_step` | row 5 |
+| Operands of one number listed in two orders in two copies (checked: a variant whose products sort alike puts the selects in one bucket) | 1 | comparison `operands_in_another_order`, `test_that_sometimes_holds` | iteration 2, the solver |
+| A parameter read only inside a sum of digits (`8 * b + i`, the parts of a head) is given by no argument, so no call is read off | 3 | forms `flat_index_one_site_writes_whole`, `part_of_a_parameter`, `two_rows_of_a_block_swapped` (which also needs the operands of one number paired) | row 3; open point 3 |
 
 ## The test sets
 
-- **The forms set**, `tests/compiler/forms/`: 91 cases on main since #1638, 56 with a subroutine in the form. It holds
+- **The forms set**, `tests/compiler/forms/`: 91 cases on main since #1638, 56 with a subroutine in the form; 92 with
+  #1654. It holds
   what the whole normal form gives. 17 cases carry the sentence "a value at one place is a call of the value at any
   place", so one search finds the decisions the old matcher made.
-- **The comparison set**, `tests/compiler/numbering/`, on the second prototype's branch: 22 cases. A case is a body
+- **The comparison set**, `tests/compiler/numbering/`, since #1654: 25 cases. A case is a body
   and what the numbering must say of some of its values: one value, with what each passes, or values apart. A crate
   test replays it; a pytest replay needs the numbering bound in the extension.
 
@@ -169,7 +182,7 @@ both sets, by the rules of "How an iteration goes".
 | # | Work | Where | State |
 | --- | --- | --- | --- |
 | 0 | The subroutine decisions as forms cases | #1638 | on main |
-| 1 | The numbering with arguments apart and its mapping; the comparison set; the rule's grouping and its match of a value at one place replaced by them, and the old matcher deleted | session `index-arguments`, branch `feature/comparison-constants-as-arguments` | being built; the numbering mode and 22 cases are on the branch, not pushed |
+| 1 | The numbering with arguments apart and its mapping; the comparison set; the rule's grouping and its match of a value at one place replaced by them, and the old matcher deleted | session `index-arguments`, branch `feature/comparison-constants-as-arguments`, #1654 | being finalized; the old names are gone but `within`, which stays: without it a call past the rows of the general value widens the box over rows no value reads (forms case `call_past_the_rows_read`) |
 | 2 | The mapping pairs operands of one number, so two copies list their arguments alike | not started | after 1 |
 | 3 | A subroutine's parameters and a call's arguments are read off the mapping, and the code that builds them to compare goes | not started | waits on open point 3 |
 | 4 | One mode for the roll's step proof, the merge of copies and the rule | not started | after 1; open point 5 |
