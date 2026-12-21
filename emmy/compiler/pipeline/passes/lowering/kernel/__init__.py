@@ -19,7 +19,8 @@ steps of the normal form at construction and keeps its order and names):
 - ``050_vectorize_loads`` / ``080_vectorize_stores`` — fold consecutive scalar
   Loads / Writes into one wide vector access.
 - ``083_share_rescale_exponential`` — compute an online softmax's two rescale factors with one exponential.
-- ``090_guard_reductions`` — skip pure scalar reductions outside the coordinates that consume their results.
+- ``090_guard_reductions`` — skip pure scalar reductions outside the coordinates that consume their results, or that
+  any of their terms adds to.
 - ``095_interleave_loads`` — sink each Load to just before its first consumer.
 - ``096_pair_ldmatrix_loads`` — pair adjacent staged fragment loads into one wide shared-memory instruction.
 - ``097_widen_fragment_stores`` — store four adjacent ``wgmma`` accumulator cells as one

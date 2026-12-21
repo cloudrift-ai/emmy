@@ -1654,9 +1654,10 @@ kernel's own (a state's slots, a kept value) is another, with a site at the cont
 - empty — the buffers live in global memory and the steps run inside one launch, on every kernel.
 - `serial` — the buffers live in global memory and each step is one ordered launch (`_row.launched`). The schedule
   offers it only where the kernel's steps are its outermost loop and each reads its state one step back.
-- `d1/smem` — each buffer lives in the shared memory of the block that owns it, each row padded by one column, and the
-  steps run inside one launch. The schedule offers it only where one block owns the buffer's cells with their readers
-  and they fit the card's shared memory. `lowering/materialize/035_shared_carry` realizes it. A store that does not
+- `d1/smem` — the buffer lives in the shared memory of the block that owns it, each row padded by one column, and the
+  steps run inside one launch. Each buffer takes it or global memory on its own. The schedule offers it only where one
+  block owns the buffer's cells with their readers and they fit the card's shared memory, and declines a row whose
+  buffers do not fit there together. `lowering/materialize/010_materialize` realizes it. A store that does not
   read the step — the state a recurrence ends with — is written once under every storage. Shared storage is not a
   rule: with few independent batches and a large per-step grid it serializes the card (2 CTAs doing every row: 163
   ms against 2.8 ms for ordered launches on a V100), so evidence decides.

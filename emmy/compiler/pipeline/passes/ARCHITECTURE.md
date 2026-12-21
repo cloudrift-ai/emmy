@@ -101,10 +101,14 @@ the state a buffer of the kernel's own whose first slot holds the seed (`seeded`
 coordinate and stores the next one. The buffer has a slot for the seed and for every step in the term, its identity,
 the host runner and the CPU's kernel: a kernel stores each cell once. Launching such a kernel once a step is a
 schedule term of it, offered where one outermost loop is the steps of every state and nothing reads a state at another
-step than the one before (`_row.launched`, which the IR `ARCHITECTURE.md` describes). A state whose step loads no slot
-but its own and the one it stores, and which is read after the steps at the last step alone, needs two. Its Kernel IR
-keeps two, each step storing over the slot two steps back (`in_two_slots`, which reads that off the term where it is
-lowered and where shared memory is sized for it). Such a buffer, and a value the kernel keeps, is one of the kernel's
+step than the one before (`_row.launched`, which the IR `ARCHITECTURE.md` describes). Kernel IR keeps the fewest slots
+the steps allow (`in_fewest_slots`, which reads that off the term where it is lowered and where shared memory is sized
+for it). A state whose step loads no slot but its own and the one it stores, and which is read after the steps at the
+last step alone, needs two: each step stores over the slot two steps back. It needs one where, besides, no load of a
+step reads a cell that step changes, its own cell included: threads that run the same round twice then store the same
+values over what no one reads again. The step stores the cells it changes and copies none. A forward substitution is
+one: step `k` stores row `k + 1` and reads the rows up to `k`. A step that reads a neighbour's cell of the same step
+keeps two. Nothing chooses the slots: it is no knob. Such a buffer, and a value the kernel keeps, is one of the kernel's
 own buffers (`TileOp.own_buffers`): the node owns it as a port and its launch keeps it live. The nests such a kernel
 holds share the loops the normal form gives them (`merge_sibling_nests`, which the IR `ARCHITECTURE.md` describes). A
 batch every nest has is their outermost loop, so it is a grid axis, and every grid axis of the kernel is bound around
@@ -127,8 +131,8 @@ cut leaves no chain to roll. An inner recurrence that reads the outer state does
 over its own axis (`025_lower_scan`), so it fuses as any other; the lift reads one the kernel calls only at its own
 steps back as an ordered reduction (`running_sums`), the scan it has always scheduled, and keeps one another recurrence
 reads a recurrence. Where the state lives is the row's `STAGE` at the state's content (`STAGE@s_<hex>`), a site of the same
-schedule. The kernel in one launch keeps it in global memory, or in each block's shared memory where a block holds its
-cells and they fit (`035_shared_carry`). Where the loop of the step is outermost and reads the state one step back,
+schedule, and so is each other buffer of the kernel's own. The kernel in one launch keeps each in global memory, or in
+each block's shared memory where a block holds its cells and they fit. Where the loop of the step is outermost and reads the state one step back,
 the schedule also offers the kernel launched once a step: global storage over a port of the state, or register
 storage, which realizes the steps inside a CTA when every state read stays within its warp's rows.
 
