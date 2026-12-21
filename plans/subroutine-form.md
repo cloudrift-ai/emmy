@@ -1369,8 +1369,13 @@ keep lost its barrier with that load, and a step that loads the state at another
   shares out the loops inside. The review proposed to refuse the sweep width there; the lowering already had loops
   that run in order, so nothing is refused and no offer changed. Of the 424 stored kernels with a recurrence, none
   has such a loop, so no stored row lowers otherwise.
-  A barrier each step of each column is slow where the columns are many. The schedule with the steps outside the
-  columns has a barrier each step alone; it is not built, since no stored kernel needs it.
+  On the card, 168 random recurrences at 128 × 128 under every offered width: main 68 runs wrong, the fix none. The tune
+  DB version moves to 50, since a row main measured for such a kernel timed racing code.
+- **Open: the schedule with the steps outside the columns.** In order, a barrier ends each step of each column, and
+  only what is inside a column is shared out. A row a step reading the column-0 cell of the row before (64 × 8 × 1024,
+  five steps) takes 372 µs at `t256` and 313 µs at `t8`, where main's wrong arm took 17 µs and eager takes 19 µs. With
+  the steps outside the columns and a barrier each step, it would be right at about main's speed. No stored kernel needs
+  it.
 - **Pins that ask for more shared memory than a block has** were a search of minutes that found nothing. They are an
   error now, with the sizes.
 
