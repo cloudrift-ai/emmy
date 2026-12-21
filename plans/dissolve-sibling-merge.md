@@ -76,7 +76,9 @@ Cases 1, 2 and 3 are one rule, the coordinate rule, built as one step that reads
 the loops from that. It was tried as two steps, a split and a join, and the join left 8 stored forms not final.
 
 The spelling of a split coordinate is a contract with the tile's side (#1618): a loop `h` of extent `n` read by `h / d`
-or `h % d`, `d` dividing `n`, is loops `q in 0..n/d` outside and `r in 0..d` inside, and `h` is `d*q + r`.
+or `h % d`, `d` dividing `n`, is loops `q in 0..n/d` outside and `r in 0..d` inside, and `h` is `d*q + r`. Several
+divisors are taken in one order: those of a store's index first, then those of the reads, each smaller first. One that
+does not nest with those taken cuts nothing, and a read by it keeps its quotient. A store never keeps one.
 
 ## What the code does today
 
@@ -208,7 +210,8 @@ sibling stores.
 | Kernels with no data path between them are one region | #1610 | on main |
 | The test set of the forms above | session `fusion-form-cases` | being written; goes to main first |
 | The one path: core fusion merges by extent with no inlining | session `one-fusion-path` | prototype |
-| The coordinate rule (cases 1, 2, 3) | #1600 to #1613, session `split-coordinates` | prototype stack |
+| The coordinate rule, the cut half | #1600 to #1613 and #1640, session `split-coordinates` | prototype; every form final, all 506 programs lower, in 3 to 9% more time than on main |
+| The coordinate rule, the join half | #1636, on top of #1640 | prototype; 8 forms not final; waits for the one path |
 | The order of a fold's updates (case 4) | #1620, #1633, session `fold-updates-one-order` | #1620 on main: the case's pair has one form. #1633 a PR for main: two updates at one depth have one form too (the forms case `two_updates_at_one_depth`) |
 | The tile's reading of a split coordinate | #1618 | in the main plan |
 | The Tile lift reads a store in a fold's loop that does not read the fold's value (case 7 needs it) | #1630, branch `feature/fold-loop-holds-stores` | a PR for main, ahead of the form change: the fold's observer is the stores of its loop, binding what the lift binds and the state; a scan is the observer that reads the state. No stored kernel and no corpus case moves |
@@ -240,20 +243,19 @@ Heuristics chosen so far, any of which a session may replace under the requireme
 
 State of the coordinate rule, after it was cut in two:
 
-- The cut half is final on all 194 forms it changes, lowers all 506 programs, and leaves no store with a quotient (35
-  kernels keep one in a read, main 233). It does not land yet for its weight: lowering the stored programs took 516 s
-  against 358 s on main in one run. Where the weight was looked for, in order: two faults of the stack's own in the
-  value numbering (a fold's loops, and an argument's terms, were read by loop name, so two copies of one value got two
-  numbers), fixed on the stack; repeated work in the subroutine rule on main's form, fixed on main in #1645 with no
-  form changed; and what is left, writing a kernel out for fusion's join on the cut form (`written_out`, 84% of the
-  slowest program after both fixes). A session of the main plan diagnoses that next and sorts it by owner.
-- The join half is not final on 16 stored forms, and the cause is not the subroutine rule: one computation has two
-  final forms. A sum over a loop of 32 stands beside a sibling's loops of 4 x 8, or shares them as `X[8*a + b]`. As a
-  subroutine the sum stands alone and its loops join into 32; written out again nothing cuts them to meet the sibling.
-  The shared form is the decided one, so the join must cut a loop into several digits to meet the free loops of
-  another nest whose extents multiply to a divisor of its own, with no buffer in common. The one path builds that map;
-  the join half waits behind it. (A change to how the subroutine rule compares values was tried and dropped: it left
-  the same 16 not final.)
+- The cut half is final on all 197 forms it changes, lowers all 506 programs, and leaves no store with a quotient (35
+  kernels keep one in a read, main 233). Lowering the stored programs takes 3 to 9% longer than on main, summed over the
+  programs in one run; it was 1.7 times. Three causes were the stack's own and are fixed on it: a fold listed its loops
+  by name, an argument kept its terms in the order the outer loops' names gave, and the storage order gave the high
+  digit of a coordinate no place, so the merge of sibling nests put the loops in another order and every operation ran
+  again. What is left is `written_out` on the largest body of the largest programs (99 s against 69 s on A100 434), in
+  the sums as one region and in the loops' ranges and directions.
+- The join half is not final on 8 stored forms, the hyper-connection kernels: one computation has two final forms. A sum
+  over a loop of 32 stands beside a sibling's loops of 4 x 8, or shares them as `X[8*a + b]`. As a subroutine the sum
+  stands alone and its loops join into 32; written out again nothing cuts them to meet the sibling. The shared form is
+  the decided one, so the join must cut a loop into several digits to meet the free loops of another nest whose extents
+  multiply to a divisor of its own, with no buffer in common. The one path builds that map; the join half waits behind
+  it. (A change to how the subroutine rule compares values was tried and dropped: it made no stored form final.)
 
 ## The one path's weight and what its forms cost on a card
 
