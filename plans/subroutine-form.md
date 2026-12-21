@@ -889,6 +889,9 @@ Each goes to the PR of the four rules the user kept (under "Found after PR 9b"),
   tie yet.
 - **Found by #1609, on main too:** a loop that reads one way through a call reads both ways once the call is written
   out, so it is placed in one round and turned in the next (seed 21002444).
+- **Found by #1652's sweeps, on main too, fixed in a PR of its own:** `i / 2 < k && k == i` became `i == 1 && 1.5 == k`
+  in the kernel body (seed 50017242). A test of two integers now floors the quotient a number leaves in it. No stored
+  program, corpus kernel or normal form of a generator kernel changes.
 - **Item 5, no cost of its own (#1645):** the box check is at most 2% of `add_89` in its cut form. What made PR 9b's
   stricter check slow is what it left behind, more groups of values to compare with each other. The stricter check is not on
   main and was not tried again, so a box may still cover cells no call reads.
@@ -896,9 +899,9 @@ Each goes to the PR of the four rules the user kept (under "Found after PR 9b"),
   formed again under other names of its values: 751 of 3,734 times for the program of the slowest kernel (`add_89`).
   They are now formed once. A subroutine's second pass starts from the form its first gave, so one whose first form is
   not final is settled in one pass where main took two (forms case `guard_that_never_tells_in_a_range`); no stored
-  program has one. The three slowest stored programs take 14% fewer instructions, three more 7% to 9% fewer. What is
-  left is not in the rule for what is a subroutine: on the cut of the coordinate rule (#1640) with #1645, comparing
-  values is 4% of the slowest program and writing the kernel out (`written_out`) 84%.
+  program has one. The three slowest stored programs take 13% to 14% fewer instructions, three more 7% to 10% fewer.
+  What is left is not in the rule for what is a subroutine: on the cut of the coordinate rule (#1640) with #1645,
+  comparing values is 4% of the slowest program and writing the kernel out (`written_out`) 84%.
 - The 35 large differences of the typed check, by kind: an f16 sum rounded after reassociation; infinity minus itself
   (values are taken as finite); a literal folded at a narrow or declared type (`x - (x + 2)` of bytes folds to `-2`);
   a float sum truncated into a declared i32 (`(x + 0.1 + 3.0) - (x + 0.1)`, 2.9999998 in the source, 3.0 after
