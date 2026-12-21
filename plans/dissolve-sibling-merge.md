@@ -222,6 +222,27 @@ Measured on #1625 by its session, 2026-12-21. Open until the numbers with #1645 
 - A kernel whose form changes can keep its exact identity while its schedule space changes. A golden's row would then
   join the new kernel with a schedule the new form may not offer, so the restamp has to realize every such row.
 
+## Where it stands, 2026-12-21, on main with the new subroutine rule (#1654)
+
+The sessions' own numbers. This section replaces the weight figures above it where they differ.
+
+- **Weight is no longer what holds either stack.** The new subroutine rule forms no kernel per candidate site. The cut
+  half of the coordinate rule (#1640) lowers the stored programs in 2,553 s against 2,387 s on main, 7% more. The one
+  path (#1625), with its cut of a loop to meet a sibling's loops, takes 3,534 s against 3,254 s, 9% more. Without that
+  cut it costs what main does.
+- **What holds both is finality on top of the new subroutine rule.** The cut half leaves 5 stored forms not final
+  (`slice_1` in two programs: one sum stands twice with two parameters swapped, a row `subroutines-by-comparison.md`
+  lists as open; `add_89` in three: a row's norm inside a subroutine in one pass, one of its own in the next). The one
+  path leaves 22 of 156 changed forms not final there, and its join is final by itself: both passes written out are
+  one body. The fix is in the subroutine rule, which is that plan's.
+- **The cut that meets several loops stays.** A cut that meets one loop only gives one form too, but shares less in 14
+  stored kernels and leaves 15 forms not final where the kept one leaves 2.
+- **Past Loop IR the cut half is not refused.** 584 of the 596 kernels reached Kernel IR, none refused, the rest
+  running. Nothing ran on a card. Picks change where the placement prior, fitted on main's pieces, prices the cut
+  kernels' arms, so the priors are refitted with the stored files.
+- **The cut half changes the form of 232 stored kernels.** Their measured rows stop counting until the restamp, which
+  the user holds.
+
 ## Other work in the same code
 
 `plans/subroutines-by-comparison.md` (the user's, first PR #1654) replaces the subroutine rule's own matcher: the rule
