@@ -92,10 +92,10 @@ def _bind(body: Body, axis: Axis, position: int, shapes: dict) -> Body:
     return body.map(rebind)
 
 
-def row_bound_body(op: LoopOp, position: int, name: str, shapes: Mapping) -> Body:
-    """``op``'s body with the coordinate at ``position`` bound as one extent-one free axis."""
+def row_bound_body(body: Body, position: int, name: str, shapes: Mapping) -> Body:
+    """``body`` with the coordinate at ``position`` bound as one extent-one free axis."""
     axis = Axis(name=name, extent=1)
-    return Body((Loop(axis=axis, body=_bind(Body.coerce(op.body), axis, position, shapes)),))
+    return Body((Loop(axis=axis, body=_bind(body, axis, position, shapes)),))
 
 
 def binds_the_row(tile: TileOp, name: str) -> bool:
@@ -146,9 +146,10 @@ def lift_kernel(loop: LoopOp, *, shapes: Mapping | None = None, launched: bool =
     # The lift forms a fold from a reduce loop, and which reductions share a loop is settled by the normal form of
     # the kernel with its subroutines written out: each is computed where it is read.
     loop = loop.written_out()
-    if (body := canonical_free_axes(loop.body, shapes)) is not None:
-        loop = replace(loop, body=body)
-    tile = lift_loop_op(loop, launched=launched)
+    # Its free axes are the lift's own spelling, handed over as it is: a kernel formed of it takes the normal form,
+    # which cuts a loop read by a quotient into its digits again.
+    body = canonical_free_axes(loop.body, shapes) or loop.body
+    tile = lift_loop_op(loop, body=body, launched=launched)
     if tile is None:
         return None
     # A contraction that owns no free axis has no row for any tier to tile. Its row is a size-one
@@ -158,7 +159,7 @@ def lift_kernel(loop: LoopOp, *, shapes: Mapping | None = None, launched: bool =
     # term never reads it (a q norm's contraction beside a k norm's that reads flat workspaces) has no loop of the
     # term binding it, and the term's lowering refuses that store.
     for position in row_candidates(loop, tile, shapes):
-        bound = lift_loop_op(loop, body=row_bound_body(loop, position, ROW_AXIS, shapes), launched=launched)
+        bound = lift_loop_op(loop, body=row_bound_body(body, position, ROW_AXIS, shapes), launched=launched)
         if bound is not None and binds_the_row(bound, ROW_AXIS) and (stores := _stores(bound)) is not None and stores == _stores(tile):
             return replace(bound, loop=given)
     return replace(_store_ordered(tile), loop=given)
