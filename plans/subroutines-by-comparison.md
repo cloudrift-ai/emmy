@@ -121,7 +121,9 @@ Until the user decides one of these, a session builds what the decided forms say
    sites only for values whose number another value shared. Ways to lower it: the search finds the buffer mapping as
    well as the index mapping (the owner's ask), so no shape is needed and the roles are read once per subroutine
    instead of once per value; roles that cost less; or a number with every buffer and argument unnamed says again
-   which values get a site (iteration 1's key). Whether this PR merges with the cost is the owner's call.
+   which values get a site (iteration 1's key). Whether this PR merges with the cost is the owner's call. Since 2b
+   (#1665) the search pairs the buffers and only values that share a key get a site: lowering is faster than main again
+   (see "Measured").
 
 The check the first iteration builds for points 1 and 2 is a proposal, not a decision: the values of one number are one
 subroutine only where one of them is the general value and every other one is a call of it. The places give what each
@@ -277,6 +279,11 @@ s, the compile totals of the 537 programs summed; the branch with them 1,553.5 s
 - Two pieces of the solver (four forms cases and two comparison verdicts marked): the choice in an index giving the
   equations of its two values, and the pinning of a parameter left free by the range of one it moves
   (`8 * b + i == 19`). Lowering without them took 1,536.2 s against 1,554.1 s with them.
+- Pieces no case held: the topological order of the groups (`ordered`), two values of one computation that each go
+  into another computation counting as repeated work, the refusal of a call over a symbolic axis, the solver's refusal
+  of an entry whose loops do not cancel, the ranges of the unknowns, the order of `by_value`'s groups, and the one-value
+  case of the read-one-way key. With them the stored kernels of another form against main went from 117 to 254 (none
+  of another identity); lowering 1,596.9 s against 1,600.6 s before them.
 
 What stayed, each with what keeps it:
 
@@ -294,10 +301,16 @@ What stayed, each with what keeps it:
 | A parameter's offset moved to its first read (`settled`) | 3,592.9 s (+131%) |
 | A test read as the difference of its sides (`levelled`) | 1,743.1 s (+12.2%); reading an equality at an end as a bound leaves a kernel whose normal form is not its own (`random::a_kernel_and_its_normal_form_give_one_answer`) |
 | The digits of the arguments (`made_of`) | each argument whole gives a wrong answer (`random::the_reviewed_kernels_give_one_answer`) |
-| A non-affine expression read as a coordinate, the grouping of digits read together, the order of parameters by first read, the step of a box, the buffers among the tiebreaks of the roles | each turns a crate test red, which cannot be marked |
+| A non-affine expression read as a coordinate, the grouping of digits read together, the order of parameters by first read, the step of a box, the buffers among the tiebreaks of the roles, the step a single-digit unknown keeps | each turns a crate test red, which cannot be marked |
+| The refusal of a value computed from the other | `random::a_kernel_and_its_normal_form_give_one_answer` overflows its stack |
 | The box check (`within`) | no test red, but a cut that stores a subroutine over its box would read rows no call reads, past the buffer (`call_past_the_rows_read`) |
+| A digit of a symbolic axis read as it is | not tried: a box over it would be sized by a hint |
 
-FINALNUMBERS
+At the head of #1665, merged with main `4cbe91728` and lowered the same day as it on one host, the 537 programs took
+1,601.0 s against main's 1,638.2 s (-2.3%). 254 of their 627 kernels change form against main (117 before the cuts of
+`d8ca01363`), none changes identity, and none fails. The crate's code outside tests, against the merge base: +270 -566;
+`expr/polyhedron.rs` +2 -69, `normalize/arguments.rs` +13 -84, `mapping.rs` +101 -94, `outline.rs` +64 -165,
+`repeated.rs` +87 -146, `in_place.rs` +0 -7. GATES
 
 Before it settled on the check it ships, iteration 1 replayed the forms set against the crate with five ways to match.
 Each line is a way, and the decided forms besides the seven pairs' that it changed:
@@ -350,8 +363,8 @@ both sets, by the rules of "How an iteration goes".
 | 0 | The subroutine decisions as forms cases | #1638 | on main |
 | 1 | The numbering with arguments apart and its mapping; the comparison set; the rule's grouping and its match of a value at one place replaced by them, and the old matcher deleted | session `index-arguments`, branch `feature/comparison-constants-as-arguments`, #1654 | done: the old matcher is gone but for what the list under this table keeps; 7 forms cases marked |
 | 2 | The mapping is solved from the accesses (see "Iteration 2"), and the numbering with arguments apart deleted | session `mapping-from-accesses`, branch `feature/subroutine-mapping-from-accesses`, #1659 | done: the reading by place and the mode are gone; the 7 forms marks of iteration 1 removed; the comparison set answered by the solve and the proof; lowering 7.7% slower than main (open point 9) |
-| 2b | An agent audits the rule's code and the solver and cuts further; a cut may turn a decided case red, and each becomes a marked case with a row in "Unsolved" | session `subroutine-rule-cuts`, branch `feature/subroutine-rule-cuts`, #1665 | done: no site per value, the buffers paired by the solver, the shape and its conditions gone, the solver's equalities its own, four pieces of the parameters cut; 7 forms cases and 1 comparison verdict marked; what stayed has its number under "Measured" |
-| 3 | A subroutine's parameters and a call's arguments come off the mapping, and the code that builds parameters to compare goes | not started | after 2; open point 3 |
+| 2b | An agent audits the rule's code and the solver and cuts further; a cut may turn a decided case red, and each becomes a marked case with a row in "Unsolved" | session `subroutine-rule-cuts`, branch `feature/subroutine-rule-cuts`, #1665 | done: no site per value, the buffers paired by the solver, the shape and its conditions gone, the solver's equalities its own, pieces of the parameters, of the solver and of the rule cut; 11 forms cases and 3 comparison verdicts marked; what stayed has its number under "Measured" |
+| 3 | A subroutine's parameters and a call's arguments come off the mapping, and the code that builds parameters to compare goes | in part by #1665 | 2b cut the pieces only decided cases held; the rest stays for a number, a wrong answer or a crate test (see "Measured"): the read-one-way shortcut and what it needs (`settled`, `levelled`, the roles) cost 12% to 3x without them; open point 3 |
 | 4 | One mode for the roll's step proof, the merge of copies and the rule | in part by #1659 | the rule reads no mode; the roll's integers apart and the plain numbering are left (open point 5) |
 | 5 | A recurrence's state read inside its step | #1654 | done; since #1659 no number takes part, and the cones the proof compares hold no store |
 | 6 | The stored files: restamp, record, refit | PR 14 of `subroutine-form.md` | the last PR of the stack |
