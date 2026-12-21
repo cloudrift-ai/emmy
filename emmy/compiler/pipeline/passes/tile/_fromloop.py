@@ -10,7 +10,7 @@ epilogue — so the bilinear reading is canonical by construction. There is no r
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import partial, reduce
 from itertools import count
@@ -1287,6 +1287,12 @@ def in_one_slot(body: Body, states: Collection[str]) -> Body | None:
     return body.map(held) if all(isinstance(stmt, Load | Write) for stmt in touching) else None
 
 
+def same_position(stored: Sequence[Expression], loaded: Sequence[Expression], axes: Collection[str]) -> bool:
+    """Whether a load of a buffer at ``loaded`` is where a store of it at ``stored`` is along the loops ``axes``: the
+    two spell alike each entry of the index the store names one of them in."""
+    return all(at == to for to, at in zip(stored, loaded, strict=True) if set(to.free_vars()) & set(axes))
+
+
 def _steps(tile: TileOp, name: str) -> Loop | None:
     """The loop of the steps of ``name``, a state ``tile`` runs itself, where a step loads no slot but its own and the
     one it stores, at the position the loops around the steps are at, and every other load is of the last slot; ``None``
@@ -1309,8 +1315,8 @@ def _steps(tile: TileOp, name: str) -> Loop | None:
     last = Literal(slots.as_static() - 1, "int") if slots.is_static else (slots - 1).expression
     within = [load.index for load in Body(loop.body).loads if load.input == name]
     early = [load for load in body.loads if load.input == name and load.index[0] != last]
-    around = [dim for dim, at in enumerate(write.index) if at.free_vars() - inside]
-    here = all(at[0] in (step, next_step(step)) and all(at[dim] == write.index[dim] for dim in around) for at in within)
+    around = {name for at in write.index for name in at.free_vars()} - inside
+    here = all(at[0] in (step, next_step(step)) and same_position(write.index, at, around) for at in within)
     return loop if here and len(early) == len(within) else None
 
 

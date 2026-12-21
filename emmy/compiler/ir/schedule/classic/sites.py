@@ -726,6 +726,7 @@ class ClassicNodeSite(Site[ClassicSchedule]):
     def compatible(self, relation: _Relation) -> tuple[_Choice, ...]:
         """The choices whose tile-level facts extend a prefix with these compatibility facts — one filter per
         relation, kept, so every prefix that agrees on the facts reads the same answer."""
+        self.problem.kernel_site.check_shared_pins()
         self._check_stage_pin()
         self._check_tile_pin()
         if relation.work is None:
@@ -847,6 +848,20 @@ class ClassicKernelSite(Site[ClassicSchedule]):
 
     def _fits(self, held: Iterable[str]) -> bool:
         return sum(self.problem.state_bytes[route] for route in held) <= self.problem.target.max_dynamic_smem
+
+    def check_shared_pins(self) -> None:
+        """Hand pins that each keep a buffer in shared memory (``STAGE@<buffer>=d1/smem``) and together ask for more
+        than a block has are a wrong row, not an empty pool: raised with the sizes the first time a prefix reads a
+        site. Left to the last site, which this is, they would have the walk try every prefix of the others. The key
+        names the buffer by its content, so the row is wrong for a piece of a cut too. A bare ``STAGE`` names no
+        buffer, and a row the compile follows is not a hand pin."""
+        problem = self.problem
+        named = any(key in problem.row for key in classic_state_keys(problem.tile))
+        if not (named and problem.loud_pins) or self._fits(taken := self._shareable[0]):
+            return
+        sizes = ", ".join(f"{route} {problem.state_bytes[route]}" for route in sorted(taken))
+        total, room = sum(problem.state_bytes[route] for route in taken), problem.target.max_dynamic_smem
+        raise ValueError(f"the STAGE pins keep {total} bytes in shared memory, and a block has {room}: {sizes}")
 
     def _held(self) -> Iterator[frozenset[str]]:
         """Each choice of the buffers shared memory holds together, the most first."""

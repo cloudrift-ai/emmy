@@ -1361,10 +1361,17 @@ tokens, each root benched once from the compiler's own pick, then recorded with 
 keep lost its barrier with that load, and a step that loads the state at another column read a reused slot (on main too).
 - The third was on main and is fixed there by #1652: `optimize_body` moved a branch that updates a sum out of the loop
   that seeds the sum. A state in one slot reached it. The last list below says what #1652 left.
-- **Open on main:** under a sweep width, the threads share out the columns of a state whose step reads another column,
-  and read it before it is computed. No repository kernel is known to have the shape. Of 4,200 random recurrences run
-  on both trees, 166 are wrong under a sweep on both. 144 more that main gets wrong the solve PR gets right, 99 of them
-  on one thread, and it gets none wrong that main has right. No race is on a state in one slot.
+- Of 4,200 random recurrences run on both trees, 144 checks that main gets wrong the solve PR gets right, 99 of them on
+  one thread, and it gets none wrong that main has right. 166 were wrong under a sweep width on both: the next item.
+- **Under a sweep width, a state was read before it was computed.** Fixed in the PR after the solve. The loop over the
+  columns stands around the steps where a step reads the first column, since one thread walks the columns in order. The
+  threads shared the columns out all the same. Now each thread runs that loop's rounds in order, like the steps', and
+  shares out the loops inside. The review proposed to refuse the sweep width there; the lowering already had loops
+  that run in order, so nothing is refused and no offer changed. STORED_COUNT
+  A barrier each step of each column is slow where the columns are many. The schedule with the steps outside the
+  columns has a barrier each step alone; it is not built, since no stored kernel needs it.
+- **Pins that ask for more shared memory than a block has** were a search of minutes that found nothing. They are an
+  error now, with the sizes.
 
 **Left, and where each goes.**
 - **A fold that lists several digit loops** (the 181 kernels of the other line's coordinate split). Stage 1 reads a
