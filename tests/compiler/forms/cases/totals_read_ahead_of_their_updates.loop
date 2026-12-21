@@ -1,0 +1,41 @@
+# Two loops of two trips, each with a total read ahead of its update and folded into another total. A total read ahead
+# of its update is told from another by what it folds, here one of each loop: the totals stay apart, and none is a
+# subroutine.
+# body
+for i in 0..6:
+  for j in 0..4:
+    for k in 0..2:
+      for m in 0..2:
+        a = load X[j < 2 ? 0 : j - 2]
+        b = load X[2 * ((1 <= i ? m : 0) / 2) + i % 2]
+        c = a * b
+        d = load X[m % 2, m]
+        e = t * d
+        r <- add(r, e) over m
+        t <- add(t, c) over m
+      f = load X[i + 2]
+      g = r * f
+      h = load X[k, k]
+      p = u * h
+      s <- add(s, p) over k
+      u <- add(u, g) over k
+    O[i, j] = s
+# form
+for a0 in 0..6:
+  in0 = load X[a0 % 2]
+  in1 = load X[a0 + 2]
+  for a1 in 0..4:
+    in2 = load X[a1 < 2 ? 0 : a1 - 2]
+    v0 = in0 * in2
+    for a2 in 0..2:
+      in3 = load X[a2, a2]
+      v1 = acc0 * in3
+      acc0 <- add(acc0, v0) over a2
+      acc1 <- add(acc1, v1) over a2
+    v2 = acc1 * in1
+    for a3 in 0..2:
+      in4 = load X[a3, a3]
+      v3 = acc3 * in4
+      acc2 <- add(acc2, v3) over a3
+      acc3 <- add(acc3, v2) over a3
+    O[a0, a1] = acc2

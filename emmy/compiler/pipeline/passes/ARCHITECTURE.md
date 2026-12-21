@@ -776,6 +776,14 @@ declines the pair and the nest stands. A store that reverses the quotient/remain
 output-storage order is canonical. Split and unsplit spellings of one contraction thereby converge to ONE canonical
 nest — one kernel identity, one shape key, one golden family.
 
+**A fold over several loops is a fold over one (`one_loop_a_fold`).** The normal form may cut a loop into the loops of
+its digits, the fold over it one fold over all of them. The lift reads the digits back as the one coordinate, by the
+same reindexing, and here always: the digits take each value of the coordinate once, in order, so it is the same
+reduction. A term's reduce has one axis, and what its site offers does not depend on where the coordinate was cut. An
+index that reads every digit reads the coordinate; one that reads a part of them reads its quotient or remainder, which
+the loaders address as any blocked read. The loop of a high digit may hold other reductions or stores too. Each takes a
+loop of its own, with what it reads, since the rounds of the product are not theirs.
+
 The inverse case is normalized first: an operand pair reading one static free coordinate through both `i/H` and
 `i%H` receives separate quotient and remainder loops when H divides the extent. This recovers distinct row and head
 axes for contraction binding. Their separate operand reads prevent the fusion rule from undoing the split.

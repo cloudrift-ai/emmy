@@ -1,0 +1,55 @@
+# A recurrence that reads itself at other cells than its own: each row of a triangle is the rows above it folded, as a
+# forward substitution reads them. Its row and its column are given in either order: one form.
+# body
+sub start(i in 0..8, j in 0..8) -> x:
+  f32 x = load a[i, j]
+sub A(s in 0..7, i in 0..8, j in 0..8) -> v seed start[a]:
+  for m in 0..s + 1 of 7:
+    coef = recur(s - 1, s + 1, m)
+    x = recur(s - 1, m, j)
+    p = coef * x
+    acc <- add(acc, p) over m
+  old = recur(s - 1, i, j)
+  v = select:
+    acc when s + 1 == i
+    old when true
+for r in 0..8:
+  for c in 0..8:
+    p = call A[a](6, r, c)
+    out[r, c] = p
+# body
+sub start(j in 0..8, i in 0..8) -> x:
+  f32 x = load a[i, j]
+sub A(s in 0..7, j in 0..8, i in 0..8) -> v seed start[a]:
+  for m in 0..s + 1 of 7:
+    coef = recur(s - 1, m, s + 1)
+    x = recur(s - 1, j, m)
+    p = coef * x
+    acc <- add(acc, p) over m
+  old = recur(s - 1, j, i)
+  v = select:
+    acc when s + 1 == i
+    old when true
+for r in 0..8:
+  for c in 0..8:
+    p = call A[a](6, c, r)
+    out[r, c] = p
+# form
+sub s_5a910c167691(p0 in 0..8, p1 in 0..8) -> in0:
+  f32 in0 = load a[p0, p1]
+sub s_3149e37d7d93(p0 in 0..7, p1 in 0..8) -> acc0:
+  for a0 in 0..p0 + 1 of 7:
+    f32 in0 = load a[p0 + 1, a0]
+    v0 = recur(p0 - 1, a0, p1)
+    v1 = in0 * v0
+    acc0 <- add(acc0, v1) over a0
+sub s_7f63f7f1a74e(p0 in 0..7, p1 in 0..8, p2 in 0..8) -> v2 seed s_5a910c167691[a]:
+  v0 = call s_3149e37d7d93[a](p0, p2)
+  v1 = recur(p0 - 1, p1, p2)
+  v2 = select:
+    v0 when p0 + 1 == p1
+    v1 when true
+for a0 in 0..8:
+  for a1 in 0..8:
+    v0 = call s_7f63f7f1a74e[a](6, a0, a1)
+    out[a0, a1] = v0

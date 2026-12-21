@@ -151,7 +151,8 @@ in [`ir/schedule/ARCHITECTURE.md`](../schedule/ARCHITECTURE.md).
 is repeated work, and the lift reads it with its subroutines written out and the normal form taken again (`written_out`,
 `ir/ARCHITECTURE.md`): a fold is formed from a reduce loop, and which reductions share a loop is settled by that normal
 form. Two projections against one operand are one loop with two accumulators there, and so one fold with two states.
-The term holds no call. On that body the conversion is:
+The term holds no call. A fold over several loops is first the fold over the flat coordinate of their product
+(`one_loop_a_fold`), so a `Fold` that reduces has one axis. On that body the conversion is:
 
 1. recursively lift nested reductions in place;
 2. remove the current loop's `Accum` statements from its step body;

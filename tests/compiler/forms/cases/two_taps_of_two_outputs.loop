@@ -1,0 +1,38 @@
+# The same two taps, each stored to an output of its own: one subroutine over the thirteen rows the two read, called a
+# step apart. The offset is the call's, and a test moves with what it compares.
+# body
+for t in 0..12:
+  for c in 0..16:
+    a = load H[c, t < 3 ? t + 1 : 0]
+    b = load X[c, t < 3 ? 0 : t - 3]
+    s = select:
+      a when t < 3
+      b when true
+    d = load H[c, t < 2 ? t + 2 : 0]
+    e = load X[c, t < 2 ? 0 : t - 2]
+    u = select:
+      d when t < 2
+      e when true
+    w = load P[c, 0]
+    y = load P[c, 1]
+    f = w * s
+    g = y * u
+    one[t, c] = f
+    two[t, c] = g
+# form
+sub s_9cb755bc8015(p0 in 0..13, p1 in 0..16) -> v0:
+  in0 = load H[p1, p0 < 3 ? p0 + 1 : 0]
+  in1 = load X[p1, p0 < 3 ? 0 : p0 - 3]
+  v0 = select:
+    in0 when p0 < 3
+    in1 when true
+for a0 in 0..16:
+  in0 = load P[a0, 0]
+  in1 = load P[a0, 1]
+  for a1 in 0..12:
+    v0 = call s_9cb755bc8015[H, X](a1, a0)
+    v1 = in0 * v0
+    v2 = call s_9cb755bc8015[H, X](a1 + 1, a0)
+    v3 = in1 * v2
+    one[a1, a0] = v1
+    two[a1, a0] = v3

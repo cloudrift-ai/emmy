@@ -1,0 +1,242 @@
+# The subroutine rule finds its values with the value numbering, and its own matcher goes
+
+Written 2026-12-20 on main `9a5985c9c`. It is part of the work of `subroutine-form.md` and follows that plan's rules for
+every PR; where this file says something else, this file holds for its own PRs.
+
+The rule for what is a subroutine has to know which values of a kernel are one computation. Today it finds that with
+code of its own: it builds a subroutine from each candidate value and compares the subroutines, and it solves for the
+place where one value is another. The user calls this code the CSE. The value numbering already compares bodies for loop
+fusion and for kernel identity. This plan widens that one comparison until the rule can read its values off it, and
+deletes the rule's own matching.
+
+**How this file is kept.** Sessions change it while they work, each in its own PRs: the state column of "The work", the
+table "Unsolved", the counts under "Measured", and "Open" as points close or appear. A point under "The design, decided"
+is the user's. A session does not reopen one: where it cannot be built, the session reports the smallest kernel that
+shows why. A point under "Open" is not decided, and a session does not decide it either.
+
+## The design, decided
+
+The user's words, 2026-12-20:
+
+- "The goal is to dissolve the currently CSE and replace it with a simple algorithm that we have prototyped."
+- "We already have body matcher, so we extend the matcher to be more general, e.g. treat constants as arguments and
+  solve for mapping. This should give us a general enough body comparison function that we can base the CSE on."
+- "The hash is set-based, so it is to an extent invariant to the order of inputs and consequently order of statements.
+  We quickly compare hashes, if they match, we run the solver and prove that two blocks are equivalent, so we can lift
+  the block into a subroutine."
+- "Maybe we should treat all constants in the body as arguments? Then our body equality comparison should be able to
+  find a mapping. Either arguments will become constants or stay parameters."
+- "Prioritize simplicity and compactness."
+- "It should replace the current matcher."
+- "Agents should be maintaining the test set. If a case solved - unxfail. If we encounter a new problem, add a case,
+  xfail, add to the plan for the next iteration to solve."
+
+What follows from them:
+
+1. **One comparison.** The value numbering says whether two values are one computation, for the subroutine rule as for
+   loop fusion and kernel identity. The rule keeps no matcher of its own.
+2. **Constants are arguments.** What stands at a place of an index, a coordinate expression or a constant, is left out
+   of a value's number and listed beside it, one argument a place. `X[i, k]` and `X[7, k]` have one number. The first
+   passes `i` and the second passes `7`.
+3. **Two steps: the number, then the mapping.** Values of one number are found with one table per body. For those
+   values the mapping is read argument by argument. An argument at which every value passes the same constant stays
+   that constant. Arguments at which every value passes the same thing are one parameter. Every other argument is a
+   parameter of its own. The equal numbers and the mapping are the proof that the values are calls of one value.
+4. **The subroutine is read off the mapping.** Its parameters are the mapping's, and a call passes what its value
+   passes.
+5. **The algorithm stays simple, and what it does not reach is a case.** A decided form the simple algorithm does not
+   give is a marked case and a line of "Unsolved", not a special case in the code.
+6. **The work goes in iterations.** Each is one PR. See "How an iteration goes".
+
+## How an iteration goes
+
+1. The session takes its items from "The work" and "Unsolved".
+2. It builds them and runs both test sets (see "The test sets").
+3. **A case it solved loses its mark in the same PR.** A marked case that passes fails the run until then.
+4. **A problem it meets and does not solve becomes a case with a mark,** with the reason in one line, and a row of
+   "Unsolved" that says which iteration is to take it. It does not grow the algorithm to hide the problem.
+5. It updates this file in the same PR and reports the unsolved cases to the orchestrator, which reports them to the
+   user.
+
+Two things are never a marked case. A kernel that computes another answer is a bug and is fixed where it is found. A
+form nobody decided earns no case: it goes under "Open" as a question for the user.
+
+## Open, the user's call
+
+Until the user decides one of these, a session builds what the decided forms say today.
+
+1. **Copies at constants only.** `exp(X[0, a])` and `exp(X[1, a])`, with no copy at any row beside them. The decided
+   forms make no subroutine of them (`value_at_two_rows_is_no_place`, `rows_of_one_number_beside_the_next`). The wide
+   comparison calls them two calls of one value. 190 of the 1,237 bodies measured have such a pair.
+2. **A tie between a value's arguments.** One copy reads a head with the group that head is in, another reads a head
+   with another group. By place they are one value with free arguments. The decided forms call them another computation
+   (`part_of_another_group`, `window_over_another_history`, `two_taps_with_one_test`).
+3. **What a parameter is.** A place of an index, as the mapping gives it, or a digit of a coordinate, as the rule's
+   parameters are built today. The answer decides how much of the code that builds parameters goes.
+4. **Folded copies.** Where the simplifier folds a copy at a constant, its operations change and no mapping exists: the
+   test of a window at one token becomes an equality and the branches swap. They are marked cases for now. Whether a
+   later iteration brings them back, by guessing the place, substituting and simplifying, is not decided.
+5. **One mode or two.** The roll's step proof and the merge of copies number a body with its coordinate integers apart.
+   The prototype added a further mode beside it. Whether the new one can do the work of the old is not known.
+6. **How far the dissolve goes.** The matching is about a quarter of the rule's code. The rest says which values are
+   repeated work, keeps recurrences in place and writes the subroutines. What of that goes is decided as the iterations
+   show what the mapping gives.
+
+The check the first iteration builds for points 1 and 2 is a proposal, not a decision: the values of one number are one
+subroutine only where one of them is the general value and every other one is a call of it. The places give what each
+value passes, so nothing is solved for: substitute, simplify, compare.
+
+## What the comparison is today
+
+Read on main; a session verifies before relying on it.
+
+- A value's number is of what it computes: its operation and the numbers of its operands, hashed from a key tree. The
+  order of the statements is not in it.
+- The operands of a commutative operation enter in the order of their content, so the order they were written in is not
+  in it either.
+- **Where that stops.** Operands of one commutative operation that share a number have no order by content. The
+  numbering takes the order whose key is least, by a search over every order up to 7! of them, and past that an order
+  built position by position. With constants as arguments many more operands share a number: the two loads of
+  `X[0, a] * X[1, a]`, the taps of a window sum. Two copies can then list their arguments in two orders, and the
+  mapping fails. So the mapping step has one real job: pair the operands of one number between two values so that the
+  arguments agree. That is the solver of the user's sketch.
+- A plain number holds the constants of an index, and a coordinate expression is a parameter. The mode the roll reads
+  takes the integer a coordinate expression adds apart; a bare constant and a coordinate still key differently there.
+
+## What the code does today
+
+Lines outside the test modules, read on an older main (`f164ff8f8`) and rounded. A session measures again.
+
+| Piece | Where | Lines | In this plan |
+| --- | --- | --- | --- |
+| The rule: which values are repeated work | `normalize/repeated.rs` | 700 | stays and reads the table; its grouping and prefilter go |
+| A value at one place matched with the value at any place, and its solver | `normalize/outline.rs` | 350 | goes |
+| A value's cone and arguments, taken out and ordered to be compared | `normalize/outline.rs` | 400 | goes where only the comparing needs it |
+| Parameters and the box | `normalize/arguments.rs`, `outline.rs` | 850 | open point 3 |
+| Recurrences in place | `normalize/in_place.rs` | 420 | open point 6 |
+| The canonical subroutine, one object per content | `normalize/subroutines.rs` | 330 | stays: a subroutine's name is its content's |
+| Writing subroutines and calls back | `normalize/outline.rs` | 250 | stays |
+
+## Measured
+
+Over the bodies the rule reads in the crate's tests and the forms cases. Numbers are the sessions'; the orchestrator
+recounted the second prototype's logs and got the same picture within a few bodies.
+
+**First prototype** (branch `feature/subroutines-from-numbering`, not pushed, on `f164ff8f8`). The rule's groups read
+off the plain numbering's table, with the rule's check on loops kept: the same groups as main on 1,138 of 1,172 bodies.
+The table took 1.2 s where the rule's grouping took 18.4 s (debug build). The code shrank by 15 lines only, since the
+builder still took each value's cone and arguments. Grouping alone does not shrink the code.
+
+**Second prototype** (branch `feature/comparison-constants-as-arguments`, on `ecf9dbb34`): the numbering with arguments
+apart.
+
+| Of 1,237 bodies | Plain numbering | Arguments apart |
+| --- | --- | --- |
+| The same groups as main | 1,202 | 1,011 |
+| Misses a join main makes | 25 | 7 |
+| Joins more than main and misses none | 9 | 215 |
+
+- Of the 25 bodies the plain table misses, 19 close: a constant at a place of an index 11, what an index adds to the
+  coordinate a reduction folds 5, parameters shared in another way 2, an index of a folded coordinate and a quotient 1.
+- 208 bodies get a join main does not make: 190 are open point 1, the rest open point 2 and mixtures.
+- The numbering grew by about 126 lines of code and has three modes. The table took 2.0 s, the rule 19.2 s.
+
+## Unsolved
+
+One row per marked case or per group of them. A session adds a row when it marks a case and removes it when the mark
+goes.
+
+| Problem | Bodies | Cases | Taken by |
+| --- | --- | --- | --- |
+| A folded copy: the test became an equality and the branches swapped | 4 | `window_at_one_token` and others, to be listed by iteration 1 | open point 4 |
+| A recurrence's state read inside its step does not match the same read outside | 2 | to be written by iteration 1 | not assigned |
+| Operands of one number listed in two orders in two copies | 1 | written by the prototype; cause to be checked | iteration 2, the solver |
+
+## The test sets
+
+- **The forms set**, `tests/compiler/forms/`: 91 cases on main since #1638, 56 with a subroutine in the form. It holds
+  what the whole normal form gives. 17 cases carry the sentence "a value at one place is a call of the value at any
+  place", so one search finds the decisions the old matcher made.
+- **The comparison set**, `tests/compiler/numbering/`, on the second prototype's branch: 22 cases. A case is a body
+  and what the numbering must say of some of its values: one value, with what each passes, or values apart. A crate
+  test replays it; a pytest replay needs the numbering bound in the extension.
+
+Both sets use the same marks: a header that ends in `xfail: <reason>` is a strict expected failure. The sessions keep
+both sets, by the rules of "How an iteration goes".
+
+## The work
+
+| # | Work | Where | State |
+| --- | --- | --- | --- |
+| 0 | The subroutine decisions as forms cases | #1638 | on main |
+| 1 | The numbering with arguments apart and its mapping; the comparison set; the rule's grouping and its match of a value at one place replaced by them, and the old matcher deleted | session `index-arguments`, branch `feature/comparison-constants-as-arguments` | being built; the numbering mode and 22 cases are on the branch, not pushed |
+| 2 | The mapping pairs operands of one number, so two copies list their arguments alike | not started | after 1 |
+| 3 | A subroutine's parameters and a call's arguments are read off the mapping, and the code that builds them to compare goes | not started | waits on open point 3 |
+| 4 | One mode for the roll's step proof, the merge of copies and the rule | not started | after 1; open point 5 |
+| 5 | A recurrence's state read inside its step | not started | not assigned |
+| 6 | The stored files: restamp, record, refit | PR 14 of `subroutine-form.md` | the last PR of the stack |
+
+Iteration 1 is row 1. It is done when the names of the old matcher are gone from the crate, checked with grep: in
+`normalize/outline.rs` the match `placed_at` with `solved`, `taken_apart`, `joined`, `bounds` and `within`; in
+`normalize/repeated.rs` the prefilter `sketches` and the grouping through `by_subroutine`. Each later iteration sets
+its own list before it starts.
+
+## Checks every PR reports
+
+- Marks removed, marks added, and the row of "Unsolved" for each added one. No unmarked case of either set is red.
+- Over the bodies of the crate's tests and the forms cases: on how many the rule names the same values as main, and for
+  every other body the case that holds the difference.
+- Stored kernels whose form changes, of the 596 the 506 stored programs give, by card and model. None may be not final.
+- Time to lower the 506 stored programs, against main measured the same day.
+- Lines added and removed under `emmy/` and the crates, outside tests. The two together do not grow, and an iteration
+  that deletes a matcher shrinks them.
+- What a second reader found, who knows the rules of this file and not the code.
+
+## What it costs
+
+- **Kernels are re-keyed.** A folded copy is the first steps of a causal convolution, which the Gated DeltaNet models
+  trace, and every card's golden holds such kernels. Where the copy is no longer a call, the kernel's form changes and
+  spells the window once more per folded step. Its measurements stop counting until a card measures it again. The count
+  is not known; iteration 1 reports it.
+- **No golden or candidate file is touched before the last PR of the stack,** as `subroutine-form.md` rules. The tests
+  that hold those files are on the list of expected failures already. A PR that re-keys a kernel moves the tune DB's
+  version and regenerates the realization corpus.
+- **"Nothing is spelled twice" loses where a pair is unsolved.** Each row of "Unsolved" is such a loss, kept in view
+  here until an iteration takes it.
+
+## Other work in the same code
+
+- #1645, branch `feature/subroutine-rule-normalizes-once`: the cost of the rule on main, in `normalize/subroutines.rs`
+  and `normalize/nests.rs`. Whoever lands second merges main.
+- The one-path stack of `dissolve-sibling-merge.md` changes forms the rule reads. Its known fault "a value the
+  subroutine rule decides on too early" is in the rule's code and waits there.
+
+## Who does what
+
+Each iteration is a session of its own, Opus, with a worktree and a branch. It builds the PR, finalizes it and reports.
+The orchestrator is the session that started them. It writes the briefs, reads the diffs, checks a report against the
+branch before passing it on, and reports the unsolved cases to the user after each iteration. The user merges.
+
+The dev box takes small runs only: a named test, under two minutes. The suite, the form gates and every Python test of
+a changed crate run on berserk, with no rented host. The user, 2026-12-10: "Use berserk for full suite".
+
+## Where the notes are
+
+On the dev box, in the orchestrator's notes folder, which every session it starts can read:
+`~/.config/Claude/side-session-notes/local_fb4e7bdc-ee15-459f-8ce0-ebb6b9ca2600/`.
+
+- `subroutines-from-numbering.md`: the first prototype's result.
+- `comparison-constants-as-arguments.md`: the second prototype's result and its tools.
+- `subroutine-form-cases.md`: how the forms cases were moved.
+
+The second prototype's logs and scripts are under `/fast/dikobraz/scratch/emmy-comparison-constants/`, which is scratch
+and may be cleaned.
+
+## Risks
+
+- **The check for open points 1 and 2 may need what the old code does.** If telling a general value from a tie between
+  arguments takes the reading of digits that builds parameters today, iteration 1 deletes less than hoped. It then
+  marks the cases and the question goes to the user.
+- **Operands of one number may have no cheap pairing.** The numbering's search over orders already stops at 7!.
+- **The count of stored kernels that change may be large.** It decides how much the last PR of the stack records again.
+- **Three modes of one numbering** is the opposite of what the plan is for. Row 4 has to end with fewer.

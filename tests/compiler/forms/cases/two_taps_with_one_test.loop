@@ -1,0 +1,40 @@
+# Two taps whose tests do not move with their rows: the second reads the row one step on, but its test is not the
+# first's one step on. They are two computations, and neither is a subroutine.
+# body
+for t in 0..12:
+  for c in 0..16:
+    a = load H[c, t < 3 ? t + 1 : 0]
+    b = load X[c, t < 3 ? 0 : t - 3]
+    s = select:
+      a when t < 3
+      b when true
+    d = load H[c, t < 1 ? t + 2 : 0]
+    e = load X[c, t < 1 ? 0 : t - 2]
+    u = select:
+      d when t < 1
+      e when true
+    w = load P[c, 0]
+    y = load P[c, 1]
+    f = w * s
+    g = y * u
+    one[t, c] = f
+    two[t, c] = g
+# form
+for a0 in 0..16:
+  in0 = load P[a0, 0]
+  in1 = load P[a0, 1]
+  for a1 in 0..12:
+    in2 = load H[a0, 0 == a1 ? 2 : 0]
+    in3 = load X[a0, 0 == a1 ? 0 : a1 - 2]
+    in4 = load X[a0, a1 < 3 ? 0 : a1 - 3]
+    in5 = load H[a0, a1 < 3 ? a1 + 1 : 0]
+    v0 = select:
+      in2 when 0 == a1
+      in3 when true
+    v1 = in1 * v0
+    v2 = select:
+      in5 when a1 < 3
+      in4 when true
+    v3 = in0 * v2
+    one[a1, a0] = v3
+    two[a1, a0] = v1

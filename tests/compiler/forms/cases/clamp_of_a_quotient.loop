@@ -1,0 +1,38 @@
+# Three rows of a flattened axis read one row of each buffer, the second under a clamp of the quotient. A clamp of a
+# quotient moves with the quotient: the sum of the two reductions is the same at all three rows, and it is the one
+# value to call, at the quotient. Each reduction is read once there.
+# body
+for i in 0..24:
+  for s in 0..4:
+    for k in 0..8:
+      x = load X[i // 3, k]
+      w = load W[s, k]
+      p = x * w
+      a <- add(a, p) over k
+    for k in 0..8:
+      y = load Y[s < 2 ? i // 3 : 0, k]
+      v = load V[s, k, k]
+      q = y * v
+      b <- maximum(b, q) over k
+    c = a + b
+    g = load G[i]
+    r = c * g
+    out[i, s] = r
+# form
+sub s_b0980c77d62c(p0 in 0..4, p1 in 0..8) -> v2:
+  for a0 in 0..8:
+    in0 = load Y[p0 < 2 ? p1 : 0, a0]
+    in1 = load V[p0, a0, a0]
+    v0 = in0 * in1
+    in2 = load W[p0, a0]
+    in3 = load X[p1, a0]
+    v1 = in2 * in3
+    acc0 <- add(acc0, v1) over a0
+    acc1 <- maximum(acc1, v0) over a0
+  v2 = acc0 + acc1
+for a0 in 0..24:
+  in0 = load G[a0]
+  for a1 in 0..4:
+    v0 = call s_b0980c77d62c[Y, V, W, X](a1, a0 / 3)
+    v1 = in0 * v0
+    out[a0, a1] = v1
