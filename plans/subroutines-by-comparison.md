@@ -150,7 +150,19 @@ apart.
 
 **Iteration 1** (#1654). Over 1,263 bodies the crate's tests and the forms cases give both main and the branch, the rule
 names the same values on 1,251. Of the 12 others, 9 are held by marked cases (see "Unsolved") and 3 are open points 7
-and 8. The crate's code outside tests: +342 −416 lines, before the documentation; nothing under `emmy/`.
+and 8. The crate's code outside tests: the rule's −211 lines (+119 −330), the numbering's +139 (+226 −87), together
+−72; nothing under `emmy/`.
+
+Before it settled on the check it ships, iteration 1 replayed the forms set against the crate with five ways to match.
+Each line is a way, and the decided forms besides the seven pairs' that it changed:
+
+| Way to match | Other forms that change |
+| --- | --- |
+| The comparison's places pair the arguments, `taken_apart` takes each apart, the canonical subroutine proves it; the old grouping loop | `two_rows_of_a_block_swapped`: its two products' operands are one number, and the call swaps them |
+| The same, the general value first instead of the old loop that tries both directions | and `flat_index_of_no_whole_rows` |
+| The old solver, the comparison's table with buffers named as the prefilter | `gate_over_two_weights`, `one_content_over_other_buffers`, `one_reduction_over_two_weights`: values over other buffers never reach the shape check |
+| The old solver without its test reading, the table with buffers unnamed as the prefilter | none, but the reading search and `taken_apart` stay and the code grows |
+| Shipped: each parameter read off where it is read as it is, nothing solved for, the canonical subroutine proves it | `flat_index_one_site_writes_whole`, `part_of_a_parameter`, `two_rows_of_a_block_swapped` (see "Unsolved") |
 
 ## Unsolved
 
@@ -162,7 +174,7 @@ goes.
 | A folded copy: the test became an equality and the branches swapped | 4 | forms `window_at_one_token`, `window_over_another_history`, `test_that_sometimes_holds`, the first body of `two_taps_of_a_window_as_one_sum`; comparison `window_at_one_token`, `select_written_the_other_way_round` | open point 4 |
 | A recurrence's state read inside its step does not match the same read outside: the step reads it ahead of its store, the kernel behind | 2 | forms `value_of_a_step_read_beside_it`; crate test `a_value_a_step_and_the_rest_of_the_kernel_read_is_one_subroutine` (`should_panic`); comparison `state_read_in_its_step` | row 5 |
 | Operands of one number listed in two orders in two copies (checked: a variant whose products sort alike puts the selects in one bucket) | 1 | comparison `operands_in_another_order`, `test_that_sometimes_holds` | iteration 2, the solver |
-| A parameter read only inside a sum of digits (`8 * b + i`, the parts of a head) is given by no argument, so no call is read off | 3 | forms `flat_index_one_site_writes_whole`, `part_of_a_parameter`, `two_rows_of_a_block_swapped` (which also needs the operands of one number paired) | row 3; open point 3 |
+| A parameter read only inside a sum of digits (`8 * b + i`, the parts of a head) is given by no argument, so no call is read off. The smallest body: `x = load X[8 * i + j]`, `w = load W[i]`, `e = x * w` beside `y = load X[13]`, `u = load W[1]`, `f = y * u`; main calls `e`'s subroutine at `(1, 5)` | 3 | forms `flat_index_one_site_writes_whole`, `part_of_a_parameter`, `two_rows_of_a_block_swapped` (which also needs the operands of one number paired, row 2) | open point 3, what a parameter is; row 3 |
 
 ## The test sets
 
@@ -182,17 +194,21 @@ both sets, by the rules of "How an iteration goes".
 | # | Work | Where | State |
 | --- | --- | --- | --- |
 | 0 | The subroutine decisions as forms cases | #1638 | on main |
-| 1 | The numbering with arguments apart and its mapping; the comparison set; the rule's grouping and its match of a value at one place replaced by them, and the old matcher deleted | session `index-arguments`, branch `feature/comparison-constants-as-arguments`, #1654 | being finalized; the old names are gone but `within`, which stays: without it a call past the rows of the general value widens the box over rows no value reads (forms case `call_past_the_rows_read`) |
+| 1 | The numbering with arguments apart and its mapping; the comparison set; the rule's grouping and its match of a value at one place replaced by them, and the old matcher deleted | session `index-arguments`, branch `feature/comparison-constants-as-arguments`, #1654 | being finalized: the old matcher is gone but for what the list under this table keeps; 8 forms cases and 1 crate test marked; the stored kernels are being counted |
 | 2 | The mapping pairs operands of one number, so two copies list their arguments alike | not started | after 1 |
 | 3 | A subroutine's parameters and a call's arguments are read off the mapping, and the code that builds them to compare goes | not started | waits on open point 3 |
 | 4 | One mode for the roll's step proof, the merge of copies and the rule | not started | after 1; open point 5 |
 | 5 | A recurrence's state read inside its step | not started | not assigned |
 | 6 | The stored files: restamp, record, refit | PR 14 of `subroutine-form.md` | the last PR of the stack |
 
-Iteration 1 is row 1. It is done when the names of the old matcher are gone from the crate, checked with grep: in
-`normalize/outline.rs` the match `placed_at` with `solved`, `taken_apart`, `joined`, `bounds` and `within`; in
-`normalize/repeated.rs` the prefilter `sketches` and the grouping through `by_subroutine`. Each later iteration sets
-its own list before it starts.
+Iteration 1 is row 1. What went, checked with grep: in `normalize/outline.rs` the match `placed_at` with `solved`,
+`taken_apart`, `quotient`, `joined`, `bounds`, `Site::tests` and `Site::readings`; in `normalize/repeated.rs` the
+prefilter `sketches` and the grouping through `by_subroutine`; `Parameter::step`. What stays, and who takes it: `Way`,
+the values read one way (`placed_at` refused a symbolic extent, and so does `Site::call`), row 3; `arguments.rs`,
+`by_role` and `parameters_of`, which build a subroutine's parameters and calls, row 3 and open point 3; `within`, the
+box check, which no row takes yet: without it a call past the rows of the general value widens the box over rows no
+value reads, and a cut that stores the subroutine over its box reads them (forms case `call_past_the_rows_read`). Each
+later iteration sets its own list before it starts.
 
 ## Checks every PR reports
 
