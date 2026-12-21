@@ -1,6 +1,7 @@
-//! The memos: what a process remembers across bodies. Five caches, the normal forms, the forms of the operations, the
-//! written-out forms and the optimized forms (a `Forms` each, beside the function that takes the form) and the identities (`identity::identities`), each bounded by the statements its entries hold
-//! between them and keyed by a body's exact form (`body::MemoKey`), never its text. The caches are `quick_cache`'s:
+//! The memos: what a process remembers across bodies. Seven caches, the normal forms, the forms of the operations (by
+//! the body given, by that body under sequential names, and over the loops its nests share), the written-out forms and
+//! the optimized forms (a `Forms` each, beside the function that takes the form) and the identities
+//! (`identity::identities`), each bounded by the statements its entries hold between them and keyed by a body's exact form (`body::MemoKey`), never its text. The caches are `quick_cache`'s:
 //! sharded, locked per shard and never across a computation (a second asker of a key waits for the first's value
 //! instead of computing it again), evicting by its one policy (S3-FIFO: a probation queue ahead of the main one and a
 //! ghost list of what left, so an entry met once does not push out one met many times).
@@ -34,13 +35,17 @@ impl<K, V> Weighter<K, V> for Weigh<K, V> {
     }
 }
 
-/// Empty every memo of bodies: the four forms and the identities. What only a memo
+/// Empty every memo of bodies: the six of forms and the identities. What only a memo
 /// kept alive is freed, and a body met again is computed again: a memo holds nothing its key does not compute.
 pub fn clear_all() {
-    use crate::normalize::{NORMAL_FORMS, OPERATION_FORMS, OPTIMIZED_FORMS, WRITTEN_FORMS};
+    use crate::normalize::{
+        NORMAL_FORMS, OPERATION_FORMS, OPTIMIZED_FORMS, RENAMED_FORMS, SHARED_FORMS, WRITTEN_FORMS,
+    };
     for forms in [
         &NORMAL_FORMS,
         &OPERATION_FORMS,
+        &RENAMED_FORMS,
+        &SHARED_FORMS,
         &WRITTEN_FORMS,
         &OPTIMIZED_FORMS,
     ] {

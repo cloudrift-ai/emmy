@@ -79,6 +79,8 @@ pub fn inner_ctx(ctx: &SimplifyCtx, stmt: &Statement) -> SimplifyCtx {
 /// reads it back instead of taking it again.
 pub static NORMAL_FORMS: Forms = Forms::new(true);
 pub(crate) static OPERATION_FORMS: Forms = Forms::new(true);
+pub(crate) static RENAMED_FORMS: Forms = Forms::new(false);
+pub(crate) static SHARED_FORMS: Forms = Forms::new(true);
 pub(crate) static WRITTEN_FORMS: Forms = Forms::new(false);
 pub static OPTIMIZED_FORMS: Forms = Forms::new(false);
 
@@ -222,11 +224,19 @@ fn operations_uncached(body: &Body) -> Result<Body> {
     // Motion can put two lexical bindings of one name in one scope; the order keeps their lexical reading and the
     // sequential names tell them apart.
     let first = rename_ssa_sequential(&topological_sort(body)?);
+    // Every step from here on reads the names the body has now, so the copies of one kernel that differ in the names
+    // they were given are formed once.
+    RENAMED_FORMS.of(&first, operations_of_renamed)
+}
+
+/// The normal form of the operations of `first`, which holds its statements in dependency order under sequential
+/// names, its calls canonical.
+fn operations_of_renamed(first: &Body) -> Result<Body> {
     // The split feeds the steps ahead of it, so the steps run again after a split that changed the body, until one
     // whole round leaves it alone. The order permutes and names, and ranks the operands inside a value by the places
     // it gave. It reads what each statement computes and no step ahead of it reads the order, so it is taken once, of
     // the body the rounds leave.
-    let settled = until_final(first, "the normal form of the operations", |stmts| {
+    let settled = until_final(first.clone(), "the normal form of the operations", |stmts| {
         let prepared = prepare_body(stmts)?;
         let split = one_region_per_sum(&signs_outwards(&fold_trivial_selects(&prepared)));
         if split != prepared {
