@@ -184,8 +184,8 @@ pub fn drop_size_one_reduce_axes(body: &Body) -> Body {
 /// digits, the highest outermost, the coordinate they spell (`3 * q + r`) where it stood: the quotient then folds to
 /// the digit above and the remainder to the digits below, so an index reads its loops by sums alone. A fold of a fold
 /// of one operation, the outer one reading the inner alone, is one fold over both loops, as a fold over a loop of digits
-/// is: a sum of sums is the sum over both. A loop keeps its quotient where a divisor does not divide its extent, or where
-/// two divisors do not divide one another: then no digits spell what each reads. A loop that walks a range or steps is
+/// is: a sum of sums is the sum over both. A loop keeps its quotient where a divisor does not divide its extent, or does
+/// not nest with those taken before it ([`digits`]). A loop that walks a range or steps is
 /// kept as it is.
 pub fn split_coordinates(body: &Body) -> Body {
     body.map(&mut |stmt| match &**stmt {
