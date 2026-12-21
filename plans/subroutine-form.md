@@ -1371,7 +1371,7 @@ keep lost its barrier with that load, and a step that loads the state at another
   kernels with a recurrence, lowered under each row and under `WORK=t128`, run no other loop in order, and the
   corpus's PTX is the same on both trees.
   On the card, 168 random recurrences at 128 × 128 under every offered width: main 68 runs wrong, the fix none. The tune
-  DB version moves to 50, since a row main measured for such a kernel timed racing code.
+  DB version moves to 51, since a row main measured for such a kernel timed racing code.
 - **Open: the schedule with the steps outside the columns.** In order, a barrier ends each step of each column, and
   only what is inside a column is shared out. A row a step reading the column-0 cell of the row before (64 × 8 × 1024,
   five steps) takes 372 µs at `t256` and 313 µs at `t8`, where main's wrong arm took 17 µs and eager takes 19 µs. With
