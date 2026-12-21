@@ -4,7 +4,7 @@
 
 use std::slice::from_ref;
 
-use super::outline::{Site, reached, site, within};
+use super::outline::{Site, Sites, reached, within};
 use crate::Name;
 use crate::body::Body;
 use crate::expr::{Expression, SimplifyCtx};
@@ -95,9 +95,10 @@ fn passes(site: &Site) -> Vec<String> {
 
 /// Whether the comparison says of `body` what `verdict` says.
 fn checked(body: &Body, verdict: &Verdict) -> Result<(), String> {
+    let mut reading = Sites::of(body, &[]);
     let mut sites = Vec::new();
     for (name, _) in &verdict.values {
-        let site = site(body, *name, &[], true).map_err(|error| error.to_string())?;
+        let site = reading.at(*name).map_err(|error| error.to_string())?;
         sites.push(site.ok_or(format!("{name} is no value"))?);
     }
     let calls = |general: &Site| -> Result<Vec<Option<Site>>, String> {

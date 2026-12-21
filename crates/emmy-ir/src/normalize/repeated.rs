@@ -19,7 +19,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::in_place::InPlace;
-use super::outline::{Site, by_value, outline_value, outline_values, site};
+use super::outline::{Site, Sites, by_value, outline_value, outline_values};
 use super::{canonical_subroutine, folded, inner_ctx, without_accum};
 use crate::axis::Axis;
 use crate::body::Body;
@@ -491,6 +491,7 @@ fn heads(body: &Body, states: &InPlace) -> Result<(Vec<Vec<Name>>, Reads)> {
         }
     }
     let mut groups: Vec<Vec<Name>> = Vec::new();
+    let mut sites_of = Sites::of(body, &[]);
     for names in keyed {
         if names.len() == 1 {
             groups.push(names);
@@ -498,7 +499,7 @@ fn heads(body: &Body, states: &InPlace) -> Result<(Vec<Vec<Name>>, Reads)> {
         }
         let mut sites = Vec::with_capacity(names.len());
         for name in names {
-            match site(body, name, &[], false)? {
+            match sites_of.at(name)? {
                 Some(site) => sites.push(site),
                 None => groups.push(vec![name]),
             }
