@@ -1,7 +1,7 @@
 //! Where one value is another, read off their accesses alone: each access of the one goes with an access of the buffer
 //! of the other its buffer goes with, and an affine entry of its index set equal to the other's is an equation over the
-//! integers, solved for the parameters of the one: `8 * b + i == 19` with `i` below 8 has one answer. An entry that is
-//! not affine gives no equation. A buffer both read goes with itself, and those only one reads go with one another in
+//! integers, solved for the parameters of the one. An entry that is not affine gives no equation, and every parameter
+//! must be pinned by one at a coefficient of one. A buffer both read goes with itself, and those only one reads go with one another in
 //! the order the two first read them. Whether the two compute one thing at an answer is the caller's to prove.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -150,23 +150,14 @@ impl Solving<'_> {
         true
     }
 
-    /// `held` with what `mine == theirs` says; `false` where an affine entry contradicts it. A choice that is not
-    /// affine says what its two values say, where that contradicts nothing: a window clamps the row it reads.
+    /// `held` with what `mine == theirs` says; `false` where an affine entry contradicts it. An entry that is not
+    /// affine says nothing.
     fn equate(&self, mine: &Expression, theirs: &Expression, held: &mut Pinned) -> bool {
         match self.difference(mine, theirs) {
-            Some(Some(sum)) => return self.hold(held, sum),
-            Some(None) => return false,
-            None => {}
+            Some(Some(sum)) => self.hold(held, sum),
+            Some(None) => false,
+            None => true,
         }
-        if let (Some((_, values)), Some((_, others))) = (mine.choice(), theirs.choice()) {
-            for (mine, theirs) in values.into_iter().zip(others) {
-                let mut next = held.clone();
-                if self.equate(mine, theirs, &mut next) {
-                    *held = next;
-                }
-            }
-        }
-        true
     }
 
     /// [`mappings`] from the access `mine[0]` on, with what the pairs taken say. A way on that says what one taken
@@ -202,49 +193,12 @@ impl Solving<'_> {
         Ok(false)
     }
 
-    /// Each parameter's value where `held` pins it, the ones it leaves free pinned by the range of a parameter that
-    /// moves with them: a parameter `i` below 8 that is `19 - 8 * b` leaves `b` one value. `None` where a parameter is
-    /// left free.
+    /// Each parameter's value where `held` pins it; `None` where one is left free.
     fn values(&self, held: &Pinned) -> Option<HashMap<Name, Expression>> {
-        let mut given: HashMap<Name, Expression> = HashMap::new();
-        let spelled =
-            |sum: &Affine, given: &HashMap<Name, Expression>| sum.expression().substitute(given);
-        while held.len() + given.len() < self.unknowns.len() {
-            // A free parameter `x` and one it moves, `y == rest + by * x` with `y` between its ends: where `by` is as
-            // wide as the ends are apart, one `x` holds.
-            let free = |name: &Name| {
-                self.unknown(*name) && !held.contains_key(name) && !given.contains_key(name)
-            };
-            let (x, value) = held.iter().find_map(|(y, sum)| {
-                let mut moved = sum.terms.iter().filter(|(name, _)| free(name));
-                let ((x, by), None) = (moved.next()?, moved.next()) else {
-                    return None;
-                };
-                let (_, least, most) = self.unknowns.iter().find(|(name, ..)| name == y)?;
-                let mut rest = sum.clone();
-                rest.terms.remove(x);
-                let rest = spelled(&rest, &given);
-                let (side, over) = match *by > 0 {
-                    true => (
-                        Expression::binary(Operation::Subtract, Expression::int(*most), rest),
-                        *by,
-                    ),
-                    false => (
-                        Expression::binary(Operation::Subtract, rest, Expression::int(*least)),
-                        -by,
-                    ),
-                };
-                let value = Expression::binary(Operation::Divide, side, Expression::int(over));
-                (by.abs() > most - least).then_some((*x, value))
-            })?;
-            given.insert(x, value);
-        }
-        let pinned = held.iter().map(|(name, sum)| (*name, spelled(sum, &given)));
-        let values = given.clone().into_iter().chain(pinned);
-        Some(
-            values
-                .map(|(name, value)| (name, summed(&value, self.ctx)))
-                .collect(),
-        )
+        let value = |(name, ..): &Unknown| {
+            let sum = held.get(name)?.expression();
+            Some((*name, summed(&sum, self.ctx)))
+        };
+        self.unknowns.iter().map(value).collect()
     }
 }

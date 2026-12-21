@@ -340,9 +340,8 @@ impl Reading {
         self.coordinates.retain(|held| read.contains(&held.name));
     }
 
-    /// One coordinate less that is read by a divisor: cut into its digits where the divisors cut it into whole ones,
-    /// or its quotient where nothing reads what that leaves out. Any other coordinate is read as it is. `false`
-    /// where there is none.
+    /// One coordinate less that is read by a divisor: cut into its digits where the divisors cut it into whole ones.
+    /// Any other coordinate is read as it is. `false` where there is none.
     fn cut(&mut self) -> bool {
         for held in &self.coordinates {
             let Span::Cells(lo, hi) = held.span else {

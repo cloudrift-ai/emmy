@@ -352,9 +352,7 @@ pub(super) fn by_value(sites: Vec<Site>, rename: bool) -> Result<Vec<Vec<Site>>>
 /// arguments the same roles. The order the cone states them in follows where its statements stand and how its
 /// operands were ranked in the kernel, which differs between two sites of one computation. Arguments of one role, the
 /// two operands' rows of a product of two matrices, are told apart by the buffers they index, in the order `ranks`
-/// the body first reads those. Arguments that neither tells apart are the computation's to swap, one row read at two
-/// offsets: they stand in the order of what the site passes for them, so no order the kernel states them in is read.
-/// The offset is compared last and as a number, so a site some rows on has its arguments in the same order.
+/// the body first reads those. Arguments that neither tells apart stand in the order the cone states them.
 fn by_role(
     cone: &Body,
     name: Name,

@@ -1018,22 +1018,20 @@ of a step there. Its parameters are what it reads of the coordinates bound outsi
   accesses alone (`normalize/mapping.rs`): each access of the value called goes with an access of the buffer of the
   other its buffer goes with (itself, where both read it; else the one first read in the same order), and an affine
   entry set equal to the other's is an equation over the integers, solved for the parameters of the value called, or
-  the one digit of each, so `8 * b + i` at row `19` with `i` below 8 is block 2 and row 3. An entry that is
-  not affine gives no equation, but a choice gives those of its two values. The answer is proved: the kernels that store
+  the one digit of each; every one must be pinned by an equation that holds it at a coefficient of one. An entry that
+  is not affine gives no equation. The answer is proved: the kernels that store
   the two over the other's parameters have one normal form (`Site::call`). Nothing invents a parameter, so two copies at
   constants with no value at any row beside them are no call of each other. The value called is the one that takes the
   most of the others as calls. A parameter that stands for a whole axis of symbolic extent is given no place.
 - **The box is what the calls read.** A parameter spans the values the calls read between them, from the least to the
-  greatest, in the largest step that meets them all (`16 * k` alone is a value over `k`). Where the calls read one part
-  of each multiple and nothing between (the first three rows of every 64), the multiple is one side of the box and the
-  part another, so the box holds no row between the parts. A side counts its steps from the least, as the loops of the
-  kernel that stores the subroutine do: the body has the least and the step, and a call takes them off.
+  greatest, in the largest step that meets them all (`16 * k` alone is a value over `k`). The box counts its steps from
+  the least, as the loops of the kernel that stores the subroutine do: the body has the least and the step, and a call
+  takes them off.
 - **The order of the parameters is their roles'.** An argument's role is the number of the value with that argument
   singled out and every buffer left unnamed. The order the kernel states them in follows where its statements stand,
   which differs between two sites. Roles are compared by what they hold, never by a hash. Arguments of one role are
-  told apart by the buffers they index, then by what they are but for their offsets, then by the offsets: two rows half
-  a head apart stand in one order however many heads on they are read. The parameters stand in the order the arguments
-  read them.
+  told apart by the buffers they index, and those that tells apart neither stand in the order the kernel states them.
+  The parameters stand in the order the arguments read them.
 - **The body is the normal form of one scope.** Every parameter is bound around the whole body, so the body is the
   normal form of the one scope that binds them all. It is read off the subroutine's storing kernel, where placement
   holds a value in the loop of the last parameter it reads; taken as it stands there, which values stood together

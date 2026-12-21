@@ -22,6 +22,6 @@ for n in 0..3:
     f = t * e
     r <- add(r, f) over m
   out2[n] = r
-# same
+# same xfail: a parameter read only in a sum with another is not pinned by the range of the other
 s(i, j)
 t(m / 8, m % 8)

@@ -9,8 +9,8 @@ replays every case file under `cases/`. It reads no golden, needs no GPU, and ru
 
 One value is a call of another where the accesses of the two say where (`normalize/mapping.rs` in the `emmy-ir`
 crate): each access of the value called goes with an access of the same buffer of the other, each affine entry of an
-index set equal to the other's is an equation over the integers, solved for the parameters of the value called, and a
-choice in an index gives the equations of its two values. The answer is proved by the normal form of the kernels that
+index set equal to the other's is an equation over the integers, solved for the parameters of the value called; an
+entry that is not affine gives none. The answer is proved by the normal form of the kernels that
 store the two over the other's parameters, and a call is one the rule takes only where the box of the two reads no
 further than they do. The parameters are the rule's: the digits of what a value reads, as `normalize/arguments.rs` says.
 No number takes part. The cases are asked as the outline asks when it makes the subroutines, each buffer going with

@@ -445,11 +445,7 @@ fn heads(body: &Body) -> Result<(Vec<Vec<Name>>, Reads)> {
     let mut of: HashMap<Name, Read> = HashMap::new();
     let mut folding: HashSet<Name> = HashSet::new();
     let mut read: HashMap<Name, (BTreeSet<Name>, BTreeSet<Name>)> = HashMap::new();
-    let mut kinds: HashMap<Name, (usize, Option<&str>)> = HashMap::new();
     for stmt in reading.stmts.iter().filter(|stmt| stmt.nested().is_empty()) {
-        if let Statement::Load(load) = &**stmt {
-            kinds.insert(load.input, (load.index.len(), load.dtype.map(DType::text)));
-        }
         let mut held: (BTreeSet<Name>, BTreeSet<Name>) =
             (stmt.external_reads().into_iter().collect(), BTreeSet::new());
         if let Statement::Accum(accum) = &**stmt {
@@ -478,17 +474,15 @@ fn heads(body: &Body) -> Result<(Vec<Vec<Name>>, Reads)> {
             of.insert(name, Read { repeated, into });
         }
     }
-    // A call is of the value's type, over loops of the same extents, and reads buffers of the same kinds, each bound to
-    // one of its own.
+    // A call is of the value's type, over loops of the same extents, and reads as many buffers, each bound to one of its
+    // own.
     let key = |name: &Name| {
         let (buffers, loops) = &read[name];
         let mut loops: Vec<Option<i64>> = (loops.iter())
             .map(|axis| reading.extents.get(axis).copied())
             .collect();
-        let mut buffers: Vec<_> = buffers.iter().map(|buffer| kinds.get(buffer)).collect();
         loops.sort();
-        buffers.sort();
-        (types.get(name).copied(), loops, buffers)
+        (types.get(name).copied(), loops, buffers.len())
     };
     let mut keyed: Vec<Vec<Name>> = Vec::new();
     let mut at: HashMap<_, usize> = HashMap::new();
