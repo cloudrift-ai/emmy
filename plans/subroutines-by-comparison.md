@@ -309,10 +309,11 @@ What stayed, each with what keeps it:
 | A digit of a symbolic axis read as it is | not tried: a box over it would be sized by a hint |
 
 At the head of #1665, merged with main `5f9f1f5b3` and lowered the same day as it on one host, the 537 programs took
-1,500.3 s against main's 1,532.2 s (-2.1%; at `4cbe91728` 1,601.0 s against 1,638.2 s). 254 of their 627 kernels change form against main (117 before the cuts of
-`d8ca01363`), none changes identity, and none fails. The crate's code outside tests, against the merge base: +267 -565 (net -298);
-`expr/polyhedron.rs` +2 -69, `normalize/arguments.rs` +13 -84, `mapping.rs` +101 -94, `outline.rs` +64 -165,
-`repeated.rs` +87 -146, `in_place.rs` +0 -7. GATES
+1,492.8 s against main's 1,520.9 s (-1.8%). 244 of their 627 kernels change form against main, none changes identity,
+and none fails. The crate's code outside tests, against the merge base: +320 -548 (net -228); `expr/polyhedron.rs` +2
+-69, `normalize/arguments.rs` +13 -84, `in_place.rs` +5 -0, `mapping.rs` +101 -94, `outline.rs` +82 -164,
+`repeated.rs` +117 -137. At the head, the full suite passes (7,893 passed, 911 expected failures) and so do the
+form gates off the default lane (1,013 nodes).
 
 Before it settled on the check it ships, iteration 1 replayed the forms set against the crate with five ways to match.
 Each line is a way, and the decided forms besides the seven pairs' that it changed:
