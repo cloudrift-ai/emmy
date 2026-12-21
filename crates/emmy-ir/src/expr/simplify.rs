@@ -585,7 +585,8 @@ fn sum_range(terms: &[(i64, Expression)], ctx: &SimplifyCtx) -> Option<Interval>
 
 /// `sum`, not below zero, with a low digit in it the whole value: `m·(x % c) + r` as `m·x + r`, `x` not below zero, where
 /// `m·c` is `times` the divisor `d`, so the quotient by `d` grows by `times·(x / c)` and the remainder stays. `holds`
-/// says of `x`, `c` and `times` whether that digit is one to take.
+/// says of `x`, `c` and `times` whether that digit is one to take. A sum that holds the high digit `x / c` beside it is
+/// the value spelled by its digits, the form a sum of the two takes, and keeps them.
 fn low_digit_whole(
     sum: &Expression,
     d: i64,
@@ -596,6 +597,9 @@ fn low_digit_whole(
     signed_terms(sum, 1, &mut parts);
     let (at, whole) = parts.iter().enumerate().find_map(|(at, (m, part))| {
         let (x, c) = int_remainder(part)?;
+        if parts.iter().any(|(_, other)| int_quotient(other) == Some((x, c))) {
+            return None;
+        }
         let span = m.checked_mul(c).filter(|span| *m > 0 && span % d == 0)?;
         (holds(x, c, span / d) && non_negative(x, ctx)).then(|| (at, x.clone()))
     })?;
@@ -1443,6 +1447,16 @@ mod tests {
         );
         // The low digit's multiple of 9 is no multiple of 4.
         assert_ne!(simplified("(i % 9 + 1) % 4"), simplified("(i + 1) % 4"));
+        // The high digit beside the low one: the value's own digits, read by the remainder.
+        assert_eq!(
+            simplified("(512 * (i / 256) + i % 256) % 128"),
+            simplified("i % 128")
+        );
+        // And one whose high digit is no multiple of the divisor keeps its digits, and stops.
+        assert_eq!(
+            simplified("(3 * (i / 256) + i % 256 + 256) % 128"),
+            simplified("(3 * (i / 256) + i % 256 + 256) % 128")
+        );
         // A multiple of the divisor drops, its digit with it.
         assert_eq!(
             simplified("(6144 * ((i / 1536) % 3) + i % 256) % 256"),
