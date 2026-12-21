@@ -197,12 +197,43 @@ fn cell_extents(body: &Body, axes: &mut Vec<(Name, Option<i64>)>, out: &mut Exte
     }
 }
 
+/// `held` with the range of each coordinate that `constraint` or `held` reads, as `ctx` gives it.
+fn ranged(
+    held: &IntegerPolyhedron,
+    constraint: &Constraint,
+    ctx: &SimplifyCtx,
+) -> IntegerPolyhedron {
+    let mut out = held.clone();
+    let read =
+        (held.constraints().iter().chain([constraint])).flat_map(|c| c.sum.terms.keys().copied());
+    for name in read.collect::<HashSet<Name>>() {
+        let Some(range) = ctx.ranges.get(&name) else {
+            continue;
+        };
+        let (Ok(lo), Ok(hi)) = (i64::try_from(range.lo), i64::try_from(range.hi)) else {
+            continue;
+        };
+        for (coefficient, constant) in [(1, -lo), (-1, hi)] {
+            let sum = Affine {
+                terms: [(name, coefficient)].into_iter().collect(),
+                constant,
+            };
+            out.constrain(Constraint {
+                sum,
+                equality: false,
+            });
+        }
+    }
+    out
+}
+
 pub(super) fn truth(holds: bool) -> Expression {
     Expression::literal(Num::Bool(holds), LitType::Bool)
 }
 
 /// `expression` where every test the facts decide is what they say, simplified until none stands: a comparison of
-/// coordinates the polyhedron implies or refutes, and a test that is one of the other facts.
+/// coordinates the polyhedron implies or refutes, with the range of each coordinate it reads beside it, and a test
+/// that is one of the other facts.
 fn assume(
     expression: &Expression,
     facts: &Facts,
@@ -214,10 +245,11 @@ fn assume(
             return truth(true);
         }
         if let Some(constraint) = Constraint::of(expression, &coordinates(ctx)) {
-            if facts.held.implies(&constraint) {
+            let held = ranged(&facts.held, &constraint, ctx);
+            if held.implies(&constraint) {
                 return truth(true);
             }
-            if facts.held.refutes(&constraint) {
+            if held.refutes(&constraint) {
                 return truth(false);
             }
         }
@@ -1147,6 +1179,28 @@ for s in 0..5:
 ",
         );
         assert!(seen.contains("t = b"), "{seen}");
+    }
+
+    /// A test the branch implies by a coordinate's range holds inside it, however the test is spelled: under
+    /// `0 == j + k`, with `j` and `k` from 0, `0 == j` holds and `1 == j` fails (I6 B18).
+    #[test]
+    fn a_test_the_branch_implies_with_the_ranges_holds_inside_it() {
+        for (test, then, otherwise) in [("0 == j", 0, 3), ("1 == j", 3, 0)] {
+            let seen = seen(&format!(
+                "
+for j in 0..2:
+  for k in 0..2 - j of 2:
+    x = load X[0 == j + k ? ({test} ? {then} : {otherwise}) : 1]
+    w = load W[j + k]
+    v = select:
+      x when 0 == j + k
+      w when true
+    t <- add(t, v) over k
+  O[j] = t
+"
+            ));
+            assert!(seen.contains("x = load X[0]"), "{test}: {seen}");
+        }
     }
 
     #[test]
