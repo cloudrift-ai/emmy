@@ -130,6 +130,12 @@ one it names is not refused; and the map that cuts a loop to meet a sibling's lo
 
 Left in the lowering (#1630's session):
 
+- **Two loops over one range that one thread walks in turn.** Since #1663 a scan beside a plain store is two loops, and
+  with one thread a row it reads its input twice: 628.5 us on a card, 232.4 us as one loop. Where a schedule leaves two
+  such loops one after the other, and the second reads nothing the first stores at another round, the optimizing steps
+  of Kernel IR can walk them as one and load the input once. It removes work and adds none, so it needs no knob, and it
+  serves main's two-loop form of case 7 as well. The mixed kernel is its test, and its card lines are the measure. A PR
+  of its own, after the lift's reading of digits as one axis.
 - **What the two spellings of one identity still do not share.** The lift reads a plain store of a fold's loop as a loop
   beside the fold (#1663), so where the store stands decides nothing. Three things the normal form settles still do.
   Which folds share a loop: a store that shares one with the second of two folds keeps the first in a loop apart, where
