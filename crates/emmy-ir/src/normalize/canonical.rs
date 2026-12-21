@@ -1553,6 +1553,23 @@ for r in 0..4:
         );
     }
 
+    /// The loop a sum is seeded by starts it, whichever loops around it the sum names among its axes.
+    #[test]
+    fn a_sum_that_names_a_loop_around_the_one_that_seeds_it_is_that_loops() {
+        let of = |axes: &str| {
+            let given = format!(
+                "for i in 0..4:
+  for k in 0..3:
+    for j in 0..2:
+      x = load X[i, j]
+      t <- add(t, x) over {axes}
+    O[i, k] = t"
+            );
+            text(&normalize_body(&body(&given)).unwrap())
+        };
+        assert_eq!(of("k, j"), of("j"));
+    }
+
     /// The loop that seeds an accumulator produces it, whether or not the accumulator names its axes. A reader written
     /// ahead of the loop follows it.
     #[test]

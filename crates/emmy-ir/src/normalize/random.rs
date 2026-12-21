@@ -2430,17 +2430,6 @@ const FOLDED_BY_A_LOOP_AND_BESIDE_IT: &[&str] = &[
       m <- add(m, z) over k, j
 {part}
   O[i] = m",
-    "for i in 0..4:
-  for k in 0..4:
-    f32 y = load Y[i, k]
-{part}
-    m <- add(m, y) over k
-{part}
-    for j in 0..2 seed=false:
-      f32 z = load Z[i, j]
-      m <- add(m, z) over k, j
-{part}
-  O[i] = m",
     // The same in a subroutine, called at two places.
     "sub part(i in 0..4) -> m:
   f32 x = load X[i]

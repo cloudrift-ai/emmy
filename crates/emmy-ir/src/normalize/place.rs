@@ -1458,8 +1458,8 @@ for t in 0..8:
     }
 
     /// A block that updates a sum seeded ahead of it stays with the seed, though it reads nothing of the loop's axis:
-    /// a branch, a branch in a branch, a loop that does not seed, a loop around a branch. So does one seeded outside the loop, whose every
-    /// pass adds, and what reads the sum ahead of it.
+    /// a branch, a branch in a branch, a loop that does not seed, one around a branch. So does one seeded outside the
+    /// loop, whose every pass adds, and what reads the sum ahead of it.
     #[test]
     fn a_block_that_updates_a_sum_seeded_ahead_of_it_stays() {
         for block in [
@@ -1520,6 +1520,29 @@ for t in 0..8:
             ",
         );
         assert_eq!(statement_types(&inner(&out.stmts()[0])), ["Cond", "Loop"]);
+    }
+
+    /// A loop that seeds starts every sum its body holds, also one a branch in it updates and one that names a loop
+    /// further out among its axes: it leaves the loop it reads nothing of.
+    #[test]
+    fn a_loop_that_seeds_a_sum_moves_with_it() {
+        for (block, axes) in [
+            (
+                "if j < 2:\n              x = load X[a, j]\n              acc <- add(acc, x)",
+                "j",
+            ),
+            ("x = load X[a, j]\n            acc <- add(acc, x)", "b, j"),
+        ] {
+            let out = placed(&format!(
+                "
+      for a in 0..5:
+        for b in 0..6:
+          for j in 0..3:
+            {block} over {axes}
+          out[a, b] = acc"
+            ));
+            assert_eq!(loop_axes(&inner(&out.stmts()[0])), ["j", "b"]);
+        }
     }
 
     #[test]
