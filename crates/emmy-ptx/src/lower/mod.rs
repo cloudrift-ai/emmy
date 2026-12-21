@@ -123,6 +123,16 @@ impl VTy {
         )
     }
 
+    /// Whether the integer is held extended in a register wider than it is.
+    fn is_narrow(self) -> bool {
+        matches!(self, VTy::I16 | VTy::U16)
+    }
+
+    /// The type of the register an instruction over this integer computes: a narrow one's result may pass its bits.
+    fn register(self) -> VTy {
+        if self.is_narrow() { VTy::I32 } else { self }
+    }
+
     /// Whether the integer is held in 64 bits.
     fn is_wide(self) -> bool {
         matches!(self, VTy::I64 | VTy::U64)

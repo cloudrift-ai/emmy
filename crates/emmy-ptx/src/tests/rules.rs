@@ -446,6 +446,23 @@ fn a_value_that_wraps_has_the_range_of_its_type() {
     assert_eq!(larger[1], "max.u32 %r5, %r4, 5");
 }
 
+/// The negation, the complement and the shift left of a 16-bit integer may pass 16 bits in the register that holds it, so
+/// each keeps its low bits before anything reads it.
+#[test]
+fn a_16_bit_value_keeps_its_low_bits_whatever_defines_it() {
+    for value in ["-x", "bitwise_not(x)", "x << 3"] {
+        let body = format!(
+            "\n        u16 x = load b[i]\n        u16 v = {value}\n        u16 q = v // 2\n        u16 o[i] = q\n        "
+        );
+        let params = [("b", Input, Some(U16)), ("o", Output, Some(U16))];
+        let got = under_grid(&body, &params, EXACT);
+        assert!(
+            got.contains(&"and.b32 %r6, %r5, 65535".to_string()),
+            "{value}: {got:?}"
+        );
+    }
+}
+
 /// A product or a sum that may pass its type is a multiple of no more than a power of two: `x * 3` of a large `x` wraps
 /// to a number 3 does not divide, and to one 4 divides where 4 is the factor. One whose range its type holds keeps its
 /// factor.

@@ -438,14 +438,14 @@ impl Lowerer {
                 if let Some(value) = a.op.int() {
                     return Ok(Val::int(value.wrapping_neg()));
                 }
-                let ty = expression.range(ctx).map_or(a.ty, narrowest);
+                let ty = expression.range(ctx).map_or(a.ty.register(), narrowest);
                 let (operand, multiple) = (self.as_int(&a, ty), self.multiple(&a.op));
                 let at = if ty.is_wide() { Ty::S64 } else { Ty::S32 };
                 Ok(self.int_value(Opcode::Neg, at, ty, vec![operand], multiple))
             }
             (O::Abs | O::Absolute, [x]) => {
                 let a = self.int(x, ctx)?;
-                match (a.op.int(), a.ty) {
+                match (a.op.int(), a.ty.register()) {
                     (Some(value), _) => Ok(Val::int(value.wrapping_abs())),
                     (None, VTy::U32) => Ok(a),
                     (None, ty) => {
@@ -460,7 +460,8 @@ impl Lowerer {
                     return Ok(Val::int(!value));
                 }
                 let operand = self.register(&a).into();
-                Ok(self.int_value(Opcode::Not, bits(a.ty), a.ty, vec![operand], 1))
+                let ty = a.ty.register();
+                Ok(self.int_value(Opcode::Not, bits(ty), ty, vec![operand], 1))
             }
             (O::BitwiseCount, [x]) => {
                 let a = self.int(x, ctx)?;
@@ -584,7 +585,7 @@ impl Lowerer {
         }
         let count = self.as_int(&b, VTy::I32);
         if op == Operation::LeftShift {
-            let ty = expression.range(ctx).map_or(a.ty, narrowest);
+            let ty = expression.range(ctx).map_or(a.ty.register(), narrowest);
             let multiple = match b.op.int() {
                 Some(shift @ 0..=62) => self.multiple(&a.op).saturating_mul(1 << shift),
                 _ => 1,
