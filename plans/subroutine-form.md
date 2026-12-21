@@ -1278,6 +1278,9 @@ Golden program 7's recurrence kernel on the RTX 5090, every arm matching eager:
 | the compiler's own pick, only the cuts pinned | 938.2 |
 | the compiler's own pick, the cuts and `WORK=t16x8` pinned | 281.3 |
 
+Measured again with #1652 and #1654 in: 155.2, 107.4, 930.0 and 279.7 for the 156.3, 108.0, 938.2 and 281.3 rows. Main
+on that day: 549.6 with stage 1's arm, 481.7 with the tiles of the 108.0 row, 1,424.1 for its own pick with the cuts pinned.
+
 The own picks keep every buffer in global memory: no evidence covers the storage choice yet.
 
 Which buffers stay in global memory matters: 212 µs with the two products' outputs (`s_5f73f3712bf7`,
@@ -1325,7 +1328,9 @@ keep lost its barrier with that load, and a step that loads the state at another
 - The third was on main and is fixed there by #1652: `optimize_body` moved a branch that updates a sum out of the loop
   that seeds the sum. A state in one slot reached it. The last list below says what #1652 left.
 - **Open on main:** under a sweep width, the threads share out the columns of a state whose step reads another column,
-  and read it before it is computed. No repository kernel is known to have the shape.
+  and read it before it is computed. No repository kernel is known to have the shape. Of 4,200 random recurrences run
+  on both trees, 166 are wrong under a sweep on both. 144 more that main gets wrong the solve PR gets right, 99 of them
+  on one thread, and it gets none wrong that main has right. No race is on a state in one slot.
 
 **Left, and where each goes.**
 - **A fold that lists several digit loops** (the 181 kernels of the other line's coordinate split). Stage 1 reads a
