@@ -236,14 +236,18 @@ fn operations_of_renamed(first: &Body) -> Result<Body> {
     // whole round leaves it alone. The order permutes and names, and ranks the operands inside a value by the places
     // it gave. It reads what each statement computes and no step ahead of it reads the order, so it is taken once, of
     // the body the rounds leave.
-    let settled = until_final(first.clone(), "the normal form of the operations", |stmts| {
-        let prepared = prepare_body(stmts)?;
-        let split = one_region_per_sum(&signs_outwards(&fold_trivial_selects(&prepared)));
-        if split != prepared {
-            return Ok(Some(split));
-        }
-        Ok((prepared != *stmts).then_some(prepared))
-    })?;
+    let settled = until_final(
+        first.clone(),
+        "the normal form of the operations",
+        |stmts| {
+            let prepared = prepare_body(stmts)?;
+            let split = one_region_per_sum(&signs_outwards(&fold_trivial_selects(&prepared)));
+            if split != prepared {
+                return Ok(Some(split));
+            }
+            Ok((prepared != *stmts).then_some(prepared))
+        },
+    )?;
     // The common parts of the sums are values, prepared and ordered like any other. The step is the inverse of the
     // writing through, so inside the rounds the two would undo each other; and it reads a body whose equal values
     // are one, in its one order.
