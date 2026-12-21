@@ -281,8 +281,9 @@ pub(super) fn simplify_binary(
                 return Ok(rebuilt(this, op, left, right, orig_left, orig_right));
             }
             if let Some(n) = right.int_literal().filter(|n| *n > 1) {
-                // `(m * (x % a) + r) % n` is `(m * x + r) % n` when `n` divides `m * a`.
-                if let Some(whole) = low_digit_whole(&left, n, ctx, |_, _, _| true) {
+                // `(m * (x % a) + r) % n` is `(m * x + r) % n` when `n` divides `m * a` and not `m`: a multiple of `n`
+                // is dropped whole.
+                if let Some(whole) = low_digit_whole(&left, n, ctx, |_, a, times| times % a != 0) {
                     return Expression::binary(Operation::Remainder, whole, right.clone())
                         .simplify(ctx);
                 }
@@ -1442,6 +1443,11 @@ mod tests {
         );
         // The low digit's multiple of 9 is no multiple of 4.
         assert_ne!(simplified("(i % 9 + 1) % 4"), simplified("(i + 1) % 4"));
+        // A multiple of the divisor drops, its digit with it.
+        assert_eq!(
+            simplified("(6144 * ((i / 1536) % 3) + i % 256) % 256"),
+            simplified("i % 256")
+        );
     }
 
     #[test]
