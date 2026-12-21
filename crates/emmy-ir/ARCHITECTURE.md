@@ -282,8 +282,8 @@ as its reader takes it (`reductions_outlined`). `normalize/outline.rs` makes a v
 well: `value_subroutine`, the value over the bare coordinates it reads, and `outline_values`, the canonical subroutines
 of values read at other places. `normalize/arguments.rs` says what the arguments of one value are made of: the digits of
 the coordinates they read, the parameters those are, and the offset, which is the call's (`made_of`). The rule asks the
-values of one type, over loops of the same extents, that read buffers of the same kinds (the length of an index and the
-type a load says), which is a call of which; a value no other one shares that with gets no site. Two values are one
+values of one type, over loops of the same extents, which is a call of which; a value no other one shares that with gets
+no site. Two values are one
 subroutine where the computation and its arguments over the parameters are equal (`Way`), or where one is a call of the
 other (`Site::call`, `by_value`): `normalize/mapping.rs` reads where one is the other off their accesses, a buffer both
 read with itself and the others with one another in the order the two first read them, each affine index entry of the

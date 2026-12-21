@@ -1014,7 +1014,7 @@ of a step there. Its parameters are what it reads of the coordinates bound outsi
 - **A value at a place of another is a call of it.** A value at row `7` beside the value at any row is a call of it, and
   so is a value over a row that is another value at a row of two coordinates that move together, and a copy the
   simplifier folded (a window at token `0`, its test an equality and its branches swapped). Values of one type, over
-  loops of the same extents, that read buffers of the same kinds are asked. Where one is the other is read off their
+  loops of the same extents, are asked. Where one is the other is read off their
   accesses alone (`normalize/mapping.rs`): each access of the value called goes with an access of the buffer of the
   other its buffer goes with (itself, where both read it; else the one first read in the same order), and an affine
   entry set equal to the other's is an equation over the integers, solved for the parameters of the value called, or

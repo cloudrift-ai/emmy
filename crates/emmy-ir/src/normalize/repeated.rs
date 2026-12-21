@@ -441,19 +441,17 @@ fn heads(body: &Body) -> Result<(Vec<Vec<Name>>, Reads)> {
     walk(body, &mut Vec::new(), &mut consider);
     let stacks: HashMap<Name, Vec<Name>> = values.iter().cloned().collect();
 
-    // How each value is read, and what it reads: the buffers, and the loops that fold what it reads.
+    // How each value is read, and the loops that fold what it reads.
     let mut of: HashMap<Name, Read> = HashMap::new();
     let mut folding: HashSet<Name> = HashSet::new();
-    let mut read: HashMap<Name, (BTreeSet<Name>, BTreeSet<Name>)> = HashMap::new();
+    let mut read: HashMap<Name, BTreeSet<Name>> = HashMap::new();
     for stmt in reading.stmts.iter().filter(|stmt| stmt.nested().is_empty()) {
-        let mut held: (BTreeSet<Name>, BTreeSet<Name>) =
-            (stmt.external_reads().into_iter().collect(), BTreeSet::new());
+        let mut held: BTreeSet<Name> = BTreeSet::new();
         if let Statement::Accum(accum) = &**stmt {
-            held.1.extend(accum.axes.iter().copied());
+            held.extend(accum.axes.iter().copied());
         }
-        for (buffers, loops) in stmt.deps().iter().filter_map(|name| read.get(name)) {
-            held.0.extend(buffers.iter().copied());
-            held.1.extend(loops.iter().copied());
+        for loops in stmt.deps().iter().filter_map(|name| read.get(name)) {
+            held.extend(loops.iter().copied());
         }
         let folds = matches!(**stmt, Statement::Accum(_))
             || stmt.deps().iter().any(|name| folding.contains(name));
@@ -474,15 +472,13 @@ fn heads(body: &Body) -> Result<(Vec<Vec<Name>>, Reads)> {
             of.insert(name, Read { repeated, into });
         }
     }
-    // A call is of the value's type, over loops of the same extents, and reads as many buffers, each bound to one of its
-    // own.
+    // A call is of the value's type, over loops of the same extents.
     let key = |name: &Name| {
-        let (buffers, loops) = &read[name];
-        let mut loops: Vec<Option<i64>> = (loops.iter())
+        let mut loops: Vec<Option<i64>> = (read[name].iter())
             .map(|axis| reading.extents.get(axis).copied())
             .collect();
         loops.sort();
-        (types.get(name).copied(), loops, buffers.len())
+        (types.get(name).copied(), loops)
     };
     let mut keyed: Vec<Vec<Name>> = Vec::new();
     let mut at: HashMap<_, usize> = HashMap::new();

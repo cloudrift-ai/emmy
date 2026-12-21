@@ -143,17 +143,17 @@ Read on main; a session verifies before relying on it.
   arguments agree. That is the solver of the user's sketch.
 - A plain number holds the constants of an index, and a coordinate expression is a parameter. The mode the roll reads
   takes the integer a coordinate expression adds apart; a bare constant and a coordinate still key differently there.
-- **What the rule asks since iteration 2.** Values of one type, over loops of the same extents, that read buffers of the
-  same kinds (`normalize/repeated.rs`; since 2b, before 2b the same buffers), are asked which is a call of which; no
-  number takes part, and a value no other value shares that with gets no site. Each pair is asked once, and a value
-  that is no call of another answers for every value read as it is (`Way`). The mapping (`normalize/mapping.rs`) pairs
-  a buffer both values read with itself and the others in the order the two first read them (while the rule groups;
-  the outline pairs each buffer with itself), and the accesses of a buffer one by one, depth first; the loops of the
-  two values go with one another in order. Each parameter of the general value, or its one digit, is an unknown with its range; an affine
-  entry is an equation (since 2b a choice gives none, and a parameter left free is no call). The search visits a state of the
-  equalities once at each access. The proof is the normal form of the two storing kernels over the other's parameters.
-  **Where that stops:** the pairings are searched, so a value whose accesses agree many ways costs one proof each, and
-  values that read one computation in loops of another order or number are no call of each other.
+- **What the rule asks since iteration 2.** Values of one type, over loops of the same extents (`normalize/repeated.rs`;
+  before 2b, that read the same buffers), are asked which is a call of which; no number takes part, and a value no other
+  value shares that with gets no site. Each pair is asked once, and a value that is no call of another answers for every
+  value read as it is (`Way`). The mapping (`normalize/mapping.rs`) pairs a buffer both values read with itself and the
+  others in the order the two first read them (while the rule groups; the outline pairs each buffer with itself), and
+  the accesses of a buffer one by one, depth first; the loops of the two values go with one another in order. Each
+  parameter of the general value, or its one digit, is an unknown with its range; an affine entry is an equation (since
+  2b a choice gives none, and a parameter left free is no call). The search visits a state of the equalities once at
+  each access. The proof is the normal form of the two storing kernels over the other's parameters. **Where that
+  stops:** the pairings are searched, so a value whose accesses agree many ways costs one proof each, and values that
+  read one computation in loops of another order or number are no call of each other.
 
 ## What the code does today
 
@@ -257,12 +257,12 @@ it as `operands_that_read_one_value`. The crate's code outside tests, against ma
 equalities 256 of the added lines; under `emmy/` documentation only.
 
 **The audit, row 2b** (#1665). Each cut was lowered on its own on the 64-core host, 16 programs at a time, and replayed
-against the crate's tests, the comparison set and the forms set (the cuts of the rule against main `1cd3d69e7`, 1,619.8 s,
-the compile totals of the 537 programs summed; the branch with them 1,553.5 s). What went:
+against the crate's tests, the comparison set and the forms set (the cuts of the rule against main `1cd3d69e7`, 1,619.8
+s, the compile totals of the 537 programs summed; the branch with them 1,553.5 s). What went:
 
-- The site for every value: values are keyed by their type, the extents of the loops that fold what they read and the
-  kinds of the buffers they read (index length and the type a load says); a value no other value shares a key with
-  gets no site.
+- The site for every value: values are keyed by their type and the extents of the loops that fold what they read; a
+  value no other value shares a key with gets no site. The buffers take no part in the key: keyed by their kinds,
+  1,559.3 s, and by their number, 1,559.5 s, against 1,544.7 s without them (+0.3% and +1.0%).
 - The shape of a group over other buffers (`Shape`, `shape`, the grouping by shape): the solver pairs the buffers too, a
   buffer both values read with itself and the others in the order the two first read them, and the proof renames them.
   While the rule groups, a way of reading leaves the buffers unnamed; the outline pairs each buffer with itself.
@@ -277,7 +277,6 @@ the compile totals of the 537 programs summed; the branch with them 1,553.5 s). 
 - Two pieces of the solver (four forms cases and two comparison verdicts marked): the choice in an index giving the
   equations of its two values, and the pinning of a parameter left free by the range of one it moves
   (`8 * b + i == 19`). Lowering without them took 1,536.2 s against 1,554.1 s with them.
-- The kinds of the buffers in the key, which keeps their number only: 1,559.3 s against 1,554.1 s (+0.3%).
 
 What stayed, each with what keeps it:
 
