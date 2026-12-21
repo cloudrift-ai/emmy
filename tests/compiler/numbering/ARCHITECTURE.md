@@ -20,9 +20,10 @@ the number.
 
 The replay reads values of one number as calls of one value (`calls`): an argument every value passes one constant at
 stays that constant, arguments every value passes one thing at are one parameter, and every other argument is a
-parameter of its own. One number does not prove a call: the subroutine rule proves each call by one canonical
-subroutine, and builds the subroutine's parameters as it did before; this mapping is the replay's alone until the rule
-reads it.
+parameter of its own. This mapping is the replay's alone. The subroutine rule asks the values of one number, and the
+values that read the same buffers and compute their value by one operation, which is where a copy the simplifier folded
+stands; it finds where one value is another from their accesses and proves it by the normal form of their storing
+kernels.
 
 ## What earns a case
 

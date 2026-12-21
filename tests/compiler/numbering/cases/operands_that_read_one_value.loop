@@ -1,0 +1,37 @@
+# The difference of two sums over the exponentials of one row, at a column `m` and at a block `h` and a column `c` of
+# it: one value. At `m` both sums stand in one loop and read one exponential; at `(h, c)` the second sum reads the
+# column too, stands one loop deeper, and reads an exponential of its own. The two kernels are spelled apart, as the
+# stored programs hold them: the Gated DeltaNet layers of the RTX 5090 hardware golden (programs 418 and 419) give the
+# same pair with the projections of a normalized token, where the normal form keeps both copies.
+# body
+for m in 0..8:
+  for k in 0..8:
+    x = load X[k]
+    n = exp(x)
+    a = load A[m / 4, k]
+    b = load B[m, k]
+    p = n * a
+    q = n * b
+    s <- add(s, p) over k
+    t <- add(t, q) over k
+  d = s - t
+  out[m] = d
+for h in 0..2:
+  for k in 0..8:
+    y = load X[k]
+    u = exp(y)
+    f = load A[h, k]
+    r = u * f
+    v <- add(v, r) over k
+  for c in 0..4:
+    for k in 0..8:
+      z = load X[k]
+      w = exp(z)
+      g = load B[4 * h + c, k]
+      o = w * g
+      l <- add(l, o) over k
+    e = v - l
+    two[h, c] = e
+# same xfail: two sums that read one value tie its arguments, and two that read two equal values do not
+d(m / 4, m)
+e(h, 4 * h + c)

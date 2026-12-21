@@ -13,6 +13,7 @@
 //! What a value reads beside its other readers is copied, not moved: a load or a constant is read again where the
 //! subroutine needs it, and a value two places read is a subroutine of its own before either of them is outlined.
 
+use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -21,19 +22,20 @@ use std::sync::Arc;
 
 use super::arguments::{Parameter, boxed, levelled, made_of, parameter};
 use super::canonical::{AffineTerms, affine_sum, value_canonical};
+use super::mapping::{Accesses, Unknown, mappings};
+use super::subroutines::{RETURN, nest};
 use super::ties::unranked;
 use super::{
-    affine_terms, canonical_subroutine, extend_simplify_ctx, folded, inner_ctx, with_bodies,
-    without_accum,
+    affine_terms, canonical_subroutine, extend_simplify_ctx, folded, inner_ctx, operations,
+    with_bodies, without_accum,
 };
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, Subroutine};
 use crate::elementwise::Operation;
-use crate::expr::{Expr, ExprClass, Expression, SimplifyCtx, affine_form};
+use crate::expr::{Expr, ExprClass, Expression, Interval, SimplifyCtx, affine_form};
 use crate::field::{Axes, Exprs, Rewriter};
 use crate::numbering::{
-    Key, Number, Value, arguments_in, expression_key, places, reach, role, spelled_key, touches,
-    value_in,
+    Key, Value, expression_key, places, reach, role, spelled_key, touches, value_in,
 };
 use crate::statement::{Call, Roles, Statement};
 use crate::{Name, Result};
@@ -96,9 +98,6 @@ pub(super) struct Site {
     parameters: Vec<Parameter>,
     /// The ranges of the coordinates around the value.
     ctx: SimplifyCtx,
-    /// The cone's number with arguments apart and what stands at each of its arguments, over the arguments `_q<n>`
-    /// ([`arguments_in`]): two values of one number are one computation, their arguments place by place.
-    places: Option<(Number, Vec<Expression>)>,
 }
 
 /// How a value is read, which every value of one subroutine has in common: what is computed from its arguments, the
@@ -164,50 +163,107 @@ impl Site {
             .collect()
     }
 
-    /// `other` as a call of this value at a place of its own. The two are one number with arguments apart, so their
-    /// arguments stand place by place, and each parameter is what `other` passes where this value reads the parameter
-    /// as it is. That the two compute one thing there is proved: they are one canonical subroutine. `None` where
-    /// `other` is no such call.
-    fn call(&self, other: &Site) -> Result<Option<Site>> {
-        let (Some((mine, here)), Some((theirs, there))) = (&self.places, &other.places) else {
-            return Ok(None);
+    /// The value as one whose calls are sought: what the mapping is sought over and what it touches. `None` where a
+    /// parameter stands for a whole axis of symbolic extent, which is given no place. Each parameter is sought whole, or
+    /// its one digit is, so a block read as `8 * b` with a row `i` below 8 is a row of a block wherever it is read.
+    fn sought(&self) -> Option<Sought> {
+        let mut unknowns: Vec<Unknown> = Vec::new();
+        let mut values: HashMap<Name, Expression> = HashMap::new();
+        for (place, held) in self.parameters.iter().enumerate() {
+            let (value, unknown) = held.sought(Name::new(&format!("_d{place}")))?;
+            unknowns.push(unknown);
+            values.insert(parameter(place), value);
+        }
+        let ranges = unknowns
+            .iter()
+            .fold(SimplifyCtx::empty(), |ctx, (name, least, most)| {
+                ctx.extend(name, Interval::new((*least).into(), (*most).into()), None)
+            });
+        let accesses = Accesses::of(&self.at(&values), &ranges);
+        Some(Sought {
+            operations: computed(&self.cone),
+            unknowns,
+            values,
+            accesses,
+        })
+    }
+
+    /// The value as a call: over the coordinates of its own subroutine. `None` where a parameter stands for a whole
+    /// axis of symbolic extent.
+    fn seen(&self) -> Option<Seen> {
+        if self.parameters.iter().any(|held| held.axis().is_some()) {
+            return None;
+        }
+        let (extents, stands, places) = parameters_of(&[self]);
+        let cone = self.at(&stands);
+        let ctx = over(&extents);
+        Some(Seen {
+            operations: computed(&cone),
+            accesses: Accesses::of(&cone, &ctx),
+            form: RefCell::new(None),
+            extents,
+            places,
+            cone,
+            ctx,
+        })
+    }
+
+    /// `other`, `seen` so, as a call of this value, `sought` so, at a place of its own: each parameter is what the
+    /// accesses of the two say it is where they are one ([`mappings`]), and that the two compute one thing there is
+    /// proved: the kernels that store the two over the other's parameters have one normal form. `None` where `other`
+    /// is no such call.
+    fn call(&self, sought: &Sought, other: &Site, seen: &Seen) -> Result<Option<Site>> {
+        // The value at a place of its own reads no buffer this one does not and computes by no operation more often,
+        // and neither is computed from the other.
+        let buffers = &self.cone.buffers().0;
+        let reads = |cone: &Body, name: Name| cone.definitions().contains_key(&name);
+        let more = |(op, count): (&String, &usize)| {
+            sought.operations.get(op).is_none_or(|held| held < count)
         };
-        // A parameter that stands for a whole axis of symbolic extent is given no place.
-        if (self.parameters.iter().chain(&other.parameters)).any(|held| held.axis().is_some()) {
+        if other
+            .cone
+            .buffers()
+            .0
+            .iter()
+            .any(|held| !buffers.contains(held))
+            || seen.operations.iter().any(more)
+            || reads(&self.cone, other.name)
+            || reads(&other.cone, self.name)
+        {
             return Ok(None);
         }
-        if mine != theirs || here.len() != there.len() {
-            return Ok(None);
-        }
-        // The other over the coordinates of its subroutine.
-        let (extents, stands, places) = parameters_of(&[other]);
-        let stated = |site: &Site, at: &HashMap<Name, Expression>| -> HashMap<Name, Expression> {
-            let stated = site.arguments.iter().enumerate();
-            stated
-                .map(|(place, held)| (argument(place), held.substitute(at)))
-                .collect()
-        };
-        let (mine, theirs) = (stated(self, &HashMap::new()), stated(other, &stands));
-        let mut at: HashMap<Name, Expression> = HashMap::new();
-        for (held, value) in here.iter().zip(there) {
-            if let Some(name) = held.substitute(&mine).as_var() {
-                at.entry(*name).or_insert_with(|| value.substitute(&theirs));
-            }
-        }
-        if at.len() < self.parameters.len() {
-            return Ok(None);
-        }
+        // The kernel that stores the value over the other's parameters, in the normal form of its operations.
         let form = |cone: &Body, result: Name| {
-            canonical_subroutine(&subroutine(cone, result, &extents, kept_name)?)
+            operations(&nest(
+                &*subroutine(cone, result, &seen.extents, kept_name)?,
+                RETURN,
+            ))
         };
-        if !Arc::ptr_eq(
-            &form(&self.at(&at), self.result)?,
-            &form(&other.at(&stands), other.result)?,
-        ) {
+        let mut proved = None;
+        mappings(
+            &sought.accesses,
+            &sought.unknowns,
+            &seen.accesses,
+            &seen.ctx,
+            &mut |at| {
+                let at: HashMap<Name, Expression> = (sought.values.iter())
+                    .map(|(name, value)| (*name, value.substitute(at)))
+                    .collect();
+                if seen.form.borrow().is_none() {
+                    *seen.form.borrow_mut() = Some(form(&seen.cone, other.result)?);
+                }
+                let wanted = seen.form.borrow();
+                let one = form(&self.at(&at), self.result)? == *wanted.as_ref().unwrap();
+                proved = one.then_some(at);
+                Ok(one)
+            },
+        )?;
+        let Some(at) = proved else {
             return Ok(None);
-        }
-        let kept = (0..extents.len()).map(kept_name);
-        let passed: HashMap<Name, Expression> = kept.zip(places.into_iter().flatten()).collect();
+        };
+        let kept = (0..seen.extents.len()).map(kept_name);
+        let passed: HashMap<Name, Expression> =
+            kept.zip(seen.places.iter().flatten().cloned()).collect();
         let parameters = (0..self.parameters.len())
             .map(|place| Parameter::of(&at[&parameter(place)].substitute(&passed), &other.ctx));
         let Some(parameters) = parameters.collect::<Option<Vec<_>>>() else {
@@ -220,6 +276,63 @@ impl Site {
             ..self.clone()
         }))
     }
+}
+
+/// The operation `stmt` computes its value by, with the constants it applies it to: a fold's, an operation's, or a
+/// conversion to its type.
+pub(super) fn operation(stmt: &Statement) -> String {
+    match stmt {
+        Statement::Accum(accum) => format!("{:?}", accum.op),
+        Statement::Assign(assign) => match assign.value.operation() {
+            Some((op, operands)) => {
+                let operand = |operand: &Expression| match operand.as_literal() {
+                    Some(_) => operand.text(),
+                    None => String::new(),
+                };
+                let mut operands: Vec<String> = operands.iter().map(operand).collect();
+                operands.sort();
+                format!("{op:?} {operands:?}")
+            }
+            None => format!("{:?}", assign.dtype),
+        },
+        other => format!("{:?}", other.ty()),
+    }
+}
+
+/// How many statements of `cone` compute their value by each operation ([`operation`]).
+fn computed(cone: &Body) -> HashMap<String, usize> {
+    let mut out: HashMap<String, usize> = HashMap::new();
+    for stmt in cone
+        .iter_stmts()
+        .iter()
+        .filter(|stmt| stmt.nested().is_empty())
+    {
+        if !matches!(**stmt, Statement::Load(_)) {
+            *out.entry(operation(stmt)).or_default() += 1;
+        }
+    }
+    out
+}
+
+/// A value as one whose calls are sought ([`Site::sought`]): each parameter's name in the mapping and its range, what
+/// each parameter is of those, and what the value touches over them.
+struct Sought {
+    operations: HashMap<String, usize>,
+    unknowns: Vec<Unknown>,
+    values: HashMap<Name, Expression>,
+    accesses: Accesses,
+}
+
+/// A value as a call ([`Site::seen`]): the extents of its own subroutine's parameters, what it passes for them, its
+/// cone over them and what that touches, their ranges, and the kernel that stores the cone once it is asked for.
+struct Seen {
+    operations: HashMap<String, usize>,
+    extents: Vec<Dim>,
+    places: Vec<Vec<Expression>>,
+    cone: Body,
+    accesses: Accesses,
+    ctx: SimplifyCtx,
+    form: RefCell<Option<Body>>,
 }
 
 /// The ranges of the parameters of a subroutine over `extents`, while it is built.
@@ -268,27 +381,52 @@ pub(super) fn by_value(sites: Vec<Site>) -> Result<Vec<Vec<Site>>> {
             Reverse(content),
         )
     });
+    // Whether one value is a call of another does not change as the groups are taken: each pair is asked once, and
+    // each value is read as the one whose calls are sought, or as a call, once.
+    let mut calls: HashMap<(Name, Name), Option<Site>> = HashMap::new();
+    let (mut sought, mut seen) = (HashMap::new(), HashMap::new());
     let mut groups: Vec<Vec<Site>> = Vec::new();
     while !left.is_empty() {
-        let taken = |general: usize| {
-            let (first, way) = &left[general];
+        let mut taken: Option<Vec<Site>> = None;
+        for (general, (first, way)) in left.iter().enumerate() {
+            // A call of the value that takes the most so far takes no more: what is a call of it is one of that value.
+            if (taken.iter().flatten()).any(|held| held.name == first.name) {
+                continue;
+            }
             let mut group = vec![first.clone()];
             for (_, (site, held)) in left.iter().enumerate().filter(|(at, _)| *at != general) {
                 if way.is_some() && held == way {
                     group.push(site.clone());
-                } else if let Some(moved) = first.call(site)?
-                    && within(&group, from_ref(site), from_ref(&moved))
+                    continue;
+                }
+                let call = match calls.entry((first.name, site.name)) {
+                    Entry::Occupied(held) => held.into_mut(),
+                    Entry::Vacant(open) => {
+                        let mine = sought.entry(first.name).or_insert_with(|| first.sought());
+                        let theirs = seen.entry(site.name).or_insert_with(|| site.seen());
+                        let call = match (mine, theirs) {
+                            (Some(mine), Some(theirs)) => first.call(mine, site, theirs)?,
+                            _ => None,
+                        };
+                        open.insert(call)
+                    }
+                };
+                if let Some(moved) = call
+                    && within(&group, from_ref(site), from_ref(moved))
                 {
-                    group.push(moved);
+                    group.push(moved.clone());
                 }
             }
-            Ok(group)
-        };
-        let groups_of = (0..left.len()).map(|general| Ok((general, taken(general)?)));
-        let groups_of = groups_of.collect::<Result<Vec<_>>>()?.into_iter();
-        let (_, group) = groups_of
-            .max_by_key(|(at, group)| (group.len(), Reverse(*at)))
-            .unwrap();
+            // A value that takes every other one takes the most, and the first such is the one taken.
+            let all = group.len() == left.len();
+            if taken.as_ref().is_none_or(|held| group.len() > held.len()) {
+                taken = Some(group);
+            }
+            if all {
+                break;
+            }
+        }
+        let group = taken.unwrap();
         left.retain(|(site, _)| group.iter().all(|held| held.name != site.name));
         groups.push(group);
     }
@@ -674,10 +812,8 @@ impl<'a> Sites<'a> {
         let passed: Vec<Passed> = order.iter().map(|held| passed[*held].clone()).collect();
         let (arguments, parameters) = made_of(&passed, &axes, &ctx);
         let cone = substituted(&cone, &places);
-        let around: Vec<Name> = (0..arguments.len()).map(argument).collect();
         Ok(Some(Site {
             name,
-            places: arguments_in(&cone, name, &around),
             cone,
             result: name,
             arguments,

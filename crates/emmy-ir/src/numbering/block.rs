@@ -11,8 +11,8 @@
 
 use super::values::numbered;
 use super::{
-    Chains, Key, Number, Numbering, Parameters, Site, Value, argument_of, hash_parts, offset_of,
-    params_key, spelled_key,
+    Chains, Key, Number, Numbering, Parameters, Site, Value, hash_parts, offset_of, params_key,
+    spelled_key,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -96,20 +96,6 @@ pub fn value_in(
         Parameters::Coordinates,
     );
     numbering.values.remove(&name)
-}
-
-/// The value `name` of `body` numbered with arguments apart ([`Parameters::Arguments`]), at the coordinates `around`,
-/// each of any extent: its number and what stands at each of its arguments. `None` where it is no value, or an
-/// argument is no coordinate expression.
-pub fn arguments_in(body: &Body, name: Name, around: &[Name]) -> Option<(Number, Vec<Expression>)> {
-    let body = over_any(body, around);
-    let numbering = numbered(&body, &spelled_key, Chains::Flat, Parameters::Arguments);
-    let (number, params) = numbering.values.get(&name)?;
-    let at = |param| argument_of(param).map(|(_, at)| numbering.arguments[at].clone());
-    Some((
-        number.clone(),
-        params.iter().map(at).collect::<Option<_>>()?,
-    ))
 }
 
 fn over_any(body: &Body, around: &[Name]) -> Body {

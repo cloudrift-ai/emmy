@@ -65,6 +65,16 @@ impl Affine {
         }
     }
 
+    /// The sum over `by`, which divides every coefficient and the constant.
+    fn scaled_down(&self, by: i64) -> Affine {
+        Affine {
+            terms: (self.terms.iter())
+                .map(|(name, coefficient)| (*name, coefficient / by))
+                .collect(),
+            constant: self.constant / by,
+        }
+    }
+
     /// [`Affine::scaled`], or `None` where a coefficient overflows.
     fn checked_scaled(&self, factor: i64) -> Option<Affine> {
         let terms = self
@@ -610,6 +620,66 @@ impl IntegerPolyhedron {
             }
         }
         (low, high)
+    }
+}
+
+/// What equalities, each a sum that is zero, say of the names a reader picks as unknowns: each unknown an equality
+/// holds at a coefficient of one, as a sum of the other names, and the equalities left, which hold their unknowns at
+/// larger coefficients only. An equality goes through the first unknown it holds at a coefficient of one, as
+/// [`IntegerPolyhedron::has_point`] eliminates.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Equalities {
+    pub pinned: BTreeMap<Name, Affine>,
+    pub left: Vec<Affine>,
+}
+
+impl Equalities {
+    /// Hold `sum == 0` too. `false`, and nothing held changes, where it contradicts what is held: an equality left
+    /// with no unknown is not zero, or its unknowns share a factor the rest does not.
+    pub fn hold(&mut self, sum: Affine, unknown: &dyn Fn(Name) -> bool) -> bool {
+        let mut held = self.clone();
+        let mut todo = vec![sum];
+        while let Some(mut sum) = todo.pop() {
+            for (name, value) in &held.pinned {
+                if let Some(by) = sum.terms.remove(name) {
+                    sum = sum.plus(&value.scaled(by));
+                }
+            }
+            let shared = |of: &dyn Fn(Name) -> bool| {
+                let terms = sum.terms.iter().filter(|(name, _)| of(**name));
+                terms.fold(0, |held, (_, c)| gcd(held, c.abs()))
+            };
+            let (of_unknowns, of_all) = (shared(unknown), shared(&|_| true));
+            if of_unknowns == 0 {
+                if !sum.terms.is_empty() || sum.constant != 0 {
+                    return false;
+                }
+                continue;
+            }
+            if gcd(of_all, sum.constant.abs()) % of_unknowns != 0 {
+                return false;
+            }
+            let sum = sum.scaled_down(of_unknowns);
+            let Some((name, by)) = (sum.terms.iter())
+                .find(|(name, c)| unknown(**name) && c.abs() == 1)
+                .map(|(name, c)| (*name, *c))
+            else {
+                held.left.push(sum);
+                continue;
+            };
+            // `by * name + rest == 0` with `by` of one: the name is `-by * rest`.
+            let mut value = sum.scaled(-by);
+            value.terms.remove(&name);
+            for pinned in held.pinned.values_mut() {
+                if let Some(times) = pinned.terms.remove(&name) {
+                    *pinned = pinned.plus(&value.scaled(times));
+                }
+            }
+            held.pinned.insert(name, value);
+            todo.append(&mut held.left);
+        }
+        *self = held;
+        true
     }
 }
 

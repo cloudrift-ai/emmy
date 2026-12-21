@@ -261,6 +261,10 @@ both sets, by the rules of "How an iteration goes".
     427) get their per-token query path as calls; the cost; and the line balance. Its session sets the list of names
     that must be gone before it starts.
 
+The names iteration 2 sets to be gone, checked with grep when it finishes: in `normalize/outline.rs` the field
+`Site::places` and the reading by place in `Site::call` (the loop that took each parameter from the place the other
+value passes it at); in `numbering/block.rs` `arguments_in`, which built those places.
+
 Iteration 1 is row 1. What went, checked with grep: in `normalize/outline.rs` the match `placed_at` with `solved`,
 `taken_apart`, `quotient`, `joined`, `bounds`, `Site::tests` and `Site::readings`; in `normalize/repeated.rs` the
 prefilter `sketches` and the grouping through `by_subroutine`; `Parameter::step`. What stays, and who takes it: `Way`,

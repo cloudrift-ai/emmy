@@ -55,7 +55,7 @@ pub enum Parameters {
     /// [`Apart`]: super::Apart
     Integers,
     /// What stands at each place of an index, a constant as a coordinate expression is, and every other maximal
-    /// coordinate expression: each place an ARGUMENT of its own, whatever stands there ([`super::arguments_in`]).
+    /// coordinate expression: each place an ARGUMENT of its own, whatever stands there.
     Arguments,
 }
 
