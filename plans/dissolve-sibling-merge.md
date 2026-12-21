@@ -317,12 +317,13 @@ Measured on #1625 by its session, 2026-12-21. Open until the numbers with #1645 
 The sessions' own numbers. This section replaces the weight figures above it where they differ.
 
 - **Weight is no longer what holds either stack.** The new subroutine rule forms no kernel per candidate site. The cut
-  half of the coordinate rule (#1640) lowers the stored programs in 2,553 s against 2,387 s on main, 7% more. The one
+  half of the coordinate rule (#1640) lowers the stored programs in 3,051 s against 2,968 s on main (#1665), 3% more,
+  and the join half (#1636) in 3,692 s, 24% more (summed over programs, the three at once on one box at load 30 to 80). The one
   path (#1625) on top of the cut half takes 1.18 times main's processor time without its cut of a loop to meet a
   sibling's loops by extent, and 1.44 times with it (an earlier figure of 9% here was wall time read as processor
   time, and is withdrawn).
-- **What holds both is finality on top of the new subroutine rule.** The cut half leaves 3 stored forms not final on
-  #1659 (`add_89` in three programs, above). The one path left 22 of 156 changed forms not final before #1659, and its
+- **What holds both is finality on top of the new subroutine rule.** On #1665 the cut half leaves 13 stored forms not
+  final (`add_89` in three programs, and a row norm over two digit loops in ten), the join half 17; main's are final. The one path left 22 of 156 changed forms not final before #1659, and its
   join is final by itself: both passes written out are one body. The fix is in the subroutine rule, which is that plan's.
 - **Decided: the join does not cut a loop by extent alone** (see point 3 of the design). With the coordinate rule's
   join half on top and the cut off: 0 of 596 stored kernels share fewer loops than main, 23 share more.
