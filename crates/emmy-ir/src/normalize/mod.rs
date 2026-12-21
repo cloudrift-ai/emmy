@@ -393,6 +393,8 @@ fn assign(name: &Name, value: Expression, dtype: Option<DType>) -> Arc<Statement
 
 mod arguments;
 pub mod axes;
+#[cfg(test)]
+mod by_number;
 pub mod calls;
 pub mod canonical;
 mod cells;
