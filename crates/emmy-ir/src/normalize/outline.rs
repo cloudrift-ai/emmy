@@ -182,14 +182,14 @@ impl Site {
         renames: &dyn Fn(Name) -> bool,
     ) -> Result<Option<Site>> {
         // A parameter that stands for a whole axis of symbolic extent is given no place.
-        let mut unknowns: Vec<Name> = Vec::new();
+        let mut unknowns: Vec<(Name, Interval)> = Vec::new();
         let mut values: HashMap<Name, Expression> = HashMap::new();
         for (place, held) in self.parameters.iter().enumerate() {
             let unknown = Name::new(&format!("_d{place}"));
-            let Some(value) = held.sought(unknown) else {
+            let Some((value, ends)) = held.sought(unknown) else {
                 return Ok(None);
             };
-            unknowns.push(unknown);
+            unknowns.push((unknown, ends));
             values.insert(parameter(place), value);
         }
         // Neither value is computed from the other.

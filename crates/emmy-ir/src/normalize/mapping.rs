@@ -7,8 +7,10 @@
 //! An entry is a sum of names ([`Sums`]). Every sum an entry divides by a constant gets a quotient `q` and a remainder
 //! `r` of its own, with the one equation `sum == c * q + r`: a name of the sum is `c * q + r` less the rest, wherever
 //! it is read. So a flat index `m` read beside its row `m / 8` is `8 * q + r` beside `q`, a pair another pair gives is
-//! a sum of that pair, and a remainder divided again is cut again. A part of an entry that is no sum (a choice, a
-//! product of two coordinates) is a name too, and an equation that still reads one says nothing.
+//! a sum of that pair, and a remainder divided again is cut again. The same pair reads an equation the other way: in
+//! `8 * b + i == m` with `i` below 8, `b` and `i` are the quotient and the remainder of `m`. A part of an entry that
+//! is no sum (a choice, a product of two coordinates) is a name too, and an equation that still reads one says
+//! nothing.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -35,12 +37,13 @@ type Found<'a> = dyn FnMut(&HashMap<Name, Expression>, &Bound) -> Result<bool> +
 type Access = (Name, Vec<Affine>);
 
 /// Calls `found` with each value of the parameters `unknowns` of `mine` at which every access of `mine` is one of
-/// `theirs`, and the buffers they go with, until it says to stop. `mine` reads its parameters by name, and `theirs` the
-/// coordinates `ctx` holds the ranges of, which a value is over. The loops of the two go with one another in order, of
-/// one extent each. A buffer goes with another only where `renames` takes both.
+/// `theirs`, and the buffers they go with, until it says to stop. `mine` reads its parameters by name, each between
+/// the ends given with it, and `theirs` the coordinates `ctx` holds the ranges of, which a value is over. The loops of
+/// the two go with one another in order, of one extent each. A buffer goes with another only where `renames` takes
+/// both.
 pub(super) fn mappings(
     mine: &Body,
-    unknowns: &[Name],
+    unknowns: &[(Name, Interval)],
     theirs: &Body,
     ctx: &SimplifyCtx,
     renames: &dyn Fn(Name) -> bool,
@@ -70,33 +73,33 @@ pub(super) fn mappings(
     }
     let mut bound: Bound = (mine.iter()).map(|touch| (touch.of, touch.of)).collect();
     bound.extend(own_read.into_iter().zip(others));
-    let mut sums = Sums {
+    let mut solving = Solving {
+        unknowns: unknowns.iter().map(|held| held.0).collect(),
         loops: own.iter().map(|held| held.0).collect(),
-        sought: unknowns.to_vec(),
-        ranges: ctx.ranges.clone(),
-        ..Sums::default()
+        sought: unknowns.iter().map(|held| held.0).collect(),
+        pairs: HashMap::new(),
+        parts: HashMap::new(),
+        stands: HashMap::new(),
+        ranges: (ctx.ranges.clone().into_iter())
+            .chain(unknowns.iter().copied())
+            .collect(),
+        ctx,
+        bound: &bound,
     };
+    let mut held = Pinned::new();
     let mut accesses = |touches: &[Touch]| -> Vec<Access> {
-        let mut entries = |touch: &Touch| touch.index.iter().map(|entry| sums.sum(entry)).collect();
-        touches
-            .iter()
+        let mut entries = |touch: &Touch| {
+            let entries = touch.index.iter();
+            entries.map(|entry| solving.sum(entry, &mut held)).collect()
+        };
+        (touches.iter())
             .map(|touch| (touch.of, entries(touch)))
             .collect()
     };
     let (mine, theirs) = (accesses(&mine), accesses(&theirs));
-    let solving = Solving {
-        unknowns,
-        sums: &sums,
-        ctx,
-        bound: &bound,
-    };
-    solving.search(
-        &mine,
-        &theirs,
-        &sums.given,
-        &mut HashSet::new(),
-        &mut |at| found(at, &bound),
-    )
+    solving.search(&mine, &theirs, &held, &mut HashSet::new(), &mut |at| {
+        found(at, &bound)
+    })
 }
 
 /// The loops of `body` in order, each with its extent.
@@ -125,6 +128,16 @@ fn one(name: Name) -> Affine {
     }
 }
 
+/// `sum` with each name `held` gives the sum it is.
+fn stated(held: &Pinned, mut sum: Affine) -> Affine {
+    for (name, value) in held.iter() {
+        if let Some(by) = sum.terms.remove(name) {
+            sum = sum.plus(&value.scaled(by));
+        }
+    }
+    sum
+}
+
 /// `held` with `name` given as `value`, a sum of names none of which `held` gives.
 fn give(held: &mut Pinned, name: Name, value: Affine) {
     for given in held.values_mut() {
@@ -135,9 +148,10 @@ fn give(held: &mut Pinned, name: Name, value: Affine) {
     held.insert(name, value);
 }
 
-/// The entries of the two values' indices as sums of names, and the names made for them.
-#[derive(Default)]
-struct Sums {
+/// What a mapping is sought over: the parameters, the entries of the two values' indices as sums of names with the
+/// names made for them, and the buffers of the second each of the first's goes with.
+struct Solving<'a> {
+    unknowns: Vec<Name>,
     /// The loops of the two values: an equation holds at every trip of them, and gives none.
     loops: Vec<Name>,
     /// The names a value is sought for: the parameters, and the quotients and remainders of the sums that read them.
@@ -150,13 +164,13 @@ struct Sums {
     stands: HashMap<Name, Expression>,
     /// The least and the greatest value of each name that has them.
     ranges: HashMap<Name, Interval>,
-    /// What the divisions say ([`Pinned`]).
-    given: Pinned,
+    ctx: &'a SimplifyCtx,
+    bound: &'a Bound,
 }
 
-impl Sums {
-    /// `expression` as a sum of names, with what the divisions before it give.
-    fn sum(&mut self, expression: &Expression) -> Affine {
+impl Solving<'_> {
+    /// `expression` as a sum of names, with what `held` gives; the divisions it holds give `held` more.
+    fn sum(&mut self, expression: &Expression, held: &mut Pinned) -> Affine {
         let form = affine_terms(expression, ExprClass::Index);
         let mut sum = Affine {
             terms: BTreeMap::new(),
@@ -164,53 +178,43 @@ impl Sums {
         };
         for (by, part) in &form.terms {
             let part = match (part.as_var(), divided(part)) {
-                (Some(name), _) => self.given.get(name).cloned().unwrap_or_else(|| one(*name)),
+                (Some(name), _) => one(*name),
                 (None, Some((whole, by, quotient))) => {
-                    let [above, rest] = self.pair(whole, by);
+                    let whole = self.sum(whole, held);
+                    let [above, rest] = self.pair(&whole, by, held);
                     if quotient { above } else { rest }
                 }
                 _ => one(self.part(part)),
             };
             sum = sum.plus(&part.scaled(*by as i64));
         }
-        sum
+        stated(held, sum)
     }
 
     /// The name of `part`, which is no sum.
     fn part(&mut self, part: &Expression) -> Name {
         let made = Name::new(&format!("_e{}", self.parts.len()));
         let name = *self.parts.entry(part.text()).or_insert(made);
-        if !part
-            .free_vars()
-            .iter()
-            .any(|read| self.sought.contains(read))
-        {
+        let reads = part.free_vars();
+        if !reads.iter().any(|read| self.sought.contains(read)) {
             self.stands.insert(name, part.clone());
         }
         name
     }
 
-    /// The quotient and the remainder of `whole` by `by`, each a sum of names. What `by` divides of the sum leaves
-    /// it, and the rest, where it is not below `by` already, gets a quotient and a remainder of its own: one of its
-    /// names is then `by * q + r` less the others.
-    fn pair(&mut self, whole: &Expression, by: i64) -> [Affine; 2] {
-        let sum = self.sum(whole);
+    /// The quotient and the remainder of `sum` by `by`, each a sum of names. What `by` divides of the sum leaves it,
+    /// and the rest, where it is not below `by` already, gets a quotient and a remainder of its own: `held` then
+    /// gives one of its names as `by * q + r` less the others.
+    fn pair(&mut self, sum: &Affine, by: i64, held: &mut Pinned) -> [Affine; 2] {
         let parts = |of: &dyn Fn(i64) -> i64| {
-            let mut terms: BTreeMap<Name, i64> = sum
-                .terms
-                .iter()
-                .map(|(name, at)| (*name, of(*at)))
-                .collect();
+            let terms = sum.terms.iter().map(|(name, at)| (*name, of(*at)));
+            let mut terms: BTreeMap<Name, i64> = terms.collect();
             terms.retain(|_, at| *at != 0);
-            Affine {
-                terms,
-                constant: of(sum.constant),
-            }
+            let constant = of(sum.constant);
+            Affine { terms, constant }
         };
-        let (above, rest) = (
-            parts(&|at| at.div_euclid(by)),
-            parts(&|at| at.rem_euclid(by)),
-        );
+        let above = parts(&|at| at.div_euclid(by));
+        let rest = parts(&|at| at.rem_euclid(by));
         let ends = |end: &dyn Fn(&Interval) -> i128| {
             let terms = rest.terms.iter();
             let ends = terms.map(|(name, at)| Some(i128::from(*at) * end(self.ranges.get(name)?)));
@@ -220,30 +224,27 @@ impl Sums {
         if range.is_some_and(|(lo, hi)| 0 <= lo && hi < i128::from(by)) {
             return [above, rest];
         }
-        if let Some([q, r]) = self.pairs.get(&(rest.clone(), by)) {
-            return [above.plus(&one(*q)), one(*r)];
-        }
-        let at = self.pairs.len();
-        let [q, r] = [Name::new(&format!("_q{at}")), Name::new(&format!("_r{at}"))];
-        self.pairs.insert((rest.clone(), by), [q, r]);
-        self.ranges.insert(r, Interval::new(0, i128::from(by) - 1));
-        if let Some((lo, hi)) = range {
-            let by = i128::from(by);
-            self.ranges
-                .insert(q, Interval::new(lo.div_euclid(by), hi.div_euclid(by)));
-        }
-        if rest.terms.keys().any(|name| self.sought.contains(name)) {
-            self.sought.extend([q, r]);
-        } else {
-            let by = Expression::int(by);
-            let over = |op| Expression::binary(op, whole.clone(), by.clone());
-            let less = Expression::binary(
-                Operation::Subtract,
-                over(Operation::Divide),
-                above.expression(),
-            );
-            self.stands.insert(q, less.substitute(&self.stands));
-            self.stands.insert(r, over(Operation::Remainder));
+        let made = self.pairs.len();
+        let made = [format!("_q{made}"), format!("_r{made}")].map(|name| Name::new(&name));
+        let [q, r] = *self.pairs.entry((rest.clone(), by)).or_insert(made);
+        if q == made[0] {
+            self.ranges.insert(r, Interval::new(0, i128::from(by) - 1));
+            if let Some((lo, hi)) = range {
+                let by = i128::from(by);
+                let ends = Interval::new(lo.div_euclid(by), hi.div_euclid(by));
+                self.ranges.insert(q, ends);
+            }
+            if rest.terms.keys().any(|name| self.sought.contains(name)) {
+                self.sought.extend([q, r]);
+            } else {
+                let whole = sum.expression();
+                let over = |op| Expression::binary(op, whole.clone(), Expression::int(by));
+                let above = above.expression();
+                let less = Expression::binary(Operation::Subtract, over(Operation::Divide), above);
+                self.stands.insert(q, less.substitute(&self.stands));
+                let rest = over(Operation::Remainder).substitute(&self.stands);
+                self.stands.insert(r, rest);
+            }
         }
         // `at * name + others == by * q + r`, with `at` of one.
         let paired = one(q).scaled(by).plus(&one(r));
@@ -255,38 +256,24 @@ impl Sums {
             Some((name, at)) => {
                 let mut others = rest.clone();
                 others.terms.remove(&name);
-                give(
-                    &mut self.given,
-                    name,
-                    paired.plus(&others.scaled(-1)).scaled(at),
-                );
+                give(held, name, paired.plus(&others.scaled(-1)).scaled(at));
+                [above.plus(&one(q)), one(r)]
             }
-            None => give(&mut self.given, r, rest.plus(&one(q).scaled(-by))),
+            None => {
+                let rest = rest.plus(&one(q).scaled(-by));
+                give(held, r, rest.clone());
+                [above.plus(&one(q)), rest]
+            }
         }
-        [above.plus(&one(q)), one(r)]
     }
-}
 
-/// What a mapping is sought over: the parameters, the names their entries are sums of, and the buffers of the second
-/// each of the first's goes with.
-struct Solving<'a> {
-    unknowns: &'a [Name],
-    sums: &'a Sums,
-    ctx: &'a SimplifyCtx,
-    bound: &'a Bound,
-}
-
-impl Solving<'_> {
     /// `held` with `sum == 0` too: a name sought that it holds at a coefficient of one is that sum of the other names.
-    /// `false` where it contradicts what is held, or holds the names sought at larger coefficients only. A sum that
-    /// reads a part that is no sum says nothing.
-    fn hold(&self, held: &mut Pinned, mut sum: Affine) -> bool {
-        for (name, value) in held.iter() {
-            if let Some(by) = sum.terms.remove(name) {
-                sum = sum.plus(&value.scaled(by));
-            }
-        }
-        if (self.sums.parts.values()).any(|part| sum.terms.contains_key(part)) {
+    /// Where the other names sought go by a multiple the name's ends are less than apart, the name and they are the
+    /// remainder and the quotient of the rest by that multiple. `false` where it contradicts what is held, or holds
+    /// the names sought at larger coefficients only. A sum that reads a part that is no sum says nothing.
+    fn hold(&mut self, held: &mut Pinned, sum: Affine) -> bool {
+        let mut sum = stated(held, sum);
+        if (self.parts.values()).any(|part| sum.terms.contains_key(part)) {
             return true;
         }
         // `16 * x == 16 * y` is `x == y`.
@@ -297,22 +284,46 @@ impl Solving<'_> {
             sum.terms.values_mut().for_each(|by| *by /= shared);
             sum.constant /= shared;
         }
-        let sought = |name: &Name| self.sums.sought.contains(name);
+        let sought = |name: &Name| self.sought.contains(name);
         let pivot = (sum.terms.iter()).find(|(name, by)| sought(name) && by.abs() == 1);
         let Some((name, by)) = pivot.map(|(name, by)| (*name, *by)) else {
             return sum.terms.is_empty() && sum.constant == 0;
         };
         // `by * name + rest == 0` with `by` of one: the name is `-by * rest`.
-        let mut value = sum.scaled(-by);
-        value.terms.remove(&name);
-        give(held, name, value);
-        true
+        let mut rest = sum.scaled(-by);
+        rest.terms.remove(&name);
+        let terms = rest.terms.iter().map(|(name, at)| (*name, *at));
+        let (others, value): (BTreeMap<Name, i64>, BTreeMap<Name, i64>) =
+            terms.partition(|(name, _)| sought(name));
+        let multiple = others.values().fold(0, |held, at| gcd(held, *at)).abs();
+        let ends = self.ranges.get(&name).copied();
+        let Some(ends) = ends.filter(|ends| ends.hi - ends.lo < i128::from(multiple)) else {
+            give(held, name, rest);
+            return true;
+        };
+        // `name == value + multiple * x`, the name within one multiple of its least: less its least, it is the
+        // remainder of the value by the multiple, and `-x` the quotient.
+        let least = ends.lo as i64;
+        let value = Affine {
+            terms: value,
+            constant: rest.constant - least,
+        };
+        let [above, mut below] = self.pair(&value, multiple, held);
+        below.constant += least;
+        give(held, name, stated(held, below));
+        let others = Affine {
+            terms: (others.into_iter())
+                .map(|(name, at)| (name, at / multiple))
+                .collect(),
+            constant: 0,
+        };
+        self.hold(held, others.plus(&above))
     }
 
     /// [`mappings`] from the access `mine[0]` on, with what the pairs taken say. A way on that says what one taken
     /// before said at this access leads where that one led.
     fn search(
-        &self,
+        &mut self,
         mine: &[Access],
         theirs: &[Access],
         held: &Pinned,
@@ -328,8 +339,8 @@ impl Solving<'_> {
                 None => Ok(false),
             };
         };
-        let alike =
-            |other: &&Access| other.0 == self.bound[&first.0] && other.1.len() == first.1.len();
+        let to = self.bound[&first.0];
+        let alike = |other: &&Access| other.0 == to && other.1.len() == first.1.len();
         for other in theirs.iter().filter(alike) {
             let mut next = held.clone();
             let mut entries = first.1.iter().zip(&other.1);
@@ -346,11 +357,11 @@ impl Solving<'_> {
     fn values(&self, held: &Pinned) -> Option<HashMap<Name, Expression>> {
         let value = |name: &Name| {
             let sum = held.get(name)?;
-            let stands = |name: &Name| self.sums.stands.contains_key(name);
-            let part = |name: &Name| self.sums.parts.values().any(|part| part == name);
-            let free = |name: &Name| self.sums.sought.contains(name) || part(name) && !stands(name);
-            let stated = sum.expression().substitute(&self.sums.stands);
-            let turns = (stated.free_vars().iter()).any(|read| self.sums.loops.contains(read));
+            let stands = |name: &Name| self.stands.contains_key(name);
+            let part = |name: &Name| self.parts.values().any(|part| part == name);
+            let free = |name: &Name| self.sought.contains(name) || part(name) && !stands(name);
+            let stated = sum.expression().substitute(&self.stands);
+            let turns = (stated.free_vars().iter()).any(|read| self.loops.contains(read));
             (!turns && !sum.terms.keys().any(free)).then(|| (*name, summed(&stated, self.ctx)))
         };
         self.unknowns.iter().map(value).collect()
