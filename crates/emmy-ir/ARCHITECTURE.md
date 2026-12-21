@@ -227,31 +227,34 @@ written out, so one the lowering wrote would keep the cell and one the roll form
 
 `normalize/calls.rs` expands a call (`expand_calls`): the subroutine's body in place of the call, at its arguments,
 under names of its own, each statement at the outermost loop around the call that binds what it reads, a read of memory
-no further out than a loop that may take no trip. A subroutine is
-expanded once per demand: a second call at the same arguments, simplified under the loops around it, reads the value of
-the first for as long as the scope that holds it is open, since a layer reads one producer along many paths. A nest that
-would grow past 256 statements for each statement the body has is refused: a chain of subroutines each read at several
-cells, which only a recurrence holds. The bound is one nest's, since the nests beside it are work of their own.
-Placement and the merges of sibling loops then share what two expanded bodies have in common. The merge of reduce loops
-(`normalize/siblings.rs`) takes those of a scope one walk at a time (extent, range and step), parts a loop whose
-reductions stand at places of their own (`reductions_apart`) and makes the loops at one place of their chain of
-dependences one loop. `normalize/ranges.rs` gives each reduction its direction and its place with every one of a loop
-that turns or walks a range in a loop of its own, and hands the body back as it was where none moves. So the place of
-a reduction does not wait on which others the source wrote in its loop, and neither does the rule for what is a
-subroutine, which reads it there: a minimum read at `k % 2` counts its trips from 0 beside a sum read at `k`, which
-stands at `i..5`. One whose reads all go down over a range a guard bounds, at the smallest
-or largest of sides, turns over its axis (`turned`): its range stands mirrored in the axis, so no read carries the
-range's bounds, and a convolution from its newest tap is the one from its oldest. Any other turns over its range. It
-then moves to the places it reads only where every one is proved inside its axis (`placed`), as one whose reads all
-go up does, wherever a round left it; where its reads stand apart, it stays where one is at its place, else starts at
-0. One that reads both ways counts its
-trips from 0 and turns over them. A loop around such a one, where that one's range reads its axis, is decided first,
-with the loops inside read both ways; only a tie decides those inside under each of its ways. It also gives a guarded
-reduction the range its guard leaves (`guards_as_ranges`). The merge of nests (`normalize/nests.rs`) is the step between
-two runs of the operations: it takes what each store computes as a nest of its own and puts the nests back over the
-loops they share, `cut` giving each coordinate its digits, `Shared` saying which coordinates are one, and `Tree` which
-nests stand in one loop. A nest is compared by its reductions each in its own loop and direction, since the loop they
-stand in holds other nests' too; each part keeps the place of the statement it was taken from.
+no further out than a loop that may take no trip. A subroutine is expanded once per demand: a second call at the same
+arguments, simplified under the loops around it, reads the value of the first for as long as the scope that holds it is
+open, since a layer reads one producer along many paths. A nest that would grow past 256 statements for each statement
+the body has is refused: a chain of subroutines each read at several cells, which only a recurrence holds. The bound is
+one nest's, since the nests beside it are work of their own. Placement and the merges of sibling loops then share what
+two expanded bodies have in common. The merge of reduce loops (`normalize/siblings.rs`) takes those of a scope one walk
+at a time (extent, range and step), parts a loop whose reductions stand at places of their own (`reductions_apart`; a
+total two statements update is one reduction, with what each update reads, and a loop or a test inside the loop that
+folds a total keeps the loop whole, since what a statement folds counts at any depth) and makes the loops at one place
+of their chain of dependences one loop. `normalize/ranges.rs` gives each reduction its direction and its place with
+every one of a loop that turns or walks a range in a loop of its own, and hands the body back as it was where none
+moves. So the place of a reduction does not wait on which others the source wrote in its loop, and neither does the rule
+for what is a subroutine, which reads it there: a minimum read at `k % 2` counts its trips from 0 beside a sum read at
+`k`, which stands at `i..5`. One whose reads all go down over a range a guard bounds, at the smallest or largest of
+sides, turns over its axis (`turned`): its range stands mirrored in the axis, so no read carries the range's bounds, and
+a convolution from its newest tap is the one from its oldest. Any other turns over its range. It then moves to the
+places it reads only where every one is proved inside its axis (`placed`), as one whose reads all go up does, wherever a
+round left it; where that place leaves its axis it stays as it was given, so the copies of one loop at several places
+stay one copy. Where its reads stand apart it starts at 0, so where the range was given decides nothing; a range a guard
+bounds keeps one read at its place, so the guard stays out of every read. One that reads both ways counts its trips from
+0 and turns over them. Its way is read off the statements that run: a read inside a loop that takes no trip reads
+nothing, so it says nothing of the way. A loop around such a one, where that one's range reads its axis, is decided
+first, with the loops inside read both ways; only a tie decides those inside under each of its ways. It also gives a
+guarded reduction the range its guard leaves (`guards_as_ranges`). The merge of nests (`normalize/nests.rs`) is the step
+between two runs of the operations: it takes what each store computes as a nest of its own and puts the nests back over
+the loops they share, `cut` giving each coordinate its digits, `Shared` saying which coordinates are one, and `Tree`
+which nests stand in one loop. A nest is compared by its reductions each in its own loop and direction, since the loop
+they stand in holds other nests' too; each part keeps the place of the statement it was taken from.
 
 `normalize/demand.rs` gathers what every value is read under from the whole body first, its readers in the scopes below
 among them (`Facts`: a polyhedron beside the tests that are no constraint), and simplifies after. An index or a range
@@ -260,12 +263,17 @@ given read is proved to take, position by position, and a range moves only where
 memory, and every read of memory inside it stays between two of the given walk. A cell is proved taken by a point where
 the read runs (`taken_at`): every choice in a test or an index split into its cases, each coordinate in its range, a
 stepped walk at its steps, and an integer point the polyhedron proves by exact eliminations
-(`IntegerPolyhedron::has_point`). A subroutine's parameter proves nothing, since no caller is known to read every cell
-of its box. A read of memory runs whoever reads its value, so the whole numbers its place is computed from are read
-wherever the read runs (`placed`), and a moved walk's places are read through the whole numbers its loop computes.
-`selects.rs` reads a
-branch beside the facts the tests ahead of it leave. A bound has one spelling because `Constraint::scaled` divides it
-by the factor its coefficients share.
+(`IntegerPolyhedron::has_point`). A test is decided where the polyhedron, with the range of each coordinate the test
+reads, implies or refutes it, so `0 == j` and `1 == j` under `0 == j + k` are decided alike. A subroutine's parameter
+proves nothing, since no caller is known to read every cell of its box. A read of memory runs whoever reads its value,
+so the whole numbers its place is computed from are read wherever the read runs (`placed`), and a moved walk's places
+are read through the whole numbers its loop computes. `selects.rs` reads a branch beside the facts the tests ahead of it
+leave, and makes two branches that bind one value one where the points their tests hold are one polyhedron
+(`IntegerPolyhedron::union`) and every branch between them binds that value too or holds none of the later one's points:
+a diagonal and the cells below it, a band in two parts, pieces of a square in any order. This reads the branches of a
+select alone; two loops or two totals over ranges that are one range stay two, and so does a range that is one only as
+more than two pieces taken at once. A bound has one spelling because `Constraint::scaled` divides it by the factor its
+coefficients share.
 
 `normalize/repeated.rs` is the rule: the values of the written-out body in groups, each the values that are one
 subroutine, and each group asked whether it is repeated work (`repeated`). A group that is the subroutine of a repeated
@@ -375,8 +383,9 @@ regions are addressed by position in every recorded cut decision, and a product'
 where neither operand owns an output axis. `normalize/ties.rs` states the two rules that stand ahead of the value, each
 with its reason: among siblings a scope may place either way, the blocks that store nothing, then the values, then the
 stores; among the operands of a commutative operation, the accumulators, then the loads and the copies that widen them,
-then the computed values with the deeper cone first. Then both go by value. Changing a rule moves identities: a restamp
-decision.
+then the computed values with the deeper cone first. Then both go by value, one numbering after the other, each in full:
+by role first, so two loads that differ in an integer of their index (`x[i]` beside `y[i + 1]`) stand in the order of
+their indices whatever their buffers are called. Changing a rule moves identities: a restamp decision.
 The order permutes and names, and the operand order inside a value reads the ranks the order gives.
 
 Every sum computes at one type. An operation reads its operands at their own types, so a sum of bytes inside a sum of

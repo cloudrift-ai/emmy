@@ -259,14 +259,17 @@ fn ordered(
             .collect();
         Ok(with_bodies(stmt, bodies?))
     })?;
-    let priorities: Vec<Key> = (0..body.len())
+    // Each numbering decides in full, its integers too, before the next one is read. One key ranks every shape ahead
+    // of every integer, so there the numbering by the buffers' names would order `x[i]` and `y[i + 1]` ahead of
+    // their indices.
+    let priorities: Vec<Vec<Key>> = (0..body.len())
         .map(|index| {
             let here = body.at(index);
             let category = Key::Int(ties::sibling_category(here.stmt()));
             let trees = numberings
                 .iter()
                 .map(|numbering| Key::Num(numbering.statement(&here)));
-            Key::tuple([category].into_iter().chain(trees))
+            [category].into_iter().chain(trees).collect()
         })
         .collect();
     let incoming = ordering_constraints_within(&rebuilt, true, outer, types);
@@ -1138,6 +1141,39 @@ mod tests {
             .iter()
             .map(|stmt| stmt.defines()[0].to_string())
             .collect())
+    }
+
+    /// Two loads whose indices differ only in an integer stand in the order of their indices, not of their buffers'
+    /// names: a kernel and the same kernel over renamed buffers are one identity, and compile to one source.
+    #[test]
+    fn loads_that_differ_in_an_integer_stand_in_the_order_of_their_indices() {
+        let alone = "for i in 0..8:
+  f32 a = load X[i]
+  f32 b = load Y[i + 1]
+  c = a * b
+  O[i] = c";
+        let read_twice = "for i in 0..4:
+  for k in 0..8:
+    f32 a = load X[i, k]
+    f32 b = load Y[i, k + 1]
+    c = a * b
+    d = a - b
+    s <- add(s, c) over k
+    O[i, k] = d
+  P[i] = s";
+        for kernel in [alone, read_twice] {
+            let renamed = kernel
+                .replace("X[", "T[")
+                .replace("Y[", "X[")
+                .replace("T[", "Y[");
+            let one = text(&normalize_body(&body(kernel)).unwrap());
+            let other = text(&normalize_body(&body(&renamed)).unwrap());
+            let other = other
+                .replace("X[", "T[")
+                .replace("Y[", "X[")
+                .replace("T[", "Y[");
+            assert_eq!(one, other);
+        }
     }
 
     #[test]

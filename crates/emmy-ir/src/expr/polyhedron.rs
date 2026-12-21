@@ -437,6 +437,20 @@ impl IntegerPolyhedron {
         out
     }
 
+    /// The points this holds and those `other` holds, where they are one polyhedron: what both say ([`Self::join`]),
+    /// where every point of it that breaks a bound of this one is in the other.
+    pub fn union(&self, other: &IntegerPolyhedron) -> Option<IntegerPolyhedron> {
+        let out = self.join(other);
+        let inside = |failed: Constraint| {
+            let mut left = out.clone();
+            left.constrain(failed);
+            other.constraints.iter().all(|held| left.implies(held))
+        };
+        (self.constraints.iter().flat_map(Constraint::failures))
+            .all(inside)
+            .then_some(out)
+    }
+
     /// Each coordinate an equality gives as a sum of the others: the equality's first coordinate at a coefficient of
     /// one, and what it equals.
     pub fn pinned(&self) -> Vec<(Name, Affine)> {
