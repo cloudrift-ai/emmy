@@ -54,7 +54,7 @@ impl Affine {
         )
     }
 
-    fn scaled(&self, factor: i64) -> Affine {
+    pub fn scaled(&self, factor: i64) -> Affine {
         Affine {
             terms: self
                 .terms
@@ -62,18 +62,6 @@ impl Affine {
                 .map(|(name, coefficient)| (*name, coefficient * factor))
                 .collect(),
             constant: self.constant * factor,
-        }
-    }
-
-    /// The sum over `by`, which divides every coefficient and the constant.
-    fn scaled_down(&self, by: i64) -> Affine {
-        let terms = self
-            .terms
-            .iter()
-            .map(|(name, coefficient)| (*name, coefficient / by));
-        Affine {
-            terms: terms.collect(),
-            constant: self.constant / by,
         }
     }
 
@@ -101,7 +89,7 @@ impl Affine {
         Some(Affine { terms, constant })
     }
 
-    fn plus(&self, other: &Affine) -> Affine {
+    pub fn plus(&self, other: &Affine) -> Affine {
         let mut terms = self.terms.clone();
         for (name, coefficient) in &other.terms {
             *terms.entry(*name).or_insert(0) += coefficient;
@@ -622,61 +610,6 @@ impl IntegerPolyhedron {
             }
         }
         (low, high)
-    }
-}
-
-/// What equalities, each a sum that is zero, say of the names a reader picks as unknowns: each unknown an equality
-/// holds at a coefficient of one, as a sum of the other names, and the equalities left, which hold their unknowns at
-/// larger coefficients only. [`IntegerPolyhedron::has_point`] eliminates every name alike to tell whether a point is
-/// left; these are eliminated for the unknowns alone, so each is a sum of the other names wherever those stand.
-#[derive(Clone, Default, PartialEq, Eq, Hash)]
-pub struct Equalities {
-    pub pinned: BTreeMap<Name, Affine>,
-    pub left: Vec<Affine>,
-}
-
-impl Equalities {
-    /// Hold `sum == 0` too; `false` where it contradicts what is held: an equality left with no unknown is not zero.
-    pub fn hold(&mut self, sum: Affine, unknown: &dyn Fn(Name) -> bool) -> bool {
-        let mut todo = vec![sum];
-        while let Some(mut sum) = todo.pop() {
-            for (name, value) in &self.pinned {
-                if let Some(by) = sum.terms.remove(name) {
-                    sum = sum.plus(&value.scaled(by));
-                }
-            }
-            // `16 * x == 16 * y` is `x == y`.
-            let shared = sum
-                .terms
-                .values()
-                .fold(sum.constant, |held, by| gcd(held, *by));
-            if shared.abs() > 1 {
-                sum = sum.scaled_down(shared.abs());
-            }
-            let pivot = sum
-                .terms
-                .iter()
-                .find(|(name, by)| unknown(**name) && by.abs() == 1);
-            let Some((name, by)) = pivot.map(|(name, by)| (*name, *by)) else {
-                match sum.terms.keys().any(|name| unknown(*name)) {
-                    true => self.left.push(sum),
-                    false if !sum.terms.is_empty() || sum.constant != 0 => return false,
-                    false => {}
-                }
-                continue;
-            };
-            // `by * name + rest == 0` with `by` of one: the name is `-by * rest`.
-            let mut value = sum.scaled(-by);
-            value.terms.remove(&name);
-            for pinned in self.pinned.values_mut() {
-                if let Some(times) = pinned.terms.remove(&name) {
-                    *pinned = pinned.plus(&value.scaled(times));
-                }
-            }
-            self.pinned.insert(name, value);
-            todo.append(&mut self.left);
-        }
-        true
     }
 }
 

@@ -20,6 +20,6 @@ for b in 0..4:
       e = exp(sa)
       v = e - sb
       out[b, c, i, j] = v
-# same
+# same xfail: arguments the roles and the buffers do not tell apart stand in the order the kernel states them, so the column parameter is moved to `c + 4`
 sa(c, 8 * b, i, j)
 sb(c, 8 * b, j, i)

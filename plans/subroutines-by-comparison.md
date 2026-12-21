@@ -121,7 +121,9 @@ Until the user decides one of these, a session builds what the decided forms say
    sites only for values whose number another value shared. Ways to lower it: the search finds the buffer mapping as
    well as the index mapping (the owner's ask), so no shape is needed and the roles are read once per subroutine
    instead of once per value; roles that cost less; or a number with every buffer and argument unnamed says again
-   which values get a site (iteration 1's key). Whether this PR merges with the cost is the owner's call.
+   which values get a site (iteration 1's key). Whether this PR merges with the cost is the owner's call. Since 2b
+   (#1665) the search pairs the buffers and only values that share a key get a site: lowering is faster than main again
+   (see "Measured").
 
 The check the first iteration builds for points 1 and 2 is a proposal, not a decision: the values of one number are one
 subroutine only where one of them is the general value and every other one is a call of it. The places give what each
@@ -143,16 +145,17 @@ Read on main; a session verifies before relying on it.
   arguments agree. That is the solver of the user's sketch.
 - A plain number holds the constants of an index, and a coordinate expression is a parameter. The mode the roll reads
   takes the integer a coordinate expression adds apart; a bare constant and a coordinate still key differently there.
-- **What the rule asks since iteration 2.** Values that read the same buffers, of one type and over loops of the same
-  extents (`normalize/repeated.rs`), are asked which is a call of which; no number takes part. Each pair is asked once,
-  and a value that is no call of another answers for every value read as it is (`Way`). The mapping
-  (`normalize/mapping.rs`) pairs the accesses of one buffer one by one, depth first; the loops of the two values go with
-  one another in order. Each parameter of the general value, or its one digit, is an unknown with its range; an affine
-  entry is an equation, a choice gives the equations of its two values where they contradict nothing, and an equation
-  left free is pinned by the range of a parameter it moves (`8 * b + i == 19`). The search visits a state of the
-  equalities once at each access. The proof is the normal form of the two storing kernels over the other's parameters.
-  **Where that stops:** the pairings are searched, so a value whose accesses agree many ways costs one proof each, and
-  values that read one computation in loops of another order or number are no call of each other.
+- **What the rule asks since iteration 2.** Values of one type, over loops of the same extents (`normalize/repeated.rs`;
+  before 2b, that read the same buffers), are asked which is a call of which; no number takes part, and a value no other
+  value shares that with gets no site. Each pair is asked once, and a value that is no call of another answers for every
+  value read as it is (`Way`). The mapping (`normalize/mapping.rs`) pairs a buffer both values read with itself and the
+  others in the order the two first read them (while the rule groups; the outline pairs each buffer with itself), and
+  the accesses of a buffer one by one, depth first; the loops of the two values go with one another in order. Each
+  parameter of the general value, or its one digit, is an unknown with its range; an affine entry is an equation (since
+  2b a choice gives none, and a parameter left free is no call). The search visits a state of the equalities once at
+  each access. The proof is the normal form of the two storing kernels over the other's parameters. **Where that
+  stops:** the pairings are searched, so a value whose accesses agree many ways costs one proof each, and values that
+  read one computation in loops of another order or number are no call of each other.
 
 ## What the code does today
 
@@ -255,6 +258,63 @@ token's projections in one loop and the other in loops at two depths, the two ha
 it as `operands_that_read_one_value`. The crate's code outside tests, against main: +533 −371, the solver and its
 equalities 256 of the added lines; under `emmy/` documentation only.
 
+**The audit, row 2b** (#1665). Each cut was lowered on its own on the 64-core host, 16 programs at a time, and replayed
+against the crate's tests, the comparison set and the forms set (the cuts of the rule against main `1cd3d69e7`, 1,619.8
+s, the compile totals of the 537 programs summed; the branch with them 1,553.5 s). What went:
+
+- The site for every value: values are keyed by their type and the extents of the loops that fold what they read; a
+  value no other value shares a key with gets no site. The buffers take no part in the key: keyed by their kinds,
+  1,559.3 s, and by their number, 1,559.5 s, against 1,544.7 s without them (+0.3% and +1.0%).
+- The shape of a group over other buffers (`Shape`, `shape`, the grouping by shape): the solver pairs the buffers too, a
+  buffer both values read with itself and the others in the order the two first read them, and the proof renames them.
+  While the rule groups, a way of reading leaves the buffers unnamed; the outline pairs each buffer with itself.
+- `Equalities` beside the integer polyhedron: the solver keeps each parameter's sum itself, and an equation that holds
+  its parameters at larger coefficients only contradicts at once.
+- The plainness of the arguments as a tiebreak of the value the others are calls of.
+- Four pieces of the parameters (five forms cases and one comparison verdict marked): the sides of a box for the
+  multiples and the part of each (`boxed`), a row read only as quotients read as its quotient, the join of a quotient and
+  its remainder in `terms`, the expression and offset among the tiebreaks of the roles.
+- Two pieces of the solver (four forms cases and two comparison verdicts marked): the choice in an index giving the
+  equations of its two values, and the pinning of a parameter left free by the range of one it moves
+  (`8 * b + i == 19`). Lowering without them took 1,536.2 s against 1,554.1 s with them.
+- Pieces no case held: the topological order of the groups (`ordered`), two values of one computation that each go
+  into another computation counting as repeated work, the refusal of a call over a symbolic axis, the solver's refusal
+  of an entry whose loops do not cancel, the ranges of the unknowns, the order of `by_value`'s groups, and the one-value
+  case of the read-one-way key. Lowering 1,596.9 s against 1,600.6 s before them. The second of them changes which
+  values are subroutines in many stored kernels, so the corpus's stored derived halves were regenerated
+  (`make test-corpus-regen`, 39 cases restamped, none refused); with them restamped, the corpus and the pass tests hold
+  but for `test_cut_forks.py::test_a_cut_of_an_operand_read_at_a_divided_row_computes_the_kernel[8]` and `[2]`, marked
+  (see "Unsolved").
+
+What stayed, each with what keeps it:
+
+| Kept | Without it |
+| --- | --- |
+| The order of a site's arguments by their roles | one Gated DeltaNet kernel (`656519ab`) took 76 s instead of 28 s |
+| The roles kept per content | 1,686.3 s (+8.5%) |
+| The read-one-way shortcut | 4,886.7 s for the 533 programs that finished; four stopped after 5 to 8 minutes |
+| A value that is no call answering for every value read as it is | 2,739.9 s (+76%) |
+| Each pair asked once | 1,734.8 s (+11.7%) |
+| The first value that takes every other one ends the round | 1,616.5 s (+4.1%) |
+| How far each value reads, computed once | 4,414.9 s (+184%) |
+| The search visiting a state of its equations once at each access | programs past 18 minutes |
+| The loop extents in the key | 1,647.0 s against 1,566.2 s (+5.2%, measured before the shape's conditions went) |
+| A parameter's offset moved to its first read (`settled`) | 3,592.9 s (+131%) |
+| A test read as the difference of its sides (`levelled`) | 1,743.1 s (+12.2%); reading an equality at an end as a bound leaves a kernel whose normal form is not its own (`random::a_kernel_and_its_normal_form_give_one_answer`) |
+| The digits of the arguments (`made_of`) | each argument whole gives a wrong answer (`random::the_reviewed_kernels_give_one_answer`) |
+| A non-affine expression read as a coordinate, the grouping of digits read together, the order of parameters by first read, the step of a box, the buffers among the tiebreaks of the roles, the step a single-digit unknown keeps | each turns a crate test red, which cannot be marked |
+| What the shape held beside the buffers: one box for values over other buffers, a recurrence's step told from the rest (`InPlace::in_its_step`, `is_state`), the values of each buffer binding asked apart | cut in `7a1d39604` and back in `6ff82a5a9`: without them `test_kept_value.py` (six tests), `test_splice_twisted.py` (three), `ir/loop/test_splicer.py` and the corpus case `attention/rmsnorm-gqa-b-cut` at `realized` are red, since the cut pass pins its decisions to subroutines by name |
+| The refusal of a value computed from the other | `random::a_kernel_and_its_normal_form_give_one_answer` overflows its stack |
+| The box check (`within`) | no test red, but a cut that stores a subroutine over its box would read rows no call reads, past the buffer (`call_past_the_rows_read`) |
+| A digit of a symbolic axis read as it is | not tried: a box over it would be sized by a hint |
+
+At the head of #1665, merged with main `5f9f1f5b3` and lowered the same day as it on one host, the 537 programs took
+1,492.8 s against main's 1,520.9 s (-1.8%). 244 of their 627 kernels change form against main, none changes identity,
+and none fails. The crate's code outside tests, against the merge base: +320 -548 (net -228); `expr/polyhedron.rs` +2
+-69, `normalize/arguments.rs` +13 -84, `in_place.rs` +5 -0, `mapping.rs` +101 -94, `outline.rs` +82 -164,
+`repeated.rs` +117 -137. At the head, the full suite passes (7,893 passed, 911 expected failures) and so do the
+form gates off the default lane (1,013 nodes).
+
 Before it settled on the check it ships, iteration 1 replayed the forms set against the crate with five ways to match.
 Each line is a way, and the decided forms besides the seven pairs' that it changed:
 
@@ -274,7 +334,12 @@ goes.
 | Problem | Bodies | Cases | Taken by |
 | --- | --- | --- | --- |
 | Two copies at constants only, with no value at any row beside them: the mapping invents no parameter, so neither is a call of the other | 0 | comparison `two_taps_of_a_window` | open point 1 |
-| One computation read through loops of another number or order: one value holds two sums in one loop, the other in two loops at two depths, so the loops do not go with one another in order (the Gated DeltaNet layers of the stored programs give such pairs) | 0 | comparison `operands_that_read_one_value` | the audit after iteration 2 |
+| One computation read through loops of another number or order: one value holds two sums in one loop, the other in two loops at two depths, so the loops do not go with one another in order (the Gated DeltaNet layers of the stored programs give such pairs) | 0 | comparison `operands_that_read_one_value` | no row: the audit (2b) did not take it |
+| The box of a parameter is one run from the least to the greatest value the calls read: rows at a multiple and a few rows after each (the first three of every 64) give a box over every row between | not counted | forms `box_of_three_rows`, `box_of_three_rows_across_blocks`, `two_rows_read_alike_far_on` | the later phase (row 3); cut by 2b in `af9361d8d` (`boxed`) |
+| A row read only as quotients is cut into digits, and not read as its quotient by the divisor the quotients share; a cut that stores such an operand stores it at every row, not once per quotient | not counted | forms `row_read_as_two_quotients`; pass test `test_cut_forks.py::test_a_cut_of_an_operand_read_at_a_divided_row_computes_the_kernel[8]`, `[2]` | the later phase (row 3); cut by 2b in `af9361d8d` |
+| Arguments the roles and the buffers do not tell apart stand in the order the kernel states them, so two copies can give one parameter two offsets and the subroutine reads them the other way round | not counted | forms `two_rows_of_a_block_swapped`, comparison `two_rows_of_a_block_swapped` | the later phase (row 3); cut by 2b in `af9361d8d` (the tiebreaks of `by_role`) |
+| A parameter left free by the equations is not pinned by the range of a parameter it moves (`8 * b + i == 19` with `i` below 8): a flat index whose row is read only beside its column is no call | not counted | forms `flat_index_one_site_writes_whole`, comparison `flat_index_beside_its_row_and_column` | the later phase (row 3); cut by 2b in `490f68ac3` (the pinning by range in `mapping.rs`) |
+| A choice in an index gives no equation, so a window clamped at one token (its test an equality, its branches swapped) is no call of the window at any token | not counted | forms `window_at_one_token`, `window_over_another_history`, `two_taps_of_a_window_as_one_sum` (first body), comparison `window_at_one_token` | a later phase; cut by 2b in `490f68ac3` (the choice in `Solving::equate`) |
 
 ## The test sets
 
@@ -299,11 +364,38 @@ both sets, by the rules of "How an iteration goes".
 | 0 | The subroutine decisions as forms cases | #1638 | on main |
 | 1 | The numbering with arguments apart and its mapping; the comparison set; the rule's grouping and its match of a value at one place replaced by them, and the old matcher deleted | session `index-arguments`, branch `feature/comparison-constants-as-arguments`, #1654 | done: the old matcher is gone but for what the list under this table keeps; 7 forms cases marked |
 | 2 | The mapping is solved from the accesses (see "Iteration 2"), and the numbering with arguments apart deleted | session `mapping-from-accesses`, branch `feature/subroutine-mapping-from-accesses`, #1659 | done: the reading by place and the mode are gone; the 7 forms marks of iteration 1 removed; the comparison set answered by the solve and the proof; lowering 7.7% slower than main (open point 9) |
-| 2b | An agent audits the rule's code and the solver and cuts further; a cut may turn a decided case red, and each becomes a marked case with a row in "Unsolved" | not started | after 2 is merged |
-| 3 | A subroutine's parameters and a call's arguments come off the mapping, and the code that builds parameters to compare goes | not started | after 2; open point 3 |
+| 2b | An agent audits the rule's code and the solver and cuts further; a cut may turn a decided case red, and each becomes a marked case with a row in "Unsolved" | session `subroutine-rule-cuts`, branch `feature/subroutine-rule-cuts`, #1665 | done: no site per value, the buffers paired by the solver, the shape and its conditions gone, the solver's equalities its own, pieces of the parameters, of the solver and of the rule cut; the conditions the shape held cut and brought back for the pass tests; the corpus's derived halves regenerated; 9 forms cases, 3 comparison verdicts and 2 parameters of a pass test marked; what stayed has its number or its test under "Measured" |
+| 3 | A subroutine's parameters and a call's arguments come off the mapping, and the code that builds parameters to compare goes | later phase | 2b cut the pieces only decided cases held and left the rest; see "Later phase (row 3)" under this table for what stops it |
 | 4 | One mode for the roll's step proof, the merge of copies and the rule | in part by #1659 | the rule reads no mode; the roll's integers apart and the plain numbering are left (open point 5) |
 | 5 | A recurrence's state read inside its step | #1654 | done; since #1659 no number takes part, and the cones the proof compares hold no store |
 | 6 | The stored files: restamp, record, refit | PR 14 of `subroutine-form.md` | the last PR of the stack |
+
+**Later phase (row 3), a division by a constant as two unknowns of the solver.** The owner's proposal of 2026-12-21;
+nothing of it is built or measured.
+
+1. **The rule:** every division of a sum by a constant in an index gets a pair of unknowns of its own, the quotient `q`
+   and the remainder `r`, with one equation, `sum == c * q + r`, and the range of `r`, `0..c`, whether or not the case
+   ends up needing them. One set of simplifications then says what is a parameter (the owner's proposal; the four steps
+   are a sketch, not checked):
+   - a pair the equations give from another pair is written over that pair and goes: with `i = 2 * q + r`, `(i + 5) / 2`
+     is `q + 2 + (r + 1) / 2`, and no second parameter appears;
+   - a remainder that is divided again is cut again by the same rule, so divisors that nest give digits (`i / 2` beside
+     `i / 4`);
+   - a quotient and a remainder that every entry reads only together, as `c * q + r`, are one unknown again: a flat index
+     of rows and columns is one parameter until something reads its row;
+   - of two pairs that each give the other, divisors that do not nest, the pair of the smaller divisor stays and the
+     other quotient is computed in the body from it, as forms `divisors_that_do_not_nest` decides (`X[(2 * a + b) / 3]`).
+
+   A parameter of the subroutine is an unknown these leave. This is what the digits are today, built by hand in
+   `normalize/arguments.rs`: a kernel that reads `X[k / 2] + X[k]` has the form `load X[p0]`, `load X[2 * p0 + p1]`,
+   with `p0 = k / 2` and `p1 = k % 2`.
+2. **What stops a plain swap:** with the digits replaced by each argument whole, the reviewed kernel "a ranged loop read
+   at several places past its axis" (seed 8402370) reads `X[0] + X[p0]`, and `O15[2, 0]` is 1.1605 where it should be
+   1.436; "a quotient beside the quotient of its low digit" fails the same way. The boxes, the ranges and the call rely
+   on parameters that do not depend on one another, so those are rewritten together with the digits.
+3. **What is still to settle:** the offset and the step of a parameter (each is moved so that its first reader has
+   none, and tests and loop ranges move with it), and the time: `settled` and `levelled` are kept today for 12% to 2.3x
+   of the lowering time, and nothing of this rule is built or timed.
 
 **Iteration 2, the mapping solved from the accesses.**
 

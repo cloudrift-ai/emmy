@@ -953,15 +953,15 @@ as it reads a buffer. Repeated work is:
   does move with that loop: where the reader is repeated with it, the repeated work is the reader's.
 
 Values are one computation where they number alike with their coordinates left out, and such a group is one question: it
-is repeated work where its values go into two computations between them, or a loop repeats one. It is not where another
-computation carries it: each value has one reader, and the readers are one computation themselves. Over other buffers it
-is one computation still: a reduction over two weights is two readings of one, and is a subroutine called twice. The
-state of a recurrence is no buffer a caller passes, so a reduction a step folds over the state before it and one the
-kernel folds over the state are two. A number leaves out the tests a value takes, which the outline does not: the values
-it makes one subroutine are repeated work between them on the same terms, so three reads of a padded row, each under its
-own test and each read once, are no subroutine. A load, a constant and a copy compute nothing and are never a
-subroutine. A loop of one trip repeats nothing. The groups are made subroutines in the order of what they read, so a
-subroutine calls the ones its value reads.
+is repeated work where one of its values goes into two computations, two go into one, or a loop repeats one. It is not
+where each value goes into a computation of its own. Over other buffers it is one computation still: a reduction over
+two weights is two readings of one, and is a subroutine called twice. The state of a recurrence is no buffer a caller
+passes, so a reduction a step folds over the state before it and one the kernel folds over the state are two. A number
+leaves out the tests a value takes, which the outline does not: the values it makes one subroutine are repeated work
+between them on the same terms, so three reads of a padded row, each under its own test and each read once, are no
+subroutine. A load, a constant and a copy compute nothing and are never a subroutine. A loop of one trip repeats
+nothing. The groups are made subroutines in the order their first values stand, which puts what a value reads ahead of
+it, so a subroutine calls the ones its value reads.
 
 **The rule reads a kernel as one body.** A kernel written out calls its recurrences alone. Each stands in the body
 the rule reads as the nest that stores it: its step under loops over its parameters with one store of its result,
@@ -1013,26 +1013,25 @@ of a step there. Its parameters are what it reads of the coordinates bound outsi
   decides it.
 - **A value at a place of another is a call of it.** A value at row `7` beside the value at any row is a call of it, and
   so is a value over a row that is another value at a row of two coordinates that move together, and a copy the
-  simplifier folded (a window at token `0`, its test an equality and its branches swapped). Values that read the same
-  buffers, of one type and over loops of the same extents, are asked. Where one is the other is read off their accesses
-  alone (`normalize/mapping.rs`): each access of the value called goes with an access of the same buffer of the other,
-  and an affine entry set equal to the other's is an equation over the integers, solved for the parameters of the value
-  called, or the one digit of each, so `8 * b + i` at row `19` with `i` below 8 is block 2 and row 3. An entry that is
-  not affine gives no equation, but a choice gives those of its two values. The answer is proved: the kernels that store
+  simplifier folded (a window at token `0`, its test an equality and its branches swapped). Values of one type, over
+  loops of the same extents, are asked. Where one is the other is read off their
+  accesses alone (`normalize/mapping.rs`): each access of the value called goes with an access of the buffer of the
+  other its buffer goes with (itself, where both read it; else the one first read in the same order), and an affine
+  entry set equal to the other's is an equation over the integers, solved for the parameters of the value called, or
+  the one digit of each; every one must be pinned by an equation that holds it at a coefficient of one. An entry that
+  is not affine gives no equation. The answer is proved: the kernels that store
   the two over the other's parameters have one normal form (`Site::call`). Nothing invents a parameter, so two copies at
   constants with no value at any row beside them are no call of each other. The value called is the one that takes the
   most of the others as calls. A parameter that stands for a whole axis of symbolic extent is given no place.
 - **The box is what the calls read.** A parameter spans the values the calls read between them, from the least to the
-  greatest, in the largest step that meets them all (`16 * k` alone is a value over `k`). Where the calls read one part
-  of each multiple and nothing between (the first three rows of every 64), the multiple is one side of the box and the
-  part another, so the box holds no row between the parts. A side counts its steps from the least, as the loops of the
-  kernel that stores the subroutine do: the body has the least and the step, and a call takes them off.
+  greatest, in the largest step that meets them all (`16 * k` alone is a value over `k`). The box counts its steps from
+  the least, as the loops of the kernel that stores the subroutine do: the body has the least and the step, and a call
+  takes them off.
 - **The order of the parameters is their roles'.** An argument's role is the number of the value with that argument
   singled out and every buffer left unnamed. The order the kernel states them in follows where its statements stand,
   which differs between two sites. Roles are compared by what they hold, never by a hash. Arguments of one role are
-  told apart by the buffers they index, then by what they are but for their offsets, then by the offsets: two rows half
-  a head apart stand in one order however many heads on they are read. The parameters stand in the order the arguments
-  read them.
+  told apart by the buffers they index, and those that tells apart neither stand in the order the kernel states them.
+  The parameters stand in the order the arguments read them.
 - **The body is the normal form of one scope.** Every parameter is bound around the whole body, so the body is the
   normal form of the one scope that binds them all. It is read off the subroutine's storing kernel, where placement
   holds a value in the loop of the last parameter it reads; taken as it stands there, which values stood together

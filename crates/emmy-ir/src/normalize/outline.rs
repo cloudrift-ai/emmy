@@ -5,10 +5,8 @@
 //!
 //! A parameter is an expression, not a coordinate: a key head read at `h / 2` is a value over the key heads, and a
 //! column read at `j + 8` a value over the columns. What an expression is made of is read off each value alone
-//! ([`super::arguments`]), and values that are one computation read one way are one subroutine, called at the place of
-//! each, its parameters over what the calls read between them. So is a value that is another at one place, or at places
-//! that move together ([`Site::call`]): the value numbering, with what stands at each place of an index apart, says
-//! that the two are one computation and what each passes at each place.
+//! ([`super::arguments`]), and a value that is another at a place of its own is a call of it ([`Site::call`]): one
+//! subroutine, called at the place of each, its parameters over what the calls read between them.
 //!
 //! What a value reads beside its other readers is copied, not moved: a load or a constant is read again where the
 //! subroutine needs it, and a value two places read is a subroutine of its own before either of them is outlined.
@@ -19,9 +17,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::slice::from_ref;
 use std::sync::Arc;
 
-use super::arguments::{Parameter, boxed, levelled, made_of, parameter};
+use super::arguments::{Parameter, levelled, made_of, parameter, side};
 use super::canonical::{AffineTerms, affine_sum, value_canonical};
-use super::mapping::{Unknown, loops, mappings};
+use super::mapping::mappings;
 use super::subroutines::{RETURN, nest};
 use super::ties::unranked;
 use super::{
@@ -33,9 +31,7 @@ use crate::body::{Body, MemoKey, Subroutine};
 use crate::elementwise::Operation;
 use crate::expr::{Expr, ExprClass, Expression, Interval, SimplifyCtx, affine_form};
 use crate::field::{Axes, Exprs, Rewriter};
-use crate::numbering::{
-    Key, Place, Value, expression_key, places, reach, role, spelled_key, touches, value_in,
-};
+use crate::numbering::{Key, Place, Value, places, reach, role, touches, value_in};
 use crate::order::updates_ahead;
 use crate::statement::{Call, Roles, Statement};
 use crate::{Name, Result};
@@ -103,7 +99,7 @@ pub(super) struct Site {
 /// How a value is read, which every value of one subroutine has in common: what is computed from its arguments, the
 /// arguments over the parameters, and the axis of each parameter that is read as it is.
 #[derive(PartialEq)]
-pub(super) struct Way {
+struct Way {
     content: Value,
     arguments: Vec<Expression>,
     axes: Vec<Option<Dim>>,
@@ -114,24 +110,21 @@ impl Site {
         self.name
     }
 
-    /// How the value is read ([`Way`]), each buffer spelled by `buffer`.
-    fn way(&self, buffer: &dyn Fn(&Name) -> Key) -> Option<Way> {
+    /// How the value is read ([`Way`]), a buffer `renames` takes left unnamed: two values read one way are one
+    /// subroutine, called at the place of each.
+    fn way(&self, renames: &dyn Fn(Name) -> bool) -> Option<Way> {
         let around: Vec<Name> = (0..self.arguments.len()).map(argument).collect();
+        let buffer = |name: &Name| match renames(*name) {
+            true => Key::None,
+            false => Key::Str(*name),
+        };
         Some(Way {
-            content: value_in(&self.cone, self.result, &around, buffer)?,
+            content: value_in(&self.cone, self.result, &around, &buffer)?,
             arguments: self.arguments.clone(),
-            axes: self
-                .parameters
-                .iter()
+            axes: (self.parameters.iter())
                 .map(|held| held.axis().map(|(extent, _)| extent.clone()))
                 .collect(),
         })
-    }
-
-    /// How the value is read of the buffers it reads: two values that are read one way are one subroutine, called at
-    /// the place of each.
-    pub(super) fn read(&self) -> Option<Way> {
-        self.way(&spelled_key)
     }
 }
 
@@ -142,12 +135,6 @@ pub(crate) fn summed(index: &Expression, ctx: &SimplifyCtx) -> Expression {
 }
 
 impl Site {
-    /// How many terms the arguments have: a value that reads each of its parameters plainly has the fewest.
-    fn terms_read(&self) -> usize {
-        let terms = |held: &Expression| affine_terms(held, ExprClass::Index).terms.len();
-        self.arguments.iter().map(terms).sum()
-    }
-
     /// The cone with each parameter what `at` says it is.
     fn at(&self, at: &HashMap<Name, Expression>) -> Body {
         let stated = self.arguments.iter().enumerate();
@@ -169,24 +156,37 @@ impl Site {
             .collect()
     }
 
-    /// The extents of the loops of the value's cone, in order, which a call's are ([`mappings`]).
-    pub(super) fn extents(&self) -> Vec<Dim> {
-        loops(&self.cone)
-            .into_iter()
-            .map(|(_, extent)| extent)
-            .collect()
+    /// Whether `other` and this value, where they read other buffers, stand over one box: only then are they one
+    /// subroutine bound to each.
+    fn over_one_box(&self, other: &Site) -> bool {
+        let buffers = |site: &Site| {
+            site.cone
+                .buffers()
+                .0
+                .iter()
+                .copied()
+                .collect::<HashSet<_>>()
+        };
+        buffers(self) == buffers(other) || parameters_of(&[self]).0 == parameters_of(&[other]).0
     }
 
     /// `other` as a call of this value at a place of its own: each parameter, or the one digit of each, is what the
-    /// accesses of the two say it is where they are one ([`mappings`]), and that the two compute one thing there is
-    /// proved: the kernels that store the two over the other's parameters have one normal form, exactly. `None` where
+    /// accesses of the two say it is where they are one, each buffer with the one of the other it goes with
+    /// ([`mappings`]), and that the two compute one thing there is proved: the kernels that store the two over the
+    /// other's parameters, the buffers of this one renamed to the other's, have one normal form, exactly. A buffer goes
+    /// with another only where `renames` takes both, and then only where the two stand over one box. `None` where
     /// `other` is no such call.
-    pub(super) fn call(&self, other: &Site) -> Result<Option<Site>> {
+    pub(super) fn call(
+        &self,
+        other: &Site,
+        renames: &dyn Fn(Name) -> bool,
+    ) -> Result<Option<Site>> {
         // A parameter that stands for a whole axis of symbolic extent is given no place.
-        let mut unknowns: Vec<Unknown> = Vec::new();
+        let mut unknowns: Vec<Name> = Vec::new();
         let mut values: HashMap<Name, Expression> = HashMap::new();
         for (place, held) in self.parameters.iter().enumerate() {
-            let Some((value, unknown)) = held.sought(Name::new(&format!("_d{place}"))) else {
+            let unknown = Name::new(&format!("_d{place}"));
+            let Some(value) = held.sought(unknown) else {
                 return Ok(None);
             };
             unknowns.push(unknown);
@@ -194,10 +194,7 @@ impl Site {
         }
         // Neither value is computed from the other.
         let reads = |cone: &Body, name: Name| cone.definitions().contains_key(&name);
-        if other.parameters.iter().any(|held| held.axis().is_some())
-            || reads(&self.cone, other.name)
-            || reads(&other.cone, self.name)
-        {
+        if reads(&self.cone, other.name) || reads(&other.cone, self.name) {
             return Ok(None);
         }
         // The other over the coordinates of its subroutine, and the normal form with its literals by their bits: a
@@ -214,7 +211,8 @@ impl Site {
             &unknowns,
             &theirs,
             &over(&extents),
-            &mut |at| {
+            renames,
+            &mut |at, bound| {
                 let at: HashMap<Name, Expression> = (values.iter())
                     .map(|(name, value)| (*name, value.substitute(at)))
                     .collect();
@@ -222,12 +220,14 @@ impl Site {
                     Some(wanted) => wanted,
                     None => wanted.insert(form(&theirs, other.result)?),
                 };
-                let one = form(&self.at(&at), self.result)? == *wanted;
+                let bound: HashMap<Name, Name> = bound.iter().map(|(a, b)| (*a, *b)).collect();
+                let mine = self.at(&at).rename_buffers(&bound);
+                let one = form(&mine, self.result)? == *wanted;
                 proved = one.then_some(at);
                 Ok(one)
             },
         )?;
-        let Some(at) = proved else {
+        let Some(at) = proved.filter(|_| self.over_one_box(other)) else {
             return Ok(None);
         };
         let kept = (0..extents.len()).map(kept_name);
@@ -285,52 +285,42 @@ pub(super) fn within(
 }
 
 /// `sites` by the value each is a call of: the values read one way are calls of one, and so is a value at a place of
-/// another ([`Site::call`]) where the subroutine reads no further than its calls between them ([`within`]). The value
-/// the others are calls of is the one that takes the most of them, and of two that take as many the one of more
-/// parameters, read more plainly. The first value's first.
-pub(super) fn by_value(sites: Vec<Site>) -> Result<Vec<Vec<Site>>> {
-    let order: HashMap<Name, usize> = sites.iter().map(Site::name).zip(0..).collect();
-    let several = sites.len() > 1;
-    let way = |site: Site| {
-        let way = several.then(|| site.read()).flatten();
-        (site, way)
-    };
-    let mut left: Vec<(Site, Option<Way>)> = sites.into_iter().map(way).collect();
-    // No order of the statements decides which value the others are calls of: of as many parameters read as plainly,
-    // the one of the greatest content, as the grouping before this one took.
-    left.sort_by_cached_key(|(site, way)| {
+/// another ([`Site::call`]) where the subroutine reads no further than its calls between them ([`within`]); a buffer
+/// goes with another where `renames` takes both. The value the others are calls of is the one that takes the most of them,
+/// and of two that take as many the one of more parameters.
+pub(super) fn by_value(sites: Vec<Site>, renames: &dyn Fn(Name) -> bool) -> Result<Vec<Vec<Site>>> {
+    let way = |site: Site| (site.way(renames), site);
+    let mut left: Vec<(Option<Way>, Site)> = sites.into_iter().map(way).collect();
+    // No order of the statements decides which value the others are calls of: of as many parameters, the one of the
+    // greatest content.
+    left.sort_by_cached_key(|(way, site)| {
         let content = way.as_ref().map(|way| way.content.clone());
-        (
-            Reverse(site.parameters.len()),
-            site.terms_read(),
-            Reverse(content),
-        )
+        (Reverse(site.parameters.len()), Reverse(content))
     });
     // Values read one way are one value at their places: where one is no call of a value, none is of one read as it.
-    let (mut class, mut firsts) = (HashMap::new(), Vec::new());
-    for (at, (site, way)) in left.iter().enumerate() {
-        let alike = firsts
-            .iter()
-            .find(|held: &&usize| way.is_some() && left[**held].1 == *way);
-        let first = *alike.unwrap_or(&at);
-        firsts.extend((first == at).then_some(at));
-        class.insert(site.name, first);
+    let mut class: HashMap<Name, usize> = HashMap::new();
+    for (at, (way, site)) in left.iter().enumerate() {
+        let alike = (0..at).find(|held| way.is_some() && left[*held].0 == *way);
+        class.insert(
+            site.name,
+            alike.map_or(at, |held| class[&left[held].1.name]),
+        );
     }
-    let mut refused: HashSet<(usize, usize)> = HashSet::new();
     let reach_of: HashMap<Name, _> = left
         .iter()
-        .map(|(site, _)| (site.name, reached(site)))
+        .map(|(_, site)| (site.name, reached(site)))
         .collect();
     let mut groups: Vec<Vec<Site>> = Vec::new();
     // Whether one value is a call of another does not change as the groups are taken: each pair is asked once.
     let mut calls: HashMap<(Name, Name), Option<Site>> = HashMap::new();
+    let mut refused: HashSet<(usize, usize)> = HashSet::new();
     while !left.is_empty() {
         let mut groups_of = Vec::with_capacity(left.len());
-        for (general, (first, way)) in left.iter().enumerate() {
+        for (general, (way, first)) in left.iter().enumerate() {
             let mut group = vec![first.clone()];
             let mut far = vec![reach_of[&first.name].clone()];
-            for (_, (site, held)) in left.iter().enumerate().filter(|(at, _)| *at != general) {
-                if way.is_some() && held == way {
+            for (held, site) in left.iter().filter(|(_, site)| site.name != first.name) {
+                if way.is_some() && held == way && first.over_one_box(site) {
                     group.push(site.clone());
                     far.push(reach_of[&site.name].clone());
                     continue;
@@ -340,7 +330,7 @@ pub(super) fn by_value(sites: Vec<Site>) -> Result<Vec<Vec<Site>>> {
                     Entry::Occupied(held) => held.into_mut(),
                     Entry::Vacant(open) if refused.contains(&ways) => open.insert(None),
                     Entry::Vacant(open) => {
-                        let call = first.call(site)?;
+                        let call = first.call(site, renames)?;
                         refused.extend(call.is_none().then_some(ways));
                         open.insert(call)
                     }
@@ -364,36 +354,10 @@ pub(super) fn by_value(sites: Vec<Site>) -> Result<Vec<Vec<Site>>> {
         let (_, group) = groups_of
             .max_by_key(|(at, group)| (group.len(), Reverse(*at)))
             .unwrap();
-        left.retain(|(site, _)| group.iter().all(|held| held.name != site.name));
+        left.retain(|(_, site)| group.iter().all(|held| held.name != site.name));
         groups.push(group);
     }
-    groups.sort_by_key(|sites| sites.iter().map(|site| order[&site.name]).min());
     Ok(groups)
-}
-
-/// What values that are read one way have in common with those of a subroutine over other buffers: how they are read
-/// whatever the buffers are called, how many those are, what each parameter stands over, and whether one of the values
-/// is part of a recurrence's step.
-pub(super) type Shape = (Way, usize, Vec<Dim>, bool);
-
-/// The [`Shape`] of the values `sites`, which are read one way. The state of a recurrence is no buffer a caller passes:
-/// a subroutine computes it by a call, or is part of its step and reads the step before. `in_its_step` says which a
-/// value does of a buffer that is a state ([`InPlace::in_its_step`](super::in_place::InPlace::in_its_step)).
-pub(super) fn shape(
-    sites: &[&Site],
-    in_its_step: &dyn Fn(Name, Name) -> Option<bool>,
-) -> Option<Shape> {
-    let value = sites[0].name;
-    let way = sites[0].way(&|buffer| match in_its_step(value, *buffer) {
-        Some(_) => Key::Str(*buffer),
-        None => Key::None,
-    })?;
-    let (extents, _, _) = parameters_of(sites);
-    let buffers = &sites[0].cone.buffers().0;
-    let of_a_step = sites
-        .iter()
-        .any(|site| (buffers.iter()).any(|buffer| in_its_step(site.name, *buffer) == Some(true)));
-    Some((way, buffers.len(), extents, of_a_step))
 }
 
 /// The places of the arguments `passed` of the value `name` of `cone`, each a coordinate `_q<n>`, in the order of their
@@ -402,9 +366,7 @@ pub(super) fn shape(
 /// arguments the same roles. The order the cone states them in follows where its statements stand and how its
 /// operands were ranked in the kernel, which differs between two sites of one computation. Arguments of one role, the
 /// two operands' rows of a product of two matrices, are told apart by the buffers they index, in the order `ranks`
-/// the body first reads those. Arguments that neither tells apart are the computation's to swap, one row read at two
-/// offsets: they stand in the order of what the site passes for them, so no order the kernel states them in is read.
-/// The offset is compared last and as a number, so a site some rows on has its arguments in the same order.
+/// the body first reads those. Arguments that neither tells apart stand in the order the cone states them.
 fn by_role(
     cone: &Body,
     name: Name,
@@ -446,17 +408,7 @@ fn by_role(
     };
     // Roles are compared by what they hold, which is the same in every process: a name hashes by where it is kept,
     // and no order may follow that.
-    order.sort_by_cached_key(|place| {
-        let form = affine_terms(&passed[*place].value, ExprClass::Index);
-        let terms = form.terms.into_iter();
-        let moved = sum_of(terms.map(|(by, term)| (by as i64, term)), 0);
-        (
-            roles[*place].clone(),
-            indexed(*place),
-            expression_key(&moved, &mut |_| None),
-            form.offset as i64,
-        )
-    });
+    order.sort_by_cached_key(|place| (roles[*place].clone(), indexed(*place)));
     Ok(order)
 }
 
@@ -783,8 +735,6 @@ fn subroutine(
 }
 
 /// The terms of the index `expression`, like terms as one, and its offset: `(multiple, what is multiplied)` each.
-/// A quotient beside its remainder is what was divided, and what was divided less either is the other
-/// (`x - 128 * (x / 128)` is `x % 128`), so a flat index less its row's cells is its column however it is written.
 pub(super) fn terms(
     expression: &Expression,
     ctx: &SimplifyCtx,
@@ -807,35 +757,6 @@ pub(super) fn terms(
     }
     sum.retain(|_, (scale, _)| *scale != 0);
     let offset = form.offset as i64;
-    // `x` is `k * (x / k) + x % k`: two of the three, where their multiples say so, are the third.
-    let held = |part: &Expression| sum.get(&part.text()).map_or(0, |(scale, _)| *scale);
-    let paired = sum.values().find_map(|(scale, operand)| {
-        let (op, whole, by) = operand.as_binary()?;
-        let by = by.int_literal().filter(|by| *by > 0)?;
-        let part = |op| Expression::binary(op, whole.clone(), Expression::int(by));
-        let (other, third, multiple) = match op {
-            Operation::Divide
-                if scale % by == 0 && held(&part(Operation::Remainder)) == scale / by =>
-            {
-                (part(Operation::Remainder), whole.clone(), scale / by)
-            }
-            Operation::Divide if scale % by == 0 && held(whole) == -scale / by => {
-                (whole.clone(), part(Operation::Remainder), -scale / by)
-            }
-            Operation::Remainder if held(whole) == -scale => {
-                (whole.clone(), part(Operation::Divide), -scale * by)
-            }
-            _ => return None,
-        };
-        Some(([operand.text(), other.text()], third, multiple))
-    });
-    if let Some((gone, third, multiple)) = paired {
-        for part in gone {
-            sum.remove(&part);
-        }
-        let rest = sum.into_values().chain([(multiple, third)]);
-        return terms(&sum_of(rest, offset), ctx);
-    }
     Ok((sum.into_values().collect(), offset))
 }
 
@@ -857,7 +778,7 @@ pub(super) fn sum_of(
 
 /// The parameters of the one subroutine of the values `sites`, which are read one way: what each stands over, what each
 /// parameter of the way is made of them, and what each site passes. A parameter stands over the values the sites read
-/// of it between them ([`boxed`]) and counts them from the first: the body has the least and the step, and a call takes
+/// of it between them ([`side`]) and counts them from the first: the body has the least and the step, and a call takes
 /// them off.
 fn parameters_of(sites: &[&Site]) -> (Vec<Dim>, HashMap<Name, Expression>, Vec<Vec<Expression>>) {
     let first = sites[0];
@@ -875,19 +796,16 @@ fn parameters_of(sites: &[&Site]) -> (Vec<Dim>, HashMap<Name, Expression>, Vec<V
             }
             continue;
         }
-        let (mut least, mut terms) = (0, Vec::new());
-        for side in boxed(read.collect()) {
-            least += side.least;
-            if side.count == 1 {
-                continue;
-            }
+        let side = side(&read.collect::<Vec<_>>());
+        let mut terms = Vec::new();
+        if side.count > 1 {
             terms.push((side.step, kept(extents.len())));
             extents.push(Dim::static_(side.count));
             for ((passed, at), site) in passed.iter_mut().zip(side.at).zip(sites) {
                 passed.push(summed(&at, &site.ctx));
             }
         }
-        stands.insert(parameter(place), sum_of(terms, least));
+        stands.insert(parameter(place), sum_of(terms, side.least));
     }
     (extents, stands, passed)
 }
@@ -911,9 +829,9 @@ pub(super) fn one_subroutine(sites: &[&Site]) -> Result<(Arc<Subroutine>, Vec<Ex
 /// `roots` and its stores still read. `around` are the coordinates bound around `body`: the parameters of the
 /// subroutine it is the body of, none for a kernel's own.
 ///
-/// Values are one subroutine where they are read one way ([`Way`]), which is told from each alone, or where one is
-/// another at a place of its own ([`Site::call`]): no order of them and no size decides it. The parameters are what the arguments of the way are made of ([`super::arguments`]): a key
-/// head read at `h / 2` is a value over the key heads, and a column read at `2 * c + 1` a value over the columns.
+/// Values are one subroutine where one is another at a place of its own ([`Site::call`]): no size decides it. The
+/// parameters are what the arguments of the first are made of ([`super::arguments`]): a key head read at `h / 2` is a
+/// value over the key heads, and a column read at `2 * c + 1` a value over the columns.
 ///
 /// Each subroutine is canonical: named by its content, its parameters in the order its arguments read them, which
 /// stand by their roles ([`by_role`]): one order for every site of one computation wherever its statements stand in
@@ -941,7 +859,7 @@ pub(super) fn outline_values(
             None => {}
         }
     }
-    let groups = by_value(sites)?;
+    let groups = by_value(sites, &|_| false)?;
     let mut rewritten = body.clone();
     let mut made = Vec::with_capacity(groups.len());
     for sites in &groups {

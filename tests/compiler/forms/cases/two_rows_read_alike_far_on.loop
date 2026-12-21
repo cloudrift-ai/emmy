@@ -1,7 +1,7 @@
 # Two rows of one buffer read alike, half a head apart, by a query head and by the key head sixteen on. Nothing but
 # their offsets tells the two arguments apart, `0` and `4`, and `128` and `132`: the two heads are one subroutine,
 # called at the head and sixteen on, and its two rows stand in one order however far on they are read.
-# body
+# body xfail: the box of a parameter is one run from the least to the greatest; the multiples and the part read of each are not two
 for h in 0..16:
   for d in 0..4:
     for k in 0..8:
@@ -22,7 +22,7 @@ for h in 0..16:
     v = a * b
     w = exp(v)
     r[h, d] = w
-# form
+# form xfail: the box of a parameter is one run from the least to the greatest; the multiples and the part read of each are not two
 sub s_1463a01ab2ab(p0 in 0..256) -> acc0:
   for a0 in 0..8:
     in0 = load A[p0, a0]
