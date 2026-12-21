@@ -379,7 +379,7 @@ impl Lowerer {
         let bits = match ty {
             VTy::F32 => moved(self, Opcode::Mov, Ty::B32, from),
             VTy::F16 | VTy::Bf16 => moved(self, Opcode::Cvt(Ty::U16), Ty::U32, from),
-            VTy::I32 | VTy::U32 => from,
+            ty if ty.is_int() => from,
             _ => return Err(self.no_rule(format_args!("a shuffle of {}", ty.text()))),
         };
         let theirs = self.b.reg(Bank::B32);
@@ -626,7 +626,7 @@ impl Lowerer {
         let reg = into.unwrap_or_else(|| self.b.state(ty.bank()));
         let load = Opcode::Ld(Space::Shared);
         self.b
-            .emit(Inst::new(load, ty.held(), vec![reg], vec![address]));
+            .emit(Inst::new(load, ty.stored(), vec![reg], vec![address]));
         reg
     }
 
@@ -653,7 +653,7 @@ impl Lowerer {
             let store = Opcode::St(Space::Shared);
             let operands = vec![slot.clone(), mine.into()];
             self.b
-                .emit(Inst::new(store, ty.held(), Vec::new(), operands));
+                .emit(Inst::new(store, ty.stored(), Vec::new(), operands));
         }
         Ok(())
     }
@@ -691,7 +691,7 @@ impl Lowerer {
                 let store = Opcode::St(Space::Shared);
                 let operands = vec![address, mine.into()];
                 self.b
-                    .emit(Inst::new(store, ty.held(), Vec::new(), operands));
+                    .emit(Inst::new(store, ty.stored(), Vec::new(), operands));
             }
             self.b.close_if(writes)
         })();

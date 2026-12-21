@@ -61,6 +61,8 @@ pub struct OperationInfo {
     /// read through. `positive` and `pad` also return their operand and are not aliases: marking them would move
     /// identities.
     pub copies: bool,
+    /// The operation rounds its operand to a whole number, so over one it is its operand, at that type.
+    pub rounds: bool,
     /// The operation chooses one of its operands (the max/min family) rather than accumulate a magnitude, so an
     /// accumulation over it may stay in the input dtype.
     pub selecting: bool,
@@ -85,6 +87,7 @@ impl OperationInfo {
         cluster: None,
         integer: false,
         copies: false,
+        rounds: false,
         selecting: false,
         affine: None,
         eval: Eval::None,
@@ -146,7 +149,9 @@ operations! {
     DivideFast = "divide_fast" { cluster: Some(E::Divide), eval: Eval::Binary(|a, b| a / b) },
     TrueDivide = "true_divide" { cluster: Some(E::Divide), eval: Eval::Binary(|a, b| a / b) },
     FloorDivide = "floor_divide" { cluster: Some(E::Divide), integer: true, eval: Eval::Binary(|a, b| (a / b).floor()), infix: Some(("//", 6)) },
+    TruncDivide = "trunc_divide" { cluster: Some(E::Divide), integer: true, eval: Eval::Binary(|a, b| (a / b).trunc()) },
     Remainder = "remainder" { cluster: Some(E::Divide), integer: true, eval: Eval::Binary(|a, b| a - (a / b).floor() * b), infix: Some(("%", 6)) },
+    Fmod = "fmod" { cluster: Some(E::Divide), integer: true, eval: Eval::Binary(|a, b| a % b) },
     Mod = "mod" { cluster: Some(E::Divide), integer: true, eval: Eval::Binary(|a, b| a - (a / b).floor() * b) },
     Reciprocal = "reciprocal" { cluster: Some(E::Divide), eval: Eval::Unary(|x| 1.0 / x), definition: Some("1.0 / x") },
     ReciprocalFast = "reciprocal_fast" { cluster: Some(E::Divide), eval: Eval::Unary(|x| 1.0 / x) },
@@ -174,11 +179,11 @@ operations! {
     Arctan = "arctan" { eval: Eval::Unary(f32::atan) },
     Arcsin = "arcsin" { eval: Eval::Unary(f32::asin) },
     Arccos = "arccos" { eval: Eval::Unary(f32::acos) },
-    Floor = "floor" { eval: Eval::Unary(f32::floor) },
-    Ceil = "ceil" { eval: Eval::Unary(f32::ceil) },
-    Trunc = "trunc" { eval: Eval::Unary(f32::trunc) },
-    Rint = "rint" { eval: Eval::Unary(libm::rintf) },
-    Round = "round" { eval: Eval::Unary(libm::rintf) },
+    Floor = "floor" { integer: true, rounds: true, eval: Eval::Unary(f32::floor) },
+    Ceil = "ceil" { integer: true, rounds: true, eval: Eval::Unary(f32::ceil) },
+    Trunc = "trunc" { integer: true, rounds: true, eval: Eval::Unary(f32::trunc) },
+    Rint = "rint" { integer: true, rounds: true, eval: Eval::Unary(libm::rintf) },
+    Round = "round" { integer: true, rounds: true, eval: Eval::Unary(libm::rintf) },
     Sigmoid = "sigmoid" { cluster: Some(E::Exp), eval: Eval::Unary(|x| 1.0 / (1.0 + (-x).exp())), definition: Some("1.0 / (1.0 + exp(-x))") },
     SigmoidFast = "sigmoid_fast" { cluster: Some(E::Exp), eval: Eval::Unary(|x| 1.0 / (1.0 + (-x).exp())), definition: Some("reciprocal_fast(1.0 + exp_fast(-x))") },
     Silu = "silu" { cluster: Some(E::Exp), eval: Eval::Unary(|x| x / (1.0 + (-x).exp())) },
@@ -190,7 +195,7 @@ operations! {
     Pow = "pow" { cluster: Some(E::Exp), eval: Eval::Binary(f32::powf) },
     PowFast = "pow_fast" { cluster: Some(E::Exp), eval: Eval::Binary(f32::powf) },
     Power = "power" { cluster: Some(E::Exp), eval: Eval::Binary(f32::powf) },
-    Relu = "relu" { cluster: Some(E::Exp), eval: Eval::Unary(|x| x.max(0.0)), definition: Some("maximum(0.0, x)") },
+    Relu = "relu" { cluster: Some(E::Exp), integer: true, eval: Eval::Unary(|x| x.max(0.0)), definition: Some("maximum(0, x)") },
     Where = "where" { integer: true, eval: Eval::Ternary(|c, a, b| if c != 0.0 { a } else { b }) },
     Copy = "copy" { integer: true, cluster: Some(E::Copy), copies: true, eval: Eval::Unary(|x| x) },
     Pad = "pad" { eval: Eval::Unary(|x| x) },
@@ -273,6 +278,16 @@ impl Operation {
 
     pub fn is_division(self) -> bool {
         matches!(self, Operation::Divide | Operation::FloorDivide)
+    }
+
+    /// The floor operation that a quotient rounded toward zero, or its remainder, is where neither operand is negative.
+    /// It is no floor operation otherwise, so no rule of one reads it ([`Operation::is_division`]).
+    pub fn floored(self) -> Option<Operation> {
+        match self {
+            Operation::TruncDivide => Some(Operation::FloorDivide),
+            Operation::Fmod => Some(Operation::Remainder),
+            _ => None,
+        }
     }
 
     /// The row of the table: every property in one place.
@@ -441,7 +456,9 @@ mod tests {
                 "divide_fast",
                 "true_divide",
                 "floor_divide",
+                "trunc_divide",
                 "remainder",
+                "fmod",
                 "mod",
                 "reciprocal",
                 "reciprocal_fast",

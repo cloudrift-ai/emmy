@@ -190,6 +190,7 @@ pub(super) fn dtype_of(ty: VTy) -> DType {
         VTy::U64 => DType::U64,
         VTy::I16 => DType::I16,
         VTy::U16 => DType::U16,
+        VTy::U8 => DType::U8,
         VTy::Bool => DType::Bool,
         VTy::F8E4M3 => DType::F8E4M3,
         VTy::F8E5M2 => DType::F8E5M2,

@@ -20,8 +20,9 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+from emmy.compiler.dtype import INTEGER_NAMES
 from emmy.compiler.graph import Node
-from emmy.compiler.ir.expression import Expression, Var
+from emmy.compiler.ir.expression import Expression, Literal, Var
 from emmy.compiler.ir.kernel import KernelOp
 from emmy.compiler.ir.stmt import Assign, Body, Statement
 from emmy.compiler.pipeline import Pattern, RuleSkipped
@@ -56,7 +57,10 @@ def _primitives(assign: Assign, definition: Expression, taken: set[str]) -> list
     out: list[Assign] = []
 
     def named(node: Expression) -> Expression:
-        """``node`` as an operand: a name or a literal as it stands, an operation as a definition ahead."""
+        """``node`` as an operand: a name as it stands, a literal at ``assign``'s dtype, an operation as a definition
+        ahead."""
+        if isinstance(node, Literal) and assign.dtype.name not in INTEGER_NAMES:
+            return Literal(float(node.value), "float")
         if node.operation is None:
             return node
         value = node.with_children([named(child) for child in node.operands])

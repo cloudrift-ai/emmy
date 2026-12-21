@@ -501,15 +501,19 @@ way that fails without it. What the design asks of them beyond the prototype:
    (page decisions, MoE router), and a cast of an integer to f32 in weight dequantization is now an explicit
    conversion, which main kept only in a buffer's type and fusion dropped. An address is computed in 64 bits whatever
    the cell count: each index part is widened as it is scaled, and a grid past 2**32 threads decodes in 64 bits (a PTX
-   test holds a 2**34-cell buffer). Left, each refused or exact in every stored program:
-   - `div(rounding_mode="trunc")` of integers is refused in the trace; it needs one table row and `div.s64`.
-   - `fmod` of integers computes in f32 and the PTX refuses it; `relu`, `floor`, `ceil` and `trunc` of integers
-     compute in f32 (no integer meaning in the table).
-   - u8 arithmetic has no PTX rule.
-   - A gather's row `(int)v` is held at 32 bits, which needs a table of more than 2**31 rows.
-   - The type pass gives a subroutine call's result no type, so Loop IR that still holds a call (a recurrence the
-     normal form keeps, as the MoE router's page count) types an integer sum over it at f32. No compiled kernel holds
-     one: a cut stores the recurrence's value and the kernel reads it back at i64.
+   test holds a 2**34-cell buffer). Left: a gather's row `(int)v` is held
+   at 32 bits, which needs a table of more than 2**31 rows.
+   **What #1617 left: done in #1648.** A quotient of integers rounded toward zero and `fmod` are rows of the
+   operation table, and the floor ones where the ranges prove neither side negative. `floor`, `ceil`, `trunc`, `round`
+   and `rint` of an integer are the integer (a `rounds` field), folded in the normal form. `relu` of an integer is
+   `maximum(x, 0)` at its type. A byte is an integer type of the PTX compiler beside the 16-bit ones: held in 32 bits,
+   computed there, kept to its low bits where it is defined. A call has the type of the value its subroutine returns.
+   Faults met on the way, all of main. The PTX compiler gave a value the range of its expression where its type does
+   not hold it, so a 16-bit product that wraps was divided as an unsigned number; a value now has its type's range
+   there, and keeps of its factors the powers of two alone. The negation, complement and shift left of a 16-bit value
+   kept bits past its type. A recurrence had its seed's type alone, so a count of i64 values from an integer zero was
+   an i32. Literals folded on another type than the operation's: past 2**24 on an f32 or a double, past 2**53 through a
+   double, past 64 bits as a float, and a constant its type does not hold kept its number. No stored kernel re-keys.
 4. A subroutine that only passes on another's result is merged into it (32 of the Gated DeltaNet chunks have one).
 5. A rewrite may assume that the values a kernel loads or computes are finite. Main already does where it folds
    `x - x` and `x * 0` to 0.
@@ -1068,11 +1072,17 @@ out).
   holds no row of a kernel its compile never forms. PR 12 counted them, 0 of 262; no test holds the count yet.
 - The nine GPU tests refused on main since #1511 were stale tests. They pinned a two-deep ring on a stream of one
   chunk, which is the one-deep ring since #1502. They pass again.
-- Three GPU serving tests fail on main and on the branch, older than this plan: in `test_gen_runner_gpu.py` the nodes
-  `test_bf16_nvfp4_native_mma_matches_numpy_with_quantization_tolerance` (`STAGE pin 'd2/smem-tma' does not resolve`)
-  and `test_sliced_experts_run_a_decode_step_through_the_decode_bucket_slot_program` (a shape of 2 against 16), and
-  `test_gen_capture_gpu.py::test_rider_split_inside_outer_capture_replays_live` (strict evidence with no measured row).
-  They get a PR of their own.
+- Three GPU serving tests failed on main and on the branch, older than this plan. A PR of their own fixed them:
+  - `test_gen_runner_gpu.py::test_bf16_nvfp4_native_mma_matches_numpy_with_quantization_tolerance` was a stale test, of
+    the same kind as the nine: its stream is one chunk. It pins the one-slot ring now.
+  - `test_gen_runner_gpu.py::test_sliced_experts_run_a_decode_step_through_the_decode_bucket_slot_program` caught a
+    fault of the kernel binder. Two levels of the projection around a tiled product read one value; the inner level
+    renamed its copy and the outer level's statements kept the old name. It takes a split as wide as the product's
+    whole K, so the test's experts (K of 32) reach it and real ones (512 and up) do not. One rename covers both levels
+    now. A corpus case and a walk of every row offered to the slot programs hold it.
+  - `test_gen_capture_gpu.py::test_rider_split_inside_outer_capture_replays_live` had lost its evidence: the restamp of
+    #1514 left kernels of the serving lane's golden with no row and no decision (PR 14 item 6 lists them). The test lets
+    the prior pick there until that item records the golden again.
 
 **Left, and where each goes.**
 - The pager's table update on the RTX 5090, a single-cell kernel run once a step in paged MoE serving, is slower: 8.13
@@ -1268,6 +1278,11 @@ over digits, the state products tiled) and stage 2 (the solve's state updated in
   here. Open, no PR yet.
 - A TMA ring of more than one slot over a sweep: its last box copy arrives on a barrier the next round
   initializes again. TMA feeds a tile over a sweep in one slot until the ring guards or waits for its last prefetch.
+- `optimize_body` moved a branch that updates a sum out of the loop that seeds the sum, so the sum kept its first term
+  alone. The solve's state in one slot (#1642) reaches it. Fixed in a PR of its own ahead of #1642: an update of a state
+  that starts ahead of a block is an effect to placement and to the order, whether the block is a branch or a loop that
+  does not seed. The Loop IR normal form had the fault as well. No stored program and no corpus kernel changes. Left, on
+  main too: a value that reads a running sum in two nested loops that do not seed is taken for one value.
 
 ## Lowering for the one fusion path
 
@@ -1338,7 +1353,14 @@ kernels, so a restamp, a record and a refit run before it lands would be run aga
 5. Refit both priors and run the whole reproduction gate. Remove `recurrence_unmeasured` for good. If the gate then
    fails on those kernels, the evidence or the features are short, and that is what gets fixed.
 6. Restamp the recipe goldens. Recording them again is each model's own flow. Name the seams in
-   `tests/serving/helpers.CUTS` first, so the serving regen runs.
+   `tests/serving/helpers.CUTS` first, so the serving regen runs. Since #1514's restamp, 29 of the 290 kernels in the
+   lane's sm_120 golden have no row and no decision (none of 423 before it):
+   - `llama.l1.rider`: 1, in the program of any token count;
+   - `qwen3_5.gdn.l2`: 9; `qwen3_5.gdn.l2.bf16`: 6;
+   - `qwen3_5.hybrid.f16`: 10, six in the recurrence's programs and four in the attention layer's;
+   - `qwen3_5.hybrid.f16.verify3`: 3, in its programs of two and three rows.
+   No other runner and no wrapper has one. Once the regen covers them, the rider split test in `test_gen_capture_gpu.py`
+   goes back to strict evidence (it passes `strict=False` until then).
 7. Empty `tests/stale_goldens.py`, start the nightly fill again, rewrite the stale documents (about 35 places) and
    `AGENTS.md`, run the full suite and the other cards' goldens, and delete every host.
 
