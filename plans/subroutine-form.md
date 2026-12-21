@@ -877,14 +877,12 @@ Each goes to the PR of the four rules the user kept (under "Found after PR 9b"),
   end of the quotient's values as the bound it is, closed `i / 2 < 1` against `i < 2` and changed five stored programs'
   forms. But the three slowest stored programs lowered 4.4 times slower (786 s against 178), so #1609 took it back.
   An equality between the ends (`i / 2 == 1` against `2 <= i && i < 4`) would stay two forms under it.
-- **Left by #1609, final on main and not on #1609, each with its shrunk kernel in the PR body.** Seed 31015054
-  (`store two`): a subroutine whose parameters each read mirrored takes either direction. Main keeps the total that
-  two statements update inside the caller and does not meet it; taken as a reduction of its own, it goes into a
-  subroutine with both mirrored parameters. Seed 31013916 (`store two`): a sum counted from 0 calls a maximum at
-  `0 == a ? 0 : a - 1`, whose box is taken as -1 to 1, so each round moves the callee's parameter by 2. Without the
-  count from 0 all seven item-3 seeds are open again, and without the reduction of its own the random kernels have
-  more forms that are not final than main (172 against 160 of seeds 31000000 to 31030000), so #1609 keeps both
-  rules. The fixes are the direction of a mirrored parameter and the box of a choice, each branch under its test.
+- **Left by #1609, final on main and not on #1609, with its shrunk kernel in the PR body.** Seed 31013916 (`store two`):
+  a sum counted from 0 calls a maximum at `0 == a ? 0 : a - 1`, whose box is taken as -1 to 1, so each round moves the
+  callee's parameter by 2. Without the count from 0 all seven item-3 seeds are open again, so #1609 keeps it. The fix
+  is the box of a choice, each branch under its test. Seed 31015054 was a second one until #1633 gave two updates of
+  one total one order: a subroutine whose parameters each read mirrored takes either direction. No rule decides that
+  tie yet.
 - **Found by #1609, on main too:** a loop that reads one way through a call reads both ways once the call is written
   out, so it is placed in one round and turned in the next (seed 21002444).
 - **Item 5, left:** not started. The release build of the extension carries no symbols, so a profile of the box check
