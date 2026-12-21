@@ -282,23 +282,26 @@ as its reader takes it (`reductions_outlined`). `normalize/outline.rs` makes a v
 well: `value_subroutine`, the value over the bare coordinates it reads, and `outline_values`, the canonical subroutines
 of values read at other places. `normalize/arguments.rs` says what the arguments of one value are made of: the digits of
 the coordinates they read, the parameters those are, and the offset, which is the call's (`made_of`). The rule asks
-the values that read the same buffers which is a call of which. Two values are one subroutine where the computation and
-its arguments over the parameters are equal (`Way`), or where one is a call of the other (`Site::call`, `by_value`):
-`normalize/mapping.rs` reads where one is the other off their accesses, each affine index entry of the one set equal to
-the other's an equation over the integers (`Equalities`, beside the integer polyhedron), solved for the parameters of
-the one or the one digit of each; and the kernels that store the two over the other's parameters have one normal form. A call whose box would read past what the calls read between them is none (`within`). A value that stands under a condition, that is an
-accumulation a later loop goes on folding, that reads an accumulator while it runs or that reads a recurrence a step
-back by `Recur` is no subroutine. `normalize/in_place.rs` gives the rule the one body it reads: each recurrence and its
-seed as the nest that stores them, a read of a recurrence a load of that nest's buffer. Read back, a subroutine a step
-reaches that reads the step's state is a value of the step. `expand_step_values` writes those out again and leaves every
-other call, which is the kernel the cut reads (`steps_written_out`). `normalize/subroutines.rs` holds the canonical form
-of a subroutine and the one object per content and buffer binding; a body's text does not say which of its subroutines
-are canonical, so `canonical_contents` and `with_contents` carry that beside the text where a body is pickled. Every
-step is the crate's because the normal form runs it: no knob, pin or evidence reaches it. Under the numbering with
-integers apart the order reads an integer taken apart as one mark first, whatever it is, so the copies of one step lay
-their sides alike; the integer added to a choice between coordinates (`c ? i : 0`) or to a loaded value (`k + 1`) is
-taken apart as an affine form's is. The proof tells a place by its expression node, so it first gives every place a node
-of its own (`Statement::copy_expressions`, which keeps an equal expression as another object).
+the values that read the same buffers, of one type and over loops of the same extents, which is a call of which. Two
+values are one subroutine where the computation and its arguments over the parameters are equal (`Way`), or where one
+is a call of the other (`Site::call`, `by_value`): `normalize/mapping.rs` reads where one is the other off their
+accesses, each affine index entry of the one set equal to the other's an equation over the integers (`Equalities`,
+beside the integer polyhedron), solved for the parameters of the one or the one digit of each; and the kernels that
+store the two over the other's parameters have one normal form. Each pair is asked once, and a value that is no call of
+another answers for every value read as it is. A call whose box would read past what the calls read between them is
+none (`within`). A value that stands under a condition, that is an accumulation a later loop goes on folding, that
+reads an accumulator while it runs or that reads a recurrence a step back by `Recur` is no subroutine.
+`normalize/in_place.rs` gives the rule the one body it reads: each recurrence and its seed as the nest that stores them,
+a read of a recurrence a load of that nest's buffer. Read back, a subroutine a step reaches that reads the step's state
+is a value of the step. `expand_step_values` writes those out again and leaves every other call, which is the kernel the
+cut reads (`steps_written_out`). `normalize/subroutines.rs` holds the canonical form of a subroutine and the one object
+per content and buffer binding; a body's text does not say which of its subroutines are canonical, so
+`canonical_contents` and `with_contents` carry that beside the text where a body is pickled. Every step is the crate's
+because the normal form runs it: no knob, pin or evidence reaches it. Under the numbering with integers apart the order
+reads an integer taken apart as one mark first, whatever it is, so the copies of one step lay their sides alike; the
+integer added to a choice between coordinates (`c ? i : 0`) or to a loaded value (`k + 1`) is taken apart as an affine
+form's is. The proof tells a place by its expression node, so it first gives every place a node of its own
+(`Statement::copy_expressions`, which keeps an equal expression as another object).
 
 ## Kernel IR bodies
 

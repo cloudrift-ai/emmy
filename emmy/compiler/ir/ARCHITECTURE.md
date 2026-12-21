@@ -1012,14 +1012,14 @@ of a step there. Its parameters are what it reads of the coordinates bound outsi
 - **A value at a place of another is a call of it.** A value at row `7` beside the value at any row is a call of it, and
   so is a value over a row that is another value at a row of two coordinates that move together, and a copy the
   simplifier folded (a window at token `0`, its test an equality and its branches swapped). Values that read the same
-  buffers are asked. Where one is the other is read off their accesses alone (`normalize/mapping.rs`): each access of
-  the value called goes with an access of the same buffer of the other, and an affine entry set equal to the other's is
-  an equation over the integers, solved for the parameters of the value called, or the one digit of each, so `8 * b + i`
-  at row `19` with `i` below 8 is block 2 and row 3. An entry that is not affine gives no equation, but a choice gives
-  those of its two values. The answer is proved: the kernels that store the two over the other's parameters have one
-  normal form (`Site::call`). Nothing invents a parameter, so two copies at constants with no value at any row beside
-  them are no call of each other. The value called is the one that takes the most of the others as calls. A parameter
-  that stands for a whole axis of symbolic extent is given no place.
+  buffers, of one type and over loops of the same extents, are asked. Where one is the other is read off their accesses
+  alone (`normalize/mapping.rs`): each access of the value called goes with an access of the same buffer of the other,
+  and an affine entry set equal to the other's is an equation over the integers, solved for the parameters of the value
+  called, or the one digit of each, so `8 * b + i` at row `19` with `i` below 8 is block 2 and row 3. An entry that is
+  not affine gives no equation, but a choice gives those of its two values. The answer is proved: the kernels that store
+  the two over the other's parameters have one normal form (`Site::call`). Nothing invents a parameter, so two copies at
+  constants with no value at any row beside them are no call of each other. The value called is the one that takes the
+  most of the others as calls. A parameter that stands for a whole axis of symbolic extent is given no place.
 - **The box is what the calls read.** A parameter spans the values the calls read between them, from the least to the
   greatest, in the largest step that meets them all (`16 * k` alone is a value over `k`). Where the calls read one part
   of each multiple and nothing between (the first three rows of every 64), the multiple is one side of the box and the

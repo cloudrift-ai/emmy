@@ -113,6 +113,15 @@ Until the user decides one of these, a session builds what the decided forms say
 8. **Which of two nested shares is named.** In `selects::tests::copies_merge_where_the_select_alone_reads_two_of_them`
    main names the products of a sum and an `exp`, iteration 1 the sums and the `exp`s, called at offsets: both exact.
    No forms case decides it.
+9. **What the comparison costs.** Lowering the stored programs takes 8.4% longer than on main (see "Measured"). The
+   calls are 42 s of the 126 s more. Most of the rest is that every value now needs its site: the search pairs the
+   accesses of one buffer only, so a value over other buffers is found through its shape, and a shape needs the site
+   of every value, whose arguments are ordered by their roles, a numbering of the cone for each computation not seen
+   before (on RTX 5090 program 433, 7.7 s of 35 s, where main takes 24 to 27 s for the whole program). Main built
+   sites only for values whose number another value shared. Ways to lower it: the search finds the buffer mapping as
+   well as the index mapping (the owner's ask), so no shape is needed and the roles are read once per subroutine
+   instead of once per value; roles that cost less; or a number with every buffer and argument unnamed says again
+   which values get a site (iteration 1's key). Whether this PR merges with the cost is the owner's call.
 
 The check the first iteration builds for points 1 and 2 is a proposal, not a decision: the values of one number are one
 subroutine only where one of them is the general value and every other one is a call of it. The places give what each
@@ -134,12 +143,14 @@ Read on main; a session verifies before relying on it.
   arguments agree. That is the solver of the user's sketch.
 - A plain number holds the constants of an index, and a coordinate expression is a parameter. The mode the roll reads
   takes the integer a coordinate expression adds apart; a bare constant and a coordinate still key differently there.
-- **What the rule asks since iteration 2.** Values that read the same buffers (`normalize/repeated.rs`) are asked
-  which is a call of which; no number takes part. The mapping (`normalize/mapping.rs`) pairs the accesses of one buffer
-  one by one, depth first; the loops of the two values go with one another in order. Each parameter of the general
-  value, or its one digit, is an unknown with its range; an affine entry is an equation, a choice gives the equations of
-  its two values where they contradict nothing, and an equation left free is pinned by the range of a parameter it
-  moves (`8 * b + i == 19`). The proof is the normal form of the two storing kernels over the other's parameters.
+- **What the rule asks since iteration 2.** Values that read the same buffers, of one type and over loops of the same
+  extents (`normalize/repeated.rs`), are asked which is a call of which; no number takes part. Each pair is asked once,
+  and a value that is no call of another answers for every value read as it is (`Way`). The mapping
+  (`normalize/mapping.rs`) pairs the accesses of one buffer one by one, depth first; the loops of the two values go with
+  one another in order. Each parameter of the general value, or its one digit, is an unknown with its range; an affine
+  entry is an equation, a choice gives the equations of its two values where they contradict nothing, and an equation
+  left free is pinned by the range of a parameter it moves (`8 * b + i == 19`). The search visits a state of the
+  equalities once at each access. The proof is the normal form of the two storing kernels over the other's parameters.
   **Where that stops:** the pairings are searched, so a value whose accesses agree many ways costs one proof each, and
   values that read one computation in loops of another order or number are no call of each other.
 
@@ -206,6 +217,44 @@ sampled pairs main joins and the branch does not:
 
 Lowering the 537 programs took 1,500.5 s on main and 1,516.6 s on the branch, the compile totals summed (+1.1%).
 
+**Iteration 2** (#1659). The rule asks values that read the same buffers, of one type and over loops of the same
+extents; the mapping is solved from their accesses and the normal form proves it; the mode with arguments apart is gone.
+The forms set loses the 7 marks of iteration 1 and gains none; the comparison set holds 2 marked verdicts (see
+"Unsolved"). The cut of 2026-12-21 (one key, one search, one proof) made lowering the stored programs exponential: 16
+of the 537 programs ran past 18 minutes, which take seconds on main, and the 407 that finished took 578.7 s against
+main's 414.5 s. What came back, each because the 17 heaviest kernels of the stored programs, lowered by hand under a
+two-minute limit, run far slower without it:
+
+| What came back | Lines | Without it |
+| --- | --- | --- |
+| The search visits a state of the equalities once at each access | 6 | 3 of the 17 finish |
+| The values asked together also share the type and the extents of their cones' loops | 13 | 211 s instead of 170 s |
+| Each pair is asked once | 7 | 13 of the 17 finish |
+| A value that is no call of another answers for every value read as it is | 13 | 13 of the 17 finish |
+| How far each value reads is computed once, not at each box check | 20 | 1 of the 17 finishes |
+| The first value that takes every other one ends the round | 6 | with the skip below also gone, one group of program 433 takes 47 s instead of 1.2 s |
+
+Left out, since lowering the stored programs is less than 2% slower without them: the skip of a value already taken into
+the largest group (1.9%; with it the proofs are 7,516 instead of 12,204), and the check that a sum's divisor divides its
+constant, which the stronger key made unneeded.
+
+The stored programs, lowered on main and on the branch the same day on one 64-core host, 16 at a time: 27 of their 627
+kernels change form against main, 24 against main before #1654, none changes identity, and every kernel is final (the
+form gates, 1,013 nodes, pass). On the RTX 5090 the changed programs are 100, 103, 127, 128, 186, 412, 413, 414, 418,
+419, 425, 432 and 433; the six chunk kernels 101, 102, 154, 155, 426 and 427 keep main's form, their per-token query
+path a loop over the tokens with calls at `a0 + a5`. By file: 13 of each of the a100, h100, rtx4090, rtx5090 and
+rtxpro6000_se hardware goldens and 8 of v100_sxm2; of the recipes, Qwen3.6-35B-A3B-FP8 3, Qwen3.8-27B-AWQ-INT4 6 and
+2, Qwen3.8-27B-FP8 2, 2, 2, 3 and 3, Qwen3.8-27B-GPTQ-Int4 1, Qwen3.8-27B-NVFP4-NVIDIA 6, Qwen3.8-27B-NVFP4 1 and
+Qwen3.8-27B 2. Over the 537 programs the rule asks 32,313 pairs, the search visits 164,528 states and the normal form
+proves 8,706 calls in 12,204 proofs: 42.1 s summed, 39.6 s of it in the proofs.
+
+Lowering the 537 programs took 1,499.0 s on main and 1,624.9 s on the branch (+8.4%; open point 9). The cause iteration
+1 could not find by sampling is the mode with arguments apart: it ties the arguments of two operands where they read one
+statement and not where they read two equal statements, so in programs 418 and 419, where one copy holds the normalized
+token's projections in one loop and the other in loops at two depths, the two had two numbers. The comparison set holds
+it as `operands_that_read_one_value`. The crate's code outside tests, against main: +532 −371, the solver and its
+equalities 256 of the added lines; under `emmy/` documentation only.
+
 Before it settled on the check it ships, iteration 1 replayed the forms set against the crate with five ways to match.
 Each line is a way, and the decided forms besides the seven pairs' that it changed:
 
@@ -248,7 +297,7 @@ both sets, by the rules of "How an iteration goes".
 | --- | --- | --- | --- |
 | 0 | The subroutine decisions as forms cases | #1638 | on main |
 | 1 | The numbering with arguments apart and its mapping; the comparison set; the rule's grouping and its match of a value at one place replaced by them, and the old matcher deleted | session `index-arguments`, branch `feature/comparison-constants-as-arguments`, #1654 | done: the old matcher is gone but for what the list under this table keeps; 7 forms cases marked |
-| 2 | The mapping is solved from the accesses (see "Iteration 2"), and the numbering with arguments apart deleted | session `mapping-from-accesses`, branch `feature/subroutine-mapping-from-accesses`, #1659 | done: the reading by place and the mode are gone; the 7 forms marks of iteration 1 removed; the comparison set answered by the solve and the proof |
+| 2 | The mapping is solved from the accesses (see "Iteration 2"), and the numbering with arguments apart deleted | session `mapping-from-accesses`, branch `feature/subroutine-mapping-from-accesses`, #1659 | done: the reading by place and the mode are gone; the 7 forms marks of iteration 1 removed; the comparison set answered by the solve and the proof; lowering 8.4% slower than main (open point 9) |
 | 2b | An agent audits the rule's code and the solver and cuts further; a cut may turn a decided case red, and each becomes a marked case with a row in "Unsolved" | not started | after 2 is merged |
 | 3 | A subroutine's parameters and a call's arguments come off the mapping, and the code that builds parameters to compare goes | not started | after 2; open point 3 |
 | 4 | One mode for the roll's step proof, the merge of copies and the rule | in part by #1659 | the rule reads no mode; the roll's integers apart and the plain numbering are left (open point 5) |
@@ -271,6 +320,8 @@ both sets, by the rules of "How an iteration goes".
 6. **Which pairs it is asked about** is the cost question: the numbering with arguments apart for pairs of one shape,
    and a coarser key, such as the buffers read, for folded pairs. A solve is cheap and a proof is a normalization, so
    the iteration counts solves and proofs on the stored programs and compares the lowering time with iteration 1.
+   Decided by the owner: one key, the buffers read, with no number; the type and the loops' extents joined it as the
+   measurements asked, and the cost is open point 9.
 7. **It must not** try every value of a parameter's range, or use any limit on a size, a cost or a count: a limit
    would let a size decide the form, which AGENTS.md rules out.
 8. **It replaces** the reading by place that iteration 1 added in `Site::call`, where it covers it, so one way of
