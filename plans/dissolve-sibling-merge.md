@@ -192,10 +192,12 @@ Heuristics chosen so far, any of which a session may replace under the requireme
 State of the coordinate rule, after it was cut in two:
 
 - The cut half is final on all 194 forms it changes, lowers all 506 programs, and leaves no store with a quotient (35
-  kernels keep one in a read, main 233). It does not land yet: lowering the stored programs takes about 1.7 times
-  main's time. The cost is in the subroutine rule, which normalizes a recurrence's storing kernel once per candidate
-  site with one loop per parameter, and a cut recurrence has more parameters. A session of the main plan fixes that
-  cost on main (branch `feature/subroutine-rule-normalizes-once`: once per subroutine or memoized, no form changed).
+  kernels keep one in a read, main 233). It does not land yet for its weight: lowering the stored programs took 516 s
+  against 358 s on main in one run. Where the weight was looked for, in order: two faults of the stack's own in the
+  value numbering (a fold's loops, and an argument's terms, were read by loop name, so two copies of one value got two
+  numbers), fixed on the stack; repeated work in the subroutine rule on main's form, fixed on main in #1645 with no
+  form changed; and what is left, writing a kernel out for fusion's join on the cut form (`written_out`, 84% of the
+  slowest program after both fixes). A session of the main plan diagnoses that next and sorts it by owner.
 - The join half is not final on 16 stored forms, and the cause is not the subroutine rule: one computation has two
   final forms. A sum over a loop of 32 stands beside a sibling's loops of 4 x 8, or shares them as `X[8*a + b]`. As a
   subroutine the sum stands alone and its loops join into 32; written out again nothing cuts them to meet the sibling.
