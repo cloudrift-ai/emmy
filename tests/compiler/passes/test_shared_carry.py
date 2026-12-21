@@ -2,7 +2,6 @@
 
 import os
 from dataclasses import replace
-from importlib import import_module
 
 import numpy as np
 import pytest
@@ -23,7 +22,6 @@ from emmy.compiler.pipeline.passes.tile._fromloop import stored_form
 from emmy.compiler.pipeline.search.pins import pinned_knobs
 from tests.compiler.helpers import compile_with_kernels, recurrent, requires_cuda, state_pins, statements, text
 
-shared = import_module("emmy.compiler.pipeline.passes.lowering.materialize.035_shared_carry")
 #: A row both terms take: the kernel in one launch offers no cooperative reduce inside its steps.
 _PINS = {"PLACE": "fuse", "WORK": "t512", "REDUCE": "", "FAST_MATH": True}
 

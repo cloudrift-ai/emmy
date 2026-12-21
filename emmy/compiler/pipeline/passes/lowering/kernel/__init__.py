@@ -1,8 +1,8 @@
 """Kernel-IR lowering passes: post-materialize codegen.
 
 ``lowering/materialize`` binds a scheduled :class:`~emmy.compiler.ir.tile.TileOp` to hardware first
-(``010_materialize``), stamps dtypes (``030_stamp_types``) and moves a state to shared memory
-(``035_shared_carry``): the rules that can splice. No rule here splices, so each visits a kernel once, in order.
+(``010_materialize``) and stamps dtypes (``030_stamp_types``): the rules that can splice. No rule here splices, so
+each visits a kernel once, in order.
 
 The rules are ``KernelOp`` → ``KernelOp`` codegen-quality passes that
 walk the materialized body of statements, which is optimized (every ``KernelOp`` takes the optimizing

@@ -1299,6 +1299,19 @@ def test_the_buffers_shared_memory_holds_fit_together() -> None:
     assert rows(max(taken.values())) == (taken, {frozenset(), first, second})
 
 
+def test_a_row_the_lowered_kernel_has_no_room_for_is_not_taken(monkeypatch) -> None:
+    """The room the schedule reads is of the kernel's own buffers alone. Where the lowered kernel needs more, the row
+    is declined and its kernel is left unlowered, which moves the pick on: none is built that says it keeps a buffer
+    where it does not."""
+    from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
+
+    monkeypatch.setattr(KernelOp, "smem_bytes", lambda op: 1 << 20 if op.smem_buffers else 0)
+    with pinned_knobs(_held_pins("one chunk")):
+        compiled, _ = compile_with_kernels(graph_from_code(_ONE_CHUNK)[0], ctx=Context.from_target((12, 0)), decide=uncut())
+    ops = [node.op for node in compiled.nodes.values()]
+    assert any(isinstance(op, TileOp) for op in ops) and not any(isinstance(op, CudaOp) for op in ops)
+
+
 def test_a_block_owns_the_cells_its_coordinates_spell_as_digits() -> None:
     """A position the block coordinates fill as the digits of one coordinate is the block's own, as one they fill
     alone. One that also moves with a coordinate of the cells, or that two accesses fill otherwise, is not."""

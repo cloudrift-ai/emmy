@@ -26,7 +26,7 @@ from dataclasses import replace
 from emmy.compiler.dim import Dim
 from emmy.compiler.graph import Node
 from emmy.compiler.ir.expression import BinaryExpression, Literal, Var
-from emmy.compiler.ir.kernel import KernelOp
+from emmy.compiler.ir.kernel import KernelOp, Smem
 from emmy.compiler.ir.kernel.ir import ELEM_COL, ELEM_ROW, FRAG_COL, FRAG_ROW, THREAD_COORDS
 from emmy.compiler.ir.pure.fold import EXTENTS
 from emmy.compiler.ir.sigma import Sigma
@@ -74,15 +74,86 @@ def rewrite(match: Match, root: Node, ctx=None) -> KernelOp | None:
         written = {name for stmt in body.iter() for name in stmt.external_writes()}
         if unwritten := [t.name for t in root.outputs if t.name not in written]:
             raise RuleSkipped(f"kernel {tile.name!r} declares outputs no statement writes: {unwritten}", reject=True)
+        if node.op.schedule is not None and node.op.schedule.kernel.held:
+            kernel, root = _in_shared_memory(match, root, kernel, tile, node.op, ctx)
         if node.outputs == root.outputs:
             return kernel
-        return _with_outputs(match, node, replace(kernel, source=node.op, knobs=node.op.knobs), root.outputs, "slots")
+        return _with_outputs(match, node, replace(kernel, source=node.op, knobs=node.op.knobs), root.outputs, "own")
     except UnbindableProjection as exc:
         # The offered row has no multi-root binding (e.g. it tiles two contraction operands of a
         # projection whose outputs do not partition by root). The row stays OFFERED — the
         # realization corpus pins that — and the compile declines it here: the skip is recorded,
         # the node stays a TileOp, and the greedy blocklist retry resolves onto the next row.
         raise RuleSkipped(f"kernel binder refuses this row's projection ownership: {exc}", reject=True) from exc
+
+
+def _in_shared_memory(match: Match, root: Node, kernel: KernelOp, tile: TileOp, scheduled: TileOp, ctx) -> tuple[KernelOp, Node]:
+    """``kernel`` with the buffers of its own that ``scheduled``'s row keeps in shared memory (``STAGE=d1/smem`` at a
+    buffer's route) there, and ``root`` without the ports nothing stores any more. The schedule offers shared memory
+    on what it can prove before lowering; what only the lowered kernel shows (its stores, the room beside its staged
+    operands) declines the row here, where the node stays a ``TileOp`` and the pick moves on."""
+    routes = zip(tile.own_buffers, scheduled.state_routes, strict=True)
+    own = tuple(name for name, route in routes if route in scheduled.schedule.kernel.held)
+    retained = {t.name for t in root.outputs if t.name in match.graph.outputs or match.graph.buffer_users(t.name)}
+    held = _held(kernel, {t.name: t for t in root.outputs}, own, retained)
+    if held is None:
+        raise RuleSkipped("a block of this kernel does not own the buffers the row keeps in shared memory", reject=True)
+    if held.smem_bytes() > ctx.max_dynamic_smem:
+        raise RuleSkipped("the kernel's own buffers and the schedule's scratch exceed shared memory", reject=True)
+    return held, replace(root, outputs=tuple(t for t in root.outputs if t.name not in own or t.name in retained))
+
+
+def _held(op: KernelOp, outputs, own, retained) -> KernelOp | None:
+    """A kernel that runs its states itself with the buffers ``own`` of its own (each one of ``outputs`` its body stores
+    and loads again) in shared memory: a block holds the cells its block coordinates fill (:func:`block_positions`), each
+    row padded by one column, and its loads and stores of the buffer are of those. The barriers that stand between
+    a store of a buffer of the kernel's own and its loads stand as they are. A buffer another kernel reads
+    (``retained``) is stored to global memory too."""
+    (tile,) = op.body
+    if op.serial or tile.block_threads is None or any(not a.extent.is_static for a in tile.axes):
+        return None
+    threads, split = 1, len(tile.axes)
+    while threads < tile.block_threads and split:
+        split -= 1
+        threads *= tile.axes[split].extent.as_static()
+    block = {axis.name: axis.extent.as_static() for axis in tile.axes[:split]}
+    # Only a plain load or store of a buffer of its own is moved into shared memory.
+    accesses = [s for s in tile.body.iter() if {*s.external_reads(), *s.external_writes()} & set(own)]
+    plain = all(isinstance(s, Load) or isinstance(s, Write) and not s.atomic for s in accesses)
+    if threads != tile.block_threads or not plain or not set(own) <= set(own_buffers(tile.body, outputs)):
+        return None
+    from emmy.compiler.pipeline.passes.tile._fromloop import block_positions  # noqa: PLC0415
+
+    held = {}
+    for name in own:
+        positions = block_positions([s.index for s in accesses if name in (getattr(s, "input", None), getattr(s, "output", None))], block)
+        if positions is None or any(not dim.is_static for dim in outputs[name].shape):
+            return None
+        # One more column keeps the rows apart on the banks: threads a row apart load without a conflict.
+        *rows, columns = (dim.as_static() for at, dim in enumerate(outputs[name].shape) if at not in positions)
+        held[name] = (f"{name}__held", positions, (*rows, columns + 1))
+
+    def cells(index, positions):
+        return tuple(entry for at, entry in enumerate(index) if at not in positions)
+
+    def rewrite(body):
+        out = []
+        for stmt in body:
+            if isinstance(stmt, Load) and stmt.input in held:
+                smem, positions, _ = held[stmt.input]
+                stmt = stmt.replace(input=smem, index=cells(stmt.index, positions))
+            elif isinstance(stmt, Write) and stmt.output in held:
+                smem, positions, _ = held[stmt.output]
+                if stmt.output in retained:
+                    out.append(stmt)
+                stmt = stmt.replace(output=smem, index=cells(stmt.index, positions))
+            elif stmt.nested():
+                stmt = stmt.with_bodies(tuple(rewrite(child) for child in stmt.nested()))
+            out.append(stmt)
+        return Body(out)
+
+    buffers = tuple(Smem(smem, shape, outputs[name].dtype, align=16) for name, (smem, _, shape) in held.items())
+    return replace(op, body=Body((tile.replace(body=Body((*buffers, *rewrite(tile.body)))),)))
 
 
 def _in_registers(match: Match, root: Node, tile: TileOp):
