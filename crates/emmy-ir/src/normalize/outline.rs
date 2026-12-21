@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::slice::from_ref;
 use std::sync::Arc;
 
-use super::arguments::{Parameter, boxed, levelled, made_of, parameter};
+use super::arguments::{Parameter, levelled, made_of, parameter, side};
 use super::canonical::{AffineTerms, affine_sum, value_canonical};
 use super::mapping::{Unknown, mappings};
 use super::subroutines::{RETURN, nest};
@@ -31,7 +31,7 @@ use crate::body::{Body, MemoKey, Subroutine};
 use crate::elementwise::Operation;
 use crate::expr::{Expr, ExprClass, Expression, Interval, SimplifyCtx, affine_form};
 use crate::field::{Axes, Exprs, Rewriter};
-use crate::numbering::{Key, Place, Value, expression_key, places, reach, role, touches, value_in};
+use crate::numbering::{Key, Place, Value, places, reach, role, touches, value_in};
 use crate::order::updates_ahead;
 use crate::statement::{Call, Roles, Statement};
 use crate::{Name, Result};
@@ -396,17 +396,7 @@ fn by_role(
     };
     // Roles are compared by what they hold, which is the same in every process: a name hashes by where it is kept,
     // and no order may follow that.
-    order.sort_by_cached_key(|place| {
-        let form = affine_terms(&passed[*place].value, ExprClass::Index);
-        let terms = form.terms.into_iter();
-        let moved = sum_of(terms.map(|(by, term)| (by as i64, term)), 0);
-        (
-            roles[*place].clone(),
-            indexed(*place),
-            expression_key(&moved, &mut |_| None),
-            form.offset as i64,
-        )
-    });
+    order.sort_by_cached_key(|place| (roles[*place].clone(), indexed(*place)));
     Ok(order)
 }
 
@@ -733,8 +723,6 @@ fn subroutine(
 }
 
 /// The terms of the index `expression`, like terms as one, and its offset: `(multiple, what is multiplied)` each.
-/// A quotient beside its remainder is what was divided, and what was divided less either is the other
-/// (`x - 128 * (x / 128)` is `x % 128`), so a flat index less its row's cells is its column however it is written.
 pub(super) fn terms(
     expression: &Expression,
     ctx: &SimplifyCtx,
@@ -757,35 +745,6 @@ pub(super) fn terms(
     }
     sum.retain(|_, (scale, _)| *scale != 0);
     let offset = form.offset as i64;
-    // `x` is `k * (x / k) + x % k`: two of the three, where their multiples say so, are the third.
-    let held = |part: &Expression| sum.get(&part.text()).map_or(0, |(scale, _)| *scale);
-    let paired = sum.values().find_map(|(scale, operand)| {
-        let (op, whole, by) = operand.as_binary()?;
-        let by = by.int_literal().filter(|by| *by > 0)?;
-        let part = |op| Expression::binary(op, whole.clone(), Expression::int(by));
-        let (other, third, multiple) = match op {
-            Operation::Divide
-                if scale % by == 0 && held(&part(Operation::Remainder)) == scale / by =>
-            {
-                (part(Operation::Remainder), whole.clone(), scale / by)
-            }
-            Operation::Divide if scale % by == 0 && held(whole) == -scale / by => {
-                (whole.clone(), part(Operation::Remainder), -scale / by)
-            }
-            Operation::Remainder if held(whole) == -scale => {
-                (whole.clone(), part(Operation::Divide), -scale * by)
-            }
-            _ => return None,
-        };
-        Some(([operand.text(), other.text()], third, multiple))
-    });
-    if let Some((gone, third, multiple)) = paired {
-        for part in gone {
-            sum.remove(&part);
-        }
-        let rest = sum.into_values().chain([(multiple, third)]);
-        return terms(&sum_of(rest, offset), ctx);
-    }
     Ok((sum.into_values().collect(), offset))
 }
 
@@ -807,7 +766,7 @@ pub(super) fn sum_of(
 
 /// The parameters of the one subroutine of the values `sites`, which are read one way: what each stands over, what each
 /// parameter of the way is made of them, and what each site passes. A parameter stands over the values the sites read
-/// of it between them ([`boxed`]) and counts them from the first: the body has the least and the step, and a call takes
+/// of it between them ([`side`]) and counts them from the first: the body has the least and the step, and a call takes
 /// them off.
 fn parameters_of(sites: &[&Site]) -> (Vec<Dim>, HashMap<Name, Expression>, Vec<Vec<Expression>>) {
     let first = sites[0];
@@ -825,19 +784,16 @@ fn parameters_of(sites: &[&Site]) -> (Vec<Dim>, HashMap<Name, Expression>, Vec<V
             }
             continue;
         }
-        let (mut least, mut terms) = (0, Vec::new());
-        for side in boxed(read.collect()) {
-            least += side.least;
-            if side.count == 1 {
-                continue;
-            }
+        let side = side(&read.collect::<Vec<_>>());
+        let mut terms = Vec::new();
+        if side.count > 1 {
             terms.push((side.step, kept(extents.len())));
             extents.push(Dim::static_(side.count));
             for ((passed, at), site) in passed.iter_mut().zip(side.at).zip(sites) {
                 passed.push(summed(&at, &site.ctx));
             }
         }
-        stands.insert(parameter(place), sum_of(terms, least));
+        stands.insert(parameter(place), sum_of(terms, side.least));
     }
     (extents, stands, passed)
 }

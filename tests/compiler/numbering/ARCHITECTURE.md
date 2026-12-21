@@ -13,7 +13,9 @@ index set equal to the other's is an equation over the integers, solved for the 
 choice in an index gives the equations of its two values. The answer is proved by the normal form of the kernels that
 store the two over the other's parameters, and a call is one the rule takes only where the box of the two reads no
 further than they do. The parameters are the rule's: the digits of what a value reads, as `normalize/arguments.rs` says.
-No number takes part.
+No number takes part. The cases are asked as the outline asks when it makes the subroutines, each buffer going with
+itself; while the rule groups, the buffers only one value reads go with one another in the order the two first read
+them, which no case here holds.
 
 ## What earns a case
 

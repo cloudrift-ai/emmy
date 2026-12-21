@@ -14,7 +14,7 @@
 //! by: the two columns of a pair, read at `2 * j` and at `2 * j + 1`, are the columns read in one way. A test moves
 //! with what it compares, since a comparison is read as the difference of its sides ([`levelled`]).
 //!
-//! What the values of one way read of a parameter between them is its box ([`boxed`]).
+//! What the values of one way read of a parameter between them is its box ([`side`]).
 
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap};
@@ -141,58 +141,9 @@ pub(super) struct Side {
     pub(super) at: Vec<Expression>,
 }
 
-/// The values several values of one way read of a parameter between them, `read` what each does, as a sum of sides:
-/// from the least to the greatest in the largest step that meets them all. Where they read a part of each multiple
-/// and no value between the parts (the first three of every 64), the multiples are a side and the part is another.
-pub(super) fn boxed(mut read: Vec<Parameter>) -> Vec<Side> {
-    let mut sides = Vec::new();
-    let mut multiples: BTreeSet<i64> = read
-        .iter()
-        .flat_map(|held| held.digits.iter().map(|digit| digit.by.abs()))
-        .collect();
-    while let Some(multiple) = multiples.pop_last() {
-        let whole = |digit: &Digit| digit.by % multiple == 0;
-        // The least of the part each reads, and how far it goes.
-        let parts: Vec<(i64, i64)> = read
-            .iter()
-            .map(|held| {
-                let digits = held.digits.iter().filter(|digit| !whole(digit));
-                let offset = held.offset;
-                let digits = digits.cloned().collect();
-                let (lo, hi) = Parameter { digits, offset }.ends();
-                (lo, hi - lo)
-            })
-            .collect();
-        // The part starts where it is the shortest: what is read at 63 and at 64 of every 64 is two values.
-        let length = |from: i64| {
-            let ends = parts
-                .iter()
-                .map(|(lo, length)| (lo - from).rem_euclid(multiple) + length);
-            ends.max().unwrap_or(0) + 1
-        };
-        let starts = parts.iter().map(|(lo, _)| lo.rem_euclid(multiple));
-        let Some(from) = starts.min_by_key(|from| (length(*from), *from)) else {
-            break;
-        };
-        if length(from) >= multiple {
-            continue;
-        }
-        let mut above = Vec::with_capacity(read.len());
-        for (held, (lo, _)) in read.iter_mut().zip(&parts) {
-            let offset = (lo - from).div_euclid(multiple) * multiple;
-            let (digits, rest) = held.digits.drain(..).partition(whole);
-            above.push(Parameter { digits, offset });
-            held.digits = rest;
-            held.offset -= offset;
-        }
-        sides.push(side(&above));
-    }
-    sides.push(side(&read));
-    sides
-}
-
-/// The values of `read` from the least to the greatest, in the largest step that meets them all.
-fn side(read: &[Parameter]) -> Side {
+/// The values several values of one way read of a parameter between them, `read` what each does: from the least to the
+/// greatest in the largest step that meets them all.
+pub(super) fn side(read: &[Parameter]) -> Side {
     let least = read.iter().map(|held| held.ends().0).min().unwrap_or(0);
     let most = read.iter().map(|held| held.ends().1).max().unwrap_or(0);
     let step = read.iter().fold(0, |step, held| {
@@ -419,21 +370,6 @@ impl Reading {
             }
             let fresh = |at: usize| self.fresh(at);
             let (gone, value) = (Expression::var(&held.name), held.value.clone());
-            let shared = quotients.iter().fold(0, |held, by| gcd(held, *by));
-            if !plain && others.is_empty() && shared > 1 {
-                // `x / (g * k)` is `x / g / k`.
-                let by = Expression::int(shared);
-                let name = fresh(0);
-                let quotient = Coordinate {
-                    name,
-                    value: Expression::binary(Operation::Divide, value, by.clone()),
-                    span: Span::Cells(lo.div_euclid(shared), hi.div_euclid(shared)),
-                };
-                // What is read of it is its quotients alone, and each is one of the quotient's.
-                let stood = Expression::binary(Operation::Multiply, by, Expression::var(&name));
-                self.replace(&gone, &stood, vec![quotient]);
-                return true;
-            }
             let divisors: BTreeSet<i64> = quotients.union(&others).copied().collect();
             let Some(digits) = digits(hi + 1, &divisors).filter(|_| lo == 0) else {
                 continue;
