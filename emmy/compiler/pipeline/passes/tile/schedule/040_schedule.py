@@ -43,7 +43,7 @@ from emmy.compiler.pipeline.fork import Fork, exact_schedule_leaf, iter_leaves
 # pass. Pin reads / knob-key spelling ride the enumerator's helpers instead; the family NAMES below
 # are plain strings and a function, which that scan does not see.
 from emmy.compiler.pipeline.knob import family_pins, kernel_pin, schedule_pin_fingerprint
-from emmy.compiler.pipeline.passes.tile._row import kernel_offers, pinned_terms, schedule_terms
+from emmy.compiler.pipeline.passes.tile._row import Term, kernel_offers, pinned_terms, schedule_terms
 from emmy.compiler.pipeline.passes.tile._subroutine import PIECE
 from emmy.compiler.pipeline.schedule import fork_schedule
 from emmy.compiler.structural import digest
@@ -116,9 +116,8 @@ def classic_forks(
     offers = {key: values for *_, each in kernel_offers(tile, ctx) for key, values in each.items()}
     forks = [
         fork
-        for term, catalog, tiles in terms
-        if catalog
-        for fork in _term_forks(term, knobs, ctx, row, catalog, tiles, offers, kernel_set=kernel_set, published=published, paged=paged)
+        for term in terms
+        for fork in _term_forks(term, knobs, ctx, row, offers, kernel_set=kernel_set, published=published, paged=paged)
     ]
     if kernel_set and published and any(family_pins(family) for family in _FAMILIES) and next(iter_leaves(forks), None) is None:
         # Pins published to every piece of a cut take where they fit, but values that fit a site one at a time
@@ -130,26 +129,23 @@ def classic_forks(
 
 
 def _term_forks(
-    tile: TileOp,
+    term: Term,
     knobs: dict,
     ctx,
     row: dict,
-    state_stages: tuple,
-    state_tiles: tuple,
     offers: dict,
     *,
     kernel_set: bool,
     published: bool,
     paged: dict | None,
 ) -> list[Fork]:
-    """The schedule fork of the kernel on one term ``tile`` (:func:`classic_forks`) under the pins ``row``, its
-    states offered ``state_stages`` and, in registers, ``state_tiles``, its rows spelled at the keys whose sites
-    ``offers`` more than one value."""
+    """The schedule fork of the kernel on one ``term`` (:func:`classic_forks`) under the pins ``row``, its rows spelled at
+    the keys whose sites ``offers`` more than one value."""
     from emmy.compiler.pipeline.search.space import precision_policy  # noqa: PLC0415
 
     catalog = () if published else ("catalog",)  # a pool without the published pins is another pool
     # A block of a partition walks from zero, and each range is stated of the axis as a tier walks it.
-    tile = tile.scheduled()
+    tile = term.tile.scheduled()
 
     # A bare WORK / RASTER / REDUCE pin is published across the kernels a split minted and names the
     # partial (a warp ``WORK``, a ``coop`` band). A finalize that cannot take that row keeps its own
@@ -173,8 +169,7 @@ def _term_forks(
         validate_pins=ctx.validate_pins and not kernel_set,
         tolerate_kernel_pins=peer,
         paged=paged or {},
-        state_stages=state_stages,
-        state_tiles=state_tiles,
+        **term.offer(),
         _strict_row_keys=named,
     )
     context = ClassicScheduleContext(tile, ctx, problem)

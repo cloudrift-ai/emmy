@@ -56,21 +56,29 @@ def _is_edge_site(edge: EdgeSite) -> bool:
 
 @dataclass(frozen=True, slots=True)
 class KernelSchedule:
-    """Kernel-scoped choices: the worker inventory, the raster, and where the state the kernel carries between
-    steps is kept — direct (a buffer in global memory, one launch per step), shared memory (``d1/smem``: the
-    steps run inside one launch) or registers (``d1/reg``: the same, the state in the fragments ``state_tile``
-    spells, one warp to sixteen rows; the step's own sites then take no choice)."""
+    """Kernel-scoped choices: the worker inventory, the raster, and where the kernel keeps the buffers of its own —
+    direct (global memory, in one launch), ``serial`` (global memory, one launch per step), shared memory
+    (``d1/smem``: the buffers ``held`` names by their routes, the others in global memory) or registers (``d1/reg``:
+    the state in the fragments ``state_tile`` spells, one warp to sixteen rows; the step's own sites then take no
+    choice)."""
 
     work: Work
     raster: Raster
     state: Stage = field(default_factory=Stage.direct)
     state_tile: Tile = field(default_factory=Tile)
+    held: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
         if not isinstance(self.work, Work) or not isinstance(self.raster, Raster) or not isinstance(self.state, Stage):
             raise TypeError("classic kernel choices must be Work, Raster and Stage values")
         if not isinstance(self.state_tile, Tile) or (self.state.transport == "reg") != self.state_tile.is_tiled:
             raise TypeError("a carried state has fragment geometry exactly when registers hold it")
+        if (self.state.transport == "smem") != bool(self.held):
+            raise TypeError("a kernel names the buffers shared memory holds exactly when it holds any")
+
+    def storage(self, route: str) -> Stage:
+        """Where the buffer of the kernel's own at ``route`` is kept."""
+        return Stage.direct() if self.held and route not in self.held else self.state
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,9 +185,9 @@ def classic_state_tile_keys(sites) -> tuple[str, ...]:
 
 
 def holds_state(work: Work, raster: Raster) -> bool:
-    """Whether a kernel under this inventory can keep its carried state in shared memory: one CTA owns a state
-    whole and its threads stripe every cell copy, which the one-dimensional cooperative thread tile is."""
-    return work.kind == "thread" and work.units[1] == 1 and work.units[0] > 1 and raster.is_direct
+    """Whether a kernel under this inventory can keep buffers of its own in shared memory: the threads of a block share
+    out the sweeps of one cell of the grid."""
+    return work.kind == "thread" and work.count > 1 and raster.is_direct
 
 
 def binds_root(choice: ProjectionSchedule | ReductionSchedule) -> bool:

@@ -512,7 +512,7 @@ class Featurizer:
             return False
         if (known := self._warp_eligible.get(id(tile))) is not None:
             return known[1]
-        eligible = any(ClassicProblem(term.scheduled(), self.ctx).warp_eligible for term, _, _ in schedule_terms(tile, self.ctx, tile.name))
+        eligible = any(ClassicProblem(term.tile.scheduled(), self.ctx).warp_eligible for term in schedule_terms(tile, self.ctx, tile.name))
         self._warp_eligible[id(tile)] = (tile, eligible)  # the tile is held, so its id is not reused
         return eligible
 

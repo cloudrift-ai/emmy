@@ -18,6 +18,7 @@ from math import prod
 from typing import NamedTuple
 
 from emmy.compiler.dim import Dim
+from emmy.compiler.ir.address import digits_of
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.elementwise import ElementwiseImpl
 from emmy.compiler.ir.expression import (
@@ -1043,16 +1044,17 @@ def _lift_loop_op(op: LoopOp, body, launched: bool) -> TileOp | None:
 
 
 def shared_state_bytes(shape: tuple[int, ...], dtype) -> int:
-    """Shared memory a buffer of ``shape`` takes, each row padded by one column."""
-    return prod(shape[:-1]) * (shape[-1] + 1) * dtype.nbytes
+    """Shared memory a buffer of ``shape`` takes, each row padded by one column and the whole to 16 bytes."""
+    return -(-prod(shape[:-1]) * (shape[-1] + 1) * dtype.nbytes // 16) * 16
 
 
-def block_positions(indices, block: Collection[str]) -> tuple[int, ...] | None:
-    """The positions of a buffer's index that the ``block`` coordinates fill, the same in each of ``indices`` (every
-    store and load of the buffer), or ``None`` where an access reaches a cell another block stores: it spells a
-    ``block`` coordinate anywhere else. Dropped, the rest of the index is the cells one block holds alone."""
+def block_positions(indices, block: Mapping[str, int]) -> tuple[int, ...] | None:
+    """The positions of a buffer's index that the ``block`` coordinates (each with its extent, 0 where that is
+    symbolic) fill, alone or as the digits of one coordinate, the same in each of ``indices`` (every store and load of
+    the buffer), or ``None`` where an access reaches a cell another block stores: it spells a ``block`` coordinate
+    anywhere else. Dropped, the rest of the index is the cells one block holds alone."""
     first = indices[0]
-    positions = tuple(at for at, entry in enumerate(first) if isinstance(entry, Var) and entry.name in block)
+    positions = tuple(at for at, entry in enumerate(first) if set(entry.free_vars()) <= set(block) and digits_of(entry, block))
     for index in indices:
         for at, entry in enumerate(index):
             if (entry != first[at]) if at in positions else bool(set(entry.free_vars()) & set(block)):
@@ -1060,14 +1062,14 @@ def block_positions(indices, block: Collection[str]) -> tuple[int, ...] | None:
     return positions
 
 
-def own_shared_shapes(tile: TileOp) -> dict[str, tuple[int, ...]] | None:
-    """For a kernel that runs its states itself, a cell of its free axes a block (a sweep width): each of its own
-    buffers (:attr:`TileOp.own_buffers`) by the static shape of the cells one block holds, the positions its free
-    axes fill dropped (:func:`block_positions`). ``None`` where a block reaches another's cells or a shape is
-    symbolic: shared memory cannot hold those buffers."""
-    if tile.place.serial or not tile.own_buffers:
-        return None
-    free = {axis.name for axis in tile.place.free}
+def own_shared_shapes(tile: TileOp) -> dict[str, tuple[int, ...]]:
+    """For a kernel that runs its states itself, a cell of its free axes a block (a sweep width): the buffers of its
+    own (:attr:`TileOp.own_buffers`) shared memory can hold, each by the static shape of the cells one block holds, the
+    positions its free axes fill dropped (:func:`block_positions`). One a block reaches another's cells of, or of a
+    symbolic shape, is none of them."""
+    if tile.place.serial:
+        return {}
+    free = {axis.name: axis.extent.as_static() if axis.extent.is_static else 0 for axis in tile.place.free}
     loads = list(loaded_buffers(tile.op))
     shapes = {}
     for name in tile.own_buffers:
@@ -1075,9 +1077,8 @@ def own_shared_shapes(tile: TileOp) -> dict[str, tuple[int, ...]] | None:
         indices += [load.index for load in loads if load.input == name]
         positions = block_positions(indices, free)
         held = [dim for at, dim in enumerate(tile.outputs[name].shape) if positions is not None and at not in positions]
-        if positions is None or not held or any(not dim.is_static for dim in held):
-            return None
-        shapes[name] = tuple(dim.as_static() for dim in held)
+        if held and all(dim.is_static for dim in held):
+            shapes[name] = tuple(dim.as_static() for dim in held)
     return shapes
 
 
@@ -1307,7 +1308,9 @@ def _changed_alone(tile: TileOp, name: str, loop: Loop) -> TileOp | None:
     changed = [test.substitute(elsewhere), *within(storing, elsewhere)]
     for load, around in round_:
         if isinstance(load, Load) and load.input == name and load is not kept:
-            same = [BinaryExpression("==", cell.substitute(elsewhere), at) for cell, at in zip(write.index[1:], load.index[1:], strict=True)]
+            same = [
+                BinaryExpression("==", cell.substitute(elsewhere), at) for cell, at in zip(write.index[1:], load.index[1:], strict=True)
+            ]
             names = (*axes, *(var.name for var in elsewhere.values()), *(each.axis.name for each in around))
             tests = [*changed, *same, *within(around, {})]
             if load.index[0] != Var(step) or not any(map(points(tests, names).refutes, tests)):
@@ -1315,14 +1318,20 @@ def _changed_alone(tile: TileOp, name: str, loop: Loop) -> TileOp | None:
 
     alone = _restated(
         tile.op,
-        lambda body: Body(Assign(select.name, Var(new)) if stmt == select else stmt for stmt in body if stmt != kept) if select in body else body,
+        lambda body: (
+            Body(Assign(select.name, Var(new)) if stmt == select else stmt for stmt in body if stmt != kept) if select in body else body
+        ),
     )
     # A cell the test pins to the step is one position of its loop, which the store is under only where its value is.
     inner = {each.axis.name: each for each in storing[storing.index(loop) + 1 :]}
     pinned: dict[str, Expression] = {}
     for axis, past in points([test], (step, *inner)).pinned_to(step):
         at = {axis: (Var(step) + Literal(past, "int")).simplify(SimplifyCtx.empty())}
-        if axis in inner and axis not in _value_axes(alone, select.name) and all(map(points(within(storing, {}), axes).implies, within((inner[axis],), at))):
+        if (
+            axis in inner
+            and axis not in _value_axes(alone, select.name)
+            and all(map(points(within(storing, {}), axes).implies, within((inner[axis],), at)))
+        ):
             pinned.update(at)
     spec_alone = replace(
         spec,

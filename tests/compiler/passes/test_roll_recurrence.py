@@ -11,6 +11,8 @@ that re-derive no state when fused whole, stay available for ordinary fusion.
 
 from __future__ import annotations
 
+import random
+from dataclasses import replace
 from importlib import import_module
 
 import numpy as np
@@ -23,7 +25,7 @@ from emmy.compiler.dtype import F32
 from emmy.compiler.graph import Graph
 from emmy.compiler.ir.base import ConstantOp, InputOp
 from emmy.compiler.ir.cuda import CudaOp
-from emmy.compiler.ir.expression import Var
+from emmy.compiler.ir.expression import Literal, Var
 from emmy.compiler.ir.kernel import KernelOp, Smem
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.assembly import definitions, own_steps, stored_in_place
@@ -239,7 +241,7 @@ def test_a_kernel_that_holds_a_recurrence_parts_its_outputs_where_they_share_no_
 def _steps(code: str, pins: dict, ctx: Context | None = None) -> tuple[Graph, str, KernelOp]:
     """``code`` compiled for the card under ``pins``, every placement fork beyond them keeping what its kernel holds
     (the live card's context unless ``ctx`` names one): the program, and the node id and Kernel IR of the one kernel
-    that runs the steps itself, which stores and loads its state inside one launch."""
+    that runs the steps itself, which keeps buffers of its own wherever its schedule says."""
     from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
 
     graph, _, _ = graph_from_code(code)
@@ -248,9 +250,14 @@ def _steps(code: str, pins: dict, ctx: Context | None = None) -> tuple[Graph, st
     ((node_id, kernel),) = (
         (node_id, kernels[node_id])
         for node_id, node in compiled.nodes.items()
-        if isinstance(node.op, CudaOp) and not node.op.serial and node.op.own_buffers
+        if isinstance(node.op, CudaOp) and not node.op.serial and _scheduled(node.op).own_buffers
     )
     return compiled, node_id, kernel
+
+
+def _scheduled(op) -> TileOp:
+    """The scheduled kernel ``op`` is lowered from."""
+    return next(source for source in op.source_chain() if isinstance(source, TileOp))
 
 
 def _steps_on_the_gpu(code: str, pins: dict, inputs: tuple[str, ...] = ("q", "k", "v", "g")) -> tuple[CudaOp, KernelOp]:
@@ -1200,7 +1207,7 @@ def _held(kernel: KernelOp) -> set[str]:
 @pytest.mark.parametrize("case", list(_HELD))
 def test_a_sweep_width_keeps_the_buffers_of_the_kernels_own_in_shared_memory_on_the_gpu(case: str) -> None:
     """A block a head holds every cell of its head's states, so each buffer of the kernel's own may live in the
-    block's shared memory (``STAGE@<state>=d1/smem`` at each, one storage for all of them), the head the grid binds
+    block's shared memory (``STAGE@<state>=d1/smem`` at each), the head the grid binds
     dropped from its index: the delta rule's state, and the gated delta rule's decays' running sum, rows and chunks.
     In one chunk the decays' seed is one value a head, which every lane of the block stores. No buffer of the
     kernel's own is left in global memory, and the outputs match eager."""
@@ -1228,6 +1235,84 @@ def test_a_buffer_held_in_shared_memory_is_no_buffer_the_launch_owns(case: str) 
     assert launch.own == ()
 
 
+def test_a_kept_value_s_storage_is_addressed_by_its_content() -> None:
+    """The key of a buffer's storage names what the buffer holds, a state or a value the kernel keeps, so a row says
+    the same of the kernel whatever its graph names its buffers."""
+    from emmy.compiler.pipeline.passes.tile._row import lift_kernel  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
+
+    graph = graph_from_code(_ONE_CHUNK)[0]
+    keep = _every_value_kept(_lifted(graph))
+    with pinned_knobs(keep):
+        cut = Pipeline.build([*LOOP_PASSES, "tile/lift", "tile/cut"]).run(graph.copy())
+    (tile,) = (node.op for node in cut.nodes.values() if isinstance(node.op, TileOp) and node.op.own_buffers)
+    kept = [name for name in tile.loop.outputs if "__kept_" in name]
+    renamed = lift_kernel(tile.loop.rename_buffers({name: f"other_{at}" for at, name in enumerate(kept)}))
+    assert len(kept) == len(keep) and len(set(tile.state_routes)) == len(tile.own_buffers)
+    assert renamed.state_routes == tile.state_routes and all(route.startswith("s_") for route in tile.state_routes)
+
+
+def _one_held() -> dict:
+    """The pins of the chunk rule's two states, the first in shared memory and the second in global memory."""
+    pins = _held_pins("one chunk")
+    *_, second = (key for key in pins if key.startswith("STAGE@"))
+    return {**pins, second: ""}
+
+
+def test_each_buffer_of_the_kernels_own_has_its_own_storage() -> None:
+    """One state in shared memory, each row of it a column longer than the state's so that threads a row apart meet no
+    bank conflict, and the other in global memory: a buffer the launch owns."""
+    compiled, node_id, kernel = _steps(_ONE_CHUNK, _one_held(), Context.from_target((12, 0)))
+    (held,) = (stmt for stmt in kernel.body.iter() if isinstance(stmt, Smem))
+    (owned,) = compiled.nodes[node_id].op.own_buffers
+    scheduled = _scheduled(compiled.nodes[node_id].op)
+    (state,) = (name for name in scheduled.own_buffers if f"{name}__held" == held.name)
+    assert owned != state and held.extents[-1] == scheduled.outputs[state].shape[-1].as_static() + 1
+
+
+@requires_cuda
+@pytest.mark.xdist_group("cuda")
+def test_a_state_in_shared_memory_beside_one_in_global_memory_matches_eager_on_the_gpu() -> None:
+    _steps_on_the_gpu(_ONE_CHUNK, _one_held(), _HELD["one chunk"][1])
+
+
+def test_the_buffers_shared_memory_holds_fit_together() -> None:
+    """Each buffer is offered shared memory where a block's room holds it alone, and no row keeps more there than the
+    room holds together: with room for either state and not both, every row holds one, or none."""
+    from emmy.compiler.ir.schedule.classic import ClassicProblem  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._row import schedule_terms  # noqa: PLC0415
+
+    (node,) = (node for node in _lifted(graph_from_code(_ONE_CHUNK)[0]).nodes.values() if isinstance(node.op, TileOp))
+
+    def rows(room: int) -> tuple[dict[str, int], set[frozenset[str]]]:
+        ctx = replace(Context.from_target((12, 0)), max_dynamic_smem=room)
+        term = schedule_terms(node.op, ctx, node.id)[0]
+        site = ClassicProblem(term.tile.scheduled(), ctx, **term.offer()).kernel_site
+        kernels = set(site.offered())
+        assert len(kernels) <= site.bound and all(site.offers(kernel) for kernel in kernels)
+        assert set(site.drawn(random.Random(0))) <= kernels
+        return dict(term.bytes), {kernel.held for kernel in kernels}
+
+    taken, held = rows(1 << 20)
+    first, second = map(frozenset, zip(taken))
+    assert held == {frozenset(), first, second, first | second}
+    assert rows(max(taken.values())) == (taken, {frozenset(), first, second})
+
+
+def test_a_block_owns_the_cells_its_coordinates_spell_as_digits() -> None:
+    """A position the block coordinates fill as the digits of one coordinate is the block's own, as one they fill
+    alone. One that also moves with a coordinate of the cells, or that two accesses fill otherwise, is not."""
+    from emmy.compiler.pipeline.passes.tile._fromloop import block_positions  # noqa: PLC0415
+
+    a, b, row = Var("a"), Var("b"), Var("row")
+    block, three = {"a": 4, "b": 3}, Literal(3, "int")
+    assert block_positions([(a * three + b, row), (a * three + b, row + Literal(1, "int"))], block) == (0,)
+    assert block_positions([(a, b, row)], block) == (0, 1)
+    assert block_positions([(a * three + b + row, row)], block) is None
+    assert block_positions([(a * three + b, row), (b * Literal(4, "int") + a, row)], block) is None
+    assert block_positions([(a * Literal(2, "int") + b, row)], block) is None
+
+
 def test_a_state_kept_in_global_memory_is_a_buffer_the_launch_owns() -> None:
     """Compiled for the card, which needs no card: a state the kernel keeps in global memory is one of the node's
     buffers the launch stores and loads again, so its CUDA op and the slab planner both name it."""
@@ -1248,10 +1333,12 @@ def _every_value_kept(lifted) -> dict[str, str]:
 
 def _every_value_held() -> tuple[dict[str, str], int]:
     """The pins that keep every value of the chunk rule's kernel, and how many buffers of its own it holds in shared
-    memory: its two states and one a kept value. Its products take no tile, so the storage is the prior's only
-    choice: the bare pin reaches every product, wherever the form places it."""
-    keep = _every_value_kept(_lifted(graph_from_code(_ONE_CHUNK)[0]))
-    return {**keep, "TILE": ""}, 2 + len(keep)
+    memory: its two states and one a kept value. Its products take no tile: the bare pin reaches every product,
+    wherever the form places it."""
+    graph = graph_from_code(_ONE_CHUNK)[0]
+    keep = _every_value_kept(_lifted(graph))
+    pins = {**keep, "TILE": "", "WORK": "t32"}
+    return {**pins, **state_pins(graph, {"STAGE": "d1/smem"}, pins=pins)}, 2 + len(keep)
 
 
 def test_a_kernel_that_runs_its_recurrences_keeps_every_value_that_reads_one() -> None:

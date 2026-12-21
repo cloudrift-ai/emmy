@@ -582,8 +582,8 @@ def restamp(document: GoldenFile, *, traced: int | None = None) -> tuple[GoldenF
         if key not in codecs:
             tile, scheduled = tile_of(ref, bindings), None
             if tile is not None:
-                (term, *_), *_ = pinned_terms(schedule_terms(tile, ctx, tile.name), {k: str(v) for k, v in knobs.items()})
-                scheduled = term.scheduled()
+                term, *_ = pinned_terms(schedule_terms(tile, ctx, tile.name), {k: str(v) for k, v in knobs.items()})
+                scheduled = term.tile.scheduled()
             classic = isinstance(getattr(scheduled, "op", None), Fold)
             codecs[key] = ClassicScheduleCodec(ClassicScheduleContext(scheduled, ctx), _offers(tile, ctx)) if classic else None
         codec = codecs[key]
