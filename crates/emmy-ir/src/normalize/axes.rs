@@ -411,33 +411,33 @@ pub(crate) fn digits_at(
 
 // --- the free-axis order ----------------------------------------------------------------------------------
 
-/// The innermost row-major output-coordinate depth carrying one free axis.
-pub(crate) fn output_storage_depth(stmts: &Body, axis: &Name) -> Option<usize> {
-    let mut depths: Vec<usize> = Vec::new();
+/// Where one free axis stands in a store, row-major: how many positions of the index are inside the innermost one that
+/// reads it, and its multiple there. A larger one of either is further out, so the high digit of a coordinate is
+/// outside the low one.
+type StoragePlace = (usize, i64);
+
+/// The place the stores of `stmts` carry `axis` at, where they agree on one.
+fn storage_place(stmts: &Body, axis: &Name) -> Option<StoragePlace> {
+    let mut places: Vec<StoragePlace> = Vec::new();
     for write in stmts.writes() {
         let Statement::Write(w) = &**write.stmt() else {
             continue;
         };
-        let mut positions = Vec::new();
+        let mut held = None;
         for (position, expression) in w.index.iter().enumerate() {
             if !expression.reads(*axis) {
                 continue;
             }
-            if let Some((_, coeffs)) = affine_form(expression, &|name| name == **axis)
-                && coeffs.get(axis).copied().unwrap_or(0) != 1
-            {
-                return None;
-            }
-            positions.push(position);
+            let multiple = match affine_form(expression, &|name| name == **axis) {
+                Some((_, multiples)) => *multiples.get(axis)?,
+                None => 1,
+            };
+            held = Some((w.index.len() - position - 1, multiple));
         }
-        if let Some(last) = positions.last() {
-            depths.push(w.index.len() - last - 1);
-        }
+        places.extend(held);
     }
-    match depths.first() {
-        Some(first) if depths.iter().all(|d| d == first) => Some(*first),
-        _ => None,
-    }
+    let first = places.first()?;
+    places.iter().all(|place| place == first).then_some(*first)
 }
 
 pub(crate) fn loop_over(axis: AxisRef, body: Body, l: &Loop) -> Body {
@@ -522,14 +522,14 @@ pub(crate) fn nest_over(terminal: &Body, order: &[Loop]) -> Result<Body> {
 /// The loops of `chain`, a nest's free loops or some of them, in order, outermost first, read off `terminal`, the
 /// nest with every statement in its innermost loop.
 fn ordered_chain(terminal: &Body, chain: &[Loop]) -> Result<Vec<Loop>> {
-    let depths: Vec<Option<usize>> = chain
+    let depths: Vec<Option<StoragePlace>> = chain
         .iter()
-        .map(|l| output_storage_depth(terminal, &l.axis.name))
+        .map(|l| storage_place(terminal, &l.axis.name))
         .collect();
-    let distinct_depths: HashSet<Option<usize>> = depths.iter().copied().collect();
+    let distinct_depths: HashSet<Option<StoragePlace>> = depths.iter().copied().collect();
     Ok(
         if depths.iter().all(|d| d.is_some()) && distinct_depths.len() == depths.len() {
-            let mut pairs: Vec<(usize, Loop)> = depths
+            let mut pairs: Vec<(StoragePlace, Loop)> = depths
                 .iter()
                 .flatten()
                 .copied()
@@ -555,13 +555,15 @@ fn ordered_chain(terminal: &Body, chain: &[Loop]) -> Result<Vec<Loop>> {
             }
             // A coordinate carried by a consistent output position has a fixed row-major role; an unresolved one stays
             // outside the known output suffix, then its structural role breaks ties.
-            let place = |l: &Loop, depth: &Option<usize>| {
+            let place = |l: &Loop, depth: &Option<StoragePlace>| {
                 let source_arity = l.axis.source_axis().map_or(1, |source| {
                     source_counts.get(&source.name).copied().unwrap_or(1)
                 });
                 let storage_order = match depth {
-                    None => Key::tuple([Key::Int(0), Key::Int(0)]),
-                    Some(d) => Key::tuple([Key::Int(1), Key::Int(-(*d as i64))]),
+                    None => Key::tuple([Key::Int(0)]),
+                    Some((depth, multiple)) => {
+                        Key::tuple([Key::Int(1), Key::Int(-(*depth as i64)), Key::Int(-multiple)])
+                    }
                 };
                 Key::tuple([
                     storage_order,
@@ -654,10 +656,10 @@ fn ordered_chain(terminal: &Body, chain: &[Loop]) -> Result<Vec<Loop>> {
 
 /// The free loops `chain` of one nest in storage order, outermost first, read off `terminal`, the nest with every
 /// statement in its innermost loop. A loop the nest reads its own store back along (`Body::reads_back`) stands outside
-/// the loops it does not. Each of the two groups takes row-major output storage order: by the depth the store carries
-/// each axis at. Where the store does not order it, by what the body does with each axis and then by the nest of the least identity:
-/// both read off the body's digest, never off its text, which names values and orders statements as the round before
-/// left them.
+/// the loops it does not. Each of the two groups takes row-major output storage order: by the position of the store's
+/// index that reads each axis, then by its multiple there. Where the store does not order it, by what the body does
+/// with each axis and then by the nest of the least identity: both read off the body's digest, never off its text,
+/// which names values and orders statements as the round before left them.
 pub(crate) fn storage_order(terminal: &Body, chain: &[Loop]) -> Result<Vec<Loop>> {
     let (back, free): (Vec<Loop>, Vec<Loop>) = chain
         .iter()
@@ -882,15 +884,28 @@ for i in 0..4:
   w = v + z
   T[h] = w";
         let digits = "for a0 in 0..2:
-  f32 in0 = load Z[a0]
+  f32 in0 = load X[a0]
   for a1 in 0..2:
+    f32 in1 = load Y[2 * a0 + a1]
     for a2 in 0..2:
-      f32 in1 = load Y[a1 + 2 * a2]
-      f32 in2 = load X[a2]
+      f32 in2 = load Z[a2]
       v0 = in0 + in1 + in2
-      T[a0 + 2 * a1 + 4 * a2] = v0";
+      T[4 * a0 + 2 * a1 + a2] = v0";
         assert_eq!(final_form(flat), digits);
         assert_eq!(final_form(digits), digits);
+    }
+
+    /// A digit stands where its multiple puts it in the store, so the cut's order of the loops is their storage order,
+    /// whatever stands around them.
+    #[test]
+    fn a_digit_stands_in_the_order_of_the_store() {
+        let cut = "for a0 in 0..512:
+  for a1 in 0..16:
+    for a2 in 0..3:
+      for a3 in 0..128:
+        in0 = load X[a0, 128 * a1 + a3]
+        T[a0, 3 * a1 + a2, a3] = in0";
+        assert_eq!(final_form(cut), cut);
     }
 
     /// A divisor that does not divide the extent spells no digits: the loop keeps its quotient. Of two that do not

@@ -804,14 +804,14 @@ for i in 0..4:
         crate::memo::clear_all();
         let seen = text(&crate::normalize::written_out(&body(given)).unwrap());
         let expected = "for a0 in 0..4:
-  for a1 in 0..18:
+  for a1 in 0..2:
     for a2 in 0..2:
-      for a3 in 0..2:
-        in0 = load P[a0, a3]
-        in1 = load Q[a0, a1 + 18 * a3]
-        in2 = load C[in0, a1]
-        v0 = in2 * in1
-        out[a0, a1 + 36 * a2 + 18 * a3] = v0";
+      in0 = load P[a0, a2]
+      for a3 in 0..18:
+        in1 = load Q[a0, 18 * a2 + a3]
+        in2 = load C[in0, a3]
+        v0 = in1 * in2
+        out[a0, 36 * a1 + 18 * a2 + a3] = v0";
         assert_eq!(seen, expected);
     }
 }

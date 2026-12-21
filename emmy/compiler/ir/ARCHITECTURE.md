@@ -1112,8 +1112,9 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   computes values: a reduction inside it stays the reduction it is, over its own axes. This includes
   decode-softmax values that fusion hoists into the enclosing scope; copy-alias elimination then removes the identity
   update before total reduction lifting.
-- `storage_order` — the free loops of one nest by their row-major position in its boundary writes, so output
-  storage geometry rather than axis spelling decides the nest. When the writes cannot totally order the chain (no
+- `storage_order` — the free loops of one nest by their row-major position in its boundary writes, and at one position
+  by their multiples there (in `128 * a + b` the loop `a` is outside `b`), so output storage geometry rather than axis
+  spelling decides the nest. When the writes cannot totally order the chain (no
   store carries a pair of axes together, or two stores order a pair differently, as a value stored in two layouts
   does), what the body does with each axis decides, and then the nest of the least identity. Both are read off the
   body's identity digest, never off its text: the text names values and orders statements as the round before left
