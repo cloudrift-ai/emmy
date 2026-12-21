@@ -20,6 +20,7 @@ from emmy.compiler.ir.expression import (
     SimplifyCtx,
     TernaryExpression,
     Var,
+    affine_form,
 )
 from emmy.compiler.ir.stmt import Body, Load, Statement, Write
 
@@ -86,6 +87,23 @@ def clamp_bound(load: Load, axis_name: str) -> Expression | None:
         if c is not None and axis_name in c[0].free_vars():
             return BinaryExpression("-", c[1], c[0].substitute({axis_name: Literal(0, "int")}))
     return None
+
+
+def digits_of(entry: Expression, extents: dict[str, int]) -> tuple[str, ...] | None:
+    """The loops of ``extents`` that ``entry`` reads as the digits of one coordinate, the highest first, or ``None``
+    where it reads them otherwise. Each loop is read once and affinely: the lowest at a multiple of one, each next at
+    the product of the extents below it. Walked in their full ranges, the digits then take each value of the
+    coordinate once. Whatever else ``entry`` adds reads no loop of ``extents``."""
+    form = affine_form(entry, set(extents))
+    if form is None:
+        return None
+    digits = sorted((multiple, name) for name, multiple in form[1].items() if multiple)
+    expected = 1
+    for multiple, name in digits:
+        if multiple != expected:
+            return None
+        expected *= extents[name]
+    return tuple(name for _, name in reversed(digits))
 
 
 def gmem_axis_step(load: Load, axis_name: str, inputs) -> tuple[int, int] | None:

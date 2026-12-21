@@ -176,28 +176,34 @@ contraction's root, every one of them for a multi-output kernel, else the first 
 cones close over (`ops.chain_members`, which the binder's chain arm strides around one shared lane axis). A reduce
 NESTED under one of those lowers serially inside its reader, so it carries the serial fold only, as does a node whose
 reduce reads a boundary store's output sweep. A sweep the grid does not bind is a loop of the block, and a contraction
-whose output rides it takes the grid tile there, walked by that loop (`Sched.swept`), a tile over a sweep: its cells
-are the block's threads, inside the loop of steps where the kernel runs its recurrences itself. Each side tiles the one sweep axis
-of its own operand (`Sched.mn_of`); a side with none or several takes no tile. The tile binds its own region, never
-the kernel's root, so the shared-root rule does not count it, and it is offered only where that region stores its
-cells once (`ops.swept_projection`, the binder's own reading): a region that loads what it stores carries a state's
-steps inside the sweep, where a tile walked outside them would never see them. There is one tile and two things it
-can be laid over: the kernel's `WORK=w<m>x<n>` is the warp grid of the grid tile and of every tile over the sweep,
+whose output rides it takes the grid tile there, walked by that loop (`Sched.swept`), a tile over a sweep: its cells are
+the block's threads, inside the loop of steps where the kernel runs its recurrences itself. Each side tiles the one
+sweep coordinate of its own operand (`Sched.mn_of`): one sweep axis, or several that every index entry of the operand
+reading any of them reads as the digits of one coordinate (`address.digits_of`: each once, the lowest at a multiple of
+one, each next at the product of the extents below it). The tile takes such a coordinate as one axis over the product of
+the extents, and the binder rewrites the tile's own cell with each digit read off it, which the bounds fold back to the
+coordinate in the operand's index. A side with no coordinate takes no tile. Every other sweep of the region, a batch
+both operands index or a sweep beside the two, is a coordinate the tile's cells share: the binder lays the tile where
+the outer side's loop stood and writes each such loop inside it around the tile, in order. The tile binds its own
+region, never the kernel's root, so the shared-root rule does not count it, and it is offered only where that region
+stores its cells once (`ops.swept_projection`, the binder's own reading): a region that loads what it stores carries a
+state's steps inside the sweep, where a tile walked outside them would never see them. There is one tile and two things
+it can be laid over: the kernel's `WORK=w<m>x<n>` is the warp grid of the grid tile and of every tile over the sweep,
 read the same way, `TILE` is spelled the same, and the scalar sweeps share those threads. Its cells are the block's
-threads, so a kernel with no `WORK`, which shares out no sweep, takes none. Its K loop runs once a block of it and once a
-round, and its operands fill one slot inside each step, never through TMA. That stands for a fault of the optimizer,
-not of the tile: a ring of two, TMA's too, fills its first chunk ahead of the K loop, and `optimize_body` wrongly moves
-a fill that reads nothing of a loop out of it even where the loop fills the same slab again later, so the next round
-would read what the last one left. The rule goes with that fix. TMA reads no buffer the kernel stores itself at any site: the box copy reads in the async proxy, and
-nothing fences the generic stores ahead of it. An observed root without a provider chain also offers cooperative
-widths up to one warp, with no register partials or transposition: the materializer retains every inclusive prefix.
-Whether a fill takes a root's cone over is the
+threads, so a kernel with no `WORK`, which shares out no sweep, takes none. Its K loop runs once a block of it and once
+a round, and a ring feeds it as it feeds the grid tile, with one difference. A ring's last chunk prefetches a copy
+nothing reads, which a grid tile's single K loop never waits for. Over a sweep the next round fills the same slots at
+once, so the binder waits for a cp.async copy left in flight at the end of each round. A TMA copy arrives on a barrier
+the next round initializes again, so TMA feeds a tile over a sweep in one slot. TMA reads no buffer the kernel stores
+itself at any site: the box copy reads in the async proxy, and nothing fences the generic stores ahead of it. An
+observed root without a provider chain also offers cooperative widths up to one warp, with no register partials or
+transposition: the materializer retains every inclusive prefix. Whether a fill takes a root's cone over is the
 SCHEDULE's answer and not the term's, so a contraction a tier could fold whole still offers its own row statistic the
 member catalog: the untiled tiers bind it as a fold beside the root, and reading the tier off the term left a
 cooperative reduce evaluating a 16384-wide statistic once per thread. The contraction per-cell tier reads that same
-projection, so a contraction inherits those readings rather than restating them. A deferred split's finalizer is
-another root fold: it offers the same legal serial, register-partial and cooperative choices over its workspace
-states. Their cost is measured; the number of partial states does not restrict the legal domain.
+projection, so a contraction inherits those readings rather than restating them. A deferred split's finalizer is another
+root fold: it offers the same legal serial, register-partial and cooperative choices over its workspace states. Their
+cost is measured; the number of partial states does not restrict the legal domain.
 
 Three binder facts are relations between sites rather than node domains, so they compose in `extend` beside the worker
 and physical-axis agreements. The binder builds a kernel around several scheduled roots only where the projection
@@ -343,8 +349,8 @@ budgets, membership in the reduction and transport catalogs), so a row can selec
 offered and never manufacture one. A named value the site cannot take empties the site and the kernel enumerates no
 row — the loud direction; under `validate_pins=False`, the reading a row published across the peer kernels of a
 multi-kernel target takes, the site keeps its catalog instead. A warp-group tile its grid cannot feed, a transport
-the card cannot run, and a hand-pinned transport no support resolves raise with the rule's own message
-(`loud_pins`), which the descent's `with_row` turns off: a stale row is answered by an empty site and the caller
+the card cannot run, a hand-pinned transport no support resolves, and a `TILE` pin naming a site (`TILE@<route>`)
+the site does not offer raise with the rule's own message (`loud_pins`), which the descent's `with_row` turns off: a stale row is answered by an empty site and the caller
 re-decides. Strict complete-row decode does not take that tolerant catalog fallback: once parsing or an intrinsic
 check fails, the empty site is returned without walking the catalog.
 

@@ -65,6 +65,101 @@ fn commuting_update(
     combine.filter(|op| alone && op.commutative() && op.associative())
 }
 
+/// What each statement of `body` defines and reads, the statements that define each name, and how those sites define
+/// it: every site an accumulator's update, or bindings (a producer among them: the loop that folds the name).
+#[allow(clippy::type_complexity)]
+fn scope_sites(
+    body: &Body,
+) -> (
+    Vec<(Vec<Name>, HashSet<Name>)>,
+    HashMap<Name, Vec<usize>>,
+    HashMap<Name, Site>,
+) {
+    let stmts = body.stmts();
+    let defs_uses: Vec<(Vec<Name>, HashSet<Name>)> = stmts
+        .iter()
+        .map(|stmt| (ordered_sibling_defs(stmt), free_ssa(stmt)))
+        .collect();
+    let mut definitions: HashMap<Name, Vec<usize>> = HashMap::new();
+    for (index, (defines, _)) in defs_uses.iter().enumerate() {
+        for name in defines {
+            definitions.entry(*name).or_default().push(index);
+        }
+    }
+    let site_kinds: Vec<HashMap<Name, Site>> = stmts.iter().map(|stmt| site_kinds(stmt)).collect();
+    let kinds = definitions
+        .iter()
+        .map(|(name, sites)| {
+            let kind_at = |site: &usize| {
+                site_kinds[*site]
+                    .get(name)
+                    .copied()
+                    .unwrap_or(Site::Binding)
+            };
+            let first = kind_at(&sites[0]);
+            let kind = if sites.iter().all(|site| kind_at(site) == first) {
+                first
+            } else {
+                Site::Binding
+            };
+            (*name, kind)
+        })
+        .collect();
+    (defs_uses, definitions, kinds)
+}
+
+/// The runs of each accumulator's updates in `body` that commute under the kernel's value types `types`: sites one
+/// after another that update it by one commutative and associative combine and do nothing else with it
+/// ([`commuting_update`]), with no read of it between them. Each run by its sites, in source order.
+fn runs(
+    body: &Body,
+    defs_uses: &[(Vec<Name>, HashSet<Name>)],
+    definitions: &HashMap<Name, Vec<usize>>,
+    kinds: &HashMap<Name, Site>,
+    types: &HashMap<Name, DType>,
+) -> Vec<(Name, Vec<usize>)> {
+    let stmts = body.stmts();
+    let mut out: Vec<(Name, Vec<usize>)> = Vec::new();
+    for (name, sites) in definitions {
+        if kinds.get(name) != Some(&Site::Accumulator) {
+            continue;
+        }
+        let mut touches: Vec<usize> = (0..stmts.len())
+            .filter(|index| defs_uses[*index].1.contains(name))
+            .chain(sites.iter().copied())
+            .collect();
+        touches.sort_unstable();
+        touches.dedup();
+        let mut open: Option<ElementwiseOp> = None;
+        for touch in touches {
+            let combine = Some(touch)
+                .filter(|touch| sites.contains(touch))
+                .and_then(|touch| commuting_update(&stmts[touch], *name, types));
+            match (open.take(), combine) {
+                (Some(open_op), Some(combine)) if open_op == combine => {
+                    out.last_mut().expect("an open run").1.push(touch);
+                    open = Some(open_op);
+                }
+                (_, Some(combine)) => {
+                    out.push((*name, vec![touch]));
+                    open = Some(combine);
+                }
+                (_, None) => {}
+            }
+        }
+    }
+    out
+}
+
+/// The runs of two or more commuting updates of one accumulator in `body` (see [`ordering_constraints_within`]):
+/// to the numbering they are a set, each update read on the value ahead of the run.
+pub(crate) fn commuting_runs(body: &Body, types: &HashMap<Name, DType>) -> Vec<(Name, Vec<usize>)> {
+    let (defs_uses, definitions, kinds) = scope_sites(body);
+    let mut runs = runs(body, &defs_uses, &definitions, &kinds, types);
+    runs.retain(|(_, run)| run.len() > 1);
+    runs
+}
+
 /// A no-dataflow, non-pure leaf: an ordered execution protocol (a barrier, an async commit), pinned relative to
 /// every sibling.
 pub fn is_protocol(stmt: &Statement) -> bool {
@@ -95,64 +190,16 @@ pub fn ordering_constraints_within(
     types: Option<&HashMap<Name, DType>>,
 ) -> Vec<HashSet<usize>> {
     let stmts = body.stmts();
-    let defs_uses: Vec<(Vec<Name>, HashSet<Name>)> = stmts
-        .iter()
-        .map(|stmt| (ordered_sibling_defs(stmt), free_ssa(stmt)))
-        .collect();
-    let mut definitions: HashMap<&Name, Vec<usize>> = HashMap::new();
-    for (index, (defines, _)) in defs_uses.iter().enumerate() {
-        for name in defines {
-            definitions.entry(name).or_default().push(index);
-        }
-    }
-    // How each name's sites define it: every site an accumulator's update, or bindings (a producer among them: the
-    // loop that folds the name).
-    let site_kinds: Vec<HashMap<Name, Site>> = stmts.iter().map(|stmt| site_kinds(stmt)).collect();
-    let kinds: HashMap<&Name, Site> = definitions
-        .iter()
-        .map(|(name, sites)| {
-            let kind_at = |site: &usize| {
-                site_kinds[*site]
-                    .get(*name)
-                    .copied()
-                    .unwrap_or(Site::Binding)
-            };
-            let first = kind_at(&sites[0]);
-            let kind = if sites.iter().all(|site| kind_at(site) == first) {
-                first
-            } else {
-                Site::Binding
-            };
-            (*name, kind)
-        })
-        .collect();
+    let (defs_uses, definitions, kinds) = scope_sites(body);
     let sites_of = |name: &Name| definitions.get(name).map_or(&[][..], |v| &v[..]);
-    // The runs of an accumulator's updates that commute: sites one after another that update it by one commutative
-    // and associative combine and do nothing else with it, with no read of it between them. A run is one site to the
-    // rules below: no update of it waits on another, and what follows the run waits on all of it.
+    // A run is one site to the rules below: no update of it waits on another, and what follows the run waits on all
+    // of it.
     let mut first_of: HashMap<(Name, usize), usize> = HashMap::new();
-    for (name, sites) in definitions.iter().filter(|_| types.is_some()) {
-        if kinds.get(name) != Some(&Site::Accumulator) {
-            continue;
-        }
-        let mut touches: Vec<usize> = (0..stmts.len())
-            .filter(|index| defs_uses[*index].1.contains(*name))
-            .chain(sites.iter().copied())
-            .collect();
-        touches.sort_unstable();
-        touches.dedup();
-        let mut open: Option<(ElementwiseOp, usize)> = None;
-        for touch in touches {
-            let combine = types
-                .filter(|_| sites.contains(&touch))
-                .and_then(|types| commuting_update(&stmts[touch], **name, types));
-            open = match (open.take(), combine) {
-                (Some((open, first)), Some(combine)) if open == combine => Some((open, first)),
-                (_, combine) => combine.map(|combine| (combine, touch)),
-            };
-            if let Some((_, first)) = &open {
-                first_of.insert((**name, touch), *first);
-            }
+    for (name, run) in types.map_or_else(Vec::new, |types| {
+        runs(body, &defs_uses, &definitions, &kinds, types)
+    }) {
+        for site in &run {
+            first_of.insert((name, *site), run[0]);
         }
     }
     let one_run = |name: &Name, a: usize, b: usize| {
@@ -640,5 +687,42 @@ for i in 0..4:
         let [written, other] = both_orders(kernel).map(|given| text(&afresh(&given)));
         assert_eq!(written, other);
         assert_eq!(text(&afresh(&written)), written);
+    }
+
+    /// Two updates at one depth that only their buffers tell apart, and two tests that each hold one: one form,
+    /// whichever was written first. The numbering reads the updates of a run as a set.
+    #[test]
+    fn two_updates_at_one_depth_take_one_order() {
+        let kernels = [
+            "
+for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    f32 y = load Y[i, k]
+{part}
+    m <- maximum(m, x) over k
+{part}
+    m <- maximum(m, y) over k
+{part}
+  O[i] = m",
+            "
+for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    f32 y = load Y[i, k]
+{part}
+    if k < 2:
+      m <- add(m, x) over k
+{part}
+    if k < 3:
+      m <- add(m, y) over k
+{part}
+  O[i] = m",
+        ];
+        for kernel in kernels {
+            let [written, other] = both_orders(kernel).map(|given| text(&afresh(&given)));
+            assert_eq!(written, other);
+            assert_eq!(text(&afresh(&written)), written);
+        }
     }
 }

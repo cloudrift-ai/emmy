@@ -48,10 +48,17 @@ Each has a case in the test set (see "The test set"). The numbers are the ones u
 | 1 | One loop against several loops over the same cells (`T[h]` over 6, `T[3*a+b]` over 2 and 3) | A map between loop extents takes a group of loops for one loop. A coordinate is cut only where a read needs it; loops read only together are one loop |
 | 2 | A recurrence's parameters, one per coordinate or one per part | The same rule: a parameter is a coordinate |
 | 3 | A loop read by a quotient or a remainder | The loop is cut into the loops of its digits and every index is affine. Where the divisors do not nest it is still cut, by one stable rule: smaller divisors first. The read by the divisor not taken keeps a quotient |
-| 4 | Two updates of one fold in one block, in either order | One order. Updates of one accumulator by one commutative and associative combine, each term of the accumulator's type, with no read of the running value between them, do not depend on each other. The inner loop stands before the plain update, by the normal form's own order of statements (a block without a side effect first). Built in #1620 |
+| 4 | Two updates of one fold in one block, in either order | One order. Updates of one accumulator by one commutative and associative combine, each term of the accumulator's type, with no read of the running value between them, do not depend on each other. The inner loop stands before the plain update, by the normal form's own order of statements (a block without a side effect first). Built in #1620. Two updates at one depth that only their buffers tell apart take one order too: to the value numbering a run of such updates is a set, as a commutative operation's operands are, and the buffers' names break the tie (#1633) |
 | 5 | A reader of a step of a state, written inside the loop of steps or after it | The reader shares the loop of steps |
 | 6 | Sharing a loop makes a value be computed more often | The loop is shared. Not a problem of the form |
 | 7 | A fold beside a store over the same loop | One loop. A fold's loop is a loop like any other |
+| 8 | A reader of a state that needs its loop cut (`y[u / 4]`) and shares the loop of steps | Both are cut: the loop of steps is walked by the same digits in order, the reader shares them, and no quotient is kept. Indices are affine everywhere (`s[4*a + b]`, the step before `s[4*a + b - 1]`). The recurrence keeps its one step parameter; only the loops that walk it are cut |
+
+Case 8 was decided on the principle behind case 3. The user: "We try to eliminate / and % and express them as affine
+indexing expressions", and "we wanted to express statements as affine form ... It is easier to work with". It needs
+three things: the join may cut a loop of steps to meet a reader's digits (rounds in row-major order over the digits are
+the same rounds); the check that sharing is legal compares rounds across a digit boundary, on the flat coordinate; and
+lowering reads steps walked by several loops. No stored kernel has this shape.
 
 Cases 1, 2 and 3 are one rule, the coordinate rule, built as one step that reads the cuts a body needs once and writes
 the loops from that. It was tried as two steps, a split and a join, and the join left 8 stored forms not final.
@@ -106,17 +113,20 @@ both follow from decisions above.
 
 No kernel of the 134 turned on a fold's loop, a reader of a step, a tie broken by content, or a buffer both nests read.
 
-## Open: what the one path must still answer
+## Answered by the one-path prototype
 
-These have no decided solution. A session that reaches one reports the smallest kernel and what the path lacks.
+#1625 is a draft and none of this is on main yet. What the plan had as open, and the prototype's answer:
 
-- **A fold's own loop.** It is inside the producer, not one of its parameters, so the inlining does not see it. The
-  form is decided (case 7); how the one path pairs that loop is not.
-- **A load of an earlier round.** It cannot be replaced by a value. Only the 42 storing kernels of recurrences hold a
-  store and a load of one buffer in one body, and one writer makes them. Either the one path treats the loop of steps as
-  an ordinary shared loop that keeps its order, or that writer writes the shared loops itself.
-- **The check that sharing is legal.** Sharing a loop across data is legal where each round reads only what that round
-  or an earlier one stores. One check, written once.
+- **A fold's own loop.** A fold at the end of a nest's loops pairs with the next loop of its extent in a nest that
+  stands in those loops. A fold beside a store shares its loop, and the form case passes.
+- **A load of an earlier round.** A body that loads what it stores goes through the same join. No second path is kept
+  for the storing kernel of a recurrence.
+- **The check that sharing is legal.** One check: along the loops two nests share, outermost first, a load reads a cell
+  its store fills in the same round or an earlier one. Where a shared loop breaks that, those two loops are kept apart
+  and the map is built again.
+
+Still open there: the check does not read the loads inside a call of a recurrence, so a call that reads a step past the
+one it names is not refused; and the map that cuts a loop to meet a sibling's loop from extents alone is being built.
 
 Core fusion's inlining refuses three things today. None is decided:
 
@@ -136,7 +146,7 @@ sibling stores.
 | The test set of the forms above | session `fusion-form-cases` | being written; goes to main first |
 | The one path: core fusion merges by extent with no inlining | session `one-fusion-path` | prototype |
 | The coordinate rule (cases 1, 2, 3) | #1600 to #1613, session `split-coordinates` | prototype stack |
-| The order of a fold's updates (case 4) | #1620, session `fold-updates-one-order` | a PR for main: the case's pair has one form, no stored kernel moves. Updates that only their buffers tell apart (two at one depth) keep the order written: the value numbering reads them in order, and a rule there is not built |
+| The order of a fold's updates (case 4) | #1620, #1633, session `fold-updates-one-order` | #1620 on main: the case's pair has one form. #1633 a PR for main: two updates at one depth have one form too (the forms case `two_updates_at_one_depth`) |
 | The tile's reading of a split coordinate | #1618 | in the main plan |
 | The Tile lift reads a store in a fold's loop that does not read the fold's value (case 7 needs it) | branch `feature/fold-loop-holds-stores`, a session of the main plan | a PR for main, ahead of the form change |
 | The Tile lift reads a fold over several loops as one reduction over the product of their ranges (the coordinate rule needs it) | the same session, a second PR | after the one above; #1618 does not cover it |
@@ -162,10 +172,16 @@ Heuristics chosen so far, any of which a session may replace under the requireme
 - Where no loop of equal extent is free, a loop whose extent is a multiple of a sibling's free loop is cut so that one
   digit pairs with it. This shares loops main never shared; the count of stored kernels it changes is to be measured.
 
-Open on the coordinate rule: 16 stored forms are not final under the one-step rule (a value is a subroutine in one pass
-and inline in the next, and the order of a cut cell's digits follows the parameter order of the subroutine that holds
-it), and lowering the stored programs takes 535 s against 229 s on main, which breaks the condition on weight.
+State of the coordinate rule, after it was cut in two:
 
+- The cut half is final on all 194 forms it changes, lowers all 506 programs, and leaves no store with a quotient (35
+  kernels keep one in a read, main 233). It does not land yet: lowering the stored programs takes about 1.7 times
+  main's time. The cost is in the subroutine rule, which normalizes a recurrence's storing kernel once per candidate
+  site with one loop per parameter, and a cut recurrence has more parameters. A session of the main plan fixes that
+  cost on main (branch `feature/subroutine-rule-normalizes-once`: once per subroutine or memoized, no form changed).
+- The join half is not final. Two equal sums, one written over loops read only together and one over a single loop,
+  are found equal only on the second pass, once the first is a subroutine and its loops have joined. The fix is the
+  split stack's: the subroutine rule compares values by the form they take as subroutines.
 ## The test set
 
 `tests/compiler/forms/`: one file per case under `cases/`, one runner, and its `ARCHITECTURE.md`. A case holds the

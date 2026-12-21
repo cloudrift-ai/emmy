@@ -177,7 +177,9 @@ numbering, and the order ranks a product's operands through the statement object
 two sides enter the digest in content order (an operand's whole value, its number with its parameters), keyed twice:
 once to learn the order on state rolled back, once in it, so a parameter or buffer first met inside the node takes the
 index the content gives it. Two loads of one buffer that tie on rank order the normal form by their names, and the
-identity stays the same whatever the buffers are called.
+identity stays the same whatever the buffers are called. Updates of one accumulator that commute with nothing reading it between them
+(`order::commuting_runs`) are a set in the same way: each is numbered on the value ahead of them, the value behind them
+is every update's value in the order of what each computes, and a read behind them reads every one.
 
 The normal form is two layers (`normalize/mod.rs`), which the IR `ARCHITECTURE.md` specifies: `written_out`, a chain of
 values that are one step rolled into a recurrence, every call but a recurrence's expanded, the normal form of the

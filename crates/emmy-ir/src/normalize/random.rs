@@ -7,7 +7,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 use super::normalize_body;
-use super::testing::{afresh, body, both_orders, text};
+use super::testing::{afresh, body, both_orders, permutations, text};
 use crate::Name;
 use crate::body::{Body, Seed, Subroutine};
 use crate::dtype::DType;
@@ -2405,5 +2405,128 @@ fn a_fold_updated_by_a_loop_and_beside_it_gives_one_answer() {
             let normal = checked(&given);
             assert_eq!(text(&afresh(&normal)), normal, "{given}");
         }
+    }
+}
+
+/// Kernels with a run of updates of one fold that commute, written to break the numbering that reads the run as a
+/// set: each spelling, its parts in any order, computes what it says and has one form, which is final.
+const COMMUTING_RUNS: &[&str] = &[
+    // Two equal updates: two terms, not one.
+    "for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    f32 y = load Y[i, k]
+{part}
+    m <- add(m, x) over k
+{part}
+    m <- add(m, x) over k
+{part}
+    m <- add(m, y) over k
+{part}
+  O[i] = m",
+    // Two equal tests, each holding one update.
+    "for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    f32 y = load Y[i, k]
+{part}
+    if k < 2:
+      m <- add(m, x) over k
+{part}
+    if k < 2:
+      m <- add(m, x) over k
+{part}
+    if k < 3:
+      m <- add(m, y) over k
+{part}
+  O[i] = m",
+    // One buffer at two places, and a minimum over infinities.
+    "for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    f32 w = load X[i, 3 - k]
+    let f32 p = inf
+    let f32 n = -inf
+    v = select:
+      n when x < 0.0
+      p when 0.5 < x
+      x when true
+{part}
+    m <- minimum(m, v) over k
+{part}
+    m <- minimum(m, w) over k
+{part}
+    m <- minimum(m, x) over k
+{part}
+  O[i] = m",
+    // A term read off the running value ahead of the run, and a read and an update behind it.
+    "for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    f32 y = load Y[i, k]
+    f32 z = load Z[i, k]
+    u = m * y
+{part}
+    m <- add(m, x) over k
+{part}
+    m <- add(m, u) over k
+{part}
+    m <- add(m, z) over k
+{part}
+    r = m * 2
+    R[i, k] = r
+    m <- add(m, y) over k
+  O[i] = m",
+    // Two updates beside a loop that holds a third.
+    "for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    f32 y = load Y[i, k]
+{part}
+    m <- maximum(m, x) over k
+{part}
+    m <- maximum(m, y) over k
+{part}
+    for j in 0..2 seed=false:
+      f32 z = load Z[i, k, j]
+      m <- maximum(m, z) over k, j
+{part}
+  O[i] = m",
+    // Two runs of two folds, one through the other's terms.
+    "for i in 0..4:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    f32 y = load Y[i, k]
+{part}
+    m <- maximum(m, x) over k
+{part}
+    n <- add(n, y) over k
+{part}
+    m <- maximum(m, y) over k
+{part}
+    n <- add(n, x) over k
+{part}
+  O[i] = m
+  P[i] = n",
+];
+
+#[test]
+fn a_run_of_commuting_updates_has_one_form_and_one_answer() {
+    for kernel in COMMUTING_RUNS {
+        let pieces: Vec<&str> = kernel.split("{part}\n").collect();
+        let (head, tail) = (pieces[0], pieces[pieces.len() - 1]);
+        let mut forms = HashSet::new();
+        for parts in permutations(&pieces[1..pieces.len() - 1]) {
+            let given = format!("{head}{}{tail}", parts.concat());
+            let normal = checked(&given);
+            assert_eq!(text(&afresh(&normal)), normal, "{given}");
+            forms.insert(normal);
+        }
+        assert_eq!(
+            forms.len(),
+            1,
+            "{kernel}\n{}",
+            forms.into_iter().collect::<Vec<_>>().join("\n\n")
+        );
     }
 }

@@ -1160,8 +1160,10 @@ has no hole there. The default pick of program 7 now finishes, 36 kernels in 30 
 - Each site's catalog built twice a compile (from PR 12): this PR does not change the fork. A PR of its own.
 - A tile for a side with two sweep axes or none (the kernel's other products), and a warp grid per site: one `WORK`
   for the kernel costs the scalar work around a 16-row tile its threads (64 threads, and the state update walking in
-  8 rounds). Open, no PR yet.
-- A pin the schedule cannot realize is dropped with no error (a `TILE` pin on `map.7` above). A PR of its own.
+  8 rounds). PR 13b gives a side whose sweep axes are the digits of one coordinate, and a sweep loop of neither side
+  between the sides' loops. A side with none, and the warp grid per site, are open, no PR yet.
+- A pin the schedule cannot realize is dropped with no error (a `TILE` pin on `map.7` above). PR 13b raises for a pin
+  that names a site.
 - A kept piece lifted from its stored Loop IR lists a kept buffer both as an output and as a buffer of its own, and
   `own_ports` then zips one port too many (`zip() argument 2 is longer than argument 1`). The live compile does not hit
   it; a corpus case or a golden row on a kept piece does. So the corpus case of the tile over the sweep is written and
@@ -1172,6 +1174,99 @@ has no hole there. The default pick of program 7 now finishes, 36 kernels in 30 
   takes 11.7 µs here against 4.1 µs on main. Both launch 128 threads: here its two products take a scalar tile over
   the sweep and its kept buffers stay in global memory, where main keeps them in shared memory. The bf16 toy takes
   33.3 µs against 36.4 µs, on mma tiles. PR 14 item 3.
+
+## PR 13b: where program 7's recurrence kernel spends its time
+
+In progress on `feature/tile-in-recurrence-kernel-b`. Measured first, before any code. Nsight Compute ran on the
+kernel `k_ea892526d046` (golden program 7, arm B). Each stretch of its SASS between two block barriers was matched to
+the profiler's timeline of instructions executed, and named by its loops in the Kernel IR. Shares of the scalar arm,
+871 µs:
+
+| stretch | share | µs | runs on |
+| --- | --- | --- | --- |
+| decay sum, 64 steps | 1.0% | 9 | the whole block |
+| K·Kᵀ·decay, 64×64 over 128, padded from 16×16 (the solve's seed; no tile site) | 9.5% | 83 | 64 threads |
+| the solve, 63 steps | 31.0% | 270 | 64 threads, one row each |
+| `map.5`, 16×16 over 128 (the bf16 tile site) | 2.4% | 21 | 16 threads |
+| `map.7`, the tf32 site | 0.4% | 3 | 16 threads |
+| `map.8`, v_new = k·S, 16×128 by 128×128 | 12.7% | 111 | 16 threads of one warp |
+| `map.9`, the output q·S and the chunk's own part | 29.6% | 258 | 16 threads of one warp |
+| norm, FP4 quantization, `map.15` the state update | 13.4% | 117 | mixed |
+
+- On a bf16 mma tile, `map.5` takes 2 µs. The two paired products are 24 µs together: `map.7`'s tile buys at most 3.
+- The products against the state run on 16 threads: the sweep is the 16 tokens. Each output column is spelled as
+  two axes (`a24 + 16·a25`, the FP4 quantization's groups of 16), so the state's side owns two axes of the sweep and
+  is offered no tile.
+- The solve keeps each thread's 64-cell row in global memory, in two slots. It copies the whole row each step, with
+  rows 64 floats apart: L1-bound. 48 of its 63 steps compute the padding the model's own code adds.
+- No row offers the solve's state in shared memory. The buffers index the head as `3·a0 + a1`, which
+  `own_shared_shapes` does not read as the block's own cells. And the 18 buffers together (123 KB) exceed the card's
+  99 KB, where the offer takes all or none. No seam cuts the solve out.
+- The two-dimensional thread WORKs the kernel offers are slower: `t16x8` 966 µs, `t16x16` 1,075, `t32x8` 1,559.
+
+**Done when, changed.** The plan's sentence ("both paired products on tensor cores") was written before anyone had
+measured. The paired products are 3% of the kernel. The goal behind the sentence is a one-launch kernel that stands
+beside FlashInfer's. Done when, for PR 13b: the products against the state (`map.8`, `map.9`, `map.15`) take
+tiles, and the solve's state is not copied whole each step. Both by pins and matching eager on the card, with the
+table of shares before and after. `map.7`'s feed comes last and may be left, named with its 3 µs. Stage 1 (the axis
+over digits, the state products tiled) and stage 2 (the solve's state updated in place) may each be a PR.
+
+**Done (stage 1).**
+- A kept piece lifted from its stored Loop IR no longer gets a second port for a kept buffer it holds under its own
+  name. The lift pass passes the node's names to `state_ports`, as the cut does. The corpus case
+  `scan/recurrence-mma-tile-over-the-sweep` is added; its offer check failed before the fix.
+- A coordinate walked by several loops as its digits is one axis of a tile over the sweep. `digits_of` (in
+  `ir/address.py`) reads the loops an index entry adds as the digits of one coordinate: each loop once, the lowest at
+  a multiple of one, each next at the product of the extents below it. `Sched.swept_sides` takes a side's sweep axes
+  as one coordinate where every index entry of the side's operand that reads any of them reads all of them that way.
+  The binder rewrites the tile's own cell with each digit read off the coordinate; the bounds fold the operand's
+  index back to it. A toy product normalized in groups takes the same tile as the one normalized over its row.
+- `map.8`'s two products, `map.9` and `map.15` are now offered tiles over the sweep. Only scalar register tiles at
+  three of them: their region's epilogue holds another product or the chunk's own attention, which is no
+  straight-line program per fragment. `map.15` is offered mma too.
+- A TILE pin that names a site (`TILE@<route>`) the site does not offer raises at once with the site's reason.
+  Before, it emptied the site, and the walk ran for minutes on this kernel before it found no schedule. A bare `TILE`
+  reaches every kernel, and a kernel with one tile site spells its key bare too, so such a pin keeps the quiet
+  reading: a kernel that cannot take it empties its site.
+- A sweep loop that is neither side of a tile over the sweep, standing between the loops of its two sides, stands
+  around the tile. Found on main from PR 13 by PR 12's session: `einsum("bik,bkj->ibj")` beside an unrelated product,
+  fused into one kernel with no grid, was offered `TILE=f26x2` and `f1x2` under `WORK=t16x8` and failed at
+  materialize, its batch `a1` bound by no loop. The binder lays the tile where the outer side's loop stood and already
+  gave the cells the batch as a coordinate they share; it now writes the batch's loop around the tile, in order where
+  the threads share it out. The walk of every offered row now also checks that the bound kernel reads no unbound
+  name, and takes this kernel. Four loop orders of the batched product match eager on the card under four tiles.
+- The default pick with no pins at all is unchanged. Five toys (the linear state, its bf16 and grouped forms, two
+  heads, the batched einsum), each compiled with no pin and a fresh tune DB, pick the same kernels and schedules on
+  main and here, within 0.5 µs. With no pin the placement keeps no value, so no product rides a sweep. The slower
+  pick of program 7's kernel (2,114 µs against 544 pinned) needs its placement pinned; it is among PR 14's arms.
+- A ring of two slots feeds a tile over the sweep: the one-slot rule went with #1615's fix. A ring's last chunk
+  prefetches a copy nothing reads, and over a sweep the next round fills the same slots at once: the binder now waits
+  for a cp.async copy left in flight at the end of each round. Two rings in rounds back to back, by cp.async and the
+  state's two-slot fill, were wrong without that wait and match eager with it, as a test on the card.
+
+**Left, and where each goes.**
+- **A fold that lists several digit loops** (the 181 kernels of the other line's coordinate split). Stage 1 reads a
+  product's output axis only. The K side needs the same two pieces at the lift (`scan_from_loop`): a reduce nest
+  whose `Accum` lists several loops becomes one fold axis over the product of their extents, its body reading each
+  digit off the coordinate. Exact whatever the operands read, since the digits in full range are a bijection with
+  the coordinate. The grid tile's sides need nothing: it tiles one digit and leaves the other as a grid axis.
+- **Stage 2, the solve's state in place.** The forward substitution's step `p0` writes only row `p0 + 1`. It reads
+  its own cell and the cells of its own column in rows up to `p0`, which no position writes in that step. So it
+  qualifies for an update in one slot, with nothing copied. Then the solve's storage, with `block_positions` reading
+  `3·a0 + a1`.
+- **A piece computes cells no reader reads.** The solve's only reader takes its final state at rows and columns
+  below 16, and row i reads only rows below it. So steps 15 to 62 (rows 16 to 63) are dead. K·Kᵀ is zero outside
+  16×16, and only those dead steps read it there. The decay sum's steps past 16 add nothing. About 290 µs of the
+  scalar arm's 871: 206 of the solve, 78 of K·Kᵀ, 7 of the decay sum. FlashInfer's 63 µs is at 64 rows too.
+- `map.7`'s feed: at most 3 µs.
+- **A tile whose fragments a thread cannot hold.** `map.9`'s 26×2 tile holds 52 accumulators a thread, beside the
+  kernel's other values; the kernel takes 255 registers and spills (238k local-memory requests in the profile). The
+  offer could know before it offers the tile: it would read the fragment cells a thread holds at each site that is
+  live at once (the tile's units and registers, beside the other tiles of the same round) against the registers a
+  thread has under the kernel's `WORK` (65,536 a multiprocessor, over the block's threads, at most 255). Not fixed
+  here. Open, no PR yet.
+- A TMA ring of more than one slot over a sweep: its last box copy arrives on a barrier the next round
+  initializes again. TMA feeds a tile over a sweep in one slot until the ring guards or waits for its last prefetch.
 
 ## Lowering for the one fusion path
 
@@ -1191,7 +1286,14 @@ main and through main with the prototype's diff; the kernels and the probes are 
   the prototype's form the products stand at other routes, the pins named nothing there, and the prior tiled them. It
   pins the bare `TILE` now, which reaches every product wherever the form places it. Nothing stored moves.
 - **Left with the other line:** the digit cut (`test_a_nest_that_reads_the_heads_in_groups_shares_their_batch`), and
-  the Tile lift reading a store in a fold's loop (#1630).
+  the Tile lift reading a store in a fold's loop (#1630). The four `test_cut_pieces` nodes that count the requant
+  kernel's pieces are the digit cut too: its decided form is main's, so they hold as written.
+- **A fault on main under them: a value computed ahead of a sweep was found by names.** The full-projection cut makes
+  each reduction computed once ahead of a sweep a kernel of its own. That was found where an argument named fewer
+  loops than stand around the call, so a quotient `n / 16` hid a block statistic that each of its block's 16 cells
+  folds again. A call is ahead of a sweep where the loops around its reader take more positions than its arguments
+  take values; the values are bounded by the integer range of each argument and the loops it names, so a quotient or
+  a remainder by a number, or a sum of them, is proved, and nothing is claimed where it is not.
 
 ## PR 14: everything put off
 
@@ -1210,6 +1312,10 @@ main and through main with the prototype's diff; the kernels and the probes are 
    operand is now typed, so the site offers tensor-core cells and spells a key, and TMA is withheld there: a row that
    names TMA at such a site is no longer realized and is respelled or dropped. No stored kernel has a tile over the
    sweep.
+   From PR 13b: none. On every row of the hardware goldens and candidate files, each key's offered values are the same
+   on main (`b88c7646d`) and on PR 13b's head: the same keys, the same values, the same count of each. No stored
+   kernel has a product over a sweep that the new reading, the rings or the batch loop reach. No identity moves,
+   since PR 13b changes no Loop IR and no normalization, so the tune DB version stays.
 3. **Record first, then tune.** Each card replays its golden with the schedules the restamp kept. The old times are in
    git at `d4bbb796d`; an agent reads them beside the new ones when it decides what to tune. Both arms of every
    recurrence are recorded, and the kept arms, or the refit sees none. So are both ends of the sweep width on every
@@ -1219,6 +1325,10 @@ main and through main with the prototype's diff; the kernels and the probes are 
    none of them. Its default pick takes 30 minutes on 32 workers: record it on its own, not beside other programs.
    And the chunk rule's kept kernel with a scalar tile over the sweep beside its scalar arm with the buffers in shared
    memory, which the prior, new to the site, picks 2.8 times slower.
+   From PR 13b: program 7's recurrence kernel with the PR 12 placement and `WORK=t16x8`, both with the tiles the
+   search picked before rings were offered (`map.9` f26x2, `map.8/map.1` f1x2, `map.15` f1x14, `map.7` f1x8:
+   544 µs) and with the prior's own pick once rings are offered (`map.9` f26x14 among others: 2,114 µs), so the
+   refit sees tiles over a sweep and rings at those sites.
 4. Fill the candidate files from what the runs measured.
 5. Refit both priors and run the whole reproduction gate. Remove `recurrence_unmeasured` for good. If the gate then
    fails on those kernels, the evidence or the features are short, and that is what gets fixed.

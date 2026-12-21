@@ -15,9 +15,9 @@ from emmy.compiler.ir.kernel import KernelOp
 from emmy.compiler.ir.kernel.ir import MmaSyncPtx, Smem
 from emmy.compiler.ir.schedule.classic.refusals import _swept_root_refusal
 from emmy.compiler.ir.schedule.classic.schedule import classic_node_key, classic_stage_key, classic_state_keys
-from emmy.compiler.ir.stmt import Let, Load, Loop, Write, parse_body
+from emmy.compiler.ir.stmt import Body, Let, Load, Loop, Write, parse_body
 from emmy.compiler.ir.tile import TileOp
-from emmy.compiler.ir.tile.ops import UnbindableProjection
+from emmy.compiler.ir.tile.ops import UnbindableProjection, loaded_buffers
 from emmy.compiler.pipeline import LOOP_PASSES, TILE_PASSES, Pipeline
 from emmy.compiler.pipeline.fork import iter_leaves
 from emmy.compiler.pipeline.passes.lowering.kernel._factor import _ordered, factorize
@@ -27,6 +27,7 @@ from emmy.compiler.pipeline.search.pins import pinned_knobs
 from tests.compiler.helpers import compile_with_kernels, requires_cuda
 
 classic_forks = import_module("emmy.compiler.pipeline.passes.tile.schedule.040_schedule").classic_forks
+_unbound_names = import_module("emmy.compiler.pipeline.passes.lowering.materialize.010_materialize")._unbound_names
 
 # A linear state over four chunks of sixteen rows; each chunk's output is the query against the state the chunk before
 # left, normalized over its row. The norm mixes the state's columns, so the grid binds the batch alone and every
@@ -45,6 +46,12 @@ class Linear(nn.Module):
 m = Linear()
 m(torch.randn(4, 64, 32) * 0.3, torch.randn(4, 64, 32) * 0.3, torch.randn(4, 64, 32) * 0.3, torch.randn(4, 32, 32))
 """
+# The same, normalized over groups of sixteen columns: the output's column is read as two loops, its digits.
+_GROUP = _LINEAR.replace(
+    "            outs.append(o * torch.rsqrt((o * o).mean(-1, keepdim=True) + 1e-6))",
+    "            g = o.reshape(4, 16, 2, 16)\n"
+    "            outs.append((g * torch.rsqrt((g * g).mean(-1, keepdim=True) + 1e-6)).reshape(4, 16, 32))",
+)
 # Beside it, each chunk's scores of its queries against its keys: both operands run along the contraction in memory,
 # which is what a fragment read straight from memory takes. In 16-bit operands that product takes an mma tile.
 _BF16 = (
@@ -92,6 +99,17 @@ _FP8 = _BF16.replace(
     "(torch.randn(4, 64, 32) * 0.3).bfloat16(), (torch.randn(4, 64, 32) * 0.3).to(torch.float8_e4m3fn), "
     "(torch.randn(4, 64, 32) * 0.3).to(torch.float8_e4m3fn)",
 )
+# A batched product beside an unrelated one, in one kernel with no grid: the batch, which both operands index, is a
+# loop of the sweep standing between the loops of the product's two sides.
+_BATCH = """
+import torch, torch.nn as nn
+class M(nn.Module):
+    def forward(self, a, b, x):
+        return torch.einsum("bik,bkj->ibj", a, b), x * 2.0
+m = M()
+m(torch.randn(2, 8, 8), torch.randn(2, 8, 8), torch.randn(3))
+"""
+_BATCH_FUSED = {"PLACE@s_007fc720fa34": "fuse", "PLACE@store.1": "fuse", "PLACE@store.2": "fuse"}
 _ONE_ROW = _BF16.replace("4, 4, 16, 32", "4, 4, 1, 32").replace("torch.randn(4, 64, 32)", "torch.randn(4, 4, 32)")
 _NAMES = ("q", "k", "v", "state")
 _MMA = "mma_m16n8k16_bf16_f32"
@@ -104,13 +122,13 @@ def _kept(code: str, ctx=CTX):
     return graph, keep, node, cut.nodes[node].op
 
 
-def _cut(code: str, ctx=CTX):
-    """:func:`_kept`, with the graph the cut leaves in place of the kernel."""
+def _cut(code: str, ctx=CTX, placed: dict[str, str] | None = None):
+    """:func:`_kept`, with the graph the cut leaves in place of the kernel; ``placed`` pins its seams instead."""
     graph = graph_from_code(code)[0]
     (walk,) = [
         node for node in Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(graph, ctx=ctx).nodes.values() if isinstance(node.op, TileOp)
     ]
-    keep = {seam.spelling: "keep" for seam in kernel_seams(walk.op) if "keep" in seam.values}
+    keep = placed if placed is not None else {seam.spelling: "keep" for seam in kernel_seams(walk.op) if "keep" in seam.values}
     with pinned_knobs({**keep, "FAST_MATH": "off"}):
         cut = Pipeline.build([*LOOP_PASSES, "tile/lift", "tile/cut"]).run(graph, ctx=ctx)
     (node,) = [node for node, n in cut.nodes.items() if isinstance(n.op, TileOp) and n.op.op is not None]
@@ -161,6 +179,37 @@ def test_a_product_over_the_sweep_offers_a_tile() -> None:
     assert any(leaf.knobs.get(key) for leaf in leaves for key in keys)
 
 
+def _state_site(piece: TileOp) -> int:
+    """The site over the sweep of the query against the state."""
+    (site,) = [
+        site
+        for site in _swept_sites(piece)
+        if any((slab := edge.as_slab()) is not None and slab.load.input.startswith("s_") for edge in piece.sites[site].node.operands)
+    ]
+    return site
+
+
+def test_a_coordinate_walked_by_its_digits_is_one_axis_of_the_tile() -> None:
+    """Where the program reads the output's column in groups, the state's side walks it as two loops, its digits. The
+    tile still takes the column as one axis, over the same extent as where one loop walks it, and the binder builds
+    that tile."""
+    tiled = {}
+    for code in (_LINEAR, _GROUP):
+        graph, keep, _, piece = _kept(code)
+        site = _state_site(piece)
+        node = piece.sites[site].node
+        sides = piece.grid_sched.swept_sides(node)
+        mn = piece.grid_sched.mn_of(node)
+        with pinned_knobs(_row(keep, piece, {classic_node_key(piece, "TILE", site): "f2x2"}, "t16x8")):
+            lowered = Pipeline.build([*TILE_PASSES, "lowering/materialize"]).run(graph, ctx=CTX)
+        (kernel_op,) = [node.op for node in lowered.nodes.values() if isinstance(node.op, KernelOp)]
+        units = {stmt.name for stmt in kernel_op.body.iter() if isinstance(stmt, Let)}
+        assert {f"{axis.name}_u" for axis in mn} <= units
+        tiled[code] = ([len(side) for side in sides], [axis.extent for axis in mn])
+    assert tiled[_LINEAR] == ([1, 1], tiled[_GROUP][1])
+    assert sorted(tiled[_GROUP][0]) == [1, 2]
+
+
 def test_a_tile_over_the_sweep_is_walked_inside_the_steps() -> None:
     """As the binder writes it, the tile's block axes are loops inside the loop of steps, and its units are read off
     the thread's position."""
@@ -182,13 +231,13 @@ def test_a_tile_over_the_sweep_is_walked_inside_the_steps() -> None:
     assert {f"{axis.name}_u" for axis in mn} <= units
 
 
-def _run(compiled, example) -> list[np.ndarray]:
+def _run(compiled, example, names: tuple[str, ...] = _NAMES) -> list[np.ndarray]:
     from emmy.compiler.backend.cuda.backend import CudaBackend  # noqa: PLC0415
 
     def fed(tensor: torch.Tensor) -> np.ndarray:
         return tensor.view(torch.int16).numpy().view(np.uint16) if tensor.dtype == torch.bfloat16 else tensor.numpy()
 
-    result, _ = CudaBackend().run(compiled, input_data={name: fed(tensor) for name, tensor in zip(_NAMES, example, strict=True)})
+    result, _ = CudaBackend().run(compiled, input_data={name: fed(tensor) for name, tensor in zip(names, example, strict=True)})
 
     def read(value) -> np.ndarray:
         value = np.asarray(value)
@@ -212,25 +261,40 @@ def test_a_scalar_tile_over_the_sweep_matches_the_exact_result_on_the_gpu() -> N
     assert float(np.sqrt(np.mean(error**2))) < 1e-4 * float(np.sqrt(np.mean(exact**2)))
 
 
-def test_a_tile_over_the_sweep_fills_one_slot_and_shares_out_the_block() -> None:
-    """A tile over the sweep runs its K loop once a block of it and once a round, so its operands fill one slot inside
-    each step, never through TMA; and its cells are the block's threads, so a kernel with no ``WORK``, which shares out
-    no sweep, takes none."""
+def test_a_tile_over_the_sweep_is_fed_by_a_ring_and_shares_out_the_block() -> None:
+    """A tile over the sweep runs its K loop once a block of it and once a round, and a ring of two slots feeds it as
+    it feeds the grid tile. TMA feeds it in one slot: a ring's last box copy would arrive on a barrier the next round
+    initializes again. And never a buffer the kernel stores itself (the state): nothing fences its generic stores
+    ahead of the box copy. Its cells are the block's threads, so a kernel with no ``WORK``, which shares out no
+    sweep, takes none."""
     _, keep, node, piece = _kept(_BF16)
-    keys = {classic_node_key(piece, "TILE", site) for site in _swept_sites(piece)}
-    tiled = 0
-    with pinned_knobs({**keep, "FAST_MATH": "off", "WORK": "w1x2"}):
-        for leaf in iter_leaves(classic_forks(piece, piece.knobs, CTX, node=node)):
-            if any(leaf.knobs.get(key) for key in keys):
-                tiled += 1
-                stages = [value for key, value in leaf.knobs.items() if key.startswith("STAGE@") and value]
-                assert all(value.split("/")[0] == "d1" and "smem-tma" not in value for value in stages), stages
-            if tiled == 200:
-                break
-    assert tiled
-    key = next(iter(keys))
+    stages = _offered_stages(keep, node, piece, CTX, _mma_tiles(keep, node, piece, CTX))
+    assert any(value.startswith("d2/") for values in stages.values() for value in values), stages
+    state_reads = {
+        f"STAGE@{piece.sites[site].path}"
+        for site in _swept_sites(piece)
+        if {load.input for load in loaded_buffers(piece.sites[site].node)} & set(piece.own_buffers)
+    }
+    assert state_reads and all(not any("smem-tma" in value for value in stages.get(key, ())) for key in state_reads)
+    assert any(value == "d1/smem-tma" for key, values in stages.items() if key not in state_reads for value in values)
+    assert not any(value.startswith("d2/smem-tma") for values in stages.values() for value in values)
+    key = classic_node_key(piece, "TILE", _swept_sites(piece)[0])
     with pinned_knobs({**keep, "FAST_MATH": "off", "WORK": "", key: "f2x2"}):
         assert not any(leaf.knobs.get(key) for leaf in iter_leaves(classic_forks(piece, piece.knobs, CTX, node=node)))
+
+
+def _offered_stages(keep: dict, node, piece: TileOp, ctx, tiles: dict[str, str], work: str = "w1x2") -> dict[str, set[str]]:
+    """The stages the schedule offers each site over the sweep under ``tiles``, by ``STAGE`` key."""
+    keys = {f"STAGE@{piece.sites[site].path}" for site in _swept_sites(piece)}
+    offers: dict[str, set[str]] = {}
+    with pinned_knobs({**keep, "FAST_MATH": "off", "WORK": work, **tiles}):
+        for count, leaf in enumerate(iter_leaves(classic_forks(piece, piece.knobs, ctx, node=node))):
+            for key in keys & set(leaf.knobs):
+                if leaf.knobs[key]:
+                    offers.setdefault(key, set()).add(leaf.knobs[key])
+            if count == 400:
+                break
+    return offers
 
 
 def test_two_tiles_over_the_sweep_take_fragments_of_their_own() -> None:
@@ -251,21 +315,27 @@ def test_two_tiles_over_the_sweep_take_fragments_of_their_own() -> None:
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
 @pytest.mark.parametrize(
-    ("code", "work", "kind"),
+    ("code", "work", "kind", "stages"),
     [
-        (_BF16, "w1x2", "mma"),
-        (_BF16, "w2x1", "mma"),
-        (_TWO, "w1x2", "mma"),
-        (_SHARED, "w2x2", "mma"),
-        (_HEADS, "w1x2", "mma"),
-        (_HEADS, "t16x8", "scalar"),
+        (_BF16, "w1x2", "mma", ()),
+        (_BF16, "w2x1", "mma", ()),
+        (_TWO, "w1x2", "mma", ()),
+        (_SHARED, "w2x2", "mma", ()),
+        (_HEADS, "w1x2", "mma", ()),
+        (_HEADS, "t16x8", "scalar", ()),
+        (_GROUP, "t16x8", "scalar", ()),
+        (_BF16, "w1x2", "mma", ("d2/smem-async", "d2/smem")),
+        (_SHARED, "w2x2", "mma", ("d2/smem-async", "d2/smem")),
+        (_BF16, "w1x2", "mma", ("d1/smem-tma", "d2/smem")),
     ],
-    ids=["one", "two-blocks", "two", "shared-operand", "heads", "heads-scalar"],
+    ids=["one", "two-blocks", "two", "shared-operand", "heads", "heads-scalar", "column-by-digits", "ring", "rings-in-rounds", "tma"],
 )
-def test_a_tile_over_the_sweep_matches_eager_on_the_gpu(code: str, work: str, kind: str) -> None:
+def test_a_tile_over_the_sweep_matches_eager_on_the_gpu(code: str, work: str, kind: str, stages: tuple[str, ...]) -> None:
     """The products over the sweep take a tile inside the steps, beside the state's products on the scalar tier: one
-    product, one walked over two blocks, two products, two sharing an operand, and two heads in a block whose sweep
-    the threads share out."""
+    product, one walked over two blocks, two products, two sharing an operand, two heads in a block whose sweep
+    the threads share out, and a product whose column the program reads in groups, as two digit loops. And products
+    fed by a ring of two slots, each site the first of ``stages`` it is offered: a cp.async ring beside the state's
+    two-slot fill, the two in rounds back to back that refill their slots at once, and one slot of TMA."""
     ctx = Context.probe()
     graph, keep, node, piece = _kept(code, ctx)
     if kind == "mma":
@@ -273,6 +343,11 @@ def test_a_tile_over_the_sweep_matches_eager_on_the_gpu(code: str, work: str, ki
     else:
         tiles = {classic_node_key(piece, "TILE", site): "f2x2" for site in _swept_sites(piece)}
     assert tiles
+    if stages:
+        offered = _offered_stages(keep, node, piece, ctx, tiles, work)
+        picked = {key: next(stage for stage in stages if stage in values) for key, values in offered.items() if set(stages) & values}
+        assert set(picked.values()) == set(stages), offered
+        tiles = {**tiles, **picked}
     (module, example, _) = graph_from_code(code)[2]
     with pinned_knobs(_row(keep, piece, tiles, work)):
         (bound,) = [
@@ -286,15 +361,16 @@ def test_a_tile_over_the_sweep_matches_eager_on_the_gpu(code: str, work: str, ki
     # position (a unit coordinate that is always 0 folds away).
     if kind == "mma":
         frags = {str(stmt.c_frag).split("_c")[0] for stmt in bound.body.iter() if isinstance(stmt, MmaSyncPtx)}
-        assert len(frags) == len(tiles), frags
+        assert len(frags) == sum(key.startswith("TILE") for key in tiles), frags
     else:
         units = {stmt.name for stmt in bound.body.iter() if isinstance(stmt, Let)}
         mns = [piece.grid_sched.mn_of(piece.sites[site].node) for site in _swept_sites(piece)]
         assert all({f"{axis.name}_u" for axis in mn} & units for mn in mns)
     with torch.no_grad():
-        eager = [out.double().cpu() for out in module.cuda()(*(tensor.cuda() for tensor in example))]
+        outs = module.cuda()(*(tensor.cuda() for tensor in example))
+    eager = [out.double().cpu() for out in (outs if isinstance(outs, tuple) else (outs,))]
     for have, want in zip(_run(compiled, example), eager, strict=True):
-        torch.testing.assert_close(torch.from_numpy(have).reshape(want.shape), want, rtol=2e-2, atol=2e-2)
+        torch.testing.assert_close(torch.from_numpy(have).double().reshape(want.shape), want, rtol=2e-2, atol=2e-2)
 
 
 def test_a_load_is_the_part_of_the_loop_it_stands_in() -> None:
@@ -345,24 +421,56 @@ _SLOW = pytest.mark.sweep  # minutes each: the offer of a 16-bit product holds h
 
 
 @pytest.mark.parametrize(
-    ("code", "tiled"),
+    ("code", "placed", "tiled"),
     [
-        (_LINEAR, True),
-        (_HEADS, True),
+        (_LINEAR, None, True),
+        (_HEADS, None, True),
         # A chunk of one row: no product over the sweep has a side to tile.
-        (_ONE_ROW, False),
-        pytest.param(_BF16, True, marks=_SLOW),
-        pytest.param(_F16, True, marks=_SLOW),
-        pytest.param(_FP8, True, marks=_SLOW),
-        pytest.param(_TWO, True, marks=_SLOW),
-        pytest.param(_SHARED, True, marks=_SLOW),
+        (_ONE_ROW, None, False),
+        # A batch between the sides' loops, walked around the tile.
+        (_BATCH, _BATCH_FUSED, True),
+        pytest.param(_BF16, None, True, marks=_SLOW),
+        pytest.param(_F16, None, True, marks=_SLOW),
+        pytest.param(_FP8, None, True, marks=_SLOW),
+        pytest.param(_TWO, None, True, marks=_SLOW),
+        pytest.param(_SHARED, None, True, marks=_SLOW),
     ],
-    ids=["f32", "heads", "one-row", "bf16", "f16", "fp8", "two", "shared-operand"],
+    ids=["f32", "heads", "one-row", "batch", "bf16", "f16", "fp8", "two", "shared-operand"],
 )
-def test_every_offered_tile_over_the_sweep_binds(code: str, tiled: bool) -> None:
-    """What a site offers, the binder builds: every offered row with a tile over the sweep binds, with no refusal."""
-    _, keep, cut, node = _cut(code)
+def test_every_offered_tile_over_the_sweep_binds(code: str, placed: dict[str, str] | None, tiled: bool) -> None:
+    """What a site offers, the binder builds: every offered row with a tile over the sweep binds, with no refusal and
+    no name its kernel reads unbound."""
+    _, keep, cut, node = _cut(code, placed=placed)
     assert _refused_rows(cut, node, keep) == ([], tiled)
+
+
+@requires_cuda
+@pytest.mark.xdist_group("cuda")
+@pytest.mark.parametrize("tile", ["f26x2", "f1x2"])
+def test_a_loop_of_the_sweep_between_the_sides_stands_around_the_tile(tile: str) -> None:
+    """The batch of a product stands between the loops of its two sides, in a kernel with no grid: the tile is laid
+    where the outer side's loop stood, and the batch's loop around it."""
+    ctx = Context.probe()
+    graph, _, cut, node = _cut(_BATCH, ctx, placed=_BATCH_FUSED)
+    piece = cut.nodes[node].op
+    (root,) = [piece.sites[site].node for site in piece.node_sites if piece.sites[site].node.as_contraction() is not None]
+    assert _swept_root_refusal(piece, root) is None
+    pins = {**_BATCH_FUSED, "TILE": tile, "WORK": "t16x8"}
+    with pinned_knobs(pins):
+        (bound,) = [
+            n.op
+            for n in Pipeline.build([*TILE_PASSES, "lowering/materialize"]).run(graph, ctx=ctx).nodes.values()
+            if isinstance(n.op, KernelOp)
+        ]
+        compiled, kernels = compile_with_kernels(graph)
+    assert len(kernels) == 1
+    units = {stmt.name for stmt in bound.body.iter() if isinstance(stmt, Let)}
+    assert {f"{axis.name}_u" for axis in piece.grid_sched.mn_of(root)} & units
+    (module, example, _) = graph_from_code(_BATCH)[2]
+    with torch.no_grad():
+        eager = [out.double() for out in module(*example)]
+    for have, want in zip(_run(compiled, example, ("a", "b", "x")), eager, strict=True):
+        torch.testing.assert_close(torch.from_numpy(have).double().reshape(want.shape), want, rtol=1e-4, atol=1e-4)
 
 
 # Golden program 7's arm that leaves one kernel running both of its Gated DeltaNet recurrences (``k_ea892526d046``):
@@ -411,8 +519,12 @@ def _refused_rows(cut, node, pins: dict) -> tuple[list[str], bool]:
                 continue
             seen.add(key)
             (tile,) = leaf.expand()
+            scheduled = in_two_slots(ported(tile, own_ports(tile, root.id))).scheduled()
             try:
-                factorize(in_two_slots(ported(tile, own_ports(tile, root.id))).scheduled(), root)
+                body = Body((factorize(scheduled, root),))
             except UnbindableProjection as exc:
                 refused.append(f"{exc}: {dict(leaf.knobs)}")
+                continue
+            if unbound := _unbound_names(scheduled, root, body):
+                refused.append(f"reads names it never binds {sorted(unbound)}: {dict(leaf.knobs)}")
     return refused, bool(seen)

@@ -1423,9 +1423,9 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   (`order.ordering_constraints`) bound the order; a heap-based Kahn sort takes the least-priority ready statement.
   Updates of one accumulator by one commutative and associative combine, each term of the accumulator's type, with no
   read of the running value between them, bound nothing among themselves: an update beside a loop that holds another
-  stands after that loop, whichever was written first. The value numbering reads an accumulator's updates in the order
-  they stand, so two such updates that only it could tell apart (two leaf updates of one loop over two buffers) keep the
-  order they were written in.
+  stands after that loop, whichever was written first. To the value numbering such updates are a set, as a commutative
+  operation's operands are: each is numbered on the value ahead of them and the value behind them is all of theirs, so
+  two that only their buffers tell apart (two leaf updates of one loop over two buffers) order by those buffers.
   Names are then given sequentially, a commutative operation lists its operands by value and then by those names, and
   a final axis unification restores shared reduction dimensions without merging dependent loops. The order is final
   on its own output because nothing it sorts by reads what it decides: a statement's shape and a block's spelled

@@ -116,7 +116,8 @@ def _reduction_domain(tile: TileOp, node, target) -> tuple[Reduce, ...]:
 
 def _swept_root_refusal(tile: TileOp, node) -> str | None:
     """Why no output tile realizes this contraction, whatever its plan: an output sweep rides one of its output
-    coordinates, and its operands do not each own one sweep axis for the tile's two sides, or its region stores no
+    coordinates, and its operands do not each own one sweep coordinate for the tile's two sides (one sweep axis, or
+    several read as the digits of one coordinate: :meth:`~emmy.compiler.ir.tile.ops.Sched.swept_sides`), or its region stores no
     cell a tile computes once (:func:`~emmy.compiler.ir.tile.ops.swept_projection`) — or ``None``.
 
     A sweep is a loop of the block (the grid binds a sweep only where every store rides it at one extent,
@@ -126,7 +127,10 @@ def _swept_root_refusal(tile: TileOp, node) -> str | None:
         return None
     if tile.grid_sched.swept_pair(node) is None:
         swept = sorted({axis.name for spec in tile.output_specs for axis in spec.sweep} & node.free_axes)
-        return f"its output sweep {swept[0]!r} is a loop of the block, and its operands do not each own one sweep axis to tile"
+        return (
+            f"its output sweep {swept[0]!r} is a loop of the block, and its operands do not each own one sweep coordinate to tile: "
+            "one sweep axis, or several that every index entry reading them reads as the digits of one coordinate in their full ranges"
+        )
     if _fragment_projection(tile, node)[0] is None:
         return "its output sweep is a loop of the block, and no region of its own stores the cells a tile computes once"
     return None
@@ -618,13 +622,10 @@ def _stage_candidates(tile: TileOp, target, node, choice: NodeSchedule, paged: M
     if {load.input for load in loaded_buffers(node)} & set(tile.own_buffers):
         candidates = tuple(stage for stage in candidates if stage.transport != "smem-tma")
     if tile.grid_sched.swept(node):
-        # A tile over the sweep runs its K loop once a block of it and once a round, inside loops of the block. A ring
-        # of two slots, TMA's too, fills its first chunk ahead of the K loop, and the kernel's optimized form
-        # (``optimize_body``) wrongly moves a fill that reads nothing of a loop out of it even where the loop fills the
-        # same slab again later, so the next round would read what the last one left. That is a fault of the
-        # optimizer, not of the tile: one slot, filled inside each step of the K loop, stands until it is fixed, and
-        # this rule goes with the fix.
-        candidates = tuple(stage for stage in candidates if stage.depth == 1 and stage.transport != "smem-tma")
+        # A tile over the sweep runs its K loop once a block of it and once a round. A ring's last chunk prefetches a
+        # copy nothing reads; the lowering waits for a cp.async one before the next round fills the slots again, but a
+        # TMA one arrives on a barrier the next round initializes again under it.
+        candidates = tuple(stage for stage in candidates if stage.transport != "smem-tma" or stage.depth == 1)
     if paged:
         from emmy.compiler.dim import spans_one_page  # noqa: PLC0415
 
