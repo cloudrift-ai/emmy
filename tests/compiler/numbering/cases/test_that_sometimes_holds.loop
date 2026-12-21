@@ -1,0 +1,32 @@
+# The same product summed where the first row is the lower, at two pairs of rows: one value. A test keeps what it
+# compares, and its sides are arguments; each sum passes one thing at a side of its test and at the row read beside
+# it, so those are one parameter. From the forms case of the same name, which holds the decision that a value at one
+# place is a call of the value at any place.
+# body
+let f32 z = 0.0
+for i in 0..4:
+  for j in 0..8:
+    for ea in 0..4:
+      xa = load X[(j + 1), ea]
+      ya = load X[(i + 8), ea]
+      ma = xa * ya
+      ha = select:
+        ma when (j + 1) < (i + 8)
+        z when true
+      sa <- add(sa, ha) over ea
+    for eb in 0..4:
+      xb = load X[(i + j), eb]
+      yb = load X[(j + 2), eb]
+      mb = xb * yb
+      hb = select:
+        mb when (i + j) < (j + 2)
+        z when true
+      sb <- add(sb, hb) over eb
+    p = exp(sa)
+    q = sigmoid(sb)
+    r = p * q
+    out[i, j] = r
+# same xfail: the product's operands stand in the order of what they pass, so its test's rows give four parameters
+sa(j + 1, i + 8)
+sb(i + j, j + 2)
+constants: 0, 0

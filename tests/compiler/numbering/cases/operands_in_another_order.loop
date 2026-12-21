@@ -1,0 +1,22 @@
+# Two products of the first cell of `S` with another, each picked by a select beside the load of its other cell: the
+# selects are one value, which today's rule joins in the crate's reviewed kernels. The products are one number, and
+# their operands stand in the order of what they pass: the first cell second in one and first in the other.
+# body
+in0 = load S[0]
+for a0 in 0..3:
+  in1 = load S[-a0 + 2]
+  v0 = in0 * in1
+  in2 = load S[0 == a0 ? 0 : -a0 + 3]
+  v1 = in0 * in2
+  v2 = select:
+    v1 when 0 == (0 == a0 ? 0 : -a0 + 3)
+    in2 when true
+  v4 = select:
+    v0 when 2 == a0
+    in1 when true
+  v5 = v2 * v4
+  O[a0] = v5
+# same xfail: the products' operands stand in the order of what they pass, so the selects read the load at other places
+v2(0, 0 == a0 ? 0 : -a0 + 3, 0 == a0 ? 0 : -a0 + 3)
+v4(2, a0, -a0 + 2)
+constants: 0

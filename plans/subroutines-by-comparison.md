@@ -31,6 +31,16 @@ The user's words, 2026-12-20:
 - "Agents should be maintaining the test set. If a case solved - unxfail. If we encounter a new problem, add a case,
   xfail, add to the plan for the next iteration to solve."
 
+The user's words, 2026-12-21:
+
+- "So in general we can run normalization once parameter values are assigned, and normalizer should equalize both even
+  if they're spelled differently and prove equality?"
+- "Would it make sense for solver to solve for input buffer mapping and index mapping? So we just feed buffers, load and
+  store indexing expressions and ask it to find a set of parameters and mapping to match them? If there is a match, we
+  substitute, run normalizer. If we get same bodies, then we've proven that blocks are equal."
+- "Yes, merge them into one iteration and update the plan. Schedule this for execution after previous steps are
+  merged."
+
 What follows from them:
 
 1. **One comparison.** The value numbering says whether two values are one computation, for the subroutine rule as for
@@ -47,6 +57,9 @@ What follows from them:
 5. **The algorithm stays simple, and what it does not reach is a case.** A decided form the simple algorithm does not
    give is a marked case and a line of "Unsolved", not a special case in the code.
 6. **The work goes in iterations.** Each is one PR. See "How an iteration goes".
+7. **Finding and proving are two jobs.** The mapping is found from the accesses alone, by a solver. The normalizer
+   proves it: the general value at the mapping, normalized, is the other value. The proof never needs to know how the
+   mapping was found, and a wrong mapping only fails it.
 
 ## How an iteration goes
 
@@ -73,14 +86,21 @@ Until the user decides one of these, a session builds what the decided forms say
    (`part_of_another_group`, `window_over_another_history`, `two_taps_with_one_test`).
 3. **What a parameter is.** A place of an index, as the mapping gives it, or a digit of a coordinate, as the rule's
    parameters are built today. The answer decides how much of the code that builds parameters goes.
-4. **Folded copies.** Where the simplifier folds a copy at a constant, its operations change and no mapping exists: the
-   test of a window at one token becomes an equality and the branches swap. They are marked cases for now. Whether a
-   later iteration brings them back, by guessing the place, substituting and simplifying, is not decided.
+4. **Folded copies: planned, iteration 2.** Where the simplifier folds a copy at a constant, its operations change and
+   no number is shared: the test of a window at one token becomes an equality and the branches swap. Iteration 2 finds
+   the mapping from the accesses and lets the normalizer prove it (decided point 7).
 5. **One mode or two.** The roll's step proof and the merge of copies number a body with its coordinate integers apart.
    The prototype added a further mode beside it. Whether the new one can do the work of the old is not known.
 6. **How far the dissolve goes.** The matching is about a quarter of the rule's code. The rest says which values are
    repeated work, keeps recurrences in place and writes the subroutines. What of that goes is decided as the iterations
    show what the mapping gives.
+7. **A value at a row between the rows of a stepped parameter.** `exp(X[2 * j, a])` and `exp(X[1, a])`: main keeps them
+   apart, since its solver keeps the parameter's step of 2; iteration 1 makes the second a call of the first over rows
+   0 to 2, which is exact (2 bodies of `sums::tests::a_body_that_reads_a_row_twice_is_final_after_one_reading`). No
+   forms case decides it.
+8. **Which of two nested shares is named.** In `selects::tests::copies_merge_where_the_select_alone_reads_two_of_them`
+   main names the products of a sum and an `exp`, iteration 1 the sums and the `exp`s, called at offsets: both exact.
+   No forms case decides it.
 
 The check the first iteration builds for points 1 and 2 is a proposal, not a decision: the values of one number are one
 subroutine only where one of them is the general value and every other one is a call of it. The places give what each
@@ -141,6 +161,42 @@ apart.
 - 208 bodies get a join main does not make: 190 are open point 1, the rest open point 2 and mixtures.
 - The numbering grew by about 126 lines of code and has three modes. The table took 2.0 s, the rule 19.2 s.
 
+**Iteration 1** (#1654). Over 1,264 bodies the crate's tests and the forms cases give both main and the branch, the rule
+names the same values on 1,254. Of the 10 others, 7 are held by marked cases (see "Unsolved") and 3 are open points 7
+and 8. Two changes late in the iteration brought back what the first check lost: the state read inside its step (row 5)
+and a window read at another token through a test on the token and the tap, which the realization corpus case
+`gdn-conv-cut-inside-contraction` holds (every part of a folded index that reads no folded coordinate is an argument).
+That case is no folded copy: the token stood inside the index the sum folds over. The crate's code outside tests,
+against the main it was cut from: the rule's −197 lines (+130 −327), the numbering's +186 (+273 −87), together −11;
+under `emmy/` documentation only.
+
+The stored programs (the 537 unique programs of the 34 golden files, lowered on main and on the branch the same day, 16
+at a time on one 64-core host): 20 of their 627 kernels change form, no identity changes, and every kernel is final
+(the form gates off the default lane, 1,013 nodes, pass on both). By file: 11 of each of the a100, h100, rtx4090,
+rtx5090 and rtxpro6000_se hardware goldens and 8 of v100_sxm2; of the recipes, Qwen3.6-35B-A3B-FP8 3,
+Qwen3.8-27B-AWQ-INT4 6 and 2, Qwen3.8-27B-FP8 2 in each of five files, Qwen3.8-27B-GPTQ-Int4 1,
+Qwen3.8-27B-NVFP4-NVIDIA 3 and Qwen3.8-27B-NVFP4 1. On the RTX 5090 they are programs 127, 128, 156, 412, 413, 414,
+418, 419, 425, 432 and 433; the six chunk kernels 101, 102, 154, 155, 426 and 427 do not change. The causes, from
+sampled pairs main joins and the branch does not:
+
+- A parameter read only inside a sum of digits (one number, no call read off): programs 127, 128, 412–414 and 425,
+  most pairs of the Qwen3.6 and Qwen3.8 AWQ layers, and part of 432 and 433. Iteration 2 takes it.
+- Two numbers, cause not found by sampling: 418 and 419, two pairs inside the recurrences' steps of 156 and of two
+  Qwen3.8 FP8 layers, and part of 432 and 433. No row takes these yet; iteration 2 counts them again.
+
+Lowering the 537 programs took 1,500.5 s on main and 1,516.6 s on the branch, the compile totals summed (+1.1%).
+
+Before it settled on the check it ships, iteration 1 replayed the forms set against the crate with five ways to match.
+Each line is a way, and the decided forms besides the seven pairs' that it changed:
+
+| Way to match | Other forms that change |
+| --- | --- |
+| The comparison's places pair the arguments, `taken_apart` takes each apart, the canonical subroutine proves it; the old grouping loop | `two_rows_of_a_block_swapped`: its two products' operands are one number, and the call swaps them |
+| The same, the general value first instead of the old loop that tries both directions | and `flat_index_of_no_whole_rows` |
+| The old solver, the comparison's table with buffers named as the prefilter | `gate_over_two_weights`, `one_content_over_other_buffers`, `one_reduction_over_two_weights`: values over other buffers never reach the shape check |
+| The old solver without its test reading, the table with buffers unnamed as the prefilter | none, but the reading search and `taken_apart` stay and the code grows |
+| Shipped: each parameter read off where it is read as it is, nothing solved for, the canonical subroutine proves it | `flat_index_one_site_writes_whole`, `part_of_a_parameter`, `two_rows_of_a_block_swapped` (see "Unsolved") |
+
 ## Unsolved
 
 One row per marked case or per group of them. A session adds a row when it marks a case and removes it when the mark
@@ -148,16 +204,18 @@ goes.
 
 | Problem | Bodies | Cases | Taken by |
 | --- | --- | --- | --- |
-| A folded copy: the test became an equality and the branches swapped | 4 | `window_at_one_token` and others, to be listed by iteration 1 | open point 4 |
-| A recurrence's state read inside its step does not match the same read outside | 2 | to be written by iteration 1 | not assigned |
-| Operands of one number listed in two orders in two copies | 1 | written by the prototype; cause to be checked | iteration 2, the solver |
+| A folded copy: the test became an equality and the branches swapped | 4 | forms `window_at_one_token`, `window_over_another_history`, `test_that_sometimes_holds`, the first body of `two_taps_of_a_window_as_one_sum`; comparison `window_at_one_token`, `select_written_the_other_way_round` | iteration 2 |
+| Operands of one number listed in two orders in two copies (checked: a variant whose products sort alike puts the selects in one bucket) | 1 | comparison `operands_in_another_order`, and `test_that_sometimes_holds`, its sums spelled as the forms case writes them, which get four parameters where two would do | iteration 2 |
+| A tie between a value's arguments: by place, two values the forms cases call another computation are one number. The rule keeps them apart, since no call is proved, so no form changes | 0 | comparison `part_of_another_group`, `window_over_another_history`, `two_taps_with_one_test` | open point 2 |
+| A parameter read only inside a sum of digits (`8 * b + i`, the parts of a head) is given by no argument, so no call is read off. The smallest body: `x = load X[8 * i + j]`, `w = load W[i]`, `e = x * w` beside `y = load X[13]`, `u = load W[1]`, `f = y * u`; main calls `e`'s subroutine at `(1, 5)` | 2, and 1 whose values are the same but whose subroutine is over the flat cell | forms `flat_index_one_site_writes_whole`, `part_of_a_parameter`, `two_rows_of_a_block_swapped` (which also needs the operands of one number paired) | iteration 2 |
 
 ## The test sets
 
-- **The forms set**, `tests/compiler/forms/`: 91 cases on main since #1638, 56 with a subroutine in the form. It holds
+- **The forms set**, `tests/compiler/forms/`: 91 cases on main since #1638, 56 with a subroutine in the form; 92 with
+  #1654. It holds
   what the whole normal form gives. 17 cases carry the sentence "a value at one place is a call of the value at any
   place", so one search finds the decisions the old matcher made.
-- **The comparison set**, `tests/compiler/numbering/`, on the second prototype's branch: 22 cases. A case is a body
+- **The comparison set**, `tests/compiler/numbering/`, since #1654: 25 cases. A case is a body
   and what the numbering must say of some of its values: one value, with what each passes, or values apart. A crate
   test replays it; a pytest replay needs the numbering bound in the extension.
 
@@ -169,17 +227,48 @@ both sets, by the rules of "How an iteration goes".
 | # | Work | Where | State |
 | --- | --- | --- | --- |
 | 0 | The subroutine decisions as forms cases | #1638 | on main |
-| 1 | The numbering with arguments apart and its mapping; the comparison set; the rule's grouping and its match of a value at one place replaced by them, and the old matcher deleted | session `index-arguments`, branch `feature/comparison-constants-as-arguments` | being built; the numbering mode and 22 cases are on the branch, not pushed |
-| 2 | The mapping pairs operands of one number, so two copies list their arguments alike | not started | after 1 |
-| 3 | A subroutine's parameters and a call's arguments are read off the mapping, and the code that builds them to compare goes | not started | waits on open point 3 |
+| 1 | The numbering with arguments apart and its mapping; the comparison set; the rule's grouping and its match of a value at one place replaced by them, and the old matcher deleted | session `index-arguments`, branch `feature/comparison-constants-as-arguments`, #1654 | done: the old matcher is gone but for what the list under this table keeps; 7 forms cases marked |
+| 2 | The mapping is solved from the accesses (see "Iteration 2") | not started | after 1 is merged; next, since its causes touch the most stored kernels; the two-number pairs of the count are not its |
+| 3 | A subroutine's parameters and a call's arguments come off the mapping, and the code that builds parameters to compare goes | not started | after 2; open point 3 |
 | 4 | One mode for the roll's step proof, the merge of copies and the rule | not started | after 1; open point 5 |
-| 5 | A recurrence's state read inside its step | not started | not assigned |
+| 5 | A recurrence's state read inside its step | #1654 | done: the numbering with arguments apart leaves out what a read stands behind, since the proof compares cones, which hold no store |
 | 6 | The stored files: restamp, record, refit | PR 14 of `subroutine-form.md` | the last PR of the stack |
 
-Iteration 1 is row 1. It is done when the names of the old matcher are gone from the crate, checked with grep: in
-`normalize/outline.rs` the match `placed_at` with `solved`, `taken_apart`, `joined`, `bounds` and `within`; in
-`normalize/repeated.rs` the prefilter `sketches` and the grouping through `by_subroutine`. Each later iteration sets
-its own list before it starts.
+**Iteration 2, the mapping solved from the accesses.**
+
+1. **The question is one-way:** is B a call of A? The solver looks only for values of A's own parameters. It invents no
+   parameter, so two copies at constants with no general copy beside them stay apart, and open point 1 is not touched.
+2. **What it reads:** the accesses of the two values, each a buffer and its index expressions. A value has no store.
+   The same solver may later give loop fusion its map between two nests from a store and a load; that is a thought, not
+   checked, and not in this iteration.
+3. **What it finds:** which access of A goes with which of B, the buffers with them, and a value for each parameter
+   of A.
+4. **How:** an affine index entry of A set equal to the entry of B is a linear equation over integers with known
+   ranges, so `8 * b + i = 19` with `i` below 8 has one answer. An entry that is not affine gives no equation and is
+   left out. The integer polyhedron code is where such answers come from today.
+5. **Then the proof as now,** and the box check stays.
+6. **Which pairs it is asked about** is the cost question: the numbering with arguments apart for pairs of one shape,
+   and a coarser key, such as the buffers read, for folded pairs. A solve is cheap and a proof is a normalization, so
+   the iteration counts solves and proofs on the stored programs and compares the lowering time with iteration 1.
+7. **It must not** try every value of a parameter's range, or use any limit on a size, a cost or a count: a limit
+   would let a size decide the form, which AGENTS.md rules out.
+8. **It replaces** the reading by place that iteration 1 added in `Site::call`, where it covers it, so one way of
+   getting a mapping is left. Whether the numbering with arguments apart is then still needed as more than a prefilter
+   goes to row 4.
+9. **It leaves marked** a copy where folding removed every access that carries the parameter.
+10. **It reports** the marks it removes (the four folded forms cases, the three on a sum of digits, the comparison cases
+    with them); whether the six Gated DeltaNet chunk kernels of the RTX 5090 golden (programs 101, 102, 154, 155, 426,
+    427) get their per-token query path as calls; the cost; and the line balance. Its session sets the list of names
+    that must be gone before it starts.
+
+Iteration 1 is row 1. What went, checked with grep: in `normalize/outline.rs` the match `placed_at` with `solved`,
+`taken_apart`, `quotient`, `joined`, `bounds`, `Site::tests` and `Site::readings`; in `normalize/repeated.rs` the
+prefilter `sketches` and the grouping through `by_subroutine`; `Parameter::step`. What stays, and who takes it: `Way`,
+the values read one way (`placed_at` refused a symbolic extent, and so does `Site::call`), row 3; `arguments.rs`,
+`by_role` and `parameters_of`, which build a subroutine's parameters and calls, row 3 and open point 3; `within`, the
+box check, which no row takes yet: without it a call past the rows of the general value widens the box over rows no
+value reads, and a cut that stores the subroutine over its box reads them (forms case `call_past_the_rows_read`). Each
+later iteration sets its own list before it starts.
 
 ## Checks every PR reports
 

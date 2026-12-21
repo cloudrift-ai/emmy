@@ -1,0 +1,19 @@
+# The same head, scaled by the norm of another group than its own: another computation, from the forms case of the
+# same name, which holds where the decision that a value at one place is a call of the value at any place stops.
+# body
+for i in 0..3:
+  for h in 0..24:
+    xg = load X[h, i]
+    wg = load W[i, h / 6]
+    mg = xg * wg
+    yg = exp(mg)
+    out[i, h] = yg
+for j in 0..4:
+  for a in 0..6:
+    xk = load X[6 * (j / 2) + a + 12, 0]
+    wk = load W[0, j / 2 + 1]
+    mk = xk * wk
+    yk = exp(mk)
+    last[j, a] = yk
+# apart xfail: each place of an index is an argument of its own, so nothing ties the group to the head it is read with
+yg yk

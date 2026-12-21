@@ -1,0 +1,14 @@
+# The sum of the first sixteen cells of a row and the sum of its first eight: two values. A loop's extent stays in the
+# number.
+# body
+for i in 0..8:
+  for k in 0..16:
+    a = load X[i, k]
+    s <- add(s, a) over k
+  for e in 0..8:
+    b = load X[i, e]
+    t <- add(t, b) over e
+  v = s - t
+  out[i] = v
+# apart
+s t

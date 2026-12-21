@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::values::numbered;
-use super::{Chains, Key, Number, Numbering, Param, Tag};
+use super::{Chains, Key, Number, Numbering, Param, Parameters, Tag};
 use crate::Name;
 use crate::body::Body;
 
@@ -108,7 +108,7 @@ fn cells(
             body,
             &|name| Keyed { colors, rank, cell }.key(name),
             chains,
-            false,
+            Parameters::Coordinates,
         )
     };
     let mut numbering = number(cell);
@@ -174,7 +174,13 @@ impl Tied<'_> {
             rank,
             cell,
         };
-        numbered(self.body, &|name| keyed.key(name), self.chains, false).number()
+        numbered(
+            self.body,
+            &|name| keyed.key(name),
+            self.chains,
+            Parameters::Coordinates,
+        )
+        .number()
     }
 
     /// The least number the body takes over the orders of its buffers that `rank` and their cells of use leave open,
