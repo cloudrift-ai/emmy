@@ -187,6 +187,18 @@ State of the coordinate rule, after it was cut in two:
   the join half waits behind it. (A change to how the subroutine rule compares values was tried and dropped: it left
   the same 16 not final.)
 
+## Known faults of the form that nobody owns yet
+
+Kept here so they are not lost. None touches a stored kernel. Each has a smallest kernel in the notes named.
+
+- **A loop walked backwards.** `T[1 - h] = X[h]` and `T[h] = X[1 - h]` are two final forms of one computation, on main
+  too. No stored kernel indexes a loop backwards. Note: the split stack's `split-form-stack.md`.
+- **A value the subroutine rule decides on too early.** A fold whose select never holds in the loop's range is a
+  total of 0. On main the first pass still makes it a subroutine, whose body then folds to 0; the second pass writes
+  the call out and stores 0, and only that form is final. The rule decides before the value has taken what its range
+  says of it. From a generator seed; note: the end of `rules-design.md` in the main plan's notes. The session that
+  changes the subroutine rule's cost (#1645) is in that code, so a fix waits for it.
+
 ## The test set
 
 `tests/compiler/forms/`: one file per case under `cases/`, one runner, and its `ARCHITECTURE.md`. A case holds the
