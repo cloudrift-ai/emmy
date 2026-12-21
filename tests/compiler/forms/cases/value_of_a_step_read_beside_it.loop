@@ -1,7 +1,7 @@
 # A state over four cells, each step a sum over the state before. The step computes the sum once for its four cells,
 # and the output reads the same sum of every step. One value of the step: it reads the state a step back, the step
 # calls it, and the output calls it naming the recurrence.
-# body xfail: the step reads its state ahead of its store and the kernel behind it, so the two are two numbers
+# body
 sub S(c in 0..3, j in 0..4) -> s seed 0.0:
   for k in 0..4:
     back = recur(c - 1, k)
@@ -20,7 +20,7 @@ for c in 0..3:
     q = load Q[c, i]
     o = acc * q
     out[c, i] = o
-# form xfail: the step reads its state ahead of its store and the kernel behind it, so the two are two numbers
+# form
 sub s_56f12905db8e(p0 in 0..3) -> acc0:
   for a0 in 0..4:
     in0 = load W[p0, a0]

@@ -259,10 +259,14 @@ pub(super) fn by_value(sites: Vec<Site>) -> Result<Vec<Vec<Site>>> {
     };
     let mut left: Vec<(Site, Option<Way>)> = sites.into_iter().map(way).collect();
     // No order of the statements decides which value the others are calls of: of as many parameters read as plainly,
-    // the one of the least content.
+    // the one of the greatest content, as the grouping before this one took.
     left.sort_by_cached_key(|(site, way)| {
         let content = way.as_ref().map(|way| way.content.clone());
-        (Reverse(site.parameters.len()), site.terms_read(), content)
+        (
+            Reverse(site.parameters.len()),
+            site.terms_read(),
+            Reverse(content),
+        )
     });
     let mut groups: Vec<Vec<Site>> = Vec::new();
     while !left.is_empty() {

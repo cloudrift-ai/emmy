@@ -321,25 +321,67 @@ impl Context<'_> {
         Param::new(Key::tuple([Key::tag(Tag::Expr), held]))
     }
 
-    /// An argument the reduce over `bound` binds part of, as that part and the rest: the terms that read a coordinate
-    /// in `bound`, and the sum of the others and the integer. `None` for a parameter that is no argument.
-    fn split(&self, param: &Param, bound: &[Name]) -> Option<(Expression, Expression)> {
-        let (_, at) = argument_of(param)?;
-        let form = affine_terms(&self.out.arguments[at], ExprClass::Index);
+    /// An index entry the reduce over `bound` folds: its terms that read a coordinate in `bound`, each a part
+    /// ([`Context::folded`]), and the sum of the others and the integer, which is one argument of the reduce.
+    fn summed(
+        &mut self,
+        e: &Expression,
+        bound: &[Name],
+        depths: &[usize],
+        kept: &mut Vec<Param>,
+    ) -> Key {
+        let form = affine_terms(e, ExprClass::Index);
         let reads = |term: &Expression| term.free_vars().iter().any(|name| bound.contains(name));
         let (held, rest): (Vec<_>, Vec<_>) =
             form.terms.into_iter().partition(|(_, term)| reads(term));
-        let sum = |terms, offset| {
-            affine_sum(
-                AffineTerms {
-                    terms,
-                    offset,
-                    float: false,
-                },
-                &|_| unranked(),
-            )
-        };
-        Some((sum(held, 0.0), sum(rest, form.offset)))
+        let rest = affine_sum(
+            AffineTerms {
+                terms: rest,
+                offset: form.offset,
+                float: false,
+            },
+            &|_| unranked(),
+        );
+        let held = held.into_iter().map(|(by, term)| {
+            Key::tuple([Key::float(by), self.folded(&term, bound, depths, kept)])
+        });
+        let held = Key::Tuple(held.collect());
+        let rest = Context::place(self.parameter(&rest), kept);
+        Key::tuple([held, Key::tag(Tag::Parameter), Key::Int(rest as i64)])
+    }
+
+    /// A part of an index the reduce over `bound` folds: an argument of the reduce where it reads no coordinate in
+    /// `bound`, a bound coordinate by its place, a sum as [`Context::summed`] spells it, and any other node its
+    /// operation over its parts. So a window at another token, read through a test on the token and the tap, is the
+    /// window at any token.
+    fn folded(
+        &mut self,
+        e: &Expression,
+        bound: &[Name],
+        depths: &[usize],
+        kept: &mut Vec<Param>,
+    ) -> Key {
+        if !e.free_vars().iter().any(|name| bound.contains(name)) {
+            let at = Context::place(self.parameter(e), kept);
+            return Key::tuple([Key::tag(Tag::Parameter), Key::Int(at as i64)]);
+        }
+        if let Expr::Var(name) = &**e {
+            let at =
+                (self.depth_of(*name)).and_then(|depth| depths.iter().position(|d| *d == depth));
+            return Key::tuple([
+                Key::tag(Tag::Bound),
+                Key::Int(at.map_or(-1, |at| at as i64)),
+            ]);
+        }
+        let form = affine_terms(e, ExprClass::Index);
+        if !matches!(&form.terms[..], [(by, term)] if *by == 1.0 && term == e) || form.offset != 0.0
+        {
+            return self.summed(e, bound, depths, kept);
+        }
+        expression_key(e, &mut |part| match part == e {
+            true => None,
+            false => Some(self.folded(part, bound, depths, kept)),
+        })
     }
 
     /// The coordinate bound at `depth` as a parameter.
@@ -734,6 +776,11 @@ impl Context<'_> {
     /// What `buffer` holds where the statement stands: what was stored to it, and behind which barriers. It is the last
     /// thing two reads are told apart by.
     fn held(&self, buffer: &Name) -> Key {
+        // With arguments apart a number finds values to prove one computation, and the proof reads each value's cone,
+        // which holds no store: what a read stands behind is no part of it.
+        if self.parameters == Parameters::Arguments {
+            return Key::None;
+        }
         // A barrier says nothing of what nothing stores to.
         let behind = self.behind.as_ref();
         let behind = behind.filter(|_| self.written.contains(buffer));
@@ -857,15 +904,20 @@ impl Context<'_> {
             }
             let mut forms = Vec::new();
             for &index in &reduced_indices {
-                // With arguments apart, what an index adds to the coordinates the reduce binds, the other coordinates
-                // and the integer together, is one argument of the reduce.
-                let (form, rest) = match (self.split(&parent[index], bound), parent[index].key()) {
-                    (Some((held, rest)), _) => (self.by_depth(&held), Some(rest)),
-                    (None, Key::Tuple(parts)) if parts.len() == 2 => (parts[1].clone(), None),
-                    (None, other) => (other.clone(), None),
+                // With arguments apart, every part of an index the reduce folds that reads no coordinate it binds is an
+                // argument of the reduce ([`Context::folded`]).
+                if let Some((_, at)) = argument_of(&parent[index]) {
+                    let entry = self.out.arguments[at].clone();
+                    let held = self.summed(&entry, bound, &bound_depths, &mut kept);
+                    forms.push(Key::tuple([Key::Int(index as i64), held]));
+                    continue;
+                }
+                let form = match parent[index].key() {
+                    Key::Tuple(parts) if parts.len() == 2 => parts[1].clone(),
+                    other => other.clone(),
                 };
                 // A bound composite still reads its free coordinates: each stays a bare parameter of the reduce, one
-                // for every composite that reads it, or with arguments apart, one of each composite's own.
+                // for every composite that reads it.
                 let mut free = HashMap::new();
                 let mut found = Vec::new();
                 depths(&form, &mut found);
@@ -878,15 +930,10 @@ impl Context<'_> {
                     let bare = self.bare(depth);
                     free.insert(depth, Context::place(bare, &mut kept));
                 }
-                let mut key = vec![
+                forms.push(Key::tuple([
                     Key::Int(index as i64),
                     bound_form(&form, &bound_depths, &free),
-                ];
-                if let Some(rest) = rest {
-                    let at = Context::place(self.parameter(&rest), &mut kept);
-                    key.push(Key::tuple([Key::tag(Tag::Parameter), Key::Int(at as i64)]));
-                }
-                forms.push(Key::Tuple(key));
+                ]));
             }
             reduced = Key::Tuple(forms);
         }

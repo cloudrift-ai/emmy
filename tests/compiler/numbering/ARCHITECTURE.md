@@ -12,9 +12,11 @@ The numbering with arguments apart (`Parameters::Arguments` in the `emmy-ir` cra
 what stands at each place of an index: a coordinate expression, or a constant, which stands where a coordinate may.
 Each place is an argument of its own and is never joined with another place by what stands there, so a read at
 `(i, i)` and one at `(i, j)` are one value. A test on coordinates keeps what it compares, and its sides are arguments.
-Where a reduce folds part of an index, what the index adds to the coordinates it folds over is one argument: the other
-coordinates and the integer together. A loop's extent and range, a multiple of a coordinate a reduce folds over, and
-every constant of a value stay in the number.
+Where a reduce folds part of an index, every part of it that reads no folded coordinate is an argument, and of a sum,
+the terms that read none and the integer are one argument together: a window at another token, read through a test on
+the token and the tap, is the window at any token. What a read stands behind, a store ahead of it, is no part of the
+number. A loop's extent and range, a multiple of a coordinate a reduce folds over, and every constant of a value stay in
+the number.
 
 The replay reads values of one number as calls of one value (`calls`): an argument every value passes one constant at
 stays that constant, arguments every value passes one thing at are one parameter, and every other argument is a
