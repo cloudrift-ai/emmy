@@ -38,15 +38,16 @@
     "    acc0 <- add(acc0, v0) over a0",
     "  v1 = call s_fa7ace0c1c77[q, k](p3, p2, p1, p0)",
     "  v2 = v1 / acc0",
-    "for a0 in 0..16:",
-    "  for a1 in 0..128:",
+    "for a0 in 0..8:",
+    "  for a1 in 0..2:",
     "    for a2 in 0..128:",
-    "      for a3 in 0..a1 + 1 of 128:",
-    "        v0 = call s_df5c830caa13[q, k](a1, a0 % 2, a0 / 2, a3)",
-    "        f32 in0 = load v[0, a0 / 2, a3, a2]",
-    "        v1 = in0 * v0",
-    "        acc0 <- add(acc0, v1) over a3",
-    "      o[0, a0, a1, a2] = acc0"
+    "      for a3 in 0..128:",
+    "        for a4 in 0..a2 + 1 of 128:",
+    "          v0 = call s_df5c830caa13[q, k](a2, a1, a0, a4)",
+    "          f32 in0 = load v[0, a0, a4, a3]",
+    "          v1 = in0 * v0",
+    "          acc0 <- add(acc0, v1) over a4",
+    "        o[0, 2 * a0 + a1, a2, a3] = acc0"
    ]},"inputs":["q","k","v"],"outputs":[["o","f32",[1,16,128,128]]]}
   ]},"formed":true,"traced":0,"origins":["o"]}
  ],
