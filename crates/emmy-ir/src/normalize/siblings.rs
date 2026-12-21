@@ -14,10 +14,10 @@ use crate::{Name, Result};
 
 /// `body` with the sibling reduce loops that are one loop merged, in every scope, parents before children.
 ///
-/// A scope is read one walk at a time, a walk being the extent, the range and the step of a loop, in the order of
-/// [`walk_key`]. The loops of one walk stand at their place on the longest chain of dependences among them, through
-/// any statement, and the loops at one place are one loop ([`merged_at`]): none waits on another of its place, and
-/// what each waits on stands at an earlier one. A merged loop is one loop to the walks after it.
+/// A scope is read one walk at a time, a walk being the extent, the range and the step of a loop and whether it seeds,
+/// in the order of [`walk_key`]. The loops of one walk stand at their place on the longest chain of dependences among
+/// them, through any statement, and the loops at one place are one loop ([`merged_at`]): none waits on another of its
+/// place, and what each waits on stands at an earlier one. A merged loop is one loop to the walks after it.
 pub fn merge_sibling_reduce_loops(body: &Body) -> Result<Body> {
     if !repeats_a_walk(body) {
         return Ok(body.clone());
@@ -27,11 +27,12 @@ pub fn merge_sibling_reduce_loops(body: &Body) -> Result<Body> {
     merged_under(&distinct_names(body), &mut Vec::new())
 }
 
-/// How a loop walks its axis.
+/// How a loop walks its axis, and whether it starts what it folds: one loop cannot start one sum and go on with another.
 type Walk = (
     Expression,
     Option<(Expression, Expression)>,
     Option<Expression>,
+    bool,
 );
 
 /// The walk of a loop of reductions alone. One that stores while it folds is the nest of its store, and the nests say
@@ -42,6 +43,7 @@ fn walk_of(stmt: &Statement) -> Option<Walk> {
             l.axis.extent.expression.clone(),
             l.range.clone(),
             l.step.clone(),
+            l.seed,
         )),
         _ => None,
     }
@@ -64,7 +66,7 @@ fn repeats_a_walk(body: &Body) -> bool {
 
 /// The order of the walks of a scope inside the axes `around`: by what they are, an axis around the scope by how
 /// deep it stands.
-fn walk_key((extent, range, step): &Walk, around: &[Name]) -> Key {
+fn walk_key((extent, range, step, seeds): &Walk, around: &[Name]) -> Key {
     let mut place = |e: &Expression| {
         let at = around.iter().rposition(|axis| e.as_var() == Some(axis))?;
         Some(Key::Int(at as i64))
@@ -77,6 +79,7 @@ fn walk_key((extent, range, step): &Walk, around: &[Name]) -> Key {
     {
         parts.push(expression_key(e, &mut place));
     }
+    parts.push(Key::Bool(*seeds));
     Key::Tuple(parts)
 }
 
