@@ -431,12 +431,12 @@ CASES = {
 # the normal form settles: which folds share a loop (``scaled-row``, whose store shares one with the second fold alone),
 # and which loop of the store's cells is outermost (``gdn-recurrence-state-kv``).
 _OTHER_NESTS = ("scaled-row", "gdn-recurrence-state-kv")
-# These offer hundreds of schedules: a few of them always, all of them (minutes) with ``-m sweep``.
+# These offer hundreds of schedules: a few of them always, all of them in eight shares (minutes each) with ``-m sweep``.
 _LARGE = ("contraction", "gdn-recurrence-join/a-load", "gdn-recurrence-join", "gdn-recurrence-join-shared-key", "gdn-recurrence-state-kv")
 _WALKS = [
     *(pytest.param(name, slice(None), id=name) for name in CASES if name not in _LARGE),
     *(pytest.param(name, slice(None, None, 100), id=f"{name}-some") for name in _LARGE),
-    *(pytest.param(name, slice(None), id=name, marks=pytest.mark.sweep) for name in _LARGE),
+    *(pytest.param(name, slice(at, None, 8), id=f"{name}-{at}", marks=pytest.mark.sweep) for name in _LARGE for at in range(8)),
 ]
 
 
