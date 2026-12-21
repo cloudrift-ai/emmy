@@ -1,28 +1,19 @@
 # The comparison cases
 
-What the value numbering says of the values of one body when what stands at an index position is an argument, kept as
-data. A case is a body and what the numbering must say of some of its values: that they are one value, with what each
-passes for each parameter and the constants they all pass, or that each is another value. The crate test
-`numbering::cases::the_comparison_cases_hold` replays every case file under `cases/`. It reads no golden, needs no GPU,
-and runs in a hundredth of a second. No pytest replays the set: the extension does not expose this numbering.
+What the comparison the subroutine rule makes says of the values of one body, kept as data. A case is a body and what
+the comparison must say of some of its values: that they are calls of one of them, with what each passes for each
+parameter of that one, or that none is a call of another. The crate test `normalize::cases::the_comparison_cases_hold`
+replays every case file under `cases/`. It reads no golden, needs no GPU, and runs in a few seconds.
 
 ## The comparison
 
-The numbering with arguments apart (`Parameters::Arguments` in the `emmy-ir` crate) leaves out of a value's number
-what stands at each place of an index: a coordinate expression, or a constant, which stands where a coordinate may.
-Each place is an argument of its own and is never joined with another place by what stands there, so a read at
-`(i, i)` and one at `(i, j)` are one value. A test on coordinates keeps what it compares, and its sides are arguments.
-Where a reduce folds part of an index, every part of it that reads no folded coordinate is an argument, and of a sum,
-the terms that read none and the integer are one argument together: a window at another token, read through a test on
-the token and the tap, is the window at any token. What a read stands behind, a store ahead of it, is no part of the
-number. A loop's extent and range, a multiple of a coordinate a reduce folds over, and every constant of a value stay in
-the number.
-
-The replay reads values of one number as calls of one value (`calls`): an argument every value passes one constant at
-stays that constant, arguments every value passes one thing at are one parameter, and every other argument is a
-parameter of its own. One number does not prove a call: the subroutine rule proves each call by one canonical
-subroutine, and builds the subroutine's parameters as it did before; this mapping is the replay's alone until the rule
-reads it.
+One value is a call of another where the accesses of the two say where (`normalize/mapping.rs` in the `emmy-ir`
+crate): each access of the value called goes with an access of the same buffer of the other, each affine entry of an
+index set equal to the other's is an equation over the integers, solved for the parameters of the value called, and a
+choice in an index gives the equations of its two values. The answer is proved by the normal form of the kernels that
+store the two over the other's parameters, and a call is one the rule takes only where the box of the two reads no
+further than they do. The parameters are the rule's: the digits of what a value reads, as `normalize/arguments.rs` says.
+No number takes part.
 
 ## What earns a case
 
@@ -38,26 +29,24 @@ meets it. One case per decision.
 ```
 # What the case holds, and the decision behind it.
 # body
-<a body, numbered as it is written>
+<a body, read as it is written>
 # same
 s(i, j)
 t(7, j)
-constants: 0, 0
 # apart
 p q
 ```
 
-- `body` is read as written and not normalized: a case says what the numbering gives the body the rule would read, so
+- `body` is read as written and not normalized: a case says what the comparison gives the body the rule would read, so
   where the normal form spells a value otherwise, the case writes it as the normal form does.
-- `same`: the values named have one number. Each line says what a value passes for each parameter. The parameters are
-  compared in any order, column by column, each argument in the one spelling of a sum. `constants:` lists the constants
-  every value passes alike, in any order; none where the line is left out.
-- `apart`: the values named on the line have numbers that differ, each from every other.
+- `same`: the values named are calls of one of them. Each line says what a value passes for each parameter of that
+  one. The parameters are compared in any order, column by column, each in the one spelling of a sum.
+- `apart`: none of the values named on the line is a call of another.
 
 ## The marks
 
 A verdict header that ends in `xfail: <reason>` is a strict expected failure: the verdict must not hold, and one that
-holds fails the run. The reason is one line that says what the numbering does instead.
+holds fails the run. The reason is one line that says what the comparison does instead.
 
 - **Never add a mark to make a red verdict green.** A verdict with no mark that fails is a regression of the
   comparison.
