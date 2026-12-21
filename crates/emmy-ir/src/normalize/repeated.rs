@@ -14,7 +14,7 @@
 //! Each such value is made a subroutine ([`super::outline`]), the values it reads first, so a subroutine calls the
 //! ones its value reads.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::in_place::InPlace;
@@ -25,7 +25,6 @@ use crate::body::Body;
 use crate::dtype::DType;
 use crate::elementwise::Operation;
 use crate::expr::{Expression, Num, SimplifyCtx};
-use crate::numbering::{Chains, Key, Number, Parameters, numbered};
 use crate::statement::{Assign, Statement};
 use crate::{Name, Result};
 
@@ -442,35 +441,33 @@ fn heads(body: &Body, states: &InPlace) -> Result<(Vec<Vec<Name>>, Reads)> {
     }
     walk(body, &mut Vec::new(), &mut consider);
 
-    // Values of one number, with what stands at the places of their indices apart and every buffer a caller passes
-    // unnamed, are one computation, at other places or over other buffers.
-    let passed = |buffer: &Name| match states.is_state(*buffer) {
-        true => Key::Str(*buffer),
-        false => Key::None,
-    };
-    let numbering = numbered(body, &passed, Chains::Flat, Parameters::Arguments);
-    let number = |name: &Name| numbering.values.get(name).map(|(number, _)| number.clone());
-    let mut alike: HashMap<Number, usize> = HashMap::new();
-    for number in values.iter().filter_map(|(name, _)| number(name)) {
-        *alike.entry(number).or_default() += 1;
+    // Values that read the same buffers are asked which is a call of which ([`by_value`]): a copy at one place may
+    // compute there with other operations what the value at any place does, where the simplifier folded it.
+    let mut read: HashMap<Name, BTreeSet<Name>> = HashMap::new();
+    for stmt in reading.stmts.iter().filter(|stmt| stmt.nested().is_empty()) {
+        let mut buffers: BTreeSet<Name> = stmt.external_reads().into_iter().collect();
+        for name in stmt.deps() {
+            buffers.extend(read.get(&name).into_iter().flatten().copied());
+        }
+        for name in stmt.defines() {
+            read.insert(name, buffers.clone());
+        }
     }
-    // The groups, by the place of their first value. A value whose number no other has is one of its own.
+    // The groups, by the place of their first value. Every value has its site, so a value over other buffers has the
+    // shape of the value it is over those ([`shape`]).
     let mut groups: Vec<(Vec<Name>, Vec<Site>)> = Vec::new();
-    let mut several: Vec<(Number, Vec<Site>)> = Vec::new();
+    let mut several: Vec<(_, Vec<Site>)> = Vec::new();
     let mut sites = Sites::of(body, &[]);
     for (name, _) in &values {
-        let number = number(name).filter(|number| alike[number] > 1);
-        let site = match &number {
-            Some(_) => sites.at(*name)?,
-            None => None,
-        };
-        let (Some(site), Some(number)) = (site, number) else {
+        let Some(site) = sites.at(*name)? else {
             groups.push((vec![*name], Vec::new()));
             continue;
         };
-        match several.iter_mut().find(|(held, _)| *held == number) {
+        // A call is of the value's type, over loops of the same extents.
+        let key = (&read[name], types.get(name), site.extents());
+        match several.iter_mut().find(|(held, _)| *held == key) {
             Some((_, held)) => held.push(site),
-            None => several.push((number, vec![site])),
+            None => several.push((key, vec![site])),
         }
     }
     for (_, sites) in several {

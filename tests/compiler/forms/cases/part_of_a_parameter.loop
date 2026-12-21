@@ -2,7 +2,7 @@
 # parts of the head, and its group alone. A read that says a part of a parameter agrees with the one that says it
 # whole: one subroutine, called at both. This case holds the decision that
 # a value at one place is a call of the value at any place.
-# body xfail: the head is read only inside a sum of its digits, so no argument gives it and no call is read off
+# body
 for i in 0..3:
   for h in 0..24:
     xg = load X[h, i]
@@ -17,7 +17,7 @@ for j in 0..4:
     mk = xk * wk
     yk = exp(mk)
     last[j, a] = yk
-# form xfail: the head is read only inside a sum of its digits, so no argument gives it and no call is read off
+# form
 sub s_866f61dd7bca(p0 in 0..4, p1 in 0..6, p2 in 0..3) -> v1:
   in0 = load X[6 * p0 + p1, p2]
   in1 = load W[p2, p0]
