@@ -24,7 +24,9 @@ exact on every scalar tier and whose warp-tier addressability is the scheduler's
 An access may read one digit alone, a block scale's ``f / 16`` beside its weight. A free axis is a coordinate the
 output shares with an operand, so the pair is one axis all the same where the output stores the fused coordinate whole
 and each reduction has an operand that reads it whole (:func:`_held_whole`): the other operand is broadcast along it.
-Otherwise the pair declines, and the nest stands.
+A tile is laid over one free axis of each side of a product, so the join is taken only where it leaves no side of a
+product without a free axis of its own (:func:`_sides_alone`): a query head read whole beside its key's group, with no
+row of the query's own, stays a group and a row. Otherwise the pair declines, and the nest stands.
 
 The loops of one fold join by the same reindexing (:func:`one_loop_a_fold`), whatever reads them: a term's reduce has
 one axis. A plain store of a fold's loop stands in a loop beside it (:func:`stores_beside_folds`).
