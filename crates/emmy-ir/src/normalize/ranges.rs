@@ -24,7 +24,7 @@ use super::{
     without_accum,
 };
 use crate::axis::{Axis, Dim, Range, SYMBOLIC_AXIS_HI};
-use crate::body::Body;
+use crate::body::{Body, free_names};
 use crate::elementwise::{AffineRole, Operation};
 use crate::expr::{
     Affine, Constraint, Expr, ExprClass, Expression, IntegerPolyhedron, SimplifyCtx, affine_form,
@@ -497,7 +497,7 @@ fn upward(body: &Body, ctx: &SimplifyCtx, path: &mut Path, mixed: &mut Vec<Path>
             // One trip goes no way. Its axis is a number, which a turned read would take for a place past it.
             && inner_ctx(ctx, &stmt).ranges.get(&l.axis.name).is_none_or(|at| at.lo < at.hi)
             // It folds one value every trip, whichever way it walks.
-            && l.body.free().contains(&l.axis.name)
+            && reads_running(&l.body, l.axis.name, &inner_ctx(ctx, &stmt))
             && walks_freely(&stmt)
         {
             walks = true;
@@ -554,7 +554,43 @@ fn goes_up(l: &Loop) -> bool {
         Statement::Recur(recur) => !recur.args.iter().any(tested),
         _ => !stmt.expressions().iter().any(|e| e.reads(axis)),
     };
-    !ways(&l.body, axis).1 && l.body.iter_stmts().iter().all(|stmt| placed(stmt))
+    !ways(&l.body, axis).1 && run(&l.body).iter().all(|stmt| placed(stmt))
+}
+
+/// Whether a statement of `body` that runs reads `axis` ([`run`]): a loop that takes no trip reads it by its range
+/// alone.
+fn reads_running(body: &Body, axis: Name, ctx: &SimplifyCtx) -> bool {
+    body.stmts().iter().any(|stmt| {
+        let shell = with_bodies(stmt, stmt.nested().iter().map(|_| Body::empty()).collect());
+        let dead = matches!(&**stmt, Statement::Loop(l) if l.walk().is_empty(ctx));
+        let inner = inner_ctx(ctx, stmt);
+        free_names(&shell).contains(&axis)
+            || !dead
+                && stmt
+                    .nested()
+                    .iter()
+                    .any(|child| reads_running(child, axis, &inner))
+    })
+}
+
+/// The statements of `body` that run, nested ones included: none inside a loop that takes no trip at any point of the
+/// loops of `body`. A read there reads nothing, so it says nothing of the way a loop around it goes.
+fn run(body: &Body) -> Vec<Arc<Statement>> {
+    fn walk(body: &Body, ctx: &SimplifyCtx, out: &mut Vec<Arc<Statement>>) {
+        for stmt in body.stmts() {
+            if matches!(&**stmt, Statement::Loop(l) if l.walk().is_empty(ctx)) {
+                continue;
+            }
+            out.push(stmt.clone());
+            let inner = inner_ctx(ctx, stmt);
+            stmt.nested()
+                .iter()
+                .for_each(|child| walk(child, &inner, out));
+        }
+    }
+    let mut out = Vec::new();
+    walk(body, &SimplifyCtx::empty(), &mut out);
+    out
 }
 
 /// Whether some read of `body` goes up with `axis`, and whether some read goes down.
@@ -586,7 +622,7 @@ fn ways(body: &Body, axis: Name) -> (bool, bool) {
         }
     }
     let mut out = (false, false);
-    for stmt in body.iter_stmts() {
+    for stmt in run(body) {
         let index = match &*stmt {
             Statement::Load(load) => &load.index,
             Statement::Call(call) => &call.args,
@@ -638,8 +674,11 @@ fn turned(stmt: &Arc<Statement>, ctx: &SimplifyCtx) -> Result<Arc<Statement>> {
 }
 
 /// `stmt`, a reduction over a range whose reads all go up, over the range where the places it reads by its axis are
-/// the axis: `x[k + i]` over `0..4 - i` is `x[k]` over `i..4`. Where its reads stand apart from the axis by more
-/// than one sum, or some read is no sum, it stays where one of them is at its place, and else counts its trips from 0.
+/// the axis: `x[k + i]` over `0..4 - i` is `x[k]` over `i..4`, where that range stays inside the axis; where it
+/// leaves the axis the range stays as it was given, so the copies of one loop at several places stay one copy. Where
+/// its reads stand apart from the axis by more than one sum, or some read is no sum, it counts its trips from 0, so
+/// where the range was given decides nothing. A range a guard bounds is the one left to where it was given: with one
+/// read at its place it stays.
 fn placed(read: &Arc<Statement>, ctx: &SimplifyCtx) -> Result<Arc<Statement>> {
     let Statement::Loop(l) = &**read else {
         return Ok(read.clone());
@@ -651,23 +690,7 @@ fn placed(read: &Arc<Statement>, ctx: &SimplifyCtx) -> Result<Arc<Statement>> {
     let Some(first) = pasts.first() else {
         return Ok(read.clone());
     };
-    let Some(past) = first
-        .as_ref()
-        .filter(|_| pasts.iter().all(|past| past == first))
-    else {
-        let start = l.walk().start;
-        let placed = (pasts.iter().flatten()).any(|past| past.int_literal() == Some(0));
-        if l.axis.window.is_some() || start.int_literal() == Some(0) || placed {
-            return Ok(read.clone());
-        }
-        return moved(
-            read,
-            &Expression::apply(Operation::Negative, vec![start]),
-            ctx,
-        );
-    };
     // What the loops around do not say it stays inside of may be no coordinate, or past the axis.
-    let moved = moved(read, past, ctx)?;
     let inside = |l: &Loop| {
         let Range { start, end } = l.walk();
         let holds = |low: Expression, high: Expression| {
@@ -676,10 +699,37 @@ fn placed(read: &Arc<Statement>, ctx: &SimplifyCtx) -> Result<Arc<Statement>> {
         };
         Ok(holds(Expression::int(0), start)? && holds(end, l.axis.extent.expression.clone())?)
     };
-    Ok(match &*moved {
-        Statement::Loop(l) if inside(l)? => moved,
-        _ => read.clone(),
-    })
+    if let Some(past) = first
+        .as_ref()
+        .filter(|_| pasts.iter().all(|past| past == first))
+    {
+        if past.int_literal() == Some(0) {
+            return Ok(read.clone());
+        }
+        let moved = moved(read, past, ctx)?;
+        return Ok(match &*moved {
+            Statement::Loop(l) if inside(l)? => moved,
+            _ => read.clone(),
+        });
+    }
+    let start = l.walk().start;
+    // A range a guard bounds counted from 0 would carry the guard into every read: it stays where one read is at its
+    // place, as a turned one does.
+    let guarded = (pasts.iter().flatten()).any(|past| past.int_literal() == Some(0))
+        && [&start, &l.walk().end].into_iter().any(|at| {
+            matches!(
+                at.operation(),
+                Some((Operation::Minimum | Operation::Maximum, _))
+            )
+        });
+    if l.axis.window.is_some() || start.int_literal() == Some(0) || guarded {
+        return Ok(read.clone());
+    }
+    moved(
+        read,
+        &Expression::apply(Operation::Negative, vec![start]),
+        ctx,
+    )
 }
 
 /// `stmt`, a reduction over a range, over the range that stands `by` further along its axis.
