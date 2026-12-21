@@ -78,10 +78,11 @@ pub(crate) enum VTy {
     U32,
     I64,
     U64,
-    /// A 16-bit integer, held extended to 32 bits by its sign or by zeros: what a buffer of them loads into and
-    /// a store of one narrows from.
+    /// A 16-bit integer or a byte, held extended to 32 bits by its sign or by zeros: what a buffer of them loads into
+    /// and a store of one narrows from.
     I16,
     U16,
+    U8,
     Bool,
     /// An 8-bit float, or a byte of two 4-bit e2m1 codes, as its bits in the low byte of a 32-bit register: what a
     /// buffer of them stores and a cast converts. No arithmetic reads one.
@@ -103,6 +104,7 @@ impl VTy {
             DType::U64 => VTy::U64,
             DType::I16 => VTy::I16,
             DType::U16 => VTy::U16,
+            DType::U8 => VTy::U8,
             DType::Bool => VTy::Bool,
             DType::F8E4M3 => VTy::F8E4M3,
             DType::F8E5M2 => VTy::F8E5M2,
@@ -117,10 +119,17 @@ impl VTy {
     }
 
     fn is_int(self) -> bool {
-        matches!(
-            self,
-            VTy::I32 | VTy::U32 | VTy::I64 | VTy::U64 | VTy::I16 | VTy::U16
-        )
+        self.is_wide() || self.is_narrow() || matches!(self, VTy::I32 | VTy::U32)
+    }
+
+    /// Whether the integer is held extended in a register wider than it is.
+    fn is_narrow(self) -> bool {
+        matches!(self, VTy::I16 | VTy::U16 | VTy::U8)
+    }
+
+    /// The type of the register an instruction over this integer computes: a narrow one's result may pass its bits.
+    fn register(self) -> VTy {
+        if self.is_narrow() { VTy::I32 } else { self }
     }
 
     /// Whether the integer is held in 64 bits.
@@ -139,7 +148,7 @@ impl VTy {
             VTy::F64 => Ty::F64,
             VTy::F16 => Ty::F16,
             VTy::Bf16 => Ty::Bf16,
-            VTy::I32 | VTy::I16 => Ty::S32,
+            VTy::I32 | VTy::I16 | VTy::U8 => Ty::S32,
             VTy::U32 | VTy::U16 => Ty::U32,
             VTy::I64 => Ty::S64,
             VTy::U64 => Ty::U64,
@@ -148,7 +157,7 @@ impl VTy {
         }
     }
 
-    /// The type a move, a select, a load or a store holds this value at: a half is its 16 bits.
+    /// The type a move or a select holds this value at: a half is its 16 bits.
     fn held(self) -> Ty {
         match self {
             VTy::F16 | VTy::Bf16 => Ty::B16,
@@ -160,12 +169,20 @@ impl VTy {
         self.arith().bank()
     }
 
-    /// The bytes one element takes in a buffer: a bool is a byte.
-    fn bytes(self) -> i64 {
+    /// The type a load or a store of one element takes in memory: a narrow integer its own bits, a bool, an 8-bit float
+    /// and a pair of codes a byte.
+    fn stored(self) -> Ty {
         match self {
-            VTy::I16 | VTy::U16 => 2,
-            other => other.held().bytes(),
+            VTy::I16 => Ty::S16,
+            VTy::U16 => Ty::U16,
+            VTy::U8 | VTy::Bool | VTy::F8E4M3 | VTy::F8E5M2 | VTy::F4x2 => Ty::U8,
+            other => other.held(),
         }
+    }
+
+    /// The bytes one element takes in a buffer.
+    fn bytes(self) -> i64 {
+        self.stored().bytes()
     }
 
     fn text(self) -> &'static str {
@@ -180,6 +197,7 @@ impl VTy {
             VTy::U64 => "u64",
             VTy::I16 => "i16",
             VTy::U16 => "u16",
+            VTy::U8 => "u8",
             VTy::Bool => "bool",
             VTy::F8E4M3 => "f8e4m3",
             VTy::F8E5M2 => "f8e5m2",
@@ -536,21 +554,16 @@ impl Lowerer {
             VTy::F32 => Ok(Operand::f32(value as f32)),
             VTy::F16 | VTy::Bf16 => Ok(Operand::Int(i64::from(value::half_bits(ty, value)))),
             // An integer state holds a seed its type holds.
-            VTy::I32 | VTy::U32 | VTy::I64 if int::holds_seed(ty, value) => {
-                Ok(Operand::Int(value as i64))
-            }
+            ty if ty.is_int() && int::holds_seed(ty, value) => Ok(Operand::Int(value as i64)),
             // The bounded stand-in of the unbounded neutral element of a maximum or a minimum is a float's: an
             // integer state takes its type's own bound, the operation's neutral element at that type.
-            VTy::I32 | VTy::U32 | VTy::I64
-                if [Operation::Maximum, Operation::Minimum]
+            ty if ty.is_int()
+                && ty != VTy::U64
+                && [Operation::Maximum, Operation::Minimum]
                     .iter()
                     .any(|op| op.seed() == Some(value)) =>
             {
-                let (lowest, highest) = match ty {
-                    VTy::I32 => (i64::from(i32::MIN), i64::from(i32::MAX)),
-                    VTy::U32 => (0, i64::from(u32::MAX)),
-                    _ => (i64::MIN, i64::MAX),
-                };
+                let (lowest, highest) = int::bounds(ty);
                 Ok(Operand::Int(if value < 0.0 { lowest } else { highest }))
             }
             _ => Err(self.no_rule(format_args!("a state of {} seeded {value}", ty.text()))),
@@ -866,16 +879,15 @@ impl Lowerer {
         }
         let val = self.typed(source, from, ctx)?;
         let half = |ty: VTy| matches!(ty, VTy::F16 | VTy::Bf16);
-        let short = |ty: VTy| matches!(ty, VTy::I16 | VTy::U16);
         Ok(match (from, to) {
             _ if from == to || (half(from) && half(to)) || (from.is_wide() && to.is_wide()) => {
                 Val { op: val.op, ty: to }
             }
-            _ if short(from) && short(to) => Val {
+            _ if from.is_narrow() && to.is_narrow() => Val {
                 op: self.as_int(&val, to),
                 ty: to,
             },
-            _ if short(from) => {
+            _ if from.is_narrow() && half(to) => {
                 let bits = self.as_int(&val, VTy::U32);
                 let low = Inst::new(Opcode::Cvt(Ty::U32), Ty::U16, Vec::new(), vec![bits]);
                 Val::reg(self.b.value(low, Bank::B16), to)
@@ -902,8 +914,8 @@ impl Lowerer {
         })
     }
 
-    /// Bind `name` to `value` at `dtype`. An integer's range joins the context, so the expressions that read the
-    /// name are sized by it.
+    /// Bind `name` to `value` at `dtype`. An integer's range ([`int::defined`]) joins the context, so the expressions
+    /// that read the name are sized by it.
     fn define(
         &mut self,
         name: Name,
@@ -928,7 +940,7 @@ impl Lowerer {
         if ty.is_int()
             && let Some(range) = range
         {
-            ctx.ranges.insert(name, range);
+            ctx.ranges.insert(name, int::defined(ty, range));
         }
         self.note_by_thread(&val, value);
         let val = self.named(val);
