@@ -173,58 +173,38 @@ struct Solving<'a> {
 }
 
 impl Solving<'_> {
-    /// `expression` as a sum of names, with what `held` gives; the divisions it holds give `held` more.
-    fn sum(&mut self, expression: &Expression, held: &mut Pinned) -> Affine {
+    /// `expression` as a sum of names, with what `held` gives; the divisions it holds give `held` more. Each choice
+    /// among its terms is the name of a part that is no sum, or with `side` its value on that side.
+    fn sum(&mut self, expression: &Expression, side: Option<usize>, held: &mut Pinned) -> Affine {
         let form = affine_terms(expression, ExprClass::Index);
         let mut sum = Affine {
             terms: BTreeMap::new(),
             constant: form.offset as i64,
         };
         for (by, part) in &form.terms {
-            sum = sum.plus(&self.term(part, held).scaled(*by as i64));
+            let term = match (side, part.choice(), part.as_var(), divided(part)) {
+                (Some(side), Some((_, values)), ..) => self.sum(values[side], None, held),
+                (_, _, Some(name), _) => one(*name),
+                (_, _, None, Some((whole, by, quotient))) => {
+                    let whole = self.sum(whole, None, held);
+                    let [above, rest] = self.pair(&whole, by, held);
+                    if quotient { above } else { rest }
+                }
+                _ => one(self.part(part)),
+            };
+            sum = sum.plus(&term.scaled(*by as i64));
         }
         stated(held, sum)
     }
 
-    /// One term of a sum: a name, the quotient or the remainder of a sum, or a part that is no sum.
-    fn term(&mut self, part: &Expression, held: &mut Pinned) -> Affine {
-        match (part.as_var(), divided(part)) {
-            (Some(name), _) => one(*name),
-            (None, Some((whole, by, quotient))) => {
-                let whole = self.sum(whole, held);
-                let [above, rest] = self.pair(&whole, by, held);
-                if quotient { above } else { rest }
-            }
-            _ => one(self.part(part)),
-        }
-    }
-
-    /// `expression` as a sum of names ([`Solving::sum`]), and after it the sums it is where each choice among its
-    /// terms is one of its values: at every trip a choice is one of the two.
+    /// `expression` as a sum of names ([`Solving::sum`]), and after it, where a term of it is a choice, the sums it
+    /// is with each choice its first value and with each its second.
     fn entry(&mut self, expression: &Expression, held: &mut Pinned) -> Vec<Affine> {
-        let form = affine_terms(expression, ExprClass::Index);
-        let mut sums = vec![self.sum(expression, held)];
-        if form.terms.iter().any(|(_, part)| part.choice().is_some()) {
-            let mut chosen = vec![Affine {
-                terms: BTreeMap::new(),
-                constant: form.offset as i64,
-            }];
-            for (by, part) in &form.terms {
-                let values = match part.choice() {
-                    Some((_, values)) => values.map(|value| self.sum(value, held)).to_vec(),
-                    None => vec![self.term(part, held)],
-                };
-                let longer = |sum: &Affine| {
-                    let values = values.iter();
-                    values
-                        .map(|value| sum.plus(&value.scaled(*by as i64)))
-                        .collect::<Vec<_>>()
-                };
-                chosen = chosen.iter().flat_map(longer).collect();
-            }
-            sums.extend(chosen);
-        }
-        sums
+        let terms = affine_terms(expression, ExprClass::Index).terms;
+        let chooses = terms.iter().any(|(_, part)| part.choice().is_some());
+        let sides = chooses.then_some([Some(0), Some(1)]);
+        let sides = [None].into_iter().chain(sides.into_iter().flatten());
+        sides.map(|side| self.sum(expression, side, held)).collect()
     }
 
     /// The name of `part`, which is no sum.
