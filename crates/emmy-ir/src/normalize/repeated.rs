@@ -392,8 +392,8 @@ fn repeating(
 
 // --- which values are made subroutines ------------------------------------------------------------------
 
-/// The values of `body` that are repeated work, each group the values that are one subroutine, in an order that puts
-/// a group after the groups its values are computed from, and how every value is read ([`Reads`]). Values are one
+/// The values of `body` that are repeated work, each group the values that are one subroutine, in the order their first
+/// values stand, and how every value is read ([`Reads`]). Values are one
 /// subroutine where every one of them but one is a call of that one ([`by_value`]), the buffers of each its own.
 fn heads(body: &Body) -> Result<(Vec<Vec<Name>>, Reads)> {
     let reading = Readers::of(body);
@@ -525,7 +525,7 @@ fn heads(body: &Body) -> Result<(Vec<Vec<Name>>, Reads)> {
         .filter(|group| reads.named.contains(&group[0]))
         .cloned()
         .collect();
-    Ok((ordered(groups, &reading), reads))
+    Ok((groups, reads))
 }
 
 /// How one value is read: whether a loop repeats it under a reader that moves with that loop, and the values its
@@ -579,9 +579,8 @@ impl Reads {
         }
     }
 
-    /// Whether `values`, one computation at other places, are repeated work: a loop repeats one of them, or they go
-    /// into more than one computation between them. They do not where each goes into one alone and those are one
-    /// computation themselves, each with a value of its own: the subroutine of that one computes it once.
+    /// Whether `values`, one computation at other places, are repeated work: a loop repeats one of them, one goes into
+    /// more than one computation, or two go into one. Values that each go into a computation of their own are not.
     fn repeated(&self, values: &[Name]) -> bool {
         let repeats = |name: &Name| self.of.get(name).is_some_and(|read| read.repeated);
         if values.iter().any(repeats) {
@@ -595,10 +594,7 @@ impl Reads {
                 return true;
             }
         }
-        let groups = held
-            .iter()
-            .map(|holder| holder.map(|name| self.group_of[&name]));
-        groups.collect::<HashSet<_>>().len() > 1
+        false
     }
 
     /// Whether `values`, one computation at other places, are calls of a subroutine: they are repeated work, or they
@@ -608,54 +604,6 @@ impl Reads {
         let group = &self.groups[self.group_of[&values[0]]];
         self.repeated(values) || self.folding.contains(&values[0]) && self.repeated(group)
     }
-}
-
-/// The groups `found` in an order that puts a group after the groups its values are computed from, so the subroutine
-/// of each calls the ones its values read. Groups that read each other, which one computation at two depths can, keep
-/// the order of their first values.
-fn ordered(found: Vec<Vec<Name>>, reading: &Readers) -> Vec<Vec<Name>> {
-    let group_of: HashMap<Name, usize> = found
-        .iter()
-        .enumerate()
-        .flat_map(|(at, group)| group.iter().map(move |name| (*name, at)))
-        .collect();
-    // The groups each value is computed from, through the values of no group.
-    let mut reaches: HashMap<Name, HashSet<usize>> = HashMap::new();
-    for stmt in reading.stmts.iter().filter(|stmt| stmt.nested().is_empty()) {
-        let defined = stmt.defines();
-        let mut reached: HashSet<usize> = HashSet::new();
-        for name in stmt.deps().iter().filter(|name| !defined.contains(name)) {
-            reached.extend(reaches.get(name).into_iter().flatten().copied());
-            reached.extend(group_of.get(name).copied());
-        }
-        for name in defined {
-            reaches
-                .entry(name)
-                .or_default()
-                .extend(reached.iter().copied());
-        }
-    }
-    let needs: Vec<HashSet<usize>> = found
-        .iter()
-        .enumerate()
-        .map(|(at, group)| {
-            group
-                .iter()
-                .flat_map(|name| reaches.get(name).into_iter().flatten())
-                .copied()
-                .filter(|other| *other != at)
-                .collect()
-        })
-        .collect();
-    let mut placed: Vec<usize> = Vec::with_capacity(found.len());
-    while placed.len() < found.len() {
-        let waiting = (0..found.len()).filter(|at| !placed.contains(at));
-        let ready = waiting
-            .clone()
-            .find(|at| needs[*at].iter().all(|other| placed.contains(other)));
-        placed.extend(ready.or_else(|| waiting.clone().next()));
-    }
-    placed.into_iter().map(|at| found[at].clone()).collect()
 }
 
 /// `body` with the values that are repeated work made subroutines; `body` itself where it holds none.

@@ -46,7 +46,6 @@ pub(super) fn mappings(
     }
     let spelled: HashMap<Name, Name> = other.iter().zip(&own).map(|(b, a)| (b.0, a.0)).collect();
     let theirs = theirs.map_each(&mut |stmt| Statement::rename(stmt, &spelled));
-    let inner: Vec<Name> = own.into_iter().map(|(name, _)| name).collect();
     let empty = SimplifyCtx::empty();
     let (mine, theirs) = (touches(mine, &empty), touches(&theirs, &empty));
     let read = |touches: &[Touch], other: &[Touch]| {
@@ -66,7 +65,6 @@ pub(super) fn mappings(
     bound.extend(own.into_iter().zip(others));
     let solving = Solving {
         unknowns,
-        inner: &inner,
         ctx,
         bound: &bound,
     };
@@ -86,10 +84,9 @@ fn loops(body: &Body) -> Vec<(Name, Dim)> {
     loops.collect()
 }
 
-/// What a mapping is sought over: the parameters, and the loops of the first value, which the second's are spelled as.
+/// What a mapping is sought over: the parameters, and the buffers of the second each of the first's goes with.
 struct Solving<'a> {
     unknowns: &'a [Unknown],
-    inner: &'a [Name],
     ctx: &'a SimplifyCtx,
     bound: &'a Bound,
 }
@@ -99,9 +96,8 @@ impl Solving<'_> {
         self.unknowns.iter().any(|(held, ..)| *held == name)
     }
 
-    /// `mine - theirs` as a sum of names; `None` where it is no sum, `Some(None)` where the loops do not cancel, so no
-    /// value of the parameters makes the two one.
-    fn difference(&self, mine: &Expression, theirs: &Expression) -> Option<Option<Affine>> {
+    /// `mine - theirs` as a sum of names; `None` where it is no sum.
+    fn difference(&self, mine: &Expression, theirs: &Expression) -> Option<Affine> {
         let whole = Expression::binary(Operation::Subtract, mine.clone(), theirs.clone());
         let form = affine_terms(&whole, ExprClass::Index);
         let integer = |value: f64| (value.fract() == 0.0).then_some(value as i64);
@@ -110,9 +106,8 @@ impl Solving<'_> {
             *terms.entry(*part.as_var()?).or_insert(0) += integer(*by)?;
         }
         terms.retain(|_, by| *by != 0);
-        let loops = terms.keys().any(|name| self.inner.contains(name));
         let constant = integer(form.offset)?;
-        Some((!loops).then_some(Affine { terms, constant }))
+        Some(Affine { terms, constant })
     }
 
     /// `held` with `sum == 0` too: a parameter it holds at a coefficient of one is that sum of the other names. `false`
@@ -154,8 +149,7 @@ impl Solving<'_> {
     /// affine says nothing.
     fn equate(&self, mine: &Expression, theirs: &Expression, held: &mut Pinned) -> bool {
         match self.difference(mine, theirs) {
-            Some(Some(sum)) => self.hold(held, sum),
-            Some(None) => false,
+            Some(sum) => self.hold(held, sum),
             None => true,
         }
     }

@@ -953,15 +953,15 @@ as it reads a buffer. Repeated work is:
   does move with that loop: where the reader is repeated with it, the repeated work is the reader's.
 
 Values are one computation where they number alike with their coordinates left out, and such a group is one question: it
-is repeated work where its values go into two computations between them, or a loop repeats one. It is not where another
-computation carries it: each value has one reader, and the readers are one computation themselves. Over other buffers it
-is one computation still: a reduction over two weights is two readings of one, and is a subroutine called twice. The
-state of a recurrence is no buffer a caller passes, so a reduction a step folds over the state before it and one the
-kernel folds over the state are two. A number leaves out the tests a value takes, which the outline does not: the values
-it makes one subroutine are repeated work between them on the same terms, so three reads of a padded row, each under its
-own test and each read once, are no subroutine. A load, a constant and a copy compute nothing and are never a
-subroutine. A loop of one trip repeats nothing. The groups are made subroutines in the order of what they read, so a
-subroutine calls the ones its value reads.
+is repeated work where one of its values goes into two computations, two go into one, or a loop repeats one. It is not
+where each value goes into a computation of its own. Over other buffers it is one computation still: a reduction over
+two weights is two readings of one, and is a subroutine called twice. The state of a recurrence is no buffer a caller
+passes, so a reduction a step folds over the state before it and one the kernel folds over the state are two. A number
+leaves out the tests a value takes, which the outline does not: the values it makes one subroutine are repeated work
+between them on the same terms, so three reads of a padded row, each under its own test and each read once, are no
+subroutine. A load, a constant and a copy compute nothing and are never a subroutine. A loop of one trip repeats
+nothing. The groups are made subroutines in the order their first values stand, which puts what a value reads ahead of
+it, so a subroutine calls the ones its value reads.
 
 **The rule reads a kernel as one body.** A kernel written out calls its recurrences alone. Each stands in the body
 the rule reads as the nest that stores it: its step under loops over its parameters with one store of its result,

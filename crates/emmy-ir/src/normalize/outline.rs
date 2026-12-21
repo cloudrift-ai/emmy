@@ -174,10 +174,7 @@ impl Site {
         }
         // Neither value is computed from the other.
         let reads = |cone: &Body, name: Name| cone.definitions().contains_key(&name);
-        if other.parameters.iter().any(|held| held.axis().is_some())
-            || reads(&self.cone, other.name)
-            || reads(&other.cone, self.name)
-        {
+        if reads(&self.cone, other.name) || reads(&other.cone, self.name) {
             return Ok(None);
         }
         // The other over the coordinates of its subroutine, and the normal form with its literals by their bits: a
