@@ -356,8 +356,9 @@ Grid(axes=(i in 0..4096), decode=(block_idx.x * 256 + thread_idx.x), block_threa
     );
 }
 
-/// A quotient rounded toward zero is the divide instruction alone, by a power of two as by any divisor, since a shift
-/// rounds down. Where neither side is negative it is the floor quotient, and takes its forms.
+/// A quotient rounded toward zero, and the remainder it leaves, are the divide instruction alone, by a power of two as
+/// by any divisor, since a shift rounds down. Where neither side is negative they are the floor ones, and take their
+/// forms.
 #[test]
 fn a_quotient_rounded_toward_zero_is_the_divide_instruction_alone() {
     let got = under_grid(
@@ -366,7 +367,9 @@ fn a_quotient_rounded_toward_zero_is_the_divide_instruction_alone() {
         i64 q = trunc_divide(x, 2)
         i64 r = trunc_divide(x, q)
         i32 h = trunc_divide(i, 2)
-        i64 s = q + r + h
+        i64 m = fmod(x, 4)
+        i32 l = fmod(i, 4)
+        i64 s = q + r + h + m + l
         i64 o[i] = s
         ",
         &[
@@ -378,7 +381,7 @@ fn a_quotient_rounded_toward_zero_is_the_divide_instruction_alone() {
     let divisions: Vec<&String> = got
         .iter()
         .filter(|line| {
-            ["div", "rem", "shr", "setp"]
+            ["div", "rem", "shr", "and", "setp"]
                 .iter()
                 .any(|op| line.starts_with(op))
         })
@@ -389,7 +392,30 @@ fn a_quotient_rounded_toward_zero_is_the_divide_instruction_alone() {
             "div.s64 %rd5, %rd4, 2",
             "div.s64 %rd6, %rd4, %rd5",
             "shr.s32 %r4, %r3, 1",
+            "rem.s64 %rd7, %rd4, 4",
+            "and.b32 %r5, %r3, 3",
         ]
+    );
+}
+
+/// A composite operation over integers is its definition, as it is over floats: a square is a product, and a `relu`
+/// the larger of the value and zero.
+#[test]
+fn a_composite_over_integers_is_its_definition() {
+    let got = under_grid(
+        "
+        i32 x = load b[i]
+        i32 a = relu(x)
+        i32 q = square(x)
+        i32 s = a + q
+        i32 o[i] = s
+        ",
+        &[("b", Input, Some(I32)), ("o", Output, Some(I32))],
+        EXACT,
+    );
+    assert_eq!(
+        got[3..5],
+        ["max.s32 %r5, 0, %r4", "mul.lo.s32 %r6, %r4, %r4"]
     );
 }
 

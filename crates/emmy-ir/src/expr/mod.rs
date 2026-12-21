@@ -1871,14 +1871,17 @@ mod tests {
         let simple = |text: &str| int(text).simplify(&ctx).unwrap();
         assert_eq!(simple("trunc_divide(k, 8)"), simple("k // 8"));
         assert_eq!(simple("trunc_divide(8 * k, 8)"), int("k"));
+        assert_eq!(simple("fmod(k + 512, 7)"), simple("(k + 512) % 7"));
         for kept in [
             "trunc_divide(n, 8)",
             "trunc_divide(k, n)",
             "trunc_divide(x, 1)",
+            "fmod(n, 8)",
         ] {
             assert_eq!(simple(kept), int(kept));
         }
         assert_eq!(simple("trunc_divide(-7, 2)"), int("-3"));
+        assert_eq!(simple("fmod(-7, 2)"), int("-1"));
     }
 
     #[test]

@@ -139,6 +139,7 @@ _INTEGER_BINARY_OP: dict[str, str] = {
     "floor_divide": "//",
     "trunc_divide": "//",
     "remainder": "%",
+    "fmod": "%",
     "mod": "%",
     "left_shift": "<<",
     "right_shift": ">>",
@@ -188,9 +189,12 @@ def op_to_expression(fn: str, inputs: list[Expression], *, dtype: str | None = N
         return FunctionCallExpression("emmy_to_f4e2m1", (inputs[0],))
     if len(inputs) == 1 and (definition := FunctionCallExpression(fn, (Var("x"),)).definition) is not None:
         # A composite function has no spelling here: the operations' table defines it by primitive ones.
-        spelled = definition.rebuild(
-            lambda n: n if n.operation is None else op_to_expression(n.operation.name, list(n.operands), dtype=dtype)
-        )
+        def spelled_at(node: Expression) -> Expression:
+            if isinstance(node, Literal):
+                return _literal_at(node, dtype)
+            return node if node.operation is None else op_to_expression(node.operation.name, list(node.operands), dtype=dtype)
+
+        spelled = definition.rebuild(spelled_at)
         return spelled.substitute({"x": inputs[0]})
     if fn in _UNARY_CALLS:
         return FunctionCallExpression(fn, tuple(inputs))
@@ -362,7 +366,7 @@ def _(stmt: Load, ctx: RenderCtx) -> list[str]:
     return out
 
 
-def _literal_at(node: Literal, dtype: str) -> Literal:
+def _literal_at(node: Literal, dtype: str | None) -> Literal:
     """A literal operand of an operation at ``dtype``: it is spelled at that dtype."""
     return node if dtype in INTEGER_NAMES else Literal(float(node.value), "float")
 

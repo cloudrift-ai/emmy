@@ -134,8 +134,8 @@ fn either(one: [bool; 2], other: [bool; 2]) -> [bool; 2] {
     [one[0] || other[0], one[1] || other[1]]
 }
 
-/// An operation on its neutral value is its other operand, and the larger of a value and itself is the value: `0.0 + x`,
-/// `1.0 * x`, `max(-inf, x)`, `max(x, x)`. The type must stay what it is. A float literal makes an operation over
+/// An operation on its neutral value is its other operand, the larger of a value and itself is the value, and a whole
+/// number rounded is itself: `0.0 + x`, `1.0 * x`, `max(-inf, x)`, `max(x, x)`, the floor of an integer. The type must stay what it is. A float literal makes an operation over
 /// integers a float one, and a typed constant gives it its width, so an operation another type comes of stays as
 /// written. So does one over a value whose type nothing says (a load ahead of the join). A value that is a
 /// literal whatever it reads ([`Infinities::literal`]) is that literal, at the type it computes at.
@@ -280,14 +280,16 @@ pub(crate) fn drop_computed_types(body: &Body) -> Body {
     })
 }
 
-/// The operand an operation is: the other one where one is its neutral value, and either of two equal ones of an
-/// operation that picks one. `literal` gives the number an operand is.
+/// The operand an operation is: the other one where one is its neutral value, either of two equal ones of an operation
+/// that picks one, and the one of an operation that rounds it. `literal` gives the number an operand is, and
+/// [`one_type`] says whether the types let the operation be it.
 fn other_operand(
     e: &Expression,
     literal: &dyn Fn(&Expression) -> Option<f64>,
 ) -> Option<Expression> {
-    let (op, [one, other]) = e.operation()? else {
-        return None;
+    let (op, args) = e.operation()?;
+    let [one, other] = args else {
+        return args.first().filter(|_| op.info().rounds).cloned();
     };
     let neutral = |e: &Expression| literal(e).is_some_and(|value| op.info().neutral == Some(value));
     match () {
@@ -298,9 +300,12 @@ fn other_operand(
     }
 }
 
-/// Whether `value` computes at the type `e` does, where both are known.
+/// Whether `value`, an operand `e` is, computes at the type `e` does, where both are known, and holds whole numbers
+/// where `e` rounds it.
 fn one_type(value: &Expression, e: &Expression, types: &HashMap<Name, DType>) -> bool {
-    type_under(value, types).is_some_and(|dtype| type_under(e, types) == Some(dtype))
+    let rounds = e.operation().is_some_and(|(op, _)| op.info().rounds);
+    type_under(value, types)
+        .is_some_and(|dtype| type_under(e, types) == Some(dtype) && (dtype.is_whole() || !rounds))
 }
 
 /// `e`, an operation on literals and names, as the literal or the name it is whatever the names hold.

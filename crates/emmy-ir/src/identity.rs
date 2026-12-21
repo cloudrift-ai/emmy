@@ -1411,6 +1411,7 @@ mod tests {
             "floor_divide",
             "trunc_divide",
             "remainder",
+            "fmod",
             "mod",
         ]
         .iter()

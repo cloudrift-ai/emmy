@@ -11,7 +11,7 @@ from emmy.compiler.dtype import F8E4M3, F32, U32
 from emmy.compiler.graph import Node, Tensor
 from emmy.compiler.ir.kernel import KernelOp
 from emmy.compiler.ir.loop.render import RenderCtx
-from emmy.compiler.ir.stmt import Statement, parse_body
+from emmy.compiler.ir.stmt import Statement, normalize_body, parse_body
 from emmy.compiler.ir.types import explicit_conversions
 from tests.compiler.helpers import render_typed
 
@@ -99,8 +99,6 @@ def test_a_whole_number_float_literal_keeps_its_float_spelling_in_the_normal_for
     is an integer only when every literal behind it was one, so ``code - eight`` with ``f32 eight = 8.0`` stays
     ``in0 - 8.0`` — a float operation over the u8 — and never ``in0 - 8``, which the stamp would type at the code's
     width and compute as 251 where torch computes -5.0."""
-    from emmy.compiler.ir.stmt import normalize_body
-
     shifted = normalize_body(parse_body("u8 code = load C[0]\nf32 eight = 8.0\nv = subtract(code, eight)\nO[0] = v"))
     assert "v0 = in0 - 8.0" in str(shifted)
     scaled = normalize_body(parse_body("u8 code = load C[0]\nv = multiply(2.0, code)\nO[0] = v"))
@@ -329,11 +327,16 @@ _WIDE_Y = [2, 2, -2, -2, -3, 3, 7, -5]
         pytest.param(lambda x, y, f: torch_div(x, y, "trunc"), id="trunc of x / y"),
         pytest.param(lambda x, y, f: torch_div(x, 2, "trunc"), id="trunc of x / 2"),
         pytest.param(lambda x, y, f: torch_div(x.abs(), 3, "trunc"), id="trunc of abs(x) / 3"),
+        pytest.param(lambda x, y, f: x % y, id="x % y"),
+        pytest.param(lambda x, y, f: x.fmod(y), id="fmod of x and y"),
+        pytest.param(lambda x, y, f: x.fmod(3), id="fmod of x and 3"),
+        pytest.param(lambda x, y, f: x.abs().fmod(4), id="fmod of abs(x) and 4"),
+        pytest.param(lambda x, y, f: x.relu() + y, id="relu"),
     ],
 )
-def test_a_quotient_of_integers_rounds_as_torch_rounds_it(fn):
-    """A quotient of integers rounds down or toward zero as it was traced: at operands of either sign, at zero, and at
-    values past 2**31 and past what an f32 holds."""
+def test_an_operation_that_reads_the_sign_of_an_integer_gives_what_torch_gives(fn):
+    """A quotient of integers rounds down or toward zero as it was traced, and its remainder takes the divisor's sign or
+    the dividend's: at operands of either sign, at zero, and at values past 2**31 and past what an f32 holds."""
     import torch
 
     x, y = torch.tensor(_WIDE_X), torch.tensor(_WIDE_Y)
@@ -347,3 +350,18 @@ def torch_div(x, y, mode):
     import torch
 
     return torch.div(x, y, rounding_mode=mode)
+
+
+@pytest.mark.parametrize("op", ["floor", "ceil", "trunc"])
+def test_a_whole_number_rounded_is_itself(op):
+    """The floor of an integer is the integer, exactly and with no operation left to compute, as torch has it; the floor
+    of a float stays one."""
+    import torch
+
+    x, y, f = torch.tensor(_X), torch.tensor(_Y), torch.tensor([0.5, 1.5, -2.5, 3.0])
+    got, dtype = _traced_run(lambda x, y, f: getattr(torch, op)(x) + y, x, y, f)
+    assert dtype == "i64" and [int(g) for g in got] == (x + y).tolist()
+    got, dtype = _traced_run(lambda x, y, f: getattr(torch, op)(f), x, y, f)
+    assert dtype == "f32" and got == getattr(torch, op)(f).tolist()
+    whole = normalize_body(parse_body(f"i64 x = load X[0]\nv = {op}(x)\nO[0] = v"))
+    assert op not in str(whole), whole
