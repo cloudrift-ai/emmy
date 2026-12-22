@@ -203,10 +203,11 @@ kernel's own in global memory that an earlier one wrote reads cells other thread
 buffer in one sweep and loads it in the next. Which buffers those are is one count over the Kernel IR
 (`_siblings.own_buffers`), which the Sync cleanup, the shared-memory storage and the launch's live ranges read too.
 The rule fences the statements at the top of the tile, and inside a loop whose rounds run in order (`in_order`). Every
-thread runs every round of such a loop, the loops inside it are shared out, and a barrier ends each round. Two loops are
-such: the steps of a state, and a loop around those steps where a round loads the state at a position another round
-stored (each column's steps read column 0). A store and a load of one buffer inside any other statement are the tier's
-own to order, and so are the barriers of a shared-memory slab.
+thread runs every round of such a loop, the loops inside it are shared out, and a barrier ends each round. Two loops
+are such: the steps of a state, and a loop around those steps where a round loads the state at a position another
+round stored and the lift could not move the loop inside the steps (a value the loop defines beside the steps and
+reads after them, or a step that reads its state two steps back). A store and a load of one buffer inside any other
+statement are the tier's own to order, and so are the barriers of a shared-memory slab.
 That third path is what a placement cut needs — it leaves the reduction in one piece and a bare elementwise map in
 the other, and without it that map runs one thread per row with the sweep serial inside (an RTX 5090 measured 885.9
 us against 4.2 us for the same kernel once the sweep is distributed). There is **no** separate "scalar tier"
