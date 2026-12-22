@@ -317,12 +317,13 @@ Measured on #1625 by its session, 2026-12-21. Open until the numbers with #1645 
 The sessions' own numbers. This section replaces the weight figures above it where they differ.
 
 - **Weight is no longer what holds either stack.** The new subroutine rule forms no kernel per candidate site. On main
-  25c01c2f0, summed over programs with the trees lowered at once on one box: the cut half of the coordinate rule
-  (#1640) takes 3,082 s against main's 2,545 s, 21% more, and the join half (#1636) 3,540 s, 39% more (load 26 to 54).
-  A second run at load 50 to 80 gives the cut 9% more than main, and 11% more than the cut without its last commit
-  (the fold over several loops taken apart), which is the price of that commit. The one path (#1625) on top of the
-  cut half takes 1.18 times main's processor time without its cut of a loop to meet a sibling's loops by extent, and
-  1.44 times with it.
+  25c01c2f0, three runs of main, the cut half without the fold fix and with it, lowered at once on one box (summed over
+  programs; load 26 to 50 in the first two, 47 to 70 in the third): the cut half takes 1.3%, 5.3% and 5.9% more than
+  main, a median of 5%, and the fold fix itself costs nothing measurable (-4.3%, +1.0%, -4.1% against the cut without
+  it). Its first version cost 11 to 18%: it took apart every inner loop that folds, at every call, and renamed the
+  body after it, though most such loops fold one sum. The join half (#1636) took 39% more than main in one run. The
+  one path (#1625) on top of the cut half takes 1.18 times main's processor time without its cut of a loop to meet a
+  sibling's loops by extent, and 1.44 times with it.
 - **Every form of the cut half is final.** The 13 that were not final on #1665 (`add_89` in three programs, a row norm
   over two digit loops in ten) were the cut half's own, not the subroutine rule's: the stack counts the outer loop of a
   fold over several loops as a reduce loop, so the merge of sibling reduce loops joined two such folds into one nest,
