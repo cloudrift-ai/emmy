@@ -502,10 +502,14 @@ is two subroutines of two names, each called once. Forms `fold_over_two_states` 
 **Checked on the host** (`subroutines-cpu-1222`, own checkout, 16 workers).
 
 - `make test-corpus-regen`: one case restamped, the Sinkhorn case.
-- The pass tests, the realization corpus, the IR tests, the forms set and the comparison set, then the full suite,
-  then the form gates off the default lane: running on `4d6d9803f` when this was written; the PR body has the
-  results. On the full form's last head the full suite passed but for the two nodes of forms
-  `flat_index_of_no_whole_rows`, which are red on PR 1685 (open point 15).
+- At `4d6d9803f`, the pass tests, the realization corpus, the IR tests, the forms set and the comparison set: 4,815
+  passed and 2 failed, the two nodes of forms `flat_index_of_no_whole_rows`, which are red on PR 1685 (open point
+  15).
+- The full suite at `4d6d9803f`, alone in the checkout: 8,238 passed and the same 2 failed.
+- The form gates off the default lane, at `4d6d9803f`: 1,013 passed.
+- A first run of the full suite failed `test_a_worker_takes_the_longest_tests_first` too. Another pytest run in the
+  same checkout ended meanwhile and wrote its test times into the checkout's pytest cache, and that test reads the
+  cache again after the order was taken. Nothing of the change: run the full suite alone in its checkout.
 - The Tile lift and the host runner: pass test `test_two_recurrences_of_one_step_share_it` traces two walks from
   PyTorch, finds them calling one value of a step, and holds the numpy reference, the host runner and the lifted
   kernel to PyTorch.
