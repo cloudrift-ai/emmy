@@ -1,0 +1,30 @@
+# Two recurrences as the rule reads the kernel, each the nest that stores its state, and the kernel's fold of the last
+# state of each against one weight. The state of a recurrence is a buffer like one the kernel is given: where the rule
+# pairs the buffers the two folds are one value, from the forms case `fold_over_two_states`.
+# body
+for p0__0 in 0..3:
+  for p1__0 in 0..4:
+    v0__0 = load _held0[p0__0 - 1, p1__0]
+    v1__0 = v0__0 * v0__0
+    _held0[p0__0, p1__0] = v1__0
+for p0__1 in 0..3:
+  for p1__1 in 0..4:
+    v0__1 = load _held1[p0__1 - 1, p1__1]
+    v1__1 = v0__1 * v0__1
+    _held1[p0__1, p1__1] = v1__1
+for a0 in 0..4:
+  for a1 in 0..4:
+    v0 = load _held0[2, a1]
+    v1 = load _held1[2, a1]
+    in0 = load W[a0, a1]
+    v2 = in0 * v0
+    v3 = in0 * v1
+    acc0 <- add(acc0, v2) over a1
+    acc1 <- add(acc1, v3) over a1
+  v4 = acc0 * acc1
+  out[a0] = v4
+# apart
+acc0 acc1
+# same over other buffers
+acc0(a0)
+acc1(a0)

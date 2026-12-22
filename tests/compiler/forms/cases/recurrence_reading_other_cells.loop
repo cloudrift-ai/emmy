@@ -37,14 +37,14 @@ for r in 0..8:
 # form
 sub s_5a910c167691(p0 in 0..8, p1 in 0..8) -> in0:
   f32 in0 = load a[p0, p1]
-sub s_3149e37d7d93(p0 in 0..7, p1 in 0..8) -> acc0:
+sub s_8586503b11db(p0 in 0..7, p1 in 0..8) -> acc0:
   for a0 in 0..p0 + 1 of 7:
     f32 in0 = load a[p0 + 1, a0]
-    v0 = recur(p0 - 1, a0, p1)
-    v1 = in0 * v0
-    acc0 <- add(acc0, v1) over a0
+    in1 = recur(p0 - 1, a0, p1)
+    v0 = in0 * in1
+    acc0 <- add(acc0, v0) over a0
 sub s_7f63f7f1a74e(p0 in 0..7, p1 in 0..8, p2 in 0..8) -> v2 seed s_5a910c167691[a]:
-  v0 = call s_3149e37d7d93[a](p0, p2)
+  v0 = call s_8586503b11db[a, recur](p0, p2)
   v1 = recur(p0 - 1, p1, p2)
   v2 = select:
     v0 when p0 + 1 == p1

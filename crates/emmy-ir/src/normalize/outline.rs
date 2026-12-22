@@ -129,9 +129,9 @@ impl Site {
         other: &Site,
         stands: &HashMap<Name, Expression>,
         ctx: &SimplifyCtx,
-        renames: &dyn Fn(Name) -> bool,
+        rebinds: bool,
     ) -> Option<HashMap<Name, Expression>> {
-        let bound = bound(&self.cone.buffers().0, &other.cone.buffers().0, renames)?;
+        let bound = bound(&self.cone.buffers().0, &other.cone.buffers().0, rebinds)?;
         let content = match bound.iter().all(|(mine, theirs)| mine == theirs) {
             true => self.content.clone(),
             false => self.computed(&|name| Key::Str(*bound.get(name).unwrap_or(name))),
@@ -236,12 +236,8 @@ impl Site {
     /// accesses of the two say it is where they are one, each buffer with the one of the other it goes with
     /// ([`mappings`]), and that the two compute one thing there is proved: the kernels that store the two over the
     /// other's parameters, the buffers of this one renamed to the other's, have one normal form, exactly. A buffer goes
-    /// with another only where `renames` takes both. `None` where `other` is no such call.
-    pub(super) fn call(
-        &self,
-        other: &Site,
-        renames: &dyn Fn(Name) -> bool,
-    ) -> Result<Option<Site>> {
+    /// with another only with `rebinds`. `None` where `other` is no such call.
+    pub(super) fn call(&self, other: &Site, rebinds: bool) -> Result<Option<Site>> {
         let given = self.given();
         let mut unknowns: Vec<(Name, Interval)> = Vec::new();
         let mut values: HashMap<Name, Expression> = HashMap::new();
@@ -264,7 +260,7 @@ impl Site {
             Ok(MemoKey(operations(&nest(&target, RETURN))?))
         };
         let ctx = over(&extents);
-        let mut proved = self.numbered(&values, &unknowns, other, &stands, &ctx, renames);
+        let mut proved = self.numbered(&values, &unknowns, other, &stands, &ctx, rebinds);
         if proved.is_none() {
             let theirs = other.at(&stands);
             let mut wanted = None;
@@ -273,7 +269,7 @@ impl Site {
                 &unknowns,
                 &theirs,
                 &ctx,
-                renames,
+                rebinds,
                 &mut |at, bound| {
                     let at: HashMap<Name, Expression> = (values.iter())
                         .map(|(name, value)| (*name, value.substitute(at)))
@@ -369,24 +365,24 @@ fn asked<'a>(
     calls: &'a mut Calls,
     general: &Site,
     other: &Site,
-    renames: &dyn Fn(Name) -> bool,
+    rebinds: bool,
 ) -> Result<Option<&'a Site>> {
     Ok(match calls.entry((general.name, other.name)) {
         Entry::Occupied(held) => held.into_mut().as_ref(),
-        Entry::Vacant(open) => open.insert(general.call(other, renames)?).as_ref(),
+        Entry::Vacant(open) => open.insert(general.call(other, rebinds)?).as_ref(),
     })
 }
 
-/// `sites` by the value each is a call of ([`Site::call`]); a buffer goes with another where `renames` takes both, and
+/// `sites` by the value each is a call of ([`Site::call`]); a buffer goes with another with `rebinds`, and
 /// values over other buffers are one subroutine, bound to each, only where the two stand over one box. Values of one
 /// number that are calls of one another are one value at their places: they are one subroutine over the box of them
 /// all, and what one of them is no call of, none is. A value at a place of a more general one is a call of it where
 /// the subroutine reads no further than its calls between them ([`within`]). The value the others are calls of is
 /// the one that takes the most of them, and of two that take as many the one of more parameters.
-pub(super) fn by_value(sites: Vec<Site>, renames: &dyn Fn(Name) -> bool) -> Result<Vec<Vec<Site>>> {
+pub(super) fn by_value(sites: Vec<Site>, rebinds: bool) -> Result<Vec<Vec<Site>>> {
     // No order of the statements decides which value the others are calls of: of as many parameters, the one of the
-    // greatest number, a buffer `renames` takes left unnamed.
-    let unnamed = |name: &Name| match renames(*name) {
+    // greatest number, the buffers left unnamed where one goes with another.
+    let unnamed = |name: &Name| match rebinds {
         true => Key::None,
         false => Key::Str(*name),
     };
@@ -405,8 +401,8 @@ pub(super) fn by_value(sites: Vec<Site>, renames: &dyn Fn(Name) -> bool) -> Resu
         let mut alike = site.name;
         for first in firsts.iter() {
             let calls = &mut calls;
-            if asked(calls, first, site, renames)?.is_some()
-                && asked(calls, site, first, renames)?.is_some()
+            if asked(calls, first, site, rebinds)?.is_some()
+                && asked(calls, site, first, rebinds)?.is_some()
             {
                 alike = first.name;
                 break;
@@ -445,7 +441,7 @@ pub(super) fn by_value(sites: Vec<Site>, renames: &dyn Fn(Name) -> bool) -> Resu
                 if refused.contains(&ways) || !one_box(first, site) {
                     continue;
                 }
-                let Some(moved) = asked(&mut calls, first, site, renames)? else {
+                let Some(moved) = asked(&mut calls, first, site, rebinds)? else {
                     refused.extend((ways.0 != ways.1).then_some(ways));
                     continue;
                 };
@@ -948,7 +944,7 @@ pub(super) fn outline_values(
             None => {}
         }
     }
-    let groups = by_value(sites, &|_| false)?;
+    let groups = by_value(sites, false)?;
     let mut rewritten = body.clone();
     let mut made = Vec::with_capacity(groups.len());
     for sites in &groups {

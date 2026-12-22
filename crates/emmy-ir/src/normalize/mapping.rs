@@ -44,14 +44,13 @@ type Access = (Name, Vec<Vec<Affine>>);
 /// Calls `found` with each value of the parameters `unknowns` of `mine` at which every access of `mine` is one of
 /// `theirs`, and the buffers they go with, until it says to stop. `mine` reads its parameters by name, each between
 /// the ends given with it, and `theirs` the coordinates `ctx` holds the ranges of, which a value is over. The loops of
-/// the two go with one another in order, of one extent each. A buffer goes with another only where `renames` takes
-/// both.
+/// the two go with one another in order, of one extent each. A buffer goes with another only with `rebinds`.
 pub(super) fn mappings(
     mine: &Body,
     unknowns: &[(Name, Interval)],
     theirs: &Body,
     ctx: &SimplifyCtx,
-    renames: &dyn Fn(Name) -> bool,
+    rebinds: bool,
     found: &mut Found<'_>,
 ) -> Result<bool> {
     let (own, other) = (loops(mine), loops(theirs));
@@ -63,7 +62,7 @@ pub(super) fn mappings(
     let empty = SimplifyCtx::empty();
     let (mine, theirs) = (touches(mine, &empty), touches(&theirs, &empty));
     let read = |touches: &[Touch]| -> Vec<Name> { touches.iter().map(|touch| touch.of).collect() };
-    let Some(bound) = bound(&read(&mine), &read(&theirs), renames) else {
+    let Some(bound) = bound(&read(&mine), &read(&theirs), rebinds) else {
         return Ok(false);
     };
     let loops = own.iter().map(|held| held.0).collect();
@@ -82,12 +81,8 @@ pub(super) fn mappings(
 
 /// Which buffer of the other value each buffer of the one goes with, `mine` and `theirs` what the two read, in order:
 /// one both read with itself, and those only one reads with one another in the order the two first read them. `None`
-/// where they are not as many, or `renames` does not take them all.
-pub(super) fn bound(
-    mine: &[Name],
-    theirs: &[Name],
-    renames: &dyn Fn(Name) -> bool,
-) -> Option<Bound> {
+/// where they are not as many, or one would go with another without `rebinds`.
+pub(super) fn bound(mine: &[Name], theirs: &[Name], rebinds: bool) -> Option<Bound> {
     let only = |read: &[Name], others: &[Name]| {
         let mut only: Vec<Name> = Vec::new();
         for name in read.iter().filter(|name| !others.contains(name)) {
@@ -98,7 +93,7 @@ pub(super) fn bound(
         only
     };
     let (own, others) = (only(mine, theirs), only(theirs, mine));
-    let fits = own.len() == others.len() && own.iter().chain(&others).all(|name| renames(*name));
+    let fits = own.len() == others.len() && (rebinds || own.is_empty());
     let own = own.into_iter().zip(others);
     fits.then(|| mine.iter().map(|name| (*name, *name)).chain(own).collect())
 }

@@ -1,0 +1,41 @@
+# Two recurrences, and the kernel folds the last state of each against one weight, outside every step. One subroutine,
+# bound to each state: a call writes the state between its brackets as the recurrence, like a buffer. A step that
+# folds nothing is another operation on another state, so the two steps stay written in their recurrences.
+# body
+sub A(c in 0..3, j in 0..4) -> s seed 1.0:
+  x = recur(c - 1, j)
+  s = x * x
+sub B(c in 0..3, j in 0..4) -> s seed 2.0:
+  x = recur(c - 1, j)
+  s = x * x
+for i in 0..4:
+  for k in 0..4:
+    a = call A[](2, k)
+    w = load W[i, k]
+    p = a * w
+    s <- add(s, p) over k
+  for k in 0..4:
+    b = call B[](2, k)
+    v = load W[i, k]
+    q = b * v
+    t <- add(t, q) over k
+  o = s * t
+  out[i] = o
+# form
+sub s_314902e428e8(p0 in 0..3, p1 in 0..4) -> v1 seed 1.0:
+  v0 = recur(p0 - 1, p1)
+  v1 = v0 * v0
+sub s_ad022fcf12ef(p0 in 0..4) -> acc0:
+  for a0 in 0..4:
+    in0 = call s_314902e428e8[](2, a0)
+    in1 = load W[p0, a0]
+    v0 = in0 * in1
+    acc0 <- add(acc0, v0) over a0
+sub s_935584027e76(p0 in 0..3, p1 in 0..4) -> v1 seed 2.0:
+  v0 = recur(p0 - 1, p1)
+  v1 = v0 * v0
+for a0 in 0..4:
+  v0 = call s_ad022fcf12ef[s_314902e428e8[], W](a0)
+  v1 = call s_ad022fcf12ef[s_935584027e76[], W](a0)
+  v2 = v0 * v1
+  out[a0] = v2

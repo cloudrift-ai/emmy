@@ -6,7 +6,7 @@ use std::sync::Arc;
 use super::INDENT;
 use crate::axis::spell_stmt_name;
 use crate::axis::{Axis, spell_axis, spell_ranged_axis, spell_window};
-use crate::body::{Body, Seed, Subroutine};
+use crate::body::{Body, Seed, Source, Subroutine};
 use crate::dtype::DType;
 use crate::expr::Expression;
 use crate::field::spell_number;
@@ -19,6 +19,22 @@ fn names(items: &[Name]) -> Result<String> {
         .map(|name| spell_stmt_name(name))
         .collect::<Result<Vec<_>>>()?
         .join(", "))
+}
+
+/// What `sub` is bound to, as a call writes it between its brackets: each of its sources in their order, a buffer by
+/// its name, the state of a recurrence by the recurrence with its own brackets, and the state of the step that
+/// holds the call by `recur`.
+fn bound_to(sub: &Subroutine) -> Result<String> {
+    let spelled = sub.sources().iter().map(|source| match source {
+        Source::Buffer(name) => spell_stmt_name(name),
+        Source::State(held) => Ok(format!(
+            "{}[{}]",
+            spell_stmt_name(&held.name)?,
+            bound_to(held)?
+        )),
+        Source::Own => Ok("recur".to_string()),
+    });
+    Ok(spelled.collect::<Result<Vec<_>>>()?.join(", "))
 }
 
 fn typed(dtype: &Option<DType>) -> String {
@@ -188,7 +204,7 @@ pub fn lines(stmt: &Statement, indent: &str, out: &mut Vec<String>) -> Result<()
                 Some(held) => format!(
                     " recur {}[{}]",
                     spell_stmt_name(&held.name)?,
-                    names(&held.buffers)?
+                    bound_to(held)?
                 ),
                 None => String::new(),
             };
@@ -196,7 +212,7 @@ pub fn lines(stmt: &Statement, indent: &str, out: &mut Vec<String>) -> Result<()
                 "{} = call {}[{}]({}){recur}",
                 spell_stmt_name(&s.name)?,
                 spell_stmt_name(&s.target.name)?,
-                names(&s.target.buffers)?,
+                bound_to(&s.target)?,
                 args
             )
         }
@@ -287,7 +303,7 @@ fn definition(sub: &Subroutine, out: &mut Vec<String>) -> Result<()> {
         Some(Seed::Value(seed)) => format!(
             " seed {}[{}]",
             spell_stmt_name(&seed.name)?,
-            names(&seed.buffers)?
+            bound_to(seed)?
         ),
         Some(Seed::Number(number)) => format!(
             " seed {}",
@@ -312,24 +328,39 @@ pub(crate) fn definition_text(sub: &Subroutine) -> Result<Vec<String>> {
 }
 
 /// The subroutines `body` reaches, a callee ahead of its caller, each name once; two subroutines of one name are
-/// refused unless they are one definition bound to other buffers.
+/// refused unless they are one definition bound to other sources. The definition is written as a call that binds no
+/// state reads it, where there is one, and else as the first call does: so a call whose brackets hold buffers alone
+/// renames the buffers of the definition it reads, as it did before a call's brackets held a state.
 fn subroutines(body: &Body) -> Result<Vec<Arc<Subroutine>>> {
     let mut found: Vec<Arc<Subroutine>> = Vec::new();
     let mut at: HashMap<Name, usize> = HashMap::new();
+    let reads_state = |sub: &Subroutine| {
+        (sub.sources().iter()).any(|source| !matches!(source, Source::Buffer(_)))
+    };
     body.map_reached(&mut |sub| {
         let Some(first) = at.get(&sub.name) else {
             at.insert(sub.name, found.len());
             found.push(sub.clone());
             return Ok(sub);
         };
-        let first = found[*first].with_buffers(sub.buffers.clone());
-        match definition_text(&first)? == definition_text(&sub)? {
-            true => Ok(sub),
-            false => Err(Error::Value(format!(
+        let first = &mut found[*first];
+        let twice = || {
+            Error::Value(format!(
                 "two subroutines are named {}: a body's text defines a name once",
                 crate::expr::python_repr(&sub.name)
-            ))),
+            ))
+        };
+        let bound = match first.sources().len() == sub.sources().len() {
+            true => first.bound(sub.sources())?,
+            false => return Err(twice()),
+        };
+        if definition_text(&bound)? != definition_text(&sub)? {
+            return Err(twice());
         }
+        if reads_state(first) && !reads_state(&sub) {
+            *first = sub.clone();
+        }
+        Ok(sub)
     })?;
     Ok(found)
 }

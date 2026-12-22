@@ -1,0 +1,35 @@
+# The kernel folds the last state of a recurrence against a weight, and a row of a buffer against the same weight. One
+# subroutine, bound to the state by one call and to the buffer by the other: a state is a buffer a call binds. Its
+# definition is written as the call that binds no state reads it.
+# body
+sub A(c in 0..3, j in 0..4) -> s seed 1.0:
+  x = recur(c - 1, j)
+  s = x * x
+for i in 0..4:
+  for k in 0..4:
+    a = call A[](2, k)
+    w = load W[i, k]
+    p = a * w
+    s <- add(s, p) over k
+  for k in 0..4:
+    b = load X[2, k]
+    v = load W[i, k]
+    q = b * v
+    t <- add(t, q) over k
+  o = s * t
+  out[i] = o
+# form
+sub s_314902e428e8(p0 in 0..3, p1 in 0..4) -> v1 seed 1.0:
+  v0 = recur(p0 - 1, p1)
+  v1 = v0 * v0
+sub s_ad022fcf12ef(p0 in 0..4) -> acc0:
+  for a0 in 0..4:
+    in0 = load X[2, a0]
+    in1 = load W[p0, a0]
+    v0 = in0 * in1
+    acc0 <- add(acc0, v0) over a0
+for a0 in 0..4:
+  v0 = call s_ad022fcf12ef[s_314902e428e8[], W](a0)
+  v1 = call s_ad022fcf12ef[X, W](a0)
+  v2 = v0 * v1
+  out[a0] = v2

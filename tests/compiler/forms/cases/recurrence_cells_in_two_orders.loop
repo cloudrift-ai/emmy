@@ -36,13 +36,13 @@ sub s_6145aa57ad8e(p0 in 0..8, p1 in 0..2, p2 in 0..4) -> v1 seed 0.0:
   in0 = load g[p0 + 4 * p2, p1]
   v0 = recur(p0 - 1, p1, p2)
   v1 = in0 + v0
-sub s_7fbd05e6f0e8(p0 in 0..2, p1 in 0..4) -> v0:
-  v0 = call s_6145aa57ad8e[g](7, p0, 0)
-sub s_30e9aff1408d(p0 in 0..3, p1 in 0..2, p2 in 0..4) -> v2 seed s_7fbd05e6f0e8[g]:
-  v0 = call s_6145aa57ad8e[g](p0, p1, p2)
-  v1 = recur(p0 - 1, p1, p2)
-  v2 = v0 * v1
+sub s_34881001fbbd(p0 in 0..2, p1 in 0..4) -> in0:
+  in0 = call s_6145aa57ad8e[g](7, p0, 0)
+sub s_2ab2d1958ed5(p0 in 0..3, p1 in 0..2, p2 in 0..4) -> v1 seed s_34881001fbbd[s_6145aa57ad8e[g]]:
+  in0 = call s_6145aa57ad8e[g](p0, p1, p2)
+  v0 = recur(p0 - 1, p1, p2)
+  v1 = in0 * v0
 for a0 in 0..2:
   for a1 in 0..4:
-    v0 = call s_30e9aff1408d[g](2, a0, a1)
+    v0 = call s_2ab2d1958ed5[s_6145aa57ad8e[g]](2, a0, a1)
     out[a0, a1] = v0

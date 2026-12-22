@@ -1,0 +1,37 @@
+# Two recurrences over four cells, seeded with two numbers, whose steps are one step: the state before divided by its
+# sum. The step is one subroutine, bound by each recurrence to its own state, `recur`: a state is a buffer a call
+# binds, and a reduction over other buffers is repeated work of them together.
+# body
+sub A(c in 0..3, j in 0..4) -> s seed 1.0:
+  for k in 0..4:
+    b = recur(c - 1, k)
+    acc <- add(acc, b) over k
+  x = recur(c - 1, j)
+  s = x / acc
+sub B(c in 0..3, j in 0..4) -> s seed 2.0:
+  for k in 0..4:
+    b = recur(c - 1, k)
+    acc <- add(acc, b) over k
+  x = recur(c - 1, j)
+  s = x / acc
+for j in 0..4:
+  a = call A[](2, j)
+  b = call B[](2, j)
+  o = a + b
+  out[j] = o
+# form
+sub s_0038dc682ae8(p0 in 0..3, p1 in 0..4) -> v0:
+  for a0 in 0..4:
+    in0 = recur(p0 - 1, a0)
+    acc0 <- add(acc0, in0) over a0
+  in1 = recur(p0 - 1, p1)
+  v0 = in1 / acc0
+sub s_ad63772e21de(p0 in 0..3, p1 in 0..4) -> v0 seed 1.0:
+  v0 = call s_0038dc682ae8[recur](p0, p1)
+sub s_40c4ac67c174(p0 in 0..3, p1 in 0..4) -> v0 seed 2.0:
+  v0 = call s_0038dc682ae8[recur](p0, p1)
+for a0 in 0..4:
+  v0 = call s_ad63772e21de[](2, a0)
+  v1 = call s_40c4ac67c174[](2, a0)
+  v2 = v0 + v1
+  out[a0] = v2
