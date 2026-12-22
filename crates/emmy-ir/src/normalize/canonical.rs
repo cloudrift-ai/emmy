@@ -7,12 +7,13 @@ use std::sync::Arc;
 use super::definitions::fresh;
 use super::simplify::sides_turned;
 use super::ties;
-use super::{refilled, with_bodies};
+use super::{inner_ctx, refilled, with_bodies};
 use crate::body::{Body, free_names, unique};
 use crate::dtype::DType;
 use crate::elementwise::{AffineRole, Operation};
 use crate::expr::{
-    Constraint, Expr, ExprClass, Expression, IntegerPolyhedron, LitType, true_quotient,
+    Affine, Constraint, Expr, ExprClass, Expression, IntegerPolyhedron, LitType, SimplifyCtx,
+    true_quotient,
 };
 use crate::field::Rewriter;
 use crate::numbering::{Chains, Key, Numbering, role_key, roles, spelled_key, value_numbers};
@@ -330,24 +331,27 @@ fn canonical_fields(
     rank: &dyn Fn(&Name) -> Key,
     coordinate: Option<Coordinate>,
     types: &HashMap<Name, DType>,
+    ranges: &SimplifyCtx,
 ) -> Arc<Statement> {
     struct Canonical<'a> {
         rank: &'a dyn Fn(&Name) -> Key,
         coordinate: Option<Coordinate<'a>>,
         types: &'a HashMap<Name, DType>,
         said: Option<DType>,
+        ranges: &'a SimplifyCtx,
     }
     impl Rewriter for Canonical<'_> {
         fn expression(&mut self, roles: Roles, expression: &Expression) -> Expression {
             let class = class_of(roles).unwrap_or(ExprClass::Value);
             let said = self.said.filter(|_| class == ExprClass::Value);
-            value_canonical(
+            canonical_value(
                 expression,
                 self.rank,
                 class,
                 self.coordinate,
                 Some(self.types),
                 said,
+                self.ranges,
             )
         }
     }
@@ -361,12 +365,22 @@ fn canonical_fields(
         coordinate,
         types,
         said,
+        ranges,
     });
     if let Statement::Select(select) = &new
         && let [one, other] = &select.branches[..]
         && other.select.is_truthy()
         && let Some(end) = turned(&one.select, ExprClass::Value, coordinate)
     {
+        let end = canonical_value(
+            &end,
+            rank,
+            ExprClass::Value,
+            coordinate,
+            Some(types),
+            None,
+            ranges,
+        );
         new = Statement::Select(sides_turned(select.name, [one, other], end));
     }
     if new.same(stmt) {
@@ -380,23 +394,32 @@ fn canonical_fields(
 /// is read over.
 type Coordinate<'a> = &'a dyn Fn(Name) -> Option<usize>;
 
-/// The test that holds where `test` fails, where `test` is the start of a range of an integer: a choice of two reads
-/// the end of a range, never the start of the rest, so `3 <= i ? b : a` is `i < 3 ? a : b`. A test of two floats has no
-/// such complement.
+/// The test that holds where `test` fails, where `test` holds an integer from below: a choice of two reads where a
+/// range ends, never where the rest starts, so `i - 2 > 0 ? b : a` is `i - 3 < 0 ? a : b`, and `3 <= i ? b : a` is
+/// `i < 3 ? a : b` where a condition keeps the spelling its pass wrote. The caller spells the test it is given. A test
+/// of two floats has no such complement.
 fn turned(
     test: &Expression,
     class: ExprClass,
     coordinate: Option<Coordinate>,
 ) -> Option<Expression> {
-    let (Operation::LessEqual, [start, i]) = test.operation()? else {
+    let (op, [left, right]) = test.operation()? else {
         return None;
     };
     let integer = |side: &Expression| match coordinate {
         Some(coordinate) => integer_depth(side, coordinate).is_some(),
         None => class == ExprClass::Index,
     };
-    (integer(start) && integer(i))
-        .then(|| Expression::apply(Operation::Less, vec![i.clone(), start.clone()]))
+    if !(integer(left) && integer(right)) {
+        return None;
+    }
+    let (left, right) = (left.clone(), right.clone());
+    Some(match op {
+        Operation::LessEqual => Expression::apply(Operation::Less, vec![right, left]),
+        Operation::Greater => Expression::apply(Operation::LessEqual, vec![left, right]),
+        Operation::GreaterEqual => Expression::apply(Operation::Less, vec![left, right]),
+        _ => return None,
+    })
 }
 
 /// Whether `e` compares two integers of coordinates, or is a quotient of two that reads one: it is an index's wherever
@@ -424,16 +447,40 @@ pub(crate) fn value_canonical(
     types: Option<&HashMap<Name, DType>>,
     said: Option<DType>,
 ) -> Expression {
+    canonical_value(
+        e,
+        rank,
+        class,
+        coordinate,
+        types,
+        said,
+        &SimplifyCtx::empty(),
+    )
+}
+
+/// [`value_canonical`] under the `ranges` of the coordinates around the value, which say where a test of two integers
+/// holds at an end of the range of their difference.
+fn canonical_value(
+    e: &Expression,
+    rank: &dyn Fn(&Name) -> Key,
+    class: ExprClass,
+    coordinate: Option<Coordinate>,
+    types: Option<&HashMap<Name, DType>>,
+    said: Option<DType>,
+    ranges: &SimplifyCtx,
+) -> Expression {
     let class = if integers(e, coordinate) {
         ExprClass::Index
     } else {
         class
     };
-    let e =
-        e.map_children(&mut |child| value_canonical(child, rank, class, coordinate, types, None));
+    let e = e.map_children(&mut |child| {
+        canonical_value(child, rank, class, coordinate, types, None, ranges)
+    });
     if let Expr::Ternary(test, if_true, if_false) = &*e
         && let Some(end) = turned(test, class, coordinate)
     {
+        let end = canonical_value(&end, rank, class, coordinate, types, None, ranges);
         return Expression::new(Expr::Ternary(end, if_false.clone(), if_true.clone()));
     }
     let Some((op, args)) = e.operation() else {
@@ -441,7 +488,7 @@ pub(crate) fn value_canonical(
     };
     if let Some(coordinate) = coordinate
         && (op == Operation::LogicalAnd || op.is_comparison())
-        && let Some(condition) = condition_canonical(&e, rank, coordinate)
+        && let Some(condition) = condition_canonical(&e, rank, coordinate, ranges)
     {
         return condition;
     }
@@ -511,12 +558,14 @@ pub(crate) fn value_canonical(
 /// bounds on one sum are the tighter, two that meet are the equality they are, and two that leave no point are
 /// `0`. It is spelled back with each constraint once, in one spelling ([`constraint_spelled`]): the equalities
 /// ahead of the bounds, each group by the coordinates it names from the outermost, a start ahead of an end. The
-/// tests that are no constraint on coordinates follow, each once, by rank. `None` for one test alone that is no
-/// constraint.
+/// tests that are no constraint on coordinates follow, each once, by rank, a test that two integers of coordinates
+/// are apart spelled as their difference against zero too. `None` for one test alone that is no constraint and has
+/// no other spelling.
 fn condition_canonical(
     e: &Expression,
     rank: &dyn Fn(&Name) -> Key,
     coordinate: Coordinate,
+    ranges: &SimplifyCtx,
 ) -> Option<Expression> {
     // An integer a test compares that is no sum of coordinates (a clamp, a quotient of a coordinate) stands in its
     // constraint as a coordinate does, so a test has one spelling whether it compares a coordinate or what a
@@ -533,22 +582,69 @@ fn condition_canonical(
         })
     };
     let named = with_stand_ins(e, &stands);
-    let (held, mut rest) = IntegerPolyhedron::of(&named, &|name| bound(name).is_some());
+    let (held, rest) = IntegerPolyhedron::of(&named, &|name| bound(name).is_some());
     if held.is_empty() {
         return Some(Expression::int(0));
     }
+    let back = stood_for(&stands);
+    // An equality whose sum the ranges keep on one side of zero is the bound it stands for, and a test that the sum
+    // is not zero is the bound past it: `r == 0` for `r` in `0..8` is `r - 1 < 0`, and `r != 0` is `r > 0`.
+    let at_an_end = |one: &Constraint, apart: bool| {
+        let range = one.sum.expression().substitute(&back).range(ranges)?;
+        // The sum, or the sum negated: the one that is never above zero.
+        let toward = match (range.lo == 0, range.hi == 0) {
+            (true, false) => one.sum.scaled(-1),
+            (false, true) => one.sum.clone(),
+            _ => return None,
+        };
+        Some(Constraint::at_least_zero(match apart {
+            true => toward.scaled(-1).plus(&Affine::constant(-1)),
+            false => toward,
+        }))
+    };
+    let spelled = |constraint: &Constraint| {
+        let at_an_end = constraint.equality.then(|| at_an_end(constraint, false));
+        match at_an_end.flatten() {
+            Some(bound_by) => constraint_spelled(&bound_by, rank, &bound),
+            None => constraint_spelled(constraint, rank, &bound),
+        }
+    };
+    // A test that two integers of coordinates are apart is no constraint, and is their difference against zero as
+    // the test that they are one is: `i != k` is `i - k != 0`.
+    let apart = |test: &Expression| {
+        let (Operation::NotEqual, left, right) = test.as_binary()? else {
+            return None;
+        };
+        let one = Expression::binary(Operation::Equal, left.clone(), right.clone());
+        let constraint = Constraint::of(&one, &|name| bound(name).is_some())?;
+        if let Some(past) = at_an_end(&constraint, true) {
+            return Some(constraint_spelled(&past, rank, &bound).1);
+        }
+        let (_, spelled) = constraint_spelled(&constraint, rank, &bound);
+        let (_, sides) = spelled.operation().expect("a comparison");
+        Some(Expression::apply(Operation::NotEqual, sides.to_vec()))
+    };
+    let (mut spelled_rest, mut differences): (Vec<Expression>, usize) = (Vec::new(), 0);
+    for test in rest {
+        let test = match apart(&test) {
+            Some(difference) => {
+                differences += 1;
+                difference
+            }
+            None => test,
+        };
+        if !spelled_rest.contains(&test) {
+            spelled_rest.push(test);
+        }
+    }
+    let mut rest = spelled_rest;
     let joined = matches!(e.operation(), Some((Operation::LogicalAnd, _)));
     if held.constraints().is_empty() && !joined {
-        return None;
+        return (differences > 0).then(|| rest[0].substitute(&back));
     }
-    let mut constraints: Vec<_> = held
-        .constraints()
-        .iter()
-        .map(|constraint| constraint_spelled(constraint, rank, &bound))
-        .collect();
+    let mut constraints: Vec<_> = held.constraints().iter().map(spelled).collect();
     constraints.sort_by(|(a, _), (b, _)| a.cmp(b));
     rest.sort_by_cached_key(|test| ranked(test, rank));
-    let back = stood_for(&stands);
     constraints
         .into_iter()
         .map(|(_, spelled)| spelled)
@@ -667,12 +763,12 @@ pub(crate) fn with_stand_ins(e: &Expression, stands: &[StandIn]) -> Expression {
 /// the outermost, a start ahead of an end, then by its coefficients. It reads no name, no spelling and no constant.
 type ConstraintPlace = (bool, Vec<usize>, std::cmp::Reverse<i64>, Vec<i64>);
 
-/// The one spelling of a constraint, and where it stands. A constraint is read as one on its innermost coordinate,
-/// with each side holding the coordinates that are positive there. A bound that holds it from below is an inclusive
-/// start (`s + 2 <= i`, `0 <= i`) and one that holds it from above an exclusive end (`i < s + 3`, `i < 4`), so a
-/// range reads `start <= i && i < end`, as a loop's does. An equality has it on the right (`s + 2 == i`, `3 == i`).
-/// The constant stands on the other side, whatever its sign. Nothing of the shape reads the constant, so one test at
-/// another offset is the same test with another integer.
+/// The one spelling of a constraint, and where it stands: its sum against zero, with the sum's leading term
+/// positive. The leading term is the one bound outermost, which the sum spells first. A bound is strict, since its
+/// sum is an integer: one that holds the leading term from below is `sum > 0` (`i - s - 1 > 0` for `s + 2 <= i`), one
+/// that holds it from above `sum < 0` (`i - s - 3 < 0` for `i < s + 3`), and an equality `sum == 0`. So `k < i` and
+/// `i > k` are the one test `i - k > 0`, and `k <= i` is `i - k + 1 > 0`. The constant stands in the sum, whatever its
+/// sign. Nothing of the shape reads the constant, so one test at another offset is the same test with another integer.
 fn constraint_spelled(
     constraint: &Constraint,
     rank: &dyn Fn(&Name) -> Key,
@@ -688,50 +784,41 @@ fn constraint_spelled(
         })
         .collect();
     terms.sort_by_key(|(bound, _, _)| *bound);
-    let mut constant = constraint.sum.constant;
-    let innermost = |terms: &[(usize, Name, i64)]| terms.last().map_or(0, |term| term.2);
-    // An equality is its sum or the sum negated: the one that holds the innermost coordinate positive.
-    if constraint.equality && innermost(&terms) < 0 {
+    let leading = terms.first().map_or(0, |term| term.2);
+    // The sum is `Σ terms + constant`, at least zero or zero: with its leading term negative it is spelled negated,
+    // which is at most zero, or below one.
+    let (sign, op, offset) = match (constraint.equality, leading > 0) {
+        (true, true) => (1, Operation::Equal, 0),
+        (true, false) => (-1, Operation::Equal, 0),
+        (false, true) => (1, Operation::Greater, 1),
+        (false, false) => (-1, Operation::Less, -1),
+    };
+    if sign < 0 {
         terms
             .iter_mut()
             .for_each(|(_, _, coefficient)| *coefficient = -*coefficient);
-        constant = -constant;
     }
-    let start = innermost(&terms) > 0;
-    let side = |sign: i64, offset: i64| {
-        let terms = terms
-            .iter()
-            .filter(|(_, _, coefficient)| coefficient.signum() == sign)
-            .map(|(_, name, coefficient)| (coefficient.abs() as f64, Expression::var(name)))
-            .collect();
-        affine_sum(
-            AffineTerms {
-                terms,
-                offset: offset as f64,
-                float: false,
-            },
-            rank,
-        )
-    };
-    // `upper - lower + constant` is zero, or at least zero.
-    let (op, lower, upper) = match (constraint.equality, start) {
-        (true, _) => (Operation::Equal, -constant, 0),
-        (false, true) => (Operation::LessEqual, -constant, 0),
-        (false, false) => (Operation::Less, 0, constant + 1),
-    };
+    let sum = affine_sum(
+        AffineTerms {
+            terms: terms
+                .iter()
+                .map(|(_, name, coefficient)| (*coefficient as f64, Expression::var(name)))
+                .collect(),
+            offset: (sign * constraint.sum.constant + offset) as f64,
+            float: false,
+        },
+        rank,
+    );
     let place = (
         !constraint.equality,
         terms.iter().map(|(bound, _, _)| *bound).collect(),
-        std::cmp::Reverse(innermost(&terms)),
+        std::cmp::Reverse(if constraint.equality { 1 } else { sign }),
         terms
             .iter()
             .map(|(_, _, coefficient)| *coefficient)
             .collect(),
     );
-    (
-        place,
-        Expression::apply(op, vec![side(-1, lower), side(1, upper)]),
-    )
+    (place, Expression::apply(op, vec![sum, Expression::int(0)]))
 }
 
 /// The rank a value sub-expression sorts by: a name's operand rank, then literals, built-ins and nodes by their text.
@@ -1043,7 +1130,10 @@ pub fn canonical_values(body: &Body) -> Body {
         body.stmts()
             .iter()
             // A fragment binds no axis: its names are values, and it holds no condition over coordinates.
-            .map(|stmt| canonical_fields(stmt, &|name: &Name| Key::Str(*name), None, &types))
+            .map(|stmt| {
+                let rank = |name: &Name| Key::Str(*name);
+                canonical_fields(stmt, &rank, None, &types, &SimplifyCtx::empty())
+            })
             .collect(),
     )
 }
@@ -1098,7 +1188,7 @@ fn canonical_under(
     };
     let axes = [axes, &parameters].concat();
     let types = known_types(body, &axes);
-    typed_under(body, &axes, rank, conditions, &types)
+    typed_under(body, &axes, rank, conditions, &types, &SimplifyCtx::empty())
 }
 
 /// The types of `body`'s values as far as the body says them: a coordinate of `axes` or of a loop is an integer, and
@@ -1120,6 +1210,7 @@ fn typed_under(
     rank: &dyn Fn(&Name, Option<usize>) -> Key,
     conditions: bool,
     types: &HashMap<Name, DType>,
+    ranges: &SimplifyCtx,
 ) -> Body {
     let coordinate = |name: Name| axes.iter().rposition(|axis| *axis == name);
     let out: Vec<Arc<Statement>> = body
@@ -1131,6 +1222,7 @@ fn typed_under(
                 &|name: &Name| rank(name, coordinate(*name)),
                 conditions.then_some(&coordinate),
                 types,
+                ranges,
             );
             let nested = rewritten.nested();
             if nested.is_empty() {
@@ -1138,9 +1230,10 @@ fn typed_under(
             }
             let mut bound: Vec<Name> = axes.to_vec();
             bound.extend(stmt.bound_axes().iter().map(|axis| axis.name));
+            let inner = inner_ctx(ranges, stmt);
             let bodies = nested
                 .iter()
-                .map(|child| typed_under(child, &bound, rank, conditions, types))
+                .map(|child| typed_under(child, &bound, rank, conditions, types, &inner))
                 .collect();
             with_bodies(&rewritten, bodies)
         })
@@ -2029,35 +2122,61 @@ for r in 0..4:
             "i == s + 2",
             "2 * i == 2 * s + 4",
         ] {
-            assert_eq!(condition(row), "s + 2 == i", "{row}");
+            assert_eq!(condition(row), "s - i + 2 == 0", "{row}");
         }
-        // A range reads as a loop's does: an inclusive start, then an exclusive end.
+        // A range is a start and an end on its leading term.
         for range in ["i < s + 4 && s + 2 <= i", "i <= s + 3 && i > s + 1"] {
-            assert_eq!(condition(range), "s + 2 <= i && i < s + 4", "{range}");
+            assert_eq!(
+                condition(range),
+                "s - i + 4 > 0 && s - i + 1 < 0",
+                "{range}"
+            );
         }
         // Two bounds on one sum are the tighter, and two that leave no point are false.
-        assert_eq!(condition("i < s + 9 && i < s + 4"), "i < s + 4");
+        assert_eq!(condition("i < s + 9 && i < s + 4"), "s - i + 4 > 0");
         assert_eq!(condition("i < s && s < i"), "0");
         // The equalities, then the bounds, by the coordinates they name from the outermost.
         assert_eq!(
             condition("j < 4 && j < s + 2 && 1 <= i && s + 2 == i"),
-            "s + 2 == i && j < s + 2 && 1 <= i && j < 4"
+            "s - i + 2 == 0 && s - j + 2 > 0 && i > 0 && j - 4 < 0"
         );
     }
 
     #[test]
     fn a_constraint_keeps_its_shape_at_every_constant() {
         // One test at another offset is the same test with another integer: nothing of its shape reads the constant.
-        assert_eq!(condition("i <= 0"), "i < 1");
-        assert_eq!(condition("i <= 2"), "i < 3");
-        assert_eq!(condition("i > 1"), "2 <= i");
-        assert_eq!(condition("i >= 0"), "0 <= i");
-        assert_eq!(condition("j <= i"), "j < i + 1");
-        assert_eq!(condition("j < i - 2"), "j < i - 2");
-        assert_eq!(condition("i <= j"), "i <= j");
-        assert_eq!(condition("i + 3 < j"), "i + 4 <= j");
-        assert_eq!(condition("i == 3"), "3 == i");
-        assert_eq!(condition("j + 1 == i"), "i - 1 == j");
+        // A test is its difference against zero, the leading term positive, a bound strict.
+        assert_eq!(condition("i <= 2"), "i - 3 < 0");
+        assert_eq!(condition("i < 5"), "i - 5 < 0");
+        assert_eq!(condition("i > 1"), "i - 1 > 0");
+        assert_eq!(condition("2 < i"), "i - 2 > 0");
+        assert_eq!(condition("j <= i"), "i - j + 1 > 0");
+        assert_eq!(condition("j < i"), "i - j > 0");
+        assert_eq!(condition("i > j"), "i - j > 0");
+        assert_eq!(condition("j < i - 2"), "i - j - 2 > 0");
+        assert_eq!(condition("i <= j"), "i - j - 1 < 0");
+        assert_eq!(condition("i + 3 < j"), "i - j + 3 < 0");
+        assert_eq!(condition("i == 3"), "i - 3 == 0");
+        assert_eq!(condition("j + 1 == i"), "i - j - 1 == 0");
+        assert_eq!(condition("i != j"), "i - j != 0");
+    }
+
+    #[test]
+    fn an_equality_at_an_end_of_its_range_is_its_bound() {
+        // `i` takes 0..8 and `j` 0..8: the first and the last of a range are a bound, the others an equality.
+        for first in ["i == 0", "0 == i", "i < 1", "i <= 0", "1 > i"] {
+            assert_eq!(condition(first), "i - 1 < 0", "{first}");
+        }
+        for last in ["i == 7", "7 <= i", "i > 6"] {
+            assert_eq!(condition(last), "i - 6 > 0", "{last}");
+        }
+        assert_eq!(condition("i == 3"), "i - 3 == 0");
+        // Apart from an end is past it.
+        assert_eq!(condition("i != 0"), "i > 0");
+        assert_eq!(condition("i != 7"), "i - 7 < 0");
+        // The last row and the first column are the one place two coordinates are seven apart.
+        assert_eq!(condition("i == j + 7"), "i - j - 6 > 0");
+        assert_eq!(condition("i - j == 3"), "i - j - 3 == 0");
     }
 
     #[test]
@@ -2072,7 +2191,7 @@ for r in 0..4:
             ))
         };
         assert_eq!(guarded("3 <= i ? i - 3 : 0"), guarded("i < 3 ? 0 : i - 3"));
-        assert!(guarded("3 <= i ? i - 3 : 0").contains("i < 3 ? 0 : i - 3"));
+        assert!(guarded("3 <= i ? i - 3 : 0").contains("i - 3 < 0 ? 0 : i - 3"));
         let chosen = |test: &str, one: &str, other: &str| {
             seen(&format!(
                 "for i in 0..8:\n  x = load X[i]\n  y = load Y[i]\n  v = select:\n    {one} when {test}\n    {other} when true\n  o[i] = v"
@@ -2096,7 +2215,7 @@ for r in 0..4:
         );
         let spelled = canonicalize_expressions(&given, &[], true).unwrap();
         assert!(
-            text(&spelled).contains("if lane < 2 && x:"),
+            text(&spelled).contains("if lane - 2 < 0 && x:"),
             "{}",
             text(&spelled)
         );
@@ -2113,16 +2232,16 @@ for r in 0..4:
             "2 > (i < 4 ? i : 0)",
             "(i < 4 ? i : 0) < 2",
         ] {
-            assert_eq!(condition(row), "(i < 4 ? i : 0) < 2", "{row}");
+            assert_eq!(condition(row), "(i - 4 < 0 ? i : 0) - 2 < 0", "{row}");
         }
         // Two bounds on one clamp meet as two bounds on a coordinate do, and a clamp beside a coordinate is bound
         // inside it.
         assert_eq!(
             condition("(i < 4 ? i : 0) + 4 < 7 && 6 <= (i < 4 ? i : 0) + 4"),
-            "2 == (i < 4 ? i : 0)"
+            "(i - 4 < 0 ? i : 0) - 2 == 0"
         );
         for row in ["(i < 4 ? i : 0) < j", "j >= (i < 4 ? i : 0) + 1"] {
-            assert_eq!(condition(row), "(i < 4 ? i : 0) + 1 <= j", "{row}");
+            assert_eq!(condition(row), "(i - 4 < 0 ? i : 0) - j < 0", "{row}");
         }
         // A quotient of loaded values is no integer.
         assert_eq!(condition("k / 2 + 1 < 4"), "k / 2 + 1 < 4");
@@ -2136,7 +2255,7 @@ for r in 0..4:
         // The constraints stand first, and a test stands once.
         assert_eq!(
             condition("y <= k && m && j < 4 && m"),
-            "j < 4 && y <= k && m"
+            "j - 4 < 0 && y <= k && m"
         );
     }
 
@@ -2165,8 +2284,8 @@ for r in 0..4:
             };
             cond.cond.text()
         };
-        assert_eq!(condition("a10", "a5"), "a10 == a5");
-        assert_eq!(condition("a5", "a10"), "a5 == a10");
+        assert_eq!(condition("a10", "a5"), "a10 - a5 == 0");
+        assert_eq!(condition("a5", "a10"), "a5 - a10 == 0");
     }
 
     #[test]

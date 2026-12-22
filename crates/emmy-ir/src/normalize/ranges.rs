@@ -920,7 +920,7 @@ mod tests {
             let guarded = of(
                 "    v = load X[i, k]\n    let zero = 0.0\n    x = select:\n      v when k < 3\n      zero when true",
             );
-            assert!(guarded.contains("when a1 < 3"), "{guarded}");
+            assert!(guarded.contains("when a1 - 3 < 0"), "{guarded}");
         }
     }
 
@@ -1015,7 +1015,7 @@ mod tests {
             );
             let other = guarded(op, nothing, "k <= i && 2 <= i", false);
             assert!(other.contains("a1 in 0..a0 + 1 of 8:"), "{other}");
-            assert!(other.contains("when a0 < 2"), "{other}");
+            assert!(other.contains("when a0 - 2 < 0"), "{other}");
             assert_eq!(
                 guarded(op, nothing, "k < 2 || i < k", true),
                 ranged(op, "2..i + 1")
@@ -1073,7 +1073,7 @@ mod tests {
         assert_eq!(walked("0..i + 1 of 8", "k", "i - k"), both);
         // A test says nothing of the way.
         let tested = walked("0..4", "k < 3 ? k : 0", "k");
-        assert!(tested.contains("[a0 < 3 ? a0 : 0]"), "{tested}");
+        assert!(tested.contains("[a0 - 3 < 0 ? a0 : 0]"), "{tested}");
     }
 
     /// A convolution over the taps a row has, from the newest tap or from the oldest: the range turns over the axis.

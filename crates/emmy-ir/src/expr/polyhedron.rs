@@ -54,6 +54,14 @@ impl Affine {
         )
     }
 
+    /// The sum that is the integer `value` alone.
+    pub fn constant(value: i64) -> Affine {
+        Affine {
+            terms: BTreeMap::new(),
+            constant: value,
+        }
+    }
+
     pub fn scaled(&self, factor: i64) -> Affine {
         Affine {
             terms: self
@@ -185,7 +193,7 @@ impl Constraint {
     }
 
     /// The bound `sum >= 0`.
-    fn at_least_zero(sum: Affine) -> Constraint {
+    pub fn at_least_zero(sum: Affine) -> Constraint {
         Constraint {
             sum,
             equality: false,

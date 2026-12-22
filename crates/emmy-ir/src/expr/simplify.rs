@@ -347,9 +347,6 @@ pub(super) fn simplify_binary(
                 if let Some(decided) = static_cmp(op, la, lb).or_else(apart) {
                     return Ok(Expression::int(decided as i64));
                 }
-                if let Some((low, high)) = met(op, la, lb) {
-                    return Ok(pinned_sides(left, right, la, lb, low, high));
-                }
                 // A test reads how far its sides are apart: a value on one and its quotient on the other are its digits.
                 let apart = Expression::binary(Operation::Subtract, left.clone(), right.clone());
                 if integer && let Some(digits) = fold_digits(&apart, ctx)? {
@@ -555,6 +552,67 @@ fn difference(left: &Expression, right: &Expression, ctx: &SimplifyCtx) -> Optio
     signed_terms(left, 1, &mut terms);
     signed_terms(right, -1, &mut terms);
     sum_range(&collected(terms)?, ctx)
+}
+
+/// The one value a test leaves the difference of its sides, where its ranges leave it one: the difference's terms
+/// and that value. `i - 3 == 0` leaves `i - 3` at 0, and `s + k - 1 < 0` with `s` and `k` never below zero leaves
+/// `s + k - 1` at -1. A bound that holds at one point pins as the equality it is.
+pub(crate) struct Pinned {
+    terms: Vec<(i64, Expression)>,
+    value: i128,
+}
+
+impl Pinned {
+    pub(crate) fn by(test: &Expression, ctx: &SimplifyCtx) -> Option<Pinned> {
+        let (op, [left, right]) = test.operation()? else {
+            return None;
+        };
+        let mut terms = Vec::new();
+        signed_terms(left, 1, &mut terms);
+        signed_terms(right, -1, &mut terms);
+        let terms = collected(terms)?;
+        let range = sum_range(&terms, ctx)?;
+        let value = match op {
+            Operation::Equal => 0,
+            Operation::Less if range.lo == -1 => -1,
+            Operation::LessEqual if range.lo == 0 => 0,
+            Operation::Greater if range.hi == 1 => 1,
+            Operation::GreaterEqual if range.hi == 0 => 0,
+            _ => return None,
+        };
+        let named = terms.iter().any(|(_, term)| term.int_literal().is_none());
+        named.then_some(Pinned { terms, value })
+    }
+
+    /// `side` with each integer it holds that is the pinned difference and an integer that number: `s + k` is 0 where
+    /// `s + k - 1` is -1, and `i` is 3 where `i - 3` is 0.
+    pub(crate) fn in_side(&self, side: &Expression, ctx: &SimplifyCtx) -> Expression {
+        if let Some(value) = self.value_of(side, ctx) {
+            return value;
+        }
+        match &**side {
+            Expr::Var(_) | Expr::Literal(_) | Expr::Builtin(_) => side.clone(),
+            _ => side.map_children(&mut |child| self.in_side(child, ctx)),
+        }
+    }
+
+    /// The number `e` is, where it is an integer that the pinned difference is apart from by an integer.
+    fn value_of(&self, e: &Expression, ctx: &SimplifyCtx) -> Option<Expression> {
+        if e.int_literal().is_some() || !e.has_range(ctx) {
+            return None;
+        }
+        let mut terms = Vec::new();
+        signed_terms(e, 1, &mut terms);
+        terms.extend(self.terms.iter().map(|(by, term)| (-by, term.clone())));
+        let mut apart: i128 = 0;
+        for (by, term) in collected(terms)? {
+            apart =
+                apart.checked_add(i128::from(by).checked_mul(i128::from(term.int_literal()?))?)?;
+        }
+        Some(Expression::int(
+            i64::try_from(self.value.checked_add(apart)?).ok()?,
+        ))
+    }
 }
 
 /// The terms of a sum with the equal ones one, and none that is taken no times.
@@ -869,41 +927,6 @@ pub(super) fn mod_below_divisor(
         .map(|_| left.clone()))
 }
 
-/// The one value each side of a bound takes where the bound holds, where their ranges leave it one point: `7 <= i`
-/// under a loop of eight holds at `i == 7` alone.
-fn met(op: Operation, la: Interval, lb: Interval) -> Option<(i128, i128)> {
-    match op {
-        Operation::LessEqual => (la.lo == lb.hi).then_some((la.lo, lb.hi)),
-        Operation::Less => (la.lo + 1 == lb.hi).then_some((la.lo, lb.hi)),
-        Operation::GreaterEqual => (la.hi == lb.lo).then_some((la.hi, lb.lo)),
-        Operation::Greater => (la.hi == lb.lo + 1).then_some((la.hi, lb.lo)),
-        _ => None,
-    }
-}
-
-/// A bound that holds at one point, `left` at `low` and `right` at `high`, as the equality it is: a test says what
-/// it pins however it was written. A side that is one value already leaves the other pinned to its own.
-fn pinned_sides(
-    left: Expression,
-    right: Expression,
-    la: Interval,
-    lb: Interval,
-    low: i128,
-    high: i128,
-) -> Expression {
-    let (low, high) = (low as i64, high as i64);
-    let (left, right) = match (la.lo == la.hi, lb.lo == lb.hi) {
-        (_, true) => (left, Expression::int(low)),
-        (true, false) => (Expression::int(high), right),
-        (false, false) if low == high => (left, right),
-        (false, false) => (
-            Expression::binary(Operation::Add, left, Expression::int(high - low)),
-            right,
-        ),
-    };
-    Expression::binary(Operation::Equal, left, right)
-}
-
 pub(super) fn static_cmp(op: Operation, la: Interval, lb: Interval) -> Option<bool> {
     match op {
         Operation::Less => (la.hi < lb.lo)
@@ -1023,26 +1046,27 @@ impl SimplifyCtx {
             (Operation::LogicalAnd, false) | (Operation::LogicalOr, true) => Some(self.clone()),
             _ => {
                 let mut out = self.clone();
-                // The test as `name op value`, read from either side.
-                for (side, value, mirrored) in [(left, right, false), (right, left, true)] {
-                    let Some(name) = side.as_var() else {
+                // The test as `name op value` for each name it reads once and with a coefficient of one, however it
+                // is spelled: `i - j + 1 < 0` holds `i` below `j - 1` and `j` past `i + 1`.
+                let apart = Expression::binary(Operation::Subtract, left.clone(), right.clone());
+                for name in cond.free_vars() {
+                    let Some(held) = out.ranges.get(&name).copied() else {
                         continue;
+                    };
+                    let Some((rest, terms)) = affine_form(&apart, &|read| read == name) else {
+                        continue;
+                    };
+                    // What the name is to the rest of the test: `name + rest < 0` is `name < -rest`, and
+                    // `rest - name < 0` is `name > rest`.
+                    let (value, relation) = match terms.get(&name) {
+                        Some(1) => (Expression::apply(Operation::Negative, vec![rest]), op),
+                        Some(-1) => (rest, op.mirror().unwrap_or(op)),
+                        _ => continue,
                     };
                     let Some(bound) = value.range(self) else {
                         continue;
                     };
-                    let Some(held) = out.ranges.get(name).copied() else {
-                        continue;
-                    };
-                    // What the name is to the value on this side of the test: `value < name` is `name > value`,
-                    // and where `name < value` fails `name >= value`.
-                    let relation = match (op, mirrored) {
-                        (Operation::Less, true) => Operation::Greater,
-                        (Operation::LessEqual, true) => Operation::GreaterEqual,
-                        (Operation::Greater, true) => Operation::Less,
-                        (Operation::GreaterEqual, true) => Operation::LessEqual,
-                        _ => op,
-                    };
+                    // Where `name < value` fails `name >= value`.
                     let relation = match (relation, holds) {
                         (Operation::Less, false) => Operation::GreaterEqual,
                         (Operation::LessEqual, false) => Operation::Greater,
@@ -1071,7 +1095,7 @@ impl SimplifyCtx {
                     if narrowed.lo > narrowed.hi {
                         return None;
                     }
-                    out.ranges.insert(*name, narrowed);
+                    out.ranges.insert(name, narrowed);
                 }
                 Some(out)
             }
@@ -1096,6 +1120,12 @@ impl Expression {
                 left.clone(),
             )),
             Operation::LessEqual => less(right, left),
+            Operation::Greater => Some(Expression::binary(
+                Operation::LessEqual,
+                left.clone(),
+                right.clone(),
+            )),
+            Operation::GreaterEqual => less(left, right),
             Operation::Equal => {
                 let (la, lb) = (left.range(ctx)?, right.range(ctx)?);
                 match (la.lo >= lb.hi, lb.lo >= la.hi) {
@@ -1108,58 +1138,18 @@ impl Expression {
         }
     }
 
-    /// The test that holds where this one fails, where a choice of two is read by it and not by this one: the one value
-    /// of a range ahead of all the others (`7 == i` for `i < 7`, where `7` is the last value `i` takes, and `j + 7 == i`
-    /// for `i < j + 7`, where the two go no further apart), and of two values the first (`0 == i` for `1 == i`). Two
-    /// values that are one is the test of two that are not.
-    pub(crate) fn opposite(&self, ctx: &SimplifyCtx) -> Option<Expression> {
-        let (op, [left, right]) = self.operation()? else {
+    /// The test that holds where this one fails, where a choice of two is read by it and not by this one: two values
+    /// that are one is the test of two that are not. Of two bounds a choice reads where a range ends, which the
+    /// canonical form turns it to, and an equality at an end of a range is the bound it stands for.
+    pub(crate) fn opposite(&self) -> Option<Expression> {
+        let (Operation::NotEqual, [left, right]) = self.operation()? else {
             return None;
         };
-        if op == Operation::NotEqual {
-            return Some(Expression::binary(
-                Operation::Equal,
-                left.clone(),
-                right.clone(),
-            ));
-        }
-        let (la, lb) = (left.range(ctx)?, right.range(ctx)?);
-        let one =
-            |low: i128, high: i128| pinned_sides(right.clone(), left.clone(), lb, la, low, high);
-        match op {
-            Operation::Less => met(Operation::LessEqual, lb, la).map(|(low, high)| one(low, high)),
-            Operation::LessEqual => met(Operation::Less, lb, la).map(|(low, high)| one(low, high)),
-            Operation::Equal if la.lo == la.hi && lb.lo + 1 == lb.hi && lb.hi == la.lo => {
-                let first = Expression::int(lb.lo as i64);
-                Some(Expression::binary(op, first, right.clone()))
-            }
-            Operation::Equal if lb.lo == lb.hi && la.lo + 1 == la.hi && la.hi == lb.lo => {
-                let first = Expression::int(la.lo as i64);
-                Some(Expression::binary(op, left.clone(), first))
-            }
-            _ => None,
-        }
-    }
-
-    /// [`Expression::opposite`] of a test that guards an index. What an index is read as under its guard is a range, so
-    /// of one coordinate the end of a range is read ahead of the one value past it: `i < 7` for `7 == i`.
-    pub(super) fn opposite_of_a_guard(&self, ctx: &SimplifyCtx) -> Option<Expression> {
-        let (op, [left, right]) = self.operation()? else {
-            return None;
-        };
-        let (last, value) = match (left.int_literal(), right.int_literal()) {
-            (Some(last), None) => (last, right),
-            (None, Some(last)) => (last, left),
-            _ => return self.opposite(ctx),
-        };
-        match op {
-            Operation::NotEqual => return self.opposite(ctx),
-            Operation::Equal => {}
-            _ => return None,
-        }
-        let range = value.range(ctx)?;
-        (range.hi == i128::from(last) && range.lo < range.hi)
-            .then(|| Expression::binary(Operation::Less, value.clone(), Expression::int(last)))
+        Some(Expression::binary(
+            Operation::Equal,
+            left.clone(),
+            right.clone(),
+        ))
     }
 }
 
@@ -1300,14 +1290,13 @@ mod tests {
     }
 
     #[test]
-    fn a_bound_its_sides_ranges_leave_one_point_is_the_equality() {
-        // The last row of eight and the first, each written as a bound and as two.
-        assert_eq!(under_eight("7 <= i"), "7 == i");
-        assert_eq!(under_eight("7 <= i && i < 8"), "7 == i");
-        assert_eq!(under_eight("i < 1"), "i == 0");
-        assert_eq!(under_eight("i > 6"), "i == 7");
-        // A bound that leaves two values stays a bound, and one that leaves none is decided.
-        assert_eq!(under_eight("6 <= i"), "6 <= i");
+    fn a_bound_its_sides_ranges_leave_one_point_stays_the_bound() {
+        // The last row of eight and the first: the normal form spells an equality at an end of a range as its bound,
+        // so the simplifier leaves a bound as it is.
+        assert_eq!(under_eight("7 <= i"), "7 <= i");
+        assert_eq!(under_eight("7 <= i && i < 8"), "7 <= i");
+        assert_eq!(under_eight("i < 1"), "i < 1");
+        // A bound that leaves none is decided.
         assert_eq!(under_eight("8 <= i"), "0");
     }
 
@@ -1358,7 +1347,6 @@ mod tests {
         };
         assert_eq!(seen("i == 2 && (i < 2 ? 0 : j) < 2"), "i == 2 && j < 2");
         assert_eq!(seen("(i == 2 ? j : 0) < 2 && i == 2"), "j < 2 && i == 2");
-        assert_eq!(seen("1 <= i && i < 2"), "i == 1");
         assert_eq!(seen("i < 3 && i == 1"), "i == 1");
         // What the test beside it does not settle stays a choice.
         assert!(seen("i < 3 && (i < 2 ? 0 : j) < 2").contains('?'));

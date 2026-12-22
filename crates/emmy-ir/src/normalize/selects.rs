@@ -1759,11 +1759,11 @@ for i in 0..8:
         // Each body is computed at every chunk, and at a chunk its branch does not take it reads where its first
         // copy read: a read no branch takes stays inside its buffer.
         assert!(
-            seen.contains("load q[8 * (a0 < 2 ? a0 : 0) + a1]"),
+            seen.contains("load q[8 * (a0 - 2 < 0 ? a0 : 0) + a1]"),
             "{seen}"
         );
         assert!(
-            seen.contains("load q[8 * (a0 < 2 ? 0 : a0 - 2) + a1 + 16]"),
+            seen.contains("load q[8 * (a0 - 2 < 0 ? 0 : a0 - 2) + a1 + 16]"),
             "{seen}"
         );
     }
@@ -1837,7 +1837,7 @@ for i in 0..8:
     zero when true
   out[t] = v",
         );
-        assert!(seen.contains("when 4 <= a0 && a0 < 8"), "{seen}");
+        assert!(seen.contains("when a0 - 3 > 0 && a0 - 8 < 0"), "{seen}");
         assert_eq!(seen.matches(" when ").count(), 3, "{seen}");
         assert_eq!(seen.matches("log(").count(), 1, "{seen}");
     }
