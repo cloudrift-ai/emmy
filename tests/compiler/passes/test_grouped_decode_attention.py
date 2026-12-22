@@ -88,8 +88,10 @@ def _cache_reads(node):
 def test_the_rows_groups_of_a_key_value_head_are_the_fold_s_rows(rows, cache) -> None:
     """The output's storage order puts every row's group on one axis, second to last, so the tensor-core fold takes it
     as its rows and the head dimension as its columns, and no read of a key or a value depends on that axis: one read
-    serves every row's group, and no axis of the step's rows is left to the grid. The per-head spelling reads the
-    cache through the query head instead, once per head of the group."""
+    serves every row's group, and no axis of the step's rows is left to the grid. With several rows the per-head
+    spelling reads the cache through the query head instead, once per head of the group. With one row its query side
+    owns no free axis but the head, so the head is the grouped spelling's group and row: a tile needs a free axis on
+    each side of the product."""
     root, twist = _lifted(_attention(rows, CACHES[cache])[1])
     *batch, fold_rows, columns = root.place.free
     assert (fold_rows.extent, columns.extent) == (Dim(rows * GROUP), Dim(D))
@@ -100,6 +102,10 @@ def test_the_rows_groups_of_a_key_value_head_are_the_fold_s_rows(rows, cache) ->
     assert twist.chunked() and refusals._chunk_refusal(root, twist) is None
     assert "mma_m16n8k16_bf16_f32" in refusals._warp_atoms(root, CTX, twist)
     per_head, folded = _lifted(_attention(rows, CACHES[cache], grouped=False)[1])
+    if rows == 1:
+        assert [axis.extent for axis in per_head.place.free] == [axis.extent for axis in root.place.free]
+        assert [load.index for load in _cache_reads(folded)] == [load.index for load in reads]
+        return
     (heads,) = [axis for axis in per_head.place.free if axis.extent == Dim(HEADS)]
     assert all(heads.name in load.index[1].free_vars() for load in _cache_reads(folded))
 

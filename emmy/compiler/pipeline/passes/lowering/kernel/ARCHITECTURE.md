@@ -206,8 +206,9 @@ The rule fences the statements at the top of the tile, and inside a loop whose r
 thread runs every round of such a loop, the loops inside it are shared out, and a barrier ends each round. Two loops
 are such: the steps of a state, and a loop around those steps where a round loads the state at a position another
 round stored and the lift could not move the loop inside the steps (a value the loop defines beside the steps and
-reads after them, or a step that reads its state two steps back). A store and a load of one buffer inside any other
-statement are the tier's own to order, and so are the barriers of a shared-memory slab.
+reads after them, or a step that reads its state two steps back). No such loop is an axis of the grid: the lift's peel
+reads the same rule, since the blocks of a grid run at once and nothing orders them. A store and a load of one buffer
+inside any other statement are the tier's own to order, and so are the barriers of a shared-memory slab.
 That third path is what a placement cut needs — it leaves the reduction in one piece and a bare elementwise map in
 the other, and without it that map runs one thread per row with the sweep serial inside (an RTX 5090 measured 885.9
 us against 4.2 us for the same kernel once the sweep is distributed). There is **no** separate "scalar tier"
@@ -529,8 +530,10 @@ tier's gmem reads take theirs the same way — the hoisted query fragments and t
 `[seq, head, dim]` strides its rows by every head's dim, and read at its trailing extent the Qwen3-0.6B layer's flash
 piece disagreed with eager on 487k of 524k outputs. Wherever the dims separate the two coordinates this says exactly
 what the dim positions said. Neither coordinate unit-stride raises rather than emitting an address the loader cannot
-express; a symbolic extent leaves the strides of every earlier dim unknown and keeps the dim-position reading. The
-staged transports have their own contracts: a TMA box is a rectangle in the descriptor's coordinates, so an operand
+express, and so does a leading dimension that walks backwards (`w[n - 1 - j, k]`), since a fragment's rows run
+forward: the register path then packs the operand from its own block; a symbolic extent leaves the strides of every
+earlier dim unknown and keeps the dim-position reading. The staged transports have their own contracts: a TMA box
+is a rectangle in the descriptor's coordinates, so an operand
 whose trailing dims do not each hold one tile coordinate affinely declines it (the packed byte-slab stage asks the same
 of A: a width-1 product reading its activation as a bare vector has no rows a box can address, so it keeps cp.async). A
 box deposits one gmem row per slab row, so an operand that does not read its tile axis declines it too wherever the tile
