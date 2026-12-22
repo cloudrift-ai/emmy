@@ -426,11 +426,12 @@ def _get_dtype(fx_node: Any) -> str:
 
 def _is_element(fx_node: Any, position: int) -> bool:
     """Whether the scalar at ``position`` of ``fx_node``'s arguments is an element of the data, as torch's schema types
-    it (a ``Tensor`` or a number), rather than an argument of the operation: an axis, a bound, a size or a count."""
+    it (a ``Tensor`` or a ``number``), rather than an argument of the operation (an axis, a bound, a size or a count),
+    which has no tensor dtype to wrap to."""
     schema = getattr(fx_node.target, "_schema", None)
     if schema is None or position >= len(schema.arguments):
         return True
-    return str(schema.arguments[position].type).removeprefix("Optional[").startswith(("Tensor", "number", "Scalar"))
+    return str(schema.arguments[position].type).removeprefix("Optional[").startswith(("Tensor", "number"))
 
 
 def _resolve_inputs(fx_node: Any, node_map: dict[str, NodeRef], g: Graph | None = None) -> list[str]:
@@ -464,14 +465,12 @@ def _resolve_inputs(fx_node: Any, node_map: dict[str, NodeRef], g: Graph | None 
             # An open slice end (``sys.maxsize``) rounds past int64 as a float; any end past the dim means the same.
             if isinstance(a, int) and abs(a) > 2**62:
                 a = 2**62 if a > 0 else -(2**62)
-            # An integer that is an argument of the operation (an axis, a bound, a count) is no element of the data and
-            # has no tensor dtype: it is torch's own integer, as written (``cat(..., dim=-1)`` of a bf16 or u8 tensor).
-            # An integer element at an integer dtype stays a whole number (a float rounds it past 2**53), wrapped to the
-            # dtype as torch wraps it: ``u == 300`` of a u8 tensor compares with 44.
-            argument = isinstance(a, int) and not _is_element(fx_node, position)
-            dtype = "int64" if argument else dtype
+            # An integer stays a whole number (a float rounds it past 2**53): an element wraps to an integer dtype as torch
+            # wraps it (``u == 300`` of a u8 tensor compares with 44), and an argument is an i64 (``cat(..., dim=-1)``).
+            if isinstance(a, int) and not _is_element(fx_node, position):
+                dtype = "int64"
             whole = isinstance(a, int) and resolve_dtype(dtype).name in INTEGER_NAMES
-            if whole and not argument:
+            if whole:
                 carrier = np.dtype(resolve_dtype(dtype).np)
                 bits = 8 * carrier.itemsize
                 a &= (1 << bits) - 1
