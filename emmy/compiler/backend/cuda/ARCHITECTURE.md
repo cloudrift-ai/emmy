@@ -241,8 +241,10 @@ therefore captures the calibrated batch of complete forwards into **one** CUDA g
 program order (`CompiledProgram.capture_program_graph`). Each measured window submits that graph once
 (`time_program_window`) and divides elapsed time by its batch size. Capture happens before the start event.
 Torch peers likewise capture a full batch and submit one replay per window; no host replay loop lies between
-either pair of events. Single-launch peers use the same batch size. Multi-launch Torch batches use the largest
-per-launch batch, while Emmy calibrates its whole-program batch from the sum of per-launch times. Reference
+either pair of events. A Torch peer's batch follows Emmy's rule on the peer's own latency, as its last warmup window
+read it, and is never larger than Emmy's largest per-launch batch: that batch is sized by Emmy's fastest kernel, and
+an eager forward of tens of milliseconds repeated that many times queues seconds of GPU work behind every iteration,
+which once ran a bench past its wall budget. Emmy calibrates its whole-program batch from the sum of per-launch times. Reference
 samples use the same measured suffix as Emmy, excluding dynamically extended warmup. Reported as
 `BenchmarkResult.e2e_ms`/`e2e_min_ms`; `run --bench`'s comparison table prefers `e2e_min_ms` for the Emmy row and prints a
 `whole-program (e2e)` footer beside the per-launch `TOTAL`. Automatic — no flag: a single-launch program's
