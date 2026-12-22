@@ -218,6 +218,9 @@ fn nest_of(l: &Loop) -> Vec<&Loop> {
             Statement::Loop(_) | Statement::Call(_) | Statement::Recur(_) => true,
             other => other.is_pure(),
         });
+        if !(whole(outer) && whole(inner) && values && inner.seed != inner.is_reduce()) {
+            break;
+        }
         let mut together = true;
         outer.body.walk(&mut |here| {
             if let Statement::Accum(accum) = &**here.stmt() {
@@ -225,8 +228,7 @@ fn nest_of(l: &Loop) -> Vec<&Loop> {
                     accum.axes.contains(&outer.axis.name) == accum.axes.contains(&inner.axis.name);
             }
         });
-        if !(whole(outer) && whole(inner) && values && together && inner.seed != inner.is_reduce())
-        {
+        if !together {
             break;
         }
         nest.push(inner);
@@ -248,12 +250,13 @@ fn over_digits(l: &Loop) -> Result<Option<Arc<Statement>>> {
     if extents.len() < nest.len() {
         return Ok(None);
     }
-    let mut taken = calls::names(&l.body);
-    taken.insert(l.axis.name);
+    let mut taken = HashSet::new();
     // The nest as one loop over its coordinate, each loop of it the digit of the coordinate its place spells.
     let coordinate = match &nest[..] {
         [] | [_] => l.clone(),
         [.., innermost] => {
+            taken = calls::names(&l.body);
+            taken.insert(l.axis.name);
             let name = fresh(&l.axis.name, &mut taken);
             let at = Expression::var(&name);
             let names: Vec<Name> = nest.iter().map(|held| held.axis.name).collect();
@@ -279,6 +282,10 @@ fn over_digits(l: &Loop) -> Result<Option<Arc<Statement>>> {
         digits(extent, stored.into_iter().chain(read)).unwrap_or_else(|| vec![(1, extent)]);
     if digits.iter().map(|(_, n)| *n).eq(extents.iter().copied()) {
         return Ok(None);
+    }
+    if taken.is_empty() {
+        taken = calls::names(&l.body);
+        taken.insert(l.axis.name);
     }
     let names: Vec<Name> = digits.iter().map(|_| fresh(&axis, &mut taken)).collect();
     let spelling = spelled(&digits, &names);
