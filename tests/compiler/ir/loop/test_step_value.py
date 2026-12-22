@@ -1,6 +1,6 @@
-"""A value of a step: a subroutine that reads a recurrence a step back, called from the recurrence's step and, naming
-the recurrence, from outside it. The chunked gated delta rule written by hand holds one (``vnew``), and runs on the
-host runner as eager PyTorch computes it."""
+"""A value of a step: a subroutine that reads a recurrence a step back, bound by each call to the state of the step
+that holds the call, and called from the recurrence's step and, naming the recurrence, from outside it. The chunked
+gated delta rule written by hand holds one (``vnew``), and runs on the host runner as eager PyTorch computes it."""
 
 from __future__ import annotations
 
@@ -25,13 +25,13 @@ sub gain(t in 0..3, i in 0..4) -> u:
   back = recur(t - 1, i)
   u = x * back
 sub walk(t in 0..3, i in 0..4) -> s seed start[]:
-  u = call gain[a](t, i)
+  u = call gain[a, recur](t, i)
   b = load b[t, i]
   s = u + b
 for t in 0..3:
   for i in 0..4:
     s = call walk[a, b](t, i)
-    u = call gain[a](t, i) recur walk[a, b]
+    u = call gain[a, recur](t, i) recur walk[a, b]
     o = s + u
     out[t, i] = o
 """
@@ -40,6 +40,8 @@ for t in 0..3:
 def test_a_value_of_a_step_is_one_subroutine_its_step_and_its_reader_call() -> None:
     body = parse_body(_WALK)
     assert str(body) == _WALK.rstrip()
+    # A text written before a call's brackets held a state lists the buffers alone, and reads as the same body.
+    assert str(parse_body(_WALK.replace("gain[a, recur]", "gain[a]"))) == _WALK.rstrip()
     by_name = {target.name: target for target in definitions(body)}
     gain, walk = by_name["gain"], by_name["walk"]
     assert gain.open and not walk.open and gain.seed is None
@@ -69,8 +71,8 @@ def test_a_value_of_a_step_is_refused_where_nothing_says_which_recurrence_it_rea
     with pytest.raises(ValueError, match="names the recurrence its target reads"):
         parse_body(_WALK.replace("recur walk[a, b]", "recur start[]"))
     with pytest.raises(ValueError, match="for a target that reads none"):
-        parse_body(_WALK.replace("call gain[a](t, i) recur walk[a, b]", "call start[](i) recur walk[a, b]"))
-    with pytest.raises(ValueError, match=r"reads 2 buffers, \[a, b\]"):
+        parse_body(_WALK.replace("call gain[a, recur](t, i) recur walk[a, b]", "call start[](i) recur walk[a, b]"))
+    with pytest.raises(ValueError, match=r"reads 2 sources, \[a, b\]"):
         parse_body(_WALK.replace("recur walk[a, b]", "recur walk[a]"))
     with pytest.raises(ValueError, match="reads a recurrence and names none"):
         expand_calls(parse_body(_WALK.replace(" recur walk[a, b]", "")))
@@ -79,7 +81,7 @@ def test_a_value_of_a_step_is_refused_where_nothing_says_which_recurrence_it_rea
 def test_a_value_of_a_step_read_in_two_loops_over_the_steps_has_no_one_place_to_be_stored() -> None:
     """Stored, a value of a step is computed once a step at the head of the loop that is the step of its recurrence.
     Read in a second loop over the steps too, its calls name two such loops, and storing it is refused by name."""
-    body = parse_body(_WALK + "for r in 0..3:\n  for i in 0..4:\n    w = call gain[a](r, i) recur walk[a, b]\n    other[r, i] = w\n")
+    body = parse_body(_WALK + "for r in 0..3:\n  for i in 0..4:\n    w = call gain[a, recur](r, i) recur walk[a, b]\n    other[r, i] = w\n")
     (gain,) = [target for target in definitions(body) if target.open]
     with pytest.raises(ValueError, match=f"the value of a step '{gain.name}' is stored where one loop of the kernel is the step"):
         cut_subroutines(body, {gain: "kept"})
