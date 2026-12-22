@@ -530,8 +530,8 @@ tier's gmem reads take theirs the same way — the hoisted query fragments and t
 piece disagreed with eager on 487k of 524k outputs. Wherever the dims separate the two coordinates this says exactly
 what the dim positions said. Neither coordinate unit-stride raises rather than emitting an address the loader cannot
 express, and so does a leading dimension that walks backwards (`w[n - 1 - j, k]`), since a fragment's rows run
-forward: the register path then packs the operand from its own block; a symbolic extent leaves the strides of every earlier dim unknown and keeps the dim-position reading. The
-staged transports have their own contracts: a TMA box is a rectangle in the descriptor's coordinates, so an operand
+forward: the register path then packs the operand from its own block; a symbolic extent leaves the strides of every
+earlier dim unknown and keeps the dim-position reading. The staged transports have their own contracts: a TMA box is a rectangle in the descriptor's coordinates, so an operand
 whose trailing dims do not each hold one tile coordinate affinely declines it (the packed byte-slab stage asks the same
 of A: a width-1 product reading its activation as a bare vector has no rows a box can address, so it keeps cp.async). A
 box deposits one gmem row per slab row, so an operand that does not read its tile axis declines it too wherever the tile
