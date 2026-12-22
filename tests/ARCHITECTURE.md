@@ -75,6 +75,11 @@ compile the same GDN programs, so they take the lane's golden as evidence beside
 These unmeasured scalar schedules are scoped to the live card. Missing or stale schedules still fail strict evidence;
 they must be refreshed when compiler changes alter the traced kernels.
 
+One serving test reads no golden: a small model of each served family, built in code from its config, traces its
+serving twins at f16 and bf16 and lowers them to Loop IR (`serving/test_small_models_lower.py`). The stored programs
+were traced when they were recorded, so a fault in the trace shows only in a fresh trace, and this is the one that
+`make test` takes.
+
 ## Test Layers
 
 The standalone Rust runtime keeps unit tests beside its modules. `make test-native` builds the worker and runs the
