@@ -322,15 +322,23 @@ pub(super) fn every_reduction_apart(body: &Body, of: &dyn Fn(&Loop) -> bool) -> 
 fn reductions(given: &Body) -> Result<Vec<Body>> {
     // A fold over several loops is one fold: a loop inside that folds several states of this body holds each in a loop
     // of its own first.
+    let states = given.escaping_states();
+    let several = |stmt: &Statement| {
+        let deep = ordered_sibling_defs(stmt).into_iter();
+        matches!(stmt, Statement::Loop(_))
+            && deep.filter(|name| states.contains(name)).nth(1).is_some()
+    };
     let mut apart = Vec::with_capacity(given.len());
     for stmt in given.stmts() {
-        apart.extend(reductions_apart(stmt)?);
+        match several(stmt) {
+            true => apart.extend(reductions_apart(stmt)?),
+            false => apart.push(stmt.clone()),
+        }
     }
     let body = &match apart.len() == given.len() {
         true => given.clone(),
         false => distinct_names(&given.rebuilt(apart)),
     };
-    let states = body.escaping_states();
     // What a statement folds counts at any depth: a loop or a test that updates a state inside it folds it too, and
     // the states one statement folds are one reduction.
     let folds = |stmt: &Statement| {
