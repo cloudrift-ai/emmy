@@ -333,7 +333,9 @@ the sweep store follows the term defining its value inside that loop. A non-cont
 projection: its slabs read the sweep axis, so the placement rule puts its loop inside the sweep loop, while a
 sibling evaluated over the grid axes alone stays ahead of it. Sibling loops that store stand in the order of the
 kernel's output specifications, which is the order the lifted kernel stores in: a loop that stores a buffer the
-kernel keeps stays ahead of the loops that load it. Two sibling sweeps are two coordinates: a loop that
+kernel keeps stays ahead of the loops that load it. A read is a read wherever it stands: a statement that reads a
+fold's edge reads what the edge loads, so a value over a state's last step stays behind the state's stores (a
+piece that computes a head's RMS factor from the state it also stores). Two sibling sweeps are two coordinates: a loop that
 reuses an enclosing or sibling sweep's name (the fused quantize kernel's byte sweep and scale sweep, both `a1`) is
 alpha-renamed at the lift, binder and references together, since a term tree names one coordinate per name. The
 kernel binder's serial arm hands the stores to the term the same way, so the emitted kernel places them exactly as
