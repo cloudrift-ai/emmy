@@ -898,6 +898,9 @@ Each goes to the PR of the four rules the user kept (under "Found after PR 9b"),
 - **Found by #1652's sweeps, on main too, fixed in a PR of its own:** `i / 2 < k && k == i` became `i == 1 && 1.5 == k`
   in the kernel body (seed 50017242). A test of two integers now floors the quotient a number leaves in it. No stored
   program, corpus kernel or normal form of a generator kernel changes.
+- **Found by a scan of seeds 46100000..46805999, on main too, fixed in a PR of its own:** where reductions read both
+  ways nest, and the inner range reads the outer axis, the two ways are compared with the inner reduction taken both
+  ways first, over its own range (seed 46247912). Outer first changed the inner range, and the inner two ways never met.
 - **Item 5, no cost of its own (#1645):** the box check is at most 2% of `add_89` in its cut form. What made PR 9b's
   stricter check slow is what it left behind, more groups of values to compare with each other. The stricter check is not on
   main and was not tried again, so a box may still cover cells no call reads.

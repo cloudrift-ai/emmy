@@ -2867,3 +2867,27 @@ fn a_loop_starts_its_sums_or_goes_on_with_them() {
         checked(kernel);
     }
 }
+
+/// Reductions read both ways, one inside another whose range reads the axis of the one around it (generator seed
+/// 46247912). Their two ways were compared with the one around taken both ways first, which changed the inner range,
+/// so the inner reduction's two ways no longer met, and each round took the other way.
+const BOTH_WAYS_INSIDE_BOTH_WAYS: &[&str] = &["for i1 in 0..1:
+  for k2 in 0..2:
+    for k20 in 0..2:
+      for k22 in 0..k20 + 1 of 2:
+        f32 x24 = load X[1 - k22, k22]
+        let f32 z25 = -inf
+        v26 = select:
+          x24 when k22 == k2
+          z25 when true
+        t23 <- maximum(t23, v26) over k22
+      t21 <- minimum(t21, t23) over k20
+    t19 <- add(t19, t21) over k2
+  O36[i1] = t19"];
+
+#[test]
+fn reductions_read_both_ways_are_compared_the_inner_one_first() {
+    for kernel in BOTH_WAYS_INSIDE_BOTH_WAYS {
+        checked(kernel);
+    }
+}
