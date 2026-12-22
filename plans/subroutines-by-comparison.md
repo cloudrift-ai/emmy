@@ -138,12 +138,12 @@ Until the user decides one of these, a session builds what the decided forms say
 12. **Decided: what the choice in an index costs** (row 3). The owner, asked "Accept about 2% slower lowering in PR
     1668 until the cheaper proof lands?": "Yes, accept". The choice rule stays in #1668. See "Measured" for the
     times, and "Row 3b" for what the proof by numbers does and does not give back.
-13. **Decided: a box may hold cells no call is at, and the cut masks them.** The widest gap gives the owner's own
-    example a box of nine blocks and three rows with three such cells, outside the buffer. The owner, asked "May a
-    subroutine's box hold cells that no call reads?": "I think yes, we can do masking", and then "Go straight to the
-    mask". #1676 builds it: a cut stores a subroutine at the cells the kernel's calls read, and takes a read cell
-    again at any other (`read_cells` in `ir/loop/assembly.py`). With it the split of a box needs no bound by what the
-    values read, and the case is unmarked again. See "Row 3" in "The work".
+13. **Decided: a box may hold cells no call is at, and the cut masks them** (row 3). The owner, 2026-12-22, asked in
+    the session `subroutine-other-buffers` "May a subroutine's box hold cells that no call reads?": "I think yes, we
+    can do masking", and, offered a small step first or the mask at once: "Go straight to the mask". PR 1676, stacked
+    on #1668, builds it: the cut stores a subroutine at the cells the kernel's calls read. #1668 has no mask, so it
+    still splits a box only where it reaches no further than the values read, and its case stays marked; PR 1676
+    takes that condition out and unmarks the case. See "Row 3" in "The work".
 14. **What the three conditions on values over other buffers are for** (#1671, on main `9b427921a`, each switched
     off alone; the last rows of "What stayed" say what holds each). The rule groups its values once, asks which groups
     are repeated work, and makes the subroutines last, each buffer going with itself. A group the making refuses
@@ -387,7 +387,8 @@ summed.
   (+17.5%): the three heaviest programs ran about 200 s where main takes 105 s. Asking instead that some value of the
   one be a value of the other lost forms `window_at_one_token`, whose window at token 2 reads its history once, at a
   constant. One pass, value against the same value, is what ships.
-- **Stored kernels:** 8 of the 627 change form against main, none changes identity, none fails. By file: 2 of each of
+- **Stored kernels:** 8 of the 627 change form against main, none changes identity, none fails; the split of a box
+  only where it reaches no further than the values read changes none of them. By file: 2 of each of
   the a100, h100, rtx4090, rtx5090 and rtxpro6000_se hardware goldens, and of the recipes Qwen3.6-35B-A3B-FP8 2,
   Qwen3.8-27B-AWQ-INT4 2 and 2, Qwen3.8-27B-GPTQ-Int4 1, Qwen3.8-27B-NVFP4-NVIDIA 1. The corpus's derived halves
   are not stale.
@@ -402,12 +403,15 @@ summed.
   +27, `outline.rs` -25. Under `emmy/`, documentation only. The pair written once is not shorter than the three writings
   it replaced: `arguments.rs` is as long as before it, and `mapping.rs` holds the pair, the start, the names made for a
   value's arguments and their refusal.
-- **The suite and the gates:** at `f26fd3375` the full suite passes on the host (7,926 passed, 892 expected failures,
-  none failed, 13.4 minutes), and so do the form gates off the default lane (1,013 nodes). The suite's time found one
-  fault on the way: the start of a box's remainders was asked once for every call of a parameter and searched by
-  comparing every run with every other, cubic in the calls of one parameter; the suite passed but took 21.5 minutes, all
-  of it in `test_evidence.py::test_the_rtx_5090_hardware_golden_deploys_from_the_db`, which takes 9.8 minutes alone on
-  main. The lowering of the stored programs did not show it.
+- **The suite and the gates:** on the host, the full suite passes at `f26fd3375` (7,926 passed, 892 expected failures,
+  none failed, 13.4 minutes), at the merge with main `814eca27b` (8,216 passed) and at `0cb9fb915`, with the box split
+  only where it reaches no further than the values read (8,214 passed, 896 expected failures, none failed), and the form
+  gates off the default lane pass at each of the three (1,013 nodes). The suite's time found one fault on the way: the
+  start of a box's remainders was asked once for every call of a parameter and searched by comparing every run with
+  every other, cubic in the calls of one parameter; the suite passed but took 21.5 minutes, all of it in
+  `test_evidence.py::test_the_rtx_5090_hardware_golden_deploys_from_the_db`, which takes 9.8 minutes alone on main. The
+  lowering of the stored programs did not show it. Neither the suite nor the lowering shows a box that reaches outside a
+  buffer: another session's cut of the across-blocks case did (see "Row 3").
 
 Before it settled on the check it ships, iteration 1 replayed the forms set against the crate with five ways to match.
 Each line is a way, and the decided forms besides the seven pairs' that it changed:
@@ -456,7 +460,7 @@ both sets, by the rules of "How an iteration goes".
 | 1 | The numbering with arguments apart and its mapping; the comparison set; the rule's grouping and its match of a value at one place replaced by them, and the old matcher deleted | session `index-arguments`, branch `feature/comparison-constants-as-arguments`, #1654 | done: the old matcher is gone but for what the list under this table keeps; 7 forms cases marked |
 | 2 | The mapping is solved from the accesses (see "Iteration 2"), and the numbering with arguments apart deleted | session `mapping-from-accesses`, branch `feature/subroutine-mapping-from-accesses`, #1659 | done: the reading by place and the mode are gone; the 7 forms marks of iteration 1 removed; the comparison set answered by the solve and the proof; lowering 7.7% slower than main (open point 9) |
 | 2b | An agent audits the rule's code and the solver and cuts further; a cut may turn a decided case red, and each becomes a marked case with a row in "Unsolved" | session `subroutine-rule-cuts`, branch `feature/subroutine-rule-cuts`, #1665 | done: no site per value, the buffers paired by the solver, the shape and its conditions gone, the solver's equalities its own, pieces of the parameters, of the solver and of the rule cut; the conditions the shape held cut and brought back for the pass tests; the corpus's derived halves regenerated; 9 forms cases, 3 comparison verdicts and 2 parameters of a pass test marked; what stayed has its number or its test under "Measured" |
-| 3 | A division by a constant in an index is a quotient and a remainder of its own: one pair, read by the solver on both values and the other way in an equation, by a value's own parameters, and by the box of a parameter, whose remainders start after the widest gap | session `subroutine-divisions-in-solver`, branch `feature/subroutine-divisions-in-solver`, #1668 | done as far as the pair carries: 8 of the 9 forms cases, the 3 comparison verdicts and the 2 parameters of a pass test that #1665 marked pass again, and one forms case is marked again (a box that would hold cells no call is at, open point 13); lowering is up to about 2% slower than main, which the owner accepted until row 3b; the code that keeps two values read one way (`settled`, `levelled`, `runs`, `by_role`, `closed`, `parameters_of`) did not go and is row 3b's, and a coordinate read by divisors that do not nest is row 3c's; see "Row 3" under this table |
+| 3 | A division by a constant in an index is a quotient and a remainder of its own: one pair, read by the solver on both values and the other way in an equation, by a value's own parameters, and by the box of a parameter, whose remainders start after the widest gap | session `subroutine-divisions-in-solver`, branch `feature/subroutine-divisions-in-solver`, #1668 | done as far as the pair carries: 8 of the 9 forms cases, the 3 comparison verdicts and the 2 parameters of a pass test that #1665 marked pass again, and one forms case is marked again until PR 1676 (a box that holds cells no call is at, which the cut is to mask, open point 13); lowering is up to about 2% slower than main, which the owner accepted until row 3b; the code that keeps two values read one way (`settled`, `levelled`, `runs`, `by_role`, `closed`, `parameters_of`) did not go and is row 3b's, and a coordinate read by divisors that do not nest is row 3c's; see "Row 3" under this table |
 | 3b | The proof by value numbers: after the solver's answer the two values are compared by their plain numbers, and the normal form proves only where the numbers differ; then what keeps two values read one way without a proof goes, one piece at a time and each measured | next phase, a new session after #1668 merges | decided by the owner, not built; see "Row 3b" under this table |
 | 3c | A parameter that is a function of the others is eliminated and computed in the body, the functions tried taken from what the calls pass | a later phase, after row 3b | decided by the owner, not built; see "Row 3c" under this table |
 | 4 | One mode for the roll's step proof, the merge of copies and the rule | in part by #1659 | the rule reads no mode; the roll's integers apart and the plain numbering are left (open point 5) |
@@ -499,10 +503,11 @@ p0 + p1 - 1]`. Three cells of that box are no call: the row before the first blo
 and 513. A cut that stores the subroutine over its box loads them, outside a buffer of 512 rows; the session
 `subroutine-other-buffers` found it on the host, on this branch. Values read one way get no box check (`within` is asked
 only of a call), and before the sides a box was one run between the least and the greatest value read, which cannot
-reach past them. #1668 splits a box into sides only where the sides together reach no further than the values read,
-and marks the case. The owner then decided that a box may hold such cells and the cut masks them (open point 13): on
-#1676 the cut stores a subroutine at the cells the kernel's calls read, the split has no such bound, and the example
-is nine blocks of three rows again, unmarked.
+reach past them. So a box is split into sides only where the sides together reach no further than the values read; the
+example is then one run of 512 rows again, as on main, and the case carries its mark. The owner has since decided that a
+box may hold cells no call is at and that the cut masks them (open point 13). The mask is PR 1676's, stacked on this
+one: there the cut stores a subroutine at the cells its calls read, this condition goes and the case is unmarked. In
+#1668, which has no mask, the condition and the mark stay.
 
 Not decided by the owner: two gaps of one width. The start that is the least remainder is taken, 0 where 0 is one,
 which reads the values alone; this is the orchestrator's reading. The smallest kernel with a tie reads rows `8 * b`,
