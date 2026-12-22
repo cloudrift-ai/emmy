@@ -1014,7 +1014,9 @@ def steps_outside(body: Body, states: Collection[str]) -> Body:
     It is legal where every load, inside the loop, of a buffer the loop stores is at the store's position along it
     (``same_position``), or is of a state inside its steps, at the step before the one stored: a step then reads
     nothing the same step stores at another round. The statements beside the steps take a loop of their own each, so
-    the seed is stored at every round before the first step and the last slot read after the last."""
+    the seed is stored at every round before the first step and the last slot read after the last; where a value one
+    of them defines is read in another, the loop stays where it is, and runs its rounds in order (``Loop.reads_back``
+    then says so to the lowering)."""
 
     def steps_loop(stmt: Statement) -> bool:
         return isinstance(stmt, Loop) and any(
@@ -1040,8 +1042,9 @@ def steps_outside(body: Body, states: Collection[str]) -> Body:
                     return False
         return not apart
 
-    def sunk(loop: Loop) -> list[Statement]:
-        """``loop`` moved inside the loops around the steps, and right inside the steps; beside them, a loop each."""
+    def sunk(loop: Loop) -> list[Statement] | None:
+        """``loop`` moved inside the loops around the steps, and right inside the steps; beside them, a loop each.
+        ``None`` where a value one of those loops defines is read in another: the loop stays as it is."""
         out: list[Statement] = []
         beside: list[Statement] = []
         for stmt in loop.body:
@@ -1052,16 +1055,22 @@ def steps_outside(body: Body, states: Collection[str]) -> Body:
                 out.append(loop.replace(body=Body(tuple(beside))))
                 beside = []
             inner = loop.replace(body=stmt.body)
-            out.append(stmt.replace(body=Body((inner,) if steps_loop(stmt) else tuple(sunk(inner)))))
+            within = (inner,) if steps_loop(stmt) else sunk(inner)
+            if within is None:
+                return None
+            out.append(stmt.replace(body=Body(tuple(within))))
         if beside:
             out.append(loop.replace(body=Body(tuple(beside))))
-        return out
+        defined = [{name for each in Body((piece,)).iter() for name in each.defines()} for piece in out]
+        reads = [{name for each in Body((piece,)).iter() for name in _value_reads(each)} for piece in out]
+        read = [names - mine for names, mine in zip(reads, defined, strict=True)]
+        return out if not any(mine & theirs for mine in defined for theirs in read) else None
 
     def over(stmts: Body) -> Body:
         out: list[Statement] = []
         for stmt in stmts:
-            if isinstance(stmt, Loop) and sinks(stmt):
-                out.extend(over(Body(tuple(sunk(stmt)))))
+            if isinstance(stmt, Loop) and sinks(stmt) and (moved := sunk(stmt)) is not None:
+                out.extend(over(Body(tuple(moved))))
             elif nested := stmt.nested():
                 out.append(stmt.with_bodies(tuple(over(child) for child in nested)))
             else:
@@ -1069,6 +1078,11 @@ def steps_outside(body: Body, states: Collection[str]) -> Body:
         return Body(tuple(out))
 
     return over(body)
+
+
+def _value_reads(stmt: Statement) -> tuple[str, ...]:
+    """The values ``stmt`` reads, a store's included."""
+    return (*stmt.deps(), *(stmt.values if isinstance(stmt, Write) else ()))
 
 
 def _lift_loop_op(op: LoopOp, body, launched: bool) -> TileOp | None:

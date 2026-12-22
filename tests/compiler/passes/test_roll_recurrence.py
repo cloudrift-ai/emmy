@@ -984,6 +984,79 @@ def test_a_state_whose_steps_read_another_column_matches_on_the_gpu(work: str, s
     np.testing.assert_allclose(np.asarray(result.outputs["last"]).reshape(state.shape), state, rtol=1e-5)
 
 
+def _read_past_the_steps(n: int = 6) -> tuple[Graph, dict[str, np.ndarray], np.ndarray]:
+    """Two recurrences, the second's steps reading its column 0 and the first at another row, and a value of the first
+    read beside the second's steps and again after them; the Loop IR run on the host is the reference. The loop over
+    the columns stays around the second's steps, since the value would stand in another loop than its reader."""
+    text = f"""\
+sub start(b in 0..2, i in 0..{n}, j in 0..{n}) -> v0:
+  v0 = load x[b, i, j]
+sub start2(b in 0..2, i in 0..{n}, j in 0..{n}) -> v0:
+  v0 = load y[b, i, j]
+sub one(p0 in 0..5, b in 0..2, i in 0..{n}, j in 0..{n}) -> v4 seed start[x]:
+  in0 = load k[p0, b, i, j]
+  for s in 0..p0 + 1 of 5:
+    r0 = recur(p0 - 1, b, j, j)
+    w0 = load w[p0, s]
+    t0 = r0 * w0
+    acc0 <- add(acc0, t0) over s
+  v3 = in0 + acc0
+  old = recur(p0 - 1, b, i, j)
+  v4 = select:
+    v3 when i == p0 + 1 && j <= p0
+    old when true
+sub two(p0 in 0..5, b in 0..2, i in 0..{n}, j in 0..{n}) -> v4 seed start2[y]:
+  in0 = load k[p0, b, j, i]
+  for s in 0..p0 of 4:
+    r0 = recur(p0 - 1, b, i, 0)
+    w0 = call one[k, w, x](p0, b, (i + 1) % {n}, j)
+    t0 = r0 * w0
+    acc0 <- add(acc0, t0) over s
+  v3 = in0 + acc0
+  old = recur(p0 - 1, b, i, j)
+  v4 = select:
+    v3 when i < 3
+    old when true
+for b in 0..2:
+  for i in 0..{n}:
+    for j in 0..{n}:
+      v0 = call two[k, w, x, y](4, b, i, j)
+      v1 = call one[k, w, x](4, b, i, j)
+      v2 = v0 + v1
+      last[b, i, j] = v2
+"""
+    shapes = {"x": (2, n, n), "y": (2, n, n), "k": (5, 2, n, n), "w": (5, 6)}
+    graph = Graph()
+    for name, shape in shapes.items():
+        graph.add_node(InputOp(), [], Tensor(name, shape, "f32"), node_id=name)
+    op = LoopOp(body=parse_body(text))
+    graph.add_node(op, list(shapes), Tensor("last", (2, n, n), "f32"), node_id="last")
+    graph.inputs, graph.outputs = list(shapes), ["last"]
+    rng = np.random.default_rng(0)
+    given = {name: (rng.random(shape, dtype=np.float32) * (0.3 if name == "w" else 1)).astype(np.float32) for name, shape in shapes.items()}
+    return graph, given, np.asarray(execute_loop_op_cpp(op, given, {"last": (2, n, n)}))
+
+
+def test_a_loop_whose_value_is_read_past_the_steps_stays_around_them() -> None:
+    graph, given, want = _read_past_the_steps()
+    np.testing.assert_allclose(_run(_lifted(graph), given)["last"], want, rtol=1e-4, atol=1e-5)
+
+
+@requires_cuda
+@pytest.mark.xdist_group("cuda")
+@pytest.mark.parametrize(("work", "stage"), [("", ""), ("t128", ""), ("t256", "")])
+def test_a_loop_whose_value_is_read_past_the_steps_runs_its_rounds_in_order_on_the_gpu(work: str, stage: str) -> None:
+    """Past one warp, threads that shared out the columns would race: every thread runs every column in order."""
+    from emmy.compiler.backend.cuda.program import run_program  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
+
+    graph, given, want = _read_past_the_steps(128)
+    with pinned_knobs({"FAST_MATH": False, "WORK": work, "STAGE": stage}):
+        compiled, _ = compile_with_kernels(graph, decide=uncut())
+        result, _ = run_program(compiled, given)
+    np.testing.assert_allclose(np.asarray(result.outputs["last"]).reshape(want.shape), want, rtol=1e-4, atol=1e-5)
+
+
 @pytest.mark.parametrize("read", ["a0", "a0 - 1"])
 def test_a_state_in_two_slots_is_read_in_its_step_by_the_nest_of_another_output(read: str) -> None:
     """What a step outputs is stored in a nest of its own, which reads the state at this step or the one before, at
