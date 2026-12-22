@@ -116,7 +116,11 @@ the whole term: a round of the batch holds every nest, in order. Where a step re
 loop around the steps, such as column 0 from every column, the normal form puts that loop outside the steps, since
 column 0 is an earlier round of each. The lift moves it inside them (`steps_outside`), where every load inside it of a
 buffer it stores is at the store's position along it, or of the state one step back. Each step then runs its columns
-side by side, and they wait on each other once a step. The statements beside the steps take a loop of their own each.
+side by side, and they wait on each other once a step. The statements beside the steps take a loop of their own each;
+where a value one of them defines is read in another, the loop stays, and runs its rounds in order. It is the one
+place the lift moves a loop inside another the normal form put outside it: the normal form's order reads no cost, both
+orders are readings of the same body, and which one a kernel runs is a matter of barriers, which Loop IR does not
+have.
 
 A kernel runs the steps of a recurrence in a nest of their own, and the nest merge puts that nest into the loop its
 readers share where there is one (the output of a chunk loop reads the state the chunk before left). The loop may run

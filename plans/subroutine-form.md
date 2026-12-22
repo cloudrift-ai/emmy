@@ -1374,11 +1374,23 @@ keep lost its barrier with that load, and a step that loads the state at another
   corpus's PTX is the same on both trees.
   On the card, 168 random recurrences at 128 × 128 under every offered width: main 68 runs wrong, the fix none. The tune
   DB version moves to 51, since a row main measured for such a kernel timed racing code.
-- **Open: the schedule with the steps outside the columns.** In order, a barrier ends each step of each column, and
-  only what is inside a column is shared out. A row a step reading the column-0 cell of the row before (64 × 8 × 1024,
-  five steps) takes 372 µs at `t256` and 313 µs at `t8`, where main's wrong arm took 17 µs and eager takes 19 µs. With
-  the steps outside the columns and a barrier each step, it should be right at about 17 µs. No stored kernel has the
-  shape, so nothing served is slower. Next after #1667.
+- **The steps outside the columns.** The lift moves such a loop of columns inside the steps (`steps_outside`):
+  each step's columns are shared out, and one barrier ends each step. The state then stands in one slot, where the
+  in-order run kept every slot. A loop whose value, defined beside the steps, is read after them stays where it is and
+  runs in order: 5 of the 168 card recurrences. Every arm is faster with the steps outside (µs, RTX 5090):
+
+  | program | one thread | `t8` | `t256` |
+  | --- | --- | --- | --- |
+  | 64 × 8 × 1024, five steps, columns outside | 6,899 | 323 | 414 |
+  | the same, steps outside | 3,324 | 174 | 16 |
+  | 32 × 512 × 256, two steps, columns outside | 79,026 | 7,791 | 667 |
+  | the same, steps outside | 33,514 | 2,568 | 202 |
+
+  So the order is no knob. The prior still picks one thread on both, the slowest arm; the record of PR 14 item 3
+  fixes that. No stored kernel moves: all 424 stored kernels with a recurrence lift the same.
+- **Left from the steps outside the columns.** A launch a step (`serial`, `d1/reg`) is not offered for such a kernel:
+  the batch stands outside the steps, as in any batched kernel. A step that reads its state two steps back reads the
+  slot ahead of the seed at the first step (`seeded`), on the host runner too: wrong on main, and not looked into.
 - **Pins that ask for more shared memory than a block has** were a search of minutes that found nothing. They are an
   error now, with the sizes.
 
