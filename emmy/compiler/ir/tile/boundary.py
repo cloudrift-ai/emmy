@@ -64,7 +64,7 @@ def _splice_streamed(stmts: list, write: Write) -> bool:
     return False
 
 
-def apply_output_specs(stmts, specs, *, observed: frozenset = frozenset()) -> Body:
+def apply_output_specs(stmts, specs, *, observed: frozenset = frozenset(), outside=None) -> Body:
     """Reassemble the EFFECTFUL stmt stream from a pure statement STREAM + the kernel-boundary
     output specifications — the materializer's spelling, where the grid binds every free axis
     and nothing is a term: a store appends as the kernel tail, consecutive ``sweep`` stores on one
@@ -78,7 +78,8 @@ def apply_output_specs(stmts, specs, *, observed: frozenset = frozenset()) -> Bo
     source loop.) The ONE reconstitution rule the scheduler's tail gates, the materializer's
     zero-axis ``Fold`` peel and ``030_cut`` share, so the lowered kernels stay byte-identical to
     the stored-``Write`` era. A value that loads a buffer the kernel stores itself stands behind that store
-    (``in_store_order``). A TERM places its stores itself (:meth:`Fold.lower`), in that order too."""
+    (``in_store_order``), one that reads such a load through a value computed outside the stream too: ``outside`` maps
+    each such value to the buffers it loads. A TERM places its stores itself (:meth:`Fold.lower`), in that order too."""
     out = list(stmts)
     stores = list(specs)
     index = 0
@@ -108,7 +109,7 @@ def apply_output_specs(stmts, specs, *, observed: frozenset = frozenset()) -> Bo
                 # row is a value computed over it), so the run reaches at least to it.
                 out, built = _swept(out, min(_sweep_start(out, axis.name), built), axis, holding=built)
         index = end
-    return in_store_order(out, [spec.write for spec in specs])
+    return in_store_order(out, [spec.write for spec in specs], outside)
 
 
 def _shares_prefix(later, path: tuple, length: int) -> bool:
