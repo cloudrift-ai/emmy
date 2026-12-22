@@ -510,6 +510,13 @@ build on the dev box, each run under two minutes. The same kernels take 188.8 s 
   (58 subroutines, 129 calls and 694 lines for 54, 115 and 607), and 12 decided forms turn, the `value_at_*` and
   `window_*` cases among them. So the refusal goes only with the normal-form proof. That needs the constants of an
   index as arguments first, and then still proves a window at one token, which the simplifier folded.
+- **The state condition gone changes one stored corpus kernel** (CI on `29788b005`: the case
+  `reduce/sinkhorn-two-chains-sm70.json` is stale, kernel 0 of its nine; no pass test is red). The two chains of
+  Sinkhorn now share their step: one subroutine that reads the state of the recurrence that calls it, and each
+  recurrence is one call of it, `v0 = call s_6deebc880357[](p2, p1, p0)`, where main wrote the six lines of the step
+  into both. The form is 36 lines for 40 and seven subroutines for six. Written out it is the kernel it was, with the
+  same exact identity; it is its own normal form and reads back from its text. The case is not regenerated: that
+  needs a host.
 - **Lines.** The crate's code outside tests against `24a2b37e5`: see the PR body, which is kept current. The replacement
   is larger than the key and the offset move it deletes; what would make the crate smaller is under open points 15 and
   16.
