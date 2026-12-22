@@ -20,7 +20,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
-use super::nests::{digits, spelled};
+use super::axes::{digits, spelled};
 use super::outline::{Passed, sum_of, terms};
 use crate::Name;
 use crate::axis::{Axis, Dim};

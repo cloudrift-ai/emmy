@@ -1921,8 +1921,8 @@ for t in 0..8:
             reduction("j", "right", false)
         ));
         assert_eq!(out.loads().len(), 1, "{}", text(&out));
-        assert_eq!(out.accums().len(), 1);
-        assert_eq!(out.loops().len(), 1);
+        assert_eq!(out.accums().len(), 1, "{}", text(&out));
+        assert_eq!(out.loops().len(), 1, "{}", text(&out));
         let n = out.len();
         assert_eq!(written(&out.stmts()[n - 1]), written(&out.stmts()[n - 2]));
         assert_eq!(renormalized(&out), out);
