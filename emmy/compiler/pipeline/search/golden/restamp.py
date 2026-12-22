@@ -63,7 +63,15 @@ from emmy.compiler.pipeline.knob import family_of
 from emmy.compiler.pipeline.knob import get as knob_of
 from emmy.compiler.pipeline.passes.tile._layout import settled_layouts
 from emmy.compiler.pipeline.passes.tile._row import kernel_offers, pinned_terms
-from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, joined_halves, joined_spelling, realize, region_seams, stored_as
+from emmy.compiler.pipeline.passes.tile._subroutine import (
+    cuttable_seams,
+    joined_halves,
+    joined_spelling,
+    kernel_seams,
+    realize,
+    region_seams,
+    stored_as,
+)
 from emmy.compiler.pipeline.pipeline import Run
 from emmy.compiler.pipeline.search.bench_record import kernel_row
 from emmy.compiler.pipeline.search.db import RoutingRow, knobs_json, perf_key
@@ -741,14 +749,27 @@ def _respelled(
 
     The seams the route still names are tried first, since a name is its content's, and the subroutines of each
     workspace are found one workspace at a time, the rest as the best cut so far has them: the pieces of a cut mostly
-    stand apart, and a cut of ten seams has more combinations than can be realized."""
+    stand apart, and a cut of ten seams has more combinations than can be realized.
+
+    A route that keeps values mints one kernel, the parent that keeps them, so the values the fresh parent can keep
+    are tried in the place of the ones it named."""
     route = path[-1]
     tile = tiles.get(parent.exact_identity)
-    # A respell finds the cut whose pieces are the stored ones; a kept value leaves no piece to find it by.
-    if tile is None or tile.loop is None or "keep" in route.arm.values():
+    if tile is None or tile.loop is None:
         return None
     stored = [document.kernel(ref) for ref in route.children]
     want = Counter(_identity(kernel) or "" for kernel in stored)
+    if kept := [key for key, value in route.arm.items() if value == "keep"]:
+        # A kept value leaves no piece, and one kernel: the parent that keeps it. Each value the fresh parent can keep
+        # is tried in its place, and the one whose kernel is the stored one is the route.
+        offered = [seam.spelling for seam in kernel_seams(tile) if "keep" in seam.values]
+        rest = {key: value for key, value in route.arm.items() if value != "keep"}
+        for chosen in combinations(offered, len(kept)):
+            candidate = replace(route, arm={**rest, **dict.fromkeys(chosen, "keep")})
+            for taken, same, kernels in mint(root, [*path[:-1], candidate], ctx, document=document, minted=tiles):
+                if taken is candidate and same and Counter(kernel.exact_identity for kernel in kernels) == want:
+                    return candidate, kernels
+        return None
     inputs, shared = frozenset(root.loop_ir["inputs"]), _shared(document)
     kept = set(document.kernel(route.parent).loop_ir["outputs"])
     node = Node(id=next(iter(tile.outputs)), op=tile, inputs=list(tile.inputs), outputs=tuple(tile.outputs.values()))
