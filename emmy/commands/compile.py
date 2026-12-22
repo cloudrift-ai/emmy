@@ -232,8 +232,9 @@ def add_golden_arg(parser) -> None:
         help=(
             "Compile the named realization under its kernel-set decisions — the cut its route records, the cross-CTA "
             "split its REDUCE spells — as a hand pin, so the kernel set the file describes is the one compiled (how "
-            "--record-greedy records a set's pieces). Never a schedule knob. A hand pin of the same seam with another "
-            "value is refused."
+            "--record-greedy records a set's pieces). With --program N, the kernel sets the program's rows time, for "
+            "every target traced from it. Never a schedule knob. A hand pin of the same seam with another value is "
+            "refused."
         ),
     )
     parser.add_argument(
@@ -406,10 +407,11 @@ def resolve_golden_arg(args, *, pins: dict | None = None, explicit: bool = True,
 def selected_decisions(args, selection: GoldenSelection | None) -> dict:
     """For a named isolated row, its schedule; under ``--pin-route``, the decisions that mint the named rows — their routes
     and cross-CTA splits, as one hand pin — so the compile takes the kernel set the file describes; empty otherwise,
-    and empty where the rows' routes disagree on a seam. A named row that benches as no pinned row (a whole-target
-    latency with no schedule and no measurement) pins the decisions that mint the kernel set its latency names. The
-    pin is the same hand pin ``EMMY_KNOBS`` publishes, so one already set on a seam with another value is a
-    conflict, refused."""
+    and empty where the rows' routes disagree on a seam. For a traced program (``--program N``) the rows are those of
+    every target traced from it that time a kernel set, so the whole program compiles under the cuts its file records.
+    A named row that benches as no pinned row (a whole-target latency with no schedule and no measurement) pins the
+    decisions that mint the kernel set its latency names. The pin is the same hand pin ``EMMY_KNOBS`` publishes, so one
+    already set on a seam with another value is a conflict, refused."""
     from emmy.compiler.pipeline.knob import values_equal  # noqa: PLC0415
     from emmy.compiler.pipeline.search.pins import hand_pins  # noqa: PLC0415
 
@@ -420,6 +422,10 @@ def selected_decisions(args, selection: GoldenSelection | None) -> dict:
     samples = [] if isolated else selection.pinned
     routes = [sample.route for sample in samples]
     rows = [] if isolated else [row for row in selection.rows or () if all(row != sample.record for sample in samples)]
+    if selection.program is not None:
+        # A traced program: the kernel sets its rows timed, for every target traced from it.
+        traced = {kernel.ref for kernel in selection.document.kernels if kernel.traced == selection.program}
+        rows = [row for row in selection.document.rows if row.kernel in traced and row.latency]
     for source in selection.scope or ():
         for row in rows:
             if row in source.rows:
@@ -432,6 +438,8 @@ def selected_decisions(args, selection: GoldenSelection | None) -> dict:
         for key, value in route.items():
             if decisions.setdefault(str(key), str(value)) != str(value):
                 return {}
+    if selection.program is not None and not decisions:
+        raise CommandError(f"--program {selection.program} --pin-route: no row of the program times a kernel set with a cut")
     live = hand_pins(decisions)
     for key, value in decisions.items():
         if key in live and not values_equal(key, live[key], value):
