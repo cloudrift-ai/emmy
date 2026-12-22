@@ -505,7 +505,9 @@ impl<'a> Solving<'a> {
         let others = || rest.terms.iter().filter(|(name, _)| sought(name));
         let multiple = others().fold(0, |held, (_, at)| gcd(held, *at)).abs();
         let ends = self.sums.ranges.get(&name).copied();
-        let Some(ends) = ends.filter(|ends| ends.hi - ends.lo < i128::from(multiple)) else {
+        // A remainder is by a multiple above zero: with no other name sought there is none to be one of.
+        let within = |ends: &Interval| multiple > 0 && ends.hi - ends.lo < i128::from(multiple);
+        let Some(ends) = ends.filter(within) else {
             // A parameter that reads a loop of the values, and no name still sought, is a value of none.
             let turns = self.unknowns.contains(&name)
                 && multiple == 0
@@ -572,5 +574,25 @@ impl<'a> Solving<'a> {
             (!turns && !sum.terms.keys().any(free)).then(|| (*name, summed(&stated, self.ctx)))
         };
         self.unknowns.iter().map(value).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A parameter over a loop of no trip has no values: it is no remainder, which is by a multiple above zero, and
+    /// is what the other value's entry says, as any parameter is.
+    #[test]
+    fn a_parameter_of_no_value_is_no_remainder() {
+        let (sought, row) = (Name::from("_d0"), Name::from("i"));
+        let ctx = SimplifyCtx::empty().extend(&row, Interval::new(0, 3), None);
+        let at = solved(
+            &[Expression::var(&sought)],
+            &[(sought, Interval::new(0, -1))],
+            &[Expression::var(&row)],
+            &ctx,
+        );
+        assert_eq!(at.map(|at| at[&sought].text()), Some("i".to_string()));
     }
 }
