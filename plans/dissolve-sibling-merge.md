@@ -334,6 +334,13 @@ A prototype on main's test set. Its numbers are in #1625; what follows is what t
 - **The `pad` kernel is case 6, and its seam is missing.** The per-row value is a subroutine (one head's RMS-norm
   factor, called per group of 16, 8 times per head), but no seam: it reads values a recurrence computes, and a
   subroutine that calls a recurrence runs inside the step. No cut computes it once yet.
+- **On today's main** (a3a484419, 2026-12-22): the landing tree with the cut half at e727b3277 and the join half at
+  ebc57bdab gives final forms for the four `view_6` and the three `add_89`. Main's #1674 moves a state's steps outside
+  a column loop in the lift; here the join shares that loop with the seed's store, and the lift's check refuses it (two
+  tests of `test_roll_recurrence.py`). The check is in `_fromloop.py`.
+- **Window loops in the stored kernels** (`for k in 0..i + 1 of 4`): 3 kernel bodies on main (the causal attention of
+  A100 155 to 157), 5 on this branch (and the two `pad`), and 17 to 19 kernels with one inside a subroutine only. No
+  kernel body holds two of one size side by side. Convolution and pooling write a window as a full loop at `i + k`.
 - **What is not final, by cause.** None of the 95 changed forms of this branch alone. On the landing tree 3 of 214,
   `add_89` of A100 434, 435 and the GPTQ program, the halves' own: the second pass adds a copy of a product with its two
   sides swapped where the first calls it.
