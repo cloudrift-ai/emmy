@@ -1406,26 +1406,25 @@ def test_pins_that_name_buffers_for_shared_memory_no_row_can_hold_are_an_error()
     from emmy.compiler.pipeline.passes.tile._row import schedule_terms  # noqa: PLC0415
 
     (node,) = (node for node in _lifted(graph_from_code(_ONE_CHUNK)[0]).nodes.values() if isinstance(node.op, TileOp))
-    sizes = schedule_terms(node.op, Context.from_target((12, 0)), node.id)[0].bytes
+    sizes = schedule_terms(node.op, Context.from_target((12, 0)), node.id)[0].state_bytes
     room = max(sizes.values())
     ctx = replace(Context.from_target((12, 0)), max_dynamic_smem=room)
     term = schedule_terms(node.op, ctx, node.id)[0]
-    tile = term.tile.scheduled()
-    named = dict.fromkeys(classic_state_keys(tile), "d1/smem")
+    named = dict.fromkeys(classic_state_keys(term.tile), "d1/smem")
     row = {"WORK": "t8", **named}
 
     def first(problem: ClassicProblem):
-        return next(ClassicScheduleContext(tile, ctx, problem).extensions(), None)
+        return next(ClassicScheduleContext(term.tile, ctx, problem).extensions(), None)
 
     for validate in (True, False):
         with pytest.raises(ValueError, match=f"keep {sum(sizes.values())} bytes in shared memory, and a block has {room}: "):
-            first(ClassicProblem(tile, ctx, row=row, validate_pins=validate, **term.offer()))
-    assert ClassicProblem(tile, ctx, **term.offer()).with_row(row, strict=True).kernel_site.kernels == ()
+            first(replace(term, row=row, validate_pins=validate))
+    assert term.with_row(row, strict=True).kernel_site.kernels == ()
     one = {"WORK": "", **named, next(iter(named)): ""}
     with pytest.raises(ValueError, match="takes a WORK of threads, not ''"):
-        first(ClassicProblem(tile, ctx, row=one, **term.offer()))
+        first(replace(term, row=one))
     with pytest.raises(ValueError, match="takes a WORK of threads"):
-        first(ClassicProblem(tile, ctx, row=one, validate_pins=False, **term.offer()))
+        first(replace(term, row=one, validate_pins=False))
 
 
 def test_a_row_the_lowered_kernel_has_no_room_for_is_not_taken(monkeypatch) -> None:
