@@ -1007,6 +1007,8 @@ def fill(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str
         def inside(nests: Body, seeds: dict) -> tuple[Body, dict]:
             body, extents = seeded(nests, seeds)
             (batch,) = body
+            if len(batch.body) == 1:
+                return body, extents  # the join gave the seed inside the loop over the columns already
             rows, columns = batch.body
             (cells,) = rows.body
             seed = rows.replace(body=Body(tuple(stmt.substitute({cells.axis.name: Var(columns.axis.name)}) for stmt in cells.body)))
