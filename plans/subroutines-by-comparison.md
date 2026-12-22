@@ -433,10 +433,8 @@ with the finest parameter sought whole, against 1,621.3 s on the base, all insid
 kernel changes identity, and the step rule changes the form of no stored kernel. With the read-one-way shortcut off
 the same programs take 6,230.6 s and four run past ten minutes, so the shortcut stays; on the forms set and the
 crate's tests the solver gives what the shortcut gives. One box for every set of buffers, tried and reverted, changed
-the form of 203 of the 627 stored kernels and turned five pass tests and three corpus cases at `realized` red. The
-realization corpus's cases `fused/nvfp4-gate-up-requant-place-cut` and `...-full-projection-cut` were restamped
-(`make test-corpus-regen`, none refused): their kernels write one subroutine bound to the gate weight where they
-wrote it bound to the up weight.
+the form of 203 of the 627 stored kernels and turned five pass tests and three corpus cases at `realized` red. No
+corpus case is stale at the head: `make test-corpus-regen` writes nothing.
 
 ## Unsolved
 
