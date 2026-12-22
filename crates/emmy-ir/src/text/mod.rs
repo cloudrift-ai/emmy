@@ -363,7 +363,7 @@ mod tests {
             ),
             (
                 text.replace("load X[2, k]", "load X[k]"),
-                "a recurrence of 2 parameters is read at 1",
+                "arguments do not match its parameters",
             ),
         ] {
             assert!(refusal(&given).contains(message), "{}", refusal(&given));

@@ -1,6 +1,6 @@
 # The step of a recurrence folds the state before it against one weight, and the kernel folds the state against
-# another. The one reads the step before and the other calls the recurrence, so no subroutine is both: the recurrence
-# is the one subroutine, and each fold is computed once.
+# another. A value that is part of a recurrence's step counts with no value outside one, so the two are not one fold
+# bound twice: the recurrence is the one subroutine, and each fold is computed once.
 # body
 sub state(t in 0..3, i in 0..4, r in 0..2) -> v seed 0.5:
   for k in 0..4:

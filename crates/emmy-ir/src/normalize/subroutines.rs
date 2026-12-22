@@ -131,7 +131,7 @@ fn canonical(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
         });
     let formed = over_buffers(&sub.bound(&stood.collect::<Vec<_>>())?)?;
     let states: HashMap<Name, &Source> = (sources.iter().enumerate())
-        .filter(|(_, source)| !matches!(source, Source::Buffer(_)))
+        .filter(|(_, source)| source.buffer().is_none())
         .map(|(position, source)| (stand_in(position), source))
         .collect();
     let back = formed.sources().iter().map(|source| match source {
@@ -312,7 +312,7 @@ pub(crate) fn interned(canonical: Arc<Subroutine>) -> Arc<Subroutine> {
     let content = canonical.canonical.as_deref().unwrap_or_default();
     let bound = canonical.sources().iter().map(|source| match source {
         Source::Buffer(name) => Bound::Buffer(*name),
-        Source::State(held) => Bound::State(Arc::as_ptr(held) as usize),
+        Source::State(held) => Bound::State(Arc::as_ptr(&held.0) as usize),
         Source::Own => Bound::Own,
     });
     let slot = (content.to_string(), bound.collect::<Vec<_>>());

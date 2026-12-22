@@ -405,7 +405,7 @@ impl Back<'_> {
             };
             to.push(match state {
                 Some(index) if own == Some(index) => Source::Own,
-                Some(index) => Source::State(self.recurrence(index)?),
+                Some(index) => Source::State(SubroutineRef(self.recurrence(index)?)),
                 None => source.clone(),
             });
         }

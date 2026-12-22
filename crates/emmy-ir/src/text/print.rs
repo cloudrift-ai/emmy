@@ -334,9 +334,8 @@ pub(crate) fn definition_text(sub: &Subroutine) -> Result<Vec<String>> {
 fn subroutines(body: &Body) -> Result<Vec<Arc<Subroutine>>> {
     let mut found: Vec<Arc<Subroutine>> = Vec::new();
     let mut at: HashMap<Name, usize> = HashMap::new();
-    let reads_state = |sub: &Subroutine| {
-        (sub.sources().iter()).any(|source| !matches!(source, Source::Buffer(_)))
-    };
+    let reads_state =
+        |sub: &Subroutine| sub.sources().iter().any(|source| source.buffer().is_none());
     body.map_reached(&mut |sub| {
         let Some(first) = at.get(&sub.name) else {
             at.insert(sub.name, found.len());

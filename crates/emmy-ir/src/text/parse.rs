@@ -284,13 +284,10 @@ impl Line {
                     crate::expr::python_repr(&name)
                 )));
             }
-            to.push(Source::State(held));
+            to.push(Source::State(crate::field::SubroutineRef(held)));
         }
-        let buffers = to.iter().map(|source| match source {
-            Source::Buffer(name) => Some(*name),
-            _ => None,
-        });
-        if let Some(buffers) = buffers.collect::<Option<Vec<Name>>>()
+        let buffers: Option<Vec<Name>> = to.iter().map(Source::buffer).collect();
+        if let Some(buffers) = buffers
             && buffers.len() == sub.buffers.len()
         {
             return Ok(match buffers[..] == sub.buffers[..] {

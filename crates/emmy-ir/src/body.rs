@@ -1073,55 +1073,39 @@ impl PartialEq for Seed {
 
 /// What a subroutine reads that a call of it binds: a buffer, or a state. A state is that of a recurrence, which the
 /// subroutine reads by a call of it, or the one of the step that holds the call, which a value of a step reads by
-/// `Recur`.
-#[derive(Clone, Debug)]
+/// `Recur`. Two sources are one buffer by name, and one state by the object its recurrence is.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Source {
     Buffer(Name),
-    State(Arc<Subroutine>),
+    State(SubroutineRef),
     Own,
 }
 
-/// Two sources are one buffer by name, and one state by the object its recurrence is.
-impl PartialEq for Source {
-    fn eq(&self, other: &Source) -> bool {
-        match (self, other) {
-            (Source::Buffer(one), Source::Buffer(other)) => one == other,
-            (Source::State(one), Source::State(other)) => Arc::ptr_eq(one, other),
-            (Source::Own, Source::Own) => true,
-            _ => false,
-        }
-    }
-}
-
-impl Eq for Source {}
-
-impl Hash for Source {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        match self {
-            Source::Buffer(name) => (0, name).hash(state),
-            Source::State(held) => (1, Arc::as_ptr(held) as usize).hash(state),
-            Source::Own => 2.hash(state),
-        }
-    }
-}
-
 impl Source {
+    /// The buffer it is, where it is one.
+    pub fn buffer(&self) -> Option<Name> {
+        match self {
+            Source::Buffer(name) => Some(*name),
+            _ => None,
+        }
+    }
+
     /// The read of this source at `at`, bound to `name`: a load, a call of the recurrence, or a `Recur`.
     fn read(&self, name: Name, at: &Exprs) -> Result<Arc<Statement>> {
+        let args = at.clone();
         Ok(match self {
-            Source::Buffer(buffer) => Load::of(name, *buffer, at.clone(), None),
-            Source::State(held) if held.axes.len() == at.len() => Call::of(name, held, at.clone()),
+            Source::Buffer(buffer) => Load::of(name, *buffer, args, None),
+            Source::Own => Arc::new(Statement::Recur(Recur { name, args })),
             Source::State(held) => {
-                return Err(Error::Value(format!(
-                    "a recurrence of {} parameters is read at {}",
-                    held.axes.len(),
-                    at.len()
-                )));
+                let call = Call {
+                    name,
+                    target: held.clone(),
+                    args,
+                    recur: None,
+                };
+                call.validate()?;
+                Arc::new(Statement::Call(call))
             }
-            Source::Own => Arc::new(Statement::Recur(Recur {
-                name,
-                args: at.clone(),
-            })),
         })
     }
 }
@@ -1204,7 +1188,7 @@ impl Subroutine {
             Ok::<_, Error>(Some(match &**stmt {
                 Statement::Call(call) if call.recur.is_some() => {
                     let named = |source: &Source| match (source, &call.recur) {
-                        (Source::Own, Some(held)) => Source::State(held.0.clone()),
+                        (Source::Own, Some(held)) => Source::State(held.clone()),
                         _ => source.clone(),
                     };
                     let to: Vec<Source> = call.target.sources().iter().map(named).collect();
@@ -1409,7 +1393,7 @@ impl Subroutine {
                     Statement::Recur(_) if self.seed.is_none() => add(Source::Own),
                     Statement::Recur(_) => {}
                     Statement::Call(call) if call.target.is_recurrence() => {
-                        add(Source::State(call.target.0.clone()))
+                        add(Source::State(call.target.clone()))
                     }
                     Statement::Call(call) => (call.target.sources().iter())
                         .filter(|source| self.seed.is_none() || **source != Source::Own)
@@ -1417,27 +1401,20 @@ impl Subroutine {
                     _ if stmt.nested().is_empty() => stmt
                         .external_reads()
                         .into_iter()
-                        .for_each(|name| add(Source::Buffer(name))),
+                        .map(Source::Buffer)
+                        .for_each(&mut add),
                     _ => {}
                 }
             }
             for seed in self.seed.iter().flat_map(Seed::value) {
-                seed.sources().iter().for_each(|source| add(source.clone()));
+                seed.sources().iter().cloned().for_each(&mut add);
             }
             // A subroutine that reads no state is bound by its buffers, in their order.
+            let buffers: Option<Vec<Name>> = found.iter().map(Source::buffer).collect();
             debug_assert!(
-                found
-                    .iter()
-                    .any(|source| !matches!(source, Source::Buffer(_)))
-                    || (found.iter()).eq(self
-                        .buffers
-                        .iter()
-                        .map(|name| Source::Buffer(*name))
-                        .collect::<Vec<_>>()
-                        .iter()),
-                "{}: {found:?} for {:?}",
-                self.name,
-                self.buffers
+                buffers.is_none_or(|names| names[..] == self.buffers[..]),
+                "{}",
+                self.name
             );
             found
         })
@@ -1450,38 +1427,37 @@ impl Subroutine {
     pub fn bound(self: &Arc<Subroutine>, to: &[Source]) -> Result<Arc<Subroutine>> {
         let given = self.sources();
         if given.len() != to.len() {
+            let (reads, bound) = (given.len(), to.len());
             return Err(Error::Value(format!(
-                "the subroutine {} is bound to {} sources and reads {}",
-                self.name,
-                to.len(),
-                given.len()
+                "the subroutine {} reads {reads} sources and is bound to {bound}",
+                self.name
             )));
         }
         if given == to {
             return Ok(self.clone());
         }
-        let buffers = |sources: &[Source]| -> Option<Names> {
-            let named = sources.iter().map(|source| match source {
-                Source::Buffer(name) => Some(*name),
-                _ => None,
-            });
-            named.collect::<Option<Vec<Name>>>().map(Names::from)
+        let buffers = |sources: &[Source]| {
+            sources
+                .iter()
+                .map(Source::buffer)
+                .collect::<Option<Vec<Name>>>()
         };
         if let (Some(_), Some(to)) = (buffers(given), buffers(to)) {
-            return Ok(self.with_buffers(to));
+            return Ok(self.with_buffers(to.into()));
         }
         let binding: HashMap<Source, Source> =
             given.iter().cloned().zip(to.iter().cloned()).collect();
         let recurrence = self.seed.is_some();
+        // A subroutine this one calls, or its seed, bound through. The own state of a value of a recurrence's step
+        // is that recurrence's, which no call binds.
         let mut callees: HashMap<usize, Arc<Subroutine>> = HashMap::new();
-        let mut through = |sub: &Arc<Subroutine>, own: bool| -> Result<Arc<Subroutine>> {
+        let mut through = |sub: &Arc<Subroutine>| -> Result<Arc<Subroutine>> {
             let key = Arc::as_ptr(sub) as usize;
             if let Some(found) = callees.get(&key) {
                 return Ok(found.clone());
             }
-            // The own state of a value of a recurrence's step is that recurrence's, which no call binds.
             let passed = |source: &Source| match source {
-                Source::Own if own => source.clone(),
+                Source::Own if recurrence => source.clone(),
                 _ => binding.get(source).unwrap_or(source).clone(),
             };
             let found = sub.bound(&sub.sources().iter().map(passed).collect::<Vec<_>>())?;
@@ -1489,49 +1465,45 @@ impl Subroutine {
             Ok(found)
         };
         let body = self.body.try_map_stmts(&mut |stmt| {
-            let read = |source: &Source, name: Name, at: &Exprs| match binding.get(source) {
+            let read = |source: Source, name: Name, at: &Exprs| match binding.get(&source) {
                 Some(to) => to.read(name, at),
                 None => Ok(stmt.clone()),
             };
             Ok(Some(match &**stmt {
                 Statement::Recur(recur) if !recurrence => {
-                    read(&Source::Own, recur.name, &recur.args)?
+                    read(Source::Own, recur.name, &recur.args)?
                 }
                 Statement::Call(call) if call.target.is_recurrence() => {
-                    read(&Source::State(call.target.0.clone()), call.name, &call.args)?
+                    read(Source::State(call.target.clone()), call.name, &call.args)?
                 }
                 Statement::Call(call) => {
-                    let target = through(&call.target.0, recurrence)?;
-                    match Arc::ptr_eq(&target, &call.target.0) {
+                    let target = SubroutineRef(through(&call.target.0)?);
+                    match target == call.target {
                         true => stmt.clone(),
                         false => Arc::new(Statement::Call(Call {
-                            target: SubroutineRef(target),
+                            target,
                             ..call.clone()
                         })),
                     }
                 }
-                Statement::Load(load) => match binding.get(&Source::Buffer(load.input)) {
-                    None => stmt.clone(),
-                    Some(Source::Buffer(buffer)) => Arc::new(Statement::Load(Load {
-                        input: *buffer,
-                        ..load.clone()
-                    })),
-                    Some(state) if load.names.len() == 1 && load.carried.is_empty() => {
-                        state.read(load.names[0], &load.index)?
-                    }
-                    Some(_) => {
-                        return Err(Error::Value("a state is read one cell at a time".into()));
-                    }
-                },
                 _ if stmt.nested().is_empty() => {
                     let mut renamed: HashMap<Name, Name> = HashMap::new();
                     for name in stmt.external_reads() {
-                        match binding.get(&Source::Buffer(name)) {
-                            Some(Source::Buffer(buffer)) => drop(renamed.insert(name, *buffer)),
-                            Some(_) => {
-                                return Err(Error::Value("a state is read by a load".into()));
+                        match (binding.get(&Source::Buffer(name)), &**stmt) {
+                            (Some(Source::Buffer(buffer)), _) => {
+                                renamed.insert(name, *buffer);
                             }
-                            None => {}
+                            (Some(state), Statement::Load(load))
+                                if load.names.len() == 1 && load.carried.is_empty() =>
+                            {
+                                return Ok(Some(state.read(load.names[0], &load.index)?));
+                            }
+                            (Some(_), _) => {
+                                return Err(Error::Value(
+                                    "a state is read one cell at a time, by a load".into(),
+                                ));
+                            }
+                            (None, _) => {}
                         }
                     }
                     Statement::rename_buffers(stmt, &renamed)
@@ -1539,22 +1511,17 @@ impl Subroutine {
                 _ => stmt.clone(),
             }))
         })?;
-        let seed = self.seed.as_ref();
-        let seed = seed
-            .map(|seed| seed.map(|seed| through(seed, false)))
+        let seed = self
+            .seed
+            .as_ref()
+            .map(|seed| seed.map(&mut through))
             .transpose()?;
         let distinct = to.iter().collect::<HashSet<_>>().len() == to.len();
+        let (name, axes, result) = (self.name, self.axes.clone(), self.result);
         match self.canonical.clone().filter(|_| distinct) {
-            Some(content) => Subroutine::canonical(
-                self.name,
-                self.axes.clone(),
-                body,
-                self.result,
-                seed,
-                content,
-            )
-            .map(crate::normalize::subroutines::interned),
-            None => Subroutine::new(self.name, self.axes.clone(), body, self.result, seed),
+            Some(content) => Subroutine::canonical(name, axes, body, result, seed, content)
+                .map(crate::normalize::subroutines::interned),
+            None => Subroutine::new(name, axes, body, result, seed),
         }
     }
 }
