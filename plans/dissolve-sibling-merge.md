@@ -324,8 +324,16 @@ Kept here so they are not lost. None touches a stored kernel. Each has a smalles
   Kernel: `unsettled-25/forms-case-quotient-and-remainder-in-one-sum.loop` in the main plan's notes. It is no form
   case, since no form is decided.
 - **A window loop is no loop of a nest.** A loop whose range reads another loop joins no other nest's loop, so a
-  minimum and a store written in one window loop stay together and written in two stay apart: two forms. The one
-  path's session closes it in a PR of its own on top of #1625 (a loop is a loop; nests share every loop they may).
+  minimum and a store written in one window loop stay together and written in two stay apart: two forms. Not built:
+  three stored kernels hold a window loop on main (the causal attention of A100 programs 155 to 157), none holds two
+  of one size side by side, and convolution and pooling write a window as a full loop. It stays a marked case.
+- **A repeated value with no seam.** In the `pad` kernel of two stored programs the one path shares a loop of 8
+  groups, so one head's norm factor is computed 8 times a head (1.67 and 2.56 times main's work, written out). The form
+  is decided case 6, but the cut's seam rule leaves out a subroutine that calls a recurrence, so no cut takes the work
+  back today. Handed to the main plan's side.
+- **The lift's move of a state's steps out of a column loop refuses the one path's form.** The join puts the seed's
+  store inside the column loop with the steps, since a buffer pairs them, and the move (#1674) refuses a loop that
+  also stores the state's first step. Handed to the main plan's side; the form stays.
 
 ## The test set
 

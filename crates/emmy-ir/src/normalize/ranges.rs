@@ -20,8 +20,8 @@ use super::copies::{read_at, replaced};
 use super::definitions::fresh;
 use super::siblings::every_reduction_apart;
 use super::{
-    canonicalize_expressions, inner_ctx, simplify_stmt, substituted, until_final, with_bodies,
-    without_accum,
+    canonicalize_expressions, inner_ctx, simplify_body, simplify_stmt, simplify_under_demand,
+    substituted, until_final, with_bodies, without_accum,
 };
 use crate::axis::{Axis, Dim, Range, SYMBOLIC_AXIS_HI};
 use crate::body::{Body, free_names};
@@ -371,8 +371,9 @@ pub(crate) fn reductions_to_turn(body: &Body) -> Result<Body> {
 
 /// `body` with every reduction over its range in the direction every read by its axis goes up in: `x[7 - k]` over
 /// `0..8` is `x[k]`. Where some reads go up and some down whichever way it walks (a convolution as it is defined), it
-/// is the one of the two bodies that stands first in the canonical order. How many reads go which way says nothing: a
-/// read spelled twice is one read. Each reduction goes its own way and walks its range at its own place, whichever
+/// is the one of the two bodies that stands first in the canonical order, read as the round leaves each. It counts its
+/// trips from 0, and so does one around it whose way waits on it, so that neither body stands where a round left it.
+/// How many reads go which way says nothing: a read spelled twice is one read. Each reduction goes its own way and walks its range at its own place, whichever
 /// others its loop folds: each stands in a loop of its own, until the loops that walk alike are merged. So what is
 /// repeated work does not wait on which reductions the source wrote in one loop: a minimum read at `k % 2` counts
 /// its trips from 0 beside a sum read at `k`, which places its range at `i..5`.
@@ -507,11 +508,7 @@ fn upward(body: &Body, ctx: &SimplifyCtx, path: &mut Path, mixed: &mut Vec<Path>
                 (true, false) => stmt = placed(&stmt, ctx)?,
                 // No place it reads says where its range stands: it counts its trips from 0.
                 _ => {
-                    let start = l.walk().start;
-                    if l.axis.window.is_none() && start.int_literal() != Some(0) {
-                        let back = Expression::apply(Operation::Negative, vec![start]);
-                        stmt = moved(&stmt, &back, ctx)?;
-                    }
+                    stmt = from_zero(&stmt, ctx)?;
                     mixed.push(path.clone());
                 }
             }
@@ -521,15 +518,34 @@ fn upward(body: &Body, ctx: &SimplifyCtx, path: &mut Path, mixed: &mut Vec<Path>
             let child = upward(child, &inner_ctx(ctx, &stmt), path, mixed)?;
             stmt = with_bodies(&stmt, vec![child]);
         }
+        // Which way its reads go waits on a loop inside it that is read both ways and whose range reads its axis: it is
+        // read both ways too, and counts its trips from 0, however that loop was given.
         if walks
             && (mixed[first..].iter())
                 .any(|held| held != path && ranged_by(&stmt, &held[path.len()..]))
         {
+            stmt = from_zero(&stmt, ctx)?;
             mixed.insert(first, path.clone());
         }
         path.pop();
         Ok(stmt)
     })
+}
+
+/// The loop `stmt` with its trips counted from 0, unless its axis is a window's.
+fn from_zero(stmt: &Arc<Statement>, ctx: &SimplifyCtx) -> Result<Arc<Statement>> {
+    let Statement::Loop(l) = &**stmt else {
+        return Ok(stmt.clone());
+    };
+    let start = l.walk().start;
+    if l.axis.window.is_some() || start.int_literal() == Some(0) {
+        return Ok(stmt.clone());
+    }
+    moved(
+        stmt,
+        &Expression::apply(Operation::Negative, vec![start]),
+        ctx,
+    )
 }
 
 /// Whether the loop at `place` in the body of the loop `stmt` walks a range that reads the axis of `stmt`.
@@ -805,12 +821,13 @@ fn at(body: &Body, path: &[usize]) -> (Arc<Statement>, SimplifyCtx) {
 /// asks `0 == 1 - k` once its reduction is turned asks `1 == k`, which the simplifier turns to `k == 0` and the sides
 /// with it.
 fn standing(body: &Body, path: &[usize], role: &Roles) -> Result<(usize, [Key; 2])> {
-    // A test the simplification spells anew is read by the values under it in the next pass, so the body is read as
-    // the passes leave it: one body, however it was spelled.
+    // Each way is read as the steps of the round that spell a body leave it: one body, however it was spelled. Each
+    // spells a read under what it knows: the range step a one-trip axis by its value, the simplification a test anew,
+    // and demand an index under what its readers say. A way read under less stands first one round and not the next.
     let spelled = |body: &Body| -> Result<Body> {
-        let (stmt, ctx) = at(body, path);
-        let body = replaced(body, path, vec![simplify_stmt(&stmt, &ctx)?]);
-        canonicalize_expressions(&body, &[], true)
+        let body = simplify_body(&canonical_ranges(body)?)?;
+        let body = canonicalize_expressions(&body, &[], true)?;
+        canonicalize_expressions(&simplify_under_demand(&body)?, &[], true)
     };
     let body = canonicalize_expressions(body, &[], true)?;
     let body = until_final(
