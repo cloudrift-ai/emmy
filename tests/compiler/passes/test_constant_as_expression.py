@@ -163,10 +163,10 @@ def test_a_sequence_read_at_a_loaded_index_is_computed_from_that_index():
 @pytest.mark.parametrize(
     ("op", "rows", "cols", "row_offset", "branches"),
     [
-        ("less", 8, 8, 0, ["in0 when a0 - a1 < 0", "v0 when true"]),  # i < j: a strict upper triangle
-        ("greater_equal", 8, 8, 0, ["v0 when a0 - a1 < 0", "in0 when true"]),  # j <= i: a causal mask
-        ("less_equal", 6, 9, 0, ["in0 when a0 - a1 - 1 < 0", "v0 when true"]),
-        ("greater", 9, 6, -2, ["v0 when a0 - a1 - 3 < 0", "in0 when true"]),  # a band moved off the diagonal
+        ("less", 8, 8, 0, ["v0 when a0 - a1 + 1 > 0", "in0 when true"]),  # i < j: a strict upper triangle
+        ("greater_equal", 8, 8, 0, ["in0 when a0 - a1 + 1 > 0", "v0 when true"]),  # j <= i: a causal mask
+        ("less_equal", 6, 9, 0, ["v0 when a0 - a1 > 0", "in0 when true"]),
+        ("greater", 9, 6, -2, ["in0 when a0 - a1 - 2 > 0", "v0 when true"]),  # a band moved off the diagonal
     ],
 )
 def test_a_mask_that_compares_two_coordinates_is_the_choice_by_that_comparison(op, rows, cols, row_offset, branches):

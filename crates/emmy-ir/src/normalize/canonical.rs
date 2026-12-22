@@ -381,10 +381,11 @@ fn canonical_fields(
 /// is read over.
 type Coordinate<'a> = &'a dyn Fn(Name) -> Option<usize>;
 
-/// The test that holds where `test` fails, where `test` holds an integer from below: a choice of two reads where a
-/// range ends, never where the rest starts, so `i - 2 > 0 ? b : a` is `i - 3 < 0 ? a : b`, and `3 <= i ? b : a` is
-/// `i < 3 ? a : b` where a condition keeps the spelling its pass wrote. The caller spells the test it is given. A test
-/// of two floats has no such complement.
+/// The test that holds where `test` fails, where `test` holds the innermost coordinate it reads from below: a choice of
+/// two reads where a range ends, never where the rest starts, and a test is read as a bound on its innermost
+/// coordinate as a constraint is. So `i - 2 > 0 ? b : a` is `i - 3 < 0 ? a : b`, and `i - k > 0` (`k` inside `i`)
+/// holds `k` from above and stays. Where a condition keeps the spelling its pass wrote, `3 <= i ? b : a` is
+/// `i < 3 ? a : b`. The caller spells the test it is given. A test of two floats has no such complement.
 fn turned(
     test: &Expression,
     class: ExprClass,
@@ -400,8 +401,27 @@ fn turned(
     if !(integer(left) && integer(right)) {
         return None;
     }
+    // A test is read as a bound on its innermost coordinate, an integer of coordinates that is no sum of them bound
+    // inside the innermost coordinate it reads: one that holds it from below is the start of a range.
+    if let Some(coordinate) = coordinate {
+        let apart = Expression::binary(Operation::Subtract, left.clone(), right.clone());
+        let form = affine_terms(&apart, ExprClass::Index);
+        let depth = |term: &Expression| integer_depth(term, coordinate);
+        let (by, _) = (form.terms.iter())
+            .filter(|(_, term)| depth(term).is_some())
+            .max_by_key(|(_, term)| depth(term))?;
+        let from_below = match op {
+            Operation::Greater | Operation::GreaterEqual => *by > 0.0,
+            Operation::Less | Operation::LessEqual => *by < 0.0,
+            _ => return None,
+        };
+        if !from_below {
+            return None;
+        }
+    }
     let (left, right) = (left.clone(), right.clone());
     Some(match op {
+        Operation::Less => Expression::apply(Operation::LessEqual, vec![right, left]),
         Operation::LessEqual => Expression::apply(Operation::Less, vec![right, left]),
         Operation::Greater => Expression::apply(Operation::LessEqual, vec![left, right]),
         Operation::GreaterEqual => Expression::apply(Operation::Less, vec![left, right]),

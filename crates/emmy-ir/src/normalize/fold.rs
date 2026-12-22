@@ -707,10 +707,13 @@ mod tests {
         let twice =
             "    h = select:\n      low when j < 2\n      none when true\n    y = x + k + h";
         let twice = normal(&format!("{mask}{twice}"));
-        assert!(twice.contains("in0 when a1 < a0 + 1 && 2 <= a1"), "{twice}");
+        assert!(
+            twice.contains("in0 when a0 - a1 + 1 > 0 && a1 - 1 > 0"),
+            "{twice}"
+        );
         let shifted = normal(&format!("{mask}    y = 2.0 * x + k - 3.0"));
         assert_eq!(shifted.matches("select:").count(), 1, "{shifted}");
-        assert!(shifted.contains("v1 when a1 < a0 + 1"), "{shifted}");
+        assert!(shifted.contains("v1 when a0 - a1 + 1 > 0"), "{shifted}");
         assert!(!normal("    y = x + low").contains("load"));
         // Where the mask is minus infinity the sum is no number.
         let met = normal(&format!("{mask}    y = x + k + inf"));
