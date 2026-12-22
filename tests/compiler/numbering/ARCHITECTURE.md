@@ -14,9 +14,12 @@ constant is a quotient and a remainder of its own, an equation whose parameter s
 pair, and two entries that hold a choice say what their values say, each against the same of the other; any other part
 that is no sum gives no equation. The answer is proved by the normal form of the kernels that store the two over the
 other's parameters, and a call is one the rule takes only where the box of the two reads no further than they do. The
-parameters are the rule's: the digits of what a value reads, as `normalize/arguments.rs` says. No number takes part. The
-cases are asked as the outline asks when it makes the subroutines, each buffer going with itself; while the rule groups,
-the buffers only one value reads go with one another in the order the two first read them, which no case here holds.
+parameters are the rule's: the digits of what a value reads, as `normalize/arguments.rs` says. No number takes part. A
+verdict is asked as the outline asks when it makes the subroutines, each buffer going with itself. One that says `over
+other buffers` is asked as the rule groups its values: the buffers only one value reads go with one another in the
+order the two first read them, and the two are one value only where they stand over one box. The state of a recurrence
+goes with itself alone there, which the forms case `sum_in_a_step_and_sum_with_its_state` holds: the rule tells a state
+from the kernel it reads, and a case here is a body alone.
 
 ## What earns a case
 
@@ -38,6 +41,8 @@ s(i, j)
 t(7, j)
 # apart
 p q
+# apart over other buffers
+s u
 ```
 
 - `body` is read as written and not normalized: a case says what the comparison gives the body the rule would read, so
@@ -45,6 +50,7 @@ p q
 - `same`: the values named are calls of one of them. Each line says what a value passes for each parameter of that
   one. The parameters are compared in any order, column by column, each in the one spelling of a sum.
 - `apart`: none of the values named on the line is a call of another.
+- `same over other buffers`, `apart over other buffers`: the same two verdicts, asked as the rule groups its values.
 
 ## The marks
 

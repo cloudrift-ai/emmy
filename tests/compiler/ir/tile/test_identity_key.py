@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+import pytest
+
 from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.stmt import Body, parse_body
@@ -78,3 +80,57 @@ def test_identity_key_lattice() -> None:
     knobbed = replace(base, knobs={**base.knobs, "TILE": "f4"})
     assert knobbed.identity_key(with_io=True) == tile.identity_key(with_io=True), "knobs stay out without the flag"
     assert knobbed.identity_key(with_io=True, with_knobs=True) != tile.identity_key(with_io=True, with_knobs=True)
+
+
+# ``v`` depends on ``b`` alone, and a product under a loop over ``i`` reads it too.
+_READ_UNDER_A_LOOP = """
+for b in 0..6:
+  f32 q = load g[b]
+  v = sigmoid(q)
+  T[b] = v
+  for i in 0..12:
+    for d in 0..16:
+      f32 p = load u[i, d]
+      s <- add(s, p) over d
+    for e in 0..16:
+      f32 r = load u[i, e]
+      t = r * s
+      z = t * v
+      W[i, b, e] = z
+"""
+# The stored value is one along ``r``: every row of ``T`` holds it.
+_ONE_ALONG_THE_ROWS = """
+for r in 0..2:
+  for i in 0..12:
+    for d in 0..16:
+      f32 p = load u[r, i, d]
+      s <- add(s, p) over d
+    for b in 0..5:
+      f32 q = load g[i, b]
+      v = sigmoid(q)
+      for e in 0..16:
+        f32 y = load u[r, i, e]
+        w = s * y
+        V[r, b, i, e] = w
+        z = w * v
+        W[r, b, i, e] = z
+      T[r, b, i] = v
+"""
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        _READ_UNDER_A_LOOP,
+        _READ_UNDER_A_LOOP.replace("  T[b] = v\n", "  T[b] = v\n  x = v * v\n  X[b] = x\n"),
+        _ONE_ALONG_THE_ROWS,
+    ],
+    ids=["under-a-loop", "under-a-loop-and-outside", "one-along-the-rows"],
+)
+def test_a_lifted_kernel_written_back_is_the_kernel_it_came_from(text: str) -> None:
+    """A value read under a loop it does not depend on is defined again there, and stored at its own scope alone. So
+    each cell is stored once, and the term's loops are the program's own."""
+    body = parse_body(text)
+    tile = _tile(body)
+    assert len(tile.stored_body.writes) == len(body.writes)
+    assert LoopOp(body=tile.stored_body).body == LoopOp(body=body).body

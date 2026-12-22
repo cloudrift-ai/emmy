@@ -90,19 +90,27 @@ impl Parameter {
         sum_of(terms, self.sum.constant)
     }
 
-    /// The parameter over what a value is sought for where another is it, called `named`, and the ends of that: its
-    /// one digit, so a block read as `8 * b` keeps its step, or the parameter whole, whose digits are read only
-    /// together. `None` where it is an axis read as it is.
-    pub(super) fn sought(&self, named: Name) -> Option<(Expression, Interval)> {
+    /// The parameter over what a value is sought for where another is it, called `named`, and the ends of that: the
+    /// parameter `whole`, or its one digit, so a block read as `8 * b` beside a row keeps its step, which tells the
+    /// two apart. The finest parameter of every argument that reads it is sought whole: a value between two of its
+    /// steps is a call all the same, at a place of the finer run the two read between them. `None` where it is an axis
+    /// read as it is.
+    pub(super) fn sought(&self, named: Name, whole: bool) -> Option<(Expression, Interval)> {
         let ends = |(lo, hi): (i64, i64)| Interval::new(lo.into(), hi.into());
         match self.terms().collect::<Vec<_>>()[..] {
             [(_, digit)] if matches!(digit.span, Span::Axis(_)) => None,
-            [(by, digit)] => Some((
+            [(by, digit)] if !whole => Some((
                 sum_of([(by, Expression::var(&named))], self.sum.constant),
                 self.cells(&digit.name)?,
             )),
             _ => Some((Expression::var(&named), ends(self.ends()))),
         }
+    }
+
+    /// The least multiple a digit of the parameter goes by.
+    pub(super) fn step(&self) -> i64 {
+        let multiples = self.sum.terms.values().map(|by| by.abs());
+        multiples.min().unwrap_or(1)
     }
 
     /// The axis it stands over and the coordinate it is, where it is one read as it is.
@@ -163,8 +171,8 @@ pub(super) struct Side {
 /// go by, the parameter is its quotient and its remainder by `by` ([`Parameter::pair`]), a side each: the first three
 /// rows of every 64 are the blocks and three rows. The remainders start after the widest gap between them
 /// ([`start`]), so three rows across every block's end are the blocks and three rows too. Remainders that take
-/// every value within one `by` are one run with the multiples again, and so are sides that would reach further
-/// than the values read: a cell of the box past them could lie outside a buffer.
+/// every value within one `by` are one run with the multiples again. The sides may reach further than the values
+/// read: a cut stores the subroutine at the cells its calls read.
 pub(super) fn boxed(read: Vec<Parameter>) -> Vec<Side> {
     let multiples = read.iter().flat_map(|held| held.sum.terms.values());
     let multiples: BTreeSet<i64> = multiples.map(|by| by.abs()).collect();
@@ -176,10 +184,7 @@ pub(super) fn boxed(read: Vec<Parameter>) -> Vec<Side> {
         let (pairs, within): (Vec<[Parameter; 2]>, Vec<bool>) = pairs.unzip();
         let (above, rest): (Vec<_>, Vec<_>) = pairs.into_iter().map(<[Parameter; 2]>::into).unzip();
         let run = side(&rest);
-        let (multiples, rests, whole) = (hull(&above), hull(&rest), hull(&read));
-        let reaches = (multiples.0 + rests.0, multiples.1 + rests.1) == whole;
-        if within.iter().all(|held| *held) && run.count > 1 && run.step * run.count != by && reaches
-        {
+        if within.iter().all(|held| *held) && run.count > 1 && run.step * run.count != by {
             return boxed(above).into_iter().chain(boxed(rest)).collect();
         }
     }

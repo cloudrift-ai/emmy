@@ -183,6 +183,7 @@ sibling stores.
 | The Tile lift reads a store in a fold's loop that does not read the fold's value (case 7 needs it) | #1630, branch `feature/fold-loop-holds-stores` | a PR for main, ahead of the form change: the fold's observer is the stores of its loop, binding what the lift binds and the state; a scan is the observer that reads the state. No stored kernel and no corpus case moves |
 | The Tile lift reads a fold over several loops as one reduction over the product of their ranges (the coordinate rule needs it) | #1647, branch `feature/fold-over-several-loops` | a PR for main. The lift reads the digit loops back as their one flat coordinate, so the Tile IR and the schedules stay as they are. Tried on #1613's stack: all 181 kernels lift |
 | A fold beside a store is offered the same schedules in one loop as in two | #1663, branch `feature/fold-loop-reduce-catalog` | a PR for main, after the two above. The lift reads a store that reads no running state as a loop beside the fold, so a fold's observer is a scan's stores alone again, as before #1630. Case 7's one-loop form is offered main's 95 schedules, 9 before, and each builds main's kernel |
+| A lifted kernel written back as loops stores each cell once | branch `feature/lifted-stores-once` | a PR for main, after #1663. A term's stores stand at its own scope alone; a reader deeper in gets a definition and no store. 70 stored kernels and 143 kernels of programs, all NVFP4 block scales, take the identity of their own loops; each stored one builds the same Kernel IR and PTX |
 | A running sum that stores more than its state is a scan | the same session, a fourth PR | after #1663. A scan is offered the launch once a step, and with it the reduce schedules of its step's products; then the condition that keeps such a sum a recurrence goes |
 | A smaller merge of sibling nests | #1614, #1616 | parked: the merge is to go, not to shrink |
 
@@ -265,6 +266,26 @@ The sessions' own numbers. This section replaces the weight figures above it whe
   kernels' arms, so the priors are refitted with the stored files.
 - **The cut half changes the form of 232 stored kernels.** Their measured rows stop counting until the restamp, which
   the user holds.
+
+## Where it stands, 2026-12-22
+
+The sessions' own numbers, on main with the subroutine rule's rewrite and the Tile lift's fixes. This section is the
+current one; the dated section above it is kept for the record.
+
+- **The cut half of the coordinate rule (#1640, the whole split stack as one landing).** All 197 forms it changes are
+  final. The 13 that were not were its own: it counts the outer loop of a sum over two loops as a reduce loop, and a
+  fold over several loops was not taken apart where a fold over one loop is, so a merge acted on the second pass only.
+  Lowering the stored programs takes 5% more than main (median of three runs side by side, 1.3% to 5.9%). Left: the
+  Tile lift reading the free axes of a product walked by digit loops (the main plan's Tile session; its fix for a
+  store written twice is on main, #1670), then finalization, then the user's go, since it changes the form of 232
+  stored kernels.
+- **The one path (#1625).** The cut by extent is deleted. Without it the branch alone costs 1.01 times main's time and
+  no stored kernel on the landing tree does more work than on main. The join settles the five generator kernels main's
+  merge never settles; the one that cycled was fixed by pairing loops on the multiples of the first and last cell an
+  index covers, which no later step moves. On a card the one-loop form of a sum beside a store runs at 1.39 us as one
+  kernel against main's 1.81 us as two (#1663). Left: the recount on the landing tree, the tie-break matching main's
+  order of free loops, a recurrence's call in the cell check, an attempt to break the join, finalization.
+- **The join half of the coordinate rule (#1636).** 193 of 197 forms final; it waits on the one path.
 
 ## Other work in the same code
 

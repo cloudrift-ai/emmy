@@ -170,6 +170,30 @@ impl Site {
         buffers(self) == buffers(other) || parameters_of(&[self]).0 == parameters_of(&[other]).0
     }
 
+    /// Whether the parameter at `place` goes by the least step of every argument that reads it: each other parameter
+    /// the argument reads goes by a larger one, so the step of this one tells it from none of them.
+    fn finest(&self, place: usize) -> bool {
+        let name = parameter(place);
+        let step = |read: &Name| {
+            let at = (0..self.parameters.len()).find(|at| parameter(*at) == *read)?;
+            Some(self.parameters[at].step())
+        };
+        self.arguments.iter().all(|held| {
+            if !held.free_vars().contains(&name) {
+                return true;
+            }
+            let mut steps = affine_terms(held, ExprClass::Index).terms.into_iter();
+            let steps = steps.try_fold((None, i64::MAX), |(own, least), (times, part)| {
+                let by = step(part.as_var()?)?.checked_mul(times.abs() as i64)?;
+                Some(match part.as_var() == Some(&name) {
+                    true => (Some(by), least),
+                    false => (own, least.min(by)),
+                })
+            });
+            matches!(steps, Some((Some(own), least)) if own < least)
+        })
+    }
+
     /// `other` as a call of this value at a place of its own: each parameter, or the one digit of each, is what the
     /// accesses of the two say it is where they are one, each buffer with the one of the other it goes with
     /// ([`mappings`]), and that the two compute one thing there is proved: the kernels that store the two over the
@@ -186,7 +210,7 @@ impl Site {
         let mut values: HashMap<Name, Expression> = HashMap::new();
         for (place, held) in self.parameters.iter().enumerate() {
             let unknown = Name::new(&format!("_d{place}"));
-            let Some((value, ends)) = held.sought(unknown) else {
+            let Some((value, ends)) = held.sought(unknown, self.finest(place)) else {
                 return Ok(None);
             };
             unknowns.push((unknown, ends));
