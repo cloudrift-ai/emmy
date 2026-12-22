@@ -170,8 +170,9 @@ pub(super) struct Side {
 /// Where every one reads it as a multiple of `by` and a remainder within one `by`, for a multiple `by` their digits
 /// go by, the parameter is its quotient and its remainder by `by` ([`Parameter::pair`]), a side each: the first three
 /// rows of every 64 are the blocks and three rows. The remainders start after the widest gap between them
-/// ([`start`]), so the rows before and after a block's first are three rows in turn. Remainders that take every
-/// value within one `by` are one run with the multiples again.
+/// ([`start`]), so three rows across every block's end are the blocks and three rows too. Remainders that take
+/// every value within one `by` are one run with the multiples again. The sides may reach further than the values
+/// read: a cut stores the subroutine at the cells its calls read.
 pub(super) fn boxed(read: Vec<Parameter>) -> Vec<Side> {
     let multiples = read.iter().flat_map(|held| held.sum.terms.values());
     let multiples: BTreeSet<i64> = multiples.map(|by| by.abs()).collect();
@@ -190,10 +191,16 @@ pub(super) fn boxed(read: Vec<Parameter>) -> Vec<Side> {
     vec![side(&read)]
 }
 
+/// The least and the greatest value `read` take between them.
+fn hull(read: &[Parameter]) -> (i64, i64) {
+    let ends = read.iter().map(Parameter::ends);
+    let least = ends.clone().map(|held| held.0).min().unwrap_or(0);
+    (least, ends.map(|held| held.1).max().unwrap_or(0))
+}
+
 /// The values of `read` from the least to the greatest, in the largest step that meets them all.
 fn side(read: &[Parameter]) -> Side {
-    let least = read.iter().map(|held| held.ends().0).min().unwrap_or(0);
-    let most = read.iter().map(|held| held.ends().1).max().unwrap_or(0);
+    let (least, most) = hull(read);
     let step = read.iter().fold(0, |step, held| {
         let digits = held.sum.terms.values();
         gcd(
