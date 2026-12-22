@@ -19,10 +19,11 @@ use std::sync::{Arc, OnceLock};
 use super::arguments::{Parameter, boxed, made_of, parameter};
 use super::canonical::{AffineTerms, affine_sum, value_canonical};
 use super::mapping::mappings;
+use super::subroutines::{RETURN, nest};
 use super::ties::unranked;
 use super::{
-    affine_terms, canonical_subroutine, extend_simplify_ctx, folded, inner_ctx, with_bodies,
-    without_accum,
+    affine_terms, canonical_subroutine, extend_simplify_ctx, folded, inner_ctx, operations,
+    with_bodies, without_accum,
 };
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, MemoKey, Subroutine};
@@ -30,9 +31,9 @@ use crate::elementwise::Operation;
 use crate::expr::{Expr, ExprClass, Expression, Interval, SimplifyCtx, affine_form};
 use crate::field::{Axes, Exprs, Rewriter};
 use crate::memo::{BODY_MEMO_WEIGHT, Memo};
-use crate::numbering::{Key, Number, Value, value_in};
+use crate::numbering::{Key, Value, value_in};
 use crate::order::updates_ahead;
-use crate::statement::{Call, INDEX, Roles, Statement};
+use crate::statement::{Call, Roles, Statement};
 use crate::{Name, Result};
 
 /// Where a search for a value's definition ended.
@@ -98,112 +99,6 @@ pub(super) struct Site {
     /// The number of what the value computes from its arguments ([`Site::content`]), taken once: with every buffer
     /// named, and with none.
     contents: [Arc<OnceLock<Option<Value>>>; 2],
-    /// The number of the value's skeleton ([`Site::skeleton`]), taken once, likewise.
-    skeletons: [Arc<OnceLock<Option<Number>>>; 2],
-}
-
-/// What turns the expressions of coordinates a cone holds into holes ([`holed`]).
-struct Holes<'a> {
-    /// The values the cone defines: an expression that reads one is no expression of coordinates.
-    defined: &'a HashSet<Name>,
-    /// Whether every hole is the one name `_s`, or each a name of its own, `_s<n>`.
-    alike: bool,
-    slots: Vec<Expression>,
-}
-
-impl Holes<'_> {
-    fn hole(&mut self, expression: &Expression) -> Expression {
-        self.slots.push(expression.clone());
-        match self.alike {
-            true => Expression::var(&Name::new("_s")),
-            false => Expression::var(&Name::new(&format!("_s{}", self.slots.len() - 1))),
-        }
-    }
-
-    /// `expression`, a value's, with each test of coordinates a hole against zero: `l < r` is `l - r < 0`, and so
-    /// each order and each equality, so a test is one expression however it is spelled.
-    fn tests(&mut self, expression: &Expression) -> Expression {
-        use Operation::{Equal, Greater, GreaterEqual, Less, LessEqual, NotEqual, Subtract};
-        let test = expression.as_binary().filter(|(op, left, right)| {
-            let read = expression.free_vars();
-            op.is_comparison()
-                && !read.is_empty()
-                && !read.iter().any(|name| self.defined.contains(name))
-                && ExprClass::Index.check(left).is_ok()
-                && ExprClass::Index.check(right).is_ok()
-        });
-        let Some((op, left, right)) = test else {
-            return expression.map_children(&mut |child| self.tests(child));
-        };
-        let less = |a: &Expression, b: &Expression, by: i64| {
-            let held = Expression::binary(Subtract, a.clone(), b.clone());
-            Expression::binary(Subtract, held, Expression::int(by))
-        };
-        let (held, op) = match op {
-            Less => (less(left, right, 0), Less),
-            LessEqual => (less(left, right, 1), Less),
-            Greater => (less(right, left, 0), Less),
-            GreaterEqual => (less(right, left, 1), Less),
-            NotEqual => (less(left, right, 0), NotEqual),
-            _ => (less(left, right, 0), Equal),
-        };
-        Expression::binary(op, self.hole(&held), Expression::int(0))
-    }
-
-    fn scope(&mut self, body: &Body) -> Body {
-        let stmts = body.stmts().iter().map(|stmt| {
-            let fields = stmt.rewrite_fields(self);
-            let stmt = if fields.same(stmt) {
-                stmt.clone()
-            } else {
-                Arc::new(fields)
-            };
-            let nested = stmt.nested();
-            if nested.is_empty() {
-                return stmt;
-            }
-            let bodies = nested.iter().map(|child| self.scope(child)).collect();
-            with_bodies(&stmt, bodies)
-        });
-        body.rebuilt(stmts.collect())
-    }
-}
-
-impl Rewriter for Holes<'_> {
-    fn expression(&mut self, roles: Roles, expression: &Expression) -> Expression {
-        // An entry that reads a value of the cone (a place looked up in a table) is no expression of coordinates:
-        // it stays in the skeleton, with the tests of coordinates it holds.
-        let reads_a_value = (expression.free_vars().iter()).any(|name| self.defined.contains(name));
-        match roles.contains_any(INDEX) && !reads_a_value {
-            true => self.hole(expression),
-            false => self.tests(expression),
-        }
-    }
-}
-
-/// `cone` with every expression of coordinates a hole, and what stood in each, in the order they stand: every entry
-/// of an index, every bound of a loop that states its range, every test of coordinates as its difference against
-/// zero. The holes are one name, `_s`, where `alike`, and else each its own, `_s<n>`. With one name it is the
-/// skeleton of a value: what it computes, whatever places and numbers it reads at.
-fn holed(cone: &Body, alike: bool) -> (Body, Vec<Expression>) {
-    let stmts = cone.iter_stmts();
-    let defined: HashSet<Name> = stmts.iter().flat_map(|stmt| stmt.defines()).collect();
-    let mut holes = Holes {
-        defined: &defined,
-        alike,
-        slots: Vec::new(),
-    };
-    let skeleton = holes.scope(cone);
-    (skeleton, holes.slots)
-}
-
-/// `cone` with every expression of coordinates in its one spelling under the ranges `ctx` ([`summed`]): two cones of
-/// one skeleton that hold the same expressions are then the same text, and have one number.
-fn spelled(cone: &Body, ctx: &SimplifyCtx) -> Body {
-    let (skeleton, slots) = holed(cone, false);
-    let held = slots.iter().enumerate();
-    let held = held.map(|(at, slot)| (Name::new(&format!("_s{at}")), summed(slot, ctx)));
-    substituted(&skeleton, &held.collect())
 }
 
 /// The forms of the values met in this process ([`Sites::at`]), by the exact form of the body each stands in, the
@@ -267,22 +162,6 @@ impl Site {
         held.as_ref()
     }
 
-    /// The number of the value's skeleton ([`holed`]): its cone with every expression of coordinates a hole, every
-    /// buffer named, or none where `open`. Two values are one value at some place only where their skeletons have
-    /// one number. It is taken once and kept with the value's form.
-    pub(super) fn skeleton(&self, open: bool) -> Option<&Number> {
-        let held = self.skeletons[usize::from(open)].get_or_init(|| {
-            let (skeleton, _) = holed(&self.cone, true);
-            let around = [Name::new("_s")];
-            let buffer = |name: &Name| match open {
-                true => Key::None,
-                false => Key::Str(*name),
-            };
-            value_in(&skeleton, self.result, &around, &buffer).map(|(number, _)| number)
-        });
-        held.as_ref()
-    }
-
     /// How the value is read ([`Way`]), the buffers left unnamed where `renames`: two values read one way are one
     /// subroutine, called at the place of each.
     fn way(&self, renames: bool) -> Option<Way> {
@@ -340,11 +219,12 @@ impl Site {
         })
     }
 
-    /// `other` as a call of this value at a place of its own. The two are candidates where their skeletons have one
-    /// number ([`Site::skeleton`]). Each parameter, or the one digit of each, is then what the accesses of the two
-    /// say it is where they are one, each buffer with the one of the other it goes with ([`mappings`]), and that the
-    /// two compute one thing there is read off their numbers at that answer. A buffer goes with another only where
-    /// `renames`. `None` where `other` is no such call.
+    /// `other` as a call of this value at a place of its own: each parameter, or the one digit of each, is what the
+    /// accesses of the two say it is where they are one, each buffer with the one of the other it goes with
+    /// ([`mappings`]), and that the two compute one thing there is proved: the kernels that store the two over the
+    /// other's parameters, the buffers of this one renamed to the other's, have one normal form, exactly. A buffer goes
+    /// with another only where `renames` takes both, and then only where the two stand over one box. `None` where
+    /// `other` is no such call.
     pub(super) fn call(&self, other: &Site, renames: bool) -> Result<Option<Site>> {
         // A parameter that stands for a whole axis of symbolic extent is given no place.
         let mut unknowns: Vec<(Name, Interval)> = Vec::new();
@@ -362,21 +242,27 @@ impl Site {
         if reads(&self.cone, other.name) || reads(&other.cone, self.name) {
             return Ok(None);
         }
-        // Two values are one value at some place only where their skeletons have one number.
-        if self.skeleton(renames).is_none() || self.skeleton(renames) != other.skeleton(renames) {
-            return Ok(None);
-        }
-        // The other over the coordinates of its subroutine. That the two compute one thing at an answer is read off
-        // their numbers there: each cone over those coordinates, every expression of coordinates in its one
-        // spelling, the buffers of this one named as the other's.
+        // The other over the coordinates of its subroutine, and the normal form with its literals by their bits: a
+        // signed zero is no zero.
         let (extents, stands, places) = parameters_of(&[other]);
+        let form = |cone: &Body, result: Name| -> Result<MemoKey> {
+            let target = subroutine(cone, result, &extents, kept_name)?;
+            Ok(MemoKey(operations(&nest(&target, RETURN))?))
+        };
         let theirs = other.at(&stands);
+        // Two values of one number, over the same buffers, are one computation of their arguments: where the answer
+        // makes every argument of the one the same of the other, the two are one value there, and no form is taken.
         let ctx = over(&extents);
-        let around: Vec<Name> = (0..extents.len()).map(kept_name).collect();
-        let number = |cone: &Body, result: Name| {
-            value_in(&spelled(cone, &ctx), result, &around, &|name| {
-                Key::Str(*name)
-            })
+        let alike = self.content(false).is_some() && self.content(false) == other.content(false);
+        let read: Vec<Expression> = (other.arguments.iter())
+            .map(|held| summed(&held.substitute(&stands), &ctx))
+            .collect();
+        let told = |at: &HashMap<Name, Expression>| {
+            let mine = self.arguments.iter().zip(&read);
+            alike
+                && mine
+                    .into_iter()
+                    .all(|(mine, theirs)| summed(&mine.substitute(at), &ctx) == *theirs)
         };
         let (mut wanted, mut proved) = (None, None);
         mappings(
@@ -389,10 +275,17 @@ impl Site {
                 let at: HashMap<Name, Expression> = (values.iter())
                     .map(|(name, value)| (*name, value.substitute(at)))
                     .collect();
-                let wanted = wanted.get_or_insert_with(|| number(&theirs, other.result));
+                if bound.iter().all(|(mine, theirs)| mine == theirs) && told(&at) {
+                    proved = Some(at);
+                    return Ok(true);
+                }
+                let wanted = match &wanted {
+                    Some(wanted) => wanted,
+                    None => wanted.insert(form(&theirs, other.result)?),
+                };
                 let bound: HashMap<Name, Name> = bound.iter().map(|(a, b)| (*a, *b)).collect();
-                let mine = number(&self.at(&at).rename_buffers(&bound), self.result);
-                let one = mine.is_some() && mine == *wanted;
+                let mine = self.at(&at).rename_buffers(&bound);
+                let one = form(&mine, self.result)? == *wanted;
                 proved = one.then_some(at);
                 Ok(one)
             },
@@ -781,7 +674,6 @@ impl<'a> Sites<'a> {
             ctx,
             loops,
             contents: Default::default(),
-            skeletons: Default::default(),
         }))
     }
 }
