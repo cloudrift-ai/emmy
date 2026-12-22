@@ -268,12 +268,59 @@ pub(super) fn made_of(
             span: cells.and_then(|range| cells_of(*range)).unwrap_or_else(own),
         }
     };
+    // Digits one expression reads only together, each filling the step of the one above it, are one parameter: a
+    // block and its sixteen columns read at `16 * b + c` and nowhere else are the flat column.
+    let span_of = |value: &Expression| {
+        let part = coarse.iter().find(|(part, _)| part == value);
+        (part.map(|(_, span)| span.clone())).or_else(|| value.as_var().map(|name| bare(name).span))
+    };
+    let mut inside: Vec<Name> = Vec::new();
+    let mut as_term: Vec<Expression> = Vec::new();
+    for (held, split) in passed.iter().zip(&split) {
+        let Some((terms, _)) = split else {
+            inside.extend(held.value.free_vars());
+            continue;
+        };
+        for (_, part) in terms {
+            match span_of(part) {
+                Some(_) => as_term.push(part.clone()),
+                None => inside.extend(part.free_vars()),
+            }
+        }
+    }
+    let alone = |value: &Expression| {
+        as_term.iter().filter(|held| *held == value).count() == 1
+            && value.as_var().is_none_or(|name| !inside.contains(name))
+    };
+    let mut joins: Vec<Option<(Vec<Expression>, i64, Expression)>> = Vec::new();
+    let mut joint: Vec<(Expression, Span)> = Vec::new();
+    for split in &split {
+        let together = split.as_ref().and_then(|(terms, _)| {
+            let mut read: Vec<(i64, Expression)> = (terms.iter())
+                .filter(|(by, part)| *by > 0 && span_of(part).is_some() && alone(part))
+                .cloned()
+                .collect();
+            read.sort_by_key(|(by, _)| std::cmp::Reverse(*by));
+            let whole = read.len() > 1
+                && read.windows(2).all(|pair| {
+                    let ((above, _), (by, low)) = (&pair[0], &pair[1]);
+                    above % by == 0 && span_of(low) == Some(Span::Cells(0, above / by - 1))
+                });
+            let (last, _) = *read.last().filter(|_| whole)?;
+            let sum = sum_of(read.iter().map(|(by, part)| (by / last, part.clone())), 0);
+            let span = sum.range(ctx).and_then(cells_of)?;
+            joint.push((sum.clone(), span));
+            Some((read.into_iter().map(|(_, part)| part).collect(), last, sum))
+        });
+        joins.push(together);
+    }
+    let whole_parts: Vec<(Expression, Span)> = coarse.iter().chain(&joint).cloned().collect();
     let mut digits: Vec<Digit> = Vec::new();
     let mut held_as: Vec<Expression> = Vec::new();
     let mut place_of = |value: &Expression, digits: &mut Vec<Digit>| -> Expression {
         let at = held_as.iter().position(|held| held == value);
         let at = at.unwrap_or_else(|| {
-            let part = coarse.iter().find(|(part, _)| part == value);
+            let part = whole_parts.iter().find(|(part, _)| part == value);
             digits.push(match (part, value.as_var()) {
                 (Some((part, span)), _) => Digit {
                     name: Name::new(&part.text()),
@@ -290,7 +337,7 @@ pub(super) fn made_of(
     };
     // `value` over the parameters: a part that is a parameter, else each coordinate it reads.
     let mut over = |value: &Expression, digits: &mut Vec<Digit>| -> Expression {
-        if coarse.iter().any(|(part, _)| part == value) {
+        if whole_parts.iter().any(|(part, _)| part == value) {
             return place_of(value, digits);
         }
         let read: Vec<Name> = value.free_vars();
@@ -301,15 +348,23 @@ pub(super) fn made_of(
     };
     let mut arguments = Vec::with_capacity(passed.len());
     let mut offsets: Vec<(usize, i64, i64)> = Vec::new();
-    for (held, split) in passed.iter().zip(split) {
+    for ((held, split), together) in passed.iter().zip(split).zip(joins) {
         let Some((terms, offset)) = split else {
             arguments.push(over(&held.value, &mut digits));
             continue;
         };
+        let terms: Vec<(i64, Expression)> = match together {
+            Some((read, last, sum)) => {
+                let rest = terms.into_iter().filter(|(_, part)| !read.contains(part));
+                let mut held: Vec<(i64, Expression)> = vec![(last, over(&sum, &mut digits))];
+                held.extend(rest.map(|(by, part)| (by, over(&part, &mut digits))));
+                held
+            }
+            None => (terms.into_iter())
+                .map(|(by, part)| (by, over(&part, &mut digits)))
+                .collect(),
+        };
         let step = terms.iter().fold(0, |step, (by, _)| gcd(step, *by)).abs();
-        let terms: Vec<(i64, Expression)> = (terms.into_iter())
-            .map(|(by, part)| (by, over(&part, &mut digits)))
-            .collect();
         match step > 1 {
             // The offset is a parameter after the coordinates: its place is given once those are all known.
             true => {
