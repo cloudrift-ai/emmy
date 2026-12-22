@@ -78,19 +78,8 @@ pub(super) fn mappings(
     }
     let mut bound: Bound = (mine.iter()).map(|touch| (touch.of, touch.of)).collect();
     bound.extend(own_read.into_iter().zip(others));
-    let mut solving = Solving {
-        unknowns: unknowns.iter().map(|held| held.0).collect(),
-        sums: Sums {
-            loops: own.iter().map(|held| held.0).collect(),
-            sought: unknowns.iter().map(|held| held.0).collect(),
-            ranges: (ctx.ranges.clone().into_iter())
-                .chain(unknowns.iter().copied())
-                .collect(),
-            ..Sums::default()
-        },
-        ctx,
-        bound: &bound,
-    };
+    let loops = own.iter().map(|held| held.0).collect();
+    let mut solving = Solving::of(unknowns, loops, ctx, &bound);
     let mut held = Pinned::new();
     let mut accesses = |touches: &[Touch]| -> Vec<Access> {
         let mut entries = |touch: &Touch| {
@@ -106,6 +95,30 @@ pub(super) fn mappings(
     solving.search(&mine, &theirs, &held, &mut HashSet::new(), &mut |at| {
         found(at, &bound)
     })
+}
+
+/// The values of the parameters `unknowns` at which each of `mine` is the one of `theirs` at its place, as
+/// [`mappings`] reads two entries of one access: `mine` read their parameters by name, each between the ends given
+/// with it, and `theirs` the coordinates `ctx` holds the ranges of. `None` where there is none, or one is left free.
+pub(super) fn solved(
+    mine: &[Expression],
+    unknowns: &[(Name, Interval)],
+    theirs: &[Expression],
+    ctx: &SimplifyCtx,
+) -> Option<HashMap<Name, Expression>> {
+    let bound = Bound::new();
+    let mut solving = Solving::of(unknowns, Vec::new(), ctx, &bound);
+    let mut held = Pinned::new();
+    let mut entries = |read: &[Expression]| -> Vec<Vec<Affine>> {
+        let sums = &mut solving.sums;
+        read.iter()
+            .map(|entry| sums.entry(entry, &mut held))
+            .collect()
+    };
+    let (mine, theirs) = (entries(mine), entries(theirs));
+    (solving.agree(&mut held, &mine, &theirs))
+        .then(|| solving.values(&held))
+        .flatten()
 }
 
 /// The loops of `body` in order, each with its extent.
@@ -248,7 +261,8 @@ pub(super) struct Sums {
 
 impl Sums {
     /// `expression` as a sum of names, with what `held` gives; the divisions it holds give `held` more. Each choice
-    /// among its terms is the name of a part that is no sum, or with `side` its value on that side.
+    /// among its terms is the name of a part that is no sum, or with `side` its value on that side, and past the
+    /// values what its test compares ([`Sums::compared`]).
     fn sum(&mut self, expression: &Expression, side: Option<usize>, held: &mut Pinned) -> Affine {
         let form = affine_terms(expression, ExprClass::Index);
         let mut sum = Affine {
@@ -257,7 +271,10 @@ impl Sums {
         };
         for (by, part) in &form.terms {
             let term = match (side, part.choice(), part.as_var(), divided(part)) {
-                (Some(side), Some((_, values)), ..) => self.sum(values[side], None, held),
+                (Some(side), Some((test, values)), ..) => match values.get(side) {
+                    Some(value) => self.sum(value, None, held),
+                    None => self.compared(test, held),
+                },
                 (_, _, Some(name), _) => one(*name),
                 (_, _, None, Some((whole, by, quotient))) => {
                     let whole = self.sum(whole, None, held);
@@ -273,12 +290,26 @@ impl Sums {
         stated(held, sum)
     }
 
+    /// What the test `test` compares: the one side less the other, and the name of the comparison, so that two tests
+    /// say something of one another only where they compare alike. A test that is no comparison is a part that is
+    /// no sum.
+    fn compared(&mut self, test: &Expression, held: &mut Pinned) -> Affine {
+        match test.as_binary().filter(|(op, ..)| op.is_comparison()) {
+            Some((op, left, right)) => {
+                let less = self.sum(right, None, held).scaled(-1);
+                let named = self.part(&Expression::var(&Name::new(op.text())));
+                self.sum(left, None, held).plus(&less).plus(&one(named))
+            }
+            None => one(self.part(test)),
+        }
+    }
+
     /// `expression` as a sum of names ([`Sums::sum`]), and after it, where a term of it is a choice, the sums it is
-    /// with each choice its first value and with each its second.
+    /// with each choice its first value and with each its second, and what the tests of its choices compare.
     fn entry(&mut self, expression: &Expression, held: &mut Pinned) -> Vec<Affine> {
         let terms = affine_terms(expression, ExprClass::Index).terms;
         let chooses = terms.iter().any(|(_, part)| part.choice().is_some());
-        let sides = chooses.then_some([Some(0), Some(1)]);
+        let sides = chooses.then_some([Some(0), Some(1), Some(2)]);
         let sides = [None].into_iter().chain(sides.into_iter().flatten());
         sides.map(|side| self.sum(expression, side, held)).collect()
     }
@@ -357,7 +388,10 @@ impl Sums {
                     let ends = Interval::new(0, (hi - start).div_euclid(wide));
                     self.ranges.insert(q, ends);
                 }
-                if rest.terms.keys().any(|name| self.sought.contains(name)) {
+                // A part that reads a name sought is what no name stands for: its quotient is sought with it.
+                let part = |name: &Name| self.parts.values().any(|part| part == name);
+                let open = |name: &Name| part(name) && !self.stands.contains_key(name);
+                if (rest.terms.keys()).any(|name| self.sought.contains(name) || open(name)) {
                     self.sought.extend([q, r]);
                 } else {
                     // `(sum - start) / by` less the multiple, and `(sum - start) % by + start`.
@@ -404,7 +438,47 @@ struct Solving<'a> {
     bound: &'a Bound,
 }
 
-impl Solving<'_> {
+impl<'a> Solving<'a> {
+    /// What a mapping of `unknowns` is sought over, the two values under `loops`.
+    fn of(
+        unknowns: &[(Name, Interval)],
+        loops: Vec<Name>,
+        ctx: &'a SimplifyCtx,
+        bound: &'a Bound,
+    ) -> Solving<'a> {
+        Solving {
+            unknowns: unknowns.iter().map(|held| held.0).collect(),
+            sums: Sums {
+                loops,
+                sought: unknowns.iter().map(|held| held.0).collect(),
+                ranges: (ctx.ranges.clone().into_iter())
+                    .chain(unknowns.iter().copied())
+                    .collect(),
+                ..Sums::default()
+            },
+            ctx,
+            bound,
+        }
+    }
+
+    /// `held` with what the entries `mine` and `theirs` of two indices say together, each of the one against the
+    /// one of the other at its place; `false` where they contradict it. Two entries that hold a choice say what
+    /// their values say, each of the one against the same of the other, where that contradicts nothing held.
+    fn agree(&mut self, held: &mut Pinned, mine: &[Vec<Affine>], theirs: &[Vec<Affine>]) -> bool {
+        mine.iter().zip(theirs).all(|(mine, theirs)| {
+            if mine.len() == 1 || mine.len() != theirs.len() {
+                return self.hold(held, mine[0].plus(&theirs[0].scaled(-1)));
+            }
+            for (mine, theirs) in mine[1..].iter().zip(&theirs[1..]) {
+                let mut with = held.clone();
+                if self.hold(&mut with, mine.plus(&theirs.scaled(-1))) {
+                    *held = with;
+                }
+            }
+            true
+        })
+    }
+
     /// `held` with `sum == 0` too: a name sought that it holds at a coefficient of one is that sum of the other names.
     /// Where the other names sought go by a multiple the name's ends are less than apart, the name and they are the
     /// remainder and the quotient of the rest by that multiple, the remainder from the name's least. `false` where
@@ -478,21 +552,8 @@ impl Solving<'_> {
         let to = self.bound[&first.0];
         let alike = |other: &&Access| other.0 == to && other.1.len() == first.1.len();
         for other in theirs.iter().filter(alike) {
-            // What the entries say together. Two entries that hold a choice say what their values say, each of the
-            // one against the same of the other, where that contradicts nothing held.
             let mut next = held.clone();
-            let fits = first.1.iter().zip(&other.1).all(|(mine, theirs)| {
-                if mine.len() == 1 || mine.len() != theirs.len() {
-                    return self.hold(&mut next, mine[0].plus(&theirs[0].scaled(-1)));
-                }
-                for (mine, theirs) in mine[1..].iter().zip(&theirs[1..]) {
-                    let mut with = next.clone();
-                    if self.hold(&mut with, mine.plus(&theirs.scaled(-1))) {
-                        next = with;
-                    }
-                }
-                true
-            });
+            let fits = self.agree(&mut next, &first.1, &other.1);
             if fits && self.search(rest, theirs, &next, seen, found)? {
                 return Ok(true);
             }

@@ -25,7 +25,7 @@ use std::sync::Arc;
 use super::mapping::{Sums, divided, ends, pair, start};
 use super::outline::{Passed, sum_of, terms};
 use crate::Name;
-use crate::axis::{Axis, Dim};
+use crate::axis::{Axis, Dim, SYMBOLIC_AXIS_HI};
 use crate::elementwise::Operation;
 use crate::expr::polyhedron::Affine;
 use crate::expr::{Expr, ExprClass, Expression, Interval, SimplifyCtx, gcd};
@@ -93,17 +93,19 @@ impl Parameter {
     /// The parameter over what a value is sought for where another is it, called `named`, and the ends of that: the
     /// parameter `whole`, or its one digit, so a block read as `8 * b` beside a row keeps its step, which tells the
     /// two apart. The finest parameter of every argument that reads it is sought whole: a value between two of its
-    /// steps is a call all the same, at a place of the finer run the two read between them. `None` where it is an axis
-    /// read as it is.
-    pub(super) fn sought(&self, named: Name, whole: bool) -> Option<(Expression, Interval)> {
+    /// steps is a call all the same, at a place of the finer run the two read between them. An axis read as it is is
+    /// sought whole, at any place.
+    pub(super) fn sought(&self, named: Name, whole: bool) -> (Expression, Interval) {
         let ends = |(lo, hi): (i64, i64)| Interval::new(lo.into(), hi.into());
         match self.terms().collect::<Vec<_>>()[..] {
-            [(_, digit)] if matches!(digit.span, Span::Axis(_)) => None,
-            [(by, digit)] if !whole => Some((
+            [(_, digit)] if matches!(digit.span, Span::Axis(_)) => {
+                (Expression::var(&named), Interval::new(0, SYMBOLIC_AXIS_HI))
+            }
+            [(by, digit)] if !whole && self.cells(&digit.name).is_some() => (
                 sum_of([(by, Expression::var(&named))], self.sum.constant),
-                self.cells(&digit.name)?,
-            )),
-            _ => Some((Expression::var(&named), ends(self.ends()))),
+                self.cells(&digit.name).unwrap(),
+            ),
+            _ => (Expression::var(&named), ends(self.ends())),
         }
     }
 
