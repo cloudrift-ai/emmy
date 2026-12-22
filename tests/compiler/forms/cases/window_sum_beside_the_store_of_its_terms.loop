@@ -1,0 +1,34 @@
+# A sum over a window that shrinks with the row, beside the store of each of its terms. Main's merge of sibling nests
+# never settles on it (generator seed 46743883): it orders the loops by the stored index, and placing the load of W[0]
+# flips them back. The one join settles in one form.
+# Values were checked against the kernel with a plain reader of the text, not the CPU runner: the kernel reads outside
+# the range of a buffer.
+# body
+for i1 in 0..2:
+  for i2 in 0..2:
+    for k3 in 0..3 - i2 of 3:
+      f32 x5 = load W[0]
+      f32 x6 = load X[k3, 1 - k3 - i2]
+      v7 = select:
+        x5 when 1 - k3 < i1
+        x6 when true
+      t4 <- add(t4, v7) over k3
+      B8[i1, i2, k3] = v7
+    O33[i1, i2] = t4
+# form
+f32 in0 = load W[0]
+for a0 in 0..2:
+  for a1 in 0..2:
+    for a2 in 0..-a1 + 3 of 3:
+      f32 in1 = load X[-a1 - a2 + 2, a2 - 1]
+      v0 = select:
+        in0 when a1 + a2 < a0 + 1
+        in1 when true
+      acc0 <- add(acc0, v0) over a2
+    for a3 in 0..-a1 + 3 of 3:
+      f32 in2 = load X[a3, -a1 - a3 + 1]
+      v1 = select:
+        in2 when a0 + a3 < 2
+        in0 when true
+      B8[a0, a1, a3] = v1
+    O33[a0, a1] = acc0

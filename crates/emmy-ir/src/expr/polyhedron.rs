@@ -19,7 +19,7 @@
 //! that an integer point is left or that none is. A test that is not affine in the coordinates (a comparison of a
 //! loaded value) is no constraint: [`IntegerPolyhedron::of`] hands it back.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use super::{Expression, SimplifyCtx, affine_form};
 use crate::Name;
@@ -499,9 +499,12 @@ impl IntegerPolyhedron {
     /// does. A coordinate goes where each pair of a bound below it and one above has one of them at a coefficient of
     /// one: an integer then lies between the two exactly where their combination holds. An equality goes through a
     /// coordinate it holds at a coefficient of one. Any order of exact eliminations tells the same, so the first that
-    /// tells is the answer.
+    /// tells is the answer, and the coordinates left by one that told nothing are not tried in another order.
     pub fn has_point(&self) -> Option<bool> {
-        fn point(constraints: Vec<Constraint>) -> Option<bool> {
+        fn point(
+            constraints: Vec<Constraint>,
+            silent: &mut HashSet<BTreeSet<Name>>,
+        ) -> Option<bool> {
             let mut held = Vec::with_capacity(constraints.len());
             for constraint in constraints {
                 let constraint = constraint.scaled();
@@ -534,7 +537,7 @@ impl IntegerPolyhedron {
                     let sum = through(x, &by, &other.sum)?;
                     Some(Constraint { sum, ..other })
                 });
-                return point(rest.collect::<Option<_>>()?);
+                return point(rest.collect::<Option<_>>()?, silent);
             }
             if held.iter().any(|held| held.equality) {
                 return None;
@@ -543,7 +546,10 @@ impl IntegerPolyhedron {
                 .iter()
                 .flat_map(|held| held.sum.terms.keys().copied())
                 .collect();
-            for x in names {
+            if silent.contains(&names) {
+                return None;
+            }
+            for x in names.iter().copied() {
                 let of = |held: &Constraint| held.sum.terms.get(&x).copied().unwrap_or(0);
                 let (below, above): (Vec<&Constraint>, Vec<&Constraint>) = held
                     .iter()
@@ -563,15 +569,16 @@ impl IntegerPolyhedron {
                         equality: false,
                     });
                 }
-                if let Some(told) = point(rest) {
+                if let Some(told) = point(rest, silent) {
                     return Some(told);
                 }
             }
+            silent.insert(names);
             None
         }
         match self.empty {
             true => Some(false),
-            false => point(self.constraints.clone()),
+            false => point(self.constraints.clone(), &mut HashSet::new()),
         }
     }
 

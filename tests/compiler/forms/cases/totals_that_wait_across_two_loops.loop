@@ -1,0 +1,47 @@
+# Two sums, each less a maximum over the other's loop, beside a store over each loop. The loop of one maximum stands
+# ahead of the sum that reads it, so one of the four folds keeps a loop of its own: all four in the loops of the two
+# stores have no order.
+# body
+for i in 0..4:
+  a = load X[i]
+  s <- maximum(s, a) over i
+for j in 0..5:
+  b = load Y[j]
+  c = b - s
+  q <- add(q, c) over j
+A[0] = q
+for j in 0..5:
+  b = load Y[j]
+  t <- maximum(t, b) over j
+for i in 0..4:
+  a = load X[i]
+  c = a - t
+  r <- add(r, c) over i
+B[0] = r
+for i in 0..4:
+  a = load X[i]
+  d = exp(a)
+  P[i] = d
+for j in 0..5:
+  b = load Y[j]
+  d = exp(b)
+  Q[j] = d
+# form
+for a0 in 0..5:
+  in0 = load Y[a0]
+  v0 = exp(in0)
+  acc0 <- maximum(acc0, in0) over a0
+  Q[a0] = v0
+for a1 in 0..4:
+  in1 = load X[a1]
+  v1 = exp(in1)
+  v2 = in1 - acc0
+  acc1 <- add(acc1, v2) over a1
+  acc2 <- maximum(acc2, in1) over a1
+  P[a1] = v1
+for a2 in 0..5:
+  in2 = load Y[a2]
+  v3 = in2 - acc2
+  acc3 <- add(acc3, v3) over a2
+B[0] = acc1
+A[0] = acc3

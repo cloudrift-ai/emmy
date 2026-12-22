@@ -1,0 +1,30 @@
+# A sum over 32 of a value that reads no loop, beside a sum over 8: written over 8 and 4, it still takes its 32 trips,
+# 4 inside each of the 8. Written as one loop of 32, it stays apart: the join does not cut a loop by extent alone to meet
+# another nest's loops (the user's decision).
+# body xfail: no cut by extent: the user took it out
+for h in 0..32:
+  f32 y = load Y[0]
+  s <- add(s, y) over h
+for i in 0..8:
+  f32 x = load X[i]
+  t <- add(t, x) over i
+O[0] = s
+P[0] = t
+# body
+for i in 0..8:
+  for g in 0..4 seed=false:
+    f32 y = load Y[0]
+    s <- add(s, y) over i, g
+  f32 x = load X[i]
+  t <- add(t, x) over i
+O[0] = s
+P[0] = t
+# form
+f32 in0 = load Y[0]
+for a0 in 0..8:
+  for a1 in 0..4 seed=false:
+    acc0 <- add(acc0, in0) over a0, a1
+  f32 in1 = load X[a0]
+  acc1 <- add(acc1, in1) over a0
+P[0] = acc1
+O[0] = acc0

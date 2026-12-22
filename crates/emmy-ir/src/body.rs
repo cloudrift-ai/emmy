@@ -823,10 +823,19 @@ impl Body {
     }
 
     /// Whether these statements read their own store back along `axis`: they store a buffer at a position by an
-    /// expression of the axis and load that buffer there by another expression of it (a state stored at the step
-    /// and loaded a step back). A loop over that axis runs its rounds in order, since a round reads what another
-    /// stored.
+    /// expression of the axis and load that buffer there by another cell of it. A round then reads what another
+    /// stored, so a loop over that axis runs its rounds in order: a state stored at the step and loaded a step back,
+    /// or a column each round loads whatever column it stores (`load s[t, 0]` beside `s[t + 1, c] = …`). A load
+    /// whose index reads no loop of these statements and is not the store's at some other position meets no cell it
+    /// stores.
     pub fn reads_back(&self, axis: &Name) -> bool {
+        let inside = self.axis_names();
+        let may_meet = |stored: &Expression, loaded: &Expression| {
+            stored == loaded
+                || [stored, loaded]
+                    .iter()
+                    .any(|at| inside.iter().any(|name| at.reads(*name)))
+        };
         self.writes().iter().any(|write| {
             let Statement::Write(w) = &**write.stmt() else {
                 return false;
@@ -834,8 +843,17 @@ impl Body {
             w.index.iter().enumerate().any(|(position, cell)| {
                 cell.reads(*axis)
                     && self.loads().iter().any(|load| {
-                        matches!(&**load.stmt(), Statement::Load(l) if l.input == w.output
-                            && l.index.get(position).is_some_and(|at| at != cell && at.reads(*axis)))
+                        let Statement::Load(l) = &**load.stmt() else {
+                            return false;
+                        };
+                        l.input == w.output
+                            && l.index.get(position).is_some_and(|at| {
+                                at != cell
+                                    && (at.reads(*axis)
+                                        || (w.index.iter().zip(l.index.iter()).enumerate()).all(
+                                            |(other, (s, t))| other == position || may_meet(s, t),
+                                        ))
+                            })
                     })
             })
         })
@@ -1456,6 +1474,29 @@ mod tests {
     use crate::normalize::testing::{accum_names, body, indented, inner, strs};
     use crate::statement::Assign;
     use crate::text::parse_body;
+
+    /// A round that loads the column the first round stored reads back what another stored: the loop over the
+    /// columns runs in order. A load at a slot no round stores meets nothing the rounds store.
+    #[test]
+    fn a_round_that_loads_a_fixed_cell_another_round_stores_reads_back() {
+        let body = crate::text::parse_body(
+            "for c in 0..6:
+  for t in 0..5:
+    for r in 0..6:
+      f32 l = load s[t, t + 1, 0]
+      f32 o = load s[t, r, c]
+      v = l + o
+      s[t + 1, r, c] = v",
+        )
+        .unwrap();
+        let loops: Vec<_> = (body.loops().iter())
+            .map(|stmt| match &**stmt.stmt() {
+                Statement::Loop(l) => l.body.reads_back(&l.axis.name),
+                _ => unreachable!(),
+            })
+            .collect();
+        assert_eq!(loops, [true, true, false]);
+    }
 
     /// The seed of a state and what reads its last step share a loop over its cells; the steps stand between the two.
     #[test]

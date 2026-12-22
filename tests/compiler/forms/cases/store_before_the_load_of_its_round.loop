@@ -1,0 +1,21 @@
+# A cell one nest stores and another loads in the same round of a shared loop, and in earlier ones: the store stands
+# ahead of the load in the round.
+# body
+for i in 0..2:
+  for f in 0..3:
+    f32 a = load s[0, f]
+    d <- add(d, a) over f
+  s[2, i] = d
+for i in 0..2:
+  for j in 0..2:
+    f32 v = load s[2 * i, j]
+    s[i, j + 3] = v
+# form
+for a0 in 0..2:
+  for a1 in 0..3:
+    f32 in0 = load s[0, a1]
+    acc0 <- add(acc0, in0) over a1
+  s[2, a0] = acc0
+  for a2 in 0..2:
+    f32 in1 = load s[2 * a2, a0]
+    s[a2, a0 + 3] = in1

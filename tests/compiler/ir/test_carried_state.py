@@ -22,7 +22,7 @@ from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.assembly import NotSupported, definitions, recurrence
 from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
 from emmy.compiler.ir.pure.fold import Fold
-from emmy.compiler.ir.stmt import Body, Load, Subroutine, Write, parse_body
+from emmy.compiler.ir.stmt import Body, Load, Subroutine, Write, normalize_body, parse_body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.tile.ir import loaded_buffers
 from emmy.compiler.pipeline import CUDA_PASSES, Pipeline
@@ -392,6 +392,39 @@ def test_the_last_step_is_what_a_read_sees_after_the_loop_closes() -> None:
     got = np.asarray(execute_loop_op_cpp(op, {"U": update}, {"out": (N,)}))
 
     np.testing.assert_allclose(got, update.sum(0))
+
+
+def test_a_loop_of_steps_cut_with_the_digits_of_its_reader_computes_what_it_did_apart() -> None:
+    # The steps over t and a reader over a, b of s[4 * a + b + 1] share one buffer: the join cuts the steps into the
+    # reader's digits, and both stand in them. The state's cells are each stored before the reader loads them.
+    given = dedent(
+        """
+        for t in 0..8:
+          f32 old = load s[t]
+          f32 x = load X[t]
+          new = old + x
+          s[t + 1] = new
+        for a in 0..2:
+          for b in 0..4:
+            f32 v = load y[a]
+            f32 w = load s[4 * a + b + 1]
+            r = v * w
+            out[4 * a + b] = r
+        """
+    )
+    joined = LoopOp(body=normalize_body(parse_body(given)))
+    assert [line for line in str(joined.body).splitlines() if line.startswith("for ")] == ["for a0 in 0..2:"]
+    rng = np.random.default_rng(0)
+    arrays = {"X": rng.standard_normal(8).astype(np.float32), "y": rng.standard_normal(2).astype(np.float32)}
+    seed = np.zeros(9, np.float32)
+    seed[0] = 1.5
+    state = np.concatenate([[seed[0]], seed[0] + np.cumsum(arrays["X"])]).astype(np.float32)
+    want = (np.repeat(arrays["y"], 4) * state[1:]).astype(np.float32)
+
+    got_state, got = execute_loop_op_cpp(joined, {**arrays, "s": seed}, {"s": (9,), "out": (8,)}, initial={"s": seed})
+
+    np.testing.assert_allclose(got_state, state, rtol=1e-6)
+    np.testing.assert_allclose(got, want, rtol=1e-6)
 
 
 def test_a_state_carried_inside_the_step_of_another_starts_from_its_seed_at_every_step() -> None:

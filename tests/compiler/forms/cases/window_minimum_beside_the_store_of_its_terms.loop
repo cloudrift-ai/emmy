@@ -1,0 +1,64 @@
+# A minimum over a window that grows with the row, beside the store of each of its terms. Main's merge of sibling nests
+# never settles on it (generator seed 46488261). The join settled on it only once its pairing of loops by a buffer read
+# no loop's direction: a window turned around inside a loop changes the multiple by which an index walks that loop, but
+# not the first and the last cell it covers. The two spellings written apart are the two bodies the join once went back
+# and forth between. Values were checked against the kernel with a plain reader of the text, not the CPU runner: the
+# kernel reads outside the range of a buffer.
+# body
+for i1 in 0..2:
+  for i2 in 0..2:
+    for k3 in 0..i1 + 1 of 2:
+      f32 x9 = load W[i2]
+      f32 x10 = load X[(i1 + k3) / 1, 1 - k3]
+      v11 = select:
+        x9 when k3 == i2
+        x10 when true
+      t8 <- minimum(t8, v11) over k3
+      B12[i1, i2, k3] = v11
+    O14[i1, i2] = t8
+# body xfail: a loop over a range of another loop joins no loop of another nest
+for a0 in 0..2:
+  f32 in0 = load W[a0]
+  for a1 in 0..2:
+    for a2 in 0..a1 + 1 of 2:
+      f32 in1 = load X[a1 + a2, -a2 + 1]
+      v0 = select:
+        in0 when a0 == a2
+        in1 when true
+      acc0 <- minimum(acc0, v0) over a2
+    for a3 in 0..a1 + 1 of 2:
+      f32 in2 = load X[a1 + a3, -a3 + 1]
+      v1 = select:
+        in0 when a0 == a3
+        in2 when true
+      B12[a1, a0, a3] = v1
+    O14[a1, a0] = acc0
+# body xfail: a loop over a range of another loop joins no loop of another nest
+for a0 in 0..2:
+  for a1 in 0..2:
+    f32 in0 = load W[a1]
+    for a2 in 0..a0 + 1 of 2:
+      f32 in1 = load X[a0 + a2, -a2 + 1]
+      v0 = select:
+        in0 when a1 == a2
+        in1 when true
+      acc0 <- minimum(acc0, v0) over a2
+    for a3 in 0..a0 + 1 of 2:
+      f32 in2 = load X[a0 + a3, -a3 + 1]
+      v1 = select:
+        in0 when a1 == a3
+        in2 when true
+      B12[a0, a1, a3] = v1
+    O14[a0, a1] = acc0
+# form
+for a0 in 0..2:
+  for a1 in 0..2:
+    f32 in0 = load W[a1]
+    for a2 in 0..a0 + 1 of 2:
+      f32 in1 = load X[a0 + a2, -a2 + 1]
+      v0 = select:
+        in0 when a1 == a2
+        in1 when true
+      acc0 <- minimum(acc0, v0) over a2
+      B12[a0, a1, a2] = v0
+    O14[a0, a1] = acc0

@@ -1130,6 +1130,42 @@ pub fn stored_subroutine<'py>(
     .transpose()
 }
 
+/// The one join of loop nests (`emmy_ir::normalize::join::join`): `nests` as one body, each load `along` names
+/// (`(reader, buffer, nest, output)`) a call of the value its nest stores, the stores `kept` names (`(nest, output)`,
+/// every store where it is `None`) over the loops their extents share. `None` where a value a load reads is no
+/// subroutine.
+#[pyfunction]
+#[pyo3(signature = (nests, along, kept=None))]
+pub fn join<'py>(
+    py: Python<'py>,
+    nests: Vec<Bound<'py, PyAny>>,
+    along: Vec<(usize, String, usize, String)>,
+    kept: Option<Vec<(usize, String)>>,
+) -> PyResult<Option<Bound<'py, PyBody>>> {
+    let nests: Vec<Body> = nests
+        .iter()
+        .map(PyBody::from_iterable)
+        .collect::<PyResult<_>>()?;
+    let along: Vec<emmy_ir::normalize::join::Along> = along
+        .into_iter()
+        .map(
+            |(reader, buffer, nest, output)| emmy_ir::normalize::join::Along {
+                reader,
+                buffer: Name::new(&buffer),
+                nest,
+                output: Name::new(&output),
+            },
+        )
+        .collect();
+    let kept: Option<Vec<(usize, Name)>> = kept.map(|kept| {
+        kept.into_iter()
+            .map(|(nest, output)| (nest, Name::new(&output)))
+            .collect()
+    });
+    let joined = emmy_ir::normalize::join::join(&nests, &along, kept.as_deref()).py()?;
+    joined.map(|body| PyBody::wrap(py, &body)).transpose()
+}
+
 /// Every call of a subroutine expanded, a recurrence's left a call.
 #[pyfunction]
 pub fn expand_calls<'py>(body: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBody>> {
@@ -1250,6 +1286,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(check_types, m)?)?;
     m.add_function(wrap_pyfunction!(check_input, m)?)?;
     m.add_function(wrap_pyfunction!(expand_calls, m)?)?;
+    m.add_function(wrap_pyfunction!(join, m)?)?;
     m.add_function(wrap_pyfunction!(reductions_outlined, m)?)?;
     m.add_function(wrap_pyfunction!(stored_subroutine, m)?)?;
     m.add_function(wrap_pyfunction!(written_out, m)?)?;

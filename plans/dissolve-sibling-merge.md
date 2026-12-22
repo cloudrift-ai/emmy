@@ -131,8 +131,8 @@ No kernel of the 134 turned on a fold's loop, a reader of a step, a tie broken b
   its store fills in the same round or an earlier one. Where a shared loop breaks that, those two loops are kept apart
   and the map is built again.
 
-Still open there: the check does not read the loads inside a call of a recurrence, so a call that reads a step past the
-one it names is not refused; and the map that cuts a loop to meet a sibling's loop from extents alone is being built.
+The check also reads the loads inside a call of a recurrence, and compares rounds across a digit boundary (case 8). Open
+there: the map that cuts a loop to meet a sibling's loop from extents alone is built and breaks things (below).
 
 Left in the lowering (#1630's session):
 
@@ -170,13 +170,224 @@ Forms nobody decided, so no test holds them: loops of 8 and of 6 over one buffer
 reader where the buffer is also an output (main keeps the load of the cell just stored); a reader at two cells of what a
 sibling stores.
 
+## The one path, as built (#1625)
+
+A prototype on main's test set. Its numbers are in #1625; what follows is what the next session needs.
+
+- **Where it lives.** `normalize::join` in the IR crate. `shared(body)` is the join with no buffer: the normal form
+  calls it each round, where the merge of sibling nests was. `join(nests, along, kept)` is kernel fusion's call: it
+  names the buffers between the kernels, reads each load of one as the value stored there, and calls `shared`. The merge
+  of sibling nests is deleted; `nests.rs` keeps the nest record, its storage order, the digits the argument spelling
+  reads, and the affine helpers.
+- **The map, as built.** Per nest, in storage order, a loop pairs with a loop of a nest taken before it: first the loop
+  that, at the same index position, walks a buffer one nest stores and the other loads; then one two loads (or two
+  stores) of a buffer, or two calls of one subroutine, walk there; then the first free loop of equal extent, whatever
+  its depth, but only where no buffer gives the loop's map: a loop whose buffer pairing was kept apart is a loop of its
+  own. The loop more nests hold stands outside; on a tie, a loop along which a nest reads back its own store; then the
+  loop made first. A loop a nest shares with no other stands in the order of its stored index. A joined loop keeps the
+  window either nest gives it. A fold's loop pairs like any loop (below). Against main: no stored kernel shares more
+  loops, 99 share fewer, and all 99 are the coordinate rule's (a loop read by a quotient and a remainder that main cuts
+  through an input both nests load). None is the depth kind. 10 more share as many in another form: in 8 rotary kernels
+  the token loop stands outside and the position is computed once, not as a subroutine; in 2 a scalar total read in two
+  places becomes a subroutine. By the plan's rules the rotary form is smaller (4 loops either way, the position computed
+  64 times, not 16,384, and no subroutine). The scalar total ties (5 loops either way, each value computed once); the
+  branch spells it as the rule for a value that goes into two computations says.
+- **A fold's own loop.** A fold at the end of a nest's loops pairs with the next loop of its extent in a nest that
+  stands in those loops, where the fold reads every loop of its nest. Case 7 (`fold_beside_store`) holds as one loop,
+  both orders; its form now writes its two inner statements in the compiler's order, and its marks are gone. It moves no
+  stored kernel; #1626 moves 5 by the same count (its report says 6). In two of them (a100 385 `sub_3`, rtx5090 434
+  `sub_1`) the total is read in two places, so the normal form makes it a subroutine and its loop is in no nest.
+  Smallest kernel, where main and #1626 keep the fold a loop and the branch a call:
+
+  ```
+  for i in 0..8:
+    m <- add(m, X[i]) over i
+  for j in 0..8:
+    Y[j] = Z[j] * m
+  for k in 0..8:
+    W[k] = X[k] * 2.0
+  T[0] = m
+  ```
+
+- **A load of an earlier round.** The loop of steps is an ordinary shared loop; the writer of the storing kernels is
+  unchanged. The 596 stored kernels never reach this path (no lowered body loads what it stores).
+- **The check that sharing is legal**, once (`read_after_stored`): for each store and load of one buffer not provably of
+  other cells, along the loops the two nests share, outermost first, no round of the store that fills the cell a load
+  reads may be later than the load's (`Rounds`, the exact integer test over the loops of both rounds). Strictly earlier
+  needs no order; equal puts the store first in the round. A shared loop that breaks it is kept apart and the map is
+  built again. Where a nest's own load breaks at a loop, the first later loop, or the digits of one, along which it
+  reads an earlier round is the loop of steps: the breaking loop stands inside it, and the rest of the nest is free
+  (main's forms of the shared carry, the carried cut and the delta rule's split need this). Only where that fails does
+  the nest keep its given order; so do nests that wait on each other. Taken from #1626: its five crate tests (a fold
+  beside a store, a store reading a fold's total, a reader of a step inside or behind the steps, two states that read
+  each other in one loop or two). Its third-nest rule and its up-front join of the nests of a loop of steps were not
+  needed: the hand-written chunked gated delta rule settles.
+- **No cut by extent** (the user's decision, 2026-12-22). The cut of a loop to meet a sibling's free loops from extents
+  alone (`digits_meeting`) is deleted with what only it used. A loop is cut into digits only where a buffer both nests
+  touch spells them (`cut_into_digits`), and that now reads the digits a fold's own loop spells too
+  (`maximum_over_a_block_of_stored_cells`). Two forms by decision where only extents relate the nests:
+  `block_maximum_beside_a_copy` and `fold_of_a_value_that_reads_no_loop` mark the spellings written apart, and
+  `fold_beside_loops_of_its_digits` gives the two sums apart from every spelling, so that is its one form. Main's
+  `loops_pair_whatever_their_depth/kernels-1` passes here; the join half marks it when its one loop of 24 lands.
+- **Count operations, not shared loops only.** A value computed again per trip does not show in the loops two stores
+  share; the operations a kernel runs written out do show it. They led to three faults, fixed: a cut in one of two nests
+  that share a loop, a buffer pairing loops of different multiples, and a pair by extent made before the buffers had
+  paired theirs (`block_maximum_beside_a_copy`). The count reads each kernel written out by its own tree's compiler,
+  which is what the Tile lift reads: the stored kernels of the `pad` below cost the same on main and the landing tree,
+  and the landing tree writes main's stored kernel out at 2.56 times too.
+- **The cut half lands first.** The join has no cut of a loop read by a quotient (`c / 8`); the cut half gives it. On
+  this branch alone 61 kernels run over twice main's operations and 71 share fewer loops than main, most for want of it;
+  on the landing tree none shares fewer and 2 run over 1.01 times (the `pad` below). The merge that needs care: the cut
+  half's check of a store's index belongs in `_checked_store`, or 173 programs do not lower.
+- **The folds of one scope** (`siblings.rs`) get their loops from the same map, and are final by construction: each
+  total is read in a nest of its own, over loops no two of which are read only together, and the loops are cut and
+  joined again from there in one fixed order (smallest extent first, then the place in the chain of dependences), never
+  patched from what was given. The inner loops are named by place, since the fixed point compares names. The order of a
+  fold's own loops (4 x 8 against 8 x 4 for `Q[b, a]`) is kept as written, on main too: still two forms.
+- **A sum folds at any depth.** `Loop::is_reduce` sees an update in the loop alone; the join and the folds ask
+  `folds`, which sees one in an inner loop too, and a loop that folds and stores is read in its parts. Without it a
+  sum over two loops beside a store's loop was joined one round and taken apart the next
+  (`fold_over_two_loops_beside_a_store_loop`).
+- **Every fold of a nest shares the loop of a store beside it**, unless one fold waits on the other. Given to one fold
+  only, the loop went to whichever total the last round put first, and the join never settled
+  (`folds_beside_a_store_loop`).
+- **A fold stays inside every loop it folds over**, read there or not: main's since #1652. The case stays
+  (`fold_of_a_value_that_reads_no_loop`).
+- **The group map and the join half of the coordinate rule need each other.** On this branch alone about 0.5% of
+  random kernels of two sums are not final: two equal totals over several loops merge only with the split stack's change
+  in `congruent.rs`. With its join half on top all are one form.
+- **Known two-form gaps of the map.** A sum beside a sum whose loop also stores its running value shares its loop or not
+  by the spelling: one form on main, two here, two crate tests red (`a_store_shares_its_loop_with_what_it_reads_alone`,
+  the third pair of `a_reduction_stands_outside_the_loops_it_does_not_read_and_in_the_first_it_could`). A sum over 32
+  (or 4 x 8) beside a STORE over 4 x 8 shares nothing. A loop over a range of another loop (`for k in 0..i + 1 of 2`) is
+  no loop of a nest, so it joins no other nest's loop: written apart, a fold and a store over one window stay apart
+  (`window_minimum_beside_the_store_of_its_terms`, marked).
+- **What it costs in time.** Processor seconds against main in the same run, all 506 programs: this branch alone 0.98,
+  the landing tree 1.42 (2,894 s against 2,042 s). The slowest are A100 434 and 435 (1.7 times) and the Qwen3.6 FP8
+  programs 78 and 79 (1.8 and 1.5 times), not traced. Program 78 did not lower at all until the cut from a buffer read
+  each nest's own loops once a round, not once a pair of indices.
+- **A loop of steps cut with its reader** (case 8). The digits map applies where the buffer is the state, at an index a
+  constant past its loop too (`s[t + 1]`), and needs no cut by extent. A recurrence keeps its one step parameter and is
+  called at `4*a + b`. The check first compared two indices in one round, which is wrong for a cut loop of steps: 221
+  of 600 random kernels computed other values; none with the exact test. The join does it, and the CPU runner gives
+  the values the nests give apart (`test_carried_state.py`). Refused in lowering: `State.step` in the Tile
+  lift reads the step off the state's store as one name, and `carries` looks for the one loop of that name.
+- **What the check reads.** Every load and store of a nest, those under a guard as if the guard always held, and
+  the loads a call makes: its subroutine's, its nested calls' and the recurrence a value of a step reads, at the call's
+  arguments (`a_call_of_a_recurrence_loads_no_step_past_the_one_it_names` errors again). A load and a store of one
+  nest that stand in different loops of it (a load written outside the inner loop its store stands in) must meet only
+  across an earlier round of the loops both stand in; else the join raises. Where two buffers give a loop different
+  pairings, the pairing more buffers give wins, then the loop made first.
+- **Tried to break it.** Three agents wrote 218 kernels from the rules' statements, run against a plain line-by-line
+  reading. At #1625's head none gives a wrong answer that main does not. Four kinds were wrong and are fixed: a guarded
+  load or store unseen by the check, a tie of buffer pairings that never settled, a load outside its store's inner loop.
+  Main refuses 16 of the kernels the branch takes, each right. Wrong on main and the branch alike: a load of a cell a
+  later nest or round overwrites reads the new value (`for i: P[i] = q[i]` then `for j: q[j] = X[j]`, the join stores
+  first), a max fold of all `-inf` gives `-1e30`, and `4 * (x * 1e38 - y * 1e38)` folds to `4e38 * x - ...`, which
+  overflows f32. Two forms on the branch, no general fix in sight: a reversed loop (`U[7 - j] = T[7 - j]` beside `U[j] =
+  T[j]`, main too), a fold that stores its running value beside a reader of it (the fold pairing skips a fold that
+  stores, and any body that loads what it stores), and a state that reads its own later round, which keeps its given
+  loop order (main refuses it).
+- **Tried again on the base with #1652**, two agents. Two wrong answers, both this branch's, fixed: a load and a store
+  in one loop of a sum were read as one round of it (`state_that_stores_inside_its_own_sum`), and an order a store and a
+  load of one round need was dropped where the nests had none (`store_before_the_load_of_its_round`). Also fixed: a
+  sum's own loop had no bounds in the check, so sums over blocks of stored cells were refused
+  (`maximum_over_a_block_of_stored_cells`); two sums that wait on each other's loops
+  (`totals_that_wait_across_two_loops`); a load of a cell no store fills (`load_of_a_cell_no_store_fills`,
+  `sum_over_a_row_no_store_fills`). 9,400 random states since: none wrong, none unsettled, 4 refused.
+- **Tried a third time, at 27019ce4b**, three agents, one per rule, from the rules' statements alone: the pairing
+  by a buffer, the cut from a buffer, and the map and order. 252 kernels, each in two or more spellings, on the CPU
+  runner against the raw body, infinities compared exactly. None wrong, no error the rules do not ask for, none not
+  final. One loss against main, fixed: two copies with nothing in common and a reader of one transposed gave four
+  loops where main gives one nest of two. By extent alone the second copy paired as it is stored, and the reader could
+  follow one copy only. The map now takes the next nest from those a buffer ties to a nest it has taken, and the given
+  order only where none is (`two_copies_a_reader_ties_transposed`). Every other two-form or unshared case they found
+  gives main's form too; they are under the known faults below. Two more are this branch's alone and gone on the
+  landing tree: a loop cut into the digits of a reader that then shares nothing stays cut, one loop more than main.
+  The kernels: `join-attack-3` in the plan's notes.
+- **The order of loops reads no loop's direction.** A buffer pairs two loops where both walk one position of it alike:
+  the first and the last cell the index covers over the loops inside move by the same multiples with the two loops
+  (`walked_by`). A window turned around inside a loop covers the same cells; with no loop inside, both multiples are
+  the old one. Before, the pairing read the multiple in the index as written, which the direction step changes by the
+  names of the loops around a window, and on 46488261 the join and the normal form undid each other each round.
+- **A round that loads a cell another round stores runs in order, a fixed cell too.** The join may put the loop over
+  a state's columns outermost, beside the store of the first slot (`_reads_column_0` of `test_roll_recurrence.py`).
+  `Loop.reads_back` read a round's load as another round's only where its index reads the loop, so the Tile lift ran
+  each column in a block of its own while each step loads column 0: a wrong kernel. It now also holds for a load at
+  a cell the loop does not walk where the rest of its index can meet the store's (equal, or reading a loop inside).
+  Main never puts that loop outermost, so it never met it.
+- **The Tile cases of a store beside a fold** (`test_fold_loop_stores.py`, #1663) took main's form as given: the
+  written-out form puts a plain store in a loop apart from its fold. Here it stays in the fold's loop, so the premise
+  is gone; the lift reads both spellings alike all the same, and `scaled-row`'s two spellings now nest alike.
+- **A tie of loops takes the one buffers pair outside**, as main does (`two_taps_of_two_outputs`,
+  `two_taps_with_one_test`).
+- **Open: which of two tied buffers gives the map.** Two nests that read `X` one transposed and `Y` both plain take
+  `Y`'s pairing by the loop made first; four spellings give the one form, but nothing decided it.
+- **Open with the halves on top:** a state beside neighbours cut by 2 and by 4 never settles; `U[h]` read at `h / 2`
+  beside `V[h]` read at `h / 4` has two forms, on the halves alone too; a total may become a subroutine by how the
+  store beside it is spelled.
+- **The layers, one run on 25c01c2f0** (2026-12-22): main 1.00, + the cut half (23afc7849) 1.10, + the join half on it
+  (62ab85a5e) 1.28, + this branch on the cut half 1.20, all four 1.37. On top of this branch the join half changes no
+  stored kernel. The join half's four forms not final (`view_6`, A100 426 to 429) are final with this branch. The
+  landing tree's 3 not final are the `add_89`, final on the cut half alone by its fix for a fold over several loops
+  (6d6136627), which is in the merge of sibling nests this branch replaces: this branch needs its own.
+- **The `pad` kernel is case 6, and its seam is missing.** The per-row value is a subroutine (one head's RMS-norm
+  factor, called per group of 16, 8 times per head), but no seam: it reads values a recurrence computes, and a
+  subroutine that calls a recurrence runs inside the step. No cut computes it once yet.
+- **On today's main** (a3a484419, 2026-12-22): the landing tree with the cut half at e727b3277 and the join half at
+  ebc57bdab gives final forms for the four `view_6` and the three `add_89`. Main's #1674 moves a state's steps outside
+  a column loop in the lift; here the join shares that loop with the seed's store, and the lift's check refuses it (two
+  tests of `test_roll_recurrence.py`). The form stays (it is the maximal one); the check is the lift's, on the main
+  plan's side, handed over with its smallest kernel in the shared notes (`lift-and-seam-gaps`).
+- **The `pad` kernels' repeated work has no seam.** Programs 7 and 8 do 1.67 and 2.56 times main's work written out
+  (case 6). The repeated value is a subroutine, one head's RMS-norm factor called once per group of 16, but it calls
+  a recurrence, and the seam rule leaves such a value out: no cut or keep takes the work back today. A gap in the cut,
+  on the main plan's side, handed over in the same note.
+- **Before finalization**, by owner: the cut half lands under this branch (the split session); the lift's check and
+  the seam for a value that calls a recurrence (the main plan); the heads test (this branch); the full recount of the
+  landing tree on today's main, about 45 minutes of a box (waits for compute); then finalization itself.
+- **Window loops in the stored kernels** (`for k in 0..i + 1 of 4`): 3 kernel bodies on main (the causal attention of
+  A100 155 to 157), 5 on this branch (and the two `pad`), and 17 to 19 kernels with one inside a subroutine only. No
+  kernel body holds two of one size side by side. Convolution and pooling write a window as a full loop at `i + k`.
+- **What is not final, by cause.** None of the 95 changed forms of this branch alone. On the landing tree 3 of 214,
+  `add_89` of A100 434, 435 and the GPTQ program, the halves' own: the second pass adds a copy of a product with its two
+  sides swapped where the first calls it.
+- **A loop beside the digits of its extent** (case 1's group map). Where a nest walks a buffer at one position by a loop
+  alone and another nest walks it there by a sum of its loops that spells the digits of that loop's extent, the join
+  cuts the loop into those digits in every nest standing in it, in the split stack's spelling, before the map; the map
+  then pairs digit with loop (`cut_into_digits`). `loop_beside_digits_a_store_reads` passes. Open, the cost of it: in
+  the `pad` kernel of the Qwen3.8 27B NVFP4 programs 7 and 8, the quantize nest reads the state's last coordinate as `16
+  * g + j` beside the update's loop of 128. The update's loop is cut into 8 x 16 and the loop of 8 joins the quantize
+  nest's group loop; a shared loop stands outside the loops one nest has alone, so the quantize nest's per-row work,
+  which reads no group, runs once per group: 2.56 and 1.67 times main's operations on the landing tree, 18.6 on this
+  branch alone. Within one path it is a bound on the cut, which the fusion invariant forbids, or the cut pass's to take
+  apart by evidence.
+- **What broke past Loop IR.** On `tests/compiler/passes/` and `test_carried_state.py` (main 1,641 pass) the prototype
+  failed 17 at 526cea119 and fails 8 now, none from its form: the heads and four `test_cut_pieces` nodes (the
+  coordinate rule's), the shared-memory `[every value kept]` (a test pin, #1634), and two stopped at the Tile lift's
+  "a per-step store may only observe the carried state" (PR 1630).
+- **The full CPU suite** at e03e46501, this branch alone (the rented box, `-n 24`): 19 fail. Stale stored corpus files
+  10 (the restamp); the halves 2 (the digit-loop step passes on the landing tree; a coordinate walked by its digits
+  fails on the halves alone); the heads test 1, which passes on main and fails here and on the landing tree, not traced;
+  this branch 2 (the ring over the sweep, a stage offer that does not cover the scores kernel's shared row loop; a piece
+  a new program lowers to whole runs past 25 minutes and passes on main); the box 4 (the RTX 5090 golden deploy test
+  passes alone: 28 minutes on main, 30 here).
+- **The coordinate rule's branch** (`claude/comparison-of-digits`) splits a loop read by a quotient or a remainder in
+  the first layer, before the join, so the two compose. Text conflicts: `nests.rs` (it edits the old merge, which #1625
+  deletes: take #1625's), `assembly.py`'s check of a stored cell (both edit it) and the tune DB version. One conflict
+  is not in the text: #1625 calls that check from `joined` too, and both callers must take the branch's looser check,
+  or 173 programs fail in fusion. Put together that way on kenshin: 596 kernels, no error; against the branch alone,
+  12 kernels change form and none shares fewer loops (the rotary and scalar-total kinds above); against main, 31 share
+  more and none fewer. The heads test passes, and `quotient_and_remainder`'s marked node turns green (that trial
+  predates the group map above). The cut half lands first; #1625 rebases onto it.
+
 ## The work
 
 | Work | Where | State |
 | --- | --- | --- |
 | Kernels with no data path between them are one region | #1610 | on main |
 | The test set of the forms above | session `fusion-form-cases` | being written; goes to main first |
-| The one path: core fusion merges by extent with no inlining | session `one-fusion-path` | prototype |
+| The one path: core fusion merges by extent with no inlining | #1625, session `one-fusion-path` | prototype; the old merge is deleted |
 | The coordinate rule (cases 1, 2, 3) | #1600 to #1613, session `split-coordinates` | prototype stack |
 | The order of a fold's updates (case 4) | #1620, #1633, session `fold-updates-one-order` | #1620 on main: the case's pair has one form. #1633 a PR for main: two updates at one depth have one form too (the forms case `two_updates_at_one_depth`) |
 | The tile's reading of a split coordinate | #1618 | in the main plan |
@@ -220,28 +431,31 @@ State of the coordinate rule, after it was cut in two:
   final forms. A sum over a loop of 32 stands beside a sibling's loops of 4 x 8, or shares them as `X[8*a + b]`. As a
   subroutine the sum stands alone and its loops join into 32; written out again nothing cuts them to meet the sibling.
   The shared form is the decided one, so the join must cut a loop into several digits to meet the free loops of
-  another nest whose extents multiply to a divisor of its own, with no buffer in common. The one path builds that map;
-  the join half waits behind it. (A change to how the subroutine rule compares values was tried and dropped: it left
-  the same 16 not final.)
+  another nest whose extents multiply to a divisor of its own, with no buffer in common. The one path has that map now
+  (#1625): with the join half on top all 16 are final, and all 506 programs lower. (A change to how the subroutine
+  rule compares values was tried and dropped: it left the same 16 not final.)
 
 ## The one path's weight and what its forms cost on a card
 
-Measured on #1625 by its session, 2026-12-21. Open until the numbers with #1645 in are back.
+Measured on #1625 by its session, 2026-12-21, on main with #1654.
 
-- With the cut of a loop to meet a sibling's loops, the 16 forms the coordinate rule's join half left not final are all
-  final. That cut is what makes step 3 of the order of landing possible.
-- The same cut about doubles lowering time on large programs, and up to four times on one. The time is not in the
-  join: it is the subroutine rule forming a recurrence's kernel once per candidate site, and a cut recurrence has about
-  twenty times the sites (284 kernels formed on one program on main, 5,560 with the cut). That breaks the condition on
-  weight until the subroutine rule stops paying per site: #1645 removes repeated work there and
-  `subroutines-by-comparison.md` replaces the matcher.
+- The 16 forms the join half left not final are final with the one path, with or without its cut by extent.
+- The weight is no longer in the subroutine rule since #1654. The numbers are under "The one path, as built".
 - Three stored kernels take the one-loop form of a fold beside a store. On a card that kernel, tuned, takes 5.34 us
   against 1.39 us on main, and its untuned pick is a serial reduce at 316 us against 2.2 us. With #1663 the one-loop
-  form is offered main's schedules, and each builds main's kernel.
+  form is offered main's schedules, and each builds main's kernel. Measured again on the RTX 5090 on main aa5a3bb6a,
+  the sum beside a store over 64 x 4096 (`(x.sum(-1), x * 2)`): the branch picks one kernel, `t256 coop`, at 1.39 us
+  untuned and tuned; main picks two kernels at 1.81 us, and tuning does not move it.
+- In none of those kernels do the sum and the store read one value (the sum's loop is a digit of 160 channels, the
+  store's a digit of the hidden index), so no stored cut decision names a seam the one-loop form hides. Where one
+  does, the cut could take the seam from the value two statements read, not from the loops; that is not built.
 - A scan beside a plain store, when its schedule is one thread a row, walks the row twice since #1663: the store has a
   loop of its own and reads the input again. On a card that untuned pick takes 628.5 us, 232.4 us before, and the
   cooperative one 5.8 us against 5.9 us. No stored program has the shape. Where one takes it, the record run has to
   measure the cooperative and the wide arms, so that evidence and not the prior decides.
+- The five kernels main's merge never settles (cause F of the scan) settle on the join in one final form, with the
+  kernel's values, and are form cases. The fifth (seed 46488261) settled only once the order of loops read no loop's
+  direction (under "The one path, as built").
 - A kernel whose form changes can keep its exact identity while its schedule space changes. A golden's row would then
   join the new kernel with a schedule the new form may not offer, so the restamp has to realize every such row.
 
@@ -300,6 +514,14 @@ main and follows the set's rule for marks.
 
 Kept here so they are not lost. None touches a stored kernel. Each has a smallest kernel in the notes named.
 
+- **Found by the third attack on the join, main's forms too.** A fold over two loops pairs its outer loop only, so a
+  store beside it over the same cells keeps its inner loop apart, and written fused the two stay fused (two forms). A
+  store written over the digits of a flat index (`T[4 * a + b]`) is not merged back into one loop, where a sum over
+  them is; on the landing tree the halves merge it. Two calls of one subroutine at two loops do not pair those loops.
+  A prefix sum's call never shares the loop that stores what it reads, though each round reads only cells stored
+  before it. Which of two tied loops stands outside can follow the arithmetic (`* 3` against `* 2`), not a buffer. A
+  value stored and loaded back gives another form than the value used directly. The kernels: `join-attack-3` in the
+  plan's notes (`g19`, `k47`, `m03`, `r110`, `r15`, `d05`).
 - **A loop walked backwards.** `T[1 - h] = X[h]` and `T[h] = X[1 - h]` are two final forms of one computation, on main
   too. No stored kernel indexes a loop backwards. Note: the split stack's `split-form-stack.md`.
 - **A value the subroutine rule decides on too early.** A fold whose select never holds in the loop's range is a

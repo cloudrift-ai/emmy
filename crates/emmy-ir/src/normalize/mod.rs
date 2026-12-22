@@ -320,7 +320,7 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
 
 /// How many rounds a fixed point may take before it is taken for one that goes round for ever. It is no budget: the
 /// depth of what a body holds is what the rounds follow.
-const ROUNDS: usize = 256;
+pub(super) const ROUNDS: usize = 256;
 
 /// `value` with `round` taken until it finds nothing more to do (`None`). An error where it never does, so no step
 /// stops on a value it would still change.
@@ -418,6 +418,7 @@ pub mod definitions;
 pub mod demand;
 pub mod fold;
 mod in_place;
+pub mod join;
 mod mapping;
 pub mod nests;
 pub mod outline;

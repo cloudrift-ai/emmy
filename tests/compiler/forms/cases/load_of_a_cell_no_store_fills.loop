@@ -1,0 +1,20 @@
+# A load of a cell the kernel's own store never fills reads what the buffer held: it stands ahead of the store, wherever
+# the text put it.
+# body
+for i in 0..3:
+  a = load X[i]
+  T[i + 1] = a
+b = load T[0]
+O[0] = b
+# body
+b = load T[0]
+O[0] = b
+for i in 0..3:
+  a = load X[i]
+  T[i + 1] = a
+# form
+in0 = load T[0]
+for a0 in 0..3:
+  in1 = load X[a0]
+  T[a0 + 1] = in1
+O[0] = in0

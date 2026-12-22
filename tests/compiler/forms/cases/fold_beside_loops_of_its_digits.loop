@@ -1,0 +1,43 @@
+# A sum over 32 beside a sum over loops of 4 and 8, with no buffer in common. The join does not cut a loop by extent
+# alone to meet another nest's loops (the user's decision), so the two sums stand apart, whichever way they are written:
+# even written in one nest, the sum over 8 * a + b is one loop of 32. A sum written over 8 and 4 is the same one loop.
+# body
+for a in 0..4:
+  for b in 0..8 seed=false:
+    f32 x = load X[8 * a + b]
+    f32 q = load Q[b, a]
+    s <- add(s, x) over a, b
+    t <- add(t, q) over a, b
+O[0] = s
+P[0] = t
+# body
+for h in 0..32:
+  f32 x = load X[h]
+  s <- add(s, x) over h
+for a in 0..4:
+  for b in 0..8 seed=false:
+    f32 q = load Q[b, a]
+    t <- add(t, q) over a, b
+O[0] = s
+P[0] = t
+# body
+for a in 0..4:
+  for b in 0..8 seed=false:
+    f32 q = load Q[b, a]
+    t <- add(t, q) over a, b
+for c in 0..8:
+  for d in 0..4 seed=false:
+    f32 x = load X[4 * c + d]
+    s <- add(s, x) over c, d
+O[0] = s
+P[0] = t
+# form
+for a0 in 0..32:
+  f32 in0 = load X[a0]
+  acc0 <- add(acc0, in0) over a0
+for a1 in 0..4:
+  for a2 in 0..8 seed=false:
+    f32 in1 = load Q[a2, a1]
+    acc1 <- add(acc1, in1) over a1, a2
+O[0] = acc0
+P[0] = acc1

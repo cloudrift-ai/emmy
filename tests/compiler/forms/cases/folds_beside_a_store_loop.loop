@@ -1,0 +1,54 @@
+# A sum, a maximum and a store, each over a loop of 4: neither total waits on the other, so all three stand in one loop,
+# whichever total the store was given with.
+# body
+for i in 0..8:
+  for a in 0..4:
+    f32 x = load X[i, a]
+    s <- add(s, x) over a
+    f32 z = load Z[i, a]
+    u = exp(z)
+    U[i, a] = u
+  for b in 0..4:
+    f32 y = load Y[i, b]
+    t <- maximum(t, y) over b
+  v = s / t
+  V[i] = v
+# body
+for i in 0..8:
+  for a in 0..4:
+    f32 x = load X[i, a]
+    s <- add(s, x) over a
+  for b in 0..4:
+    f32 y = load Y[i, b]
+    t <- maximum(t, y) over b
+    f32 z = load Z[i, b]
+    u = exp(z)
+    U[i, b] = u
+  v = s / t
+  V[i] = v
+# body
+for i in 0..8:
+  for c in 0..4:
+    f32 z = load Z[i, c]
+    u = exp(z)
+    U[i, c] = u
+  for b in 0..4:
+    f32 y = load Y[i, b]
+    t <- maximum(t, y) over b
+  for a in 0..4:
+    f32 x = load X[i, a]
+    s <- add(s, x) over a
+  v = s / t
+  V[i] = v
+# form
+for a0 in 0..8:
+  for a1 in 0..4:
+    f32 in0 = load X[a0, a1]
+    f32 in1 = load Y[a0, a1]
+    f32 in2 = load Z[a0, a1]
+    v0 = exp(in2)
+    acc0 <- add(acc0, in0) over a1
+    acc1 <- maximum(acc1, in1) over a1
+    U[a0, a1] = v0
+  v1 = acc0 / acc1
+  V[a0] = v1

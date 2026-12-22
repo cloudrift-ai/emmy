@@ -1,0 +1,35 @@
+# A sum over a window of a row beside a nest whose sum takes one trip. Main's merge never settles on it (generator seed
+# 46704411): it pairs one store's loop with one of the other store's two loops of extent 4, and which one alternates.
+# Values were checked against the kernel with a plain reader of the text, not the CPU runner: the kernel reads outside
+# the range of a buffer.
+# body
+for i1 in 0..4:
+  for i2 in 0..4:
+    for k3 in i1 / 2..2:
+      f32 x5 = load W[i1, k3]
+      f32 x6 = load W[i1, 1 - k3 - i1]
+      v7 = select:
+        x5 when k3 < (i2 + 1) / 2
+        x6 when true
+      t4 <- add(t4, v7) over k3
+    O10[i1, i2] = t4
+for i11 in 0..4:
+  for k12 in 0..1:
+    f32 x14 = load X[0]
+    t13 <- add(t13, x14) over k12
+  O18[i11] = t13
+# form
+sub s_cd3692e82ea1(p0 in 0..2, p1 in 0..2, p2 in 0..3) -> acc0:
+  for a0 in 0..p0 + 1 of 2:
+    f32 in0 = load W[p1 - 2 * p0 + 2, a0 - p0 + 1]
+    f32 in1 = load W[p1 - 2 * p0 + 2, 3 * p0 - p1 - a0 - 2]
+    v0 = select:
+      in0 when p2 + a0 < p0 + 1
+      in1 when true
+    acc0 <- add(acc0, v0) over a0
+f32 in0 = load X[0]
+for a0 in 0..4:
+  for a1 in 0..4:
+    v0 = call s_cd3692e82ea1[W](-(a0 / 2) + 1, a0 % 2, -((a1 + 1) / 2) + 2)
+    O10[a0, a1] = v0
+  O18[a0] = in0
