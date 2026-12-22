@@ -10,10 +10,9 @@
 //! columns is one parameter until something reads its row. An expression with no affine form over coordinates that
 //! are all read beside it is computed from the parameters (a padded row beside the row shifted).
 //!
-//! The offset is the value's and not the arguments': each parameter is moved so that the first argument that reads
-//! it has no offset, so a value read one step on is read the same way ([`made_of`]). So is the step a parameter goes
-//! by: the two columns of a pair, read at `2 * j` and at `2 * j + 1`, are the columns read in one way. A test moves
-//! with what it compares, since a comparison is read as the difference of its sides ([`levelled`]).
+//! A parameter holds the step its digits go by, and an argument the offset it is read at: the two columns of a pair,
+//! read at `2 * j` and at `2 * j + 1`, are one parameter at two places. A comparison is read as the difference of its
+//! sides ([`levelled`]).
 //!
 //! What the values of one way read of a parameter between them is its box ([`boxed`]): the same pair, of what each
 //! passes.
@@ -25,7 +24,7 @@ use std::sync::Arc;
 use super::mapping::{Sums, divided, ends, pair, start};
 use super::outline::{Passed, sum_of, terms};
 use crate::Name;
-use crate::axis::{Axis, Dim};
+use crate::axis::{Axis, Dim, SYMBOLIC_AXIS_HI};
 use crate::elementwise::Operation;
 use crate::expr::polyhedron::Affine;
 use crate::expr::{Expr, ExprClass, Expression, Interval, SimplifyCtx, gcd};
@@ -93,17 +92,19 @@ impl Parameter {
     /// The parameter over what a value is sought for where another is it, called `named`, and the ends of that: the
     /// parameter `whole`, or its one digit, so a block read as `8 * b` beside a row keeps its step, which tells the
     /// two apart. The finest parameter of every argument that reads it is sought whole: a value between two of its
-    /// steps is a call all the same, at a place of the finer run the two read between them. `None` where it is an axis
-    /// read as it is.
-    pub(super) fn sought(&self, named: Name, whole: bool) -> Option<(Expression, Interval)> {
+    /// steps is a call all the same, at a place of the finer run the two read between them. An axis read as it is is
+    /// sought whole, at any place.
+    pub(super) fn sought(&self, named: Name, whole: bool) -> (Expression, Interval) {
         let ends = |(lo, hi): (i64, i64)| Interval::new(lo.into(), hi.into());
         match self.terms().collect::<Vec<_>>()[..] {
-            [(_, digit)] if matches!(digit.span, Span::Axis(_)) => None,
-            [(by, digit)] if !whole => Some((
+            [(_, digit)] if matches!(digit.span, Span::Axis(_)) => {
+                (Expression::var(&named), Interval::new(0, SYMBOLIC_AXIS_HI))
+            }
+            [(by, digit)] if !whole && self.cells(&digit.name).is_some() => (
                 sum_of([(by, Expression::var(&named))], self.sum.constant),
-                self.cells(&digit.name)?,
-            )),
-            _ => Some((Expression::var(&named), ends(self.ends()))),
+                self.cells(&digit.name).unwrap(),
+            ),
+            _ => (Expression::var(&named), ends(self.ends())),
         }
     }
 
@@ -562,7 +563,8 @@ impl Reading {
             };
             // The digits of one direction: their multiples in every row are the same but for a factor each.
             let column: Vec<i64> = column.iter().map(|held| held / by).collect();
-            let cells = |run: &Run| self.moves(run) && matches!(held.span, Span::Cells(..));
+            let cells = |digit: &Digit| matches!(digit.span, Span::Cells(..));
+            let cells = |run: &Run| cells(&self.coordinates[run.digits[0].0]) && cells(held);
             match runs
                 .iter_mut()
                 .find(|run| run.column == column && cells(run))
@@ -582,14 +584,7 @@ impl Reading {
         runs
     }
 
-    /// Whether `run` takes an offset: a coordinate that is read as it is takes none.
-    fn moves(&self, run: &Run) -> bool {
-        let (place, _) = run.digits[0];
-        matches!(self.coordinates[place].span, Span::Cells(..))
-    }
-
-    /// The arguments over their parameters, and the parameters, each moved so that its first row has no offset but
-    /// what no parameter takes.
+    /// The arguments over their parameters, and the parameters.
     fn parameters(&self, passed: &[Passed]) -> (Vec<Expression>, Vec<Parameter>) {
         let mut rows = Vec::new();
         let read: Vec<Expression> = self
@@ -599,31 +594,16 @@ impl Reading {
             .map(|(argument, passed)| self.rows_of(argument, passed.level, &mut rows))
             .collect();
         let runs = self.runs(&rows);
-        let mut offsets: Vec<i64> = rows.iter().map(|row| row.offset).collect();
-        let moving: Vec<usize> = (0..runs.len())
-            .filter(|place| self.moves(&runs[*place]))
-            .collect();
-        let columns: Vec<&[i64]> = moving
-            .iter()
-            .map(|place| &runs[*place].column[..])
-            .collect();
-        let moved: HashMap<usize, i64> = moving
-            .iter()
-            .copied()
-            .zip(settled(&columns, &mut offsets))
-            .collect();
         let parameters = runs
             .iter()
-            .enumerate()
-            .map(|(place, run)| {
+            .map(|run| {
                 let digits = run.digits.iter();
                 let terms = digits.map(|(place, by)| (self.coordinates[*place].name, *by));
-                let constant = moved.get(&place).copied().unwrap_or(0);
                 let digits = run.digits.iter();
                 Parameter {
                     sum: Affine {
                         terms: terms.collect(),
-                        constant,
+                        constant: 0,
                     },
                     digits: digits
                         .map(|(place, _)| self.coordinates[*place].clone())
@@ -631,62 +611,18 @@ impl Reading {
                 }
             })
             .collect();
-        let stated: HashMap<Name, Expression> = offsets
+        let stated: HashMap<Name, Expression> = rows
             .iter()
             .enumerate()
-            .map(|(row, offset)| {
+            .map(|(at, row)| {
                 let terms = runs.iter().enumerate();
-                let terms = terms.filter(|(_, run)| run.column[row] != 0);
+                let terms = terms.filter(|(_, run)| run.column[at] != 0);
                 let terms =
-                    terms.map(|(place, run)| (run.column[row], Expression::var(&parameter(place))));
-                (row_name(row), sum_of(terms, *offset))
+                    terms.map(|(place, run)| (run.column[at], Expression::var(&parameter(place))));
+                (row_name(at), sum_of(terms, row.offset))
             })
             .collect();
         let arguments = read.iter().map(|held| held.substitute(&stated)).collect();
         (arguments, parameters)
     }
-}
-
-/// How far each of `columns`, what a step of one parameter adds to every row, is moved so that `offsets`, one a row,
-/// are the least the rows can have, the first row first: what is left of them is the same wherever the rows are read.
-fn settled(columns: &[&[i64]], offsets: &mut [i64]) -> Vec<i64> {
-    let (rows, count) = (offsets.len(), columns.len());
-    let less = |held: &mut [i64], times: i64, by: &[i64]| {
-        let entries = held.iter_mut().zip(by);
-        entries.for_each(|(held, by)| *held -= times * by);
-    };
-    // A move of the parameters: what it adds to each row, then how far it moves each parameter.
-    let mut moves: Vec<Vec<i64>> = (columns.iter().enumerate())
-        .map(|(place, column)| {
-            let own = (0..count).map(|other| i64::from(other == place));
-            column.iter().copied().chain(own).collect()
-        })
-        .collect();
-    let mut held = offsets.to_vec();
-    held.resize(rows + count, 0);
-    for row in 0..rows {
-        // One move left that changes this row, by the least a sum of them can.
-        while let Some(least) = (0..moves.len())
-            .filter(|at| moves[*at][row] != 0)
-            .min_by_key(|at| moves[*at][row].abs())
-        {
-            let by = moves[least].clone();
-            let mut alone = true;
-            for (at, other) in moves.iter_mut().enumerate() {
-                if at != least && other[row] != 0 {
-                    let times = other[row].div_euclid(by[row]);
-                    less(other, times, &by);
-                    alone = false;
-                }
-            }
-            if alone {
-                moves.remove(least);
-                let times = held[row].div_euclid(by[row].abs()) * by[row].signum();
-                less(&mut held, times, &by);
-                break;
-            }
-        }
-    }
-    offsets.copy_from_slice(&held[..rows]);
-    held[rows..].iter().map(|moved| -moved).collect()
 }

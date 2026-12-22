@@ -281,26 +281,31 @@ one over other buffers is a call of it too. Beside the rule stands the kernel th
 as its reader takes it (`reductions_outlined`). `normalize/outline.rs` makes a value a subroutine, in two layers as
 well: `value_subroutine`, the value over the bare coordinates it reads, and `outline_values`, the canonical subroutines
 of values read at other places. `normalize/arguments.rs` says what the arguments of one value are made of: the digits of
-the coordinates they read, the parameters those are, and the offset, which is the call's (`made_of`); and what the calls
-of one way read of a parameter between them, its box (`boxed`). The rule asks the values of one type, over loops of the
-same extents, which is a call of which; a value no other one shares that with gets no site. Two values are one
-subroutine where the computation and its arguments over the parameters are equal (`Way`), or where one is a call of the
-other (`Site::call`, `by_value`): `normalize/mapping.rs` reads where one is the other off their accesses, a buffer both
-read with itself and the others with one another in the order the two first read them, each index entry of the one set
-equal to the other's an equation over the integers, solved for the parameters of the one: the one digit of each, which
-keeps its step, or the parameter whole where it is the finest of every argument that reads it (`Site::finest`). An
+the coordinates they read and the parameters those are (`made_of`); and what the calls of one subroutine read of a
+parameter between them, its box (`boxed`). The rule asks the values of one type, over loops of the same extents, which
+is a call of which; a value no other one shares that with gets no site. Two values are one subroutine where one is a
+call of the other (`Site::call`, `by_value`). A value's number over its arguments is taken once: two values of one
+number are asked where the one is the other from their arguments, position by position (`solved`), and the call is
+proved where the arguments agree there, with no normal form (`Site::numbered`). Where the numbers differ,
+`normalize/mapping.rs` reads where one is the other off their accesses, a buffer both
+read with itself and the others with one another in the order the two first read them (`bound`), each index entry of
+the one set equal to the other's an equation over the integers, solved for the parameters of the one: the one digit of
+each, which keeps its step, or the parameter whole where its step tells it from no other one: it is the finest of every
+argument that reads it, or the arguments give the parameters beside it (`Site::finest`, `Site::given`). An
 entry is a sum of names (`Sums`): every sum it divides by a constant gets a quotient and a remainder of its own with the
 one equation `sum == c * q + r`, an equation whose parameter stays below a multiple is read as that pair the other way,
-and two entries that hold a choice say what their values say, each against the same of the other. The pair is written
+and two entries that hold a choice say what their values say, each against the same of the other, and what their
+tests compare. The pair is written
 once there (`pair`, with the value the remainders start from): the digits of a value's arguments are the names `Sums`
 makes of their divisions, taken where they cut a coordinate into whole digits, and the box of a parameter is the pair of
 what its calls pass, the remainders from where the widest gap between them ends (`start`). The kernels that store the
 two over the other's parameters, the buffers of the one renamed, then have one normal form. While the rule groups, a
-buffer goes with another and a way of reading leaves the buffers unnamed, so values over other buffers that are one
-subroutine bound to each are one group, where the two stand over one box (`Site::over_one_box`); when the outline
-makes the subroutines, each buffer goes with itself. Each pair
-is asked once, and a value that is no call of another answers for every value read as it is. A call whose box would read
-past what the calls read between them is none (`within`). A value that stands under a condition, that is an accumulation
+buffer goes with another, so values over other buffers that are one subroutine bound to each are one group, where the
+two stand over one box (`Site::stands_over`); when the outline makes the subroutines, each buffer goes with itself.
+Each pair is asked once. Values of one number that are calls of one another are one value at their places: the first
+of them is the one tried as the value called, and a value that is no call of another answers for every value it is
+one with. A call of a more general value whose box would read past what the calls read between them is none
+(`within`). A value that stands under a condition, that is an accumulation
 a later loop goes on folding, that reads an accumulator while it runs or that reads a recurrence a step back by `Recur`
 is no subroutine. `normalize/in_place.rs` gives the rule the one body it reads: each recurrence and its seed as the nest
 that stores them, a read of a recurrence a load of that nest's buffer. Read back, a subroutine a step reaches that reads

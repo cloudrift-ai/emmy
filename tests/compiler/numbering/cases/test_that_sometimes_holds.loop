@@ -27,5 +27,5 @@ for i in 0..4:
     r = p * q
     out[i, j] = r
 # same
-sa(j + 1, i + 8)
-sb(i + j, j + 2)
+sa(j, i)
+sb(i + j - 1, j - 6)
