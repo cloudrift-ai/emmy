@@ -96,7 +96,8 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   it a subroutine where it reads the kernel, with its rounding where a rounding is all that reads it. The seams are
   read off the kernel's one form, with no search. A piece stores the subroutine's value in a workspace that every call
   then loads. A seam is spelled by the subroutine's content, `PLACE@s_<12 hex>`, so a key does not move when the rest
-  of the kernel changes. An output region is the other kind (see Output-owning cut). A value no piece can compute
+  of the kernel changes; a buffer or a state the subroutine is bound to is no part of its content, and two of one
+  content take `.<n>`. An output region is the other kind (see Output-owning cut). A value no piece can compute
   ahead of the steps it reads — a value of a step, or a value that reads a recurrence the kernel runs itself — is a
   seam with one arm, `keep`: the kernel itself computes it once (a value of a step once a step) into a buffer of its
   own, which every reader loads. It is offered where one block owns each cell of that buffer with every reader of it.
@@ -192,9 +193,12 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
 - **Carried state** — A recurrence's state. In Loop IR a recurrence is a subroutine with a seed: its first parameter is
   the step and the rest the cell, its body reads itself one step back (`recur(step - 1, cell)`, at any cell), and its
   seed, a subroutine over the cells or one number (`seed 0.0`), is the value before the first step. The body around
-  it calls it at a step. Its steps are ordered and its step is any computation, so it has no op. A **value of a step**
-  is a subroutine that reads the recurrence a step back and has no seed: the step calls it, and a call from outside
-  the step names the recurrence (`call v[...](...) recur S[...]`). It is what a step computes beside its state that
+  it calls it at a step. Its steps are ordered and its step is any computation, so it has no op. A state is a buffer
+  a call binds: a call writes what its subroutine reads between its brackets, a buffer by its name, the state of a
+  recurrence by the recurrence (`call f[W, S[x]](i)`), and the state of the step that holds the call by `recur`. A
+  **value of a step** is a subroutine bound to `recur`: it reads the recurrence a step back and has no seed. The step
+  calls it, two recurrences whose steps are one step call one, and a call in the kernel's own statements names the
+  recurrence (`call v[..., recur](...) recur S[...]`). It is what a step computes beside its state that
   the rest of the kernel reads. No cut takes it: the cut reads the kernel with it computed where it is read. The
   kernel may keep it instead
   (`PLACE@s_<12 hex>=keep`, see Seam). A recurrence's storing kernel stores the state into a buffer

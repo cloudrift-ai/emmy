@@ -194,8 +194,10 @@ the number of what its storing kernel stores and of its seed, each buffer spelle
 of buffers. Like a kernel's identity the number reads no size hint and no type a load says. The content is formed over
 stand-ins for the buffers, in the order the identity of the subroutine's storing kernel ranks them, because a normal
 form orders what commutes by name: two projections of one shape are one content whichever weight's name sorts first.
-Subroutines of one content that read different buffers take `.<n>`, numbered by the roles those buffers fill in the
-kernel's exact identity (`canonical_buffers`), which neither a buffer's name nor the graph around the kernel moves. A
+Subroutines of one content that are bound to different things take `.<n>`, numbered by the roles their buffers fill
+in the kernel's exact identity (`canonical_buffers`), which neither a buffer's name nor the graph around the kernel
+moves, then by the places among the kernel's recurrences of the ones whose state each reads. A state is a buffer to a
+subroutine's content, so one fold bound to the states of two recurrences is two seams of one name. A
 key therefore stays put when another part of the kernel changes, one value has one key, and two kernels of one identity
 offer the same keys.
 
