@@ -343,6 +343,9 @@ A prototype on main's test set. Its numbers are in #1625; what follows is what t
   (case 6). The repeated value is a subroutine, one head's RMS-norm factor called once per group of 16, but it calls
   a recurrence, and the seam rule leaves such a value out: no cut or keep takes the work back today. A gap in the cut,
   on the main plan's side, handed over in the same note.
+- **The slowdown is accepted** (the user, 2026-12-22, main's plan at a4cc2c87d): 1.05 times main for the cut half,
+  0.98 for this branch alone, about 1.15 more for the join half on top. No rerun of the time by layer is needed before
+  the cut half lands; a piece that gets heavier reports its new number first.
 - **Before finalization**, by owner: the cut half lands under this branch (the split session); the lift's check and
   the seam for a value that calls a recurrence (the main plan); the heads test (this branch); the full recount of the
   landing tree on today's main, about 45 minutes of a box (waits for compute); then finalization itself.
