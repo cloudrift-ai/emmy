@@ -318,6 +318,71 @@ def test_a_kept_value_of_a_step_holds_what_the_step_computes(reads: str) -> None
     np.testing.assert_allclose(got["out"], np.add(gains, states) if reads is _BOTH else gains, rtol=1e-5)
 
 
+#: A state whose step reads rows 0, 1 and 5 of each block of six rows of a weight, each against the state a step
+#: back, and an output that reads the same three sums: one value of a step over the six rows of a block.
+_THREE_OF_SIX = """\
+sub S(c in 0..3, j in 0..4) -> s seed 0.0:
+  for k in 0..4:
+    back = recur(c - 1, k)
+    w0 = load W[6 * c, k]
+    p0 = back * w0
+    a0 <- add(a0, p0) over k
+    w1 = load W[6 * c + 1, k]
+    p1 = back * w1
+    a1 <- add(a1, p1) over k
+    w5 = load W[6 * c + 5, k]
+    p5 = back * w5
+    a5 <- add(a5, p5) over k
+  x = load X[c, j]
+  t = a0 * a1
+  u = t * a5
+  s = u + x
+for c in 0..3:
+  for i in 0..4:
+    for k in 0..4:
+      st = call S[W, X](c - 1, k)
+      w0 = load W[6 * c, k]
+      p0 = st * w0
+      a0 <- add(a0, p0) over k
+      w1 = load W[6 * c + 1, k]
+      p1 = st * w1
+      a1 <- add(a1, p1) over k
+      w5 = load W[6 * c + 5, k]
+      p5 = st * w5
+      a5 <- add(a5, p5) over k
+    q = load Q[c, i]
+    t = a0 + a1
+    u = t + a5
+    o = u * q
+    out[c, i] = o
+"""
+
+
+def test_a_kept_value_is_stored_at_the_cells_its_calls_read() -> None:
+    """The value of a step is over the six rows of a block, and its calls read three of them. At the other three the
+    kernel that keeps it takes a row that is read, so it loads no row of the weight the kernel's own calls do not, and
+    it computes the kernel."""
+    pytest.importorskip("cppyy")
+    from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
+    from tests.compiler.passes.test_cut_forks import _rows_loaded
+
+    shapes = {"W": (18, 4), "X": (3, 4), "Q": (3, 4)}
+    graph = Graph()
+    for name, shape in shapes.items():
+        graph.add_node(InputOp(), [], Tensor(name, shape), node_id=name)
+    graph.add_node(LoopOp(body=parse_body(_THREE_OF_SIX)), list(shapes), Tensor("out", (3, 4)), node_id="out")
+    graph.inputs, graph.outputs = list(shapes), ["out"]
+    walk = _walk(graph)
+    (seam,) = _keeps(walk.op)
+    assert [axis.extent.as_static() for axis in seam.target.axes] == [3, 6]
+    loop, (tensor,) = kept_kernel(walk.op, {seam.target: "kept"})
+    assert _rows_loaded(loop.body, "W") == {6 * c + row for c in range(3) for row in (0, 1, 5)}
+    data = {name: np.random.default_rng(0).uniform(0.1, 1.0, size=shape).astype(np.float32) for name, shape in shapes.items()}
+    want = execute_loop_op_cpp(walk.op.loop, data, {"out": (3, 4)})
+    got = dict(zip(loop.outputs, execute_loop_op_cpp(loop, data, {"out": (3, 4), tensor.name: (3, 6)}), strict=True))
+    np.testing.assert_allclose(got["out"], want, rtol=1e-5)
+
+
 def test_one_list_holds_every_seam_a_kernel_offers_with_its_values() -> None:
     """``kernel_seams`` is the one list of a kernel's seams: every key the cut pass offers an arm of one seam at is in
     it, with the value that arm takes, a kept value's ``keep`` beside the cuts."""

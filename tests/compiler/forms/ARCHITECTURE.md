@@ -21,8 +21,10 @@ rules every expected form follows:
   calls read between them.
 - No size, cost or count decides a form, and no rule is for one shape.
 
-A form nobody decided is not a case: it goes on the list of open questions of the work that meets it. One case per
-decision; a second size of the same kernel catches nothing the first does not.
+A form nobody decided is not a case: it goes on the list of open questions of the work that meets it. A valid body
+the normal form refuses, crashes on or leaves not final, with no decided form, is a case of
+`tests/compiler/ir/stmt/implementation/test_normal_form_settles.py` instead. One case per decision; a second size of the
+same kernel catches nothing the first does not.
 
 ## The case file
 

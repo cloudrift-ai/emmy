@@ -760,6 +760,17 @@ build on the dev box, each run under two minutes. The same kernels take 188.8 s 
   nodes each of `flat_index_of_no_whole_rows`, `call_past_the_rows_read` and `part_of_another_group`. No pass test
   and no corpus case moves.
 
+**Row 3d, the mask for quotients and kept values** (#1697). The owner's "Yes, mask
+first" of 2026-12-22, before #1685 deletes the box check, which waits for it. A call's cells are exact where its
+arguments read each loop as one number in digits: the coordinate times a number and a number added, or its quotients
+and remainders by numbers that each divide the next (`m / 64`, `m / 8 % 8`, `m % 8`), at whole blocks and a partial
+block at each end. `(m / 8, m % 8)` over 31 cells is three rows of eight and seven cells of the fourth, so the piece
+of the 4 by 8 box loads the 31 rows. The kernel that keeps a value stores it under the same mask; a value of a step
+keeps its step and the cells the loops around bind. Not covered, each at the range of its arguments: two arguments
+that read one loop otherwise (`(m, m)`, `(m / 2, m / 3)`), a loop of a step more than one read through a division, a
+call under a condition. On main the box check keeps a box's loads inside what the kernel reads: no corpus kernel's
+read cells change.
+
 ## Unsolved
 
 One row per marked case or per group of them. A session adds a row when it marks a case and removes it when the mark

@@ -981,7 +981,8 @@ both read. No cut takes a value of a step, so the cut reads the kernel with each
 (`steps_written_out`), and so does the storing kernel of a recurrence (`stored_in_place`). A kernel may keep one
 instead (`kept_kernel` in the cut's module; the passes `ARCHITECTURE.md` says which values a kernel keeps): the value is
 stored once a step into a buffer the kernel owns, at the head of the loop that is the step of its recurrence and over
-the cells no loop around that one binds, and every call of it, the one in the recurrence's step too, loads the buffer.
+the cells no loop around that one binds, taking a cell its calls read at any other, and every call of it, the one in
+the recurrence's step too, loads the buffer.
 That kernel stores and loads one buffer within a step. The normal form puts the store ahead of the loads, and the
 term's lowering keeps the loops that store in the order of the kernel's stores, which is the order of the kernel the
 term was lifted from (`Fold.lower`).
@@ -1057,8 +1058,9 @@ of a step there. Its parameters are what it reads of the coordinates bound outsi
   width the start that is the least remainder is taken. Remainders that take every value within one `by` are one run
   with the multiples again. A box may hold cells no call is at: rows on both sides of a block's first row (`64 * b`,
   `64 * b + 1`, `64 * b + 63`) are nine blocks of three rows that hold the row before the first block and two past
-  the last. A cut stores a subroutine at the cells its calls read and takes one of them again at any other, so it
-  loads nothing the kernel's calls do not. Values over other buffers are one subroutine only where each stands over
+  the last. A cut, and a kernel that keeps a value, stores a subroutine at the cells its calls read and takes one of them again at any other, so it
+  loads nothing the kernel's calls do not (the passes `ARCHITECTURE.md` says where those cells are exact). Values over
+  other buffers are one subroutine only where each stands over
   the same box: a subroutine stands over one box whatever it is bound to, and the smaller of two would be stored over
   the larger's. The box counts its steps from the least, as the loops of the kernel that stores the subroutine do:
   the body has the least and the step, and a call takes them off.
