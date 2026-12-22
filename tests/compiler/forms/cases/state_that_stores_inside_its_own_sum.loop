@@ -1,0 +1,22 @@
+# A state that stores each partial sum of cells it mixes: the store and the load it sums stand in one loop, but the cell
+# a load reads was stored in another round of that loop. The steps stay outside the cells they mix.
+# body
+for t in 0..2:
+  for k in 0..3:
+    for j in 0..3:
+      f32 v = load s[t, j, k]
+      a <- add(a, v) over j
+      s[t + 1, k, j] = a
+for i in 0..3:
+  f32 z = load Z[i]
+  U[i] = z
+# form
+for a0 in 0..2:
+  for a1 in 0..3:
+    for a2 in 0..3:
+      f32 in0 = load s[a0, a2, a1]
+      acc0 <- add(acc0, in0) over a2
+      s[a0 + 1, a1, a2] = acc0
+for a3 in 0..3:
+  f32 in1 = load Z[a3]
+  U[a3] = in1

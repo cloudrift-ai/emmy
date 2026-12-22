@@ -218,9 +218,10 @@ def test_the_statement_module_exports_a_pinned_list() -> None:
     functions += ["pretty_body", "parse_body", "ordering_constraints", "dtype_promote"]
     # The input check of a code generator: the body says every type and every conversion, and asks for nothing.
     functions += ["check_types", "check_input"]
-    # Normalization steps a pass calls on its own, and the two statement types fusion assembles a region with.
+    # Normalization steps a pass calls on its own, the two statement types fusion assembles a region with, and the join
+    # of loop nests it calls along the buffers it fuses.
     steps = list(_STEPS)
-    assembly = ["Call", "Subroutine"]
+    assembly = ["Call", "Subroutine", "join"]
     # The names of a statement type's fields, for the one pass that generalizes whole statements.
     declaring = ["fields_of"]
     assert sorted(stmt.__all__) == sorted(statement_types + containers + functions + steps + assembly + declaring)

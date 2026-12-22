@@ -1,6 +1,6 @@
 # A fold beside a store over the same loop, in both orders: one nest whose one inner loop holds the load, the update
 # of the fold and the store of W. A fold's loop is a loop like any other.
-# body, kernels xfail: a fold's loop is not shared with a store over the same loop
+# body, kernels
 for i in 0..4:
   for k in 0..16:
     f32 s = load S[i, k]
@@ -11,7 +11,7 @@ for i in 0..4:
     f32 s = load S[i, k]
     m <- add(m, s) over k
   Y[i] = m
-# body, kernels xfail: a fold's loop is not shared with a store over the same loop
+# body, kernels
 for i in 0..4:
   for k in 0..16:
     f32 s = load S[i, k]
@@ -22,11 +22,11 @@ for i in 0..4:
     f32 s = load S[i, k]
     w = s * 2
     W[i, k] = w
-# form xfail: the normal form takes a store out of the loop of a fold
+# form
 for a0 in 0..4:
   for a1 in 0..16:
     f32 in0 = load S[a0, a1]
-    acc0 <- add(acc0, in0) over a1
     v0 = 2 * in0
+    acc0 <- add(acc0, in0) over a1
     W[a0, a1] = v0
   Y[a0] = acc0

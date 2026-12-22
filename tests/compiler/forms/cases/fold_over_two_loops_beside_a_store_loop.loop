@@ -1,0 +1,23 @@
+# A sum over loops of 16 and 128 beside a loop of 16 that stores: the sum's outer loop is the store's loop, though the
+# sum's update stands one loop deeper.
+# body
+for i in 0..4:
+  for a in 0..16:
+    for b in 0..128 seed=false:
+      f32 x = load X[i, a, b]
+      s <- add(s, x) over a, b
+  P[i] = s
+  for a in 0..16:
+    f32 y = load Y[i, a]
+    z = exp(y)
+    O[i, a] = z
+# form
+for a0 in 0..4:
+  for a1 in 0..16:
+    for a2 in 0..128 seed=false:
+      f32 in0 = load X[a0, a1, a2]
+      acc0 <- add(acc0, in0) over a1, a2
+    f32 in1 = load Y[a0, a1]
+    v0 = exp(in1)
+    O[a0, a1] = v0
+  P[a0] = acc0

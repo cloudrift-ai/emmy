@@ -1,0 +1,29 @@
+# A sum over a row of the buffer whose other rows the kernel stores: it reads what the buffer held, so it stands ahead of
+# the stores. That it shares no loop with them is main's form, not a decision.
+# body
+for i in 0..3:
+  for j in 0..5:
+    a = load X[i, j]
+    T[i + 1, j] = a
+for k in 0..3:
+  b = load T[0, k]
+  s <- add(s, b) over k
+O[0] = s
+# body
+for k in 0..3:
+  b = load T[0, k]
+  s <- add(s, b) over k
+for i in 0..3:
+  for j in 0..5:
+    a = load X[i, j]
+    T[i + 1, j] = a
+O[0] = s
+# form
+for a0 in 0..3:
+  in0 = load T[0, a0]
+  acc0 <- add(acc0, in0) over a0
+for a1 in 0..3:
+  for a2 in 0..5:
+    in1 = load X[a1, a2]
+    T[a1 + 1, a2] = in1
+O[0] = acc0

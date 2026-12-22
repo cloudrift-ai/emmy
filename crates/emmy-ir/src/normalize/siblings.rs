@@ -4,9 +4,14 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use super::{distinct_names, with_bodies};
+use super::definitions::fresh;
+use super::nests::{affine, by_quotient, digits_meeting, spelled};
+use super::{calls, distinct_names, until_final, with_bodies};
+use crate::axis::{Axis, Dim};
 use crate::body::{Body, free_names, ordered_sibling_defs};
+use crate::elementwise::Operation;
 use crate::expr::Expression;
+use crate::field::Exprs;
 use crate::numbering::{Key, expression_key};
 use crate::order::ordering_constraints;
 use crate::statement::*;
@@ -35,11 +40,17 @@ type Walk = (
     bool,
 );
 
-/// The walk of a loop of reductions alone. One that stores while it folds is the nest of its store, and the nests say
-/// where it stands: a reduction it holds that the store does not read leaves it first.
+/// Whether `l` folds a total over its rounds, its update in it or in a loop or a test inside.
+pub(super) fn folds(l: &Loop) -> bool {
+    !l.body.escaping_states().is_empty()
+}
+
+/// The walk of a loop of reductions alone, whose updates stand in it or in the loops it folds over with it. One that
+/// stores while it folds is the nest of its store, and the nests say where it stands: a reduction it holds that the
+/// store does not read leaves it first.
 fn walk_of(stmt: &Statement) -> Option<Walk> {
     match stmt {
-        Statement::Loop(l) if l.is_reduce() && l.body.writes().is_empty() => Some((
+        Statement::Loop(l) if folds(l) && l.body.writes().is_empty() => Some((
             l.axis.extent.expression.clone(),
             l.range.clone(),
             l.step.clone(),
@@ -61,7 +72,7 @@ fn repeats_a_walk(body: &Body) -> bool {
         folds_and_stores(stmt)
             || walk_of(stmt).is_some_and(|walk| !seen.insert(walk))
             || stmt.nested().iter().any(repeats_a_walk)
-    })
+    }) || may_meet(body)
 }
 
 /// The order of the walks of a scope inside the axes `around`: by what they are, an axis around the scope by how
@@ -83,31 +94,18 @@ fn walk_key((extent, range, step, seeds): &Walk, around: &[Name]) -> Key {
     Key::Tuple(parts)
 }
 
-fn merged_under(given: &Body, around: &mut Vec<Name>) -> Result<Body> {
-    let mut apart = Vec::with_capacity(given.len());
-    for stmt in given.stmts() {
-        match folds_and_stores(stmt) {
-            true => apart.extend(reductions_apart(stmt)?),
-            false => apart.push(stmt.clone()),
-        }
-    }
-    let body = &match apart.len() == given.len() {
-        true => given.clone(),
-        false => distinct_names(&given.rebuilt(apart)),
+fn merged_under(body: &Body, around: &mut Vec<Name>) -> Result<Body> {
+    let merged = match may_meet(body) {
+        false => walks_merged(body, around)?,
+        true => named_by_place(&until_final(
+            walks_merged(&totals_apart(body)?, around)?,
+            "the meeting of sibling loops by digits",
+            |merged| {
+                let next = met_by_digits(merged)?;
+                next.map(|next| walks_merged(&next, around)).transpose()
+            },
+        )?),
     };
-    let mut counts: HashMap<Walk, usize> = HashMap::new();
-    for walk in body.stmts().iter().filter_map(|stmt| walk_of(stmt)) {
-        *counts.entry(walk).or_default() += 1;
-    }
-    let mut walks: Vec<Walk> = counts
-        .into_iter()
-        .filter_map(|(walk, count)| (count > 1).then_some(walk))
-        .collect();
-    walks.sort_by_cached_key(|walk| walk_key(walk, around));
-    let mut merged = body.clone();
-    for walk in walks {
-        merged = merged_at(&parted(&merged, &walk)?, &walk)?;
-    }
     merged.try_map_each(&mut |stmt| {
         let nested = stmt.nested();
         if nested.is_empty() {
@@ -121,6 +119,481 @@ fn merged_under(given: &Body, around: &mut Vec<Name>) -> Result<Body> {
             .collect();
         around.truncate(depth);
         Ok(with_bodies(stmt, bodies?))
+    })
+}
+
+/// `body` with the loops of each walk of its scope that stand at one place merged.
+fn walks_merged(body: &Body, around: &[Name]) -> Result<Body> {
+    let mut counts: HashMap<Walk, usize> = HashMap::new();
+    for walk in body.stmts().iter().filter_map(|stmt| walk_of(stmt)) {
+        *counts.entry(walk).or_default() += 1;
+    }
+    let mut walks: Vec<Walk> = counts
+        .into_iter()
+        .filter_map(|(walk, count)| (count > 1).then_some(walk))
+        .collect();
+    walks.sort_by_cached_key(|walk| walk_key(walk, around));
+    let mut merged = body.clone();
+    for walk in walks {
+        merged = merged_at(&parted(&merged, &walk)?, &walk)?;
+    }
+    Ok(merged)
+}
+
+// --- a loop cut to meet the loops beside it ---------------------------------------------------------------
+
+/// The loop `stmt` is, with its extent, where it folds over its whole axis, a number of trips the body states.
+fn whole_fold(stmt: &Statement) -> Option<(&Loop, i64)> {
+    let Statement::Loop(l) = stmt else {
+        return None;
+    };
+    let extent = l.axis.extent.expression.int_literal()?;
+    (l.range.is_none() && l.step.is_none() && l.axis.window.is_none() && walk_of(stmt).is_some())
+        .then_some((l, extent))
+}
+
+/// The nests of loops one total of `l` may be folded over, the outermost first: `l` alone, then each loop inside that
+/// folds with the ones around it.
+fn paths(l: &Loop) -> Vec<Vec<(Name, i64)>> {
+    let Some(extent) = l.axis.extent.expression.int_literal() else {
+        return Vec::new();
+    };
+    let mut out = vec![vec![(l.axis.name, extent)]];
+    for stmt in l.body.stmts() {
+        if let Some((inner, _)) = whole_fold(stmt).filter(|(inner, _)| !inner.seed) {
+            out.extend(paths(inner).into_iter().map(|path| {
+                let mut whole = vec![(l.axis.name, extent)];
+                whole.extend(path);
+                whole
+            }));
+        }
+    }
+    out
+}
+
+/// Whether two loops of `body` may meet by digits, or a total of it is folded over several loops.
+fn may_meet(body: &Body) -> bool {
+    let folds = |stmt: &Arc<Statement>| whole_fold(stmt).is_some_and(|(l, _)| paths(l).len() > 1);
+    body.stmts().iter().any(folds) || divides_a_sibling(body)
+}
+
+/// Whether the extent of a fold of `body` divides that of another.
+fn divides_a_sibling(body: &Body) -> bool {
+    let folds = body.stmts().iter().filter_map(|stmt| whole_fold(stmt));
+    let extents: BTreeSet<i64> = folds.map(|(_, extent)| extent).collect();
+    let divides = |own: &i64| (extents.range(..own)).any(|other| *other >= 2 && own % other == 0);
+    extents.iter().any(divides)
+}
+
+/// `body` with every total of its folds in a nest of its own ([`totals_of`]), over loops no two of which are read only
+/// together ([`own_loops`]): what the loops are joined from, whichever totals were given one nest.
+fn totals_apart(body: &Body) -> Result<Body> {
+    let mut out = Vec::with_capacity(body.len());
+    for stmt in body.stmts() {
+        match whole_fold(stmt) {
+            Some(_) => {
+                for own in totals_of(stmt)? {
+                    out.push(own_loops(own)?);
+                }
+            }
+            None => out.push(stmt.clone()),
+        }
+    }
+    Ok(distinct_names(&body.rebuilt(out)))
+}
+
+/// `body` with each loop a fold holds inside its outermost one named by its place there: a scope built again from the
+/// same totals is the same body.
+fn named_by_place(body: &Body) -> Body {
+    let named = body.stmts().iter().map(|stmt| {
+        // Two nests may be called alike, so each has names of its own.
+        let Some((l, _)) = whole_fold(stmt) else {
+            return stmt.clone();
+        };
+        let names = (paths(l).into_iter().skip(1).enumerate())
+            .map(|(place, path)| {
+                let (name, _) = path[path.len() - 1];
+                (name, Name::new(&format!("{}__d{place}", l.axis.name)))
+            })
+            .collect();
+        let nest = Body::new(vec![stmt.clone()]);
+        let renamed = nest.map_each(&mut |stmt| Statement::rename(stmt, &names));
+        renamed.stmts()[0].clone()
+    });
+    body.rebuilt(named.collect())
+}
+
+/// The totals the loop `stmt` folds, at any depth, in the order of their updates.
+fn totals(stmt: &Arc<Statement>) -> Vec<Name> {
+    let Statement::Loop(l) = &**stmt else {
+        return Vec::new();
+    };
+    let states = l.body.escaping_states();
+    let mut out = Vec::with_capacity(states.len());
+    l.body.walk(&mut |here| {
+        if let Statement::Accum(accum) = &**here.stmt()
+            && states.contains(&accum.name)
+            && !out.contains(&accum.name)
+        {
+            out.push(accum.name);
+        }
+    });
+    out
+}
+
+/// The nest `stmt` as one nest per total, the totals that read one another while they run as one.
+fn totals_of(stmt: &Arc<Statement>) -> Result<Vec<Arc<Statement>>> {
+    let whole = Body::new(vec![stmt.clone()]);
+    let mut groups: Vec<Vec<Name>> = Vec::new();
+    for state in totals(stmt) {
+        let read = totals(&whole.pruned(&[state])?.stmts()[0]);
+        let (joined, apart): (Vec<_>, Vec<_>) = (groups.into_iter())
+            .partition(|group: &Vec<Name>| group.iter().any(|name| read.contains(name)));
+        groups = apart;
+        let mut group: Vec<Name> = joined.into_iter().flatten().collect();
+        group.extend(
+            read.into_iter()
+                .filter(|name| !group.contains(name))
+                .collect::<Vec<_>>(),
+        );
+        groups.push(group);
+    }
+    if groups.len() < 2 {
+        return Ok(vec![stmt.clone()]);
+    }
+    (groups.iter())
+        .map(|group| Ok(whole.pruned(group)?.stmts()[0].clone()))
+        .collect()
+}
+
+/// What a loop is cut into to meet a nest of loops: the digits in the order their loops stand, each a multiple and an
+/// extent, and the loops it meets, the outermost first.
+type Meeting = (Vec<(i64, i64)>, Vec<Name>);
+
+/// The ways the loop at `index` of `body` may be cut to meet the loops of a sibling neither waits on, the best first:
+/// the digits a buffer both read gives, then the ones that meet the most loops, then the largest.
+///
+/// A fold over several loops takes its trips in their order, so a loop shares a nest from its outermost loop inwards,
+/// and the digit that meets none stands inside.
+fn meetings(
+    body: &Body,
+    index: usize,
+    before: &[HashSet<usize>],
+    place: &[usize],
+) -> Vec<(usize, Meeting)> {
+    let stmts = body.stmts();
+    let Some((l, extent)) = whole_fold(&stmts[index]) else {
+        return Vec::new();
+    };
+    let others: Vec<(usize, Vec<Vec<(Name, i64)>>)> = (0..stmts.len())
+        .filter(|other| *other != index)
+        .filter_map(|other| {
+            let (held, own) = whole_fold(&stmts[other])?;
+            let near = own >= 2 && own < extent && extent % own == 0 && held.seed == l.seed;
+            near.then(|| (other, paths(held)))
+        })
+        .collect();
+    if others.is_empty() || by_quotient(&l.body, l.axis.name) {
+        return Vec::new();
+    }
+    let apart = independent_of(before, index);
+    let mine = indices(&stmts[index]);
+    let mut found = Vec::new();
+    for (other, paths) in others.into_iter().filter(|(other, _)| apart[*other]) {
+        let theirs = indices(&stmts[other]);
+        for path in paths {
+            let extents: Vec<i64> = path.iter().map(|(_, extent)| *extent).collect();
+            let Some(digits) = digits_meeting(extent, &extents) else {
+                continue;
+            };
+            let met = digits.iter().filter(|(.., at)| at.is_some()).count();
+            if met < path.len() {
+                continue;
+            }
+            let names: Vec<Name> = path.iter().map(|(name, _)| *name).collect();
+            // The digits stand in the order of the loops they meet, the one that meets none inside them.
+            let mut order: Vec<(i64, i64)> = (digits.iter())
+                .filter(|(.., at)| at.is_some())
+                .map(|(multiple, extent, _)| (*multiple, *extent))
+                .collect();
+            let given = (met == digits.len())
+                .then(|| read_beside(&mine, l.axis.name, &theirs, &path))
+                .flatten();
+            let along = given.is_some();
+            if let Some(multiples) = given {
+                for (digit, multiple) in order.iter_mut().zip(multiples) {
+                    digit.0 = multiple;
+                }
+            }
+            order.extend(
+                (digits.iter())
+                    .filter(|(.., at)| at.is_none())
+                    .map(|(multiple, extent, _)| (*multiple, *extent)),
+            );
+            let size: i64 = extents.iter().product();
+            found.push((
+                (
+                    !along,
+                    usize::MAX - met,
+                    -size,
+                    extents,
+                    place[other],
+                    other,
+                ),
+                (order, names),
+            ));
+        }
+    }
+    found.sort_by(|(a, _), (b, _)| a.cmp(b));
+    (found.into_iter())
+        .map(|((.., other), meeting)| (other, meeting))
+        .collect()
+}
+
+/// Per statement, whether neither it nor the one at `index` waits on the other, `before` saying what each waits on.
+fn independent_of(before: &[HashSet<usize>], index: usize) -> Vec<bool> {
+    let reached = |from: usize| {
+        let (mut seen, mut next) = (HashSet::from([from]), vec![from]);
+        while let Some(at) = next.pop() {
+            next.extend(before[at].iter().filter(|source| seen.insert(**source)));
+        }
+        seen
+    };
+    let ahead = reached(index);
+    (0..before.len())
+        .map(|other| !ahead.contains(&other) && !reached(other).contains(&index))
+        .collect()
+}
+
+/// What `stmt` loads, at any depth: each buffer and its index.
+fn indices(stmt: &Arc<Statement>) -> Vec<(Name, Exprs)> {
+    let mut out = Vec::new();
+    Body::new(vec![stmt.clone()]).walk(&mut |here| {
+        if let Statement::Load(load) = &**here.stmt() {
+            out.push((load.input, load.index.clone()));
+        }
+    });
+    out
+}
+
+/// The multiple of each loop of `path` in the digits a load of `theirs` spells at the place where one of `mine`, of
+/// the same buffer, stands at the loop `var` alone.
+fn read_beside(
+    mine: &[(Name, Exprs)],
+    var: Name,
+    theirs: &[(Name, Exprs)],
+    path: &[(Name, i64)],
+) -> Option<Vec<i64>> {
+    mine.iter().find_map(|(buffer, index)| {
+        let position = (index.iter()).position(|entry| entry.as_var() == Some(&var))?;
+        (theirs.iter().filter(|(other, _)| other == buffer))
+            .find_map(|(_, index)| multiples_of(index.get(position)?, path))
+    })
+}
+
+/// The multiple of each loop of `path` in `entry`, where it is a sum of them alone that spells the digits of one
+/// coordinate.
+fn multiples_of(entry: &Expression, path: &[(Name, i64)]) -> Option<Vec<i64>> {
+    let sum = affine(entry).filter(|sum| sum.terms.len() == path.len())?;
+    let multiples = (path.iter())
+        .map(|(name, _)| sum.terms.get(name).copied())
+        .collect::<Option<Vec<i64>>>()?;
+    is_radix(&multiples, path).then_some(multiples)
+}
+
+/// Whether `multiples` are those of the digits of one coordinate, whichever loop of `path` is the higher.
+fn is_radix(multiples: &[i64], path: &[(Name, i64)]) -> bool {
+    let mut digits: Vec<(i64, i64)> = (multiples.iter().copied())
+        .zip(path.iter().map(|(_, extent)| *extent))
+        .collect();
+    digits.sort_unstable();
+    let mut below = 1;
+    digits.iter().all(|(multiple, extent)| {
+        let next = *multiple == below;
+        below *= extent;
+        next
+    })
+}
+
+/// `body`, a scope whose loops of one walk are merged, with one loop cut into digits that meet the loops of a sibling;
+/// `None` where none meets any.
+///
+/// A loop whose trips a sibling's nest takes too shares it: its loop is cut into the sibling's loops and what is left
+/// ([`digits_meeting`]). The join of nests cuts the free loops around the stores by the same rule. The smallest loop
+/// goes first, and of two of one extent the one at the earlier place of their walk: two at one place are one loop.
+fn met_by_digits(body: &Body) -> Result<Option<Body>> {
+    if !divides_a_sibling(body) {
+        return Ok(None);
+    }
+    let stmts = body.stmts();
+    let before = ordering_constraints(body, true);
+    let mut order: Vec<(i64, bool, usize, usize)> = Vec::new();
+    let mut place = vec![0; stmts.len()];
+    for (index, stmt) in stmts.iter().enumerate() {
+        if let (Some((l, extent)), Some(walk)) = (whole_fold(stmt), walk_of(stmt)) {
+            place[index] = places(body, &walk, &before)?[index];
+            order.push((extent, l.seed, place[index], index));
+        }
+    }
+    order.sort_unstable();
+    for (.., index) in order {
+        for (other, meeting) in meetings(body, index, &before, &place) {
+            if let Some(next) = met(body, index, other, &meeting)? {
+                return Ok(Some(next));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// `body` with its loop at `index` cut as `meeting` says and in the loop of the sibling `other`; `None` where the two
+/// stand at two places of their walk.
+fn met(body: &Body, index: usize, other: usize, meeting: &Meeting) -> Result<Option<Body>> {
+    let (Statement::Loop(l), Statement::Loop(held)) =
+        (&*body.stmts()[index], &*body.stmts()[other])
+    else {
+        return Ok(None);
+    };
+    let digits = &meeting.0;
+    let mut taken = calls::names(body);
+    let names: Vec<Name> = (0..digits.len())
+        .map(|place| match place {
+            0 => l.axis.name,
+            _ => fresh(&l.axis.name, &mut taken),
+        })
+        .collect();
+    let sigma = HashMap::from([(l.axis.name, spelled(digits, &names))]);
+    let mut inner = (l.body).map_each(&mut |stmt| Statement::substitute(stmt, &sigma));
+    for (place, ((_, extent), name)) in digits.iter().zip(&names).enumerate().rev() {
+        inner = Body::new(vec![Arc::new(Statement::Loop(Loop {
+            axis: Axis::new(name, Dim::static_(*extent), None),
+            body: inner,
+            seed: l.seed && place == 0,
+            ..l.clone()
+        }))]);
+    }
+    let mut out = body.stmts().to_vec();
+    out[index] = inner.stmts()[0].clone();
+    let cut = body.rebuilt(out);
+    let walk = walk_of(&Statement::Loop(held.clone())).expect("a sibling a loop meets folds");
+    let merged = merged_at(&cut, &walk)?;
+    Ok((merged.len() < cut.len()).then_some(merged))
+}
+
+/// `stmt`, a nest that folds one total, with its neighbouring loops that every read takes only together, as the digits
+/// of one coordinate, as one loop over it; the most loops first.
+fn own_loops(stmt: Arc<Statement>) -> Result<Arc<Statement>> {
+    until_final(stmt, "the loops of a total", |stmt| {
+        let Some((l, _)) = whole_fold(stmt).filter(|_| totals(stmt).len() == 1) else {
+            return Ok(None);
+        };
+        let Some(path) = paths(l).into_iter().max_by_key(Vec::len) else {
+            return Ok(None);
+        };
+        for count in (2..=path.len()).rev() {
+            for run in path.windows(count) {
+                if let Some(joined) = as_one_loop(stmt, run)? {
+                    return Ok(Some(joined));
+                }
+            }
+        }
+        Ok(None)
+    })
+}
+
+/// `stmt` with the loops `run`, each inside the one before, as one loop over the coordinate they spell; `None` where a
+/// read tells them apart.
+fn as_one_loop(stmt: &Arc<Statement>, run: &[(Name, i64)]) -> Result<Option<Arc<Statement>>> {
+    let Statement::Loop(l) = &**stmt else {
+        return Ok(None);
+    };
+    if l.axis.name != run[0].0 {
+        let mut found = false;
+        let mut out = Vec::with_capacity(l.body.len());
+        for inner in l.body.stmts() {
+            let joined = as_one_loop(inner, run)?;
+            found |= joined.is_some();
+            out.push(joined.unwrap_or_else(|| inner.clone()));
+        }
+        return Ok(found.then(|| with_bodies(stmt, vec![l.body.rebuilt(out)])));
+    }
+    let mut held = l.body.clone();
+    for (name, _) in &run[1..] {
+        let inner = (held.stmts().iter())
+            .position(|stmt| matches!(&**stmt, Statement::Loop(inner) if inner.axis.name == *name));
+        let folds = |stmt: &Arc<Statement>| matches!(&**stmt, Statement::Accum(_));
+        let Some(at) = inner.filter(|_| !held.stmts().iter().any(folds)) else {
+            return Ok(None);
+        };
+        let mut stmts = held.stmts().to_vec();
+        let nested = stmts.remove(at).nested()[0].clone();
+        stmts.splice(at..at, nested.stmts().iter().cloned());
+        held = held.rebuilt(stmts);
+    }
+    // The one loop keeps the name of the outermost, so a nest read again is named as it was.
+    let at = l.axis.name;
+    let (mut spelling, mut together) = (None, true);
+    let joined = held.map_stmts(&mut |stmt| {
+        Some(Statement::map_expressions(stmt, &mut |e| {
+            read_together(e, run, &at, &mut spelling).unwrap_or_else(|| {
+                together = false;
+                e.clone()
+            })
+        }))
+    });
+    if !together || spelling.is_none() {
+        return Ok(None);
+    }
+    let sigma: HashMap<Name, Expression> = (run.iter())
+        .map(|(name, _)| (*name, Expression::var(&at)))
+        .collect();
+    let extent = run.iter().map(|(_, extent)| *extent).product();
+    Ok(Some(Arc::new(Statement::Loop(Loop {
+        axis: Axis::new(&at, Dim::static_(extent), None),
+        body: joined.map_each(&mut |stmt| Statement::substitute(stmt, &sigma)),
+        ..l.clone()
+    }))))
+}
+
+/// `e` with each sum of multiples of the loops of `path` that spells the one coordinate of `spelling` read as the loop
+/// `at`; `None` where it reads one of them otherwise. The first such sum says the spelling.
+fn read_together(
+    e: &Expression,
+    path: &[(Name, i64)],
+    at: &Name,
+    spelling: &mut Option<Vec<i64>>,
+) -> Option<Expression> {
+    let read = e.free_vars();
+    if !path.iter().any(|(name, _)| read.contains(name)) {
+        return Some(e.clone());
+    }
+    let Some(mut sum) = affine(e) else {
+        let mut whole = true;
+        let out = e.map_children(&mut |child| {
+            read_together(child, path, at, spelling).unwrap_or_else(|| {
+                whole = false;
+                child.clone()
+            })
+        });
+        return whole.then_some(out);
+    };
+    let multiples = (path.iter())
+        .map(|(name, _)| sum.terms.remove(name))
+        .collect::<Option<Vec<i64>>>()?;
+    let scale = multiples.iter().copied().min_by_key(|by| by.abs())?;
+    let own: Vec<i64> = multiples.iter().map(|by| by / scale).collect();
+    let exact = multiples.iter().all(|by| by % scale == 0) && is_radix(&own, path);
+    if !exact || spelling.as_ref().is_some_and(|held| *held != own) {
+        return None;
+    }
+    spelling.get_or_insert(own);
+    sum.terms.insert(*at, scale);
+    let terms: Vec<(i64, i64)> = sum.terms.values().map(|by| (*by, 0)).collect();
+    let names: Vec<Name> = sum.terms.keys().copied().collect();
+    let whole = spelled(&terms, &names);
+    Some(match sum.constant {
+        0 => whole,
+        past => Expression::binary(Operation::Add, whole, Expression::int(past)),
     })
 }
 
@@ -160,7 +633,7 @@ fn parted(body: &Body, walk: &Walk) -> Result<Body> {
 /// `stmt`, a loop with each reduction it folds in a loop of its own, and what it stores last, with what that reads.
 pub(super) fn reductions_apart(stmt: &Arc<Statement>) -> Result<Vec<Arc<Statement>>> {
     let parts = match &**stmt {
-        Statement::Loop(l) if l.is_reduce() => reductions(&l.body)?,
+        Statement::Loop(l) if folds(l) => reductions(&l.body)?,
         _ => Vec::new(),
     };
     Ok(match parts.is_empty() {
@@ -198,25 +671,17 @@ pub(super) fn every_reduction_apart(body: &Body, of: &dyn Fn(&Loop) -> bool) -> 
 }
 
 /// The statements of each reduction a loop over `body` folds, the ones that read one another while they run as one, and
-/// what the body stores as one with the reductions it reads and the ones that store or load it back, the last; none where they
-/// are one or a loop or a test inside the body folds a state.
+/// what the body stores as one with the reductions it reads and the ones that store or load it back, the last; none
+/// where they are one.
 fn reductions(body: &Body) -> Result<Vec<Body>> {
     let states = body.escaping_states();
-    let folds = |stmt: &Statement| {
-        stmt.defines()
+    // What a statement folds counts at any depth: a loop or a test that updates a total inside it folds it too, and
+    // stays whole.
+    let folds = |stmt: &Arc<Statement>| {
+        ordered_sibling_defs(stmt)
             .into_iter()
             .filter(|name| states.contains(name))
     };
-    // What a statement folds counts at any depth: a loop or a test that updates a state inside it folds it too, and the
-    // loop that holds it stays whole. Where every update is a statement of this body, the updates of one state are
-    // one reduction.
-    let nested = body.stmts().iter().any(|stmt| {
-        let deep = ordered_sibling_defs(stmt).into_iter();
-        deep.filter(|name| states.contains(name)).count() != folds(stmt).count()
-    });
-    if nested {
-        return Ok(Vec::new());
-    }
     let mut order: Vec<Name> = Vec::new();
     for state in body.stmts().iter().flat_map(|stmt| folds(stmt)) {
         if !order.contains(&state) {
@@ -234,9 +699,9 @@ fn reductions(body: &Body) -> Result<Vec<Body>> {
             .collect();
         let (cone, _) = body.backward_cone(&read);
         let mut held: (HashSet<Name>, BTreeSet<usize>) = (
-            cone.iter()
-                .flat_map(|member| folds(member.stmt()))
-                .chain([state])
+            (cone.iter().map(|member| member.stmt()))
+                .chain(own.iter().map(|index| &body.stmts()[*index]))
+                .flat_map(folds)
                 .collect(),
             cone.iter().map(|member| member.index).chain(own).collect(),
         );
@@ -402,9 +867,10 @@ mod tests {
 
     #[test]
     fn loops_that_walk_differently_stay_apart() {
+        // Neither extent divides the other: no digits of one are the other.
         let out = merged(&lines(&[
             matmul_reduce("a2", 16, "Wg", "acc0"),
-            matmul_reduce("a3", 32, "Wu", "acc1"),
+            matmul_reduce("a3", 24, "Wu", "acc1"),
         ]));
         assert_eq!(loop_axes(&out), ["a2", "a3"]);
     }

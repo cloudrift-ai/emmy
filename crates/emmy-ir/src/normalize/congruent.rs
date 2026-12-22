@@ -273,10 +273,10 @@ mod tests {
         assert_eq!(accums, 2, "{listing}");
     }
 
-    /// A member read ahead of its update after the first member's update has no equal value placement can merge it
-    /// into, so it stays; what it computes is still the old value.
+    /// A member read ahead of its update, after the first member's update: the read is of the old value, which the first
+    /// holds ahead of its own update, so the two are one total.
     #[test]
-    fn a_member_read_after_the_first_update_stays() {
+    fn a_member_read_after_the_first_update_is_the_first_ahead_of_its_own() {
         let (accums, listing) = states(
             "
       for r in 0..4:
@@ -290,6 +290,11 @@ mod tests {
         Z[r] = m2
             ",
         );
-        assert_eq!(accums, 2, "{listing}");
+        assert_eq!(accums, 1, "{listing}");
+        let (read, update) = (
+            listing.find("v0 = maximum(acc0, "),
+            listing.find("acc0 <- "),
+        );
+        assert!(read.is_some() && read < update, "{listing}");
     }
 }

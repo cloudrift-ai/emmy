@@ -1,5 +1,6 @@
 # Loops pair by extent whatever depth they stand at, and the shared loop stands outermost: the inner loop of 8 of A and
-# the outer loop of 8 of B are one loop, holding B's loop of 3 and A's loop of 4.
+# the outer loop of 8 of B are one loop, holding B's loop of 3 and A's loop of 4. Written as one loop of 24, B's loop
+# is cut into the digits of 3 and 8, the one of A's extent lowest, and gives the same form.
 # body, kernels
 for i in 0..4:
   for j in 0..8:
@@ -9,6 +10,14 @@ for k in 0..8:
   for l in 0..3:
     f32 y = load Y[k + 8 * l]
     B[k + 8 * l] = y
+# body, kernels
+for m in 0..24:
+  f32 y = load Y[m]
+  B[m] = y
+for i in 0..4:
+  for j in 0..8:
+    f32 x = load X[i, j]
+    A[i, j] = x
 # form
 for a0 in 0..8:
   for a1 in 0..3:

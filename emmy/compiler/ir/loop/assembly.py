@@ -10,8 +10,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Collection
-from functools import partial, reduce
-from graphlib import TopologicalSorter
+from functools import reduce
 
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.expression import BinaryExpression, Expression, Interval, Literal, SimplifyCtx, TernaryExpression, Var, affine_form
@@ -32,6 +31,7 @@ from emmy.compiler.ir.stmt import (
     Write,
     canonical_subroutine,
     expand_calls,
+    join,
     steps_written_out,
     stored_subroutine,
     written_out,
@@ -810,58 +810,29 @@ def joined(
     edges: dict[tuple[str, str], tuple[str, str]],
     roots: tuple[tuple[str, str], ...],
 ) -> Body:
-    """The loops of a region as one body. The value a loop stores is a subroutine over the cells it stores
-    (``stored_subroutine``: the normal form writes it out at once, so it is given no canonical parameters and no
-    name), and a load of a buffer another loop of the region stores is a call of it at the cell the load names.
-    ``edges`` says which loads those are, ``(loop, buffer)`` to the loop and the output that stores it.
-    ``roots`` are the stores the body keeps, ``(loop, output)``: each root loop stands in the body as it is, with
-    its reads of the other loops calls, a recurrence's step and seed among them. Nothing is written out where it is
-    read and the roots stand side by side: what stays a subroutine, and which loops the roots share, are the normal
-    form's to say."""
-    # Each loop names its values its own way, and the roots stand in one body: a loop's values are spelled apart.
-    loops = {
-        tag: Body(stmt.rename({name: f"{name}__{at}" for name in body.defined}) for stmt in body)
-        for at, (tag, body) in enumerate(loops.items())
-    }
-    members: dict[str, Body] = {}
-    values: dict[tuple[str, str], tuple[Subroutine, tuple[Expression, ...]]] = {}
-
-    def member(tag: str) -> Body:
-        """Loop ``tag``, and each subroutine it reaches, with each read of another loop of the region a call."""
-        if tag not in members:
-            read = partial(called, tag)
-            members[tag] = loops[tag].map_reached(lambda target: target.with_body(target.body.map(read))).map(read)
-        return members[tag]
-
-    def called(tag: str, stmt: Statement) -> Statement:
-        if not isinstance(stmt, Load) or (tag, stmt.input) not in edges:
-            return stmt
-        target, last = value(*edges[tag, stmt.input])
-        return Call(stmt.name, target, (*stmt.index, *last))
-
-    def value(tag: str, output: str) -> tuple[Subroutine, tuple[Expression, ...]]:
-        key = (tag, output)
-        if key not in values:
-            values[key] = stored_value(member(tag), output)
-        return values[key]
-
-    # A loop is made after the loops it reads, each in its turn: a chain of a thousand loops is no thousand calls deep.
+    """The loops of a region as one body, by the one join of loop nests (``stmt.join``), along the buffers the region
+    fuses. ``edges`` says which loads those are, ``(loop, buffer)`` to the loop and the output that stores it: each is a
+    call of the value that loop stores, at the cell the load names (``stored_subroutine``), a recurrence's step and seed
+    among the loads. ``roots`` are the stores the body keeps, ``(loop, output)``: they stand over the loops their
+    extents share. What stays a subroutine is the normal form's to say."""
+    tags = list(loops)
+    at = {tag: index for index, tag in enumerate(tags)}
+    for tag, _ in roots:
+        if tag not in loops:
+            raise NotSupported(f"root names unknown loop {tag!r}")
     reads: dict[str, set[str]] = {tag: set() for tag in loops}
     for (tag, _), (origin, _) in edges.items():
         reads[tag].add(origin)
-    reached = _reached(reads, [tag for tag, _ in roots if tag in loops])
-    for tag in TopologicalSorter({tag: reads[tag] for tag in loops if tag in reached}).static_order():
-        member(tag)
-
-    nests: list[Statement] = []
-    for tag in dict.fromkeys(tag for tag, _ in roots):
-        if tag not in loops:
-            raise NotSupported(f"root names unknown loop {tag!r}")
-        kept = tuple(output for root, output in roots if root == tag)
-        for output in kept:
-            stored_at(loops[tag], output)
-        nests.extend(storing(member(tag), kept))
-    return Body(tuple(nests))
+    reached = _reached(reads, [tag for tag, _ in roots])
+    along = [(at[tag], buffer, at[origin], output) for (tag, buffer), (origin, output) in edges.items() if tag in reached]
+    for _, _, origin, output in along:
+        _checked_store(loops[tags[origin]], output)
+    for tag, output in roots:
+        stored_at(loops[tag], output)
+    body = join([loops[tag] for tag in tags], along, [(at[tag], output) for tag, output in roots])
+    if body is None:
+        raise NotSupported("a value a load of the region reads is no subroutine")
+    return body
 
 
 def _reached(reads: dict[str, set[str]], roots: Collection[str]) -> set[str]:
@@ -891,6 +862,17 @@ def stored_value(body: Body, output: str) -> tuple[Subroutine, tuple[Expression,
     """The value ``body`` stores to ``output`` as a subroutine over the cells of ``output``, and what its parameters
     after the cell are where the kernel ends: the loops around a store its index does not name store over the cell
     every trip, so a reader reads the last one (the state a recurrence that keeps its last state alone ends with)."""
+    write = _checked_store(body, output)
+    found = stored_subroutine(storing(body, (output,)), output)
+    if found is None:
+        raise NotSupported(f"the value stored to {output!r} is no subroutine")
+    target, _ = found
+    last = (BinaryExpression("-", axis.extent.expression, Literal(1, "int")) for axis in target.axes[len(write.index) :])
+    return target, tuple(last)
+
+
+def _checked_store(body: Body, output: str) -> Write:
+    """The store of ``output`` in ``body``, where a reader may read its value as a subroutine over its cells."""
     write, scope = stored_at(body, output)
     around = {axis.name for axis in scope.enclosing}
     named = [entry.name for entry in write.index if isinstance(entry, Var)]
@@ -899,12 +881,7 @@ def stored_value(body: Body, output: str) -> tuple[Subroutine, tuple[Expression,
         raise NotSupported(f"{output!r} is not stored one value per cell: its index is {write.index}")
     if around - set(named) and any(stmt is write for cond in body.iter_of_type(Cond) for stmt in Body((cond,)).iter()):
         raise RuntimeError(f"the store to {output!r} is over itself under a guard the last trip may skip")
-    found = stored_subroutine(storing(body, (output,)), output)
-    if found is None:
-        raise NotSupported(f"the value stored to {output!r} is no subroutine")
-    target, _ = found
-    last = (BinaryExpression("-", axis.extent.expression, Literal(1, "int")) for axis in target.axes[len(write.index) :])
-    return target, tuple(last)
+    return write
 
 
 def storing(body: Body, outputs: Collection[str]) -> Body:
