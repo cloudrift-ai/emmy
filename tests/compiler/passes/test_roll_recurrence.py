@@ -26,7 +26,7 @@ from emmy.compiler.graph import Graph
 from emmy.compiler.ir.base import ConstantOp, InputOp
 from emmy.compiler.ir.cuda import CudaOp
 from emmy.compiler.ir.expression import Literal, Var
-from emmy.compiler.ir.kernel import KernelOp, Smem
+from emmy.compiler.ir.kernel import KernelOp, Smem, Sync
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.assembly import definitions, own_steps, stored_in_place
 from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
@@ -909,12 +909,13 @@ for b in 0..2:
     assert _state_shapes(graph)[1] == [2, 2, 6]
 
 
-def test_a_state_read_at_another_position_of_a_loop_around_its_steps_keeps_every_slot() -> None:
-    """Column 0's steps have all run when column 1's start, and its step ``p0`` wants what column 0 held at ``p0``."""
-    text = """\
-sub start(b in 0..2, i in 0..6, j in 0..6) -> v0:
+def _reads_column_0(columns: int = 6) -> tuple[Graph, dict[str, np.ndarray], np.ndarray]:
+    """A recurrence whose steps read column 0 of its state, whatever column they store, and its steps by hand. The
+    loop over the columns stands around the steps: column 0's have all run when column 1's start."""
+    text = f"""\
+sub start(b in 0..2, i in 0..6, j in 0..{columns}) -> v0:
   v0 = load x[b, i, j]
-sub state(p0 in 0..5, b in 0..2, i in 0..6, j in 0..6) -> v2 seed start[x]:
+sub state(p0 in 0..5, b in 0..2, i in 0..6, j in 0..{columns}) -> v2 seed start[x]:
   in0 = load k[p0, b, i, j]
   r0 = recur(p0 - 1, b, p0 + 1, 0)
   v1 = in0 + r0
@@ -924,16 +925,62 @@ sub state(p0 in 0..5, b in 0..2, i in 0..6, j in 0..6) -> v2 seed start[x]:
     old when true
 for b in 0..2:
   for i in 0..6:
-    for j in 0..6:
+    for j in 0..{columns}:
       v0 = call state[k, x](4, b, i, j)
       last[b, i, j] = v0
 """
+    shapes = {"x": (2, 6, columns), "k": (5, 2, 6, columns)}
     graph = Graph()
-    graph.add_node(InputOp(), [], Tensor("x", (2, 6, 6), "f32"), node_id="x")
-    graph.add_node(InputOp(), [], Tensor("k", (5, 2, 6, 6), "f32"), node_id="k")
-    graph.add_node(LoopOp(body=parse_body(text)), ["x", "k"], Tensor("last", (2, 6, 6), "f32"), node_id="last")
-    graph.inputs, graph.outputs = ["x", "k"], ["last"]
+    for name, shape in shapes.items():
+        graph.add_node(InputOp(), [], Tensor(name, shape, "f32"), node_id=name)
+    graph.add_node(LoopOp(body=parse_body(text)), list(shapes), Tensor("last", (2, 6, columns), "f32"), node_id="last")
+    graph.inputs, graph.outputs = list(shapes), ["last"]
+    rng = np.random.default_rng(0)
+    given = {name: rng.random(shape, dtype=np.float32) for name, shape in shapes.items()}
+    state = given["x"].copy()
+    for p0 in range(5):
+        state[:, p0] = given["k"][p0, :, p0] + state[:, p0 + 1, :1]
+    return graph, given, state
+
+
+def test_a_state_read_at_another_position_of_a_loop_around_its_steps_keeps_every_slot() -> None:
+    """Column 1's step ``p0`` wants what column 0 held at ``p0``, once all of column 0's steps have run."""
+    graph, given, state = _reads_column_0()
     assert _state_shapes(graph)[1] == [6, 2, 6, 6]
+    np.testing.assert_allclose(_run(_lifted(graph), given)["last"], state, rtol=1e-5)
+
+
+def test_the_threads_of_a_block_share_out_no_loop_whose_rounds_read_a_state_another_round_stored() -> None:
+    """Every thread runs every column in order, and a barrier ends each, since the next reads what any thread stored
+    in it. The rows of a column are shared out."""
+    from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
+
+    graph, _, _ = _reads_column_0()
+    with pinned_knobs({"WORK": "t8", "STAGE": ""}):
+        lowered, _ = compile_with_kernels(
+            graph, passes=[*TILE_PASSES, "lowering/materialize"], decide=uncut(), ctx=Context.from_target((12, 0))
+        )
+    (kernel,) = (node.op for node in lowered.nodes.values() if isinstance(node.op, KernelOp))
+    steps = [loop for loop in kernel.body.iter_of_type(Loop) if loop.reads_back]
+    (columns,) = (loop for loop in kernel.body.iter_of_type(Loop) if loop not in steps and steps[0] in loop.body)
+    assert not columns.walk()[0].free_vars() and isinstance(columns.body[-1], Sync)
+    (rows,) = (loop for loop in steps[0].body if isinstance(loop, Loop))
+    assert rows.walk()[0].free_vars(), "a row's thread is the lane its walk starts at"
+
+
+@requires_cuda
+@pytest.mark.xdist_group("cuda")
+@pytest.mark.parametrize(("work", "stage"), [("", ""), ("t128", ""), ("t128", "d1/smem")])
+def test_a_state_whose_steps_read_another_column_matches_on_the_gpu(work: str, stage: str) -> None:
+    """Under a block of four warps: the threads of one warp run in step, so they meet no race."""
+    from emmy.compiler.backend.cuda.program import run_program  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
+
+    graph, given, state = _reads_column_0(128)
+    with pinned_knobs({"FAST_MATH": False, "WORK": work, "STAGE": stage}):
+        compiled, _ = compile_with_kernels(graph, decide=uncut())
+        result, _ = run_program(compiled, given)
+    np.testing.assert_allclose(np.asarray(result.outputs["last"]).reshape(state.shape), state, rtol=1e-5)
 
 
 @pytest.mark.parametrize("read", ["a0", "a0 - 1"])
@@ -1332,7 +1379,6 @@ def test_a_state_in_shared_memory_beside_one_in_global_memory_matches_eager_on_t
 def test_the_buffers_shared_memory_holds_fit_together() -> None:
     """Each buffer is offered shared memory where a block's room holds it alone, and no row keeps more there than the
     room holds together: with room for either state and not both, every row holds one, or none."""
-    from emmy.compiler.ir.schedule.classic import ClassicProblem  # noqa: PLC0415
     from emmy.compiler.pipeline.passes.tile._row import schedule_terms  # noqa: PLC0415
 
     (node,) = (node for node in _lifted(graph_from_code(_ONE_CHUNK)[0]).nodes.values() if isinstance(node.op, TileOp))
@@ -1340,16 +1386,45 @@ def test_the_buffers_shared_memory_holds_fit_together() -> None:
     def rows(room: int) -> tuple[dict[str, int], set[frozenset[str]]]:
         ctx = replace(Context.from_target((12, 0)), max_dynamic_smem=room)
         term = schedule_terms(node.op, ctx, node.id)[0]
-        site = ClassicProblem(term.tile.scheduled(), ctx, **term.offer()).kernel_site
+        site = term.kernel_site
         kernels = set(site.offered())
         assert len(kernels) <= site.bound and all(site.offers(kernel) for kernel in kernels)
         assert set(site.drawn(random.Random(0))) <= kernels
-        return dict(term.bytes), {kernel.held for kernel in kernels}
+        return dict(term.state_bytes), {kernel.held for kernel in kernels}
 
     taken, held = rows(1 << 20)
     first, second = map(frozenset, zip(taken))
     assert held == {frozenset(), first, second, first | second}
     assert rows(max(taken.values())) == (taken, {frozenset(), first, second})
+
+
+def test_pins_that_name_buffers_for_shared_memory_no_row_can_hold_are_an_error() -> None:
+    """Refused with the sizes where the schedule first reads the kernel, in a piece of a cut too, since each key names
+    one buffer by its content: no other row of the kernel is tried. A row the compile follows is refused quietly."""
+    from emmy.compiler.ir.schedule.classic import ClassicProblem, ClassicScheduleContext  # noqa: PLC0415
+    from emmy.compiler.ir.schedule.classic.schedule import classic_state_keys  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._row import schedule_terms  # noqa: PLC0415
+
+    (node,) = (node for node in _lifted(graph_from_code(_ONE_CHUNK)[0]).nodes.values() if isinstance(node.op, TileOp))
+    sizes = schedule_terms(node.op, Context.from_target((12, 0)), node.id)[0].state_bytes
+    room = max(sizes.values())
+    ctx = replace(Context.from_target((12, 0)), max_dynamic_smem=room)
+    term = schedule_terms(node.op, ctx, node.id)[0]
+    named = dict.fromkeys(classic_state_keys(term.tile), "d1/smem")
+    row = {"WORK": "t8", **named}
+
+    def first(problem: ClassicProblem):
+        return next(ClassicScheduleContext(term.tile, ctx, problem).extensions(), None)
+
+    for validate in (True, False):
+        with pytest.raises(ValueError, match=f"keep {sum(sizes.values())} bytes in shared memory, and a block has {room}: "):
+            first(replace(term, row=row, validate_pins=validate))
+    assert term.with_row(row, strict=True).kernel_site.kernels == ()
+    one = {"WORK": "", **named, next(iter(named)): ""}
+    with pytest.raises(ValueError, match="takes a WORK of threads, not ''"):
+        first(replace(term, row=one))
+    with pytest.raises(ValueError, match="takes a WORK of threads"):
+        first(replace(term, row=one, validate_pins=False))
 
 
 def test_a_row_the_lowered_kernel_has_no_room_for_is_not_taken(monkeypatch) -> None:

@@ -30,6 +30,12 @@ own work in its own PRs.
    fine as long as it fulfills our design requirements." Those are: one final form however the body was written, every
    loop shared that may be, the smallest form, read from the body alone with no size, cost or count, and fusion not
    significantly heavier. The order above is main's today, not a decision.
+   The join does not cut a loop to meet a sibling's loops by extent alone. The user, 2026-12-22, on the measurements:
+   "Take it out." A loop is cut to meet a sibling's loops only where a buffer both nests touch is indexed by the one
+   loop here and by a digit sum of several loops there. With the cut by extent, lowering took 1.34 times main's time
+   for the one path alone (1.01 without), 11 of 251 changed forms were not final (3 of 207 without), 4 stored kernels
+   did 2.4 to 10.6 times main's work (none without), and 10 shared fewer loops than main (none without). Given up: 409
+   pairs of stores sharing a loop main never shared, and one form for nests related by extents only.
 4. **Along a store and a load the value is inlined, whatever the index.** A reader may load the producer at a window or
    at several cells. The value is then computed at each read, and the loops do not map one to one. That stays as it is.
 5. **Every pair of kernels with no data path between them is a candidate.** Measured in #1610: all 506 stored programs
@@ -130,8 +136,19 @@ one it names is not refused; and the map that cuts a loop to meet a sibling's lo
 
 Left in the lowering (#1630's session):
 
-- **A store beside a twisted carrier.** The Tile lift refuses a store in the loop of an online softmax: a twist
-  carries no observer. No decided form puts one there yet, and the count is not taken.
+- **Two loops over one range that one thread walks in turn.** Since #1663 a scan beside a plain store is two loops, and
+  with one thread a row it reads its input twice: 628.5 us on a card, 232.4 us as one loop. Where a schedule leaves two
+  such loops one after the other, and the second reads nothing the first stores at another round, the optimizing steps
+  of Kernel IR can walk them as one and load the input once. It removes work and adds none, so it needs no knob, and it
+  serves main's two-loop form of case 7 as well. The mixed kernel is its test, and its card lines are the measure. A PR
+  of its own, after the lift's reading of digits as one axis.
+- **What the two spellings of one identity still do not share.** The lift reads a plain store of a fold's loop as a loop
+  beside the fold (#1663), so where the store stands decides nothing. Three things the normal form settles still do.
+  Which folds share a loop: a store that shares one with the second of two folds keeps the first in a loop apart, where
+  main gives the two folds one loop (`scaled-row` of the lift's tests). The order of the loops around a store: the
+  store of `gdn-recurrence-state-kv` reads the state transposed in the fold's loop, and main swaps its two loops. And
+  the seams of the cut, which reads the kernel's loops and not the lifted term: a value the fold and the store both read
+  is a seam in main's form, where two loops repeat it, and none in the one-loop form.
 - **A running sum whose loop stores more than its state.** The lift could read it as a scan, and keeps it a recurrence,
   as main does. As a scan it is offered the serial reduce and the one-warp lanes alone, and loses the launch once a
   step, a block over the cells, and the reduce schedules of its step's products: 9 schedules for 124 where two FP8
@@ -165,7 +182,8 @@ sibling stores.
 | The tile's reading of a split coordinate | #1618 | in the main plan |
 | The Tile lift reads a store in a fold's loop that does not read the fold's value (case 7 needs it) | #1630, branch `feature/fold-loop-holds-stores` | a PR for main, ahead of the form change: the fold's observer is the stores of its loop, binding what the lift binds and the state; a scan is the observer that reads the state. No stored kernel and no corpus case moves |
 | The Tile lift reads a fold over several loops as one reduction over the product of their ranges (the coordinate rule needs it) | #1647, branch `feature/fold-over-several-loops` | a PR for main. The lift reads the digit loops back as their one flat coordinate, so the Tile IR and the schedules stay as they are. Tried on #1613's stack: all 181 kernels lift |
-| A fold beside a store is offered every reduce schedule, and its route kind follows | the same session, a third PR | after the two above. Until it lands, case 7's join offers a scan's schedules only (the serial reduce and the one-warp lanes), and no cut takes the loop apart again |
+| A fold beside a store is offered the same schedules in one loop as in two | #1663, branch `feature/fold-loop-reduce-catalog` | a PR for main, after the two above. The lift reads a store that reads no running state as a loop beside the fold, so a fold's observer is a scan's stores alone again, as before #1630. Case 7's one-loop form is offered main's 95 schedules, 9 before, and each builds main's kernel |
+| A running sum that stores more than its state is a scan | the same session, a fourth PR | after #1663. A scan is offered the launch once a step, and with it the reduce schedules of its step's products; then the condition that keeps such a sum a recurrence goes |
 | A smaller merge of sibling nests | #1614, #1616 | parked: the merge is to go, not to shrink |
 
 What the parked stack found stays useful: only the storing kernels of recurrences hold a store and a load of one buffer
@@ -175,9 +193,11 @@ Order of landing, set after the coordinate rule was first built as one step (#16
 
 1. The cut half of the coordinate rule: a loop or a cell read by a quotient or a remainder is cut into digits. It must
    be final on every stored form, lower all 506 programs and turn no unmarked form case red.
-2. The one path (#1625), with its map from a buffer and from extents, and a loop cut to meet a sibling's loop.
-3. The join half of the coordinate rule: loops and cells read only together are one. It needs step 2: once `B[k + 8*l]`
-   over 8 and 3 is one loop of 24, only a join that cuts a loop to meet a sibling's loop of 8 keeps that loop shared.
+2. The one path (#1625), with its map from a buffer and from equal extents.
+3. The join half of the coordinate rule: loops and cells read only together are one. Measured on top of the one path
+   with no cut by extent: no stored kernel shares fewer loops than main, since a buffer both nests touch still gives the
+   map. Two forms by decision remain where only extents relate the nests: a loop of 24 beside a loop of 8, and a sum
+   over 32 beside a sum over 4 x 8. They are marked cases.
 4. The Tile lift reads the forms these write (the main plan's sessions). Until lowering reads them, nothing above goes
    to main.
 
@@ -185,8 +205,6 @@ Heuristics chosen so far, any of which a session may replace under the requireme
 
 - The order a coordinate's divisors are taken in: a store's first, then ascending. With ascending alone a reshape's
   store kept a quotient and 4 stored programs stopped lowering, since a store's index must be plain loops.
-- Where no loop of equal extent is free, a loop whose extent is a multiple of a sibling's free loop is cut so that one
-  digit pairs with it. This shares loops main never shared; the count of stored kernels it changes is to be measured.
 
 State of the coordinate rule, after it was cut in two:
 
@@ -217,8 +235,12 @@ Measured on #1625 by its session, 2026-12-21. Open until the numbers with #1645 
   weight until the subroutine rule stops paying per site: #1645 removes repeated work there and
   `subroutines-by-comparison.md` replaces the matcher.
 - Three stored kernels take the one-loop form of a fold beside a store. On a card that kernel, tuned, takes 5.34 us
-  against 1.39 us on main, and its untuned pick is a serial reduce at 316 us against 2.2 us, until the Tile side offers
-  such a loop the whole reduce catalog.
+  against 1.39 us on main, and its untuned pick is a serial reduce at 316 us against 2.2 us. With #1663 the one-loop
+  form is offered main's schedules, and each builds main's kernel.
+- A scan beside a plain store, when its schedule is one thread a row, walks the row twice since #1663: the store has a
+  loop of its own and reads the input again. On a card that untuned pick takes 628.5 us, 232.4 us before, and the
+  cooperative one 5.8 us against 5.9 us. No stored program has the shape. Where one takes it, the record run has to
+  measure the cooperative and the wide arms, so that evidence and not the prior decides.
 - A kernel whose form changes can keep its exact identity while its schedule space changes. A golden's row would then
   join the new kernel with a schedule the new form may not offer, so the restamp has to realize every such row.
 
@@ -236,12 +258,8 @@ The sessions' own numbers. This section replaces the weight figures above it whe
   lists as open; `add_89` in three: a row's norm inside a subroutine in one pass, one of its own in the next). The one
   path leaves 22 of 156 changed forms not final there, and its join is final by itself: both passes written out are
   one body. The fix is in the subroutine rule, which is that plan's.
-- **Open, the user's: whether the join cuts a loop by extent alone to meet a sibling's loops.** Measured on main, the
-  cut half and the one path together. With the cut: 5 stored kernels run more than twice main's operations (up to
-  10.6 times), 12 of 253 changed forms are not final, and 432 pairs of stores share a loop main never shared. Without
-  it: no kernel runs over 1.01 times main's operations, 3 of 207 are not final (the three `add_89`), and no kernel
-  shares less than on main. Given up without it: loops shared by extent alone, and one form for a sum over 32 beside a
-  sum over 4 x 8 with no buffer in common. Not yet measured: what the coordinate rule's join half loses without it.
+- **Decided: the join does not cut a loop by extent alone** (see point 3 of the design). With the coordinate rule's
+  join half on top and the cut off: 0 of 596 stored kernels share fewer loops than main, 23 share more.
 - **Past Loop IR the cut half is not refused.** 584 of the 596 kernels reached Kernel IR, none refused, the rest
   running. Nothing ran on a card. Picks change where the placement prior, fitted on main's pieces, prices the cut
   kernels' arms, so the priors are refitted with the stored files.
@@ -268,6 +286,18 @@ Kept here so they are not lost. None touches a stored kernel. Each has a smalles
   the call out and stores 0, and only that form is final. The rule decides before the value has taken what its range
   says of it. From a generator seed; note: the end of `rules-design.md` in the main plan's notes. The session that
   changes the subroutine rule's cost (#1645) is in that code, so a fix waits for it.
+- **A quotient and a remainder of a shifted loop variable in one sum.** A body that holds `a0`, `(a0 + 1) / 2` and
+  `(a0 + 1) % 2` together does not settle, on main and on the coordinate rule alike: each is the others' sum, and
+  turning a loop moves the simplifier between those bases every round. The cut does not reach it, since the digits of
+  `a0 + 1` are not the digits of `a0`. No stored kernel has the shape: of 596, none holds a quotient or a remainder of
+  a loop variable plus a constant. Two rules would settle it and neither is built: digit loops with a start, so the
+  shifted coordinate is cut (inside the coordinate rule, new machinery), or a sum that never holds both `x / m` and
+  `x % m` (exact, but it puts quotients back and moves every form with a remainder). Which, if any, is the user's.
+  Kernel: `unsettled-25/forms-case-quotient-and-remainder-in-one-sum.loop` in the main plan's notes. It is no form
+  case, since no form is decided.
+- **A window loop is no loop of a nest.** A loop whose range reads another loop joins no other nest's loop, so a
+  minimum and a store written in one window loop stay together and written in two stay apart: two forms. The one
+  path's session closes it in a PR of its own on top of #1625 (a loop is a loop; nests share every loop they may).
 
 ## The test set
 

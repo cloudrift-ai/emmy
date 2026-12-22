@@ -176,7 +176,7 @@ def test_both_terms_spell_the_state_at_one_key_and_the_step_s_operand_at_its_own
     ctx = Context.from_target((7, 0))
     tile = Pipeline.build(["tile/lift"]).run(_graph(), ctx=ctx).nodes["out"].op
     offered = {
-        tuple(key for key in classic_keys(term.tile) if key.startswith("STAGE")): tuple(stage.spell() for stage in term.stages)
+        tuple(key for key in classic_keys(term.tile) if key.startswith("STAGE")): tuple(stage.spell() for stage in term.state_stages)
         for term in schedule_terms(tile, ctx, "out")
     }
     assert offered == {("STAGE@map.2/map.1/inner", _scan()): ("", "d1/smem"), ("STAGE@map.1/inner", _scan()): ("serial",)}

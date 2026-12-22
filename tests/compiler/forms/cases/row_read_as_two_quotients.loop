@@ -1,6 +1,6 @@
 # A product reads its row as `m / 4` in one operand and as `m / 8` in the other: a value over the three quotients by
 # four, which give the quotient by eight. The ten rows repeat it, and the sum of it, at those quotients.
-# body xfail: a row read only as quotients is cut into digits, not read as its quotient by the divisor they share
+# body
 for m in 0..10:
   for j in 0..3:
     for k in 0..7:
@@ -11,7 +11,7 @@ for m in 0..10:
       q = p * w
       acc <- add(acc, q) over k
     out[m, j] = acc
-# form xfail: a row read only as quotients is cut into digits, not read as its quotient by the divisor they share
+# form
 sub s_0b70dfe2387e(p0 in 0..3, p1 in 0..7) -> v0:
   in0 = load Y[p0 / 2, p1]
   in1 = load X[p0, p1]

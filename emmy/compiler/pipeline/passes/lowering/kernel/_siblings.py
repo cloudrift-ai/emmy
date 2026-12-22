@@ -14,6 +14,7 @@ from collections.abc import Callable, Collection, Iterable
 
 from emmy.compiler.ir.kernel.ir import Sync
 from emmy.compiler.ir.stmt import Body, Loop, Statement, ordering_constraints
+from emmy.compiler.pipeline.passes.tile._fromloop import same_position
 
 
 def with_barriers(stmts: Iterable[Statement], spread: Callable[[Statement], bool], buffers: Collection[str]) -> list[Statement]:
@@ -47,9 +48,18 @@ def own_buffers(stmts: Iterable[Statement], outputs: Iterable[str]) -> tuple[str
 
 
 def in_order(stmt: Statement) -> bool:
-    """Whether ``stmt`` is a loop whose rounds run in order (``Loop.reads_back``): a state stored at one round and
-    loaded at the next. No thread of a block may take a round for itself: every thread runs every round."""
-    return isinstance(stmt, Loop) and stmt.reads_back
+    """Whether ``stmt`` is a loop whose rounds run in order: a state stored at one round and loaded at the next
+    (``Loop.reads_back``), or the loop around a state's steps where a round loads what another stored (each column's
+    steps read column 0). No thread of a block may take a round for itself: every thread runs every round."""
+    return isinstance(stmt, Loop) and (stmt.reads_back or not _steps_apart(stmt))
+
+
+def _steps_apart(loop: Loop) -> bool:
+    """Whether each round of ``loop`` runs the steps of its states alone: every load of a state is at the position the
+    steps store it at, wherever that position names the loop."""
+    axis, body = {loop.axis.name}, Body(loop.body)
+    stores = [write for steps in body.iter_of_type(Loop) if steps.reads_back for write in Body(steps.body).writes]
+    return all(same_position(write.index, load.index, axis) for write in stores for load in body.loads if load.input == write.output)
 
 
 def over_rounds(stmts: Iterable[Statement], share: Callable[[Statement], Statement]) -> list[Statement]:
