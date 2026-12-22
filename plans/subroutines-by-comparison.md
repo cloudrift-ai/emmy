@@ -221,8 +221,15 @@ Until the user decides one of these, a session builds what the decided forms say
     mask exact for quotients first, as a small phase, then drop the box check?", the owner answered "Yes, mask first".
     That phase is another session's, on `feature/cut-mask-for-quotients`, Python only. The deletion stays written and
     not committed until it is merged; then main is merged in here and the deletion lands, the cases it moves listed.
-    Whether `part_of_another_group` may join is asked of him and not decided. Until then the head of PR 1685 is known
-    wrong for this one case, and its body says so at the top.
+    Until then the head of PR 1685 is known wrong for this one case, and its body says so at the top.
+
+    `part_of_another_group` is decided too. Shown the two values, `exp(X[h] * W[h / 6])` and `exp(X[6 * g + a + 12] *
+    W[g + 1])`, and the one subroutine they become, `f(p0, p1) = exp(X[6 * p0 + p1] * W[p0])` with `p1` in 0..12, called
+    at `(h / 6, h % 6)` and `(g + 1, a + 6)`, 84 of its 144 cells called and the mask covering the rest, and asked
+    "Accept that these two values join into one subroutine once the box check is gone?", the owner answered "Yes, they
+    join". With the deletion the case is re-decided to the joined form and its comment says what it then holds; the
+    crate test `a_term_another_statement_reads_stays_a_term` moves by the same decision. Both are listed in the PR body
+    with the form before and after, beside `flat_index_of_no_whole_rows` and `call_past_the_rows_read`.
 
     **Another way for the red case, tried and not committed.** The decided form of `flat_index_of_no_whole_rows` is the
     one whose box holds no cell without a call: 31 cells for 32. The rule takes, of the values that take as many calls,
@@ -263,6 +270,35 @@ Until the user decides one of these, a session builds what the decided forms say
     the number comes, about 15. Every kernel with a subroutine of two parameters or more is re-keyed. One gap: inside
     one index the number orders two arguments as the cone states them, so 6 of 16,496 calls fall from the numbers to
     the normal form; the multiple of each would have to order them.
+
+    **Decided: a phase of its own, after PR 1685 is merged.** Asked "Order parameters by the value number and drop the
+    roles, as its own phase?", the owner answered "Yes, own phase". What that session starts from:
+
+    - **Where the number's order comes from.** A value's arguments are named `_q0`, `_q1` and on in the order the
+      statements of its cone first read them. The value is numbered over them as loops, every buffer unnamed
+      (`value_in`), and its number keeps its parameters in the order its key first reads them: the entries of a
+      load's index in their order, the operands of an operation that does not commute in theirs, and the operands of
+      one that commutes, or the terms of a sum, in the order of what they compute (`by_content`). The order of the
+      arguments is the order those parameters first read them.
+    - **It follows the order of the statements in two places.** Two operands of a commutative operation, or two terms
+      of a sum, that compute one thing but for the argument each reads are ordered by their parameters, and a
+      parameter spells an argument by its binding depth, which is its place in the order the statements first read
+      the arguments: `X[_q0, k] * X[_q1, k]`, and with the buffers unnamed `A[_q0, k] * B[_q1, k]` as well. The roles
+      tell such a pair apart where anything else in the value reads the two arguments unlike; where nothing does, they
+      tie and the stated order decides under the roles too. And inside one index the multiples of two arguments stand
+      by binding depth. No name decides: every buffer is unnamed. This is read off the code and agrees with the
+      counts below; the calls were not traced one by one.
+    - **What it costs today.** On the heaviest kernel, a loaded box: 19.3 s under the number's order against 27.0 s
+      under the roles, and 71 calls for the old proof against 70. With a constant of an index as an argument (open
+      point 19) a value has more arguments and more such ties: on the 26 kernels 959 calls need the old proof under the
+      number's order against 18 under the roles.
+    - **Buffers named do not help.** With the order read off the number that names its buffers, the heaviest kernel
+      has the same 71 calls, and 14 forms cases change, values over other buffers among them (`gate_over_two_weights`,
+      `one_reduction_over_two_weights`): a name would then decide.
+    - **The forms that change their order:** the six named above, each the same subroutines and calls.
+
+    The phase must end with an order that reads the computation alone: two operands that tie but for their arguments
+    have to be told apart by what the rest of the value reads of each argument, in the one numbering.
 18. **A step shared between two recurrences** (row 3b; deleted on PR 1685 in `55039dc4c`, then put back). The
     condition that a recurrence's state goes with no other buffer (`is_state`) is the last thing that keeps the steps
     of two recurrences apart. Without it the two chains of Sinkhorn (corpus case
@@ -301,6 +337,13 @@ Until the user decides one of these, a session builds what the decided forms say
     owner's decision that a step may be shared between recurrences; the regen of that corpus case on a host, with
     whether its pinned cut (`PLACE@s_e769815e9d2c=cut`) still lands; and a run that shows the Tile lift and the host
     runner compute the same numbers on the new shape. The deletion is 14 lines of the crate.
+
+    **Decided: shared through a buffer, in a phase of its own.** Shown the two chains, the form that came out without
+    the condition (a step that reads the state of whoever calls it) and the general form (the step takes the state as
+    a bound buffer, `step[S]`, each recurrence calling `step` bound to its own state), and asked "Leave a recurrence's
+    step unshared and close this point?", the owner chose the other option: "Share via a buffer". A session of its own
+    (branch `feature/recurrence-step-shared`) does the design first and builds after PR 1685 is merged, and adds its
+    design under this point. In PR 1685 the condition on a recurrence's state stays as it is.
 19. **The calls only the normal form proves** (row 3b, counted on PR 1685; nothing deleted). On the 26 heaviest stored
     kernels the numbers prove 143,674 calls and the normal form 274: 0.2%. What serves those alone is the pairing of
     accesses with its search (`mappings`, `Solving::search`, the loops of the two values), the proof by the normal form
@@ -726,7 +769,7 @@ both sets, by the rules of "How an iteration goes".
 | 2 | The mapping is solved from the accesses (see "Iteration 2"), and the numbering with arguments apart deleted | session `mapping-from-accesses`, branch `feature/subroutine-mapping-from-accesses`, #1659 | done: the reading by place and the mode are gone; the 7 forms marks of iteration 1 removed; the comparison set answered by the solve and the proof; lowering 7.7% slower than main (open point 9) |
 | 2b | An agent audits the rule's code and the solver and cuts further; a cut may turn a decided case red, and each becomes a marked case with a row in "Unsolved" | session `subroutine-rule-cuts`, branch `feature/subroutine-rule-cuts`, #1665 | done: no site per value, the buffers paired by the solver, the shape and its conditions gone, the solver's equalities its own, pieces of the parameters, of the solver and of the rule cut; the conditions the shape held cut and brought back for the pass tests; the corpus's derived halves regenerated; 9 forms cases, 3 comparison verdicts and 2 parameters of a pass test marked; what stayed has its number or its test under "Measured" |
 | 3 | A division by a constant in an index is a quotient and a remainder of its own: one pair, read by the solver on both values and the other way in an equation, by a value's own parameters, and by the box of a parameter, whose remainders start after the widest gap | session `subroutine-divisions-in-solver`, branch `feature/subroutine-divisions-in-solver`, #1668 | done as far as the pair carries: 8 of the 9 forms cases, the 3 comparison verdicts and the 2 parameters of a pass test that #1665 marked pass again, and one forms case is marked again until PR 1676 (a box that holds cells no call is at, which the cut is to mask, open point 13); lowering is up to about 2% slower than main, which the owner accepted until row 3b; the code that keeps two values read one way (`settled`, `levelled`, `runs`, `by_role`, `closed`, `parameters_of`) did not go and is row 3b's, and a coordinate read by divisors that do not nest is row 3c's; see "Row 3" under this table |
-| 3b | The proof by value numbers: after the solver's answer the two values are compared by their plain numbers, and the normal form proves only where the numbers differ; then what keeps two values read one way without a proof goes, one piece at a time and each measured | session `proof-by-numbers`, branch `feature/subroutine-proof-by-numbers`, PR 1685 (draft) | in work: a value's number is taken once, values of one number are solved from their arguments and proved by the numbers, and the read-one-way key and the move of an offset to its first read are gone; an offset beside a term with no affine form goes with its argument, and the normal form proves 274 calls of the 26 kernels for 1,515; `levelled`, the digits read together, the roles kept per content and the refusal by class stay, each for a test or a number, and the condition on a recurrence's state stays for a host (open point 18); five points are the owner's (open points 15 to 19): the box check is decided to go and held, since the cut's mask does not cover the case it was decided on (open point 15), the three pieces that decide a form stay (open point 16), and a constant of an index as an argument was tried and does not let the old proof go (open point 19); CI on `66556a0af`: red only in forms `flat_index_of_no_whole_rows` (open point 15), no pass test or corpus case; see "Row 3b as built" under this table |
+| 3b | The proof by value numbers: after the solver's answer the two values are compared by their plain numbers, and the normal form proves only where the numbers differ; then what keeps two values read one way without a proof goes, one piece at a time and each measured | session `proof-by-numbers`, branch `feature/subroutine-proof-by-numbers`, PR 1685 (draft) | in work: a value's number is taken once, values of one number are solved from their arguments and proved by the numbers, and the read-one-way key and the move of an offset to its first read are gone; an offset beside a term with no affine form goes with its argument, and the normal form proves 274 calls of the 26 kernels for 1,515; `levelled`, the digits read together, the roles kept per content and the refusal by class stay, each for a test or a number, and the condition on a recurrence's state stays for a host (open point 18); five points are the owner's (open points 15 to 19): the box check is decided to go and held, since the cut's mask does not cover the case it was decided on (open point 15), the three pieces that decide a form stay (open point 16), the order of the parameters by the number and a step shared through a buffer are phases of their own after this PR (open points 17 and 18), and a constant of an index as an argument was tried and does not let the old proof go (open point 19); CI on `66556a0af`: red only in forms `flat_index_of_no_whole_rows` (open point 15), no pass test or corpus case; see "Row 3b as built" under this table |
 | 3d | The finest parameter of an argument is sought at any place, and a cut stores a subroutine at the cells the kernel's calls read | session `subroutine-other-buffers`, branch `feature/subroutine-span-matching`, #1676, stacked on #1668 | done: the row sum at `2 * j + 1` is a call of the one at `2 * j` by the solver; a box may hold cells no call is at, and the piece that stores it takes a read cell again there; the bound #1668 put on a box's split is gone and `box_of_three_rows_across_blocks` is unmarked; one box per set of buffers stays (open point 14) |
 | 3c | A parameter that is a function of the others is eliminated and computed in the body, the functions tried taken from what the calls pass | a later phase, after row 3b | decided by the owner, not built; see "Row 3c" under this table |
 | 4 | One mode for the roll's step proof, the merge of copies and the rule | in part by #1659 | the rule reads no mode; the roll's integers apart and the plain numbering are left (open point 5) |
