@@ -12,6 +12,7 @@ import math
 from collections.abc import Collection
 from functools import partial, reduce
 from graphlib import TopologicalSorter
+from itertools import product
 
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.expression import BinaryExpression, Expression, Interval, Literal, SimplifyCtx, TernaryExpression, Var, affine_form
@@ -302,6 +303,7 @@ def cut_subroutines(
     *,
     in_place: frozenset[Subroutine] = frozenset(),
     last: frozenset[Subroutine] = frozenset(),
+    cells_read: dict[Subroutine, tuple[tuple[Run, ...], ...]] | None = None,
 ):
     """``body`` cut at every subroutine of ``cuts`` it reaches, each named with the workspace that holds its value:
     the piece that writes each workspace, and the rest of ``body`` reading them. ``orders`` gives, per subroutine,
@@ -319,8 +321,13 @@ def cut_subroutines(
     A value of a step (``Subroutine.open``) of ``cuts`` has no piece either: it reads its recurrence a step back, so
     it cannot run ahead of the steps. It is stored in the loop of ``body`` that is the step of the recurrence its
     calls name, at the head of that loop, by one call that names the recurrence; every call of it, the one in the
-    recurrence's own step too, reads the workspace."""
-    orders = orders or {}
+    recurrence's own step too, reads the workspace.
+
+    ``cells_read`` gives, per subroutine whose calls leave cells of its box unread, the cells they read
+    (:func:`read_cells`).
+    A piece, and a value of a step, takes a cell that is read again at any other (:func:`storing_value`); a value of a
+    step keeps its step and the cells the loops around bind."""
+    orders, cells_read = orders or {}, cells_read or {}
     rounds: dict[Subroutine, int] = {}
     for loop in body.loops:
         if in_place and loop.axis.extent.is_static and not loop.is_reduce:
@@ -395,9 +402,10 @@ def cut_subroutines(
             if place != position and place not in bound
         }
         at = tuple(Var(cells[place].name) if place in cells else bound.get(place, Var(loop)) for place in range(len(target.axes)))
+        taken = _taken(target, at, at, cells_read[target], (position, *bound)) if target in cells_read else at
         value = f"{workspace}__value"
         stmts: tuple[Statement, ...] = (
-            Call(value, reading[target], at, recur=reading[state]),
+            Call(value, reading[target], taken, recur=reading[state]),
             Write(workspace, stored_at(target, at), (value,)),
         )
         for place in reversed([place for place in orders.get(target, range(len(target.axes))) if place in cells]):
@@ -425,7 +433,9 @@ def cut_subroutines(
     if first:
         rest = placed(rest, first)
     own = {
-        workspace: storing_value(reading[target], workspace, orders.get(target), target in last, rounds.get(target, 0))
+        workspace: storing_value(
+            reading[target], workspace, orders.get(target), target in last, rounds.get(target, 0), cells_read.get(target, ())
+        )
         for target, workspace in cuts.items()
         if target in reading and target not in held
     }
@@ -445,38 +455,20 @@ Run = tuple[int, int, int]
 
 def read_cells(body: Body) -> dict[Subroutine, tuple[tuple[Run, ...], ...]]:
     """For each subroutine ``body`` reaches whose calls leave a cell of its box unread, the cells they read between
-    them: boxes, each a run of every parameter, one per call and per box of the subroutine the call stands in. A
-    subroutine's box spans what its calls pass, and may hold cells none of them is at: a block's first two rows and
-    its last, read on to the row before the next block, are three rows of nine blocks, and the first row of the first
-    block is the row before the buffer.
+    them: boxes, each a run of every parameter, per call, per box of the subroutine the call stands in, and per
+    piece of the loops the call reads (:func:`_call_cells`). A subroutine's box spans what its calls pass, and may
+    hold cells none of them is at: a block's first two rows and its last, read on to the row before the next block,
+    are three rows of nine blocks, and the first row of the first block is the row before the buffer; a flat index
+    over 31 cells, read as a row and a column of eight, is four rows of eight, and the last cell of the last row is
+    past the buffer.
 
-    An argument that is a multiple of one coordinate and a number is at exactly the run it says. Any other is at no
-    more than its integer range, so a box never leaves out a cell that is read. A subroutine is absent where its
-    calls are at every cell, where it is a recurrence or the value of a step, which a kernel steps through, and
-    where a call's cells are not told: an argument over a loop of no static extent."""
+    A subroutine is absent where its calls are at every cell, where it is a recurrence, which a kernel steps through,
+    and where a call's cells are not told: an argument over a loop of no static extent."""
     found: dict[Subroutine, set[tuple[Run, ...]] | None] = {}
 
     def whole(target: Subroutine) -> tuple[Run, ...] | None:
         static = all(axis.extent.is_static for axis in target.axes)
         return tuple((0, 1, int(axis.extent.as_static())) for axis in target.axes) if static else None
-
-    def run_of(arg: Expression, ranges: dict[str, Run], extent) -> Run | None:
-        if not arg.free_vars() <= set(ranges):
-            return (0, 1, int(extent.as_static())) if extent.is_static else None
-        form = affine_form(arg, arg.free_vars())
-        anchor = None if form is None else form[0].simplify(SimplifyCtx.empty())
-        coefficients = {} if form is None else {name: by for name, by in form[1].items() if by}
-        if isinstance(anchor, Literal) and len(coefficients) <= 1:
-            for name, by in coefficients.items():
-                least, step, count = ranges[name]
-                ends = (by * least + int(anchor.value), by * (least + step * (count - 1)) + int(anchor.value))
-                return (min(ends), abs(by) * step, count)
-            return (int(anchor.value), 1, 1)
-        spans = {name: Interval(least, least + step * (count - 1)) for name, (least, step, count) in ranges.items()}
-        spread = arg.range(SimplifyCtx(spans))
-        if spread is None:
-            return (0, 1, int(extent.as_static())) if extent.is_static else None
-        return (int(spread.lo), 1, int(spread.hi - spread.lo) + 1)
 
     def walk(stmts, ranges: dict[str, Run]) -> None:
         for stmt in stmts:
@@ -490,12 +482,11 @@ def read_cells(body: Body) -> dict[Subroutine, tuple[tuple[Run, ...], ...]]:
                 walk(nested, ranges)
             if not isinstance(stmt, Call) or found.get(stmt.target, ()) is None:
                 continue
-            runs = [run_of(arg, ranges, axis.extent) for arg, axis in zip(stmt.args, stmt.target.axes, strict=True)]
-            stepped = stmt.target.seed is not None or stmt.target.open
-            if stepped or any(run is None for run in runs):
+            boxes = None if stmt.target.seed is not None else _call_cells(stmt.args, stmt.target.axes, ranges)
+            if boxes is None:
                 found[stmt.target] = None
             else:
-                found.setdefault(stmt.target, set()).add(tuple(runs))
+                found.setdefault(stmt.target, set()).update(boxes)
 
     walk(body, {})
     # A subroutine's own calls are at the cells its parameters take: callers are read ahead of what they call.
@@ -510,6 +501,140 @@ def read_cells(body: Body) -> dict[Subroutine, tuple[tuple[Run, ...], ...]]:
         if boxes and extents is not None and not _filled(sorted(boxes), [count for _, _, count in extents]):
             out[target] = tuple(sorted(boxes))
     return out
+
+
+def _call_cells(args: tuple[Expression, ...], axes: tuple[Axis, ...], ranges: dict[str, Run]) -> list[tuple[Run, ...]] | None:
+    """The cells a call at ``args`` is at, over the loops whose runs ``ranges`` gives: boxes, a run per argument.
+    They are exact where the arguments read the loops as :func:`_exact` holds. Otherwise each argument is at the
+    cells it is at alone, so two arguments that read one loop together are at every pair of what each is at; and an
+    argument :func:`_exact` does not hold at all is at its integer range. Either way a box never leaves out a cell
+    that is read, and may hold cells that are not. An argument over a loop of no told run is at the whole extent of
+    its parameter, and the call's cells are not told (``None``) where that extent is not static."""
+    if (exact := _exact(args, ranges)) is not None:
+        return exact
+    each = []
+    for arg, axis in zip(args, axes, strict=True):
+        alone = _exact((arg,), ranges)
+        if alone is None:
+            spans = {name: Interval(least, least + step * (count - 1)) for name, (least, step, count) in ranges.items()}
+            spread = arg.range(SimplifyCtx(spans)) if arg.free_vars() <= set(ranges) else None
+            if spread is None and not axis.extent.is_static:
+                return None
+            whole = (0, 1, int(axis.extent.as_static())) if spread is None else (int(spread.lo), 1, int(spread.hi - spread.lo) + 1)
+            alone = [(whole,)]
+        each.append([run for (run,) in alone])
+    return list(product(*each))
+
+
+def _exact(args: tuple[Expression, ...], ranges: dict[str, Run]) -> list[tuple[Run, ...]] | None:
+    """The cells a call at ``args`` is at, exactly, or ``None``. Each loop the arguments read is cut into pieces
+    where a division of it turns (:func:`_pieces`). Over every choice of a piece of each loop, each argument is a sum
+    of the pieces' digits, each times a number, whose terms reach every number from its least to its most a step
+    apart: a term's number a multiple of the least one, and no more than one step past what the terms before it
+    reach. No digit is read by two arguments, so the arguments' runs are one box."""
+    names = sorted(set().union(*(arg.free_vars() for arg in args)))
+    cut = [_pieces(name, ranges[name], args) if name in ranges else None for name in names]
+    if any(pieces is None for pieces in cut):
+        return None
+    boxes = []
+    for choice in product(*cut):
+        values = {name: value for name, (value, _) in zip(names, choice, strict=True)}
+        counts = {digit: count for _, digits in choice for digit, count in digits.items()}
+        ctx = SimplifyCtx({digit: Interval(0, count - 1) for digit, count in counts.items()})
+        box, read = [], set()
+        for arg in args:
+            form = affine_form(arg.substitute(values).simplify(ctx), tuple(counts))
+            anchor = None if form is None else form[0].simplify(SimplifyCtx.empty())
+            if not isinstance(anchor, Literal):
+                return None
+            terms = sorted((abs(by), by, digit) for digit, by in form[1].items() if by and counts[digit] > 1)
+            step, least, reach = terms[0][0] if terms else 1, int(anchor.value), 0
+            for size, by, digit in terms:
+                if size % step or size > reach + step or digit in read:
+                    return None
+                least, reach = least + min(by, 0) * (counts[digit] - 1), reach + size * (counts[digit] - 1)
+                read.add(digit)
+            box.append((least, step, reach // step + 1))
+        boxes.append(tuple(box))
+    return boxes
+
+
+def _pieces(name: str, run: Run, args: tuple[Expression, ...]) -> list[tuple[Expression, dict[str, int]]] | None:
+    """The loop ``name`` over ``run`` in pieces where a division of it in ``args`` turns: per piece, the loop's value
+    over digits of the piece's own, and each digit's count. A loop no argument divides is one piece of one digit. A
+    divided one is a number in digits by every block size its divisions name (:func:`_divided`): the numbers its
+    dividend takes are whole blocks of each size between a partial block at each end (:func:`_aligned`), and in a
+    piece the count of blocks is one digit and each digit below it is whole. ``None`` where the divisions are not of
+    one dividend that steps by one from no less than zero, or each block size is not a multiple of the one below."""
+    least, step, count = run
+    if count == 1:
+        return [(Literal(least, "int"), {})]
+    divided = _divided(name, args)
+    if divided is None:
+        return None
+    sizes, dividends = divided
+    if not dividends:
+        return [(Var(f"{name}__digit") * step + least, {f"{name}__digit": count})]
+    if len(dividends) != 1 or step != 1 or any(high % low for low, high in zip(sizes, sizes[1:], strict=False)):
+        return None
+    ((by, at),) = dividends
+    low = by * least + at if by > 0 else at - least - count + 1
+    if abs(by) != 1 or low < 0:
+        return None
+    pieces = []
+    for start, blocks, level in _aligned(low, low + count, sizes):
+        digits = {f"{name}__digit{place}": sizes[place + 1] // sizes[place] for place in range(level)}
+        digits[f"{name}__digit{level}"] = blocks
+        dividend = reduce(lambda total, place: total + Var(f"{name}__digit{place}") * sizes[place], range(level + 1), Literal(start, "int"))
+        pieces.append(((dividend - at) * by, digits))
+    return pieces
+
+
+def _divided(name: str, args: tuple[Expression, ...]) -> tuple[list[int], set[tuple[int, int]]] | None:
+    """The block sizes the divisions in ``args`` that read ``name`` name, one among them, and their dividends, each
+    the multiple of ``name`` and the number it adds. A division is of the dividend or of a division of it, by a
+    positive number: ``m / 8 % 8`` is in blocks of 8 by eight, of 64. ``None`` where one reads ``name`` otherwise."""
+    sizes, dividends = {1}, set()
+
+    def block(term: Expression) -> int | None:
+        """How many of its dividend one of ``term`` counts."""
+        if (by := _divisor(term)) is not None:
+            below = block(term.left)
+            return None if below is None else below if term.op == "%" else below * by
+        form = affine_form(term, (name,))
+        anchor = None if form is None else form[0].simplify(SimplifyCtx.empty())
+        if not isinstance(anchor, Literal) or not form[1].get(name):
+            return None
+        dividends.add((form[1][name], int(anchor.value)))
+        return 1
+
+    for arg in args:
+        for term in arg.subterms():
+            if (by := _divisor(term)) is not None and name in term.free_vars():
+                if (below := block(term.left)) is None:
+                    return None
+                sizes.add(below * by)
+    return sorted(sizes), dividends
+
+
+def _divisor(term: Expression) -> int | None:
+    """The positive number ``term`` divides by or takes the remainder by, or ``None``."""
+    by = term.right if isinstance(term, BinaryExpression) and term.op in ("/", "//", "%") else None
+    return by.value if isinstance(by, Literal) and isinstance(by.value, int) and by.value > 0 else None
+
+
+def _aligned(low: int, high: int, sizes: list[int]) -> list[tuple[int, int, int]]:
+    """The numbers from ``low`` to before ``high`` as pieces ``(start, blocks, level)``: so many whole blocks of
+    ``sizes[level]`` from ``start``, inside one block of the next size. The largest blocks the numbers hold whole are
+    one piece, and the numbers before and after them are cut the same way."""
+    for level in reversed(range(len(sizes))):
+        size = sizes[level]
+        first, last = -(-low // size) * size, high // size * size
+        if first < last:
+            if level + 1 < len(sizes):
+                last = min(last, (first // sizes[level + 1] + 1) * sizes[level + 1])
+            return [*_aligned(low, first, sizes), (first, (last - first) // size, level), *_aligned(last, high, sizes)]
+    return []
 
 
 def _filled(boxes: list[tuple[Run, ...]], counts: list[int], side: int = 0) -> bool:
@@ -562,6 +687,26 @@ def _read(at: tuple, boxes: tuple[tuple[Run, ...], ...], extents: tuple[int, ...
     return both("||", inside)
 
 
+def _taken(target: Subroutine, at: tuple, taken: tuple, read: tuple[tuple[Run, ...], ...], kept: Collection[int] = ()) -> tuple:
+    """The cell a store of ``target``'s value at ``at`` computes: ``taken`` where one of the boxes ``read`` holds
+    ``at``, and elsewhere a cell that is read. That cell keeps ``at``'s coordinates at the places ``kept`` and takes
+    the least of the first box that holds them at every other place."""
+    extents = tuple(int(axis.extent.as_static()) for axis in target.axes)
+    asked = _read(at, read, extents)
+
+    def holds(box: tuple[Run, ...]) -> Expression | None:
+        return _read(tuple(at[place] for place in kept), (tuple(box[place] for place in kept),), tuple(extents[place] for place in kept))
+
+    out = []
+    for place, each in enumerate(taken):
+        other = Literal(read[-1][place][0], "int")
+        for box in reversed(read[:-1]):
+            least = Literal(box[place][0], "int")
+            other = least if (held := holds(box)) is None else TernaryExpression(held, least, other)
+        out.append(each if place in kept else TernaryExpression(asked, each, other))
+    return tuple(out)
+
+
 def storing_value(
     target: Subroutine,
     workspace: str,
@@ -582,8 +727,7 @@ def storing_value(
         within = BinaryExpression("<", at[0], Literal(steps, "int"))
         taken = (TernaryExpression(within, at[0], Literal(steps - 1, "int")), *at[1:])
     if read:
-        asked = _read(at, read, tuple(int(axis.extent.as_static()) for axis in target.axes))
-        taken = tuple(TernaryExpression(asked, each, Literal(run[0], "int")) for each, run in zip(taken, read[0], strict=True))
+        taken = _taken(target, at, taken, read)
     stmts: tuple[Statement, ...] = (Call(value, target, taken), Write(workspace, workspace_cell(at, order, last), (value,)))
     for position in reversed(range(len(at)) if order is None else order):
         if position is not None:
