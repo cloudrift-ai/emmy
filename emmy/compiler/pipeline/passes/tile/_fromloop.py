@@ -999,8 +999,76 @@ def peeled_steps(body: Body, *, launched: bool = False) -> tuple[dict[str, State
         summed, _ = running_sums(body)
         nests, seeds = storing_nests(summed)
         plain, _ = seeded(_typed_states(nests, summed), seeds)
+        plain = steps_outside(plain, seeds)
     free, serial, cell = _peel(stores_beside_folds(one_loop_a_fold(plain)), {})
     return {}, free, serial, cell
+
+
+def steps_outside(body: Body, states: Collection[str]) -> Body:
+    """``body``, a kernel that runs the steps of ``states`` itself (``seeded``), with the steps standing outside each
+    loop around them that a step reads at another position of, where that is legal: each such loop moves inside the
+    loops it stands around, and runs right inside the steps, so every step runs its rounds side by side and they wait
+    on each other once a step. The normal form puts such a loop outside the steps where a step reads its first round
+    (column 0), which is an earlier round of each, and the loop then runs its rounds in order.
+
+    It is legal where every load, inside the loop, of a buffer the loop stores is at the store's position along it
+    (``same_position``), or is of a state inside its steps, at the step before the one stored: a step then reads
+    nothing the same step stores at another round. The statements beside the steps take a loop of their own each, so
+    the seed is stored at every round before the first step and the last slot read after the last."""
+
+    def steps_loop(stmt: Statement) -> bool:
+        return isinstance(stmt, Loop) and any(
+            write.output in states and write.index[0] == next_step(Var(stmt.axis.name)) for write in Body(stmt.body).writes
+        )
+
+    def holds_steps(stmt: Statement) -> bool:
+        return isinstance(stmt, Loop) and any(steps_loop(inner) for inner in Body((stmt,)).iter_of_type(Loop))
+
+    def sinks(loop: Loop) -> bool:
+        """Whether ``loop`` stands around steps a load reads at another of its positions, and may move inside them."""
+        if steps_loop(loop) or not holds_steps(loop):
+            return False
+        axis, inside = {loop.axis.name}, Body(loop.body)
+        apart = True
+        for write in inside.writes:
+            for load in inside.loads:
+                if load.input != write.output or same_position(write.index, load.index, axis):
+                    continue
+                apart = False
+                stepped = [steps for steps in inside.iter_of_type(Loop) if steps_loop(steps) and load in Body(steps.body).loads]
+                if not (write.output in states and stepped and next_step(load.index[0]) == write.index[0]):
+                    return False
+        return not apart
+
+    def sunk(loop: Loop) -> list[Statement]:
+        """``loop`` moved inside the loops around the steps, and right inside the steps; beside them, a loop each."""
+        out: list[Statement] = []
+        beside: list[Statement] = []
+        for stmt in loop.body:
+            if not holds_steps(stmt) and not steps_loop(stmt):
+                beside.append(stmt)
+                continue
+            if beside:
+                out.append(loop.replace(body=Body(tuple(beside))))
+                beside = []
+            inner = loop.replace(body=stmt.body)
+            out.append(stmt.replace(body=Body((inner,) if steps_loop(stmt) else tuple(sunk(inner)))))
+        if beside:
+            out.append(loop.replace(body=Body(tuple(beside))))
+        return out
+
+    def over(stmts: Body) -> Body:
+        out: list[Statement] = []
+        for stmt in stmts:
+            if isinstance(stmt, Loop) and sinks(stmt):
+                out.extend(over(Body(tuple(sunk(stmt)))))
+            elif nested := stmt.nested():
+                out.append(stmt.with_bodies(tuple(over(child) for child in nested)))
+            else:
+                out.append(stmt)
+        return Body(tuple(out))
+
+    return over(body)
 
 
 def _lift_loop_op(op: LoopOp, body, launched: bool) -> TileOp | None:

@@ -911,7 +911,8 @@ for b in 0..2:
 
 def _reads_column_0(columns: int = 6) -> tuple[Graph, dict[str, np.ndarray], np.ndarray]:
     """A recurrence whose steps read column 0 of its state, whatever column they store, and its steps by hand. The
-    loop over the columns stands around the steps: column 0's have all run when column 1's start."""
+    normal form puts the loop over the columns around the steps, since column 0 is an earlier round of each; the lift
+    moves it inside them."""
     text = f"""\
 sub start(b in 0..2, i in 0..6, j in 0..{columns}) -> v0:
   v0 = load x[b, i, j]
@@ -943,16 +944,17 @@ for b in 0..2:
     return graph, given, state
 
 
-def test_a_state_read_at_another_position_of_a_loop_around_its_steps_keeps_every_slot() -> None:
-    """Column 1's step ``p0`` wants what column 0 held at ``p0``, once all of column 0's steps have run."""
+def test_the_steps_of_a_state_that_read_another_column_stand_outside_the_columns() -> None:
+    """Every column's step ``p0`` runs before any column's next, so each reads column 0 as step ``p0`` left it. A
+    step changes one row and reads another: the state stands in one slot."""
     graph, given, state = _reads_column_0()
-    assert _state_shapes(graph)[1] == [6, 2, 6, 6]
+    assert _state_shapes(graph)[1] == [1, 2, 6, 6]
     np.testing.assert_allclose(_run(_lifted(graph), given)["last"], state, rtol=1e-5)
 
 
-def test_the_threads_of_a_block_share_out_no_loop_whose_rounds_read_a_state_another_round_stored() -> None:
-    """Every thread runs every column in order, and a barrier ends each, since the next reads what any thread stored
-    in it. The rows of a column are shared out."""
+def test_the_threads_of_a_block_share_out_the_columns_of_each_step_and_wait_once_a_step() -> None:
+    """Every thread runs every step in order, and a barrier ends each, since the next reads what any thread stored
+    in it. The columns of a step are shared out."""
     from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
 
     graph, _, _ = _reads_column_0()
@@ -961,11 +963,10 @@ def test_the_threads_of_a_block_share_out_no_loop_whose_rounds_read_a_state_anot
             graph, passes=[*TILE_PASSES, "lowering/materialize"], decide=uncut(), ctx=Context.from_target((12, 0))
         )
     (kernel,) = (node.op for node in lowered.nodes.values() if isinstance(node.op, KernelOp))
-    steps = [loop for loop in kernel.body.iter_of_type(Loop) if loop.reads_back]
-    (columns,) = (loop for loop in kernel.body.iter_of_type(Loop) if loop not in steps and steps[0] in loop.body)
-    assert not columns.walk()[0].free_vars() and isinstance(columns.body[-1], Sync)
-    (rows,) = (loop for loop in steps[0].body if isinstance(loop, Loop))
-    assert rows.walk()[0].free_vars(), "a row's thread is the lane its walk starts at"
+    (steps,) = (loop for loop in kernel.body.iter_of_type(Loop) if isinstance(loop.body[-1], Sync))
+    (columns,) = (loop for loop in steps.body if isinstance(loop, Loop))
+    assert not steps.walk()[0].free_vars()
+    assert columns.walk()[0].free_vars(), "a column's thread is the lane its walk starts at"
 
 
 @requires_cuda
