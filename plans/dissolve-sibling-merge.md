@@ -326,6 +326,14 @@ A prototype on main's test set. Its numbers are in #1625; what follows is what t
 - **Open with the halves on top:** a state beside neighbours cut by 2 and by 4 never settles; `U[h]` read at `h / 2`
   beside `V[h]` read at `h / 4` has two forms, on the halves alone too; a total may become a subroutine by how the
   store beside it is spelled.
+- **The layers, one run on 25c01c2f0** (2026-12-22): main 1.00, + the cut half (23afc7849) 1.10, + the join half on it
+  (62ab85a5e) 1.28, + this branch on the cut half 1.20, all four 1.37. On top of this branch the join half changes no
+  stored kernel. The join half's four forms not final (`view_6`, A100 426 to 429) are final with this branch. The
+  landing tree's 3 not final are the `add_89`, final on the cut half alone by its fix for a fold over several loops
+  (6d6136627), which is in the merge of sibling nests this branch replaces: this branch needs its own.
+- **The `pad` kernel is case 6, and its seam is missing.** The per-row value is a subroutine (one head's RMS-norm
+  factor, called per group of 16, 8 times per head), but no seam: it reads values a recurrence computes, and a
+  subroutine that calls a recurrence runs inside the step. No cut computes it once yet.
 - **What is not final, by cause.** None of the 95 changed forms of this branch alone. On the landing tree 3 of 214,
   `add_89` of A100 434, 435 and the GPTQ program, the halves' own: the second pass adds a copy of a product with its two
   sides swapped where the first calls it.
