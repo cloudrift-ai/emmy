@@ -768,6 +768,11 @@ fn moved(stmt: &Arc<Statement>, by: &Expression, ctx: &SimplifyCtx) -> Result<Ar
 /// How far past the axis of `l` each place it reads by the axis stands, `None` for one that is no whole multiple of it.
 fn pasts(l: &Loop, ctx: &SimplifyCtx) -> Vec<Option<Expression>> {
     let axis = l.axis.name;
+    // A read inside an inner loop may stand past the axis by that loop's own axis, which means nothing where the range
+    // stands: moved by it, the inner loop would read its axis in its own range.
+    let outside: HashSet<Name> = free_names(&Statement::Loop(l.clone()))
+        .into_iter()
+        .collect();
     let past = |e: &Expression| {
         let (from, by) = affine_form(e, &|name| name == axis)?;
         let by = *by.get(&axis).filter(|by| **by != 0)? as f64;
@@ -778,7 +783,13 @@ fn pasts(l: &Loop, ctx: &SimplifyCtx) -> Vec<Option<Expression>> {
         if !whole || from.terms.iter().any(|(times, _)| times.fract() != 0.0) {
             return None;
         }
-        affine_sum(from, &|name| Key::Str(*name)).simplify(ctx).ok()
+        let past = affine_sum(from, &|name| Key::Str(*name))
+            .simplify(ctx)
+            .ok()?;
+        past.free_vars()
+            .iter()
+            .all(|name| outside.contains(name))
+            .then_some(past)
     };
     let mut pasts = Vec::new();
     for stmt in l.body.iter_stmts() {
