@@ -262,6 +262,7 @@ def test_every_program_has_evidence_for_its_default(path: Path) -> None:
     on ``tests/stale_goldens.py`` records the programs this names and turns it green."""
     from emmy.compiler.pipeline.search.golden.evidence import regime_live
     from emmy.compiler.pipeline.search.pins import pinned_knobs
+    from emmy.compiler.pipeline.search.space import regime_pins
 
     document = document_of(path)
     roots = _roots(document)
@@ -269,13 +270,19 @@ def test_every_program_has_evidence_for_its_default(path: Path) -> None:
     empty = [index for index, kernels in roots.items() if not kernels]
     priced = {index for index, kernels in roots.items() if kernels and not missing[index]}
     elsewhere: dict[int, list[dict]] = {}
-    others = {tuple(sorted(row.pins.items())) for row in document.rows if row.measured and not regime_live(row.pins)}
-    for regime in sorted(others, key=repr):
+    # A regime the file spells several ways is one regime: imported once, named by its shortest spelling.
+    others: dict[tuple, dict] = {}
+    for row in document.rows:
+        if row.measured and not regime_live(row.pins):
+            regime = tuple(sorted({**row.pins, **regime_pins(row.pins)}.items()))
+            if len(row.pins) < len(others.setdefault(regime, row.pins)):
+                others[regime] = row.pins
+    for regime, spelling in sorted(others.items(), key=repr):
         with pinned_knobs(dict(regime)):
             there = _unpriced(document, path, roots)
         for index, kernels in roots.items():
             if kernels and index not in priced and not there[index]:
-                elsewhere.setdefault(index, []).append(dict(regime))
+                elsewhere.setdefault(index, []).append(dict(spelling))
     unpriced = [index for index, kernels in roots.items() if kernels and index not in priced and index not in elsewhere]
     lines = [f"{len(priced)} of {len(roots)} programs have evidence for the default compile."]
     if elsewhere:
