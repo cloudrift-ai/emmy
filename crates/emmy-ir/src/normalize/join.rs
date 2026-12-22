@@ -462,6 +462,7 @@ fn cut_loop(nest: &mut Nest, taken: &mut HashSet<Name>, var: Name, digits: &[(i6
 /// the highest multiple first: then the map pairs each digit with a loop. Whether it cut a loop.
 fn cut_into_digits(keyed: &mut [(impl Sized, Nest, usize)], taken: &mut HashSet<Name>) -> bool {
     let touched = touched_of(keyed);
+    let own: Vec<Vec<Arc<Axis>>> = keyed.iter().map(|(_, nest, _)| own_loops(nest)).collect();
     let found = keyed.iter().enumerate().find_map(|(x, (_, nest, _))| {
         nest.loops.iter().find_map(|around| {
             let axis = &around.held.axis;
@@ -481,7 +482,7 @@ fn cut_into_digits(keyed: &mut [(impl Sized, Nest, usize)], taken: &mut HashSet<
                     .flat_map(|(y, theirs)| theirs.iter().map(move |other| (y, other)))
                     .filter(|(_, other)| !other.call && other.buffer == mine.buffer)
                     .find_map(|(y, other)| {
-                        digits_spelled(other.index.get(position)?, &keyed[y].1, extent)
+                        digits_spelled(other.index.get(position)?, &keyed[y].1, &own[y], extent)
                     })
                     .map(|digits| (x, axis.name, digits))
             })
@@ -494,15 +495,20 @@ fn cut_into_digits(keyed: &mut [(impl Sized, Nest, usize)], taken: &mut HashSet<
     true
 }
 
-/// The digits of a coordinate of `extent` that `entry` spells by loops of `nest` or of its statements (a fold's own
-/// loop), the highest first: the multiple of each and its extent, whatever constant stands beside them. `None` where it is no such sum: a loop of no literal
-/// extent, a multiple that is not the product of the extents below it, or a single loop.
-fn digits_spelled(entry: &Expression, nest: &Nest, extent: i64) -> Option<Vec<(i64, i64)>> {
+/// The digits of a coordinate of `extent` that `entry` spells by loops of `nest` or of its statements (`own`, a fold's
+/// own loop), the highest first: the multiple of each and its extent, whatever constant stands beside them. `None`
+/// where it is no such sum: a loop of no literal extent, a multiple that is not the product of the extents below it,
+/// or a single loop.
+fn digits_spelled(
+    entry: &Expression,
+    nest: &Nest,
+    own: &[Arc<Axis>],
+    extent: i64,
+) -> Option<Vec<(i64, i64)>> {
     let sum = affine(entry)?;
     if sum.terms.len() < 2 {
         return None;
     }
-    let own = own_loops(nest);
     let mut digits = (sum.terms.iter())
         .map(|(name, multiple)| {
             let axis = (nest.loops.iter().map(|around| &around.held.axis))
