@@ -62,22 +62,10 @@ pub(super) fn mappings(
     let theirs = theirs.map_each(&mut |stmt| Statement::rename(stmt, &spelled));
     let empty = SimplifyCtx::empty();
     let (mine, theirs) = (touches(mine, &empty), touches(&theirs, &empty));
-    let read = |touches: &[Touch], other: &[Touch]| {
-        let mut read: Vec<Name> = Vec::new();
-        for touch in touches {
-            if !read.contains(&touch.of) && other.iter().all(|held| held.of != touch.of) {
-                read.push(touch.of);
-            }
-        }
-        read
-    };
-    let (own_read, others) = (read(&mine, &theirs), read(&theirs, &mine));
-    if own_read.len() != others.len() || !own_read.iter().chain(&others).all(|name| renames(*name))
-    {
+    let read = |touches: &[Touch]| -> Vec<Name> { touches.iter().map(|touch| touch.of).collect() };
+    let Some(bound) = bound(&read(&mine), &read(&theirs), renames) else {
         return Ok(false);
-    }
-    let mut bound: Bound = (mine.iter()).map(|touch| (touch.of, touch.of)).collect();
-    bound.extend(own_read.into_iter().zip(others));
+    };
     let loops = own.iter().map(|held| held.0).collect();
     let mut solving = Solving::of(unknowns, loops, ctx, &bound);
     let mut held = Pinned::new();
@@ -95,6 +83,29 @@ pub(super) fn mappings(
     solving.search(&mine, &theirs, &held, &mut HashSet::new(), &mut |at| {
         found(at, &bound)
     })
+}
+
+/// Which buffer of the other value each buffer of the one goes with, `mine` and `theirs` what the two read, in order:
+/// one both read with itself, and those only one reads with one another in the order the two first read them. `None`
+/// where they are not as many, or `renames` does not take them all.
+pub(super) fn bound(
+    mine: &[Name],
+    theirs: &[Name],
+    renames: &dyn Fn(Name) -> bool,
+) -> Option<Bound> {
+    let only = |read: &[Name], others: &[Name]| {
+        let mut only: Vec<Name> = Vec::new();
+        for name in read.iter().filter(|name| !others.contains(name)) {
+            if !only.contains(name) {
+                only.push(*name);
+            }
+        }
+        only
+    };
+    let (own, others) = (only(mine, theirs), only(theirs, mine));
+    let fits = own.len() == others.len() && own.iter().chain(&others).all(|name| renames(*name));
+    let own = own.into_iter().zip(others);
+    fits.then(|| mine.iter().map(|name| (*name, *name)).chain(own).collect())
 }
 
 /// The values of the parameters `unknowns` at which each of `mine` is the one of `theirs` at its place, as

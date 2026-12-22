@@ -1012,35 +1012,40 @@ of a step there. Its parameters are what it reads of the coordinates bound outsi
   `a + 2 * b` and `2 * b + a` at two reads are one argument.
 - **A parameter runs the way it is read.** Its first read that is no test goes up with it. A test says nothing of the
   direction: `3 <= x` is the difference `3 - x` against zero.
-- **The offset is the call's.** Each parameter is moved so that the first argument that reads it has no offset. A test
-  moves with what it compares, so the keys of one step and of the next are one subroutine. A test of a loaded value
-  is no argument. The step a parameter goes by is the call's too: the two columns `2 * j` and `2 * j + 1` of a pair
-  are the columns, read in one way.
-- **One way of reading is one subroutine.** The computation, its arguments over the parameters, and nothing else tell
-  two values apart, and all of it is read off one value alone: no order of the values, no size and no count of cells
-  decides it.
+- **The offset is the argument's.** A parameter is its digits, and an argument holds the offset it reads them at: a
+  value read one step on is a call of the value at any step. A test is read as the difference of its sides against zero,
+  and a test of a loaded value is no argument. The step a parameter goes by is the parameter's: the two columns `2 * j`
+  and `2 * j + 1` of a pair are one parameter at two places.
+- **Values of one number that are calls of one another are one value at their places.** A value's number is what it
+  computes of its arguments, taken once (`value_in`). Two values of one number are asked where the one is the other from
+  their arguments, position by position, and the call is proved where the arguments agree there: no normal form is
+  taken. Such values are one subroutine over the box of them all, and what one of them is no call of, none is. No order
+  of the values, no size and no count of cells decides it.
 - **A value at a place of another is a call of it.** A value at row `7` beside the value at any row is a call of it, and
   so is a value over a row that is another value at a row of two coordinates that move together, and a copy the
   simplifier folded (a window at token `0`, its test an equality and its branches swapped). Values of one type, over
-  loops of the same extents, are asked. Where one is the other is read off their
+  loops of the same extents, are asked. Where the numbers of the two differ, where one is the other is read off their
   accesses alone (`normalize/mapping.rs`): each access of the value called goes with an access of the buffer of the
   other its buffer goes with (itself, where both read it; else the one first read in the same order), and an entry
   set equal to the other's is an equation over the integers, solved for the parameters of the value called. A
   parameter of one digit is sought as that digit, so a block read as `8 * b` keeps its step and is told from the row
   beside it. The finest parameter of an argument has nothing below it to be told from and is sought whole: the row
-  sum at `2 * j + 1` is a call of the row sum at `2 * j`, over the rows the two read between them. An entry is a sum
+  sum at `2 * j + 1` is a call of the row sum at `2 * j`, over the rows the two read between them. So is a parameter
+  where the arguments give the parameters beside it without its step: a column read at `72 * a + 36`, beside a group
+  and a place in it that are read apart too, is a call of the column at `72 * a`. An entry is a sum
   of names, and one rule makes it so on both values: every sum an entry
   divides by a constant gets a quotient `q` and a remainder `r` of its own, with the one equation `sum == c * q + r`,
   so a flat index `m` read beside its row `m / 8` is `8 * q + r` beside `q`. The pair is written once (`pair`), with
   the value the remainders start from, and a value's own parameters and the box read the same one. It reads an
   equation the other way too: in `8 * b + i == m` with `i` below 8, `b` and `i` are the quotient and the remainder of
   `m`, the remainder from the least value of `i`. Two entries that
-  hold a choice say what their values say, each of the one against the same of the other, where that contradicts
-  nothing (a window clamps the row it reads); any other part that is no sum gives no equation. A value that reads a
+  hold a choice say what their values say, each of the one against the same of the other, and what their tests
+  compare where the two compare alike, where that contradicts nothing (a window clamps the row it reads); any other
+  part that is no sum gives no equation. A value that reads a
   loop of the values is no value of a parameter. The answer is proved: the kernels that store the two over the other's
   parameters have one normal form (`Site::call`). Nothing invents a parameter, so two copies at constants with no value
   at any row beside them are no call of each other. The value called is the one that takes the most of the others as
-  calls. A parameter that stands for a whole axis of symbolic extent is given no place.
+  calls. An axis of symbolic extent is read as it is: a call passes one whole, and no box is made over it.
 - **The box is what the calls read.** A parameter spans the values the calls read between them, from the least to the
   greatest, in the largest step that meets them all (`16 * k` alone is a value over `k`). Where every call passes it as
   a multiple of `by` and a remainder within one `by`, for a multiple `by` its digits go by, it is its quotient and its

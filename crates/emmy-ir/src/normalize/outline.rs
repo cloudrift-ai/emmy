@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use super::arguments::{Parameter, boxed, levelled, made_of, parameter};
 use super::canonical::{AffineTerms, affine_sum, value_canonical};
-use super::mapping::{mappings, solved};
+use super::mapping::{bound, mappings, solved};
 use super::subroutines::{RETURN, nest};
 use super::ties::unranked;
 use super::{
@@ -119,9 +119,9 @@ impl Site {
     }
 
     /// Where this value is `other` by their numbers alone: the two compute one thing of their arguments, each buffer
-    /// only this one reads being the one only the other reads, in the order the two first read them, and each argument
-    /// of this one over `values` is the other's over `stands`, in the ranges `ctx`. The values of the parameters there
-    /// ([`solved`]); `None` where the numbers do not say that.
+    /// of this one the one of the other it goes with ([`bound`]), and each argument of this one over `values` is the
+    /// other's over `stands`, in the ranges `ctx`. The values of the parameters there ([`solved`]); `None` where the
+    /// numbers do not say that.
     fn numbered(
         &self,
         values: &HashMap<Name, Expression>,
@@ -131,19 +131,10 @@ impl Site {
         ctx: &SimplifyCtx,
         renames: &dyn Fn(Name) -> bool,
     ) -> Option<HashMap<Name, Expression>> {
-        let (mine, theirs) = (&self.cone.buffers().0, &other.cone.buffers().0);
-        let only = |read: &[Name], others: &[Name]| -> Vec<Name> {
-            let read = read.iter().filter(|name| !others.contains(name));
-            read.copied().collect()
-        };
-        let (own, others) = (only(mine, theirs), only(theirs, mine));
-        if own.len() != others.len() || !own.iter().chain(&others).all(|name| renames(*name)) {
-            return None;
-        }
-        let bound = |name: &Name| own.iter().position(|held| held == name);
-        let content = match own.is_empty() {
+        let bound = bound(&self.cone.buffers().0, &other.cone.buffers().0, renames)?;
+        let content = match bound.iter().all(|(mine, theirs)| mine == theirs) {
             true => self.content.clone(),
-            false => self.computed(&|name| Key::Str(bound(name).map_or(*name, |at| others[at]))),
+            false => self.computed(&|name| Key::Str(*bound.get(name).unwrap_or(name))),
         };
         if content.is_none()
             || content != other.content
