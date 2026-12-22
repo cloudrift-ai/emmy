@@ -23,6 +23,7 @@ from emmy.compiler.pipeline.passes.tile._subroutine import (
     full_projection_seams,
     joined_halves,
     kernel_seams,
+    reads_kept,
     region_seams,
 )
 from emmy.compiler.pipeline.passes.tile.cut import takes_kernel_set_decision
@@ -111,6 +112,10 @@ def _placement_forks(root: Node, tile: TileOp):
     if pinned is not None:
         chosen = arm(root, pinned, seams)
         if chosen is None:
+            named = {seam.spelling: seam for seam in seams}
+            cut, kept = ([named[key] for key, value in pinned.items() if value == want and key in named] for want in ("cut", "keep"))
+            if cut and kept and (reading := reads_kept(tile, tuple(cut), tuple(kept))):
+                raise ValueError(f"the PLACE pins {pinned} cut {reading}, which read a value the kernel {tile.name!r} keeps")
             raise ValueError(f"the PLACE pins {pinned} name seams of the kernel {tile.name!r} no one decision takes")
         return chosen
     # Of two output regions, cutting either leaves the same two pieces: one arm, the first region's.

@@ -910,8 +910,8 @@ def seed_read(state: State, at: tuple[Expression, ...], name: str) -> Statement:
 
 def _peel(body: Body, states: dict[str, State]) -> tuple[list, list, list[Statement]]:
     """Peel the outer loop chain into placement axes: the parallel loops, and among them the loop over a state's
-    steps, which is the kernel's time (returned apart too). A loop whose rounds run in order (``Loop.reads_back``)
-    is no parallel loop: it stays a loop of what is left."""
+    steps, which is the kernel's time (returned apart too). A loop whose rounds run in order (``in_order``) is no
+    parallel loop: the blocks of a grid run at once and nothing orders them, so it stays a loop of what is left."""
     axes, time = [], []
     prefix: list[Statement] = []
     current = list(body)
@@ -924,7 +924,7 @@ def _peel(body: Body, states: dict[str, State]) -> tuple[list, list, list[Statem
         # The steps of a state are the kernel's time only where they are its outermost loop: under a parallel loop
         # each of its rounds runs every step.
         stepped = loop is not None and not axes and bool(carries(loop, states))
-        if loop is None or ((loop.is_reduce or loop.reads_back) and not stepped):
+        if loop is None or ((loop.is_reduce or in_order(loop)) and not stepped):
             return axes, time, prefix + current
         prefix.extend(head)
         axes.append(loop.axis)
@@ -1095,7 +1095,9 @@ def _lift_loop_op(op: LoopOp, body, launched: bool) -> TileOp | None:
         return None
     states, free, serial, cell = peeled
     edges, stmts = lift_body(cell, tuple(free))
-    split = extract_output_specs(stmts)
+    # A statement that reads an edge reads what the edge loads: behind the stores of those buffers, a state's included.
+    outside = {name: [load.input for load in loaded_buffers(edge)] for edge in edges for name in edge.exposes}
+    split = extract_output_specs(stmts, outside)
     if split is None:
         raise ValueError("Loop IR effects cannot be represented as output specifications")
     body, output_specs = split
@@ -1333,6 +1335,21 @@ def in_one_slot(body: Body, states: Collection[str]) -> Body | None:
 
     touching = [stmt for stmt in body.iter() if not stmt.nested() and {*stmt.external_reads(), *stmt.external_writes()} & set(states)]
     return body.map(held) if all(isinstance(stmt, Load | Write) for stmt in touching) else None
+
+
+def in_order(stmt: Statement) -> bool:
+    """Whether ``stmt`` is a loop whose rounds run in order: a state stored at one round and loaded at the next
+    (``Loop.reads_back``), or the loop around a state's steps where a round loads what another stored (each column's
+    steps read column 0). No thread of a block may take a round for itself: every thread runs every round."""
+    return isinstance(stmt, Loop) and (stmt.reads_back or not _steps_apart(stmt))
+
+
+def _steps_apart(loop: Loop) -> bool:
+    """Whether each round of ``loop`` runs the steps of its states alone: every load of a state is at the position the
+    steps store it at, wherever that position names the loop."""
+    axis, body = {loop.axis.name}, Body(loop.body)
+    stores = [write for steps in body.iter_of_type(Loop) if steps.reads_back for write in Body(steps.body).writes]
+    return all(same_position(write.index, load.index, axis) for write in stores for load in body.loads if load.input == write.output)
 
 
 def same_position(stored: Sequence[Expression], loaded: Sequence[Expression], axes: Collection[str]) -> bool:
