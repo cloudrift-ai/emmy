@@ -30,6 +30,12 @@ own work in its own PRs.
    fine as long as it fulfills our design requirements." Those are: one final form however the body was written, every
    loop shared that may be, the smallest form, read from the body alone with no size, cost or count, and fusion not
    significantly heavier. The order above is main's today, not a decision.
+   The join does not cut a loop to meet a sibling's loops by extent alone. The user, 2026-12-22, on the measurements:
+   "Take it out." A loop is cut to meet a sibling's loops only where a buffer both nests touch is indexed by the one
+   loop here and by a digit sum of several loops there. With the cut by extent, lowering took 1.34 times main's time
+   for the one path alone (1.01 without), 11 of 251 changed forms were not final (3 of 207 without), 4 stored kernels
+   did 2.4 to 10.6 times main's work (none without), and 10 shared fewer loops than main (none without). Given up: 409
+   pairs of stores sharing a loop main never shared, and one form for nests related by extents only.
 4. **Along a store and a load the value is inlined, whatever the index.** A reader may load the producer at a window or
    at several cells. The value is then computed at each read, and the loops do not map one to one. That stays as it is.
 5. **Every pair of kernels with no data path between them is a candidate.** Measured in #1610: all 506 stored programs
@@ -187,9 +193,11 @@ Order of landing, set after the coordinate rule was first built as one step (#16
 
 1. The cut half of the coordinate rule: a loop or a cell read by a quotient or a remainder is cut into digits. It must
    be final on every stored form, lower all 506 programs and turn no unmarked form case red.
-2. The one path (#1625), with its map from a buffer and from extents, and a loop cut to meet a sibling's loop.
-3. The join half of the coordinate rule: loops and cells read only together are one. It needs step 2: once `B[k + 8*l]`
-   over 8 and 3 is one loop of 24, only a join that cuts a loop to meet a sibling's loop of 8 keeps that loop shared.
+2. The one path (#1625), with its map from a buffer and from equal extents.
+3. The join half of the coordinate rule: loops and cells read only together are one. Measured on top of the one path
+   with no cut by extent: no stored kernel shares fewer loops than main, since a buffer both nests touch still gives the
+   map. Two forms by decision remain where only extents relate the nests: a loop of 24 beside a loop of 8, and a sum
+   over 32 beside a sum over 4 x 8. They are marked cases.
 4. The Tile lift reads the forms these write (the main plan's sessions). Until lowering reads them, nothing above goes
    to main.
 
@@ -197,8 +205,6 @@ Heuristics chosen so far, any of which a session may replace under the requireme
 
 - The order a coordinate's divisors are taken in: a store's first, then ascending. With ascending alone a reshape's
   store kept a quotient and 4 stored programs stopped lowering, since a store's index must be plain loops.
-- Where no loop of equal extent is free, a loop whose extent is a multiple of a sibling's free loop is cut so that one
-  digit pairs with it. This shares loops main never shared; the count of stored kernels it changes is to be measured.
 
 State of the coordinate rule, after it was cut in two:
 
@@ -252,12 +258,8 @@ The sessions' own numbers. This section replaces the weight figures above it whe
   lists as open; `add_89` in three: a row's norm inside a subroutine in one pass, one of its own in the next). The one
   path leaves 22 of 156 changed forms not final there, and its join is final by itself: both passes written out are
   one body. The fix is in the subroutine rule, which is that plan's.
-- **Open, the user's: whether the join cuts a loop by extent alone to meet a sibling's loops.** Measured on main, the
-  cut half and the one path together. With the cut: 5 stored kernels run more than twice main's operations (up to
-  10.6 times), 12 of 253 changed forms are not final, and 432 pairs of stores share a loop main never shared. Without
-  it: no kernel runs over 1.01 times main's operations, 3 of 207 are not final (the three `add_89`), and no kernel
-  shares less than on main. Given up without it: loops shared by extent alone, and one form for a sum over 32 beside a
-  sum over 4 x 8 with no buffer in common. Not yet measured: what the coordinate rule's join half loses without it.
+- **Decided: the join does not cut a loop by extent alone** (see point 3 of the design). With the coordinate rule's
+  join half on top and the cut off: 0 of 596 stored kernels share fewer loops than main, 23 share more.
 - **Past Loop IR the cut half is not refused.** 584 of the 596 kernels reached Kernel IR, none refused, the rest
   running. Nothing ran on a card. Picks change where the placement prior, fitted on main's pieces, prices the cut
   kernels' arms, so the priors are refitted with the stored files.
