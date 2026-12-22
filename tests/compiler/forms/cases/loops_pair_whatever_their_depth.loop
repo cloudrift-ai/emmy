@@ -1,6 +1,15 @@
 # Loops pair by extent whatever depth they stand at, and the shared loop stands outermost: the inner loop of 8 of A and
 # the outer loop of 8 of B are one loop, holding B's loop of 3 and A's loop of 4.
-# body, kernels
+# kernels xfail: no cut by extent: the user took it out
+for i in 0..4:
+  for j in 0..8:
+    f32 x = load X[i, j]
+    A[i, j] = x
+for k in 0..8:
+  for l in 0..3:
+    f32 y = load Y[k + 8 * l]
+    B[k + 8 * l] = y
+# body
 for i in 0..4:
   for j in 0..8:
     f32 x = load X[i, j]
