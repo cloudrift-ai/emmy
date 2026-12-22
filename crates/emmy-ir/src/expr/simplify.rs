@@ -586,19 +586,20 @@ impl Pinned {
 
     /// `side` with each integer it holds that is the pinned difference and an integer that number: `s + k` is 0 where
     /// `s + k - 1` is -1, and `i` is 3 where `i - 3` is 0.
-    pub(crate) fn in_side(&self, side: &Expression, ctx: &SimplifyCtx) -> Expression {
-        if let Some(value) = self.value_of(side, ctx) {
+    pub(crate) fn in_side(&self, side: &Expression) -> Expression {
+        if let Some(value) = self.value_of(side) {
             return value;
         }
         match &**side {
             Expr::Var(_) | Expr::Literal(_) | Expr::Builtin(_) => side.clone(),
-            _ => side.map_children(&mut |child| self.in_side(child, ctx)),
+            _ => side.map_children(&mut |child| self.in_side(child)),
         }
     }
 
-    /// The number `e` is, where it is an integer that the pinned difference is apart from by an integer.
-    fn value_of(&self, e: &Expression, ctx: &SimplifyCtx) -> Option<Expression> {
-        if e.int_literal().is_some() || !e.has_range(ctx) {
+    /// The number `e` is, where it is the pinned difference and an integer: its terms are the difference's, which
+    /// are integers, and integer literals.
+    fn value_of(&self, e: &Expression) -> Option<Expression> {
+        if e.int_literal().is_some() {
             return None;
         }
         let mut terms = Vec::new();
