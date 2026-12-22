@@ -230,14 +230,15 @@ A prototype on main's test set. Its numbers are in #1625; what follows is what t
   `fold_beside_loops_of_its_digits` gives the two sums apart from every spelling, so that is its one form. Main's
   `loops_pair_whatever_their_depth/kernels-1` passes here; the join half marks it when its one loop of 24 lands.
 - **Count operations, not shared loops only.** A value computed again per trip does not show in the loops two stores
-  share; the operations a kernel runs written out do show it. They led to three faults, fixed: a cut in one of two
-  nests that share a loop, a buffer pairing loops of different multiples, and a pair by extent made before the buffers
-  had paired theirs (`block_maximum_beside_a_copy`). On this branch alone the heaviest stored kernel still
-  runs 752 times main's operations; without the cut by extent the heaviest runs 8.5 times.
+  share; the operations a kernel runs written out do show it. They led to three faults, fixed: a cut in one of two nests
+  that share a loop, a buffer pairing loops of different multiples, and a pair by extent made before the buffers had
+  paired theirs (`block_maximum_beside_a_copy`). The count reads each kernel written out by its own tree's compiler,
+  which is what the Tile lift reads: the stored kernels of the `pad` below cost the same on main and the landing tree,
+  and the landing tree writes main's stored kernel out at 2.56 times too.
 - **The cut half lands first.** The join has no cut of a loop read by a quotient (`c / 8`); the cut half gives it. On
-  this branch alone about 60 kernels run over twice main's operations, most for want of it; on top of both halves, 4,
-  and none without the cut by extent. The merge
-  that needs care: the cut half's check of a store's index belongs in `_checked_store`, or 173 programs do not lower.
+  this branch alone 61 kernels run over twice main's operations and 71 share fewer loops than main, most for want of it;
+  on the landing tree none shares fewer and 2 run over 1.01 times (the `pad` below). The merge that needs care: the cut
+  half's check of a store's index belongs in `_checked_store`, or 173 programs do not lower.
 - **The folds of one scope** (`siblings.rs`) get their loops from the same map, and are final by construction: each
   total is read in a nest of its own, over loops no two of which are read only together, and the loops are cut and
   joined again from there in one fixed order (smallest extent first, then the place in the chain of dependences), never
@@ -261,8 +262,10 @@ A prototype on main's test set. Its numbers are in #1625; what follows is what t
   (or 4 x 8) beside a STORE over 4 x 8 shares nothing. A loop over a range of another loop (`for k in 0..i + 1 of 2`) is
   no loop of a nest, so it joins no other nest's loop: written apart, a fold and a store over one window stay apart
   (`window_minimum_beside_the_store_of_its_terms`, marked).
-- **What it costs in time.** The cut by extent. Processor seconds against main in the same run: this branch alone 1.34
-  times with it and 1.01 without; with both halves 1.76 and 1.34. The rest is the halves and the join together.
+- **What it costs in time.** Processor seconds against main in the same run, all 506 programs: this branch alone 0.98,
+  the landing tree 1.42 (2,894 s against 2,042 s). The slowest are A100 434 and 435 (1.7 times) and the Qwen3.6 FP8
+  programs 78 and 79 (1.8 and 1.5 times), not traced. Program 78 did not lower at all until the cut from a buffer read
+  each nest's own loops once a round, not once a pair of indices.
 - **A loop of steps cut with its reader** (case 8). The digits map applies where the buffer is the state, at an index a
   constant past its loop too (`s[t + 1]`), and needs no cut by extent. A recurrence keeps its one step parameter and is
   called at `4*a + b`. The check first compared two indices in one round, which is wrong for a cut loop of steps: 221
@@ -313,24 +316,28 @@ A prototype on main's test set. Its numbers are in #1625; what follows is what t
 - **Open with the halves on top:** a state beside neighbours cut by 2 and by 4 never settles; `U[h]` read at `h / 2`
   beside `V[h]` read at `h / 4` has two forms, on the halves alone too; a total may become a subroutine by how the
   store beside it is spelled.
-- **What is not final, by cause.** On this branch alone, the 15 changed forms that are not final are all the cut by
-  extent. On the landing tree without it, 3 are left (`add_89` of A100 434, 435 and the GPTQ program), the halves'
-  own: the second pass adds a copy of a product with its two sides swapped where the first calls it. Its small kernel
-  is not final on this branch alone too, so the cause is shared; on the halves it is `Loop::is_reduce`, here another
-  step, not traced.
+- **What is not final, by cause.** None of the 95 changed forms of this branch alone. On the landing tree 3 of 214,
+  `add_89` of A100 434, 435 and the GPTQ program, the halves' own: the second pass adds a copy of a product with its two
+  sides swapped where the first calls it.
 - **A loop beside the digits of its extent** (case 1's group map). Where a nest walks a buffer at one position by a loop
   alone and another nest walks it there by a sum of its loops that spells the digits of that loop's extent, the join
   cuts the loop into those digits in every nest standing in it, in the split stack's spelling, before the map; the map
-  then pairs digit with loop (`cut_into_digits`). `loop_beside_digits_a_store_reads` passes; no stored kernel has
-  this kind.
+  then pairs digit with loop (`cut_into_digits`). `loop_beside_digits_a_store_reads` passes. Open, the cost of it: in
+  the `pad` kernel of the Qwen3.8 27B NVFP4 programs 7 and 8, the quantize nest reads the state's last coordinate as `16
+  * g + j` beside the update's loop of 128. The update's loop is cut into 8 x 16 and the loop of 8 joins the quantize
+  nest's group loop; a shared loop stands outside the loops one nest has alone, so the quantize nest's per-row work,
+  which reads no group, runs once per group: 2.56 and 1.67 times main's operations on the landing tree, 18.6 on this
+  branch alone. Within one path it is a bound on the cut, which the fusion invariant forbids, or the cut pass's to take
+  apart by evidence.
 - **What broke past Loop IR.** On `tests/compiler/passes/` and `test_carried_state.py` (main 1,641 pass) the prototype
   failed 17 at 526cea119 and fails 8 now, none from its form: the heads and four `test_cut_pieces` nodes (the
   coordinate rule's), the shared-memory `[every value kept]` (a test pin, #1634), and two stopped at the Tile lift's
   "a per-step store may only observe the carried state" (PR 1630).
-- **The full CPU suite** at eb9543f33 (the rented box, `-n 16`): 56 fail. PR 1630's lift refusal 21; the same lift
-  on a fold's loop that also holds a guarded store (the paging tests, 10); stale stored files 15 (the corpus's derived
-  halves and what reads them); the coordinate rule 5; the #1634 pin 1; two of the branch's, fixed since (the two
-  branches of an `if`/`else`, the export pin); two that fail only on that box. PR 1618 and the second Tile PR own none.
+- **The full CPU suite** at e03e46501, this branch alone (the rented box, `-n 24`): 19 fail. Stale stored corpus files
+  10 (the restamp); the halves 3 (the heads test and the digit-loop step pass on the landing tree; a coordinate walked
+  by its digits fails on the halves alone); this branch 2 (the ring over the sweep, a stage offer that does not cover
+  the scores kernel's shared row loop; a piece a new program lowers to whole runs past 25 minutes and passes on main);
+  the RTX 5090 golden deploy test past 25 minutes, rerun pending; the box 3.
 - **The coordinate rule's branch** (`claude/comparison-of-digits`) splits a loop read by a quotient or a remainder in
   the first layer, before the join, so the two compose. Text conflicts: `nests.rs` (it edits the old merge, which #1625
   deletes: take #1625's), `assembly.py`'s check of a stored cell (both edit it) and the tune DB version. One conflict
