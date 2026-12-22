@@ -267,6 +267,26 @@ The sessions' own numbers. This section replaces the weight figures above it whe
 - **The cut half changes the form of 232 stored kernels.** Their measured rows stop counting until the restamp, which
   the user holds.
 
+## Where it stands, 2026-12-22
+
+The sessions' own numbers, on main with the subroutine rule's rewrite and the Tile lift's fixes. This section is the
+current one; the dated section above it is kept for the record.
+
+- **The cut half of the coordinate rule (#1640, the whole split stack as one landing).** All 197 forms it changes are
+  final. The 13 that were not were its own: it counts the outer loop of a sum over two loops as a reduce loop, and a
+  fold over several loops was not taken apart where a fold over one loop is, so a merge acted on the second pass only.
+  Lowering the stored programs takes 5% more than main (median of three runs side by side, 1.3% to 5.9%). Left: the
+  Tile lift reading the free axes of a product walked by digit loops (the main plan's Tile session; its fix for a
+  store written twice is on main, #1670), then finalization, then the user's go, since it changes the form of 232
+  stored kernels.
+- **The one path (#1625).** The cut by extent is deleted. Without it the branch alone costs 1.01 times main's time and
+  no stored kernel on the landing tree does more work than on main. The join settles the five generator kernels main's
+  merge never settles; the one that cycled was fixed by pairing loops on the multiples of the first and last cell an
+  index covers, which no later step moves. On a card the one-loop form of a sum beside a store runs at 1.39 us as one
+  kernel against main's 1.81 us as two (#1663). Left: the recount on the landing tree, the tie-break matching main's
+  order of free loops, a recurrence's call in the cell check, an attempt to break the join, finalization.
+- **The join half of the coordinate rule (#1636).** 193 of 197 forms final; it waits on the one path.
+
 ## Other work in the same code
 
 `plans/subroutines-by-comparison.md` (the user's, first PR #1654) replaces the subroutine rule's own matcher: the rule
