@@ -789,6 +789,52 @@ impl Expression {
         }
     }
 
+    /// The sum of integers this is, as its terms: how often each part that is no sum is taken, by the part's text, and
+    /// the constant. Two expressions with one answer are one sum, whatever order they state it in.
+    pub fn sum_terms(&self) -> (std::collections::BTreeMap<String, i64>, i64) {
+        fn gather(
+            held: &Expression,
+            times: i64,
+            terms: &mut std::collections::BTreeMap<String, i64>,
+            constant: &mut i64,
+        ) {
+            if let Some(value) = held.int_literal() {
+                *constant = constant.wrapping_add(times.wrapping_mul(value));
+                return;
+            }
+            match held.operation() {
+                Some((Operation::Add, [left, right])) => {
+                    gather(left, times, terms, constant);
+                    gather(right, times, terms, constant);
+                }
+                Some((Operation::Subtract, [left, right])) => {
+                    gather(left, times, terms, constant);
+                    gather(right, times.wrapping_neg(), terms, constant);
+                }
+                Some((Operation::Negative, [inner])) => {
+                    gather(inner, times.wrapping_neg(), terms, constant)
+                }
+                Some((Operation::Multiply, [left, right]))
+                    if left.int_literal().is_some() || right.int_literal().is_some() =>
+                {
+                    let (by, part) = match left.int_literal() {
+                        Some(by) => (by, right),
+                        None => (right.int_literal().unwrap_or(1), left),
+                    };
+                    gather(part, times.wrapping_mul(by), terms, constant);
+                }
+                _ => {
+                    let at = terms.entry(held.text()).or_insert(0);
+                    *at = at.wrapping_add(times);
+                }
+            }
+        }
+        let (mut terms, mut constant) = (std::collections::BTreeMap::new(), 0);
+        gather(self, 1, &mut terms, &mut constant);
+        terms.retain(|_, times| *times != 0);
+        (terms, constant)
+    }
+
     /// The test and the two values of a choice, a `?:` or a `where`; `None` for any other node. A choice gives back
     /// one of its values unchanged: what types it, and what reads it, reads its test as a truth value of any type.
     pub fn choice(&self) -> Option<(&Expression, [&Expression; 2])> {
@@ -1558,12 +1604,20 @@ impl Expression {
                 // Each side is read where its test holds or fails: what that pins to a number is that number there,
                 // and the ranges it leaves decide the tests and the remainders of the side.
                 let mut held = if_true.clone();
+                // What the test pins is read as the sum it is: `a + b` and `b + a` are one value.
+                let one = |a: &Expression, b: &Expression| {
+                    ExprClass::Index.check(a).is_ok() && a.sum_terms() == b.sum_terms()
+                };
                 for conjunct in cond.chain(Operation::LogicalAnd) {
                     if let Some((Operation::Equal, [left, right])) = conjunct.operation() {
-                        match (left.int_literal(), right.int_literal()) {
-                            (Some(_), None) => held = held.replacing(right, left),
-                            (None, Some(_)) => held = held.replacing(left, right),
-                            _ => {}
+                        let (pinned, at) = match (left.int_literal(), right.int_literal()) {
+                            (Some(_), None) => (right, left),
+                            (None, Some(_)) => (left, right),
+                            _ => continue,
+                        };
+                        held = held.replacing(pinned, at);
+                        if one(&held, pinned) {
+                            held = at.clone();
                         }
                     }
                 }
