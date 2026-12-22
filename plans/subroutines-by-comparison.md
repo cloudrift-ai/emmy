@@ -151,9 +151,8 @@ Until the user decides one of these, a session builds what the decided forms say
     are repeated work, and makes the subroutines last, each buffer going with itself. A group the making refuses
     sends nothing back. Each condition keeps the grouping from promising one subroutine where the making gives two
     names, or none:
-    - **The state: gone with row 3b** (PR 1685): the number check pairs the buffers one to one, so the condition has
-      nothing left to stop; the crate's tests and the forms set hold without it, and the four tests of
-      `test_kept_value.py` are CI's to say. The pair of sums below now gets no subroutine. As it stood before:
+    - **The state: open.** With row 3b the shortcut and its key are gone, and the condition is all that keeps the
+      steps of two recurrences apart: open point 18. As it stood before row 3b:
       the solver answers right without it: it pairs the buffers one to one. The read-one-way
       shortcut does not ask the solver, and its key leaves every buffer unnamed, so `A * S + B` and `A * S + S` are
       read one way. No condition stops the same key where no state is read: the sum of `X[i, k] * X[j, k]` beside
@@ -208,6 +207,44 @@ Until the user decides one of these, a session builds what the decided forms say
     the number comes, about 15. Every kernel with a subroutine of two parameters or more is re-keyed. One gap: inside
     one index the number orders two arguments as the cone states them, so 6 of 16,496 calls fall from the numbers to
     the normal form; the multiple of each would have to order them.
+18. **A step shared between two recurrences** (row 3b; deleted on PR 1685 in `55039dc4c`, then put back). The
+    condition that a recurrence's state goes with no other buffer (`is_state`) is the last thing that keeps the steps
+    of two recurrences apart. Without it the two chains of Sinkhorn (corpus case
+    `reduce/sinkhorn-two-chains-sm70.json`, kernel 0 of its nine) share their step. Main, and the rule with the
+    condition, write the step into both recurrences:
+
+    ```
+    sub s_46071b92d547(p0 in 0..2, p1 in 0..4, p2 in 0..4) -> v4 seed s_199518c67d61[x]:
+      for a0 in 0..4:
+        v0 = recur(p0 - 1, p1, a0)
+        acc0 <- add(acc0, v0) over a0
+      v1 = acc0 + 9.999999974752427e-07
+      v2 = reciprocal(v1)
+      v3 = recur(p0 - 1, p1, p2)
+      v4 = v2 * v3
+    sub s_d51be329868c(p0 in 0..2, p1 in 0..4, p2 in 0..4) -> v4 seed s_1bb3dbbd1ff6[x]:
+      ... the same six lines
+    ```
+
+    Without the condition the step is one subroutine, and each recurrence is one call of it:
+
+    ```
+    sub s_6deebc880357(p0 in 0..4, p1 in 0..4, p2 in 0..2) -> v4:
+      ... the six lines, reading recur(p2 - 1, p1, a0) and recur(p2 - 1, p1, p0)
+    sub s_2b9c07a570ee(p0 in 0..2, p1 in 0..4, p2 in 0..4) -> v0 seed s_199518c67d61[x]:
+      v0 = call s_6deebc880357[](p2, p1, p0)
+    sub s_307e95d1cf9e(p0 in 0..2, p1 in 0..4, p2 in 0..4) -> v0 seed s_e1a0a9b3f621[x]:
+      v0 = call s_6deebc880357[](p2, p1, p0)
+    ```
+
+    The shared step has no seed: it reads the state of whichever recurrence calls it, and its call names no buffer. No
+    stored kernel has had that shape. The form is 36 lines for 40. Checked with the crate alone: written out it is the
+    kernel it was, with the same exact identity, it is its own normal form, and it reads back from its text. CI on
+    `29788b005`, without the condition: no pass test is red, so `test_kept_value.py` no longer needs the condition,
+    and that one corpus case is stale. Nothing downstream has run on the shape. Before the deletion can land: the
+    owner's decision that a step may be shared between recurrences; the regen of that corpus case on a host, with
+    whether its pinned cut (`PLACE@s_e769815e9d2c=cut`) still lands; and a run that shows the Tile lift and the host
+    runner compute the same numbers on the new shape. The deletion is 14 lines of the crate.
 
 The check the first iteration builds for points 1 and 2 is a proposal, not a decision: the values of one number are one
 subroutine only where one of them is the general value and every other one is a call of it. The places give what each
@@ -510,13 +547,9 @@ build on the dev box, each run under two minutes. The same kernels take 188.8 s 
   (58 subroutines, 129 calls and 694 lines for 54, 115 and 607), and 12 decided forms turn, the `value_at_*` and
   `window_*` cases among them. So the refusal goes only with the normal-form proof. That needs the constants of an
   index as arguments first, and then still proves a window at one token, which the simplifier folded.
-- **The state condition gone changes one stored corpus kernel** (CI on `29788b005`: the case
-  `reduce/sinkhorn-two-chains-sm70.json` is stale, kernel 0 of its nine; no pass test is red). The two chains of
-  Sinkhorn now share their step: one subroutine that reads the state of the recurrence that calls it, and each
-  recurrence is one call of it, `v0 = call s_6deebc880357[](p2, p1, p0)`, where main wrote the six lines of the step
-  into both. The form is 36 lines for 40 and seven subroutines for six. Written out it is the kernel it was, with the
-  same exact identity; it is its own normal form and reads back from its text. The case is not regenerated: that
-  needs a host.
+- **The state condition was deleted and put back** (`55039dc4c` and its revert; open point 18). Without it CI on
+  `29788b005` is red in one stale corpus case, the two chains of Sinkhorn, which then share their step as one
+  subroutine, and in no pass test: the four tests of `test_kept_value.py` hold without it.
 - **Lines.** The crate's code outside tests against `24a2b37e5`: see the PR body, which is kept current. The replacement
   is larger than the key and the offset move it deletes; what would make the crate smaller is under open points 15 and
   16.
@@ -562,7 +595,7 @@ both sets, by the rules of "How an iteration goes".
 | 2 | The mapping is solved from the accesses (see "Iteration 2"), and the numbering with arguments apart deleted | session `mapping-from-accesses`, branch `feature/subroutine-mapping-from-accesses`, #1659 | done: the reading by place and the mode are gone; the 7 forms marks of iteration 1 removed; the comparison set answered by the solve and the proof; lowering 7.7% slower than main (open point 9) |
 | 2b | An agent audits the rule's code and the solver and cuts further; a cut may turn a decided case red, and each becomes a marked case with a row in "Unsolved" | session `subroutine-rule-cuts`, branch `feature/subroutine-rule-cuts`, #1665 | done: no site per value, the buffers paired by the solver, the shape and its conditions gone, the solver's equalities its own, pieces of the parameters, of the solver and of the rule cut; the conditions the shape held cut and brought back for the pass tests; the corpus's derived halves regenerated; 9 forms cases, 3 comparison verdicts and 2 parameters of a pass test marked; what stayed has its number or its test under "Measured" |
 | 3 | A division by a constant in an index is a quotient and a remainder of its own: one pair, read by the solver on both values and the other way in an equation, by a value's own parameters, and by the box of a parameter, whose remainders start after the widest gap | session `subroutine-divisions-in-solver`, branch `feature/subroutine-divisions-in-solver`, #1668 | done as far as the pair carries: 8 of the 9 forms cases, the 3 comparison verdicts and the 2 parameters of a pass test that #1665 marked pass again, and one forms case is marked again until PR 1676 (a box that holds cells no call is at, which the cut is to mask, open point 13); lowering is up to about 2% slower than main, which the owner accepted until row 3b; the code that keeps two values read one way (`settled`, `levelled`, `runs`, `by_role`, `closed`, `parameters_of`) did not go and is row 3b's, and a coordinate read by divisors that do not nest is row 3c's; see "Row 3" under this table |
-| 3b | The proof by value numbers: after the solver's answer the two values are compared by their plain numbers, and the normal form proves only where the numbers differ; then what keeps two values read one way without a proof goes, one piece at a time and each measured | session `proof-by-numbers`, branch `feature/subroutine-proof-by-numbers`, PR 1685 (draft) | in work: a value's number is taken once, values of one number are solved from their arguments and proved by the numbers, and the read-one-way key, the move of an offset to its first read and the condition on a recurrence's state are gone; `levelled`, the digits read together, the roles kept per content and the refusal by class stay, each for a test or a number; three points are the owner's (open points 15, 16 and 17); CI on `8c0027d94`: red only in forms `flat_index_of_no_whole_rows` (open point 15), no pass test or corpus case; see "Row 3b as built" under this table |
+| 3b | The proof by value numbers: after the solver's answer the two values are compared by their plain numbers, and the normal form proves only where the numbers differ; then what keeps two values read one way without a proof goes, one piece at a time and each measured | session `proof-by-numbers`, branch `feature/subroutine-proof-by-numbers`, PR 1685 (draft) | in work: a value's number is taken once, values of one number are solved from their arguments and proved by the numbers, and the read-one-way key and the move of an offset to its first read are gone; `levelled`, the digits read together, the roles kept per content and the refusal by class stay, each for a test or a number, and the condition on a recurrence's state stays for a host (open point 18); four points are the owner's (open points 15 to 18); CI on `8c0027d94`: red only in forms `flat_index_of_no_whole_rows` (open point 15), no pass test or corpus case; see "Row 3b as built" under this table |
 | 3d | The finest parameter of an argument is sought at any place, and a cut stores a subroutine at the cells the kernel's calls read | session `subroutine-other-buffers`, branch `feature/subroutine-span-matching`, #1676, stacked on #1668 | done: the row sum at `2 * j + 1` is a call of the one at `2 * j` by the solver; a box may hold cells no call is at, and the piece that stores it takes a read cell again there; the bound #1668 put on a box's split is gone and `box_of_three_rows_across_blocks` is unmarked; one box per set of buffers stays (open point 14) |
 | 3c | A parameter that is a function of the others is eliminated and computed in the body, the functions tried taken from what the calls pass | a later phase, after row 3b | decided by the owner, not built; see "Row 3c" under this table |
 | 4 | One mode for the roll's step proof, the merge of copies and the rule | in part by #1659 | the rule reads no mode; the roll's integers apart and the plain numbering are left (open point 5) |
@@ -809,11 +842,10 @@ for a in 0..16:
 What went: `Way` and the classes by it; `settled`, with four verdicts of the comparison set re-spelled, each a call it
 was with a parameter counted from its coordinate and not from where the value first reads it
 (`select_written_the_other_way_round`, `test_that_sometimes_holds`, `two_rows_of_a_block_swapped`,
-`window_at_one_token`; the commit lists each before and after); `Site::over_one_box` as a part of the call; the
-condition that a recurrence's state goes with no other buffer (`is_state`, open point 14), which only the key needed:
-the sum of `X[i, k] * X[j, k]` beside the sum of `X[i, k] * Y[j, k]` is now no subroutine, where main makes two
-subroutines of two names, each called once. What
-stayed, and what holds each, is under open point 16 and under "Measured".
+`window_at_one_token`; the commit lists each before and after); `Site::over_one_box` as a part of the call. With the
+key gone the pair of open point 14, the sum of `X[i, k] * X[j, k]` beside the sum of `X[i, k] * Y[j, k]`, is no
+subroutine, where main makes two subroutines of two names, each called once: the numbers pair the buffers one to one.
+What stayed, and what holds each, is under open points 16 and 18 and under "Measured".
 
 **What #1676 leaves this phase** (row 3d, measured at its head on #1668 `1432b82c4`).
 
