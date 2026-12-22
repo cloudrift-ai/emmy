@@ -2867,3 +2867,24 @@ fn a_loop_starts_its_sums_or_goes_on_with_them() {
         checked(kernel);
     }
 }
+
+/// Two reductions over one loop, whose accesses agree only where a parameter of one reads the axis of that loop
+/// (generator seed 46403341). A parameter is one value over the whole subroutine, so that is no answer: taken, it put
+/// the axis into the loop's own range, and the proof that the two are one value never settled.
+const PARAMETER_READS_AN_AXIS: &[&str] = &["for i13 in 0..2:
+  for k14 in 0..2:
+    for k22 in k14..2:
+      f32 x24 = load X[(i13 + k22) / 1, 1 - k22]
+      t23 <- add(t23, x24) over k22
+      f32 x28 = load X[k22, k22 / 2]
+      t27 <- minimum(t27, x28) over k22
+    f32 v29 = t23 * t27
+    t21 <- maximum(t21, v29) over k14
+  O46[i13] = t21"];
+
+#[test]
+fn no_parameter_reads_the_axis_of_a_loop_of_its_subroutine() {
+    for kernel in PARAMETER_READS_AN_AXIS {
+        checked(kernel);
+    }
+}

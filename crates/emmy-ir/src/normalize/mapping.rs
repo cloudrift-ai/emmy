@@ -42,6 +42,7 @@ pub(super) fn mappings(
         return Ok(false);
     }
     let spelled: HashMap<Name, Name> = other.iter().zip(&own).map(|(b, a)| (b.0, a.0)).collect();
+    let own_axes: HashSet<Name> = own.iter().map(|(axis, _)| *axis).collect();
     let theirs = theirs.map_each(&mut |stmt| Statement::rename(stmt, &spelled));
     let empty = SimplifyCtx::empty();
     let (mine, theirs) = (touches(mine, &empty), touches(&theirs, &empty));
@@ -64,6 +65,7 @@ pub(super) fn mappings(
         unknowns,
         ctx,
         bound: &bound,
+        axes: &own_axes,
     };
     let held = Pinned::new();
     solving.search(&mine, &theirs, &held, &mut HashSet::new(), &mut |at| {
@@ -81,11 +83,13 @@ fn loops(body: &Body) -> Vec<(Name, Dim)> {
     loops.collect()
 }
 
-/// What a mapping is sought over: the parameters, and the buffers of the second each of the first's goes with.
+/// What a mapping is sought over: the parameters, the buffers of the second each of the first's goes with, and the
+/// axes of the loops of the two, which no value reads.
 struct Solving<'a> {
     unknowns: &'a [Name],
     ctx: &'a SimplifyCtx,
     bound: &'a Bound,
+    axes: &'a HashSet<Name>,
 }
 
 impl Solving<'_> {
@@ -184,10 +188,15 @@ impl Solving<'_> {
         Ok(false)
     }
 
-    /// Each parameter's value where `held` pins it; `None` where one is left free.
+    /// Each parameter's value where `held` pins it; `None` where one is left free, or is pinned to a sum that reads
+    /// the axis of a loop of the two: a parameter is one value over the whole of its subroutine.
     fn values(&self, held: &Pinned) -> Option<HashMap<Name, Expression>> {
         let value = |name: &Name| {
-            let sum = held.get(name)?.expression();
+            let held = held.get(name)?;
+            if held.terms.keys().any(|name| self.axes.contains(name)) {
+                return None;
+            }
+            let sum = held.expression();
             Some((*name, summed(&sum, self.ctx)))
         };
         self.unknowns.iter().map(value).collect()
