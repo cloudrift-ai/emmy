@@ -221,7 +221,9 @@ Until the user decides one of these, a session builds what the decided forms say
     mask exact for quotients first, as a small phase, then drop the box check?", the owner answered "Yes, mask first".
     That phase is another session's, on `feature/cut-mask-for-quotients`, Python only. The deletion stays written and
     not committed until it is merged; then main is merged in here and the deletion lands, the cases it moves listed.
-    Until then the head of PR 1685 is known wrong for this one case, and its body says so at the top.
+    Until then the head of PR 1685 is known wrong for this one case, and its body says so at the top. Tried on the host
+    with the deletion applied: the three forms cases are all that moves among the pass tests, the corpus and the forms
+    set (under "Measured").
 
     `part_of_another_group` is decided too. Shown the two values, `exp(X[h] * W[h / 6])` and `exp(X[6 * g + a + 12] *
     W[g + 1])`, and the one subroutine they become, `f(p0, p1) = exp(X[6 * p0 + p1] * W[p0])` with `p1` in 0..12, called
@@ -727,8 +729,36 @@ build on the dev box, each run under two minutes. The same kernels take 188.8 s 
 - **Lines.** The crate's code outside tests against `24a2b37e5`: see the PR body, which is kept current. The replacement
   is larger than the key and the offset move it deletes; what would make the crate smaller is under open points 15 and
   16.
-- **Owed for want of a host:** the lowering of the 537 stored programs against main, the count of stored kernels whose
-  form changes, and the full suite and the form gates off the default lane anywhere but in CI.
+- **The stored programs, on a host** (64 cores, the machine to this run alone, 16 jobs; main `a4cc2c87d`, the head
+  `5331ada07`, which holds it; the order main, head, head, main). All 537 programs lower on both. Compile time summed:
+  1,525.7 s and 1,527.5 s for the head against 1,552.4 s and 1,542.1 s for main, 1.3% less. None of the 627 kernels
+  changes identity, and six change form:
+
+  | Stored kernel | What changes |
+  | --- | --- |
+  | `31a1fbef`, `dac38cd3`, `32fc952d` (Gated DeltaNet chunks) | one subroutine has one parameter less |
+  | `bc5a1c44`, `f7abacd0` (Gated DeltaNet slices) | three subroutines and eight calls fewer each, by the sum rule |
+  | `fda8df88` (RoPE on a V100, the tokens of symbolic extent) | one subroutine fewer, 85 lines for 93 |
+
+  The 26 kernels formed locally held four of the six. In `fda8df88` the norm's statistic over the k block, a value at
+  one place, is a call of the statistic over the six q blocks, and the box grows to seven blocks, each of them called:
+
+  ```
+  for t in 0..num_tokens~8:
+    for h in 0..6:
+      r = rsqrt(the sum over a of qkv[t, 512 * h + a] ** 2)     # read by the q heads
+    z = rsqrt(the sum over b of qkv[t, b + 3072] ** 2)          # read by the k head: r at h = 6
+  ```
+
+  Main keeps `z` in the kernel here and makes it a call where the tokens have a static extent; why it differs between
+  the two was not traced. The head gives the one subroutine at both.
+- **The tests on the host, at `5331ada07`:** the pass tests, the realization corpus and the forms set, 2,932 passed and
+  2 failed, the two nodes of `flat_index_of_no_whole_rows`; the full suite as `make test` runs it, with 32 workers,
+  8,232 passed, 894 expected failures and the same 2 failed; the form gates off the default lane, 1,013 passed.
+- **The box check's deletion, tried on the host and not committed** (the patch over `5331ada07`, 16 lines in and 73
+  out with the comparison replay's): the pass tests, the corpus and the forms set, 2,928 passed and 6 failed, the two
+  nodes each of `flat_index_of_no_whole_rows`, `call_past_the_rows_read` and `part_of_another_group`. No pass test
+  and no corpus case moves.
 
 ## Unsolved
 
