@@ -292,6 +292,15 @@ current one; the dated section above it is kept for the record.
   kernel against main's 1.81 us as two (#1663). Left: the recount on the landing tree, the tie-break matching main's
   order of free loops, a recurrence's call in the cell check, an attempt to break the join, finalization.
 - **The join half of the coordinate rule (#1636).** 193 of 197 forms final; it waits on the one path.
+- **The answer check of the cut half's recurrence kernels.** 10 of 31 are bit-equal with main on the CPU. The other 24
+  cannot be checked on a card today, on main or on the branch: main itself cannot run their programs, because their
+  measured cuts no longer apply to it. Program 154 of the RTX 5090 hardware golden has had no measured row since
+  #1539's restamp; with no evidence the compile keeps the maximal kernel and the watchdog stops it. A restamp onto
+  today's main of the files from before #1539 keeps 4 of the 145 cuts recorded for the 24 programs (26 no longer
+  apply to the re-keyed parent, 115 go with a cut or a kernel above them), and the cut half re-keys more. So only a
+  record run on the card gives those programs cuts again, and that run checks each answer against torch. Whether the
+  cut half lands before that record run or after it is the user's decision, not yet taken. `--program N --pin-route`
+  (#1693) compiles a stored program under every cut its file records, for the day the cuts exist.
 
 ## Other work in the same code
 
