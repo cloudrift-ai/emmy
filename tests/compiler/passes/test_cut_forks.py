@@ -395,13 +395,15 @@ def test_a_piece_stores_a_value_at_the_cells_the_calls_read() -> None:
     """No call is at three cells of the box of nine blocks and three rows: the row before the buffer and two rows
     past it. There the piece takes a cell that is read again, so it loads no row the kernel's calls do not, and the
     pieces compute the kernel."""
-    lifted, root = _lifted(_hand_written(_THREE_ROWS, {"A": (512, 8)}, (8,)))
+    graph = _hand_written(_THREE_ROWS, {"A": (512, 8)}, (8,))
+    lifted, root = _lifted(graph)
     (seam,) = (seam for seam in cuttable_seams(root.op) if seam.target is not None)
     assert sorted(axis.extent.as_static() for axis in seam.target.axes) == [3, 9]
     fragment = realize(root, (seam,))
     (producer,) = _producers(fragment)
     assert _rows_loaded(producer.op.loop_body, "A") == {64 * block + row for block in range(8) for row in (0, 1, 63)}
     _assert_cut_computes_the_kernel(lifted, fragment, seed=0)
+    assert len(_kernels(_lower_cut(graph, seam.spelling))) == 2, "the piece and its reader lower to kernels"
 
 
 def _norm_residual_graph(m: int = 16) -> Graph:
