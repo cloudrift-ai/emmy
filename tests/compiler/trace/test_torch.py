@@ -205,6 +205,58 @@ def test_a_scalar_is_held_as_torch_promotes_it(form, dtype, scalar, value):
     assert (constant.outputs[0].dtype.name, constant.op.value) == (scalar, value)
 
 
+_ARGUMENTS = {
+    "cat": lambda torch, x: torch.cat([x, x], dim=-1),
+    "slice": lambda torch, x: x[..., 1:-1],
+    "narrow": lambda torch, x: x.narrow(-1, 1, 2),
+    "select": lambda torch, x: x.select(-1, -2),
+    "transpose": lambda torch, x: x.transpose(-1, -2),
+    "flatten": lambda torch, x: x.unsqueeze(-1).flatten(-2),
+    "roll": lambda torch, x: x.roll(-1, -1),
+    "sum": lambda torch, x: x.sum(-1, keepdim=True),
+    "expand": lambda torch, x: x[:, :1].expand(-1, 4),
+    "reshape": lambda torch, x: x.reshape(-1, 2),
+    "pad": lambda torch, x: torch.nn.functional.pad(x, (1, -1)),
+    "cumsum": lambda torch, x: x.cumsum(-1),
+    "softmax": lambda torch, x: x.softmax(-1),
+    "add": lambda torch, x: x + (-1),
+    "masked_fill": lambda torch, x: x.masked_fill(x > 2, -1),
+}
+_FLOATS = ("bfloat16", "float16", "float32")
+
+
+@pytest.mark.parametrize("dtype", [*_FLOATS, "uint8", "int16"])
+@pytest.mark.parametrize("form", _ARGUMENTS)
+def test_an_argument_of_an_operation_keeps_its_value_at_every_dtype(form, dtype):
+    """An integer that is an argument of the operation (an axis, a bound, a size, a pad width) is no element of the
+    data and has no tensor dtype to wrap to: ``cat(..., dim=-1)`` of a bf16 or u8 tensor concatenates along the last
+    axis, not along axis 65535 or 255. An integer element still takes the tensor's dtype (``add`` and ``masked_fill``
+    of -1), and a float dtype holds it as the number it is. Each form runs as eager does."""
+    import numpy as np
+    import torch
+
+    from emmy.compiler.backend.numpy import NumpyBackend
+    from emmy.compiler.dtype import decode_bf16
+    from emmy.compiler.trace.torch import trace_module
+
+    if form in ("cumsum", "softmax") and dtype not in _FLOATS:
+        pytest.skip("an integer cumsum widens to i64, which the trace refuses; softmax takes a float")
+
+    class Form(torch.nn.Module):
+        def forward(self, x):
+            return _ARGUMENTS[form](torch, x)
+
+    x = (torch.arange(12).reshape(3, 4) % 5).to(getattr(torch, dtype))
+    graph = trace_module(Form(), (x,))
+    bf16 = dtype == "bfloat16"
+    backend = NumpyBackend()
+    result, _ = backend.run(backend.compile(graph), input_data={graph.inputs[0]: (x.view(torch.uint16) if bf16 else x).numpy()})
+    got = next(iter(result.outputs.values()))
+    got = decode_bf16(got) if bf16 else got
+    want = Form()(x)
+    np.testing.assert_allclose(got, (want.float() if bf16 else want).numpy(), rtol=1e-2)
+
+
 def test_trace_bool_mask_ops():
     """Bool-output mask ops trace: the whole-model explicit-mask construction
     (comparisons feeding torch.where) carries dtype 'bool' on its outputs, and

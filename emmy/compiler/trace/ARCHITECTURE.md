@@ -51,9 +51,12 @@ length is a `RangeOp` with that length, which no fold evaluates: it lowers to a 
 
 A Python scalar operand is a `ConstantOp` of its consumer's dtype, or of the tensor operand's for a comparison: an
 integer scalar against an integer tensor is an integer of the tensor's dtype (a truth tensor's is i64), as torch
-promotes them, and any other a float. An integer scalar stays a whole number, wrapped to its dtype as torch wraps it
-(`u == 300` of a byte compares with 44). `torch.div` traces to the quotient its rounding mode names: none is the true
-quotient, `"floor"` the floor division, `"trunc"` the quotient rounded toward zero.
+promotes them, and any other a float. An integer element stays a whole number, wrapped to its dtype as torch wraps it
+(`u == 300` of a byte compares with 44). An integer that is an argument of the operation, not an element of the data
+(an axis, a bound, a size, a pad width: what torch's schema types `int`), has no tensor dtype to wrap to: it is an i64
+of the value written, so `cat(..., dim=-1)` of a bf16 or byte tensor reads axis -1. `torch.div` traces to the quotient
+its rounding mode names: none is the true quotient, `"floor"` the floor division, `"trunc"` the quotient rounded
+toward zero.
 
 Static rank-two `eye` lowers to a two-source `IndexMapOp`: output coordinates select a typed scalar one on the
 diagonal and a typed scalar zero everywhere else. Square and rectangular dimensions must be static integers and match

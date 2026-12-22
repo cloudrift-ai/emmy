@@ -1,0 +1,22 @@
+# As the case before, where the value the solver pairs has no names: it divides the constant by a multiple of 0
+# (`mapping::pair`, line 190). The loop with no trip is `k2` in `0..i1`, `i1 = 0`. Generator seed 50018350
+# (`ahead deep`), shrunk; since #1668. For the subroutine rule.
+# body xfail: panics: attempt to divide by zero in the subroutine solver, dividing the constant
+for i1 in 0..1:
+  for k2 in 0..i1 of 1:
+    for k4 in 0..1:
+      f32 x6 = load X[k2, 0]
+      t5 <- maximum(t5, x6) over k4
+    for k11 in 0..2:
+      f32 x12 = load X[1 - k11 - k2]
+      f32 v13 = x12 * t5
+      t3 <- add(t3, v13) over k2, k11
+    u15 <- add(u15, t3) over k2
+    f32 x17 = load W[0]
+    t16 <- add(t16, x17) over k2
+  f32 v20 = u15 - t16
+  for k22 in 0..1:
+    f32 x24 = load X[0, 0]
+    t23 <- maximum(t23, x24) over k22
+  f32 v25 = v20 + t23
+  O26[i1] = v25
