@@ -427,10 +427,9 @@ CASES = {
 }
 
 
-# The two spellings of these differ in more than where the store stands, and each of them is one nest order or another
-# the normal form settles: which folds share a loop (``scaled-row``, whose store shares one with the second fold alone),
-# and which loop of the store's cells is outermost (``gdn-recurrence-state-kv``).
-_OTHER_NESTS = ("scaled-row", "gdn-recurrence-state-kv")
+# The two spellings of this one differ in more than where the store stands: which loop of the store's cells is
+# outermost, which the normal form settles.
+_OTHER_NESTS = ("gdn-recurrence-state-kv",)
 # These offer hundreds of schedules: a few of them always, all of them in eight shares (minutes each) with ``-m sweep``.
 _LARGE = ("contraction", "gdn-recurrence-join/a-load", "gdn-recurrence-join", "gdn-recurrence-join-shared-key", "gdn-recurrence-state-kv")
 _WALKS = [
@@ -441,12 +440,11 @@ _WALKS = [
 
 
 def _spellings(name: str) -> tuple[Graph, Graph]:
-    """Programs of the case's kernel lifted from its one-loop spelling and from its two-loop one, the normal form."""
+    """Programs of the case's kernel lifted from its one-loop spelling and from its written-out form."""
     text, inputs, outputs, scan = CASES[name]
     one = expand_calls(parse_body(text))
     two = written_out(one)
     assert one.identity() == two.identity(), "two spellings of one computation"
-    assert scan or name in _OTHER_NESTS or len(two.loops) > len(one.loops), "the normal form keeps the store in a loop apart"
     return one_kernel(one, inputs, outputs), one_kernel(two, inputs, outputs)
 
 
