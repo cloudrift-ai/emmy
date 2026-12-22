@@ -239,7 +239,7 @@ _OBSOLETE_TABLES = (
 #: The schema and cached identities (``PRAGMA user_version``): kernel wire, exact kernel identity and context key, and
 #: what a context's regime measures. A file holding another is re-created; bump when any changes. The DB tests pin
 #: kernel and context identities.
-VERSION = 50  # A read of a sum while it runs is the sum up to that step.
+VERSION = 51  # A loop whose rounds read a state another round stored runs in order: a row timed the racing code.
 
 # What one perf read selects, in ``_row_to_perf`` order: the context's columns, then the row's.
 _PERF_SEL = "c.gpu_name, c.arch, c.backend, p.kernel, p.bindings, p.schedule, p.status, p.us, p.error, p.source, c.cold_cache, c.precision"

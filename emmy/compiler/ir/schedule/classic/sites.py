@@ -750,6 +750,7 @@ class ClassicNodeSite(Site[ClassicSchedule]):
     def compatible(self, relation: _Relation) -> tuple[_Choice, ...]:
         """The choices whose tile-level facts extend a prefix with these compatibility facts — one filter per
         relation, kept, so every prefix that agrees on the facts reads the same answer."""
+        self.problem.kernel_site.check_shared_pins()
         self._check_stage_pin()
         self._check_tile_pin()
         if relation.work is None:
@@ -871,6 +872,22 @@ class ClassicKernelSite(Site[ClassicSchedule]):
 
     def _fits(self, held: Iterable[str]) -> bool:
         return sum(self.problem.state_bytes[route] for route in held) <= self.problem.target.max_dynamic_smem
+
+    def check_shared_pins(self) -> None:
+        """Hand pins that keep buffers in shared memory by name (``STAGE@<buffer>=d1/smem``) and together ask for more
+        than a block has, or stand beside a ``WORK`` that shares out no sweep, are a wrong row, not an empty pool:
+        raised with the reason the first time a prefix reads a site. Left to the last site, which this is, they would
+        have the walk try every prefix of the others. The key names the buffer by its content, so the row is wrong for
+        a piece of a cut too. A bare ``STAGE`` names no buffer, and a row the compile follows is not a hand pin."""
+        problem, taken = self.problem, self._shareable[0]
+        if not (taken and problem.loud_pins and any(key in problem.row for key in classic_state_keys(problem.tile))):
+            return
+        if not self._fits(taken):
+            total, room = sum(problem.state_bytes[route] for route in taken), problem.target.max_dynamic_smem
+            sizes = ", ".join(f"{route} {problem.state_bytes[route]}" for route in sorted(taken))
+            raise ValueError(f"the STAGE pins keep {total} bytes in shared memory, and a block has {room}: {sizes}")
+        if problem.work is not None and not holds_state(problem.work, Raster()):
+            raise ValueError(f"the STAGE pins keep buffers in shared memory, which takes a WORK of threads, not {problem.work.spell()!r}")
 
     def _held(self) -> Iterator[frozenset[str]]:
         """Each choice of the buffers shared memory holds together, the most first."""
@@ -1185,7 +1202,7 @@ class ClassicProblem(ScheduleProblem[ClassicSchedule]):
                 self.validate_pins
                 or family in self._strict_row_keys
                 or any(self._site_offers(site, family, value) for site in self.node_sites)
-                or (family == "STAGE" and any(stage.spell() == value for stage in self.state_stages))
+                or (family == "STAGE" and any(kernel.state.spell() == value for kernel in self.kernel_site.kernels))
             ):
                 return f"bare {family} pin {value} is realized by no site of this kernel"
         return None
