@@ -42,6 +42,8 @@ pub(super) enum Span {
 pub(super) struct Parameter {
     sum: Affine,
     digits: Vec<Digit>,
+    /// Where it is the offset of an index that goes by a step: the step, which the offset lies within.
+    within: Option<i64>,
 }
 
 /// A coordinate the arguments of a value read, and a term of a parameter: a loop's, a digit of one, or an expression
@@ -72,6 +74,7 @@ impl Parameter {
         Some(Parameter {
             sum: Affine { terms, constant },
             digits,
+            within: None,
         })
     }
 
@@ -95,6 +98,11 @@ impl Parameter {
     /// read as it is.
     pub(super) fn sought(&self, named: Name, whole: bool) -> Option<(Expression, Interval)> {
         let ends = |(lo, hi): (i64, i64)| Interval::new(lo.into(), hi.into());
+        if let Some(step) = self.within {
+            // An offset is sought within one step, as far below what it is as above.
+            let least = self.sum.constant - step / 2;
+            return Some((Expression::var(&named), ends((least, least + step - 1))));
+        }
         match self.terms().collect::<Vec<_>>()[..] {
             [(_, digit)] if matches!(digit.span, Span::Axis(_)) => None,
             [(by, digit)] if !whole => Some((
@@ -193,7 +201,9 @@ pub(super) fn parameter(place: usize) -> Name {
 }
 
 /// `passed`, expressions of the coordinates `axes`, over their parameters: each coordinate they read is a parameter,
-/// in the order they first read it.
+/// in the order they first read it. The offset of an expression that goes by a step above one is a parameter of its
+/// own after those: `64 * b` and `64 * b + 1` are one value at two offsets, and an offset every value passes alike
+/// is the number it is again ([`boxed`]). An expression that goes by one takes its offset with its coordinate.
 pub(super) fn made_of(
     passed: &[Passed],
     axes: &HashMap<Name, Arc<Axis>>,
@@ -222,6 +232,7 @@ pub(super) fn made_of(
                 value: Expression::var(name),
                 span: cells.and_then(|range| cells_of(*range)).unwrap_or_else(own),
             }],
+            within: None,
         }
     };
     let stated: HashMap<Name, Expression> = names
@@ -229,8 +240,30 @@ pub(super) fn made_of(
         .enumerate()
         .map(|(place, name)| (*name, Expression::var(&parameter(place))))
         .collect();
-    let arguments = passed.iter().map(|held| held.value.substitute(&stated));
-    Some((arguments.collect(), names.iter().map(bare).collect()))
+    let mut parameters: Vec<Parameter> = names.iter().map(bare).collect();
+    let mut arguments = Vec::with_capacity(passed.len());
+    for held in passed {
+        let stepped = terms(&held.value, ctx).ok().and_then(|(terms, offset)| {
+            let step = terms.iter().fold(0, |step, (by, _)| gcd(step, *by)).abs();
+            (step > 1).then_some((terms, offset, step))
+        });
+        let Some((terms, offset, step)) = stepped else {
+            arguments.push(held.value.substitute(&stated));
+            continue;
+        };
+        parameters.push(Parameter {
+            sum: Affine {
+                terms: [].into(),
+                constant: offset,
+            },
+            digits: Vec::new(),
+            within: Some(step),
+        });
+        let open = Expression::var(&parameter(parameters.len() - 1));
+        let terms = (terms.into_iter()).map(|(by, part)| (by, part.substitute(&stated)));
+        arguments.push(sum_of(terms.chain([(1, open)]), 0));
+    }
+    Some((arguments, parameters))
 }
 
 /// The span of `range`, where its ends are sizes a kernel has.
