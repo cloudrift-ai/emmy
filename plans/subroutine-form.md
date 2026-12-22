@@ -908,6 +908,11 @@ Each goes to the PR of the four rules the user kept (under "Found after PR 9b"),
 - **Open, no rule yet:** where reductions read both ways nest and the inner range reads the outer axis, which one is
   taken both ways first decides the comparison. Inner first settles seed 46247912 and makes 31013624 (right and final
   on main) run 256 rounds; outer first, main's order, does the reverse, and so does each order taken twice.
+- **Held by tests, each marked with what goes wrong and who acts:** every valid kernel main was last seen to refuse,
+  crash on or leave not final. Those with no decided form (the divide by zero in the subroutine solver, the merge of
+  sibling nests, the quotient and remainder in one sum, the nest above and its twin, four forms that are not final) are
+  under `tests/compiler/ir/stmt/implementation/settles/`; the two whose form is known (the product read twice since
+  #1659, the subroutine settled on a second pass) are forms cases.
 - **Found by another session's sweep, on main too, fixed in a PR of its own:** the normal form overflowed the stack (seed
   31044846). The step that turns ranges upward moved a loop by how far its reads stand past its axis, and counted the
   reads inside its inner loops: one at `Y[m + k]` stands past `k` by the inner axis `m`. Moved by it, a loop further in
