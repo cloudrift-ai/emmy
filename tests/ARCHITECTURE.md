@@ -357,6 +357,14 @@ symbolic program bound twice, or one layer the goldens hold traced at two widths
 a divisor may have an exact reciprocal at one size alone). It is a strict expected failure: the normal form still reads
 sizes.
 
+Beside them, `test_normal_form_settles.py` replays the bodies under `settles/`: valid kernels the normal form was seen
+to refuse, crash on or leave not final, whose form nobody has decided, so they are no case of `compiler/forms/`. Each is
+a few lines of prose (what the kernel is, what goes wrong, the generator seed, who is expected to act) and one body, and
+its node holds what the normal form owes any valid body: it is formed without an error, formed again it is itself, and
+run on the host it stores what the body as written stores. A case walks each loop inside its extent and reads its
+buffers at no place below 0, since the host runner reads memory as it is given. Its marks follow the forms set's rule:
+`xfail: <reason>` is strict, never added to make a red node green, and taken off in the PR that makes the node pass.
+
 A golden file and a corpus case store inputs only — no kernel identity, no `S_*` stamp — so a change to how
 identity is computed turns no golden red. What it does turn red is the pinned-identity test in
 `tests/compiler/pipeline/search/db/test_db.py`: the tune DB keys its `kernel` rows by that identity, and the fix is a
