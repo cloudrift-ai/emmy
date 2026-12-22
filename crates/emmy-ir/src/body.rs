@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use crate::dtype::DType;
 use crate::expr::{Expression, Lit, Num};
 use crate::field::{Axes, AxisRef, Exprs, Names, SubroutineRef, Visitor};
 use crate::numbering::{Key, Number, expression_key, subroutine_number};
@@ -1090,11 +1091,12 @@ impl Source {
         }
     }
 
-    /// The read of this source at `at`, bound to `name`: a load, a call of the recurrence, or a `Recur`.
-    fn read(&self, name: Name, at: &Exprs) -> Result<Arc<Statement>> {
+    /// The read of this source at `at`, bound to `name`: a load, a call of the recurrence, or a `Recur`. A load
+    /// says `dtype`, the type of what it stands for.
+    fn read(&self, name: Name, at: &Exprs, dtype: Option<DType>) -> Result<Arc<Statement>> {
         let args = at.clone();
         Ok(match self {
-            Source::Buffer(buffer) => Load::of(name, *buffer, args, None),
+            Source::Buffer(buffer) => Load::of(name, *buffer, args, dtype),
             Source::Own => Arc::new(Statement::Recur(Recur { name, args })),
             Source::State(held) => {
                 let call = Call {
@@ -1422,9 +1424,22 @@ impl Subroutine {
 
     /// This subroutine bound to `to`, one for each of its sources ([`Subroutine::sources`]) in their order: a
     /// buffer under another name, a state read where a buffer was loaded, a buffer loaded where a state was read.
-    /// A canonical subroutine bound to sources that are each another is the canonical one of that binding. A
-    /// state is read at one cell by a load, so a buffer a statement reads another way takes no state.
+    /// A state is read at one cell by a load, so a buffer a statement reads another way takes no state. Bound to
+    /// other buffers alone, a canonical subroutine is the canonical one of that binding; any other binding gives a
+    /// subroutine whose canonical form is still to take.
     pub fn bound(self: &Arc<Subroutine>, to: &[Source]) -> Result<Arc<Subroutine>> {
+        self.rebound(to, false)
+    }
+
+    /// [`Subroutine::bound`]; `standing` says that the binding is one of the two the canonical form is taken
+    /// through, a buffer standing for each state or each state back for its buffer. A load that stands for a state
+    /// then says the type the state has, as a load says its buffer's, so the form is the same over the state and
+    /// over what stands for it, and the content holds.
+    pub(crate) fn rebound(
+        self: &Arc<Subroutine>,
+        to: &[Source],
+        standing: bool,
+    ) -> Result<Arc<Subroutine>> {
         let given = self.sources();
         if given.len() != to.len() {
             let (reads, bound) = (given.len(), to.len());
@@ -1460,15 +1475,22 @@ impl Subroutine {
                 Source::Own if recurrence => source.clone(),
                 _ => binding.get(source).unwrap_or(source).clone(),
             };
-            let found = sub.bound(&sub.sources().iter().map(passed).collect::<Vec<_>>())?;
+            let found = sub.rebound(
+                &sub.sources().iter().map(passed).collect::<Vec<_>>(),
+                standing,
+            )?;
             callees.insert(key, found.clone());
             Ok(found)
         };
         let body = self.body.try_map_stmts(&mut |stmt| {
-            let read = |source: Source, name: Name, at: &Exprs| match binding.get(&source) {
-                Some(to) => to.read(name, at),
-                None => Ok(stmt.clone()),
-            };
+            let read =
+                |source: Source, name: Name, at: &Exprs| match (binding.get(&source), &source) {
+                    (Some(to), Source::State(held)) if standing => {
+                        to.read(name, at, crate::types::returned_type(&held.0))
+                    }
+                    (Some(to), _) => to.read(name, at, None),
+                    (None, _) => Ok(stmt.clone()),
+                };
             Ok(Some(match &**stmt {
                 Statement::Recur(recur) if !recurrence => {
                     read(Source::Own, recur.name, &recur.args)?
@@ -1496,7 +1518,7 @@ impl Subroutine {
                             (Some(state), Statement::Load(load))
                                 if load.names.len() == 1 && load.carried.is_empty() =>
                             {
-                                return Ok(Some(state.read(load.names[0], &load.index)?));
+                                return Ok(Some(state.read(load.names[0], &load.index, None)?));
                             }
                             (Some(_), _) => {
                                 return Err(Error::Value(
@@ -1518,7 +1540,7 @@ impl Subroutine {
             .transpose()?;
         let distinct = to.iter().collect::<HashSet<_>>().len() == to.len();
         let (name, axes, result) = (self.name, self.axes.clone(), self.result);
-        match self.canonical.clone().filter(|_| distinct) {
+        match self.canonical.clone().filter(|_| standing && distinct) {
             Some(content) => Subroutine::canonical(name, axes, body, result, seed, content)
                 .map(crate::normalize::subroutines::interned),
             None => Subroutine::new(name, axes, body, result, seed),

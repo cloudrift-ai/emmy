@@ -419,7 +419,7 @@ mod tests {
 
     use crate::body::{Source, Subroutine};
     use crate::normalize::testing::*;
-    use crate::normalize::{normalize_body, steps_written_out};
+    use crate::normalize::{canonical_subroutine, normalize_body, steps_written_out};
     use crate::statement::Statement;
 
     /// Two recurrences seeded with two numbers whose steps are one step, the state before divided by its sum.
@@ -515,7 +515,8 @@ sub B(c in 0..3, j in 0..4) -> s seed 2.0:
         // Bound to what another is bound to, each is that one.
         for fold in &folds {
             for other in &folds {
-                assert!(Arc::ptr_eq(&fold.bound(other.sources()).unwrap(), other));
+                let bound = canonical_subroutine(&fold.bound(other.sources()).unwrap()).unwrap();
+                assert!(Arc::ptr_eq(&bound, other));
             }
         }
         assert!(written_out_afresh(&spelled) == normal, "{spelled}");

@@ -129,7 +129,7 @@ fn canonical(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
             Source::Buffer(_) => source.clone(),
             _ => Source::Buffer(stand_in(position)),
         });
-    let formed = over_buffers(&sub.bound(&stood.collect::<Vec<_>>())?)?;
+    let formed = over_buffers(&sub.rebound(&stood.collect::<Vec<_>>(), true)?)?;
     let states: HashMap<Name, &Source> = (sources.iter().enumerate())
         .filter(|(_, source)| source.buffer().is_none())
         .map(|(position, source)| (stand_in(position), source))
@@ -138,7 +138,7 @@ fn canonical(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
         Source::Buffer(name) => states.get(name).map_or(source, |state| *state).clone(),
         _ => source.clone(),
     });
-    formed.bound(&back.collect::<Vec<_>>())
+    formed.rebound(&back.collect::<Vec<_>>(), true)
 }
 
 /// The canonical form of `sub`, which reads buffers alone and its own state.
@@ -419,6 +419,43 @@ for i in 0..4:
     v = call f[X, Y](j, i)
     out[i, j] = v";
         assert_eq!((loops(one), loops(other)), (1, 1));
+    }
+
+    /// A subroutine that reads the state of a recurrence, whose type is `f32`, and says the type of a value that
+    /// follows from it. Its form is taken with a buffer of that type standing for the state, so it drops the type
+    /// its operands give, as it does where a load says its buffer's: the subroutine is the one that never said it.
+    #[test]
+    fn a_state_is_a_buffer_of_its_type_to_the_form_of_a_subroutine_that_reads_it() {
+        let reading = |said: &str| {
+            let text = format!(
+                "sub G(i in 0..4, c in 0..8) -> s seed 0.0:
+  f32 x = load g[4 * c + i]
+  back = recur(i - 1, c)
+  s = x + back
+sub decay(c in 0..8, j in 0..4) -> e:
+  gi = call G[g](3, c)
+  gj = call G[g](j, c)
+  d = gi - gj
+  {said}e = exp(d)
+for c in 0..8:
+  for j in 0..4:
+    v = call decay[g](c, j)
+    out[c, j] = v"
+            );
+            canonical_subroutine(&called(&body(&text))).unwrap()
+        };
+        let (said, unsaid) = (reading("f32 "), reading(""));
+        assert!(Arc::ptr_eq(&said, &unsaid), "{}", text(&said.body));
+        // It is bound to the recurrence, and bound to a buffer it is the same subroutine over that buffer.
+        let [Source::State(held)] = said.sources() else {
+            panic!("{:?}", said.sources())
+        };
+        assert!(held.is_recurrence());
+        let loaded =
+            canonical_subroutine(&said.bound(&[Source::Buffer(Name::from("X"))]).unwrap()).unwrap();
+        assert_eq!(loaded.name, said.name);
+        let back = canonical_subroutine(&loaded.bound(said.sources()).unwrap()).unwrap();
+        assert!(Arc::ptr_eq(&back, &said));
     }
 
     #[test]
