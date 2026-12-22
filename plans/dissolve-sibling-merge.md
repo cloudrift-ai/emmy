@@ -286,6 +286,18 @@ Kept here so they are not lost. None touches a stored kernel. Each has a smalles
   the call out and stores 0, and only that form is final. The rule decides before the value has taken what its range
   says of it. From a generator seed; note: the end of `rules-design.md` in the main plan's notes. The session that
   changes the subroutine rule's cost (#1645) is in that code, so a fix waits for it.
+- **A quotient and a remainder of a shifted loop variable in one sum.** A body that holds `a0`, `(a0 + 1) / 2` and
+  `(a0 + 1) % 2` together does not settle, on main and on the coordinate rule alike: each is the others' sum, and
+  turning a loop moves the simplifier between those bases every round. The cut does not reach it, since the digits of
+  `a0 + 1` are not the digits of `a0`. No stored kernel has the shape: of 596, none holds a quotient or a remainder of
+  a loop variable plus a constant. Two rules would settle it and neither is built: digit loops with a start, so the
+  shifted coordinate is cut (inside the coordinate rule, new machinery), or a sum that never holds both `x / m` and
+  `x % m` (exact, but it puts quotients back and moves every form with a remainder). Which, if any, is the user's.
+  Kernel: `unsettled-25/forms-case-quotient-and-remainder-in-one-sum.loop` in the main plan's notes. It is no form
+  case, since no form is decided.
+- **A window loop is no loop of a nest.** A loop whose range reads another loop joins no other nest's loop, so a
+  minimum and a store written in one window loop stay together and written in two stay apart: two forms. The one
+  path's session closes it in a PR of its own on top of #1625 (a loop is a loop; nests share every loop they may).
 
 ## The test set
 

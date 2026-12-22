@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::slice::from_ref;
 use std::sync::Arc;
 
-use super::arguments::{Parameter, levelled, made_of, parameter, side};
+use super::arguments::{Parameter, boxed, levelled, made_of, parameter};
 use super::canonical::{AffineTerms, affine_sum, value_canonical};
 use super::mapping::mappings;
 use super::subroutines::{RETURN, nest};
@@ -182,14 +182,14 @@ impl Site {
         renames: &dyn Fn(Name) -> bool,
     ) -> Result<Option<Site>> {
         // A parameter that stands for a whole axis of symbolic extent is given no place.
-        let mut unknowns: Vec<Name> = Vec::new();
+        let mut unknowns: Vec<(Name, Interval)> = Vec::new();
         let mut values: HashMap<Name, Expression> = HashMap::new();
         for (place, held) in self.parameters.iter().enumerate() {
             let unknown = Name::new(&format!("_d{place}"));
-            let Some(value) = held.sought(unknown) else {
+            let Some((value, ends)) = held.sought(unknown) else {
                 return Ok(None);
             };
-            unknowns.push(unknown);
+            unknowns.push((unknown, ends));
             values.insert(parameter(place), value);
         }
         // Neither value is computed from the other.
@@ -360,21 +360,13 @@ pub(super) fn by_value(sites: Vec<Site>, renames: &dyn Fn(Name) -> bool) -> Resu
     Ok(groups)
 }
 
-/// The places of the arguments `passed` of the value `name` of `cone`, each a coordinate `_q<n>`, in the order of their
-/// roles. An argument's role is the number of the value where that argument is the outer coordinate and one other
-/// coordinate stands for all the rest, with every buffer left unnamed: two sites of one computation give their
+/// The places of the arguments of the value `name` of `cone`, `count` of them, each a coordinate `_q<n>`, in the order
+/// of their roles. An argument's role is the number of the value where that argument is the outer coordinate and one
+/// other coordinate stands for all the rest, with every buffer left unnamed: two sites of one computation give their
 /// arguments the same roles. The order the cone states them in follows where its statements stand and how its
 /// operands were ranked in the kernel, which differs between two sites of one computation. Arguments of one role, the
-/// two operands' rows of a product of two matrices, are told apart by the buffers they index, in the order `ranks`
-/// the body first reads those. Arguments that neither tells apart stand in the order the cone states them.
-fn by_role(
-    cone: &Body,
-    name: Name,
-    passed: &[Passed],
-    ranks: &HashMap<Name, usize>,
-    known: &mut ArgumentRoles,
-) -> Result<Vec<usize>> {
-    let count = passed.len();
+/// two operands' rows of a product of two matrices, stand in the order the cone states them.
+fn by_role(cone: &Body, name: Name, count: usize, known: &mut ArgumentRoles) -> Result<Vec<usize>> {
     let mut order: Vec<usize> = (0..count).collect();
     if count < 2 {
         return Ok(order);
@@ -389,26 +381,9 @@ fn by_role(
             open.insert((0..count).map(role).collect::<Result<_>>()?)
         }
     };
-    let indexed = |place: usize| {
-        let name = argument(place);
-        let mut buffers: Vec<usize> = cone
-            .iter_stmts()
-            .iter()
-            .filter(|stmt| stmt.nested().is_empty())
-            .filter(|stmt| {
-                stmt.own_expressions()
-                    .iter()
-                    .any(|expression| expression.free_vars().contains(&name))
-            })
-            .flat_map(|stmt| stmt.external_reads())
-            .filter_map(|buffer| ranks.get(&buffer).copied())
-            .collect();
-        buffers.sort_unstable();
-        buffers
-    };
     // Roles are compared by what they hold, which is the same in every process: a name hashes by where it is kept,
     // and no order may follow that.
-    order.sort_by_cached_key(|place| (roles[*place].clone(), indexed(*place)));
+    order.sort_by_cached_key(|place| roles[*place].clone());
     Ok(order)
 }
 
@@ -678,8 +653,6 @@ pub(super) struct Sites<'a> {
     body: &'a Body,
     /// The coordinates the body stands under.
     around: &'a [Arc<Axis>],
-    /// The order the body first reads its buffers in.
-    ranks: HashMap<Name, usize>,
     roles: ArgumentRoles,
 }
 
@@ -688,7 +661,6 @@ impl<'a> Sites<'a> {
         Sites {
             body,
             around,
-            ranks: body.buffers().0.iter().copied().zip(0..).collect(),
             roles: HashMap::new(),
         }
     }
@@ -698,7 +670,7 @@ impl<'a> Sites<'a> {
         let Some((cone, passed, axes, ctx)) = opened(self.body, name, self.around, true)? else {
             return Ok(None);
         };
-        let order = by_role(&cone, name, &passed, &self.ranks, &mut self.roles)?;
+        let order = by_role(&cone, name, passed.len(), &mut self.roles)?;
         let places: HashMap<Name, Expression> = order
             .iter()
             .enumerate()
@@ -778,7 +750,7 @@ pub(super) fn sum_of(
 
 /// The parameters of the one subroutine of the values `sites`, which are read one way: what each stands over, what each
 /// parameter of the way is made of them, and what each site passes. A parameter stands over the values the sites read
-/// of it between them ([`side`]) and counts them from the first: the body has the least and the step, and a call takes
+/// of it between them ([`boxed`]) and counts them from the first: the body has the least and the step, and a call takes
 /// them off.
 fn parameters_of(sites: &[&Site]) -> (Vec<Dim>, HashMap<Name, Expression>, Vec<Vec<Expression>>) {
     let first = sites[0];
@@ -796,16 +768,19 @@ fn parameters_of(sites: &[&Site]) -> (Vec<Dim>, HashMap<Name, Expression>, Vec<V
             }
             continue;
         }
-        let side = side(&read.collect::<Vec<_>>());
-        let mut terms = Vec::new();
-        if side.count > 1 {
+        let (mut least, mut terms) = (0, Vec::new());
+        for side in boxed(read.collect()) {
+            least += side.least;
+            if side.count == 1 {
+                continue;
+            }
             terms.push((side.step, kept(extents.len())));
             extents.push(Dim::static_(side.count));
             for ((passed, at), site) in passed.iter_mut().zip(side.at).zip(sites) {
                 passed.push(summed(&at, &site.ctx));
             }
         }
-        stands.insert(parameter(place), sum_of(terms, side.least));
+        stands.insert(parameter(place), sum_of(terms, least));
     }
     (extents, stands, passed)
 }

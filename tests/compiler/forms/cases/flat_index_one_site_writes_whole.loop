@@ -1,7 +1,7 @@
 # The same two sites, the second reading one cell less. The first writes the four rows whole, so the flat index is a
 # row and a column still, and the second calls it at the quotient and the remainder of its index. This case holds the
 # decision that a value at one place is a call of the value at any place.
-# body xfail: a parameter read only in a sum with another is not pinned by the range of the other
+# body
 for i in 0..4:
   for j in 0..8:
     for k in 0..8:
@@ -21,7 +21,7 @@ for n in 0..3:
     f = t * e
     r <- add(r, f) over m
   out2[n] = r
-# form xfail: a parameter read only in a sum with another is not pinned by the range of the other
+# form
 sub s_874b666a9289(p0 in 0..4, p1 in 0..8) -> acc0:
   for a0 in 0..8:
     in0 = load A[8 * p0 + p1, a0]
