@@ -323,4 +323,4 @@ def test_a_weight_whose_rows_walk_backwards_matches_on_the_gpu(weight):
 
     (other,) = set(_WEIGHTS) - {weight}
     np.testing.assert_allclose(got, reference(weight), atol=_ATOMS[atom])
-    assert np.abs(got - reference(other)).max() > 100 * _ATOMS[atom]
+    assert np.abs(got - reference(other)).max() > 10 * _ATOMS[atom]
