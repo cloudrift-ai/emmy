@@ -505,8 +505,11 @@ fn heads(body: &Body, states: &InPlace) -> Result<(Vec<Vec<Name>>, Reads)> {
                 None => groups.push(vec![name]),
             }
         }
-        // The state of a recurrence is no buffer a caller passes, and goes with itself alone.
-        let held = by_value(sites, &|buffer| !states.is_state(buffer))?;
+        // A buffer goes with another. The state of a recurrence does so only in a value of its own step, which reads
+        // the state its call hands it: nothing else takes a state from its call.
+        let held = by_value(sites, &|value, buffer| {
+            !read[&value].0.contains(&buffer) || states.in_its_step(value, buffer) != Some(false)
+        })?;
         groups.extend(
             held.iter()
                 .map(|sites| sites.iter().map(Site::name).collect()),

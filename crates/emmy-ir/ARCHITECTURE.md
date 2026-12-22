@@ -301,7 +301,9 @@ makes of their divisions, taken where they cut a coordinate into whole digits, a
 what its calls pass, the remainders from where the widest gap between them ends (`start`). The kernels that store the
 two over the other's parameters, the buffers of the one renamed, then have one normal form. While the rule groups, a
 buffer goes with another, so values over other buffers that are one subroutine bound to each are one group, where the
-two stand over one box (`Site::stands_over`); when the outline makes the subroutines, each buffer goes with itself.
+two stand over one box (`Site::stands_over`). The state of a recurrence goes with another buffer only in a value of its
+own step (`InPlace::in_its_step`), which is how the steps of two recurrences that are one step are one value of a step:
+nothing else takes a state from its call. When the outline makes the subroutines, each buffer goes with itself.
 Each pair is asked once. Values of one number that are calls of one another are one value at their places: the first
 of them is the one tried as the value called, and a value that is no call of another answers for every value it is
 one with. A call of a more general value whose box would read past what the calls read between them is none

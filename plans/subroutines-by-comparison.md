@@ -519,6 +519,110 @@ The check the first iteration builds for points 1 and 2 is a proposal, not a dec
 subroutine only where one of them is the general value and every other one is a call of it. The places give what each
 value passes, so nothing is solved for: substitute, simplify, compare.
 
+### Open point 18, as built: the step of two recurrences is one value of a step (PR 1695)
+
+Session `recurrence-step-shared`, 2026-12-22, branch `feature/recurrence-step-shared`, stacked on PR 1685. The notes
+file `recurrence-step-shared.md` has the kernels and the tools.
+
+**On whose word.** The owner, asked by the orchestrating session "Leave a recurrence's step unshared and close this
+point?", chose "Share via a buffer". Shown the design in this session and asked "Bind a state read outside its step
+the same way, as one subroutine bound to each state?", he answered "Yes, full form"; the other answer offered was
+"Step only". The full form was built on an estimate of 150 lines and cost 477 added and 149 deleted in the crate
+outside its tests. Shown that, and that the step alone needs about 10, and asked "Keep the full form at 328 lines
+net, or rebuild as the step only at about 10?", he answered "Step only". The build started before PR 1685 merged, on
+top of its branch: that was this session's call, not his.
+
+**What is built.** The condition that a state pairs with no other buffer is narrowed, not deleted: the state of a
+recurrence goes with another buffer in a value of its own step, and nowhere else. A value of a step is the one thing
+in the IR that takes a state from its call, so the rule asks for nothing the IR cannot write. The predicate that says
+whether a buffer goes with another takes the value that reads it too (`by_value`, `Site::call`). The crate outside
+its tests: 24 lines added and 19 deleted.
+
+```
+main                                           now
+sub A(p0 in 0..3, p1 in 0..4) -> v2 seed 1.0:  sub step(p0 in 0..3, p1 in 0..4) -> v2:
+  for a0 in 0..4:                                for a0 in 0..4:
+    v0 = recur(p0 - 1, a0)                         v0 = recur(p0 - 1, a0)
+    acc0 <- add(acc0, v0) over a0                  acc0 <- add(acc0, v0) over a0
+  v1 = recur(p0 - 1, p1)                         v1 = recur(p0 - 1, p1)
+  v2 = v1 / acc0                                 v2 = v1 / acc0
+sub B(p0 in 0..3, p1 in 0..4) -> v2 seed 2.0:  sub A(p0 in 0..3, p1 in 0..4) -> v0 seed 1.0:
+  ... the same five lines                        v0 = call step[](p0, p1)
+                                               sub B(p0 in 0..3, p1 in 0..4) -> v0 seed 2.0:
+                                                 v0 = call step[](p0, p1)
+```
+
+Each call reads the state of the step that holds it, as every value of a step does. Main wrote this form already
+where the kernel reads the shared value too, with the condition on. A step that folds nothing is not shared, by the
+rule every buffer has: an operation on other buffers is another operation.
+
+**What does not change.** No decided forms case, in form or in text. No name of a seam and no text of a call. Every
+reader past the normal form takes the kernel written out or with the values of its steps written out, where the step
+is back in each recurrence: the lift, the host runner, the seeding of a state, the cut and the kept kernel read what
+they read before. One stored kernel of the 263 of the corpus changes its text, kernel 0 of the Sinkhorn case, 36
+lines for 40; its identity, its pinned cut `PLACE@s_e769815e9d2c=cut` and the case's rows are as they were. On PR
+1685's CI with the condition deleted no RTX 5090 golden changed; the other cards' goldens were not run.
+
+**Outside its step a state still pairs with nothing.** The two recurrences above, and the kernel folds the last state
+of each against one weight: two reductions in the kernel, as on main. With the condition deleted, as PR 1685 tried,
+the rule asks for one subroutine bound to each state, the IR writes the recurrence into the subroutine, and the form
+is two subroutines of two names, each called once. Forms `fold_over_two_states` holds that it is not.
+
+**Two conditions about a state are left in the rule**, and what each would take to go:
+
+- **A state outside its own step.** It goes with the full form, which was built and taken out: a call's brackets
+  hold states (`call fold[A[], W](a0)`, `call step[recur](p0, p1)`), and one definition bound to two states, or to a
+  state and a buffer, is one subroutine. Binding a state is a substitution of statements, not the renaming the buffer
+  machinery does, since a state is read by a call of its recurrence or by `recur`. The pieces: binding a subroutine to
+  other sources 130 lines, what a call binds 84, a named call inside a subroutine 20, the canonical form and the name
+  over a buffer for each state 50, the text 117, in all 477 added and 149 deleted. It moved the name of every
+  subroutine that reads a state it does not own and the text of four decided forms cases, and it gave three forms no
+  stored kernel has. The patch is `full-form/full-form.patch` in the session's scratch folder.
+- **A value in a step counts with no value outside one** (`in_step` in `Reads::is_one`). The design said it would go
+  with the full form. It does not: without it `reduction_of_a_step_and_of_its_state` gives two subroutines of two
+  names, each called once, and the cause is no state. Two folds over other buffers at shifted rows do the same for
+  plain buffers on main today:
+
+  ```
+  s <- add(s, W[i, k] * X[t, k, r])          gives   v0 = call one[W, X](a1, a2, a0)
+  u <- add(u, Q[i, k] * Y[t + 1, k, r])              v1 = call other[Y, Q](a1, a2, a0)
+  ```
+
+  Read at `Y[t, k, r]` the two are one subroutine bound to each. Each set of buffers gets a box of its own, and the
+  body holds where the box starts (`Y[p2 + 1, ..]` over `p2 in 0..3`), so the two contents differ. A step reads its
+  state one step back and the kernel reads it at the step, so the fold of a step and the fold of the kernel are such
+  a pair. For the condition to go the call would have to pass where a box starts, which re-spells every subroutine
+  whose values start off zero; how many stored kernels that is was not counted. Open for the owner: what two folds
+  over other buffers at shifted rows are.
+
+**Found while the full form was on the branch, and not in this PR.**
+
+- A restamp does not re-spell a decision that keeps a value: it finds a moved cut by its pieces, and a keep has
+  none. One such decision is stored anywhere, in the corpus case `scan/recurrence-mma-tile-over-the-sweep`, and no
+  name moves here, so nothing is stale. The fix was about 20 lines in `golden/restamp.py`: try the values the fresh
+  parent can keep and take the one whose kernel is the stored one. It is in the patch.
+- The crate's tests and the forms set hold no body with a type where it matters. A change to how a subroutine's form
+  is taken passed them and broke `test_the_traced_chunk_rule_is_the_body_written_by_hand` on the host.
+
+**Checked on the host** (`subroutines-cpu-1222`, own checkout, 16 workers).
+
+- `make test-corpus-regen`: one case restamped, the Sinkhorn case.
+- At `4d6d9803f`, the pass tests, the realization corpus, the IR tests, the forms set and the comparison set: 4,815
+  passed and 2 failed, the two nodes of forms `flat_index_of_no_whole_rows`, which are red on PR 1685 (open point
+  15).
+- The full suite at `4d6d9803f`, alone in the checkout: 8,238 passed and the same 2 failed.
+- The form gates off the default lane, at `4d6d9803f`: 1,013 passed.
+- A first run of the full suite failed `test_a_worker_takes_the_longest_tests_first` too. Another pytest run in the
+  same checkout ended meanwhile and wrote its test times into the checkout's pytest cache, and that test reads the
+  cache again after the order was taken. Nothing of the change: run the full suite alone in its checkout.
+- The Tile lift and the host runner: pass test `test_two_recurrences_of_one_step_share_it` traces two walks from
+  PyTorch, finds them calling one value of a step, and holds the numpy reference, the host runner and the lifted
+  kernel to PyTorch.
+- New: forms `step_of_two_recurrences` and `fold_over_two_states`, a crate test, and that pass test.
+
+Not measured: the lowering time of the stored programs. The normal form of the 263 corpus kernels takes 3.6 s on the
+dev box for 3.7 s before.
+
 ## What the comparison is today
 
 Read on main; a session verifies before relying on it.
@@ -914,6 +1018,7 @@ both sets, by the rules of "How an iteration goes".
 | 3 | A division by a constant in an index is a quotient and a remainder of its own: one pair, read by the solver on both values and the other way in an equation, by a value's own parameters, and by the box of a parameter, whose remainders start after the widest gap | session `subroutine-divisions-in-solver`, branch `feature/subroutine-divisions-in-solver`, #1668 | done as far as the pair carries: 8 of the 9 forms cases, the 3 comparison verdicts and the 2 parameters of a pass test that #1665 marked pass again, and one forms case is marked again until PR 1676 (a box that holds cells no call is at, which the cut is to mask, open point 13); lowering is up to about 2% slower than main, which the owner accepted until row 3b; the code that keeps two values read one way (`settled`, `levelled`, `runs`, `by_role`, `closed`, `parameters_of`) did not go and is row 3b's, and a coordinate read by divisors that do not nest is row 3c's; see "Row 3" under this table |
 | 3b | The proof by value numbers: after the solver's answer the two values are compared by their plain numbers, and the normal form proves only where the numbers differ; then what keeps two values read one way without a proof goes, one piece at a time and each measured | session `proof-by-numbers`, branch `feature/subroutine-proof-by-numbers`, PR 1685 (draft) | in work: a value's number is taken once, values of one number are solved from their arguments and proved by the numbers, and the read-one-way key and the move of an offset to its first read are gone; an offset beside a term with no affine form goes with its argument, and the normal form proves 274 calls of the 26 kernels for 1,515; `levelled`, the digits read together, the roles kept per content and the refusal by class stay, each for a test or a number, and the condition on a recurrence's state stays for a host (open point 18); the owner's points are open points 15 to 21: the box check stays until the cut clamps a stored piece's loads, and its deletion is written and kept for a small PR after that; PR 1685 itself waits for the clamp, since a join it makes without the box check gives a box whose piece loads past a buffer (open point 15); a form main added settles elsewhere here and is red (open point 20); the three pieces that decide a form stay (open point 16), the order of the parameters by the number and a step shared through a buffer are phases of their own after this PR (open points 17 and 18), and a constant of an index as an argument was tried and does not let the old proof go (open point 19); the 537 stored programs lower in 1.3% less time than on main with no identity moved; see "Row 3b as built" under this table |
 | 3d | The finest parameter of an argument is sought at any place, and a cut stores a subroutine at the cells the kernel's calls read | session `subroutine-other-buffers`, branch `feature/subroutine-span-matching`, #1676, stacked on #1668 | done: the row sum at `2 * j + 1` is a call of the one at `2 * j` by the solver; a box may hold cells no call is at, and the piece that stores it takes a read cell again there; the bound #1668 put on a box's split is gone and `box_of_three_rows_across_blocks` is unmarked; one box per set of buffers stays (open point 14) |
+| 3e | Two recurrences with one step share it as one value of a step: the condition that a state pairs with no other buffer is narrowed to "only in a value of its own step" | session `recurrence-step-shared`, branch `feature/recurrence-step-shared`, PR 1695, stacked on PR 1685 | built: 24 lines added and 19 deleted in the crate; no decided forms case changes, one corpus kernel changes its text, no name of a seam moves. The full form, a state between a call's brackets, was built first at 477 lines added and 149 deleted and taken out when the owner saw the size ("Step only"). Two conditions about a state are left: outside its own step a state pairs with nothing, and a value in a step counts with no value outside one, which waits on what two folds over other buffers at shifted rows are (the owner's); see "Open point 18, as built" |
 | 3c | A parameter that is a function of the others is eliminated and computed in the body, the functions tried taken from what the calls pass | a later phase, after row 3b | decided by the owner, not built; see "Row 3c" under this table |
 | 4 | One mode for the roll's step proof, the merge of copies and the rule | in part by #1659 | the rule reads no mode; the roll's integers apart and the plain numbering are left (open point 5) |
 | 5 | A recurrence's state read inside its step | #1654 | done; since #1659 no number takes part, and the cones the proof compares hold no store |

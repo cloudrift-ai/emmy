@@ -21,8 +21,9 @@ no further than they do. The parameters are the rule's: the digits of what a val
 verdict is asked as the outline asks when it makes the subroutines, each buffer going with itself. One that says `over
 other buffers` is asked as the rule groups its values: the buffers only one value reads go with one another in the
 order the two first read them, and the two are one value only where they stand over one box. The state of a recurrence
-goes with itself alone there, which the forms case `sum_in_a_step_and_sum_with_its_state` holds: the rule tells a state
-from the kernel it reads, and a case here is a body alone.
+goes with another buffer only in a value of its own step, which the forms cases `step_of_two_recurrences` and
+`fold_over_two_states` hold: the rule tells a state and its step from the kernel it reads, and a case here is a body
+alone.
 
 ## What earns a case
 

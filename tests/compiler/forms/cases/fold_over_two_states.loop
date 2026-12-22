@@ -1,0 +1,42 @@
+# Two recurrences, and the kernel folds the last state of each against one weight, outside every step. Outside its own
+# step a state goes with no other buffer, since only a value of a step takes a state from its call: the two folds are
+# two reductions of the kernel, and no subroutine. A step that folds nothing is another operation on another state,
+# so the two steps stay written in their recurrences.
+# body
+sub A(c in 0..3, j in 0..4) -> s seed 1.0:
+  x = recur(c - 1, j)
+  s = x * x
+sub B(c in 0..3, j in 0..4) -> s seed 2.0:
+  x = recur(c - 1, j)
+  s = x * x
+for i in 0..4:
+  for k in 0..4:
+    a = call A[](2, k)
+    w = load W[i, k]
+    p = a * w
+    s <- add(s, p) over k
+  for k in 0..4:
+    b = call B[](2, k)
+    v = load W[i, k]
+    q = b * v
+    t <- add(t, q) over k
+  o = s * t
+  out[i] = o
+# form
+sub s_314902e428e8(p0 in 0..3, p1 in 0..4) -> v1 seed 1.0:
+  v0 = recur(p0 - 1, p1)
+  v1 = v0 * v0
+sub s_935584027e76(p0 in 0..3, p1 in 0..4) -> v1 seed 2.0:
+  v0 = recur(p0 - 1, p1)
+  v1 = v0 * v0
+for a0 in 0..4:
+  for a1 in 0..4:
+    v0 = call s_314902e428e8[](2, a1)
+    v1 = call s_935584027e76[](2, a1)
+    in0 = load W[a0, a1]
+    v2 = in0 * v0
+    v3 = in0 * v1
+    acc0 <- add(acc0, v2) over a1
+    acc1 <- add(acc1, v3) over a1
+  v4 = acc0 * acc1
+  out[a0] = v4

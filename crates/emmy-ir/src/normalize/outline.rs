@@ -236,12 +236,13 @@ impl Site {
     /// accesses of the two say it is where they are one, each buffer with the one of the other it goes with
     /// ([`mappings`]), and that the two compute one thing there is proved: the kernels that store the two over the
     /// other's parameters, the buffers of this one renamed to the other's, have one normal form, exactly. A buffer goes
-    /// with another only where `renames` takes both. `None` where `other` is no such call.
+    /// with another only where `renames` takes it for the value that reads it. `None` where `other` is no such call.
     pub(super) fn call(
         &self,
         other: &Site,
-        renames: &dyn Fn(Name) -> bool,
+        renames: &dyn Fn(Name, Name) -> bool,
     ) -> Result<Option<Site>> {
+        let renames = &|buffer: Name| renames(self.name, buffer) && renames(other.name, buffer);
         let given = self.given();
         let mut unknowns: Vec<(Name, Interval)> = Vec::new();
         let mut values: HashMap<Name, Expression> = HashMap::new();
@@ -369,7 +370,7 @@ fn asked<'a>(
     calls: &'a mut Calls,
     general: &Site,
     other: &Site,
-    renames: &dyn Fn(Name) -> bool,
+    renames: &dyn Fn(Name, Name) -> bool,
 ) -> Result<Option<&'a Site>> {
     Ok(match calls.entry((general.name, other.name)) {
         Entry::Occupied(held) => held.into_mut().as_ref(),
@@ -377,21 +378,27 @@ fn asked<'a>(
     })
 }
 
-/// `sites` by the value each is a call of ([`Site::call`]); a buffer goes with another where `renames` takes both, and
+/// `sites` by the value each is a call of ([`Site::call`]); a buffer goes with another where `renames` takes it for
+/// each value that reads it, and
 /// values over other buffers are one subroutine, bound to each, only where the two stand over one box. Values of one
 /// number that are calls of one another are one value at their places: they are one subroutine over the box of them
 /// all, and what one of them is no call of, none is. A value at a place of a more general one is a call of it where
 /// the subroutine reads no further than its calls between them ([`within`]). The value the others are calls of is
 /// the one that takes the most of them, and of two that take as many the one of more parameters.
-pub(super) fn by_value(sites: Vec<Site>, renames: &dyn Fn(Name) -> bool) -> Result<Vec<Vec<Site>>> {
+pub(super) fn by_value(
+    sites: Vec<Site>,
+    renames: &dyn Fn(Name, Name) -> bool,
+) -> Result<Vec<Vec<Site>>> {
     // No order of the statements decides which value the others are calls of: of as many parameters, the one of the
     // greatest number, a buffer `renames` takes left unnamed.
-    let unnamed = |name: &Name| match renames(*name) {
-        true => Key::None,
-        false => Key::Str(*name),
+    let number = |site: &Site| {
+        site.computed(&|name: &Name| match renames(site.name, *name) {
+            true => Key::None,
+            false => Key::Str(*name),
+        })
     };
     let mut left: Vec<(Option<Value>, Site)> = (sites.into_iter())
-        .map(|site| (site.computed(&unnamed), site))
+        .map(|site| (number(&site), site))
         .collect();
     left.sort_by_cached_key(|(number, site)| {
         (Reverse(site.parameters.len()), Reverse(number.clone()))
@@ -948,7 +955,7 @@ pub(super) fn outline_values(
             None => {}
         }
     }
-    let groups = by_value(sites, &|_| false)?;
+    let groups = by_value(sites, &|_, _| false)?;
     let mut rewritten = body.clone();
     let mut made = Vec::with_capacity(groups.len());
     for sites in &groups {

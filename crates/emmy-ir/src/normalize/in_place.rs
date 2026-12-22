@@ -161,11 +161,6 @@ impl InPlace {
         Some(self.owner.get(&value) == Some(state))
     }
 
-    /// Whether `buffer` is the state of a recurrence.
-    pub(super) fn is_state(&self, buffer: Name) -> bool {
-        self.buffers.contains_key(&buffer)
-    }
-
     /// The value the seed at `index`, whose nest is `nest`, only passes on, and the places of the recurrence it is
     /// passed, its step first: `None` where the seed computes, or passes on a value at other places than its cells.
     fn passed_on(&self, index: usize, nest: &Body) -> Result<Option<Passed>> {
@@ -448,6 +443,63 @@ for c in 0..3:
     q = load Q[c, i]
     o = acc * q
     out[c, i] = o";
+
+    /// Two recurrences seeded with two numbers whose steps are one step, the state before divided by its sum, and a
+    /// kernel that folds the last state of each against one weight.
+    const TWO: &str = "sub A(c in 0..3, j in 0..4) -> s seed 1.0:
+  for k in 0..4:
+    b = recur(c - 1, k)
+    acc <- add(acc, b) over k
+  x = recur(c - 1, j)
+  s = x / acc
+sub B(c in 0..3, j in 0..4) -> s seed 2.0:
+  for k in 0..4:
+    b = recur(c - 1, k)
+    acc <- add(acc, b) over k
+  x = recur(c - 1, j)
+  s = x / acc
+for i in 0..4:
+  for k in 0..4:
+    a = call A[](2, k)
+    w = load W[i, k]
+    p = a * w
+    s <- add(s, p) over k
+  for k in 0..4:
+    b = call B[](2, k)
+    v = load W[i, k]
+    q = b * v
+    t <- add(t, q) over k
+  o = s * t
+  out[i] = o";
+
+    #[test]
+    fn a_state_goes_with_another_buffer_in_a_value_of_its_own_step_alone() {
+        let normal = normalize_body(&body(TWO)).unwrap();
+        let spelled = text(&normal);
+        // The step is written once, a value of a step with its two reads of the state, and each recurrence is one
+        // call of it that names no recurrence.
+        assert_eq!(spelled.matches("recur(").count(), 2, "{spelled}");
+        assert_eq!(spelled.matches("[](p0, p1)").count(), 2, "{spelled}");
+        assert!(!spelled.contains(") recur s_"), "{spelled}");
+        // Outside the steps a state goes with no other buffer: the two folds of the last states are two reductions
+        // of the kernel, beside the one of the step, and no subroutine.
+        assert_eq!(spelled.matches("sub s_").count(), 3, "{spelled}");
+        assert_eq!(spelled.matches(" <- add(").count(), 3, "{spelled}");
+        // The form is final, and with the steps written out the kernel is the one with the step in each recurrence.
+        assert!(written_out_afresh(&spelled) == normal, "{spelled}");
+        let closed = steps_written_out(&normal).unwrap();
+        assert_eq!(
+            text(&closed).matches("recur(").count(),
+            4,
+            "{}",
+            text(&closed)
+        );
+        assert!(
+            normalize_body(&closed).unwrap() == normal,
+            "{}",
+            text(&closed)
+        );
+    }
 
     #[test]
     fn a_value_a_step_and_the_rest_of_the_kernel_read_is_one_subroutine() {
