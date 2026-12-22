@@ -2867,3 +2867,31 @@ fn a_loop_starts_its_sums_or_goes_on_with_them() {
         checked(kernel);
     }
 }
+
+/// A reduction (`k3`) whose reads go one way or both, as the reduction inside it (`k30`, over a range that reads `k3`)
+/// is turned or not (generator seed 46324071). Read one way, it was placed where its reads stand before the loop inside
+/// made it one read both ways; read both ways, it counted its trips from 0. So the two were compared from two places,
+/// and each round took the other. It counts its trips from 0 either way.
+const WAY_WAITS_ON_A_LOOP_INSIDE: &[&str] = &["for i1 in 0..3:
+  for i2 in 0..1:
+    for k3 in 0..2:
+      for k30 in 0..k3 + 1 of 2:
+        f32 x32 = load X[k3, k30]
+        f32 x33 = load X[i1 + 1 - k30]
+        v34 = select:
+          x32 when i1 / 2 < k30
+          x33 when true
+        t31 <- add(t31, v34) over k30
+      let f32 z35 = 0.0
+      v36 = select:
+        z35 when k3 < i1
+        t31 when true
+      t29 <- add(t29, v36) over k3
+    O38[i1, i2] = t29"];
+
+#[test]
+fn a_reduction_read_both_ways_through_a_loop_inside_counts_from_zero() {
+    for kernel in WAY_WAITS_ON_A_LOOP_INSIDE {
+        checked(kernel);
+    }
+}

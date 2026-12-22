@@ -507,11 +507,7 @@ fn upward(body: &Body, ctx: &SimplifyCtx, path: &mut Path, mixed: &mut Vec<Path>
                 (true, false) => stmt = placed(&stmt, ctx)?,
                 // No place it reads says where its range stands: it counts its trips from 0.
                 _ => {
-                    let start = l.walk().start;
-                    if l.axis.window.is_none() && start.int_literal() != Some(0) {
-                        let back = Expression::apply(Operation::Negative, vec![start]);
-                        stmt = moved(&stmt, &back, ctx)?;
-                    }
+                    stmt = from_zero(&stmt, ctx)?;
                     mixed.push(path.clone());
                 }
             }
@@ -521,15 +517,34 @@ fn upward(body: &Body, ctx: &SimplifyCtx, path: &mut Path, mixed: &mut Vec<Path>
             let child = upward(child, &inner_ctx(ctx, &stmt), path, mixed)?;
             stmt = with_bodies(&stmt, vec![child]);
         }
+        // Which way its reads go waits on a loop inside it that is read both ways and whose range reads its axis: it is
+        // read both ways too, and counts its trips from 0, however that loop was given.
         if walks
             && (mixed[first..].iter())
                 .any(|held| held != path && ranged_by(&stmt, &held[path.len()..]))
         {
+            stmt = from_zero(&stmt, ctx)?;
             mixed.insert(first, path.clone());
         }
         path.pop();
         Ok(stmt)
     })
+}
+
+/// The loop `stmt` with its trips counted from 0, unless its axis is a window's.
+fn from_zero(stmt: &Arc<Statement>, ctx: &SimplifyCtx) -> Result<Arc<Statement>> {
+    let Statement::Loop(l) = &**stmt else {
+        return Ok(stmt.clone());
+    };
+    let start = l.walk().start;
+    if l.axis.window.is_some() || start.int_literal() == Some(0) {
+        return Ok(stmt.clone());
+    }
+    moved(
+        stmt,
+        &Expression::apply(Operation::Negative, vec![start]),
+        ctx,
+    )
 }
 
 /// Whether the loop at `place` in the body of the loop `stmt` walks a range that reads the axis of `stmt`.
