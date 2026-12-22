@@ -521,12 +521,14 @@ or two reductions in the kernel. The condition on a step can go when that is dec
 it does not own: `value_of_a_step_read_beside_it`, `sum_in_a_step_and_sum_with_its_state`,
 `recurrence_cells_in_two_orders`, `recurrence_reading_other_cells`. Their forms are written again: the brackets, the
 name, and the read of the state among the loads (`in0 = recur(..)`). The design named two of the four. The prose of
-two cases that gave the old reason is reworded. New: forms `step_of_two_recurrences`, `fold_over_two_states`,
+three cases that gave the old reason is reworded. New: forms `step_of_two_recurrences`, `fold_over_two_states`,
 `fold_over_a_state_and_a_buffer`, `value_over_two_states`, and comparison `states_of_two_recurrences`.
 
 **Checked on the host** (`subroutines-cpu-1222`, 16 workers).
 
-- The pass tests, the realization corpus, the IR tests and the forms set: RESULT.
+- The pass tests, the realization corpus, the IR tests and the forms set at `fd8abf153`: 4,835 passed, 3,790 skipped,
+  701 expected failures, 2 failed (10:29). The two are the nodes of forms `flat_index_of_no_whole_rows`, red on PR 1685
+  (open point 15).
 - `make test-corpus-regen`: four cases restamped, seven stored kernels take a new text, one of them a new form (the
   Sinkhorn kernel, 36 lines for 40). No kernel is re-keyed, no decision dropped, no row changed. The Sinkhorn case's
   pinned cut moves from `PLACE@s_e769815e9d2c` to `PLACE@s_ed1c2bd01d65`, the seed of its second chain, and the kept
@@ -535,7 +537,9 @@ two cases that gave the old reason is reworded. New: forms `step_of_two_recurren
 - New pass tests: two walks traced from PyTorch share their step and compute what PyTorch does on the numpy
   reference, the host runner and the lifted kernel; a fold bound to two states, and to a state and a buffer, on the
   host runner; a fold bound to two states is two seams of one name.
-- The full suite: RESULT.
+- The full suite at `b0426cfc4`: 8,245 passed, 6,304 skipped, 894 expected failures, 2 failed, the same two (20:37).
+  After it only comments, how a source's binding is sought and the plan changed.
+- The form gates off the default lane: still running when this was written; the PR body has the result.
 
 **What it costs, piece by piece.** The crate outside its tests: 477 lines added and 149 deleted, net 328, where the
 design estimated 150 and 40. With the tests, 712 and 156. `emmy/`: 39 added and 8 deleted. The rule itself is about 20
