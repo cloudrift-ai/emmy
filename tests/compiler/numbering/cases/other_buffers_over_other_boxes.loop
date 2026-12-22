@@ -1,0 +1,16 @@
+# The sum of each of two rows of `X` and the sum of each of four rows of `Y`. Where the rule pairs the buffers the two
+# are still two values: one subroutine stands over one box. From the forms case
+# `sums_of_other_buffers_over_other_rows`.
+# body
+for i in 0..2:
+  for k in 0..3:
+    a = load X[i, k]
+    s <- add(s, a) over k
+  one[i] = s
+for j in 0..4:
+  for k in 0..3:
+    b = load Y[j, k]
+    t <- add(t, b) over k
+  two[j] = t
+# apart over other buffers
+s t

@@ -28,6 +28,7 @@ from emmy.compiler.ir.loop.assembly import (
     cut_subroutines,
     definitions,
     own_steps,
+    read_cells,
     recurrences,
     stepped_at,
     storing,
@@ -946,9 +947,12 @@ def realize(root: Node, seams, *, joins: tuple = (), keeps: tuple[Seam, ...] = (
     # subroutine in it, and is formed once: forming a kernel normalizes its body, the cost of a cut of a large kernel.
     # A load of a workspace says its type, as every load of a kernel does.
     types = {name: tensor.dtype for name, tensor in tensors.items()}
+    # A piece stores its value at the cells the kernel's calls read, and takes one of them again at any other.
+    read = read_cells(body)
     pending = []
     for targets, outputs in kernels:
-        values = (storing_value(target, workspaces[target], orders.get(target), target in last) for target in targets)
+        stored_at = ((target, workspaces[target], orders.get(target), target in last) for target in targets)
+        values = (storing_value(*each, read=read.get(each[0], ())) for each in stored_at)
         whole = Body((*(stmt for value in values for stmt in value), *storing(body, outputs)))
         others = {target: workspace for target, workspace in workspaces.items() if target not in targets}
         _, piece = cut_subroutines(whole, others, orders, last=last)

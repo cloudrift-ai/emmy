@@ -8,12 +8,13 @@ graph nodes or LoopOps: the splicer chooses graph regions and wraps the resultin
 
 from __future__ import annotations
 
+import math
 from collections.abc import Collection
-from functools import partial
+from functools import partial, reduce
 from graphlib import TopologicalSorter
 
 from emmy.compiler.ir.axis import Axis
-from emmy.compiler.ir.expression import BinaryExpression, Expression, Literal, SimplifyCtx, TernaryExpression, Var, affine_form
+from emmy.compiler.ir.expression import BinaryExpression, Expression, Interval, Literal, SimplifyCtx, TernaryExpression, Var, affine_form
 from emmy.compiler.ir.loop.analysis import BodyAnalysis, Scope
 from emmy.compiler.ir.stmt import (
     Assign,
@@ -438,19 +439,151 @@ def workspace_cell(at: tuple, order: tuple[int | None, ...] | None = None, last:
     return tuple(Literal(0, "int") if position is None else at[position] for position in layout) or (Literal(0, "int"),)
 
 
+#: The cells a call is at along one parameter: so many from the least, a step apart.
+Run = tuple[int, int, int]
+
+
+def read_cells(body: Body) -> dict[Subroutine, tuple[tuple[Run, ...], ...]]:
+    """For each subroutine ``body`` reaches whose calls leave a cell of its box unread, the cells they read between
+    them: boxes, each a run of every parameter, one per call and per box of the subroutine the call stands in. A
+    subroutine's box spans what its calls pass, and may hold cells none of them is at: a block's first two rows and
+    its last, read on to the row before the next block, are three rows of nine blocks, and the first row of the first
+    block is the row before the buffer.
+
+    An argument that is a multiple of one coordinate and a number is at exactly the run it says. Any other is at no
+    more than its integer range, so a box never leaves out a cell that is read. A subroutine is absent where its
+    calls are at every cell, where it is a recurrence or the value of a step, which a kernel steps through, and
+    where a call's cells are not told: an argument over a loop of no static extent."""
+    found: dict[Subroutine, set[tuple[Run, ...]] | None] = {}
+
+    def whole(target: Subroutine) -> tuple[Run, ...] | None:
+        static = all(axis.extent.is_static for axis in target.axes)
+        return tuple((0, 1, int(axis.extent.as_static())) for axis in target.axes) if static else None
+
+    def run_of(arg: Expression, ranges: dict[str, Run], extent) -> Run | None:
+        if not arg.free_vars() <= set(ranges):
+            return (0, 1, int(extent.as_static())) if extent.is_static else None
+        form = affine_form(arg, arg.free_vars())
+        anchor = None if form is None else form[0].simplify(SimplifyCtx.empty())
+        coefficients = {} if form is None else {name: by for name, by in form[1].items() if by}
+        if isinstance(anchor, Literal) and len(coefficients) <= 1:
+            for name, by in coefficients.items():
+                least, step, count = ranges[name]
+                ends = (by * least + int(anchor.value), by * (least + step * (count - 1)) + int(anchor.value))
+                return (min(ends), abs(by) * step, count)
+            return (int(anchor.value), 1, 1)
+        spans = {name: Interval(least, least + step * (count - 1)) for name, (least, step, count) in ranges.items()}
+        spread = arg.range(SimplifyCtx(spans))
+        if spread is None:
+            return (0, 1, int(extent.as_static())) if extent.is_static else None
+        return (int(spread.lo), 1, int(spread.hi - spread.lo) + 1)
+
+    def walk(stmts, ranges: dict[str, Run]) -> None:
+        for stmt in stmts:
+            if isinstance(stmt, Loop):
+                inner = {name: run for name, run in ranges.items() if name != stmt.axis.name}
+                if stmt.axis.extent.is_static:
+                    inner[stmt.axis.name] = (0, 1, int(stmt.axis.extent.as_static()))
+                walk(stmt.body, inner)
+                continue
+            for nested in stmt.nested():
+                walk(nested, ranges)
+            if not isinstance(stmt, Call) or found.get(stmt.target, ()) is None:
+                continue
+            runs = [run_of(arg, ranges, axis.extent) for arg, axis in zip(stmt.args, stmt.target.axes, strict=True)]
+            stepped = stmt.target.seed is not None or stmt.target.open
+            if stepped or any(run is None for run in runs):
+                found[stmt.target] = None
+            else:
+                found.setdefault(stmt.target, set()).add(tuple(runs))
+
+    walk(body, {})
+    # A subroutine's own calls are at the cells its parameters take: callers are read ahead of what they call.
+    for owner in reversed(definitions(body)):
+        boxes = found.get(owner) or {whole(owner)}
+        for box in boxes:
+            names = (axis.name for axis in owner.axes)
+            walk(owner.body, {} if box is None else dict(zip(names, box, strict=True)))
+    out = {}
+    for target, boxes in found.items():
+        extents = whole(target)
+        if boxes and extents is not None and not _filled(sorted(boxes), [count for _, _, count in extents]):
+            out[target] = tuple(sorted(boxes))
+    return out
+
+
+def _filled(boxes: list[tuple[Run, ...]], counts: list[int], side: int = 0) -> bool:
+    """Whether ``boxes`` hold every cell of a box of ``counts`` cells a side between them, from ``side`` on. A side
+    is cut where the answer can change: at the ends of each run, and by the steps of the runs together."""
+    if not boxes or side == len(counts):
+        return bool(boxes)
+    runs = [box[side] for box in boxes]
+    every = math.lcm(*(step for _, step, _ in runs))
+    cuts = {0, counts[side]}
+    for least, step, count in runs:
+        cuts.update((least, least + step * (count - 1) + 1))
+    cuts = sorted(cut for cut in cuts if 0 <= cut <= counts[side])
+    for low, high in zip(cuts, cuts[1:], strict=False):
+        for rest in range(every):
+            first = low + (rest - low) % every
+            if first >= high:
+                continue
+            at = [
+                box
+                for box, (least, step, count) in zip(boxes, runs, strict=True)
+                if least <= first <= least + step * (count - 1) and (first - least) % step == 0
+            ]
+            if not _filled(at, counts, side + 1):
+                return False
+    return True
+
+
+def _read(at: tuple, boxes: tuple[tuple[Run, ...], ...], extents: tuple[int, ...]) -> Expression:
+    """Whether the cell ``at`` of a box of ``extents`` cells a side is one of ``boxes``."""
+
+    def both(op: str, parts) -> Expression | None:
+        parts = [part for part in parts if part is not None]
+        return None if not parts else reduce(lambda left, right: BinaryExpression(op, left, right), parts)
+
+    def along(each: Expression, run: Run, extent: int) -> Expression | None:
+        least, step, count = run
+        most = least + step * (count - 1)
+        past = each if least == 0 else BinaryExpression("-", each, Literal(least, "int"))
+        return both(
+            "&&",
+            (
+                BinaryExpression("<=", Literal(least, "int"), each) if least > 0 else None,
+                BinaryExpression("<=", each, Literal(most, "int")) if most < extent - 1 else None,
+                BinaryExpression("==", BinaryExpression("%", past, Literal(step, "int")), Literal(0, "int")) if step > 1 else None,
+            ),
+        )
+
+    inside = (both("&&", (along(*each) for each in zip(at, box, extents, strict=True))) for box in boxes)
+    return both("||", inside)
+
+
 def storing_value(
-    target: Subroutine, workspace: str, order: tuple[int | None, ...] | None = None, last: bool = False, rounds: int = 0
+    target: Subroutine,
+    workspace: str,
+    order: tuple[int | None, ...] | None = None,
+    last: bool = False,
+    rounds: int = 0,
+    read: tuple[tuple[Run, ...], ...] = (),
 ) -> Body:
     """The nest that stores the value of ``target`` over its parameters in ``workspace``, its loops and the
     workspace's coordinates in ``order`` (:func:`workspace_cell`). Where ``rounds`` is more than the first parameter's
     extent, its loop runs so many, and each round past the last takes the last again: it reads nothing the value does
-    not."""
+    not. So does a cell none of the boxes ``read`` holds (:func:`read_cells`): it takes a cell that is read again,
+    and loads nothing the kernel's own calls do not."""
     axes, at, value = list(target.axes), tuple(Var(axis.name) for axis in target.axes), f"{workspace}__value"
     taken = at
     if axes and axes[0].extent.is_static and rounds > (steps := axes[0].extent.as_static()):
         axes[0] = Axis(axes[0].name, rounds)
         within = BinaryExpression("<", at[0], Literal(steps, "int"))
         taken = (TernaryExpression(within, at[0], Literal(steps - 1, "int")), *at[1:])
+    if read:
+        asked = _read(at, read, tuple(int(axis.extent.as_static()) for axis in target.axes))
+        taken = tuple(TernaryExpression(asked, each, Literal(run[0], "int")) for each, run in zip(taken, read[0], strict=True))
     stmts: tuple[Statement, ...] = (Call(value, target, taken), Write(workspace, workspace_cell(at, order, last), (value,)))
     for position in reversed(range(len(at)) if order is None else order):
         if position is not None:

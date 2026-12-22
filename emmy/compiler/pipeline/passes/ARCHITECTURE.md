@@ -192,7 +192,10 @@ offer the same keys.
 
 **The cut** (`realize`) leaves one piece per subroutine: the subroutine under a loop over its parameters, storing its
 value in a workspace. Every call of it becomes a load of the workspace at the call's arguments, in the rest of the
-kernel, in the other subroutines and in the other pieces. A piece that reads another's workspace follows the node that
+kernel, in the other subroutines and in the other pieces. A subroutine's box may hold cells none of its calls is at
+(three rows of nine blocks, from the row before the first block). The piece stores the value at the cells the
+kernel's calls read (`read_cells`) and takes one of them again at any other, so it loads nothing the kernel does
+not. A piece that reads another's workspace follows the node that
 writes it. The workspace spans the subroutine's parameters, each standing by how slowly its argument moves along
 the walk of the kernel that reads it, the slower ahead, so the workspace is laid out as that kernel walks it,
 whatever order the parameters stand in. That is one key (`walk_orders` of `ir/loop/assembly`, which a carried state's

@@ -1,4 +1,5 @@
-# The sum of a row of `X` and the sum of a row of `Y`: two values, where the buffers are named.
+# The sum of a row of `X` and the sum of a row of `Y`: two values, where the buffers are named. Where the rule pairs the
+# buffers they are one value, over the same rows of each.
 # body
 for i in 0..8:
   for k in 0..16:
@@ -10,3 +11,6 @@ for i in 0..8:
   out[i] = v
 # apart
 s t
+# same over other buffers
+s(i)
+t(i)

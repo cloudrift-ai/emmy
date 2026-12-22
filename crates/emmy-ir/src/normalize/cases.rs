@@ -1,10 +1,11 @@
 //! The comparison cases (`tests/compiler/numbering/cases/`), replayed: each case a body and what the comparison the
 //! subroutine rule makes says of some of its values, which are calls of one of them and which are no call of another.
-//! A call is one the rule takes: proved, and over a box that reads no further than the two do ([`within`]).
+//! A call is one the rule takes: proved, and over a box that reads no further than the two do ([`within`]). A verdict
+//! `over other buffers` is asked as the rule groups its values ([`by_value`]), a buffer going with another.
 
 use std::slice::from_ref;
 
-use super::outline::{Site, Sites, reached, within};
+use super::outline::{Site, Sites, by_value, reached, within};
 use crate::Name;
 use crate::body::Body;
 use crate::expr::{Expression, SimplifyCtx};
@@ -13,10 +14,12 @@ use crate::statement::Statement;
 use crate::text::{parse_body, parse_statement};
 
 /// One section of a case under its body: the values it names are calls of one of them, each with what it passes for
-/// each parameter of that one (`same`), or none is a call of another (`apart`).
+/// each parameter of that one (`same`), or none is a call of another (`apart`); `others` where it is asked with a buffer
+/// going with another.
 struct Verdict {
     header: String,
     same: bool,
+    others: bool,
     xfail: bool,
     values: Vec<(Name, Vec<String>)>,
 }
@@ -49,10 +52,13 @@ fn read(text: &str) -> (String, Vec<Verdict>) {
                 None => (header, false),
             };
             in_body = kind == "body";
+            let others = kind.strip_suffix(" over other buffers");
+            let kind = others.unwrap_or(kind);
             if kind == "same" || kind == "apart" {
                 verdicts.push(Verdict {
                     header: header.to_string(),
                     same: kind == "same",
+                    others: others.is_some(),
                     xfail,
                     values: Vec::new(),
                 });
@@ -93,6 +99,35 @@ fn passes(site: &Site) -> Vec<String> {
     site.passed_values().iter().map(spelled).collect()
 }
 
+/// Whether the rule's grouping says of `sites` what `verdict` says, every buffer going with another. The state of a
+/// recurrence, which goes with itself alone, is the forms set's to hold: the rule tells one from the kernel it reads.
+fn grouped(sites: Vec<Site>, verdict: &Verdict) -> Result<(), String> {
+    let groups = by_value(sites, &|_| true).map_err(|error| error.to_string())?;
+    if !verdict.same {
+        let one = groups.iter().find(|group| group.len() > 1);
+        return one.map_or(Ok(()), |group| {
+            Err(format!(
+                "{} is a call of {}",
+                group[1].name(),
+                group[0].name()
+            ))
+        });
+    }
+    let [group] = &groups[..] else {
+        return Err("no value is called by the others".into());
+    };
+    let (stated, rows): (Vec<_>, Vec<_>) = (verdict.values.iter())
+        .map(|(name, row)| {
+            let site = group.iter().find(|site| site.name() == *name).unwrap();
+            (row.clone(), passes(site))
+        })
+        .unzip();
+    match columns(&rows) == columns(&stated) {
+        true => Ok(()),
+        false => Err(format!("they pass {rows:?}")),
+    }
+}
+
 /// Whether the comparison says of `body` what `verdict` says.
 fn checked(body: &Body, verdict: &Verdict) -> Result<(), String> {
     let mut reading = Sites::of(body, &[]);
@@ -100,6 +135,9 @@ fn checked(body: &Body, verdict: &Verdict) -> Result<(), String> {
     for (name, _) in &verdict.values {
         let site = reading.at(*name).map_err(|error| error.to_string())?;
         sites.push(site.ok_or(format!("{name} is no value"))?);
+    }
+    if verdict.others {
+        return grouped(sites, verdict);
     }
     let calls = |general: &Site| -> Result<Vec<Option<Site>>, String> {
         let each = sites

@@ -1025,8 +1025,11 @@ of a step there. Its parameters are what it reads of the coordinates bound outsi
   loops of the same extents, are asked. Where one is the other is read off their
   accesses alone (`normalize/mapping.rs`): each access of the value called goes with an access of the buffer of the
   other its buffer goes with (itself, where both read it; else the one first read in the same order), and an entry
-  set equal to the other's is an equation over the integers, solved for the parameters of the value called, or
-  the one digit of each. An entry is a sum of names, and one rule makes it so on both values: every sum an entry
+  set equal to the other's is an equation over the integers, solved for the parameters of the value called. A
+  parameter of one digit is sought as that digit, so a block read as `8 * b` keeps its step and is told from the row
+  beside it. The finest parameter of an argument has nothing below it to be told from and is sought whole: the row
+  sum at `2 * j + 1` is a call of the row sum at `2 * j`, over the rows the two read between them. An entry is a sum
+  of names, and one rule makes it so on both values: every sum an entry
   divides by a constant gets a quotient `q` and a remainder `r` of its own, with the one equation `sum == c * q + r`,
   so a flat index `m` read beside its row `m / 8` is `8 * q + r` beside `q`. The pair is written once (`pair`), with
   the value the remainders start from, and a value's own parameters and the box read the same one. It reads an
@@ -1045,11 +1048,13 @@ of a step there. Its parameters are what it reads of the coordinates bound outsi
   remainders start right after the widest gap the calls leave between them on the circle of `by`, so three rows across
   the end of every block (`64 * b + 63`, `64 * b + 64`, `64 * b + 65`) are the blocks and three rows; of gaps of one
   width the start that is the least remainder is taken. Remainders that take every value within one `by` are one run
-  with the multiples again. So are sides that would reach further than the calls read: rows on both sides of a block's
-  first row (`64 * b`, `64 * b + 1`, `64 * b + 63`) would be nine blocks of three rows that hold the row before the
-  first block and two past the last, which no call reads and which could lie outside the buffer, so they are one run.
-  The box counts its steps from the least, as the loops of the kernel that stores the subroutine do: the body has the
-  least and the step, and a call takes them off.
+  with the multiples again. A box may hold cells no call is at: rows on both sides of a block's first row (`64 * b`,
+  `64 * b + 1`, `64 * b + 63`) are nine blocks of three rows that hold the row before the first block and two past
+  the last. A cut stores a subroutine at the cells its calls read and takes one of them again at any other, so it
+  loads nothing the kernel's calls do not. Values over other buffers are one subroutine only where each stands over
+  the same box: a subroutine stands over one box whatever it is bound to, and the smaller of two would be stored over
+  the larger's. The box counts its steps from the least, as the loops of the kernel that stores the subroutine do:
+  the body has the least and the step, and a call takes them off.
 - **The order of the parameters is their roles'.** An argument's role is the number of the value with that argument
   singled out and every buffer left unnamed. The order the kernel states them in follows where its statements stand,
   which differs between two sites. Roles are compared by what they hold, never by a hash. Arguments of one role stand
