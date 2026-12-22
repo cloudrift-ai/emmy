@@ -176,6 +176,291 @@ The check the first iteration builds for points 1 and 2 is a proposal, not a dec
 subroutine only where one of them is the general value and every other one is a call of it. The places give what each
 value passes, so nothing is solved for: substitute, simplify, compare.
 
+### Open point 18, the design: a state as a buffer a call binds
+
+Session `recurrence-step-shared`, 2026-12-22, branch `feature/recurrence-step-shared`. Design only: nothing of it is
+built, and the build waits for the owner's approval and for PR 1685. Open point 18 of PR 1685 has the Sinkhorn kernel
+this starts from. The owner, asked "Leave a recurrence's step unshared and close this point?", chose "Share via a
+buffer". What is marked "checked" below was run with the crate alone on the head of PR 1685 (`5331ada07`) under two
+local switches, one for each condition named in point 3. What is not marked is read off the code. The kernels and the
+tools are listed in the notes file `recurrence-step-shared.md`.
+
+**What was found.** The IR already hands a state to a subroutine at its call: a value of a step. The form that came
+out on PR 1685 is that, and main already writes it where the shared value is also read outside the steps. What the IR
+cannot do is bind a state from outside its own step, to one state by one call and to another state or buffer by
+another. Two conditions of the rule exist only to keep it from asking for that: the condition on a state, that it
+pairs with no other buffer (`is_state`), and the condition on a step, that a value in a step counts with no value
+outside one (`in_step` in `Reads::is_one`). The form the owner chose, built in full, is a state as an entry of a call's
+brackets: then both conditions go, and past the normal form only the spelling of two seams of one name changes.
+
+**1. What a state is today, and what a call can bind.**
+
+- A recurrence is a subroutine with a seed (`Subroutine.seed`): its first parameter is the step and the rest are the
+  cell. Its body reads its own state with `Recur` (`v0 = recur(p0 - 1, a0)`), which names no target, so a subroutine
+  never holds itself. Every other place reads the state with a call of the recurrence.
+- A call binds buffers through its target. A subroutine is one object for each content and buffer binding
+  (`Subroutine::with_buffers`), the text prints one definition and each call's buffers (`call s[X, G](..)` beside
+  `call s[X, U](..)`), and the name leaves out what the buffers are called.
+- A state is handed over at a call in one case: a value of a step (`Subroutine.open`), a subroutine with no seed that
+  holds a `Recur`. It reads the recurrence its call names (`Call.recur`, spelled `call v[W](a0) recur S[W, X]`), or,
+  where the call names none, the recurrence whose step holds the call. So a reading of `recur` inside a subroutine
+  that is no recurrence exists. It is one state for each subroutine, the state has no name, and it is no entry of the
+  brackets.
+- The rule reads every state as a buffer already. In the one body (`normalize/in_place.rs`) a recurrence is the nest
+  that stores `_held<n>`, and every read of it, the step's own or a call, is a load of that buffer. Read back
+  (`InPlace::back`), such a load is a `Recur` in a subroutine the state's own step reaches, and a call of the
+  recurrence anywhere else, written into the subroutine.
+- So, with what exists, a state is bound at a call only the way a value of a step binds it. To add: a state as an
+  entry of the brackets, so one subroutine is bound by one call to one state and by another to another state, or to a
+  buffer the kernel is given. No new statement is needed, and no new kind of object: see point 4.
+
+**2. The smallest kernel.** Two recurrences over four cells, seeded with 1.0 and 2.0. Each step is the state before
+it divided by its sum. A step that folds nothing is not shared, by the rule every buffer has: an operation on other
+buffers is another operation, and only a reduction over other buffers is one subroutine.
+
+Today, the step written into both recurrences:
+
+```
+sub A(p0 in 0..3, p1 in 0..4) -> v2 seed 1.0:
+  for a0 in 0..4:
+    v0 = recur(p0 - 1, a0)
+    acc0 <- add(acc0, v0) over a0
+  v1 = recur(p0 - 1, p1)
+  v2 = v1 / acc0
+sub B(p0 in 0..3, p1 in 0..4) -> v2 seed 2.0:
+  ... the same five lines
+for a0 in 0..4:
+  v0 = call A[](2, a0)
+  v1 = call B[](2, a0)
+  v2 = v0 + v1
+  out[a0] = v2
+```
+
+As it came out with the condition on a state off (checked), the step one value of a step, called from both steps with
+no recurrence named:
+
+```
+sub step(p0 in 0..3, p1 in 0..4) -> v2:
+  ... the five lines, reading recur(p0 - 1, a0) and recur(p0 - 1, p1)
+sub A(p0 in 0..3, p1 in 0..4) -> v0 seed 1.0:
+  v0 = call step[](p0, p1)
+sub B(p0 in 0..3, p1 in 0..4) -> v0 seed 2.0:
+  v0 = call step[](p0, p1)
+```
+
+The form the owner chose, the state an entry of the brackets, `recur` for the state of the step that holds the call:
+
+```
+sub step(p0 in 0..3, p1 in 0..4) -> v2:
+  ... the five lines
+sub A(p0 in 0..3, p1 in 0..4) -> v0 seed 1.0:
+  v0 = call step[recur](p0, p1)
+sub B(p0 in 0..3, p1 in 0..4) -> v0 seed 2.0:
+  v0 = call step[recur](p0, p1)
+```
+
+| Form | Its own normal form | Reads back from its text | The kernel written out and its exact identity |
+| --- | --- | --- | --- |
+| Today's | yes (checked) | yes (checked) | `0abe9688ed33...` |
+| As it came out | yes, from its text and from the kernel written out (checked) | yes (checked) | the same kernel, the same identity (checked) |
+| The chosen | not built | not built | the same by construction: the objects are those of the form that came out, and only the brackets differ |
+
+In this kernel the chosen form and the one that came out differ by one word. The same holds for the Sinkhorn kernel.
+The difference that matters is outside a step: point 3.
+
+Main already writes the form that came out. Where the two steps fold the state against a weight and the kernel reads
+that fold of every step too, main, with the condition on, gives one value of a step for both recurrences (checked):
+
+```
+sub rows(p0 in 0..3) -> acc0:
+  ... the fold, reading recur(p0 - 1, a0)
+sub A(p0 in 0..3, p1 in 0..4) -> v1 seed 1.0:
+  v0 = call rows[W](p0)
+  ...
+sub B(p0 in 0..3, p1 in 0..4) -> v1 seed 2.0:
+  v0 = call rows[W](p0)
+  ...
+for a0 in 0..3:
+  v0 = call rows[W](a0) recur A[W, X]
+  v1 = call rows[W](a0) recur B[W, X]
+```
+
+Each recurrence's fold is made a subroutine in a group of its own, and the two are one object by their content. So
+main shares a part of a step between two recurrences where the kernel also reads it, and not the whole step where only
+the steps read it.
+
+**3. The hard case: a state read outside its step.** With the condition on a state off, the rule pairs a state with
+any buffer, outside a step too. There the IR cannot write the subroutine the rule asked for, since a subroutine reads
+another recurrence's state by a call of that recurrence, written into it. The two recurrences of point 2, and the
+kernel folds the last state of each against one weight:
+
+```
+for a0 in 0..4:
+  for a1 in 0..4:
+    v0 = call A[](2, a1)
+    v1 = call B[](2, a1)
+    in0 = load W[a0, a1]
+    ...
+    acc0 <- add(acc0, v2) over a1          today: two reductions in the kernel, no subroutine
+    acc1 <- add(acc1, v3) over a1
+
+sub f(p0 in 0..4) -> acc0:                 with the condition off (checked): two subroutines of two names,
+  ... v0 = call A[](2, a0) ...             each called once
+sub g(p0 in 0..4) -> acc0:
+  ... v0 = call B[](2, a0) ...
+for a0 in 0..4:
+  v0 = call f[W](a0)
+  v1 = call g[W](a0)
+
+sub f(p0 in 0..4) -> acc0:                 wanted, the chosen form: one subroutine, bound to each state
+  ... v0 = call A[](2, a0) ...
+for a0 in 0..4:
+  v0 = call f[W, A[]](a0)
+  v1 = call f[W, B[]](a0)
+```
+
+Three more kernels of the same kind, each checked and each two names called once:
+
+- a state and a buffer the kernel is given: the fold of `A`'s last state against `W` beside the fold of `X[2, k]`
+  against `W`. Wanted: `call f[W, A[]](a0)` and `call f[W, X](a0)`;
+- two states in one subroutine: the maximum over `k` of `A(2, k) - C(2, j)` beside that of `B(2, k) - D(2, j)`.
+  Wanted: `call f[A[], C[]](a0)` and `call f[B[], D[]](a0)`. A value of a step cannot say it: it takes one state;
+- a value in a step and the same value outside it, over other buffers: the forms case
+  `reduction_of_a_step_and_of_its_state`, with the condition on a step off too. Wanted: one fold, bound
+  `[W, recur]` in the step and `[Q, state[W, U]]` in the kernel (point 6).
+
+So the two conditions are one thing. Each keeps the rule from asking for a subroutine bound to a state from outside
+that state's own step. Of the three conditions of open point 14, the one box stays, and so does the rest of
+`Reads::is_one`, the copies of each set of buffers asked apart: neither is about a state.
+
+Deleting the condition on a state alone, as PR 1685 tried, is therefore no rule: it shares the step, and it leaves
+the kernel above and the first two of these three with two names. No kernel of the realization corpus holds one
+(checked), and by PR 1685's CI none of the RTX 5090 goldens does.
+
+**4. The design.** The brackets of a call list what the call binds: buffers, and now states. A state is spelled by
+its recurrence (`A[]`, with the recurrence's own buffers), or by `recur` for the state of the step that holds the
+call. One content bound to two states, or to a state and a buffer, is one subroutine: one name, one definition in the
+text, printed as its first call binds it, as it is for buffers today.
+
+- **Nothing changes in a body, and no object is new.** A subroutine bound to its caller's own state is a value of a
+  step, with its `Recur`. One bound to another recurrence's state holds the call of that recurrence. One bound to a
+  buffer holds the load. The read back makes all three today. What is new is that they are one subroutine. A call
+  is still numbered by what its own object computes, so two calls bound to two states stay two values.
+- **The canonical form and the name** (`normalize/subroutines.rs`). The form is already taken over stand-ins for the
+  buffers, in the order the identity of the storing kernel ranks them. A state the subroutine reads and does not own
+  becomes one more stand-in, read by a load, and the bound object is the form with the read put back. The table of
+  objects is keyed by the states too.
+- **The text** (`text/`). A call's brackets write and read a state. `Subroutine::with_buffers` becomes the one place
+  that binds a subroutine to buffers and states. A call that names a recurrence after its arguments
+  (`recur S[W, X]`) is this binding for the one case the IR has, and moves into the brackets.
+- **The rule** (`normalize/repeated.rs`, `in_place.rs`). The condition on a state goes (the 14 lines of `55039dc4c`),
+  and the condition on a step with it: `is_state`, `in_its_step`, `in_step`.
+
+**5. Every reader, and what each form asks of it.** "The step" is the form that came out; "the brackets" is the
+design of point 4.
+
+| Reader | The step, as a value of a step | A state in the brackets |
+| --- | --- | --- |
+| The rule (`repeated.rs`, `outline.rs`, `mapping.rs`) | the condition on a state goes | the condition on a step goes too; the one box and the copies of each set of buffers asked apart stay |
+| The read back (`in_place.rs`) | works as it is: each subroutine it makes is a value of the step that reaches it, and the two are one content | works as it is |
+| The canonical form and the name (`subroutines.rs`) | works as it is | changes: a state is a stand-in, and the table is keyed by the states |
+| The text | works as it is | changes: a state in the brackets |
+| The roll | works as it is: every form above is final (checked) | works as it is |
+| `expand_calls`, `written_out`, `steps_written_out` | work as they are: the shared step is written back into each recurrence, the text main has (checked) | work as they are: each bound subroutine is an object they read today |
+| The Tile lift (`passes/tile/_fromloop.py`) | works as it is: it lifts the kernel written out | the same |
+| The host runner (`ir/loop/runner.py`) | works as it is: it runs `seeded(storing_nests(written_out(..)))` | the same |
+| `seeded`, `storing_nests`, `stored_in_place` (`ir/loop/assembly.py`) | work as they are: they start from `steps_written_out` | the same |
+| The cut and its seams (`passes/tile/_subroutine.py`) | works as it is: the kernel the cut reads, the steps written out and every reduction a subroutine, is the same text for the Sinkhorn kernel and for the smallest one (checked) | a small change: two seams of one name over two states take `.n`, and `_spelled` orders those of one name by their buffers alone, so the states join its key; the seams of subroutines that read a state they do not own get new names |
+| The kept kernel (`kept_kernel`, `cut_subroutines`) | works as it is. A value of a step called for two recurrences is kept for neither: `stepped_at` asks for one named recurrence. That holds on main today, for the kernel under point 2 | the same |
+| The pinned cut of the Sinkhorn case (`PLACE@s_e769815e9d2c=cut`) | lands: the kernel the cut reads is the same text, with that seam in it (checked with the crate; the corpus regen on a host confirms it) | spelled again: that seam is the second chain's seed, which passes on the first chain's last state, so its name moves |
+
+Not run: any pass test, the lift or the host runner on either form. Python on the dev box loads an older extension.
+
+**6. The decided cases.** None is edited here.
+
+- With the condition on a state off, no node of the forms set changes (checked: the 211 body and form nodes replayed
+  against the crate; the `kernels` sections need fusion and were not replayed), and the crate's 604 tests pass. Two
+  cases a reader would expect to change stay, each by the rule for every buffer. `recurrences_of_two_seeds`: its step
+  folds nothing. `sum_in_a_step_and_sum_with_its_state`: a sum over two other buffers is another operation. That
+  case's comment gives the old reason ("A state is no buffer a call is bound to") and is to be reworded.
+- With the condition on a step off too, the crate's 604 tests still pass and one case changes form (checked),
+  `reduction_of_a_step_and_of_its_state`. It was decided the other way, with the reason "the one reads the step
+  before and the other calls the recurrence, so no subroutine is both", which the brackets take away. Before, the
+  recurrence the one subroutine and each fold computed once:
+
+  ```
+  sub state(p0 in 0..3, p1 in 0..4, p2 in 0..2) -> v2 seed 0.5:
+    for a0 in 0..4:
+      in0 = load W[p1, a0]
+      v0 = recur(p0 - 1, a0, p2)
+      v1 = in0 * v0
+      acc0 <- add(acc0, v1) over a0
+    in1 = load U[p0, p1]
+    v2 = acc0 + in1
+  for a0 in 0..3:
+    for a1 in 0..4:
+      for a2 in 0..2:
+        for a3 in 0..4:
+          v0 = call state[W, U](a0, a3, a2)
+          in0 = load Q[a1, a3]
+          v1 = in0 * v0
+          acc0 <- add(acc0, v1) over a3
+        out[a0, a1, a2] = acc0
+  ```
+
+  After, one fold bound to each weight and to the state from each side. This text is put together by hand from the
+  two subroutines the experiment made, so the order of the parameters is the build's to say:
+
+  ```
+  sub fold(p0 in 0..4, p1 in 0..2, p2 in 0..4) -> acc0:
+    for a0 in 0..4:
+      in0 = load W[p0, a0]
+      v0 = recur(p2 - 1, a0, p1)
+      v1 = in0 * v0
+      acc0 <- add(acc0, v1) over a0
+  sub state(p0 in 0..3, p1 in 0..4, p2 in 0..2) -> v1 seed 0.5:
+    v0 = call fold[W, recur](p1, p2, p0)
+    in0 = load U[p0, p1]
+    v1 = in0 + v0
+  for a0 in 0..3:
+    for a1 in 0..4:
+      for a2 in 0..2:
+        v0 = call fold[Q, state[W, U]](a1, a2, a0 + 1)
+        out[a0, a1, a2] = v0
+  ```
+
+- Under the brackets two more cases change their text and not their form, since they hold a value of a step:
+  `value_of_a_step_read_beside_it` and `sum_in_a_step_and_sum_with_its_state`. The step's call
+  `call v[W](p0)` becomes `call v[W, recur](p0)`, the kernel's call `call v[W](a0) recur S[W, X]` becomes
+  `call v[W, S[W, X]](a0)`, and the value's name moves.
+- New cases the build adds: the smallest kernel, the kernel of point 3 and its two neighbours as forms cases, and the
+  pairs as comparison cases.
+
+**7. The cost.**
+
+| | The step alone | A state in the brackets, with the step |
+| --- | --- | --- |
+| Crate | 14 lines deleted (`55039dc4c`) | about 150 added and 40 deleted: an estimate read off the code, not a prototype |
+| `emmy/` | none | about 10 lines in `passes/tile/_subroutine.py`, and a getter in the extension |
+| Stored kernels that change form | 1 of the 263 of the realization corpus, the Sinkhorn kernel, 36 lines for 40 (checked). On PR 1685's CI with the condition deleted (`29788b005`) no pass test and no RTX 5090 golden was red; the other cards' goldens were not run | every kernel with a subroutine that reads a state it does not own: 7 of the 263 corpus kernels, 9 such subroutines (5 values of a step, 4 that call a recurrence), and what calls them. The goldens are not counted: that needs a host |
+| Identities | none moves (checked on seven kernels: an identity reads the kernel written out) | none moves, for the same reason |
+| Names of seams | none of a seam the cut takes | the names of those subroutines, and every pin or decision spelled by one, the Sinkhorn case's among them |
+
+**Is it one rule.** Built in full, yes: a state is a buffer to the rule, to the name and to the text, and the rule
+holds no condition about a state. The step alone is not: it needs a case of its own, "outside its own step a state
+pairs with nothing", or it leaves two names where the rule asked for one. That is the hard case of point 3.
+
+**Recommendation.** Build the full form in one PR after PR 1685: the brackets, both conditions deleted, the cases of
+point 6. It costs far more than the deletion PR 1685 tried: about 150 lines in the crate and the names of some
+seams, an estimate. The step alone is that deletion, 14 lines, and is the version with the special case. Leaving
+things as they are is not consistent either: main already shares a part of a step (point 2). Three things are the
+owner's to say:
+
+1. whether the kernel of point 3 is one subroutine bound to each state, as shown;
+2. whether `reduction_of_a_step_and_of_its_state`, decided the other way, becomes one fold bound from the step and
+   from the kernel. If it stays as decided, the condition on a step stays, and that is a case of its own;
+3. whether `recur` in the brackets is the spelling of a step's own state.
+
 ## What the comparison is today
 
 Read on main; a session verifies before relying on it.
