@@ -773,13 +773,14 @@ def workspace_dtype(target: Subroutine, inputs, known: dict, state=None):
 
 
 def stored_as(tile: TileOp, seams) -> dict[Seam, tuple[str, tuple]]:
-    """What the workspace of each subroutine among ``seams`` holds: its dtype, and the extents it is stored over."""
+    """What the workspace a cut of each subroutine among ``seams`` stores holds: its dtype, and the extents it is stored
+    over, a recurrence kept at its last step alone (:func:`_kept_last`) over the extents of a step."""
     known: dict[Subroutine, object] = {}
-    return {
-        seam: (str(workspace_dtype(seam.target, tile.inputs, known)), tuple(axis.extent for axis in seam.target.axes))
-        for seam in seams
-        if seam.target is not None
-    }
+    targets = [seam.target for seam in seams if seam.target is not None]
+    last = _kept_last(outlined(tile), targets)
+    extents = {target: tuple(axis.extent for axis in target.axes[target in last :]) for target in targets}
+    dtypes = {target: str(workspace_dtype(target, tile.inputs, known)) for target in targets}
+    return {seam: (dtypes[seam.target], extents[seam.target]) for seam in seams if seam.target is not None}
 
 
 def output_map(root: Node) -> dict[str, str]:
@@ -911,15 +912,7 @@ def realize(root: Node, seams, *, joins: tuple = (), keeps: tuple[Seam, ...] = (
     # A state is stored at its own type, never at f32 for being a state: an integer count in a float workspace is
     # wrong past what the float holds exactly.
     stored = {target: (workspace_dtype if target.seed is None else value_dtype)(target, tile.inputs, known) for target in workspaces}
-    # A recurrence every reader reads at its last step keeps that step alone: each step stores over the one before.
-    steps = _steps_read(body)
-    last = frozenset(
-        target
-        for target in workspaces
-        if target.seed is not None
-        and (extent := target.axes[0].extent).is_static
-        and steps.get(target) == {Literal(int(extent.as_static()) - 1, "int")}
-    )
+    last = _kept_last(body, workspaces)
     if untyped := [target.name for target, dtype in stored.items() if dtype is None]:
         raise ValueError(
             f"the kernel {root.id!r} holds {untyped}, cut into kernels of their own, and no type says what their workspaces hold"
@@ -1026,6 +1019,19 @@ def realize_kept(root: Node, keeps: tuple[Seam, ...]) -> Graph:
     _add_kernel(fragment, root, LoopOp(body=loop.body), tuple(tile.loop.outputs), renamed, own=tensors)
     _lift_pieces(fragment, tile, placement_decided=True)
     return fragment
+
+
+def _kept_last(body: Body, targets) -> frozenset[Subroutine]:
+    """The recurrences among ``targets`` every reader in ``body`` reads at its last step: a cut keeps that step alone,
+    each step storing over the one before."""
+    steps = _steps_read(body)
+    return frozenset(
+        target
+        for target in targets
+        if target.seed is not None
+        and (extent := target.axes[0].extent).is_static
+        and steps.get(target) == {Literal(int(extent.as_static()) - 1, "int")}
+    )
 
 
 def _steps_read(body: Body) -> dict[Subroutine, set]:
