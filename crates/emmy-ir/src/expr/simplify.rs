@@ -5,7 +5,10 @@ use std::collections::HashMap;
 use std::hash::Hash;
 use std::sync::Arc;
 
-use super::{Expr, ExprClass, Expression, Lit, LitType, Num, Operation, PAST_F32, apply_binop};
+use super::{
+    Expr, ExprClass, Expression, IntegerPolyhedron, Lit, LitType, Num, Operation, PAST_F32,
+    apply_binop,
+};
 use crate::{Name, Result};
 
 use std::collections::BTreeMap;
@@ -91,6 +94,13 @@ pub(super) fn simplify_binary(
     class: ExprClass,
 ) -> Result<Expression> {
     let (orig_left, orig_right) = (left, right);
+    // Two bounds on one sum that meet are the equality they are, whatever the ranges say of either alone: `3 <= r &&
+    // r < 4` is `r == 3` though the range of `r` ends at 3 already, as `1 <= r && r < 2` is `r == 1`.
+    if op == Operation::LogicalAnd
+        && let Some(one) = met(left, right, ctx)
+    {
+        return one.simplify_as(ctx, class);
+    }
     // A test of two integers holds an index's arithmetic, in a value too: a quotient in it floors, also where a number
     // stands for the last coordinate it read. `i / 2 < k` where `i` is 1 is `0 < k`.
     let whole = op.is_comparison() && left.has_range(ctx) && right.has_range(ctx);
@@ -613,6 +623,35 @@ impl Pinned {
         Some(Expression::int(
             i64::try_from(self.value.checked_add(apart)?).ok()?,
         ))
+    }
+}
+
+/// The equality two bounds of integers with ranges are where they meet: one constraint on one sum, an equality.
+fn met(left: &Expression, right: &Expression, ctx: &SimplifyCtx) -> Option<Expression> {
+    let bound = |test: &Expression| {
+        test.operation().is_some_and(|(op, _)| {
+            op.is_comparison() && !matches!(op, Operation::Equal | Operation::NotEqual)
+        })
+    };
+    if !(bound(left) && bound(right)) {
+        return None;
+    }
+    let both = Expression::binary(Operation::LogicalAnd, left.clone(), right.clone());
+    let (held, rest) = IntegerPolyhedron::of(&both, &|name| ctx.ranges.contains_key(&name));
+    match (held.constraints(), rest.is_empty()) {
+        ([one], true) if one.equality => {
+            let terms = super::Affine {
+                terms: one.sum.terms.clone(),
+                constant: 0,
+            };
+            let value = Expression::int(one.sum.constant.checked_neg()?);
+            Some(Expression::binary(
+                Operation::Equal,
+                terms.expression(),
+                value,
+            ))
+        }
+        _ => None,
     }
 }
 
@@ -1311,9 +1350,9 @@ mod tests {
     #[test]
     fn a_bound_its_sides_ranges_leave_one_point_stays_the_bound() {
         // The last row of eight and the first: a test is spelled without the range, so a bound that holds at one point
-        // stays the bound.
+        // stays the bound, and two bounds that meet are the equality they are, though the range decides one of them.
         assert_eq!(under_eight("7 <= i"), "7 <= i");
-        assert_eq!(under_eight("7 <= i && i < 8"), "7 <= i");
+        assert_eq!(under_eight("7 <= i && i < 8"), "i == 7");
         assert_eq!(under_eight("i < 1"), "i < 1");
         // A bound that leaves none is decided.
         assert_eq!(under_eight("8 <= i"), "0");
