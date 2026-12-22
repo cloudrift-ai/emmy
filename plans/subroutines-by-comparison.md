@@ -416,9 +416,17 @@ value passes, so nothing is solved for: substitute, simplify, compare.
 
 ### Open point 18, as built: a state is a buffer a call binds (PR 1695)
 
-Session `recurrence-step-shared`, 2026-12-22, branch `feature/recurrence-step-shared`, stacked on PR 1685. The owner,
-asked "Leave a recurrence's step unshared and close this point?", chose "Share via a buffer", and, shown the design
-with the kernel below, "Yes, full form". The notes file `recurrence-step-shared.md` has the kernels and the tools.
+Session `recurrence-step-shared`, 2026-12-22, branch `feature/recurrence-step-shared`, stacked on PR 1685. The notes
+file `recurrence-step-shared.md` has the kernels and the tools.
+
+**On whose word.** The owner, asked by the orchestrating session "Leave a recurrence's step unshared and close this
+point?", chose "Share via a buffer". Shown the design in this session with the kernel below, and asked "Bind a state
+read outside its step the same way, as one subroutine bound to each state?", he answered "Yes, full form"; the other
+answer offered was "Step only". Asked later by the orchestrating session "Did you approve the shared-step build in
+its own session?", he answered "Yes, I did". The design put two more questions he was not asked one by one. `recur`
+between the brackets is built as the design showed it. `reduction_of_a_step_and_of_its_state` stays as decided, for
+the reason under "The condition on a step stays". The build started before PR 1685 merged, on top of its branch:
+that was this session's call, not his. He approved on an estimate of 150 lines; what it cost is under "What it costs".
 
 **What it is.** A call's brackets list what the call binds: buffers, and now states. A state is written as its
 recurrence, with the recurrence's own brackets, or as `recur` for the state of the step that holds the call. One
@@ -529,15 +537,69 @@ two cases that gave the old reason is reworded. New: forms `step_of_two_recurren
   host runner; a fold bound to two states is two seams of one name.
 - The full suite: RESULT.
 
-**Not done, and what it costs.**
+**What it costs, piece by piece.** The crate outside its tests: 477 lines added and 149 deleted, net 328, where the
+design estimated 150 and 40. With the tests, 712 and 156. `emmy/`: 39 added and 8 deleted. The rule itself is about 20
+lines smaller; the growth is in what a subroutine is and how it is written.
 
-- The crate outside tests: 466 lines added and 145 deleted, where the design estimated 150 and 40. `emmy/`: 39 added
-  and 8 deleted. The binding of a subroutine to its sources is most of it.
+| Piece | Lines added, deleted | What it is for |
+| --- | --- | --- |
+| `Subroutine::bound`, `rebound` (`body.rs`) | 130 | a subroutine bound to other sources: each read of a source replaced by the read of another, through the subroutines it calls and its seed |
+| `Subroutine::sources` | 44 | what a call binds, in the order the brackets list it |
+| `Source` | 40 | a buffer, a recurrence's state or the own state, and the read of each |
+| a named call inside a subroutine (`Subroutine::new`) | 20 | read as its target bound to the recurrence, so one definition says what each call reads |
+| the canonical form (`subroutines.rs`) | 50, 11 | the form and the name over a buffer for each state, bound back; the table of objects keyed by what each is bound to |
+| the reader (`text/parse.rs`) | 77, 39 | a state between the brackets; a text written before still read |
+| the printer (`text/print.rs`) | 40, 10 | the same, and which binding a definition is written under |
+| the read back (`in_place.rs`) | 34, 44 | each made subroutine bound at its call |
+| the rule's flag (`mapping.rs`, `outline.rs`, `cases.rs`, `repeated.rs`) | 27, 37 | the predicate that carried the condition is one flag |
+| the rest (`body.rs`, `statement.rs`) | 15, 8 | a field and comments |
+
+Is a state between the brackets a new kind of binding everywhere? Not for the readers: every bound subroutine is an
+object the IR had, which is why the lift, the host runner and the cut did not change. But the buffer machinery cannot
+bind it. That machinery renames a name, and a state is read by a call of its recurrence or by `recur`, not by a load
+of a name: binding one is a substitution of statements, which is `bound`, and the form over stand-ins and the text
+follow from it. A state would go through the buffer machinery as it is only if it were a named buffer of the kernel,
+that is if a kernel in normal form kept each recurrence as the nest that stores its state, as the rule reads it. That
+replaces `Recur`, the value of a step and the call that names a recurrence in every reader, and is no part of this.
+
+Looked for and not found: a cut of more than about 20 lines that keeps the full form. Each piece above is used by it.
+
+**The least that shares the step.** The form that came out on PR 1685, a value of a step called from both steps, needs
+no piece of the table. What it needs is that the rule does not pair a state outside its own step, where the IR cannot
+write the subroutine. Tried in the experiment worktree on PR 1685's head (a switch, not written for a merge): the
+condition on a state is narrowed, not deleted, to "a state goes with another buffer only in a value of its own step".
+
+| | The step only | The full form, as built |
+| --- | --- | --- |
+| Crate outside tests | about 10 lines net (an estimate from the switch) | 328 net |
+| Two recurrences of one step | share it: `call step[](p0, p1)` in each | share it: `call step[recur](p0, p1)` in each |
+| A fold over the last states of two recurrences, over a state and a buffer, a value over two states | two reductions in the kernel, as on main | one subroutine bound to each |
+| The forms set | no node changes (checked, 211 nodes) | four cases change their text |
+| The crate's tests | 604 pass (checked) | 609 pass, five of them new |
+| Stored corpus kernels | one changes, the Sinkhorn kernel (checked) | seven change, four cases regenerated |
+| Names of seams, the text of a call | nothing moves | the names of subroutines that read a state move; a call writes states |
+| Conditions about a state left in the rule | two: the narrowed one, and the condition on a step | one: the condition on a step |
+| Stored kernels that hold a shape only the full form gives | none in the corpus or the RTX 5090 goldens | |
+
+Neither leaves the rule with no condition about a state. The full form removes one of two and buys three forms no
+stored kernel has, for 328 lines and a text that moves. This session's recommendation changed with the size: the step
+only, unless the binding is wanted for its own sake. That is the owner's to say, since he chose the full form on an
+estimate that was a third of the cost.
+
+**What it would take for the condition on a step to go.** The pair of folds at shifted rows above is one subroutine
+only if a subroutine's box does not hold where it starts: the call passes the row, and the body reads `Y[p2, ..]`
+over `p2 in 1..4`. Today the body holds the least (`Y[p2 + 1, ..]` over `p2 in 0..3`) and the call takes it off, so
+two sets of buffers that start at different rows are two contents. Moving the least to the call re-spells every
+subroutine whose values start off zero; how many stored kernels that is was not counted.
+
+**Not done.**
+
 - The goldens are not restamped: the stack restamps them once, in its last PR. In each hardware golden about 17
   kernels hold a value of a step and 9 a subroutine that calls a recurrence, of 32 with a recurrence; their texts and
   the names of those subroutines change at the restamp, their identities do not. A cut recorded at such a seam is
   re-spelled by its pieces, as the Sinkhorn case's was.
-- Lowering time is not measured.
+- The lowering of the stored programs is not timed. The normal form of the 263 corpus kernels and of the heaviest
+  stored kernel takes the same time on the old and the new build (3.7 s for 3.8 s, 27.7 s for 27.9 s, dev box).
 - Two recurrences of one content over other buffers, which were one definition already, now also call their step as
   a subroutine: a line more in such a kernel, by the rule for every reduction over other buffers.
 
