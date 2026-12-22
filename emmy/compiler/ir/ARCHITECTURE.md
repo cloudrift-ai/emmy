@@ -1037,14 +1037,17 @@ of a step there. Its parameters are what it reads of the coordinates bound outsi
   at any row beside them are no call of each other. The value called is the one that takes the most of the others as
   calls. A parameter that stands for a whole axis of symbolic extent is given no place.
 - **The box is what the calls read.** A parameter spans the values the calls read between them, from the least to the
-  greatest, in the largest step that meets them all (`16 * k` alone is a value over `k`). Where every call passes it
-  as a multiple of `by` and a rest below `by`, for a multiple `by` its digits go by, it is its quotient and its
+  greatest, in the largest step that meets them all (`16 * k` alone is a value over `k`). Where every call passes it as
+  a multiple of `by` and a remainder within one `by`, for a multiple `by` its digits go by, it is its quotient and its
   remainder by `by`, a side of the box each: the first three rows of every 64 are the blocks and three rows. The
-  remainders start right after the widest gap the calls leave between them on the circle of `by`: rows `64 * b`,
-  `64 * b + 1` and `64 * b + 63` are three rows in turn from the row before a block. Of gaps of one width the start
-  that is the least remainder is taken. Remainders that take every value within one `by` are one run with the
-  multiples again. The box counts its steps from the least, as the loops of the kernel that stores the subroutine do:
-  the body has the least and the step, and a call takes them off.
+  remainders start right after the widest gap the calls leave between them on the circle of `by`, so three rows across
+  the end of every block (`64 * b + 63`, `64 * b + 64`, `64 * b + 65`) are the blocks and three rows; of gaps of one
+  width the start that is the least remainder is taken. Remainders that take every value within one `by` are one run
+  with the multiples again. So are sides that would reach further than the calls read: rows on both sides of a block's
+  first row (`64 * b`, `64 * b + 1`, `64 * b + 63`) would be nine blocks of three rows that hold the row before the
+  first block and two past the last, which no call reads and which could lie outside the buffer, so they are one run.
+  The box counts its steps from the least, as the loops of the kernel that stores the subroutine do: the body has the
+  least and the step, and a call takes them off.
 - **The order of the parameters is their roles'.** An argument's role is the number of the value with that argument
   singled out and every buffer left unnamed. The order the kernel states them in follows where its statements stand,
   which differs between two sites. Roles are compared by what they hold, never by a hash. Arguments of one role stand
