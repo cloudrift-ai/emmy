@@ -1012,9 +1012,10 @@ def steps_outside(body: Body, states: Collection[str]) -> Body:
     (column 0), which is an earlier round of each, and the loop then runs its rounds in order.
 
     It is legal where every load, inside the loop, of a buffer the loop stores is at the store's position along it
-    (``same_position``), or is of a state inside its steps, at the step before the one stored: a step then reads
-    nothing the same step stores at another round. The statements beside the steps take a loop of their own each, so
-    the seed is stored at every round before the first step and the last slot read after the last; where a value one
+    (``same_position``), or is of a state inside its steps, at the step before the one stored, or of the state's first
+    slot stored ahead of the steps, its seed, which no step stores: a step then reads nothing the same step stores at
+    another round. The statements beside the steps take a loop of their own each, so the seed is stored at every
+    round before the first step and the last slot read after the last; where a value one
     of them defines is read in another, the loop stays where it is, and the lowering runs its rounds in order."""
 
     def steps_loop(stmt: Statement) -> bool:
@@ -1030,13 +1031,17 @@ def steps_outside(body: Body, states: Collection[str]) -> Body:
         if steps_loop(loop) or not holds_steps(loop):
             return False
         axis, inside = {loop.axis.name}, Body(loop.body)
+        first = next(n for n, stmt in enumerate(loop.body) if holds_steps(stmt) or steps_loop(stmt))
+        fills = [write for write in Body(loop.body[:first]).writes if write.output in states and write.index[0] == Literal(0, "int")]
         apart = True
         for write in inside.writes:
             for load in inside.loads:
                 if load.input != write.output or same_position(write.index, load.index, axis):
                     continue
-                apart = False
                 stepped = [steps for steps in inside.iter_of_type(Loop) if steps_loop(steps) and load in Body(steps.body).loads]
+                if write in fills and stepped:
+                    continue
+                apart = False
                 if not (write.output in states and stepped and next_step(load.index[0]) == write.index[0]):
                     return False
         return not apart

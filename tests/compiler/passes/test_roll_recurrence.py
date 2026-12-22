@@ -30,7 +30,7 @@ from emmy.compiler.ir.kernel import KernelOp, Smem, Sync
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.assembly import definitions, own_steps, stored_in_place
 from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
-from emmy.compiler.ir.stmt import Call, Load, Loop, Write, normalize_body, parse_body, written_out
+from emmy.compiler.ir.stmt import Body, Call, Load, Loop, Write, normalize_body, parse_body, written_out
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import CUDA_PASSES, LOOP_PASSES, TILE_PASSES, Pipeline
 from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op
@@ -995,7 +995,28 @@ for b in 0..2:
     return graph, given, state
 
 
-def test_the_steps_of_a_state_that_read_another_column_stand_outside_the_columns() -> None:
+@pytest.fixture(params=["ahead", "inside"])
+def fill(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Where the column-0 program's storing kernel stores the seed: in a loop of its own ahead of the loop over the
+    columns, as the join leaves it, or inside that loop beside the steps, as a join that pairs the two nests by the
+    state's buffer gives. Both are one kernel to the lift."""
+    if request.param == "inside":
+        fromloop = import_module("emmy.compiler.pipeline.passes.tile._fromloop")
+        seeded = fromloop.seeded
+
+        def inside(nests: Body, seeds: dict) -> tuple[Body, dict]:
+            body, extents = seeded(nests, seeds)
+            (batch,) = body
+            rows, columns = batch.body
+            (cells,) = rows.body
+            seed = rows.replace(body=Body(tuple(stmt.substitute({cells.axis.name: Var(columns.axis.name)}) for stmt in cells.body)))
+            return Body((batch.replace(body=Body((columns.replace(body=Body((seed, *columns.body))),))),)), extents
+
+        monkeypatch.setattr(fromloop, "seeded", inside)
+    return request.param
+
+
+def test_the_steps_of_a_state_that_read_another_column_stand_outside_the_columns(fill: str) -> None:
     """Every column's step ``p0`` runs before any column's next, so each reads column 0 as step ``p0`` left it. A
     step changes one row and reads another: the state stands in one slot."""
     graph, given, state = _reads_column_0()
@@ -1003,7 +1024,7 @@ def test_the_steps_of_a_state_that_read_another_column_stand_outside_the_columns
     np.testing.assert_allclose(_run(_lifted(graph), given)["last"], state, rtol=1e-5)
 
 
-def test_the_threads_of_a_block_share_out_the_columns_of_each_step_and_wait_once_a_step() -> None:
+def test_the_threads_of_a_block_share_out_the_columns_of_each_step_and_wait_once_a_step(fill: str) -> None:
     """Every thread runs every step in order, and a barrier ends each, since the next reads what any thread stored
     in it. The columns of a step are shared out."""
     from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
@@ -1023,7 +1044,7 @@ def test_the_threads_of_a_block_share_out_the_columns_of_each_step_and_wait_once
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
 @pytest.mark.parametrize(("work", "stage"), [("", ""), ("t128", ""), ("t128", "d1/smem")])
-def test_a_state_whose_steps_read_another_column_matches_on_the_gpu(work: str, stage: str) -> None:
+def test_a_state_whose_steps_read_another_column_matches_on_the_gpu(work: str, stage: str, fill: str) -> None:
     """Under a block of four warps: the threads of one warp run in step, so they meet no race."""
     from emmy.compiler.backend.cuda.program import run_program  # noqa: PLC0415
     from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
