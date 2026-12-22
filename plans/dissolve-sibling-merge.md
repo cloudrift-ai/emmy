@@ -396,11 +396,20 @@ Measured on #1625 by its session, 2026-12-21, on main with #1654.
 - The weight is no longer in the subroutine rule since #1654. The numbers are under "The one path, as built".
 - Three stored kernels take the one-loop form of a fold beside a store. On a card that kernel, tuned, takes 5.34 us
   against 1.39 us on main, and its untuned pick is a serial reduce at 316 us against 2.2 us. With #1663 the one-loop
-  form is offered main's schedules, and each builds main's kernel.
+  form is offered main's schedules, and each builds main's kernel. Measured again on the RTX 5090 on main aa5a3bb6a,
+  the sum beside a store over 64 x 4096 (`(x.sum(-1), x * 2))`): the branch picks one kernel, `t256 coop`, at 1.39 us
+  untuned and tuned; main picks two kernels at 1.81 us, and tuning does not move it.
+- In none of those kernels do the sum and the store read one value (the sum's loop is a digit of 160 channels, the
+  store's a digit of the hidden index), so no stored cut decision names a seam the one-loop form hides. Where one
+  does, the cut could take the seam from the value two statements read, not from the loops; that is not built.
 - A scan beside a plain store, when its schedule is one thread a row, walks the row twice since #1663: the store has a
   loop of its own and reads the input again. On a card that untuned pick takes 628.5 us, 232.4 us before, and the
   cooperative one 5.8 us against 5.9 us. No stored program has the shape. Where one takes it, the record run has to
   measure the cooperative and the wide arms, so that evidence and not the prior decides.
+- Of the five kernels main's merge never settles (cause F of the scan), four settle on the join in one final form, with
+  the kernel's values, and are form cases. The fifth (seed 46488261) does not: the join's order of two loops that both
+  nests have depends on the body it reads, so the join and the normal form of the operations undo each other each
+  round. The first counterexample to the join's finality that is not from the subroutine rule; not fixed.
 - A kernel whose form changes can keep its exact identity while its schedule space changes. A golden's row would then
   join the new kernel with a schedule the new form may not offer, so the restamp has to realize every such row.
 
