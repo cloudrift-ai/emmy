@@ -1,6 +1,6 @@
 # The sum of each of two rows of `X` and the sum of each of four rows of `Y`. Where the rule pairs the buffers the two
-# are still two values: one subroutine stands over one box. From the forms case
-# `sums_of_other_buffers_over_other_rows`.
+# are one value all the same, over the rows of each: the box of their subroutine spans the four rows, and a cut stores
+# it at the cells its calls read. From the forms case `sums_of_other_buffers_over_other_rows`.
 # body
 for i in 0..2:
   for k in 0..3:
@@ -12,5 +12,6 @@ for j in 0..4:
     b = load Y[j, k]
     t <- add(t, b) over k
   two[j] = t
-# apart over other buffers
-s t
+# same over other buffers
+s(i)
+t(j)

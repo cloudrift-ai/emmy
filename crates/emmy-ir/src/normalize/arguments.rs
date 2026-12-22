@@ -113,31 +113,6 @@ impl Parameter {
         multiples.min().unwrap_or(1)
     }
 
-    /// The values the parameter takes where they are one run: the least, the step, how many, and the digits that
-    /// move it. `None` where they are no one run, or a digit is an axis read as it is.
-    pub(super) fn run(&self) -> Option<(i64, i64, i64, Vec<Name>)> {
-        let mut terms: Vec<(i64, i64, Name)> = Vec::new();
-        for (by, digit) in self.terms() {
-            let Span::Cells(lo, hi) = digit.span else {
-                return None;
-            };
-            terms.push((by.abs(), hi - lo, digit.name));
-        }
-        terms.retain(|(by, more, _)| *by != 0 && *more != 0);
-        terms.sort_unstable_by_key(|(by, more, _)| (*by, *more));
-        // Each digit goes on where the ones below it end: no further than one step past them.
-        let step = terms.first().map_or(1, |held| held.0);
-        let mut far = 0;
-        for (by, more, _) in &terms {
-            if by % step != 0 || *by > far + step {
-                return None;
-            }
-            far += by * more;
-        }
-        let digits = terms.into_iter().map(|(.., name)| name).collect();
-        Some((self.ends().0, step, far / step + 1, digits))
-    }
-
     /// The axis it stands over and the coordinate it is, where it is one read as it is.
     pub(super) fn axis(&self) -> Option<(&Dim, &Expression)> {
         match &self.digits[..] {

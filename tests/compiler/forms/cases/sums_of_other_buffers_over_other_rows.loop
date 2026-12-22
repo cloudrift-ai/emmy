@@ -1,5 +1,6 @@
-# The sum of each of two rows of one buffer, and the sum of each of four rows of another. A subroutine stands over one
-# box, so the two are not one sum over two buffers: each is read once and is no subroutine.
+# The sum of each of two rows of one buffer, and the sum of each of four rows of another: one subroutine over the four
+# rows, called bound to each buffer. Its box spans what the calls of both pass, and holds two rows the first buffer's
+# calls do not read: a cut stores a subroutine at the cells its calls read.
 # body
 for i in 0..2:
   for k in 0..3:
@@ -12,13 +13,13 @@ for j in 0..4:
     t <- add(t, y) over k
   two[j] = t
 # form
+sub s_2b538873e2c3(p0 in 0..4) -> acc0:
+  for a0 in 0..3:
+    in0 = load X[p0, a0]
+    acc0 <- add(acc0, in0) over a0
 for a0 in 0..2:
-  for a1 in 0..3:
-    in0 = load X[a0, a1]
-    acc0 <- add(acc0, in0) over a1
-  one[a0] = acc0
-for a2 in 0..4:
-  for a3 in 0..3:
-    in1 = load Y[a2, a3]
-    acc1 <- add(acc1, in1) over a3
-  two[a2] = acc1
+  v0 = call s_2b538873e2c3[X](a0)
+  one[a0] = v0
+for a1 in 0..4:
+  v1 = call s_2b538873e2c3[Y](a1)
+  two[a1] = v1

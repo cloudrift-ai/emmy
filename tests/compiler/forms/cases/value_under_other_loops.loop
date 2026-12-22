@@ -1,7 +1,8 @@
 # One value, the sum of two loads and a reduction, at two places. At the first its reduction shares a loop with one
 # that moves with the columns, so it stands under the column loop while the sum of the loads stands outside it; at the
 # second the three stand in one scope. A sum is one region wherever its terms stand, so the two are one subroutine.
-# The reduction that moves with the columns, which the rows repeat, is the other.
+# Its reduction and the one that moves with the columns, which the rows repeat, are one sum over two buffers: one
+# subroutine over the eight rows the second reads, called bound to each, though the first reads four of them.
 # body
 for i in 0..4:
   a = load A[i]
@@ -27,23 +28,21 @@ for m in 0..3:
   g = exp(f)
   low[m] = g
 # form
-sub s_0ee57f442e00(p0 in 0..4) -> v1:
+sub s_6fdf40ef0196(p0 in 0..8) -> acc0:
   for a0 in 0..16:
     in0 = load X[p0, a0]
     acc0 <- add(acc0, in0) over a0
-  in1 = load A[p0]
-  in2 = load B[p0]
-  v0 = acc0 + in1 + in2
-  v1 = exp(v0)
-sub s_6fdf40ef0196(p0 in 0..8) -> acc0:
-  for a0 in 0..16:
-    in0 = load Y[p0, a0]
-    acc0 <- add(acc0, in0) over a0
+sub s_727fad0da556(p0 in 0..4) -> v2:
+  v0 = call s_6fdf40ef0196[X](p0)
+  in0 = load A[p0]
+  in1 = load B[p0]
+  v1 = in0 + in1 + v0
+  v2 = exp(v1)
 for a0 in 0..3:
-  v0 = call s_0ee57f442e00[X, A, B](a0)
+  v0 = call s_727fad0da556[X, A, B](a0)
   low[a0] = v0
 for a1 in 0..4:
-  v1 = call s_0ee57f442e00[X, A, B](a1)
+  v1 = call s_727fad0da556[X, A, B](a1)
   for a2 in 0..8:
     v2 = call s_6fdf40ef0196[Y](a2)
     v3 = v1 * v2

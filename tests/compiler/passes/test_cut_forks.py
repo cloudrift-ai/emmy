@@ -365,13 +365,14 @@ for b in 0..8:
 """
 
 
-def _hand_written(body: str, inputs: dict[str, tuple[int, ...]], shape: tuple[int, ...]) -> Graph:
-    """The graph of the one kernel ``body`` spells in Loop IR, which stores ``out``."""
+def _hand_written(body: str, inputs: dict[str, tuple[int, ...]], outputs: dict[str, tuple[int, ...]]) -> Graph:
+    """The graph of the one kernel ``body`` spells in Loop IR."""
     graph = Graph()
     for name, held in inputs.items():
         graph.add_node(InputOp(), [], Tensor(name, held), node_id=name)
-    graph.add_node(LoopOp(body=parse_body(body)), list(inputs), Tensor("out", shape), node_id="out")
-    graph.inputs, graph.outputs = list(inputs), ["out"]
+    stored = [Tensor(name, held) for name, held in outputs.items()]
+    graph.add_node(LoopOp(body=parse_body(body)), list(inputs), outputs=stored, node_id=stored[0].name)
+    graph.inputs, graph.outputs = list(inputs), list(outputs)
     return graph
 
 
@@ -395,12 +396,39 @@ def test_a_piece_stores_a_value_at_the_cells_the_calls_read() -> None:
     """No call is at three cells of the box of nine blocks and three rows: the row before the buffer and two rows
     past it. There the piece takes a cell that is read again, so it loads no row the kernel's calls do not, and the
     pieces compute the kernel."""
-    lifted, root = _lifted(_hand_written(_THREE_ROWS, {"A": (512, 8)}, (8,)))
+    lifted, root = _lifted(_hand_written(_THREE_ROWS, {"A": (512, 8)}, {"out": (8,)}))
     (seam,) = (seam for seam in cuttable_seams(root.op) if seam.target is not None)
     assert sorted(axis.extent.as_static() for axis in seam.target.axes) == [3, 9]
     fragment = realize(root, (seam,))
     (producer,) = _producers(fragment)
     assert _rows_loaded(producer.op.loop_body, "A") == {64 * block + row for block in range(8) for row in (0, 1, 63)}
+    _assert_cut_computes_the_kernel(lifted, fragment, seed=0)
+
+
+#: The sum of each of two rows of one buffer and of each of four rows of another: one subroutine over four rows.
+_TWO_BUFFERS = """\
+for i in 0..2:
+  for k in 0..3:
+    x = load X[i, k]
+    s <- add(s, x) over k
+  one[i] = s
+for j in 0..4:
+  for k in 0..3:
+    y = load Y[j, k]
+    t <- add(t, y) over k
+  two[j] = t
+"""
+
+
+def test_a_piece_bound_to_the_smaller_of_two_buffers_loads_its_own_rows() -> None:
+    """One subroutine is bound to a buffer of two rows and to one of four, over the four rows. The piece that stores
+    it over the smaller takes one of its two rows again at the rows only the other's calls read."""
+    lifted, root = _lifted(_hand_written(_TWO_BUFFERS, {"X": (2, 3), "Y": (4, 3)}, {"one": (2,), "two": (4,)}))
+    (seam,) = (seam for seam in cuttable_seams(root.op) if seam.target is not None and "X" in seam.target.buffers)
+    assert [axis.extent.as_static() for axis in seam.target.axes] == [4]
+    fragment = realize(root, (seam,))
+    (producer,) = _producers(fragment)
+    assert _rows_loaded(producer.op.loop_body, "X") == {0, 1}
     _assert_cut_computes_the_kernel(lifted, fragment, seed=0)
 
 
