@@ -1,7 +1,9 @@
 # A maximum per block, the block's cells divided by it, and a copy of loops of the same extents: the two that read the
 # block stand in its loop, so the maximum is computed once a block. A loop a buffer pairs is not given away by extent,
-# and a loop two nests share is cut in both.
-# body
+# and a loop two nests share is cut in both. The copy shares no buffer with the rest, and the join does not cut the loop
+# of 64 blocks by extent alone to meet its loops of 8 (the user's decision): written apart, the copy stays apart, so
+# those spellings give another form.
+# body xfail: no cut by extent: the user took it out
 for b in 0..64:
   for k in 0..8:
     f32 x = load g[8 * b + k]
@@ -21,7 +23,7 @@ for i in 0..8:
   for j in 0..8:
     f32 o = load P[i, j]
     C[i, j] = o
-# body
+# body xfail: no cut by extent: the user took it out
 for i in 0..8:
   for j in 0..8:
     f32 o = load P[i, j]

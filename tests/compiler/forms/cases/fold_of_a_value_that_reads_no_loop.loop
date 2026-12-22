@@ -1,5 +1,7 @@
-# A sum over 32 of a value that reads no loop, beside a sum over 8: it still takes its 32 trips, 4 inside each of the 8.
-# body
+# A sum over 32 of a value that reads no loop, beside a sum over 8: written over 8 and 4, it still takes its 32 trips,
+# 4 inside each of the 8. Written as one loop of 32, it stays apart: the join does not cut a loop by extent alone to meet
+# another nest's loops (the user's decision).
+# body xfail: no cut by extent: the user took it out
 for h in 0..32:
   f32 y = load Y[0]
   s <- add(s, y) over h

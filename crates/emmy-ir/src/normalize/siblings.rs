@@ -4,14 +4,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use super::definitions::fresh;
-use super::nests::{affine, by_quotient, digits_meeting, spelled};
-use super::{calls, distinct_names, until_final, with_bodies};
+use super::nests::{affine, spelled};
+use super::{distinct_names, until_final, with_bodies};
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, free_names, ordered_sibling_defs};
 use crate::elementwise::Operation;
 use crate::expr::Expression;
-use crate::field::Exprs;
 use crate::numbering::{Key, expression_key};
 use crate::order::ordering_constraints;
 use crate::statement::*;
@@ -72,7 +70,7 @@ fn repeats_a_walk(body: &Body) -> bool {
         folds_and_stores(stmt)
             || walk_of(stmt).is_some_and(|walk| !seen.insert(walk))
             || stmt.nested().iter().any(repeats_a_walk)
-    }) || may_meet(body)
+    }) || over_loops(body)
 }
 
 /// The order of the walks of a scope inside the axes `around`: by what they are, an axis around the scope by how
@@ -95,16 +93,9 @@ fn walk_key((extent, range, step, seeds): &Walk, around: &[Name]) -> Key {
 }
 
 fn merged_under(body: &Body, around: &mut Vec<Name>) -> Result<Body> {
-    let merged = match may_meet(body) {
+    let merged = match over_loops(body) {
         false => walks_merged(body, around)?,
-        true => named_by_place(&until_final(
-            walks_merged(&totals_apart(body)?, around)?,
-            "the meeting of sibling loops by digits",
-            |merged| {
-                let next = met_by_digits(merged)?;
-                next.map(|next| walks_merged(&next, around)).transpose()
-            },
-        )?),
+        true => named_by_place(&walks_merged(&totals_apart(body)?, around)?),
     };
     merged.try_map_each(&mut |stmt| {
         let nested = stmt.nested();
@@ -140,7 +131,7 @@ fn walks_merged(body: &Body, around: &[Name]) -> Result<Body> {
     Ok(merged)
 }
 
-// --- a loop cut to meet the loops beside it ---------------------------------------------------------------
+// --- the loops of one total ---------------------------------------------------------------------------------
 
 /// The loop `stmt` is, with its extent, where it folds over its whole axis, a number of trips the body states.
 fn whole_fold(stmt: &Statement) -> Option<(&Loop, i64)> {
@@ -171,18 +162,10 @@ fn paths(l: &Loop) -> Vec<Vec<(Name, i64)>> {
     out
 }
 
-/// Whether two loops of `body` may meet by digits, or a total of it is folded over several loops.
-fn may_meet(body: &Body) -> bool {
+/// Whether a total of `body` is folded over several loops.
+fn over_loops(body: &Body) -> bool {
     let folds = |stmt: &Arc<Statement>| whole_fold(stmt).is_some_and(|(l, _)| paths(l).len() > 1);
-    body.stmts().iter().any(folds) || divides_a_sibling(body)
-}
-
-/// Whether the extent of a fold of `body` divides that of another.
-fn divides_a_sibling(body: &Body) -> bool {
-    let folds = body.stmts().iter().filter_map(|stmt| whole_fold(stmt));
-    let extents: BTreeSet<i64> = folds.map(|(_, extent)| extent).collect();
-    let divides = |own: &i64| (extents.range(..own)).any(|other| *other >= 2 && own % other == 0);
-    extents.iter().any(divides)
+    body.stmts().iter().any(folds)
 }
 
 /// `body` with every total of its folds in a nest of its own ([`totals_of`]), over loops no two of which are read only
@@ -266,141 +249,6 @@ fn totals_of(stmt: &Arc<Statement>) -> Result<Vec<Arc<Statement>>> {
         .collect()
 }
 
-/// What a loop is cut into to meet a nest of loops: the digits in the order their loops stand, each a multiple and an
-/// extent, and the loops it meets, the outermost first.
-type Meeting = (Vec<(i64, i64)>, Vec<Name>);
-
-/// The ways the loop at `index` of `body` may be cut to meet the loops of a sibling neither waits on, the best first:
-/// the digits a buffer both read gives, then the ones that meet the most loops, then the largest.
-///
-/// A fold over several loops takes its trips in their order, so a loop shares a nest from its outermost loop inwards,
-/// and the digit that meets none stands inside.
-fn meetings(
-    body: &Body,
-    index: usize,
-    before: &[HashSet<usize>],
-    place: &[usize],
-) -> Vec<(usize, Meeting)> {
-    let stmts = body.stmts();
-    let Some((l, extent)) = whole_fold(&stmts[index]) else {
-        return Vec::new();
-    };
-    let others: Vec<(usize, Vec<Vec<(Name, i64)>>)> = (0..stmts.len())
-        .filter(|other| *other != index)
-        .filter_map(|other| {
-            let (held, own) = whole_fold(&stmts[other])?;
-            let near = own >= 2 && own < extent && extent % own == 0 && held.seed == l.seed;
-            near.then(|| (other, paths(held)))
-        })
-        .collect();
-    if others.is_empty() || by_quotient(&l.body, l.axis.name) {
-        return Vec::new();
-    }
-    let apart = independent_of(before, index);
-    let mine = indices(&stmts[index]);
-    let mut found = Vec::new();
-    for (other, paths) in others.into_iter().filter(|(other, _)| apart[*other]) {
-        let theirs = indices(&stmts[other]);
-        for path in paths {
-            let extents: Vec<i64> = path.iter().map(|(_, extent)| *extent).collect();
-            let Some(digits) = digits_meeting(extent, &extents) else {
-                continue;
-            };
-            let met = digits.iter().filter(|(.., at)| at.is_some()).count();
-            if met < path.len() {
-                continue;
-            }
-            let names: Vec<Name> = path.iter().map(|(name, _)| *name).collect();
-            // The digits stand in the order of the loops they meet, the one that meets none inside them.
-            let mut order: Vec<(i64, i64)> = (digits.iter())
-                .filter(|(.., at)| at.is_some())
-                .map(|(multiple, extent, _)| (*multiple, *extent))
-                .collect();
-            let given = (met == digits.len())
-                .then(|| read_beside(&mine, l.axis.name, &theirs, &path))
-                .flatten();
-            let along = given.is_some();
-            if let Some(multiples) = given {
-                for (digit, multiple) in order.iter_mut().zip(multiples) {
-                    digit.0 = multiple;
-                }
-            }
-            order.extend(
-                (digits.iter())
-                    .filter(|(.., at)| at.is_none())
-                    .map(|(multiple, extent, _)| (*multiple, *extent)),
-            );
-            let size: i64 = extents.iter().product();
-            found.push((
-                (
-                    !along,
-                    usize::MAX - met,
-                    -size,
-                    extents,
-                    place[other],
-                    other,
-                ),
-                (order, names),
-            ));
-        }
-    }
-    found.sort_by(|(a, _), (b, _)| a.cmp(b));
-    (found.into_iter())
-        .map(|((.., other), meeting)| (other, meeting))
-        .collect()
-}
-
-/// Per statement, whether neither it nor the one at `index` waits on the other, `before` saying what each waits on.
-fn independent_of(before: &[HashSet<usize>], index: usize) -> Vec<bool> {
-    let reached = |from: usize| {
-        let (mut seen, mut next) = (HashSet::from([from]), vec![from]);
-        while let Some(at) = next.pop() {
-            next.extend(before[at].iter().filter(|source| seen.insert(**source)));
-        }
-        seen
-    };
-    let ahead = reached(index);
-    (0..before.len())
-        .map(|other| !ahead.contains(&other) && !reached(other).contains(&index))
-        .collect()
-}
-
-/// What `stmt` loads, at any depth: each buffer and its index.
-fn indices(stmt: &Arc<Statement>) -> Vec<(Name, Exprs)> {
-    let mut out = Vec::new();
-    Body::new(vec![stmt.clone()]).walk(&mut |here| {
-        if let Statement::Load(load) = &**here.stmt() {
-            out.push((load.input, load.index.clone()));
-        }
-    });
-    out
-}
-
-/// The multiple of each loop of `path` in the digits a load of `theirs` spells at the place where one of `mine`, of
-/// the same buffer, stands at the loop `var` alone.
-fn read_beside(
-    mine: &[(Name, Exprs)],
-    var: Name,
-    theirs: &[(Name, Exprs)],
-    path: &[(Name, i64)],
-) -> Option<Vec<i64>> {
-    mine.iter().find_map(|(buffer, index)| {
-        let position = (index.iter()).position(|entry| entry.as_var() == Some(&var))?;
-        (theirs.iter().filter(|(other, _)| other == buffer))
-            .find_map(|(_, index)| multiples_of(index.get(position)?, path))
-    })
-}
-
-/// The multiple of each loop of `path` in `entry`, where it is a sum of them alone that spells the digits of one
-/// coordinate.
-fn multiples_of(entry: &Expression, path: &[(Name, i64)]) -> Option<Vec<i64>> {
-    let sum = affine(entry).filter(|sum| sum.terms.len() == path.len())?;
-    let multiples = (path.iter())
-        .map(|(name, _)| sum.terms.get(name).copied())
-        .collect::<Option<Vec<i64>>>()?;
-    is_radix(&multiples, path).then_some(multiples)
-}
-
 /// Whether `multiples` are those of the digits of one coordinate, whichever loop of `path` is the higher.
 fn is_radix(multiples: &[i64], path: &[(Name, i64)]) -> bool {
     let mut digits: Vec<(i64, i64)> = (multiples.iter().copied())
@@ -413,71 +261,6 @@ fn is_radix(multiples: &[i64], path: &[(Name, i64)]) -> bool {
         below *= extent;
         next
     })
-}
-
-/// `body`, a scope whose loops of one walk are merged, with one loop cut into digits that meet the loops of a sibling;
-/// `None` where none meets any.
-///
-/// A loop whose trips a sibling's nest takes too shares it: its loop is cut into the sibling's loops and what is left
-/// ([`digits_meeting`]). The join of nests cuts the free loops around the stores by the same rule. The smallest loop
-/// goes first, and of two of one extent the one at the earlier place of their walk: two at one place are one loop.
-fn met_by_digits(body: &Body) -> Result<Option<Body>> {
-    if !divides_a_sibling(body) {
-        return Ok(None);
-    }
-    let stmts = body.stmts();
-    let before = ordering_constraints(body, true);
-    let mut order: Vec<(i64, bool, usize, usize)> = Vec::new();
-    let mut place = vec![0; stmts.len()];
-    for (index, stmt) in stmts.iter().enumerate() {
-        if let (Some((l, extent)), Some(walk)) = (whole_fold(stmt), walk_of(stmt)) {
-            place[index] = places(body, &walk, &before)?[index];
-            order.push((extent, l.seed, place[index], index));
-        }
-    }
-    order.sort_unstable();
-    for (.., index) in order {
-        for (other, meeting) in meetings(body, index, &before, &place) {
-            if let Some(next) = met(body, index, other, &meeting)? {
-                return Ok(Some(next));
-            }
-        }
-    }
-    Ok(None)
-}
-
-/// `body` with its loop at `index` cut as `meeting` says and in the loop of the sibling `other`; `None` where the two
-/// stand at two places of their walk.
-fn met(body: &Body, index: usize, other: usize, meeting: &Meeting) -> Result<Option<Body>> {
-    let (Statement::Loop(l), Statement::Loop(held)) =
-        (&*body.stmts()[index], &*body.stmts()[other])
-    else {
-        return Ok(None);
-    };
-    let digits = &meeting.0;
-    let mut taken = calls::names(body);
-    let names: Vec<Name> = (0..digits.len())
-        .map(|place| match place {
-            0 => l.axis.name,
-            _ => fresh(&l.axis.name, &mut taken),
-        })
-        .collect();
-    let sigma = HashMap::from([(l.axis.name, spelled(digits, &names))]);
-    let mut inner = (l.body).map_each(&mut |stmt| Statement::substitute(stmt, &sigma));
-    for (place, ((_, extent), name)) in digits.iter().zip(&names).enumerate().rev() {
-        inner = Body::new(vec![Arc::new(Statement::Loop(Loop {
-            axis: Axis::new(name, Dim::static_(*extent), None),
-            body: inner,
-            seed: l.seed && place == 0,
-            ..l.clone()
-        }))]);
-    }
-    let mut out = body.stmts().to_vec();
-    out[index] = inner.stmts()[0].clone();
-    let cut = body.rebuilt(out);
-    let walk = walk_of(&Statement::Loop(held.clone())).expect("a sibling a loop meets folds");
-    let merged = merged_at(&cut, &walk)?;
-    Ok((merged.len() < cut.len()).then_some(merged))
 }
 
 /// `stmt`, a nest that folds one total, with its neighbouring loops that every read takes only together, as the digits

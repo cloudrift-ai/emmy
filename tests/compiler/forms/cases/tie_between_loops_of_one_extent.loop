@@ -1,7 +1,6 @@
-# A's one loop of 8 may pair with either of B's two loops of 8. The decision is that one is shared. Which one is main's
-# heuristic (the first in the order of the stored index), not a decision: a PR that replaces the heuristic may change
-# which loop of B this form shares, and says so. B's other loop of 8 is cut into the digits of 2 and 4, the one of
-# A's extent lowest, and that digit is A's loop of 4: every loop of A is shared.
+# A's one loop of 8 may pair with either of B's two loops of 8. The decision is that one is shared, outermost. Which
+# one is main's heuristic (the first in the order of the stored index), not a decision: a PR that replaces the
+# heuristic may change which loop of B this form shares, and says so.
 # body, kernels
 for i in 0..4:
   for j in 0..8:
@@ -12,10 +11,10 @@ for k in 0..8:
     f32 y = load Y[k, l]
     B[k, l] = y
 # form
-for a0 in 0..4:
-  for a1 in 0..8:
-    f32 in0 = load X[a0, a1]
-    for a2 in 0..2:
-      f32 in1 = load Y[a1, a0 + 4 * a2]
-      B[a1, a0 + 4 * a2] = in1
-    A[a0, a1] = in0
+for a0 in 0..8:
+  for a1 in 0..4:
+    f32 in0 = load X[a1, a0]
+    A[a1, a0] = in0
+  for a2 in 0..8:
+    f32 in1 = load Y[a0, a2]
+    B[a0, a2] = in1

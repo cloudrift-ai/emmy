@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use super::axes::loop_over;
 use super::extend_simplify_ctx;
-use super::nests::{Around, Nest, affine, by_quotient, digits_meeting, gather, spelled};
+use super::nests::{Around, Nest, affine, gather, spelled};
 use super::{expand_calls, stored_subroutine};
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, Subroutine, exposed_defines};
@@ -258,114 +258,69 @@ pub(crate) fn shared(body: &Body) -> Result<Body> {
     // the cell is stored in the same round or an earlier one, and in the same round the store stands first. Where a
     // shared loop breaks that the two loops are apart, and a nest whose own reads it breaks keeps its loops in the
     // order it was given.
-    // A loop whose extent is a multiple of loops of another nest that no loop of the first pairs with is cut into
-    // digits that meet them, where the joined form then has no more loops than without the cut. Only after the maps
-    // from buffers and equal extents, and only where the check of a store and its reads lets the two share.
-    let mut refused: HashSet<Cut> = HashSet::new();
-    let mut trial: Option<(Vec<_>, usize, Cut)> = None;
-    let (made, maps, sequences, members, ordered) = loop {
-        let settled = (|| -> Result<_> {
-            let touched = touched_of(&keyed);
-            stored_once(&touched)?;
-            let edges = stored_and_loaded(&touched);
-            let settled = {
-                let mut given = vec![false; keyed.len()];
-                let mut apart: HashSet<(usize, usize, usize, usize)> = HashSet::new();
-                let mut inside: HashSet<(usize, usize, usize)> = HashSet::new();
-                loop {
-                    let (mut made, maps) = mapped(&keyed, &touched, &apart);
-                    let sequences = in_order_of_count(&mut made, &maps, &keyed, &given, &inside);
-                    let broken = match read_after_stored(
-                        &edges, &keyed, &maps, &sequences, &given, &made, &taken,
-                    ) {
-                        Ok((alike, back)) => match writers_first(keyed.len(), alike, back) {
-                            Ok((members, ordered)) => {
-                                match pulled_ahead(&members, &maps, &sequences, &ordered) {
-                                    None => break (made, maps, sequences, members, ordered),
-                                    Some(broken) => broken,
-                                }
+    let touched = touched_of(&keyed);
+    stored_once(&touched)?;
+    let edges = stored_and_loaded(&touched);
+    let (made, maps, sequences, members, ordered) = {
+        let mut given = vec![false; keyed.len()];
+        let mut apart: HashSet<(usize, usize, usize, usize)> = HashSet::new();
+        let mut inside: HashSet<(usize, usize, usize)> = HashSet::new();
+        loop {
+            let (mut made, maps) = mapped(&keyed, &touched, &apart);
+            let sequences = in_order_of_count(&mut made, &maps, &keyed, &given, &inside);
+            let broken =
+                match read_after_stored(&edges, &keyed, &maps, &sequences, &given, &made, &taken) {
+                    Ok((alike, back)) => match writers_first(keyed.len(), alike, back) {
+                        Ok((members, ordered)) => {
+                            match pulled_ahead(&members, &maps, &sequences, &ordered) {
+                                None => break (made, maps, sequences, members, ordered),
+                                Some(broken) => broken,
                             }
-                            Err(waiting) => Broken::Cycle(waiting),
-                        },
-                        Err(broken) => broken,
-                    };
-                    match broken {
-                        Broken::Itself(buffer) => {
-                            return Err(Error::Value(format!(
-                                "a store of {buffer} loads a cell of it no earlier: every cell of {buffer} ahead of what reads it \
+                        }
+                        Err(waiting) => Broken::Cycle(waiting),
+                    },
+                    Err(broken) => broken,
+                };
+            match broken {
+                Broken::Itself(buffer) => {
+                    return Err(Error::Value(format!(
+                        "a store of {buffer} loads a cell of it no earlier: every cell of {buffer} ahead of what reads it \
                              is no order"
-                            )));
-                        }
-                        Broken::Own(at) => given[at] = true,
-                        Broken::Inside(pairs) => {
-                            let held = inside.len();
-                            inside.extend(&pairs);
-                            if inside.len() == held {
-                                given[pairs[0].0] = true;
-                            }
-                        }
-                        // Nests that read each other in one round stand in the loops they were given, where each reads the other
-                        // a step back.
-                        Broken::Cycle(waiting) => {
-                            if waiting.iter().all(|at| given[*at]) {
-                                return Err(Error::Value(
+                    )));
+                }
+                Broken::Own(at) => given[at] = true,
+                Broken::Inside(pairs) => {
+                    let held = inside.len();
+                    inside.extend(&pairs);
+                    if inside.len() == held {
+                        given[pairs[0].0] = true;
+                    }
+                }
+                // Nests that read each other in one round stand in the loops they were given, where each reads the other
+                // a step back.
+                Broken::Cycle(waiting) => {
+                    if waiting.iter().all(|at| given[*at]) {
+                        return Err(Error::Value(
                                 "the nests of a kernel each load in one round what another stores in it"
                                     .into(),
                             ));
-                            }
-                            for at in waiting {
-                                given[at] = true;
-                            }
-                        }
-                        Broken::Shared(pair) => {
-                            if !apart.insert(pair) {
-                                return Err(Error::Value(
-                                    "the join of a body that loads what it stores did not settle"
-                                        .into(),
-                                ));
-                            }
-                        }
+                    }
+                    for at in waiting {
+                        given[at] = true;
                     }
                 }
-            };
-            Ok(settled)
-        })();
-        if let Some((saved, before, cut_by)) = trial.take() {
-            let more = settled
-                .as_ref()
-                .map_or(true, |(made, ..)| made.len() > before);
-            if more {
-                keyed = saved;
-                refused.insert(cut_by);
-                continue;
+                Broken::Shared(pair) => {
+                    if !apart.insert(pair) {
+                        return Err(Error::Value(
+                            "the join of a body that loads what it stores did not settle".into(),
+                        ));
+                    }
+                }
             }
-            cut = true;
         }
-        let (made, maps, sequences, members, ordered) = settled?;
-        // A cut the map alone gives no more sharing for is no trial: only one it does is held to the check.
-        let next = loop {
-            let Some(cut_by) = by_extent(&keyed, &maps, &refused) else {
-                break None;
-            };
-            let mut trial = keyed.clone();
-            for (node, var) in &cut_by.0 {
-                cut_loop(&mut trial, &mut taken, *node, *var, &cut_by.1);
-            }
-            let (loops, _) = mapped(&trial, &touched_of(&trial), &HashSet::new());
-            if loops.len() <= made.len() {
-                break Some((trial, cut_by));
-            }
-            refused.insert(cut_by);
-        };
-        if let Some((next, cut_by)) = next {
-            trial = Some((std::mem::replace(&mut keyed, next), made.len(), cut_by));
-            continue;
-        }
-        break (made, maps, sequences, members, ordered);
     };
     // A load of a cell no store fills reads what the buffer held: it stands ahead of the stores, as the loads of a state
     // no store of the round fills do.
-    let touched = touched_of(&keyed);
     let touches = || touched.iter().flatten();
     let state = touches().any(|store| {
         store.stores && touches().any(|load| !load.stores && load.buffer == store.buffer)
@@ -471,15 +426,9 @@ pub(crate) fn shared(body: &Body) -> Result<Body> {
     }
 }
 
-/// The loop `node` of `var` cut into `digits` (each a multiple and an extent, the highest multiple first) in every nest
-/// that stands in it, its coordinate their sum.
-fn cut_loop(
-    keyed: &mut [(impl Sized, Nest, usize)],
-    taken: &mut HashSet<Name>,
-    node: usize,
-    var: Name,
-    digits: &[(i64, i64)],
-) {
+/// The loop of `var` of `nest` cut into `digits` (each a multiple and an extent, the highest multiple first), its
+/// coordinate their sum.
+fn cut_loop(nest: &mut Nest, taken: &mut HashSet<Name>, var: Name, digits: &[(i64, i64)]) {
     let names: Vec<Name> = (0..digits.len())
         .map(|_| {
             let mut name = Name::from(format!("{var}_d").as_str());
@@ -491,78 +440,25 @@ fn cut_loop(
         })
         .collect();
     let sigma = HashMap::from([(var, spelled(digits, &names))]);
-    for (_, nest, _) in keyed.iter_mut() {
-        let own = |around: &Around| around.node == node && around.held.axis.name == var;
-        let Some(at) = nest.loops.iter().position(own) else {
-            continue;
-        };
-        let around = nest.loops.remove(at);
-        let parts = digits.iter().zip(&names).map(|((_, extent), name)| Around {
-            held: Loop {
-                axis: Axis::new(name, Dim::new(Expression::int(*extent), None), None),
-                ..around.held.clone()
-            },
-            node,
-        });
-        nest.loops.splice(at..at, parts.collect::<Vec<_>>());
-        for (_, stmt) in nest.stmts.iter_mut() {
-            *stmt = Statement::substitute(stmt, &sigma);
-        }
+    let own = |around: &Around| around.held.axis.name == var;
+    let at = nest.loops.iter().position(own).expect("a loop of the nest");
+    let around = nest.loops.remove(at);
+    let parts = digits.iter().zip(&names).map(|((_, extent), name)| Around {
+        held: Loop {
+            axis: Axis::new(name, Dim::new(Expression::int(*extent), None), None),
+            ..around.held.clone()
+        },
+        node: around.node,
+    });
+    nest.loops.splice(at..at, parts.collect::<Vec<_>>());
+    for (_, stmt) in nest.stmts.iter_mut() {
+        *stmt = Statement::substitute(stmt, &sigma);
     }
-}
-
-/// A cut of a joined loop, the loops the nests in it have for it by node and name, into digits, each a multiple and an
-/// extent, the highest first. All of them are cut, so the nests that share the loop share its digits.
-type Cut = (Vec<(usize, Name)>, Vec<(i64, i64)>);
-
-/// Where no loop of one nest pairs with a loop of another, the cut of it into digits that meet loops of the other that
-/// pair with none of the first's ([`digits_meeting`]).
-fn by_extent(
-    keyed: &[(impl Sized, Nest, usize)],
-    maps: &[Vec<usize>],
-    refused: &HashSet<Cut>,
-) -> Option<Cut> {
-    let literal = |around: &Around| {
-        let axis = &around.held.axis;
-        (axis.extent.expression.int_literal()).filter(|_| axis.window.is_none())
-    };
-    for x in 0..keyed.len() {
-        for y in (0..keyed.len()).filter(|y| *y != x) {
-            let lone = |of: usize, other: usize| {
-                (keyed[of].1.loops.iter().zip(&maps[of]))
-                    .filter(move |(_, made)| !maps[other].contains(made))
-                    .filter_map(move |(around, made)| Some((*made, literal(around)?)))
-            };
-            let theirs: Vec<i64> = lone(y, x).map(|(_, extent)| extent).collect();
-            for (joined, extent) in lone(x, y) {
-                let Some(digits) = digits_meeting(extent, &theirs) else {
-                    continue;
-                };
-                let digits = digits.iter().map(|(by, of, _)| (*by, *of)).collect();
-                let mut own = Vec::new();
-                let mut held = false;
-                for ((_, nest, _), map) in keyed.iter().zip(maps) {
-                    for (around, _) in nest.loops.iter().zip(map).filter(|(_, at)| **at == joined) {
-                        let var = around.held.axis.name;
-                        held |= by_quotient(&nest.flat(), var);
-                        own.push((around.node, var));
-                    }
-                }
-                own.sort_unstable();
-                own.dedup();
-                let cut = (own, digits);
-                if !held && !refused.contains(&cut) {
-                    return Some(cut);
-                }
-            }
-        }
-    }
-    None
 }
 
 /// Where a nest walks a buffer at one position by a loop alone, and another nest walks it there by a sum of its loops
 /// that spells the digits of that loop's extent (`X[h]` beside `X[3 * a + b]`, `h` of 6, `a` of 2, `b` of 3), the loop
-/// is the loops of those digits in every nest that stands in it, the highest outermost, and its coordinate their sum,
+/// of the first nest is the loops of those digits, the highest outermost, and its coordinate their sum,
 /// the highest multiple first: then the map pairs each digit with a loop. Whether it cut a loop.
 fn cut_into_digits(keyed: &mut [(impl Sized, Nest, usize)], taken: &mut HashSet<Name>) -> bool {
     let touched = touched_of(keyed);
@@ -587,32 +483,32 @@ fn cut_into_digits(keyed: &mut [(impl Sized, Nest, usize)], taken: &mut HashSet<
                     .find_map(|(y, other)| {
                         digits_spelled(other.index.get(position)?, &keyed[y].1, extent)
                     })
-                    .map(|digits| (around.node, axis.name, digits))
+                    .map(|digits| (x, axis.name, digits))
             })
         })
     });
-    let Some((node, var, digits)) = found else {
+    let Some((x, var, digits)) = found else {
         return false;
     };
-    cut_loop(keyed, taken, node, var, &digits);
+    cut_loop(&mut keyed[x].1, taken, var, &digits);
     true
 }
 
-/// The digits of a coordinate of `extent` that `entry` spells by loops of `nest`, the highest first: the multiple of
-/// each and its extent, whatever constant stands beside them. `None` where it is no such sum: a loop of no literal
+/// The digits of a coordinate of `extent` that `entry` spells by loops of `nest` or of its statements (a fold's own
+/// loop), the highest first: the multiple of each and its extent, whatever constant stands beside them. `None` where it is no such sum: a loop of no literal
 /// extent, a multiple that is not the product of the extents below it, or a single loop.
 fn digits_spelled(entry: &Expression, nest: &Nest, extent: i64) -> Option<Vec<(i64, i64)>> {
     let sum = affine(entry)?;
     if sum.terms.len() < 2 {
         return None;
     }
+    let own = own_loops(nest);
     let mut digits = (sum.terms.iter())
         .map(|(name, multiple)| {
-            let around = nest
-                .loops
-                .iter()
-                .find(|around| around.held.axis.name == *name)?;
-            Some((*multiple, around.held.axis.extent.expression.int_literal()?))
+            let axis = (nest.loops.iter().map(|around| &around.held.axis))
+                .chain(own.iter())
+                .find(|axis| axis.name == *name)?;
+            Some((*multiple, axis.extent.expression.int_literal()?))
         })
         .collect::<Option<Vec<_>>>()?;
     digits.sort_unstable_by(|a, b| b.cmp(a));

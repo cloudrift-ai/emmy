@@ -232,53 +232,6 @@ pub(crate) fn spelled(digits: &[(i64, i64)], names: &[Name]) -> Expression {
         .unwrap_or_else(|| Expression::int(0))
 }
 
-/// The digits a coordinate of `extent` is cut into to meet loops of the extents `theirs`, which stand in their order,
-/// the highest first, and which of those loops each digit meets: the largest loops whose extents multiply to a divisor
-/// of `extent`, the ones that stand further out the higher digits. What the extent has beyond them is one more digit,
-/// the highest, which meets none. `None` where no loop divides the extent, or one is all of it.
-pub(super) fn digits_meeting(
-    extent: i64,
-    theirs: &[i64],
-) -> Option<Vec<(i64, i64, Option<usize>)>> {
-    let mut largest: Vec<usize> = (0..theirs.len()).collect();
-    largest.sort_by_key(|at| (std::cmp::Reverse(theirs[*at]), *at));
-    let (mut rest, mut met) = (extent, Vec::new());
-    for at in largest {
-        if theirs[at] >= 2 && rest % theirs[at] == 0 {
-            rest /= theirs[at];
-            met.push(at);
-        }
-    }
-    met.sort_unstable();
-    let mut digits = Vec::with_capacity(met.len() + 1);
-    let mut below = 1;
-    for at in met.into_iter().rev() {
-        digits.push((below, theirs[at], Some(at)));
-        below *= theirs[at];
-    }
-    if rest > 1 {
-        digits.push((below, rest, None));
-    }
-    digits.reverse();
-    (digits.len() > 1).then_some(digits)
-}
-
-/// Whether `body` reads the coordinate `var` by a quotient or a remainder: its digits are the ones those reads need, not
-/// the ones a loop beside it has.
-pub(super) fn by_quotient(body: &Body, var: Name) -> bool {
-    use Operation::{Divide, FloorDivide, Remainder};
-    let mut found = false;
-    body.walk(&mut |here| {
-        for expression in here.stmt().own_expressions() {
-            found |= expression.subterms().iter().any(|term| {
-                matches!(term.as_binary(), Some((Divide | FloorDivide | Remainder, left, _))
-                    if left.free_vars().contains(&var))
-            });
-        }
-    });
-    found
-}
-
 // --- what a nest touches -----------------------------------------------------------------------------------
 
 /// `entry` as a sum of multiples of names and a constant, where it reads a name.
@@ -299,8 +252,7 @@ mod tests {
     }
 
     /// Three nests have the batch and one the steps, so the batch is outermost: each cell of it runs its own steps, and
-    /// the kernel is as many independent blocks. Steps outermost would leave it none. The copy's loop of 16 is cut into
-    /// two of 8, and the one of 8 is the steps' loop.
+    /// the kernel is as many independent blocks. Steps outermost would leave it none.
     #[test]
     fn a_batch_the_state_is_apart_along_stands_outside_its_steps() {
         let kernel = "for t in 0..8:
@@ -321,12 +273,12 @@ for d in 0..4:
     in0 = load s[0 == a1 ? 0 : a1 - 1, a0]
     in1 = load x[a0, a1]
     v0 = in0 + in1
-    for a2 in 0..2:
-      in2 = load y[a0, a1 + 8 * a2]
-      copy[a0, a1 + 8 * a2] = in2
     s[a1, a0] = v0
-  in3 = load s[7, a0]
-  out[a0] = in3";
+  in2 = load s[7, a0]
+  for a2 in 0..16:
+    in3 = load y[a0, a2]
+    copy[a0, a2] = in3
+  out[a0] = in2";
         assert_eq!(merged(kernel), shared);
         assert_eq!(merged(shared), shared);
     }
@@ -966,50 +918,6 @@ for c in 0..8:
         assert_eq!(merged(shared), shared);
     }
 
-    /// A whole loop meets the loops of another nest by extent: the loop of six of `t16` is cut into the digits of three
-    /// and two, which `t12`'s loops are, whether `t8` is stored in those loops or in a loop of its own.
-    #[test]
-    fn a_whole_loop_meets_the_loops_of_its_digits_by_extent() {
-        let head = "for i in 0..6:
-  a = load y[i]
-  b = tanh(a)
-  t16[i] = b
-  t3[i] = a
-";
-        let own = "for i in 0..6:
-  c = load y[5 - i]
-  d = load x[i]
-  e = c - d
-  t8[i] = e
-for p in 0..2:
-  for q in 0..3:
-    c = load y[5 - 3 * p - q]
-    d = load x[3 * p + q]
-    e = c - d
-    t12[p, q] = e";
-        let digits = "for p in 0..2:
-  for q in 0..3:
-    c = load y[5 - 3 * p - q]
-    d = load x[3 * p + q]
-    e = c - d
-    t8[3 * p + q] = e
-    t12[p, q] = e";
-        let shared = "for a0 in 0..2:
-  for a1 in 0..3:
-    in0 = load y[-(3 * a0) - a1 + 5]
-    in1 = load y[3 * a0 + a1]
-    v0 = tanh(in1)
-    in2 = load x[3 * a0 + a1]
-    v1 = in0 - in2
-    t16[3 * a0 + a1] = v0
-    t8[3 * a0 + a1] = v1
-    t3[3 * a0 + a1] = in1
-    t12[a0, a1] = v1";
-        assert_eq!(merged(&format!("{head}{own}")), shared);
-        assert_eq!(merged(&format!("{head}{digits}")), shared);
-        assert_eq!(merged(shared), shared);
-    }
-
     /// What one nest stores and the other loads says which loop is which, though all have one extent.
     #[test]
     fn a_buffer_stored_and_loaded_the_other_way_round_swaps_the_loops() {
@@ -1401,33 +1309,6 @@ for j in 0..4:
     w = load y[j]
     t[3 - j] = w";
         assert!(operations_over_shared_loops(&body(kernel)).is_err());
-    }
-
-    /// A loop whose extent is a multiple of a loop of another nest that nothing pairs is cut so that its lowest digit
-    /// is that loop; where the two may not share, nothing is cut.
-    #[test]
-    fn a_loop_a_multiple_of_a_lone_loop_is_cut_to_meet_it() {
-        let kernel = "for i in 0..4:
-  for j in 0..8:
-    x = load x[i, j]
-    a[i, j] = x
-for m in 0..24:
-  y = load y[m]
-  b[m] = y";
-        let form = merged(kernel);
-        assert!(
-            form.contains("b[a0 + 8 * a1]") && form.matches("for ").count() == 3,
-            "{form}"
-        );
-        let apart = "for m in 0..24:
-  y = load y[m]
-  b[m] = y
-for i in 0..4:
-  for j in 0..8:
-    x = load b[8 * i + j + 1]
-    a[i, j] = x";
-        let form = merged(apart);
-        assert!(form.contains("b[a0]"), "{form}");
     }
 
     /// A store in each branch of one conditional is one store of the cell in a round.
