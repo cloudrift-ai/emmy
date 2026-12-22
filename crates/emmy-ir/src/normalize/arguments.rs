@@ -90,19 +90,45 @@ impl Parameter {
         sum_of(terms, self.sum.constant)
     }
 
-    /// The parameter over what a value is sought for where another is it, called `named`, and the ends of that: its
-    /// one digit, so a block read as `8 * b` keeps its step, or the parameter whole, whose digits are read only
-    /// together. `None` where it is an axis read as it is.
-    pub(super) fn sought(&self, named: Name) -> Option<(Expression, Interval)> {
+    /// The parameter over what a value is sought for where another is it, called `named`, and the ends of that: the
+    /// parameter `whole`, or its one digit, so a block read as `8 * b` beside a row keeps its step, which tells the
+    /// two apart. A parameter every argument reads alone is sought whole: a value between two of its steps is a call
+    /// all the same, at a place of the finer run the two read between them. `None` where it is an axis read as it is.
+    pub(super) fn sought(&self, named: Name, whole: bool) -> Option<(Expression, Interval)> {
         let ends = |(lo, hi): (i64, i64)| Interval::new(lo.into(), hi.into());
         match self.terms().collect::<Vec<_>>()[..] {
             [(_, digit)] if matches!(digit.span, Span::Axis(_)) => None,
-            [(by, digit)] => Some((
+            [(by, digit)] if !whole => Some((
                 sum_of([(by, Expression::var(&named))], self.sum.constant),
                 self.cells(&digit.name)?,
             )),
             _ => Some((Expression::var(&named), ends(self.ends()))),
         }
+    }
+
+    /// The values the parameter takes where they are one run: the least, the step, how many, and the digits that
+    /// move it. `None` where they are no one run, or a digit is an axis read as it is.
+    pub(super) fn run(&self) -> Option<(i64, i64, i64, Vec<Name>)> {
+        let mut terms: Vec<(i64, i64, Name)> = Vec::new();
+        for (by, digit) in self.terms() {
+            let Span::Cells(lo, hi) = digit.span else {
+                return None;
+            };
+            terms.push((by.abs(), hi - lo, digit.name));
+        }
+        terms.retain(|(by, more, _)| *by != 0 && *more != 0);
+        terms.sort_unstable_by_key(|(by, more, _)| (*by, *more));
+        // Each digit goes on where the ones below it end: no further than one step past them.
+        let step = terms.first().map_or(1, |held| held.0);
+        let mut far = 0;
+        for (by, more, _) in &terms {
+            if by % step != 0 || *by > far + step {
+                return None;
+            }
+            far += by * more;
+        }
+        let digits = terms.into_iter().map(|(.., name)| name).collect();
+        Some((self.ends().0, step, far / step + 1, digits))
     }
 
     /// The axis it stands over and the coordinate it is, where it is one read as it is.

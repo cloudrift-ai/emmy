@@ -13,7 +13,7 @@
 
 use std::cmp::Reverse;
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::slice::from_ref;
 use std::sync::Arc;
 
@@ -29,7 +29,7 @@ use super::{
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, MemoKey, Subroutine};
 use crate::elementwise::Operation;
-use crate::expr::{Expr, ExprClass, Expression, Interval, SimplifyCtx, affine_form};
+use crate::expr::{Expr, ExprClass, Expression, Interval, SimplifyCtx, affine_form, gcd};
 use crate::field::{Axes, Exprs, Rewriter};
 use crate::numbering::{Key, Place, Value, places, reach, role, touches, value_in};
 use crate::order::updates_ahead;
@@ -156,26 +156,11 @@ impl Site {
             .collect()
     }
 
-    /// Whether `other` and this value, where they read other buffers, stand over one box: only then are they one
-    /// subroutine bound to each.
-    fn over_one_box(&self, other: &Site) -> bool {
-        let buffers = |site: &Site| {
-            site.cone
-                .buffers()
-                .0
-                .iter()
-                .copied()
-                .collect::<HashSet<_>>()
-        };
-        buffers(self) == buffers(other) || parameters_of(&[self]).0 == parameters_of(&[other]).0
-    }
-
     /// `other` as a call of this value at a place of its own: each parameter, or the one digit of each, is what the
     /// accesses of the two say it is where they are one, each buffer with the one of the other it goes with
     /// ([`mappings`]), and that the two compute one thing there is proved: the kernels that store the two over the
     /// other's parameters, the buffers of this one renamed to the other's, have one normal form, exactly. A buffer goes
-    /// with another only where `renames` takes both, and then only where the two stand over one box. `None` where
-    /// `other` is no such call.
+    /// with another only where `renames` takes both. `None` where `other` is no such call.
     pub(super) fn call(
         &self,
         other: &Site,
@@ -186,7 +171,13 @@ impl Site {
         let mut values: HashMap<Name, Expression> = HashMap::new();
         for (place, held) in self.parameters.iter().enumerate() {
             let unknown = Name::new(&format!("_d{place}"));
-            let Some((value, ends)) = held.sought(unknown) else {
+            // Whether every argument that reads the parameter reads it alone.
+            let name = parameter(place);
+            let alone = self.arguments.iter().all(|held| {
+                let read = held.free_vars();
+                !read.contains(&name) || read.len() == 1
+            });
+            let Some((value, ends)) = held.sought(unknown, alone) else {
                 return Ok(None);
             };
             unknowns.push((unknown, ends));
@@ -227,7 +218,7 @@ impl Site {
                 Ok(one)
             },
         )?;
-        let Some(at) = proved.filter(|_| self.over_one_box(other)) else {
+        let Some(at) = proved else {
             return Ok(None);
         };
         let kept = (0..extents.len()).map(kept_name);
@@ -284,10 +275,100 @@ pub(super) fn within(
     })
 }
 
+/// Whether the values `sites`, which are read one way, are at every cell of the box of their subroutine between them,
+/// and so are those of each set of buffers `bound` gives a value: a subroutine stands over one box whatever buffers it
+/// is bound to, and a cell none of its calls is at is work no value asks for. What a value passes is a run on each
+/// side of the box ([`Parameter::run`]); where it is no run, or two sides read one digit, nothing is said of the box.
+fn covered(sites: &[&Site], bound: &HashMap<Name, BTreeSet<Name>>) -> bool {
+    let (extents, _, passed) = parameters_of(sites);
+    let mut runs: Vec<Vec<Option<Run>>> = Vec::with_capacity(sites.len());
+    for (site, passed) in sites.iter().zip(&passed) {
+        if passed.len() != extents.len() {
+            return true;
+        }
+        let mut read: HashSet<Name> = HashSet::new();
+        let mut held = Vec::with_capacity(extents.len());
+        for (extent, at) in extents.iter().zip(passed) {
+            // A side that is an axis read as it is: every value is at each of its cells.
+            if !extent.is_static() {
+                held.push(None);
+                continue;
+            }
+            let run = Parameter::of(at, &site.ctx).and_then(|at| at.run());
+            let Some((least, step, count, digits)) = run else {
+                return true;
+            };
+            if digits.into_iter().any(|digit| !read.insert(digit)) {
+                return true;
+            }
+            held.push(Some((least, step, count)));
+        }
+        runs.push(held);
+    }
+    let counts: Vec<i64> = (extents.iter())
+        .map(|extent| extent.as_static().unwrap_or(1))
+        .collect();
+    let mut parts: Vec<(&BTreeSet<Name>, Vec<usize>)> = Vec::new();
+    for (at, site) in sites.iter().enumerate() {
+        let buffers = &bound[&site.name];
+        match parts.iter_mut().find(|(held, _)| *held == buffers) {
+            Some((_, part)) => part.push(at),
+            None => parts.push((buffers, vec![at])),
+        }
+    }
+    parts
+        .iter()
+        .all(|(_, part)| filled(&runs, &counts, 0, part))
+}
+
+/// The cells a value is at on one side of a box: `count` of them from `least`, `step` apart.
+type Run = (i64, i64, i64);
+
+/// Whether the values `alive`, each a run on every side of a box of `counts` cells a side, are at every cell of the
+/// sides from `side` on between them. A side is cut where the answer can change: at the ends of each run, and by
+/// the steps of the runs together.
+fn filled(runs: &[Vec<Option<Run>>], counts: &[i64], side: usize, alive: &[usize]) -> bool {
+    if alive.is_empty() {
+        return false;
+    }
+    if side == counts.len() {
+        return true;
+    }
+    let held: Vec<(usize, Run)> = (alive.iter())
+        .filter_map(|at| Some((*at, runs[*at][side]?)))
+        .collect();
+    if held.len() < alive.len() {
+        return filled(runs, counts, side + 1, alive);
+    }
+    let last = |(least, step, count): &Run| least + step * (count - 1);
+    let every = held
+        .iter()
+        .fold(1, |every, (_, run)| every / gcd(every, run.1) * run.1);
+    let mut cuts: Vec<i64> = vec![0, counts[side]];
+    cuts.extend(held.iter().flat_map(|(_, run)| [run.0, last(run) + 1]));
+    cuts.retain(|cut| (0..=counts[side]).contains(cut));
+    cuts.sort_unstable();
+    cuts.dedup();
+    cuts.windows(2).all(|ends| {
+        (0..every).all(|rest| {
+            // The first cell of this stretch that is `rest` past a multiple of every step.
+            let first = ends[0] + (rest - ends[0]).rem_euclid(every);
+            let at: Vec<usize> = (held.iter())
+                .filter(|(_, run)| {
+                    run.0 <= first && first <= last(run) && (first - run.0) % run.1 == 0
+                })
+                .map(|(at, _)| *at)
+                .collect();
+            first >= ends[1] || filled(runs, counts, side + 1, &at)
+        })
+    })
+}
+
 /// `sites` by the value each is a call of: the values read one way are calls of one, and so is a value at a place of
 /// another ([`Site::call`]) where the subroutine reads no further than its calls between them ([`within`]); a buffer
-/// goes with another where `renames` takes both. The value the others are calls of is the one that takes the most of them,
-/// and of two that take as many the one of more parameters.
+/// goes with another where `renames` takes both. Either way the values are at every cell of their box between them,
+/// those of each set of buffers too ([`covered`]). The value the others are calls of is the one that takes the most of
+/// them, and of two that take as many the one of more parameters.
 pub(super) fn by_value(sites: Vec<Site>, renames: &dyn Fn(Name) -> bool) -> Result<Vec<Vec<Site>>> {
     let way = |site: Site| (site.way(renames), site);
     let mut left: Vec<(Option<Way>, Site)> = sites.into_iter().map(way).collect();
@@ -310,6 +391,13 @@ pub(super) fn by_value(sites: Vec<Site>, renames: &dyn Fn(Name) -> bool) -> Resu
         .iter()
         .map(|(_, site)| (site.name, reached(site)))
         .collect();
+    let bound: HashMap<Name, BTreeSet<Name>> = left
+        .iter()
+        .map(|(_, site)| (site.name, site.cone.buffers().0.iter().copied().collect()))
+        .collect();
+    let with = |group: &[Site], site: &Site| -> bool {
+        covered(&group.iter().chain([site]).collect::<Vec<_>>(), &bound)
+    };
     let mut groups: Vec<Vec<Site>> = Vec::new();
     // Whether one value is a call of another does not change as the groups are taken: each pair is asked once.
     let mut calls: HashMap<(Name, Name), Option<Site>> = HashMap::new();
@@ -320,9 +408,11 @@ pub(super) fn by_value(sites: Vec<Site>, renames: &dyn Fn(Name) -> bool) -> Resu
             let mut group = vec![first.clone()];
             let mut far = vec![reach_of[&first.name].clone()];
             for (held, site) in left.iter().filter(|(_, site)| site.name != first.name) {
-                if way.is_some() && held == way && first.over_one_box(site) {
-                    group.push(site.clone());
-                    far.push(reach_of[&site.name].clone());
+                if way.is_some() && held == way {
+                    if with(&group, site) {
+                        group.push(site.clone());
+                        far.push(reach_of[&site.name].clone());
+                    }
                     continue;
                 }
                 let ways = (class[&first.name], class[&site.name]);
@@ -338,6 +428,7 @@ pub(super) fn by_value(sites: Vec<Site>, renames: &dyn Fn(Name) -> bool) -> Resu
                 let given: Vec<_> = far.iter().chain([&reach_of[&site.name]]).collect();
                 if let Some(moved) = call
                     && within(&given, &group, from_ref(moved))
+                    && with(&group, moved)
                 {
                     group.push(moved.clone());
                     far.push(reached(moved));
