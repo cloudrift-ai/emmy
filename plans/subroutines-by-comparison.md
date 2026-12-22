@@ -225,21 +225,57 @@ Until the user decides one of these, a session builds what the decided forms say
     with the deletion applied: the three forms cases are all that moves among the pass tests, the corpus and the forms
     set (under "Measured").
 
-    `part_of_another_group` is decided too. Shown the two values, `exp(X[h] * W[h / 6])` and `exp(X[6 * g + a + 12] *
-    W[g + 1])`, and the one subroutine they become, `f(p0, p1) = exp(X[6 * p0 + p1] * W[p0])` with `p1` in 0..12, called
-    at `(h / 6, h % 6)` and `(g + 1, a + 6)`, 84 of its 144 cells called and the mask covering the rest, and asked
-    "Accept that these two values join into one subroutine once the box check is gone?", the owner answered "Yes, they
-    join". With the deletion the case is re-decided to the joined form and its comment says what it then holds; the
-    crate test `a_term_another_statement_reads_stays_a_term` moves by the same decision. Both are listed in the PR body
-    with the form before and after, beside `flat_index_of_no_whole_rows` and `call_past_the_rows_read`.
+    **Written, tried, and taken out again: it lands after the clamp.** With the mask in main (#1697, `36516e667`) the
+    deletion was committed on the branch and not pushed: `within`, `reached` and the range helper they alone read,
+    58 lines, with `call_past_the_rows_read`, `part_of_another_group` and the crate test
+    `a_term_another_statement_reads_stays_a_term` re-decided. On the host the pass tests, the corpus and the forms set
+    held it. Then a gap showed. The mask is exact where the arguments of a call read each loop as one number in
+    digits; where two arguments read one loop it takes every pair of what each is at. With no box check the rule
+    gives such a call and its box:
 
-    **Another way for the red case, tried and not committed.** The decided form of `flat_index_of_no_whole_rows` is the
-    one whose box holds no cell without a call: 31 cells for 32. The rule takes, of the values that take as many calls,
-    the first, which is the one of more parameters. Taking the one whose subroutine is over the fewest cells instead
-    gives the decided form with the box check as it is: on the head all 96 forms cases and the 603 crate tests pass,
-    the 263 corpus kernels form the same, and the heaviest kernel keeps its form and its time (26.9 s for 27.0 s). It
-    is about 3 lines, and it removes this case's cell past the buffer. It says nothing of a join the box check refuses.
-    It stays out: a size would decide the form, which the rule for what is a subroutine rules out.
+    ```
+    for i in 0..2:
+      for j in 0..2:
+        s = the sum over k of A[i - j + 1, k] * B[i, k] * C[j, k]     # rows 0 to 2 of A
+    for m in 0..4:
+      t = the sum over k of A[1, k] * B[m, k] * C[m, k]               # s at (m, m)
+    ```
+
+    One subroutine `(p0 in 0..4, p1 in 0..4)` reading `A[p1 - p0 + 1]`, called at `(m, m)` and at `(j, i)`: through
+    the cut pass the kernel loads rows 0 to 2 of `A` and the piece rows -2 to 4. With the box check both sums stay in
+    the kernel. Shown this and asked "Clamp a stored piece's loads to their buffers, as a small phase, and keep the
+    box check until then?", the owner answered "Yes, clamp". So the order is: the clamp, Python in the cut pass, in a
+    PR of its own; then a small PR with the deletion, the patch kept as it was written, with those two forms cases
+    and the crate test re-decided then. In PR 1685 the box check stays.
+
+    `flat_index_of_no_whole_rows` is re-decided in PR 1685 all the same: the rule built gives its 4 by 8 box with the
+    check or without, the owner decided that a box may hold a cell no call is at, and since #1697 the mask is exact
+    for that call: the piece loads rows 0 to 30.
+
+    **Which joins ask the box check on PR 1685, and the kernel that waits for the clamp.** A value joins the value
+    called without the check where the two are of one class: values of one number that are calls of one another, each
+    the other at a place. Every other join asks it: a value of another number, or of the same number that is a call
+    one way alone. Main's joins without the check were the values read one way, each the other at its parameters and
+    a number; the class is wider, since a place may mix the parameters. There the mask is not exact, and the box may
+    hold a cell whose loads leave a buffer:
+
+    ```
+    for i in 0..4:
+      for j in 0..4:
+        s = the sum over k of X[i + j, k] * Y[j, k] * Z[i + 1, k]         # rows 1 to 4 of Z
+    for u in 0..2:
+      for v in 0..2:
+        t = the sum over k of X[u, k] * Y[v, k] * Z[u - v + 1, k]         # rows 0 to 2 of Z: s at (u - v, v)
+    ```
+
+    On PR 1685, the box check in: one subroutine `(p0 in 0..7, p1 in 0..4)` reading `X[p0]`, `Y[-p1 + 3]` and `Z[p0 +
+    p1 - 2]`, called at `(u, -v + 3)` and at `(i + j, -j + 3)`, where `j` stands in two arguments. Through the cut
+    pass the kernel loads rows 0 to 4 of `Z` and the piece rows -2 to 7. Main gives the product of `X` and `Y` alone
+    as the subroutine, and nothing leaves a buffer. So PR 1685 waits for the clamp. The other way, tried and not
+    built: the check on every join, one condition less. Then this kernel takes main's form and
+    `flat_index_of_no_whole_rows` its form on main, with no re-decision, and `box_of_three_rows_across_blocks` loses
+    its box (two rows a block, the third left in the kernel) until the deletion lands. A ranged loop and a stepped
+    loop through a division were not tried on such a join.
 16. **The pieces that decide a form** (row 3b). Each was switched off alone on PR 1685, and each changes a decided form,
     so each stays until the owner says which form holds. The digits read together as one parameter (`runs`): forms
     `half_of_a_row_beside_the_row` is one parameter over 32 rows, and without the grouping `(p0 in 0..5, p1 in 0..8)`
@@ -409,6 +445,75 @@ Until the user decides one of these, a session builds what the decided forms say
     Both changes wait for one thing: an order of a value's arguments that is the same for two values of one
     computation and costs one numbering, not one an argument. The roles are the first and not the second; the
     number's order is the second and not the first.
+20. **A form main decided that this branch settles elsewhere** (row 3b; forms `subroutine_settled_on_a_second_pass`,
+    added on main by #1694, red and not marked). The case holds main's second pass as the form. Its body node is
+    marked on main and stays so here: the first pass is the same on both and is not final. Its form node is red
+    here: formed again, the stated form is not itself. Main's form has two subroutines that share nothing:
+
+    ```
+    sub s_a44de7c2c77b(p0 in 0..3) -> acc0:
+      for a0 in 0..p0 of 2:
+        for a1 in 0..2 * p0 - a0 - 2 of 2:
+          for a2 in 0..a1 - p0 + 3 of 2:
+            acc2 <- add(acc2, in0) over a2
+          acc1 <- add(acc1, acc2) over a1
+        acc0 <- add(acc0, acc1) over a0
+    sub s_a8161cbe3ea4(p0 in 0..2, p1 in 0..3) -> acc0:
+      for a0 in 0..p0 + p1 - 1 of 2:
+        for a1 in 0..p0 - a0 + 1 of 2:
+          acc1 <- add(acc1, in0) over a1
+        acc0 <- add(acc0, acc1) over a0
+    ```
+
+    This branch gives, from the body's second pass and from main's form alike, a form that formed again is itself:
+
+    ```
+    sub s_0d221eff6085(p0 in 0..4, p1 in 0..3) -> acc0:
+      for a0 in 0..p0 + p1 - 3 of 2:
+        for a1 in 0..a0 - p1 + 3 of 2:
+          acc1 <- add(acc1, in0) over a1
+        acc0 <- add(acc0, acc1) over a0
+    sub s_9aaa7213b551(p0 in 0..3) -> acc0:
+      for a0 in 0..p0 of 2:
+        v0 = call s_0d221eff6085[X](a0 + 2, p0)
+        acc0 <- add(acc0, v0) over a0
+    ```
+
+    The inner sum of the first subroutine is a call of the second, which the numbers prove; the kernel calls the
+    second at `(-a1 + 3, a0)`. Run on the host runner, the form stores what the body stores. Its first parameter is
+    over 0..4 where the calls pass 2 and 3, which was not traced. It is so with the box check and without. The
+    choices: re-decide the case to this form; or say which of the two values may not be a call of the other.
+21. **The kernels #1694 marks for the subroutine rule, on PR 1685.** Main holds each kernel it gets wrong to a marked
+    case (`tests/compiler/ir/stmt/implementation/settles/`, and two forms cases). What follows is read off the first
+    and the second form of each on this branch; the code was not traced for the last four.
+
+    - **Two no longer fail, and their marks are off:** `divide_by_zero_dividing_a_coefficient` and
+      `divide_by_zero_dividing_the_constant`. A parameter over a loop of no trip has an empty range. With no other
+      name sought the solver read it as a remainder by a multiple of 0 and divided by it (`mapping::pair`). On this
+      branch the two kernels did not reach that step, but the step was open: a solver test reached it. Closed where
+      the rule states it, a remainder is by a multiple above zero, and held by that test. The form of each is final
+      and stores what the body stores. The test's helper gave a shape only to a buffer some loop reads; it now gives
+      every buffer the body loads one.
+    - **One cannot run as written:** `subroutine_parameters_in_spelling_order`. Its form is final here, but the body
+      loads `X` at one index and at two, so no array is its input. Its mark stays; the case needs another body.
+    - `sum_of_a_choice_that_never_holds`: the sum is made a subroutine from the kernel as written out, and only the
+      subroutine's own simplification, under its parameters' ranges, folds the choice away and leaves 0.0; nothing asks
+      again whether what is left is work. The rule that would make the first form final: a value whose subroutine
+      folds to a number is that number at its place. A phase of its own, small.
+    - `subroutine_box_one_too_wide`: the box of a parameter is the hull of what the calls pass, read off the range
+      the simplifier holds for the loop as the body spells it (`k6` in `i2 / 1..2`), one wider than the same loop
+      spelled from zero gives. The rule: a parameter's box is the values its calls pass, whatever the spelling of the
+      loop. A phase of its own, with the next.
+    - `subroutine_range_under_its_box`: the box holds 0 where the calls pass 1 and 2. The first pass simplifies the
+      subroutine's range under the box and keeps `maximum(0, p0 - 1)`; the second simplifies it under what the call
+      passes and drops it. The rule is the one above: with the box exact both passes read one range.
+    - forms `padded_product_read_twice`: the product is read in the seed, inside the step's sum and beside that sum.
+      Here the seed's is one subroutine, the one inside the sum another, called at `p0 + 1`, and the one beside the
+      sum is written out; the form is final. Inside the sum one row's own sum stands outside the loop and the other's
+      inside it, so the three are not asked as one value. The rule: a value is asked with every part it reads, where
+      placement left it or not. A phase of its own, near the one on a recurrence's step (open point 18).
+
+    None of the four is the order of the parameters.
 
 The check the first iteration builds for points 1 and 2 is a proposal, not a decision: the values of one number are one
 subroutine only where one of them is the general value and every other one is a call of it. The places give what each
@@ -755,21 +860,18 @@ build on the dev box, each run under two minutes. The same kernels take 188.8 s 
 - **The tests on the host, at `5331ada07`:** the pass tests, the realization corpus and the forms set, 2,932 passed and
   2 failed, the two nodes of `flat_index_of_no_whole_rows`; the full suite as `make test` runs it, with 32 workers,
   8,232 passed, 894 expected failures and the same 2 failed; the form gates off the default lane, 1,013 passed.
-- **The box check's deletion, tried on the host and not committed** (the patch over `5331ada07`, 16 lines in and 73
-  out with the comparison replay's): the pass tests, the corpus and the forms set, 2,928 passed and 6 failed, the two
-  nodes each of `flat_index_of_no_whole_rows`, `call_past_the_rows_read` and `part_of_another_group`. No pass test
-  and no corpus case moves.
-
-**Row 3d, the mask for quotients and kept values** (#1697). The owner's "Yes, mask
-first" of 2026-12-22, before #1685 deletes the box check, which waits for it. A call's cells are exact where its
-arguments read each loop as one number in digits: the coordinate times a number and a number added, or its quotients
-and remainders by numbers that each divide the next (`m / 64`, `m / 8 % 8`, `m % 8`), at whole blocks and a partial
-block at each end. `(m / 8, m % 8)` over 31 cells is three rows of eight and seven cells of the fourth, so the piece
-of the 4 by 8 box loads the 31 rows. The kernel that keeps a value stores it under the same mask; a value of a step
-keeps its step and the cells the loops around bind. Not covered, each at the range of its arguments: two arguments
-that read one loop otherwise (`(m, m)`, `(m / 2, m / 3)`), a loop of a step more than one read through a division, a
-call under a condition. On main the box check keeps a box's loads inside what the kernel reads: no corpus kernel's
-read cells change.
+- **The box check's deletion, tried on the host before it was committed** (the patch over `5331ada07`, 16 lines in
+  and 73 out with the comparison replay's): the pass tests, the corpus and the forms set, 2,928 passed and 6 failed,
+  the two nodes each of `flat_index_of_no_whole_rows`, `call_past_the_rows_read` and `part_of_another_group`. No pass
+  test and no corpus case moves.
+- **Division by zero in the solver** (open point 21): closed in `Solving::hold`, one condition; the crate's 605 tests
+  pass, the forms set and the 263 stored kernels of the corpus are as before it, and the settles and forms tests in
+  Python give 217 passed and the one known red node, with two marks off.
+- **The box check's deletion, as written and kept for after the clamp** (over the merge of main at `36516e667`; the
+  patch is in the session's notes folder): the crate's 604 tests with the comparison replay; the forms set, red in
+  the form node of `subroutine_settled_on_a_second_pass` alone; the 263 stored kernels of the realization corpus, as
+  they were; on the host the pass tests, the corpus and the forms set, 2,938 passed and that one node failed. It
+  takes 58 lines out of the crate.
 
 ## Unsolved
 
@@ -779,7 +881,7 @@ goes.
 | Problem | Bodies | Cases | Taken by |
 | --- | --- | --- | --- |
 | Two copies at constants only, with no value at any row beside them: the mapping invents no parameter, so neither is a call of the other | 0 | comparison `two_taps_of_a_window` | open point 1 |
-| A value over rows and columns and the flat one over 31 cells are calls of one another, so they join with no box check and the form is the 4 by 8 box (red, not marked: the mark is the orchestrator's to place with the report) | 1 | forms `flat_index_of_no_whole_rows` | open point 15 |
+| The form main decided for a kernel that settles on a second pass is not final on PR 1685: the inner sum of one subroutine is a call of the other (red, not marked: reported with both forms, the owner's to decide) | 1 | forms `subroutine_settled_on_a_second_pass`, its form node | open point 20 |
 | One computation read through loops of another number or order: one value holds two sums in one loop, the other in two loops at two depths, so the loops do not go with one another in order (the Gated DeltaNet layers of the stored programs give such pairs) | 0 | comparison `operands_that_read_one_value` | no row: the audit (2b) did not take it |
 
 ## The test sets
@@ -810,7 +912,7 @@ both sets, by the rules of "How an iteration goes".
 | 2 | The mapping is solved from the accesses (see "Iteration 2"), and the numbering with arguments apart deleted | session `mapping-from-accesses`, branch `feature/subroutine-mapping-from-accesses`, #1659 | done: the reading by place and the mode are gone; the 7 forms marks of iteration 1 removed; the comparison set answered by the solve and the proof; lowering 7.7% slower than main (open point 9) |
 | 2b | An agent audits the rule's code and the solver and cuts further; a cut may turn a decided case red, and each becomes a marked case with a row in "Unsolved" | session `subroutine-rule-cuts`, branch `feature/subroutine-rule-cuts`, #1665 | done: no site per value, the buffers paired by the solver, the shape and its conditions gone, the solver's equalities its own, pieces of the parameters, of the solver and of the rule cut; the conditions the shape held cut and brought back for the pass tests; the corpus's derived halves regenerated; 9 forms cases, 3 comparison verdicts and 2 parameters of a pass test marked; what stayed has its number or its test under "Measured" |
 | 3 | A division by a constant in an index is a quotient and a remainder of its own: one pair, read by the solver on both values and the other way in an equation, by a value's own parameters, and by the box of a parameter, whose remainders start after the widest gap | session `subroutine-divisions-in-solver`, branch `feature/subroutine-divisions-in-solver`, #1668 | done as far as the pair carries: 8 of the 9 forms cases, the 3 comparison verdicts and the 2 parameters of a pass test that #1665 marked pass again, and one forms case is marked again until PR 1676 (a box that holds cells no call is at, which the cut is to mask, open point 13); lowering is up to about 2% slower than main, which the owner accepted until row 3b; the code that keeps two values read one way (`settled`, `levelled`, `runs`, `by_role`, `closed`, `parameters_of`) did not go and is row 3b's, and a coordinate read by divisors that do not nest is row 3c's; see "Row 3" under this table |
-| 3b | The proof by value numbers: after the solver's answer the two values are compared by their plain numbers, and the normal form proves only where the numbers differ; then what keeps two values read one way without a proof goes, one piece at a time and each measured | session `proof-by-numbers`, branch `feature/subroutine-proof-by-numbers`, PR 1685 (draft) | in work: a value's number is taken once, values of one number are solved from their arguments and proved by the numbers, and the read-one-way key and the move of an offset to its first read are gone; an offset beside a term with no affine form goes with its argument, and the normal form proves 274 calls of the 26 kernels for 1,515; `levelled`, the digits read together, the roles kept per content and the refusal by class stay, each for a test or a number, and the condition on a recurrence's state stays for a host (open point 18); five points are the owner's (open points 15 to 19): the box check is decided to go and held, since the cut's mask does not cover the case it was decided on (open point 15), the three pieces that decide a form stay (open point 16), the order of the parameters by the number and a step shared through a buffer are phases of their own after this PR (open points 17 and 18), and a constant of an index as an argument was tried and does not let the old proof go (open point 19); CI on `66556a0af`: red only in forms `flat_index_of_no_whole_rows` (open point 15), no pass test or corpus case; see "Row 3b as built" under this table |
+| 3b | The proof by value numbers: after the solver's answer the two values are compared by their plain numbers, and the normal form proves only where the numbers differ; then what keeps two values read one way without a proof goes, one piece at a time and each measured | session `proof-by-numbers`, branch `feature/subroutine-proof-by-numbers`, PR 1685 (draft) | in work: a value's number is taken once, values of one number are solved from their arguments and proved by the numbers, and the read-one-way key and the move of an offset to its first read are gone; an offset beside a term with no affine form goes with its argument, and the normal form proves 274 calls of the 26 kernels for 1,515; `levelled`, the digits read together, the roles kept per content and the refusal by class stay, each for a test or a number, and the condition on a recurrence's state stays for a host (open point 18); the owner's points are open points 15 to 21: the box check stays until the cut clamps a stored piece's loads, and its deletion is written and kept for a small PR after that; PR 1685 itself waits for the clamp, since a join it makes without the box check gives a box whose piece loads past a buffer (open point 15); a form main added settles elsewhere here and is red (open point 20); the three pieces that decide a form stay (open point 16), the order of the parameters by the number and a step shared through a buffer are phases of their own after this PR (open points 17 and 18), and a constant of an index as an argument was tried and does not let the old proof go (open point 19); the 537 stored programs lower in 1.3% less time than on main with no identity moved; see "Row 3b as built" under this table |
 | 3d | The finest parameter of an argument is sought at any place, and a cut stores a subroutine at the cells the kernel's calls read | session `subroutine-other-buffers`, branch `feature/subroutine-span-matching`, #1676, stacked on #1668 | done: the row sum at `2 * j + 1` is a call of the one at `2 * j` by the solver; a box may hold cells no call is at, and the piece that stores it takes a read cell again there; the bound #1668 put on a box's split is gone and `box_of_three_rows_across_blocks` is unmarked; one box per set of buffers stays (open point 14) |
 | 3c | A parameter that is a function of the others is eliminated and computed in the body, the functions tried taken from what the calls pass | a later phase, after row 3b | decided by the owner, not built; see "Row 3c" under this table |
 | 4 | One mode for the roll's step proof, the merge of copies and the rule | in part by #1659 | the rule reads no mode; the roll's integers apart and the plain numbering are left (open point 5) |
