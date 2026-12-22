@@ -960,16 +960,16 @@ def test_a_step_that_reads_its_state_steps_back_matches_on_the_gpu(back: int, wo
     np.testing.assert_allclose(np.asarray(result.outputs["last"]).reshape(want.shape), want, rtol=1e-5)
 
 
-def _reads_column_0(columns: int = 6) -> tuple[Graph, dict[str, np.ndarray], np.ndarray]:
-    """A recurrence whose steps read column 0 of its state, whatever column they store, and its steps by hand. The
-    normal form puts the loop over the columns around the steps, since column 0 is an earlier round of each; the lift
-    moves it inside them."""
+def _reads_column_0(columns: int = 6, back: int = 1) -> tuple[Graph, dict[str, np.ndarray], np.ndarray]:
+    """A recurrence whose steps read column 0 of its state ``back`` steps back, whatever column they store, and its
+    steps by hand. The normal form puts the loop over the columns around the steps, since column 0 is an earlier
+    round of each; the lift moves it inside them where the read is one step back."""
     text = f"""\
 sub start(b in 0..2, i in 0..6, j in 0..{columns}) -> v0:
   v0 = load x[b, i, j]
 sub state(p0 in 0..5, b in 0..2, i in 0..6, j in 0..{columns}) -> v2 seed start[x]:
   in0 = load k[p0, b, i, j]
-  r0 = recur(p0 - 1, b, p0 + 1, 0)
+  r0 = recur(p0 - {back}, b, p0 + 1, 0)
   v1 = in0 + r0
   old = recur(p0 - 1, b, i, j)
   v2 = select:
@@ -989,10 +989,12 @@ for b in 0..2:
     graph.inputs, graph.outputs = list(shapes), ["last"]
     rng = np.random.default_rng(0)
     given = {name: rng.random(shape, dtype=np.float32) for name, shape in shapes.items()}
-    state = given["x"].copy()
+    states = [given["x"]] * back
     for p0 in range(5):
-        state[:, p0] = given["k"][p0, :, p0] + state[:, p0 + 1, :1]
-    return graph, given, state
+        state = states[-1].copy()
+        state[:, p0] = given["k"][p0, :, p0] + states[-back][:, p0 + 1, :1]
+        states.append(state)
+    return graph, given, states[-1]
 
 
 @pytest.fixture(params=["ahead", "inside"])
@@ -1052,6 +1054,30 @@ def test_a_state_whose_steps_read_another_column_matches_on_the_gpu(work: str, s
     from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
 
     graph, given, state = _reads_column_0(128)
+    with pinned_knobs({"FAST_MATH": False, "WORK": work, "STAGE": stage}):
+        compiled, _ = compile_with_kernels(graph, decide=uncut())
+        result, _ = run_program(compiled, given)
+    np.testing.assert_allclose(np.asarray(result.outputs["last"]).reshape(state.shape), state, rtol=1e-5)
+
+
+def test_a_loop_whose_rounds_run_in_order_is_no_placement_axis(fill: str) -> None:
+    """A step that reads column 0 two steps back keeps the loop over the columns around the steps. With the seed
+    inside that loop, the loop is the only statement under the batch: it stays a loop of the kernel, which runs its
+    rounds in order, and is no axis of the grid, whose blocks run at once."""
+    graph, given, state = _reads_column_0(back=2)
+    (tile,) = (node.op for node in _lifted(graph).nodes.values() if isinstance(node.op, TileOp))
+    assert [axis.extent for axis in tile.place.free] == [2]
+    np.testing.assert_allclose(_run(_lifted(graph), given)["last"], state, rtol=1e-5)
+
+
+@requires_cuda
+@pytest.mark.xdist_group("cuda")
+@pytest.mark.parametrize(("work", "stage"), [("", ""), ("t128", ""), ("t128", "d1/smem")])
+def test_a_loop_whose_rounds_run_in_order_matches_on_the_gpu(work: str, stage: str, fill: str) -> None:
+    from emmy.compiler.backend.cuda.program import run_program  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
+
+    graph, given, state = _reads_column_0(128, back=2)
     with pinned_knobs({"FAST_MATH": False, "WORK": work, "STAGE": stage}):
         compiled, _ = compile_with_kernels(graph, decide=uncut())
         result, _ = run_program(compiled, given)

@@ -206,8 +206,9 @@ The rule fences the statements at the top of the tile, and inside a loop whose r
 thread runs every round of such a loop, the loops inside it are shared out, and a barrier ends each round. Two loops
 are such: the steps of a state, and a loop around those steps where a round loads the state at a position another
 round stored and the lift could not move the loop inside the steps (a value the loop defines beside the steps and
-reads after them, or a step that reads its state two steps back). A store and a load of one buffer inside any other
-statement are the tier's own to order, and so are the barriers of a shared-memory slab.
+reads after them, or a step that reads its state two steps back). No such loop is an axis of the grid: the lift's peel
+reads the same rule, since the blocks of a grid run at once and nothing orders them. A store and a load of one buffer
+inside any other statement are the tier's own to order, and so are the barriers of a shared-memory slab.
 That third path is what a placement cut needs — it leaves the reduction in one piece and a bare elementwise map in
 the other, and without it that map runs one thread per row with the sweep serial inside (an RTX 5090 measured 885.9
 us against 4.2 us for the same kernel once the sweep is distributed). There is **no** separate "scalar tier"
