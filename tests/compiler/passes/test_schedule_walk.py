@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import functools
 import importlib
+from collections import Counter
 from dataclasses import replace as dc_replace
 from types import SimpleNamespace
 
@@ -27,12 +28,14 @@ from emmy.compiler.ir.schedule import Placement, Tile, Work
 from emmy.compiler.ir.schedule.catalog import coop_reduce_moves
 from emmy.compiler.ir.schedule.classic import refusals as _classic
 from emmy.compiler.ir.schedule.classic import sites as _sites
+from emmy.compiler.ir.schedule.classic.schedule import NodeSchedule
 from emmy.compiler.ir.schedule.views import ContractionFacts
 from emmy.compiler.ir.stmt import parse_body
 from emmy.compiler.ir.tile import OutputSpec, Reduce, TileOp, ops
 from emmy.compiler.ir.tile.ops import Sched
 from emmy.compiler.pipeline.fork import iter_leaves
 from emmy.compiler.pipeline.knob import family_of
+from emmy.compiler.pipeline.passes.tile import _row
 from emmy.compiler.pipeline.passes.tile._fromloop import fold_from_loop, scan_from_loop
 from emmy.compiler.pipeline.search.pins import pinned_knobs
 from emmy.compiler.pipeline.search.pool import PoolSample
@@ -127,38 +130,40 @@ def unpinned(monkeypatch):
 
 @pytest.mark.parametrize("case", sorted(FIXTURES))
 def test_the_prescan_asks_each_catalog_question_once(case, unpinned, monkeypatch) -> None:
-    """Every catalog question is asked ONCE per term — the invariant the walk rests on: options are
-    a function of the node and the live pins, the prescan fills ``_State.options`` once, and every
-    branch expansion only READS the memo. Asking a site what it offers per branch instead
-    re-resolves every stage once per member of a list those same catalogs produce — seconds per
-    lowered kernel while the fork above reads a single row. The sampled enumeration exhausts every
-    leaf, so a reintroduced per-branch re-ask shows up here as a repeated question, not as a slow
-    test somebody eventually notices. The offer of the kernel's keys (``site_offers``) reads each site's catalog
-    once more, once per kernel and card, under no row: that reading is held to asking once too."""
+    """Every catalog question is asked ONCE per term — the invariant the walk rests on. The offer of the kernel's keys
+    (``_row.kernel_offers``) and the schedule fork read one catalog: the fork narrows the problem the offer was read
+    from, so a site's plans, its reductions and each choice's transports are derived once for both. Within one
+    problem the options are a function of the node and the live pins, and every branch expansion only READS them:
+    asking a site what it offers per branch re-resolves every stage once per member of a list those same catalogs
+    produce — seconds per lowered kernel while the fork above reads a single row. The sampled enumeration exhausts
+    every leaf, so a reintroduced re-ask shows up here as a repeated question, not as a slow test somebody eventually
+    notices."""
     asked: list[tuple] = []
-    original, offers = _sites.ClassicNodeSite.nodes.func, _sites.site_offers
-    offering = [False]
 
-    def spy(site):
-        asked.append((offering[0], site.problem.tile, site.node))  # strong refs, so ids below cannot alias freed objects
-        return original(site)
+    def spy(name, question):
+        original = getattr(_sites, name)
 
-    def offer(problem):
-        offering[0] = True
-        try:
-            return offers(problem)
-        finally:
-            offering[0] = False
+        def ask(*args):
+            asked.append((name, *question(*args)))
+            return original(*args)
 
-    spied = functools.cached_property(spy)
+        monkeypatch.setattr(_sites, name, ask)
+
+    # A term, a node and a problem are held in ``asked``, so an ``id`` below never names a freed object.
+    spy("_contraction_plans", lambda node, facts, atoms: (node,))
+    spy("_contraction_reductions", lambda tile, node, facts, target: (tile, node))
+    spy("_reduction_domain", lambda tile, node, target: (tile, node))
+    spy("_stage_candidates", lambda tile, target, node, choice: (tile, node, choice))
+    nodes = _sites.ClassicNodeSite.nodes.func
+    spied = functools.cached_property(lambda site: asked.append(("nodes", site.problem, site.node)) or nodes(site))
     spied.__set_name__(_sites.ClassicNodeSite, "nodes")
     monkeypatch.setattr(_sites.ClassicNodeSite, "nodes", spied)
-    monkeypatch.setattr(_sites, "site_offers", offer)
+
     assert _rows(FIXTURES[case]())
-    assert asked, "the fixture built no catalog at all"
-    keys = [(offered, id(tile), id(node)) for offered, tile, node in asked]
-    repeats = len(keys) - len(set(keys))
-    assert not repeats, f"a site was asked its options {repeats} time(s) over ({len(keys)} calls)"
+    assert {name for name, *_ in asked} >= {"nodes"} and len(asked) > 1, "the fixture built no catalog at all"
+    keys = [(name, *(id(part) if not isinstance(part, NodeSchedule) else part for part in question)) for name, *question in asked]
+    repeated = [key[0] for key, count in Counter(keys).items() if count > 1]
+    assert not repeated, f"asked more than once over {len(keys)} questions: {sorted(repeated)}"
 
 
 def test_the_prescan_reads_each_computed_a_seam_once(unpinned, monkeypatch) -> None:
@@ -280,8 +285,8 @@ def test_a_row_read_against_its_kernel_is_held_to_the_walks_offer(unpinned) -> N
     graph = FIXTURES["flash_pair"]()
     lifted = Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(graph.copy(), ctx=ctx)
     (tile,) = (node.op.with_io(lifted, node) for node in lifted.nodes.values() if isinstance(node.op, TileOp))
-    ((term, _, offers),) = kernel_offers(tile, ctx)
-    codec = ClassicScheduleCodec(ClassicScheduleContext(term, ctx), offers)
+    ((term, offers),) = kernel_offers(tile, ctx)
+    codec = ClassicScheduleCodec(ClassicScheduleContext(term.tile, ctx), offers)
     (one, *_) = [key for key, values in offers.items() if len(values) == 1]
     row = {key: value for key, value in _rows(graph)[0].items() if key in codec.keys()}
     codec.decode(row)
@@ -311,7 +316,7 @@ def test_every_computed_statistic_receives_a_node_id(unpinned, monkeypatch) -> N
         "torch.randn(1, 2, 8, 16, dtype=torch.float16))"
     )
     offered: dict[str, set[str]] = {}
-    offers = _sites.site_offers
+    offers = _row.site_offers
 
     def offer(problem):
         out = offers(problem)
@@ -319,7 +324,7 @@ def test_every_computed_statistic_receives_a_node_id(unpinned, monkeypatch) -> N
             offered.setdefault(key, set()).update(values)
         return out
 
-    monkeypatch.setattr(_sites, "site_offers", offer)
+    monkeypatch.setattr(_row, "site_offers", offer)
     rows = _rows(graph)
     assert rows, "the fused attention kernel must still enumerate"
     # Four reduce sites, each keyed by its route: the twisted carrier, the score contraction under

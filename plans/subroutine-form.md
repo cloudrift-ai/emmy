@@ -1081,7 +1081,7 @@ out).
 - PR 11 broke a corpus case and nothing noticed. `reduce/sinkhorn-two-chains-sm70` runs a kernel as cut pieces. PR 11
   stopped the lift cutting a recurrence out, so the case compiled as one kernel and its other rows named kernels
   nothing formed. It still passed. The case now pins the cut by its seam. The check that would have caught it: a case
-  holds no row of a kernel its compile never forms. PR 12 counted them, 0 of 262; no test holds the count yet.
+  holds no row of a kernel its compile never forms. PR 12 counted them, 0 of 262; a test holds it now (below).
 - The nine GPU tests refused on main since #1511 were stale tests. They pinned a two-deep ring on a stream of one
   chunk, which is the one-deep ring since #1502. They pass again.
 - Three GPU serving tests failed on main and on the branch, older than this plan. A PR of their own fixed them:
@@ -1107,15 +1107,17 @@ out).
   stored row.
 - `tests/serving/helpers.CUTS` pins a bare cut on four Gated DeltaNet runners, so the serving regen raises. Nothing in
   `make test` calls it. PR 14 item 6.
-- Each site's catalog is built twice in a compile, once by the walk and once by the schedule fork, 1 to 3% of a
-  compile. They share one when both read one term of the kernel with its ports named one way. PR 13 if it touches the
-  fork, else a PR of its own.
+- Each site's catalog was built twice in a compile, once by the walk and once by the schedule fork. Done in
+  #1650: the walk names the buffers of the kernel's own by the node the fork names them by, and the fork narrows the
+  walk's problem. No offer moved. It is a simpler design, not a faster one: the slow programs compile in the same
+  time to within half a percent, so the 1 to 3% written here before was too high. A large restamp peaks about 100 MB
+  higher.
 - A row whose keys name two storages for the states of one kernel is not realized. PR 13 item 2.
 - The wider reach of `keep`, a value a piece could compute ahead that is kept instead, is open. No code and no PR yet.
 - The prior can no longer pick a decision over several seams with no evidence, except the full projection. A measured
   one is picked from the tune DB. PR 14 item 3 records the ones the old ballot offered.
-- No test holds "a corpus case has no row of a kernel its compile never forms". The next PR that touches the corpus
-  harness adds it.
+- No test held "a corpus case has no row of a kernel its compile never forms". Done in #1650. On PR 11's merge
+  commit the new check fails for `reduce/sinkhorn-two-chains-sm70` and for no other case.
 
 ## PR 13: a tensor-core tile in a kernel that runs its recurrences itself
 
@@ -1180,7 +1182,7 @@ has no hole there. The default pick of program 7 now finishes, 36 kernels in 30 
   reproduced and its source is not known. PR 13b starts with the repro and the record.
 - A state stored twice a step in a kernel launched once a step (from PR 11): not on this path, since program 7's arm
   runs in one launch. PR 13b.
-- Each site's catalog built twice a compile (from PR 12): this PR does not change the fork. A PR of its own.
+- Each site's catalog built twice a compile (from PR 12): this PR does not change the fork. Done since, see PR 12.
 - A tile for a side with two sweep axes or none (the kernel's other products), and a warp grid per site: one `WORK`
   for the kernel costs the scalar work around a 16-row tile its threads (64 threads, and the state update walking in
   8 rounds). PR 13b gives a side whose sweep axes are the digits of one coordinate, and a sweep loop of neither side
@@ -1361,10 +1363,24 @@ tokens, each root benched once from the compiler's own pick, then recorded with 
 keep lost its barrier with that load, and a step that loads the state at another column read a reused slot (on main too).
 - The third was on main and is fixed there by #1652: `optimize_body` moved a branch that updates a sum out of the loop
   that seeds the sum. A state in one slot reached it. The last list below says what #1652 left.
-- **Open on main:** under a sweep width, the threads share out the columns of a state whose step reads another column,
-  and read it before it is computed. No repository kernel is known to have the shape. Of 4,200 random recurrences run
-  on both trees, 166 are wrong under a sweep on both. 144 more that main gets wrong the solve PR gets right, 99 of them
-  on one thread, and it gets none wrong that main has right. No race is on a state in one slot.
+- Of 4,200 random recurrences run on both trees, 144 checks that main gets wrong the solve PR gets right, 99 of them on
+  one thread, and it gets none wrong that main has right. 166 were wrong under a sweep width on both: the next item.
+- **Under a sweep width, a state was read before it was computed.** Fixed in the PR after the solve. The loop over the
+  columns stands around the steps where a step reads the first column, since one thread walks the columns in order. The
+  threads shared the columns out all the same. Now each thread runs that loop's rounds in order, like the steps', and
+  shares out the loops inside. The review proposed to refuse the sweep width there; the lowering already had loops
+  that run in order, so nothing is refused and no offer changed. No stored kernel's code changes: the 424 stored
+  kernels with a recurrence, lowered under each row and under `WORK=t128`, run no other loop in order, and the
+  corpus's PTX is the same on both trees.
+  On the card, 168 random recurrences at 128 × 128 under every offered width: main 68 runs wrong, the fix none. The tune
+  DB version moves to 51, since a row main measured for such a kernel timed racing code.
+- **Open: the schedule with the steps outside the columns.** In order, a barrier ends each step of each column, and
+  only what is inside a column is shared out. A row a step reading the column-0 cell of the row before (64 × 8 × 1024,
+  five steps) takes 372 µs at `t256` and 313 µs at `t8`, where main's wrong arm took 17 µs and eager takes 19 µs. With
+  the steps outside the columns and a barrier each step, it should be right at about 17 µs. No stored kernel has the
+  shape, so nothing served is slower. Next after #1667.
+- **Pins that ask for more shared memory than a block has** were a search of minutes that found nothing. They are an
+  error now, with the sizes.
 
 **Left, and where each goes.**
 - **A fold that lists several digit loops** (the 181 kernels of the other line's coordinate split). Stage 1 reads a
@@ -1478,6 +1494,9 @@ kernels, so a restamp, a record and a refit run before it lands would be run aga
    search picked before rings were offered (`map.9` f26x2, `map.8/map.1` f1x2, `map.15` f1x14, `map.7` f1x8:
    544 µs) and with the prior's own pick once rings are offered (`map.9` f26x14 among others: 2,114 µs), so the
    refit sees tiles over a sweep and rings at those sites.
+   From #1667: a program that stores a row a step and reads the column-0 cell the step before stored (64 × 8 × 1024,
+   five steps, kept whole), at one thread (6,727 µs), `t8` (313 µs) and `t256` (372 µs). With no evidence the prior
+   picks one thread, the slowest right arm, on main too.
    From the solve PR: the same kernel with every buffer but `s_5f73f3712bf7` and `s_b248df0bb5ed` in shared memory and
    `map.5` on `f1x2` (156 µs), with none shared (271 µs), and with the solve's state alone left out, or the refit sees no
    storage choice per buffer. The best arm known has `map.9` on `f4x2` and `map.15` on `f1x8` beside those (108 µs, no
