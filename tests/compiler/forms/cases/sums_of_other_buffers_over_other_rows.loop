@@ -1,0 +1,24 @@
+# The sum of each of two rows of one buffer, and the sum of each of four rows of another. A subroutine stands over one
+# box, so the two are not one sum over two buffers: each is read once and is no subroutine.
+# body
+for i in 0..2:
+  for k in 0..3:
+    x = load X[i, k]
+    s <- add(s, x) over k
+  one[i] = s
+for j in 0..4:
+  for k in 0..3:
+    y = load Y[j, k]
+    t <- add(t, y) over k
+  two[j] = t
+# form
+for a0 in 0..2:
+  for a1 in 0..3:
+    in0 = load X[a0, a1]
+    acc0 <- add(acc0, in0) over a1
+  one[a0] = acc0
+for a2 in 0..4:
+  for a3 in 0..3:
+    in1 = load Y[a2, a3]
+    acc1 <- add(acc1, in1) over a3
+  two[a2] = acc1

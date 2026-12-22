@@ -287,7 +287,8 @@ same extents, which is a call of which; a value no other one shares that with ge
 subroutine where the computation and its arguments over the parameters are equal (`Way`), or where one is a call of the
 other (`Site::call`, `by_value`): `normalize/mapping.rs` reads where one is the other off their accesses, a buffer both
 read with itself and the others with one another in the order the two first read them, each index entry of the one set
-equal to the other's an equation over the integers, solved for the parameters of the one or the one digit of each. An
+equal to the other's an equation over the integers, solved for the parameters of the one: the one digit of each, which
+keeps its step, or the parameter whole where it is the finest of every argument that reads it (`Site::finest`). An
 entry is a sum of names (`Sums`): every sum it divides by a constant gets a quotient and a remainder of its own with the
 one equation `sum == c * q + r`, an equation whose parameter stays below a multiple is read as that pair the other way,
 and two entries that hold a choice say what their values say, each against the same of the other. The pair is written
@@ -296,7 +297,8 @@ makes of their divisions, taken where they cut a coordinate into whole digits, a
 what its calls pass, the remainders from where the widest gap between them ends (`start`). The kernels that store the
 two over the other's parameters, the buffers of the one renamed, then have one normal form. While the rule groups, a
 buffer goes with another and a way of reading leaves the buffers unnamed, so values over other buffers that are one
-subroutine bound to each are one group; when the outline makes the subroutines, each buffer goes with itself. Each pair
+subroutine bound to each are one group, where the two stand over one box (`Site::over_one_box`); when the outline
+makes the subroutines, each buffer goes with itself. Each pair
 is asked once, and a value that is no call of another answers for every value read as it is. A call whose box would read
 past what the calls read between them is none (`within`). A value that stands under a condition, that is an accumulation
 a later loop goes on folding, that reads an accumulator while it runs or that reads a recurrence a step back by `Recur`

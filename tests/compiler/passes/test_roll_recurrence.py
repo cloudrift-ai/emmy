@@ -909,9 +909,61 @@ for b in 0..2:
     assert _state_shapes(graph)[1] == [2, 2, 6]
 
 
+def _steps_back(back: int, cells: int = 4) -> tuple[Graph, dict[str, np.ndarray], np.ndarray]:
+    """A state whose step reads it ``back`` steps back, and its steps by hand: a step before the first is the seed."""
+    text = f"""\
+sub start(i in 0..{cells}) -> v0:
+  v0 = load x[i]
+sub state(p0 in 0..5, i in 0..{cells}) -> v1 seed start[x]:
+  in0 = load k[p0, i]
+  r0 = recur(p0 - {back}, i)
+  v1 = in0 + r0
+for i in 0..{cells}:
+  v0 = call state[k, x](4, i)
+  last[i] = v0
+"""
+    shapes = {"x": (cells,), "k": (5, cells)}
+    graph = Graph()
+    for name, shape in shapes.items():
+        graph.add_node(InputOp(), [], Tensor(name, shape, "f32"), node_id=name)
+    graph.add_node(LoopOp(body=parse_body(text)), list(shapes), Tensor("last", (cells,), "f32"), node_id="last")
+    graph.inputs, graph.outputs = list(shapes), ["last"]
+    rng = np.random.default_rng(0)
+    given = {name: rng.random(shape, dtype=np.float32) for name, shape in shapes.items()}
+    steps = [given["x"]] * back
+    for p0 in range(5):
+        steps.append(given["k"][p0] + steps[-back])
+    return graph, given, steps[-1]
+
+
+@pytest.mark.parametrize("back", [1, 2, 3])
+def test_a_step_that_reads_its_state_steps_back_before_the_first_reads_the_seed(back: int) -> None:
+    """The storing kernel holds the seed in one slot ahead of the first step: a read of a step before it reads that
+    slot, on the host runner of the Loop IR and in the lifted kernel."""
+    graph, given, want = _steps_back(back)
+    (op,) = (node.op for node in graph.nodes.values() if isinstance(node.op, LoopOp))
+    np.testing.assert_allclose(np.asarray(execute_loop_op_cpp(op, given, {"last": want.shape})), want, rtol=1e-5)
+    np.testing.assert_allclose(_run(_lifted(graph), given)["last"], want, rtol=1e-5)
+
+
+@requires_cuda
+@pytest.mark.xdist_group("cuda")
+@pytest.mark.parametrize(("back", "work", "stage"), [(2, "", ""), (2, "t128", ""), (3, "t128", "d1/smem")])
+def test_a_step_that_reads_its_state_steps_back_matches_on_the_gpu(back: int, work: str, stage: str) -> None:
+    from emmy.compiler.backend.cuda.program import run_program  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
+
+    graph, given, want = _steps_back(back, 256)
+    with pinned_knobs({"FAST_MATH": False, "WORK": work, "STAGE": stage}):
+        compiled, _ = compile_with_kernels(graph, decide=uncut())
+        result, _ = run_program(compiled, given)
+    np.testing.assert_allclose(np.asarray(result.outputs["last"]).reshape(want.shape), want, rtol=1e-5)
+
+
 def _reads_column_0(columns: int = 6) -> tuple[Graph, dict[str, np.ndarray], np.ndarray]:
     """A recurrence whose steps read column 0 of its state, whatever column they store, and its steps by hand. The
-    loop over the columns stands around the steps: column 0's have all run when column 1's start."""
+    normal form puts the loop over the columns around the steps, since column 0 is an earlier round of each; the lift
+    moves it inside them."""
     text = f"""\
 sub start(b in 0..2, i in 0..6, j in 0..{columns}) -> v0:
   v0 = load x[b, i, j]
@@ -943,16 +995,17 @@ for b in 0..2:
     return graph, given, state
 
 
-def test_a_state_read_at_another_position_of_a_loop_around_its_steps_keeps_every_slot() -> None:
-    """Column 1's step ``p0`` wants what column 0 held at ``p0``, once all of column 0's steps have run."""
+def test_the_steps_of_a_state_that_read_another_column_stand_outside_the_columns() -> None:
+    """Every column's step ``p0`` runs before any column's next, so each reads column 0 as step ``p0`` left it. A
+    step changes one row and reads another: the state stands in one slot."""
     graph, given, state = _reads_column_0()
-    assert _state_shapes(graph)[1] == [6, 2, 6, 6]
+    assert _state_shapes(graph)[1] == [1, 2, 6, 6]
     np.testing.assert_allclose(_run(_lifted(graph), given)["last"], state, rtol=1e-5)
 
 
-def test_the_threads_of_a_block_share_out_no_loop_whose_rounds_read_a_state_another_round_stored() -> None:
-    """Every thread runs every column in order, and a barrier ends each, since the next reads what any thread stored
-    in it. The rows of a column are shared out."""
+def test_the_threads_of_a_block_share_out_the_columns_of_each_step_and_wait_once_a_step() -> None:
+    """Every thread runs every step in order, and a barrier ends each, since the next reads what any thread stored
+    in it. The columns of a step are shared out."""
     from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
 
     graph, _, _ = _reads_column_0()
@@ -961,11 +1014,10 @@ def test_the_threads_of_a_block_share_out_no_loop_whose_rounds_read_a_state_anot
             graph, passes=[*TILE_PASSES, "lowering/materialize"], decide=uncut(), ctx=Context.from_target((12, 0))
         )
     (kernel,) = (node.op for node in lowered.nodes.values() if isinstance(node.op, KernelOp))
-    steps = [loop for loop in kernel.body.iter_of_type(Loop) if loop.reads_back]
-    (columns,) = (loop for loop in kernel.body.iter_of_type(Loop) if loop not in steps and steps[0] in loop.body)
-    assert not columns.walk()[0].free_vars() and isinstance(columns.body[-1], Sync)
-    (rows,) = (loop for loop in steps[0].body if isinstance(loop, Loop))
-    assert rows.walk()[0].free_vars(), "a row's thread is the lane its walk starts at"
+    (steps,) = (loop for loop in kernel.body.iter_of_type(Loop) if isinstance(loop.body[-1], Sync))
+    (columns,) = (loop for loop in steps.body if isinstance(loop, Loop))
+    assert not steps.walk()[0].free_vars()
+    assert columns.walk()[0].free_vars(), "a column's thread is the lane its walk starts at"
 
 
 @requires_cuda
@@ -981,6 +1033,79 @@ def test_a_state_whose_steps_read_another_column_matches_on_the_gpu(work: str, s
         compiled, _ = compile_with_kernels(graph, decide=uncut())
         result, _ = run_program(compiled, given)
     np.testing.assert_allclose(np.asarray(result.outputs["last"]).reshape(state.shape), state, rtol=1e-5)
+
+
+def _read_past_the_steps(n: int = 6) -> tuple[Graph, dict[str, np.ndarray], np.ndarray]:
+    """Two recurrences, the second's steps reading its column 0 and the first at another row, and a value of the first
+    read beside the second's steps and again after them; the Loop IR run on the host is the reference. The loop over
+    the columns stays around the second's steps, since the value would stand in another loop than its reader."""
+    text = f"""\
+sub start(b in 0..2, i in 0..{n}, j in 0..{n}) -> v0:
+  v0 = load x[b, i, j]
+sub start2(b in 0..2, i in 0..{n}, j in 0..{n}) -> v0:
+  v0 = load y[b, i, j]
+sub one(p0 in 0..5, b in 0..2, i in 0..{n}, j in 0..{n}) -> v4 seed start[x]:
+  in0 = load k[p0, b, i, j]
+  for s in 0..p0 + 1 of 5:
+    r0 = recur(p0 - 1, b, j, j)
+    w0 = load w[p0, s]
+    t0 = r0 * w0
+    acc0 <- add(acc0, t0) over s
+  v3 = in0 + acc0
+  old = recur(p0 - 1, b, i, j)
+  v4 = select:
+    v3 when i == p0 + 1 && j <= p0
+    old when true
+sub two(p0 in 0..5, b in 0..2, i in 0..{n}, j in 0..{n}) -> v4 seed start2[y]:
+  in0 = load k[p0, b, j, i]
+  for s in 0..p0 of 4:
+    r0 = recur(p0 - 1, b, i, 0)
+    w0 = call one[k, w, x](p0, b, (i + 1) % {n}, j)
+    t0 = r0 * w0
+    acc0 <- add(acc0, t0) over s
+  v3 = in0 + acc0
+  old = recur(p0 - 1, b, i, j)
+  v4 = select:
+    v3 when i < 3
+    old when true
+for b in 0..2:
+  for i in 0..{n}:
+    for j in 0..{n}:
+      v0 = call two[k, w, x, y](4, b, i, j)
+      v1 = call one[k, w, x](4, b, i, j)
+      v2 = v0 + v1
+      last[b, i, j] = v2
+"""
+    shapes = {"x": (2, n, n), "y": (2, n, n), "k": (5, 2, n, n), "w": (5, 6)}
+    graph = Graph()
+    for name, shape in shapes.items():
+        graph.add_node(InputOp(), [], Tensor(name, shape, "f32"), node_id=name)
+    op = LoopOp(body=parse_body(text))
+    graph.add_node(op, list(shapes), Tensor("last", (2, n, n), "f32"), node_id="last")
+    graph.inputs, graph.outputs = list(shapes), ["last"]
+    rng = np.random.default_rng(0)
+    given = {name: (rng.random(shape, dtype=np.float32) * (0.3 if name == "w" else 1)).astype(np.float32) for name, shape in shapes.items()}
+    return graph, given, np.asarray(execute_loop_op_cpp(op, given, {"last": (2, n, n)}))
+
+
+def test_a_loop_whose_value_is_read_past_the_steps_stays_around_them() -> None:
+    graph, given, want = _read_past_the_steps()
+    np.testing.assert_allclose(_run(_lifted(graph), given)["last"], want, rtol=1e-4, atol=1e-5)
+
+
+@requires_cuda
+@pytest.mark.xdist_group("cuda")
+@pytest.mark.parametrize(("work", "stage"), [("", ""), ("t128", ""), ("t256", "")])
+def test_a_loop_whose_value_is_read_past_the_steps_runs_its_rounds_in_order_on_the_gpu(work: str, stage: str) -> None:
+    """Past one warp, threads that shared out the columns would race: every thread runs every column in order."""
+    from emmy.compiler.backend.cuda.program import run_program  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
+
+    graph, given, want = _read_past_the_steps(128)
+    with pinned_knobs({"FAST_MATH": False, "WORK": work, "STAGE": stage}):
+        compiled, _ = compile_with_kernels(graph, decide=uncut())
+        result, _ = run_program(compiled, given)
+    np.testing.assert_allclose(np.asarray(result.outputs["last"]).reshape(want.shape), want, rtol=1e-4, atol=1e-5)
 
 
 @pytest.mark.parametrize("read", ["a0", "a0 - 1"])
