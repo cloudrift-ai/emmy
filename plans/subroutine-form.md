@@ -828,10 +828,11 @@ Numbers for PR 14 and later readers:
   product keeps a free axis of its own), against main 55948d31e. Of the hardware goldens' programs, 12 kernels move,
   2 in each of the six: one-row per-head attention, whose 24 heads are now 4 groups of 6 rows and 16 heads 2 of 8, as
   the grouped spelling reads them. Of their stored kernels, 135 change identity: A100 10, H100 21, RTX 4090 31, RTX
-  5090 33, RTX PRO 6000 23, V100 17. Most are cut and copy pieces that store a flat output their loops walk by
-  digits, now one axis; the rest are those attentions, their pieces, and gated-delta pieces whose 16 x 3 heads are now
-  48. Of the recipe goldens, 27 stored kernels and 3 kernels of one program. Their measured rows may name schedules the
-  new axes do not offer; the realize step covers every kernel.
+  5090 33, RTX PRO 6000 23, V100 17. 93 are copy and reshape pieces that store a flat output their loops walk by
+  digits (16 x 512 is now 8192), 20 those attentions and their pieces, 22 kernels with a product, most of them linears
+  whose output column was walked by digits (16 x 256 is now 4096). Of the recipe goldens, 27 stored kernels, among them four gated-delta pieces of
+  Qwen3.8 27B NVFP4 whose 16 x 3 heads are now 48, and 3 kernels of one program. Their measured rows may name
+  schedules the new axes do not offer; the realize step covers every kernel.
 
 What the reviews taught, for every later change to the form: the suite and the random kernels of the crate missed most
 of the above. Agents that read the rules and wrote kernels against them found the faults, and a generator written for
