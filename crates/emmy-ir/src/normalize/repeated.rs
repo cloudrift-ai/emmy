@@ -197,7 +197,7 @@ impl Readers {
 /// The values of `body` that are one computation at two or more places, each group the values that are one
 /// subroutine, in the order their first values stand: every one of a group but one is a call of that one
 /// ([`by_value`]), the buffers of each its own.
-fn heads(body: &Body) -> Result<Vec<Vec<Name>>> {
+fn heads(body: &Body) -> Result<(Vec<Vec<Name>>, HashSet<Name>)> {
     let reading = Readers::of(body);
     // Every value that computes.
     let mut values: Vec<Name> = Vec::new();
@@ -280,20 +280,27 @@ fn heads(body: &Body) -> Result<Vec<Vec<Name>>> {
         }
     }
     let mut groups: Vec<Vec<Name>> = Vec::new();
+    let mut repeated: HashSet<Name> = HashSet::new();
     let sites_of = Sites::of(body, &[]);
-    for names in keyed.into_iter().filter(|names| names.len() > 1) {
+    for names in keyed {
         let mut sites = Vec::with_capacity(names.len());
         for name in names {
             sites.extend(sites_of.at(name)?);
         }
+        // A value a loop repeats is repeated work at its one place.
+        let again = sites.iter().filter(|site| site.repeated());
+        repeated.extend(again.map(Site::name));
         // The solver and the proof: which of them is which at another place. A buffer goes with another only for a
-        // value that folds: an operation on two other buffers is another operation, and a reduction over two weights
-        // is one reduction bound to each.
-        let folds = sites
-            .first()
-            .is_some_and(|site| !loops_of[&site.name()].is_empty());
+        // value that folds, or where one of them is repeated work: an operation on two other buffers is another
+        // operation, a reduction over two weights is one reduction bound to each, and a value that computes over a
+        // buffer of its own what is repeated work is a call of that.
+        let folds = (sites.first()).is_some_and(|site| !loops_of[&site.name()].is_empty())
+            || sites.iter().any(|site| repeated.contains(&site.name()));
         let held = by_value(sites, &|_| folds)?;
-        let held = held.iter().filter(|sites| sites.len() > 1);
+        let work = |sites: &&Vec<Site>| {
+            sites.len() > 1 || sites.iter().any(|site| repeated.contains(&site.name()))
+        };
+        let held = held.iter().filter(work);
         groups.extend(held.map(|sites| sites.iter().map(Site::name).collect()));
     }
     let places: HashMap<Name, usize> = values.iter().copied().zip(0..).collect();
@@ -301,15 +308,20 @@ fn heads(body: &Body) -> Result<Vec<Vec<Name>>> {
     groups.sort_by_key(|names: &Vec<Name>| {
         std::cmp::Reverse(names.iter().map(|name| places[name]).max())
     });
-    Ok(groups)
+    Ok((groups, repeated))
 }
 
 /// `body` with the values that are one computation at two or more places made subroutines; `body` itself where it
 /// holds none.
 fn placed(body: &Body) -> Result<Body> {
     let mut out = body.clone();
-    for group in heads(body)? {
-        if let Some((kept, _)) = outline_values(&out, &group, &[], &[], &|_, calls| calls > 1)? {
+    let (groups, repeated) = heads(body)?;
+    // A subroutine is called at two or more places, or is a value a loop repeats.
+    let kept = |values: &[Name], calls: usize| {
+        calls > 1 || values.iter().any(|name| repeated.contains(name))
+    };
+    for group in groups {
+        if let Some((kept, _)) = outline_values(&out, &group, &[], &[], &kept)? {
             out = kept;
         }
     }
