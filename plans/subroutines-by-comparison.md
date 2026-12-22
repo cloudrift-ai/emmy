@@ -672,6 +672,24 @@ normal form proves 1,364 calls in 1,580 proofs:
 - **One thing the numbers do not settle:** a parameter that keeps its step (`X[8 * b]` is sought as `8 * d`) makes
   `X[8 * b + 1]` no call of it, and the two are one subroutine today only because they are read one way (forms
   `box_of_three_rows`); sought whole, a value at a row between the steps becomes a call, which is open point 7.
+  #1676 settles it: the finest parameter of an argument is sought whole.
+
+**What #1676 leaves this phase** (row 3d, measured at its head on #1668 `1432b82c4`).
+
+- **The shortcut stays, for its time alone.** With it off the 537 stored programs take 6,230.6 s against 1,637.5 s,
+  and four run past ten minutes (the Gated DeltaNet kernels). With the finest parameter sought whole the solver gives
+  what the shortcut gives on the forms set and the crate's tests but for one form: the box of
+  `box_of_three_rows_across_blocks` comes from the shortcut's path, since `within` refuses it on the solver's. So the
+  phase has the shortcut's time to win back, not its forms.
+- **The shortcut's key is still wrong over other buffers.** It leaves every buffer unnamed, so one buffer read twice
+  is read as two: the condition on a recurrence's state stays for it, and the pair of open point 14 is still joined.
+  A proof on a hit of the shortcut over other buffers would close both.
+- **Not to be undone.** `Site::finest` and the `whole` of `Parameter::sought`: a parameter of one digit keeps its step
+  only where a finer parameter stands beside it in an argument. `Site::over_one_box`: one box per set of buffers is
+  the owner's decision (open point 14). `boxed` splits a box with no bound by what the values read, and `within` is
+  asked on the solver's path alone: a box may hold cells no call is at, because the cut stores a subroutine at the
+  cells its calls read (`read_cells` in `ir/loop/assembly.py`). A phase that makes a box wider than its calls needs
+  nothing more; one that stores a subroutine anywhere but through `storing_value` has to mask there too.
 
 **Iteration 2, the mapping solved from the accesses.**
 
