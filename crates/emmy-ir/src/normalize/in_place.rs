@@ -5,11 +5,10 @@
 //! its nest stores, whether the step reads itself a step back (`Recur`) or another place calls it. A value the step
 //! computes and the rest of the kernel reads is then one value read twice, and the rule makes it one subroutine.
 //!
-//! Read back, each nest is its recurrence again, and a subroutine the rule made is bound at each of its calls
-//! (`Subroutine::bound`): a state it reads as a buffer is the state of the step that holds the call, or that of its
-//! recurrence. One a step reaches that reads the step's state is a value of the step, and where the kernel's own
-//! statements call it, the call names the recurrence. A seed that only passes on a value the rule made, at the cells
-//! of its recurrence in some order, is that value: the recurrence starts from it, over its cells in the order the
+//! Read back, each nest is its recurrence again. A subroutine the rule made that a step reaches and that reads the
+//! step's state is a value of the step: it reads the state by `Recur`, the step calls it with no recurrence named,
+//! and a call of it from outside the step names the recurrence. A seed that only passes on a value the rule made, at the
+//! cells of its recurrence in some order, is that value: the recurrence starts from it, over its cells in the order the
 //! value takes them.
 
 use std::collections::{HashMap, HashSet};
@@ -19,7 +18,7 @@ use super::calls::object;
 use super::canonical_subroutine;
 use super::subroutines::{nest, unnest};
 use crate::axis::Axis;
-use crate::body::{Body, Seed, Source, Subroutine};
+use crate::body::{Body, Seed, Subroutine};
 use crate::expr::Expression;
 use crate::field::{Exprs, SubroutineRef};
 use crate::statement::{Call, Load, Recur, Statement};
@@ -162,6 +161,11 @@ impl InPlace {
         Some(self.owner.get(&value) == Some(state))
     }
 
+    /// Whether `buffer` is the state of a recurrence.
+    pub(super) fn is_state(&self, buffer: Name) -> bool {
+        self.buffers.contains_key(&buffer)
+    }
+
     /// The value the seed at `index`, whose nest is `nest`, only passes on, and the places of the recurrence it is
     /// passed, its step first: `None` where the seed computes, or passes on a value at other places than its cells.
     fn passed_on(&self, index: usize, nest: &Body) -> Result<Option<Passed>> {
@@ -236,13 +240,14 @@ impl InPlace {
             open,
             passed: HashMap::new(),
             held: HashMap::new(),
+            made: HashMap::new(),
         };
         for (index, seed) in &self.seeds {
             if let Some(found) = self.passed_on(*seed, &back.nests[*seed])? {
                 back.passed.insert(*index, found);
             }
         }
-        back.body(&Body::new(own), None, true)
+        back.body(&Body::new(own), None)
     }
 }
 
@@ -311,6 +316,7 @@ struct Back<'a> {
     /// The recurrences whose seed only passes on a value.
     passed: HashMap<usize, Passed>,
     held: HashMap<usize, Arc<Subroutine>>,
+    made: HashMap<usize, Arc<Subroutine>>,
 }
 
 impl Back<'_> {
@@ -326,9 +332,8 @@ impl Back<'_> {
         }
     }
 
-    /// `body` with its reads read back; `own` is the recurrence `body` is the step of, and `kernel` says that `body`
-    /// is the kernel's own statements.
-    fn body(&mut self, body: &Body, own: Option<usize>, kernel: bool) -> Result<Body> {
+    /// `body` with its reads read back; `own` is the recurrence `body` is the step of, or a value of a step of.
+    fn body(&mut self, body: &Body, own: Option<usize>) -> Result<Body> {
         body.try_map_stmts(&mut |stmt| {
             Ok(Some(match &**stmt {
                 Statement::Load(load) => match self.reading.buffers.get(&load.input) {
@@ -345,14 +350,16 @@ impl Back<'_> {
                     None => stmt.clone(),
                 },
                 Statement::Call(call) => {
-                    // A value of a step the kernel's own statements call stays that value, and the call names the
-                    // recurrence.
-                    let step = self.open.get(&object(&call.target.0)).copied();
-                    let step = step.filter(|_| kernel);
-                    let recur = step.map(|index| self.recurrence(index)).transpose()?;
+                    let key = object(&call.target.0);
+                    let recur = match self.open.get(&key).copied() {
+                        Some(index) if own != Some(index) => {
+                            Some(SubroutineRef(self.recurrence(index)?))
+                        }
+                        _ => None,
+                    };
                     Arc::new(Statement::Call(Call {
-                        target: SubroutineRef(self.value(&call.target.0, own.or(step))?),
-                        recur: recur.map(SubroutineRef),
+                        target: SubroutineRef(self.value(&call.target.0)?),
+                        recur,
                         ..call.clone()
                     }))
                 }
@@ -375,11 +382,11 @@ impl Back<'_> {
             ));
         }
         let own = given.is_recurrence().then_some(index);
-        let body = self.body(&Body::new(flat), own, false)?;
+        let body = self.body(&Body::new(flat), own)?;
         let passed = self.passed.get(&index).map(|passed| passed.value.clone());
         // A number is no nest: it stays the seed.
         let seed = match (passed, self.reading.seeds.get(&index)) {
-            (Some(value), _) => Some(Seed::Value(self.value(&value, None)?)),
+            (Some(value), _) => Some(Seed::Value(self.value(&value)?)),
             (None, Some(seed)) => Some(Seed::Value(self.recurrence(*seed)?)),
             (None, None) => given.seed.clone(),
         };
@@ -394,133 +401,32 @@ impl Back<'_> {
         Ok(found)
     }
 
-    /// `sub`, a subroutine the rule made, bound as a call reads it: each state it reads as a buffer is the state of
-    /// the step `own` where that is the step the call stands in or is read for, and that of its recurrence else.
-    fn value(&mut self, sub: &Arc<Subroutine>, own: Option<usize>) -> Result<Arc<Subroutine>> {
-        let mut to = Vec::with_capacity(sub.sources().len());
-        for source in sub.sources() {
-            let state = match source {
-                Source::Buffer(name) => self.reading.buffers.get(name).copied(),
-                _ => None,
-            };
-            to.push(match state {
-                Some(index) if own == Some(index) => Source::Own,
-                Some(index) => Source::State(SubroutineRef(self.recurrence(index)?)),
-                None => source.clone(),
-            });
+    /// `sub`, a subroutine the rule made, with its reads read back.
+    fn value(&mut self, sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
+        let key = object(sub);
+        if let Some(found) = self.made.get(&key) {
+            return Ok(found.clone());
         }
-        canonical_subroutine(&sub.bound(&to)?)
+        let body = self.body(&sub.body, self.open.get(&key).copied())?;
+        let found = match body.ptr_eq(&sub.body) {
+            true => sub.clone(),
+            false => canonical_subroutine(&Subroutine::new(
+                sub.name,
+                sub.axes.clone(),
+                body,
+                sub.result,
+                None,
+            )?)?,
+        };
+        self.made.insert(key, found.clone());
+        Ok(found)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
-    use crate::body::{Source, Subroutine};
     use crate::normalize::testing::*;
-    use crate::normalize::{canonical_subroutine, normalize_body, steps_written_out};
-    use crate::statement::Statement;
-
-    /// Two recurrences seeded with two numbers whose steps are one step, the state before divided by its sum.
-    const TWO: &str = "sub A(c in 0..3, j in 0..4) -> s seed 1.0:
-  for k in 0..4:
-    b = recur(c - 1, k)
-    acc <- add(acc, b) over k
-  x = recur(c - 1, j)
-  s = x / acc
-sub B(c in 0..3, j in 0..4) -> s seed 2.0:
-  for k in 0..4:
-    b = recur(c - 1, k)
-    acc <- add(acc, b) over k
-  x = recur(c - 1, j)
-  s = x / acc
-";
-
-    /// The subroutines the kernel's own statements call, in order.
-    fn called(body: &crate::body::Body) -> Vec<Arc<Subroutine>> {
-        let calls = body
-            .iter_stmts()
-            .into_iter()
-            .filter_map(|stmt| match &*stmt {
-                Statement::Call(call) => Some(call.target.0.clone()),
-                _ => None,
-            });
-        calls.collect()
-    }
-
-    #[test]
-    fn the_step_of_two_recurrences_is_one_subroutine_bound_to_the_state_of_each() {
-        let kernel =
-            "for j in 0..4:\n  a = call A[](2, j)\n  b = call B[](2, j)\n  o = a + b\n  out[j] = o";
-        let normal = normalize_body(&body(&format!("{TWO}{kernel}"))).unwrap();
-        let spelled = text(&normal);
-        // One step, which reads the state it is bound to, and each recurrence is one call of it bound to its own.
-        assert_eq!(spelled.matches("-> v0:").count(), 1, "{spelled}");
-        assert_eq!(spelled.matches("[recur](p0, p1)").count(), 2, "{spelled}");
-        let [one, other] = &called(&normal)[..] else {
-            panic!("{spelled}")
-        };
-        let steps = [called(&one.body), called(&other.body)];
-        assert!(Arc::ptr_eq(&steps[0][0], &steps[1][0]), "{spelled}");
-        assert_eq!(steps[0][0].sources(), [Source::Own]);
-        // The form is final, and with the steps written out the kernel is the one with the step in each recurrence.
-        assert!(written_out_afresh(&spelled) == normal, "{spelled}");
-        let closed = steps_written_out(&normal).unwrap();
-        assert_eq!(
-            text(&closed).matches("recur(").count(),
-            4,
-            "{}",
-            text(&closed)
-        );
-        assert!(
-            normalize_body(&closed).unwrap() == normal,
-            "{}",
-            text(&closed)
-        );
-    }
-
-    #[test]
-    fn a_state_read_outside_its_step_is_bound_like_a_buffer() {
-        // The kernel folds the last state of each recurrence, and a row of a buffer, against one weight.
-        let fold = |name: &str, read: &str| {
-            format!(
-                "  for k in 0..4:\n    {read}\n    w{name} = load W[i, k]\n    p{name} = x{name} * w{name}\n    {name} <- add({name}, p{name}) over k\n"
-            )
-        };
-        let kernel = format!(
-            "for i in 0..4:\n{}{}{}  o = s * t\n  q = o * u\n  out[i] = q",
-            fold("s", "xs = call A[](2, k)"),
-            fold("t", "xt = call B[](2, k)"),
-            fold("u", "xu = load X[2, k]"),
-        );
-        let normal = normalize_body(&body(&format!("{TWO}{kernel}"))).unwrap();
-        let spelled = text(&normal);
-        // One fold, bound by each call: three objects of one name, each reading what it is bound to.
-        let folds: Vec<Arc<Subroutine>> = called(&normal);
-        assert_eq!(folds.len(), 3, "{spelled}");
-        assert!(
-            folds.iter().all(|fold| fold.name == folds[0].name),
-            "{spelled}"
-        );
-        let bound = |fold: &Subroutine| match fold.sources() {
-            [Source::State(held), Source::Buffer(weight)] => format!("{}, {weight}", held.name),
-            [Source::Buffer(row), Source::Buffer(weight)] => format!("{row}, {weight}"),
-            other => panic!("{other:?}"),
-        };
-        let mut states: Vec<String> = folds.iter().map(|fold| bound(fold)).collect();
-        states.sort();
-        assert_eq!(states.len(), 3);
-        assert_eq!(states[0], "X, W", "{spelled}");
-        // Bound to what another is bound to, each is that one.
-        for fold in &folds {
-            for other in &folds {
-                let bound = canonical_subroutine(&fold.bound(other.sources()).unwrap()).unwrap();
-                assert!(Arc::ptr_eq(&bound, other));
-            }
-        }
-        assert!(written_out_afresh(&spelled) == normal, "{spelled}");
-    }
+    use crate::normalize::{normalize_body, steps_written_out};
 
     /// A state over four cells, each step a sum over the state before. The step computes the sum once for its four
     /// cells, and the output reads the same sum of every step.

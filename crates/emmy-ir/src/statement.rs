@@ -308,10 +308,8 @@ macro_rules! with_statement_types {
                 /// Tile IR lambdas: the lift takes a kernel.
                 ///
                 /// `recur` is the recurrence the target's `Recur` statements read, where the target is a value of
-                /// a step (`Subroutine::open`) and the call stands in a kernel's own statements. Inside the step
-                /// it is `None`: the target reads the recurrence whose step holds the call. A subroutine's body
-                /// holds no call that names one: there the target is bound to the recurrence
-                /// (`Subroutine::bound`).
+                /// a step (`Subroutine::open`) and the call stands outside that recurrence's step. Inside the step
+                /// it is `None`: the target reads the recurrence whose step holds the call.
                 shared Call {DEPS_DEEP | CHECKED} {
                     name: Name [DEFINES],
                     target: SubroutineRef [],

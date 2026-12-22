@@ -10,10 +10,6 @@
 //! two spellings the normal form leaves apart are two subroutines. A normal form orders what commutes by name, so the
 //! form is taken over stand-ins for the buffers, in the order the identity of the storing kernel ranks them: neither
 //! the form nor the name moves with what the buffers are called.
-//!
-//! A state a subroutine reads and does not own is a buffer to all of this, as it is to the rule: the form is taken
-//! with a stand-in loaded where the state is read, and the subroutine is that form bound back
-//! (`Subroutine::bound`). So one definition bound to two states, or to a state and a buffer, keeps its name too.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -23,7 +19,7 @@ use sha2::Digest;
 use super::operations;
 use super::seeds::read_recurrence_seeds;
 use crate::axis::Axis;
-use crate::body::{Body, Seed, Source, Subroutine};
+use crate::body::{Body, Seed, Subroutine};
 use crate::field::Names;
 use crate::identity::canonicalize_identity;
 use crate::statement::{Loop, Statement, StatementType, Write};
@@ -34,25 +30,20 @@ use crate::{Error, Name, Result};
 /// The buffer the storing kernel writes; no body reads it.
 pub(crate) const RETURN: &str = "_return";
 
+/// The buffer the storing kernel of a value of a step writes (`Subroutine::open`). Its `Recur`s read another
+/// subroutine, the recurrence, so the steps that read a recurrence's storing kernel by its store leave it alone.
+const VALUE: &str = "_value";
+
 pub(crate) fn is_store(name: &Name) -> bool {
-    *name == Name::from(RETURN)
+    *name == Name::from(RETURN) || *name == Name::from(VALUE)
 }
 
 /// How many digits of its number a subroutine's name holds, as a kernel's name does.
 const NAME_DIGITS: usize = 12;
 
-/// What a canonical subroutine is bound to at one of its sources: a state by the object its recurrence is, which
-/// the subroutine keeps alive for as long as its own entry is.
-#[derive(PartialEq, Eq, Hash)]
-enum Bound {
-    Buffer(Name),
-    State(usize),
-    Own,
-}
+type Table = Mutex<HashMap<(String, Names), Weak<Subroutine>>>;
 
-type Table = Mutex<HashMap<(String, Vec<Bound>), Weak<Subroutine>>>;
-
-/// The canonical subroutines alive in this process, by content and by what each is bound to.
+/// The canonical subroutines alive in this process, by content and buffer binding.
 fn table() -> &'static Table {
     static TABLE: OnceLock<Table> = OnceLock::new();
     TABLE.get_or_init(|| Mutex::new(HashMap::new()))
@@ -110,7 +101,6 @@ pub fn with_content(sub: &Subroutine, content: Arc<str>) -> Arc<Subroutine> {
         open: sub.open,
         canonical: Some(content),
         number: sub.number.clone(),
-        sources: std::sync::OnceLock::new(),
     }))
 }
 
@@ -119,30 +109,6 @@ fn canonical(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
     if sub.canonical.is_some() {
         return Ok(sub.clone());
     }
-    // A state is a buffer to the form: it is taken with a stand-in loaded wherever `sub` reads one, and bound back.
-    let sources = sub.sources();
-    let stand_in = |position: usize| Name::from(format!("_s{position}").as_str());
-    let stood = sources
-        .iter()
-        .enumerate()
-        .map(|(position, source)| match source {
-            Source::Buffer(_) => source.clone(),
-            _ => Source::Buffer(stand_in(position)),
-        });
-    let formed = over_buffers(&sub.rebound(&stood.collect::<Vec<_>>(), true)?)?;
-    let states: HashMap<Name, &Source> = (sources.iter().enumerate())
-        .filter(|(_, source)| source.buffer().is_none())
-        .map(|(position, source)| (stand_in(position), source))
-        .collect();
-    let back = formed.sources().iter().map(|source| match source {
-        Source::Buffer(name) => states.get(name).map_or(source, |state| *state).clone(),
-        _ => source.clone(),
-    });
-    formed.rebound(&back.collect::<Vec<_>>(), true)
-}
-
-/// The canonical form of `sub`, which reads buffers alone and its own state.
-fn over_buffers(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
     // Formed over stand-ins, one per buffer in the order the identity of its storing kernel ranks them, and bound
     // back: one kernel offers the same seams whatever its buffers are called, and a recurrence, which stays in a
     // stored kernel, keeps one form.
@@ -196,7 +162,7 @@ pub(crate) fn nest(sub: &Subroutine, output: &str) -> Body {
 /// The kernel that stores `sub`: its body under loops over its parameters, with one store of its result at them, in
 /// normal form.
 fn storing(sub: &Subroutine) -> Result<Body> {
-    let mut stored = operations(&nest(sub, RETURN))?;
+    let mut stored = operations(&nest(sub, if sub.is_open() { VALUE } else { RETURN }))?;
     if let Some(seed) = &sub.seed {
         // A read of a recurrence at a cell no earlier step defined is a read of its seed.
         let read = read_recurrence_seeds(&stored, &in_place(seed.clone()))?;
@@ -307,16 +273,11 @@ fn in_place(seed: Seed) -> Seed {
     }
 }
 
-/// The one object of `canonical`'s content and of what it is bound to.
+/// The one object of `canonical`'s content and buffer binding.
 pub(crate) fn interned(canonical: Arc<Subroutine>) -> Arc<Subroutine> {
     let content = canonical.canonical.as_deref().unwrap_or_default();
-    let bound = canonical.sources().iter().map(|source| match source {
-        Source::Buffer(name) => Bound::Buffer(*name),
-        Source::State(held) => Bound::State(Arc::as_ptr(&held.0) as usize),
-        Source::Own => Bound::Own,
-    });
-    let slot = (content.to_string(), bound.collect::<Vec<_>>());
     let mut table = table().lock().unwrap();
+    let slot = (content.to_string(), canonical.buffers.clone());
     if let Some(known) = table.get(&slot).and_then(Weak::upgrade) {
         return known;
     }
@@ -419,43 +380,6 @@ for i in 0..4:
     v = call f[X, Y](j, i)
     out[i, j] = v";
         assert_eq!((loops(one), loops(other)), (1, 1));
-    }
-
-    /// A subroutine that reads the state of a recurrence, whose type is `f32`, and says the type of a value that
-    /// follows from it. Its form is taken with a buffer of that type standing for the state, so it drops the type
-    /// its operands give, as it does where a load says its buffer's: the subroutine is the one that never said it.
-    #[test]
-    fn a_state_is_a_buffer_of_its_type_to_the_form_of_a_subroutine_that_reads_it() {
-        let reading = |said: &str| {
-            let text = format!(
-                "sub G(i in 0..4, c in 0..8) -> s seed 0.0:
-  f32 x = load g[4 * c + i]
-  back = recur(i - 1, c)
-  s = x + back
-sub decay(c in 0..8, j in 0..4) -> e:
-  gi = call G[g](3, c)
-  gj = call G[g](j, c)
-  d = gi - gj
-  {said}e = exp(d)
-for c in 0..8:
-  for j in 0..4:
-    v = call decay[g](c, j)
-    out[c, j] = v"
-            );
-            canonical_subroutine(&called(&body(&text))).unwrap()
-        };
-        let (said, unsaid) = (reading("f32 "), reading(""));
-        assert!(Arc::ptr_eq(&said, &unsaid), "{}", text(&said.body));
-        // It is bound to the recurrence, and bound to a buffer it is the same subroutine over that buffer.
-        let [Source::State(held)] = said.sources() else {
-            panic!("{:?}", said.sources())
-        };
-        assert!(held.is_recurrence());
-        let loaded =
-            canonical_subroutine(&said.bound(&[Source::Buffer(Name::from("X"))]).unwrap()).unwrap();
-        assert_eq!(loaded.name, said.name);
-        let back = canonical_subroutine(&loaded.bound(said.sources()).unwrap()).unwrap();
-        assert!(Arc::ptr_eq(&back, &said));
     }
 
     #[test]

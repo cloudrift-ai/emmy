@@ -20,7 +20,7 @@ mod tests {
     use super::*;
     use crate::body::{Body, Subroutine};
     use crate::normalize::testing::strs;
-    use crate::statement::{Call, Statement, StatementType};
+    use crate::statement::{Call, StatementType};
 
     const STATEMENTS: &[&str] = &[
         "in0 = load x[a0, a1 + 1]",
@@ -244,20 +244,14 @@ mod tests {
         }
     }
 
-    /// A value of a step: `gain` reads the recurrence a step back. Each call binds it to the state of the step that
-    /// holds the call, `recur`, and the call outside the step names the recurrence that is.
-    const STEP_VALUE: &str = "sub start(i in 0..4) -> z:\n  let f32 z = 0.0\nsub gain(t in 0..3, i in 0..4) -> u:\n  x = load a[t, i]\n  back = recur(t - 1, i)\n  u = x * back\nsub walk(t in 0..3, i in 0..4) -> s seed start[]:\n  u = call gain[a, recur](t, i)\n  b = load b[t, i]\n  s = u + b\nfor t in 0..3:\n  for i in 0..4:\n    s = call walk[a, b](t, i)\n    u = call gain[a, recur](t, i) recur walk[a, b]\n    o = s + u\n    out[t, i] = o";
+    /// A value of a step: `gain` reads the recurrence a step back. The step's call names no recurrence, and the
+    /// call outside the step names the one `gain` reads.
+    const STEP_VALUE: &str = "sub start(i in 0..4) -> z:\n  let f32 z = 0.0\nsub gain(t in 0..3, i in 0..4) -> u:\n  x = load a[t, i]\n  back = recur(t - 1, i)\n  u = x * back\nsub walk(t in 0..3, i in 0..4) -> s seed start[]:\n  u = call gain[a](t, i)\n  b = load b[t, i]\n  s = u + b\nfor t in 0..3:\n  for i in 0..4:\n    s = call walk[a, b](t, i)\n    u = call gain[a](t, i) recur walk[a, b]\n    o = s + u\n    out[t, i] = o";
 
     #[test]
     fn a_call_outside_a_step_names_the_recurrence_its_target_reads() {
         let body = parse_body(STEP_VALUE).unwrap();
         assert_eq!(body_text(&body).unwrap(), STEP_VALUE);
-        // A text written before a call's brackets held a state lists the buffers alone, and reads as the same body.
-        let before = STEP_VALUE.replace("gain[a, recur]", "gain[a]");
-        assert_eq!(
-            body_text(&parse_body(&before).unwrap()).unwrap(),
-            STEP_VALUE
-        );
         let calls: Vec<Call> = body
             .of_types(&[StatementType::Call])
             .iter()
@@ -287,100 +281,19 @@ mod tests {
             ),
             (
                 STEP_VALUE.replace(
-                    "call gain[a, recur](t, i) recur walk[a, b]",
+                    "call gain[a](t, i) recur walk[a, b]",
                     "call start[](i) recur walk[a, b]",
                 ),
                 "for a target that reads none",
             ),
             (
                 STEP_VALUE.replace("recur walk[a, b]", "recur walk[a]"),
-                "reads 2 sources, [a, b]",
-            ),
-            (
-                STEP_VALUE.replace("call walk[a, b](t, i)", "call walk[a, start[]](t, i)"),
-                "'start' is no recurrence",
+                "reads 2 buffers, [a, b]",
             ),
         ] {
             let err = refusal(&given);
             assert!(err.contains(message), "{err}");
         }
-    }
-
-    /// Two recurrences, and one fold bound to the state of each and to a buffer.
-    const WALK: &str = "sub walk(t in 0..3, i in 0..4) -> s seed 1.0:\n  back = recur(t - 1, i)\n  s = back * back\n";
-    const PACE: &str = "sub pace(t in 0..3, i in 0..4) -> s seed 2.0:\n  back = recur(t - 1, i)\n  s = back + back\n";
-    const FOLDS: &str = "for j in 0..4:\n  a = call fold[walk[], W](j)\n  b = call fold[pace[], W](j)\n  c = call fold[X, W](j)\n  d = a + b\n  o = c * d\n  out[j] = o";
-
-    fn fold(read: &str) -> String {
-        format!(
-            "sub fold(j in 0..4) -> acc:\n  for k in 0..4:\n    {read}\n    w = load W[j, k]\n    p = x * w\n    acc <- add(acc, p) over k\n"
-        )
-    }
-
-    #[test]
-    fn a_call_binds_a_state_between_its_brackets() {
-        // The definition is written as the call that binds no state reads it, whichever call the reader met first,
-        // and where the first call of its name stands.
-        let text = format!("{WALK}{}{PACE}{FOLDS}", fold("x = load X[2, k]"));
-        let body = parse_body(&text).unwrap();
-        assert_eq!(body_text(&body).unwrap(), text);
-        let over_a_state = format!("{WALK}{PACE}{}{FOLDS}", fold("x = call walk[](2, k)"));
-        assert_eq!(
-            body_text(&parse_body(&over_a_state).unwrap()).unwrap(),
-            text
-        );
-        // Each binding is an object of its own: bound to a state the fold calls the recurrence, and bound to a
-        // buffer it loads it.
-        let calls = body.of_types(&[StatementType::Call]);
-        let targets: Vec<Arc<Subroutine>> = (calls.iter())
-            .map(|here| <&Call>::try_from(&**here.stmt()).unwrap().target.0.clone())
-            .collect();
-        let reads = |sub: &Subroutine| {
-            let read = sub.body.iter_stmts();
-            let spelled = read.iter().filter_map(|stmt| match &**stmt {
-                Statement::Call(call) => Some(format!("call {}", call.target.name)),
-                Statement::Load(load) => Some(format!("load {}", load.input)),
-                _ => None,
-            });
-            spelled.collect::<Vec<_>>().join(", ")
-        };
-        let read: Vec<String> = targets.iter().map(|sub| reads(sub)).collect();
-        assert_eq!(
-            read,
-            ["call walk, load W", "call pace, load W", "load X, load W"]
-        );
-        // With no call that binds a buffer there, the definition is written as the first call reads it.
-        let states = FOLDS
-            .replace("  c = call fold[X, W](j)\n", "")
-            .replace("o = c * d", "o = d * d");
-        let states = format!("{WALK}{}{PACE}{states}", fold("x = call walk[](2, k)"));
-        assert_eq!(body_text(&parse_body(&states).unwrap()).unwrap(), states);
-        // A state is bound where the definition reads one cell by a load, at as many places as the recurrence has.
-        for (given, message) in [
-            (
-                text.replace("fold[pace[], W]", "fold[pace[]]"),
-                "reads 2 sources, [X, W]",
-            ),
-            (
-                text.replace("load X[2, k]", "load X[k]"),
-                "arguments do not match its parameters",
-            ),
-        ] {
-            assert!(refusal(&given).contains(message), "{}", refusal(&given));
-        }
-    }
-
-    #[test]
-    fn brackets_of_buffers_alone_rename_the_buffers_of_the_definition() {
-        // A text written before a call's brackets held a state: `last` reads the recurrence `walk`, and its brackets
-        // list the buffers it reads, the recurrence's among them. Read back, each call binds the state it reads.
-        let before = "sub walk(t in 0..3, i in 0..4) -> s seed 1.0:\n  back = recur(t - 1, i)\n  x = load a[t, i]\n  s = back * x\nsub last(i in 0..4) -> v:\n  v = call walk[a](2, i)\nfor i in 0..4:\n  p = call last[a](i)\n  q = call last[b](i)\n  o = p + q\n  out[i] = o";
-        let after = before
-            .replace("call last[a]", "call last[walk[a]]")
-            .replace("call last[b]", "call last[walk[b]]");
-        let body = parse_body(before).unwrap();
-        assert_eq!(body_text(&body).unwrap(), after);
-        assert_eq!(body_text(&parse_body(&after).unwrap()).unwrap(), after);
     }
 
     #[test]

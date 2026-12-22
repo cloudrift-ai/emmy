@@ -386,23 +386,14 @@ def steps_apart(tile: TileOp) -> tuple[Seam, ...]:
 
 
 def _spelled(tile: TileOp, offered: list[Subroutine]) -> list[Seam]:
-    """A seam for each subroutine of ``offered``, spelled by its content, and by what it is bound to where two of one
-    content are bound to different things: the roles of the buffers it reads (:func:`_listed`), then the places among
-    the kernel's recurrences of the ones whose state it reads, in the order it reads them."""
+    """A seam for each subroutine of ``offered``, spelled by its content, and by its buffers' roles where two of one
+    content read different buffers (:func:`_listed`)."""
     listed = _listed(tile)
-    # The outlined kernel holds the same recurrences in the same order as the kernel.
-    states = {state: at for body in (outlined(tile), tile.loop.body) for at, state in enumerate(recurrences(body))}
-
-    def bound(target: Subroutine) -> tuple:
-        seed = (target.seed.body,) if isinstance(target.seed, Subroutine) else ()
-        read = tuple(states.get(state, len(states)) for state in recurrences(target.body, *seed))
-        return tuple(listed.get(name, len(listed)) for name in target.buffers), read
-
     alike: dict[str, list[Subroutine]] = {}
     for target in offered:
         alike.setdefault(target.name, []).append(target)
     for targets in alike.values():
-        targets.sort(key=bound)
+        targets.sort(key=lambda target: tuple(listed.get(name, len(listed)) for name in target.buffers))
     return [
         Seam(f"PLACE@{target.name}" + (f".{alike[target.name].index(target) + 1}" if len(alike[target.name]) > 1 else ""), target)
         for target in offered

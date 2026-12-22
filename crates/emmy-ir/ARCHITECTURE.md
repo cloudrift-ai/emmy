@@ -137,8 +137,7 @@ by object.
 ## Text
 
 `text/` prints and reads the body text `ir/ARCHITECTURE.md` specifies: a clause per shared statement type, the generic
-`StatementType(field=value, …):` form over the declaration for every other statement type, a call's sources between
-its brackets, subroutines ahead of their
+`StatementType(field=value, …):` form over the declaration for every other statement type, subroutines ahead of their
 callers. The reader is a `Parser` over the expression tokenizer with the statement punctuation added. An error names its
 line.
 
@@ -301,28 +300,18 @@ once there (`pair`, with the value the remainders start from): the digits of a v
 makes of their divisions, taken where they cut a coordinate into whole digits, and the box of a parameter is the pair of
 what its calls pass, the remainders from where the widest gap between them ends (`start`). The kernels that store the
 two over the other's parameters, the buffers of the one renamed, then have one normal form. While the rule groups, a
-buffer goes with another, the state of a recurrence like one the kernel is given, so values over other buffers that
-are one subroutine bound to each are one group, where the two stand over one box (`Site::stands_over`); when the
-outline makes the subroutines, each buffer goes with itself.
+buffer goes with another, so values over other buffers that are one subroutine bound to each are one group, where the
+two stand over one box (`Site::stands_over`); when the outline makes the subroutines, each buffer goes with itself.
 Each pair is asked once. Values of one number that are calls of one another are one value at their places: the first
 of them is the one tried as the value called, and a value that is no call of another answers for every value it is
 one with. A call of a more general value whose box would read past what the calls read between them is none
 (`within`). A value that stands under a condition, that is an accumulation
 a later loop goes on folding, that reads an accumulator while it runs or that reads a recurrence a step back by `Recur`
 is no subroutine. `normalize/in_place.rs` gives the rule the one body it reads: each recurrence and its seed as the nest
-that stores them, a read of a recurrence a load of that nest's buffer. Read back, a subroutine the rule made is bound
-at each of its calls (`Subroutine::bound`): a state it reads as a buffer is the state of the step that holds the call,
-or that of its recurrence, so one a step reaches that reads the step's state is a value of the step.
-`expand_step_values` writes those out again and leaves every other call, which
+that stores them, a read of a recurrence a load of that nest's buffer. Read back, a subroutine a step reaches that reads
+the step's state is a value of the step. `expand_step_values` writes those out again and leaves every other call, which
 is the kernel the cut reads (`steps_written_out`). `normalize/subroutines.rs` holds the canonical form of a subroutine
-and the one object per content and binding. What a subroutine is bound to is its sources (`Subroutine::sources` in
-`body.rs`): its buffers, and the states it reads and does not own, each that of a recurrence or the one of the step
-that holds the call. The form and the name are taken with a stand-in buffer loaded wherever it reads such a state,
-the load saying the type a recurrence returns as a load says its buffer's, and the subroutine is that form bound back
-(`Subroutine::rebound`): so one definition bound to two states, or to a state and a buffer, is one subroutine, and its
-form is the same over a state and over what stands for it. Any other binding of a state gives a subroutine whose
-canonical form is still to take. Inside a subroutine a call names no recurrence: `Subroutine::new` reads one that
-does as the call of its target bound to it. A body's text does not say which of its subroutines are canonical, so
+and the one object per content and buffer binding; a body's text does not say which of its subroutines are canonical, so
 `canonical_contents` and `with_contents` carry that beside the text where a body is pickled. Every step is the crate's
 because the normal form runs it: no knob, pin or evidence reaches it. Under the numbering with integers apart the order
 reads an integer taken apart as one mark first, whatever it is, so the copies of one step lay their sides alike; the
