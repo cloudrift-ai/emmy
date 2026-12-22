@@ -200,19 +200,59 @@ pub(super) fn parameter(place: usize) -> Name {
     Name::new(&format!("_p{place}"))
 }
 
-/// `passed`, expressions of the coordinates `axes`, over their parameters: each coordinate they read is a parameter,
-/// in the order they first read it. The offset of an expression that goes by a step above one is a parameter of its
-/// own after those: `64 * b` and `64 * b + 1` are one value at two offsets, and an offset every value passes alike
-/// is the number it is again ([`boxed`]). An expression that goes by one takes its offset with its coordinate.
+/// `passed`, expressions of the coordinates `axes`, over their parameters, in the order they first read them.
+///
+/// A parameter is a coordinate the expressions read. An expression that is no sum of coordinates (a choice, a
+/// quotient) and reads a coordinate nothing beside it reads is a parameter itself, over the values it takes: a row
+/// read at `j < 4 ? j : 0` is a value over the four rows and not over the columns `j`, and a key head read at `h / 2`
+/// one over the key heads. One whose coordinates are all read beside it is computed from them.
+///
+/// The offset of an expression that goes by a step above one is a parameter of its own after those: `64 * b` and
+/// `64 * b + 1` are one value at two offsets, and an offset every value passes alike is the number it is again
+/// ([`boxed`]). An expression that goes by one takes its offset with its coordinate.
 pub(super) fn made_of(
     passed: &[Passed],
     axes: &HashMap<Name, Arc<Axis>>,
     ctx: &SimplifyCtx,
 ) -> Option<(Vec<Expression>, Vec<Parameter>)> {
-    let mut names: Vec<Name> = Vec::new();
-    for name in passed.iter().flat_map(|held| held.value.free_vars()) {
-        if !names.contains(&name) {
-            names.push(name);
+    // Each expression as its terms and its offset, where it is a sum.
+    let split: Vec<Option<(Vec<(i64, Expression)>, i64)>> = (passed.iter())
+        .map(|held| terms(&held.value, ctx).ok())
+        .collect();
+    // The coordinates read as they are, and the parts that are no sum, each with the coordinates it reads.
+    let mut plain: Vec<Name> = Vec::new();
+    let mut parts: Vec<Expression> = Vec::new();
+    for (held, split) in passed.iter().zip(&split) {
+        let Some((terms, _)) = split else {
+            plain.extend(held.value.free_vars());
+            continue;
+        };
+        for (_, part) in terms {
+            match part.as_var() {
+                Some(name) => plain.push(*name),
+                None if !parts.contains(part) => parts.push(part.clone()),
+                None => {}
+            }
+        }
+    }
+    // A part is a parameter where it reads a coordinate nothing beside it reads, and takes values between two ends.
+    // One that is taken reads its coordinates for the others no more: `a < 4 ? b : 0` beside `a < 4 ? a : 0` are two.
+    let mut coarse: Vec<(Expression, Span)> = Vec::new();
+    loop {
+        let taken = |part: &Expression| coarse.iter().any(|(held, _)| held == part);
+        let own = |part: &Expression, name: &Name| {
+            let beside = |other: &&Expression| *other != part && !taken(other);
+            !plain.contains(name)
+                && !(parts.iter().filter(beside)).any(|other| other.free_vars().contains(name))
+        };
+        let next = (parts.iter()).find_map(|part| {
+            let span = part.range(ctx).and_then(cells_of)?;
+            let read = part.free_vars();
+            (!taken(part) && read.iter().any(|name| own(part, name))).then(|| (part.clone(), span))
+        });
+        match next {
+            Some(found) => coarse.push(found),
+            None => break,
         }
     }
     // A coordinate is one digit: over its cells, or over its axis where the extent is symbolic.
@@ -222,35 +262,73 @@ pub(super) fn made_of(
             .get(name)
             .filter(|_| axes[name].extent.is_static());
         let own = || Span::Axis(axes[name].extent.clone());
-        Parameter {
-            sum: Affine {
-                terms: [(*name, 1)].into(),
-                constant: 0,
-            },
-            digits: vec![Digit {
-                name: *name,
-                value: Expression::var(name),
-                span: cells.and_then(|range| cells_of(*range)).unwrap_or_else(own),
-            }],
-            within: None,
+        Digit {
+            name: *name,
+            value: Expression::var(name),
+            span: cells.and_then(|range| cells_of(*range)).unwrap_or_else(own),
         }
     };
-    let stated: HashMap<Name, Expression> = names
-        .iter()
-        .enumerate()
-        .map(|(place, name)| (*name, Expression::var(&parameter(place))))
-        .collect();
-    let mut parameters: Vec<Parameter> = names.iter().map(bare).collect();
-    let mut arguments = Vec::with_capacity(passed.len());
-    for held in passed {
-        let stepped = terms(&held.value, ctx).ok().and_then(|(terms, offset)| {
-            let step = terms.iter().fold(0, |step, (by, _)| gcd(step, *by)).abs();
-            (step > 1).then_some((terms, offset, step))
+    let mut digits: Vec<Digit> = Vec::new();
+    let mut held_as: Vec<Expression> = Vec::new();
+    let mut place_of = |value: &Expression, digits: &mut Vec<Digit>| -> Expression {
+        let at = held_as.iter().position(|held| held == value);
+        let at = at.unwrap_or_else(|| {
+            let part = coarse.iter().find(|(part, _)| part == value);
+            digits.push(match (part, value.as_var()) {
+                (Some((part, span)), _) => Digit {
+                    name: Name::new(&part.text()),
+                    value: part.clone(),
+                    span: span.clone(),
+                },
+                (None, Some(name)) => bare(name),
+                (None, None) => unreachable!("a parameter is a coordinate or a part"),
+            });
+            held_as.push(value.clone());
+            held_as.len() - 1
         });
-        let Some((terms, offset, step)) = stepped else {
-            arguments.push(held.value.substitute(&stated));
+        Expression::var(&parameter(at))
+    };
+    // `value` over the parameters: a part that is a parameter, else each coordinate it reads.
+    let mut over = |value: &Expression, digits: &mut Vec<Digit>| -> Expression {
+        if coarse.iter().any(|(part, _)| part == value) {
+            return place_of(value, digits);
+        }
+        let read: Vec<Name> = value.free_vars();
+        let stated: HashMap<Name, Expression> = (read.iter())
+            .map(|name| (*name, place_of(&Expression::var(name), digits)))
+            .collect();
+        value.substitute(&stated)
+    };
+    let mut arguments = Vec::with_capacity(passed.len());
+    let mut offsets: Vec<(usize, i64, i64)> = Vec::new();
+    for (held, split) in passed.iter().zip(split) {
+        let Some((terms, offset)) = split else {
+            arguments.push(over(&held.value, &mut digits));
             continue;
         };
+        let step = terms.iter().fold(0, |step, (by, _)| gcd(step, *by)).abs();
+        let terms: Vec<(i64, Expression)> = (terms.into_iter())
+            .map(|(by, part)| (by, over(&part, &mut digits)))
+            .collect();
+        match step > 1 {
+            // The offset is a parameter after the coordinates: its place is given once those are all known.
+            true => {
+                offsets.push((arguments.len(), offset, step));
+                arguments.push(sum_of(terms, 0));
+            }
+            false => arguments.push(sum_of(terms, offset)),
+        }
+    }
+    let one = |digit: Digit| Parameter {
+        sum: Affine {
+            terms: [(digit.name, 1)].into(),
+            constant: 0,
+        },
+        digits: vec![digit],
+        within: None,
+    };
+    let mut parameters: Vec<Parameter> = digits.into_iter().map(one).collect();
+    for (at, offset, step) in offsets {
         parameters.push(Parameter {
             sum: Affine {
                 terms: [].into(),
@@ -260,8 +338,8 @@ pub(super) fn made_of(
             within: Some(step),
         });
         let open = Expression::var(&parameter(parameters.len() - 1));
-        let terms = (terms.into_iter()).map(|(by, part)| (by, part.substitute(&stated)));
-        arguments.push(sum_of(terms.chain([(1, open)]), 0));
+        let (terms, rest) = terms(&arguments[at], &SimplifyCtx::empty()).ok()?;
+        arguments[at] = sum_of(terms.into_iter().chain([(1, open)]), rest);
     }
     Some((arguments, parameters))
 }
