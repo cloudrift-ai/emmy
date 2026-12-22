@@ -1939,16 +1939,10 @@ for i in 0..8:
             text(&crate::normalize::normalize_body(&body(&given)).unwrap())
         };
         let one = choice("      new when j < 7\n      old when true");
-        assert!(one.contains("v0 when a0 - 7 == 0 && a1 - 7 < 0"), "{one}");
-        // A test is spelled without the range: the last column and the columns before it are two tests.
-        let last = choice("      old when j == 7\n      new when true");
-        assert!(
-            last.contains("v0 when a0 - 7 == 0 && a1 - 7 != 0"),
-            "{last}"
-        );
-        assert_eq!(choice("      new when j != 7\n      old when true"), last);
+        assert!(!one.contains("7 == a1"), "{one}");
+        assert_eq!(choice("      old when j == 7\n      new when true"), one);
         let first = choice("      new when 0 < j\n      old when true");
-        assert!(first.contains("v0 when a0 - 7 == 0 && a1 > 0"), "{first}");
+        assert_eq!(choice("      old when j == 0\n      new when true"), first);
     }
 
     /// Two branches that bind one value are one where their tests together are one range: a diagonal and the cells

@@ -5,10 +5,7 @@ use std::collections::HashMap;
 use std::hash::Hash;
 use std::sync::Arc;
 
-use super::{
-    Expr, ExprClass, Expression, IntegerPolyhedron, Lit, LitType, Num, Operation, PAST_F32,
-    apply_binop,
-};
+use super::{Expr, ExprClass, Expression, Lit, LitType, Num, Operation, PAST_F32, apply_binop};
 use crate::{Name, Result};
 
 use std::collections::BTreeMap;
@@ -94,13 +91,6 @@ pub(super) fn simplify_binary(
     class: ExprClass,
 ) -> Result<Expression> {
     let (orig_left, orig_right) = (left, right);
-    // Two bounds on one sum that meet are the equality they are, whatever the ranges say of either alone: `3 <= r &&
-    // r < 4` is `r == 3` though the range of `r` ends at 3 already, as `1 <= r && r < 2` is `r == 1`.
-    if op == Operation::LogicalAnd
-        && let Some(one) = met(left, right, ctx)
-    {
-        return one.simplify_as(ctx, class);
-    }
     // A test of two integers holds an index's arithmetic, in a value too: a quotient in it floors, also where a number
     // stands for the last coordinate it read. `i / 2 < k` where `i` is 1 is `0 < k`.
     let whole = op.is_comparison() && left.has_range(ctx) && right.has_range(ctx);
@@ -354,6 +344,9 @@ pub(super) fn simplify_binary(
                 let apart = || static_cmp(op, difference(&left, &right, ctx)?, Interval::new(0, 0));
                 if let Some(decided) = static_cmp(op, la, lb).or_else(apart) {
                     return Ok(Expression::int(decided as i64));
+                }
+                if let Some((low, high)) = met(op, la, lb) {
+                    return Ok(pinned_sides(left, right, la, lb, low, high));
                 }
                 // A test reads how far its sides are apart: a value on one and its quotient on the other are its digits.
                 let apart = Expression::binary(Operation::Subtract, left.clone(), right.clone());
@@ -621,35 +614,6 @@ impl Pinned {
         Some(Expression::int(
             i64::try_from(self.value.checked_add(apart)?).ok()?,
         ))
-    }
-}
-
-/// The equality two bounds of integers with ranges are where they meet: one constraint on one sum, an equality.
-fn met(left: &Expression, right: &Expression, ctx: &SimplifyCtx) -> Option<Expression> {
-    let bound = |test: &Expression| {
-        test.operation().is_some_and(|(op, _)| {
-            op.is_comparison() && !matches!(op, Operation::Equal | Operation::NotEqual)
-        })
-    };
-    if !(bound(left) && bound(right)) {
-        return None;
-    }
-    let both = Expression::binary(Operation::LogicalAnd, left.clone(), right.clone());
-    let (held, rest) = IntegerPolyhedron::of(&both, &|name| ctx.ranges.contains_key(&name));
-    match (held.constraints(), rest.is_empty()) {
-        ([one], true) if one.equality => {
-            let terms = super::Affine {
-                terms: one.sum.terms.clone(),
-                constant: 0,
-            };
-            let value = Expression::int(one.sum.constant.checked_neg()?);
-            Some(Expression::binary(
-                Operation::Equal,
-                terms.expression(),
-                value,
-            ))
-        }
-        _ => None,
     }
 }
 
@@ -985,6 +949,41 @@ pub(super) fn mod_below_divisor(
         .map(|_| left.clone()))
 }
 
+/// The one value each side of a bound takes where the bound holds, where their ranges leave it one point: `7 <= i`
+/// under a loop of eight holds at `i == 7` alone.
+fn met(op: Operation, la: Interval, lb: Interval) -> Option<(i128, i128)> {
+    match op {
+        Operation::LessEqual => (la.lo == lb.hi).then_some((la.lo, lb.hi)),
+        Operation::Less => (la.lo + 1 == lb.hi).then_some((la.lo, lb.hi)),
+        Operation::GreaterEqual => (la.hi == lb.lo).then_some((la.hi, lb.lo)),
+        Operation::Greater => (la.hi == lb.lo + 1).then_some((la.hi, lb.lo)),
+        _ => None,
+    }
+}
+
+/// A bound that holds at one point, `left` at `low` and `right` at `high`, as the equality it is: a test says what
+/// it pins however it was written. A side that is one value already leaves the other pinned to its own.
+fn pinned_sides(
+    left: Expression,
+    right: Expression,
+    la: Interval,
+    lb: Interval,
+    low: i128,
+    high: i128,
+) -> Expression {
+    let (low, high) = (low as i64, high as i64);
+    let (left, right) = match (la.lo == la.hi, lb.lo == lb.hi) {
+        (_, true) => (left, Expression::int(low)),
+        (true, false) => (Expression::int(high), right),
+        (false, false) if low == high => (left, right),
+        (false, false) => (
+            Expression::binary(Operation::Add, left, Expression::int(high - low)),
+            right,
+        ),
+    };
+    Expression::binary(Operation::Equal, left, right)
+}
+
 pub(super) fn static_cmp(op: Operation, la: Interval, lb: Interval) -> Option<bool> {
     match op {
         Operation::Less => (la.hi < lb.lo)
@@ -1214,18 +1213,37 @@ impl Expression {
         }
     }
 
-    /// The test that holds where this one fails, where a choice of two is read by it and not by this one: two values
-    /// that are one is the test of two that are not. Of two bounds a choice reads where a range ends, which the
-    /// canonical form turns it to, and an equality at an end of a range is the bound it stands for.
-    pub(crate) fn opposite(&self) -> Option<Expression> {
-        let (Operation::NotEqual, [left, right]) = self.operation()? else {
+    /// The test that holds where this one fails, where a choice of two is read by it and not by this one: the one value
+    /// of a range ahead of all the others (`7 == i` for `i < 7`, where `7` is the last value `i` takes, and `j + 7 == i`
+    /// for `i < j + 7`, where the two go no further apart), and of two values the first (`0 == i` for `1 == i`). Two
+    /// values that are one is the test of two that are not.
+    pub(crate) fn opposite(&self, ctx: &SimplifyCtx) -> Option<Expression> {
+        let (op, [left, right]) = self.operation()? else {
             return None;
         };
-        Some(Expression::binary(
-            Operation::Equal,
-            left.clone(),
-            right.clone(),
-        ))
+        if op == Operation::NotEqual {
+            return Some(Expression::binary(
+                Operation::Equal,
+                left.clone(),
+                right.clone(),
+            ));
+        }
+        let (la, lb) = (left.range(ctx)?, right.range(ctx)?);
+        let one =
+            |low: i128, high: i128| pinned_sides(right.clone(), left.clone(), lb, la, low, high);
+        match op {
+            Operation::Less => met(Operation::LessEqual, lb, la).map(|(low, high)| one(low, high)),
+            Operation::LessEqual => met(Operation::Less, lb, la).map(|(low, high)| one(low, high)),
+            Operation::Equal if la.lo == la.hi && lb.lo + 1 == lb.hi && lb.hi == la.lo => {
+                let first = Expression::int(lb.lo as i64);
+                Some(Expression::binary(op, first, right.clone()))
+            }
+            Operation::Equal if lb.lo == lb.hi && la.lo + 1 == la.hi && la.hi == lb.lo => {
+                let first = Expression::int(la.lo as i64);
+                Some(Expression::binary(op, left.clone(), first))
+            }
+            _ => None,
+        }
     }
 }
 
@@ -1366,13 +1384,14 @@ mod tests {
     }
 
     #[test]
-    fn a_bound_its_sides_ranges_leave_one_point_stays_the_bound() {
-        // The last row of eight and the first: a test is spelled without the range, so a bound that holds at one point
-        // stays the bound, and two bounds that meet are the equality they are, though the range decides one of them.
-        assert_eq!(under_eight("7 <= i"), "7 <= i");
-        assert_eq!(under_eight("7 <= i && i < 8"), "i == 7");
-        assert_eq!(under_eight("i < 1"), "i < 1");
-        // A bound that leaves none is decided.
+    fn a_bound_its_sides_ranges_leave_one_point_is_the_equality() {
+        // The last row of eight and the first, each written as a bound and as two.
+        assert_eq!(under_eight("7 <= i"), "7 == i");
+        assert_eq!(under_eight("7 <= i && i < 8"), "7 == i");
+        assert_eq!(under_eight("i < 1"), "i == 0");
+        assert_eq!(under_eight("i > 6"), "i == 7");
+        // A bound that leaves two values stays a bound, and one that leaves none is decided.
+        assert_eq!(under_eight("6 <= i"), "6 <= i");
         assert_eq!(under_eight("8 <= i"), "0");
     }
 
@@ -1423,6 +1442,7 @@ mod tests {
         };
         assert_eq!(seen("i == 2 && (i < 2 ? 0 : j) < 2"), "i == 2 && j < 2");
         assert_eq!(seen("(i == 2 ? j : 0) < 2 && i == 2"), "j < 2 && i == 2");
+        assert_eq!(seen("1 <= i && i < 2"), "i == 1");
         assert_eq!(seen("i < 3 && i == 1"), "i == 1");
         // What the test beside it does not settle stays a choice.
         assert!(seen("i < 3 && (i < 2 ? 0 : j) < 2").contains('?'));

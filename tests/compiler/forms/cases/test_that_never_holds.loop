@@ -35,7 +35,7 @@ for a0 in 0..4:
       in1 = load X[a1 + 1, a2]
       v1 = in0 * in1
       v2 = select:
-        v0 when a0 - a1 + 6 < 0
+        v0 when a0 - a1 + 7 == 0
         v1 when true
       acc0 <- add(acc0, v2) over a2
     v3 = exp(acc0)

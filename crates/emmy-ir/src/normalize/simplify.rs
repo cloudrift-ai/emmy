@@ -76,7 +76,7 @@ pub(crate) fn simplify_stmt(stmt: &Arc<Statement>, ctx: &SimplifyCtx) -> Result<
             let mut kept = decided(s);
             if let [one, other] = &kept.branches[..]
                 && other.select.is_truthy()
-                && let Some(opposite) = one.select.opposite()
+                && let Some(opposite) = one.select.opposite(ctx)
             {
                 let select = opposite.simplify_as(ctx, ExprClass::Value)?;
                 kept = sides_turned(s.name, [one, other], select);
@@ -149,7 +149,6 @@ pub(crate) fn decided(s: &Select) -> Select {
 #[cfg(test)]
 mod tests {
     use super::simplify_body;
-    use crate::normalize::canonicalize_expressions;
     use crate::normalize::testing::*;
 
     /// The branches simplification leaves of one scatter read: the near value under `predicate`, the base buffer
@@ -189,28 +188,24 @@ mod tests {
         {other} when true
       o[c, i, j] = v"
             ));
-            let simplified = simplify_body(&given).unwrap();
-            text(&canonicalize_expressions(&simplified, &[], true).unwrap())
+            text(&simplify_body(&given).unwrap())
         };
-        // A test is spelled without the range: the first of two values and the bound that holds there alone are two
-        // tests, and a bound is read where it ends.
+        // Of two values each is one the other is not.
         let first = chosen("0 == c", "x", "y");
-        assert!(first.contains("x when c == 0"), "{first}");
-        assert_eq!(chosen("0 != c", "y", "x"), first);
-        let below = chosen("1 <= c", "y", "x");
-        assert!(below.contains("x when c - 1 < 0"), "{below}");
-        assert_eq!(chosen("c < 1", "x", "y"), below);
-        assert_ne!(below, first);
-        let last = chosen("i < 7", "x", "y");
-        assert!(last.contains("x when i - 7 < 0"), "{last}");
-        assert_eq!(chosen("7 <= i", "y", "x"), last);
+        assert_eq!(chosen("1 == c", "y", "x"), first);
+        assert_eq!(chosen("1 <= c", "y", "x"), first);
+        // The one value stands ahead of the others.
+        let last = chosen("7 == i", "y", "x");
+        assert!(last.contains("y when 7 == i"), "{last}");
+        assert_eq!(chosen("i < 7", "x", "y"), last);
+        // The last row and the first column are the one place two coordinates are seven apart.
         let corner = chosen("j + 7 <= i", "y", "x");
-        assert!(corner.contains("x when i - j - 7 < 0"), "{corner}");
+        assert!(corner.contains("j + 7 == i"), "{corner}");
         assert_eq!(chosen("i < j + 7", "x", "y"), corner);
         assert_ne!(chosen("i < j + 6", "x", "y"), corner);
         // Two values that are one, and not two that are not.
         let one = chosen("i + j == 4", "x", "y");
-        assert!(one.contains("x when i + j - 4 == 0"), "{one}");
+        assert!(one.contains("x when i + j == 4"), "{one}");
         assert_eq!(chosen("i + j != 4", "y", "x"), one);
     }
 
