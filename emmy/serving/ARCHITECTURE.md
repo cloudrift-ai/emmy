@@ -583,7 +583,22 @@ contract lives in [native/ARCHITECTURE.md](native/ARCHITECTURE.md); vLLM remains
   offload process (`VLLM_PLE_CPU_OFFLOAD`), which would build the model again on the meta device. Placing the table
   itself there, the fork sizes the KV cache for it before vLLM widens the attention pages to the Gated DeltaNet state,
   and refuses the narrower pages, so a boot fixes the table's host share (`VLLM_QWEN4EXP_PLE_HOST_GIB`).
-  `recipes/Qwen3.8-Flash-Next-NVFP4/serving-v100.env` pins the V100 serving shape with these settings. Of the GDN
+  `recipes/Qwen3.8-Flash-Next-NVFP4/serving-v100.env` pins the V100 serving shape with these settings.
+
+  The same layers are hosted from upstream vLLM (0.35, the stock image), which serves this family on newer cards:
+  Qwen4's sparse models are the same architecture under another name (`QWEN4_EXP_TEXT_TYPES`). The fork stays the
+  Volta path. The plugin follows the layer it built, not a version. Upstream's sparse attention packs the indexer's
+  projection behind the query, key and value and numbers the four shards (the layer's `fuse_indexer_projection`), its
+  indexer selects compressed blocks, so the shared top-k buffer takes the width its model module gives, and its PLE
+  packs the key and value projections into one, loaded through the weight mapper its own model uses. Its layers return
+  their output, where the fork's fill a buffer. Its PLE picks the table's format when it is built, off the quantization
+  config serving hides from vLLM, so the plugin reads how the checkpoint stores the rows and says so. The fork's two
+  Volta kernels above are applied only where the fork has them. Upstream has Model Runner V2 alone and no
+  `mamba_cache_mode`, and takes n-gram table settings only for the classes it names, so the plugin adds the hybrid
+  class to that list at registration. Two of its rules still name its own class and do not reach Emmy's: the NVFP4
+  key and value cache is refused, and the chat encoder is not picked, so a serving config passes the checkpoint's
+  chat template. The serving image keeps a base's Transformers when it is newer than the compile pin, since Qwen4's
+  architecture traces only there. Of the GDN
   refusals below, a hosted layer takes only the fork's own: `mamba_cache_mode` "all". Captured decode steps and prefix
   caching need nothing more: the fork's modules keep their state in vLLM's blocks, which vLLM copies at a cached
   block's end (`mamba_cache_mode` "align") and a captured step reads at the addresses it recorded. Prefix caching

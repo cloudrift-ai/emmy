@@ -24,6 +24,14 @@ def register() -> None:
     clamp_dummy_run_seq_lens()
     # Model Runner V2 runs the last token of a prompt eager; see vllm_patches.
     one_token_prompt_rows_replay_decode_graphs()
+    try:
+        # Upstream vLLM takes n-gram table settings only for the classes it names; the class that hosts those
+        # layers reads the same config field.
+        from vllm.config.engram import _NGRAM_LAYER_FIELDS
+
+        _NGRAM_LAYER_FIELDS.setdefault("EmmyGenHybridModel", "ple_layer_ids")
+    except ImportError:  # vLLM before the n-gram config, or the 1Cat fork
+        pass
 
     if "EmmyEmbedModel" not in ModelRegistry.get_supported_archs():
         ModelRegistry.register_model("EmmyEmbedModel", "emmy.serving.vllm_model:EmmyEmbedModel")

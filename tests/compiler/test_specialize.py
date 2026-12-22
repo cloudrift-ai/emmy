@@ -179,3 +179,16 @@ def test_specialize_program_keeps_a_coordinate_predicate_out_of_the_extent_range
     high = np.arange(4, dtype=np.float32) + 10
     pairs = specialized.nodes["pairs"].op.forward(low, high)
     assert np.array_equal(pairs, np.stack([low, high], axis=-1))
+
+
+def test_a_graph_is_sent_between_processes():
+    """A compile worker sends its graph back pickled, and Python 3.14 pickles no ``itertools.count``. A copy still
+    numbers its new nodes past the ones it took."""
+    import pickle
+
+    from emmy.compiler.graph import Graph
+
+    g = Graph()
+    first = g._next_id()
+    sent = pickle.loads(pickle.dumps(g.copy()))
+    assert sent._next_id() != first

@@ -47,6 +47,10 @@ def slot_widths(bucket: int) -> tuple[int, ...]:
 #: for the program that leaves the sum to the runner).
 SUMMED_SLOT_ROWS = 2
 
+#: The text model types of the Qwen4Exp family: Qwen3.8-Flash-Next, and Qwen4's sparse models, which Transformers
+#: names as a subclass of it.
+QWEN4_EXP_TEXT_TYPES = ("qwen4_exp_text", "qwen4_moe_text")
+
 _KEY = re.compile(r"[A-Z][A-Z0-9_]*")
 _HEX_REVISION = re.compile(r"[0-9a-f]{7,40}")
 

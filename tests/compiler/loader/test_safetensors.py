@@ -121,3 +121,14 @@ def test_pinned_model_id_tags_the_vllm_revision():
     assert pinned_model_id(mc("turboderp/GLM-4.5-Air-exl3", "6a309ed6")) == "turboderp/GLM-4.5-Air-exl3@6a309ed6"
     assert pinned_model_id(mc("Qwen/Qwen3-0.6B", None)) == "Qwen/Qwen3-0.6B"
     assert pinned_model_id(mc("/local/snapshot/dir", "retained-vllm-revision")) == "/local/snapshot/dir"
+
+
+def test_stored_dtype_reads_the_type_a_checkpoint_stores(tmp_path):
+    import numpy as np
+    from safetensors.numpy import save_file
+
+    from emmy.compiler.loader.safetensors import stored_dtype
+
+    save_file({"a.weight": np.zeros((2, 2), dtype=np.float16)}, str(tmp_path / "model.safetensors"))
+    assert stored_dtype(str(tmp_path), "a.weight") == "F16"
+    assert stored_dtype(str(tmp_path), "b.weight") is None
