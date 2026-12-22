@@ -57,6 +57,9 @@ type WalkOf = fn(&Statement) -> Option<Walk>;
 /// [`all_together`] for the normal form, [`loading_a_cell_in_common`] for a Kernel IR body.
 type Together = fn(&[Arc<Statement>], Vec<usize>) -> Vec<Vec<usize>>;
 
+/// A cell a loop loads: the buffer and the index.
+type Cell = (Name, Exprs);
+
 /// Every loop of a walk at one place is one loop.
 fn all_together(_: &[Arc<Statement>], members: Vec<usize>) -> Vec<Vec<usize>> {
     vec![members]
@@ -66,7 +69,7 @@ fn all_together(_: &[Arc<Statement>], members: Vec<usize>) -> Vec<Vec<usize>> {
 /// join loads it once. Loops that load nothing in common stay apart, since joined they remove no work and only make
 /// one loop of several: four rows' reduce loops ran at half the speed as one kernel loop on an A100.
 fn loading_a_cell_in_common(stmts: &[Arc<Statement>], members: Vec<usize>) -> Vec<Vec<usize>> {
-    let cells = |index: usize, axis: Name| -> Vec<(Name, Exprs)> {
+    let cells = |index: usize, axis: Name| -> Vec<Cell> {
         let Statement::Loop(l) = &*stmts[index] else {
             return Vec::new();
         };
@@ -81,7 +84,7 @@ fn loading_a_cell_in_common(stmts: &[Arc<Statement>], members: Vec<usize>) -> Ve
     let Statement::Loop(first) = &*stmts[members[0]] else {
         return vec![members];
     };
-    let mut groups: Vec<(Vec<usize>, Vec<(Name, Exprs)>)> = Vec::new();
+    let mut groups: Vec<(Vec<usize>, Vec<Cell>)> = Vec::new();
     for member in members {
         let own = cells(member, first.axis.name);
         match groups
