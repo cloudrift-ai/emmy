@@ -524,6 +524,26 @@ for a2 in 0..4:
   v1 = call s[A, B, C](a2, a2)
   out2[a2] = v1
 """
+#: A join of #1685 with the box check in place: one value over seven rows by four, called at ``(i + j, j)`` and at
+#: ``(u, v)``. The kernel reads rows 0 to 4 of ``Z``, and the box rows -2 to 7.
+_SHIFTED_FORM = """\
+sub s(p0 in 0..7, p1 in 0..4) -> acc0:
+  for a0 in 0..8:
+    f32 in0 = load X[p0, a0]
+    f32 in1 = load Y[p1, a0]
+    v0 = in0 * in1
+    f32 in2 = load Z[p0 - p1 + 1, a0]
+    v1 = v0 * in2
+    acc0 <- add(acc0, v1) over a0
+for a0 in 0..4:
+  for a1 in 0..4:
+    v0 = call s[X, Y, Z](a0 + a1, a1)
+    out[a0, a1] = v0
+for a2 in 0..2:
+  for a3 in 0..2:
+    v1 = call s[X, Y, Z](a2, a3)
+    out2[a2, a3] = v1
+"""
 
 
 @pytest.mark.parametrize(
@@ -533,15 +553,17 @@ for a2 in 0..4:
         (_FLAT_FORM, {"A": (32, 8), "B": (4, 8), "C": (3, 31)}, {"out": (3, 8), "out2": (3,)}, False),
         (_NESTED_FORM, {"A": (100, 8), "B": (2, 8), "C": (3, 100)}, {"out": (3,)}, True),
         (_DIAGONAL_FORM, {"A": (3, 8), "B": (4, 8), "C": (4, 8)}, {"out": (2, 2), "out2": (4,)}, True),
+        (_SHIFTED_FORM, {"X": (7, 8), "Y": (4, 8), "Z": (5, 8)}, {"out": (4, 4), "out2": (2, 2)}, True),
     ],
-    ids=["flat index", "flat index inside", "nested division", "diagonal"],
+    ids=["flat index", "flat index inside", "nested division", "diagonal", "shifted"],
 )
 def test_a_piece_over_a_box_loads_inside_its_buffers(form, inputs, outputs, leaves) -> None:
     """A value stored over its box loads, at a cell no call is at, wherever its index says: the last cell of four rows
-    of eight past a buffer of 31 rows, the cells of two blocks of eight rows of eight past one of 100, and, of a value
-    called at ``(m, m)`` and ``(j, i)``, ten of sixteen cells from row -2 to row 4 of a buffer of 3. Clamped, every row
-    the piece loads is a row of the buffer, it loads every row the kernel's calls do, and the pieces compute the
-    kernel. A piece whose loads stay inside its buffers is left as it is."""
+    of eight past a buffer of 31 rows, the cells of two blocks of eight rows of eight past one of 100, of a value
+    called at ``(m, m)`` and ``(j, i)`` ten of sixteen cells from row -2 to row 4 of a buffer of 3, and of one called
+    at ``(i + j, j)`` and ``(u, v)`` rows -2 to 7 of a buffer of 5. Clamped, every row the piece loads is a row of its
+    buffer, it loads every row the kernel's calls do, and the pieces compute the kernel. A piece whose loads stay
+    inside its buffers is left as it is."""
     body = parse_body(form)
     (target,) = definitions(body)
     pieces, rest = cut_subroutines(body, {target: "w"})
@@ -549,7 +571,8 @@ def test_a_piece_over_a_box_loads_inside_its_buffers(form, inputs, outputs, leav
     shapes = {name: tuple(Literal(extent, "int") for extent in held) for name, held in {**inputs, **stored}.items()}
     piece = clamped(pieces["w"], shapes, ("w",))
     assert (piece != pieces["w"]) == leaves
-    assert _rows_loaded(body, "A") <= _rows_loaded(piece, "A") <= set(range(inputs["A"][0]))
+    for name in target.buffers:
+        assert _rows_loaded(body, name) <= _rows_loaded(piece, name) <= set(range(inputs[name][0])), name
     rng = np.random.default_rng(0)
     data = {name: rng.standard_normal(held).astype(np.float32) for name, held in inputs.items()}
     want = _host_outputs(_program((body, outputs), inputs=inputs), data)
