@@ -217,7 +217,12 @@ Until the user decides one of these, a session builds what the decided forms say
     "another computation, and the two stay apart", which the box check alone held.
 
     What it needs before the deletion lands: a mask that is exact for a quotient and a remainder of one coordinate,
-    the kept kernel under the mask, and the owner's word that `part_of_another_group` joins.
+    the kept kernel under the mask, and the owner's word that `part_of_another_group` joins. Decided: asked "Make the
+    mask exact for quotients first, as a small phase, then drop the box check?", the owner answered "Yes, mask first".
+    That phase is another session's, on `feature/cut-mask-for-quotients`, Python only. The deletion stays written and
+    not committed until it is merged; then main is merged in here and the deletion lands, the cases it moves listed.
+    Whether `part_of_another_group` may join is asked of him and not decided. Until then the head of PR 1685 is known
+    wrong for this one case, and its body says so at the top.
 
     **Another way for the red case, tried and not committed.** The decided form of `flat_index_of_no_whole_rows` is the
     one whose box holds no cell without a call: 31 cells for 32. The rule takes, of the values that take as many calls,
@@ -225,6 +230,7 @@ Until the user decides one of these, a session builds what the decided forms say
     gives the decided form with the box check as it is: on the head all 96 forms cases and the 603 crate tests pass,
     the 263 corpus kernels form the same, and the heaviest kernel keeps its form and its time (26.9 s for 27.0 s). It
     is about 3 lines, and it removes this case's cell past the buffer. It says nothing of a join the box check refuses.
+    It stays out: a size would decide the form, which the rule for what is a subroutine rules out.
 16. **The pieces that decide a form** (row 3b). Each was switched off alone on PR 1685, and each changes a decided form,
     so each stays until the owner says which form holds. The digits read together as one parameter (`runs`): forms
     `half_of_a_row_beside_the_row` is one parameter over 32 rows, and without the grouping `(p0 in 0..5, p1 in 0..8)`
