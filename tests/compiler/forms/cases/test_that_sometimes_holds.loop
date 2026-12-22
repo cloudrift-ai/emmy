@@ -26,21 +26,21 @@ for i in 0..4:
     r = p * q
     out[i, j] = r
 # form
-sub s_564f0e52ac8d(p0 in 0..10, p1 in 0..11) -> acc0:
+sub s_9ab80fc11396(p0 in 0..10, p1 in 0..11) -> acc0:
   let f32 v0 = 0.0
   for a0 in 0..4:
     in0 = load X[p0 + 2, a0]
     in1 = load X[p1, a0]
     v1 = in0 * in1
     v2 = select:
-      v1 when p1 < p0 + 2
-      v0 when true
+      v0 when p0 - p1 + 1 < 0
+      v1 when true
     acc0 <- add(acc0, v2) over a0
 for a0 in 0..4:
   for a1 in 0..8:
-    v0 = call s_564f0e52ac8d[X](a0 + 6, a1 + 1)
+    v0 = call s_9ab80fc11396[X](a0 + 6, a1 + 1)
     v1 = exp(v0)
-    v2 = call s_564f0e52ac8d[X](a1, a0 + a1)
+    v2 = call s_9ab80fc11396[X](a1, a0 + a1)
     v3 = sigmoid(v2)
     v4 = v1 * v3
     out[a0, a1] = v4

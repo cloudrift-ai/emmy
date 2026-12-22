@@ -17,12 +17,12 @@ for a in 0..3072:
     o = e + s
     out[a, c] = o
 # form
-sub s_8bf0e45ad50a(p0 in 0..64, p1 in 0..48) -> v4:
+sub s_34c64c87f05d(p0 in 0..64, p1 in 0..48) -> v4:
   for a0 in 0..8:
-    in0 = load Y[128 * ((p0 < 16 ? p1 : 0) / 3), a0]
+    in0 = load Y[128 * ((p0 - 16 < 0 ? p1 : 0) / 3), a0]
     in1 = load X[p1, a0]
     v0 = in0 * in1
-    in2 = load Z[16 * ((p0 < 16 ? p1 : 0) / 3), a0]
+    in2 = load Z[16 * ((p0 - 16 < 0 ? p1 : 0) / 3), a0]
     v1 = in2 * v0
     in3 = load W[p0, a0]
     v2 = in3 * v1
@@ -31,5 +31,5 @@ sub s_8bf0e45ad50a(p0 in 0..64, p1 in 0..48) -> v4:
   v4 = acc0 + v3
 for a0 in 0..3072:
   for a1 in 0..64:
-    v0 = call s_8bf0e45ad50a[Y, X, Z, W](a1, a0 / 64)
+    v0 = call s_34c64c87f05d[Y, X, Z, W](a1, a0 / 64)
     out[a0, a1] = v0

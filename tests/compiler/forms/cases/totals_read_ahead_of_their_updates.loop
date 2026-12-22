@@ -25,7 +25,7 @@ for a0 in 0..6:
   in0 = load X[a0 % 2]
   in1 = load X[a0 + 2]
   for a1 in 0..4:
-    in2 = load X[a1 < 2 ? 0 : a1 - 2]
+    in2 = load X[a1 - 2 < 0 ? 0 : a1 - 2]
     v0 = in0 * in2
     for a2 in 0..2:
       in3 = load X[a2, a2]

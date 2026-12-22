@@ -24,17 +24,17 @@ for a0 in 0..16:
   in0 = load P[a0, 0]
   in1 = load P[a0, 1]
   for a1 in 0..12:
-    in2 = load H[a0, 0 == a1 ? 2 : 0]
-    in3 = load X[a0, 0 == a1 ? 0 : a1 - 2]
-    in4 = load X[a0, a1 < 3 ? 0 : a1 - 3]
-    in5 = load H[a0, a1 < 3 ? a1 + 1 : 0]
+    in2 = load H[a0, a1 - 1 < 0 ? 2 : 0]
+    in3 = load X[a0, a1 - 3 < 0 ? 0 : a1 - 3]
+    in4 = load X[a0, a1 - 1 < 0 ? 0 : a1 - 2]
+    in5 = load H[a0, a1 - 3 < 0 ? a1 + 1 : 0]
     v0 = select:
-      in2 when 0 == a1
-      in3 when true
+      in2 when a1 - 1 < 0
+      in4 when true
     v1 = in1 * v0
     v2 = select:
-      in5 when a1 < 3
-      in4 when true
+      in5 when a1 - 3 < 0
+      in3 when true
     v3 = in0 * v2
     one[a1, a0] = v3
     two[a1, a0] = v1
