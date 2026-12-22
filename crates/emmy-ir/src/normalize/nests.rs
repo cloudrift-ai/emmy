@@ -5,10 +5,10 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use super::SHARED_FORMS;
 use super::axes::{nest_over, storage_order};
 use super::operations;
 use super::ranges::{canonical_directions, reductions_to_turn};
-use super::SHARED_FORMS;
 use super::siblings::{folds, reductions_apart};
 use crate::body::{Body, exposed_defines, free_names};
 use crate::elementwise::Operation;

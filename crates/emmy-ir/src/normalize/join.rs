@@ -639,9 +639,9 @@ fn mapped(
 }
 
 /// The joined loops that a buffer pairs the loop `var` of nest `x` with, the best first: a nest ahead of it touches the
-/// buffer at the same position by a loop of the same multiple. One nest's store with the other's load come first, then
-/// the pairing more touches give, then the loop made first: the text's order of the loads, which the join itself changes,
-/// decides nothing.
+/// buffer at the same position by a loop that walks it alike ([`walked_by`]). One nest's store with the other's load
+/// come first, then the pairing more touches give, then the loop made first: the text's order of the loads, which the
+/// join itself changes, decides nothing.
 fn walked_alike(
     keyed: &[(impl Sized, Nest, usize)],
     touched: &[Vec<Touch>],
@@ -650,9 +650,12 @@ fn walked_alike(
     var: Name,
 ) -> Vec<usize> {
     let mut along: Vec<(bool, usize)> = Vec::new();
+    let inner: Vec<Inner> = (keyed.iter())
+        .map(|(_, nest, _)| inner_loops(nest))
+        .collect();
     for mine in touched[x].iter().filter(|mine| !mine.called) {
         let found = (mine.index.iter().enumerate())
-            .find_map(|(position, entry)| Some((position, walks(entry, var)?)));
+            .find_map(|(position, entry)| Some((position, walked_by(entry, &inner[x], var)?)));
         let Some((position, multiple)) = found else {
             continue;
         };
@@ -661,8 +664,9 @@ fn walked_alike(
                 other.buffer == mine.buffer && other.call == mine.call && !other.called
             }) {
                 let walked = other.index.get(position).and_then(|entry| {
-                    (keyed[y].1.loops.iter())
-                        .position(|own| walks(entry, own.held.axis.name) == Some(multiple))
+                    (keyed[y].1.loops.iter()).position(|own| {
+                        walked_by(entry, &inner[y], own.held.axis.name) == Some(multiple)
+                    })
                 });
                 along.extend(walked.map(|ky| (mine.stores == other.stores, theirs[ky])));
             }
@@ -1368,6 +1372,58 @@ fn in_written_order(
 /// Whether `entry` is the loop `var`, or a constant past it (the step a state is stored at).
 fn alone(entry: &Expression, var: Name) -> bool {
     affine(entry).is_some_and(|sum| sum.terms.len() == 1 && sum.terms.get(&var) == Some(&1))
+}
+
+/// The loops a nest's statements hold, each with its first and its last coordinate as affine sums.
+type Inner = HashMap<Name, (Affine, Affine)>;
+
+fn inner_loops(nest: &Nest) -> Inner {
+    let mut out = Inner::new();
+    for stmt in nest.flat().iter_stmts() {
+        let Statement::Loop(l) = &*stmt else { continue };
+        let (lo, hi) = match &l.range {
+            Some((lo, hi)) => (lo.clone(), hi.clone()),
+            None => (Expression::int(0), l.axis.extent.expression.clone()),
+        };
+        let of = |e: &Expression| Affine::of(e, &|_| true);
+        if let (Some(lo), Some(mut last)) = (of(&lo), of(&hi)) {
+            last.constant -= 1;
+            out.insert(l.axis.name, (lo, last));
+        }
+    }
+    out
+}
+
+/// The multiples by which the first and the last of the cells `entry` covers over the loops inside its nest's (`inner`)
+/// move with the loop `var`, where both are positive: how the loop walks that position. A loop inside, written either
+/// way, covers the same cells, so which way a loop is written is no part of which loops a buffer pairs; with no loop
+/// inside, both are the multiple of `var` in `entry`.
+fn walked_by(entry: &Expression, inner: &Inner, var: Name) -> Option<(i64, i64)> {
+    let sum = Affine::of(entry, &|_| true)?;
+    let bound = |mut sum: Affine, last: bool| {
+        for _ in 0..=inner.len() {
+            let Some((name, by)) = (sum.terms.iter())
+                .find(|(name, _)| inner.contains_key(*name))
+                .map(|(name, by)| (*name, *by))
+            else {
+                return Some(sum);
+            };
+            sum.terms.remove(&name);
+            let (lo, hi) = &inner[&name];
+            let end = if (by > 0) == last { hi } else { lo };
+            for (term, of) in &end.terms {
+                *sum.terms.entry(*term).or_insert(0) += by * of;
+            }
+            sum.constant += by * end.constant;
+        }
+        None
+    };
+    let by = |sum: Option<Affine>| {
+        sum.and_then(|sum| sum.terms.get(&var).copied())
+            .unwrap_or(0)
+    };
+    let walked = (by(bound(sum.clone(), false)), by(bound(sum, true)));
+    (walked.0 > 0 && walked.1 > 0).then_some(walked)
 }
 
 /// The multiple by which `entry` walks the loop `var` upwards, alone or beside others.

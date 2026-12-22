@@ -1,5 +1,7 @@
 # A sum over a window of a row beside a nest whose sum takes one trip. Main's merge never settles on it (generator seed
 # 46704411): it pairs one store's loop with one of the other store's two loops of extent 4, and which one alternates.
+# Values were checked against the kernel with a plain reader of the text, not the CPU runner: the kernel reads outside
+# the range of a buffer.
 # body
 for i1 in 0..4:
   for i2 in 0..4:

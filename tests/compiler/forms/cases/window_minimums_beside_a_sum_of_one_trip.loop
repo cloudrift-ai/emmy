@@ -1,5 +1,7 @@
 # Two minimums over windows that grow with the row, beside a sum of one trip, all stored in one nest. Main's merge never
 # settles on it (generator seed 46356289).
+# Values were checked against the kernel with a plain reader of the text, not the CPU runner: the kernel reads outside
+# the range of a buffer.
 # body
 for i1 in 0..2:
   for i2 in 0..2:

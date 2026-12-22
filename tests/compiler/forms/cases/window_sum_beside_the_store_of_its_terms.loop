@@ -1,6 +1,8 @@
 # A sum over a window that shrinks with the row, beside the store of each of its terms. Main's merge of sibling nests
 # never settles on it (generator seed 46743883): it orders the loops by the stored index, and placing the load of W[0]
 # flips them back. The one join settles in one form.
+# Values were checked against the kernel with a plain reader of the text, not the CPU runner: the kernel reads outside
+# the range of a buffer.
 # body
 for i1 in 0..2:
   for i2 in 0..2:
