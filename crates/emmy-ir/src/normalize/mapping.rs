@@ -67,20 +67,15 @@ pub(super) fn mappings(
         return Ok(false);
     };
     let loops = own.iter().map(|held| held.0).collect();
-    let mut solving = Solving::of(unknowns, loops, ctx, &bound);
+    let mut solving = Solving::of(unknowns, loops, ctx);
     let mut held = Pinned::new();
     let mut accesses = |touches: &[Touch]| -> Vec<Access> {
-        let mut entries = |touch: &Touch| {
-            let entries = touch.index.iter();
-            let sums = &mut solving.sums;
-            entries.map(|entry| sums.entry(entry, &mut held)).collect()
-        };
-        (touches.iter())
-            .map(|touch| (touch.of, entries(touch)))
-            .collect()
+        let read = |touch: &Touch| (touch.of, solving.sums.entries(&touch.index, &mut held));
+        touches.iter().map(read).collect()
     };
     let (mine, theirs) = (accesses(&mine), accesses(&theirs));
-    solving.search(&mine, &theirs, &held, &mut HashSet::new(), &mut |at| {
+    let seen = &mut HashSet::new();
+    solving.search(&mine, &theirs, &bound, &held, seen, &mut |at| {
         found(at, &bound)
     })
 }
@@ -117,19 +112,13 @@ pub(super) fn solved(
     theirs: &[Expression],
     ctx: &SimplifyCtx,
 ) -> Option<HashMap<Name, Expression>> {
-    let bound = Bound::new();
-    let mut solving = Solving::of(unknowns, Vec::new(), ctx, &bound);
+    let mut solving = Solving::of(unknowns, Vec::new(), ctx);
     let mut held = Pinned::new();
-    let mut entries = |read: &[Expression]| -> Vec<Vec<Affine>> {
-        let sums = &mut solving.sums;
-        read.iter()
-            .map(|entry| sums.entry(entry, &mut held))
-            .collect()
-    };
-    let (mine, theirs) = (entries(mine), entries(theirs));
-    (solving.agree(&mut held, &mine, &theirs))
-        .then(|| solving.values(&held))
-        .flatten()
+    let mine = solving.sums.entries(mine, &mut held);
+    let theirs = solving.sums.entries(theirs, &mut held);
+    solving
+        .agree(&mut held, &mine, &theirs)
+        .then(|| solving.values(&held))?
 }
 
 /// The loops of `body` in order, each with its extent.
@@ -325,6 +314,11 @@ impl Sums {
         sides.map(|side| self.sum(expression, side, held)).collect()
     }
 
+    /// The entries of one index, each as [`Sums::entry`] reads it.
+    fn entries(&mut self, index: &[Expression], held: &mut Pinned) -> Vec<Vec<Affine>> {
+        index.iter().map(|entry| self.entry(entry, held)).collect()
+    }
+
     /// `expressions` with each division they hold the quotient or the remainder it is, a sum of names, and each
     /// name a division gives the sum it is given as; a division that gets no pair ([`Sums::refused`]) stays.
     pub(super) fn spelled(&mut self, expressions: &[Expression]) -> Vec<Expression> {
@@ -440,23 +434,16 @@ impl Sums {
     }
 }
 
-/// What a mapping is sought over: the parameters, the entries of the two values' indices as sums of names, and the
-/// buffers of the second each of the first's goes with.
+/// What a mapping is sought over: the parameters, and the entries of the two values' indices as sums of names.
 struct Solving<'a> {
     unknowns: Vec<Name>,
     sums: Sums,
     ctx: &'a SimplifyCtx,
-    bound: &'a Bound,
 }
 
 impl<'a> Solving<'a> {
     /// What a mapping of `unknowns` is sought over, the two values under `loops`.
-    fn of(
-        unknowns: &[(Name, Interval)],
-        loops: Vec<Name>,
-        ctx: &'a SimplifyCtx,
-        bound: &'a Bound,
-    ) -> Solving<'a> {
+    fn of(unknowns: &[(Name, Interval)], loops: Vec<Name>, ctx: &'a SimplifyCtx) -> Solving<'a> {
         Solving {
             unknowns: unknowns.iter().map(|held| held.0).collect(),
             sums: Sums {
@@ -468,7 +455,6 @@ impl<'a> Solving<'a> {
                 ..Sums::default()
             },
             ctx,
-            bound,
         }
     }
 
@@ -541,12 +527,13 @@ impl<'a> Solving<'a> {
         self.hold(held, Affine { terms, constant }.plus(&above))
     }
 
-    /// [`mappings`] from the access `mine[0]` on, with what the pairs taken say. A way on that says what one taken
-    /// before said at this access leads where that one led.
+    /// [`mappings`] from the access `mine[0]` on, with what the pairs taken say, each buffer with the one `bound`
+    /// gives it. A way on that says what one taken before said at this access leads where that one led.
     fn search(
         &mut self,
         mine: &[Access],
         theirs: &[Access],
+        bound: &Bound,
         held: &Pinned,
         seen: &mut HashSet<(usize, Pinned)>,
         found: &mut dyn FnMut(&HashMap<Name, Expression>) -> Result<bool>,
@@ -560,12 +547,12 @@ impl<'a> Solving<'a> {
                 None => Ok(false),
             };
         };
-        let to = self.bound[&first.0];
+        let to = bound[&first.0];
         let alike = |other: &&Access| other.0 == to && other.1.len() == first.1.len();
         for other in theirs.iter().filter(alike) {
             let mut next = held.clone();
             let fits = self.agree(&mut next, &first.1, &other.1);
-            if fits && self.search(rest, theirs, &next, seen, found)? {
+            if fits && self.search(rest, theirs, bound, &next, seen, found)? {
                 return Ok(true);
             }
         }

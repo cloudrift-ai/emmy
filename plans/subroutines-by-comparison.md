@@ -245,6 +245,33 @@ Until the user decides one of these, a session builds what the decided forms say
     owner's decision that a step may be shared between recurrences; the regen of that corpus case on a host, with
     whether its pinned cut (`PLACE@s_e769815e9d2c=cut`) still lands; and a run that shows the Tile lift and the host
     runner compute the same numbers on the new shape. The deletion is 14 lines of the crate.
+19. **The calls only the normal form proves** (row 3b, counted on PR 1685; nothing deleted). On the 26 heaviest stored
+    kernels the numbers prove 143,674 calls and the normal form 274: 0.2%. What serves those alone is the pairing of
+    accesses with its search (`mappings`, `Solving::search`, the loops of the two values), the proof by the normal form
+    of the two kernels in `Site::call`, and the refusal by class: 132 lines of the crate outside tests, counted by
+    deleting them (`mapping.rs` 98, `outline.rs` 34). The solver stays either way: the numbers ask it where the
+    arguments agree. Of the 274 calls, 258 are a value at a constant where the value called holds a parameter. The
+    smallest kernel is forms `value_at_one_row`, which holds the decision:
+
+    ```
+    for i in 0..8:
+      for j in 0..8:
+        s = the sum over k of X[i, k] * Y[j, k]
+        t = the sum over k of X[7, k] * Y[j, k]
+        out[i, j] = s - t
+    ```
+
+    The rule gives one subroutine over the two rows, called at `(i, j)` and at `(7, j)`. The numbers do not see it: `t`
+    has one argument where `s` has two. The other 16 calls have as many arguments and are not sorted further; among the
+    decided forms a window at one token is the same kind, with the value folded at the constant. Without the normal
+    form `t` is no call of `s`: 12 decided forms turn (`value_at_one_row`, `value_at_rows_of_one_number`,
+    `value_at_the_row_after_the_last`, `value_of_one_row_at_one_row`, `value_of_a_step_read_beside_it`,
+    `window_at_one_token`, `window_over_another_history`, `two_taps_of_a_window_as_one_sum`, `part_of_a_parameter`,
+    `two_rows_of_a_block_swapped`, `test_that_sometimes_holds`, `sum_in_a_step_and_sum_with_its_state`), and the
+    heaviest kernel is 629 lines for 607, with 56 subroutines for 54. Its proofs are 0.2 s of its 25 s. The choices:
+    keep the proof, as built; give up the decision that a value at one place is a call of the value at any place, and
+    delete the 132 lines; or make each constant of an index an argument, so that the numbers prove these too, which
+    is the numbering with arguments apart in another place and makes a parameter of every constant an index holds.
 
 The check the first iteration builds for points 1 and 2 is a proposal, not a decision: the values of one number are one
 subroutine only where one of them is the general value and every other one is a call of it. The places give what each
@@ -529,8 +556,18 @@ build on the dev box, each run under two minutes. The same kernels take 188.8 s 
   49 of the 1,580 proofs of that kernel. Of the 1,315 others that prove a call, 234 are a copy at a constant where the
   value called holds a parameter (`X[62, 0, ..]` against `X[62, q, ..]`): a plain number holds the constant. The other
   1,081 hold an offset that stays in the value beside a term with no affine form (`a / 8 + q + 256` against `a / 8 +
-  q`). Settling either by numbers takes the constants of an index as arguments, which is the numbering with arguments
-  apart that #1659 deleted. It is not built: these proofs are 0.8 s of the 25 s.
+  q`). The first kind takes the constants of an index as arguments, which is the numbering with arguments apart that
+  #1659 deleted, and is not built. The second took less and is built: the next point.
+- **The offset beside a term with no affine form goes with its argument** (built on the review of the phase's own
+  code). The cone took the outside terms of a sum and its integer as one argument only where the sum was affine in the
+  cone's own names; now it does in every sum, so `a / 8 + q + 256` and `a / 8 + q` are one number at two arguments. On
+  the 26 kernels the normal form now proves 274 calls for 1,515 (258 a constant for a parameter, 16 others) and fails
+  1,395 times for 1,571; the numbers prove 143,674. Timed back to back on a loaded box, the heaviest kernel takes 28.8
+  s and 28.4 s with the rule against 29.5 s and 29.7 s without, and the first of the three sets 57.0 s against 60.8 s.
+  The heaviest kernel keeps main's form. Two more stored kernels change form, `bc5a1c44` and `f7abacd0` (Gated
+  DeltaNet slice kernels): three subroutines and eight calls fewer each, 442 lines for 466 and 429 for 453, and each
+  written out is the kernel it was. The 263 stored kernels of the realization corpus form as they did, and the forms
+  set and the crate's tests hold.
 - **The two forms that change** (`31a1fbef`, `dac38cd3`, Gated DeltaNet chunk kernels): one subroutine has one parameter
   less, `(p0 in 0..16, p1 in 0..64, p2 in 0..64, p3 in 0..16)` called at `64 * p0 + p1` where main has `(p0 in 0..16, p1
   in 0..2, p2 in 0..65, p3 in 0..64, p4 in 0..16)` called at `64 * p0 + p1 + p3`. The subroutines and the calls are as
@@ -595,7 +632,7 @@ both sets, by the rules of "How an iteration goes".
 | 2 | The mapping is solved from the accesses (see "Iteration 2"), and the numbering with arguments apart deleted | session `mapping-from-accesses`, branch `feature/subroutine-mapping-from-accesses`, #1659 | done: the reading by place and the mode are gone; the 7 forms marks of iteration 1 removed; the comparison set answered by the solve and the proof; lowering 7.7% slower than main (open point 9) |
 | 2b | An agent audits the rule's code and the solver and cuts further; a cut may turn a decided case red, and each becomes a marked case with a row in "Unsolved" | session `subroutine-rule-cuts`, branch `feature/subroutine-rule-cuts`, #1665 | done: no site per value, the buffers paired by the solver, the shape and its conditions gone, the solver's equalities its own, pieces of the parameters, of the solver and of the rule cut; the conditions the shape held cut and brought back for the pass tests; the corpus's derived halves regenerated; 9 forms cases, 3 comparison verdicts and 2 parameters of a pass test marked; what stayed has its number or its test under "Measured" |
 | 3 | A division by a constant in an index is a quotient and a remainder of its own: one pair, read by the solver on both values and the other way in an equation, by a value's own parameters, and by the box of a parameter, whose remainders start after the widest gap | session `subroutine-divisions-in-solver`, branch `feature/subroutine-divisions-in-solver`, #1668 | done as far as the pair carries: 8 of the 9 forms cases, the 3 comparison verdicts and the 2 parameters of a pass test that #1665 marked pass again, and one forms case is marked again until PR 1676 (a box that holds cells no call is at, which the cut is to mask, open point 13); lowering is up to about 2% slower than main, which the owner accepted until row 3b; the code that keeps two values read one way (`settled`, `levelled`, `runs`, `by_role`, `closed`, `parameters_of`) did not go and is row 3b's, and a coordinate read by divisors that do not nest is row 3c's; see "Row 3" under this table |
-| 3b | The proof by value numbers: after the solver's answer the two values are compared by their plain numbers, and the normal form proves only where the numbers differ; then what keeps two values read one way without a proof goes, one piece at a time and each measured | session `proof-by-numbers`, branch `feature/subroutine-proof-by-numbers`, PR 1685 (draft) | in work: a value's number is taken once, values of one number are solved from their arguments and proved by the numbers, and the read-one-way key and the move of an offset to its first read are gone; `levelled`, the digits read together, the roles kept per content and the refusal by class stay, each for a test or a number, and the condition on a recurrence's state stays for a host (open point 18); four points are the owner's (open points 15 to 18); CI on `8c0027d94`: red only in forms `flat_index_of_no_whole_rows` (open point 15), no pass test or corpus case; see "Row 3b as built" under this table |
+| 3b | The proof by value numbers: after the solver's answer the two values are compared by their plain numbers, and the normal form proves only where the numbers differ; then what keeps two values read one way without a proof goes, one piece at a time and each measured | session `proof-by-numbers`, branch `feature/subroutine-proof-by-numbers`, PR 1685 (draft) | in work: a value's number is taken once, values of one number are solved from their arguments and proved by the numbers, and the read-one-way key and the move of an offset to its first read are gone; an offset beside a term with no affine form goes with its argument, and the normal form proves 274 calls of the 26 kernels for 1,515; `levelled`, the digits read together, the roles kept per content and the refusal by class stay, each for a test or a number, and the condition on a recurrence's state stays for a host (open point 18); five points are the owner's (open points 15 to 19); CI on `66556a0af`: red only in forms `flat_index_of_no_whole_rows` (open point 15), no pass test or corpus case; see "Row 3b as built" under this table |
 | 3d | The finest parameter of an argument is sought at any place, and a cut stores a subroutine at the cells the kernel's calls read | session `subroutine-other-buffers`, branch `feature/subroutine-span-matching`, #1676, stacked on #1668 | done: the row sum at `2 * j + 1` is a call of the one at `2 * j` by the solver; a box may hold cells no call is at, and the piece that stores it takes a read cell again there; the bound #1668 put on a box's split is gone and `box_of_three_rows_across_blocks` is unmarked; one box per set of buffers stays (open point 14) |
 | 3c | A parameter that is a function of the others is eliminated and computed in the body, the functions tried taken from what the calls pass | a later phase, after row 3b | decided by the owner, not built; see "Row 3c" under this table |
 | 4 | One mode for the roll's step proof, the merge of copies and the rule | in part by #1659 | the rule reads no mode; the roll's integers apart and the plain numbering are left (open point 5) |
@@ -815,6 +852,9 @@ What the solver gained, so that it finds what the key joined, each a rule on eve
   0`) is found.
 - The quotient of a choice that reads a sought name is sought with it.
 - An axis of symbolic extent is sought whole and passed whole: a call passes it as it is, and no box is made over it.
+- In a sum, the terms that read the coordinates outside the value are one argument with the integer the sum adds,
+  whatever the other terms are. Before, a sum with a quotient of the value's own loop kept its integer in the value,
+  and the value one offset on was another number.
 - **A parameter is sought whole where the arguments give the parameters beside it** (`Site::given`): an argument that is
   a sum of parameters gives the one it reads alone or beside parameters given already. The step of a parameter tells it
   from the finer ones beside it only where nothing else does. This widens the rule of #1676 (the finest sought whole),

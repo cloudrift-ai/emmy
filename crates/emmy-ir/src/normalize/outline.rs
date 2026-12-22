@@ -29,7 +29,7 @@ use super::{
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, MemoKey, Subroutine};
 use crate::elementwise::Operation;
-use crate::expr::{Expr, ExprClass, Expression, Interval, SimplifyCtx, affine_form};
+use crate::expr::{Expr, ExprClass, Expression, Interval, SimplifyCtx};
 use crate::field::{Axes, Exprs, Rewriter};
 use crate::numbering::{Key, Place, Value, places, reach, role, touches, value_in};
 use crate::order::updates_ahead;
@@ -360,21 +360,21 @@ pub(super) fn within(
     })
 }
 
-/// The calls asked of some values: whether one is a call of another does not change as the groups are taken, so
-/// each pair is asked once.
-struct Calls<'a> {
-    renames: &'a dyn Fn(Name) -> bool,
-    asked: HashMap<(Name, Name), Option<Site>>,
-}
+/// The calls asked of some values, each pair once: whether one is a call of another does not change as the groups are
+/// taken.
+type Calls = HashMap<(Name, Name), Option<Site>>;
 
-impl Calls<'_> {
-    /// `other` as a call of `general` ([`Site::call`]).
-    fn of(&mut self, general: &Site, other: &Site) -> Result<Option<&Site>> {
-        Ok(match self.asked.entry((general.name, other.name)) {
-            Entry::Occupied(held) => held.into_mut().as_ref(),
-            Entry::Vacant(open) => open.insert(general.call(other, self.renames)?).as_ref(),
-        })
-    }
+/// `other` as a call of `general` ([`Site::call`]), asked once.
+fn asked<'a>(
+    calls: &'a mut Calls,
+    general: &Site,
+    other: &Site,
+    renames: &dyn Fn(Name) -> bool,
+) -> Result<Option<&'a Site>> {
+    Ok(match calls.entry((general.name, other.name)) {
+        Entry::Occupied(held) => held.into_mut().as_ref(),
+        Entry::Vacant(open) => open.insert(general.call(other, renames)?).as_ref(),
+    })
 }
 
 /// `sites` by the value each is a call of ([`Site::call`]); a buffer goes with another where `renames` takes both, and
@@ -396,26 +396,26 @@ pub(super) fn by_value(sites: Vec<Site>, renames: &dyn Fn(Name) -> bool) -> Resu
     left.sort_by_cached_key(|(number, site)| {
         (Reverse(site.parameters.len()), Reverse(number.clone()))
     });
-    let mut calls = Calls {
-        renames,
-        asked: HashMap::new(),
-    };
+    let mut calls = Calls::new();
     // The first of the values each value is one with.
     let mut one: HashMap<Name, Name> = HashMap::new();
     let mut firsts: HashMap<&Option<Value>, Vec<&Site>> = HashMap::new();
     for (number, site) in &left {
         let firsts = firsts.entry(number).or_default();
-        let mut alike = None;
+        let mut alike = site.name;
         for first in firsts.iter() {
-            if calls.of(first, site)?.is_some() && calls.of(site, first)?.is_some() {
-                alike = Some(first.name);
+            let calls = &mut calls;
+            if asked(calls, first, site, renames)?.is_some()
+                && asked(calls, site, first, renames)?.is_some()
+            {
+                alike = first.name;
                 break;
             }
         }
-        if alike.is_none() {
+        if alike == site.name {
             firsts.push(site);
         }
-        one.insert(site.name, alike.unwrap_or(site.name));
+        one.insert(site.name, alike);
     }
     let mut left: Vec<Site> = left.into_iter().map(|(_, site)| site).collect();
     let over: HashMap<Name, _> = (left.iter())
@@ -445,7 +445,7 @@ pub(super) fn by_value(sites: Vec<Site>, renames: &dyn Fn(Name) -> bool) -> Resu
                 if refused.contains(&ways) || !one_box(first, site) {
                     continue;
                 }
-                let Some(moved) = calls.of(first, site)? else {
+                let Some(moved) = asked(&mut calls, first, site, renames)? else {
                     refused.extend((ways.0 != ways.1).then_some(ways));
                     continue;
                 };
@@ -643,8 +643,9 @@ impl Abstraction<'_> {
     }
 
     /// `expression` with every maximal part that reads the outside coordinates alone an argument. In a sum that reads
-    /// the cone's own names too, the terms that read the outside alone are one argument together. A test is no
-    /// argument: the difference of what it compares is, so the test moves with its coordinates.
+    /// the cone's own names too, the terms that read the outside alone are one argument together with the integer the
+    /// sum adds, whatever the other terms are. A test is no argument: the difference of what it compares is, so the
+    /// test moves with its coordinates.
     /// `level` where `expression` is that difference.
     fn lift(&mut self, expression: &Expression, level: bool) -> Expression {
         let free = expression.free_vars();
@@ -673,23 +674,21 @@ impl Abstraction<'_> {
         if free.iter().all(|name| self.outside(name)) {
             return self.param(expression, level);
         }
-        if let Some((anchor, own)) = affine_form(expression, &|name| !self.outside(&name))
-            && !own.is_empty()
-            && anchor.free_vars().iter().any(|name| self.outside(name))
-        {
-            return own
-                .into_iter()
-                .fold(self.param(&anchor, level), |sum, (name, coefficient)| {
-                    let term = match coefficient {
-                        1 => Expression::var(&name),
-                        other => Expression::binary(
-                            Operation::Multiply,
-                            Expression::int(other),
-                            Expression::var(&name),
-                        ),
-                    };
-                    Expression::binary(Operation::Add, sum, term)
-                });
+        let form = affine_terms(expression, ExprClass::Index);
+        let terms = form.terms.into_iter().map(|(by, part)| (by as i64, part));
+        let alone =
+            |(_, part): &(i64, Expression)| part.free_vars().iter().all(|name| self.outside(name));
+        let (given, own): (Vec<_>, Vec<_>) = terms.partition(alone);
+        if !given.is_empty() && !own.is_empty() {
+            let anchor = self.param(&sum_of(given, form.offset as i64), level);
+            return own.into_iter().fold(anchor, |sum, (by, part)| {
+                let part = self.lift(&part, false);
+                let term = match by {
+                    1 => part,
+                    other => Expression::binary(Operation::Multiply, Expression::int(other), part),
+                };
+                Expression::binary(Operation::Add, sum, term)
+            });
         }
         expression.map_children(&mut |child| self.lift(child, false))
     }

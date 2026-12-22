@@ -1013,7 +1013,9 @@ of a step there. Its parameters are what it reads of the coordinates bound outsi
 - **A parameter runs the way it is read.** Its first read that is no test goes up with it. A test says nothing of the
   direction: `3 <= x` is the difference `3 - x` against zero.
 - **The offset is the argument's.** A parameter is its digits, and an argument holds the offset it reads them at: a
-  value read one step on is a call of the value at any step. A test is read as the difference of its sides against zero,
+  value read one step on is a call of the value at any step. In a sum the terms that read the coordinates outside the
+  value are one argument with the integer the sum adds, whatever its other terms are: `a / 8 + q + 256` reads the
+  argument `q + 256` beside its own `a / 8`. A test is read as the difference of its sides against zero,
   and a test of a loaded value is no argument. The step a parameter goes by is the parameter's: the two columns `2 * j`
   and `2 * j + 1` of a pair are one parameter at two places.
 - **Values of one number that are calls of one another are one value at their places.** A value's number is what it
