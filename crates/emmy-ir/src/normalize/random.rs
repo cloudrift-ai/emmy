@@ -2867,3 +2867,29 @@ fn a_loop_starts_its_sums_or_goes_on_with_them() {
         checked(kernel);
     }
 }
+
+/// A reduction read both ways under a range that is guarded (`(1 <= i1 ? i1 - 1 : 0)..i1 + 1`), with a read inside it
+/// that a choice takes only where `i1` is 0 (generator seed 46614908). Demand writes that into the read's index and not
+/// into the range, so the two ways of the reduction were compared as the simplification spells them, and the other way
+/// stood first in the next round. They are compared as demand leaves them.
+const TURNED_UNDER_DEMAND: &[&str] = &["for i1 in 0..4:
+  for k2 in (1 <= i1 ? i1 - 1 : 0)..i1 + 1 of 4:
+    for k4 in 0..2 of 3:
+      f32 x6 = load X[5 - k4, 2 * k2 + i1]
+      t5 <- minimum(t5, x6) over k4
+      f32 x8 = load W[13 - i1 - k2, 2 * k2 + k4]
+      let f32 z9 = -inf
+      v10 = select:
+        z9 when k4 <= i1
+        x8 when true
+      t7 <- maximum(t7, v10) over k4
+    f32 v11 = t5 * t7
+    t3 <- add(t3, v11) over k2
+  O12[i1] = t3"];
+
+#[test]
+fn a_reduction_read_both_ways_takes_its_way_under_demand() {
+    for kernel in TURNED_UNDER_DEMAND {
+        checked(kernel);
+    }
+}

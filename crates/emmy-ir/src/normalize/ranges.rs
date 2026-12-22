@@ -799,7 +799,9 @@ fn standing(body: &Body, path: &[usize], role: &Roles) -> Result<(usize, [Key; 2
     let spelled = |body: &Body| -> Result<Body> {
         let (stmt, ctx) = at(body, path);
         let body = replaced(body, path, vec![simplify_stmt(&stmt, &ctx)?]);
-        canonicalize_expressions(&body, &[], true)
+        // Demand runs in the same rounds and spells an index under what its readers say, so it reads the body too.
+        let body = canonicalize_expressions(&body, &[], true)?;
+        canonicalize_expressions(&super::demand::simplify_under_demand(&body)?, &[], true)
     };
     let body = canonicalize_expressions(body, &[], true)?;
     let body = until_final(
