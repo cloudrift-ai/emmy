@@ -2,7 +2,7 @@
 # tap reads the history at two rows in three and is no copy of the first; both are the value at a slot of the window,
 # so the copies are merged once the value is named, and the two spellings give one sum. This case holds the decision
 # that a value at one place is a call of the value at any place.
-# body xfail: a choice in an index gives no equation, so a window clamped at one token is no call of the window at any token
+# body
 for i in 0..4:
   a0 = load h[i < 3 ? i : 0]
   b0 = load x[i < 3 ? 0 : i - 3]
