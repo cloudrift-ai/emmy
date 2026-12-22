@@ -293,11 +293,23 @@ pub(super) fn within(
     })
 }
 
-/// Whether the values `sites`, which are read one way, are at every cell of the box of their subroutine between them,
-/// and so are those of each set of buffers `bound` gives a value: a subroutine stands over one box whatever buffers it
-/// is bound to, and a cell none of its calls is at is work no value asks for. What a value passes is a run on each
-/// side of the box ([`Parameter::run`]); where it is no run, or two sides read one digit, nothing is said of the box.
-fn covered(sites: &[&Site], bound: &HashMap<Name, BTreeSet<Name>>) -> bool {
+/// Whether the values `sites`, which are read one way, are at the same cells of the box of their subroutine for each
+/// set of buffers `bound` gives a value: a subroutine stands over one box whatever buffers it is bound to. A cell none
+/// of its calls is at is the cut's to leave out, which stores a subroutine at the cells its calls read. What a value
+/// passes is a run on each side of the box ([`Parameter::run`]); where it is no run, or two sides read one digit,
+/// nothing is said of the box.
+fn alike(sites: &[&Site], bound: &HashMap<Name, BTreeSet<Name>>) -> bool {
+    let mut sets: Vec<&BTreeSet<Name>> = Vec::new();
+    let mut set_of: Vec<usize> = Vec::with_capacity(sites.len());
+    for site in sites {
+        let buffers = &bound[&site.name];
+        let at = sets.iter().position(|held| *held == buffers);
+        set_of.push(at.unwrap_or(sets.len()));
+        sets.extend(at.is_none().then_some(buffers));
+    }
+    if sets.len() < 2 {
+        return true;
+    }
     let (extents, _, passed) = parameters_of(sites);
     let mut runs: Vec<Vec<Option<Run>>> = Vec::with_capacity(sites.len());
     for (site, passed) in sites.iter().zip(&passed) {
@@ -326,42 +338,38 @@ fn covered(sites: &[&Site], bound: &HashMap<Name, BTreeSet<Name>>) -> bool {
     let counts: Vec<i64> = (extents.iter())
         .map(|extent| extent.as_static().unwrap_or(1))
         .collect();
-    let mut parts: Vec<(&BTreeSet<Name>, Vec<usize>)> = Vec::new();
-    for (at, site) in sites.iter().enumerate() {
-        let buffers = &bound[&site.name];
-        match parts.iter_mut().find(|(held, _)| *held == buffers) {
-            Some((_, part)) => part.push(at),
-            None => parts.push((buffers, vec![at])),
-        }
-    }
-    parts
-        .iter()
-        .all(|(_, part)| filled(&runs, &counts, 0, part))
+    let all: Vec<usize> = (0..sites.len()).collect();
+    shared(&runs, &counts, 0, &all, &set_of, sets.len())
 }
 
 /// The cells a value is at on one side of a box: `count` of them from `least`, `step` apart.
 type Run = (i64, i64, i64);
 
-/// Whether the values `alive`, each a run on every side of a box of `counts` cells a side, are at every cell of the
-/// sides from `side` on between them. A side is cut where the answer can change: at the ends of each run, and by
-/// the steps of the runs together.
-fn filled(runs: &[Vec<Option<Run>>], counts: &[i64], side: usize, alive: &[usize]) -> bool {
+/// Whether each cell of the sides from `side` on of a box of `counts` cells a side, where one of the values `alive` is
+/// at it, has a value of every one of the `sets` at it: `set_of` says the set of each value. A side is cut where the
+/// answer can change: at the ends of each run, and by the steps of the runs together.
+fn shared(
+    runs: &[Vec<Option<Run>>],
+    counts: &[i64],
+    side: usize,
+    alive: &[usize],
+    set_of: &[usize],
+    sets: usize,
+) -> bool {
     if alive.is_empty() {
-        return false;
+        return true;
     }
     if side == counts.len() {
-        return true;
+        return (0..sets).all(|set| alive.iter().any(|at| set_of[*at] == set));
     }
     let held: Vec<(usize, Run)> = (alive.iter())
         .filter_map(|at| Some((*at, runs[*at][side]?)))
         .collect();
     if held.len() < alive.len() {
-        return filled(runs, counts, side + 1, alive);
+        return shared(runs, counts, side + 1, alive, set_of, sets);
     }
     let last = |(least, step, count): &Run| least + step * (count - 1);
-    let every = held
-        .iter()
-        .fold(1, |every, (_, run)| every / gcd(every, run.1) * run.1);
+    let every = (held.iter()).fold(1, |every, (_, run)| every / gcd(every, run.1) * run.1);
     let mut cuts: Vec<i64> = vec![0, counts[side]];
     cuts.extend(held.iter().flat_map(|(_, run)| [run.0, last(run) + 1]));
     cuts.retain(|cut| (0..=counts[side]).contains(cut));
@@ -377,16 +385,16 @@ fn filled(runs: &[Vec<Option<Run>>], counts: &[i64], side: usize, alive: &[usize
                 })
                 .map(|(at, _)| *at)
                 .collect();
-            first >= ends[1] || filled(runs, counts, side + 1, &at)
+            first >= ends[1] || shared(runs, counts, side + 1, &at, set_of, sets)
         })
     })
 }
 
 /// `sites` by the value each is a call of: the values read one way are calls of one, and so is a value at a place of
 /// another ([`Site::call`]) where the subroutine reads no further than its calls between them ([`within`]); a buffer
-/// goes with another where `renames` takes both. Either way the values are at every cell of their box between them,
-/// those of each set of buffers too ([`covered`]). The value the others are calls of is the one that takes the most of
-/// them, and of two that take as many the one of more parameters.
+/// goes with another where `renames` takes both. Either way the values of each set of buffers are at the same cells of
+/// their box ([`alike`]). The value the others are calls of is the one that takes the most of them, and of two that
+/// take as many the one of more parameters.
 pub(super) fn by_value(sites: Vec<Site>, renames: &dyn Fn(Name) -> bool) -> Result<Vec<Vec<Site>>> {
     let way = |site: Site| (site.way(renames), site);
     let mut left: Vec<(Option<Way>, Site)> = sites.into_iter().map(way).collect();
@@ -414,7 +422,7 @@ pub(super) fn by_value(sites: Vec<Site>, renames: &dyn Fn(Name) -> bool) -> Resu
         .map(|(_, site)| (site.name, site.cone.buffers().0.iter().copied().collect()))
         .collect();
     let with = |group: &[Site], site: &Site| -> bool {
-        covered(&group.iter().chain([site]).collect::<Vec<_>>(), &bound)
+        alike(&group.iter().chain([site]).collect::<Vec<_>>(), &bound)
     };
     let mut groups: Vec<Vec<Site>> = Vec::new();
     // Whether one value is a call of another does not change as the groups are taken: each pair is asked once.
