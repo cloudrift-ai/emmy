@@ -898,6 +898,11 @@ Each goes to the PR of the four rules the user kept (under "Found after PR 9b"),
 - **Found by #1652's sweeps, on main too, fixed in a PR of its own:** `i / 2 < k && k == i` became `i == 1 && 1.5 == k`
   in the kernel body (seed 50017242). A test of two integers now floors the quotient a number leaves in it. No stored
   program, corpus kernel or normal form of a generator kernel changes.
+- **Found by another session's sweep, on main too, fixed in a PR of its own:** the normal form overflowed the stack (seed
+  31044846). The step that turns ranges upward moved a loop by how far its reads stand past its axis, and counted the
+  reads inside its inner loops: one at `Y[m + k]` stands past `k` by the inner axis `m`. Moved by it, a loop further in
+  read its own axis in its range, and asking whether that range is reached never ended. A distance that reads a name
+  bound inside the loop is now no place to move to.
 - **Found by a scan of seeds 46100000..46805999, on main too, fixed by #1668:** the subroutine rule's comparison
   could pin a parameter to a sum that reads the axis of a loop of the two values (seed 46403341; seed 50008765 ran for
   hours after #1665). #1668 makes such a parameter a value of none; a test holds both kernels to it.
