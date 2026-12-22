@@ -303,16 +303,24 @@ def test_a_weight_whose_rows_walk_backwards_is_packed_from_its_own_block(weight)
 @requires_cuda
 @pytest.mark.parametrize("weight", _WEIGHTS)
 def test_a_weight_whose_rows_walk_backwards_matches_on_the_gpu(weight):
+    """Each spelling is right against its own reference and wrong against the other's: the backward read is no
+    forward read in disguise."""
     n, atom = 32, "mma_m16n8k16_f16_f32"
     with pinned_knobs(_row(n, atom, weight=_WEIGHTS[weight])):
         compiled = Pipeline.build(CUDA_PASSES).run(_graph(n, weight=_WEIGHTS[weight]), ctx=Context.probe())
     rng = np.random.default_rng(0)
     feed = {"g": _feed(n)["g"], "w": (rng.standard_normal((_HEADS, n, n)) * 0.3).astype(np.float32), "s": _feed(n)["s"]}
     got = np.asarray(CudaBackend().run(compiled, input_data=dict(feed))[0].outputs["out"], dtype=np.float64)
-    w = feed["w"].astype(np.float64)[:, :: 1 if weight == "forward" else -1]
-    state, out = feed["s"].astype(np.float64), []
-    for t in range(_STEPS):
-        gate = np.clip(feed["g"][:, t].astype(np.float64), 0.0, 0.5)[:, None, None]
-        state = np.einsum("hjk,hkv->hjv", w, state) / 16 + gate * state
-        out.append(state)
-    np.testing.assert_allclose(got, np.stack(out), atol=_ATOMS[atom])
+
+    def reference(spelling: str) -> np.ndarray:
+        w = feed["w"].astype(np.float64)[:, :: 1 if spelling == "forward" else -1]
+        state, out = feed["s"].astype(np.float64), []
+        for t in range(_STEPS):
+            gate = np.clip(feed["g"][:, t].astype(np.float64), 0.0, 0.5)[:, None, None]
+            state = np.einsum("hjk,hkv->hjv", w, state) / 16 + gate * state
+            out.append(state)
+        return np.stack(out)
+
+    (other,) = set(_WEIGHTS) - {weight}
+    np.testing.assert_allclose(got, reference(weight), atol=_ATOMS[atom])
+    assert np.abs(got - reference(other)).max() > 100 * _ATOMS[atom]
