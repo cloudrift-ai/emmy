@@ -898,9 +898,9 @@ Each goes to the PR of the four rules the user kept (under "Found after PR 9b"),
 - **Found by #1652's sweeps, on main too, fixed in a PR of its own:** `i / 2 < k && k == i` became `i == 1 && 1.5 == k`
   in the kernel body (seed 50017242). A test of two integers now floors the quotient a number leaves in it. No stored
   program, corpus kernel or normal form of a generator kernel changes.
-- **Found by a scan of seeds 46100000..46805999, on main too, fixed in a PR of its own:** the subroutine rule's
-  comparison could pin a parameter to a sum that reads the axis of a loop of the two values (seed 46403341). A
-  parameter is one value over its whole subroutine, so the solver no longer takes that answer.
+- **Found by a scan of seeds 46100000..46805999, on main too, fixed by #1668:** the subroutine rule's comparison
+  could pin a parameter to a sum that reads the axis of a loop of the two values (seed 46403341; seed 50008765 ran for
+  hours after #1665). #1668 makes such a parameter a value of none; a test holds both kernels to it.
 - **Item 5, no cost of its own (#1645):** the box check is at most 2% of `add_89` in its cut form. What made PR 9b's
   stricter check slow is what it left behind, more groups of values to compare with each other. The stricter check is not on
   main and was not tried again, so a box may still cover cells no call reads.

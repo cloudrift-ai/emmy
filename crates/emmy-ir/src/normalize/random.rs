@@ -2869,9 +2869,11 @@ fn a_loop_starts_its_sums_or_goes_on_with_them() {
 }
 
 /// Two reductions over one loop, whose accesses agree only where a parameter of one reads the axis of that loop
-/// (generator seed 46403341). A parameter is one value over the whole subroutine, so that is no answer: taken, it put
-/// the axis into the loop's own range, and the proof that the two are one value never settled.
-const PARAMETER_READS_AN_AXIS: &[&str] = &["for i13 in 0..2:
+/// (generator seeds 46403341, shrunk, and 50008765). A parameter is one value over the whole subroutine, so that is no
+/// answer: taken, it put the axis into the loop's own range, and the proof that the two are one value never settled.
+/// The second ran for hours after #1665, until #1668 made such a parameter a value of none.
+const PARAMETER_READS_AN_AXIS: &[&str] = &[
+    "for i13 in 0..2:
   for k14 in 0..2:
     for k22 in k14..2:
       f32 x24 = load X[(i13 + k22) / 1, 1 - k22]
@@ -2880,7 +2882,24 @@ const PARAMETER_READS_AN_AXIS: &[&str] = &["for i13 in 0..2:
       t27 <- minimum(t27, x28) over k22
     f32 v29 = t23 * t27
     t21 <- maximum(t21, v29) over k14
-  O46[i13] = t21"];
+  O46[i13] = t21",
+    "for i1 in 0..4:
+  for k2 in 0..2:
+    f32 x4 = load W[0 == k2 ? i1 : 1, k2 < 2 ? k2 : 0]
+    t3 <- minimum(t3, x4) over k2
+    f32 x6 = load Y[5 - i1, i1 <= k2 ? k2 - i1 : 0]
+    let f32 z7 = 0.0
+    v8 = select:
+      x6 when k2 < (i1 + 1) / 2
+      z7 when true
+    t5 <- add(t5, v8) over k2
+    f32 x10 = load W[2 * k2 + i1, (9 - k2 + i1) / 2]
+    t9 <- add(t9, x10) over k2
+  f32 v11 = t3 + t5
+  f32 v12 = v11 + t9
+  O13[i1] = v12
+  O14[i1] = v12",
+];
 
 #[test]
 fn no_parameter_reads_the_axis_of_a_loop_of_its_subroutine() {
