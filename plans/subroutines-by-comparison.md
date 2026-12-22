@@ -359,7 +359,8 @@ summed.
   (+17.5%): the three heaviest programs ran about 200 s where main takes 105 s. Asking instead that some value of the
   one be a value of the other lost forms `window_at_one_token`, whose window at token 2 reads its history once, at a
   constant. One pass, value against the same value, is what ships.
-- **Stored kernels:** 8 of the 627 change form against main, none changes identity, none fails. By file: 2 of each of
+- **Stored kernels:** 8 of the 627 change form against main, none changes identity, none fails; the split of a box
+  only where it reaches no further than the values read changes none of them. By file: 2 of each of
   the a100, h100, rtx4090, rtx5090 and rtxpro6000_se hardware goldens, and of the recipes Qwen3.6-35B-A3B-FP8 2,
   Qwen3.8-27B-AWQ-INT4 2 and 2, Qwen3.8-27B-GPTQ-Int4 1, Qwen3.8-27B-NVFP4-NVIDIA 1. The corpus's derived halves
   are not stale.
@@ -374,12 +375,15 @@ summed.
   +27, `outline.rs` -25. Under `emmy/`, documentation only. The pair written once is not shorter than the three writings
   it replaced: `arguments.rs` is as long as before it, and `mapping.rs` holds the pair, the start, the names made for a
   value's arguments and their refusal.
-- **The suite and the gates:** at `f26fd3375` the full suite passes on the host (7,926 passed, 892 expected failures,
-  none failed, 13.4 minutes), and so do the form gates off the default lane (1,013 nodes). The suite's time found one
-  fault on the way: the start of a box's remainders was asked once for every call of a parameter and searched by
-  comparing every run with every other, cubic in the calls of one parameter; the suite passed but took 21.5 minutes, all
-  of it in `test_evidence.py::test_the_rtx_5090_hardware_golden_deploys_from_the_db`, which takes 9.8 minutes alone on
-  main. The lowering of the stored programs did not show it.
+- **The suite and the gates:** on the host, the full suite passes at `f26fd3375` (7,926 passed, 892 expected failures,
+  none failed, 13.4 minutes), at the merge with main `814eca27b` (8,216 passed) and at `0cb9fb915`, with the box split
+  only where it reaches no further than the values read (8,214 passed, 896 expected failures, none failed), and the form
+  gates off the default lane pass at each of the three (1,013 nodes). The suite's time found one fault on the way: the
+  start of a box's remainders was asked once for every call of a parameter and searched by comparing every run with
+  every other, cubic in the calls of one parameter; the suite passed but took 21.5 minutes, all of it in
+  `test_evidence.py::test_the_rtx_5090_hardware_golden_deploys_from_the_db`, which takes 9.8 minutes alone on main. The
+  lowering of the stored programs did not show it. Neither the suite nor the lowering shows a box that reaches outside a
+  buffer: another session's cut of the across-blocks case did (see "Row 3").
 
 Before it settled on the check it ships, iteration 1 replayed the forms set against the crate with five ways to match.
 Each line is a way, and the decided forms besides the seven pairs' that it changed:
