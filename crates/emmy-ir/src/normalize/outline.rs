@@ -715,8 +715,9 @@ pub(super) fn one_subroutine(sites: &[&Site]) -> Result<(Arc<Subroutine>, Vec<Ex
 /// stand by their roles ([`by_role`]): one order for every site of one computation wherever its statements stand in
 /// `body`. [`value_subroutine`] is the layer under this one, the making alone.
 ///
-/// `kept` says whether the values that would be calls of one subroutine are to be: the rule asks whether they are
-/// repeated work between them, and a value that is none stays where it is.
+/// `kept` says whether the values that would be calls of one subroutine are to be, given how many of `names` are calls
+/// of its content: the rule keeps a subroutine called at two or more places, and a value that is none stays where
+/// it is.
 ///
 /// `None` where no value is made a subroutine: the first stands under a condition, it is an accumulator another
 /// statement reads while it runs or a later loop goes on folding, it reads such an accumulator as far as its loop
@@ -726,7 +727,7 @@ pub(super) fn outline_values(
     names: &[Name],
     around: &[Arc<Axis>],
     roots: &[Name],
-    kept: &dyn Fn(&[Name]) -> bool,
+    kept: &dyn Fn(&[Name], usize) -> bool,
 ) -> Result<Option<Outlined>> {
     let mut sites = Vec::with_capacity(names.len());
     let reading = Sites::of(body, around);
@@ -740,12 +741,26 @@ pub(super) fn outline_values(
     let groups = by_value(sites, &|_| false)?;
     let mut rewritten = body.clone();
     let mut made = Vec::with_capacity(groups.len());
+    // Each subroutine, and how many of the values are calls of its content, whatever buffers each is bound to: two
+    // values over other buffers that are two subroutines are each called once.
+    let mut built = Vec::with_capacity(groups.len());
     for sites in &groups {
         let values: Vec<Name> = sites.iter().map(|site| site.name).collect();
-        if !kept(&values) {
+        let (target, passed) = one_subroutine(&sites.iter().collect::<Vec<_>>())?;
+        built.push((values, target, passed));
+    }
+    let calls: Vec<usize> = (built.iter())
+        .map(|(_, target, _)| {
+            let same = built
+                .iter()
+                .filter(|(_, other, _)| other.name == target.name);
+            same.map(|(values, ..)| values.len()).sum()
+        })
+        .collect();
+    for ((values, target, passed), calls) in built.into_iter().zip(calls) {
+        if !kept(&values, calls) {
             continue;
         }
-        let (target, passed) = one_subroutine(&sites.iter().collect::<Vec<_>>())?;
         for (name, args) in values.iter().zip(passed) {
             let call = Call::of(*name, &target, args);
             rewritten = called(&rewritten, *name, call);
@@ -880,7 +895,7 @@ pub(super) fn outline_value(
     around: &[Arc<Axis>],
     roots: &[Name],
 ) -> Result<Option<(Body, Arc<Subroutine>)>> {
-    Ok(outline_values(body, &[name], around, roots, &|_| true)?
+    Ok(outline_values(body, &[name], around, roots, &|_, _| true)?
         .and_then(|(kept, made)| Some((kept, made.into_iter().next()?.0))))
 }
 
@@ -986,7 +1001,7 @@ for a3 in 0..8:
     two[a3, a10] = w",
         );
         let names = [Name::from("v"), Name::from("w")];
-        let outlined = outline_values(&given, &names, &[], &[], &|_| true).unwrap();
+        let outlined = outline_values(&given, &names, &[], &[], &|_, _| true).unwrap();
         let (_, made) = outlined.unwrap();
         assert_eq!(made.len(), 1);
     }

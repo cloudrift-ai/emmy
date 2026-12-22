@@ -286,8 +286,13 @@ fn heads(body: &Body) -> Result<Vec<Vec<Name>>> {
         for name in names {
             sites.extend(sites_of.at(name)?);
         }
-        // The solver and the proof: which of them is which at another place.
-        let held = by_value(sites, &|_| true)?;
+        // The solver and the proof: which of them is which at another place. A buffer goes with another only for a
+        // value that folds: an operation on two other buffers is another operation, and a reduction over two weights
+        // is one reduction bound to each.
+        let folds = sites
+            .first()
+            .is_some_and(|site| !loops_of[&site.name()].is_empty());
+        let held = by_value(sites, &|_| folds)?;
         let held = held.iter().filter(|sites| sites.len() > 1);
         groups.extend(held.map(|sites| sites.iter().map(Site::name).collect()));
     }
@@ -304,7 +309,7 @@ fn heads(body: &Body) -> Result<Vec<Vec<Name>>> {
 fn placed(body: &Body) -> Result<Body> {
     let mut out = body.clone();
     for group in heads(body)? {
-        if let Some((kept, _)) = outline_values(&out, &group, &[], &[], &|_| true)? {
+        if let Some((kept, _)) = outline_values(&out, &group, &[], &[], &|_, calls| calls > 1)? {
             out = kept;
         }
     }
