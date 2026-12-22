@@ -194,34 +194,6 @@ pub(super) fn pair(
     ([above, rest], within)
 }
 
-/// Where the remainders by `by` of values that lie in the runs `read` start: right after the widest gap the runs
-/// leave between them on the circle of `by`, so that the remainders are the shortest run that holds them. Of gaps
-/// of one width, the start that is the least remainder.
-pub(super) fn start(read: &[(i128, i128)], by: i64) -> i128 {
-    let by = i128::from(by);
-    // Each run by the remainder it starts at, with its start and its length.
-    let runs = read
-        .iter()
-        .map(|(lo, hi)| (lo.rem_euclid(by), *lo, hi - lo));
-    let mut runs: Vec<(i128, i128, i128)> = runs.collect();
-    runs.sort();
-    // How far the runs before one reach on the circle, from those that run past its end at first.
-    let mut reach = runs
-        .iter()
-        .map(|(at, _, long)| at + long)
-        .max()
-        .unwrap_or(0)
-        - by;
-    let mut first = (-1, 0);
-    for (at, lo, long) in runs {
-        if (at - reach - 1).max(0) > first.0 {
-            first = ((at - reach - 1).max(0), lo);
-        }
-        reach = reach.max(at + long);
-    }
-    first.1
-}
-
 /// The names the sums of some index entries are of, and the quotients and remainders made for the sums they divide.
 #[derive(Default)]
 pub(super) struct Sums {
@@ -281,37 +253,6 @@ impl Sums {
         let sides = chooses.then_some([Some(0), Some(1)]);
         let sides = [None].into_iter().chain(sides.into_iter().flatten());
         sides.map(|side| self.sum(expression, side, held)).collect()
-    }
-
-    /// `expressions` with each division they hold the quotient or the remainder it is, a sum of names, and each
-    /// name a division gives the sum it is given as; a division that gets no pair ([`Sums::refused`]) stays.
-    pub(super) fn spelled(&mut self, expressions: &[Expression]) -> Vec<Expression> {
-        let mut held = Pinned::new();
-        let mut paired = |expression: &Expression| self.paired(expression, &mut held);
-        let paired: Vec<Expression> = expressions.iter().map(&mut paired).collect();
-        let given = held.iter().map(|(name, sum)| (*name, self.said(sum)));
-        let given: HashMap<Name, Expression> = given.collect();
-        paired.iter().map(|held| held.substitute(&given)).collect()
-    }
-
-    /// `expression` with each division it holds the quotient or the remainder it is.
-    fn paired(&mut self, expression: &Expression, held: &mut Pinned) -> Expression {
-        let inner = expression.map_children(&mut |child| self.paired(child, held));
-        let Some((whole, by, quotient)) = divided(&inner) else {
-            return inner;
-        };
-        let whole = self.sum(whole, None, held);
-        match self.pair(&whole, by, 0, held) {
-            Some([above, rest]) => self.said(&[rest, above][usize::from(quotient)]),
-            None => inner,
-        }
-    }
-
-    /// `sum` as an expression of the names the entries read: each part that is no sum is the expression it is.
-    fn said(&self, sum: &Affine) -> Expression {
-        let parts = self.parts.values();
-        let parts = parts.filter_map(|name| Some((*name, self.stands.get(name)?.clone())));
-        sum.expression().substitute(&parts.collect())
     }
 
     /// The name of `part`, which is no sum.

@@ -3,9 +3,7 @@
 //! A call is one the rule takes: proved, and over a box that reads no further than the two do ([`within`]). A verdict
 //! `over other buffers` is asked as the rule groups its values ([`by_value`]), a buffer going with another.
 
-use std::slice::from_ref;
-
-use super::outline::{Site, Sites, by_value, reached, within};
+use super::outline::{Site, Sites, by_value};
 use crate::Name;
 use crate::body::Body;
 use crate::expr::{Expression, SimplifyCtx};
@@ -130,7 +128,7 @@ fn grouped(sites: Vec<Site>, verdict: &Verdict) -> Result<(), String> {
 
 /// Whether the comparison says of `body` what `verdict` says.
 fn checked(body: &Body, verdict: &Verdict) -> Result<(), String> {
-    let mut reading = Sites::of(body, &[]);
+    let reading = Sites::of(body, &[]);
     let mut sites = Vec::new();
     for (name, _) in &verdict.values {
         let site = reading.at(*name).map_err(|error| error.to_string())?;
@@ -144,14 +142,9 @@ fn checked(body: &Body, verdict: &Verdict) -> Result<(), String> {
             .iter()
             .map(|site| match site.name() == general.name() {
                 true => Ok(Some(site.clone())),
-                false => {
-                    let moved = general
-                        .call(site, &|_| false)
-                        .map_err(|error| error.to_string())?;
-                    let far = [&reached(general), &reached(site)];
-                    let kept = |moved: &Site| within(&far, from_ref(general), from_ref(moved));
-                    Ok(moved.filter(kept))
-                }
+                false => general
+                    .call(site, &|_| false)
+                    .map_err(|error| error.to_string()),
             });
         each.collect()
     };

@@ -14,10 +14,9 @@
 use std::cmp::Reverse;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::slice::from_ref;
 use std::sync::Arc;
 
-use super::arguments::{Parameter, boxed, levelled, made_of, parameter};
+use super::arguments::{Parameter, boxed, made_of, parameter};
 use super::canonical::{AffineTerms, affine_sum, value_canonical};
 use super::mapping::mappings;
 use super::subroutines::{RETURN, nest};
@@ -31,7 +30,7 @@ use crate::body::{Body, MemoKey, Subroutine};
 use crate::elementwise::Operation;
 use crate::expr::{Expr, ExprClass, Expression, Interval, SimplifyCtx, affine_form};
 use crate::field::{Axes, Exprs, Rewriter};
-use crate::numbering::{Key, Place, Value, places, reach, role, touches, value_in};
+use crate::numbering::{Key, Value, value_in};
 use crate::order::updates_ahead;
 use crate::statement::{Call, Roles, Statement};
 use crate::{Name, Result};
@@ -148,28 +147,6 @@ impl Site {
         self.parameters.iter().map(Parameter::value).collect()
     }
 
-    /// What each parameter is of the coordinates around the value.
-    fn passed(&self) -> HashMap<Name, Expression> {
-        let places = self.parameters.iter().enumerate();
-        places
-            .map(|(place, held)| (parameter(place), held.value()))
-            .collect()
-    }
-
-    /// Whether `other` and this value, where they read other buffers, stand over one box: only then are they one
-    /// subroutine bound to each.
-    fn over_one_box(&self, other: &Site) -> bool {
-        let buffers = |site: &Site| {
-            site.cone
-                .buffers()
-                .0
-                .iter()
-                .copied()
-                .collect::<HashSet<_>>()
-        };
-        buffers(self) == buffers(other) || parameters_of(&[self]).0 == parameters_of(&[other]).0
-    }
-
     /// Whether the parameter at `place` goes by the least step of every argument that reads it: each other parameter
     /// the argument reads goes by a larger one, so the step of this one tells it from none of them.
     fn finest(&self, place: usize) -> bool {
@@ -251,7 +228,7 @@ impl Site {
                 Ok(one)
             },
         )?;
-        let Some(at) = proved.filter(|_| self.over_one_box(other)) else {
+        let Some(at) = proved else {
             return Ok(None);
         };
         let kept = (0..extents.len()).map(kept_name);
@@ -278,39 +255,8 @@ fn over(extents: &[Dim]) -> SimplifyCtx {
     })
 }
 
-/// How far the value `site` reads each place of a buffer: `None` where an entry has no ends.
-pub(super) fn reached(site: &Site) -> BTreeMap<Place, Option<Interval>> {
-    let held = places(touches(&site.at(&site.passed()), &site.ctx));
-    held.iter()
-        .map(|(place, entries)| (*place, reach(entries)))
-        .collect()
-}
-
-/// Whether the subroutine of `moved` and of the values `sites`, which are read one way, reads no further than the sites
-/// and the values `given`, which `moved` are, do between them: `reached` is how far each of those reads ([`reached`]).
-/// Its box spans what each passes, and a cell of the box that none of them is at, or one read under a test that does
-/// not hold there, could lie outside the buffer.
-pub(super) fn within(
-    reached: &[&BTreeMap<Place, Option<Interval>>],
-    sites: &[Site],
-    moved: &[Site],
-) -> bool {
-    let all: Vec<&Site> = sites.iter().chain(moved).collect();
-    let (extents, stands, _) = parameters_of(&all);
-    let whole = places(touches(&sites[0].at(&stands), &over(&extents)));
-    whole.iter().all(|(place, whole)| {
-        let mut each = reached.iter().filter_map(|held| held.get(place).copied());
-        let first = each.next().flatten();
-        let each =
-            first.and_then(|first| each.try_fold(first, |held, range| Some(held.hull(range?))));
-        each.zip(reach(whole))
-            .is_some_and(|(each, whole)| each.hull(whole) == each)
-    })
-}
-
 /// `sites` by the value each is a call of: the values read one way are calls of one, and so is a value at a place of
-/// another ([`Site::call`]) where the subroutine reads no further than its calls between them ([`within`]); a buffer
-/// goes with another where `renames` takes both. The value the others are calls of is the one that takes the most of them,
+/// another ([`Site::call`]); a buffer goes with another where `renames` takes both. The value the others are calls of is the one that takes the most of them,
 /// and of two that take as many the one of more parameters.
 pub(super) fn by_value(sites: Vec<Site>, renames: &dyn Fn(Name) -> bool) -> Result<Vec<Vec<Site>>> {
     let way = |site: Site| (site.way(renames), site);
@@ -330,10 +276,6 @@ pub(super) fn by_value(sites: Vec<Site>, renames: &dyn Fn(Name) -> bool) -> Resu
             alike.map_or(at, |held| class[&left[held].1.name]),
         );
     }
-    let reach_of: HashMap<Name, _> = left
-        .iter()
-        .map(|(_, site)| (site.name, reached(site)))
-        .collect();
     let mut groups: Vec<Vec<Site>> = Vec::new();
     // Whether one value is a call of another does not change as the groups are taken: each pair is asked once.
     let mut calls: HashMap<(Name, Name), Option<Site>> = HashMap::new();
@@ -342,11 +284,9 @@ pub(super) fn by_value(sites: Vec<Site>, renames: &dyn Fn(Name) -> bool) -> Resu
         let mut groups_of = Vec::with_capacity(left.len());
         for (general, (way, first)) in left.iter().enumerate() {
             let mut group = vec![first.clone()];
-            let mut far = vec![reach_of[&first.name].clone()];
             for (held, site) in left.iter().filter(|(_, site)| site.name != first.name) {
-                if way.is_some() && held == way && first.over_one_box(site) {
+                if way.is_some() && held == way {
                     group.push(site.clone());
-                    far.push(reach_of[&site.name].clone());
                     continue;
                 }
                 let ways = (class[&first.name], class[&site.name]);
@@ -359,12 +299,8 @@ pub(super) fn by_value(sites: Vec<Site>, renames: &dyn Fn(Name) -> bool) -> Resu
                         open.insert(call)
                     }
                 };
-                let given: Vec<_> = far.iter().chain([&reach_of[&site.name]]).collect();
-                if let Some(moved) = call
-                    && within(&given, &group, from_ref(moved))
-                {
+                if let Some(moved) = call {
                     group.push(moved.clone());
-                    far.push(reached(moved));
                 }
             }
             // A value that takes every other one takes the most, and the first such is the one taken.
@@ -382,33 +318,6 @@ pub(super) fn by_value(sites: Vec<Site>, renames: &dyn Fn(Name) -> bool) -> Resu
         groups.push(group);
     }
     Ok(groups)
-}
-
-/// The places of the arguments of the value `name` of `cone`, `count` of them, each a coordinate `_q<n>`, in the order
-/// of their roles. An argument's role is the number of the value where that argument is the outer coordinate and one
-/// other coordinate stands for all the rest, with every buffer left unnamed: two sites of one computation give their
-/// arguments the same roles. The order the cone states them in follows where its statements stand and how its
-/// operands were ranked in the kernel, which differs between two sites of one computation. Arguments of one role, the
-/// two operands' rows of a product of two matrices, stand in the order the cone states them.
-fn by_role(cone: &Body, name: Name, count: usize, known: &mut ArgumentRoles) -> Result<Vec<usize>> {
-    let mut order: Vec<usize> = (0..count).collect();
-    if count < 2 {
-        return Ok(order);
-    }
-    // The copies of one value state their arguments in one order more often than not, and then the roles are the same.
-    let arguments: Vec<Name> = (0..count).map(argument).collect();
-    let stated = value_in(cone, name, &arguments, &|_| Key::None);
-    let roles = match known.entry(stated) {
-        Entry::Occupied(held) => held.into_mut(),
-        Entry::Vacant(open) => {
-            let role = |place| role(cone, Some(name), &arguments, place, &[]);
-            open.insert((0..count).map(role).collect::<Result<_>>()?)
-        }
-    };
-    // Roles are compared by what they hold, which is the same in every process: a name hashes by where it is kept,
-    // and no order may follow that.
-    order.sort_by_cached_key(|place| roles[*place].clone());
-    Ok(order)
 }
 
 /// `body` with each name of `at` the expression it maps to, at any depth, all at once: a parameter may take the name
@@ -434,10 +343,6 @@ fn argument(position: usize) -> Name {
 
 /// A value's cone, scope by scope, and the loops around its definition.
 type Cone = (Body, Vec<Arc<Statement>>);
-
-/// The roles of the arguments of each value ([`by_role`]), by the number of the value over them in the order it states
-/// them.
-type ArgumentRoles = HashMap<Option<Value>, Vec<Option<Value>>>;
 
 /// A body with some of its values calls, and each subroutine made with the values that are calls of it.
 type Outlined = (Body, Vec<(Arc<Subroutine>, Vec<Name>)>);
@@ -528,12 +433,10 @@ struct Abstraction<'a> {
     params: Vec<Passed>,
 }
 
-/// An expression of the coordinates outside a cone that the cone reads: an argument of it. `level` where tests alone
-/// read it, as part of the difference they hold against zero.
+/// An expression of the coordinates outside a cone that the cone reads: an argument of it.
 #[derive(Clone)]
 pub(super) struct Passed {
     pub(super) value: Expression,
-    pub(super) level: bool,
 }
 
 impl Abstraction<'_> {
@@ -541,49 +444,36 @@ impl Abstraction<'_> {
         self.outside.contains(name) && !self.own.contains(name)
     }
 
-    /// The argument `expression` is, in the one spelling of a sum: two places may hold one argument with its terms or
-    /// its tests in another order, as a coordinate of a subroutine's call is spelled anew and an index is not.
-    fn param(&mut self, expression: &Expression, level: bool) -> Expression {
+    /// The argument `expression` is, in the one spelling of a sum.
+    fn param(&mut self, expression: &Expression) -> Expression {
         let value = summed(expression, self.ctx);
         let held = |held: &Passed| held.value == value;
         let position = self.params.iter().position(held).unwrap_or_else(|| {
-            self.params.push(Passed { value, level });
+            self.params.push(Passed { value });
             self.params.len() - 1
         });
-        self.params[position].level &= level;
         Expression::var(&argument(position))
     }
 
     /// `expression` with every maximal part that reads the outside coordinates alone an argument. In a sum that reads
-    /// the cone's own names too, the terms that read the outside alone are one argument together. A test is no
-    /// argument: the difference of what it compares is, so the test moves with its coordinates.
-    /// `level` where `expression` is that difference.
-    fn lift(&mut self, expression: &Expression, level: bool) -> Expression {
+    /// the cone's own names too, the terms that read the outside alone are one argument together.
+    fn lift(&mut self, expression: &Expression) -> Expression {
         let free = expression.free_vars();
         if !free.iter().any(|name| self.outside(name)) {
             return expression.clone();
         }
         if matches!(**expression, Expr::Var(_)) {
-            return self.param(expression, level);
+            return self.param(expression);
         }
-        let test = expression.operation().filter(|(op, _)| {
+        let test = expression.operation().is_some_and(|(op, _)| {
             op.is_comparison() || matches!(op, Operation::LogicalAnd | Operation::LogicalOr)
         });
         let index = ExprClass::Index.check(expression).is_ok();
-        if let (true, Some((op, [left, right]))) = (self.whole && index, test)
-            && op.is_comparison()
-            && free
-                .iter()
-                .all(|name| self.outside(name) || self.own.contains(name))
-        {
-            let (op, difference) = levelled(op, left, right, self.ctx);
-            return Expression::binary(op, self.lift(&difference, true), Expression::int(0));
-        }
-        if !self.whole || !index || test.is_some() {
-            return expression.map_children(&mut |child| self.lift(child, false));
+        if !self.whole || !index || test {
+            return expression.map_children(&mut |child| self.lift(child));
         }
         if free.iter().all(|name| self.outside(name)) {
-            return self.param(expression, level);
+            return self.param(expression);
         }
         if let Some((anchor, own)) = affine_form(expression, &|name| !self.outside(&name))
             && !own.is_empty()
@@ -591,7 +481,7 @@ impl Abstraction<'_> {
         {
             return own
                 .into_iter()
-                .fold(self.param(&anchor, level), |sum, (name, coefficient)| {
+                .fold(self.param(&anchor), |sum, (name, coefficient)| {
                     let term = match coefficient {
                         1 => Expression::var(&name),
                         other => Expression::binary(
@@ -603,7 +493,7 @@ impl Abstraction<'_> {
                     Expression::binary(Operation::Add, sum, term)
                 });
         }
-        expression.map_children(&mut |child| self.lift(child, false))
+        expression.map_children(&mut |child| self.lift(child))
     }
 
     /// `body`, a scope of the cone, with its reads of the outside parameters. A loop's own range is read outside it.
@@ -635,7 +525,7 @@ impl Abstraction<'_> {
 
 impl Rewriter for Abstraction<'_> {
     fn expression(&mut self, _roles: Roles, expression: &Expression) -> Expression {
-        self.lift(expression, false)
+        self.lift(expression)
     }
 }
 
@@ -677,32 +567,21 @@ pub(super) struct Sites<'a> {
     body: &'a Body,
     /// The coordinates the body stands under.
     around: &'a [Arc<Axis>],
-    roles: ArgumentRoles,
 }
 
 impl<'a> Sites<'a> {
     pub(super) fn of(body: &'a Body, around: &'a [Arc<Axis>]) -> Sites<'a> {
-        Sites {
-            body,
-            around,
-            roles: HashMap::new(),
-        }
+        Sites { body, around }
     }
 
     /// The value `name` as a site; `None` where it is no subroutine ([`outline_values`]).
-    pub(super) fn at(&mut self, name: Name) -> Result<Option<Site>> {
+    pub(super) fn at(&self, name: Name) -> Result<Option<Site>> {
         let Some((cone, passed, axes, ctx)) = opened(self.body, name, self.around, true)? else {
             return Ok(None);
         };
-        let order = by_role(&cone, name, passed.len(), &mut self.roles)?;
-        let places: HashMap<Name, Expression> = order
-            .iter()
-            .enumerate()
-            .map(|(place, held)| (argument(*held), Expression::var(&argument(place))))
-            .collect();
-        let passed: Vec<Passed> = order.iter().map(|held| passed[*held].clone()).collect();
-        let (arguments, parameters) = made_of(&passed, &axes, &ctx);
-        let cone = substituted(&cone, &places);
+        let Some((arguments, parameters)) = made_of(&passed, &axes, &ctx) else {
+            return Ok(None);
+        };
         Ok(Some(Site {
             name,
             cone,
@@ -850,7 +729,7 @@ pub(super) fn outline_values(
     kept: &dyn Fn(&[Name]) -> bool,
 ) -> Result<Option<Outlined>> {
     let mut sites = Vec::with_capacity(names.len());
-    let mut reading = Sites::of(body, around);
+    let reading = Sites::of(body, around);
     for name in names {
         match reading.at(*name)? {
             Some(site) => sites.push(site),
