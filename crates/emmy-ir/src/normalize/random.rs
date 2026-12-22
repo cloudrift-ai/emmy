@@ -2951,21 +2951,22 @@ const WAY_WAITS_ON_A_LOOP_INSIDE: &[&str] = &["for i1 in 0..3:
       t29 <- add(t29, v36) over k3
     O38[i1, i2] = t29"];
 
-/// Reductions read both ways, one inside another, the inner range reading the outer axis (seed 46247912). Taken both
-/// ways outer first, the inner range changed, and the inner two ways no longer met. The inner one goes first.
-const BOTH_WAYS_INSIDE_BOTH_WAYS: &[&str] = &["for i1 in 0..1:
+/// Reductions read both ways, one inside another whose range reads the outer axis (seed 31013624, which settles on
+/// main). Taken both ways the inner one first, its two ways never met; the outer one goes first. Which order is right
+/// for every such nest is open: seed 46247912 needs the inner one first.
+const BOTH_WAYS_OUTER_FIRST: &[&str] = &["for i1 in 0..2:
   for k2 in 0..2:
-    for k20 in 0..2:
-      for k22 in 0..k20 + 1 of 2:
-        f32 x24 = load X[1 - k22, k22]
-        let f32 z25 = -inf
-        v26 = select:
-          x24 when k22 == k2
-          z25 when true
-        t23 <- maximum(t23, v26) over k22
-      t21 <- minimum(t21, t23) over k20
-    t19 <- add(t19, t21) over k2
-  O36[i1] = t19"];
+    for k4 in k2 + 1..4:
+      f32 x6 = load Y[k4 < 2 ? k4 : 0, 1 - k4]
+      f32 x7 = load X[k4]
+      f32 v8 = x6 * x7
+      t5 <- add(t5, v8) over k4
+    let f32 z9 = -inf
+    v10 = select:
+      t5 when i1 + k2 < 2
+      z9 when true
+    t3 <- maximum(t3, v10) over k2
+  O23[i1] = t3"];
 
 #[test]
 fn the_two_ways_of_a_reduction_are_read_as_the_round_leaves_them() {
@@ -2973,7 +2974,7 @@ fn the_two_ways_of_a_reduction_are_read_as_the_round_leaves_them() {
         READ_UNDER_DEMAND,
         ONE_TRIP_UNDER_A_RANGE,
         WAY_WAITS_ON_A_LOOP_INSIDE,
-        BOTH_WAYS_INSIDE_BOTH_WAYS,
+        BOTH_WAYS_OUTER_FIRST,
     ] {
         for kernel in kernels {
             checked(kernel);

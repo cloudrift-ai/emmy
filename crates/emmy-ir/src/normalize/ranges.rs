@@ -427,11 +427,10 @@ type Roles = HashMap<Name, usize>;
 
 /// `body` with each expression that reads the axis of a reduction of `mixed` the larger of what it is each way the
 /// reduction walks. What role a buffer has is told by it: no role waits on a direction that is not decided yet, and
-/// the roles of a body are read once. One inside goes ahead of those around it: each way of a reduction walks its own
-/// range, which the way of one around it would make another of.
+/// the roles of a body are read once.
 fn both_ways(body: &Body, mixed: &[Path]) -> Result<Body> {
     let mut body = body.clone();
-    for path in mixed.iter().rev() {
+    for path in mixed {
         let Statement::Loop(l) = &*at(&body, path).0 else {
             continue;
         };
