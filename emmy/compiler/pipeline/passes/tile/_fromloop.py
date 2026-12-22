@@ -1015,8 +1015,7 @@ def steps_outside(body: Body, states: Collection[str]) -> Body:
     (``same_position``), or is of a state inside its steps, at the step before the one stored: a step then reads
     nothing the same step stores at another round. The statements beside the steps take a loop of their own each, so
     the seed is stored at every round before the first step and the last slot read after the last; where a value one
-    of them defines is read in another, the loop stays where it is, and runs its rounds in order (``Loop.reads_back``
-    then says so to the lowering)."""
+    of them defines is read in another, the loop stays where it is, and the lowering runs its rounds in order."""
 
     def steps_loop(stmt: Statement) -> bool:
         return isinstance(stmt, Loop) and any(
