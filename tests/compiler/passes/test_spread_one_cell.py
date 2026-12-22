@@ -45,7 +45,7 @@ def test_a_single_cell_kernel_is_offered_a_sweep_width() -> None:
     ctx = Context.from_target((12, 0))
     lifted = Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(trace_module(_CountThenSweep(), _inputs()), ctx=ctx)
     (tile,) = (node.op.with_io(lifted, node) for node in lifted.nodes.values() if isinstance(node.op, TileOp))
-    ((_, _, offers),) = kernel_offers(tile, ctx)
+    ((_, offers),) = kernel_offers(tile, ctx)
     assert {"", "t256", "t32"} <= set(offers["WORK"])
 
 
