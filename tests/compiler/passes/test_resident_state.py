@@ -12,7 +12,7 @@ from emmy.compiler.dtype import F32
 from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.atom import ATOM_REGISTRY
 from emmy.compiler.ir.base import InputOp
-from emmy.compiler.ir.kernel.ir import GMEM, FragmentApply, FragmentRepack, MmaSyncPtx, RegStore
+from emmy.compiler.ir.kernel.ir import GMEM, FragmentApply, FragmentLoad, FragmentRepack, MmaSyncPtx, RegStore
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.schedule import Stage
 from emmy.compiler.ir.schedule.classic.schedule import classic_state_tile_keys
@@ -53,10 +53,12 @@ def _turned_seed(text: str):
     return recurrence(body, "acc0", Subroutine("seed", cell, Body((Load(("seed",), "s", (head, value, key)),)), "seed"))
 
 
-def _graph(n: int = 32, *, row_first: bool = False, seed_turned: bool = False) -> Graph:
+def _graph(n: int = 32, *, row_first: bool = False, seed_turned: bool = False, weight: str | None = None) -> Graph:
     """A delta rule over ``_STEPS`` tokens: ``S = clamp(g) * S + k (v - k S) / 16``, every step's state stored.
     ``row_first`` keeps the state with its cells the other way round, the value ahead of the key: the same step.
-    ``seed_turned`` keeps the state as it is and reads its seed from a tensor laid out the other way round."""
+    ``seed_turned`` keeps the state as it is and reads its seed from a tensor laid out the other way round.
+    ``weight`` is the index of ``w`` in a step that is a product of a weight and the state instead,
+    ``S = clamp(g) * S + w S / 16``, with ``a2`` the state's key and ``a4`` the product's."""
     text = f"""
 for a0 in 0..{_STEPS}:
   for a1 in 0..{_HEADS}:
@@ -82,12 +84,35 @@ for a0 in 0..{_STEPS}:
         out[a0, a1, a2, a3] = v10
         acc0[a0, a1, a2, a3] = v10
 """
+    if weight is not None:
+        text = f"""
+for a0 in 0..{_STEPS}:
+  for a1 in 0..{_HEADS}:
+    in0 = load g[a1, a0]
+    v0 = maximum(0.0, in0)
+    v1 = minimum(0.5, v0)
+    for a2 in 0..{n}:
+      for a3 in 0..{n}:
+        for a4 in 0..{n}:
+          in2 = load w[a1, {weight.format(last=n - 1)}]
+          v4 = load acc0[a0 - 1, a1, a4, a3]
+          v5 = in2 * v4
+          acc1 <- add(acc1, v5) over a4
+        v7 = 0.0625 * acc1
+        v8 = load acc0[a0 - 1, a1, a2, a3]
+        v9 = v1 * v8
+        v10 = v7 + v9
+        out[a0, a1, a2, a3] = v10
+        acc0[a0, a1, a2, a3] = v10
+"""
     if row_first:
         text = text.replace("a1, a4, a3]", "a1, a3, a4]").replace("acc0[a0 - 1, a1, a2, a3]", "acc0[a0 - 1, a1, a3, a2]")
         text = text.replace("acc0[a0, a1, a2, a3]", "acc0[a0, a1, a3, a2]")
     body = _turned_seed(text) if seed_turned else recurrent(text, {"acc0": "s"})
     graph = Graph()
     shapes = {"g": (_HEADS, _STEPS), "k": (_HEADS, _STEPS, n), "s": (_HEADS, n, n), "v": (_HEADS, _STEPS, n)}
+    if weight is not None:
+        shapes = {"g": shapes["g"], "w": (_HEADS, n, n), "s": shapes["s"]}
     for name, shape in shapes.items():
         graph.add_node(InputOp(), [], Tensor(name, shape, F32), node_id=name)
     graph.add_node(LoopOp(body=body), list(shapes), Tensor("out", (_STEPS, _HEADS, n, n), F32), node_id="out")
@@ -257,3 +282,37 @@ def test_a_state_stored_with_its_row_ahead_of_its_column_runs_in_registers_too()
     feed = _feed(32)
     got = np.asarray(CudaBackend().run(compiled, input_data=dict(feed))[0].outputs["out"], dtype=np.float64)
     np.testing.assert_allclose(got, _reference(feed, row_first=True), atol=_ATOMS[atom])
+
+
+#: A weight read straight from memory, and the same weight read with the state's key walked backwards.
+_WEIGHTS = {"forward": "a2, a4", "backward": "{last} - a2, a4"}
+
+
+@pytest.mark.parametrize("weight", _WEIGHTS)
+def test_a_weight_whose_rows_walk_backwards_is_packed_from_its_own_block(weight):
+    """A fragment's rows run forward from memory. A weight read with the key walked backwards strides its rows by
+    minus its row length: the fragment loader takes no such read, so the product packs the weight from its own block,
+    and the forward read stays a load straight from memory. The backward read built a load whose row stride was
+    negative, which the statement refuses, and the compile ended."""
+    n, atom = 32, ATOM_REGISTRY["mma_m16n8k16_f16_f32"]
+    body = resident_walk(_one_step(n, weight=_WEIGHTS[weight]), atom, 2, 4).body
+    direct = [(load.src_buffer, load.ldm) for load in body.iter_of_type(FragmentLoad)]
+    assert direct == ([("w", n)] * (n // 8) * (n // atom.atom_k) if weight == "forward" else [])
+
+
+@requires_cuda
+@pytest.mark.parametrize("weight", _WEIGHTS)
+def test_a_weight_whose_rows_walk_backwards_matches_on_the_gpu(weight):
+    n, atom = 32, "mma_m16n8k16_f16_f32"
+    with pinned_knobs(_row(n, atom, weight=_WEIGHTS[weight])):
+        compiled = Pipeline.build(CUDA_PASSES).run(_graph(n, weight=_WEIGHTS[weight]), ctx=Context.probe())
+    rng = np.random.default_rng(0)
+    feed = {"g": _feed(n)["g"], "w": (rng.standard_normal((_HEADS, n, n)) * 0.3).astype(np.float32), "s": _feed(n)["s"]}
+    got = np.asarray(CudaBackend().run(compiled, input_data=dict(feed))[0].outputs["out"], dtype=np.float64)
+    w = feed["w"].astype(np.float64)[:, :: 1 if weight == "forward" else -1]
+    state, out = feed["s"].astype(np.float64), []
+    for t in range(_STEPS):
+        gate = np.clip(feed["g"][:, t].astype(np.float64), 0.0, 0.5)[:, None, None]
+        state = np.einsum("hjk,hkv->hjv", w, state) / 16 + gate * state
+        out.append(state)
+    np.testing.assert_allclose(got, np.stack(out), atol=_ATOMS[atom])
