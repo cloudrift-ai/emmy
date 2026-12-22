@@ -957,8 +957,12 @@ as it reads a buffer. Repeated work is:
 Values are one computation where they number alike with their coordinates left out, and such a group is one question: it
 is repeated work where one of its values goes into two computations, two go into one, or a loop repeats one. It is not
 where each value goes into a computation of its own. Over other buffers it is one computation still: a reduction over
-two weights is two readings of one, and is a subroutine called twice. The state of a recurrence is no buffer a caller
-passes, so a reduction a step folds over the state before it and one the kernel folds over the state are two. A number
+two weights is two readings of one, and is a subroutine called twice. The state of a recurrence is a buffer there like
+one the kernel is given: two recurrences whose steps are one step call it bound each to its own state, and a
+reduction the kernel folds over the last state of each, or over a state and a row of a buffer, is one subroutine bound
+to each. One thing still tells a state from a buffer: a value that is part of a recurrence's step counts with no
+value outside one, so a reduction a step folds over the state before it and one the kernel folds over the state, each
+against a weight of its own, are two. A number
 leaves out the tests a value takes, which the outline does not: the values it makes one subroutine are repeated work
 between them on the same terms, so three reads of a padded row, each under its own test and each read once, are no
 subroutine. A load, a constant and a copy compute nothing and are never a subroutine. A loop of one trip repeats
@@ -971,9 +975,23 @@ and so its seed. A read of a recurrence is a load of what its nest stores, wheth
 back or another place calls it. A value a step computes and the rest of the kernel reads is then one value read
 twice, and one subroutine.
 
-**A value of a step** is a subroutine that reads a recurrence a step back (`Recur`) and has no seed
-(`Subroutine.open`). The recurrence's step calls it with no recurrence named, and a call from outside the step names
-the recurrence (`Call.recur`, spelled `call v[...](...) recur S[...]`). Read back from the one body, a subroutine a
+**A call binds what its subroutine reads** (`Subroutine.sources`, `Subroutine.bound`): the buffers its statements
+load, and the states it reads and does not own. A call writes them between its brackets, in the order the subroutine
+first reads them: a buffer by its name, the state of a recurrence by the recurrence with its own brackets
+(`call f[W, S[x]](a0)`), and the state of the step that holds the call by `recur` (`call f[W, recur](p0)`). A
+subroutine bound to a recurrence's state reads it by a call of that recurrence, one bound to `recur` by `Recur`, and
+one bound to a buffer by a load: each is an object of its own, and all are one subroutine, with one name and one
+definition in the text, written as a call that binds no state reads it where there is one and as the first call does
+else. A recurrence owns its state, which no call of it binds, and it is bound to the states of the other recurrences
+it reads like any subroutine. Inside a subroutine a call names no recurrence: what each call reads is said by the
+subroutine it names. Brackets that hold buffers alone, as many as the definition's every buffer, rename those, which
+is all a subroutine that reads no state is bound by, and how a text written before a call's brackets held a state
+still reads.
+
+**A value of a step** is a subroutine bound to `recur`: it reads a recurrence a step back (`Recur`) and has no seed
+(`Subroutine.open`). The recurrence's step calls it, and two recurrences whose steps are one step call one. A call of
+it in the kernel's own statements names the recurrence whose step computes it
+(`Call.recur`, spelled `call v[..., recur](...) recur S[...]`). Read back from the one body, a subroutine a
 step reaches that reads the step's state is such a value. Written out it reads the recurrence as its caller does:
 in the step its reads are the step's own, and where its call names the recurrence they are calls of it. The chunked
 gated delta rule holds one: the value each chunk computes beside its state, which the state's step and the output
@@ -1072,7 +1090,10 @@ of a step there. Its parameters are what it reads of the coordinates bound outsi
   would follow the parameters' order, and two reductions over one range would be one loop under one order and two
   under another.
 - **The name is the number's** (`s_<12 hex>`, the first digits of the number of what the subroutine computes, seed
-  included), and one content is one object. The number reads no size hint and no load's type, so neither does the name.
+  included), and one content is one object for each thing it is bound to. The number reads no size hint and no load's
+  type, so neither does the name. A state the subroutine reads and does not own is a buffer to the form and to the
+  name: both are taken with a stand-in loaded wherever the state is read, and the subroutine is that form bound back.
+  So the name says nothing of which recurrence a subroutine reads, as it says nothing of what a buffer is called.
 
 Making a subroutine is two layers, as the normal form is. `value_subroutine` is the first alone: the value over the
 bare coordinates it reads, with no canonical parameters and no name. Fusion's join takes that layer, since the normal
