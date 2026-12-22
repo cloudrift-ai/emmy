@@ -957,8 +957,11 @@ as it reads a buffer. Repeated work is:
 Values are one computation where they number alike with their coordinates left out, and such a group is one question: it
 is repeated work where one of its values goes into two computations, two go into one, or a loop repeats one. It is not
 where each value goes into a computation of its own. Over other buffers it is one computation still: a reduction over
-two weights is two readings of one, and is a subroutine called twice. The state of a recurrence is no buffer a caller
-passes, so a reduction a step folds over the state before it and one the kernel folds over the state are two. A number
+two weights is two readings of one, and is a subroutine called twice. The state of a recurrence goes with another
+buffer only in a value of its own step, which reads the state its call hands it: two recurrences whose steps are one
+step share it as one value of a step, each calling it from its own step. Outside its own step a state is no buffer a
+caller passes, so a reduction a step folds over the state before it and one the kernel folds over the state are two,
+and so are the reductions the kernel folds over the states of two recurrences. A number
 leaves out the tests a value takes, which the outline does not: the values it makes one subroutine are repeated work
 between them on the same terms, so three reads of a padded row, each under its own test and each read once, are no
 subroutine. A load, a constant and a copy compute nothing and are never a subroutine. A loop of one trip repeats
@@ -972,7 +975,8 @@ back or another place calls it. A value a step computes and the rest of the kern
 twice, and one subroutine.
 
 **A value of a step** is a subroutine that reads a recurrence a step back (`Recur`) and has no seed
-(`Subroutine.open`). The recurrence's step calls it with no recurrence named, and a call from outside the step names
+(`Subroutine.open`). The recurrence's step calls it with no recurrence named, the steps of two recurrences may call
+one, each reading its own state, and a call from outside the step names
 the recurrence (`Call.recur`, spelled `call v[...](...) recur S[...]`). Read back from the one body, a subroutine a
 step reaches that reads the step's state is such a value. Written out it reads the recurrence as its caller does:
 in the step its reads are the step's own, and where its call names the recurrence they are calls of it. The chunked
