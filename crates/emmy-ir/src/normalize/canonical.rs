@@ -7,13 +7,12 @@ use std::sync::Arc;
 use super::definitions::fresh;
 use super::simplify::sides_turned;
 use super::ties;
-use super::{inner_ctx, refilled, with_bodies};
+use super::{refilled, with_bodies};
 use crate::body::{Body, free_names, unique};
 use crate::dtype::DType;
 use crate::elementwise::{AffineRole, Operation};
 use crate::expr::{
-    Affine, Constraint, Expr, ExprClass, Expression, IntegerPolyhedron, LitType, SimplifyCtx,
-    true_quotient,
+    Constraint, Expr, ExprClass, Expression, IntegerPolyhedron, LitType, true_quotient,
 };
 use crate::field::Rewriter;
 use crate::numbering::{Chains, Key, Numbering, role_key, roles, spelled_key, value_numbers};
@@ -331,27 +330,24 @@ fn canonical_fields(
     rank: &dyn Fn(&Name) -> Key,
     coordinate: Option<Coordinate>,
     types: &HashMap<Name, DType>,
-    ranges: &SimplifyCtx,
 ) -> Arc<Statement> {
     struct Canonical<'a> {
         rank: &'a dyn Fn(&Name) -> Key,
         coordinate: Option<Coordinate<'a>>,
         types: &'a HashMap<Name, DType>,
         said: Option<DType>,
-        ranges: &'a SimplifyCtx,
     }
     impl Rewriter for Canonical<'_> {
         fn expression(&mut self, roles: Roles, expression: &Expression) -> Expression {
             let class = class_of(roles).unwrap_or(ExprClass::Value);
             let said = self.said.filter(|_| class == ExprClass::Value);
-            canonical_value(
+            value_canonical(
                 expression,
                 self.rank,
                 class,
                 self.coordinate,
                 Some(self.types),
                 said,
-                self.ranges,
             )
         }
     }
@@ -365,22 +361,13 @@ fn canonical_fields(
         coordinate,
         types,
         said,
-        ranges,
     });
     if let Statement::Select(select) = &new
         && let [one, other] = &select.branches[..]
         && other.select.is_truthy()
         && let Some(end) = turned(&one.select, ExprClass::Value, coordinate)
     {
-        let end = canonical_value(
-            &end,
-            rank,
-            ExprClass::Value,
-            coordinate,
-            Some(types),
-            None,
-            ranges,
-        );
+        let end = value_canonical(&end, rank, ExprClass::Value, coordinate, Some(types), None);
         new = Statement::Select(sides_turned(select.name, [one, other], end));
     }
     if new.same(stmt) {
@@ -447,40 +434,17 @@ pub(crate) fn value_canonical(
     types: Option<&HashMap<Name, DType>>,
     said: Option<DType>,
 ) -> Expression {
-    canonical_value(
-        e,
-        rank,
-        class,
-        coordinate,
-        types,
-        said,
-        &SimplifyCtx::empty(),
-    )
-}
-
-/// [`value_canonical`] under the `ranges` of the coordinates around the value, which say where a test of two integers
-/// holds at an end of the range of their difference.
-fn canonical_value(
-    e: &Expression,
-    rank: &dyn Fn(&Name) -> Key,
-    class: ExprClass,
-    coordinate: Option<Coordinate>,
-    types: Option<&HashMap<Name, DType>>,
-    said: Option<DType>,
-    ranges: &SimplifyCtx,
-) -> Expression {
     let class = if integers(e, coordinate) {
         ExprClass::Index
     } else {
         class
     };
-    let e = e.map_children(&mut |child| {
-        canonical_value(child, rank, class, coordinate, types, None, ranges)
-    });
+    let e =
+        e.map_children(&mut |child| value_canonical(child, rank, class, coordinate, types, None));
     if let Expr::Ternary(test, if_true, if_false) = &*e
         && let Some(end) = turned(test, class, coordinate)
     {
-        let end = canonical_value(&end, rank, class, coordinate, types, None, ranges);
+        let end = value_canonical(&end, rank, class, coordinate, types, None);
         return Expression::new(Expr::Ternary(end, if_false.clone(), if_true.clone()));
     }
     let Some((op, args)) = e.operation() else {
@@ -488,7 +452,7 @@ fn canonical_value(
     };
     if let Some(coordinate) = coordinate
         && (op == Operation::LogicalAnd || op.is_comparison())
-        && let Some(condition) = condition_canonical(&e, rank, coordinate, ranges)
+        && let Some(condition) = condition_canonical(&e, rank, coordinate)
     {
         return condition;
     }
@@ -565,7 +529,6 @@ fn condition_canonical(
     e: &Expression,
     rank: &dyn Fn(&Name) -> Key,
     coordinate: Coordinate,
-    ranges: &SimplifyCtx,
 ) -> Option<Expression> {
     // An integer a test compares that is no sum of coordinates (a clamp, a quotient of a coordinate) stands in its
     // constraint as a coordinate does, so a test has one spelling whether it compares a coordinate or what a
@@ -587,28 +550,6 @@ fn condition_canonical(
         return Some(Expression::int(0));
     }
     let back = stood_for(&stands);
-    // An equality whose sum the ranges keep on one side of zero is the bound it stands for, and a test that the sum
-    // is not zero is the bound past it: `r == 0` for `r` in `0..8` is `r - 1 < 0`, and `r != 0` is `r > 0`.
-    let at_an_end = |one: &Constraint, apart: bool| {
-        let range = one.sum.expression().substitute(&back).range(ranges)?;
-        // The sum, or the sum negated: the one that is never above zero.
-        let toward = match (range.lo == 0, range.hi == 0) {
-            (true, false) => one.sum.scaled(-1),
-            (false, true) => one.sum.clone(),
-            _ => return None,
-        };
-        Some(Constraint::at_least_zero(match apart {
-            true => toward.scaled(-1).plus(&Affine::constant(-1)),
-            false => toward,
-        }))
-    };
-    let spelled = |constraint: &Constraint| {
-        let at_an_end = constraint.equality.then(|| at_an_end(constraint, false));
-        match at_an_end.flatten() {
-            Some(bound_by) => constraint_spelled(&bound_by, rank, &bound),
-            None => constraint_spelled(constraint, rank, &bound),
-        }
-    };
     // A test that two integers of coordinates are apart is no constraint, and is their difference against zero as
     // the test that they are one is: `i != k` is `i - k != 0`.
     let apart = |test: &Expression| {
@@ -617,9 +558,6 @@ fn condition_canonical(
         };
         let one = Expression::binary(Operation::Equal, left.clone(), right.clone());
         let constraint = Constraint::of(&one, &|name| bound(name).is_some())?;
-        if let Some(past) = at_an_end(&constraint, true) {
-            return Some(constraint_spelled(&past, rank, &bound).1);
-        }
         let (_, spelled) = constraint_spelled(&constraint, rank, &bound);
         let (_, sides) = spelled.operation().expect("a comparison");
         Some(Expression::apply(Operation::NotEqual, sides.to_vec()))
@@ -642,7 +580,11 @@ fn condition_canonical(
     if held.constraints().is_empty() && !joined {
         return (differences > 0).then(|| rest[0].substitute(&back));
     }
-    let mut constraints: Vec<_> = held.constraints().iter().map(spelled).collect();
+    let mut constraints: Vec<_> = held
+        .constraints()
+        .iter()
+        .map(|constraint| constraint_spelled(constraint, rank, &bound))
+        .collect();
     constraints.sort_by(|(a, _), (b, _)| a.cmp(b));
     rest.sort_by_cached_key(|test| ranked(test, rank));
     constraints
@@ -1130,10 +1072,7 @@ pub fn canonical_values(body: &Body) -> Body {
         body.stmts()
             .iter()
             // A fragment binds no axis: its names are values, and it holds no condition over coordinates.
-            .map(|stmt| {
-                let rank = |name: &Name| Key::Str(*name);
-                canonical_fields(stmt, &rank, None, &types, &SimplifyCtx::empty())
-            })
+            .map(|stmt| canonical_fields(stmt, &|name: &Name| Key::Str(*name), None, &types))
             .collect(),
     )
 }
@@ -1188,7 +1127,7 @@ fn canonical_under(
     };
     let axes = [axes, &parameters].concat();
     let types = known_types(body, &axes);
-    typed_under(body, &axes, rank, conditions, &types, &SimplifyCtx::empty())
+    typed_under(body, &axes, rank, conditions, &types)
 }
 
 /// The types of `body`'s values as far as the body says them: a coordinate of `axes` or of a loop is an integer, and
@@ -1210,7 +1149,6 @@ fn typed_under(
     rank: &dyn Fn(&Name, Option<usize>) -> Key,
     conditions: bool,
     types: &HashMap<Name, DType>,
-    ranges: &SimplifyCtx,
 ) -> Body {
     let coordinate = |name: Name| axes.iter().rposition(|axis| *axis == name);
     let out: Vec<Arc<Statement>> = body
@@ -1222,7 +1160,6 @@ fn typed_under(
                 &|name: &Name| rank(name, coordinate(*name)),
                 conditions.then_some(&coordinate),
                 types,
-                ranges,
             );
             let nested = rewritten.nested();
             if nested.is_empty() {
@@ -1230,10 +1167,9 @@ fn typed_under(
             }
             let mut bound: Vec<Name> = axes.to_vec();
             bound.extend(stmt.bound_axes().iter().map(|axis| axis.name));
-            let inner = inner_ctx(ranges, stmt);
             let bodies = nested
                 .iter()
-                .map(|child| typed_under(child, &bound, rank, conditions, types, &inner))
+                .map(|child| typed_under(child, &bound, rank, conditions, types))
                 .collect();
             with_bodies(&rewritten, bodies)
         })
@@ -2162,21 +2098,17 @@ for r in 0..4:
     }
 
     #[test]
-    fn an_equality_at_an_end_of_its_range_is_its_bound() {
-        // `i` takes 0..8 and `j` 0..8: the first and the last of a range are a bound, the others an equality.
-        for first in ["i == 0", "0 == i", "i < 1", "i <= 0", "1 > i"] {
-            assert_eq!(condition(first), "i - 1 < 0", "{first}");
-        }
-        for last in ["i == 7", "7 <= i", "i > 6"] {
-            assert_eq!(condition(last), "i - 6 > 0", "{last}");
-        }
-        assert_eq!(condition("i == 3"), "i - 3 == 0");
-        // Apart from an end is past it.
-        assert_eq!(condition("i != 0"), "i > 0");
-        assert_eq!(condition("i != 7"), "i - 7 < 0");
-        // The last row and the first column are the one place two coordinates are seven apart.
-        assert_eq!(condition("i == j + 7"), "i - j - 6 > 0");
-        assert_eq!(condition("i - j == 3"), "i - j - 3 == 0");
+    fn an_equality_stays_an_equality_and_a_bound_a_bound() {
+        // `i` takes 0..8: the spelling of a test reads no range, so the first value of a range and the bound that
+        // holds there alone are two tests, and so are a test that two values are apart and the bound past them.
+        assert_eq!(condition("i == 0"), "i == 0");
+        assert_eq!(condition("0 == i"), "i == 0");
+        assert_eq!(condition("i < 1"), "i - 1 < 0");
+        assert_eq!(condition("i <= 0"), "i - 1 < 0");
+        assert_eq!(condition("i == 7"), "i - 7 == 0");
+        assert_eq!(condition("7 <= i"), "i - 6 > 0");
+        assert_eq!(condition("i != 0"), "i != 0");
+        assert_eq!(condition("j + 7 != i"), "i - j - 7 != 0");
     }
 
     #[test]

@@ -953,8 +953,8 @@ mod tests {
         assert_eq!(masked("i + 1 == k"), row);
     }
 
-    /// Of two values each way turns a test into the other, and the choice by it: whichever way the source walks them, one
-    /// is first.
+    /// Of two values each way turns a test into the other: whichever way the source walks them, one is first. The test
+    /// of the other value is another test, since a test is spelled without the range.
     #[test]
     fn a_reduction_of_two_values_under_a_test_walks_one_way() {
         let of = |index: &str| {
@@ -962,7 +962,9 @@ mod tests {
                 "for i in 0..4:\n  for k in 0..2:\n    for l in 0..4:\n      x = load X[i, ({index}) / 2]\n      m <- maximum(m, x) over l\n    s <- add(s, m) over k\n  O[i] = s"
             ))
         };
-        assert_eq!(of("0 == k ? l : 0"), of("0 == k ? 0 : l"));
+        assert_eq!(of("0 == k ? l : 0"), of("1 == k ? l : 0"));
+        assert_eq!(of("0 == k ? 0 : l"), of("1 == k ? 0 : l"));
+        assert_eq!(of("0 != k ? l : 0"), of("0 == k ? 0 : l"));
     }
 
     /// One sum under a guard, walked up and down.
