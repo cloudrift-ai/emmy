@@ -17,6 +17,8 @@
 //! recurrence: the step with its place in the walk as a parameter, each such load a read of itself one step back,
 //! and its seed what the first step starts from: a value of the body, a buffer it loads, or the state another
 //! recurrence of the body holds at one step. Every read of a state is then a call of the recurrence at its step.
+//! A read of a step before the first is the seed, so a chain that starts from more than one value, a step reading two
+//! steps back, would need a seed per step back; the roll writes reads one step back alone.
 //!
 //! A step beside the proved ones that holds another text is one of them all the same where it is their body at its
 //! place ([`placed`]): the first row of a walk over rows sums over one row, and holds no loop. A walk that starts

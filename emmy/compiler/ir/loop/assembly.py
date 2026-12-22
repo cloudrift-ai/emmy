@@ -564,8 +564,8 @@ def seeded(nests: Body, seeds: dict[str, Subroutine]) -> tuple[Body, dict[str, t
     """The storing kernel of the states ``seeds`` names (its ``storing_nests``) with each state's seed stored in the
     state's own buffer, written out, and the extents of each buffer. The buffer has one slot ahead of the first
     step, which holds the seed: the slot of step ``k + 1`` holds the state after step ``k``. So a step loads the slot
-    at its own coordinate and stores the next one, and no read is of a step before the first. The seed is stored over
-    the state's cells in the order its store keeps them.
+    at its own coordinate and stores the next one. A read of a step before the first, two steps back or more, reads
+    the seed's slot. The seed is stored over the state's cells in the order its store keeps them.
 
     A kernel reads its states this way where it runs their steps itself, among its other statements: the host runner,
     and a kernel whose steps are loops of its term. A buffer has a slot for every step the kernel's loop runs, which
@@ -590,12 +590,28 @@ def seeded(nests: Body, seeds: dict[str, Subroutine]) -> tuple[Body, dict[str, t
     stmts += nests
 
     def slot(stmt: Statement) -> Statement:
-        """A read or a store of a state at the slot that holds its step: one past it."""
+        """A read or a store of a state at the slot that holds its step: one past it. A read of a step that may be
+        before the first, two steps back or more, reads the seed's slot there: every step before the first is the
+        seed."""
         if (isinstance(stmt, Load) and stmt.input in seeds) or (isinstance(stmt, Write) and stmt.output in seeds):
-            return stmt.replace(index=(next_step(stmt.index[0]), *stmt.index[1:]))
+            at = next_step(stmt.index[0])
+            if isinstance(stmt, Load) and _may_be_negative(at):
+                started = BinaryExpression("<=", Literal(0, "int"), at)
+                at = Literal(max(at.value, 0), "int") if isinstance(at, Literal) else TernaryExpression(started, at, Literal(0, "int"))
+            return stmt.replace(index=(at, *stmt.index[1:]))
         return stmt
 
     return _over_shared_loops(Body(tuple(stmts)).map(slot), seeds), extents
+
+
+def _may_be_negative(at: Expression) -> bool:
+    """Whether ``at``, affine in loop coordinates (each 0 or more), is below 0 somewhere: its number is, or a
+    coordinate takes away from it."""
+    found = affine_form(at, at.free_vars())
+    if found is None:
+        return False
+    anchor = found[0].simplify(SimplifyCtx.empty())
+    return (isinstance(anchor, Literal) and anchor.value < 0) or any(coefficient < 0 for coefficient in found[1].values())
 
 
 def next_step(step: Expression) -> Expression:
