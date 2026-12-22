@@ -87,13 +87,13 @@
    {"id":"weight","op":"input","outputs":[["weight","f32",[4,8]]]},
    {"id":"x","op":"input","outputs":[["x","f32",[3,8]]]},
    {"id":"add_2","op":"loop","attrs":{"body":[
-    "sub s_dcdd9ea765b6(p0 in 0..8, p1 in 0..3) -> v5:",
+    "sub s_a20ff1c0be93(p0 in 0..8, p1 in 0..3) -> v5:",
     "  for a0 in 0..4:",
-    "    f32 in0 = load history[p1 + a0 < 3 ? p1 + a0 : 0, p0]",
-    "    f32 in1 = load x[p1 + a0 < 3 ? 0 : p1 + a0 - 3, p0]",
+    "    f32 in0 = load history[p1 + a0 - 3 < 0 ? p1 + a0 : 0, p0]",
+    "    f32 in1 = load x[p1 + a0 - 3 < 0 ? 0 : p1 + a0 - 3, p0]",
     "    f32 in2 = load weight[a0, p0]",
     "    v0 = select:",
-    "      in0 when p1 + a0 < 3",
+    "      in0 when p1 + a0 - 3 < 0",
     "      in1 when true",
     "    v1 = in2 * v0",
     "    acc0 <- add(acc0, v1) over a0",
@@ -103,8 +103,8 @@
     "  v5 = acc0 / v4",
     "sub s_9ee15259f7d0(p0 in 0..8, p1 in 0..8) -> in0:",
     "  f32 in0 = load state[p1, p0]",
-    "sub s_ae16b136b0d7(p0 in 0..3, p1 in 0..8, p2 in 0..8) -> v3 seed s_9ee15259f7d0[state]:",
-    "  v0 = call s_dcdd9ea765b6[history, x, weight](p1, p0)",
+    "sub s_6a36902b9663(p0 in 0..3, p1 in 0..8, p2 in 0..8) -> v3 seed s_9ee15259f7d0[state]:",
+    "  v0 = call s_a20ff1c0be93[history, x, weight](p1, p0)",
     "  f32 in0 = load x[p0, p2]",
     "  v1 = in0 * v0",
     "  v2 = recur(p0 - 1, p1, p2)",
@@ -112,13 +112,13 @@
     "for a0 in 0..8:",
     "  for a1 in 0..3:",
     "    for a2 in 0..8:",
-    "      v0 = call s_dcdd9ea765b6[history, x, weight](a2, a1)",
-    "      v1 = call s_ae16b136b0d7[history, x, weight, state](a1, a0, a2)",
+    "      v0 = call s_a20ff1c0be93[history, x, weight](a2, a1)",
+    "      v1 = call s_6a36902b9663[history, x, weight, state](a1, a0, a2)",
     "      v2 = v0 * v1",
     "      acc0 <- add(acc0, v2) over a2",
     "    stack[a1, a0] = acc0",
     "  for a3 in 0..8:",
-    "    v3 = call s_ae16b136b0d7[history, x, weight, state](2, a0, a3)",
+    "    v3 = call s_6a36902b9663[history, x, weight, state](2, a0, a3)",
     "    add_2[a3, a0] = v3"
    ]},"inputs":["state","x","history","weight"],"outputs":[["add_2","f32",[8,8]],["stack","f32",[3,8]]]}
   ]},"formed":true,"traced":0,"origins":["add","add_1","add_2","cat","matmul","matmul_1","matmul_2","mul","mul_1","mul_1_c1_bc","mul_2","mul_3","mul_4","mul_4_c1_bc","mul_5","mul_6","mul_7","mul_7_c1_bc","mul_8","select","select_1","select_2","silu","silu_1","silu_2","slice_1","slice_2","slice_3","stack","sum_1","sum_1_keepdim","sum_2","sum_2_keepdim","sum_3","sum_3_keepdim","unsqueeze","unsqueeze_1","unsqueeze_1_bc","unsqueeze_2","unsqueeze_2_bc","unsqueeze_3","unsqueeze_3_bc","unsqueeze_4","unsqueeze_4_bc","unsqueeze_5","unsqueeze_5_bc","unsqueeze_bc"]}
@@ -127,5 +127,5 @@
   {"name":"k_stack_reduce",
    "kernel":0,
    "pins":{"FAST_MATH":true},
-   "knobs":{"WORK":"","RASTER":"","STAGE@s_f74de15dd9c6":""}}
+   "knobs":{"WORK":"","RASTER":"","STAGE@s_51e60fc2bede":""}}
  ]}
