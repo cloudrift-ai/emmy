@@ -20,9 +20,9 @@ no further than they do. The parameters are the rule's: the digits of what a val
 `normalize/arguments.rs` says; an argument holds the offset it reads them at. A
 verdict is asked as the outline asks when it makes the subroutines, each buffer going with itself. One that says `over
 other buffers` is asked as the rule groups its values: the buffers only one value reads go with one another in the
-order the two first read them, and the two are one value only where they stand over one box. The state of a recurrence
-goes with itself alone there, which the forms case `sum_in_a_step_and_sum_with_its_state` holds: the rule tells a state
-from the kernel it reads, and a case here is a body alone.
+order the two first read them, and the two are one value only where they stand over one box. A buffer one value reads
+twice is not two of the other's, which the forms case `sum_in_a_step_and_sum_with_its_state` holds for the state of a
+recurrence.
 
 ## What earns a case
 

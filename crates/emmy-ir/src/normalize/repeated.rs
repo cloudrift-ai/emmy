@@ -505,8 +505,7 @@ fn heads(body: &Body, states: &InPlace) -> Result<(Vec<Vec<Name>>, Reads)> {
                 None => groups.push(vec![name]),
             }
         }
-        // The state of a recurrence is no buffer a caller passes, and goes with itself alone.
-        let held = by_value(sites, &|buffer| !states.is_state(buffer))?;
+        let held = by_value(sites, true)?;
         groups.extend(
             held.iter()
                 .map(|sites| sites.iter().map(Site::name).collect()),

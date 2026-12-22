@@ -151,7 +151,10 @@ Until the user decides one of these, a session builds what the decided forms say
     are repeated work, and makes the subroutines last, each buffer going with itself. A group the making refuses
     sends nothing back. Each condition keeps the grouping from promising one subroutine where the making gives two
     names, or none:
-    - **The state: open.** The solver answers right without it: it pairs the buffers one to one. The read-one-way
+    - **The state: gone with row 3b** (PR 1685): the number check pairs the buffers one to one, so the condition has
+      nothing left to stop; the crate's tests and the forms set hold without it, and the four tests of
+      `test_kept_value.py` are CI's to say. The pair of sums below now gets no subroutine. As it stood before:
+      the solver answers right without it: it pairs the buffers one to one. The read-one-way
       shortcut does not ask the solver, and its key leaves every buffer unnamed, so `A * S + B` and `A * S + S` are
       read one way. No condition stops the same key where no state is read: the sum of `X[i, k] * X[j, k]` beside
       the sum of `X[i, k] * Y[j, k]` is read as a reduction over two weights, and main makes two subroutines of two
@@ -777,7 +780,10 @@ for a in 0..16:
 What went: `Way` and the classes by it; `settled`, with four verdicts of the comparison set re-spelled, each a call it
 was with a parameter counted from its coordinate and not from where the value first reads it
 (`select_written_the_other_way_round`, `test_that_sometimes_holds`, `two_rows_of_a_block_swapped`,
-`window_at_one_token`; the commit lists each before and after); `Site::over_one_box` as a part of the call. What
+`window_at_one_token`; the commit lists each before and after); `Site::over_one_box` as a part of the call; the
+condition that a recurrence's state goes with no other buffer (`is_state`, open point 14), which only the key needed:
+the sum of `X[i, k] * X[j, k]` beside the sum of `X[i, k] * Y[j, k]` is now no subroutine, where main makes two
+subroutines of two names, each called once. What
 stayed, and what holds each, is under open point 16 and under "Measured".
 
 **What #1676 leaves this phase** (row 3d, measured at its head on #1668 `1432b82c4`).
