@@ -145,11 +145,9 @@ def _nested_refusal(tile: TileOp, site: NodeId) -> str | None:
 
 
 def _observed_refusal(node) -> str | None:
-    """Why no tile realizes an observed contraction, whatever its plan: a tile folds a round's partials across its
-    cells, and the stores of the fold's loop read every round — or ``None``."""
-    return (
-        "a tile folds its cells' partials apart, and the stores of the fold's loop read every round" if node.observe is not None else None
-    )
+    """Why no tile realizes a scan over a product, whatever its plan: a tile folds a round's partials across its
+    cells, and the store of the running sum reads every round — or ``None``."""
+    return "a tile folds its cells' partials apart, and the store of a scan reads every round" if node.observe is not None else None
 
 
 def _contraction_reductions(tile: TileOp, node, facts: ContractionFacts, target) -> tuple[Reduce, ...]:
