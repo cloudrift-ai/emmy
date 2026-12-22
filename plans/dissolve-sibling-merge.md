@@ -334,10 +334,11 @@ A prototype on main's test set. Its numbers are in #1625; what follows is what t
   coordinate rule's), the shared-memory `[every value kept]` (a test pin, #1634), and two stopped at the Tile lift's
   "a per-step store may only observe the carried state" (PR 1630).
 - **The full CPU suite** at e03e46501, this branch alone (the rented box, `-n 24`): 19 fail. Stale stored corpus files
-  10 (the restamp); the halves 3 (the heads test and the digit-loop step pass on the landing tree; a coordinate walked
-  by its digits fails on the halves alone); this branch 2 (the ring over the sweep, a stage offer that does not cover
-  the scores kernel's shared row loop; a piece a new program lowers to whole runs past 25 minutes and passes on main);
-  the RTX 5090 golden deploy test past 25 minutes, rerun pending; the box 3.
+  10 (the restamp); the halves 2 (the digit-loop step passes on the landing tree; a coordinate walked by its digits
+  fails on the halves alone); the heads test 1, which passes on main and fails here and on the landing tree, not traced;
+  this branch 2 (the ring over the sweep, a stage offer that does not cover the scores kernel's shared row loop; a piece
+  a new program lowers to whole runs past 25 minutes and passes on main); the box 4 (the RTX 5090 golden deploy test
+  passes alone: 28 minutes on main, 30 here).
 - **The coordinate rule's branch** (`claude/comparison-of-digits`) splits a loop read by a quotient or a remainder in
   the first layer, before the join, so the two compose. Text conflicts: `nests.rs` (it edits the old merge, which #1625
   deletes: take #1625's), `assembly.py`'s check of a stored cell (both edit it) and the tune DB version. One conflict
