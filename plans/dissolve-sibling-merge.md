@@ -183,6 +183,7 @@ sibling stores.
 | The Tile lift reads a store in a fold's loop that does not read the fold's value (case 7 needs it) | #1630, branch `feature/fold-loop-holds-stores` | a PR for main, ahead of the form change: the fold's observer is the stores of its loop, binding what the lift binds and the state; a scan is the observer that reads the state. No stored kernel and no corpus case moves |
 | The Tile lift reads a fold over several loops as one reduction over the product of their ranges (the coordinate rule needs it) | #1647, branch `feature/fold-over-several-loops` | a PR for main. The lift reads the digit loops back as their one flat coordinate, so the Tile IR and the schedules stay as they are. Tried on #1613's stack: all 181 kernels lift |
 | A fold beside a store is offered the same schedules in one loop as in two | #1663, branch `feature/fold-loop-reduce-catalog` | a PR for main, after the two above. The lift reads a store that reads no running state as a loop beside the fold, so a fold's observer is a scan's stores alone again, as before #1630. Case 7's one-loop form is offered main's 95 schedules, 9 before, and each builds main's kernel |
+| A lifted kernel written back as loops stores each cell once | branch `feature/lifted-stores-once` | a PR for main, after #1663. A term's stores stand at its own scope alone; a reader deeper in gets a definition and no store. 70 stored kernels and 143 kernels of programs, all NVFP4 block scales, take the identity of their own loops; each stored one builds the same Kernel IR and PTX |
 | A running sum that stores more than its state is a scan | the same session, a fourth PR | after #1663. A scan is offered the launch once a step, and with it the reduce schedules of its step's products; then the condition that keeps such a sum a recurrence goes |
 | A smaller merge of sibling nests | #1614, #1616 | parked: the merge is to go, not to shrink |
 
@@ -286,6 +287,18 @@ Kept here so they are not lost. None touches a stored kernel. Each has a smalles
   the call out and stores 0, and only that form is final. The rule decides before the value has taken what its range
   says of it. From a generator seed; note: the end of `rules-design.md` in the main plan's notes. The session that
   changes the subroutine rule's cost (#1645) is in that code, so a fix waits for it.
+- **A quotient and a remainder of a shifted loop variable in one sum.** A body that holds `a0`, `(a0 + 1) / 2` and
+  `(a0 + 1) % 2` together does not settle, on main and on the coordinate rule alike: each is the others' sum, and
+  turning a loop moves the simplifier between those bases every round. The cut does not reach it, since the digits of
+  `a0 + 1` are not the digits of `a0`. No stored kernel has the shape: of 596, none holds a quotient or a remainder of
+  a loop variable plus a constant. Two rules would settle it and neither is built: digit loops with a start, so the
+  shifted coordinate is cut (inside the coordinate rule, new machinery), or a sum that never holds both `x / m` and
+  `x % m` (exact, but it puts quotients back and moves every form with a remainder). Which, if any, is the user's.
+  Kernel: `unsettled-25/forms-case-quotient-and-remainder-in-one-sum.loop` in the main plan's notes. It is no form
+  case, since no form is decided.
+- **A window loop is no loop of a nest.** A loop whose range reads another loop joins no other nest's loop, so a
+  minimum and a store written in one window loop stay together and written in two stay apart: two forms. The one
+  path's session closes it in a PR of its own on top of #1625 (a loop is a loop; nests share every loop they may).
 
 ## The test set
 

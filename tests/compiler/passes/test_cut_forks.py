@@ -330,16 +330,7 @@ def test_a_pipeline_that_stops_at_the_cut_pass_decides_the_kernel_set_and_schedu
     assert kernels and all(kernel.schedule is None for kernel in kernels)
 
 
-_QUOTIENTS_AS_DIGITS = pytest.mark.xfail(
-    strict=True,
-    reason="the seam is stored at all 10 rows, not once per quotient: a row read only as quotients is cut into digits",
-)
-
-
-@pytest.mark.parametrize(
-    "second_divisor",
-    [pytest.param(8, marks=_QUOTIENTS_AS_DIGITS), pytest.param(2, marks=_QUOTIENTS_AS_DIGITS), 1],
-)
+@pytest.mark.parametrize("second_divisor", [8, 2, 1])
 def test_a_cut_of_an_operand_read_at_a_divided_row_computes_the_kernel(second_divisor):
     """An operand that reads its row only as ``m / 4`` and ``m / second_divisor``, the last group partial, is a seam
     stored once per quotient of the row by the divisors' greatest common divisor (over the rows its reader sweeps
