@@ -196,6 +196,18 @@ Until the user decides one of these, a session builds what the decided forms say
     `test_that_sometimes_holds`, and `random::a_kernel_and_its_normal_form_give_one_answer`, where a form is then not
     its own normal form. The order of the parameters by their roles (`by_role`) and an expression with no affine form
     read as a coordinate (`Reading::closed`) were not touched.
+17. **The order of a subroutine's parameters** (row 3b, measured on PR 1685, not built). The roles (`by_role`) order
+    them: one more numbering per argument, kept per number, 6.6 s of the heaviest kernel's 25 s. The number the roles
+    are kept by reads the arguments in an order of its own. With that order and no roles the heaviest kernel keeps its
+    54 subroutines and 607 lines, the crate's 602 tests pass, every form is its own normal form, and six forms cases
+    are the same subroutines and calls with the parameters in another order (`clamped_group_given_by_head_and_row`,
+    `clamp_of_a_quotient`, `part_of_a_parameter`, `two_columns_of_a_pair`, `two_rows_of_a_block_swapped`,
+    `value_read_at_a_quotient`). `part_of_a_parameter` is `s(p0 in 0..3, p1 in 0..4, p2 in 0..6)` reading `X[6 * p1 +
+    p2, p0] * W[p0, p1]`, where the roles give `s(p0 in 0..4, p1 in 0..6, p2 in 0..3)` reading `X[6 * p0 + p1, p2] *
+    W[p2, p0]`. It buys time more than lines: `by_role` and the kept roles go, about 30 lines, and reading the order off
+    the number comes, about 15. Every kernel with a subroutine of two parameters or more is re-keyed. One gap: inside
+    one index the number orders two arguments as the cone states them, so 6 of 16,496 calls fall from the numbers to
+    the normal form; the multiple of each would have to order them.
 
 The check the first iteration builds for points 1 and 2 is a proposal, not a decision: the values of one number are one
 subroutine only where one of them is the general value and every other one is a call of it. The places give what each
@@ -488,6 +500,16 @@ build on the dev box, each run under two minutes. The same kernels take 188.8 s 
   many, and each form written out is the kernel it was.
 - **Kept for its time, each switched off alone on the heaviest kernel:** the roles kept per content, 33.3 s against 25.2
   s; the refusal by class, now the class of values that are calls of one another, 52.8 s.
+- **What one numbering could carry of those two,** counted on the heaviest kernel (25.0 s, 4,110 values). Both are a
+  few lines that keep an answer; what costs is what each stands in front of. The roles: 3,290 values hold two or more
+  arguments, of 238 numbers. The kept roles save 13,312 of 15,224 role numberings; the 1,912 left take 5.9 s, and the
+  number they are kept by 0.7 s. That number reads the arguments in the roles' order at 863 of the 3,290 values, so one
+  numbering carries the order only as another order of the parameters: open point 17. The refusal: the 4,110 values are
+  228 numbers and 233 classes. 568 pairs of classes are refused, 564 of them of two numbers, and they skip 115,660
+  asks. Two numbers do not say no call: with the normal form asked nowhere the kernel forms in 23.9 s and loses calls
+  (58 subroutines, 129 calls and 694 lines for 54, 115 and 607), and 12 decided forms turn, the `value_at_*` and
+  `window_*` cases among them. So the refusal goes only with the normal-form proof. That needs the constants of an
+  index as arguments first, and then still proves a window at one token, which the simplifier folded.
 - **Lines.** The crate's code outside tests against `24a2b37e5`: see the PR body, which is kept current. The replacement
   is larger than the key and the offset move it deletes; what would make the crate smaller is under open points 15 and
   16.
@@ -533,7 +555,7 @@ both sets, by the rules of "How an iteration goes".
 | 2 | The mapping is solved from the accesses (see "Iteration 2"), and the numbering with arguments apart deleted | session `mapping-from-accesses`, branch `feature/subroutine-mapping-from-accesses`, #1659 | done: the reading by place and the mode are gone; the 7 forms marks of iteration 1 removed; the comparison set answered by the solve and the proof; lowering 7.7% slower than main (open point 9) |
 | 2b | An agent audits the rule's code and the solver and cuts further; a cut may turn a decided case red, and each becomes a marked case with a row in "Unsolved" | session `subroutine-rule-cuts`, branch `feature/subroutine-rule-cuts`, #1665 | done: no site per value, the buffers paired by the solver, the shape and its conditions gone, the solver's equalities its own, pieces of the parameters, of the solver and of the rule cut; the conditions the shape held cut and brought back for the pass tests; the corpus's derived halves regenerated; 9 forms cases, 3 comparison verdicts and 2 parameters of a pass test marked; what stayed has its number or its test under "Measured" |
 | 3 | A division by a constant in an index is a quotient and a remainder of its own: one pair, read by the solver on both values and the other way in an equation, by a value's own parameters, and by the box of a parameter, whose remainders start after the widest gap | session `subroutine-divisions-in-solver`, branch `feature/subroutine-divisions-in-solver`, #1668 | done as far as the pair carries: 8 of the 9 forms cases, the 3 comparison verdicts and the 2 parameters of a pass test that #1665 marked pass again, and one forms case is marked again until PR 1676 (a box that holds cells no call is at, which the cut is to mask, open point 13); lowering is up to about 2% slower than main, which the owner accepted until row 3b; the code that keeps two values read one way (`settled`, `levelled`, `runs`, `by_role`, `closed`, `parameters_of`) did not go and is row 3b's, and a coordinate read by divisors that do not nest is row 3c's; see "Row 3" under this table |
-| 3b | The proof by value numbers: after the solver's answer the two values are compared by their plain numbers, and the normal form proves only where the numbers differ; then what keeps two values read one way without a proof goes, one piece at a time and each measured | session `proof-by-numbers`, branch `feature/subroutine-proof-by-numbers`, PR 1685 (draft) | in work: a value's number is taken once, values of one number are solved from their arguments and proved by the numbers, and the read-one-way key and the move of an offset to its first read are gone; `levelled`, the digits read together, the roles kept per content and the refusal by class stay, each for a test or a number; two points are the owner's (open points 15 and 16); see "Row 3b as built" under this table |
+| 3b | The proof by value numbers: after the solver's answer the two values are compared by their plain numbers, and the normal form proves only where the numbers differ; then what keeps two values read one way without a proof goes, one piece at a time and each measured | session `proof-by-numbers`, branch `feature/subroutine-proof-by-numbers`, PR 1685 (draft) | in work: a value's number is taken once, values of one number are solved from their arguments and proved by the numbers, and the read-one-way key, the move of an offset to its first read and the condition on a recurrence's state are gone; `levelled`, the digits read together, the roles kept per content and the refusal by class stay, each for a test or a number; three points are the owner's (open points 15, 16 and 17); CI on `8c0027d94`: red only in forms `flat_index_of_no_whole_rows` (open point 15), no pass test or corpus case; see "Row 3b as built" under this table |
 | 3d | The finest parameter of an argument is sought at any place, and a cut stores a subroutine at the cells the kernel's calls read | session `subroutine-other-buffers`, branch `feature/subroutine-span-matching`, #1676, stacked on #1668 | done: the row sum at `2 * j + 1` is a call of the one at `2 * j` by the solver; a box may hold cells no call is at, and the piece that stores it takes a read cell again there; the bound #1668 put on a box's split is gone and `box_of_three_rows_across_blocks` is unmarked; one box per set of buffers stays (open point 14) |
 | 3c | A parameter that is a function of the others is eliminated and computed in the body, the functions tried taken from what the calls pass | a later phase, after row 3b | decided by the owner, not built; see "Row 3c" under this table |
 | 4 | One mode for the roll's step proof, the merge of copies and the rule | in part by #1659 | the rule reads no mode; the roll's integers apart and the plain numbering are left (open point 5) |
