@@ -1075,7 +1075,7 @@ impl PartialEq for Seed {
 /// What a subroutine reads that a call of it binds: a buffer, or a state. A state is that of a recurrence, which the
 /// subroutine reads by a call of it, or the one of the step that holds the call, which a value of a step reads by
 /// `Recur`. Two sources are one buffer by name, and one state by the object its recurrence is.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
     Buffer(Name),
     State(SubroutineRef),
@@ -1126,8 +1126,9 @@ pub struct Subroutine {
     /// The buffers the body and the seed read, each once, in first appearance.
     pub buffers: Names,
     /// How many arguments this subroutine reads a recurrence at, where it has no seed and reads one: a value of a
-    /// step. Its body holds a `Recur`, or calls a value of a step with no recurrence named. The recurrence is the
-    /// one its call names (`Call::recur`), or the one whose step holds the call.
+    /// step, bound to the state of the step that holds its call ([`Source::Own`]). Its body holds a `Recur`, or
+    /// calls a value of a step. The recurrence is the one whose step holds the call, or the one a call in a
+    /// kernel's own statements names (`Call::recur`).
     pub open: Option<usize>,
     /// The digest of its content where this is the canonical form of it, what a normal form calls: its definition
     /// with the buffers as placeholders.
@@ -1460,8 +1461,13 @@ impl Subroutine {
         if let (Some(_), Some(to)) = (buffers(given), buffers(to)) {
             return Ok(self.with_buffers(to.into()));
         }
-        let binding: HashMap<Source, Source> =
-            given.iter().cloned().zip(to.iter().cloned()).collect();
+        // What each source is bound to; a subroutine reads few, so they are sought one by one.
+        let bound = |source: &Source| {
+            given
+                .iter()
+                .position(|held| held == source)
+                .map(|at| &to[at])
+        };
         let recurrence = self.seed.is_some();
         // A subroutine this one calls, or its seed, bound through. The own state of a value of a recurrence's step
         // is that recurrence's, which no call binds.
@@ -1473,7 +1479,7 @@ impl Subroutine {
             }
             let passed = |source: &Source| match source {
                 Source::Own if recurrence => source.clone(),
-                _ => binding.get(source).unwrap_or(source).clone(),
+                _ => bound(source).unwrap_or(source).clone(),
             };
             let found = sub.rebound(
                 &sub.sources().iter().map(passed).collect::<Vec<_>>(),
@@ -1483,14 +1489,13 @@ impl Subroutine {
             Ok(found)
         };
         let body = self.body.try_map_stmts(&mut |stmt| {
-            let read =
-                |source: Source, name: Name, at: &Exprs| match (binding.get(&source), &source) {
-                    (Some(to), Source::State(held)) if standing => {
-                        to.read(name, at, crate::types::returned_type(&held.0))
-                    }
-                    (Some(to), _) => to.read(name, at, None),
-                    (None, _) => Ok(stmt.clone()),
-                };
+            let read = |source: Source, name: Name, at: &Exprs| match (bound(&source), &source) {
+                (Some(to), Source::State(held)) if standing => {
+                    to.read(name, at, crate::types::returned_type(&held.0))
+                }
+                (Some(to), _) => to.read(name, at, None),
+                (None, _) => Ok(stmt.clone()),
+            };
             Ok(Some(match &**stmt {
                 Statement::Recur(recur) if !recurrence => {
                     read(Source::Own, recur.name, &recur.args)?
@@ -1511,7 +1516,7 @@ impl Subroutine {
                 _ if stmt.nested().is_empty() => {
                     let mut renamed: HashMap<Name, Name> = HashMap::new();
                     for name in stmt.external_reads() {
-                        match (binding.get(&Source::Buffer(name)), &**stmt) {
+                        match (bound(&Source::Buffer(name)), &**stmt) {
                             (Some(Source::Buffer(buffer)), _) => {
                                 renamed.insert(name, *buffer);
                             }
@@ -1538,7 +1543,7 @@ impl Subroutine {
             .as_ref()
             .map(|seed| seed.map(&mut through))
             .transpose()?;
-        let distinct = to.iter().collect::<HashSet<_>>().len() == to.len();
+        let distinct = (0..to.len()).all(|at| !to[..at].contains(&to[at]));
         let (name, axes, result) = (self.name, self.axes.clone(), self.result);
         match self.canonical.clone().filter(|_| standing && distinct) {
             Some(content) => Subroutine::canonical(name, axes, body, result, seed, content)

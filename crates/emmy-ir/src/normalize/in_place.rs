@@ -503,7 +503,7 @@ sub B(c in 0..3, j in 0..4) -> s seed 2.0:
             folds.iter().all(|fold| fold.name == folds[0].name),
             "{spelled}"
         );
-        let bound = |fold: &Subroutine| match &fold.sources()[..] {
+        let bound = |fold: &Subroutine| match fold.sources() {
             [Source::State(held), Source::Buffer(weight)] => format!("{}, {weight}", held.name),
             [Source::Buffer(row), Source::Buffer(weight)] => format!("{row}, {weight}"),
             other => panic!("{other:?}"),
