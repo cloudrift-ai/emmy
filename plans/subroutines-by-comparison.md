@@ -130,15 +130,14 @@ Until the user decides one of these, a session builds what the decided forms say
    which values get a site (iteration 1's key). Whether this PR merges with the cost is the owner's call. Since 2b
    (#1665) the search pairs the buffers and only values that share a key get a site: lowering is faster than main again
    (see "Measured").
-10. **When an expression is a coordinate of its own beside one that shares a coordinate with it** (row 3). A coordinate
-    read by divisors that do not nest should be cut by the smaller one, as forms `divisors_that_do_not_nest` decides
-    for a loop; for a subroutine's parameters the step that reads an expression as a coordinate stands in the way. The
-    kernel, what the build gives and what was tried are under "Row 3" in "The work".
+10. **Decided, row 3c: a coordinate read by divisors that do not nest.** The solver stays affine, an expression it
+    cannot write as a sum is a parameter of its own, and a later step eliminates a parameter that is a function of the
+    others, the functions taken from what the calls pass. See "Row 3c" in "The work".
 11. **Two gaps of one width in a box's remainders** (row 3). The owner decided the widest gap; of two as wide, the
     start that is the least remainder is taken, which is the orchestrator's reading. The kernel is under "Row 3".
-12. **What the choice in an index costs** (row 3): 1 to 2 s in each of four heavy programs, about 0.4% of the lowering
-    time and inside its spread from run to run, all of it proofs of the calls it finds. Whether that is paid until a
-    cheaper proof is built is the owner's call; without the choice four cases stay marked.
+12. **Decided: what the choice in an index costs** (row 3). The owner, asked "Accept about 2% slower lowering in PR
+    1668 until the cheaper proof lands?": "Yes, accept". The choice rule stays in #1668. See "Measured" for the
+    times, and "Row 3b" for what the proof by numbers does and does not give back.
 
 The check the first iteration builds for points 1 and 2 is a proposal, not a decision: the values of one number are one
 subroutine only where one of them is the general value and every other one is a call of it. The places give what each
@@ -345,12 +344,13 @@ summed.
 | Two entries that hold a choice, value against value | forms `window_at_one_token`, `window_over_another_history`, `two_taps_of_a_window_as_one_sum`, comparison `window_at_one_token` | 1,513.5 s and 1,528.4 s |
 | The pair written once, the remainders of a box from the widest gap | forms `box_of_three_rows_across_blocks` | 1,532.1 s, and at the head `f26fd3375` 1,542.8 s, right after main's 1,581.2 s |
 
-- **Against main.** The head is within main's own spread: main took 1,500.6 s to 1,581.2 s over the day, the branch
-  1,513.5 s to 1,542.8 s from the step that reads a choice on, and in the last pair, lowered one after the other, the
-  branch is 38 s faster than main. What is steady is 1 to 2 s more in each of four Gated DeltaNet programs whose
-  kernels change form (Qwen3.8-27B-GPTQ-Int4 0, Qwen3.8-27B-AWQ-INT4 1 and 2, a100 435): about 0.4%. On the heaviest
-  such kernel (`656519ab`) the rule asks 2,191 pairs where main asks 1,708 and proves 1,364 calls in 1,575 proofs,
-  and the kernel's form is 607 lines where main's is 648: the time is the proofs of the calls the choice finds.
+- **Against main.** Lowering is up to about 2% slower: 1,528.4 s and 1,532.1 s against main's 1,500.6 s and 1,504.9
+  s. The owner accepted about 2% until the proof by numbers (open point 12). The last pair, lowered one after the
+  other when the host had slowed, does not show it: main 1,581.2 s, the head 1,542.8 s. What is steady in every pair
+  is 1 to 2 s more in each of four Gated DeltaNet programs whose kernels change form (Qwen3.8-27B-GPTQ-Int4 0,
+  Qwen3.8-27B-AWQ-INT4 1 and 2, a100 435). On the heaviest such kernel (`656519ab`) the rule asks 2,191 pairs where
+  main asks 1,708 and proves 1,364 calls in 1,580 proofs, and the kernel's form is 607 lines where main's is 648: the
+  time is the proofs of the calls the choice finds.
 - **A choice tried as each of its values** against every value of the other's entry, each answer kept, took 1,763.2 s
   (+17.5%): the three heaviest programs ran about 200 s where main takes 105 s. Asking instead that some value of the
   one be a value of the other lost forms `window_at_one_token`, whose window at token 2 reads its history once, at a
@@ -423,7 +423,9 @@ both sets, by the rules of "How an iteration goes".
 | 1 | The numbering with arguments apart and its mapping; the comparison set; the rule's grouping and its match of a value at one place replaced by them, and the old matcher deleted | session `index-arguments`, branch `feature/comparison-constants-as-arguments`, #1654 | done: the old matcher is gone but for what the list under this table keeps; 7 forms cases marked |
 | 2 | The mapping is solved from the accesses (see "Iteration 2"), and the numbering with arguments apart deleted | session `mapping-from-accesses`, branch `feature/subroutine-mapping-from-accesses`, #1659 | done: the reading by place and the mode are gone; the 7 forms marks of iteration 1 removed; the comparison set answered by the solve and the proof; lowering 7.7% slower than main (open point 9) |
 | 2b | An agent audits the rule's code and the solver and cuts further; a cut may turn a decided case red, and each becomes a marked case with a row in "Unsolved" | session `subroutine-rule-cuts`, branch `feature/subroutine-rule-cuts`, #1665 | done: no site per value, the buffers paired by the solver, the shape and its conditions gone, the solver's equalities its own, pieces of the parameters, of the solver and of the rule cut; the conditions the shape held cut and brought back for the pass tests; the corpus's derived halves regenerated; 9 forms cases, 3 comparison verdicts and 2 parameters of a pass test marked; what stayed has its number or its test under "Measured" |
-| 3 | A division by a constant in an index is a quotient and a remainder of its own: one pair, read by the solver on both values and the other way in an equation, by a value's own parameters, and by the box of a parameter, whose remainders start after the widest gap | session `subroutine-divisions-in-solver`, branch `feature/subroutine-divisions-in-solver`, #1668 | done as far as the pair carries: the 9 forms cases, 3 comparison verdicts and 2 parameters of a pass test that #1665 marked pass again; one case is open for the owner (divisors that do not nest); the code that keeps two values read one way (`settled`, `levelled`, `runs`, `by_role`, `closed`, `parameters_of`) did not go, see "Row 3" under this table |
+| 3 | A division by a constant in an index is a quotient and a remainder of its own: one pair, read by the solver on both values and the other way in an equation, by a value's own parameters, and by the box of a parameter, whose remainders start after the widest gap | session `subroutine-divisions-in-solver`, branch `feature/subroutine-divisions-in-solver`, #1668 | done as far as the pair carries: the 9 forms cases, 3 comparison verdicts and 2 parameters of a pass test that #1665 marked pass again; lowering is up to about 2% slower than main, which the owner accepted until row 3b; the code that keeps two values read one way (`settled`, `levelled`, `runs`, `by_role`, `closed`, `parameters_of`) did not go and is row 3b's, and a coordinate read by divisors that do not nest is row 3c's; see "Row 3" under this table |
+| 3b | The proof by value numbers: after the solver's answer the two values are compared by their plain numbers, and the normal form proves only where the numbers differ; then what keeps two values read one way without a proof goes, one piece at a time and each measured | next phase, a new session after #1668 merges | decided by the owner, not built; see "Row 3b" under this table |
+| 3c | A parameter that is a function of the others is eliminated and computed in the body, the functions tried taken from what the calls pass | a later phase, after row 3b | decided by the owner, not built; see "Row 3c" under this table |
 | 4 | One mode for the roll's step proof, the merge of copies and the rule | in part by #1659 | the rule reads no mode; the roll's integers apart and the plain numbering are left (open point 5) |
 | 5 | A recurrence's state read inside its step | #1654 | done; since #1659 no number takes part, and the cones the proof compares hold no store |
 | 6 | The stored files: restamp, record, refit | PR 14 of `subroutine-form.md` | the last PR of the stack |
@@ -481,10 +483,11 @@ for b in 0..4:
   out[b] = r
 ```
 
-**Open, the owner's call: a coordinate read by divisors that do not nest.** The decided forms case
-`divisors_that_do_not_nest` cuts a loop of 6 read as `h / 3` and `h / 2` by the smaller divisor, and computes the
-other quotient in the body from the two (`X[(2 * a + b) / 3]`), with no new coordinate. For a subroutine's parameters
-the build does not give that:
+**Row 3c, a later phase: a parameter that is a function of the others is eliminated.** The owner's design, for the
+case of a coordinate read by divisors that do not nest; nothing of it is built in #1668, and forms
+`divisors_that_do_not_nest` stays marked as it is on main. The decided forms case cuts a loop of 6 read as `h / 3` and
+`h / 2` by the smaller divisor and computes the other quotient in the body from the two (`X[(2 * a + b) / 3]`), with no
+new coordinate. For a subroutine's parameters the build of #1668 gives the coordinate as it is:
 
 ```
 for h in 0..6:
@@ -501,22 +504,43 @@ for h in 0..6:
 
 - **Wanted, by the decided form:** `(p0 in 0..3, p1 in 0..2)`, reading `Y[p0]` and `X[(2 * p0 + p1) / 3]`, called at
   `(h / 2, h % 2)`.
-- **The build gives:** `(p0 in 0..6)`, reading `Y[p0 / 2]` and `X[p0 / 3]`, called at `(h)`: the coordinate as it is,
-  as on main.
-- **What stands in the way is not the pair.** The pair cuts `h` by 2, and `h / 3` is then `(2 * q + r) / 3`. That
-  division reads `r`, and nothing beside it does, so the step that reads an expression with no affine form as a
-  coordinate of its own (`Reading::closed`) takes it: the parameters become `q` and `h / 3`, `(p0 in 0..3, p1 in 0..2)`
-  reading `Y[p0]` and `X[p1]`, called at `(h / 2, h / 3)`, six cells of which the six values of `h` reach four. The
-  build therefore does not take a pair while a division still reads its quotient and its remainder together (the
-  condition "apart" in the table below), and the coordinate stays as it is.
-- **Tried:** `closed` taking an expression only where nothing beside it reads what it reads. That gives the wanted
-  form here, and no crate test, comparison verdict or forms case moved. On the host the corpus case
-  `fused/gdn-conv-cut-inside-contraction` then went stale and `test_cut_unread_component.py` red: its two clamps under
-  one test, `a1 < 4 ? a1 : 0` and `a1 < 4 ? a0 : 0`, each read `a1`, so neither was a coordinate, the subroutine was
-  over 64 rows where main's is over 4, and the causal convolution was written out three times. Taken back.
+- **#1668 gives:** `(p0 in 0..6)`, reading `Y[p0 / 2]` and `X[p0 / 3]`, called at `(h)`, as main does.
 
-So the rule for `closed` is what needs the owner: when an expression that reads a coordinate nothing else reads, and
-another that is read beside it, is a coordinate of its own.
+The owner's words, 2026-12-22. On the extra parameter a leftover quotient becomes: "So we have an extra parameter,
+what's the problem?" None for a call; a cut that stores the value over its box stores every combination of the
+parameters, 60,000 cells where about 400 pairs are passed for `X[h / 3] + Y[h / 2]` over 600. Then: "I think we can
+keep the solver affine, but afterwards try a few non-linear mappings between parameters to see if we can eliminate
+some." Asked "Take the mappings to try from what the calls pass, with no fixed list of shapes?": "Yes, from the calls".
+
+The design:
+
+1. **The solver stays affine.** An expression it cannot write as a sum is a parameter of its own, as `Reading::closed`
+   makes a clamp one today.
+2. **A step afterwards eliminates a parameter that is a function of the others,** and that function is then computed
+   in the body.
+3. **The functions to try come from the calls,** not from a list of shapes: the expression one call passes for the
+   parameter, written over what that call passes for the others and the digits it cut. The parameter goes only where
+   every call passes the same function. Here the parameters are `a = h / 2`, `b = h % 2` and `e = h / 3`; every call
+   passes `e` as `(2 * a + b) / 3`, so `e` goes and the form is the decided one. Two taps `X[min(i + 1, n)]` and
+   `X[min(i + 2, n)]` pass two functions of `i`, so that parameter stays, as on main.
+4. **Nothing is inverted.** The cut's own equation, `h = 2 * a + b`, is substituted into what the call passes, so
+   `e = h / 3` becomes `(2 * a + b) / 3`. The direction is always the parameter that is no sum written over the plain
+   coordinates or their digits, never the other way. The parameters kept must determine the coordinate, so a digit
+   nothing else reads (`b` here) stays a parameter, and `e` is traded for it.
+
+What #1668's build says of it:
+
+- The cut's test "no division then reads the quotient and the remainder together" exists only for this case: without
+  it the leftover quotient is read as a coordinate beside `a`, `(p0 in 0..3, p1 in 0..2)` reading `Y[p0]` and `X[p1]`,
+  six cells of which the six values of `h` reach four. Once such a parameter can be eliminated the test goes.
+- Today the step that reads an expression as a coordinate drops the digit it alone read: after it `b` is no
+  coordinate any more. The trade of `e` for `b` has to be made where what each parameter is of the coordinates is
+  still known, in the reading of one value's arguments.
+- Tried in #1668 and taken back: `closed` taking an expression only where nothing beside it reads what it reads. It
+  gives the wanted form here, but the corpus case `fused/gdn-conv-cut-inside-contraction` then went stale and
+  `test_cut_unread_component.py` red: its two clamps under one test, `a1 < 4 ? a1 : 0` and `a1 < 4 ? a0 : 0`, each read
+  `a1`, so neither was a coordinate and the subroutine stood over 64 rows where main's stands over 4. Under the design
+  above both stay parameters, since neither is a function of the other.
 
 **The conditions that decide a form,** each with the smallest kernel where it decides and what the rule gives without
 it (kernels in the PR body):
@@ -525,7 +549,7 @@ it (kernels in the PR body):
 | --- | --- | --- |
 | The cut: the two cut the coordinate into whole digits | `m` in 0..10 read as `X[m / 4]` and `Z[m]` in a value a loop repeats (forms `flat_index_of_no_whole_rows`): a value over the 10 rows, `X[p0 / 4]` and `Z[p0]` | a value over `(p0 in 0..3, p1 in 0..4)` reading `Z[4 * p0 + p1]`: 12 rows of a buffer of 10 |
 | The cut: or the arguments read the remainder no more | `m` in 0..10 read as `X[m / 4]` and `Y[m / 8]` (forms `row_read_as_two_quotients`): a value over `m / 4`, 3 rows | a value over the 10 rows, both quotients in the body |
-| The cut: no division then reads the two together ("apart") | the kernel above, divisors that do not nest | a box of six cells for four places. Shaped for that case: the owner's, above |
+| The cut: no division then reads the two together ("apart") | the kernel of row 3c, divisors that do not nest | a box of six cells for four places. Shaped for that case, and goes with row 3c |
 | The box: the remainders are more than one value | every box of a parameter whose calls pass one remainder (`X[8 * b]` alone) | a side of one value, and the multiples are split off again without end |
 | The box: remainders that take every value within one `by` are one run with the multiples | a flat index of whole rows, `A[8 * h + d]` with `d` in 0..8 (forms `half_of_a_row_beside_the_row`, `two_columns_of_a_pair`, `value_at_a_row_in_two_digits`): one parameter over 32 columns | `(p0 in 0..4, p1 in 0..8)` reading `A[8 * p0 + p1]`: the same cells as two parameters |
 | The solver: an equation is read as the pair | `8 * b + i == m` with `i` in 0..8 (forms `two_rows_of_a_block_swapped`): `b` is the quotient | `i` is `m - 8 * b` and `b` is left free: no call, the two products written out |
@@ -541,23 +565,49 @@ does not reach what keeps two values read one way equal without a proof, which i
 
 | Kept | What holds it |
 | --- | --- |
-| An expression with no affine form read as a coordinate (`Reading::closed`), by main's rule | forms `value_read_through_a_clamp`, `half_of_a_row_beside_the_row`; the stricter rule is the open case above |
+| An expression with no affine form read as a coordinate (`Reading::closed`), by main's rule | forms `value_read_through_a_clamp`, `half_of_a_row_beside_the_row`; the stricter rule was tried and taken back (row 3c) |
 | The order of a site's arguments by their roles (`by_role`) | ten forms cases change their parameters' order without it |
 | A test read as a difference, an equality at an end as a bound (`levelled`) | without the second, forms `test_that_sometimes_holds`, a comparison verdict and `random::a_kernel_and_its_normal_form_give_one_answer` are red |
 | The offset moved to the first read (`settled`), the digits read together (`runs`), `parameters_of` | not tried again: 2b measured `settled` at +131% of the lowering time, since values at an offset are then no longer read one way and each pair costs a proof |
 
-**The next phase, proposed and not built: a cheaper proof.** Where the solver's answer makes the two cones equal
-statement for statement, their numbers say so and no normal form is needed. Then values at an offset need not be read
-one way, and `settled`, `levelled`, `runs` and the read-one-way shortcut could go. Numbers that bear on it, on the
-heaviest stored kernel (`656519ab`, 30 s to form): main asks 1,708 pairs and spends 0.71 s finding and proving them;
-this branch asks 2,191, since a choice now gives an answer to prove, and spends 1.31 s, of which 0.63 s are 1,580
-proofs and most of the rest the normal form of the value each is compared with. Reading the two values' accesses and
-making their sums is 0.08 s. So the proof is what a pair costs, and it is what this PR adds to that kernel.
-With the shortcut in place that is still 1 s in 30: the cheaper proof pays mostly by what it lets go, and without the
-shortcut 2b measured 4,886.7 s against 1,553.5 s, which is how many more pairs the numbers would have to carry. One
-thing it does not settle: a parameter that keeps its step (`X[8 * b]` is sought as
-`8 * d`) makes `X[8 * b + 1]` no call of it, and the two are one subroutine today only because they are read one way
-(forms `box_of_three_rows`); sought whole, a value at a row between the steps becomes a call, which is open point 7.
+All of these but the first two are row 3b's to take, with the proof by value numbers; `closed` and `by_role` decide a
+form and go to the owner case by case (rows 3b and 3c).
+
+**Row 3b, the next phase: the proof by value numbers.** The owner, asked "Should the next phase compare by value
+numbers so the hand-built code can go?": "Yes, next phase". It is not built in #1668; a new session takes it after
+#1668 merges.
+
+1. After the solver's answer is substituted and the buffers renamed, the two cones are compared by their plain value
+   numbers.
+2. The proof by normal form runs only where the numbers differ.
+3. Then what makes two values read one way without a proof goes, one piece at a time and each measured: the
+   read-one-way shortcut and its devices, `settled`, `levelled`, `runs`, the roles kept per content.
+4. What decides a form (`by_role`'s order of the parameters, `Reading::closed`) goes to the owner case by case, with
+   the kernel.
+
+Counted in #1668 on the heaviest stored kernel (`656519ab`, 30 s to form), where the rule asks 2,191 pairs and the
+normal form proves 1,364 calls in 1,580 proofs:
+
+| The two cones numbered | Numbers equal, proved | Numbers differ, proved | Numbers differ, not proved | Numbers equal, not proved |
+| --- | --- | --- | --- | --- |
+| as they stand after the substitution | 272 | 1,092 | 216 | 0 |
+| every index expression spelled as one sum first | 1,364 | 0 | 216 | 0 |
+
+- **The numbers decide every one of these proofs, once the indices are spelled.** The substitution leaves an index as
+  `-(-(-_k0 + 447) + 3) + a8` where the other value has `-(_k0 - 444) + a4`; as they stand the numbers settle 17% of
+  the proofs, and with each index in the one spelling of a sum all 1,580, in both directions. An estimate for the
+  other kernels, not a count: most proofs are settled the same way, and what is left for the normal form is a copy the
+  simplifier folded (a window at one token, its test an equality and its branches swapped), of which this kernel has
+  none among its proofs.
+- **Numbering a pair is not cheaper than proving it.** Spelling and numbering both cones took 0.78 s for the 1,580
+  pairs; the proofs take 0.63 s, since the normal form of a cone is kept and found again. So the numbers do not give
+  back what the choice rule costs, and numbering every pair anew would not carry the pairs the shortcut saves today
+  (without it 2b measured 4,886.7 s against 1,553.5 s). What can: each value numbered once, its cone with the
+  arguments left out, which the read-one-way key already holds, and a pair then compared by its arguments under the
+  solver's answer alone. That is a point for the phase to settle before it deletes.
+- **One thing the numbers do not settle:** a parameter that keeps its step (`X[8 * b]` is sought as `8 * d`) makes
+  `X[8 * b + 1]` no call of it, and the two are one subroutine today only because they are read one way (forms
+  `box_of_three_rows`); sought whole, a value at a row between the steps becomes a call, which is open point 7.
 
 **Iteration 2, the mapping solved from the accesses.**
 
