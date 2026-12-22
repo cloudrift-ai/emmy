@@ -2867,3 +2867,24 @@ fn a_loop_starts_its_sums_or_goes_on_with_them() {
         checked(kernel);
     }
 }
+
+/// A loop that makes one trip (`k5` in `i1 + 1..2`), around a loop whose range reads it (`k10` in `k5..3`) and holds a
+/// fold over both (generator seed 46378979). The value of the one trip was written into the statements inside and not
+/// into that range, so turning the inner loop read the axis back, and the next round wrote it out again.
+const ONE_TRIP_UNDER_A_RANGE: &[&str] = &["for i1 in 0..2:
+  for i2 in 0..1:
+    for k3 in 0..2:
+      for k5 in i1 + 1..2:
+        for k10 in k5..3:
+          f32 x11 = load Y[1 * k10 + k3, 1 - k10]
+          t6 <- minimum(t6, x11) over k5, k10
+        u14 <- add(u14, t6) over k5
+      t4 <- minimum(t4, u14) over k3
+    O22[i1, i2] = t4"];
+
+#[test]
+fn a_one_trip_axis_is_its_value_in_the_ranges_inside_it_too() {
+    for kernel in ONE_TRIP_UNDER_A_RANGE {
+        checked(kernel);
+    }
+}

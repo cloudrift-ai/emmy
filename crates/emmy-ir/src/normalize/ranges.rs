@@ -46,13 +46,20 @@ fn over(l: &Loop, ctx: &SimplifyCtx) -> Result<Loop> {
     let mut axis = l.axis.clone();
     let at = range.interval(ctx);
     let body = match i64::try_from(at.lo) {
-        // What folds over the axis keeps it, and reads its values alone.
+        // What folds over the axis keeps it, and reads its values alone. A loop around such a fold reads the value in
+        // its range as the statements inside it do: the walk maps those first.
         Ok(only) if !whole && at.lo == at.hi => l.body.map(&mut |stmt| {
             let folds = |inner: &Arc<Statement>| matches!(&**inner, Statement::Accum(accum) if accum.axes.contains(&l.axis.name));
             let holds = Body::new(vec![stmt.clone()]).iter_stmts().iter().any(folds);
-            Some(vec![match holds {
-                true => stmt.clone(),
-                false => substituted(stmt, &l.axis.name, Expression::int(only)),
+            let value = HashMap::from([(l.axis.name, Expression::int(only))]);
+            Some(vec![match (&**stmt, holds) {
+                (_, false) => substituted(stmt, &l.axis.name, Expression::int(only)),
+                (Statement::Loop(inner), true) => Arc::new(Statement::Loop(Loop {
+                    range: (inner.range.as_ref())
+                        .map(|(from, to)| (from.substitute(&value), to.substitute(&value))),
+                    ..inner.clone()
+                })),
+                (_, true) => stmt.clone(),
             }])
         }),
         _ => l.body.clone(),
