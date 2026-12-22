@@ -1,0 +1,21 @@
+# A sum under a choice, read at the next coordinate of the loop around it, becomes a subroutine whose range starts at
+# `maximum(0, p0 - 1)`, though its parameter's box keeps `p0 - 1` at 0 or more: formed again the `maximum` drops.
+# Generator seed 30503709, shrunk. For the subroutine rule.
+# body xfail: a subroutine's range keeps a maximum(0, …) its parameter's box makes needless; formed again it drops
+for i1 in 0..2:
+  for k2 in 0..2 - i1 of 2:
+    for k4 in 0..2:
+      f32 x6 = load X[0]
+      let f32 z7 = 0.0
+      v8 = select:
+        z7 when k4 < k2 / 1
+        x6 when true
+      t5 <- add(t5, v8) over k4
+      f32 x10 = load W[i1]
+      t9 <- add(t9, x10) over k4
+    f32 v11 = t5 - t9
+    t3 <- maximum(t3, v11) over k2
+    f32 x13 = load W[0]
+    t12 <- add(t12, x13) over k2
+  f32 v16 = t3 * t12
+  O18[i1] = v16

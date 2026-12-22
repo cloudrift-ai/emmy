@@ -45,6 +45,12 @@ own work in its own PRs.
 7. **The body is a set of definitions.** A kernel stores each cell once, and a load of a buffer the kernel stores reads
    what the kernel stores there. The order of the text says nothing.
 
+8. **The measured slowdown is accepted.** The user, 2026-12-22, on the status that gave lowering time against main as
+   1.05 for the cut half of the coordinate rule, 0.98 for the one path alone, and about 1.15 more for the join half on
+   top of the one path: "I approve the slowdonw". So weight no longer holds any of the three pieces at those numbers,
+   and no session spends more time making them faster before they land. A piece that gets heavier than its number
+   above is not covered: it reports the new number first.
+
 ## The forms, decided
 
 Each has a case in the test set (see "The test set"). The numbers are the ones used in the discussion with the user.
@@ -242,6 +248,13 @@ Measured on #1625 by its session, 2026-12-21. Open until the numbers with #1645 
   loop of its own and reads the input again. On a card that untuned pick takes 628.5 us, 232.4 us before, and the
   cooperative one 5.8 us against 5.9 us. No stored program has the shape. Where one takes it, the record run has to
   measure the cooperative and the wide arms, so that evidence and not the prior decides.
+- The Tile lift reads a coordinate the output shares with an operand as one axis, as long as each side of every
+  product keeps a free axis of its own: a tile is laid over one free axis of each side. On main's programs it moves 12
+  kernels, the one-row per-head attentions, to the grouped spelling's group and row. On the cut half it brings 232 of
+  the 250 kernels of the hardware goldens' programs whose free axes differ from main's back to main's; the 18 left are
+  those attentions and one join of two batch axes. 96 kernels (15 distinct) keep main's free axes but read a product's
+  own axes otherwise, among them gated-delta kernels that read 48 value heads as 16 key heads x 3: the lift refuses the
+  join where a reduction inside reads only the key head, and past the join something keeps the digits, not yet found.
 - A kernel whose form changes can keep its exact identity while its schedule space changes. A golden's row would then
   join the new kernel with a schedule the new form may not offer, so the restamp has to realize every such row.
 
@@ -286,6 +299,15 @@ current one; the dated section above it is kept for the record.
   kernel against main's 1.81 us as two (#1663). Left: the recount on the landing tree, the tie-break matching main's
   order of free loops, a recurrence's call in the cell check, an attempt to break the join, finalization.
 - **The join half of the coordinate rule (#1636).** 193 of 197 forms final; it waits on the one path.
+- **The answer check of the cut half's recurrence kernels.** 10 of 31 are bit-equal with main on the CPU. The other 24
+  cannot be checked on a card today, on main or on the branch: main itself cannot run their programs, because their
+  measured cuts no longer apply to it. Program 154 of the RTX 5090 hardware golden has had no measured row since
+  #1539's restamp; with no evidence the compile keeps the maximal kernel and the watchdog stops it. A restamp onto
+  today's main of the files from before #1539 keeps 4 of the 145 cuts recorded for the 24 programs (26 no longer
+  apply to the re-keyed parent, 115 go with a cut or a kernel above them), and the cut half re-keys more. So only a
+  record run on the card gives those programs cuts again, and that run checks each answer against torch. Whether the
+  cut half lands before that record run or after it is the user's decision, not yet taken. `--program N --pin-route`
+  (#1693) compiles a stored program under every cut its file records, for the day the cuts exist.
 
 ## Other work in the same code
 

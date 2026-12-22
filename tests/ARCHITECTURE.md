@@ -75,6 +75,11 @@ compile the same GDN programs, so they take the lane's golden as evidence beside
 These unmeasured scalar schedules are scoped to the live card. Missing or stale schedules still fail strict evidence;
 they must be refreshed when compiler changes alter the traced kernels.
 
+One serving test reads no golden: a small model of each served family, built in code from its config, traces its
+serving twins at f16 and bf16 and lowers them to Loop IR (`serving/test_small_models_lower.py`). The stored programs
+were traced when they were recorded, so a fault in the trace shows only in a fresh trace, and this is the one that
+`make test` takes.
+
 ## Test Layers
 
 The standalone Rust runtime keeps unit tests beside its modules. `make test-native` builds the worker and runs the
@@ -351,6 +356,14 @@ text too. One more test on that lane holds a program at two sizes to the same fo
 symbolic program bound twice, or one layer the goldens hold traced at two widths a power of two apart (at another ratio
 a divisor may have an exact reciprocal at one size alone). It is a strict expected failure: the normal form still reads
 sizes.
+
+Beside them, `test_normal_form_settles.py` replays the bodies under `settles/`: valid kernels the normal form was seen
+to refuse, crash on or leave not final, whose form nobody has decided, so they are no case of `compiler/forms/`. Each is
+a few lines of prose (what the kernel is, what goes wrong, the generator seed, who is expected to act) and one body, and
+its node holds what the normal form owes any valid body: it is formed without an error, formed again it is itself, and
+run on the host it stores what the body as written stores. A case walks each loop inside its extent and reads its
+buffers at no place below 0, since the host runner reads memory as it is given. Its marks follow the forms set's rule:
+`xfail: <reason>` is strict, never added to make a red node green, and taken off in the PR that makes the node pass.
 
 A golden file and a corpus case store inputs only — no kernel identity, no `S_*` stamp — so a change to how
 identity is computed turns no golden red. What it does turn red is the pinned-identity test in

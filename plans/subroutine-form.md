@@ -824,6 +824,15 @@ Numbers for PR 14 and later readers:
 - Random kernels against main: `gen.py` over 120,000 seeds has no wrong answer where main has two, and 49 not final
   against 51. The typed check with bytes and float literals in sums drawn often, over 64,000 seeds: 35 differ by more
   than 1%, all of them on the earlier build too, where 243 did.
+- The free-axes rule (a coordinate the output shares with an operand is one axis, as long as each side of every
+  product keeps a free axis of its own), against main 55948d31e. Of the hardware goldens' programs, 12 kernels move,
+  2 in each of the six: one-row per-head attention, whose 24 heads are now 4 groups of 6 rows and 16 heads 2 of 8, as
+  the grouped spelling reads them. Of their stored kernels, 135 change identity: A100 10, H100 21, RTX 4090 31, RTX
+  5090 33, RTX PRO 6000 23, V100 17. 93 are copy and reshape pieces that store a flat output their loops walk by
+  digits (16 x 512 is now 8192), 20 those attentions and their pieces, 22 kernels with a product, most of them linears
+  whose output column was walked by digits (16 x 256 is now 4096). Of the recipe goldens, 27 stored kernels, among them four gated-delta pieces of
+  Qwen3.8 27B NVFP4 whose 16 x 3 heads are now 48, and 3 kernels of one program. Their measured rows may name
+  schedules the new axes do not offer; the realize step covers every kernel.
 
 What the reviews taught, for every later change to the form: the suite and the random kernels of the crate missed most
 of the above. Agents that read the rules and wrote kernels against them found the faults, and a generator written for
@@ -908,6 +917,11 @@ Each goes to the PR of the four rules the user kept (under "Found after PR 9b"),
 - **Open, no rule yet:** where reductions read both ways nest and the inner range reads the outer axis, which one is
   taken both ways first decides the comparison. Inner first settles seed 46247912 and makes 31013624 (right and final
   on main) run 256 rounds; outer first, main's order, does the reverse, and so does each order taken twice.
+- **Held by tests, each marked with what goes wrong and who acts:** every valid kernel main was last seen to refuse,
+  crash on or leave not final. Those with no decided form (the divide by zero in the subroutine solver, the merge of
+  sibling nests, the quotient and remainder in one sum, the nest above and its twin, four forms that are not final) are
+  under `tests/compiler/ir/stmt/implementation/settles/`; the two whose form is known (the product read twice since
+  #1659, the subroutine settled on a second pass) are forms cases.
 - **Found by another session's sweep, on main too, fixed in a PR of its own:** the normal form overflowed the stack (seed
   31044846). The step that turns ranges upward moved a loop by how far its reads stand past its axis, and counted the
   reads inside its inner loops: one at `Y[m + k]` stands past `k` by the inner axis `m`. Moved by it, a loop further in

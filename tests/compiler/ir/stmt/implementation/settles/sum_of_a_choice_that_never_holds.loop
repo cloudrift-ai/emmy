@@ -1,0 +1,14 @@
+# A sum of a choice whose first test never holds in the loop's range, so the total is 0. The normal form makes the
+# total a subroutine and only then finds it constant: formed again, the call is written out. Generator seed 34401850,
+# shrunk. For the subroutine rule.
+# body xfail: a subroutine of the constant 0.0 is made; formed again it is written out
+for i1 in 0..2:
+  for i2 in 0..4:
+    for k3 in i2 / 2..i2 + 1 of 4:
+      f32 x5 = load X[k3 < i2 ? k3 : i2]
+      let f32 z6 = 0.0
+      v7 = select:
+        x5 when i2 + 1 == k3
+        z6 when true
+      t4 <- add(t4, v7) over k3
+    O12[i1, i2] = t4

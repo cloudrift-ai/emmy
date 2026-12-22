@@ -19,14 +19,20 @@ the fact: every rewritten access must fold clean. A composite operand index coll
 buffer dims keeps the honest split-store spelling — ``[…, f/Q, f%Q]`` when the buffer's row-major flatten folds it
 back to an affine address, or the permuted ``[…, f/Q, …, f%Q]`` of a transposed output, whose address is per-element
 exact on every scalar tier and whose warp-tier addressability is the scheduler's legality question
-(``ir.address.split_addressable``). Any access where a div/mod residue would otherwise survive — an axis used alone,
-a predicate over the pair — declines the pair, and the nest stands.
+(``ir.address.split_addressable``).
+
+An access may read one digit alone, a block scale's ``f / 16`` beside its weight. A free axis is a coordinate the
+output shares with an operand, so the pair is one axis all the same where the output stores the fused coordinate whole
+and each reduction has an operand that reads it whole (:func:`_held_whole`): the other operand is broadcast along it.
+A tile is laid over one free axis of each side of a product, so the join is taken only where it leaves no side of a
+product without a free axis of its own (:func:`_sides_alone`): a query head read whole beside its key's group, with no
+row of the query's own, stays a group and a row. Otherwise the pair declines, and the nest stands.
 
 The loops of one fold join by the same reindexing (:func:`one_loop_a_fold`), whatever reads them: a term's reduce has
 one axis. A plain store of a fold's loop stands in a loop beside it (:func:`stores_beside_folds`).
 
-First, a flattened coordinate operands read through its quotient and remainder is split into its factors: neither
-operand owns the mixed coordinate, and restoring its factors makes each matrix role explicit.
+First, a flattened coordinate operands read through its quotient and remainder, none of them whole, is split into its
+factors: the output shares one with each operand, and restoring them makes each matrix role explicit.
 
 It runs to fixpoint (a three-way split fuses pairwise) inside :func:`~._row.lift_kernel`, the one function every
 kernel forms through — a fused region the lift pass takes, a piece a cut or split mints — so a kernel is the same
@@ -52,7 +58,7 @@ from emmy.compiler.ir.expression import (
     Var,
 )
 from emmy.compiler.ir.sigma import Sigma
-from emmy.compiler.ir.stmt import Accum, Body, Load, Loop, Statement, Write, simplify_body
+from emmy.compiler.ir.stmt import Accum, Assign, Body, Load, Loop, Statement, Write, simplify_body
 
 
 def _no_divmod_on(e: Expression, name: str) -> bool:
@@ -91,6 +97,7 @@ def _access_ok(index: tuple, shape, fname: str, store: bool = False) -> bool:
 
 
 def _folds_clean(fused: Loop, fname: str, shapes: dict) -> bool:
+    """Whether every access of ``fused`` reads or stores ``fname`` whole."""
     for s in Body((fused,)).iter():
         if isinstance(s, Load):
             if not _access_ok(s.index, shapes.get(s.input), fname):
@@ -101,6 +108,60 @@ def _folds_clean(fused: Loop, fname: str, shapes: dict) -> bool:
         elif any(fname in e.free_vars() and not _no_divmod_on(e, fname) for e in s.expressions()):
             return False
     return True
+
+
+def _held_whole(body: Body, name: str, shapes: dict) -> bool:
+    """Whether each reduction of ``body`` that reads ``name`` has an operand that reads it whole, or, where none reads
+    it, the map does. What a reduction gives is an operand of the map, and holds every coordinate the reduction reads.
+
+    A free axis is a coordinate the output shares with an operand. Where an operand holds the output's coordinate whole,
+    that is the axis, and an operand that reads a digit of it is broadcast along it: a packed weight reads its channel
+    whole beside the block scale's ``n / 16``. Where none does, the output shares with each operand the digit that one
+    reads, and the digits are the axes: the rows and the columns of a product stored flat."""
+
+    def reads(stmts: Body) -> list[Load]:
+        return [load for load in stmts.iter_of_type(Load) if any(name in e.free_vars() for e in load.index)]
+
+    reductions = [loads for loop in body.iter_of_type(Loop) if loop.is_reduce and (loads := reads(loop.body))]
+    return all(any(_access_ok(load.index, shapes.get(load.input), name) for load in loads) for loads in reductions or [reads(body)])
+
+
+def _sides_alone(body: Body) -> int:
+    """How many products of ``body`` have a side with no free axis of its own.
+
+    A tile is laid over one free axis of each side of a product, so a side needs a coordinate the other side does not
+    read: what the product is tiled over. A side reads every coordinate its operands' indices reach, through the values
+    they are computed from, and what a reduction gives reads every coordinate the reduction reads."""
+    free = {
+        loop.axis.name
+        for loop in body.iter_of_type(Loop)
+        if not loop.is_reduce and not (loop.axis.extent.is_static and loop.axis.extent.as_static() <= 1)
+    }
+    reach: dict[str, frozenset[str]] = {}
+    assigned: dict[str, Expression] = {}
+    alone = 0
+    for stmt in body.iter():
+        if isinstance(stmt, Loop):
+            continue
+        reached = frozenset(name for dep in stmt.deps() for name in ({dep} & free) | reach.get(dep, frozenset()))
+        if isinstance(stmt, Assign):
+            assigned[stmt.name] = stmt.value
+        product = assigned.get(stmt.value.name, stmt.value) if isinstance(stmt, Accum) and isinstance(stmt.value, Var) else None
+        if isinstance(product, BinaryExpression) and product.op == "*":
+            left, right = (
+                {name for var in side.free_vars() for name in ({var} & free) | reach.get(var, frozenset())}
+                for side in (product.left, product.right)
+            )
+            alone += not (left - right) or not (right - left)
+        for name in stmt.defines():
+            reach[name] = reached
+    return alone
+
+
+def _stored_whole(body: Body, name: str) -> bool:
+    """Whether ``body`` stores at ``name``, and at all of it as one coordinate."""
+    stored = [e for write in body.iter_of_type(Write) for e in write.index if name in e.free_vars()]
+    return bool(stored) and all(_no_divmod_on(e, name) for e in stored)
 
 
 def _one_axis(outer: Loop, inner: Loop, stmts: tuple[Statement, ...]) -> Loop:
@@ -192,10 +253,10 @@ def stores_beside_folds(body: Body) -> Body:
     return Body(tuple(each for stmt in body for each in apart(stmt)))
 
 
-def _fuse_pair(outer: Loop, inner: Loop, shapes: dict, between: tuple[Loop, ...] = ()) -> Loop | None:
-    """The fused nest for a perfectly-nested free pair, or ``None`` when the pair declines. The
-    free loops ``between`` them (outermost first) interchange outward: the fused axis sits where
-    ``inner`` was, under them."""
+def _fuse_pair(outer: Loop, inner: Loop, shapes: dict, between: tuple[Loop, ...] = ()) -> tuple[Loop, bool] | None:
+    """The fused nest for a perfectly-nested free pair, and whether every access reads the joined axis whole, or
+    ``None`` when the pair declines. The free loops ``between`` them (outermost first) interchange outward: the fused
+    axis sits where ``inner`` was, under them."""
     p, q = outer.axis, inner.axis
     if p.name == q.name or p.window is not None or q.window is not None:
         return None
@@ -209,54 +270,44 @@ def _fuse_pair(outer: Loop, inner: Loop, shapes: dict, between: tuple[Loop, ...]
         if ax is not None and ax.name in (p.name, q.name):
             return None  # an inner loop shadows a pair name — substitution would capture
     fused = _one_axis(outer, inner, tuple(inner.body))
-    if not _folds_clean(fused, q.name, shapes):
+    joined = Body((fused,))
+    clean = _folds_clean(fused, q.name, shapes)
+    if not clean and not (_stored_whole(joined, q.name) and _held_whole(joined, q.name, shapes)):
         return None
     for mid in reversed(between):
         fused = mid.replace(body=Body((fused,)))
-    return fused
+    return fused, clean
 
 
 def _free_chain(loop: Loop) -> list[Loop]:
-    """``loop`` and the perfectly-nested free loops under it, outermost first."""
+    """``loop`` and the perfectly-nested free loops under it, outermost first. A value computed between two of them is
+    computed in the inner one, as what stands inside it is."""
     out = [loop]
-    while len(out[-1].body) == 1 and isinstance(out[-1].body[0], Loop) and not out[-1].body[0].is_reduce:
-        out.append(out[-1].body[0])
+    while (body := out[-1].body) and isinstance(inner := body[-1], Loop) and not inner.is_reduce:
+        if any(s.nested() or isinstance(s, (Accum, Write)) for s in body[:-1]):
+            break
+        out.append(inner.replace(body=Body((*body[:-1], *inner.body))))
     return out
 
 
-def _fuse_once(body: Body, shapes: dict) -> Body | None:
+def _fuse_once(body: Body, shapes: dict, whole=lambda body: body) -> Body | None:
     """The body with ONE pair fused (outermost-first, depth-first, the nearest partner first), or
     ``None`` when no pair fuses. The caller iterates to fixpoint, so an outer pair exposed by an
-    inner fusion is picked up on the next round."""
+    inner fusion is picked up on the next round. ``whole`` gives the kernel's body around ``body``: a pair an operand
+    reads a digit of joins only where no product of the kernel is left with a side that owns no free axis."""
     for i, s in enumerate(body):
         if not isinstance(s, Loop) or s.is_reduce:
             continue
         chain = _free_chain(s)
         for j in range(1, len(chain)):
-            fused = _fuse_pair(s, chain[j], shapes, tuple(chain[1:j]))
-            if fused is not None:
-                return Body((*body[:i], fused, *body[i + 1 :]))
-        inner = _fuse_once(s.body, shapes)
+            if (pair := _fuse_pair(s, chain[j], shapes, tuple(chain[1:j]))) is not None:
+                fused = Body((*body[:i], pair[0], *body[i + 1 :]))
+                if pair[1] or _sides_alone(whole(fused)) <= _sides_alone(whole(body)):
+                    return fused
+        inner = _fuse_once(s.body, shapes, lambda b, i=i, s=s: whole(Body((*body[:i], s.replace(body=b), *body[i + 1 :]))))
         if inner is not None:
             return Body((*body[:i], s.replace(body=inner), *body[i + 1 :]))
     return None
-
-
-def _reads_whole(e: Expression, name: str) -> bool:
-    """Whether ``e`` reads ``name`` outside every ``/`` / ``%`` dividend."""
-    if isinstance(e, Var):
-        return e.name == name
-    if isinstance(e, BinaryExpression):
-        if e.op in ("/", "//", "%"):
-            return _reads_whole(e.right, name)
-        return _reads_whole(e.left, name) or _reads_whole(e.right, name)
-    if isinstance(e, TernaryExpression):
-        return any(_reads_whole(x, name) for x in (e.cond, e.if_true, e.if_false))
-    if isinstance(e, CastExpression):
-        return _reads_whole(e.expression, name)
-    if isinstance(e, FunctionCallExpression):
-        return any(_reads_whole(a, name) for a in e.args)
-    return False
 
 
 def _divisors(loads, name: str) -> dict[int, set[str]]:
@@ -277,29 +328,15 @@ def _divisors(loads, name: str) -> dict[int, set[str]]:
     return divisors
 
 
-def _owned_whole(stmt: Loop, name: str, factor: int) -> bool:
-    """Whether every reduction that reads ``name`` through ``factor`` also reads it whole — one
-    operand owning the coordinate, not two operands sharing its factors. A packed int4 weight reads
-    its channel whole beside the zero-point's ``n / 8`` and the shift's ``n % 8``; splitting that
-    channel leaves the contraction two own axes on its channel side, of which the tile can take
-    only the 8-wide one. A reduction reading only the factors (a head/dim pair) still needs the split."""
-    sharing = [
-        loads
-        for loop in stmt.body.iter_of_type(Loop)
-        if loop.is_reduce
-        for loads in [list(loop.body.iter_of_type(Load))]
-        if factor in _divisors(loads, name)
-    ]
-    return bool(sharing) and all(any(_reads_whole(i, name) for load in loads for i in load.index) for loads in sharing)
-
-
-def _split_once(body: Body, names: frozenset[str]) -> Body | None:
+def _split_once(body: Body, names: frozenset[str], shapes: dict, whole=lambda body: body) -> Body | None:
     """Expose a free coordinate's quotient and remainder as separate operand axes.
 
     A flattened row/head coordinate reads A through ``i / H`` and B through ``i % H``.
     Neither operand owns that mixed axis. The exact inverse of the fusion above restores both
     coordinates; fusion cannot undo it because those separate operand reads do not fold clean.
-    A reduction that also reads the coordinate whole owns it (:func:`_owned_whole`) and keeps it.
+    A coordinate an operand holds whole is an axis as it is (:func:`_held_whole`), unless a product has a side that
+    owns no free axis and the split gives it one: a query head read whole beside the key's group ``h / G``, with no
+    row of the query's own, is a group and a row.
     """
     for i, stmt in enumerate(body):
         if not isinstance(stmt, Loop) or stmt.is_reduce:
@@ -307,8 +344,9 @@ def _split_once(body: Body, names: frozenset[str]) -> Body | None:
         axis = stmt.axis
         if axis.extent.is_static and axis.window is None:
             extent = axis.extent.as_static()
+            held = _held_whole(stmt.body, axis.name, shapes)
             for factor, uses in sorted(_divisors(stmt.body.iter_of_type(Load), axis.name).items()):
-                if uses != {"/", "%"} or factor >= extent or extent % factor or _owned_whole(stmt, axis.name, factor):
+                if (not held and uses != {"/", "%"}) or factor >= extent or extent % factor:
                     continue
                 outer = axis.name + "_quotient"
                 while outer in names:
@@ -317,8 +355,13 @@ def _split_once(body: Body, names: frozenset[str]) -> Body | None:
                 inner = stmt.replace(axis=Axis(axis.name, factor), body=Body(s.substitute(sigma) for s in stmt.body))
                 split = Loop(Axis(outer, extent // factor), Body((inner,)), unroll=stmt.unroll, seed=stmt.seed)
                 (split,) = simplify_body((split,))
-                return Body((*body[:i], split, *body[i + 1 :]))
-        inner = _split_once(stmt.body, names)
+                out = Body((*body[:i], split, *body[i + 1 :]))
+                if held and _sides_alone(whole(out)) >= _sides_alone(whole(body)):
+                    continue
+                return out
+        inner = _split_once(
+            stmt.body, names, shapes, lambda b, i=i, stmt=stmt: whole(Body((*body[:i], stmt.replace(body=b), *body[i + 1 :])))
+        )
         if inner is not None:
             return Body((*body[:i], stmt.replace(body=inner), *body[i + 1 :]))
     return None
@@ -328,7 +371,7 @@ def canonical_free_axes(body: Body, shapes: dict) -> Body | None:
     """``body`` with its free coordinates canonical, or ``None`` when they already are. ``shapes`` holds the buffer
     shapes a flattened access needs to fold clean; a buffer missing from it declines that fold."""
     changed = False
-    while (step := _split_once(body, body.axis_names)) is not None:
+    while (step := _split_once(body, body.axis_names, shapes)) is not None:
         body, changed = step, True
     while (step := _fuse_once(body, shapes)) is not None:
         body, changed = step, True

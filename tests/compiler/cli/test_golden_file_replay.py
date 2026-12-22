@@ -697,6 +697,34 @@ def test_a_kernel_two_routes_mint_takes_the_route_of_the_set_its_latency_timed(t
     assert list(value for key, value in own.items() if key.startswith("REDUCE@")) == ["g2k"]
 
 
+@pytest.mark.parametrize("timed", [False, True])
+def test_a_program_pins_the_kernel_sets_its_rows_timed(tmp_path, monkeypatch, timed):
+    """``--program N --pin-route`` compiles the traced program under the cuts its file records: the decisions that mint
+    the kernel set each of its targets' rows timed. A program none of whose rows times a cut has nothing to pin, which
+    is refused rather than compiled from the evidence."""
+    from emmy.commands.compile import CommandError, resolve_golden_arg, selected_decisions
+
+    monkeypatch.delenv("EMMY_KNOBS", raising=False)
+    path = tmp_path / "working-route.json"
+    document = _working_placement_route(path)
+    [target] = document.targets()
+    row = next(row for row in document.rows if row.kernel == target.ref)
+    latency = {"test-card": Latency(emmy_us=3.0, kernels=document.kernel_set(target.ref))} if timed else None
+    document.rows[document.rows.index(row)] = replace(row, knobs={}, measurements=None, latency=latency)
+    document.dump(path, overwrite=True)
+    args = _args(path, realization=None, program=target.traced, pin_route=True)
+    selection = resolve_golden_arg(args)
+
+    if not timed:
+        with pytest.raises(CommandError, match="no row of the program times a kernel set"):
+            selected_decisions(args, selection)
+        return
+    selected = selected_decisions(args, selection)
+    split = {key: value for key, value in selected.items() if key.startswith("REDUCE@")}
+    assert selected == {**_routed_cut(document), **split}
+    assert list(split.values()) == ["g2k"]
+
+
 def test_pin_route_without_a_golden_selection_is_empty():
     from emmy.commands.compile import resolve_golden_arg, selected_decisions
 

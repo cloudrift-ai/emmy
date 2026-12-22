@@ -1,0 +1,19 @@
+# A sum of a choice between two reads of one row, under a range that starts at a quotient of the outer axis, beside a
+# nest over other extents. The merge of sibling nests does not settle. Generator seed 46704411 (`store two ahead deep`),
+# shrunk. For the merge of sibling nests, which the one fusion path (`dissolve-sibling-merge.md`) replaces.
+# body xfail: refuses: the merge of sibling nests did not settle in 256 rounds
+for i1 in 0..4:
+  for i2 in 0..4:
+    for k3 in i1 / 2..2:
+      f32 x5 = load W[i1, k3]
+      f32 x6 = load W[i1, 4 - k3 - i1]
+      v7 = select:
+        x5 when k3 < (i2 + 1) / 2
+        x6 when true
+      t4 <- add(t4, v7) over k3
+    O10[i1, i2] = t4
+for i11 in 0..4:
+  for k12 in 0..1:
+    f32 x14 = load X[0]
+    t13 <- add(t13, x14) over k12
+  O18[i11] = t13

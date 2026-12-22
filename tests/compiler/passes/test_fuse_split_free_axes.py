@@ -471,12 +471,12 @@ def test_bilinear_does_not_reorder_a_noncommutative_product():
 
 
 # The quotient split: a free coordinate read through ``/ Q`` and ``% Q`` splits into its two factors,
-# unless every reduction that reads those factors also reads the coordinate whole — a packed int4
-# weight reads its channel whole beside the zero-point's ``n / 8`` and the shift's ``n % 8``.
+# unless every computation that reads it holds it whole in an operand — a packed int4 weight reads
+# its channel whole beside the zero-point's ``n / 8`` and the shift's ``n % 8``.
 
 
 def _split(text: str) -> bool:
-    return _SPLIT._split_once(parse_body(text), frozenset({"n", "k", "j"})) is not None
+    return _SPLIT._split_once(parse_body(text), frozenset({"n", "k", "j"}), {}) is not None
 
 
 def test_a_coordinate_read_only_through_its_factors_splits():
