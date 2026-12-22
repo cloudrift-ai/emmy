@@ -27,26 +27,90 @@ pub fn merge_sibling_reduce_loops(body: &Body) -> Result<Body> {
     merged_under(&distinct_names(body), &mut Vec::new())
 }
 
-/// How a loop walks its axis, and whether it starts what it folds: one loop cannot start one sum and go on with another.
+/// How a loop walks its axis, whether it starts what it folds (one loop cannot start one sum and go on with another),
+/// and how it is marked for unrolling.
 type Walk = (
     Expression,
     Option<(Expression, Expression)>,
     Option<Expression>,
     bool,
+    (bool, bool),
 );
+
+/// The walk of a loop.
+fn walk(l: &Loop) -> Walk {
+    (
+        l.axis.extent.expression.clone(),
+        l.range.clone(),
+        l.step.clone(),
+        l.seed,
+        (l.unroll, l.unrolled),
+    )
+}
+
+/// Which loops of a scope count as walks: [`walk_of`] for the normal form, [`walk_of_kernel_loop`] for a Kernel IR
+/// body.
+type WalkOf = fn(&Statement) -> Option<Walk>;
 
 /// The walk of a loop of reductions alone. One that stores while it folds is the nest of its store, and the nests say
 /// where it stands: a reduction it holds that the store does not read leaves it first.
 fn walk_of(stmt: &Statement) -> Option<Walk> {
     match stmt {
-        Statement::Loop(l) if l.is_reduce() && l.body.writes().is_empty() => Some((
-            l.axis.extent.expression.clone(),
-            l.range.clone(),
-            l.step.clone(),
-            l.seed,
-        )),
+        Statement::Loop(l) if l.is_reduce() && l.body.writes().is_empty() => Some(walk(l)),
         _ => None,
     }
+}
+
+/// The walk of any loop of a Kernel IR body that holds the statements of a body alone, at every depth: the schedule
+/// has placed the work, and two loops one thread walks alike that neither waits on are one walk of the range.
+fn walk_of_kernel_loop(stmt: &Statement) -> Option<Walk> {
+    fn plain(body: &Body) -> bool {
+        body.stmts()
+            .iter()
+            .all(|stmt| stmt.layer() == Layer::Shared && stmt.nested().iter().all(plain))
+    }
+    match stmt {
+        Statement::Loop(l) if plain(&l.body) => Some(walk(l)),
+        _ => None,
+    }
+}
+
+/// `body`, a Kernel IR body with its names distinct, with the loops of one walk that stand at one place ([`places`])
+/// joined, in every scope: a thread that walks a range twice, where neither walk waits on the other, walks it once,
+/// and loads what both read once. That removes work and adds none.
+pub fn join_loops_of_one_walk(body: &Body) -> Result<Body> {
+    fn joined(body: &Body, around: &mut Vec<Name>) -> Result<Body> {
+        let mut counts: HashMap<Walk, usize> = HashMap::new();
+        for walk in body
+            .stmts()
+            .iter()
+            .filter_map(|stmt| walk_of_kernel_loop(stmt))
+        {
+            *counts.entry(walk).or_default() += 1;
+        }
+        let mut walks: Vec<Walk> = counts
+            .into_iter()
+            .filter_map(|(walk, count)| (count > 1).then_some(walk))
+            .collect();
+        walks.sort_by_cached_key(|walk| walk_key(walk, around));
+        let mut merged = body.clone();
+        for walk in walks {
+            merged = merged_at(&merged, &walk, walk_of_kernel_loop)?;
+        }
+        merged.try_map_each(&mut |stmt| {
+            let nested = stmt.nested();
+            if nested.is_empty() {
+                return Ok(stmt.clone());
+            }
+            let depth = around.len();
+            around.extend(stmt.binds_axes());
+            let bodies: Result<Vec<Body>> =
+                nested.iter().map(|child| joined(child, around)).collect();
+            around.truncate(depth);
+            Ok(with_bodies(stmt, bodies?))
+        })
+    }
+    joined(body, &mut Vec::new())
 }
 
 /// Whether `stmt` is a loop that stores while it folds.
@@ -66,7 +130,7 @@ fn repeats_a_walk(body: &Body) -> bool {
 
 /// The order of the walks of a scope inside the axes `around`: by what they are, an axis around the scope by how
 /// deep it stands.
-fn walk_key((extent, range, step, seeds): &Walk, around: &[Name]) -> Key {
+fn walk_key((extent, range, step, seeds, marks): &Walk, around: &[Name]) -> Key {
     let mut place = |e: &Expression| {
         let at = around.iter().rposition(|axis| e.as_var() == Some(axis))?;
         Some(Key::Int(at as i64))
@@ -79,7 +143,7 @@ fn walk_key((extent, range, step, seeds): &Walk, around: &[Name]) -> Key {
     {
         parts.push(expression_key(e, &mut place));
     }
-    parts.push(Key::Bool(*seeds));
+    parts.extend([Key::Bool(*seeds), Key::Bool(marks.0), Key::Bool(marks.1)]);
     Key::Tuple(parts)
 }
 
@@ -106,7 +170,7 @@ fn merged_under(given: &Body, around: &mut Vec<Name>) -> Result<Body> {
     walks.sort_by_cached_key(|walk| walk_key(walk, around));
     let mut merged = body.clone();
     for walk in walks {
-        merged = merged_at(&parted(&merged, &walk)?, &walk)?;
+        merged = merged_at(&parted(&merged, &walk)?, &walk, walk_of)?;
     }
     merged.try_map_each(&mut |stmt| {
         let nested = stmt.nested();
@@ -145,7 +209,7 @@ fn parted(body: &Body, walk: &Walk) -> Result<Body> {
         return Ok(body.clone());
     }
     let parts = distinct_names(&body.rebuilt(out));
-    let place = places(&parts, walk, &ordering_constraints(&parts, true))?;
+    let place = places(&parts, walk, &ordering_constraints(&parts, true), walk_of)?;
     let moves = |held: std::ops::Range<usize>| {
         place[held.clone()]
             .iter()
@@ -291,7 +355,12 @@ fn reductions(body: &Body) -> Result<Vec<Body>> {
 }
 
 /// Per statement of `body`, how many loops of `walk` the longest chain of dependences that ends in it has.
-fn places(body: &Body, walk: &Walk, before: &[HashSet<usize>]) -> Result<Vec<usize>> {
+fn places(
+    body: &Body,
+    walk: &Walk,
+    before: &[HashSet<usize>],
+    walk_of: WalkOf,
+) -> Result<Vec<usize>> {
     let stmts = body.stmts();
     let mut place = vec![0; stmts.len()];
     for index in body.topological_permutation::<()>(before, None)? {
@@ -303,11 +372,14 @@ fn places(body: &Body, walk: &Walk, before: &[HashSet<usize>]) -> Result<Vec<usi
 }
 
 /// `body` with its loops of `walk` that stand at one place ([`places`]) merged.
-fn merged_at(body: &Body, walk: &Walk) -> Result<Body> {
+fn merged_at(body: &Body, walk: &Walk, walk_of: WalkOf) -> Result<Body> {
     let stmts = body.stmts();
     let before = ordering_constraints(body, true);
     let mut places_of: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for (index, place) in places(body, walk, &before)?.into_iter().enumerate() {
+    for (index, place) in places(body, walk, &before, walk_of)?
+        .into_iter()
+        .enumerate()
+    {
         if walk_of(&stmts[index]).as_ref() == Some(walk) {
             places_of.entry(place).or_default().push(index);
         }
@@ -1037,6 +1109,46 @@ mod tests {
         let of = |source: &str| text(&written_out(&body(source)).unwrap());
         assert_eq!(of(one), of(two));
         assert_eq!(of(one).matches("for ").count(), 3);
+    }
+
+    /// A row a thread scans and a row it stores twice, over one range: `second` stands in the second loop.
+    fn two_walks(second: &str) -> String {
+        format!(
+            "for i in 0..64:
+  for k in 0..4096:
+    x = load S[i, k]
+    s <- add(s, x) over k
+    C[i, k] = s
+  for j in 0..4096:
+{second}
+  Y[i] = s"
+        )
+    }
+
+    /// The optimized Kernel IR body of `given`: its loops over `k` or `j`, and its loads of `S`.
+    fn walks_and_loads(given: &str) -> (usize, usize) {
+        let out = text(&crate::normalize::optimize_body(&body(given)).unwrap());
+        (
+            out.matches("for ").count() - 1,
+            out.matches("load S").count(),
+        )
+    }
+
+    #[test]
+    fn a_thread_walks_a_range_once_where_neither_walk_waits_on_the_other() {
+        let given = two_walks("    y = load S[i, j]\n    v = 2 * y\n    W[i, j] = v");
+        assert_eq!(walks_and_loads(&given), (1, 1));
+    }
+
+    #[test]
+    fn a_walk_that_reads_what_the_other_stores_or_totals_stays_apart() {
+        for second in [
+            "    y = load C[i, j]\n    v = 2 * y\n    W[i, j] = v",
+            "    y = load S[i, j]\n    v = s * y\n    W[i, j] = v",
+            "    y = load S[i, j]\n    v = 2 * y\n    C[i, j] = v",
+        ] {
+            assert_eq!(walks_and_loads(&two_walks(second)).0, 2, "{second}");
+        }
     }
 
     /// A reduction that loads back what its loop stores stays with the store.
