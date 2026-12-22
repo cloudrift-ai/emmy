@@ -25,10 +25,10 @@ from emmy.compiler.ir.elementwise import ElementwiseImpl
 from emmy.compiler.ir.expression import Expression, Interval, Literal, SimplifyCtx, Var, promoted_dtype
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.assembly import (
+    clamped,
     cut_subroutines,
     definitions,
     own_steps,
-    read_cells,
     recurrences,
     stepped_at,
     storing,
@@ -426,9 +426,15 @@ def _keeping(tile: TileOp, kept: dict[Subroutine, str]) -> tuple[Body, tuple[Ten
         if dtype is None:
             raise ValueError(f"no type says what the kept value {target.name!r} holds")
         tensors.append(Tensor(name=workspace, shape=tuple(target.axes[place].extent for place in orders[target]), dtype=dtype))
-    pieces, rest = cut_subroutines(body, kept, orders, cells_read=read_cells(body))
+    pieces, rest = cut_subroutines(body, kept, orders)
     ahead = (stmt for target in definitions(body) if kept.get(target) in pieces for stmt in pieces[kept[target]])
-    return typed(Body((*ahead, *rest)), {tensor.name: tensor.dtype for tensor in tensors}), tuple(tensors)
+    stored = clamped(Body((*ahead, *rest)), _shapes({**tile.inputs, **{tensor.name: tensor for tensor in tensors}}), kept.values())
+    return typed(stored, {tensor.name: tensor.dtype for tensor in tensors}), tuple(tensors)
+
+
+def _shapes(buffers: dict[str, Tensor]) -> dict[str, tuple[Expression, ...]]:
+    """The extents of each of ``buffers``: what a value stored over its box loads inside (``clamped``)."""
+    return {name: tuple(dim.expression for dim in tensor.shape) for name, tensor in buffers.items()}
 
 
 def _can_keep(tile: TileOp, target: Subroutine, known: dict) -> bool:
@@ -947,16 +953,17 @@ def realize(root: Node, seams, *, joins: tuple = (), keeps: tuple[Seam, ...] = (
     # subroutine in it, and is formed once: forming a kernel normalizes its body, the cost of a cut of a large kernel.
     # A load of a workspace says its type, as every load of a kernel does.
     types = {name: tensor.dtype for name, tensor in tensors.items()}
-    # A piece stores its value at the cells the kernel's calls read, and takes one of them again at any other.
-    read = read_cells(body)
+    # A piece stores its values over their boxes, each load of them inside its buffer.
+    shapes = _shapes({**tile.inputs, **tensors})
     pending = []
     for targets, outputs in kernels:
         stored_at = ((target, workspaces[target], orders.get(target), target in last) for target in targets)
-        values = (storing_value(*each, read=read.get(each[0], ())) for each in stored_at)
+        values = (storing_value(*each) for each in stored_at)
         whole = Body((*(stmt for value in values for stmt in value), *storing(body, outputs)))
         others = {target: workspace for target, workspace in workspaces.items() if target not in targets}
         _, piece = cut_subroutines(whole, others, orders, last=last)
-        pending.append((LoopOp(body=typed(piece, types)), tuple(workspaces[target] for target in targets), outputs))
+        own = tuple(workspaces[target] for target in targets)
+        pending.append((LoopOp(body=typed(clamped(piece, shapes, own), types)), own, outputs))
     fragment = input_fragment(root, tile.inputs.__getitem__)
     placed: set[str] = set()
     while pending:

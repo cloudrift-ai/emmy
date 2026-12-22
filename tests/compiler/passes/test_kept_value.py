@@ -11,10 +11,10 @@ import torch
 from emmy.commands.trace import graph_from_code
 from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.base import InputOp
-from emmy.compiler.ir.expression import Var
+from emmy.compiler.ir.expression import Literal, Var
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.loop.assembly import NotSupported, definitions
-from emmy.compiler.ir.stmt import Write, parse_body
+from emmy.compiler.ir.loop.assembly import NotSupported, clamped, cut_subroutines, definitions
+from emmy.compiler.ir.stmt import Call, Write, parse_body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.tile.ir import loaded_buffers
 from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
@@ -358,10 +358,9 @@ for c in 0..3:
 """
 
 
-def test_a_kept_value_is_stored_at_the_cells_its_calls_read() -> None:
-    """The value of a step is over the six rows of a block, and its calls read three of them. At the other three the
-    kernel that keeps it takes a row that is read, so it loads no row of the weight the kernel's own calls do not, and
-    it computes the kernel."""
+def test_a_kept_value_is_stored_over_its_box_inside_its_buffers() -> None:
+    """The value of a step is over the six rows of a block, and its calls read three of them. The kernel that keeps it
+    stores all six, every row it loads a row of the weight, and it computes the kernel."""
     pytest.importorskip("cppyy")
     from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
     from tests.compiler.passes.test_cut_forks import _rows_loaded
@@ -376,10 +375,56 @@ def test_a_kept_value_is_stored_at_the_cells_its_calls_read() -> None:
     (seam,) = _keeps(walk.op)
     assert [axis.extent.as_static() for axis in seam.target.axes] == [3, 6]
     loop, (tensor,) = kept_kernel(walk.op, {seam.target: "kept"})
-    assert _rows_loaded(loop.body, "W") == {6 * c + row for c in range(3) for row in (0, 1, 5)}
+    assert {6 * c + row for c in range(3) for row in (0, 1, 5)} <= _rows_loaded(loop.body, "W") <= set(range(18))
     data = {name: np.random.default_rng(0).uniform(0.1, 1.0, size=shape).astype(np.float32) for name, shape in shapes.items()}
     want = execute_loop_op_cpp(walk.op.loop, data, {"out": (3, 4)})
     got = dict(zip(loop.outputs, execute_loop_op_cpp(loop, data, {"out": (3, 4), tensor.name: (3, 6)}), strict=True))
+    np.testing.assert_allclose(got["out"], want, rtol=1e-5)
+
+
+#: A value of a step over two rows of two, called at the quotient and the remainder of a cell of three: no call is at
+#: the last of its four cells, where it reads row 3 of a weight of three rows and the state at a fourth cell of three.
+_PAST_THE_CELLS = """\
+sub start(i in 0..3) -> z:
+  let f32 z = 0.0
+sub gain(t in 0..3, q in 0..2, r in 0..2) -> u:
+  x = load a[2 * q + r, t]
+  back = recur(t - 1, 2 * q + r)
+  u = x * back
+sub walk(t in 0..3, i in 0..3) -> s seed start[]:
+  u = call gain[a](t, i / 2, i % 2)
+  b = load b[t, i]
+  s = u + b
+for t in 0..3:
+  for i in 0..3:
+    s = call walk[a, b](t, i)
+    u = call gain[a](t, i / 2, i % 2) recur walk[a, b]
+    o = s + u
+    out[t, i] = o
+"""
+
+
+def test_a_kept_value_of_a_step_reads_inside_its_buffer_and_its_state_at_the_cell_no_call_reads() -> None:
+    """Kept, a value of a step is stored over its box once a step. At the cell no call is at, its load of the weight
+    is clamped into the weight's rows and its read of the state a step back into the state's cells, and the kernel
+    that keeps it computes the kernel."""
+    pytest.importorskip("cppyy")
+    from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
+    from tests.compiler.passes.test_cut_forks import _each_statement, _rows_loaded
+
+    body = parse_body(_PAST_THE_CELLS)
+    (gain,) = [target for target in definitions(body) if target.open]
+    pieces, rest = cut_subroutines(body, {gain: "kept"})
+    assert not pieces
+    shapes = {"a": (3, 3), "b": (3, 3), "kept": (3, 2, 2)}
+    kept = clamped(rest, {name: tuple(Literal(extent, "int") for extent in held) for name, held in shapes.items()}, ("kept",))
+    assert _rows_loaded(kept, "a") == {0, 1, 2}
+    states = {int(stmt.args[1].eval(at)) for stmt, at in _each_statement(kept) if isinstance(stmt, Call) and stmt.target.seed is not None}
+    assert states == {0, 1, 2}
+    data = {name: np.random.default_rng(0).uniform(0.1, 1.0, size=(3, 3)).astype(np.float32) for name in ("a", "b")}
+    want = execute_loop_op_cpp(LoopOp(body=body), data, {"out": (3, 3)})
+    loop = LoopOp(body=kept)
+    got = dict(zip(loop.outputs, execute_loop_op_cpp(loop, data, {"out": (3, 3), "kept": (3, 2, 2)}), strict=True))
     np.testing.assert_allclose(got["out"], want, rtol=1e-5)
 
 
