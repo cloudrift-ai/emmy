@@ -101,8 +101,11 @@ whose values its sites offer where it names them. `ClassicScheduleContext` is th
 that problem. Everything a schedule choice cannot change is derived from the tile and the target and memoized on the
 term it derives from — a contraction's `ContractionFacts` on the Fold root (`TileOp.contractions`), the packed operand
 readings, the placement and the three site relations the binder dictates (`shared_roots`, `chain_pairs`,
-`nested_tiles`) on the TileOp, and a node choice's supports on the problem, in one table every problem narrowed from
-it shares (a support reads no row; a draw narrows one root to every golden row of its card). The compatibility rules —
+`nested_tiles`) on the TileOp, and a site's catalog and a node choice's supports on the problem, in one table every
+problem narrowed from it shares. Nothing in the table reads the row, the precision policy or the paged buffers: a
+narrower policy takes the catalog's plans of its own atoms, and a paged buffer drops transports from it. So a site has
+one catalog a compile: the schedule fork narrows the problem the kernel's walk holds, and a draw narrows the fork's to
+every golden row of its card. The compatibility rules —
 worker inventory, physical-axis agreement, fragment seams, the shared-root, chain and nested-tile rules — are stated
 in `refusals` beside the
 per-choice ones, as one function of a pick and a RELATION: what a prefix has decided that those rules read (the
@@ -197,8 +200,8 @@ once, so the binder waits for a cp.async copy left in flight at the end of each 
 the next round initializes again, so TMA feeds a tile over a sweep in one slot. TMA reads no buffer the kernel stores
 itself at any site: the box copy reads in the async proxy, and nothing fences the generic stores ahead of it. An
 observed root without a provider chain also offers cooperative widths up to one warp, with no register partials or
-transposition: the materializer retains every inclusive prefix. An observed contraction takes no tile: a tile folds
-its cells' partials apart, and the stores of its loop read every round. Whether a fill takes a root's cone over is the
+transposition: the materializer retains every inclusive prefix. A scan over a product takes no tile: a tile folds
+its cells' partials apart, and the store of the running sum reads every round. Whether a fill takes a root's cone over is the
 SCHEDULE's answer and not the term's, so a contraction a tier could fold whole still offers its own row statistic the
 member catalog: the untiled tiers bind it as a fold beside the root, and reading the tier off the term left a
 cooperative reduce evaluating a 16384-wide statistic once per thread. The contraction per-cell tier reads that same
@@ -240,8 +243,8 @@ A site with one legal value spells no key. What a site offers is its own catalog
 composed space: the kernel, its states and the card with no row, read under the widest precision policy
 (`sites.site_offers`), so the offer depends on neither a pin nor `FAST_MATH`. A key is spelled where its offer has more
 than one value (`schedule.unspelled` is the one place that rule is read). The walk of a kernel's decisions holds each
-site's offer per card (`_row.kernel_offers`), joined over the kernel's terms; the codec, the restamp and the featurizer
-all read it there, and no reader asks the catalog itself. The codec writes a row without its one-value keys and reads
+term's problem and its sites' offers per card (`_row.kernel_offers`), joined over the kernel's terms; the schedule fork,
+the codec, the restamp and the featurizer all read it there, and none of them builds a problem of its own. The codec writes a row without its one-value keys and reads
 one back with them; a row that names a one-value site at another value (a row-only atom a pin names) keeps the key.
 Under a narrower policy a site that spells a key may be left one value: that is by design, since the key says what the
 site offers on the card, not what one regime leaves of it. The featurizer reads each site of the walk at the value the

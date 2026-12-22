@@ -13,6 +13,7 @@ from textwrap import dedent, indent
 import numpy as np
 import pytest
 
+from emmy.compiler.context import Context
 from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.loop import LoopOp
@@ -22,8 +23,9 @@ from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import Pipeline
 from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op
 from emmy.compiler.pipeline.passes.tile._row import launched
-from tests.compiler.helpers import host_kernel, recurrent, requires_cuda
-from tests.compiler.ir.tile.test_fold_loop_stores import _compiled, _offers
+from tests.compiler.helpers import built_row, host_kernel, offered_rows, one_kernel, recurrent, requires_cuda
+
+CTX = Context.from_target((12, 0), gpu_name="NVIDIA GeForce RTX 5090")
 
 _RNG = np.random.default_rng(0)
 
@@ -221,54 +223,50 @@ def test_a_fold_over_digit_loops_lifts_as_the_fold_over_their_coordinate(name: s
     assert sorted(axis.extent.as_static() for axis in tile.axes) == sorted(axis.extent.as_static() for axis in one.axes)
     shapes = {buffer: array.shape for buffer, array in want.items()}
     for body in (expand_calls(parse_body(digits)), tile.loop_body):
-        got = execute_loop_op_cpp(LoopOp(body=body, inputs=tile.inputs, outputs=tile.outputs), inputs, shapes)
-        for (buffer, expected), array in zip(want.items(), got if isinstance(got, tuple) else (got,), strict=True):
-            np.testing.assert_allclose(array, expected, rtol=1e-5, atol=1e-5, err_msg=buffer)
-
-
-def _sampled(graph: Graph) -> list[dict]:
-    """About 40 of the schedules the kernel's sites offer, spread evenly: a contraction offers hundreds."""
-    offers = _offers(graph)
-    return offers[:: max(1, len(offers) // 40)]
+        kernel = LoopOp(body=body, inputs=tile.inputs, outputs=tile.outputs)
+        got = execute_loop_op_cpp(kernel, inputs, shapes)
+        for buffer, array in zip(kernel.outputs, got if isinstance(got, tuple) else (got,), strict=True):
+            np.testing.assert_allclose(array, want[buffer], rtol=1e-5, atol=1e-5, err_msg=buffer)
 
 
 def _program(name: str) -> tuple[Graph, dict, dict]:
     """A program of the one kernel the case's digit loops lift to, its inputs and its answers."""
     digits, _, inputs, answer = CASES[name]
     want = answer(**inputs)
-    graph = Graph()
-    for buffer, array in inputs.items():
-        graph.add_node(InputOp(), [], Tensor(buffer, array.shape), node_id=buffer)
-    outputs = [Tensor(buffer, array.shape) for buffer, array in want.items()]
-    graph.add_node(_lifted(digits, inputs, want), list(inputs), outputs=outputs, node_id=next(iter(want)))
-    graph.inputs, graph.outputs = list(inputs), list(want)
-    return graph, inputs, want
+    shapes = ({buffer: array.shape for buffer, array in arrays.items()} for arrays in (inputs, want))
+    return one_kernel(expand_calls(parse_body(digits)), *shapes), inputs, want
 
 
-@pytest.mark.parametrize("name", list(CASES))
-def test_the_offered_schedules_build(name: str) -> None:
-    """A schedule the kernel's sites offer lowers, and ptxas assembles it where it is installed."""
-    from emmy.compiler.backend.cuda import ptxas  # noqa: PLC0415
+# A product offers hundreds of schedules: a few of them always, all of them (minutes) with ``-m sweep``.
+_LARGE = ("two-digits", "three-digits")
+_WALKS = [
+    *(pytest.param(name, slice(None), id=name) for name in CASES if name not in _LARGE),
+    *(pytest.param(name, slice(None, None, 20), id=f"{name}-some") for name in _LARGE),
+    *(pytest.param(name, slice(None), id=name, marks=pytest.mark.sweep) for name in _LARGE),
+]
 
+
+@pytest.mark.parametrize("name, some", _WALKS)
+def test_the_offered_schedules_build(name: str, some: slice) -> None:
+    """Every schedule the kernel's sites offer lowers, and ptxas assembles it where it is installed."""
     graph, _, _ = _program(name)
-    for pins in _sampled(graph):
-        _, kernel = _compiled(graph, pins)
-        if ptxas.ptxas_path() is not None:
-            ptxas.compile_to_cubin(kernel.kernel_source, kernel.kernel_name)
+    for row in offered_rows(graph, CTX)[some]:
+        built_row(graph, row, CTX)
 
 
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
 @pytest.mark.parametrize("name", list(CASES))
 def test_the_offered_schedules_give_the_answers_on_the_gpu(name: str) -> None:
-    """A schedule the kernel's sites offer computes what the digit loops spell."""
+    """About 40 of the schedules the kernel's sites offer, spread evenly, compute what the digit loops spell."""
     from emmy.compiler.backend.cuda.backend import CudaBackend  # noqa: PLC0415
 
     graph, inputs, want = _program(name)
-    for pins in _sampled(graph):
-        result, _ = CudaBackend().run(_compiled(graph, pins)[0], input_data=inputs)
+    rows = offered_rows(graph, CTX)
+    for row in rows[:: max(1, len(rows) // 40)]:
+        result, _ = CudaBackend().run(built_row(graph, row, CTX)[0], input_data=inputs)
         for buffer, expected in want.items():
-            np.testing.assert_allclose(np.asarray(result.outputs[buffer]), expected, rtol=1e-4, atol=1e-4, err_msg=f"{buffer} under {pins}")
+            np.testing.assert_allclose(np.asarray(result.outputs[buffer]), expected, rtol=1e-4, atol=1e-4, err_msg=f"{buffer} under {row}")
 
 
 def _recurrence(sum_: str) -> Graph:

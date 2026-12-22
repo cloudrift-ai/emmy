@@ -449,7 +449,6 @@ class Featurizer:
     def __init__(self, base: Mapping[str, float], ctx=None) -> None:
         self.base = dict(base)
         self.ctx = ctx
-        self._warp_eligible: dict[int, tuple[Op, bool]] = {}
 
     @classmethod
     def of(cls, ctx) -> Featurizer:
@@ -493,8 +492,8 @@ class Featurizer:
         if tile is None or tile.op is None or self.ctx is None or self.ctx.backend_name == "cpu":
             return knobs
         row = {str(key): str(value) for key, value in knobs.items()}
-        for term, stages, offers in kernel_offers(tile, self.ctx):
-            if all(row[key] in {stage.spell() for stage in stages} for key in classic_state_keys(term) if key in row):
+        for term, offers in kernel_offers(tile, self.ctx):
+            if all(row[key] in {stage.spell() for stage in term.state_stages} for key in classic_state_keys(term.tile) if key in row):
                 sites = {key: knobs.get(key, values[0]) for key, values in offers.items() if key in knobs or len(values) == 1}
                 return {**{key: value for key, value in knobs.items() if key not in offers}, **sites}
         return knobs
@@ -503,18 +502,13 @@ class Featurizer:
         """Whether the classic schedule space of ``kernel`` holds a warp plan on this card — the scheduling
         problem's own answer, whatever the precision pins are. A schedule row reads it: a scalar tile on such a
         kernel competes against tensor cores. ``False`` for a kernel no tile stands behind and for a featurizer
-        given no context. Computed once per kernel."""
-        from emmy.compiler.ir.schedule.classic import ClassicProblem  # noqa: PLC0415
-        from emmy.compiler.pipeline.passes.tile._row import schedule_terms  # noqa: PLC0415
+        given no context."""
+        from emmy.compiler.pipeline.passes.tile._row import kernel_offers  # noqa: PLC0415
 
         tile = kernel_tile(kernel)
         if tile is None or tile.op is None or self.ctx is None:
             return False
-        if (known := self._warp_eligible.get(id(tile))) is not None:
-            return known[1]
-        eligible = any(ClassicProblem(term.tile.scheduled(), self.ctx).warp_eligible for term in schedule_terms(tile, self.ctx, tile.name))
-        self._warp_eligible[id(tile)] = (tile, eligible)  # the tile is held, so its id is not reused
-        return eligible
+        return any(term.warp_eligible for term, _ in kernel_offers(tile, self.ctx))
 
 
 def stamps(op: Op) -> dict[str, float]:

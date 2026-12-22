@@ -32,7 +32,8 @@ pub struct Numbering {
     pub ends: Vec<usize>,
     pub touching: HashMap<Name, Vec<usize>>,
     pub buffers: Vec<Name>,
-    /// The accumulators read ahead of their update, each once: the value there is the one of the step before.
+    /// The accumulators whose value of the step before is read, by a statement ahead of their update or by an update
+    /// that goes on from it, each once.
     pub states: Vec<Name>,
     /// Name → the value it holds last.
     pub values: HashMap<Name, Value>,
@@ -133,6 +134,14 @@ struct Context<'a> {
     /// The loop depth each state was last seeded at by an `init`: a fold with no axes of its own at that depth is a
     /// step on the value its own trip seeded, which the loop around it does not carry.
     seeded_at: HashMap<Name, usize>,
+    /// What each state held where the loop that goes on with it was entered.
+    entered: ScopedValues,
+    /// The number each state an `init` started holds, as long as nothing updated it.
+    fresh: HashMap<Name, f64>,
+    /// How many updates the run of commuting ones each state is in the middle of has, those in its loops counted.
+    together: HashMap<Name, usize>,
+    /// The states a statement reads ahead of their update; an update that goes on from the step before is no such read.
+    read_ahead: HashSet<Name>,
     path: Vec<usize>,
     carried: HashSet<Name>,
     steps: &'a HashMap<Name, State>,
@@ -160,44 +169,65 @@ struct Context<'a> {
 
 /// An accumulator as a read of it ahead of its update sees it: the value of the step before.
 struct State {
-    /// The loops it is carried over: the step it is read at.
-    axes: Vec<Name>,
     /// Whether its loop starts it from nothing but what the operation says. One seeded elsewhere is told by its name.
     seeded: bool,
+    /// How many updates it has.
+    updates: usize,
     /// What its update computes, as far as that is known.
     update: Option<Value>,
 }
 
+/// A run of commuting updates of one accumulator while the numbering stands in it.
+#[derive(Clone, Default)]
+struct Run {
+    /// What the accumulator holds ahead of the run.
+    ahead: Option<Value>,
+    /// What each update makes of that.
+    members: Vec<Value>,
+    /// The statements the accumulator is updated at.
+    sources: Vec<usize>,
+    /// The updates of the run around this one ([`Context::together`]).
+    around: Option<usize>,
+}
+
+/// How many updates of the accumulator `name` `stmt` holds.
+fn updates_of(stmt: &Statement, name: &Name) -> usize {
+    match stmt {
+        Statement::Accum(a) => (a.name == *name) as usize,
+        _ => {
+            let bodies = stmt.nested();
+            let held = bodies.iter().flat_map(|body| body.stmts());
+            held.map(|stmt| updates_of(stmt, name)).sum()
+        }
+    }
+}
+
 /// The accumulators of `body`, none of their updates known yet.
 fn states_of(body: &Body) -> HashMap<Name, State> {
-    fn walk(body: &Body, around: Option<(Name, bool)>, out: &mut HashMap<Name, State>) {
+    fn walk(body: &Body, seeds: bool, out: &mut HashMap<Name, State>) {
         for stmt in body.stmts() {
             let inner = match &**stmt {
                 Statement::Accum(a) => {
-                    let mut axes = a.axes.to_vec();
-                    if axes.is_empty() {
-                        axes.extend(around.map(|(axis, _)| axis));
-                    }
-                    let seeded = around.is_some_and(|(_, seeds)| seeds);
                     let held = out.entry(a.name).or_insert(State {
-                        axes,
-                        seeded,
+                        seeded: seeds,
+                        updates: 0,
                         update: None,
                     });
-                    held.seeded &= seeded;
+                    held.seeded &= seeds;
+                    held.updates += 1;
                     continue;
                 }
                 Statement::Init(init) => {
                     let held = out.entry(init.name).or_insert(State {
-                        axes: Vec::new(),
                         seeded: false,
+                        updates: 0,
                         update: None,
                     });
                     held.seeded = false;
                     continue;
                 }
-                Statement::Loop(l) => Some((l.axis.name, l.seed)),
-                _ => around,
+                Statement::Loop(l) => l.seed,
+                _ => seeds,
             };
             for child in stmt.nested() {
                 walk(&child, inner, out);
@@ -205,7 +235,7 @@ fn states_of(body: &Body) -> HashMap<Name, State> {
         }
     }
     let mut out = HashMap::new();
-    walk(body, None, &mut out);
+    walk(body, false, &mut out);
     out
 }
 
@@ -600,8 +630,17 @@ impl Context<'_> {
     }
 
     fn operand(&mut self, name: &Name, ops: &mut Vec<Value>) -> Key {
-        if let Some(value) = self.env.get(name) {
-            ops.push(value.clone());
+        if self.env.get(name).is_none() && self.carried.contains(name) {
+            self.read_ahead.insert(*name);
+        }
+        self.held_here(name, ops)
+    }
+
+    /// What `name` holds where the statement stands, as an operand.
+    fn held_here(&mut self, name: &Name, ops: &mut Vec<Value>) -> Key {
+        if let Some(value) = self.env.get(name).cloned() {
+            let value = self.running(name, value);
+            ops.push(value);
             return Key::tuple([Key::tag(Tag::Operand), Key::Int(ops.len() as i64 - 1)]);
         }
         if self.carried.contains(name) {
@@ -615,6 +654,51 @@ impl Context<'_> {
         Key::tuple([Key::tag(Tag::Free), Key::Str(*name)])
     }
 
+    /// The loops around this place that carry the accumulator `name` from one trip to the next, the outermost first: each
+    /// one that updates it, in from the one that starts it. The value `name` holds here is the one of their step.
+    fn carrying(&self, name: &Name) -> Vec<Name> {
+        let mut carrying = Vec::new();
+        for block in self.path.iter().rev() {
+            let Statement::Loop(l) = &**self.out.refs[*block].stmt() else {
+                continue;
+            };
+            let started = |stmt: &Arc<Statement>| matches!(&**stmt, Statement::Init(init) if init.name == *name);
+            if l.body.stmts().iter().any(started) {
+                break;
+            }
+            if l.body.escaping_states().contains(name) {
+                carrying.push(l.axis.name);
+                if l.seed {
+                    break;
+                }
+            }
+        }
+        carrying.reverse();
+        carrying
+    }
+
+    /// What a read of `name`, which holds `value`, takes. Inside the loops that carry an accumulator that is the sum up to
+    /// their step, and behind them the whole of it.
+    fn running(&mut self, name: &Name, value: Value) -> Value {
+        if !self.steps.contains_key(name) {
+            return value;
+        }
+        let depths = self.step_of(name);
+        if depths.is_empty() {
+            return value;
+        }
+        let (number, mut params) = value;
+        params.extend(depths.into_iter().map(bare));
+        (hash_parts([Key::tag(Tag::State), Key::Num(number)]), params)
+    }
+
+    /// The depths of the loops that carry the accumulator `name` here ([`Context::carrying`]).
+    fn step_of(&self, name: &Name) -> Vec<usize> {
+        (self.carrying(name).iter())
+            .filter_map(|axis| self.depth_of(*axis))
+            .collect()
+    }
+
     /// The accumulator `name` read ahead of its update: what that computes, at the step the read stands at. `None` for
     /// storage a statement updates in place, which is no value of a step.
     fn before(&mut self, name: &Name) -> Option<Value> {
@@ -622,10 +706,7 @@ impl Context<'_> {
         if !self.out.states.contains(name) {
             self.out.states.push(*name);
         }
-        let mut params: Vec<Param> = (state.axes.iter())
-            .filter_map(|axis| self.depth_of(*axis))
-            .map(|depth| Param::new(Key::tuple([Key::tag(Tag::Expr), bound_axis(depth)])))
-            .collect();
+        let mut params: Vec<Param> = (self.step_of(name).into_iter()).map(bare).collect();
         let seed = match state.seeded {
             true => Key::None,
             false => (self.resource_key)(name),
@@ -750,10 +831,9 @@ impl Context<'_> {
                     // A bound composite still reads its free coordinates: they stay as bare parameters of the reduce.
                     for depth in self.param_depths(param) {
                         if !bound_depths.contains(&depth) {
-                            let bare =
-                                Param::new(Key::tuple([Key::tag(Tag::Expr), bound_axis(depth)]));
-                            if !kept.contains(&bare) {
-                                kept.push(bare);
+                            let free = bare(depth);
+                            if !kept.contains(&free) {
+                                kept.push(free);
                             }
                         }
                     }
@@ -922,32 +1002,52 @@ impl Context<'_> {
     fn visit(&mut self, body: &Body) {
         self.carried.extend(body.defined_states().iter().cloned());
         let runs = self.runs(body);
-        let run_of: HashMap<usize, usize> = (runs.iter().enumerate())
-            .flat_map(|(run, (_, sites))| sites.iter().map(move |site| (*site, run)))
-            .collect();
-        let mut held: Vec<(Option<Value>, Vec<Value>, Vec<usize>)> =
-            vec![(None, Vec::new(), Vec::new()); runs.len()];
+        // A loop that updates two accumulators is one update in a run of each.
+        let mut runs_at: HashMap<usize, Vec<usize>> = HashMap::new();
+        for (run, (_, sites)) in runs.iter().enumerate() {
+            for site in sites {
+                runs_at.entry(*site).or_default().push(run);
+            }
+        }
+        let mut held = vec![Run::default(); runs.len()];
         for index in 0..body.len() {
-            let run = run_of.get(&index).map(|run| (*run, runs[*run].0));
-            if let Some((run, name)) = run {
-                match (runs[run].1[0] == index, held[run].0.clone()) {
-                    (true, _) => held[run].0 = self.env.get(&name).cloned(),
-                    (false, Some(ahead)) => self.env.insert(name, ahead),
-                    (false, None) => self.env.remove(&name),
+            let here = runs_at.remove(&index).unwrap_or_default();
+            for &run in &here {
+                let (name, sites) = &runs[run];
+                if sites[0] == index {
+                    held[run].ahead = self.env.get(name).cloned();
+                    let within = sites
+                        .iter()
+                        .map(|site| updates_of(&body.stmts()[*site], name));
+                    let around = self.together.get(name).copied();
+                    held[run].around = around;
+                    let most = within.sum::<usize>().max(around.unwrap_or(0));
+                    self.together.insert(*name, most);
+                } else if let Some(ahead) = held[run].ahead.clone() {
+                    self.env.insert(*name, ahead);
+                } else {
+                    self.env.remove(name);
                 }
             }
             self.visit_statement(body, index);
-            let Some((run, name)) = run else {
-                continue;
-            };
-            if let Some(value) = self.env.get(&name).cloned() {
-                held[run].1.push(value);
-            }
-            held[run]
-                .2
-                .extend(self.defined_by.get(&name).cloned().unwrap_or_default());
-            if runs[run].1.last() == Some(&index) {
-                let mut members = std::mem::take(&mut held[run].1);
+            for run in here {
+                let (name, sites) = &runs[run];
+                held[run].members.extend(self.env.get(name).cloned());
+                let sources = self.defined_by.get(name).cloned().unwrap_or_default();
+                held[run].sources.extend(sources);
+                if sites.last() != Some(&index) {
+                    continue;
+                }
+                let Run {
+                    mut members,
+                    mut sources,
+                    around,
+                    ..
+                } = std::mem::take(&mut held[run]);
+                match around {
+                    Some(around) => self.together.insert(*name, around),
+                    None => self.together.remove(name),
+                };
                 members.sort_by_cached_key(|value| {
                     Key::tuple([Key::Num(value.0.clone()), params_key(&value.1)])
                 });
@@ -956,12 +1056,11 @@ impl Context<'_> {
                 let params: Vec<Param> = members.into_iter().flat_map(|value| value.1).collect();
                 self.out
                     .values
-                    .insert(name, (number.clone(), params.clone()));
-                self.env.insert(name, (number, params));
-                let mut sources = std::mem::take(&mut held[run].2);
+                    .insert(*name, (number.clone(), params.clone()));
+                self.env.insert(*name, (number, params));
                 sources.sort_unstable();
                 sources.dedup();
-                self.defined_by.insert(name, sources);
+                self.defined_by.insert(*name, sources);
             }
         }
     }
@@ -1017,6 +1116,7 @@ impl Context<'_> {
                     let payload = Key::tuple([Key::float(s.identity.0), Key::str(s.dtype.text())]);
                     let value = self.compose(Tag::Init, payload, vec![], &[], &[]);
                     self.seeded_at.insert(s.name, self.loops.len());
+                    self.fresh.insert(s.name, s.identity.0);
                     self.define(ordinal, &stmt, std::slice::from_ref(&s.name), value);
                 }
                 Statement::Accum(s) => {
@@ -1029,6 +1129,23 @@ impl Context<'_> {
                     let base_key = match &s.base {
                         Some(base) if redirected => self.operand(base, &mut ops),
                         _ if self.env.contains_key(&s.name) => self.operand(&s.name, &mut ops),
+                        // In a loop that does not start it, the sum goes on from what it held ahead of the loop, unless
+                        // that is what the operation starts from anyway.
+                        _ if let Some(ahead) = self.entered.get(&s.name)
+                            && (self.fresh.get(&s.name))
+                                .is_none_or(|held| s.op.seed() != Some(*held)) =>
+                        {
+                            ops.push(ahead.clone());
+                            Key::tuple([Key::tag(Tag::Operand), Key::Int(ops.len() as i64 - 1)])
+                        }
+                        // An update goes on from what the others left the step before, where it is not in one run
+                        // with all of them.
+                        _ if (self.steps.get(&s.name)).is_some_and(|state| {
+                            state.updates > self.together.get(&s.name).copied().unwrap_or(1)
+                        }) =>
+                        {
+                            self.held_here(&s.name, &mut ops)
+                        }
                         _ => Key::None,
                     };
                     // A fold with no axes of its own folds over the loop around it, which carries its state, unless its
@@ -1058,6 +1175,7 @@ impl Context<'_> {
                         Key::tuple([value_key, base_key]),
                         Key::Tuple(self.guards.clone()),
                     ]);
+                    self.fresh.remove(&s.name);
                     let value = self.compose(Tag::Reduce, payload, ops, &params, &bound);
                     self.define(ordinal, &stmt, std::slice::from_ref(&s.name), value);
                 }
@@ -1170,19 +1288,48 @@ impl Context<'_> {
                         self.axes.insert(axis.name, key);
                         self.binding.push(axis.name);
                     }
-                    if is_loop {
+                    let entered = self.entered.open();
+                    if let Statement::Loop(l) = &*stmt {
                         self.loops.push(bound[0].name);
                         // A state the loop updates is read inside it as the step before, whatever bound it ahead of
                         // the loop (an `init` seed): the back edge carries it.
                         for child in stmt.nested() {
                             for name in child.defined_states() {
+                                if l.seed {
+                                    self.entered.remove(name);
+                                } else if let Some(ahead) = self.env.get(name).cloned() {
+                                    self.entered.insert(*name, ahead);
+                                }
                                 self.env.remove(name);
                             }
                         }
                     }
                     self.path.push(ordinal);
-                    for child in stmt.nested() {
-                        self.visit(&child);
+                    // Each branch of a condition starts from what the names held ahead of it, under a guard of its own.
+                    let mut exported: Vec<(Name, Value)> = Vec::new();
+                    for (place, child) in stmt.nested().iter().enumerate() {
+                        if let (Some(guard), 1) = (self.guards.last_mut(), place) {
+                            *guard = Key::tuple([Key::tag(Tag::State), guard.clone()]);
+                        }
+                        let branch = self.env.open();
+                        self.visit(child);
+                        for name in child.defined_states() {
+                            let Some(value) = self.env.get(name).cloned() else {
+                                continue;
+                            };
+                            match exported.iter_mut().find(|(held, _)| held == name) {
+                                None => exported.push((*name, value)),
+                                Some((_, held)) => {
+                                    let both =
+                                        [&*held, &value].map(|side| Key::Num(side.0.clone()));
+                                    let number =
+                                        hash_parts([Key::tag(Tag::State), Key::tuple(both)]);
+                                    held.0 = number;
+                                    held.1.extend(value.1);
+                                }
+                            }
+                        }
+                        self.env.close(branch);
                     }
                     self.path.pop();
                     self.out.ends[ordinal] = self.out.refs.len();
@@ -1192,14 +1339,7 @@ impl Context<'_> {
                         true => drop(self.loops.pop()),
                         false => drop(self.guards.pop()),
                     }
-                    let mut exported: Vec<(Name, Value)> = Vec::new();
-                    for child in stmt.nested() {
-                        for name in child.defined_states() {
-                            if let Some(value) = self.env.get(name) {
-                                exported.push((*name, value.clone()));
-                            }
-                        }
-                    }
+                    self.entered.close(entered);
                     self.env.close(opened);
                     for (name, value) in exported {
                         self.env.insert(name, value);
@@ -1259,6 +1399,11 @@ pub fn value_numbers(
     numbered(body, resource_key, chains, false)
 }
 
+/// The coordinate bound at `depth` as a parameter.
+fn bare(depth: usize) -> Param {
+    Param::new(Key::tuple([Key::tag(Tag::Expr), bound_axis(depth)]))
+}
+
 /// What marks a parameter as the integer a coordinate expression adds, beside the integer and the place it is
 /// written at ([`numbered`]).
 const OFFSET: &str = "offset";
@@ -1293,9 +1438,10 @@ pub(super) fn numbered(
 ) -> Numbering {
     // What a state holds is what its update computes, which may read another state so: the body is numbered again under
     // what the states were found to be, twice for each of them, as many times as it takes to tell two bodies of that
-    // many states apart.
+    // many states apart. An update that goes on from what the others left needs fewer: once a round tells no more states
+    // apart than the one before it, no later one does.
     let mut steps = states_of(body);
-    let mut round = 0;
+    let (mut round, mut apart_before) = (0, 1);
     loop {
         let mut context = Context {
             out: Numbering::default(),
@@ -1305,6 +1451,10 @@ pub(super) fn numbered(
             axes: HashMap::new(),
             loops: Vec::new(),
             seeded_at: HashMap::new(),
+            entered: ScopedValues::default(),
+            fresh: HashMap::new(),
+            together: HashMap::new(),
+            read_ahead: HashSet::new(),
             path: Vec::new(),
             carried: HashSet::new(),
             steps: &steps,
@@ -1321,10 +1471,14 @@ pub(super) fn numbered(
             types: std::cell::OnceCell::new(),
         };
         context.visit(body);
-        let out = context.out;
-        if round == 2 * out.states.len() {
+        let (out, read_ahead) = (context.out, context.read_ahead);
+        let ahead = out.states.iter().filter(|name| read_ahead.contains(name));
+        let held: HashSet<_> = out.states.iter().map(|name| out.values.get(name)).collect();
+        let settled = round >= 2 * ahead.count() && held.len() == apart_before;
+        if round == 2 * out.states.len() || settled {
             return out;
         }
+        apart_before = held.len();
         round += 1;
         for name in &out.states {
             let held = steps
@@ -1494,6 +1648,32 @@ mod tests {
             numbering.numbers.iter().rev().nth(1).cloned().unwrap()
         };
         assert_eq!(looped(""), looped("init f32 s = 0\n"));
+    }
+
+    /// A loop that updates two sums stands in a run of each, whichever run is met first.
+    #[test]
+    fn a_loop_in_the_runs_of_two_sums_numbers_alike_every_time() {
+        let body = crate::text::parse_body(
+            "for a in 0..3:
+  for b in 0..3:
+    f32 x = load X[a, b]
+    s <- add(s, x) over b
+    f32 y = load Y[a, b]
+    t <- maximum(t, y) over b
+    for c in 0..3 seed=false:
+      f32 z = load X[a, c]
+      s <- add(s, z) over b, c
+      f32 w = load Y[a, c]
+      t <- maximum(t, w) over b, c
+  O[a] = s
+  P[a] = t",
+        )
+        .unwrap();
+        let of = || value_numbers(&body, &crate::numbering::spelled_key, Chains::Flat).values;
+        let first = of();
+        for _ in 0..32 {
+            assert_eq!(of(), first);
+        }
     }
 
     /// Each side of a commutative node is keyed once: a chain the clustered identity keeps as a tree is linear in

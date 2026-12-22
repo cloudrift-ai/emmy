@@ -23,7 +23,7 @@ exact on every scalar tier and whose warp-tier addressability is the scheduler's
 a predicate over the pair — declines the pair, and the nest stands.
 
 The loops of one fold join by the same reindexing (:func:`one_loop_a_fold`), whatever reads them: a term's reduce has
-one axis.
+one axis. A plain store of a fold's loop stands in a loop beside it (:func:`stores_beside_folds`).
 
 First, a flattened coordinate operands read through its quotient and remainder is split into its factors: neither
 operand owns the mixed coordinate, and restoring its factors makes each matrix role explicit.
@@ -159,6 +159,37 @@ def one_loop_a_fold(body: Body) -> Body:
         return tuple(out)
 
     return Body(tuple(each for stmt in body for each in joined(stmt)))
+
+
+def stores_beside_folds(body: Body) -> Body:
+    """``body`` with the plain stores of a fold's loop in a loop of their own beside the fold, with what they read.
+
+    A plain store reads none of the loop's running states, so no round of the fold bears on it: it is a map over the
+    loop. The exact identity reads no difference between a fold and a map that share a loop and the two in loops of
+    their own, so the lift forms one term from both, the one of two loops. A store that reads a running state stays
+    with its fold, which makes that a scan. A loop whose rounds load the cell an earlier round stored
+    (``Loop.reads_back``) stays whole: its stores are a recurrence through memory, and its rounds keep their order."""
+
+    def apart(stmt: Statement) -> tuple[Statement, ...]:
+        if nested := stmt.nested():
+            stmt = stmt.with_bodies(tuple(stores_beside_folds(child) for child in nested))
+        if not isinstance(stmt, Loop) or stmt.reads_back:
+            return (stmt,)
+        folds = [s for s in stmt.body if isinstance(s, Accum) and stmt.axis.name in s.axes]
+        states = {fold.name for fold in folds}
+
+        def computed(*ends: Statement) -> tuple[Statement, ...]:
+            return (*stmt.body.backward_cone(tuple(sorted(Body(ends).free))).members, *ends)
+
+        stores = [s for s in stmt.body if Body((s,)).writes]
+        scans = [s for s in stores if any(states & set(read.deps()) for read in Body(computed(s)).iter())]
+        plain = [s for s in stores if s not in scans]
+        if not folds or not plain:
+            return (stmt,)
+        parts = [{id(s) for s in computed(*ends)} for ends in ((*folds, *scans), plain)]
+        return tuple(stmt.replace(body=Body(tuple(s for s in stmt.body if id(s) in part))) for part in parts)
+
+    return Body(tuple(each for stmt in body for each in apart(stmt)))
 
 
 def _fuse_pair(outer: Loop, inner: Loop, shapes: dict, between: tuple[Loop, ...] = ()) -> Loop | None:
