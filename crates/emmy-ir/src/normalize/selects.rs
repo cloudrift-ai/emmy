@@ -523,7 +523,7 @@ fn one_select(
     if let [.., kept, under, last] = &branches[..]
         && last.select.is_truthy()
         && (kept.value == last.value || same_cell(kept, last, loads, ctx)?)
-        && let Some(test) = all_but_kept(&kept.select, &under.select, ctx)
+        && let Some(test) = all_but_kept(&kept.select, &under.select)
     {
         let under = SelectBranch {
             value: under.value,
@@ -551,7 +551,7 @@ fn one_select(
 }
 
 /// The test that holds where `under` does and `kept`, which is `under` and one test more, does not.
-fn all_but_kept(kept: &Expression, under: &Expression, ctx: &SimplifyCtx) -> Option<Expression> {
+fn all_but_kept(kept: &Expression, under: &Expression) -> Option<Expression> {
     let tests = |test: &Expression| test.chain(Operation::LogicalAnd);
     let (kept, under_all) = (tests(kept), tests(under));
     if !under_all.iter().all(|test| kept.contains(test)) {
@@ -561,7 +561,7 @@ fn all_but_kept(kept: &Expression, under: &Expression, ctx: &SimplifyCtx) -> Opt
     let (Some(one), None) = (more.next(), more.next()) else {
         return None;
     };
-    let rest = one.failed(ctx)?;
+    let rest = one.complement()?;
     Some(Expression::binary(
         Operation::LogicalAnd,
         under.clone(),
@@ -1939,10 +1939,16 @@ for i in 0..8:
             text(&crate::normalize::normalize_body(&body(&given)).unwrap())
         };
         let one = choice("      new when j < 7\n      old when true");
-        assert!(!one.contains("7 == a1"), "{one}");
-        assert_eq!(choice("      old when j == 7\n      new when true"), one);
+        assert!(one.contains("v0 when a0 - 7 == 0 && a1 - 7 < 0"), "{one}");
+        // A test is spelled without the range: the last column and the columns before it are two tests.
+        let last = choice("      old when j == 7\n      new when true");
+        assert!(
+            last.contains("v0 when a0 - 7 == 0 && a1 - 7 != 0"),
+            "{last}"
+        );
+        assert_eq!(choice("      new when j != 7\n      old when true"), last);
         let first = choice("      new when 0 < j\n      old when true");
-        assert_eq!(choice("      old when j == 0\n      new when true"), first);
+        assert!(first.contains("v0 when a0 - 7 == 0 && a1 > 0"), "{first}");
     }
 
     /// Two branches that bind one value are one where their tests together are one range: a diagonal and the cells

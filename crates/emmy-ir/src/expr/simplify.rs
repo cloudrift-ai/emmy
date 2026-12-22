@@ -1105,8 +1105,26 @@ impl SimplifyCtx {
 }
 
 impl Expression {
-    /// The comparison that holds where this one fails: the other bound, or for an equality with the one value at an end
-    /// of a range the bound that leaves it out.
+    /// The comparison that holds where this one fails, read without the ranges, as a test the normal form spells is: the
+    /// other bound, and of two values that are one the test that they are apart.
+    pub(crate) fn complement(&self) -> Option<Expression> {
+        let (op, [left, right]) = self.operation()? else {
+            return None;
+        };
+        let (left, right) = (left.clone(), right.clone());
+        Some(match op {
+            Operation::Less => Expression::binary(Operation::LessEqual, right, left),
+            Operation::LessEqual => Expression::binary(Operation::Less, right, left),
+            Operation::Greater => Expression::binary(Operation::LessEqual, left, right),
+            Operation::GreaterEqual => Expression::binary(Operation::Less, left, right),
+            Operation::Equal => Expression::binary(Operation::NotEqual, left, right),
+            Operation::NotEqual => Expression::binary(Operation::Equal, left, right),
+            _ => return None,
+        })
+    }
+
+    /// The comparison that holds where this one fails, as a fact: the other bound, or for an equality with the one value
+    /// at an end of a range the bound that leaves it out.
     pub(crate) fn failed(&self, ctx: &SimplifyCtx) -> Option<Expression> {
         let (op, [left, right]) = self.operation()? else {
             return None;
@@ -1292,8 +1310,8 @@ mod tests {
 
     #[test]
     fn a_bound_its_sides_ranges_leave_one_point_stays_the_bound() {
-        // The last row of eight and the first: the normal form spells an equality at an end of a range as its bound,
-        // so the simplifier leaves a bound as it is.
+        // The last row of eight and the first: a test is spelled without the range, so a bound that holds at one point
+        // stays the bound.
         assert_eq!(under_eight("7 <= i"), "7 <= i");
         assert_eq!(under_eight("7 <= i && i < 8"), "7 <= i");
         assert_eq!(under_eight("i < 1"), "i < 1");
