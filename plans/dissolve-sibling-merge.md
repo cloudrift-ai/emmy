@@ -45,6 +45,12 @@ own work in its own PRs.
 7. **The body is a set of definitions.** A kernel stores each cell once, and a load of a buffer the kernel stores reads
    what the kernel stores there. The order of the text says nothing.
 
+8. **The measured slowdown is accepted.** The user, 2026-12-22, on the status that gave lowering time against main as
+   1.05 for the cut half of the coordinate rule, 0.98 for the one path alone, and about 1.15 more for the join half on
+   top of the one path: "I approve the slowdonw". So weight no longer holds any of the three pieces at those numbers,
+   and no session spends more time making them faster before they land. A piece that gets heavier than its number
+   above is not covered: it reports the new number first.
+
 ## The forms, decided
 
 Each has a case in the test set (see "The test set"). The numbers are the ones used in the discussion with the user.
