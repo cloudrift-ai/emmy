@@ -296,7 +296,7 @@ fn heads(body: &Body) -> Result<(Vec<Vec<Name>>, HashSet<Name>)> {
         // buffer of its own what is repeated work is a call of that.
         let folds = (sites.first()).is_some_and(|site| !loops_of[&site.name()].is_empty())
             || sites.iter().any(|site| repeated.contains(&site.name()));
-        let held = by_value(sites, &|_| folds)?;
+        let held = by_value(sites, folds)?;
         let work = |sites: &&Vec<Site>| {
             sites.len() > 1 || sites.iter().any(|site| repeated.contains(&site.name()))
         };
