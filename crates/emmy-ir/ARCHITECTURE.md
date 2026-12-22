@@ -318,9 +318,11 @@ is the kernel the cut reads (`steps_written_out`). `normalize/subroutines.rs` ho
 and the one object per content and binding. What a subroutine is bound to is its sources (`Subroutine::sources` in
 `body.rs`): its buffers, and the states it reads and does not own, each that of a recurrence or the one of the step
 that holds the call. The form and the name are taken with a stand-in buffer loaded wherever it reads such a state,
-and the subroutine is that form bound back, so one definition bound to two states, or to a state and a buffer, is one
-subroutine. Inside a subroutine a call names no recurrence: `Subroutine::new` reads one that does as the call of its
-target bound to it. A body's text does not say which of its subroutines are canonical, so
+the load saying the type a recurrence returns as a load says its buffer's, and the subroutine is that form bound back
+(`Subroutine::rebound`): so one definition bound to two states, or to a state and a buffer, is one subroutine, and its
+form is the same over a state and over what stands for it. Any other binding of a state gives a subroutine whose
+canonical form is still to take. Inside a subroutine a call names no recurrence: `Subroutine::new` reads one that
+does as the call of its target bound to it. A body's text does not say which of its subroutines are canonical, so
 `canonical_contents` and `with_contents` carry that beside the text where a body is pickled. Every step is the crate's
 because the normal form runs it: no knob, pin or evidence reaches it. Under the numbering with integers apart the order
 reads an integer taken apart as one mark first, whatever it is, so the copies of one step lay their sides alike; the

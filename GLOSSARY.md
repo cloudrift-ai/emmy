@@ -469,7 +469,8 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
 - **Restamp** — The rewrite of a golden onto the fresh lowering of its own programs (`emmy golden restamp`): every
   kernel takes the body a fresh lowering gives it, every decision is taken again on the fresh parent (a cut recorded
   under a key the fresh parent does not offer is re-spelled at the seams that mint its stored pieces, or pieces that
-  read and write what the stored ones did where a piece was re-keyed too), a row whose kernel was re-keyed — the stored
+  read and write what the stored ones did where a piece was re-keyed too, and a kept value at the value whose kernel
+  is the stored one), a row whose kernel was re-keyed — the stored
   body and the fresh one compute different exact identities — keeps its schedule and loses its measurement, a kernel no
   fresh kernel writes is dropped with its rows. A golden the restamp leaves unchanged is current; `emmy golden check`
   and the suite ask exactly that. Given a PTX baseline (`--ptx-baseline`, written by `emmy golden realize --ptx` before
