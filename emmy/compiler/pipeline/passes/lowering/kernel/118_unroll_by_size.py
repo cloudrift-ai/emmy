@@ -12,8 +12,7 @@ precision decisions). What does not change across trips is computed once ahead o
   it steps ``C`` trips at a time, ``C`` the largest power of two that divides ``N`` with ``C·(size + 2) ≤ 199``, and
   eight where the rule gives two and eight divide ``N`` (the f32 register-tile matmuls' 128-trip ``_ki`` loop). It
   stays as it is when ``N`` is odd. A stepping loop left with at most four trips of at most 128 work each is written
-  out in full: the sibling loops of a register tile then run side by side
-  (``fused/norm-weight-linear-f16-computed-b``, eight loops of 128 trips).
+  out in full, as ptxas writes it.
 - **A loop whose trips only the launch knows** (a symbolic extent, :func:`_unroll.runtime_bound`) takes ``C`` copies,
   the largest of 16, 8, 4 and 2 with ``C·(size + 7) ≤ 228``, none past a size of 89: a loop stepping ``C`` trips
   while that many are left, then the trips left in blocks of half as many copies down to one, four and a loop of one

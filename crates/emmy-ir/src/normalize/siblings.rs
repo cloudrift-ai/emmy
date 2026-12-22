@@ -7,6 +7,7 @@ use std::sync::Arc;
 use super::{distinct_names, with_bodies};
 use crate::body::{Body, free_names, ordered_sibling_defs};
 use crate::expr::Expression;
+use crate::field::Exprs;
 use crate::numbering::{Key, expression_key};
 use crate::order::ordering_constraints;
 use crate::statement::*;
@@ -52,6 +53,51 @@ fn walk(l: &Loop) -> Walk {
 /// body.
 type WalkOf = fn(&Statement) -> Option<Walk>;
 
+/// The loops of one walk at one place, by their positions in the scope, in the groups that become one loop each:
+/// [`all_together`] for the normal form, [`loading_a_cell_in_common`] for a Kernel IR body.
+type Together = fn(&[Arc<Statement>], Vec<usize>) -> Vec<Vec<usize>>;
+
+/// Every loop of a walk at one place is one loop.
+fn all_together(_: &[Arc<Statement>], members: Vec<usize>) -> Vec<Vec<usize>> {
+    vec![members]
+}
+
+/// The loops of a walk at one place that load a cell another of them loads in the same round, with that one: there the
+/// join loads it once. Loops that load nothing in common stay apart, since joined they remove no work and only make
+/// one loop of several: four rows' reduce loops ran at half the speed as one kernel loop on an A100.
+fn loading_a_cell_in_common(stmts: &[Arc<Statement>], members: Vec<usize>) -> Vec<Vec<usize>> {
+    let cells = |index: usize, axis: Name| -> Vec<(Name, Exprs)> {
+        let Statement::Loop(l) = &*stmts[index] else {
+            return Vec::new();
+        };
+        let names = HashMap::from([(l.axis.name, axis), (axis, l.axis.name)]);
+        let renamed = l.body.map_each(&mut |stmt| Statement::rename(stmt, &names));
+        let loads = renamed.stmts().iter().filter_map(|stmt| match &**stmt {
+            Statement::Load(load) => Some((load.input, load.index.clone())),
+            _ => None,
+        });
+        loads.collect()
+    };
+    let Statement::Loop(first) = &*stmts[members[0]] else {
+        return vec![members];
+    };
+    let mut groups: Vec<(Vec<usize>, Vec<(Name, Exprs)>)> = Vec::new();
+    for member in members {
+        let own = cells(member, first.axis.name);
+        match groups
+            .iter_mut()
+            .find(|(_, seen)| own.iter().any(|cell| seen.contains(cell)))
+        {
+            Some((group, seen)) => {
+                group.push(member);
+                seen.extend(own);
+            }
+            None => groups.push((vec![member], own)),
+        }
+    }
+    groups.into_iter().map(|(group, _)| group).collect()
+}
+
 /// The walk of a loop of reductions alone. One that stores while it folds is the nest of its store, and the nests say
 /// where it stands: a reduction it holds that the store does not read leaves it first.
 fn walk_of(stmt: &Statement) -> Option<Walk> {
@@ -76,8 +122,9 @@ fn walk_of_kernel_loop(stmt: &Statement) -> Option<Walk> {
 }
 
 /// `body`, a Kernel IR body with its names distinct, with the loops of one walk that stand at one place ([`places`])
-/// joined, in every scope: a thread that walks a range twice, where neither walk waits on the other, walks it once,
-/// and loads what both read once. That removes work and adds none.
+/// and load a cell in common ([`loading_a_cell_in_common`]) joined, in every scope: a thread that walks a range twice,
+/// where neither walk waits on the other, walks it once and loads what both read once. That removes work and adds
+/// none.
 pub fn join_loops_of_one_walk(body: &Body) -> Result<Body> {
     fn joined(body: &Body, around: &mut Vec<Name>) -> Result<Body> {
         let mut counts: HashMap<Walk, usize> = HashMap::new();
@@ -95,7 +142,12 @@ pub fn join_loops_of_one_walk(body: &Body) -> Result<Body> {
         walks.sort_by_cached_key(|walk| walk_key(walk, around));
         let mut merged = body.clone();
         for walk in walks {
-            merged = merged_at(&merged, &walk, walk_of_kernel_loop)?;
+            merged = merged_at(
+                &merged,
+                &walk,
+                walk_of_kernel_loop,
+                loading_a_cell_in_common,
+            )?;
         }
         merged.try_map_each(&mut |stmt| {
             let nested = stmt.nested();
@@ -170,7 +222,7 @@ fn merged_under(given: &Body, around: &mut Vec<Name>) -> Result<Body> {
     walks.sort_by_cached_key(|walk| walk_key(walk, around));
     let mut merged = body.clone();
     for walk in walks {
-        merged = merged_at(&parted(&merged, &walk)?, &walk, walk_of)?;
+        merged = merged_at(&parted(&merged, &walk)?, &walk, walk_of, all_together)?;
     }
     merged.try_map_each(&mut |stmt| {
         let nested = stmt.nested();
@@ -371,8 +423,9 @@ fn places(
     Ok(place)
 }
 
-/// `body` with its loops of `walk` that stand at one place ([`places`]) merged.
-fn merged_at(body: &Body, walk: &Walk, walk_of: WalkOf) -> Result<Body> {
+/// `body` with its loops of `walk` that stand at one place ([`places`]) merged, each group `together` makes of them one
+/// loop.
+fn merged_at(body: &Body, walk: &Walk, walk_of: WalkOf, together: Together) -> Result<Body> {
     let stmts = body.stmts();
     let before = ordering_constraints(body, true);
     let mut places_of: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
@@ -387,7 +440,10 @@ fn merged_at(body: &Body, walk: &Walk, walk_of: WalkOf) -> Result<Body> {
     // The statement each one stands in afterwards: itself, or the first loop of its place.
     let mut held: Vec<usize> = (0..stmts.len()).collect();
     let mut out = stmts.to_vec();
-    for members in places_of.into_values() {
+    for members in places_of
+        .into_values()
+        .flat_map(|members| together(stmts, members))
+    {
         let Statement::Loop(first) = &*stmts[members[0]] else {
             continue;
         };
@@ -1149,6 +1205,21 @@ mod tests {
         ] {
             assert_eq!(walks_and_loads(&two_walks(second)).0, 2, "{second}");
         }
+    }
+
+    #[test]
+    fn walks_that_load_nothing_in_common_stay_apart() {
+        // Two rows' sums: joined they would load nothing once that they load twice apart.
+        let given = "for i in 0..64:
+  for k in 0..128:
+    x = load S[i, k]
+    s <- add(s, x) over k
+  for j in 0..128:
+    y = load S[i + 64, j]
+    t <- add(t, y) over j
+  Y[i] = s
+  Z[i] = t";
+        assert_eq!(walks_and_loads(given), (2, 2));
     }
 
     /// A reduction that loads back what its loop stores stays with the store.
