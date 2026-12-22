@@ -418,6 +418,9 @@ fn turned(
         if !from_below {
             return None;
         }
+    } else if op == Operation::Less {
+        // With no coordinate to read, a strict bound is the end of a range already.
+        return None;
     }
     let (left, right) = (left.clone(), right.clone());
     Some(match op {

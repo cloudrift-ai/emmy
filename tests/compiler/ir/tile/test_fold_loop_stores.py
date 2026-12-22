@@ -78,14 +78,14 @@ for i in 0..4:
   Z[i] = m
 """
 
-# A store that reads a coordinate around the loop: a causal mask.
+# A store that reads a coordinate around the loop: a causal mask, its test spelled as the normal form spells it.
 _MASKED = """
 for i in 0..4:
   for k in 0..16:
     f32 x = load S[i, k]
     z = 0.5 * x
     v = select:
-      x when k < i + 1
+      x when i - k + 1 > 0
       z when true
     acc <- add(acc, v) over k
     W[i, k] = v
