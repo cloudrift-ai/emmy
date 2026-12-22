@@ -112,7 +112,11 @@ keeps two. Nothing chooses the slots: it is no knob. Such a buffer, and a value 
 own buffers (`TileOp.own_buffers`): the node owns it as a port and its launch keeps it live. The nests such a kernel
 holds share the loops the normal form gives them (`merge_sibling_nests`, which the IR `ARCHITECTURE.md` describes). A
 batch every nest has is their outermost loop, so it is a grid axis, and every grid axis of the kernel is bound around
-the whole term: a round of the batch holds every nest, in order.
+the whole term: a round of the batch holds every nest, in order. Where a step reads its state at another position of a
+loop around the steps, such as column 0 from every column, the normal form puts that loop outside the steps, since
+column 0 is an earlier round of each. The lift moves it inside them (`steps_outside`), where every load inside it of a
+buffer it stores is at the store's position along it, or of the state one step back. Each step then runs its columns
+side by side, and they wait on each other once a step. The statements beside the steps take a loop of their own each.
 
 A kernel runs the steps of a recurrence in a nest of their own, and the nest merge puts that nest into the loop its
 readers share where there is one (the output of a chunk loop reads the state the chunk before left). The loop may run
