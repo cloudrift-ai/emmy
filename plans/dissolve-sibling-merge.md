@@ -337,7 +337,15 @@ A prototype on main's test set. Its numbers are in #1625; what follows is what t
 - **On today's main** (a3a484419, 2026-12-22): the landing tree with the cut half at e727b3277 and the join half at
   ebc57bdab gives final forms for the four `view_6` and the three `add_89`. Main's #1674 moves a state's steps outside
   a column loop in the lift; here the join shares that loop with the seed's store, and the lift's check refuses it (two
-  tests of `test_roll_recurrence.py`). The check is in `_fromloop.py`.
+  tests of `test_roll_recurrence.py`). The form stays (it is the maximal one); the check is the lift's, on the main
+  plan's side, handed over with its smallest kernel in the shared notes (`lift-and-seam-gaps`).
+- **The `pad` kernels' repeated work has no seam.** Programs 7 and 8 do 1.67 and 2.56 times main's work written out
+  (case 6). The repeated value is a subroutine, one head's RMS-norm factor called once per group of 16, but it calls
+  a recurrence, and the seam rule leaves such a value out: no cut or keep takes the work back today. A gap in the cut,
+  on the main plan's side, handed over in the same note.
+- **Before finalization**, by owner: the cut half lands under this branch (the split session); the lift's check and
+  the seam for a value that calls a recurrence (the main plan); the heads test (this branch); the full recount of the
+  landing tree on today's main, about 45 minutes of a box (waits for compute); then finalization itself.
 - **Window loops in the stored kernels** (`for k in 0..i + 1 of 4`): 3 kernel bodies on main (the causal attention of
   A100 155 to 157), 5 on this branch (and the two `pad`), and 17 to 19 kernels with one inside a subroutine only. No
   kernel body holds two of one size side by side. Convolution and pooling write a window as a full loop at `i + k`.
