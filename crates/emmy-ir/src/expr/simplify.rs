@@ -597,7 +597,10 @@ fn low_digit_whole(
     signed_terms(sum, 1, &mut parts);
     let (at, whole) = parts.iter().enumerate().find_map(|(at, (m, part))| {
         let (x, c) = int_remainder(part)?;
-        if parts.iter().any(|(_, other)| int_quotient(other) == Some((x, c))) {
+        if parts
+            .iter()
+            .any(|(_, other)| int_quotient(other) == Some((x, c)))
+        {
             return None;
         }
         let span = m.checked_mul(c).filter(|span| *m > 0 && span % d == 0)?;

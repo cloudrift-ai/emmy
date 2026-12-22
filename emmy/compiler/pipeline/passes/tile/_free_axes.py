@@ -148,8 +148,11 @@ def _sides_alone(body: Body) -> int:
             assigned[stmt.name] = stmt.value
         product = assigned.get(stmt.value.name, stmt.value) if isinstance(stmt, Accum) and isinstance(stmt.value, Var) else None
         if isinstance(product, BinaryExpression) and product.op == "*":
-                left, right = ({name for var in side.free_vars() for name in ({var} & free) | reach.get(var, frozenset())} for side in (product.left, product.right))
-                alone += not (left - right) or not (right - left)
+            left, right = (
+                {name for var in side.free_vars() for name in ({var} & free) | reach.get(var, frozenset())}
+                for side in (product.left, product.right)
+            )
+            alone += not (left - right) or not (right - left)
         for name in stmt.defines():
             reach[name] = reached
     return alone
@@ -356,7 +359,9 @@ def _split_once(body: Body, names: frozenset[str], shapes: dict, whole=lambda bo
                 if held and _sides_alone(whole(out)) >= _sides_alone(whole(body)):
                     continue
                 return out
-        inner = _split_once(stmt.body, names, shapes, lambda b, i=i, stmt=stmt: whole(Body((*body[:i], stmt.replace(body=b), *body[i + 1 :]))))
+        inner = _split_once(
+            stmt.body, names, shapes, lambda b, i=i, stmt=stmt: whole(Body((*body[:i], stmt.replace(body=b), *body[i + 1 :])))
+        )
         if inner is not None:
             return Body((*body[:i], stmt.replace(body=inner), *body[i + 1 :]))
     return None
