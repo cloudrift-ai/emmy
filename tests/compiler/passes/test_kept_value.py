@@ -13,7 +13,7 @@ from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.expression import Var
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.loop.assembly import NotSupported, definitions
+from emmy.compiler.ir.loop.assembly import NotSupported, definitions, recurrences
 from emmy.compiler.ir.stmt import Write, parse_body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.tile.ir import loaded_buffers
@@ -449,8 +449,11 @@ def _mixed(walk) -> dict[str, str]:
     seams = kernel_seams(walk.op)
     (keep,) = (seam.spelling for seam in seams if "keep" in seam.values)
     for seam in (seam for seam in seams if "cut" in seam.values):
+        built = arm(walk, {seam.spelling: "cut", keep: "keep"})
+        if built is None:
+            continue  # the cut value reads the kept one: no decision
         try:
-            arm(walk, {seam.spelling: "cut", keep: "keep"}).expand()
+            built.expand()
         except ValueError:
             continue
         return {seam.spelling: "cut", keep: "keep"}
@@ -500,7 +503,11 @@ def test_a_decision_cuts_a_value_the_value_it_keeps_reads(run_graph) -> None:
     walk = _walk(graph)
     seams = kernel_seams(walk.op)
     keep = {seam.spelling: "keep" for seam in seams if "keep" in seam.values}
-    (projection,) = (seam for seam in seams if "cut" in seam.values and seam.target.seed is None and "w" in seam.target.buffers)
+    (projection,) = (
+        seam
+        for seam in seams
+        if "cut" in seam.values and seam.target.seed is None and "w" in seam.target.buffers and not recurrences(seam.target.body)
+    )
     decision = {projection.spelling: "cut", **keep}
     pieces = _tiles(arm(walk, decision).expand()[0])
     assert len(pieces) == 2 and [piece.op.placement_decided for piece in pieces].count(True) == 1
