@@ -318,24 +318,26 @@ pub(super) fn every_reduction_apart(body: &Body, of: &dyn Fn(&Loop) -> bool) -> 
 
 /// The statements of each reduction a loop over `body` folds, the ones that read one another while they run as one, and
 /// what the body stores as one with the reductions it reads and the ones that store or load it back, the last; none where they
-/// are one or a loop or a test inside the body folds a state.
-fn reductions(body: &Body) -> Result<Vec<Body>> {
+/// are one.
+fn reductions(given: &Body) -> Result<Vec<Body>> {
+    // A fold over several loops is one fold: a loop inside that folds several states of this body holds each in a loop
+    // of its own first.
+    let mut apart = Vec::with_capacity(given.len());
+    for stmt in given.stmts() {
+        apart.extend(reductions_apart(stmt)?);
+    }
+    let body = &match apart.len() == given.len() {
+        true => given.clone(),
+        false => distinct_names(&given.rebuilt(apart)),
+    };
     let states = body.escaping_states();
+    // What a statement folds counts at any depth: a loop or a test that updates a state inside it folds it too, and
+    // the states one statement folds are one reduction.
     let folds = |stmt: &Statement| {
-        stmt.defines()
+        ordered_sibling_defs(stmt)
             .into_iter()
             .filter(|name| states.contains(name))
     };
-    // What a statement folds counts at any depth: a loop or a test that updates a state inside it folds it too, and the
-    // loop that holds it stays whole. Where every update is a statement of this body, the updates of one state are
-    // one reduction.
-    let nested = body.stmts().iter().any(|stmt| {
-        let deep = ordered_sibling_defs(stmt).into_iter();
-        deep.filter(|name| states.contains(name)).count() != folds(stmt).count()
-    });
-    if nested {
-        return Ok(Vec::new());
-    }
     let mut order: Vec<Name> = Vec::new();
     for state in body.stmts().iter().flat_map(|stmt| folds(stmt)) {
         if !order.contains(&state) {
@@ -353,9 +355,9 @@ fn reductions(body: &Body) -> Result<Vec<Body>> {
             .collect();
         let (cone, _) = body.backward_cone(&read);
         let mut held: (HashSet<Name>, BTreeSet<usize>) = (
-            cone.iter()
-                .flat_map(|member| folds(member.stmt()))
-                .chain([state])
+            (cone.iter().map(|member| member.stmt()))
+                .chain(own.iter().map(|index| &body.stmts()[*index]))
+                .flat_map(|stmt| folds(stmt))
                 .collect(),
             cone.iter().map(|member| member.index).chain(own).collect(),
         );
@@ -529,6 +531,56 @@ mod tests {
 
     fn merged(text: &str) -> Body {
         merge_sibling_reduce_loops(&body(text)).unwrap()
+    }
+
+    /// A triangular recurrence of a product of two folds over two loops: the folds a loop around them does not read
+    /// leave it in the first pass, though the merge of sibling reduce loops gives them one nest with a fold that does.
+    /// Left in, the second pass reads each product apart and makes a subroutine of the one inside: two forms.
+    #[test]
+    fn a_fold_over_two_loops_leaves_a_loop_it_does_not_read() {
+        let given = r"sub s_g(p0 in 0..3) -> acc0:
+  for a0 in 0..16:
+    for a1 in 0..8 seed=false:
+      f32 v0 = load Q[a0, a1, p0]
+      acc0 <- add(acc0, v0) over a0, a1
+sub s_f(p0 in 0..3, p1 in 0..3) -> v2:
+  v0 = call s_g[Q](p0)
+  v1 = call s_g[Q](p1)
+  v2 = v0 * v1
+sub s_u1(p0 in 0..1) -> v2:
+  for a0 in 0..1:
+    v3 = call s_f[Q](a0, p0)
+    v4 = call s_f[Q](1, a0)
+    v5 = v3 * v4
+    acc0 <- add(acc0, v5) over a0
+  v0 = call s_f[Q](1, p0)
+  v2 = v0 + acc0
+sub s_t1(p0 in 0..3, p1 in 0..3) -> v2:
+  v0 = call s_u1[Q](1 == p0 && p1 < 1 ? p1 : 0)
+  v1 = call s_f[Q](p0, p1)
+  v2 = select:
+    v0 when 1 == p0 && p1 < 1
+    v1 when true
+sub s_u2(p0 in 0..2) -> v2:
+  for a0 in 0..2:
+    v3 = call s_t1[Q](a0, p0)
+    v4 = call s_t1[Q](2, a0)
+    v5 = v3 * v4
+    acc0 <- add(acc0, v5) over a0
+  v0 = call s_t1[Q](2, p0)
+  v2 = v0 + acc0
+sub s_t2(p0 in 0..3, p1 in 0..3) -> v2:
+  v0 = call s_u2[Q](2 == p0 && p1 < 2 ? p1 : 0)
+  v1 = call s_t1[Q](p0, p1)
+  v2 = select:
+    v0 when 2 == p0 && p1 < 2
+    v1 when true
+for a0 in 0..3:
+  for a1 in 0..3:
+    v0 = call s_t2[Q](a0, a1)
+    O[a0, a1] = v0";
+        let normal = text(&afresh(given));
+        assert_eq!(text(&afresh(&normal)), normal, "not final");
     }
 
     #[test]
