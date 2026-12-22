@@ -138,10 +138,12 @@ Until the user decides one of these, a session builds what the decided forms say
 12. **Decided: what the choice in an index costs** (row 3). The owner, asked "Accept about 2% slower lowering in PR
     1668 until the cheaper proof lands?": "Yes, accept". The choice rule stays in #1668. See "Measured" for the
     times, and "Row 3b" for what the proof by numbers does and does not give back.
-13. **Whether a box may hold cells no call is at** (row 3). The widest gap gives the owner's own example a box of nine
-    blocks and three rows with three such cells, outside the buffer; #1668 splits a box only where it reaches no
-    further than the values read, and the case is marked again. PR 1676 prototypes the stricter test, values at
-    every cell of the box. See "Row 3" in "The work".
+13. **Decided: a box may hold cells no call is at, and the cut masks them** (row 3). The owner, 2026-12-22, asked in
+    the session `subroutine-other-buffers` "May a subroutine's box hold cells that no call reads?": "I think yes, we
+    can do masking", and, offered a small step first or the mask at once: "Go straight to the mask". PR 1676, stacked
+    on #1668, builds it: the cut stores a subroutine at the cells the kernel's calls read. #1668 has no mask, so it
+    still splits a box only where it reaches no further than the values read, and its case stays marked; PR 1676
+    takes that condition out and unmarks the case. See "Row 3" in "The work".
 
 The check the first iteration builds for points 1 and 2 is a proposal, not a decision: the values of one number are one
 subroutine only where one of them is the general value and every other one is a call of it. The places give what each
@@ -405,7 +407,7 @@ goes.
 | --- | --- | --- | --- |
 | Two copies at constants only, with no value at any row beside them: the mapping invents no parameter, so neither is a call of the other | 0 | comparison `two_taps_of_a_window` | open point 1 |
 | One computation read through loops of another number or order: one value holds two sums in one loop, the other in two loops at two depths, so the loops do not go with one another in order (the Gated DeltaNet layers of the stored programs give such pairs) | 0 | comparison `operands_that_read_one_value` | no row: the audit (2b) did not take it |
-| A box from the widest gap that holds cells no call is at: blocks that read `64 * b`, `64 * b + 1` and `64 * b + 63` would be nine blocks of three rows that hold rows -1, 512 and 513, which a cut would load from outside the buffer. A box is split only where it reaches no further than the values read, so the three sums are one run of 512 rows | 1 case | forms `box_of_three_rows_across_blocks` | the owner (open point 13); PR 1676 prototypes values at every cell of the box |
+| A box from the widest gap that holds cells no call is at: blocks that read `64 * b`, `64 * b + 1` and `64 * b + 63` would be nine blocks of three rows that hold rows -1, 512 and 513, which a cut would load from outside the buffer. A box is split only where it reaches no further than the values read, so the three sums are one run of 512 rows | 1 case | forms `box_of_three_rows_across_blocks` | PR 1676, stacked on #1668: the cut masks the cells no call reads, as the owner decided (open point 13), and the condition goes |
 
 ## The test sets
 
@@ -432,7 +434,7 @@ both sets, by the rules of "How an iteration goes".
 | 1 | The numbering with arguments apart and its mapping; the comparison set; the rule's grouping and its match of a value at one place replaced by them, and the old matcher deleted | session `index-arguments`, branch `feature/comparison-constants-as-arguments`, #1654 | done: the old matcher is gone but for what the list under this table keeps; 7 forms cases marked |
 | 2 | The mapping is solved from the accesses (see "Iteration 2"), and the numbering with arguments apart deleted | session `mapping-from-accesses`, branch `feature/subroutine-mapping-from-accesses`, #1659 | done: the reading by place and the mode are gone; the 7 forms marks of iteration 1 removed; the comparison set answered by the solve and the proof; lowering 7.7% slower than main (open point 9) |
 | 2b | An agent audits the rule's code and the solver and cuts further; a cut may turn a decided case red, and each becomes a marked case with a row in "Unsolved" | session `subroutine-rule-cuts`, branch `feature/subroutine-rule-cuts`, #1665 | done: no site per value, the buffers paired by the solver, the shape and its conditions gone, the solver's equalities its own, pieces of the parameters, of the solver and of the rule cut; the conditions the shape held cut and brought back for the pass tests; the corpus's derived halves regenerated; 9 forms cases, 3 comparison verdicts and 2 parameters of a pass test marked; what stayed has its number or its test under "Measured" |
-| 3 | A division by a constant in an index is a quotient and a remainder of its own: one pair, read by the solver on both values and the other way in an equation, by a value's own parameters, and by the box of a parameter, whose remainders start after the widest gap | session `subroutine-divisions-in-solver`, branch `feature/subroutine-divisions-in-solver`, #1668 | done as far as the pair carries: 8 of the 9 forms cases, the 3 comparison verdicts and the 2 parameters of a pass test that #1665 marked pass again, and one forms case is marked again (a box that would hold cells no call is at, open point 13); lowering is up to about 2% slower than main, which the owner accepted until row 3b; the code that keeps two values read one way (`settled`, `levelled`, `runs`, `by_role`, `closed`, `parameters_of`) did not go and is row 3b's, and a coordinate read by divisors that do not nest is row 3c's; see "Row 3" under this table |
+| 3 | A division by a constant in an index is a quotient and a remainder of its own: one pair, read by the solver on both values and the other way in an equation, by a value's own parameters, and by the box of a parameter, whose remainders start after the widest gap | session `subroutine-divisions-in-solver`, branch `feature/subroutine-divisions-in-solver`, #1668 | done as far as the pair carries: 8 of the 9 forms cases, the 3 comparison verdicts and the 2 parameters of a pass test that #1665 marked pass again, and one forms case is marked again until PR 1676 (a box that holds cells no call is at, which the cut is to mask, open point 13); lowering is up to about 2% slower than main, which the owner accepted until row 3b; the code that keeps two values read one way (`settled`, `levelled`, `runs`, `by_role`, `closed`, `parameters_of`) did not go and is row 3b's, and a coordinate read by divisors that do not nest is row 3c's; see "Row 3" under this table |
 | 3b | The proof by value numbers: after the solver's answer the two values are compared by their plain numbers, and the normal form proves only where the numbers differ; then what keeps two values read one way without a proof goes, one piece at a time and each measured | next phase, a new session after #1668 merges | decided by the owner, not built; see "Row 3b" under this table |
 | 3c | A parameter that is a function of the others is eliminated and computed in the body, the functions tried taken from what the calls pass | a later phase, after row 3b | decided by the owner, not built; see "Row 3c" under this table |
 | 4 | One mode for the roll's step proof, the merge of copies and the rule | in part by #1659 | the rule reads no mode; the roll's integers apart and the plain numbering are left (open point 5) |
@@ -476,9 +478,10 @@ and 513. A cut that stores the subroutine over its box loads them, outside a buf
 `subroutine-other-buffers` found it on the host, on this branch. Values read one way get no box check (`within` is asked
 only of a call), and before the sides a box was one run between the least and the greatest value read, which cannot
 reach past them. So a box is split into sides only where the sides together reach no further than the values read; the
-example is then one run of 512 rows again, as on main, and the case carries its mark. Whether a box may hold cells no
-call is at, and what the cut then stores, is the owner's (open point 13). PR 1676 prototypes the stricter test, values
-at every cell of the box.
+example is then one run of 512 rows again, as on main, and the case carries its mark. The owner has since decided that a
+box may hold cells no call is at and that the cut masks them (open point 13). The mask is PR 1676's, stacked on this
+one: there the cut stores a subroutine at the cells its calls read, this condition goes and the case is unmarked. In
+#1668, which has no mask, the condition and the mark stay.
 
 Not decided by the owner: two gaps of one width. The start that is the least remainder is taken, 0 where 0 is one,
 which reads the values alone; this is the orchestrator's reading. The smallest kernel with a tie reads rows `8 * b`,
@@ -572,7 +575,7 @@ it (kernels in the PR body):
 | The cut: no division then reads the two together ("apart") | the kernel of row 3c, divisors that do not nest | a box of six cells for four places. Shaped for that case, and goes with row 3c |
 | The box: the remainders are more than one value | every box of a parameter whose calls pass one remainder (`X[8 * b]` alone) | a side of one value, and the multiples are split off again without end |
 | The box: remainders that take every value within one `by` are one run with the multiples | a flat index of whole rows, `A[8 * h + d]` with `d` in 0..8 (forms `half_of_a_row_beside_the_row`, `two_columns_of_a_pair`, `value_at_a_row_in_two_digits`): one parameter over 32 columns | `(p0 in 0..4, p1 in 0..8)` reading `A[8 * p0 + p1]`: the same cells as two parameters |
-| The box: the two sides reach no further than the values read | blocks that read `64 * b`, `64 * b + 1` and `64 * b + 63` (forms `box_of_three_rows_across_blocks`, marked): one run of 512 rows | nine blocks of three rows that hold rows -1, 512 and 513, outside the buffer when a cut stores the box |
+| The box: the two sides reach no further than the values read | blocks that read `64 * b`, `64 * b + 1` and `64 * b + 63` (forms `box_of_three_rows_across_blocks`, marked): one run of 512 rows | nine blocks of three rows that hold rows -1, 512 and 513, outside the buffer when a cut stores the box. Goes with PR 1676, whose cut masks such cells |
 | The solver: an equation is read as the pair | `8 * b + i == m` with `i` in 0..8 (forms `two_rows_of_a_block_swapped`): `b` is the quotient | `i` is `m - 8 * b` and `b` is left free: no call, the two products written out |
 | The solver: only where the name's ends are less than a multiple apart | `X[8 * b + i]` with `i` in 0..16 beside `Y[b]`, called at `X[8 * c + j + 8]` and `Y[c]` (comparison `row_past_its_block`, added): a call at `i = j + 8` | read as a remainder, `i` is `j` and `b` is `c + 1`, the read of `Y` contradicts it, and there is no call |
 | The solver: a part that is no sum is a name | two entries that hold the same clamp: the names cancel and the rest is an equation | no equation from an entry that holds a clamp. The name is keyed by the expression, not its text |
