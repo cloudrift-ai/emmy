@@ -901,7 +901,11 @@ impl Fold {
         let root = lowering.new_nest(opened, bound);
         lowering.place(self, &Vec::new(), None, root)?;
         let writes: Vec<&Statement> = stores.iter().map(|spec| &*spec.write).collect();
-        Ok(in_store_order(&lowering.assemble(root, &[])?, &writes))
+        Ok(in_store_order(
+            &lowering.assemble(root, &[])?,
+            &writes,
+            &HashMap::new(),
+        ))
     }
 }
 

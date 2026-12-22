@@ -232,15 +232,17 @@ def _parted(stmts, path: tuple = ()) -> tuple[list[Statement], list[OutputSpec]]
     return pure, stores
 
 
-def extract_output_specs(stmts) -> tuple[tuple[Statement, ...], tuple[OutputSpec, ...]] | None:
+def extract_output_specs(stmts, outside=None) -> tuple[tuple[Statement, ...], tuple[OutputSpec, ...]] | None:
     """Split an effectful projection stmt stream into ``(pure stmts, OutputSpec decorations)`` — the conversion-side
     inverse of :func:`apply_output_specs`, valid only where putting the stores back gives the stream again, each scope
     in the order of its stores (``in_store_order``); ``None`` otherwise. A store is a plain spec, one under output
-    loops a ``sweep`` spec over their axis path (:func:`_parted`). An already pure stream returns ``(stmts, ())``."""
+    loops a ``sweep`` spec over their axis path (:func:`_parted`). An already pure stream returns ``(stmts, ())``.
+    ``outside`` maps each value the stream reads that it does not compute, a fold's edge, to the buffers it loads: a
+    statement that reads one stands behind the stores of those buffers, as one that loads them does."""
     if (parted := _parted(stmts)) is None:
         return None
     pure, stores = parted
-    if apply_output_specs(pure, stores) != in_store_order(stmts, [spec.write for spec in stores]):
+    if apply_output_specs(pure, stores, outside=outside) != in_store_order(stmts, [spec.write for spec in stores], outside):
         return None
     return tuple(pure), tuple(stores)
 

@@ -178,11 +178,10 @@ Tile kernel is lifted from the written-out body, of which the kept body is the o
 recorded on and the kernel it is read for offer the same seams under the same names, whatever their buffers are
 called and whatever program they were fused in.
 
-Every subroutine is a seam (`cuttable_seams`) but six kinds: one with no parameter that folds nothing is a scalar the
+Every subroutine is a seam (`cuttable_seams`) but five kinds: one with no parameter that folds nothing is a scalar the
 kernel computes in passing (a one-row kernel's statistic has no parameter either, and is a seam stored in one cell); one
 that only loads copies global memory; a recurrence and its seed are seams only as the paragraph above on recurrences
-says; one that calls a recurrence runs inside the step, after the step before it; a pointwise value the kernel only
-stores is the value of an output,
+says; a pointwise value the kernel only stores is the value of an output,
 which a cut would store and copy; and one the kernel only copies to its outputs is the kernel itself: every store
 writes it at the coordinates it is computed at, and converts it at most by storing it. That last cut is no decision,
 and a stored decision whose piece is its parent would price itself without end, which the tune DB refuses to store.
@@ -285,7 +284,10 @@ pair is one seam, one key, so its arm is a single-seam arm like any other.
 `kernel_seams` is the one list of a kernel's seams, each with the values its key takes, by one rule: a seam takes `cut`
 where a piece can compute its value ahead of the readers, and `keep` where no piece can and the kernel can store the
 value once for them. A subroutine, an output region and a joined pair take `fuse` and `cut`; a value of a step, and in a
-kernel that runs its recurrences itself a value that reads one, take `fuse` and `keep`. A decision is a map of
+kernel that runs its recurrences itself a value that reads one, take `fuse` and `keep`. A value that calls a recurrence
+is a seam like any other: its piece is a launch of its own that runs what it reads, the recurrence included (a head's
+RMS factor over a decay's last state, which a loop over the head's groups computes again for each group). Where the
+kernel can also keep it, it takes all three. A decision is a map of
 seams to values, and `arm` realizes any one of them: it cuts what the decision cuts, then the piece that holds a kept
 value keeps it. The unpinned fork offers the fused kernel, one arm per seam and value, and the full-projection cut, in
 the order `kernel_seams` lists them. Any other decision is no arm of the ballot: a pin, a recorded route or the policy
@@ -313,7 +315,10 @@ Where `keep` is legal is read off the kernel, not tried (`_can_keep`): the buffe
 stored at a step the body holds (`stepped_at`), and one block owns each cell of the buffer with every reader of it —
 each grid loop a call of the value reads, every call takes bare at one parameter. The kernel `keep` leaves has its
 placement decided: no cut of a kernel that loads what it stores is offered. One decision may keep a value beside a cut;
-a cut of what the value reads changes the value, so no piece holds it and the decision is refused.
+a cut of what the value reads changes the value, so no piece holds it and the decision is refused. What a cut value may
+read is nothing kept (`reads_kept`): a kept buffer is the kernel's own, which no other kernel reads, so a decision that
+keeps a value and cuts one that reads it names nothing. `arm` builds no arm for it and a pin of it is refused with that
+reason.
 Every cut piece, split partial and finalize is a kernel of its own name, `k_` and the first 12 hex digits
 of its exact identity (`pipeline/ARCHITECTURE.md`), and a KERNEL pin `FAMILY@k_<hash>` names every kernel of that
 name, matched by equality (`knob.kernel_pin`, `knob.pinned_kernel`). A `PLACE` kernel pin may name a seam of that

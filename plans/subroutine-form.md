@@ -1509,6 +1509,21 @@ kernels, so a restamp, a record and a refit run before it lands would be run aga
    (from PR 11), and stops reading a bare `STAGE` as a lone state's storage once the rows are respelled.
    Before the refit, write "a row with no sizes counts at every size" once (E12's second half, from PR 10): it changes
    the training set by a few kernels.
+   From #1690: the placement prior gains a feature for repeated work, so it can see an arm that computes one value at
+   every reader. It is how often a block computes a value against how many values the value's arguments take: for each
+   call in a piece, the trips of the loops a block runs around it over the values its arguments take there, read the
+   way `_repeats` in `_subroutine.py` reads a call (an argument's values bounded from above by its range, never
+   guessed), the largest of a piece's calls, then summed and maxed over the pieces like the other `S_*` features. It is
+   computed in `piece_features` in `features.py`, never stored, and `FEATURIZER_VERSION` moves with it. No rule may
+   use it: a key head read at half the query head and a readout read 2,048 times differ only by this count, and only
+   the prior may read a count. The cases: RTX 5090 hardware golden program 154 (a whole Gated DeltaNet decode layer):
+   on main its default with no evidence was a chain of one-block kernels, the last computing the state's readout again
+   for each of the 2,048 outputs, stopped by the watchdog; with #1690's seams the prior finds an arm that runs right
+   (700 µs, eager 842). And the 41 other programs where #1690 grew the arms of a kernel the prior decides with nothing
+   measured: programs 416, 420, 421, 423, 424, 425 on A100 and H100; 418, 422, 423, 425, 426, 427 on RTX 4090; 101,
+   102, 155, 426, 427 on RTX 5090; 410, 414, 415, 417, 419, 420 on RTX PRO 6000 SE; 123, 124, 175, 176, 336, 337 on V100
+   SXM2; recipes Qwen3.6 35B A3B FP8 (RTX 5090: 7, 8) and Qwen3.8 27B NVFP4 NVIDIA (RTX 5090: 10, 11, 72, 73). Record
+   the arms that repeat a value at every reader beside the ones that compute it once, or the refit sees no case of it.
 2. Restamp every golden and candidate file from main's. Take the test functions of PR 8 off the list.
    Before the restamp, respell by hand the rows whose spelling changed its meaning. From PR 11: a state's empty
    `STAGE` value that meant a launch a step becomes `serial` (44 rows). From PR 12: a state keyed by its position takes

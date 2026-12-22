@@ -1095,7 +1095,9 @@ def _lift_loop_op(op: LoopOp, body, launched: bool) -> TileOp | None:
         return None
     states, free, serial, cell = peeled
     edges, stmts = lift_body(cell, tuple(free))
-    split = extract_output_specs(stmts)
+    # A statement that reads an edge reads what the edge loads: behind the stores of those buffers, a state's included.
+    outside = {name: [load.input for load in loaded_buffers(edge)] for edge in edges for name in edge.exposes}
+    split = extract_output_specs(stmts, outside)
     if split is None:
         raise ValueError("Loop IR effects cannot be represented as output specifications")
     body, output_specs = split
