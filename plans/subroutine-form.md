@@ -1452,6 +1452,13 @@ keep lost its barrier with that load, and a step that loads the state at another
   needed. Open: a decision. Few kernels are re-keyed: 4 of the RTX 5090 golden's 1,642 hold such a sum, and one of the
   103 in the recipe golden of `Qwen3.8-27B-NVFP4`.
 - `map.7`'s feed (a narrower cp.async copy of `in27`): 1 µs. Dropped.
+- **A grid over the heads of a kernel that runs its own steps: not built, since no kernel needs it.** It came from
+  program 154's one-block kernel on main before #1690, which held the steps beside the output projection and the norm
+  after it, both summed over all 32 heads: no loop order gives such a kernel a head grid, and #1690's seams cut it
+  apart by default. The lift has no gap there: the delta rule's step as a kernel that runs its own steps lifts with its
+  heads and columns free, and with its seed read flat or as rows it gives the same kernel. RTX 5090 program 419's
+  kernel with no free axis, on main and with #1690, is the input norm's sum of squares over one row of 5120, with no
+  recurrence: a reduce in one block, and no fault unless its time says otherwise.
 - **The kernel's spill is `map.15`'s, and no rule on the tile's size finds it.** This list blamed `map.9`'s 26×2 tile of
   52 accumulators. Moved one at a time, `map.9` spills about 250 bytes a thread under every tile, none included. With
   `map.15` off `f1x14`, a tile of 14 accumulators, nothing spills, under `f26x2` either. The spill costs little: 128 to
