@@ -1,0 +1,30 @@
+# Two copies with nothing in common, and a nest that reads one of them as stored and the other transposed. By extent
+# alone the second copy would pair as it is stored and the reader could follow only one of them. The map takes a nest
+# a buffer ties to one it has taken before one only an extent ties: the reader, then the second copy, and all three
+# share one nest of two loops.
+# body
+for h in 0..4:
+  for g in 0..4:
+    f32 a = load A[h, g]
+    X[h, g] = a
+for p in 0..4:
+  for q in 0..4:
+    f32 b = load B[p, q]
+    W[p, q] = b
+for i in 0..4:
+  for j in 0..4:
+    f32 x = load X[i, j]
+    f32 w = load W[j, i]
+    y = x + w
+    Y[i, j] = y
+# form
+for a0 in 0..4:
+  for a1 in 0..4:
+    f32 in0 = load B[a0, a1]
+    f32 in1 = load A[a1, a0]
+    W[a0, a1] = in0
+    f32 in2 = load W[a0, a1]
+    X[a1, a0] = in1
+    f32 in3 = load X[a1, a0]
+    v0 = in2 + in3
+    Y[a1, a0] = v0

@@ -555,15 +555,30 @@ fn stored_once(touched: &[Vec<Touch>]) -> Result<()> {
 /// before it that a buffer both touch is indexed by at one position, first where one stores it and the other loads
 /// it, then where both load or both store it, by the same multiple in both. Every loop a buffer pairs is paired first;
 /// then each other loop pairs with the first loop made so far of its extent that the nest has not paired yet, else it
-/// is a loop of its own; never with a loop `apart` names.
+/// is a loop of its own; never with a loop `apart` names. The nests are taken in the order buffers tie them: next is
+/// the first nest that touches a buffer a nest taken touches, else the first nest left, so a pairing by extent alone
+/// never comes ahead of one a buffer gives.
 fn mapped(
     keyed: &[(impl Sized, Nest, usize)],
     touched: &[Vec<Touch>],
     apart: &HashSet<(usize, usize, usize, usize)>,
 ) -> (Vec<(Arc<Axis>, Loop, usize)>, Vec<Vec<usize>>) {
     let mut made: Vec<(Arc<Axis>, Loop, usize)> = Vec::new();
-    let mut maps: Vec<Vec<usize>> = Vec::with_capacity(keyed.len());
-    for (x, (_, nest, _)) in keyed.iter().enumerate() {
+    let mut maps: Vec<Vec<usize>> = vec![Vec::new(); keyed.len()];
+    let mut taken = vec![false; keyed.len()];
+    while let Some(x) = (0..keyed.len())
+        .filter(|x| !taken[*x])
+        .find(|x| {
+            (0..keyed.len()).any(|y| {
+                taken[y]
+                    && (touched[*x].iter())
+                        .any(|mine| (touched[y].iter()).any(|theirs| theirs.buffer == mine.buffer))
+            })
+        })
+        .or_else(|| (0..keyed.len()).find(|x| !taken[*x]))
+    {
+        taken[x] = true;
+        let nest = &keyed[x].1;
         let along: Vec<Vec<usize>> = (nest.loops.iter())
             .map(|around| walked_alike(keyed, touched, &maps, x, around.held.axis.name))
             .collect();
@@ -639,7 +654,7 @@ fn mapped(
             }
             map[k] = at;
         }
-        maps.push(map);
+        maps[x] = map;
     }
     (made, maps)
 }
@@ -665,6 +680,7 @@ fn walked_alike(
         let Some((position, multiple)) = found else {
             continue;
         };
+        // A nest not taken yet has no map: it pairs nothing.
         for (y, theirs) in maps.iter().enumerate() {
             for other in touched[y].iter().filter(|other| {
                 other.buffer == mine.buffer && other.call == mine.call && !other.called
@@ -674,7 +690,11 @@ fn walked_alike(
                         walked_by(entry, &inner[y], own.held.axis.name) == Some(multiple)
                     })
                 });
-                along.extend(walked.map(|ky| (mine.stores == other.stores, theirs[ky])));
+                along.extend(
+                    walked
+                        .and_then(|ky| theirs.get(ky))
+                        .map(|at| (mine.stores == other.stores, *at)),
+                );
             }
         }
     }
