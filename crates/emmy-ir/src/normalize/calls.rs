@@ -656,28 +656,36 @@ for t in 0..3:
 
     #[test]
     fn a_chain_of_subroutines_each_read_at_two_cells_is_not_written_out() {
-        // Each link reads the one before at two cells no other path reaches, so written out the chain doubles a
-        // link: an error. A chain whose paths meet at the same cells is one copy of a link for each cell it is read
-        // at, since a subroutine is expanded once per demand.
-        let chain = |first: &str, second: &str| {
-            let mut text = String::from("sub s0(i in 0..64) -> v:\n  v = load x[i]\n");
-            for link in 1..16 {
+        // Each link reads the one before at `3 * i` and `3 * i + 2`, so every path reaches a cell of its own (its
+        // digits in base 3 are 0 and 2), and written out the chain doubles a link: an error. Each link stands over
+        // three times the cells of the next, so no read wraps. A chain whose paths meet at the same cells is one copy
+        // of a link for each cell it is read at, since a subroutine is expanded once per demand.
+        let chain = |links: u32, first: &str, second: &str, extent: &dyn Fn(u32) -> i64| {
+            let mut text = format!("sub s0(i in 0..{}) -> v:\n  v = load x[i]\n", extent(0));
+            for link in 1..links {
                 text += &format!(
-                    "sub s{link}(i in 0..64) -> v:\n  a = call s{before}[x]({first})\n  b = call s{before}[x]({second})\n  \
+                    "sub s{link}(i in 0..{cells}) -> v:\n  a = call s{before}[x]({first})\n  b = call s{before}[x]({second})\n  \
                      v = a + b\n",
+                    cells = extent(link),
                     before = link - 1,
                 );
             }
             body(&format!(
-                "{text}for i in 0..64:\n  v = call s15[x](i)\n  out[i] = v"
+                "{text}for i in 0..{cells}:\n  v = call s{last}[x](i)\n  out[i] = v",
+                cells = extent(links - 1),
+                last = links - 1,
             ))
         };
-        let refused = expand_calls(&chain("(2 * i + 1) % 64", "(3 * i + 2) % 64")).unwrap_err();
+        let apart = |links: u32| move |link: u32| 2 * 3_i64.pow(links - 1 - link);
+        // Six links written out read 2^5 cells of `x` for each output cell.
+        let short = text(&expand_calls(&chain(6, "3 * i", "3 * i + 2", &apart(6))).unwrap());
+        assert_eq!(short.matches("load x[").count(), 32, "{short}");
+        let refused = expand_calls(&chain(16, "3 * i", "3 * i + 2", &apart(16))).unwrap_err();
         assert!(
             format!("{refused}").contains("a recurrence the roll did not find"),
             "{refused}"
         );
-        let met = expand_calls(&chain("i", "(i + 1) % 64")).unwrap();
+        let met = expand_calls(&chain(16, "i", "(i + 1) % 64", &|_| 64)).unwrap();
         // Link `k` is read at `16 - k` cells: 120 sums between the fifteen links.
         let met = text(&met);
         assert_eq!(met.matches(" + b__").count(), 120, "{met}");

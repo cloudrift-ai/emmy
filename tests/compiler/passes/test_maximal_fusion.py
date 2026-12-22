@@ -111,8 +111,8 @@ def test_a_reduction_reading_at_a_symbolic_dim_fuses(kind: str) -> None:
     np.testing.assert_allclose(got, want.sum(-1, keepdims=True), rtol=1e-5, atol=1e-5)
 
 
-def _chain_beside_a_sibling(stages: dict[str, LoopOp], widths: dict[str, int] | None = None) -> tuple[Graph, str]:
-    """A producer feeding both ``stages`` — a chain of states, each reading the last, eight wide
+def _chain_beside_a_sibling(stages: dict[str, LoopOp], widths: dict[str, int] | None = None, cells: int = 8) -> tuple[Graph, str]:
+    """A producer of ``cells`` values feeding both ``stages`` — a chain of states, each reading the last, eight wide
     unless ``widths`` says otherwise — through a broadcast, and a plain elementwise sibling;
     ``(graph, the chain's last state)``."""
     from dataclasses import replace
@@ -121,36 +121,36 @@ def _chain_beside_a_sibling(stages: dict[str, LoopOp], widths: dict[str, int] | 
     from emmy.compiler.ir.loop import Load
 
     graph = Graph()
-    graph.add_node(InputOp(), [], Tensor("b0", (9,)), node_id="b0")
+    graph.add_node(InputOp(), [], Tensor("b0", (cells + 1,)), node_id="b0")
     producer = LoopOp(
         body=parse_body(
-            """
-            for i in 0..8:
+            f"""
+            for i in 0..{cells}:
                 p = load b0[i]
                 pv = relu(p)
                 root[i] = pv
             """
         ),
     )
-    graph.add_node(producer, ["b0"], Tensor("root", (8,)), node_id="root")
+    graph.add_node(producer, ["b0"], Tensor("root", (cells,)), node_id="root")
     broadcast = LoopOp(
         body=parse_body(
-            """
-            for i in 0..8:
+            f"""
+            for i in 0..{cells}:
                 for j in 0..32:
                     v = load root[i]
                     broadcast[i, j] = v
             """
         ),
     )
-    graph.add_node(broadcast, ["root"], Tensor("broadcast", (8, 32)), node_id="broadcast")
+    graph.add_node(broadcast, ["root"], Tensor("broadcast", (cells, 32)), node_id="broadcast")
     upstream = "broadcast"
     for tag, op in stages.items():
-        # Keep the affine recurrence's exponentially distinct bindings inside the input.
+        # Keep every read inside the input.
         def bound_load(stmt):
             if not isinstance(stmt, Load):
                 return stmt
-            index = (stmt.index[0] % Literal(8, "int"),)
+            index = (stmt.index[0] % Literal(cells, "int"),)
             return stmt.replace(index=(*index, Literal(0, "int")) if stmt.input == "b0" else index)
 
         rebound = replace(op, body=op.body.map(bound_load)).rename_buffers({"b0": "broadcast"})
@@ -202,29 +202,37 @@ def test_a_recurrence_chain_rolls_and_the_rest_of_the_region_merges():
 
 
 def test_a_chain_the_roll_does_not_find_is_an_error_not_a_smaller_region():
-    """Every stage of this chain scales by a number of its own, so no two are states of one recurrence
-    and nothing rolls; the region the chain multiplies in raises where it is written out, at the bound.
-    Nothing catches it — the kernel set is never a fall-through."""
+    """Every stage scales by a number of its own, so no two are states of one recurrence and nothing rolls. Each
+    reads the last at ``3 * i`` and ``3 * i + 2``, so every path reaches a cell of its own (its digits in base 3 are 0
+    and 2), and over three times the cells of the next stage, so no read wraps. Written out, the region doubles a
+    stage: a short chain reads two to the stages cells of the input, and the long one raises at the bound. Nothing
+    catches it — the kernel set is never a fall-through."""
     from emmy.compiler.ir.loop import UnfusableStmt
 
-    stages: dict[str, LoopOp] = {}
-    for k in range(16):
-        src = "b0" if k == 0 else f"s{k - 1}"
-        stages[f"s{k}"] = LoopOp(
-            body=parse_body(
-                f"""
-                for i in 0..{8 + k}:
-                    x{k} = load {src}[2 * i + 1]
-                    y{k} = load {src}[3 * i + 2]
-                    z{k} = multiply({k + 2}.5, y{k})
-                    v{k} = add(x{k}, z{k})
-                    s{k}[i] = v{k}
-                """
+    def chain(count: int) -> Graph:
+        widths = {f"s{k}": 2 * 3 ** (count - 1 - k) for k in range(count)}
+        stages: dict[str, LoopOp] = {}
+        for k in range(count):
+            src = "b0" if k == 0 else f"s{k - 1}"
+            stages[f"s{k}"] = LoopOp(
+                body=parse_body(
+                    f"""
+                    for i in 0..{widths[f"s{k}"]}:
+                        x{k} = load {src}[3 * i]
+                        y{k} = load {src}[3 * i + 2]
+                        z{k} = multiply({k + 2}.5, y{k})
+                        v{k} = add(x{k}, z{k})
+                        s{k}[i] = v{k}
+                    """
+                )
             )
-        )
-    graph, _ = _chain_beside_a_sibling(stages, widths={f"s{k}": 8 + k for k in range(16)})
+        return _chain_beside_a_sibling(stages, widths=widths, cells=2 * 3**count)[0]
+
+    (short,) = (node.op for node in Pipeline.build(["loop/fusion"]).run(chain(5)).nodes.values() if isinstance(node.op, LoopOp))
+    # The producer is one subroutine; five stages read it at 2^5 cells, the sibling at one more.
+    assert str(short.body).count(" = call ") == 2**5 + 1, short.body
     with pytest.raises(UnfusableStmt, match="a recurrence the roll did not find"):
-        Pipeline.build(["loop/fusion"]).run(graph)
+        Pipeline.build(["loop/fusion"]).run(chain(16))
 
 
 _SIDE_BY_SIDE = """
