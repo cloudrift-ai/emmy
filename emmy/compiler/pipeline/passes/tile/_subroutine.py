@@ -426,7 +426,7 @@ def _keeping(tile: TileOp, kept: dict[Subroutine, str]) -> tuple[Body, tuple[Ten
         if dtype is None:
             raise ValueError(f"no type says what the kept value {target.name!r} holds")
         tensors.append(Tensor(name=workspace, shape=tuple(target.axes[place].extent for place in orders[target]), dtype=dtype))
-    pieces, rest = cut_subroutines(body, kept, orders)
+    pieces, rest = cut_subroutines(body, kept, orders, cells_read=read_cells(body))
     ahead = (stmt for target in definitions(body) if kept.get(target) in pieces for stmt in pieces[kept[target]])
     return typed(Body((*ahead, *rest)), {tensor.name: tensor.dtype for tensor in tensors}), tuple(tensors)
 
