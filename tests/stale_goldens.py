@@ -46,4 +46,5 @@ FUNCTIONS = {
         "strict evidence: the serving lane's rows for these kernels name schedule sites the kernels no longer carry, so "
         "strict evidence finds no row",
     ),
+    f"{_SEARCH}/test_evidence.py::test_the_rtx_5090_hardware_golden_deploys_from_the_db": "the schedules its rows name",
 }
