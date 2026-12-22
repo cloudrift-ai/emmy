@@ -436,7 +436,7 @@ crate's tests the solver gives what the shortcut gives. One box for every set of
 the form of 203 of the 627 stored kernels and turned five pass tests and three corpus cases at `realized` red. No
 corpus case is stale at the head: `make test-corpus-regen` writes nothing.
 
-**Row 3d, the mask for quotients and kept values** (branch `feature/cut-mask-for-quotients`). The owner's "Yes, mask
+**Row 3d, the mask for quotients and kept values** (#1697). The owner's "Yes, mask
 first" of 2026-12-22, before #1685 deletes the box check, which waits for it. A call's cells are exact where its
 arguments read each loop as one number in digits: the coordinate times a number and a number added, or its quotients
 and remainders by numbers that each divide the next (`m / 64`, `m / 8 % 8`, `m % 8`), at whole blocks and a partial
