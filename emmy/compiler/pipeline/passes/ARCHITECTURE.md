@@ -211,7 +211,8 @@ the recurrence's cells. An entry stays as it is where the ranges of the coordina
 loops put on them do (a symbolic extent, a range that starts at another coordinate), or where it reads no coordinate:
 a number, a size, or a value a buffer holds, which the kernel reads as it finds it. A cell no call reads then holds
 what loads inside the buffers give, and nothing reads it. A piece with nothing to clamp keeps its body and its
-identity; a clamped index is a select.
+identity. A clamped index is a select, which no TMA copy stages: a clamped operand of a product is offered its other
+schedules, but no TMA move.
 A piece that reads another's workspace follows the node that
 writes it. The workspace spans the subroutine's parameters, each standing by how slowly its argument moves along
 the walk of the kernel that reads it, the slower ahead, so the workspace is laid out as that kernel walks it,

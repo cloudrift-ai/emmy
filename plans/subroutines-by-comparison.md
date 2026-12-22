@@ -447,12 +447,17 @@ that read one loop otherwise (`(m, m)`, `(m / 2, m / 3)`), a loop of a step more
 call under a condition. On main the box check keeps a box's loads inside what the kernel reads: no corpus kernel's
 read cells change. The clamp below replaced it.
 
-**Row 3d, the clamp** (`feature/cut-clamp-loads`). The owner's "Yes, clamp" of 2026-12-22: one guard for every call
-instead of a mask that knows some. A value a cut or a kept kernel stores over its box clamps each entry of a load's
-index into its buffer where the loops around can take it out, and a read of a recurrence into its cells; an entry the
-ranges or the loops' bounds keep inside, or that reads no coordinate, stays as it is. The mask (`read_cells` and what
-served it) is gone. A cell no call reads holds junk nobody reads. The box check's deletion (#1685) follows in a PR of
-its own.
+**Row 3d, the clamp** (#1700). The owner's "Yes, clamp" of 2026-12-22: one guard for every call instead of a mask
+that knows some. A value a cut or a kept kernel stores over its box clamps each entry of a load's index into its buffer
+where the loops around can take it out, and a read of a recurrence into its cells; an entry the ranges or the loops'
+bounds keep inside, or that reads no coordinate, stays as it is. The mask (`read_cells` and what served it) is gone. A
+cell no call reads holds junk nobody reads. It is a fix on main too: a sum called under a range (`j in 0..i + 1`) has a
+box over the range's whole extent, which neither the mask nor the box check sees, and its piece loads rows before its
+buffer. Over the 537 stored programs through their cuts (each on its first golden; 19 of the largest ran past 30
+minutes), 3 of 22,576 stored values get a clamp, one piece of the Gated DeltaNet decay of Qwen3.8-27B whose calls read
+a triangle and which main loads outside its buffers; main's mask was at 32 cuts of five seams, whose pieces now store
+every cell inside their buffers. Both re-key; no corpus case does. A clamped operand of a product loses its TMA moves.
+The box check's deletion (#1685) follows in a PR of its own.
 
 ## Unsolved
 
