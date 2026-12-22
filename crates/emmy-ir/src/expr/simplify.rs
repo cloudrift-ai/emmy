@@ -362,6 +362,9 @@ pub(super) fn simplify_binary(
                 if let Some((low, high)) = met(op, la, lb) {
                     return Ok(pinned_sides(left, right, la, lb, low, high));
                 }
+                if integer && let Some(high) = above_low_digits(op, &left, &right, ctx) {
+                    return high.simplify(ctx);
+                }
                 // A test reads how far its sides are apart: a value on one and its quotient on the other are its digits.
                 let apart = Expression::binary(Operation::Subtract, left.clone(), right.clone());
                 if integer && let Some(digits) = fold_digits(&apart, ctx)? {
@@ -567,6 +570,69 @@ fn difference(left: &Expression, right: &Expression, ctx: &SimplifyCtx) -> Optio
     signed_terms(left, 1, &mut terms);
     signed_terms(right, -1, &mut terms);
     sum_range(&collected(terms)?, ctx)
+}
+
+/// An order test of a sum whose low terms stay within one multiple of the high terms' common factor, as the test of
+/// the high terms alone: `g·q + r < 0` is `q < -k` where `r` lies in `g·k ..= g·k + g - 1`, so `4·a + b < 8` is
+/// `a < 2` for `b` in `0..4`. A test that is not strict is the strict one a step on, `a <= b` being `a - b - 1 < 0`,
+/// and stays not strict. The largest factor of a coefficient that leaves the low terms so is taken; `None` where none
+/// does.
+fn above_low_digits(
+    op: Operation,
+    left: &Expression,
+    right: &Expression,
+    ctx: &SimplifyCtx,
+) -> Option<Expression> {
+    let (sign, step) = match op {
+        Operation::Less => (1, 0),
+        Operation::LessEqual => (1, -1),
+        Operation::Greater => (-1, 0),
+        Operation::GreaterEqual => (-1, -1),
+        _ => return None,
+    };
+    let mut terms = Vec::new();
+    signed_terms(left, sign, &mut terms);
+    signed_terms(right, -sign, &mut terms);
+    terms.push((step, Expression::int(1)));
+    let terms = collected(terms)?;
+    // Every factor of a coefficient: `4·a + 6·b` has the common factor 2.
+    let mut factors: Vec<i64> = Vec::new();
+    for (by, _) in terms.iter().filter(|(_, term)| term.as_literal().is_none()) {
+        let by = by.abs();
+        let below = (1..).take_while(|d| d * d <= by).filter(|d| by % d == 0);
+        factors.extend(below.flat_map(|d| [d, by / d]).filter(|g| *g > 1));
+    }
+    factors.sort_unstable_by(|a, b| b.cmp(a));
+    factors.dedup();
+    let divides =
+        |g: i64| move |(by, term): &&(i64, Expression)| by % g == 0 && term.as_literal().is_none();
+    factors.into_iter().find_map(|g| {
+        let (high, low): (Vec<_>, Vec<_>) = terms.iter().partition(divides(g));
+        let low: Vec<(i64, Expression)> = low.into_iter().cloned().collect();
+        let range = sum_range(&low, ctx)?;
+        let k = range.lo.div_euclid(g.into());
+        if range.hi.div_euclid(g.into()) != k || high.is_empty() {
+            return None;
+        }
+        // `q < -k` in the test's own operation, the high digit taken positively.
+        let mut bound = i64::try_from(-k).ok()?.checked_mul(sign)?;
+        if step != 0 {
+            bound -= sign;
+        }
+        let mut high: Vec<(i64, Expression)> = high
+            .into_iter()
+            .map(|(by, term)| (by / g * sign, term.clone()))
+            .collect();
+        if high.iter().all(|(by, _)| *by < 0) {
+            high.iter_mut().for_each(|(by, _)| *by = -*by);
+            return Some(Expression::binary(
+                op,
+                Expression::int(-bound),
+                summed(high),
+            ));
+        }
+        Some(Expression::binary(op, summed(high), Expression::int(bound)))
+    })
 }
 
 /// The terms of a sum with the equal ones one, and none that is taken no times.
@@ -1352,6 +1418,28 @@ mod tests {
         // A bound that leaves two values stays a bound, and one that leaves none is decided.
         assert_eq!(under_eight("6 <= i"), "6 <= i");
         assert_eq!(under_eight("8 <= i"), "0");
+    }
+
+    /// A test of a sum whose low digit stays below the high one's multiple is the test of the high digit: whatever
+    /// the low digit is, the sum is past the bound exactly where the high digit is.
+    #[test]
+    fn a_test_of_the_digits_of_a_coordinate_is_a_test_of_the_high_digit() {
+        let ctx = SimplifyCtx::empty()
+            .extend("a", Interval::new(0, 3), None)
+            .extend("b", Interval::new(0, 3), None);
+        let read = |text: &str| {
+            crate::expr::parse(text)
+                .unwrap()
+                .simplify(&ctx)
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(read("4 * a + b < 8"), "a < 2");
+        assert_eq!(read("4 <= 4 * a + b"), "1 <= a");
+        assert_eq!(read("4 * a + b < 4"), "a == 0");
+        assert_eq!(read("4 * a + b + 3 < 7"), "a == 0");
+        // A bound inside a multiple tests the low digit too, and stays.
+        assert_eq!(read("4 * a + b < 6"), "4 * a + b < 6");
     }
 
     #[test]

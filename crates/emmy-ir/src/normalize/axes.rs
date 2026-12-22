@@ -787,6 +787,21 @@ for i in 0..4:
         }
     }
 
+    /// The high terms of a test share a factor that is neither coefficient: `4 * a + 6 * b + c < 8` is `2 * a + 3 * b <
+    /// 4` for `c` in `0..2`, the form of the test with no low term.
+    #[test]
+    fn a_test_takes_the_common_factor_of_its_high_terms() {
+        let test = |sum: &str| {
+            format!(
+                "for a in 0..2:\n  for b in 0..3:\n    for c in 0..2:\n      bool t = {sum} < 8\n      O[a, b, c] = t"
+            )
+        };
+        assert_eq!(
+            final_form(&test("4 * a + 6 * b + c")),
+            final_form(&test("4 * a + 6 * b"))
+        );
+    }
+
     /// A sum of sums over two loops and one fold over both have one form: the fold over both.
     #[test]
     fn a_sum_of_sums_is_one_fold_over_both_loops() {
@@ -812,6 +827,19 @@ for i in 0..4:
         let normal = final_form(sums);
         assert_eq!(normal.matches("for ").count(), 2, "{normal}");
         assert_eq!(normal.matches(" <- ").count(), 1, "{normal}");
+    }
+
+    /// A test of a coordinate cut into digits is a test of the high digit where the low one cannot move it across the
+    /// bound: `4 * a + b < 4` is `a == 0`, whichever spelling the kernel is given.
+    #[test]
+    fn a_test_of_a_coordinate_cut_into_digits_tests_its_high_digit() {
+        let flat = "for h in 0..8:\n  f32 x = load X[h / 4]\n  f32 y = load Y[h]\n  v = select:\n    x when h < 4\n    \
+                    y when true\n  O[h] = v";
+        let digits = "for a in 0..2:\n  for b in 0..4:\n    f32 x = load X[a]\n    f32 y = load Y[4 * a + b]\n    \
+                      v = select:\n      x when 4 * a + b < 4\n      y when true\n    O[4 * a + b] = v";
+        let normal = final_form(flat);
+        assert!(normal.contains("when 0 == a"), "{normal}");
+        assert_eq!(final_form(digits), normal);
     }
 
     /// Divisors that divide one another cut the coordinate into as many digits.
