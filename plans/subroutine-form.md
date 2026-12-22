@@ -898,6 +898,13 @@ Each goes to the PR of the four rules the user kept (under "Found after PR 9b"),
 - **Found by #1652's sweeps, on main too, fixed in a PR of its own:** `i / 2 < k && k == i` became `i == 1 && 1.5 == k`
   in the kernel body (seed 50017242). A test of two integers now floors the quotient a number leaves in it. No stored
   program, corpus kernel or normal form of a generator kernel changes.
+- **Found by a scan of seeds 46100000..46805999, on main too, fixed in a PR of its own:** 19 valid generator kernels
+  did not settle because a reduction read both ways took the way that stood first in a comparison that read its two
+  ways under less than the round knows (demand's facts, a one-trip axis's value), or from two places (placed one
+  round, from 0 the next; the outer way taken before the inner). The two ways are now read as the round's spelling
+  steps leave them, and every reduction compared counts its trips from 0, the inner one first. Five more are the merge
+  of sibling nests, which `dissolve-sibling-merge.md` replaces. One (seed 46364092) is a sum that holds a coordinate
+  with its half and its parity, which the simplification spells two ways.
 - **Item 5, no cost of its own (#1645):** the box check is at most 2% of `add_89` in its cut form. What made PR 9b's
   stricter check slow is what it left behind, more groups of values to compare with each other. The stricter check is not on
   main and was not tried again, so a box may still cover cells no call reads.

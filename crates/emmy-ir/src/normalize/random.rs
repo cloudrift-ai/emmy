@@ -2867,3 +2867,100 @@ fn a_loop_starts_its_sums_or_goes_on_with_them() {
         checked(kernel);
     }
 }
+
+/// Reductions read both ways take the way of the two that stands first, each way read as the round leaves it. The
+/// kernels are generator seeds whose two ways were compared under less than the round knows, or from two places, so
+/// each round took the other way and the body never settled.
+///
+/// A reduction read both ways under a guarded range (`(1 <= i1 ? i1 - 1 : 0)..`), with a read that a choice takes
+/// only where `i1` is 0 (seed 46614908). Demand writes that into the read's index in the same round.
+const READ_UNDER_DEMAND: &[&str] = &[
+    "for i1 in 0..4:
+  for k2 in (1 <= i1 ? i1 - 1 : 0)..i1 + 1 of 4:
+    for k4 in 0..2 of 3:
+      f32 x6 = load X[5 - k4, 2 * k2 + i1]
+      t5 <- minimum(t5, x6) over k4
+      f32 x8 = load W[13 - i1 - k2, 2 * k2 + k4]
+      let f32 z9 = -inf
+      v10 = select:
+        z9 when k4 <= i1
+        x8 when true
+      t7 <- maximum(t7, v10) over k4
+    f32 v11 = t5 * t7
+    t3 <- add(t3, v11) over k2
+  O12[i1] = t3",
+    "for i1 in 0..3:
+  for k2 in 0..i1 + 1 of 3:
+    for k4 in (1 <= i1 ? i1 - 1 : 0)..i1 + 1 of 3:
+      f32 x6 = load W[k4, 1 - 1 * k4]
+      t5 <- add(t5, x6) over k4
+    let f32 z9 = -inf
+    v10 = select:
+      t5 when i1 < k2
+      z9 when true
+    t3 <- maximum(t3, v10) over k2
+  O20[i1] = t3",
+];
+
+/// A loop of one trip (`k5` in `i1 + 1..2`) around a loop whose range reads it (`k10` in `k5..3`) and holds a fold over
+/// both (seed 46378979). The range step writes the trip's value into the statements inside, not into that range.
+const ONE_TRIP_UNDER_A_RANGE: &[&str] = &["for i1 in 0..2:
+  for i2 in 0..1:
+    for k3 in 0..2:
+      for k5 in i1 + 1..2:
+        for k10 in k5..3:
+          f32 x11 = load Y[1 * k10 + k3, 1 - k10]
+          t6 <- minimum(t6, x11) over k5, k10
+        u14 <- add(u14, t6) over k5
+      t4 <- minimum(t4, u14) over k3
+    O22[i1, i2] = t4"];
+
+/// A reduction (`k3`) whose reads go one way or both, as the reduction inside it (`k30`, over a range that reads `k3`)
+/// is turned or not (seed 46324071). Read one way, it was placed where its reads stand; read both ways, it counted its
+/// trips from 0, so its two ways were compared from two places. It counts its trips from 0 either way.
+const WAY_WAITS_ON_A_LOOP_INSIDE: &[&str] = &["for i1 in 0..3:
+  for i2 in 0..1:
+    for k3 in 0..2:
+      for k30 in 0..k3 + 1 of 2:
+        f32 x32 = load X[k3, k30]
+        f32 x33 = load X[i1 + 1 - k30]
+        v34 = select:
+          x32 when i1 / 2 < k30
+          x33 when true
+        t31 <- add(t31, v34) over k30
+      let f32 z35 = 0.0
+      v36 = select:
+        z35 when k3 < i1
+        t31 when true
+      t29 <- add(t29, v36) over k3
+    O38[i1, i2] = t29"];
+
+/// Reductions read both ways, one inside another, the inner range reading the outer axis (seed 46247912). Taken both
+/// ways outer first, the inner range changed, and the inner two ways no longer met. The inner one goes first.
+const BOTH_WAYS_INSIDE_BOTH_WAYS: &[&str] = &["for i1 in 0..1:
+  for k2 in 0..2:
+    for k20 in 0..2:
+      for k22 in 0..k20 + 1 of 2:
+        f32 x24 = load X[1 - k22, k22]
+        let f32 z25 = -inf
+        v26 = select:
+          x24 when k22 == k2
+          z25 when true
+        t23 <- maximum(t23, v26) over k22
+      t21 <- minimum(t21, t23) over k20
+    t19 <- add(t19, t21) over k2
+  O36[i1] = t19"];
+
+#[test]
+fn the_two_ways_of_a_reduction_are_read_as_the_round_leaves_them() {
+    for kernels in [
+        READ_UNDER_DEMAND,
+        ONE_TRIP_UNDER_A_RANGE,
+        WAY_WAITS_ON_A_LOOP_INSIDE,
+        BOTH_WAYS_INSIDE_BOTH_WAYS,
+    ] {
+        for kernel in kernels {
+            checked(kernel);
+        }
+    }
+}
