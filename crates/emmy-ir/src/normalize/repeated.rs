@@ -22,6 +22,7 @@ use super::{canonical_subroutine, folded, without_accum};
 use crate::axis::Axis;
 use crate::body::Body;
 use crate::dtype::DType;
+use crate::numbering::Number;
 use crate::statement::{Assign, Statement};
 use crate::{Name, Result};
 
@@ -124,8 +125,6 @@ struct Readers {
     by: HashMap<Name, Vec<Reader>>,
     /// The statements of the body, pre-order.
     stmts: Vec<Arc<Statement>>,
-    /// The extent of each coordinate that has a static one.
-    extents: HashMap<Name, i64>,
 }
 
 #[derive(Clone, Copy)]
@@ -163,12 +162,7 @@ impl Readers {
                 by.entry(name).or_default().push(reader);
             }
         }
-        let extents: HashMap<Name, i64> = stmts
-            .iter()
-            .flat_map(|stmt| stmt.bound_axes())
-            .filter_map(|axis| Some((axis.name, axis.extent.as_static()?)))
-            .collect();
-        Readers { by, stmts, extents }
+        Readers { by, stmts }
     }
 
     /// The statements that read `name`, through the copies of it.
@@ -249,44 +243,27 @@ fn heads(body: &Body) -> Result<(Vec<Vec<Name>>, HashSet<Name>)> {
             loops_of.insert(name, held.clone());
         }
     }
-    // The key: a call is of the value's type, over loops of the same extents. A loop that states its range is as long
-    // as the range says, which the solver compares.
-    let ranged: HashSet<Name> = (reading.stmts.iter())
-        .filter_map(|stmt| match &**stmt {
-            Statement::Loop(l) if l.range.is_some() => Some(l.axis.name),
-            _ => None,
-        })
-        .collect();
-    let key = |name: &Name| {
-        let mut loops: Vec<Option<i64>> = (loops_of[name].iter())
-            .map(|axis| {
-                reading
-                    .extents
-                    .get(axis)
-                    .copied()
-                    .filter(|_| !ranged.contains(axis))
-            })
-            .collect();
-        loops.sort();
-        (types.get(name).copied(), loops)
-    };
-    let mut keyed: Vec<Vec<Name>> = Vec::new();
-    let mut at: HashMap<_, usize> = HashMap::new();
+    // The key: two values are candidates where their skeletons have one number, whatever buffers each reads. A
+    // value with no number goes alone.
+    let sites_of = Sites::of(body, &[]);
+    let mut keyed: Vec<Vec<Site>> = Vec::new();
+    let mut at: HashMap<Number, usize> = HashMap::new();
     for name in &values {
-        let place = *at.entry(key(name)).or_insert(keyed.len());
+        let Some(site) = sites_of.at(*name)? else {
+            continue;
+        };
+        let place = match site.skeleton(true) {
+            Some(key) => *at.entry(key.clone()).or_insert(keyed.len()),
+            None => keyed.len(),
+        };
         match keyed.get_mut(place) {
-            Some(held) => held.push(*name),
-            None => keyed.push(vec![*name]),
+            Some(held) => held.push(site),
+            None => keyed.push(vec![site]),
         }
     }
     let mut groups: Vec<Vec<Name>> = Vec::new();
     let mut repeated: HashSet<Name> = HashSet::new();
-    let sites_of = Sites::of(body, &[]);
-    for names in keyed {
-        let mut sites = Vec::with_capacity(names.len());
-        for name in names {
-            sites.extend(sites_of.at(name)?);
-        }
+    for sites in keyed {
         // A value a loop repeats is repeated work at its one place.
         let again = sites.iter().filter(|site| site.repeated());
         repeated.extend(again.map(Site::name));
