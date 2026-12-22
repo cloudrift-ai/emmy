@@ -125,6 +125,31 @@ Until the user decides one of these, a session builds what the decided forms say
    (#1665) the search pairs the buffers and only values that share a key get a site: lowering is faster than main again
    (see "Measured").
 
+10. **What the three conditions on values over other buffers are for** (#1671, on main `9b427921a`, each switched
+    off alone; the last rows of "What stayed" say what holds each). The rule groups its values once, asks which groups
+    are repeated work, and makes the subroutines last, each buffer going with itself. A group the making refuses
+    sends nothing back. Each condition keeps the grouping from promising one subroutine where the making gives two
+    names, or none:
+    - **The state.** The solver answers right without it: it pairs the buffers one to one. The read-one-way shortcut
+      does not ask the solver, and its key leaves every buffer unnamed, so `A * S + B` and `A * S + S` are read one
+      way. With every pair sent to the solver the condition is not needed. The shortcut stays all the same: it is
+      what joins copies neither of which is the general value (rows `2 * j` and `2 * j + 1`; forms
+      `two_columns_of_a_pair`, `two_taps_of_two_outputs` and one crate test are red without it). No condition stops
+      the same key where no state is read: the sum of `X[i, k] * X[j, k]` beside the sum of `X[i, k] * Y[j, k]` is
+      read as a reduction over two weights, and main makes two subroutines of two names, each called once. Eight
+      kernels of the pass tests and the realization corpus hold such a pair, each a state update that folds `k * k`
+      beside `k * v`. Proposed, not built: a hit of the shortcut over other buffers asks the solver for the pairing
+      of the buffers, or the key spells each buffer so that one read twice is not two.
+    - **One box.** The solver finds a right mapping, `X` to `Y` and row to row. The box check then reads the two
+      buffers as one, so two rows of `X` beside four of `Y` pass. Proposed, not built: the box check asks the calls
+      of each binding apart.
+    - **The copies of each set of buffers asked apart.** No part of the comparison: it says which values count
+      together as repeated work.
+
+    With no pairing of buffers at all, forms `gate_over_two_weights`, `one_content_over_other_buffers` and
+    `one_reduction_over_two_weights`, one crate test and two corpus cases at `realized` are red, and no pass test.
+    The seams of the three cases keep their names: the cut makes every reduction a subroutine itself.
+
 The check the first iteration builds for points 1 and 2 is a proposal, not a decision: the values of one number are one
 subroutine only where one of them is the general value and every other one is a call of it. The places give what each
 value passes, so nothing is solved for: substitute, simplify, compare.
@@ -303,7 +328,9 @@ What stayed, each with what keeps it:
 | A test read as the difference of its sides (`levelled`) | 1,743.1 s (+12.2%); reading an equality at an end as a bound leaves a kernel whose normal form is not its own (`random::a_kernel_and_its_normal_form_give_one_answer`) |
 | The digits of the arguments (`made_of`) | each argument whole gives a wrong answer (`random::the_reviewed_kernels_give_one_answer`) |
 | A non-affine expression read as a coordinate, the grouping of digits read together, the order of parameters by first read, the step of a box, the buffers among the tiebreaks of the roles, the step a single-digit unknown keeps | each turns a crate test red, which cannot be marked |
-| What the shape held beside the buffers: one box for values over other buffers, a recurrence's step told from the rest (`InPlace::in_its_step`, `is_state`), the values of each buffer binding asked apart | cut in `7a1d39604` and back in `6ff82a5a9`: without them `test_kept_value.py` (six tests), `test_splice_twisted.py` (three), `ir/loop/test_splicer.py` and the corpus case `attention/rmsnorm-gqa-b-cut` at `realized` are red, since the cut pass pins its decisions to subroutines by name |
+| A recurrence's state going with no other buffer (`is_state`) | `test_kept_value.py` (four tests, the walk whose kernel reads the state beside the value of a step) and forms `sum_in_a_step_and_sum_with_its_state`: the value of the step is no subroutine, and its seam is gone |
+| One box for values over other buffers (`over_one_box`) | `test_splice_twisted.py` (three), `ir/loop/test_splicer.py`, the corpus case `attention/rmsnorm-gqa-b-cut` at `realized`, forms `value_under_other_loops` and `sums_of_other_buffers_over_other_rows`: subroutines of two names, each called once |
+| The copies of each set of buffers asked apart, those in a recurrence's step apart from the rest (`Reads::is_one`, `in_its_step`) | forms `reduction_of_a_step_and_of_its_state` and `value_over_another_buffer_read_once` alone: no pass test and no corpus case |
 | The refusal of a value computed from the other | `random::a_kernel_and_its_normal_form_give_one_answer` overflows its stack |
 | The box check (`within`) | no test red, but a cut that stores a subroutine over its box would read rows no call reads, past the buffer (`call_past_the_rows_read`) |
 | A digit of a symbolic axis read as it is | not tried: a box over it would be sized by a hint |
@@ -344,7 +371,7 @@ goes.
 ## The test sets
 
 - **The forms set**, `tests/compiler/forms/`: 91 cases on main since #1638, 56 with a subroutine in the form; 92 with
-  #1654. It holds
+  #1654; 96 with #1671, which adds three for the conditions on values over other buffers. It holds
   what the whole normal form gives. 17 cases carry the sentence "a value at one place is a call of the value at any
   place", so one search finds the decisions the old matcher made.
 - **The comparison set**, `tests/compiler/numbering/`, since #1654: 25 cases; 26 with #1659, which adds
@@ -352,7 +379,8 @@ goes.
   and `-0.0` as one) and drops `fold_on_another_step` (folds the rule never asks, whose decision the numbering's own
   test holds). Since #1659 a case is a body and what the rule's comparison says of some of its values:
   calls of one of them, with what each passes for its parameters, or no call of one another. The crate test
-  `normalize::cases::the_comparison_cases_hold` replays it.
+  `normalize::cases::the_comparison_cases_hold` replays it. #1671 adds a verdict asked as the rule groups its values,
+  a buffer going with another (`over other buffers`), and the case `other_buffers_over_other_boxes`.
 
 Both sets use the same marks: a header that ends in `xfail: <reason>` is a strict expected failure. The sessions keep
 both sets, by the rules of "How an iteration goes".
