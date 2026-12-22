@@ -185,6 +185,46 @@ Until the user decides one of these, a session builds what the decided forms say
     all, since the cut masks (then `call_past_the_rows_read` is one subroutine over rows 0 to 10 as well, and `within`,
     `reached` and about 60 lines go); the check on every join (then `box_of_three_rows_across_blocks` is two rows a
     block and one value left out); or the rule built.
+
+    **Decided, and held.** The owner was asked "Drop the box check entirely, now that the cut masks unread cells?" and
+    answered "Yes, drop it". The deletion is 54 lines of the crate, written and not committed, because the mask does
+    not cover the case he was shown. The mask (`read_cells`) is exact where each argument of a call is a multiple of
+    one coordinate and a number; any other argument is held to its integer range. The flat call of
+    `flat_index_of_no_whole_rows` passes `(a1 / 8, a1 % 8)` with `a1` in 0..31. The ranges are 0..3 and 0..7, the whole
+    box, so the piece gets no mask and stores cell (3, 7): it loads row 31 of `A`, a buffer of 31 rows. The head of PR
+    1685 has this already, since the rule built gives that box. Each kernel below was formed with the check deleted and
+    its subroutine stored as the cut stores it, the cells the piece loads held against the cells the kernel loads:
+
+    | Kernel | With no box check | The cut's piece |
+    | --- | --- | --- |
+    | forms `flat_index_of_no_whole_rows` | the 4 by 8 box, as at the head | no mask: loads row 31 of 31 |
+    | forms `call_past_the_rows_read` | one subroutine `(p0 in 0..4, p1 in 0..11)`, called at `(0, 10)` | mask exact |
+    | forms `part_of_another_group` | one subroutine `(p0 in 0..4, p1 in 0..12, p2 in 0..3)` | mask exact |
+    | forms `box_of_three_rows_across_blocks` | as it is | mask exact |
+    | crate test `a_term_another_statement_reads_stays_a_term` | rows 0, 1 and 5 are one subroutine over 2 by 2 | mask exact |
+
+    The second reader is the kernel that keeps a value (`kept_kernel`): it stores the value over its whole box with no
+    mask. A value of a step called at rows 0, 1 and 5 of each block of six is stored at all six, and the kept kernel
+    loads rows 2, 3 and 4, which no call reads. Today those lie between rows that are read; with no box check nothing
+    holds them there. The other readers are safe: a workspace has the size of the box and a masked cell holds a copy;
+    the Tile lift and the host runner read the kernel written out, each call at its arguments; a recurrence's piece
+    stores its whole box, which comes from the merge of copies and its own check, not from this one.
+
+    The stored kernels do not show it: with the check deleted the 263 kernels of the realization corpus and the 26
+    heaviest stored kernels form as at the head (the 26 in 186.2 s for 191.9 s, on a loaded box). Of the corpus
+    kernels' 441 subroutines over a static box, 376 pieces compute only cells a call is at, none computes another, and
+    65 are too large to count this way. Three forms and one crate test move (the table); `part_of_another_group` says
+    "another computation, and the two stay apart", which the box check alone held.
+
+    What it needs before the deletion lands: a mask that is exact for a quotient and a remainder of one coordinate,
+    the kept kernel under the mask, and the owner's word that `part_of_another_group` joins.
+
+    **Another way for the red case, tried and not committed.** The decided form of `flat_index_of_no_whole_rows` is the
+    one whose box holds no cell without a call: 31 cells for 32. The rule takes, of the values that take as many calls,
+    the first, which is the one of more parameters. Taking the one whose subroutine is over the fewest cells instead
+    gives the decided form with the box check as it is: on the head all 96 forms cases and the 603 crate tests pass,
+    the 263 corpus kernels form the same, and the heaviest kernel keeps its form and its time (26.9 s for 27.0 s). It
+    is about 3 lines, and it removes this case's cell past the buffer. It says nothing of a join the box check refuses.
 16. **The pieces that decide a form** (row 3b). Each was switched off alone on PR 1685, and each changes a decided form,
     so each stays until the owner says which form holds. The digits read together as one parameter (`runs`): forms
     `half_of_a_row_beside_the_row` is one parameter over 32 rows, and without the grouping `(p0 in 0..5, p1 in 0..8)`
@@ -632,7 +672,7 @@ both sets, by the rules of "How an iteration goes".
 | 2 | The mapping is solved from the accesses (see "Iteration 2"), and the numbering with arguments apart deleted | session `mapping-from-accesses`, branch `feature/subroutine-mapping-from-accesses`, #1659 | done: the reading by place and the mode are gone; the 7 forms marks of iteration 1 removed; the comparison set answered by the solve and the proof; lowering 7.7% slower than main (open point 9) |
 | 2b | An agent audits the rule's code and the solver and cuts further; a cut may turn a decided case red, and each becomes a marked case with a row in "Unsolved" | session `subroutine-rule-cuts`, branch `feature/subroutine-rule-cuts`, #1665 | done: no site per value, the buffers paired by the solver, the shape and its conditions gone, the solver's equalities its own, pieces of the parameters, of the solver and of the rule cut; the conditions the shape held cut and brought back for the pass tests; the corpus's derived halves regenerated; 9 forms cases, 3 comparison verdicts and 2 parameters of a pass test marked; what stayed has its number or its test under "Measured" |
 | 3 | A division by a constant in an index is a quotient and a remainder of its own: one pair, read by the solver on both values and the other way in an equation, by a value's own parameters, and by the box of a parameter, whose remainders start after the widest gap | session `subroutine-divisions-in-solver`, branch `feature/subroutine-divisions-in-solver`, #1668 | done as far as the pair carries: 8 of the 9 forms cases, the 3 comparison verdicts and the 2 parameters of a pass test that #1665 marked pass again, and one forms case is marked again until PR 1676 (a box that holds cells no call is at, which the cut is to mask, open point 13); lowering is up to about 2% slower than main, which the owner accepted until row 3b; the code that keeps two values read one way (`settled`, `levelled`, `runs`, `by_role`, `closed`, `parameters_of`) did not go and is row 3b's, and a coordinate read by divisors that do not nest is row 3c's; see "Row 3" under this table |
-| 3b | The proof by value numbers: after the solver's answer the two values are compared by their plain numbers, and the normal form proves only where the numbers differ; then what keeps two values read one way without a proof goes, one piece at a time and each measured | session `proof-by-numbers`, branch `feature/subroutine-proof-by-numbers`, PR 1685 (draft) | in work: a value's number is taken once, values of one number are solved from their arguments and proved by the numbers, and the read-one-way key and the move of an offset to its first read are gone; an offset beside a term with no affine form goes with its argument, and the normal form proves 274 calls of the 26 kernels for 1,515; `levelled`, the digits read together, the roles kept per content and the refusal by class stay, each for a test or a number, and the condition on a recurrence's state stays for a host (open point 18); five points are the owner's (open points 15 to 19); CI on `66556a0af`: red only in forms `flat_index_of_no_whole_rows` (open point 15), no pass test or corpus case; see "Row 3b as built" under this table |
+| 3b | The proof by value numbers: after the solver's answer the two values are compared by their plain numbers, and the normal form proves only where the numbers differ; then what keeps two values read one way without a proof goes, one piece at a time and each measured | session `proof-by-numbers`, branch `feature/subroutine-proof-by-numbers`, PR 1685 (draft) | in work: a value's number is taken once, values of one number are solved from their arguments and proved by the numbers, and the read-one-way key and the move of an offset to its first read are gone; an offset beside a term with no affine form goes with its argument, and the normal form proves 274 calls of the 26 kernels for 1,515; `levelled`, the digits read together, the roles kept per content and the refusal by class stay, each for a test or a number, and the condition on a recurrence's state stays for a host (open point 18); five points are the owner's (open points 15 to 19), and of those the box check is decided to go and held, since the cut's mask does not cover the case it was decided on (open point 15); CI on `66556a0af`: red only in forms `flat_index_of_no_whole_rows` (open point 15), no pass test or corpus case; see "Row 3b as built" under this table |
 | 3d | The finest parameter of an argument is sought at any place, and a cut stores a subroutine at the cells the kernel's calls read | session `subroutine-other-buffers`, branch `feature/subroutine-span-matching`, #1676, stacked on #1668 | done: the row sum at `2 * j + 1` is a call of the one at `2 * j` by the solver; a box may hold cells no call is at, and the piece that stores it takes a read cell again there; the bound #1668 put on a box's split is gone and `box_of_three_rows_across_blocks` is unmarked; one box per set of buffers stays (open point 14) |
 | 3c | A parameter that is a function of the others is eliminated and computed in the body, the functions tried taken from what the calls pass | a later phase, after row 3b | decided by the owner, not built; see "Row 3c" under this table |
 | 4 | One mode for the roll's step proof, the merge of copies and the rule | in part by #1659 | the rule reads no mode; the roll's integers apart and the plain numbering are left (open point 5) |
