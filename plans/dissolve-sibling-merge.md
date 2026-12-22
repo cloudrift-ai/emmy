@@ -222,24 +222,13 @@ A prototype on main's test set. Its numbers are in #1625; what follows is what t
   beside a store, a store reading a fold's total, a reader of a step inside or behind the steps, two states that read
   each other in one loop or two). Its third-nest rule and its up-front join of the nests of a loop of steps were not
   needed: the hand-written chunked gated delta rule settles.
-- **A loop beside loops whose extents multiply to a divisor of its own** (case 1's group map, from extents alone).
-  After the maps from buffers and equal extents, a loop is cut into digits to meet the free loops of another nest, the
-  rest staying one more digit: 32 beside 4 x 8 is `8*a + b`. The heuristic for which digit is which stands once, in
-  `digits_meeting` (`nests.rs`): the largest loops are taken first while they divide what is left; the loops met keep
-  their order, the outermost the highest digit; what is left over is the highest digit of all and meets none. Its last
-  line is the one place to turn it off, for stores and folds together. In the join the cut is kept only where the
-  body, cell check included, then has no more loops than without it. It cuts the joined loop, so every nest in it.
-- **Measured: that cut should go** (the user's choice; #1625 has the tables). On main with both halves of the coordinate
-  rule and the one path, with the cut 4 kernels run 2 to 11 times main's operations, two programs passed the 900 s limit
-  on a loaded box, and lowering takes 1.76 times main's. Without it no kernel runs over 1.01 times main's operations, 150
-  run under 0.9 times, no pair of stores shares less, and lowering takes 1.34 times. On this branch alone 15 changed forms are
-  not final with it and none without; on the landing tree 11 with it, all its own. It is the one cause of six kinds of small kernel that never settle or have two forms;
-  the smallest copies three buffers of 3, 4 and 6 cells. The reason: two neighbours may each offer the one loop a
-  cut, and which offer stands depends on the round.
-  Case 1 also says a coordinate is cut only where a read needs it, and here no read does. Given up: 47 more pairs of
-  stores share a loop than on main without it, 456 with it; a sum over 32 beside a sum over 4 x 8 stays apart. One decided
-  form then depends on the spelling, as on main today: `loops_pair_whatever_their_depth` shares its loop of 8 only where
-  the 24 is written as 8 outside 3.
+- **No cut by extent** (the user's decision, 2026-12-22). The cut of a loop to meet a sibling's free loops from extents
+  alone (`digits_meeting`) is deleted with what only it used. A loop is cut into digits only where a buffer both nests
+  touch spells them (`cut_into_digits`), and that now reads the digits a fold's own loop spells too
+  (`maximum_over_a_block_of_stored_cells`). Two forms by decision where only extents relate the nests:
+  `block_maximum_beside_a_copy` and `fold_of_a_value_that_reads_no_loop` mark the spellings written apart, and
+  `fold_beside_loops_of_its_digits` gives the two sums apart from every spelling, so that is its one form. Main's
+  `loops_pair_whatever_their_depth/kernels-1` passes here; the join half marks it when its one loop of 24 lands.
 - **Count operations, not shared loops only.** A value computed again per trip does not show in the loops two stores
   share; the operations a kernel runs written out do show it. They led to three faults, fixed: a cut in one of two
   nests that share a loop, a buffer pairing loops of different multiples, and a pair by extent made before the buffers
@@ -252,8 +241,7 @@ A prototype on main's test set. Its numbers are in #1625; what follows is what t
 - **The folds of one scope** (`siblings.rs`) get their loops from the same map, and are final by construction: each
   total is read in a nest of its own, over loops no two of which are read only together, and the loops are cut and
   joined again from there in one fixed order (smallest extent first, then the place in the chain of dependences), never
-  patched from what was given. The inner loops are named by place, since the fixed point compares names. The form case
-  is `fold_beside_loops_of_its_digits` (one loop of 32, 4 x 8, 8 x 4). The order of a fold's own loops (4 x 8 against
+  patched from what was given. The inner loops are named by place, since the fixed point compares names. The order of a fold's own loops (4 x 8 against
   8 x 4 for `Q[b, a]`) is kept as written, on main too: still two forms.
 - **A sum folds at any depth.** `Loop::is_reduce` sees an update in the loop alone; the join and the folds ask
   `folds`, which sees one in an inner loop too, and a loop that folds and stores is read in its parts. Without it a
@@ -270,7 +258,9 @@ A prototype on main's test set. Its numbers are in #1625; what follows is what t
 - **Known two-form gaps of the map.** A sum beside a sum whose loop also stores its running value shares its loop or not
   by the spelling: one form on main, two here, two crate tests red (`a_store_shares_its_loop_with_what_it_reads_alone`,
   the third pair of `a_reduction_stands_outside_the_loops_it_does_not_read_and_in_the_first_it_could`). A sum over 32 (or
-  4 x 8) beside a STORE over 4 x 8 shares nothing.
+  4 x 8) beside a STORE over 4 x 8 shares nothing. A loop over a range of another loop (`for k in 0..i + 1 of 2`) is no
+  loop of a nest, so it joins no other nest's loop: written apart, a fold and a store over one window stay apart
+  (`window_minimum_beside_the_store_of_its_terms`, marked).
 - **What it costs in time.** The cut by extent. Processor seconds against main in the same run: this branch alone 1.34
   times with it and 1.01 without; with both halves 1.76 and 1.34. The rest is the halves and the join together.
 - **A loop of steps cut with its reader** (case 8). The digits map applies where the buffer is the state, at an index a
@@ -301,6 +291,11 @@ A prototype on main's test set. Its numbers are in #1625; what follows is what t
   (`maximum_over_a_block_of_stored_cells`); two sums that wait on each other's loops (`totals_that_wait_across_two_loops`);
   a load of a cell no store fills (`load_of_a_cell_no_store_fills`, `sum_over_a_row_no_store_fills`). 9,400 random
   states since: none wrong, none unsettled, 4 refused.
+- **The order of loops reads no loop's direction.** A buffer pairs two loops where both walk one position of it alike:
+  the first and the last cell the index covers over the loops inside move by the same multiples with the two loops
+  (`walked_by`). A window turned around inside a loop covers the same cells; with no loop inside, both multiples are
+  the old one. Before, the pairing read the multiple in the index as written, which the direction step changes by the
+  names of the loops around a window, and on 46488261 the join and the normal form undid each other each round.
 - **A tie of loops takes the one buffers pair outside**, as main does (`two_taps_of_two_outputs`, `two_taps_with_one_test`).
 - **Open: which of two tied buffers gives the map.** Two nests that read `X` one transposed and `Y` both plain take
   `Y`'s pairing by the loop made first; four spellings give the one form, but nothing decided it.
@@ -406,10 +401,9 @@ Measured on #1625 by its session, 2026-12-21, on main with #1654.
   loop of its own and reads the input again. On a card that untuned pick takes 628.5 us, 232.4 us before, and the
   cooperative one 5.8 us against 5.9 us. No stored program has the shape. Where one takes it, the record run has to
   measure the cooperative and the wide arms, so that evidence and not the prior decides.
-- Of the five kernels main's merge never settles (cause F of the scan), four settle on the join in one final form, with
-  the kernel's values, and are form cases. The fifth (seed 46488261) does not: the join's order of two loops that both
-  nests have depends on the body it reads, so the join and the normal form of the operations undo each other each
-  round. The first counterexample to the join's finality that is not from the subroutine rule; not fixed.
+- The five kernels main's merge never settles (cause F of the scan) settle on the join in one final form, with the
+  kernel's values, and are form cases. The fifth (seed 46488261) settled only once the order of loops read no loop's
+  direction (under "The one path, as built").
 - A kernel whose form changes can keep its exact identity while its schedule space changes. A golden's row would then
   join the new kernel with a schedule the new form may not offer, so the restamp has to realize every such row.
 
