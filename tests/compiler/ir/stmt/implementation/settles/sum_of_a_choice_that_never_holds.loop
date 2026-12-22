@@ -1,7 +1,7 @@
-# A sum of a choice whose first test never holds in the loop's range, so the total is 0. The normal form makes the
-# total a subroutine and only then finds it constant: formed again, the call is written out. Generator seed 34401850,
-# shrunk. For the subroutine rule.
-# body xfail: a subroutine of the constant 0.0 is made; formed again it is written out
+# A sum of a choice whose first test never holds in the loop's range, so the total is 0. Before a loop read by its
+# digits was cut into them, the normal form made the total a subroutine and only then found it constant: formed again,
+# the call was written out. Generator seed 34401850, shrunk. For the subroutine rule.
+# body
 for i1 in 0..2:
   for i2 in 0..4:
     for k3 in i2 / 2..i2 + 1 of 4:
