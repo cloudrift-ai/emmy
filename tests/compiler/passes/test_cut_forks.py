@@ -20,7 +20,7 @@ from emmy.compiler.ir.base import ConstantOp, InputOp
 from emmy.compiler.ir.cuda.ir import CudaOp
 from emmy.compiler.ir.frontend.ir import SdpaOp, SoftmaxOp
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.stmt import Body, Call, Load, parse_body
+from emmy.compiler.ir.stmt import Body, Call, Load, Loop, expand_calls, parse_body
 from emmy.compiler.ir.tensor.ir import ElementwiseOp
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import CUDA_PASSES, LOOP_PASSES, TILE_PASSES, Match, Pipeline, Rule
@@ -347,6 +347,61 @@ def test_a_cut_of_an_operand_read_at_a_divided_row_computes_the_kernel(second_di
     (producer,) = _producers(fragment)
     common = math.gcd(4, second_divisor) if second_divisor > 1 else 1
     assert _shape(producer.output) == (-(-10 // common), 7)
+
+
+#: A block's first two rows and its last: read on to the row before the next block, three rows of nine blocks.
+_THREE_ROWS = """\
+for b in 0..8:
+  for k in 0..8:
+    x = load A[64 * b, k]
+    a <- add(a, x) over k
+    y = load A[64 * b + 1, k]
+    c <- add(c, y) over k
+    z = load A[64 * b + 63, k]
+    d <- add(d, z) over k
+  p = a * c
+  q = p * d
+  out[b] = q
+"""
+
+
+def _hand_written(body: str, inputs: dict[str, tuple[int, ...]], shape: tuple[int, ...]) -> Graph:
+    """The graph of the one kernel ``body`` spells in Loop IR, which stores ``out``."""
+    graph = Graph()
+    for name, held in inputs.items():
+        graph.add_node(InputOp(), [], Tensor(name, held), node_id=name)
+    graph.add_node(LoopOp(body=parse_body(body)), list(inputs), Tensor("out", shape), node_id="out")
+    graph.inputs, graph.outputs = list(inputs), ["out"]
+    return graph
+
+
+def _rows_loaded(body: Body, buffer: str) -> set[int]:
+    """Every row of ``buffer`` the loads of ``body`` read, over the loops around them."""
+    rows: set[int] = set()
+
+    def walk(stmts, at: dict[str, int]) -> None:
+        for stmt in stmts:
+            if isinstance(stmt, Loop):
+                for value in range(stmt.axis.extent.as_static()):
+                    walk(stmt.body, {**at, stmt.axis.name: value})
+            elif isinstance(stmt, Load) and stmt.input == buffer:
+                rows.add(int(stmt.index[0].eval(at)))
+
+    walk(expand_calls(body), {})
+    return rows
+
+
+def test_a_piece_stores_a_value_at_the_cells_the_calls_read() -> None:
+    """No call is at three cells of the box of nine blocks and three rows: the row before the buffer and two rows
+    past it. There the piece takes a cell that is read again, so it loads no row the kernel's calls do not, and the
+    pieces compute the kernel."""
+    lifted, root = _lifted(_hand_written(_THREE_ROWS, {"A": (512, 8)}, (8,)))
+    (seam,) = (seam for seam in cuttable_seams(root.op) if seam.target is not None)
+    assert sorted(axis.extent.as_static() for axis in seam.target.axes) == [3, 9]
+    fragment = realize(root, (seam,))
+    (producer,) = _producers(fragment)
+    assert _rows_loaded(producer.op.loop_body, "A") == {64 * block + row for block in range(8) for row in (0, 1, 63)}
+    _assert_cut_computes_the_kernel(lifted, fragment, seed=0)
 
 
 def _norm_residual_graph(m: int = 16) -> Graph:
