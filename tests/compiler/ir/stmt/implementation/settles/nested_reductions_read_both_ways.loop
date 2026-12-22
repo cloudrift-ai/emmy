@@ -1,8 +1,9 @@
 # Reductions read both ways, one inside another whose range reads the outer axis (`k22` in `0..k20 + 1`). Which of the
-# two is taken both ways first decides the comparison of the two ways: outer first, main's order, the round never
-# settles; inner first it settles and the next case does not. Generator seed 46247912, shrunk. For the form's open
-# questions: no rule yet says which way a nest of such reductions takes. Its twin is the next case.
-# body xfail: refuses: the merge, simplification and placement did not settle in 256 rounds
+# two is taken both ways first decided the comparison of the two ways while a test was spelled around its innermost
+# coordinate: outer first, the round did not settle; inner first it settled and the next case did not. A test that is
+# one difference against zero settles both. Generator seed 46247912, shrunk. For the form's open questions: no rule yet
+# says which way a nest of such reductions takes. Its twin is the next case.
+# body
 for i1 in 0..1:
   for k2 in 0..2:
     for k20 in 0..2:
