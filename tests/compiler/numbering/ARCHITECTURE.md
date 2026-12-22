@@ -7,14 +7,17 @@ replays every case file under `cases/`. It reads no golden, needs no GPU, and ru
 
 ## The comparison
 
-One value is a call of another where the accesses of the two say where (`normalize/mapping.rs` in the `emmy-ir` crate):
+A value's number is what it computes of its arguments, taken once. Two values of one number are asked where the one
+is the other from their arguments, position by position, and the call is proved where the arguments agree there. Where
+the numbers differ, the accesses of the two say where (`normalize/mapping.rs` in the `emmy-ir` crate):
 each access of the value called goes with an access of the same buffer of the other, each entry of an index set equal to
 the other's is an equation over the integers, solved for the parameters of the value called. A sum an entry divides by a
 constant is a quotient and a remainder of its own, an equation whose parameter stays below a multiple is read as such a
-pair, and two entries that hold a choice say what their values say, each against the same of the other; any other part
-that is no sum gives no equation. The answer is proved by the normal form of the kernels that store the two over the
-other's parameters, and a call is one the rule takes only where the box of the two reads no further than they do. The
-parameters are the rule's: the digits of what a value reads, as `normalize/arguments.rs` says. No number takes part. A
+pair, and two entries that hold a choice say what their values say, each against the same of the other, and what their
+tests compare; any other part that is no sum gives no equation. That answer is proved by the normal form of the kernels
+that store the two over the other's parameters, and a call is one the rule takes only where the box of the two reads
+no further than they do. The parameters are the rule's: the digits of what a value reads, as
+`normalize/arguments.rs` says; an argument holds the offset it reads them at. A
 verdict is asked as the outline asks when it makes the subroutines, each buffer going with itself. One that says `over
 other buffers` is asked as the rule groups its values: the buffers only one value reads go with one another in the
 order the two first read them, and the two are one value only where they stand over one box. The state of a recurrence
