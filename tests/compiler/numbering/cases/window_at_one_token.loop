@@ -29,5 +29,5 @@ for a0 in 0..8:
     v9 = v4 * v8
     out[a0, a2] = v9
 # same
-acc0(a0, -3)
-acc2(a0, a2 - 3)
+acc0(a0, 0)
+acc2(a0, a2)
