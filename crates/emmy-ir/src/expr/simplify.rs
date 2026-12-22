@@ -1161,26 +1161,8 @@ impl SimplifyCtx {
 }
 
 impl Expression {
-    /// The comparison that holds where this one fails, read without the ranges, as a test the normal form spells is: the
-    /// other bound, and of two values that are one the test that they are apart.
-    pub(crate) fn complement(&self) -> Option<Expression> {
-        let (op, [left, right]) = self.operation()? else {
-            return None;
-        };
-        let (left, right) = (left.clone(), right.clone());
-        Some(match op {
-            Operation::Less => Expression::binary(Operation::LessEqual, right, left),
-            Operation::LessEqual => Expression::binary(Operation::Less, right, left),
-            Operation::Greater => Expression::binary(Operation::LessEqual, left, right),
-            Operation::GreaterEqual => Expression::binary(Operation::Less, left, right),
-            Operation::Equal => Expression::binary(Operation::NotEqual, left, right),
-            Operation::NotEqual => Expression::binary(Operation::Equal, left, right),
-            _ => return None,
-        })
-    }
-
-    /// The comparison that holds where this one fails, as a fact: the other bound, or for an equality with the one value
-    /// at an end of a range the bound that leaves it out.
+    /// The comparison that holds where this one fails: the other bound, or for an equality with the one value at an end
+    /// of a range the bound that leaves it out.
     pub(crate) fn failed(&self, ctx: &SimplifyCtx) -> Option<Expression> {
         let (op, [left, right]) = self.operation()? else {
             return None;
