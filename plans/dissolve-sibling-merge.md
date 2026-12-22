@@ -295,6 +295,16 @@ A prototype on main's test set. Its numbers are in #1625; what follows is what t
   (`maximum_over_a_block_of_stored_cells`); two sums that wait on each other's loops
   (`totals_that_wait_across_two_loops`); a load of a cell no store fills (`load_of_a_cell_no_store_fills`,
   `sum_over_a_row_no_store_fills`). 9,400 random states since: none wrong, none unsettled, 4 refused.
+- **Tried a third time, at 27019ce4b**, three agents, one per rule, from the rules' statements alone: the pairing
+  by a buffer, the cut from a buffer, and the map and order. 252 kernels, each in two or more spellings, on the CPU
+  runner against the raw body, infinities compared exactly. None wrong, no error the rules do not ask for, none not
+  final. One loss against main, fixed: two copies with nothing in common and a reader of one transposed gave four
+  loops where main gives one nest of two. By extent alone the second copy paired as it is stored, and the reader could
+  follow one copy only. The map now takes the next nest from those a buffer ties to a nest it has taken, and the given
+  order only where none is (`two_copies_a_reader_ties_transposed`). Every other two-form or unshared case they found
+  gives main's form too; they are under the known faults below. Two more are this branch's alone and gone on the
+  landing tree: a loop cut into the digits of a reader that then shares nothing stays cut, one loop more than main.
+  The kernels: `join-attack-3` in the plan's notes.
 - **The order of loops reads no loop's direction.** A buffer pairs two loops where both walk one position of it alike:
   the first and the last cell the index covers over the loops inside move by the same multiples with the two loops
   (`walked_by`). A window turned around inside a loop covers the same cells; with no loop inside, both multiples are
@@ -481,6 +491,14 @@ main and follows the set's rule for marks.
 
 Kept here so they are not lost. None touches a stored kernel. Each has a smallest kernel in the notes named.
 
+- **Found by the third attack on the join, main's forms too.** A fold over two loops pairs its outer loop only, so a
+  store beside it over the same cells keeps its inner loop apart, and written fused the two stay fused (two forms). A
+  store written over the digits of a flat index (`T[4 * a + b]`) is not merged back into one loop, where a sum over
+  them is; on the landing tree the halves merge it. Two calls of one subroutine at two loops do not pair those loops.
+  A prefix sum's call never shares the loop that stores what it reads, though each round reads only cells stored
+  before it. Which of two tied loops stands outside can follow the arithmetic (`* 3` against `* 2`), not a buffer. A
+  value stored and loaded back gives another form than the value used directly. The kernels: `join-attack-3` in the
+  plan's notes (`g19`, `k47`, `m03`, `r110`, `r15`, `d05`).
 - **A loop walked backwards.** `T[1 - h] = X[h]` and `T[h] = X[1 - h]` are two final forms of one computation, on main
   too. No stored kernel indexes a loop backwards. Note: the split stack's `split-form-stack.md`.
 - **A value the subroutine rule decides on too early.** A fold whose select never holds in the loop's range is a
