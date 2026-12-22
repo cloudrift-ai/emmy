@@ -268,8 +268,9 @@ pub(super) fn made_of(
             span: cells.and_then(|range| cells_of(*range)).unwrap_or_else(own),
         }
     };
-    // Digits one expression reads only together, each filling the step of the one above it, are one parameter: a
-    // block and its sixteen columns read at `16 * b + c` and nowhere else are the flat column.
+    // Digits one expression reads only together, each reaching the step of the one above it, are one parameter: a
+    // block and its sixteen columns read at `16 * b + c` and nowhere else are the flat column, and a row read at
+    // `i + j` is a value over the rows. Digits that leave gaps (three rows of every 64) stay apart.
     let span_of = |value: &Expression| {
         let part = coarse.iter().find(|(part, _)| part == value);
         (part.map(|(_, span)| span.clone())).or_else(|| value.as_var().map(|name| bare(name).span))
@@ -304,7 +305,11 @@ pub(super) fn made_of(
             let whole = read.len() > 1
                 && read.windows(2).all(|pair| {
                     let ((above, _), (by, low)) = (&pair[0], &pair[1]);
-                    above % by == 0 && span_of(low) == Some(Span::Cells(0, above / by - 1))
+                    let reach = match span_of(low) {
+                        Some(Span::Cells(lo, hi)) => by * (hi - lo + 1),
+                        _ => 0,
+                    };
+                    above % by == 0 && reach >= *above
                 });
             let (last, _) = *read.last().filter(|_| whole)?;
             let sum = sum_of(read.iter().map(|(by, part)| (by / last, part.clone())), 0);
@@ -383,6 +388,39 @@ pub(super) fn made_of(
         within: None,
     };
     let mut parameters: Vec<Parameter> = digits.into_iter().map(one).collect();
+    // A parameter is what the first expression that reads it alone, by a step of one, reads: `7 - i` is a value over
+    // the row it reads, and so is `i + 3`, with no offset and no sign left in the body.
+    let empty = SimplifyCtx::empty();
+    for place in 0..parameters.len() {
+        if matches!(parameters[place].digits[0].span, Span::Axis(_)) {
+            continue;
+        }
+        let name = parameter(place);
+        let read = arguments.iter().find_map(|held| {
+            let (terms, offset) = terms(held, &empty).ok()?;
+            match &terms[..] {
+                [(by, part)] if by.abs() == 1 && part.as_var() == Some(&name) => {
+                    Some((*by, offset))
+                }
+                _ => None,
+            }
+        });
+        let Some((by, offset)) = read.filter(|read| *read != (1, 0)) else {
+            continue;
+        };
+        // `p' == by * p + offset`, so `p == by * (p' - offset)`.
+        let moved = &mut parameters[place];
+        moved.sum = moved.sum.scaled(by);
+        moved.sum.constant += offset;
+        let stated = HashMap::from([(name, sum_of([(by, Expression::var(&name))], -by * offset))]);
+        for held in arguments.iter_mut() {
+            let stood = held.substitute(&stated);
+            *held = match terms(&stood, &empty) {
+                Ok((terms, rest)) => sum_of(terms, rest),
+                Err(_) => stood,
+            };
+        }
+    }
     for (at, offset, step) in offsets {
         parameters.push(Parameter {
             sum: Affine {
@@ -393,7 +431,7 @@ pub(super) fn made_of(
             within: Some(step),
         });
         let open = Expression::var(&parameter(parameters.len() - 1));
-        let (terms, rest) = terms(&arguments[at], &SimplifyCtx::empty()).ok()?;
+        let (terms, rest) = terms(&arguments[at], &empty).ok()?;
         arguments[at] = sum_of(terms.into_iter().chain([(1, open)]), rest);
     }
     Some((arguments, parameters))
