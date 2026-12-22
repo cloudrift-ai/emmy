@@ -397,7 +397,7 @@ Measured on #1625 by its session, 2026-12-21, on main with #1654.
 - Three stored kernels take the one-loop form of a fold beside a store. On a card that kernel, tuned, takes 5.34 us
   against 1.39 us on main, and its untuned pick is a serial reduce at 316 us against 2.2 us. With #1663 the one-loop
   form is offered main's schedules, and each builds main's kernel. Measured again on the RTX 5090 on main aa5a3bb6a,
-  the sum beside a store over 64 x 4096 (`(x.sum(-1), x * 2))`): the branch picks one kernel, `t256 coop`, at 1.39 us
+  the sum beside a store over 64 x 4096 (`(x.sum(-1), x * 2)`): the branch picks one kernel, `t256 coop`, at 1.39 us
   untuned and tuned; main picks two kernels at 1.81 us, and tuning does not move it.
 - In none of those kernels do the sum and the store read one value (the sum's loop is a digit of 160 channels, the
   store's a digit of the hidden index), so no stored cut decision names a seam the one-loop form hides. Where one
