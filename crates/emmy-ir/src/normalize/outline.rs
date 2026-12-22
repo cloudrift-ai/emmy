@@ -18,6 +18,7 @@ use std::slice::from_ref;
 use std::sync::Arc;
 
 use super::arguments::{Parameter, boxed, levelled, made_of, parameter};
+use super::axes::digits_at;
 use super::canonical::{AffineTerms, affine_sum, value_canonical};
 use super::mapping::mappings;
 use super::subroutines::{RETURN, nest};
@@ -881,10 +882,11 @@ pub fn value_subroutine(
 }
 
 /// The value `body` stores to `output` as a subroutine over the cells it is stored at, and what else it reads. Its
-/// first parameters are the store's index, entry by entry: the coordinate an entry names, or a parameter of one
-/// position where the entry names none (the `0` of a size-one dimension). After them come the other coordinates
-/// the value reads, returned as they stand. `None` where the value is no subroutine ([`value_subroutine`]), or
-/// `body` does not store `output` once, one value a cell.
+/// first parameters are the store's index, entry by entry: the cell of the loops an entry spells as digits, each loop
+/// read as its digit of the parameter ([`digits_at`]), so a loop named alone is the parameter itself; or a parameter
+/// of one position where the entry is a constant (the `0` of a size-one dimension). After them come the other
+/// coordinates the value reads, returned as they stand. `None` where the value is no subroutine
+/// ([`value_subroutine`]), or `body` does not store `output` once, one value a cell.
 ///
 /// A cell the value does not read is a parameter all the same: a call of the subroutine names the cell it reads
 /// whatever the value there is computed from, and names it as an index of the buffer does. What tells the states of
@@ -924,34 +926,36 @@ pub fn stored_subroutine(body: &Body, output: Name) -> Result<Option<(Arc<Subrou
     };
     let read: Vec<Option<Name>> = at.iter().map(|held| held.as_var().copied()).collect();
     let mut taken: Vec<bool> = vec![false; read.len()];
-    let mut fresh = target.axes.len();
+    let extent = |name: Name| (around.iter().rfind(|axis| axis.name == name)).map(|axis| axis.extent.clone());
+    let mut named = HashSet::new();
+    let mut digit_of: HashMap<Name, Expression> = HashMap::new();
     let mut axes: Vec<Arc<Axis>> = Vec::with_capacity(write.index.len());
-    for entry in write.index.iter() {
-        // The coordinate the entry names, once: the parameter the value reads it by, or one it does not read.
-        let cell = entry
-            .as_var()
-            .filter(|name| around.iter().any(|axis| axis.name == **name));
-        let held = cell.and_then(|name| {
-            read.iter()
-                .position(|held| *held == Some(*name))
-                .filter(|position| !std::mem::replace(&mut taken[*position], true))
-        });
-        axes.push(match held {
-            Some(position) => target.axes[position].clone(),
-            None => {
-                let extent = match cell {
-                    Some(name) => around
-                        .iter()
-                        .rfind(|axis| axis.name == *name)
-                        .unwrap()
-                        .extent
-                        .clone(),
-                    None => Dim::static_(1),
-                };
-                fresh += 1;
-                Axis::new(&argument(fresh - 1), extent, None)
+    for (place, entry) in write.index.iter().enumerate() {
+        // The cell an entry names: one position for a constant, else the loops it spells as digits, each once.
+        let cell = argument(target.axes.len() + place);
+        let digits = match entry.int_literal() {
+            Some(_) => Vec::new(),
+            None => match digits_at(entry, &extent, &Expression::var(&cell)) {
+                Some(digits) if digits.iter().all(|(name, _)| named.insert(*name)) => digits,
+                _ => return Ok(None),
+            },
+        };
+        let positions = match &digits[..] {
+            [] => Dim::static_(1),
+            [(name, _)] => extent(*name).unwrap(),
+            _ => match (digits.iter()).map(|(name, _)| extent(*name).and_then(|dim| dim.as_static())).product() {
+                Some(product) => Dim::static_(product),
+                None => return Ok(None),
+            },
+        };
+        for (name, digit) in digits {
+            let held = (read.iter().position(|held| *held == Some(name)))
+                .filter(|position| !std::mem::replace(&mut taken[*position], true));
+            if let Some(position) = held {
+                digit_of.insert(target.axes[position].name, digit);
             }
-        });
+        }
+        axes.push(Axis::new(&cell, positions, None));
     }
     let mut others: Vec<Expression> = Vec::new();
     for (position, held) in taken.iter().enumerate() {
@@ -963,7 +967,7 @@ pub fn stored_subroutine(body: &Body, output: Name) -> Result<Option<(Arc<Subrou
     let stored = Subroutine::new(
         target.name,
         axes.into(),
-        target.body.clone(),
+        substituted(&target.body, &digit_of),
         target.result,
         None,
     )?;
