@@ -92,8 +92,9 @@ impl Parameter {
 
     /// The parameter over what a value is sought for where another is it, called `named`, and the ends of that: the
     /// parameter `whole`, or its one digit, so a block read as `8 * b` beside a row keeps its step, which tells the
-    /// two apart. A parameter every argument reads alone is sought whole: a value between two of its steps is a call
-    /// all the same, at a place of the finer run the two read between them. `None` where it is an axis read as it is.
+    /// two apart. The finest parameter of every argument that reads it is sought whole: a value between two of its
+    /// steps is a call all the same, at a place of the finer run the two read between them. `None` where it is an axis
+    /// read as it is.
     pub(super) fn sought(&self, named: Name, whole: bool) -> Option<(Expression, Interval)> {
         let ends = |(lo, hi): (i64, i64)| Interval::new(lo.into(), hi.into());
         match self.terms().collect::<Vec<_>>()[..] {
@@ -104,6 +105,12 @@ impl Parameter {
             )),
             _ => Some((Expression::var(&named), ends(self.ends()))),
         }
+    }
+
+    /// The least multiple a digit of the parameter goes by.
+    pub(super) fn step(&self) -> i64 {
+        let multiples = self.sum.terms.values().map(|by| by.abs());
+        multiples.min().unwrap_or(1)
     }
 
     /// The values the parameter takes where they are one run: the least, the step, how many, and the digits that
