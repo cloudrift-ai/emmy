@@ -170,7 +170,8 @@ pub(super) fn boxed(read: Vec<Parameter>) -> Vec<Side> {
     for by in multiples.into_iter().rev() {
         let rests = read.iter().map(|held| held.pair(by, 0).0[1].ends());
         let rests: Vec<(i128, i128)> = rests.map(|(lo, hi)| (lo.into(), hi.into())).collect();
-        let pairs = read.iter().map(|held| held.pair(by, start(&rests, by)));
+        let from = start(&rests, by);
+        let pairs = read.iter().map(|held| held.pair(by, from));
         let (pairs, within): (Vec<[Parameter; 2]>, Vec<bool>) = pairs.unzip();
         let (above, rest): (Vec<_>, Vec<_>) = pairs.into_iter().map(<[Parameter; 2]>::into).unzip();
         let run = side(&rest);

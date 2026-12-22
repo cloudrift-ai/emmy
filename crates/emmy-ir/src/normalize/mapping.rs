@@ -199,18 +199,27 @@ pub(super) fn pair(
 /// of one width, the start that is the least remainder.
 pub(super) fn start(read: &[(i128, i128)], by: i64) -> i128 {
     let by = i128::from(by);
-    // How many remainders nothing reads lie right before the run `(lo, _)`.
-    let gap = |(lo, _): &(i128, i128)| {
-        let free = |(from, to): &(i128, i128)| match (lo - 1 - from).rem_euclid(by) <= to - from {
-            true => 0,
-            false => (lo - 1 - to).rem_euclid(by),
-        };
-        read.iter().map(free).min().unwrap_or(0)
-    };
-    let first = read
+    // Each run by the remainder it starts at, with its start and its length.
+    let runs = read
         .iter()
-        .max_by_key(|run| (gap(run), std::cmp::Reverse(run.0.rem_euclid(by))));
-    first.map_or(0, |run| run.0)
+        .map(|(lo, hi)| (lo.rem_euclid(by), *lo, hi - lo));
+    let mut runs: Vec<(i128, i128, i128)> = runs.collect();
+    runs.sort();
+    // How far the runs before one reach on the circle, from those that run past its end at first.
+    let mut reach = runs
+        .iter()
+        .map(|(at, _, long)| at + long)
+        .max()
+        .unwrap_or(0)
+        - by;
+    let mut first = (-1, 0);
+    for (at, lo, long) in runs {
+        if (at - reach - 1).max(0) > first.0 {
+            first = ((at - reach - 1).max(0), lo);
+        }
+        reach = reach.max(at + long);
+    }
+    first.1
 }
 
 /// The names the sums of some index entries are of, and the quotients and remainders made for the sums they divide.
