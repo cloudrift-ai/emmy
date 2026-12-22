@@ -241,8 +241,8 @@ A prototype on main's test set. Its numbers are in #1625; what follows is what t
 - **The folds of one scope** (`siblings.rs`) get their loops from the same map, and are final by construction: each
   total is read in a nest of its own, over loops no two of which are read only together, and the loops are cut and
   joined again from there in one fixed order (smallest extent first, then the place in the chain of dependences), never
-  patched from what was given. The inner loops are named by place, since the fixed point compares names. The order of a fold's own loops (4 x 8 against
-  8 x 4 for `Q[b, a]`) is kept as written, on main too: still two forms.
+  patched from what was given. The inner loops are named by place, since the fixed point compares names. The order of a
+  fold's own loops (4 x 8 against 8 x 4 for `Q[b, a]`) is kept as written, on main too: still two forms.
 - **A sum folds at any depth.** `Loop::is_reduce` sees an update in the loop alone; the join and the folds ask
   `folds`, which sees one in an inner loop too, and a loop that folds and stores is read in its parts. Without it a
   sum over two loops beside a store's loop was joined one round and taken apart the next
@@ -257,16 +257,17 @@ A prototype on main's test set. Its numbers are in #1625; what follows is what t
   in `congruent.rs`. With its join half on top all are one form.
 - **Known two-form gaps of the map.** A sum beside a sum whose loop also stores its running value shares its loop or not
   by the spelling: one form on main, two here, two crate tests red (`a_store_shares_its_loop_with_what_it_reads_alone`,
-  the third pair of `a_reduction_stands_outside_the_loops_it_does_not_read_and_in_the_first_it_could`). A sum over 32 (or
-  4 x 8) beside a STORE over 4 x 8 shares nothing. A loop over a range of another loop (`for k in 0..i + 1 of 2`) is no
-  loop of a nest, so it joins no other nest's loop: written apart, a fold and a store over one window stay apart
+  the third pair of `a_reduction_stands_outside_the_loops_it_does_not_read_and_in_the_first_it_could`). A sum over 32
+  (or 4 x 8) beside a STORE over 4 x 8 shares nothing. A loop over a range of another loop (`for k in 0..i + 1 of 2`) is
+  no loop of a nest, so it joins no other nest's loop: written apart, a fold and a store over one window stay apart
   (`window_minimum_beside_the_store_of_its_terms`, marked).
 - **What it costs in time.** The cut by extent. Processor seconds against main in the same run: this branch alone 1.34
   times with it and 1.01 without; with both halves 1.76 and 1.34. The rest is the halves and the join together.
 - **A loop of steps cut with its reader** (case 8). The digits map applies where the buffer is the state, at an index a
   constant past its loop too (`s[t + 1]`), and needs no cut by extent. A recurrence keeps its one step parameter and is
   called at `4*a + b`. The check first compared two indices in one round, which is wrong for a cut loop of steps: 221
-  of 600 random kernels computed other values; none with the exact test. Refused in lowering: `State.step` in the Tile
+  of 600 random kernels computed other values; none with the exact test. The join does it, and the CPU runner gives
+  the values the nests give apart (`test_carried_state.py`). Refused in lowering: `State.step` in the Tile
   lift reads the step off the state's store as one name, and `carries` looks for the one loop of that name.
 - **What the check reads.** Every load and store of a nest, those under a guard as if the guard always held, and
   the loads a call makes: its subroutine's, its nested calls' and the recurrence a value of a step reads, at the call's
@@ -284,19 +285,29 @@ A prototype on main's test set. Its numbers are in #1625; what follows is what t
   T[j]`, main too), a fold that stores its running value beside a reader of it (the fold pairing skips a fold that
   stores, and any body that loads what it stores), and a state that reads its own later round, which keeps its given
   loop order (main refuses it).
-- **Tried again on the base with #1652**, two agents. Two wrong answers, both this branch's, fixed: a load and a store in
-  one loop of a sum were read as one round of it (`state_that_stores_inside_its_own_sum`), and an order a store and a
-  load of one round need was dropped where the nests had none (`store_before_the_load_of_its_round`). Also fixed: a sum's
-  own loop had no bounds in the check, so sums over blocks of stored cells were refused
-  (`maximum_over_a_block_of_stored_cells`); two sums that wait on each other's loops (`totals_that_wait_across_two_loops`);
-  a load of a cell no store fills (`load_of_a_cell_no_store_fills`, `sum_over_a_row_no_store_fills`). 9,400 random
-  states since: none wrong, none unsettled, 4 refused.
+- **Tried again on the base with #1652**, two agents. Two wrong answers, both this branch's, fixed: a load and a store
+  in one loop of a sum were read as one round of it (`state_that_stores_inside_its_own_sum`), and an order a store and a
+  load of one round need was dropped where the nests had none (`store_before_the_load_of_its_round`). Also fixed: a
+  sum's own loop had no bounds in the check, so sums over blocks of stored cells were refused
+  (`maximum_over_a_block_of_stored_cells`); two sums that wait on each other's loops
+  (`totals_that_wait_across_two_loops`); a load of a cell no store fills (`load_of_a_cell_no_store_fills`,
+  `sum_over_a_row_no_store_fills`). 9,400 random states since: none wrong, none unsettled, 4 refused.
 - **The order of loops reads no loop's direction.** A buffer pairs two loops where both walk one position of it alike:
   the first and the last cell the index covers over the loops inside move by the same multiples with the two loops
   (`walked_by`). A window turned around inside a loop covers the same cells; with no loop inside, both multiples are
   the old one. Before, the pairing read the multiple in the index as written, which the direction step changes by the
   names of the loops around a window, and on 46488261 the join and the normal form undid each other each round.
-- **A tie of loops takes the one buffers pair outside**, as main does (`two_taps_of_two_outputs`, `two_taps_with_one_test`).
+- **A round that loads a cell another round stores runs in order, a fixed cell too.** The join may put the loop over
+  a state's columns outermost, beside the store of the first slot (`_reads_column_0` of `test_roll_recurrence.py`).
+  `Loop.reads_back` read a round's load as another round's only where its index reads the loop, so the Tile lift ran
+  each column in a block of its own while each step loads column 0: a wrong kernel. It now also holds for a load at
+  a cell the loop does not walk where the rest of its index can meet the store's (equal, or reading a loop inside).
+  Main never puts that loop outermost, so it never met it.
+- **The Tile cases of a store beside a fold** (`test_fold_loop_stores.py`, #1663) took main's form as given: the
+  written-out form puts a plain store in a loop apart from its fold. Here it stays in the fold's loop, so the premise
+  is gone; the lift reads both spellings alike all the same, and `scaled-row`'s two spellings now nest alike.
+- **A tie of loops takes the one buffers pair outside**, as main does (`two_taps_of_two_outputs`,
+  `two_taps_with_one_test`).
 - **Open: which of two tied buffers gives the map.** Two nests that read `X` one transposed and `Y` both plain take
   `Y`'s pairing by the loop made first; four spellings give the one form, but nothing decided it.
 - **Open with the halves on top:** a state beside neighbours cut by 2 and by 4 never settles; `U[h]` read at `h / 2`
