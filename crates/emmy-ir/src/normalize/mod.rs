@@ -263,12 +263,8 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
         let numbering = value_numbers(&simplified, &spelled_key, Chains::Flat);
         let mut next = place_values_numbered(&simplified, &numbering)?;
         if canonical_loops {
-            // What a Loop IR body says of its selects, each once: a value under the tests it is read under, and a
-            // select of a select as one. Each reads a test off its integer polyhedron, so neither waits on its
-            // spelling. They read a body whose equal values are one: what a value is read under is what every reader of
-            // it says, and a value written once per reader, as a subroutine expanded at two calls writes it, would take
-            // each reader's spelling and stay two values.
-            let chosen = flatten_selects(&masks_as_selects(&simplify_under_demand(&next)?))?;
+            // What a Loop IR body says of its selects, each once: a select of a select as one.
+            let chosen = flatten_selects(&masks_as_selects(&next))?;
             next = plain_selects_as_wheres(&operations_into_choices(&chosen)?);
         }
         // A round that gives back what it was given has settled too, though a step of it took the body apart and
@@ -397,7 +393,6 @@ pub use axes::*;
 pub use calls::{expand_calls, expand_step_values};
 pub use canonical::*;
 pub use definitions::*;
-pub use demand::*;
 pub use fold::*;
 use nests::operations_over_shared_loops;
 pub use outline::{stored_subroutine, value_subroutine};

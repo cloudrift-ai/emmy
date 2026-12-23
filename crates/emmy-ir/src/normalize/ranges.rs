@@ -20,8 +20,8 @@ use super::copies::{read_at, replaced};
 use super::definitions::fresh;
 use super::siblings::every_reduction_apart;
 use super::{
-    canonicalize_expressions, inner_ctx, simplify_body, simplify_stmt, simplify_under_demand,
-    substituted, until_final, with_bodies, without_accum,
+    canonicalize_expressions, inner_ctx, simplify_body, simplify_stmt, substituted, until_final,
+    with_bodies, without_accum,
 };
 use crate::axis::{Axis, Dim, Range, SYMBOLIC_AXIS_HI};
 use crate::body::{Body, free_names};
@@ -822,12 +822,10 @@ fn at(body: &Body, path: &[usize]) -> (Arc<Statement>, SimplifyCtx) {
 /// with it.
 fn standing(body: &Body, path: &[usize], role: &Roles) -> Result<(usize, [Key; 2])> {
     // Each way is read as the steps of the round that spell a body leave it: one body, however it was spelled. Each
-    // spells a read under what it knows: the range step a one-trip axis by its value, the simplification a test anew,
-    // and demand an index under what its readers say. A way read under less stands first one round and not the next.
+    // spells a read under what it knows: the range step a one-trip axis by its value, the simplification a test anew.
     let spelled = |body: &Body| -> Result<Body> {
         let body = simplify_body(&canonical_ranges(body)?)?;
-        let body = canonicalize_expressions(&body, &[], true)?;
-        canonicalize_expressions(&simplify_under_demand(&body)?, &[], true)
+        canonicalize_expressions(&body, &[], true)
     };
     let body = canonicalize_expressions(body, &[], true)?;
     let body = until_final(
