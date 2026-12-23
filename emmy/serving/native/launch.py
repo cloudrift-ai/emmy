@@ -188,6 +188,8 @@ def launch(args, arguments):
         seed=args.bench_seed,
         generate=True,
         random_output_len=args.random_output_len,
+        random_range_ratio=args.random_range_ratio,
+        temperature=args.temperature,
     )
     if args.dry_run:
         if not opts.native_pack:

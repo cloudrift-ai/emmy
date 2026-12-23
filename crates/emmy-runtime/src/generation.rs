@@ -18,6 +18,7 @@ use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 const GENERATION_FORMAT: u32 = 19;
@@ -1005,6 +1006,29 @@ fn sample_row(config: &Config, request: &Request, logits: &[u8]) -> Result<i64> 
     )
 }
 
+/// `f` of every item, in item order, on as many threads as the process may run at once (its
+/// affinity and its container's quota, not the machine's cores), each taking a run of the items:
+/// a batched step's sampled rows. One item runs on the calling thread.
+fn on_cores<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    static CORES: OnceLock<usize> = OnceLock::new();
+    let cores = *CORES.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get()));
+    if items.len() <= 1 || cores == 1 {
+        return items.iter().map(f).collect();
+    }
+    let run = items.len().div_ceil(cores.min(items.len()));
+    std::thread::scope(|scope| {
+        let f = &f;
+        let threads: Vec<_> = items
+            .chunks(run)
+            .map(|run| scope.spawn(move || run.iter().map(f).collect::<Vec<R>>()))
+            .collect();
+        threads
+            .into_iter()
+            .flat_map(|thread| thread.join().expect("a sampling thread panicked"))
+            .collect()
+    })
+}
+
 /// `request`'s next token, which its next step embeds: a nonfinite logit leaves a greedy pick out
 /// of range. An EOS stops it.
 fn chosen(config: &Config, request: &mut Request, token: i64, ignore_eos: bool) -> Result<i64> {
@@ -1683,7 +1707,7 @@ impl Generator {
             self.config.vocab_size as i64,
             self.config.vocab_size * LOGIT_BYTES,
         );
-        let mut generated = Vec::with_capacity(count);
+        let (mut generated, mut drawn) = (Vec::with_capacity(count), Vec::new());
         for (b, request) in requests.iter_mut().enumerate() {
             let row = b * per;
             if drafting[b] {
@@ -1733,15 +1757,22 @@ impl Generator {
                 generated.push(Vec::new());
                 continue;
             }
-            let token = match request.sampling.temperature == 0.0 {
-                true => picks[row],
-                false => sample_row(
-                    &self.config,
-                    request,
-                    &logits[row * row_bytes..(row + 1) * row_bytes],
-                )?,
-            };
-            generated.push(vec![chosen(&self.config, request, token, ignore_eos)?]);
+            if request.sampling.temperature == 0.0 {
+                generated.push(vec![chosen(&self.config, request, picks[row], ignore_eos)?]);
+            } else {
+                // Sampled below, beside the step's other sampled rows.
+                generated.push(Vec::new());
+                drawn.push(b);
+            }
+        }
+        // Each sampled row draws from its own request's seed and token index, so its token is the
+        // same whichever core samples it and whatever its neighbours are.
+        let tokens = on_cores(&drawn, |&b| {
+            let row = b * per * row_bytes;
+            sample_row(&self.config, &*requests[b], &logits[row..row + row_bytes])
+        });
+        for (b, token) in drawn.into_iter().zip(tokens) {
+            generated[b] = vec![chosen(&self.config, requests[b], token?, ignore_eos)?];
         }
         for request in requests.iter() {
             self.release_image(request);
@@ -1946,6 +1977,31 @@ mod tests {
             let mut bad = logits.clone();
             bad[3] = invalid;
             assert!(sample(&bad, &sampling, 1).is_err());
+        }
+    }
+
+    #[test]
+    fn rows_sampled_on_cores_are_the_rows_sampled_in_turn() {
+        let vocab = 1000;
+        let rows: Vec<(Vec<f32>, Sampling, u64)> = (0..37u64)
+            .map(|r| {
+                let logits = (0..vocab)
+                    .map(|t| ((t as u64 * 7919 + r * 104_729) % 1013) as f32 / 97.0)
+                    .collect();
+                let sampling = Sampling {
+                    temperature: 0.8,
+                    top_p: if r % 2 == 0 { 1.0 } else { 0.9 },
+                    seed: r,
+                };
+                (logits, sampling, r + 1)
+            })
+            .collect();
+        let draw = |(logits, sampling, index): &(Vec<f32>, Sampling, u64)| {
+            sample(logits, sampling, *index).unwrap()
+        };
+        let in_turn: Vec<i64> = rows.iter().map(draw).collect();
+        for count in [0, 1, 2, 8, 37] {
+            assert_eq!(on_cores(&rows[..count], draw), in_turn[..count]);
         }
     }
 

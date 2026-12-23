@@ -75,6 +75,15 @@ def _add_own_flags(parser, *, suppress_defaults: bool) -> None:
         "--random-output-len", type=int, default=d(128), help="Bench tokens generated per request (with --bench on a generate runner)."
     )
     parser.add_argument(
+        "--random-range-ratio",
+        type=float,
+        default=d(0.0),
+        help="Bench prompt and output lengths drawn uniformly within this ratio of their lengths (with --bench; vLLM's flag).",
+    )
+    parser.add_argument(
+        "--temperature", type=float, default=d(None), help="Bench sampling temperature (with --bench on a generate runner; default greedy)."
+    )
+    parser.add_argument(
         "--bench-seed", type=int, default=d(0), help="Bench prompt-sampling seed (with --bench; `--seed` itself forwards to vllm serve)."
     )
     parser.add_argument(
@@ -480,6 +489,8 @@ def build_bench_cmd(
     seed: int,
     generate: bool = False,
     random_output_len: int = 128,
+    random_range_ratio: float = 0.0,
+    temperature: float | None = None,
 ) -> list[str]:
     # Generative bench drives /v1/completions (token throughput, needs an output length);
     # embedding bench drives /v1/embeddings (no generation).
@@ -504,9 +515,13 @@ def build_bench_cmd(
         str(random_input_len),
         "--seed",
         str(seed),
+        "--random-range-ratio",
+        str(random_range_ratio),
     ]
     if generate:
         cmd += ["--random-output-len", str(random_output_len)]
+        if temperature is not None:
+            cmd += ["--temperature", str(temperature)]
     return cmd
 
 
@@ -586,6 +601,8 @@ def handle_serve(args):
         seed=args.bench_seed,
         generate=generate,
         random_output_len=args.random_output_len,
+        random_range_ratio=args.random_range_ratio,
+        temperature=args.temperature,
     )
 
     if args.dry_run:
