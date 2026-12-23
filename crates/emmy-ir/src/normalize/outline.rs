@@ -28,7 +28,7 @@ use crate::body::{Body, Subroutine};
 use crate::elementwise::Operation;
 use crate::expr::{Expr, ExprClass, Expression, SimplifyCtx, affine_form};
 use crate::field::{Axes, Exprs, Rewriter};
-use crate::numbering::{Apart, Holes, Key, Number, moved, unshared};
+use crate::numbering::{Apart, Holes, Key, Number, moved, places, unshared};
 use crate::order::updates_ahead;
 use crate::statement::{Call, Roles, Statement};
 use crate::{Name, Result};
@@ -95,7 +95,8 @@ pub(super) struct Site {
 
 /// How a value is read, which every value of one subroutine has in common: what is computed from its arguments once
 /// its integers are left out ([`Apart`]), the arguments over the parameters, the axis of each parameter that is read
-/// as it is, and the lengths of its own loops, which are no place of a value.
+/// as it is, and the integers that are no place of a value: the lengths of its own loops, and what is written inside
+/// a subroutine it calls.
 #[derive(PartialEq)]
 struct Way {
     content: Number,
@@ -124,10 +125,12 @@ impl Site {
                 loops.insert(Arc::as_ptr(&l.axis) as usize);
             }
         });
-        let lengths = read
-            .integers
-            .iter()
-            .filter(|site| loops.contains(&site.place));
+        // An integer of a subroutine the value calls is written nowhere in the value: like a length, it is no place.
+        let own = places(&self.cone);
+        let fixed = |site: &&crate::numbering::Site| {
+            loops.contains(&site.place) || !own.contains(&site.place)
+        };
+        let lengths = read.integers.iter().filter(fixed);
         let way = Way {
             content: read.number.clone(),
             arguments: self.arguments.clone(),

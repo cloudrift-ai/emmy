@@ -1,15 +1,18 @@
 //! The roll by skeleton: a chain of subroutines that are one step taken again and again is one recurrence.
 //!
 //! The states of a chain are subroutines over cells alike, each reaching the one before. A step is what lies between
-//! two of them: the later one written out, down to its reads of the earlier one, which are loads of one buffer, as
-//! the kernel that stores it, in normal form. The skeleton of a step is that kernel with its integers left out, and
-//! the numbering reads it so ([`prove`]): steps are one walk where they are one skeleton and every integer moves by
-//! one amount from each step to the next, the integers in an order the skeleton fixes and no number in it does. The
-//! recurrence is the first step with `first + stride * step` for every integer that moves ([`Proved::at`]), seeded by
-//! what the first step reads. The length of a loop is such an integer, so a walk whose loop grows by a trip a step is
-//! one recurrence, its loop over the range of its step.
+//! two of them: the later one cut at its reads of the earlier one, which are loads of one buffer, as the kernel that
+//! stores it. The skeleton of a step is that kernel with its integers left out, and the numbering reads it so
+//! ([`prove`]): steps are one walk where they are one skeleton and every integer moves by one amount from each step
+//! to the next, the integers in an order the skeleton fixes and no number in it does.
 //!
-//! A run is seeded by the state before its first step: a subroutine of the body, called as it stands.
+//! The runs are found with every step as it stands, its calls left as calls: the numbering sees through a call, so a
+//! step is compared without being written out, and a step that holds a chain not yet rolled costs no more than its
+//! own statements. The run inside the step of another is taken first. Only the steps of the run that is taken are
+//! written out, and the walk is proved again of them as written: the recurrence is the first of those with
+//! `first + stride * step` for every integer that moves ([`Proved::at`]), seeded by the state before it, a subroutine
+//! of the body called as it stands. The length of a loop is such an integer, so a walk whose loop grows by a trip a
+//! step is one recurrence, its loop over the range of its step.
 //!
 //! Which subroutines are states is read off their kind: the skeleton of a subroutine as it stands, its calls of
 //! values over cells like its own loads of the one buffer. The state before one is the nearest of its kind it
@@ -365,13 +368,49 @@ fn rolled_once(body: &Body) -> Result<Option<Body>> {
         }
         states
     };
-    let mut best: Option<Run> = None;
+    // The runs the chains hold, each read as it stands: a step is the kernel that stores a state, cut at the state
+    // before, its calls left as calls. The numbering sees through a call, so no step is written out to be compared.
+    // A run is the state its first step starts from and the states its steps give.
+    let mut runs: Vec<Vec<usize>> = Vec::new();
     for end in 0..subs.len() {
         if before[end].is_none() || before.contains(&Some(end)) {
             continue;
         }
         let states = chain_to(end);
-        // A step that cannot be written out is no step: its chain is left as it is.
+        let stood: Result<Vec<Body>> = (states.windows(2))
+            .map(|pair| stored_of(pair[1], pair[0]))
+            .collect();
+        let Ok(stood) = stood else {
+            continue;
+        };
+        // The steps a run found so far takes: a run from one of them is a part of that one.
+        let mut taken = 0;
+        for from in 0..stood.len() {
+            if from < taken {
+                continue;
+            }
+            // Two steps alike are the least of a run, and it starts from the state before the first of them.
+            let Ok(proved) = prove(&stood[from..]) else {
+                continue;
+            };
+            taken = from + proved.steps;
+            runs.push(states[from..from + 1 + proved.steps].to_vec());
+        }
+    }
+    // The run inside the step of another rolls first: once it is a recurrence the step around it holds a call of it,
+    // and is written out without it. Of two that stand so alike, the one of more steps.
+    let inside = |run: &Vec<usize>| {
+        let reached = |other: &&Vec<usize>| {
+            let read = |state: &usize| other[1..].iter().any(|held| reaches[*state].contains(held));
+            !std::ptr::eq(*other, run) && run[1..].iter().any(read)
+        };
+        runs.iter().filter(reached).count()
+    };
+    let mut order: Vec<&Vec<usize>> = runs.iter().collect();
+    order.sort_by_cached_key(|run| (inside(run), std::cmp::Reverse(run.len())));
+    for states in order {
+        // The steps of the run that is taken are written out, they alone, and the walk is proved of them as written:
+        // the recurrence is the first of them at any step.
         let steps: Result<Vec<Rc<Body>>> = (states.windows(2))
             .map(|pair| step(pair[1], pair[0]))
             .collect();
@@ -379,38 +418,31 @@ fn rolled_once(body: &Body) -> Result<Option<Body>> {
             continue;
         };
         let plains: Vec<Body> = steps.iter().map(|step| (**step).clone()).collect();
-        // The steps a run found so far takes: a run from one of them is a part of that one.
-        let mut taken = 0;
-        for from in 0..steps.len() {
-            if from < taken {
-                continue;
-            }
-            // Two steps alike are the least of a run, and it starts from the state before the first of them.
+        // Written out, a step at the edge of the run may hold another text (a loop of one trip is its body): the
+        // run is then the steps past it that are alike as written, from the state before the first of those.
+        for from in 0..plains.len() {
             let Ok(proved) = prove(&plains[from..]) else {
                 continue;
             };
-            let run = states[from + 1..from + 1 + proved.steps].to_vec();
-            if run.len() < 2 {
-                continue;
-            }
-            taken = from + proved.steps;
-            let found = Run {
+            let run = Run {
                 seed: subs[states[from]].clone(),
+                states: states[from + 1..from + 1 + proved.steps].to_vec(),
                 proved,
-                states: run,
             };
-            // The run of the most steps is rolled.
-            if (best.as_ref()).is_none_or(|best| best.states.len() < found.states.len()) {
-                best = Some(found);
+            if let Some(rolled) = rolled(body, &subs, &run)? {
+                return Ok(Some(rolled));
             }
         }
     }
-    let Some(run) = best else {
-        return Ok(None);
-    };
+    Ok(None)
+}
+
+/// `body` with the run `run` of its subroutines `subs` one recurrence; `None` where the step cannot be written over
+/// the steps of the walk, or the roll would leave a state of it read.
+fn rolled(body: &Body, subs: &[Arc<Subroutine>], run: &Run) -> Result<Option<Body>> {
     let name = subs[run.states[0]].name;
     let (count, cells) = (run.states.len(), &subs[run.states[0]].axes);
-    let made = recurrence(&run.proved, count, name, &run.seed, cells, &subs)?;
+    let made = recurrence(&run.proved, count, name, &run.seed, cells, subs)?;
     let Some(made) = made else {
         return Ok(None);
     };

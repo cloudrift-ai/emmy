@@ -12,7 +12,7 @@
 //!
 //! The first block with an expression at each such integer is written by one function ([`moved`]).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::{Apart, Number, spelled_key};
@@ -133,6 +133,29 @@ pub fn unshared(body: &Body) -> Body {
     })
 }
 
+/// Where an integer of `body` can be written: each of its expression nodes and each of its loop axes. An integer
+/// of a subroutine it calls is told apart with its own ([`Apart`]) and is none of these.
+pub fn places(body: &Body) -> HashSet<usize> {
+    fn nodes(e: &Expression, out: &mut HashSet<usize>) {
+        out.insert(Arc::as_ptr(&e.0) as usize);
+        for child in e.children() {
+            nodes(&child, out);
+        }
+    }
+    let mut out = HashSet::new();
+    body.walk(&mut |here| {
+        let stmt = here.stmt();
+        Statement::map_expressions(stmt, &mut |e| {
+            nodes(e, &mut out);
+            e.clone()
+        });
+        if let Statement::Loop(l) = &**stmt {
+            out.insert(Arc::as_ptr(&l.axis) as usize);
+        }
+    });
+    out
+}
+
 /// `body`, whose expression nodes are each its own ([`unshared`]), with each node `add` names more by what it gives:
 /// the block at another place of the integer that node adds. A sum that moves holds its own integers, as a choice
 /// between coordinates it reads does, and each moves too.
@@ -247,6 +270,13 @@ impl Proved {
     /// steps `steps` (a walk may start ahead of the first proved step) and walks the range of the step it is in; a
     /// loop that stores cannot grow so.
     pub fn at(&self, by: &By, steps: std::ops::Range<i64>) -> std::result::Result<Body, String> {
+        // An integer inside a subroutine the step calls is told apart, and is written nowhere in the step itself.
+        let written = places(&self.step);
+        if (self.moves.iter()).any(|(place, ..)| !written.contains(place)) {
+            return Err(
+                "an integer that moves stands inside a subroutine the step calls".to_string(),
+            );
+        }
         let add = |delta: i64| match by {
             By::Step(step) => Expression::int(delta * step),
             By::Walk(step) => {

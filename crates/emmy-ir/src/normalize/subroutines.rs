@@ -101,6 +101,7 @@ pub fn with_content(sub: &Subroutine, content: Arc<str>) -> Arc<Subroutine> {
         open: sub.open,
         canonical: Some(content),
         number: sub.number.clone(),
+        apart: OnceLock::new(),
     }))
 }
 

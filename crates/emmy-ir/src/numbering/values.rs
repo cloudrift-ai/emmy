@@ -147,6 +147,9 @@ struct Context<'a> {
     depths_of: HashMap<Param, Vec<usize>>,
     /// Whether the integer a coordinate expression adds is a parameter of its own ([`Apart`](super::Apart)).
     apart: bool,
+    /// With integers apart, the subroutines a call has named so far: the integers of one are parameters where it is
+    /// first called, and a second call of it reads the same ones.
+    called: HashSet<usize>,
     /// With integers apart, the static extent of each loop around the statement: a parameter of what folds over the
     /// loop and of what is stored in it.
     extents: HashMap<Name, Param>,
@@ -733,19 +736,35 @@ impl Context<'_> {
         Key::tuple(held.map(|held| held.cloned().map_or(Key::None, Key::Num)))
     }
 
-    /// A subroutine a call names: what it is, whatever its buffers are called, and the buffers it is bound to.
-    fn callee(&mut self, target: &Subroutine, touched: &mut Vec<Name>) -> Key {
+    /// A subroutine a call names: what it is, whatever its buffers are called, and the buffers it is bound to. With
+    /// integers apart it is what it is once its own are left out, and those are parameters of the call: two bodies
+    /// that call one computation at two places are one block at two places, with no call written out.
+    fn callee(
+        &mut self,
+        target: &Subroutine,
+        touched: &mut Vec<Name>,
+        params: &mut Vec<Param>,
+    ) -> Key {
         let buffers: Vec<Key> = target
             .buffers
             .iter()
             .map(|name| self.resource(name, touched))
             .collect();
         let held = target.buffers.iter().map(|name| self.held(name)).collect();
-        Key::tuple([
-            Key::Num(target.number()),
-            Key::Tuple(buffers),
-            Key::Tuple(held),
-        ])
+        let number = match self.apart {
+            false => target.number(),
+            true => {
+                let (number, integers) = target.apart();
+                if self.called.insert(target as *const Subroutine as usize) {
+                    for site in integers {
+                        let integer = self.site(site.place, site.value);
+                        params.push(integer);
+                    }
+                }
+                number.clone()
+            }
+        };
+        Key::tuple([Key::Num(number), Key::Tuple(buffers), Key::Tuple(held)])
     }
 
     fn param_depths(&mut self, param: &Param) -> Vec<usize> {
@@ -1186,10 +1205,10 @@ impl Context<'_> {
                     self.define(ordinal, &stmt, std::slice::from_ref(&s.name), value);
                 }
                 Statement::Call(s) => {
-                    let target = self.callee(&s.target.0, &mut touched);
+                    let target = self.callee(&s.target.0, &mut touched, &mut params);
                     // The recurrence a value of a step reads is part of what it computes.
                     let recur = match &s.recur {
-                        Some(held) => self.callee(&held.0, &mut touched),
+                        Some(held) => self.callee(&held.0, &mut touched, &mut params),
                         None => Key::None,
                     };
                     let args: Vec<Key> = s
@@ -1458,6 +1477,7 @@ pub(super) fn numbered(
             defined_by: HashMap::new(),
             depths_of: HashMap::new(),
             apart,
+            called: HashSet::new(),
             extents: HashMap::new(),
             stored: HashMap::new(),
             written: body.buffers().1.iter().copied().collect(),
@@ -1483,6 +1503,29 @@ pub(super) fn numbered(
             held.update = out.values.get(name).cloned();
         }
     }
+}
+
+/// What a subroutine is once its integers are left out, and those integers ([`Apart`](super::Apart)), its own and
+/// those of what it calls: [`subroutine_number`] of the block read so.
+pub fn subroutine_apart(sub: &Subroutine) -> (Number, Vec<Site>) {
+    let place = |name: &Name| match sub.buffers.iter().position(|held| held == name) {
+        Some(place) => Key::Int(place as i64),
+        None => Key::Str(*name),
+    };
+    let stored = super::Apart::of(&nest(sub, RETURN), &place);
+    let seed = match &sub.seed {
+        Some(Seed::Value(seed)) => Key::tuple([
+            Key::Num(seed.number()),
+            Key::tuple(seed.buffers.iter().map(place)),
+        ]),
+        Some(Seed::Number(number)) => expression_key(
+            &Expression::literal(number.value, number.dtype),
+            &mut |_| None,
+        ),
+        None => Key::None,
+    };
+    let number = hash_parts([Key::tag(Tag::Call), Key::Num(stored.number), seed]);
+    (number, stored.integers)
 }
 
 /// What a subroutine is: the block that stores it at its parameters and the seed it starts from, its buffers by their

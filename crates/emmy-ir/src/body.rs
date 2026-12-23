@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::expr::{Expression, Lit, Num};
 use crate::field::{Axes, AxisRef, Exprs, Names, Visitor};
-use crate::numbering::{Key, Number, expression_key, subroutine_number};
+use crate::numbering::{Key, Number, Site, expression_key, subroutine_apart, subroutine_number};
 use crate::order::updates_ahead;
 use crate::statement::{Roles, Statement, StatementType};
 use crate::{Error, Name, Result, infallible, locked};
@@ -1093,6 +1093,8 @@ pub struct Subroutine {
     pub canonical: Option<Arc<str>>,
     /// What the subroutine is, whatever its buffers are called ([`Subroutine::number`]).
     pub(crate) number: OnceLock<Number>,
+    /// What the subroutine is once its integers are left out, and those integers ([`Subroutine::apart`]).
+    pub(crate) apart: OnceLock<(Number, Vec<Site>)>,
 }
 
 impl std::fmt::Debug for Subroutine {
@@ -1201,6 +1203,7 @@ impl Subroutine {
             open,
             canonical,
             number: OnceLock::new(),
+            apart: OnceLock::new(),
         }))
     }
 
@@ -1270,6 +1273,13 @@ impl Subroutine {
         self.number.get_or_init(number).clone()
     }
 
+    /// What this computes once its integers are left out, and those integers, its own and those of what it calls:
+    /// what a call of it is numbered by where a body is read with its integers apart, so that two bodies that call
+    /// one computation at two places are one block at two places.
+    pub(crate) fn apart(&self) -> &(Number, Vec<Site>) {
+        self.apart.get_or_init(|| subroutine_apart(self))
+    }
+
     pub fn params(&self) -> Vec<Name> {
         self.axes.iter().map(|axis| axis.name).collect()
     }
@@ -1305,6 +1315,8 @@ impl Subroutine {
                 true => self.number.clone(),
                 false => OnceLock::new(),
             },
+            // The integers are told by where they are written, and this body is another object.
+            apart: OnceLock::new(),
         });
         if renamed.canonical.is_some() {
             crate::normalize::subroutines::interned(renamed)
