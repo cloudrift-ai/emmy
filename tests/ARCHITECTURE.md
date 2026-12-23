@@ -361,7 +361,8 @@ Beside them, `test_normal_form_settles.py` replays the bodies under `settles/`: 
 to refuse, crash on or leave not final, whose form nobody has decided, so they are no case of `compiler/forms/`. Each is
 a few lines of prose (what the kernel is, what goes wrong, the generator seed, who is expected to act) and one body, and
 its node holds what the normal form owes any valid body: it is formed without an error, formed again it is itself, and
-run on the host it stores what the body as written stores. A case walks each loop inside its extent and reads its
+run on the host it stores what the body as written stores, on inputs drawn twice: once finite, once with some cells
+infinite, which are compared exactly. A case walks each loop inside its extent and reads its
 buffers at no place below 0, since the host runner reads memory as it is given. Its marks follow the forms set's rule:
 `xfail: <reason>` is strict, never added to make a red node green, and taken off in the PR that makes the node pass.
 

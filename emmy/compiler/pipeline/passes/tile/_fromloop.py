@@ -983,8 +983,8 @@ def peeled_steps(body: Body, *, launched: bool = False) -> tuple[dict[str, State
     before (``_read_a_step_back``), and each state starts from a buffer or a number, which a launch reads at any
     step (``read_whole``). That loop is the serial axis. ``None`` where the
     kernel is no such loop."""
-    plain, states = stored_form(body)
     if launched:
+        plain, states = stored_form(body)
         free, serial, cell = _peel(stores_beside_folds(one_loop_a_fold(plain)), states)
         if not (
             states
@@ -994,10 +994,11 @@ def peeled_steps(body: Body, *, launched: bool = False) -> tuple[dict[str, State
         ):
             return None
         return states, free, serial, cell
-    if states:
-        summed, _ = running_sums(body)
-        nests, seeds = storing_nests(summed)
-        plain, _ = seeded(_typed_states(nests, summed), seeds)
+    summed, _ = running_sums(body)
+    nests, seeds = storing_nests(summed)
+    plain = _typed_states(nests, summed)
+    if seeds:
+        plain, _ = seeded(plain, seeds)
         plain = steps_outside(plain, seeds)
     free, serial, cell = _peel(stores_beside_folds(one_loop_a_fold(plain)), {})
     return {}, free, serial, cell

@@ -922,6 +922,22 @@ Each goes to the PR of the four rules the user kept (under "Found after PR 9b"),
   sibling nests, the quotient and remainder in one sum, the nest above and its twin, four forms that are not final) are
   under `tests/compiler/ir/stmt/implementation/settles/`; the two whose form is known (the product read twice since
   #1659, the subroutine settled on a second pass) are forms cases.
+- **Found by a probe that wrote each normal form out again, fixed in a PR of its own:** a maximum over two cells of
+  which only cell 0 is live, beside a store of the same choice, was not final (seed 21171, `store two`; on main since
+  #1581). The step that reads a guard as a range read an equality on the axis (`0 == k`) as the bound it is only where
+  the first branch held the neutral value, so a live first cell kept its choice, while a live last cell became its
+  range. It now reads the equality as a bound on either branch. The probe took `maximum(-1e+30, in0)` for another
+  value; it is the start every maximum has, so the body stores the same. The test that replays these kernels now
+  checks values on inputs that hold infinities too.
+- **The written-out form is not final under its own writing out, and nothing may rest on it:** the normal form written
+  out is not always the body written out. A probe found 77 of about 30,000 normal forms (76 differ in content, one in
+  names), none among the RTX 5090 golden's 24,600, and the fix above leaves 75 of them. The smallest is the forms case
+  of a maximum over a clamped window: written out, the body keeps the range `0..a1 - (0 == a1 ? 0 : a1 - 1) + 1` and a
+  choice in the index; the normal form written out has the range `0 == a1 ? 0 : a1 - 1..a1 + 1` and the index `0`. One
+  computation, two spellings. Nothing depends on this today: each reader of a body written out writes out the body it
+  was given. A memo that would give a body's written-out form from its normal form was not built for this reason; do
+  not build one before the written-out form is final. The three seeds the probe saw panic (10860 `run`, 21570 `store
+  two`, 30018 with all five flags) are the two divide-by-zero faults held by tests: no new fault.
 - **Found by another session's sweep, on main too, fixed in a PR of its own:** the normal form overflowed the stack (seed
   31044846). The step that turns ranges upward moved a loop by how far its reads stand past its axis, and counted the
   reads inside its inner loops: one at `Y[m + k]` stands past `k` by the inner axis `m`. Moved by it, a loop further in
@@ -1124,6 +1140,9 @@ out).
     renamed its copy and the outer level's statements kept the old name. It takes a split as wide as the product's
     whole K, so the test's experts (K of 32) reach it and real ones (512 and up) do not. One rename covers both levels
     now. A corpus case and a walk of every row offered to the slot programs hold it.
+  - The same step refuses rows it can build, where the projection's own statements define the value it reads. A PR of
+    its own narrows that to a value nothing around the tiled product defines, with a corpus case. It is the one change
+    here that moves a default pick.
   - `test_gen_capture_gpu.py::test_rider_split_inside_outer_capture_replays_live` had lost its evidence: the restamp of
     #1514 left kernels of the serving lane's golden with no row and no decision (PR 14 item 6 lists them). The test lets
     the prior pick there until that item records the golden again.
@@ -1573,6 +1592,11 @@ kernels, so a restamp, a record and a refit run before it lands would be run aga
    search picked before rings were offered (`map.9` f26x2, `map.8/map.1` f1x2, `map.15` f1x14, `map.7` f1x8:
    544 µs) and with the prior's own pick once rings are offered (`map.9` f26x14 among others: 2,114 µs), so the
    refit sees tiles over a sweep and rings at those sites.
+   From the narrower refusal: the binder builds rows it used to refuse, and the prior picks one of them for a kernel of
+   the four-chunk recurrence in `test_recurrence_realizations.py` launched once a step (`WORK=t16x8`, inner tile f4x4:
+   5.5 µs, where a kernel on no tile takes 2.9). Record both. Of the 23 Gated DeltaNet programs of
+   served shapes, 21 keep their picks (the PR lists them); the hardware golden's 432 did not finish, and 433 fails on
+   main.
    From #1708 (closed): `cumsum(x @ w)` at 128 × 512 × 256 on the RTX 5090, a scan over a product. With no evidence
    the prior picks the scan in one launch with no cooperation (877 µs) where `WORK=t32` with a cooperative scan runs
    at 24.8 µs, as fast as eager (24 µs): a mispricing of 35 times. Record the uncooperative row, `WORK=t32` coop and
@@ -1618,6 +1642,26 @@ kernels, so a restamp, a record and a refit run before it lands would be run aga
    - `qwen3_5.hybrid.f16.verify3`: 3, in its programs of two and three rows.
    No other runner and no wrapper has one. Once the regen covers them, the rider split test in `test_gen_capture_gpu.py`
    goes back to strict evidence (it passes `strict=False` until then).
+   From #1711: a row is evidence only where the kernel carries every site the row names. 98 rows vouched before it and
+   do not now, every one for a site or a family its kernel no longer carries (counted on 5d6d0a2a1 and 397f92859,
+   with each row's own kernel rebuilt in isolation; 190 rows could not be rebuilt and are not counted):
+
+   | file | rows | value still at some site of the old pick | old pick ran another schedule |
+   | --- | --- | --- | --- |
+   | lane `serving_sm120` | 21 | 17 | 4 |
+   | lane `serving_sm80` | 19 | 17 | 2 |
+   | lane `serving_sm90` | 19 | 17 | 2 |
+   | lane `serving_sm70` | 17 | 13 | 4 |
+   | lane `serving_sm89` | 17 | 13 | 4 |
+   | recipe `gemma-4-12B-it` (RTX 5090) | 5 | 0 | 5 |
+
+   In the 77, the row's value sits at a respelled site of what the pick took before #1711 (`coop` at `REDUCE@inner`
+   where the row names `REDUCE@map.1/inner`): likely the measured schedule, not proven. In the 21 it ran another: a
+   serial reduce where the row names `coop` (the `k_unsqueeze_reduce` rows), or no tile where the gemma rows name
+   `TILE=f4` on a kernel with no TILE site. For a lane row, recording again is the serving regen: a record run of
+   the lane that writes the schedule each kernel realizes as a stand-in row, with no card timing. The MoE generation
+   tests build under strict evidence from those rows, so they are on `tests/stale_goldens.py` until this item; it
+   takes them off.
 7. Empty `tests/stale_goldens.py`, start the nightly fill again, rewrite the stale documents (about 35 places) and
    `AGENTS.md`, run the full suite and the other cards' goldens, and delete every host.
 
