@@ -1258,6 +1258,14 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   the tests around it. The spelling is a Loop IR body's, where it is part of the identity. A kernel body keeps the tests
   its passes wrote, as it keeps its loops: no identity reads it, and a test spelled another way is other code under a
   schedule that was measured.
+- `split_coordinates` — a loop whose body reads its coordinate by a quotient or a remainder (`h / 3`, `h % 3`, or of
+  an affine sum of `h`) is the loops of the coordinate's digits, the highest outermost, and the coordinate is the sum
+  they spell (`3 * q + r`) where it stood. The quotient then folds to the digit above and the remainder to the digits
+  below, so an index reads its loops by sums alone. A store's divisors are taken first, then the reads', each smaller
+  first: a store holds one value per cell, so its index is the loops and the reads are cut to fit it. A divisor that
+  does not divide the extent, or does not nest with those taken (dividing or a multiple of each), cuts nothing, and a
+  read by it keeps its quotient. A loop that walks a range or steps stays one loop. Where the digits stand is
+  `storage_order`'s to say, so a coordinate a store holds at one place keeps its place.
 - `simplify_under_demand` — a value is simplified under the tests it is read under. A select reads its first branch's
   value only where that branch's test holds, and what the value is computed from is read only there too. What holds
   there is the integer polyhedron of the tests over coordinates beside the tests that are no constraint; readers share
@@ -1451,7 +1459,10 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   Affine integer expressions over bound loop coordinates have a unique coefficient form in lexical axis order; for
   proven nonnegative indices, positive constant quotient chains collapse to one divisor, and `/` and `//` share that
   spelling. A value beside its own quotient is the two digits it is, in a sum and between the two sides of a test:
-  `x - 8 * (x / 8)` is `x % 8`. A quotient or a remainder the ranges leave one value is that value, and the remainder
+  `x - 8 * (x / 8)` is `x % 8`. A quotient of an affine sum that is not below zero is the quotient of its terms
+  the divisor divides and the quotient of the rest: `(2 * a + b + 1) / 2` is `a + (b + 1) / 2`, and its remainder is
+  the rest's. A test of a sum whose low terms stay within one multiple of the high terms' common factor is the test of
+  the high terms: `4 * a + b < 8` is `a < 2` for `b` in `0..4`. A quotient or a remainder the ranges leave one value is that value, and the remainder
   beside such a quotient is the value less a constant: `i % 4` is `i - 4` where a test says `i` is past the first
   block of two. The constant of a dividend keeps no divisor that every value has to spare: for `k` in `0..4`, `(5 - k)
   / 2` is `(3 - k) / 2 + 1`. A quotient of coordinates is an integer in a test as it is in an index: `5 / 3 == j` is

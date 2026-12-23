@@ -210,8 +210,8 @@ sibling stores.
 | Kernels with no data path between them are one region | #1610 | on main |
 | The test set of the forms above | session `fusion-form-cases` | being written; goes to main first |
 | The one path: core fusion merges by extent with no inlining | session `one-fusion-path` | prototype |
-| The coordinate rule, the cut half | #1600 to #1613 and #1640, session `split-coordinates` | prototype; all 506 programs lower, in the time main takes; 3 of the 197 forms it changes are not final on #1659; waits for the Tile lift to read digits as one axis |
-| The coordinate rule, the join half | #1636, on top of #1640 | prototype; the cut half's forms that are not final and 8 of its own; waits for the one path |
+| The coordinate rule, the cut half | #1640, which closes #1600, #1604, #1611, #1612 and #1613; session `split-coordinates` | finalized as one landing; all 197 forms it changes are final; lands on the user's go, after their word on the card check |
+| The coordinate rule, the join half | #1636, on top of #1640 | prototype; 4 forms of its own not final and 2 roll tests that do not settle; waits for the one path |
 | The order of a fold's updates (case 4) | #1620, #1633, session `fold-updates-one-order` | #1620 on main: the case's pair has one form. #1633 a PR for main: two updates at one depth have one form too (the forms case `two_updates_at_one_depth`) |
 | The tile's reading of a split coordinate | #1618 | in the main plan |
 | The Tile lift reads a store in a fold's loop that does not read the fold's value (case 7 needs it) | #1630, branch `feature/fold-loop-holds-stores` | a PR for main, ahead of the form change: the fold's observer is the stores of its loop, binding what the lift binds and the state; a scan is the observer that reads the state. No stored kernel and no corpus case moves |
@@ -227,7 +227,8 @@ in one body; and the merge's reading of states can be one fact, whether a loop r
 Order of landing, set after the coordinate rule was first built as one step (#1636):
 
 1. The cut half of the coordinate rule: a loop or a cell read by a quotient or a remainder is cut into digits. It must
-   be final on every stored form, lower all 506 programs and turn no unmarked form case red.
+   be final on every stored form, lower all 506 programs and turn no unmarked form case red. Done in #1640, which
+   lands on the user's go.
 2. The one path (#1625), with its map from a buffer and from equal extents.
 3. The join half of the coordinate rule: loops and cells read only together are one. Measured on top of the one path
    with no cut by extent: no stored kernel shares fewer loops than main, since a buffer both nests touch still gives the
@@ -348,17 +349,19 @@ current one; the dated section above it is kept for the record.
 - **The cut half of the coordinate rule (#1640, the whole split stack as one landing).** All 197 forms it changes are
   final. The 13 that were not were its own: it counts the outer loop of a sum over two loops as a reduce loop, and a
   fold over several loops was not taken apart where a fold over one loop is, so a merge acted on the second pass only.
-  Lowering the stored programs takes 5% more than main (median of three runs side by side, 1.3% to 5.9%). Left: the
-  Tile lift reading the free axes of a product walked by digit loops (the main plan's Tile session; its fix for a
-  store written twice is on main, #1670), then finalization, then the user's go, since it changes the form of 232
-  stored kernels.
+  Lowering the stored programs takes 5% more than main (median of three runs side by side, 1.3% to 5.9%), which the
+  user accepted. Its full suite on main 9fd50501f fails only the two tests main fails on the same
+  box. Left: the user's word on the card check below and their go, since it changes the form of 232 stored kernels.
 - **The one path (#1625).** The cut by extent is deleted. Without it the branch alone costs 1.01 times main's time and
   no stored kernel on the landing tree does more work than on main. The join settles the five generator kernels main's
   merge never settles; the one that cycled was fixed by pairing loops on the multiples of the first and last cell an
   index covers, which no later step moves. On a card the one-loop form of a sum beside a store runs at 1.39 us as one
   kernel against main's 1.81 us as two (#1663). Left: the recount on the landing tree, the tie-break matching main's
-  order of free loops, a recurrence's call in the cell check, an attempt to break the join, finalization.
-- **The join half of the coordinate rule (#1636).** 193 of 197 forms final; it waits on the one path.
+  order of free loops, a recurrence's call in the cell check, an attempt to break the join, finalization. It is next
+  in the order of landing, rebased onto main once the cut half is there.
+- **The join half of the coordinate rule (#1636).** 193 of 197 forms final; it waits on the one path. Rebased on the
+  cut half, its full suite fails six tests main passes: the form gates of RTX 5090 programs 428 to 431 (`view_6`) and
+  two roll tests where the merge of sibling nests does not settle in 256 rounds, which the one path removes.
 - **The answer check of the cut half's recurrence kernels.** 10 of 31 are bit-equal with main on the CPU. The other 24
   cannot be checked on a card today, on main or on the branch: main itself cannot run their programs, because their
   measured cuts no longer apply to it. Program 154 of the RTX 5090 hardware golden has had no measured row since
