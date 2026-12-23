@@ -1206,7 +1206,7 @@ def realize_split(match: Match, root: Node, cta: int, finalize: str) -> Graph:
     # finalize too and its workspace collides with the partial's (``<out>__partial`` exists).
     fin_axis = replace(split, window=Window(parent=split, partition=True))
     other = tuple(f"{nm}__p" for nm in states)
-    loads = tuple(Load(names=(other[i],), input=ws_name, index=ws_index(i)) for i in range(n_comp))
+    loads = tuple(Load(names=(other[i],), input=ws_name, index=ws_index(i), dtype=F32) for i in range(n_comp))
     fin_fold = merged(fin_axis, partial_fold, loads)
     fin_stores = stores
     if not fin_stores:
