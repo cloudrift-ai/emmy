@@ -17,7 +17,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use super::outline::{Places, Site, Sites, by_value, outline_matched, outline_value};
+use super::outline::{Reading, Site, Sites, by_value, outline_matched, outline_value};
 use super::{canonical_subroutine, folded, without_accum};
 use crate::axis::Axis;
 use crate::body::Body;
@@ -276,12 +276,12 @@ fn heads(body: &Body, around: &[Arc<Axis>], roots: &[Name]) -> Result<Vec<Vec<Ve
         for name in names {
             sites.extend(sites_of.at(name)?);
         }
-        // A place one value loads a buffer at by a coordinate and another by an integer is a place of both: the
-        // integer is an argument there, so the value at row 7 is the value at any row, read at that one.
-        let moving: Places = (sites.iter()).flat_map(|site| site.loaded(true)).collect();
+        // A value that is another at a place of its own is read as that other: an integer where the other reads a
+        // coordinate is an argument, and two places the other reads at two coordinates are two arguments.
+        let reading = Reading::of(&sites);
         for site in sites.iter_mut() {
-            if !site.loaded(false).is_disjoint(&moving)
-                && let Some(read) = sites_of.at_places(site.name(), &moving)?
+            if site.reads_otherwise(&reading)
+                && let Some(read) = sites_of.read_as(site.name(), &reading)?
             {
                 *site = read;
             }

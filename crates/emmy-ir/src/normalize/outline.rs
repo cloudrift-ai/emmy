@@ -16,7 +16,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-use super::arguments::{Parameter, boxed, made_of, parameter};
+use super::arguments::{Affine, Parameter, boxed, made_of, parameter};
 use super::canonical::{AffineTerms, affine_sum, value_canonical};
 use super::ties::unranked;
 use super::{
@@ -117,29 +117,45 @@ impl Site {
         self.repeated
     }
 
-    /// The places of buffers the value loads at an argument (`at_arguments`) or at an integer: a buffer and which
-    /// entry of its index.
-    pub(super) fn loaded(&self, at_arguments: bool) -> Places {
-        let argument = |place: &Expression| {
-            let read = place.free_vars();
-            (0..self.arguments.len()).any(|at| read.contains(&argument(at)))
-        };
-        let mut out = Places::new();
+    /// The places of buffers the value loads at an argument alone, each with which argument, each pair once.
+    fn read_by(&self) -> Vec<(Place, usize)> {
+        let mut out: Vec<(Place, usize)> = Vec::new();
         for stmt in self.cone.iter_stmts() {
             let Statement::Load(load) = &*stmt else {
                 continue;
             };
             for (position, place) in load.index.iter().enumerate() {
-                let held = match at_arguments {
-                    true => argument(place),
-                    false => place.int_literal().is_some(),
-                };
-                if held {
-                    out.insert((load.input, position));
+                let by = place
+                    .as_var()
+                    .and_then(|name| (0..self.arguments.len()).find(|at| argument(*at) == *name));
+                if let Some(by) = by
+                    && !out.contains(&((load.input, position), by))
+                {
+                    out.push(((load.input, position), by));
                 }
             }
         }
         out
+    }
+
+    /// Whether the value is read otherwise under `reading`: it loads a place at an integer where another value
+    /// loads it at a coordinate, or two places at one argument where another loads them apart.
+    pub(super) fn reads_otherwise(&self, reading: &Reading) -> bool {
+        let fixed = self.cone.iter_stmts().iter().any(|stmt| match &**stmt {
+            Statement::Load(load) => load.index.iter().enumerate().any(|(position, place)| {
+                place.int_literal().is_some() && reading.moving.contains(&(load.input, position))
+            }),
+            _ => false,
+        });
+        let read = self.read_by();
+        let tied = read.iter().any(|(place, by)| {
+            let with = read
+                .iter()
+                .filter(|(other, with)| other > place && with == by);
+            with.into_iter()
+                .any(|(other, _)| reading.apart.contains(&pair(*place, *other)))
+        });
+        fixed || tied
     }
 
     /// How the value is read ([`Way`]), a buffer `renames` takes left unnamed, and the value with its integers apart:
@@ -399,13 +415,55 @@ struct Abstraction<'a> {
     /// Whether a parameter is a whole expression over the outside, or each coordinate alone.
     whole: bool,
     params: Vec<Passed>,
-    /// The places of buffers, a buffer and which entry of its index, where an integer is an argument
-    /// ([`Abstraction::places`]).
-    fixed: &'a Places,
+    /// How the values of the cone's kind read the places of buffers ([`Abstraction::places`]).
+    reading: &'a Reading,
+    /// The integers made arguments so far: the place, the integer and the argument.
+    fixed: Vec<(Place, i64, usize)>,
 }
 
-/// Places of buffers: a buffer and which entry of its index.
-pub(super) type Places = HashSet<(Name, usize)>;
+/// A place of a buffer: the buffer and which entry of its index.
+type Place = (Name, usize);
+
+/// Two places, the lesser first.
+fn pair(one: Place, other: Place) -> (Place, Place) {
+    (one.min(other), one.max(other))
+}
+
+/// How the values of one kind read the places of buffers between them: what tells which of them is another at a
+/// place of its own.
+#[derive(Default)]
+pub(super) struct Reading {
+    /// The places some value loads at an argument.
+    moving: HashSet<Place>,
+    /// The pairs of places some value loads at two coordinates that are no one coordinate: it is the value at any
+    /// two places, and one that loads both at one coordinate is that value at a place where the two are one.
+    apart: HashSet<(Place, Place)>,
+    /// The pairs some value loads at one argument and none loads apart: an integer at both is one argument too.
+    tied: HashSet<(Place, Place)>,
+}
+
+impl Reading {
+    /// How `sites` read their places.
+    pub(super) fn of(sites: &[Site]) -> Reading {
+        let mut reading = Reading::default();
+        for site in sites {
+            let read = site.read_by();
+            reading.moving.extend(read.iter().map(|(place, _)| *place));
+            for (place, by) in &read {
+                for (other, with) in read.iter().filter(|(other, _)| other > place) {
+                    let both = pair(*place, *other);
+                    if by == with {
+                        reading.tied.insert(both);
+                    } else if site.parameters[*by].apart_from(&site.parameters[*with]) {
+                        reading.apart.insert(both);
+                    }
+                }
+            }
+        }
+        reading.tied.retain(|both| !reading.apart.contains(both));
+        reading
+    }
+}
 
 /// An expression of the coordinates outside a cone that the cone reads: an argument of it.
 #[derive(Clone)]
@@ -470,30 +528,60 @@ impl Abstraction<'_> {
         expression.map_children(&mut |child| self.lift(child))
     }
 
-    /// `stmt` with each integer it loads a buffer at an argument, at the places `fixed` names: a row read at 7 is
-    /// the value at any row, read at that one. Each is an argument of its own, whatever other place holds the same
-    /// integer.
+    /// `stmt` with what it loads a buffer at an argument, as the values of its kind read those places between them
+    /// ([`Reading`]). An integer at a place another value reads by a coordinate is an argument: a row read at 7 is the
+    /// value at any row, read at that one. It is the argument of an equal integer at a place tied to its own, and one
+    /// of its own otherwise. An expression of the outside at a place some value reads apart from another is an
+    /// argument of its own: a value that reads two buffers at one row is the value at any two rows, read at that
+    /// one twice.
     fn places(&mut self, stmt: &Arc<Statement>) -> Arc<Statement> {
         let Statement::Load(load) = &**stmt else {
             return stmt.clone();
         };
-        let named = |(position, place): (usize, &Expression)| {
-            place.int_literal().is_some() && self.fixed.contains(&(load.input, position))
-        };
-        if !load.index.iter().enumerate().any(named) {
-            return stmt.clone();
-        }
+        let reading = self.reading;
         let mut index = Vec::with_capacity(load.index.len());
         for (position, place) in load.index.iter().enumerate() {
-            index.push(match named((position, place)) {
-                true => {
-                    self.params.push(Passed {
-                        value: place.clone(),
-                    });
-                    Expression::var(&argument(self.params.len() - 1))
+            let at = (load.input, position);
+            let read = place.free_vars();
+            let outside = !read.is_empty() && read.iter().all(|name| self.outside(name));
+            let own = match place.int_literal() {
+                Some(fixed) if reading.moving.contains(&at) => {
+                    let tied = |(other, held, _): &&(Place, i64, usize)| {
+                        *held == fixed && reading.tied.contains(&pair(at, *other))
+                    };
+                    let with = self.fixed.iter().find(tied).map(|(.., argument)| *argument);
+                    let argument = with.unwrap_or(self.params.len());
+                    if with.is_none() {
+                        self.params.push(Passed {
+                            value: place.clone(),
+                        });
+                    }
+                    self.fixed.push((at, fixed, argument));
+                    Some(argument)
                 }
-                false => place.clone(),
+                None if outside
+                    && reading
+                        .apart
+                        .iter()
+                        .any(|(one, other)| *one == at || *other == at) =>
+                {
+                    let value = summed(place, self.ctx);
+                    self.params.push(Passed { value });
+                    Some(self.params.len() - 1)
+                }
+                _ => None,
+            };
+            index.push(match own {
+                Some(at) => Expression::var(&argument(at)),
+                None => place.clone(),
             });
+        }
+        if index
+            .iter()
+            .zip(load.index.iter())
+            .all(|(new, old)| new == old)
+        {
+            return stmt.clone();
         }
         Arc::new(Statement::Load(Load {
             index: index.into(),
@@ -553,7 +641,7 @@ fn opened(
     around: &[Arc<Axis>],
     whole: bool,
     step: bool,
-    fixed: &Places,
+    reading: &Reading,
 ) -> Result<Option<Opened>> {
     let Some((cone, loops)) = cone_of(body, name, around, step)? else {
         return Ok(None);
@@ -579,7 +667,8 @@ fn opened(
         own: Vec::new(),
         whole,
         params: Vec::new(),
-        fixed,
+        reading,
+        fixed: Vec::new(),
     };
     let cone = abstraction.scope(&cone);
     Ok(Some((cone, abstraction.params, axes, ctx, nest)))
@@ -614,12 +703,12 @@ impl<'a> Sites<'a> {
 
     /// The value `name` as a site; `None` where it is no subroutine ([`outline_values`]).
     pub(super) fn at(&self, name: Name) -> Result<Option<Site>> {
-        self.at_places(name, &Places::new())
+        self.read_as(name, &Reading::default())
     }
 
-    /// [`Sites::at`] with each integer the value loads a buffer at, at the places `fixed`, an argument of it.
-    pub(super) fn at_places(&self, name: Name, fixed: &Places) -> Result<Option<Site>> {
-        let opened = opened(self.body, name, self.around, true, self.step, fixed)?;
+    /// [`Sites::at`] with the value's places read as the values of its kind read them ([`Abstraction::places`]).
+    pub(super) fn read_as(&self, name: Name, reading: &Reading) -> Result<Option<Site>> {
+        let opened = opened(self.body, name, self.around, true, self.step, reading)?;
         let Some((cone, passed, axes, ctx, nest)) = opened else {
             return Ok(None);
         };
@@ -716,21 +805,25 @@ fn related(sites: &[&Site]) -> Vec<Option<(usize, i64, i64)>> {
     let mut found: Vec<Option<(usize, i64, i64)>> = vec![None; count];
     for place in 0..count {
         let of = |ahead: usize| -> Option<(usize, i64, i64)> {
-            let mut relation = None;
+            let mut read = Vec::with_capacity(sites.len());
             for site in sites {
-                let (own, more) = site.parameters[place].affine()?;
-                let (base, least) = site.parameters[ahead].affine()?;
-                let (name, each) = base.iter().next()?;
-                let times = own.get(name)? / each;
-                let multiple = |(name, each): (&Name, &i64)| own.get(name) == Some(&(each * times));
-                let here = (ahead, times, more - times * least);
-                let holds = times != 0 && own.len() == base.len() && base.iter().all(multiple);
-                if !holds || relation.is_some_and(|held| held != here) {
-                    return None;
-                }
-                relation = Some(here);
+                read.push((
+                    site.parameters[place].affine()?,
+                    site.parameters[ahead].affine()?,
+                ));
             }
-            relation
+            // How many times: what a site that reads a coordinate says, and once where every site reads an integer.
+            let times = read.iter().find_map(|((own, _), (base, _))| {
+                let (name, each) = base.iter().next()?;
+                Some(own.get(name)? / each)
+            });
+            let times = times.unwrap_or(1);
+            let more = read[0].0.1 - times * read[0].1.1;
+            let holds = |((own, last), (base, least)): &(Affine, Affine)| {
+                let multiple = |(name, each): (&Name, &i64)| own.get(name) == Some(&(each * times));
+                own.len() == base.len() && base.iter().all(multiple) && last - times * least == more
+            };
+            (times != 0 && read.iter().all(holds)).then_some((ahead, times, more))
         };
         let kept = (0..place).filter(|ahead| found[*ahead].is_none());
         found[place] = kept.into_iter().find_map(of);
@@ -884,8 +977,8 @@ pub fn value_subroutine(
     name: Name,
     around: &[Arc<Axis>],
 ) -> Result<Option<(Arc<Subroutine>, Exprs)>> {
-    let Some((cone, at, axes, _, _)) = opened(body, name, around, false, false, &Places::new())?
-    else {
+    let plain = Reading::default();
+    let Some((cone, at, axes, _, _)) = opened(body, name, around, false, false, &plain)? else {
         return Ok(None);
     };
     let at: Exprs = at.into_iter().map(|held| held.value).collect();

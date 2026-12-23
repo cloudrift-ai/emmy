@@ -13,6 +13,9 @@ use crate::axis::{Axis, Dim};
 use crate::elementwise::Operation;
 use crate::expr::{Expression, SimplifyCtx, affine_form};
 
+/// A sum of coordinates and an integer: how many times it takes each coordinate, and the integer.
+pub(super) type Affine = (BTreeMap<Name, i64>, i64);
+
 /// One parameter at one value: the expression passed for it and the least and the greatest value that takes, or a
 /// coordinate over an axis of symbolic extent, which is read as it is.
 #[derive(Clone, Debug)]
@@ -34,12 +37,33 @@ impl Parameter {
 
     /// The parameter as a sum of the coordinates it reads and an integer: how many times it takes each, and the
     /// integer. `None` where it is no such sum (a quotient, a choice between two).
-    pub(super) fn affine(&self) -> Option<(BTreeMap<Name, i64>, i64)> {
+    pub(super) fn affine(&self) -> Option<Affine> {
         let (more, terms) = affine_form(&self.value, &|_| true)?;
         let terms = terms.into_iter().filter(|(_, times)| *times != 0);
         // The integer comes back as the sum it was read off, `0 + 1`.
         let more = more.simplify(&SimplifyCtx::empty()).ok()?.int_literal()?;
         Some((terms.collect(), more))
+    }
+
+    /// Whether this and `other` are two coordinates that are no one coordinate: each a sum of coordinates, neither
+    /// the other taken some integer times with an integer more. An integer is none, and neither is `7 - i` beside `i`.
+    pub(super) fn apart_from(&self, other: &Parameter) -> bool {
+        let (Some((own, _)), Some((base, _))) = (self.affine(), other.affine()) else {
+            return false;
+        };
+        let multiple = |of: &BTreeMap<Name, i64>, by: &BTreeMap<Name, i64>| {
+            let times = by
+                .iter()
+                .next()
+                .and_then(|(name, each)| Some(of.get(name)? / each));
+            times.is_some_and(|times| {
+                of.len() == by.len()
+                    && by
+                        .iter()
+                        .all(|(name, each)| of.get(name) == Some(&(each * times)))
+            })
+        };
+        !own.is_empty() && !base.is_empty() && !multiple(&own, &base) && !multiple(&base, &own)
     }
 
     /// The axis it stands over and the coordinate it is, where it is one read as it is.
