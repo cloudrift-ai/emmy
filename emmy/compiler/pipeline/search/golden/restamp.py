@@ -17,7 +17,8 @@ body and its rows; a target no fresh kernel writes all the outputs of, and none 
 split), is dropped with its decisions and rows, since a row is a schedule of one kernel, and the fresh kernels that
 write its outputs are added with no row; a decision the fresh parent no longer
 takes the same way (another arm, another number of pieces) is dropped with its pieces' rows, unless only its seam
-keys moved and another cut of the fresh parent mints exactly its stored pieces (:func:`_respelled`); a row whose kernel kept its
+keys moved and another cut of the fresh parent mints exactly its stored pieces, or another value it can keep leaves the
+stored kernel (:func:`_respelled`); a row whose kernel kept its
 identity and whose keys name the same sites keeps its measurement, and one whose kernel was re-keyed, or whose
 scoped keys were re-spelled onto the nearest offered sites or dropped, keeps its schedule and loses its microseconds
 — a proposal, no evidence until a record run on the card measures it again. Re-keyed means the stored body and the
@@ -63,7 +64,15 @@ from emmy.compiler.pipeline.knob import family_of
 from emmy.compiler.pipeline.knob import get as knob_of
 from emmy.compiler.pipeline.passes.tile._layout import settled_layouts
 from emmy.compiler.pipeline.passes.tile._row import kernel_offers, pinned_terms
-from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, joined_halves, joined_spelling, realize, region_seams, stored_as
+from emmy.compiler.pipeline.passes.tile._subroutine import (
+    cuttable_seams,
+    joined_halves,
+    joined_spelling,
+    kernel_seams,
+    realize,
+    region_seams,
+    stored_as,
+)
 from emmy.compiler.pipeline.pipeline import Run
 from emmy.compiler.pipeline.search.bench_record import kernel_row
 from emmy.compiler.pipeline.search.db import RoutingRow, knobs_json, perf_key
@@ -741,14 +750,31 @@ def _respelled(
 
     The seams the route still names are tried first, since a name is its content's, and the subroutines of each
     workspace are found one workspace at a time, the rest as the best cut so far has them: the pieces of a cut mostly
-    stand apart, and a cut of ten seams has more combinations than can be realized."""
+    stand apart, and a cut of ten seams has more combinations than can be realized.
+
+    A route that keeps values mints no piece of them to find it by: the parent itself keeps them. So each value the
+    fresh parent can keep and the route does not name is tried in the place of a key the parent no longer offers, a cut
+    the route names beside them standing as it is named, and the route whose kernels are the stored ones is the
+    decision."""
     route = path[-1]
     tile = tiles.get(parent.exact_identity)
-    # A respell finds the cut whose pieces are the stored ones; a kept value leaves no piece to find it by.
-    if tile is None or tile.loop is None or "keep" in route.arm.values():
+    if tile is None or tile.loop is None:
         return None
     stored = [document.kernel(ref) for ref in route.children]
     want = Counter(_identity(kernel) or "" for kernel in stored)
+    if "keep" in route.arm.values():
+        offered = [seam.spelling for seam in kernel_seams(tile) if "keep" in seam.values]
+        named = {key: value for key, value in route.arm.items() if value != "keep" or key in offered}
+        free = [key for key in offered if key not in named]
+        for tried, chosen in enumerate(combinations(free, len(route.arm) - len(named))):
+            if tried == RESPELL_TRIES:
+                return False
+            candidate, found = replace(route, arm={**named, **dict.fromkeys(chosen, "keep")}), {}
+            for taken, same, kernels in mint(root, [*path[:-1], candidate], ctx, document=document, minted=found):
+                if taken is candidate and same and Counter(kernel.exact_identity for kernel in kernels) == want:
+                    tiles.update(found)
+                    return candidate, kernels
+        return None
     inputs, shared = frozenset(root.loop_ir["inputs"]), _shared(document)
     kept = set(document.kernel(route.parent).loop_ir["outputs"])
     node = Node(id=next(iter(tile.outputs)), op=tile, inputs=list(tile.inputs), outputs=tuple(tile.outputs.values()))
