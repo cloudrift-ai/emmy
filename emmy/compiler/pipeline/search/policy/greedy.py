@@ -77,7 +77,6 @@ from emmy.compiler.wire import kernel_bindings, kernel_identity, kernel_tile
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
-    from emmy.compiler.context import Context
     from emmy.compiler.pipeline.pipeline import ForkPoint
 
 
@@ -407,11 +406,6 @@ def _route_candidates(fp: ForkPoint, db) -> list[tuple[object, float]]:
         arm = spelled_arm(fp, row)
         if arm is not None:
             out.append((arm[0], us))
-    if db is not None and db.has_perf(fp.ctx):
-        # Pricing a splice builds its pieces; a regime with no measurement prices none, and a cut offering
-        # dozens of seams would otherwise realize every one of them to learn that.
-        parallel_expand(list(fp.splices), workers=config.workers())
-        out.extend((splice, us) for splice in fp.splices if (us := _pieces_price(splice, fp.ctx, db)) is not None)
     return out
 
 
@@ -471,25 +465,6 @@ def _layout_candidates(fp: ForkPoint, db) -> list[tuple[object, float]]:
         else:
             out.append((option, total))
     return out
-
-
-def _pieces_price(splice: object, ctx: Context, db) -> float | None:
-    """A splice's price as the sum of its pieces' best rows (:meth:`SearchDB.best_per_op_time`), each piece
-    named by the exact identity it carries once spliced, all-or-nothing — the price a routing row gets, for
-    an arm whose pieces were benched with no routing row recorded (a sweep's split)."""
-
-    fragment = _leaf_graph(splice)
-    total = 0.0
-    for node in fragment.nodes.values():
-        if node.op.identity_key(structural=False, with_io=True) is None:  # no body: no kernel (an arm's worker computed this one)
-            continue
-        piece = node.op.with_io(fragment, node)
-        kernel = _read(piece.identity_key(structural=False, with_io=True))
-        us = db.best_per_op_time(ctx, kernel, bindings=kernel_bindings(piece)) if kernel is not None else None
-        if us is None:
-            return None
-        total += us
-    return total
 
 
 def _direct_measured_pick(fp: ForkPoint, blocked, db) -> tuple[object, dict, float] | None:

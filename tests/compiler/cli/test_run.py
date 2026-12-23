@@ -1715,6 +1715,31 @@ def test_ab_evidence_captures_each_rows_precision_scope(tmp_path, monkeypatch):
     assert seen[0].structural_key() != seen[1].structural_key()
 
 
+def test_every_clean_bench_stores_the_decisions_its_compile_took(tmp_path, monkeypatch):
+    """A routing row is the one way a cut is priced, so every clean bench stores the kernel-set decisions its own
+    compile took beside its perf rows: the greedy re-bench the greedy compile's, and each pinned row its own. A
+    flagged row measured something untrue and stores neither."""
+    from types import SimpleNamespace
+
+    from emmy.commands import compile as compile_mod
+    from emmy.commands import run as run_mod
+    from emmy.compiler.pipeline.search import bench_record
+
+    stored: list = []
+    monkeypatch.setattr(run_mod, "_records_evidence", lambda _args: True)
+    monkeypatch.setattr(compile_mod, "resolve_tune_db", lambda: tmp_path / "bench.db")
+    monkeypatch.setattr(bench_record, "record_bench_perf", lambda _path, _ctx, _graph, _bench: 1)
+    monkeypatch.setattr(bench_record, "record_bench_routing", lambda _path, *call: (stored.append(call), (1, []))[1])
+    cut, wrong, greedy = run_mod._ab_samples(["PLACE@s_0123456789ab=cut", "WORK=t32", "WORK=t64"])
+    rows = [
+        run_mod._GoldenBench(cut, "cut graph", object(), [], "ok", decisions=["the row's cut"]),
+        run_mod._GoldenBench(wrong, "wrong graph", object(), ["wrong answer"], "ok", decisions=["a wrong row's cut"]),
+    ]
+    iso = run_mod._GoldenBench(greedy, "greedy graph", object(), [], "ok")
+    run_mod._record_bench_evidence(SimpleNamespace(), rows, iso, decisions=["the greedy cut"])
+    assert stored == [("greedy graph", ["the greedy cut"]), ("cut graph", ["the row's cut"])]
+
+
 _NCU_CSV = """"ID","Kernel Name","Metric Name","Metric Unit","Metric Value"
 "0","k_matmul_abc123","gpu__time_duration.sum","nsecond","10,000"
 "0","k_matmul_abc123","sm__warps_active.avg.pct_of_peak_sustained_active","%","41.5"
@@ -2922,12 +2947,12 @@ def test_pinned_rows_compile_the_same_on_forked_workers(monkeypatch):
     picked = space[:: max(1, len(space) // 4)][:4]
     assert len({tuple(sorted(row.items())) for row in picked}) > 1
     samples = _ab_samples([",".join(f"{k}={v}" for k, v in row.items()) for row in picked])
-    backend = SimpleNamespace(compile=lambda graph: CudaBackend().compile(graph, ctx=ctx))
+    backend = SimpleNamespace(compile=lambda graph, **kw: CudaBackend().compile(graph, ctx=ctx, **kw))
 
     def compiled(workers):
         monkeypatch.setenv("EMMY_WORKERS", str(workers))
         before = dict(os.environ)
-        graphs = _compile_pinned_rows(backend, _graph(), samples)
+        graphs = [graph for graph, _decisions in _compile_pinned_rows(backend, _graph(), samples)]
         assert dict(os.environ) == before
         return [
             (_cuda_knob_dicts(graph), [node.op.kernel_source for node in graph.nodes.values() if isinstance(node.op, CudaOp)])
@@ -2947,12 +2972,39 @@ def test_a_pinned_row_that_does_not_compile_keeps_its_place_on_forked_workers(mo
     from emmy.commands.run import _compile_pinned_rows
     from emmy.compiler.graph import Graph
 
-    def compile(graph):
+    def compile(graph, **_kw):
         if os.environ.get("EMMY_TILE") == "bad":
             raise ValueError("no such tile")
         return os.environ["EMMY_TILE"], os.environ["EMMY_WORKERS"]
 
     monkeypatch.setenv("EMMY_WORKERS", "2")
     samples = [PinnedRow(name=tile, knobs={"TILE": tile}) for tile in ("f2", "bad", "f4")]
-    assert _compile_pinned_rows(SimpleNamespace(compile=compile), Graph(), samples) == [("f2", "1"), "no such tile", ("f4", "1")]
+    compiled = [graph for graph, _decisions in _compile_pinned_rows(SimpleNamespace(compile=compile), Graph(), samples)]
+    assert compiled == [("f2", "1"), "no such tile", ("f4", "1")]
+
+
+def test_a_pinned_row_reports_the_cut_its_pins_take():
+    """A pinned row whose pin cuts where the greedy compile does not comes back with the decision its compile took,
+    from a forked worker, so the bench evidence can store its routing row beside its pieces' perf rows."""
+    from types import SimpleNamespace
+
+    from emmy.commands.run import _ab_samples, _compile_pinned_rows
+    from emmy.compiler.backend.cuda.backend import CudaBackend
+    from emmy.compiler.context import Context
+    from emmy.compiler.graph import Graph, Tensor
+    from emmy.compiler.ir.base import InputOp
+    from emmy.compiler.ir.frontend.ir import MatmulOp
+
+    g = Graph()
+    g.add_node(InputOp(), [], Tensor("x", (1, 1024), "f16"), node_id="x")
+    g.add_node(InputOp(), [], Tensor("w", (1024, 16), "f16"), node_id="w")
+    g.add_node(MatmulOp(), ["x", "w"], Tensor("y", (1, 16), "f16"), node_id="y")
+    g.inputs, g.outputs = ["x", "w"], ["y"]
+    ctx = Context.from_target((12, 0))
+    backend = SimpleNamespace(compile=lambda graph, **kw: CudaBackend().compile(graph, ctx=ctx, **kw))
+    [(compiled, decisions)] = _compile_pinned_rows(backend, g, _ab_samples(["REDUCE=g8k"]))
+    assert not isinstance(compiled, str), compiled
+    assert [arm for _parent, arm, _pieces in decisions] == [{"REDUCE": "g8k"}]
+    [(_parent, _arm, pieces)] = decisions
+    assert len(pieces) == 2, "the split runs as a partial and a finalize"
     assert "EMMY_TILE" not in os.environ

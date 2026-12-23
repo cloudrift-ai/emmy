@@ -1255,11 +1255,13 @@ def _record_bench_evidence(args, golden_benches, greedy_iso, decisions=()) -> No
     measurement quality; a schedule benched again takes the new numbers
     (``SearchDB.record_perf_row``). A clean row is an ``ok`` row with NO integrity flag — a flagged ok row
     measured something untrue (a wrong answer). ``decisions`` are the kernel-set
-    decisions the greedy compile took; once the greedy re-bench is recorded they become ``routing``
-    rows, each only when this bench measured all its pieces — a piece that is itself cut again counts
-    as measured when the decision that cuts it is stored too. So a fresh nested cut (a cut one of whose
-    pieces is cut again), whose piece cut again never runs as a kernel, is priced at the next compile,
-    and a strict ``--record-greedy`` can take it with no pinned decisions or schedules."""
+    decisions the greedy compile took, and each pinned row carries the ones its own compile took; once a bench is
+    recorded, its decisions become ``routing`` rows, each only when that bench measured all its pieces — a piece that
+    is itself cut again counts as measured when the decision that cuts it is stored too. A routing row is the one way a
+    cut is priced, so a row whose pins cut where the greedy compile did not (an ``--ab`` sweep's split) prices its cut
+    at the next compile too; and a fresh nested cut (a cut one of whose pieces is cut again), whose piece cut again
+    never runs as a kernel, is priced, so a strict ``--record-greedy`` can take it with no pinned decisions or
+    schedules."""
     if greedy_iso is None and not golden_benches:
         return
     if not _records_evidence(args):
@@ -1274,18 +1276,18 @@ def _record_bench_evidence(args, golden_benches, greedy_iso, decisions=()) -> No
     if not clean:
         return
     db_path = resolve_tune_db()
-    n_perf = 0
-    routing = None
+    n_perf, stored, refused = 0, 0, []
     for gb in clean:
         if gb.graph is not None and gb.bench is not None:
             with pinned_knobs(gb.sample.replay_knobs()):
                 n_gb = record_bench_perf(db_path, Context.probe(), gb.graph, gb.bench)
-            if gb is greedy_iso and n_gb and decisions:
-                routing = record_bench_routing(db_path, gb.graph, decisions)
+            taken = decisions if gb is greedy_iso else gb.decisions
+            if n_gb and taken:
+                kept, left = record_bench_routing(db_path, gb.graph, taken)
+                stored, refused = stored + kept, refused + left
             n_perf += n_gb
     print(f"[record-evidence] {n_perf} kernel perf row(s) recorded into {db_path} — opt out with --no-record-evidence")
-    if routing is not None:
-        stored, refused = routing
+    if stored or refused:
         print(f"[record-evidence] {stored} of {stored + len(refused)} kernel-set decision(s) stored as routing rows")
         for reason in refused:
             print(f"[record-evidence] routing row not recorded — {reason}")
@@ -1361,6 +1363,9 @@ class _GoldenBench:
     flags: list = field(default_factory=list)
     status: str = "ok"
     correctness: dict | None = None
+    #: The kernel-set decisions the row's compile took (``(parent, arm, pieces)``), stored as routing rows beside its
+    #: perf rows.
+    decisions: list = field(default_factory=list)
 
 
 def _lane(knobs: dict) -> str:
@@ -1497,36 +1502,43 @@ def _failed_bench_status(exc: BaseException) -> str:
     return "compile_timeout" if compile_budget_overrun(exc) else "bench_fail"
 
 
-def _compile_pinned_row(compiling: tuple, index: int):
+def _compile_pinned_row(compiling: tuple, index: int) -> tuple:
     """Row ``index`` of ``compiling`` (the backend, each row's fresh graph beside its pins, and the passes left to run)
-    lowered under its own pins: the compiled graph, or the text of the error that stopped its trace or its lowering.
-    The pins are published to this process's environment for this one compile."""
+    lowered under its own pins: the compiled graph, or the text of the error that stopped its trace or its lowering,
+    beside the kernel-set decisions the compile took, as the splice watcher reports them (``(parent, arm, pieces)``),
+    which the bench evidence stores as routing rows beside the row's perf rows. The pins are published to this
+    process's environment for this one compile."""
+    from emmy.compiler.pipeline.search.inventory import KernelInventory  # noqa: PLC0415
+
     backend, rows, passes = compiling
     graph, knobs = rows[index]
     if isinstance(graph, str):
-        return graph
+        return graph, []
+    taken: list[tuple[object, dict, list]] = []
+    watcher = KernelInventory(on_routing=lambda parent, arm, pieces, _ids: taken.append((parent, arm, pieces)))
     try:
         with pinned_knobs(knobs):
             if passes is None:
-                return backend.compile(graph)
+                return backend.compile(graph, strategies=(watcher,)), taken
             from emmy.compiler.pipeline import Pipeline  # noqa: PLC0415
             from emmy.compiler.pipeline.search.db import SearchDB  # noqa: PLC0415
 
-            return Pipeline.build(passes).run(graph, db=SearchDB.for_compile(backend.tune_db) if backend.tune_db is not None else None)
+            db = SearchDB.for_compile(backend.tune_db) if backend.tune_db is not None else None
+            return Pipeline.build(passes).with_strategies(watcher).run(graph, db=db), taken
     except Exception as exc:  # noqa: BLE001 — a bad pin must not abort the run's own bench table
-        return str(exc)
+        return str(exc), []
 
 
 def _compile_pinned_rows(backend, source, samples, quantize=None, passes=None) -> list:
     """Each sample compiled under its own pins, in order: the compiled graph, or the text of the error that stopped
-    its trace or its lowering. Each row gets a **fresh** graph, traced here, in this process — a frontend graph
-    can't be re-compiled (the first lowering mutates it in place, so a reused graph would yield the first config's
-    kernel every time). A sample carrying ``dynamic`` specs (an ``--ab`` row of a ``--dynamic`` run) re-traces
-    symbolically, so the pinned kernel is the same masked-tile artifact the greedy run deployed and benches at the
-    same hint. ``passes`` is the tail an IR file's graph still has to run; a traced or embedded program takes the
-    whole pipeline. The lowerings are the CPU work of a pinned bench, and no row's reads another's, so they run side
-    by side on up to ``EMMY_WORKERS`` forked processes: a worker holds one row's pins in its own environment, and
-    the rows are the same at any count."""
+    its trace or its lowering, beside the kernel-set decisions it took (:func:`_compile_pinned_row`). Each row gets a
+    **fresh** graph, traced here, in this process — a frontend graph can't be re-compiled (the first lowering mutates
+    it in place, so a reused graph would yield the first config's kernel every time). A sample carrying ``dynamic``
+    specs (an ``--ab`` row of a ``--dynamic`` run) re-traces symbolically, so the pinned kernel is the same masked-tile
+    artifact the greedy run deployed and benches at the same hint. ``passes`` is the tail an IR file's graph still has
+    to run; a traced or embedded program takes the whole pipeline. The lowerings are the CPU work of a pinned bench,
+    and no row's reads another's, so they run side by side on up to ``EMMY_WORKERS`` forked processes: a worker holds
+    one row's pins in its own environment, and the rows are the same at any count."""
     from emmy.commands.trace import graph_from_code  # noqa: PLC0415
     from emmy.compiler.pipeline.fork import forked  # noqa: PLC0415
     from emmy.compiler.trace.dynamic import build_torch_dynamic_shapes, parse_position_specs  # noqa: PLC0415
@@ -1619,7 +1631,7 @@ async def _bench_golden_variants(
     wrong_answer: dict[int, str | None] = {}
     realized: dict[int, list] = {}
     samples = list(rows or [])
-    for sample, g_compiled in zip(samples, _compile_pinned_rows(backend, source, samples, quantize, passes), strict=True):
+    for sample, (g_compiled, decisions) in zip(samples, _compile_pinned_rows(backend, source, samples, quantize, passes), strict=True):
         replay_knobs = sample.replay_knobs()
         # ``unverified`` rides every row of a session with no reference outputs, so a measurement
         # taken without an output check is never mistaken for a checked one.
@@ -1678,7 +1690,7 @@ async def _bench_golden_variants(
                 # whether the reference reproduces, which only the whole set can answer.
                 wrong_answer[len(out)] = wrong_answer_flag(run_outputs, ref_outputs, quantized_outputs(run_outputs, g_compiled))
                 realized[len(out)] = _cuda_knob_dicts(g_compiled)
-        out.append(_GoldenBench(sample, g_compiled, g_bench, flags, "ok", correctness))
+        out.append(_GoldenBench(sample, g_compiled, g_bench, flags, "ok", correctness, decisions))
 
     resolved = resolve_reference_disagreement(((realized.get(i, []), wrong_answer.get(i)) for i in range(len(out))), ref_knobs)
     for i, flag in enumerate(resolved):
