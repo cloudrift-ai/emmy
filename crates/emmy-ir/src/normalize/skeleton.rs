@@ -537,9 +537,20 @@ fn rolled_once(body: &Body) -> Result<Option<Body>> {
             let walk: Vec<Body> = std::iter::once(first)
                 .chain(stood.iter().cloned())
                 .collect();
-            if let Ok(proved) = prove(&walk) {
-                taken = proved.steps - 1;
-                runs.push((Some(*buffer), states[..proved.steps].to_vec()));
+            // As the steps stand. Or, where the steps after the first are a run as they stand, the first step and
+            // the one after it with the values each calls written in once: a value a step calls takes its parameters
+            // in an order of its own, so those two may call one value two ways. What those values call stays called:
+            // a step that holds a chain not yet rolled is not written out.
+            let proved = prove(&walk).ok().map(|proved| proved.steps).or_else(|| {
+                let after = prove(&stood).ok()?;
+                let pair: Result<Vec<Body>> = walk[..2].iter().map(expand_calls).collect();
+                prove(&pair.ok()?).ok()?;
+                Some(after.steps + 1)
+            });
+            let proved = proved.map(|steps| steps.min(states.len()));
+            if let Some(steps) = proved {
+                taken = steps - 1;
+                runs.push((Some(*buffer), states[..steps].to_vec()));
                 break;
             }
         }
@@ -727,41 +738,114 @@ fn rolled(body: &Body, subs: &[Arc<Subroutine>], run: &Run) -> Result<Option<Bod
     let steps: HashMap<Name, usize> = (run.states.iter().enumerate())
         .map(|(step, state)| (subs[*state].name, step))
         .collect();
-    // The states are told by their names below, so each name is one subroutine of the body.
-    let named = subs.iter().filter(|sub| steps.contains_key(&sub.name));
-    if named.count() != run.states.len() {
-        return Ok(None);
-    }
-    let calls = |body: &Body| {
-        body.map_stmts(&mut |stmt| {
-            Some(match &**stmt {
-                Statement::Call(call) if steps.contains_key(&call.target.name) => {
-                    let mut args = vec![Expression::int(steps[&call.target.name] as i64)];
-                    args.extend(call.args.iter().cloned());
-                    Call::of(call.name, &made, args.into())
-                }
-                _ => stmt.clone(),
-            })
+    // A state may be called over other buffers too: one content, bound to the buffers of another walk. The same
+    // name is then two subroutines of the body, and the recurrence is bound as each is. What the last state reads is
+    // every buffer of the walk, so the subroutines of its name say the bindings there are.
+    let last = &subs[run.states[count - 1]];
+    let bindings: Vec<HashMap<Name, Name>> = (subs.iter())
+        .filter(|sub| sub.name == last.name && sub.buffers.len() == last.buffers.len())
+        .map(|sub| {
+            (last
+                .buffers
+                .iter()
+                .copied()
+                .zip(sub.buffers.iter().copied()))
+            .collect()
         })
-    };
-    let out = body.map_reached(&mut |target| {
-        if steps.contains_key(&target.name) {
-            return Ok::<_, crate::Error>(target);
+        .collect();
+    let mut bound: Vec<Option<Arc<Subroutine>>> = vec![None; bindings.len()];
+    // The recurrence a call of the state at `step` bound as `target` is a call of.
+    let mut walk_of = |step: usize, target: &Subroutine| -> Option<Arc<Subroutine>> {
+        let own = &subs[run.states[step]];
+        if own.buffers == target.buffers {
+            return Some(made.clone());
         }
-        let seed = match &target.seed {
-            Some(Seed::Value(seed)) if steps.contains_key(&seed.name) => {
-                let at = steps[&seed.name] as i64;
-                Some(Seed::Value(at_step(target.name, &seed.axes, &made, at)?))
-            }
-            seed => seed.clone(),
+        let at = bindings.iter().position(|binding| {
+            let given = own.buffers.iter().zip(target.buffers.iter());
+            own.buffers.len() == target.buffers.len() && { given }
+                .all(|(held, given)| binding.get(held) == Some(given))
+        })?;
+        if bound[at].is_none() {
+            let over: Option<Vec<Name>> = (made.buffers.iter())
+                .map(|name| bindings[at].get(name).copied())
+                .collect();
+            bound[at] = Some(made.with_buffers(over?.into()));
+        }
+        bound[at].clone()
+    };
+    // The states are told by their names below, so each subroutine of such a name is a state of the walk, bound some
+    // way the walk is.
+    let mut walks: HashMap<usize, Arc<Subroutine>> = HashMap::new();
+    for sub in subs.iter().filter(|sub| steps.contains_key(&sub.name)) {
+        match walk_of(steps[&sub.name], sub) {
+            Some(walk) => walks.insert(Arc::as_ptr(sub) as usize, walk),
+            None => return Ok(None),
         };
-        target.with_parts(target.axes.clone(), calls(&target.body), seed)
-    })?;
-    let out = calls(&out);
+    }
+    // The body and every subroutine it reaches, each read as it stood: a state is told by the object it was, which
+    // says how it is bound, and a subroutine that is rebuilt around a call of the recurrence is another object.
+    struct Calls<'a> {
+        steps: &'a HashMap<Name, usize>,
+        walks: &'a HashMap<usize, Arc<Subroutine>>,
+        made: HashMap<usize, Arc<Subroutine>>,
+    }
+    impl Calls<'_> {
+        fn walk(&self, state: &Arc<Subroutine>) -> Option<(&Arc<Subroutine>, i64)> {
+            let walk = self.walks.get(&(Arc::as_ptr(state) as usize))?;
+            Some((walk, self.steps[&state.name] as i64))
+        }
+
+        fn of(&mut self, body: &Body) -> Result<Body> {
+            body.try_map_stmts(&mut |stmt| {
+                let Statement::Call(call) = &**stmt else {
+                    return Ok::<_, crate::Error>(Some(stmt.clone()));
+                };
+                Ok(Some(match self.walk(&call.target.0) {
+                    Some((walk, step)) => {
+                        let mut args = vec![Expression::int(step)];
+                        args.extend(call.args.iter().cloned());
+                        Call::of(call.name, walk, args.into())
+                    }
+                    // A call of a subroutine nothing changed in is the statement it was.
+                    None => match self.sub(&call.target.0)? {
+                        target if Arc::ptr_eq(&target, &call.target.0) => stmt.clone(),
+                        target => Arc::new(Statement::Call(Call {
+                            target: SubroutineRef(target),
+                            ..call.clone()
+                        })),
+                    },
+                }))
+            })
+        }
+
+        fn sub(&mut self, target: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
+            let key = Arc::as_ptr(target) as usize;
+            if let Some(found) = self.made.get(&key) {
+                return Ok(found.clone());
+            }
+            let seed = match &target.seed {
+                Some(Seed::Value(seed)) => Some(Seed::Value(match self.walk(seed) {
+                    Some((walk, step)) => at_step(target.name, &seed.axes, walk, step)?,
+                    None => self.sub(seed)?,
+                })),
+                seed => seed.clone(),
+            };
+            let body = self.of(&target.body)?;
+            let found = target.with_parts(target.axes.clone(), body, seed)?;
+            self.made.insert(key, found.clone());
+            Ok(found)
+        }
+    }
+    let mut calls = Calls {
+        steps: &steps,
+        walks: &walks,
+        made: HashMap::new(),
+    };
+    let out = calls.of(body)?;
     // A roll takes its states out of the body. One that leaves a state read would be found again, and again.
     let mut left = Vec::new();
     reached(&out, &mut left);
-    let state = |sub: &Arc<Subroutine>| steps.contains_key(&sub.name) && !Arc::ptr_eq(sub, &made);
+    let state = |sub: &Arc<Subroutine>| steps.contains_key(&sub.name) && sub.seed.is_none();
     if left.iter().any(state) {
         return Ok(None);
     }
