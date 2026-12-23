@@ -14,8 +14,8 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFrozenSet, PyList, PySet, PySlice, PyString, PyTuple, PyType};
 
 use crate::convert::{
-    IntoPyErr, PyField, Slots, cached, located, name_from_py, slots, statement_from_py, str_tuple,
-    translate,
+    IntoPyErr, PyField, Slots, cached, dtype_to_py, located, name_from_py, slots,
+    statement_from_py, str_tuple, translate,
 };
 use crate::expression::renames_from_py;
 use crate::statement::{PyStatement, statement_type_of, statements_from_py, wrap_statement};
@@ -464,6 +464,18 @@ impl PyBody {
     fn buffers<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
         let (reads, writes) = self.body.buffers();
         PyTuple::new(py, [str_tuple(py, reads)?, str_tuple(py, writes)?])
+    }
+
+    /// The element type the loads of each buffer say, in this body and in every subroutine it reaches: ``None``
+    /// for a buffer a load of which says none.
+    #[getter]
+    fn load_types<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let said = PyDict::new(py);
+        for (name, dtype) in self.body.load_types().py()? {
+            let dtype = dtype.map(|dtype| dtype_to_py(py, &dtype)).transpose()?;
+            said.set_item(name.as_ref(), dtype)?;
+        }
+        Ok(said)
     }
 
     /// This body cut to what ``roots`` need, nested bodies cut too; a statement that writes a buffer stays.

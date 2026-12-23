@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use crate::dtype::DType;
 use crate::expr::{Expression, Lit, Num};
 use crate::field::{Axes, AxisRef, Exprs, Names, Visitor};
 use crate::numbering::{
@@ -256,6 +257,50 @@ impl Body {
             sorted: OnceLock::new(),
             apart: OnceLock::new(),
         }))
+    }
+
+    /// The element type the loads of each buffer say, in this body and in every subroutine it reaches: `None` for a
+    /// buffer a load of which says none. It is where a kernel's typed identity reads the type of a buffer the kernel
+    /// loads. An error where two loads of one buffer say two types: the type is the buffer's one fact.
+    pub fn load_types(&self) -> Result<HashMap<Name, Option<DType>>> {
+        fn read(
+            body: &Body,
+            seen: &mut HashSet<usize>,
+            out: &mut HashMap<Name, Option<DType>>,
+        ) -> Result<()> {
+            for stmt in body.iter_stmts() {
+                match &*stmt {
+                    Statement::Load(load) => match out.get(&load.input) {
+                        Some(Some(held)) if load.dtype.is_some_and(|said| said != *held) => {
+                            return Err(Error::Value(format!(
+                                "the loads of {:?} say {} and {}",
+                                load.input.as_ref(),
+                                held.text(),
+                                load.dtype.map_or("", |said| said.text()),
+                            )));
+                        }
+                        Some(None) => {}
+                        _ => {
+                            out.insert(load.input, load.dtype);
+                        }
+                    },
+                    Statement::Call(call) => {
+                        let target = &call.target.0;
+                        if seen.insert(Arc::as_ptr(target) as usize) {
+                            read(&target.body, seen, out)?;
+                            if let Some(seed) = target.seed.as_ref().and_then(Seed::value) {
+                                read(&seed.body, seen, out)?;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Ok(())
+        }
+        let mut out = HashMap::new();
+        read(self, &mut HashSet::new(), &mut out)?;
+        Ok(out)
     }
 
     /// The body with its integers apart, its buffers by their names, taken once: what [`crate::numbering::same`]
@@ -1479,6 +1524,26 @@ mod tests {
     use crate::statement::Assign;
     use crate::text::parse_body;
 
+    #[test]
+    fn the_type_of_a_loaded_buffer_is_read_off_its_loads() {
+        use crate::dtype::DType;
+        let read = |text: &str| crate::text::parse_body(text).unwrap().load_types();
+        let said = read("for i in 0..8:\n  f16 a = load X[i]\n  b = load Y[i]\n  f16 c = load X[i + 1]\n  d = a * b\n  e = d * c\n  out[i] = e").unwrap();
+        assert_eq!(said[&crate::Name::from("X")], Some(DType::F16));
+        assert_eq!(
+            said[&crate::Name::from("Y")],
+            None,
+            "a load of it says no type"
+        );
+        assert!(
+            !said.contains_key(&crate::Name::from("out")),
+            "a buffer the body only stores"
+        );
+        let two = read(
+            "for i in 0..8:\n  f16 a = load X[i]\n  f32 c = load X[i + 1]\n  d = a * c\n  out[i] = d",
+        );
+        assert!(two.is_err(), "two loads of one buffer say two types");
+    }
     /// The seed of a state and what reads its last step share a loop over its cells; the steps stand between the two.
     #[test]
     fn a_loop_whose_stores_another_one_parts_runs_once_for_each_run_of_them() {
