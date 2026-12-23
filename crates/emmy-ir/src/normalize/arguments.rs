@@ -271,33 +271,41 @@ fn gcd(one: i64, other: i64) -> i64 {
 }
 
 /// Whether the trips of the coordinate `name` repeat what `parameters` are between them: they read it through
-/// quotients and remainders alone, which take fewer values between them than it has trips. Each takes as many as it
-/// has values: a row read as `m / 4` over ten trips of `m` is three rows, and one read as `m / 4` beside `m % 4` is
-/// every one of them.
+/// quotients and remainders of it alone, which take fewer values between them than it has trips. Each takes as many
+/// as it has values: a row read as `m / 4` over ten trips of `m` is three rows, and one read as `m / 4` beside
+/// `m % 4` is every one of them. What a quotient stands in decides nothing: a clamp of one moves with it.
 pub(super) fn repeated_over(parameters: &[Parameter], name: Name, ctx: &SimplifyCtx) -> bool {
-    let trips = Expression::var(&name).range(ctx);
-    let Some(trips) = trips.and_then(|range| i64::try_from(range.hi - range.lo + 1).ok()) else {
+    let count = |held: &Expression| {
+        let range = held.range(ctx)?;
+        i64::try_from(range.hi - range.lo + 1).ok()
+    };
+    let Some(trips) = count(&Expression::var(&name)) else {
         return false;
     };
-    let reads = |held: &Expression| held.free_vars().contains(&name);
-    // A quotient or a remainder of this coordinate alone: one of two coordinates is another at every trip of each.
-    let digit = |part: &Expression| match part.operation() {
-        Some((Operation::Divide | Operation::Remainder, [_, by])) => {
-            by.int_literal().is_some() && part.free_vars().iter().all(|read| *read == name)
-        }
-        _ => false,
-    };
-    let mut counts: BTreeMap<String, i64> = BTreeMap::new();
-    for held in parameters.iter().filter(|held| reads(&held.value)) {
-        let Some((parts, _)) = &held.sum else {
-            return false;
-        };
-        for (_, part, (least, last)) in parts.iter().filter(|(_, part, _)| reads(part)) {
-            if !digit(part) {
-                return false;
+    // Whether `held` reads the coordinate through such parts alone, each into `counts` with how many values it takes.
+    fn through(
+        held: &Expression,
+        name: Name,
+        count: &dyn Fn(&Expression) -> Option<i64>,
+        counts: &mut BTreeMap<String, i64>,
+    ) -> bool {
+        let part = match held.operation() {
+            Some((Operation::Divide | Operation::Remainder, [of, by])) => {
+                by.int_literal().is_some() && of.free_vars().iter().all(|read| *read == name)
             }
-            counts.insert(part.text(), last - least + 1);
+            _ => false,
+        };
+        if part && let Some(values) = count(held) {
+            counts.insert(held.text(), values);
+            return true;
         }
+        let mut alone = held.as_var() != Some(&name);
+        held.each_child(&mut |child| alone = alone && through(child, name, count, counts));
+        alone
+    }
+    let mut counts: BTreeMap<String, i64> = BTreeMap::new();
+    if !(parameters.iter()).all(|held| through(&held.value, name, &count, &mut counts)) {
+        return false;
     }
     let values = (counts.values()).try_fold(1i64, |all, count| all.checked_mul(*count));
     !counts.is_empty() && values.is_some_and(|values| values < trips)
