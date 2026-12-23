@@ -1202,6 +1202,13 @@ pub(crate) mod testing {
         super::normalize_body(&body(given)).unwrap_or_else(|err| panic!("{err}\n{given}"))
     }
 
+    /// The normal form of the body `given` spells, checked final: it reads back [`afresh`] as itself.
+    pub(crate) fn final_form(given: &str) -> String {
+        let once = text(&afresh(given));
+        assert_eq!(text(&afresh(&once)), once, "not final: {given}");
+        once
+    }
+
     /// [`afresh`] of the body `given` spells written out: the form a kernel takes again from its written-out form.
     pub(crate) fn written_out_afresh(given: &str) -> Body {
         crate::memo::clear_all();

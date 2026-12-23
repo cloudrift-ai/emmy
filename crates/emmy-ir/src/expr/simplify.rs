@@ -759,7 +759,7 @@ fn digit_pair(
 }
 
 /// The sum of `terms`, each with how often it is taken.
-fn summed(terms: impl IntoIterator<Item = (i64, Expression)>) -> Expression {
+pub(crate) fn summed(terms: impl IntoIterator<Item = (i64, Expression)>) -> Expression {
     terms
         .into_iter()
         .map(|(k, e)| match k {

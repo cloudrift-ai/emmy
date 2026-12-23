@@ -1348,8 +1348,9 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   - **What is legal is asked first.** A buffer one nest stores and another touches is touched at the merged coordinate at
     every access, else the two coordinates are never one, whatever else speaks for them. An index that reads a loaded
     value (`b[k + i]`) is met only by one that reads the same value, computed ahead of both nests.
-  - **Digits.** A coordinate one nest reads by a quotient and another by its parts (`h / 3` beside `3 * g + j`) is
-    compared by its digits, cut by every divisor any nest reads it by. Digits every nest reads together are one loop.
+  - **Digits.** No nest reads a loop by a quotient by then (`split_coordinates`). A whole loop one nest walks beside
+    another's digits of it (`h` beside `3 * g + j` at one position of a buffer) is cut by their multiples. Digits every
+    nest reads together are one loop.
   - **The order.** The coordinate the most nests have stands outermost, so a batch every nest shares spreads the whole
     kernel. Ties go to the steps of a state, then to what the buffers match, then to storage order. Ahead of the count
     stand the orders the nests ask for: a nest wants the steps of its state outside the cells it mixes, and nests that
@@ -1360,8 +1361,8 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
     it (a step that reads a value the kernel keeps, which reads the state). Its steps are the coordinate every such
     read takes at an earlier value, shown by ranges, branch by branch of a clamp like `1 <= t ? t - 1 : 0`, or at a
     number: a state of two steps reads its one earlier step at 0. A load of an earlier step is legal in the step loop
-    at any cell. A cell the step reads at another value of itself is one it mixes. The step loop is never cut into
-    digits.
+    at any cell. A cell the step reads at another value of itself is one it mixes. The merge never cuts the step
+    loop into digits.
   - **Where a nest stands.** **A kernel stores each cell once, and a load of a buffer the kernel stores reads what the
     kernel stores there.** So a body is a set of definitions, and the order of its text says nothing: a nest stands
     behind every nest that stores what it loads, and a load of an earlier step anywhere in the step loop the two share.

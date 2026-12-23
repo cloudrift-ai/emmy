@@ -197,7 +197,7 @@ fn over_digits(l: &Loop) -> Option<Arc<Statement>> {
         return None;
     }
     let (axis, extent) = (l.axis.name, l.axis.extent.as_static()?);
-    let (stored, read) = divisors(&l.body, axis, extent);
+    let (stored, read) = divisors(&l.body, axis);
     let digits = digits(extent, stored.into_iter().chain(read))?;
     let mut taken = calls::names(&l.body);
     taken.insert(axis);
@@ -220,12 +220,10 @@ fn over_digits(l: &Loop) -> Option<Arc<Statement>> {
     body.stmts().first().cloned()
 }
 
-/// The divisors of `extent` that `body` reads the coordinate `name` by, in a quotient or a remainder of an affine sum of
-/// it: `(k * name + rest) / d` reads it by `d` over what `d` shares with `k`. Those of a store's index come apart from
-/// those of the reads: a store holds one value per cell, so its index is the loops, and the reads are cut to fit it. A
-/// divisor that does not divide the extent cuts no digit, so it reads nothing.
-fn divisors(body: &Body, name: Name, extent: i64) -> (BTreeSet<i64>, BTreeSet<i64>) {
-    use Operation::{Divide, FloorDivide, Remainder};
+/// The divisors that `body` reads the coordinate `name` by, in a quotient or a remainder of an affine sum of it:
+/// `(k * name + rest) / d` reads it by `d` over what `d` shares with `k`. Those of a store's index come apart from those
+/// of the reads: a store holds one value per cell, so its index is the loops, and the reads are cut to fit it.
+fn divisors(body: &Body, name: Name) -> (BTreeSet<i64>, BTreeSet<i64>) {
     let (mut stored, mut read) = (BTreeSet::new(), BTreeSet::new());
     body.walk(&mut |here| {
         let out = match &**here.stmt() {
@@ -234,17 +232,12 @@ fn divisors(body: &Body, name: Name, extent: i64) -> (BTreeSet<i64>, BTreeSet<i6
         };
         for expression in here.stmt().own_expressions() {
             for term in expression.subterms() {
-                if let Some((Divide | FloorDivide | Remainder, left, right)) = term.as_binary()
-                    && let Some(&k) = crate::expr::Affine::of(left, &|_| true)
+                if let Some((left, d, _)) = super::mapping::divided(&term)
+                    && let Some(&k) = Affine::of(left, &|_| true)
                         .as_ref()
                         .and_then(|sum| sum.terms.get(&name))
-                    && let Some(d) = right.int_literal().filter(|d| *d > 1)
-                    && let by = d / crate::expr::simplify::gcd(k.abs(), d)
-                    && 1 < by
-                    && by < extent
-                    && extent % by == 0
                 {
-                    out.insert(by);
+                    out.insert(d / crate::expr::simplify::gcd(k.abs(), d));
                 }
             }
         }
@@ -281,16 +274,12 @@ pub(crate) fn digits(extent: i64, divisors: impl IntoIterator<Item = i64>) -> Op
 
 /// The coordinate its `digits` spell, each under its name.
 pub(crate) fn spelled(digits: &[(i64, i64)], names: &[Name]) -> Expression {
-    let terms = digits.iter().zip(names).map(|((multiple, _), name)| {
-        let digit = Expression::var(name);
-        match *multiple {
-            1 => digit,
-            multiple => Expression::binary(Operation::Multiply, Expression::int(multiple), digit),
-        }
-    });
-    terms
-        .reduce(|sum, term| Expression::binary(Operation::Add, sum, term))
-        .unwrap_or_else(|| Expression::int(0))
+    crate::expr::simplify::summed(
+        digits
+            .iter()
+            .zip(names)
+            .map(|(&(multiple, _), name)| (multiple, Expression::var(name))),
+    )
 }
 
 /// The loops `entry`, an index entry, spells as the digits of one coordinate, the highest first, each with its value
@@ -640,20 +629,6 @@ pub(crate) fn storage_order(terminal: &Body, chain: &[Loop]) -> Result<Vec<Loop>
 mod tests {
     use crate::normalize::normalize_body;
     use crate::normalize::testing::*;
-
-    /// The normal form of `source`, computed afresh, and checked final: its text read back and computed afresh again
-    /// is itself. The memo would answer the second read without computing anything, so it is emptied first.
-    fn final_form(source: &str) -> String {
-        crate::memo::clear_all();
-        let normal = text(&normalize_body(&body(source)).unwrap());
-        crate::memo::clear_all();
-        assert_eq!(
-            text(&normalize_body(&body(&normal)).unwrap()),
-            normal,
-            "not final"
-        );
-        normal
-    }
 
     /// A loop read by a quotient and a remainder is the loops of its digits, and one written over its digits stays:
     /// the two spellings of one computation have one form.
