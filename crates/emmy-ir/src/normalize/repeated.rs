@@ -17,6 +17,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
+use super::in_place::InPlace;
 use super::outline::{Site, Sites, by_value, outline_value, outline_values};
 use super::{canonical_subroutine, folded, without_accum};
 use crate::axis::Axis;
@@ -28,7 +29,12 @@ use crate::{Name, Result};
 /// `body`, a kernel written out, with every value that is repeated work a call of a subroutine; `body` itself where
 /// it holds none.
 pub(crate) fn repeated_work(body: &Body) -> Result<Body> {
-    placed(body)
+    let (reading, one) = InPlace::of(body)?;
+    let ruled = placed(&one, &reading)?;
+    if ruled.ptr_eq(&one) {
+        return Ok(body.clone());
+    }
+    reading.back(&ruled)
 }
 
 /// `body`, a kernel in its normal form, with every reduction a subroutine: each one `body` or a subroutine it reaches
@@ -197,7 +203,7 @@ impl Readers {
 /// The values of `body` that are one computation at two or more places, each group the values that are one
 /// subroutine, in the order their first values stand: every one of a group but one is a call of that one
 /// ([`by_value`]), the buffers of each its own.
-fn heads(body: &Body) -> Result<(Vec<Vec<Name>>, HashSet<Name>)> {
+fn heads(body: &Body, states: &InPlace) -> Result<(Vec<Vec<Name>>, HashSet<Name>)> {
     let reading = Readers::of(body);
     // Every value that computes.
     let mut values: Vec<Name> = Vec::new();
@@ -296,7 +302,8 @@ fn heads(body: &Body) -> Result<(Vec<Vec<Name>>, HashSet<Name>)> {
         // buffer of its own what is repeated work is a call of that.
         let folds = (sites.first()).is_some_and(|site| !loops_of[&site.name()].is_empty())
             || sites.iter().any(|site| repeated.contains(&site.name()));
-        let held = by_value(sites, folds)?;
+        // The state of a recurrence is no buffer a caller passes, and goes with itself alone.
+        let held = by_value(sites, folds, &|buffer| !states.is_state(buffer))?;
         let work = |sites: &&Vec<Site>| {
             sites.len() > 1 || sites.iter().any(|site| repeated.contains(&site.name()))
         };
@@ -313,9 +320,9 @@ fn heads(body: &Body) -> Result<(Vec<Vec<Name>>, HashSet<Name>)> {
 
 /// `body` with the values that are one computation at two or more places made subroutines; `body` itself where it
 /// holds none.
-fn placed(body: &Body) -> Result<Body> {
+fn placed(body: &Body, states: &InPlace) -> Result<Body> {
     let mut out = body.clone();
-    let (groups, repeated) = heads(body)?;
+    let (groups, repeated) = heads(body, states)?;
     // A subroutine is called at two or more places, or is a value a loop repeats.
     let kept = |values: &[Name], calls: usize| {
         calls > 1 || values.iter().any(|name| repeated.contains(name))

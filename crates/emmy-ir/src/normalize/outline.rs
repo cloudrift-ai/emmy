@@ -223,9 +223,14 @@ impl Site {
     /// accesses of the two say it is where they are one, each buffer with the one of the other it goes with
     /// ([`mappings`]), and that the two compute one thing there is proved: the kernels that store the two over the
     /// other's parameters, the buffers of this one renamed to the other's, have one normal form, exactly. A buffer goes
-    /// with another only where `renames` takes both, and then only where the two stand over one box. `None` where
-    /// `other` is no such call.
-    pub(super) fn call(&self, other: &Site, renames: bool) -> Result<Option<Site>> {
+    /// with another only where `renames` and `pairs` takes both, and then only where the two stand over one box. `None`
+    /// where `other` is no such call.
+    pub(super) fn call(
+        &self,
+        other: &Site,
+        renames: bool,
+        pairs: &dyn Fn(Name) -> bool,
+    ) -> Result<Option<Site>> {
         // A parameter that stands for a whole axis of symbolic extent is given no place.
         let mut unknowns: Vec<(Name, Interval)> = Vec::new();
         let mut values: HashMap<Name, Expression> = HashMap::new();
@@ -270,7 +275,7 @@ impl Site {
             &unknowns,
             &theirs,
             &ctx,
-            &|_| renames,
+            &|buffer| renames && pairs(buffer),
             &mut |at, bound| {
                 let at: HashMap<Name, Expression> = (values.iter())
                     .map(|(name, value)| (*name, value.substitute(at)))
@@ -320,7 +325,11 @@ fn over(extents: &[Dim]) -> SimplifyCtx {
 /// `sites` by the value each is a call of: the values read one way are calls of one, and so is a value at a place of
 /// another ([`Site::call`]); a buffer goes with another where `renames` takes both. The value the others are calls of is the one that takes the most of them,
 /// and of two that take as many the one of more parameters.
-pub(super) fn by_value(sites: Vec<Site>, renames: bool) -> Result<Vec<Vec<Site>>> {
+pub(super) fn by_value(
+    sites: Vec<Site>,
+    renames: bool,
+    pairs: &dyn Fn(Name) -> bool,
+) -> Result<Vec<Vec<Site>>> {
     let way = |site: Site| (site.way(renames), site);
     let mut left: Vec<(Option<Way>, Site)> = sites.into_iter().map(way).collect();
     // No order of the statements decides which value the others are calls of: of as many parameters, the one of the
@@ -356,7 +365,7 @@ pub(super) fn by_value(sites: Vec<Site>, renames: bool) -> Result<Vec<Vec<Site>>
                     Entry::Occupied(held) => held.into_mut(),
                     Entry::Vacant(open) if refused.contains(&ways) => open.insert(None),
                     Entry::Vacant(open) => {
-                        let call = first.call(site, renames)?;
+                        let call = first.call(site, renames, pairs)?;
                         refused.extend(call.is_none().then_some(ways));
                         open.insert(call)
                     }
@@ -823,7 +832,7 @@ pub(super) fn outline_values(
             None => {}
         }
     }
-    let groups = by_value(sites, false)?;
+    let groups = by_value(sites, false, &|_| true)?;
     let mut rewritten = body.clone();
     let mut made = Vec::with_capacity(groups.len());
     // Each subroutine, and how many of the values are calls of its content, whatever buffers each is bound to: two
