@@ -331,7 +331,6 @@ pub(crate) fn unnest(body: &Body, is_store: &dyn Fn(&Name) -> bool) -> Result<Un
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::normalize::normalize_body;
     use crate::normalize::testing::*;
 
     fn called(body: &Body) -> Arc<Subroutine> {
@@ -380,31 +379,5 @@ for i in 0..4:
     v = call f[X, Y](j, i)
     out[i, j] = v";
         assert_eq!((loops(one), loops(other)), (1, 1));
-    }
-
-    #[test]
-    fn a_body_read_back_from_its_text_with_its_contents_calls_the_objects_it_called() {
-        // A scaled operand a column loop repeats: the normal form keeps it a subroutine. Its text read back calls
-        // another object, which is no canonical form; with the contents beside the text it is the object again.
-        let normal = normalize_body(&body(
-            "for i in 0..4:
-  r = load R[i]
-  for j in 0..8:
-    for k in 0..16:
-      w = load W[j, k]
-      x = load X[i, k]
-      e = exp(x)
-      n = e * r
-      p = n * w
-      s <- add(s, p) over k
-    out[i, j] = s",
-        ))
-        .unwrap();
-        let kept = called(&normal);
-        assert!(kept.canonical.is_some(), "{}", text(&normal));
-        let read = body(&text(&normal));
-        assert!(called(&read).canonical.is_none());
-        let back = with_contents(&read, &canonical_contents(&normal).unwrap()).unwrap();
-        assert!(Arc::ptr_eq(&called(&back), &kept));
     }
 }

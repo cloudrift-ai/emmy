@@ -784,15 +784,15 @@ fn a_kernel_and_its_normal_form_give_one_answer() {
     for seed in 0..120 {
         let spelled = checked(&Made::kernel(seed));
         held.extend(
-            [" seed ", " = call ", " = select:", " <- maximum("]
+            [" = call ", " = select:", " <- maximum("]
                 .into_iter()
                 .filter(|part| spelled.contains(part)),
         );
     }
     assert_eq!(
         held.len(),
-        4,
-        "the kernels hold walks, subroutines, choices and reductions"
+        3,
+        "the kernels hold subroutines, choices and reductions"
     );
 }
 

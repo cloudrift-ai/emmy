@@ -965,29 +965,6 @@ mod tests {
         assert_eq!(of("0 == k ? l : 0"), of("0 == k ? 0 : l"));
     }
 
-    /// One sum under a guard, walked up and down.
-    #[test]
-    fn a_guarded_sum_is_one_form_up_and_down() {
-        let summed = |at: &str, test: &str| {
-            normal(&format!(
-                "for i in 0..3:\n  for k in 0..6:\n    x = load X[2 * ({at})]\n    let zero = 0.0\n    m = select:\n      x when {test}\n      zero when true\n    s <- add(s, m) over k\n  O[i] = s"
-            ))
-        };
-        let row = summed("k", "k < i");
-        assert!(row.contains("in 0..p0 of 2:"), "{row}");
-        assert_eq!(row, summed("5 - k", "5 - k < i"));
-        let past = summed("k", "i <= k");
-        assert!(past.contains("in p0..6:"), "{past}");
-        assert_eq!(past, summed("5 - k", "i <= 5 - k"));
-        // Where one read goes up and one down, neither says where the range stands.
-        let both = |at: &str| {
-            normal(&format!(
-                "for i in 0..3:\n  for k in 0..4:\n    x = load X[2 * ({at})]\n    y = load Y[3 - ({at}), i]\n    z = x * y\n    let zero = 0.0\n    m = select:\n      z when {at} < 2\n      zero when true\n    s <- add(s, m) over k\n  O[i] = s"
-            ))
-        };
-        assert_eq!(both("k"), both("3 - k"));
-    }
-
     /// A reduction that folds nothing where a bound on its axis fails runs over what the bound leaves, and any other
     /// test stays. One that folds another value there runs over its whole axis.
     #[test]

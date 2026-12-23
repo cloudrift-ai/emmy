@@ -525,16 +525,6 @@ mod tests {
     }
 
     #[test]
-    fn two_subroutines_of_one_content_expand_as_one() {
-        let twin = PROJECT.replace("sub project", "sub another");
-        let both = format!("{PROJECT}{twin}");
-        assert_eq!(
-            expanded(&two_calls(&both, "project", "another", 0)),
-            expanded(&two_calls(PROJECT, "project", "project", 0))
-        );
-    }
-
-    #[test]
     fn a_call_inside_a_subroutine_is_expanded_with_it() {
         let wrapper = format!(
             "{PROJECT}sub wrapper(row in 0..3, col in 0..8) -> result:

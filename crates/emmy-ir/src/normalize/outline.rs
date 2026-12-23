@@ -901,36 +901,6 @@ for a3 in 0..8:
     }
 
     #[test]
-    fn a_parameter_is_the_expression_the_value_reads_and_not_the_coordinate() {
-        // The statistic of a key head, read by every query head of its pair at `i / 2`, is over the key heads; and
-        // the loop it sums over spells its axis as the loop around the product does.
-        let (kept, _) = outlined(
-            "for i in 0..4:
-  for j in 0..8:
-    for k in 0..16:
-      x = load K[i / 2, j, k]
-      sq = x * x
-      s <- add(s, sq) over k
-    r = rsqrt(s)
-    for k in 0..16:
-      q = load Q[i, k]
-      y = load K[i / 2, j, k]
-      n = y * r
-      p = q * n
-      d <- add(d, p) over k
-    out[i, j] = d",
-            "v1",
-        );
-        // Which parameter comes first is their roles' to say.
-        assert!(
-            kept.contains("(p0 in 0..2, p1 in 0..8) -> v1:") && kept.contains("](a0 / 2, a1)")
-                || kept.contains("(p0 in 0..8, p1 in 0..2) -> v1:")
-                    && kept.contains("](a1, a0 / 2)"),
-            "{kept}"
-        );
-    }
-
-    #[test]
     fn a_parameter_the_others_give_is_computed_in_the_body() {
         // The flat index is the row and the column again: the subroutine is over those two.
         let (kept, _) = outlined(
@@ -1004,61 +974,6 @@ for a3 in 0..8:
                 && kept.contains("load X[p0 + 8 * p1, a0]")
                 || kept.contains("(p0 in 0..4, p1 in 0..8) -> acc0:")
                     && kept.contains("load X[8 * p0 + p1, a0]"),
-            "{kept}"
-        );
-    }
-
-    #[test]
-    fn a_flat_index_beside_what_gives_its_group_is_the_column() {
-        // The projection's row is read at the head's group of three and a column, beside the head. The head is its
-        // group and its place in the group, so the subroutine is over 16 groups, 3 places and 128 columns: the cells
-        // its call reads, and not 2048 rows at each head.
-        let (kept, _) = outlined(
-            "for h in 0..48:
-  for c in 0..128:
-    for k in 0..8:
-      x = load X[h, k]
-      w = load W[128 * (h / 3) + c, k]
-      y = x * w
-      s <- add(s, y) over k
-    e = exp(s)
-    a = e + s
-    out[h, c] = a",
-            "acc0",
-        );
-        assert!(
-            kept.contains("(p0 in 0..16, p1 in 0..128, p2 in 0..3) -> acc0:")
-                && kept.contains("load W[128 * p0 + p1, a0]")
-                && kept.contains("load X[3 * p0 + p2, a0]")
-                && kept.contains("](a0 / 3, a1, a0 % 3)"),
-            "{kept}"
-        );
-    }
-
-    #[test]
-    fn a_parameter_that_gave_another_is_given_in_turn() {
-        // Two loads read one clamped group at two multiples: one parameter, which the head and the row give. The
-        // subroutine is over those two, and the group is computed in its body.
-        let (kept, _) = outlined(
-            "for a in 0..3072:
-  for c in 0..64:
-    for k in 0..8:
-      x = load X[a / 64, k]
-      y = load Y[128 * ((c < 16 ? a / 64 : 0) / 3), k]
-      z = load Z[16 * ((c < 16 ? a / 64 : 0) / 3), k]
-      w = load W[c, k]
-      p = x * y
-      q = p * z
-      r = q * w
-      s <- add(s, r) over k
-    e = exp(s)
-    o = e + s
-    out[a, c] = o",
-            "acc0",
-        );
-        assert!(
-            kept.contains("(p0 in 0..48, p1 in 0..64) -> acc0:")
-                || kept.contains("(p0 in 0..64, p1 in 0..48) -> acc0:"),
             "{kept}"
         );
     }

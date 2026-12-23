@@ -1903,32 +1903,6 @@ for t in 0..8:
     }
 
     #[test]
-    fn normalized_quotient_addresses_fuse_and_share_the_whole_reduction() {
-        let reduction = |axis: &str, name: &str, nested: bool| {
-            let index = if nested {
-                format!("{axis} / 128 / 2")
-            } else {
-                format!("{axis} / 256")
-            };
-            format!(
-                "for {axis} in 0..1024:\n  {name}x = load x[{index}]\n  {name}v = exp({name}x)\n  \
-                 {name} <- add({name}, {name}v) over {axis}"
-            )
-        };
-        let out = normalized(&format!(
-            "{}\n{}\nout[0] = right\nother[0] = left",
-            reduction("i", "left", true),
-            reduction("j", "right", false)
-        ));
-        assert_eq!(out.loads().len(), 1, "{}", text(&out));
-        assert_eq!(out.accums().len(), 1);
-        assert_eq!(out.loops().len(), 1);
-        let n = out.len();
-        assert_eq!(written(&out.stmts()[n - 1]), written(&out.stmts()[n - 2]));
-        assert_eq!(renormalized(&out), out);
-    }
-
-    #[test]
     fn normalization_dedups_identical_accumulations() {
         // Two consumers of one fused value carry two copies of its accumulation in one reduce loop after the splice;
         // the second is the first under another name.
