@@ -76,16 +76,20 @@ fn reached(body: &Body, out: &mut Vec<Arc<Subroutine>>) {
 /// A step ready to compare: the kernel that stores it, in normal form, without what it computes and reads nowhere.
 struct Step {
     plain: Body,
+    /// How many statements it holds written out, counted ahead of the normal form ([`size`]). Steps of one skeleton
+    /// are of one size, and a step at the edge of a walk holds no more: a value that holds more is no step of it.
+    size: usize,
     /// The type its loads of the buffer it starts from say, where it starts from one.
     dtype: Option<DType>,
     /// Whether the buffer it starts from is read without the state's cells of one position.
     short: bool,
 }
 
-/// `stored`, a kernel that stores one value, as a step.
-fn form(stored: &Body, dtype: Option<DType>) -> Result<Step> {
+/// `stored`, a kernel that stores one value written out, as a step of `size`.
+fn form(stored: &Body, dtype: Option<DType>, size: usize) -> Result<Step> {
     Ok(Step {
         plain: operations(stored)?.pruned(&[])?,
+        size,
         dtype,
         short: false,
     })
@@ -97,6 +101,16 @@ fn number(expression: &Expression) -> Option<i64> {
         Num::Int(value) => Some(value),
         _ => None,
     }
+}
+
+/// The buffers `step` loads.
+fn loads(step: &Step) -> HashSet<Name> {
+    let stmts = step.plain.iter_stmts();
+    let loaded = stmts.iter().filter_map(|stmt| match &**stmt {
+        Statement::Load(load) => Some(load.input),
+        _ => None,
+    });
+    loaded.collect()
 }
 
 /// Whether `step` reads the state before it at the cell it stores alone. Written out, a chain of such steps derives
@@ -216,10 +230,10 @@ fn down(
     Ok(found)
 }
 
-/// Whether `stored` written out stays under what the writing out takes ([`WRITTEN_OUT_RATIO`]), counted ahead: a
-/// call site is its subroutine's statements once more. A step that reaches a chain the roll has not rolled is then
-/// refused without being written out, which costs the memory the count spares.
-fn fits(stored: &Body) -> bool {
+/// How many statements `stored` holds written out, counted ahead: a call site is its subroutine's statements once
+/// more. `None` where that is more than the writing out takes ([`WRITTEN_OUT_RATIO`]): a step that reaches a chain
+/// the roll has not rolled is then refused without being written out, which costs the memory the count spares.
+fn size(stored: &Body) -> Option<usize> {
     fn held(body: &Body, seen: &mut HashSet<usize>) -> usize {
         let mut count = 0;
         for stmt in body.iter_stmts() {
@@ -248,18 +262,9 @@ fn fits(stored: &Body) -> bool {
         }
         true
     }
-    let mut left = WRITTEN_OUT_RATIO * held(stored, &mut HashSet::new());
-    spend(stored, &mut left)
-}
-
-/// `stored`, a kernel that stores a step, written out; an error where that takes more than the writing out does.
-fn written(stored: &Body) -> Result<Body> {
-    match fits(stored) {
-        true => expanded(stored),
-        false => Err(crate::Error::Value(
-            "a step written out takes more than the writing out does".into(),
-        )),
-    }
+    let most = WRITTEN_OUT_RATIO * held(stored, &mut HashSet::new());
+    let mut left = most;
+    spend(stored, &mut left).then(|| most - left)
 }
 
 /// What a step reads the state before it as: a subroutine, by its place among those of the body, a recurrence of
@@ -274,13 +279,14 @@ enum Start {
 
 /// The step of `sub` from `before`, read at its step `at` where it is a recurrence: `sub` written out down to its
 /// reads of that state. A value `apart` gives a place stands outside the step, and is read as a load of a buffer of
-/// its own: what the state before reaches too is no part of the step.
-fn step_from(
+/// its own: what the state before reaches too is no part of the step. It is the kernel that stores the step, cut
+/// and not yet written out.
+fn cut_from(
     sub: &Arc<Subroutine>,
     before: &Arc<Subroutine>,
     at: Option<i64>,
     apart: &dyn Fn(&Arc<Subroutine>) -> Option<usize>,
-) -> Result<Step> {
+) -> Result<Body> {
     let read = |call: &Call| -> Option<(Name, Arc<[Expression]>)> {
         if !Arc::ptr_eq(&call.target.0, before) {
             return apart(&call.target.0).map(|place| (outside(place), call.args.clone()));
@@ -292,7 +298,7 @@ fn step_from(
         cell.map(|cell| (Name::from(BACK), cell))
     };
     let down = down(sub, &read, &mut HashMap::new())?;
-    form(&written(&nest(&down, RETURN))?, None)
+    Ok(nest(&down, RETURN))
 }
 
 /// The name of the value a walk starts from, after `first`, its first state: one name a walk, so the seeds of two
@@ -317,15 +323,20 @@ fn at_step(first: Name, cell: &Axes, walk: &Arc<Subroutine>, at: i64) -> Result<
     )
 }
 
-/// The step of `sub` from the buffer `buffer`: `sub` written out, its loads of the buffer loads of [`BACK`]. A
-/// buffer without the state's cells of one position is read at zero there.
-fn step_from_buffer(sub: &Arc<Subroutine>, buffer: Name) -> Result<Step> {
+/// The step of `sub` from the buffer `buffer`: `whole`, the kernel that stores `sub` written out, of `size`, with its
+/// loads of the buffer loads of [`BACK`]. A buffer without the state's cells of one position is read at zero there.
+fn step_from_buffer(
+    sub: &Arc<Subroutine>,
+    buffer: Name,
+    whole: &Body,
+    size: usize,
+) -> Result<Step> {
     let single: Vec<bool> = (sub.axes.iter())
         .map(|axis| axis.extent.as_static() == Some(1))
         .collect();
     let several = single.iter().filter(|single| !**single).count();
     let (mut dtype, mut short) = (None, false);
-    let written = written(&nest(sub, RETURN))?.map_stmts(&mut |stmt| {
+    let written = whole.map_stmts(&mut |stmt| {
         Some(match &**stmt {
             Statement::Load(load) if load.input == buffer => {
                 dtype = load.dtype;
@@ -346,7 +357,7 @@ fn step_from_buffer(sub: &Arc<Subroutine>, buffer: Name) -> Result<Step> {
             _ => stmt.clone(),
         })
     });
-    let mut step = form(&written, dtype)?;
+    let mut step = form(&written, dtype, size)?;
     step.short = short;
     Ok(step)
 }
@@ -582,7 +593,7 @@ fn rolled_once(body: &Body, flat: bool) -> Result<Option<Body>> {
             sub.result,
             None,
         )?;
-        let step = form(&nest(&as_it_stands, RETURN), None)?;
+        let step = form(&nest(&as_it_stands, RETURN), None, 0)?;
         kinds.push(Some(told(&step.plain).0));
     }
     // The state before one: the nearest of its kind it reaches, or with none of its kind the one value over cells
@@ -634,8 +645,12 @@ fn rolled_once(body: &Body, flat: bool) -> Result<Option<Body>> {
     };
     // What a value may start from: a buffer it loads, a value over cells like its own that it calls, or a recurrence
     // of such cells that it calls at one step.
-    let starts_of = |at: usize, buffers: bool| -> Vec<Start> {
-        let mut found: Vec<Start> = (subs[at].buffers.iter().filter(|_| buffers))
+    // A buffer is one the step `beside` does not load: a step reads the state before where the first reads what the
+    // walk starts from, and a buffer every step loads is no state.
+    let starts_of = |at: usize, beside: &Step| -> Vec<Start> {
+        let loaded = loads(beside);
+        let mut found: Vec<Start> = (subs[at].buffers.iter())
+            .filter(|buffer| !loaded.contains(buffer))
             .map(|buffer| Start::Buffer(*buffer))
             .collect();
         found.extend(read(at).into_iter().map(Start::State));
@@ -657,25 +672,45 @@ fn rolled_once(body: &Body, flat: bool) -> Result<Option<Body>> {
         }
         found
     };
+    // The kernel that stores the value `at`, cut for what it starts from and not yet written out: what the state
+    // before reaches too stands outside the step.
+    let stored_of = |at: usize, start: &Start| -> Result<Body> {
+        match start {
+            Start::State(before) | Start::Walk(before, _) => {
+                let apart = |target: &Arc<Subroutine>| {
+                    place(target).filter(|at| reaches[*before].contains(at))
+                };
+                let walked = match start {
+                    Start::Walk(_, step) => Some(*step),
+                    _ => None,
+                };
+                cut_from(&subs[at], &subs[*before], walked, &apart)
+            }
+            Start::Buffer(_) | Start::Whole => Ok(nest(&subs[at], RETURN)),
+        }
+    };
+    // How many statements that kernel holds written out, counted and not written: what a value must not pass to be
+    // a step of a walk.
+    let mut sizes: HashMap<(usize, Start), Option<usize>> = HashMap::new();
+    let mut size_of = |at: usize, start: &Start| -> Option<usize> {
+        let counted = || stored_of(at, start).ok().and_then(|stored| size(&stored));
+        *sizes.entry((at, start.clone())).or_insert_with(counted)
+    };
     let mut made: HashMap<(usize, Start), Rc<Step>> = HashMap::new();
     let mut step = |at: usize, start: Start| -> Result<Rc<Step>> {
         if let Some(found) = made.get(&(at, start.clone())) {
             return Ok(found.clone());
         }
+        let stored = stored_of(at, &start)?;
+        let Some(count) = size(&stored) else {
+            return Err(crate::Error::Value(
+                "a step written out takes more than the writing out does".into(),
+            ));
+        };
+        let whole = expanded(&stored)?;
         let found = Rc::new(match &start {
-            Start::State(before) | Start::Walk(before, _) => {
-                // What the state before reaches too stands outside the step.
-                let apart = |target: &Arc<Subroutine>| {
-                    place(target).filter(|at| reaches[*before].contains(at))
-                };
-                let walked = match &start {
-                    Start::Walk(_, step) => Some(*step),
-                    _ => None,
-                };
-                step_from(&subs[at], &subs[*before], walked, &apart)?
-            }
-            Start::Buffer(buffer) => step_from_buffer(&subs[at], *buffer)?,
-            Start::Whole => form(&written(&nest(&subs[at], RETURN))?, None)?,
+            Start::Buffer(buffer) => step_from_buffer(&subs[at], *buffer, &whole, count)?,
+            _ => form(&whole, None, count)?,
         });
         made.insert((at, start), found.clone());
         Ok(found)
@@ -690,16 +725,38 @@ fn rolled_once(body: &Body, flat: bool) -> Result<Option<Body>> {
         Start::State(state) => Ok::<_, crate::Error>((None, Some(*state))),
         Start::Whole => Ok((None, None)),
     };
-    let mut best: Option<Run> = None;
-    for end in 0..subs.len() {
-        if before[end].is_none() || before.contains(&Some(end)) {
-            continue;
-        }
-        // The chain that ends here, from the value its first step reads.
+    // The chain that ends at a value, from the value its first step reads.
+    let chain_to = |end: usize| -> Vec<usize> {
         let mut states = vec![end];
         while let Some(before) = before[states[0]] {
             states.insert(0, before);
         }
+        states
+    };
+    // The chains, by the size of their largest step: the walk inside the step of another has the smaller steps, and
+    // rolls first. Once it is a recurrence the step around it holds a call of it, and is small in its turn. So the
+    // chains of the smallest steps that give a run are the only ones read, and a step that holds a walk not yet
+    // rolled is not written out to find that it is none.
+    let mut ends: Vec<(usize, usize)> = Vec::new();
+    for end in 0..subs.len() {
+        if before[end].is_none() || before.contains(&Some(end)) {
+            continue;
+        }
+        let states = chain_to(end);
+        let steps = states.windows(2);
+        let largest =
+            steps.map(|pair| size_of(pair[1], &Start::State(pair[0])).unwrap_or(usize::MAX));
+        ends.push((largest.max().unwrap_or(usize::MAX), end));
+    }
+    ends.sort_unstable();
+    let mut best: Option<Run> = None;
+    let mut read = None;
+    for (largest, end) in ends {
+        if best.is_some() && read != Some(largest) {
+            break;
+        }
+        read = Some(largest);
+        let states = chain_to(end);
         // The states of a walk stand one after another, or every second one: a step of two products reads the
         // state two values back.
         let every_second = |skipped: usize| -> Vec<usize> {
@@ -732,9 +789,16 @@ fn rolled_once(body: &Body, flat: bool) -> Result<Option<Body>> {
                 // state of the first proved step, `seed` what it starts from where that is settled, and `front` the
                 // state it starts from where that may be a step itself.
                 let mut found = None;
-                for start in starts_of(states[from], true).into_iter().filter(|start| {
-                    from == 0 || (starts(from) && matches!(start, Start::Buffer(_)))
-                }) {
+                for start in starts_of(states[from], &steps[from])
+                    .into_iter()
+                    .filter(|start| {
+                        from == 0 || (starts(from) && matches!(start, Start::Buffer(_)))
+                    })
+                {
+                    // A value that holds more than the step after it is no step of its walk: it is not written out.
+                    if size_of(states[from], &start).is_none_or(|size| size > steps[from].size) {
+                        continue;
+                    }
                     let Ok(early) = step(states[from], start.clone()) else {
                         continue;
                     };
@@ -790,7 +854,13 @@ fn rolled_once(body: &Body, flat: bool) -> Result<Option<Body>> {
                 if chained {
                     let value = states[lo - 1];
                     front = Some(value);
-                    for start in starts_of(value, starts(lo - 1)) {
+                    let offered = starts_of(value, &first).into_iter();
+                    let offered = offered
+                        .filter(|start| starts(lo - 1) || !matches!(start, Start::Buffer(_)));
+                    for start in offered {
+                        if size_of(value, &start).is_none_or(|size| size > first.size) {
+                            continue;
+                        }
                         let Ok(early) = step(value, start.clone()) else {
                             continue;
                         };
@@ -806,6 +876,7 @@ fn rolled_once(body: &Body, flat: bool) -> Result<Option<Body>> {
                     }
                 }
                 if let (None, Some(value)) = (&seed, front)
+                    && size_of(value, &Start::Whole).is_some_and(|size| size <= first.size)
                     && let Ok(whole) = step(value, Start::Whole)
                 {
                     let places = -(ahead as i64) - 1;
