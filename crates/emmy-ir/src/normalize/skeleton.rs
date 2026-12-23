@@ -35,8 +35,8 @@ use crate::body::{Body, Seed, Subroutine};
 use crate::dtype::DType;
 use crate::elementwise::Operation;
 use crate::expr::{ExprClass, Expression, SimplifyCtx};
-use crate::field::Rewriter;
-use crate::statement::{Call, INDEX, Load, Loop, Recur, Roles, Statement};
+use crate::field::{Axes, Rewriter};
+use crate::statement::{Call, INDEX, Let, Load, Loop, Recur, Roles, Statement};
 use crate::text::body_text;
 use crate::types::returned_type;
 use crate::{Name, Result};
@@ -212,6 +212,8 @@ struct Step {
     plain: Body,
     /// The type its loads of the buffer it starts from say, where it starts from one.
     dtype: Option<DType>,
+    /// Whether the buffer it starts from is read without the state's cells of one position.
+    short: bool,
 }
 
 /// `stored`, a kernel that stores one value, as a step: in normal form, without what it computes and reads nowhere,
@@ -226,6 +228,7 @@ fn form(stored: &Body, dtype: Option<DType>) -> Result<Step> {
         lengths,
         plain: normal,
         dtype,
+        short: false,
     })
 }
 
@@ -329,24 +332,43 @@ fn alone(step: &Step, beside: &Step, places: i64) -> Result<Option<Vec<i64>>> {
     Ok(None)
 }
 
-/// Whether `step` reads the state before it at more than one cell: at two places, or inside a loop of its own.
-/// Written out, such a chain doubles at every link.
-fn reads_twice(step: &Step) -> bool {
-    fn reads(body: &Body, many: bool) -> usize {
-        let stores = |body: &Body| {
-            let stmts = body.iter_stmts();
-            stmts
-                .iter()
-                .any(|stmt| matches!(&**stmt, Statement::Write(_)))
+/// Whether `step` reads the state before it at the cell it stores alone. Written out, a chain of such steps derives
+/// no state again, and with nothing moving in them they are one function applied again and again to a cell.
+fn own_cell(step: &Step) -> bool {
+    let stmts = step.plain.iter_stmts();
+    let mut stores = stmts.iter().filter_map(|stmt| match &**stmt {
+        Statement::Write(write) if write.output == Name::from(RETURN) => Some(&write.index),
+        _ => None,
+    });
+    let (Some(cell), None) = (stores.next(), stores.next()) else {
+        return false;
+    };
+    stmts.iter().all(|stmt| match &**stmt {
+        Statement::Load(load) if load.input == Name::from(BACK) => load.index == *cell,
+        _ => true,
+    })
+}
+
+/// Whether `step` computes nothing of the state before it: it loads it, chooses among it and stores it. Such a state
+/// is a choice among values that are there already, whatever step it is read at.
+fn only_moves(step: &Step) -> bool {
+    let mut moved: HashSet<Name> = HashSet::new();
+    step.plain.iter_stmts().iter().all(|stmt| {
+        let reads = match &**stmt {
+            Statement::Load(load) => load.input == Name::from(BACK),
+            _ => stmt.deps().iter().any(|name| moved.contains(name)),
         };
-        let of = |stmt: &Arc<Statement>| match &**stmt {
-            Statement::Load(load) if load.input == Name::from(BACK) => 1 + usize::from(many),
-            Statement::Loop(l) => reads(&l.body, many || !stores(&l.body)),
-            _ => stmt.nested().iter().map(|child| reads(child, many)).sum(),
-        };
-        body.stmts().iter().map(of).sum()
-    }
-    reads(&step.skeleton, false) > 1
+        if !reads {
+            return true;
+        }
+        moved.extend(stmt.defines());
+        match &**stmt {
+            Statement::Load(_) | Statement::Select(_) | Statement::Write(_) => true,
+            Statement::Assign(assign) => assign.value.as_var().is_some(),
+            // A loop says what its statements say.
+            _ => !stmt.nested().is_empty(),
+        }
+    })
 }
 
 /// Whether `held` is the step that stands `places` steps after `first` in a walk whose holes move by `by` a step:
@@ -373,63 +395,111 @@ fn back(name: Name, index: &Arc<[Expression]>, dtype: Option<DType>) -> Arc<Stat
     }))
 }
 
-/// `body` with each call of a subroutine `is_state` holds a load of [`BACK`] at the cell the call names.
-fn cut(body: &Body, is_state: &dyn Fn(&Arc<Subroutine>) -> bool) -> Body {
+/// `body` with each call that reads the state before a load of [`BACK`] at the cell `read` says it reads.
+fn cut(body: &Body, read: &dyn Fn(&Call) -> Option<Arc<[Expression]>>) -> Body {
     body.map_stmts(&mut |stmt| {
-        Some(match &**stmt {
-            Statement::Call(call) if is_state(&call.target.0) => {
-                back(call.name, &call.args, returned_type(&call.target.0))
-            }
-            _ => stmt.clone(),
+        let cell = match &**stmt {
+            Statement::Call(call) => read(call).map(|cell| (call, cell)),
+            _ => None,
+        };
+        Some(match cell {
+            Some((call, cell)) => back(call.name, &cell, returned_type(&call.target.0)),
+            None => stmt.clone(),
         })
     })
 }
 
-/// What a step reads the state before it as: a subroutine, by its place among those of the body, or a buffer.
+/// What a step reads the state before it as: a subroutine, by its place among those of the body, a recurrence of
+/// the body at one step, a buffer, or nothing, where the value is read whole.
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Start {
     State(usize),
+    Walk(usize, i64),
     Buffer(Name),
+    Whole,
 }
 
-/// The step of `sub` from `before`: `sub` written out down to its reads of `before`.
-fn step_from(sub: &Arc<Subroutine>, before: &Arc<Subroutine>) -> Result<Step> {
-    let is_state = |target: &Arc<Subroutine>| Arc::ptr_eq(target, before);
-    let down = sub.map_reached(&mut |target| match is_state(&target) {
+/// The step of `sub` from `before`, read at its step `at` where it is a recurrence: `sub` written out down to its
+/// reads of that state.
+fn step_from(sub: &Arc<Subroutine>, before: &Arc<Subroutine>, at: Option<i64>) -> Result<Step> {
+    let read = |call: &Call| -> Option<Arc<[Expression]>> {
+        if !Arc::ptr_eq(&call.target.0, before) {
+            return None;
+        }
+        match at {
+            None => Some(call.args.clone()),
+            Some(at) => (number(&call.args[0]) == Some(at)).then(|| call.args[1..].into()),
+        }
+    };
+    let down = sub.map_reached(&mut |target| match Arc::ptr_eq(&target, before) {
         true => Ok::<_, crate::Error>(target),
         false => target.with_parts(
             target.axes.clone(),
-            cut(&target.body, &is_state),
+            cut(&target.body, &read),
             target.seed.clone(),
         ),
     })?;
     form(&expanded(&nest(&down, RETURN))?, None)
 }
 
-/// The step of `sub` from the buffer `buffer`: `sub` written out, its loads of the buffer loads of [`BACK`].
+/// The state the recurrence `walk` holds at the step `at`, over the cells `cell`, as the value another walk starts
+/// from.
+fn at_step(cell: &Axes, walk: &Arc<Subroutine>, at: i64) -> Result<Arc<Subroutine>> {
+    let result = Name::from("_seed");
+    let mut args = vec![Expression::int(at)];
+    args.extend(cell.iter().map(|axis| Expression::var(axis.name.as_ref())));
+    let read = Call::of(result, walk, args.into());
+    Subroutine::new(result, cell.clone(), Body::new(vec![read]), result, None)
+}
+
+/// The step of `sub` from the buffer `buffer`: `sub` written out, its loads of the buffer loads of [`BACK`]. A
+/// buffer without the state's cells of one position is read at zero there.
 fn step_from_buffer(sub: &Arc<Subroutine>, buffer: Name) -> Result<Step> {
-    let mut dtype = None;
+    let single: Vec<bool> = (sub.axes.iter())
+        .map(|axis| axis.extent.as_static() == Some(1))
+        .collect();
+    let several = single.iter().filter(|single| !**single).count();
+    let (mut dtype, mut short) = (None, false);
     let written = expanded(&nest(sub, RETURN))?.map_stmts(&mut |stmt| {
         Some(match &**stmt {
             Statement::Load(load) if load.input == buffer => {
                 dtype = load.dtype;
-                back(load.names[0], &load.index, load.dtype)
+                let mut read = load.index.iter();
+                let index: Arc<[Expression]> = match load.index.len() == several {
+                    true if several < single.len() => {
+                        short = true;
+                        let entry = |single: &bool| match single {
+                            true => Expression::int(0),
+                            false => read.next().expect("an entry a cell").clone(),
+                        };
+                        single.iter().map(entry).collect()
+                    }
+                    _ => load.index.clone(),
+                };
+                back(load.names[0], &index, load.dtype)
             }
             _ => stmt.clone(),
         })
     });
-    form(&written, dtype)
+    let mut step = form(&written, dtype)?;
+    step.short = short;
+    Ok(step)
 }
 
 /// The buffer `buffer` read at a cell of `sub`, as the value a walk starts from: what `sub` reads where the steps
-/// after it read the step before.
-fn seed_of(sub: &Arc<Subroutine>, buffer: Name, dtype: Option<DType>) -> Result<Arc<Subroutine>> {
+/// after it read the step before. Where the buffer is `short` of the state's cells of one position, it is read at the
+/// others.
+fn seed_of(sub: &Arc<Subroutine>, buffer: Name, early: &Step) -> Result<Arc<Subroutine>> {
     let result = Name::from("_seed");
+    let several = |axis: &&Arc<Axis>| !early.short || axis.extent.as_static() != Some(1);
+    let index = sub.axes.iter().filter(several);
     let load = Arc::new(Statement::Load(Load {
         names: Arc::from([result]),
         input: buffer,
-        index: sub.its_cell(),
-        dtype,
+        index: index
+            .map(|axis| Expression::var(axis.name.as_ref()))
+            .collect(),
+        dtype: early.dtype,
         carried: Name::from(""),
     }));
     Subroutine::new(
@@ -441,9 +511,69 @@ fn seed_of(sub: &Arc<Subroutine>, buffer: Name, dtype: Option<DType>) -> Result<
     )
 }
 
+/// The value a walk starts from where `whole`, the value `sub` its first step reads, is itself the step `places`
+/// from `first`, taken from the neutral value of the operation that takes the state before: a running sum whose first
+/// state is the first row is the running sum from zero. `None` where it is no such step.
+fn neutral_seed(
+    first: &Step,
+    by: &[i64],
+    places: i64,
+    whole: &Step,
+    sub: &Arc<Subroutine>,
+) -> Result<Option<Arc<Subroutine>>> {
+    let Some(dtype) = returned_type(sub) else {
+        return Ok(None);
+    };
+    let stands = moved_on(first, by, &Expression::int(places));
+    let Some(there) = filled(first, &stands, &|_| 0) else {
+        return Ok(None);
+    };
+    let back =
+        |stmt: &Statement| matches!(stmt, Statement::Load(load) if load.input == Name::from(BACK));
+    let stmts = there.iter_stmts();
+    let held: Vec<Name> = (stmts.iter().filter(|stmt| back(stmt)))
+        .flat_map(|stmt| stmt.defines())
+        .collect();
+    let neutral = stmts.iter().find_map(|stmt| match &**stmt {
+        Statement::Assign(takes) if stmt.deps().iter().any(|name| held.contains(name)) => {
+            let (op, _) = takes.value.operation()?;
+            op.info().neutral
+        }
+        _ => None,
+    });
+    let Some(neutral) = neutral else {
+        return Ok(None);
+    };
+    let value = |name: Name| {
+        Arc::new(Statement::Let(Let {
+            name,
+            value: Expression::float(neutral),
+            dtype: Some(dtype),
+        }))
+    };
+    // An operation on its neutral value is its other operand, which the normal form says.
+    let from = expanded(&there.map_stmts(&mut |stmt| {
+        Some(match &**stmt {
+            Statement::Load(load) if back(stmt) => value(load.names[0]),
+            _ => stmt.clone(),
+        })
+    }))?;
+    if !is_copy(&from, &whole.plain, &[&first.plain])? {
+        return Ok(None);
+    }
+    let result = Name::from("_seed");
+    let seed = Subroutine::new(
+        result,
+        sub.axes.clone(),
+        Body::new(vec![value(result)]),
+        result,
+        None,
+    )?;
+    Ok(Some(seed))
+}
+
 /// What each hole of the `later` step stands above the same hole of the `earlier` one by; `None` where the two are
-/// two skeletons, some hole moves by no number, or no hole moves: steps of which none does walk over nothing, and
-/// one function applied again and again to a cell is the operations it is.
+/// two skeletons, or some hole moves by no number.
 fn strides(earlier: &Step, later: &Step) -> Option<Vec<i64>> {
     if earlier.text != later.text {
         return None;
@@ -457,14 +587,14 @@ fn strides(earlier: &Step, later: &Step) -> Option<Vec<i64>> {
         let (to, high) = terms(to, &empty).ok()?;
         (from == to).then_some(high - low)
     };
-    let by: Option<Vec<i64>> = earlier.slots.iter().zip(&later.slots).map(moved).collect();
-    by.filter(|by| by.iter().any(|by| *by != 0))
+    earlier.slots.iter().zip(&later.slots).map(moved).collect()
 }
 
 /// The recurrence of `count` steps of which `ahead` stand before `step`, each hole moving by `by` a step, seeded by
 /// `seed`: the skeleton with `first + stride * step` in each hole, its loads of [`BACK`] reads of itself one step
-/// back. A loop whose length moves walks the range of its step, inside the extent of its longest. `None` where the
-/// cell it stores is not the loops around its store, each once, or a loop is left no trip at its longest.
+/// back. A loop whose length moves walks the range of its step, inside the extent of its longest. `cells` are the
+/// cells its states stand over: one of a single position has no loop left, and keeps its axis. `None` where the cell
+/// it stores is not the loops around its store, each once, or a loop is left no trip at its longest.
 fn recurrence(
     step: &Step,
     by: &[i64],
@@ -472,6 +602,7 @@ fn recurrence(
     ahead: usize,
     name: Name,
     seed: &Arc<Subroutine>,
+    cells: &Axes,
 ) -> Result<Option<Arc<Subroutine>>> {
     let at = Expression::var(STEP);
     let from = Expression::binary(
@@ -493,15 +624,24 @@ fn recurrence(
         return Ok(None);
     };
     let (flat, around, store) = unnest(&stored, &|name| *name == Name::from(RETURN))?;
-    let cell: Option<Vec<Arc<Axis>>> = (store.index.iter())
-        .map(|entry| {
-            let name = entry.as_var()?;
-            around.iter().find(|axis| axis.name == *name).cloned()
+    let looped = |entry: &Expression| {
+        let name = entry.as_var()?;
+        around.iter().find(|axis| axis.name == *name).cloned()
+    };
+    let cell: Option<Vec<Arc<Axis>>> = (store.index.iter().zip(cells.iter()))
+        .enumerate()
+        .map(|(position, (entry, given))| {
+            let single = given.extent.as_static() == Some(1) && number(entry) == Some(0);
+            let own = || Axis::new(&format!("_cell{position}"), given.extent.clone(), None);
+            looped(entry).or_else(|| single.then(own))
         })
         .collect();
+    let walked: Vec<Name> = (store.index.iter().filter_map(looped))
+        .map(|axis| axis.name)
+        .collect();
+    let once: HashSet<Name> = walked.iter().copied().collect();
     let Some(cell) = cell.filter(|cell| {
-        let names: HashSet<Name> = cell.iter().map(|axis| axis.name).collect();
-        names.len() == around.len() && cell.len() == around.len()
+        cell.len() == cells.len() && once.len() == walked.len() && once.len() == around.len()
     }) else {
         return Ok(None);
     };
@@ -602,12 +742,14 @@ fn rolled_once(body: &Body, flat: bool) -> Result<Option<Body>> {
             kinds.push(None);
             continue;
         }
-        let is_state =
-            |target: &Arc<Subroutine>| place(target).is_some_and(|at| read.contains(&at));
+        let of_state = |call: &Call| {
+            let state = place(&call.target.0).filter(|at| read.contains(at));
+            state.map(|_| call.args.clone())
+        };
         let as_it_stands = Subroutine::new(
             sub.name,
             sub.axes.clone(),
-            cut(&sub.body, &is_state),
+            cut(&sub.body, &of_state),
             sub.result,
             None,
         )?;
@@ -633,17 +775,78 @@ fn rolled_once(body: &Body, flat: bool) -> Result<Option<Body>> {
             earlier.iter().copied().find(nearest)
         })
         .collect();
+    // Who reads each subroutine: the others that call it or start from it, and the body itself (`None`).
+    let mut callers: Vec<Vec<Option<usize>>> = vec![Vec::new(); subs.len()];
+    for (at, sub) in subs.iter().enumerate() {
+        let seed = sub.seed.as_ref().and_then(Seed::value).and_then(place);
+        for read in called[at].iter().copied().chain(seed) {
+            callers[read].push(Some(at));
+        }
+    }
+    for stmt in body.iter_stmts() {
+        if let Statement::Call(call) = &*stmt
+            && let Some(at) = place(&call.target.0)
+        {
+            callers[at].push(None);
+        }
+    }
+    // Written out, a chain derives a state again where anything but the step after it reads that state.
+    let read_outside = |run: &[usize]| {
+        run.windows(2).any(|pair| {
+            let (mut within, mut open) = (HashSet::from([pair[1]]), vec![pair[1]]);
+            while let Some(at) = open.pop() {
+                let further = called[at].iter().filter(|read| **read != pair[0]);
+                open.extend(further.filter(|read| within.insert(**read)));
+            }
+            let outside = |caller: &Option<usize>| caller.is_none_or(|at| !within.contains(&at));
+            callers[pair[0]].iter().any(outside)
+        })
+    };
+    // What a value may start from: a buffer it loads, a value over cells like its own that it calls, or a recurrence
+    // of such cells that it calls at one step.
+    let starts_of = |at: usize, buffers: bool| -> Vec<Start> {
+        let mut found: Vec<Start> = (subs[at].buffers.iter().filter(|_| buffers))
+            .map(|buffer| Start::Buffer(*buffer))
+            .collect();
+        found.extend(read(at).into_iter().map(Start::State));
+        for stmt in subs[at].body.iter_stmts() {
+            let Statement::Call(call) = &*stmt else {
+                continue;
+            };
+            let walk = &call.target.0;
+            let cells = walk.seed.is_some()
+                && walk.axes.len() == subs[at].axes.len() + 1
+                && (walk.axes[1..].iter().zip(subs[at].axes.iter()))
+                    .all(|(a, b)| a.extent == b.extent);
+            if let (true, Some(walk), Some(step)) = (cells, place(walk), number(&call.args[0])) {
+                let start = Start::Walk(walk, step);
+                if !found.contains(&start) {
+                    found.push(start);
+                }
+            }
+        }
+        found
+    };
     let mut made: HashMap<(usize, Start), Rc<Step>> = HashMap::new();
     let mut step = |at: usize, start: Start| -> Result<Rc<Step>> {
         if let Some(found) = made.get(&(at, start.clone())) {
             return Ok(found.clone());
         }
         let found = Rc::new(match &start {
-            Start::State(before) => step_from(&subs[at], &subs[*before])?,
+            Start::State(before) => step_from(&subs[at], &subs[*before], None)?,
+            Start::Walk(walk, step) => step_from(&subs[at], &subs[*walk], Some(*step))?,
             Start::Buffer(buffer) => step_from_buffer(&subs[at], *buffer)?,
+            Start::Whole => form(&expanded(&nest(&subs[at], RETURN))?, None)?,
         });
         made.insert((at, start), found.clone());
         Ok(found)
+    };
+    // The value a walk starts from, where its first step `at` reads `start`, and the state it is where it is one.
+    let seed_of_start = |at: usize, start: &Start, early: &Step| match start {
+        Start::Buffer(buffer) => Ok((Some(seed_of(&subs[at], *buffer, early)?), None)),
+        Start::Walk(walk, step) => Ok((Some(at_step(&subs[at].axes, &subs[*walk], *step)?), None)),
+        Start::State(state) => Ok::<_, crate::Error>((None, Some(*state))),
+        Start::Whole => Ok((None, None)),
     };
     let mut best: Option<Run> = None;
     for end in 0..subs.len() {
@@ -671,16 +874,20 @@ fn rolled_once(body: &Body, flat: bool) -> Result<Option<Body>> {
                     .take_while(|held| held.as_ref() == Some(by));
                 alike.count()
             };
-            // Two steps alike are the least of a run: the first value from a buffer and the step after it, or two
-            // steps from the states before them. The run is `states[lo..hi]`, and `anchor` the state of its `step`.
-            let mut found: Option<(Rc<Step>, Vec<i64>, usize, usize, Option<Arc<Subroutine>>)> =
-                None;
-            for buffer in subs[states[from]].buffers.iter().filter(|_| starts(from)) {
-                let early = step(states[from], Start::Buffer(*buffer))?;
+            // Two steps alike are the least of a run: the first value of the chain from what it starts from and the
+            // step after it, or two steps from the states before them. The run is `states[lo..hi]`, `anchor` the
+            // state of its `step`, `seed` what it starts from where that is settled, and `front` the state it
+            // starts from where that may be a step itself.
+            let mut found = None;
+            for start in starts_of(states[from], true)
+                .into_iter()
+                .filter(|start| from == 0 || (starts(from) && matches!(start, Start::Buffer(_))))
+            {
+                let early = step(states[from], start.clone())?;
                 if let Some(by) = strides(&early, &steps[from]) {
-                    let seed = seed_of(&subs[states[from]], *buffer, early.dtype)?;
+                    let (seed, front) = seed_of_start(states[from], &start, &early)?;
                     let hi = from + 2 + after(&by, from);
-                    found = Some((early, by, from, hi, Some(seed)));
+                    found = Some((early, by, from, from, hi, seed, front));
                     break;
                 }
             }
@@ -688,24 +895,37 @@ fn rolled_once(body: &Body, flat: bool) -> Result<Option<Body>> {
                 && let Some(Some(by)) = moves.get(from)
             {
                 let hi = from + 3 + after(by, from + 1);
-                found = Some((steps[from].clone(), by.clone(), from + 1, hi, None));
+                found = Some((
+                    steps[from].clone(),
+                    by.clone(),
+                    from + 1,
+                    from + 1,
+                    hi,
+                    None,
+                    None,
+                ));
             }
             // With no two steps alike, a step is told from the one beside it: the one after it, or the one before.
             if found.is_none()
                 && let Some(next) = steps.get(from + 1).cloned()
             {
                 if let Some(by) = alone(&next, &steps[from], -1)? {
-                    found = Some((next.clone(), by, from + 2, from + 3, None));
+                    found = Some((next.clone(), by, from + 2, from + 2, from + 3, None, None));
                 } else if let Some(by) = alone(&steps[from], &next, 1)? {
-                    found = Some((steps[from].clone(), by, from + 1, from + 2, None));
+                    found = Some((
+                        steps[from].clone(),
+                        by,
+                        from + 1,
+                        from + 1,
+                        from + 2,
+                        None,
+                        None,
+                    ));
                 }
             }
-            let Some((first, by, anchor, mut hi, mut seed)) = found else {
+            let Some((first, by, anchor, mut lo, mut hi, mut seed, mut front)) = found else {
                 continue;
             };
-            if !flat && !reads_twice(&first) {
-                continue;
-            }
             // A step beside the run that holds another text is one of it all the same, where it is the run's
             // skeleton at its place.
             let is_placed = |at: usize, held: &Step| -> Result<bool> {
@@ -715,35 +935,59 @@ fn rolled_once(body: &Body, flat: bool) -> Result<Option<Body>> {
             while hi < states.len() && is_placed(hi, &steps[hi - 1])? {
                 hi += 1;
             }
-            let mut lo = anchor;
-            while seed.is_none() && lo >= 2 && is_placed(lo - 1, &steps[lo - 2])? {
+            let chained = seed.is_none() && front.is_none();
+            while chained && lo >= 2 && is_placed(lo - 1, &steps[lo - 2])? {
                 lo -= 1;
             }
-            // The state such a run starts from is a step too, where it reads a buffer as the run's skeleton does.
-            if seed.is_none() && starts(lo - 1) {
-                let front = states[lo - 1];
-                for buffer in subs[front].buffers.iter() {
-                    let early = step(front, Start::Buffer(*buffer))?;
-                    if is_placed(lo - 1, &early)? {
-                        seed = Some(seed_of(&subs[front], *buffer, early.dtype)?);
-                        lo -= 1;
+            let (mut run, mut ahead) = (states[lo..hi].to_vec(), anchor - lo);
+            // What such a run starts from is a step too, where it is the run's skeleton at its place: read from a
+            // buffer, from a recurrence at one step or from a value it calls (of a sum of two values either may be
+            // what the walk starts from, and the steps after it say which), or taken from the neutral value.
+            if chained {
+                let value = states[lo - 1];
+                front = Some(value);
+                for start in starts_of(value, starts(lo - 1)) {
+                    let early = step(value, start.clone())?;
+                    if placed(&first, &by, -(ahead as i64) - 1, &early)? {
+                        (seed, front) = seed_of_start(value, &start, &early)?;
+                        run.insert(0, value);
+                        ahead += 1;
                         break;
                     }
                 }
             }
-            let seed = match seed {
-                Some(seed) => seed,
-                None => subs[states[lo - 1]].clone(),
+            if let (None, Some(value)) = (&seed, front) {
+                let whole = step(value, Start::Whole)?;
+                let places = -(ahead as i64) - 1;
+                seed = neutral_seed(&first, &by, places, &whole, &subs[value])?;
+                if seed.is_some() {
+                    run.insert(0, value);
+                    ahead += 1;
+                }
+            }
+            let Some(seed) = seed.or_else(|| front.map(|value| subs[value].clone())) else {
+                continue;
             };
-            if hi - lo < 2 {
+            if run.len() < 2 {
+                continue;
+            }
+            // A chain of steps that each read the state at the cell they store derives no state again when it is
+            // written out, unless something else reads a state; and with nothing moving in them they are one
+            // function applied again and again to a cell, the operations it is. A step that only moves its state
+            // computes nothing.
+            let still = by.iter().all(|by| *by == 0);
+            if own_cell(&first) && (still || (!flat && !read_outside(&run))) {
+                continue;
+            }
+            if only_moves(&first) {
                 continue;
             }
             let found = Run {
                 seed,
                 step: first,
-                ahead: anchor - lo,
+                ahead,
                 by,
-                states: states[lo..hi].to_vec(),
+                states: run,
             };
             if best
                 .as_ref()
@@ -757,11 +1001,13 @@ fn rolled_once(body: &Body, flat: bool) -> Result<Option<Body>> {
         return Ok(None);
     };
     let name = subs[run.states[0]].name;
-    let count = run.states.len();
-    let Some(made) = recurrence(&run.step, &run.by, count, run.ahead, name, &run.seed)? else {
+    let (count, cells) = (run.states.len(), &subs[run.states[0]].axes);
+    let made = recurrence(&run.step, &run.by, count, run.ahead, name, &run.seed, cells)?;
+    let Some(made) = made else {
         return Ok(None);
     };
-    // Every read of a state is a call of the recurrence at its step.
+    // Every read of a state is a call of the recurrence at its step, and a walk that starts from a state starts from
+    // the recurrence at that step.
     let steps: HashMap<Name, usize> = (run.states.iter().enumerate())
         .map(|(step, state)| (subs[*state].name, step))
         .collect();
@@ -777,13 +1023,18 @@ fn rolled_once(body: &Body, flat: bool) -> Result<Option<Body>> {
             })
         })
     };
-    let out = body.map_reached(&mut |target| match steps.contains_key(&target.name) {
-        true => Ok::<_, crate::Error>(target),
-        false => target.with_parts(
-            target.axes.clone(),
-            calls(&target.body),
-            target.seed.clone(),
-        ),
+    let out = body.map_reached(&mut |target| {
+        if steps.contains_key(&target.name) {
+            return Ok::<_, crate::Error>(target);
+        }
+        let seed = match &target.seed {
+            Some(Seed::Value(seed)) if steps.contains_key(&seed.name) => {
+                let at = steps[&seed.name] as i64;
+                Some(Seed::Value(at_step(&seed.axes, &made, at)?))
+            }
+            seed => seed.clone(),
+        };
+        target.with_parts(target.axes.clone(), calls(&target.body), seed)
     })?;
     Ok(Some(calls(&out)))
 }

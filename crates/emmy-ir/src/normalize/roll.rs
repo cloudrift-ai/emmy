@@ -29,10 +29,9 @@ use crate::expr::{Expr, Expression, Interval, SimplifyCtx, affine_form};
 use crate::statement::{Call, Select, SelectBranch, Statement, Write};
 use crate::{Error, Name, Result};
 
-/// `body` with every chain of values that is a recurrence rolled into one ([`roll_skeletons`]). The roll by skeleton
-/// says of no chain why it left it, so the reasons are none.
-pub(crate) fn roll_chains(body: &Body) -> Result<(Body, Vec<String>)> {
-    Ok((roll_skeletons(body, false)?, Vec::new()))
+/// `body` with every chain of values that is a recurrence rolled into one ([`roll_skeletons`]).
+pub(crate) fn roll_chains(body: &Body) -> Result<Body> {
+    roll_skeletons(body, false)
 }
 
 /// `body`, a kernel written out, with a chain of its statements that is a recurrence rolled into one; `body` itself where
@@ -584,9 +583,8 @@ for t in 0..3:
             ("let f32 z = 0.0", 2),
         ] {
             let given = body(&products(steps, seed));
-            let (rolled, refused) = roll_chains(&given).unwrap();
+            let rolled = roll_chains(&given).unwrap();
             let spelled = text(&rolled);
-            assert!(refused.is_empty(), "{refused:?}");
             assert_eq!(spelled.matches(" seed ").count(), 1, "{spelled}");
             assert!(
                 spelled.contains(&format!("_step in 0..{steps}")),
@@ -630,13 +628,8 @@ for t in 0..3:
         }
         text.push_str("for i in 0..3:\n  v = call s4[A, X](i)\n  out[i] = v");
         let given = body(&text);
-        let (_, refused) = roll_chains(&given).unwrap();
-        assert!(
-            refused
-                .iter()
-                .any(|why| why.contains("only moves its state")),
-            "{refused:?}"
-        );
+        // No step reads the state at more than one cell, so the roll leaves the chain to be written out.
+        assert!(roll_chains(&given).unwrap().ptr_eq(&given));
         let normal = crate::normalize::testing::text(&normalize_body(&given).unwrap());
         assert!(!normal.contains("recur("), "{normal}");
         assert!(
@@ -681,9 +674,8 @@ for t in 0..3:
     #[test]
     fn a_step_at_the_edge_of_a_walk_is_the_others_body_at_its_place() {
         let given = body(&rows());
-        let (rolled, refused) = roll_chains(&given).unwrap();
+        let rolled = roll_chains(&given).unwrap();
         let spelled = text(&rolled);
-        assert!(refused.is_empty(), "{refused:?}");
         // Every row is a step, the first among them, and the walk starts from the matrix.
         assert_eq!(spelled.matches(" seed ").count(), 1, "{spelled}");
         assert!(spelled.contains("_step in 0..4"), "{spelled}");
@@ -704,8 +696,7 @@ for t in 0..3:
             guarded = guarded.replace(&own, &format!("{own}  b = load B[{row} == i ? j : 0]\n"));
         }
         let guarded = guarded.replace("new = acc + own", "far = own * b\n  new = acc + far");
-        let (rolled, refused) = roll_chains(&body(&guarded)).unwrap();
-        assert!(refused.is_empty(), "{refused:?}");
+        let rolled = roll_chains(&body(&guarded)).unwrap();
         assert!(text(&rolled).contains("_step in 0..4"), "{}", text(&rolled));
     }
 
@@ -785,7 +776,7 @@ for t in 0..3:
                 "{text}for t in 0..4:\n  for j in 0..8:\n{reads}{}    out[t, j] = v",
                 stacked(4)
             );
-            crate::normalize::testing::text(&roll_chains(&body(&given)).unwrap().0)
+            crate::normalize::testing::text(&roll_chains(&body(&given)).unwrap())
         };
         for (rows, start) in [([1, 0, 2, 4, 6], "y1"), ([5, 1, 2, 3, 4], "y5")] {
             let seen = sums(rows);
@@ -1064,8 +1055,8 @@ sub m{row}(r in 0..N, c in 0..N) -> v:
     #[test]
     fn a_walk_that_starts_from_another_walks_state_is_a_recurrence_whichever_rolls_first() {
         // The longer walk takes more of the body and rolls first: the columns, then the rows, and the rows first.
-        // A state the join stores stands over a batch of one, which is no cell of the recurrence the first walk
-        // rolls into: the second walk starts from that recurrence all the same.
+        // A state the join stores stands over a batch of one, which stays a cell of the recurrence the first walk
+        // rolls into, of one position: the second walk starts from that recurrence all the same.
         for (columns, rows, batch) in [
             (3, 2, false),
             (2, 3, false),
@@ -1075,9 +1066,8 @@ sub m{row}(r in 0..N, c in 0..N) -> v:
             (2, 2, true),
         ] {
             let given = body(&walks(columns, rows, batch));
-            let (rolled, refused) = roll_chains(&given).unwrap();
+            let rolled = roll_chains(&given).unwrap();
             let spelled = text(&rolled);
-            assert!(refused.is_empty(), "{columns} {rows}: {refused:?}");
             assert_eq!(
                 spelled.matches(" seed ").count(),
                 2,
@@ -1090,14 +1080,15 @@ sub m{row}(r in 0..N, c in 0..N) -> v:
                 );
             }
             // The rows start from the state the columns end in, and the body reads the rows' last state.
-            let read = format!("({}, i, j)", columns - 1);
+            let (cell, zero) = if batch { ("b, ", "0, ") } else { ("", "") };
+            let read = format!("({}, {cell}i, j)", columns - 1);
             assert_eq!(
                 spelled.matches(&read).count(),
                 1,
                 "{columns} {rows}: {spelled}"
             );
             assert!(
-                spelled.contains(&format!("({}, a, b)", rows - 1)),
+                spelled.contains(&format!("({}, {zero}a, b)", rows - 1)),
                 "{spelled}"
             );
             let normal = normalize_body(&given).unwrap();

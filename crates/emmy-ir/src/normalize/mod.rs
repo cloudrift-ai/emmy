@@ -110,15 +110,9 @@ pub(crate) fn operations(body: &Body) -> Result<Body> {
 /// of its seed where no earlier step defined the cell, which is expanded like any other.
 pub fn written_out(body: &Body) -> Result<Body> {
     WRITTEN_FORMS.of(body, |body| {
-        let (rolled, refused) = roll_chains(&windows_of_one(body)?)?;
+        let rolled = roll_chains(&windows_of_one(body)?)?;
         let rolled = drop_single_cells(&merge_given_copies(&rolled)?)?;
-        // A chain that is no recurrence and cannot be written out is an error, and it says why the roll left it.
-        let written = expanded(&rolled).map_err(|err| match (err, refused.is_empty()) {
-            (Error::Value(message), false) => {
-                Error::Value(format!("{message}\n{}", refused.join("\n")))
-            }
-            (err, _) => err,
-        })?;
+        let written = expanded(&rolled)?;
         // The order of a recurrence's cells is read off its step written out, so it is settled here and nowhere
         // else: the body read again holds each recurrence over the cells in the order of their content.
         let ordered = order_cells(&written)?;
@@ -193,7 +187,7 @@ pub fn normalize_uncached(body: &Body) -> Result<Body> {
     let mut ruled = body.clone();
     let written = until_final(written_out(body)?, "the roll of repeated work", |written| {
         ruled = repeated_work(written)?;
-        let (rolled, _) = roll_chains(&ruled)?;
+        let rolled = roll_chains(&ruled)?;
         if !rolled.ptr_eq(&ruled) {
             return written_out(&rolled).map(Some);
         }
