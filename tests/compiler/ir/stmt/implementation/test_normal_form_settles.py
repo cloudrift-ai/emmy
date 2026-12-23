@@ -66,7 +66,10 @@ def test_a_valid_body_has_one_final_form_with_its_values(given: str) -> None:
     reads = _reads(source.body, {}, {})
     assert all(min(itertools.chain(*places)) >= 0 for places in reads.values()), "the case reads a buffer below 0"
     rng = np.random.default_rng(0)
-    shape = {name: tuple(np.max(list(places), axis=0) + 1) for name, places in reads.items()}
+    # Every buffer the body loads has a shape, also one a loop of no trip never reads: the cells its loads read, and
+    # one cell along a position none of them reads.
+    ranks = {load.input: len(load.index) for load in source.body.iter_of_type(Load)}
+    shape = {name: tuple(np.max([*reads.get(name, ()), (0,) * rank], axis=0) + 1) for name, rank in ranks.items()}
     inputs = {name: rng.standard_normal(dims).astype(np.float32) for name, dims in shape.items()}
     shapes = source._infer_write_shapes()
     want, got = _stored(source, inputs, shapes), _stored(LoopOp(body=parse_body(form)), inputs, shapes)
