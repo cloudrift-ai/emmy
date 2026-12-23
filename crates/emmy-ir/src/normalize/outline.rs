@@ -31,7 +31,7 @@ use crate::elementwise::Operation;
 use crate::expr::{Expr, ExprClass, Expression, Interval, SimplifyCtx, affine_form};
 use crate::field::{Axes, Exprs, Rewriter};
 use crate::memo::{BODY_MEMO_WEIGHT, Memo};
-use crate::numbering::{Key, Value, value_in};
+use crate::numbering::{Key, Value, role, value_in};
 use crate::order::updates_ahead;
 use crate::statement::{Call, Roles, Statement};
 use crate::{Name, Result};
@@ -694,6 +694,13 @@ impl<'a> Sites<'a> {
         else {
             return Ok(None);
         };
+        // The arguments stand in the order of their roles, and the parameters in the order the arguments read them.
+        let order = by_role(&cone, name, passed.len())?;
+        let places: HashMap<Name, Expression> = (order.iter().enumerate())
+            .map(|(place, held)| (argument(*held), Expression::var(&argument(place))))
+            .collect();
+        let passed: Vec<Passed> = order.iter().map(|held| passed[*held].clone()).collect();
+        let cone = substituted(&cone, &places);
         let Some((arguments, parameters)) = made_of(&passed, &axes, &ctx) else {
             return Ok(None);
         };
@@ -708,6 +715,26 @@ impl<'a> Sites<'a> {
             contents: Default::default(),
         }))
     }
+}
+
+/// The places of the arguments of the value `name` of `cone`, `count` of them, each a coordinate `_q<n>`, in the order
+/// of their roles. An argument's role is the number of the value where that argument is the outer coordinate and one
+/// other coordinate stands for all the rest, with every buffer left unnamed ([`role`]): two sites of one computation
+/// give their arguments the same roles. The order the cone states them in follows where its statements stand and how
+/// its operands were ranked in the kernel, which differs between two sites of one computation. Arguments of one role,
+/// the two operands' rows of a product of two matrices, stand in the order the cone states them.
+fn by_role(cone: &Body, name: Name, count: usize) -> Result<Vec<usize>> {
+    let mut order: Vec<usize> = (0..count).collect();
+    if count < 2 {
+        return Ok(order);
+    }
+    let arguments: Vec<Name> = (0..count).map(argument).collect();
+    let roles: Vec<Option<Value>> = (0..count)
+        .map(|place| role(cone, Some(name), &arguments, place, &[]))
+        .collect::<Result<_>>()?;
+    // Roles are compared by what they hold, which is the same in every process.
+    order.sort_by_cached_key(|place| roles[*place].clone());
+    Ok(order)
 }
 
 /// The subroutine of `cone` over parameters of `extents`, each named by `named`, called after its value and not yet
