@@ -1008,7 +1008,8 @@ fn sample_row(config: &Config, request: &Request, logits: &[u8]) -> Result<i64> 
 
 /// `f` of every item, in item order, on as many threads as the process may run at once (its
 /// affinity and its container's quota, not the machine's cores), each taking a run of the items:
-/// a batched step's sampled rows. One item runs on the calling thread.
+/// a batched step's sampled rows. One item, or a run whose thread the system will not start, runs on
+/// the calling thread.
 fn on_cores<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
     static CORES: OnceLock<usize> = OnceLock::new();
     let cores = *CORES.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get()));
@@ -1020,11 +1021,18 @@ fn on_cores<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R>
         let f = &f;
         let threads: Vec<_> = items
             .chunks(run)
-            .map(|run| scope.spawn(move || run.iter().map(f).collect::<Vec<R>>()))
+            .map(|run| {
+                let thread = std::thread::Builder::new()
+                    .spawn_scoped(scope, move || run.iter().map(f).collect::<Vec<R>>());
+                thread.map_err(|_| run)
+            })
             .collect();
         threads
             .into_iter()
-            .flat_map(|thread| thread.join().expect("a sampling thread panicked"))
+            .flat_map(|thread| match thread {
+                Ok(thread) => thread.join().expect("a sampling thread panicked"),
+                Err(run) => run.iter().map(f).collect(),
+            })
             .collect()
     })
 }

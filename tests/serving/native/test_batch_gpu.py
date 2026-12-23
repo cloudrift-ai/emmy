@@ -4,6 +4,7 @@ run."""
 import asyncio
 import contextlib
 import json
+import os
 import shutil
 import socket
 import subprocess
@@ -395,8 +396,11 @@ def test_sampled_rows_do_not_depend_on_the_host_cores(pack, tmp_path):
     kind, root, _ = pack
     new, rng = 8, np.random.default_rng(6)
     prompts = [rng.integers(2, 64, size=n).tolist() for n in (1, 2, 3, 5, 9, 17, 25, 33) * 2]
+    if shutil.which("taskset") is None:
+        pytest.skip("taskset is not installed")
     one_core = tmp_path / "one-core-worker"
-    one_core.write_text(f'#!/bin/sh\nexec taskset -c 0 {shutil.which("emmy-runtime-worker")} "$@"\n')
+    cpu = min(os.sched_getaffinity(0))
+    one_core.write_text(f'#!/bin/sh\nexec taskset -c {cpu} {shutil.which("emmy-runtime-worker")} "$@"\n')
     one_core.chmod(0o755)
 
     async def scenario(worker):
