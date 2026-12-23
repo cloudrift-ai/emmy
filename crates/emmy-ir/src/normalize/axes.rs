@@ -1,18 +1,21 @@
 //! The axis steps: a free loop of extent one is inlined, a canonical extent-one reduction is its single update, a
-//! loop read by a quotient or a remainder is the loops of its digits, and an outer free-loop chain takes row-major
-//! output storage order.
+//! coordinate (a loop, or a nest of loops read as one) is the loops of the digits its reads need, and an outer
+//! free-loop chain takes row-major output storage order.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::calls;
 use super::definitions::fresh;
+use super::outline::sum_of;
 use super::{assign, canonicalize_expressions, substituted, with_bodies};
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, free_ssa};
 use crate::elementwise::Operation;
-use crate::expr::{Affine, Expr, Expression, affine_form};
+use crate::expr::simplify::gcd;
+use crate::expr::{Affine, Expr, ExprClass, Expression, affine_form};
 use crate::field::AxisRef;
+use crate::normalize::affine_terms;
 use crate::numbering::{Chains, Key, descriptor, digest, role};
 use crate::statement::*;
 use crate::{Name, Result};
@@ -179,51 +182,144 @@ pub fn drop_size_one_reduce_axes(body: &Body) -> Body {
 
 // --- the digits of a coordinate ----------------------------------------------------------------------------
 
-/// Every loop that its body reads by a quotient or a remainder (`h / 3`, `h % 3`) as the loops of the coordinate's
-/// digits, the highest outermost, the coordinate they spell (`3 * q + r`) where it stood: the quotient then folds to
-/// the digit above and the remainder to the digits below, so an index reads its loops by sums alone. A loop keeps its
-/// quotient where a divisor does not divide its extent, or does not nest with those taken before it ([`digits`]). A loop
+/// Every coordinate as the loops its reads cut it into, the highest digit outermost: a loop, or a nest of loops that
+/// are read as one coordinate, is one coordinate, and its reads cut it where they need it, by a quotient or a remainder
+/// (`h / 3`, `h % 3`). The coordinate they spell (`3 * q + r`) stands where it stood, so the quotient folds to the digit
+/// above and the remainder to the digits below, and an index reads its loops by sums alone. Loops no read tells apart
+/// are one loop. The divisors are taken in one order ([`digits`]), and a read by one not taken keeps its quotient. A loop
 /// that walks a range or steps is kept as it is.
-pub fn split_coordinates(body: &Body) -> Body {
-    body.map(&mut |stmt| match &**stmt {
-        Statement::Loop(l) => Some(vec![over_digits(l).unwrap_or_else(|| stmt.clone())]),
-        _ => Some(vec![stmt.clone()]),
+pub fn split_coordinates(body: &Body) -> Result<Body> {
+    body.try_map(&mut |stmt| {
+        Ok(Some(vec![match &**stmt {
+            Statement::Loop(l) => over_digits(l)?.unwrap_or_else(|| stmt.clone()),
+            _ => stmt.clone(),
+        }]))
     })
 }
 
-/// `l` as the loops of its coordinate's digits, where its body reads it by some.
-fn over_digits(l: &Loop) -> Option<Arc<Statement>> {
-    if l.range.is_some() || l.step.is_some() {
-        return None;
+/// The loops from `l` inwards that are one coordinate, the outermost first: a loop over a whole range of trips whose
+/// body is values and one loop over a whole range of trips goes on into that loop, where every fold over either is a
+/// fold over both.
+fn nest_of(l: &Loop) -> Vec<&Loop> {
+    let whole = |l: &Loop| {
+        l.range.is_none() && l.step.is_none() && l.axis.extent.as_static().is_some_and(|n| n > 0)
+    };
+    let mut nest = vec![l];
+    while let [.., outer] = nest[..] {
+        let stmts = outer.body.stmts();
+        let mut loops = stmts.iter().filter_map(|stmt| match &**stmt {
+            Statement::Loop(inner) => Some(inner),
+            _ => None,
+        });
+        let (Some(inner), None) = (loops.next(), loops.next()) else {
+            break;
+        };
+        let values = stmts.iter().all(|stmt| match &**stmt {
+            Statement::Loop(_) | Statement::Call(_) | Statement::Recur(_) => true,
+            other => other.is_pure(),
+        });
+        if !(whole(outer) && whole(inner) && values && inner.seed != inner.is_reduce()) {
+            break;
+        }
+        let mut together = true;
+        outer.body.walk(&mut |here| {
+            if let Statement::Accum(accum) = &**here.stmt() {
+                together &=
+                    accum.axes.contains(&outer.axis.name) == accum.axes.contains(&inner.axis.name);
+            }
+        });
+        if !together {
+            break;
+        }
+        nest.push(inner);
     }
-    let (axis, extent) = (l.axis.name, l.axis.extent.as_static()?);
-    let (stored, read) = divisors(&l.body, axis);
-    let digits = digits(extent, stored.into_iter().chain(read))?;
-    let mut taken = calls::names(&l.body);
-    taken.insert(axis);
+    nest
+}
+
+/// The coordinate `l` and the loops [`nest_of`] it are, as the loops of its digits; `None` where those are the loops
+/// it stands as.
+fn over_digits(l: &Loop) -> Result<Option<Arc<Statement>>> {
+    if l.range.is_some() || l.step.is_some() {
+        return Ok(None);
+    }
+    let nest = nest_of(l);
+    let extents: Vec<i64> = nest
+        .iter()
+        .filter_map(|l| l.axis.extent.as_static().filter(|n| *n > 0))
+        .collect();
+    if extents.len() < nest.len() {
+        return Ok(None);
+    }
+    let mut taken = HashSet::new();
+    // The nest as one loop over its coordinate, each loop of it the digit of the coordinate its place spells.
+    let coordinate = match &nest[..] {
+        [] | [_] => l.clone(),
+        [.., innermost] => {
+            taken = calls::names(&l.body);
+            taken.insert(l.axis.name);
+            let name = fresh(&l.axis.name, &mut taken);
+            let at = Expression::var(&name);
+            let names: Vec<Name> = nest.iter().map(|held| held.axis.name).collect();
+            let mut stmts = Vec::new();
+            for held in &nest[..nest.len() - 1] {
+                let own = held.body.stmts().iter();
+                stmts.extend(
+                    own.filter(|stmt| !matches!(&***stmt, Statement::Loop(_)))
+                        .cloned(),
+                );
+            }
+            stmts.extend(innermost.body.stmts().iter().cloned());
+            Loop {
+                axis: Axis::new(&name, Dim::static_(extents.iter().product()), None),
+                body: as_coordinate(&Body::new(stmts), &names, &radix(&extents), &at),
+                ..l.clone()
+            }
+        }
+    };
+    let (axis, extent) = (coordinate.axis.name, extents.iter().product());
+    let (stored, read) = divisors(&coordinate.body, axis, extent);
+    let digits =
+        digits(extent, stored.into_iter().chain(read)).unwrap_or_else(|| vec![(1, extent)]);
+    if digits.iter().map(|(_, n)| *n).eq(extents.iter().copied()) {
+        return Ok(None);
+    }
+    if taken.is_empty() {
+        taken = calls::names(&l.body);
+        taken.insert(l.axis.name);
+    }
     let names: Vec<Name> = digits.iter().map(|_| fresh(&axis, &mut taken)).collect();
-    let coordinate = spelled(&digits, &names);
+    let spelling = spelled(&digits, &names);
     // The coordinate's place in what folds over it is its digits' (the substitution spells them so), and the outermost
     // seeds the fold.
-    let folds = l.is_reduce();
-    let mut body = l
+    let folds = coordinate.is_reduce();
+    let mut body = coordinate
         .body
-        .map_each(&mut |stmt| substituted(stmt, &axis, coordinate.clone()));
+        .map_each(&mut |stmt| substituted(stmt, &axis, spelling.clone()));
     for (place, ((_, digit), name)) in digits.iter().zip(&names).enumerate().rev() {
         let seed = match place {
-            0 => l.seed,
+            0 => coordinate.seed,
             _ => !folds,
         };
         let axis = Axis::new(name, Dim::static_(*digit), None);
-        body = loop_over(axis, body, &Loop { seed, ..l.clone() });
+        body = loop_over(
+            axis,
+            body,
+            &Loop {
+                seed,
+                ..coordinate.clone()
+            },
+        );
     }
-    body.stmts().first().cloned()
+    Ok(body.stmts().first().cloned())
 }
 
-/// The divisors that `body` reads the coordinate `name` by, in a quotient or a remainder of an affine sum of it:
-/// `(k * name + rest) / d` reads it by `d` over what `d` shares with `k`. Those of a store's index come apart from those
-/// of the reads: a store holds one value per cell, so its index is the loops, and the reads are cut to fit it.
-fn divisors(body: &Body, name: Name) -> (BTreeSet<i64>, BTreeSet<i64>) {
+/// The divisors of `extent` that `body` reads the coordinate `name` by, in a quotient or a remainder of a sum of
+/// multiples of it or of its digits: `(k * name + rest) / d` reads it by `d` over what `d` shares with `k`, and a
+/// digit `name / s % m` in place of `name` by `s` times that, where that cuts the digit. A divisor that does not divide
+/// the extent cuts no digit, so it reads nothing. Those of a store's index come apart from those of the reads: a store
+/// holds one value per cell, so its index is the loops, and the reads are cut to fit it.
+pub(super) fn divisors(body: &Body, name: Name, extent: i64) -> (BTreeSet<i64>, BTreeSet<i64>) {
+    use Operation::{Divide, FloorDivide, Remainder};
     let (mut stored, mut read) = (BTreeSet::new(), BTreeSet::new());
     body.walk(&mut |here| {
         let out = match &**here.stmt() {
@@ -232,17 +328,48 @@ fn divisors(body: &Body, name: Name) -> (BTreeSet<i64>, BTreeSet<i64>) {
         };
         for expression in here.stmt().own_expressions() {
             for term in expression.subterms() {
-                if let Some((left, d, _)) = super::mapping::divided(&term)
-                    && let Some(&k) = Affine::of(left, &|_| true)
-                        .as_ref()
-                        .and_then(|sum| sum.terms.get(&name))
-                {
-                    out.insert(d / crate::expr::simplify::gcd(k.abs(), d));
+                let Some((Divide | FloorDivide | Remainder, left, right)) = term.as_binary() else {
+                    continue;
+                };
+                let Some(d) = right.int_literal().filter(|d| *d > 1) else {
+                    continue;
+                };
+                for (k, atom) in affine_terms(left, ExprClass::Index).terms {
+                    if let Some((s, m)) = digit_of(&atom, name)
+                        && k.fract() == 0.0
+                        && let by = d / gcd((k as i64).abs(), d)
+                        && m.is_none_or(|m| m % by == 0)
+                        && let by = s * by
+                        && 1 < by
+                        && by < extent
+                        && extent % by == 0
+                    {
+                        out.insert(by);
+                    }
                 }
             }
         }
     });
     (stored, read)
+}
+
+/// The digit of the coordinate `name` that `atom` is, however its quotients and remainders by literals are spelled:
+/// `name / s % m` as `(s, Some(m))`, a quotient alone with no `m`, the coordinate itself `(1, None)`. A quotient or a
+/// remainder of a digit by a literal that divides its `m` is a digit too: `name % 24 / 4` is `name / 4 % 6`.
+fn digit_of(atom: &Expression, name: Name) -> Option<(i64, Option<i64>)> {
+    use Operation::{Divide, FloorDivide, Remainder};
+    if atom.as_var() == Some(&name) {
+        return Some((1, None));
+    }
+    let (op, inner, by) = atom.as_binary()?;
+    let by = by.int_literal().filter(|by| *by > 0)?;
+    match (op, digit_of(inner, name)?) {
+        (Divide | FloorDivide, (s, m)) if m.is_none_or(|m| m % by == 0) => {
+            Some((s * by, m.map(|m| m / by)))
+        }
+        (Remainder, (s, m)) if m.is_none_or(|m| m % by == 0) => Some((s, Some(by))),
+        _ => None,
+    }
 }
 
 /// The digits of a coordinate, the highest first: the multiple of each and its extent.
@@ -272,6 +399,122 @@ pub(crate) fn digits(extent: i64, divisors: impl IntoIterator<Item = i64>) -> Op
     (out.len() > 1).then_some(out)
 }
 
+/// `body` over the coordinate `at` whose digits `digits` are the loops or cells `names`, each of them its digit of it:
+/// a sum of them that spells a run of digits is one number of `at` ([`runs_folded`]), and one read alone is its digit.
+/// Nothing is simplified, so a body of any size is read at once.
+pub(super) fn as_coordinate(
+    body: &Body,
+    names: &[Name],
+    digits: &[(i64, i64)],
+    at: &Expression,
+) -> Body {
+    let sigma: HashMap<Name, Expression> = names
+        .iter()
+        .copied()
+        .zip(digit_values(at, digits))
+        .collect();
+    let fold = &mut |e: &Expression| runs_folded(e, names, digits, at);
+    body.map_stmts(&mut |stmt| Some(Statement::map_expressions(stmt, fold)))
+        .map_each(&mut |stmt| Statement::substitute(stmt, &sigma))
+}
+
+/// `e` with each sum of the loops `names`, the digits `digits` of the coordinate `at`, that spells a run of them as
+/// one number written as that number: `6 * a + 2 * b` over loops of 2 and 3 is `2 * (at / 1 % 6)`, read as `2 * at`.
+/// A loop the sum holds alone stays its name.
+fn runs_folded(
+    e: &Expression,
+    names: &[Name],
+    digits: &[(i64, i64)],
+    at: &Expression,
+) -> Expression {
+    let form = affine_terms(e, ExprClass::Index);
+    let place = |atom: &Expression| {
+        atom.as_var()
+            .and_then(|name| names.iter().position(|held| held == name))
+    };
+    if form.float
+        || form
+            .terms
+            .iter()
+            .all(|(k, atom)| k.fract() != 0.0 || place(atom).is_none())
+    {
+        return e.map_children(&mut |child| runs_folded(child, names, digits, at));
+    }
+    let mut scales = vec![0; names.len()];
+    let mut terms = Vec::new();
+    for (k, atom) in form.terms {
+        match place(&atom).filter(|_| k.fract() == 0.0) {
+            Some(held) => scales[held] += k as i64,
+            None => terms.push((k as i64, runs_folded(&atom, names, digits, at))),
+        }
+    }
+    let mut first = 0;
+    while first < names.len() {
+        let mut last = first;
+        while last + 1 < names.len()
+            && scales[last] != 0
+            && scales[last] == scales[last + 1] * digits[last + 1].1
+        {
+            last += 1;
+        }
+        let (multiple, span) = (
+            digits[last].0,
+            digits[first].0 * digits[first].1 / digits[last].0,
+        );
+        match (scales[first], first == last) {
+            (0, _) => {}
+            (k, true) => terms.push((k, Expression::var(&names[first]))),
+            (_, false) => {
+                let mut digit = at.clone();
+                if multiple > 1 {
+                    digit = Expression::binary(Operation::Divide, digit, Expression::int(multiple));
+                }
+                if first > 0 {
+                    digit = Expression::binary(Operation::Remainder, digit, Expression::int(span));
+                }
+                terms.push((scales[last], digit));
+            }
+        }
+        first = last + 1;
+    }
+    sum_of(terms, form.offset as i64)
+}
+
+/// The digits of a coordinate whose digits have `extents`, the highest first: each multiple is the product of the
+/// extents below it.
+pub(crate) fn radix(extents: &[i64]) -> Digits {
+    let mut below = 1;
+    let mut out: Digits = (extents.iter().rev())
+        .map(|extent| {
+            let multiple = below;
+            below *= extent;
+            (multiple, *extent)
+        })
+        .collect();
+    out.reverse();
+    out
+}
+
+/// The value of each digit of `coordinate`, the highest first: `coordinate / s % n` for the digit of multiple `s` over
+/// `n` values, where the highest takes no `% n` and a multiple of one no `/ s`.
+pub(crate) fn digit_values(coordinate: &Expression, digits: &[(i64, i64)]) -> Vec<Expression> {
+    let digit = |(at, (multiple, extent)): (usize, &(i64, i64))| {
+        let mut digit = match multiple {
+            1 => coordinate.clone(),
+            _ => Expression::binary(
+                Operation::Divide,
+                coordinate.clone(),
+                Expression::int(*multiple),
+            ),
+        };
+        if at > 0 {
+            digit = Expression::binary(Operation::Remainder, digit, Expression::int(*extent));
+        }
+        digit
+    };
+    digits.iter().enumerate().map(digit).collect()
+}
+
 /// The coordinate its `digits` spell, each under its name.
 pub(crate) fn spelled(digits: &[(i64, i64)], names: &[Name]) -> Expression {
     crate::expr::simplify::summed(
@@ -296,29 +539,32 @@ pub(crate) fn digits_at(
     let mut terms: Vec<(i64, Name)> = (sum.terms.into_iter())
         .map(|(name, multiple)| (multiple, name))
         .collect();
-    terms.sort();
+    terms.sort_by_key(|(multiple, _)| std::cmp::Reverse(*multiple));
     if sum.constant != 0 || terms.is_empty() {
         return None;
     }
-    let mut below = 1;
-    let mut out = Vec::with_capacity(terms.len());
-    for (place, (multiple, name)) in terms.iter().enumerate() {
-        if *multiple != below {
-            return None;
-        }
-        let mut digit = match multiple {
-            1 => at.clone(),
-            _ => Expression::binary(Operation::Divide, at.clone(), Expression::int(*multiple)),
-        };
-        if place + 1 < terms.len() {
-            let n = extent(*name)?.as_static()?;
-            digit = Expression::binary(Operation::Remainder, digit, Expression::int(n));
-            below *= n;
-        }
-        out.push((*name, digit));
+    // The highest digit's extent says nothing of where the digits stand.
+    let extents: Vec<i64> = (terms.iter().enumerate())
+        .map(|(place, (_, name))| match place {
+            0 => Some(1),
+            _ => extent(*name)?.as_static(),
+        })
+        .collect::<Option<_>>()?;
+    let digits = radix(&extents);
+    if !digits
+        .iter()
+        .zip(&terms)
+        .all(|((multiple, _), (held, _))| multiple == held)
+    {
+        return None;
     }
-    out.reverse();
-    Some(out)
+    Some(
+        terms
+            .iter()
+            .map(|(_, name)| *name)
+            .zip(digit_values(at, &digits))
+            .collect(),
+    )
 }
 
 /// The cells of a store at `index` by their axes, `None` for an entry of one position, and what each loop of `around`,
@@ -649,23 +895,6 @@ mod tests {
         assert_eq!(final_form(digits), digits);
     }
 
-    /// Divisors that do not nest take one order: a store's first, then the reads', each smaller first. A loop of 6
-    /// read by `h / 2` and `h / 3` is cut by 2; one stored at `h / 3` and read at `h / 2` is cut by 3, so its store is
-    /// over its loops and the read keeps a quotient.
-    #[test]
-    fn divisors_that_do_not_nest_take_a_stores_first_then_the_smaller() {
-        let reads = "for h in 0..6:\n  f32 x = load X[h / 3]\n  f32 y = load Y[h / 2]\n  v = x + y\n  T[h] = v";
-        let normal = final_form(reads);
-        assert!(
-            normal.contains("in 0..2:") && normal.contains("Y[a0]"),
-            "{normal}"
-        );
-        let stored = "for h in 0..6:\n  f32 x = load X[h / 2, h % 2]\n  T[h / 3, h % 3] = x";
-        let normal = final_form(stored);
-        assert!(normal.contains("T[a0, a1] = "), "{normal}");
-        assert!(normal.contains(" / 2"), "{normal}");
-    }
-
     /// A divisor that does not divide the extent cuts no digit and leaves the cut by the others: a loop of 6 read by
     /// `h / 2`, and by 4 in `(4 * h + c) / 16`, is its loops of 3 and 2, as it is written over them.
     #[test]
@@ -677,8 +906,8 @@ mod tests {
         assert_eq!(final_form(flat), final_form(digits));
     }
 
-    /// A recurrence is formed as the kernel that stores it, its body under loops over its parameters. A step that reads a
-    /// cell by a quotient cuts that loop into digits, and the store reads them back as the digits of the parameter.
+    /// A cell of a recurrence is a coordinate: a step that reads it by a quotient cuts it into a cell for each digit,
+    /// and the step reads each alone.
     #[test]
     fn a_step_that_reads_its_cell_by_a_quotient_reads_the_digits_of_its_parameter() {
         let normal = final_form(
@@ -693,8 +922,8 @@ for i in 0..4:
   s = call walk[A, S](1, i)
   O[i] = s",
         );
-        assert!(normal.contains("recur(p0 - 1, p1)"), "{normal}");
-        assert!(normal.contains("p1 / 2"), "{normal}");
+        assert!(normal.contains("recur(p0 - 1, p1, p2)"), "{normal}");
+        assert!(!normal.contains("/ 2"), "{normal}");
     }
 
     /// A coordinate read whole in a value of another type is the sum of its digits there, a sum of whole numbers: it
@@ -791,6 +1020,23 @@ for i in 0..4:
         );
     }
 
+    /// One fold over two loops and one fold over the coordinate they spell have one form: the fold over one loop, since
+    /// no read tells the two loops apart.
+    #[test]
+    fn a_fold_over_the_loops_of_a_coordinate_is_the_fold_over_it() {
+        for op in ["add", "maximum"] {
+            let both = format!(
+                "for i in 0..3:\n  for a in 0..2:\n    for b in 0..4 seed=false:\n      x = load X[i, 4 * a + b]\n      \
+                 t <- {op}(t, x) over a, b\n  O[i] = t"
+            );
+            let one = format!(
+                "for i in 0..3:\n  for h in 0..8:\n    x = load X[i, h]\n    t <- {op}(t, x) over h\n  O[i] = t"
+            );
+            assert_eq!(final_form(&both), final_form(&one));
+            assert!(!final_form(&both).contains("seed=false"));
+        }
+    }
+
     /// A test of a coordinate cut into digits is a test of the high digit where the low one cannot move it across the
     /// bound: `4 * a + b < 4` is `a == 0`, whichever spelling the kernel is given.
     #[test]
@@ -804,7 +1050,52 @@ for i in 0..4:
         assert_eq!(final_form(digits), normal);
     }
 
-    /// Divisors that divide one another cut the coordinate into as many digits.
+    /// A loop of no trips spells no digit, and a nest of such loops is no coordinate: it stays as it is.
+    #[test]
+    fn loops_of_no_trips_are_no_coordinate() {
+        let source =
+            "for a in 0..0:\n  for b in 0..0:\n    f32 x = load X[a, b]\n    T[3 * a + b] = x";
+        normalize_body(&body(source)).unwrap();
+    }
+
+    /// Loops that no read tells apart are one coordinate, and a coordinate no read cuts is one loop: a nest of two
+    /// loops read only as `3 * a + b` and one loop of six have one form.
+    #[test]
+    fn loops_read_only_together_are_one_loop() {
+        let one = "for a0 in 0..6:
+  f32 in0 = load X[a0]
+  T[a0] = in0";
+        let nest =
+            "for a in 0..2:\n  for b in 0..3:\n    f32 x = load X[3 * a + b]\n    T[3 * a + b] = x";
+        assert_eq!(final_form(nest), one);
+        // A read of one of them alone keeps the two loops.
+        let apart =
+            "for a in 0..2:\n  for b in 0..3:\n    f32 x = load X[3 * a + b]\n    U[a, b] = x";
+        assert!(
+            final_form(apart).contains("for a1 in 0..3"),
+            "{}",
+            final_form(apart)
+        );
+    }
+
+    /// A quotient of a sum that holds a digit of a coordinate reads the coordinate as the same sum of its digits
+    /// does: the loops of `j` cut into digits and the loops of `i` and `j` joined into one coordinate meet one cut,
+    /// and the form settles.
+    #[test]
+    fn a_quotient_of_a_sum_of_a_digit_reads_the_coordinate_by_its_divisor() {
+        let walk = "for i in 0..4:
+  for j in 0..4:
+    for l in j..6 of 6:
+      for m in 0..3:
+        x = load X[j, l / 2]
+        s <- add(s, x) over m
+      t <- add(t, s) over l
+    P[i, j] = t";
+        let normal = final_form(walk);
+        assert!(normal.contains("in 0..2"), "{normal}");
+    }
+
+    /// Divisors that divide one another cut the coordinate into as many digits, the highest outermost.
     #[test]
     fn nested_divisors_cut_a_coordinate_into_every_digit() {
         let flat = "for h in 0..8:
@@ -839,8 +1130,25 @@ for i in 0..4:
         assert_eq!(final_form(cut), cut);
     }
 
+    /// Divisors that do not nest take one order: a store's first, then the reads', each smaller first. A loop of 6
+    /// read by `h / 2` and `h / 3` is cut by 2; one stored at `h / 3` and read at `h / 2` is cut by 3, so its store is
+    /// over its loops and the read keeps a quotient.
+    #[test]
+    fn divisors_that_do_not_nest_take_a_stores_first_then_the_smaller() {
+        let reads = "for h in 0..6:\n  f32 x = load X[h / 3]\n  f32 y = load Y[h / 2]\n  v = x + y\n  T[h] = v";
+        let normal = final_form(reads);
+        assert!(
+            normal.contains("in 0..2:") && normal.contains("Y[a0]"),
+            "{normal}"
+        );
+        let stored = "for h in 0..6:\n  f32 x = load X[h / 2, h % 2]\n  T[h / 3, h % 3] = x";
+        let normal = final_form(stored);
+        assert!(normal.contains("T[a0, a1] = "), "{normal}");
+        assert!(normal.contains(" / 2"), "{normal}");
+    }
+
     /// A divisor that does not divide the extent spells no digits: the loop keeps its quotient. Of two that do not
-    /// divide one another the smaller cuts the loop and the read by the other keeps its quotient.
+    /// divide one another the smaller cuts, and the read by the other keeps a quotient of the sum of the digits.
     #[test]
     fn a_coordinate_keeps_its_quotient_where_no_digits_spell_it() {
         let apart = "for a0 in 0..7:
@@ -850,12 +1158,12 @@ for i in 0..4:
         let crossed = "for a0 in 0..6:
   f32 in0 = load X[a0 / 3, a0 / 2]
   T[a0] = in0";
-        let cut = "for a0 in 0..3:
+        let smaller = "for a0 in 0..3:
   for a1 in 0..2:
     f32 in0 = load X[(2 * a0 + a1) / 3, a0]
     T[2 * a0 + a1] = in0";
-        assert_eq!(final_form(crossed), cut);
-        assert_eq!(final_form(cut), cut);
+        assert_eq!(final_form(crossed), smaller);
+        assert_eq!(final_form(smaller), smaller);
     }
 
     /// A reduction over a coordinate read by its digits is one over the digits.

@@ -2980,8 +2980,8 @@ sub m{row}(r in 0..N, c in 0..N) -> v:
         ] {
             crate::memo::clear_all();
             let form = text(&normalize_body(&body(&chain(ahead, cell))).unwrap());
-            assert!(form.contains("recur(p0 - 1, 2 * p1 + 1)"), "{form}");
-            assert!(form.contains("load b[p0]"), "{form}");
+            assert!(form.contains("recur(p0 - 1, 1, p1, p2)"), "{form}");
+            assert!(form.contains("load b[p0 + 2 * p1 + 4 * p2]"), "{form}");
             crate::memo::clear_all();
             assert_eq!(text(&normalize_body(&body(&form)).unwrap()), form);
         }

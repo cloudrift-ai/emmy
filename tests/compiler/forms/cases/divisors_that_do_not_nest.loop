@@ -7,7 +7,7 @@ for h in 0..6:
   f32 y = load Y[h / 2]
   t = x + y
   T[h] = t
-# body xfail: loops cut by the larger divisor are not cut by the smaller one instead
+# body
 for a in 0..2:
   for b in 0..3:
     f32 x = load X[a]

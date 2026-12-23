@@ -11,7 +11,7 @@ for t in 0..4:
     v = call walk[X](t, c)
     acc <- add(acc, v) over c
   O[t] = acc
-# body xfail: a recurrence's parameters read only together are not one parameter
+# body
 sub walk(t in 0..4, a in 0..4, b in 0..4) -> v seed 0.0:
   old = recur(t - 1, a, b)
   f32 x = load X[t, 4 * a + b]

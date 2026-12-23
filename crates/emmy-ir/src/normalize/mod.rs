@@ -111,13 +111,28 @@ pub(crate) fn operations(body: &Body) -> Result<Body> {
 pub fn written_out(body: &Body) -> Result<Body> {
     WRITTEN_FORMS.of(body, |body| {
         let (rolled, refused) = roll_chains(&windows_of_one(body)?)?;
-        let rolled = drop_single_cells(&merge_given_copies(&rolled)?)?;
+        let rolled = merge_given_copies(&rolled)?;
         // A chain that is no recurrence and cannot be written out is an error, and it says why the roll left it.
         let written = expanded(&rolled).map_err(|err| match (err, refused.is_empty()) {
             (Error::Value(message), false) => {
                 Error::Value(format!("{message}\n{}", refused.join("\n")))
             }
             (err, _) => err,
+        })?;
+        // A cell is cut by what its step reads once the step is written out and simplified: a quotient of it can be
+        // spelled through a call, or as a quotient of a sum. A step over other cells is simplified again, on its own,
+        // until its cells settle; the body is written out again once, over the cells that stay.
+        let written = until_final(written, "the cells of the recurrences", |written| {
+            let cut = cells_as_coordinates(written)?;
+            if cut.ptr_eq(written) {
+                return Ok(None);
+            }
+            let settled = until_final(cut, "the cells of the steps", |cut| {
+                let steps = canonical_calls(cut)?;
+                let again = cells_as_coordinates(&steps)?;
+                Ok((!again.ptr_eq(&steps)).then_some(again))
+            })?;
+            expanded(&settled).map(Some)
         })?;
         // The order of a recurrence's cells is read off its step written out, so it is settled here and nowhere
         // else: the body read again holds each recurrence over the cells in the order of their content.
@@ -293,7 +308,7 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
         let mut simplified = simplify_body(&read)?;
         // A loop read by its digits is their loops, of what the simplification left: a quotient of a quotient is one.
         if canonical_loops {
-            let split = split_coordinates(&simplified);
+            let split = split_coordinates(&simplified)?;
             if !split.ptr_eq(&simplified) {
                 // A coordinate spelled by its digits is a sum of whole numbers, in a value of any type, once the
                 // quotients of it are folded.
@@ -449,7 +464,7 @@ pub mod ties;
 pub use axes::*;
 pub use calls::{expand_calls, expand_step_values};
 pub use canonical::*;
-use cells::{drop_single_cells, order_cells};
+use cells::{cells_as_coordinates, order_cells};
 pub use congruent::*;
 use copies::{in_each, merge_copies, merge_given_copies};
 pub use definitions::*;
