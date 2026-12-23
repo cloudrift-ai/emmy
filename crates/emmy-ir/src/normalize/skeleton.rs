@@ -121,6 +121,7 @@ fn cut(body: &Body, read: &Read<'_>) -> Body {
 fn down(
     sub: &Arc<Subroutine>,
     read: &Read<'_>,
+    state: Option<Name>,
     made: &mut HashMap<usize, Arc<Subroutine>>,
 ) -> Result<Arc<Subroutine>> {
     let key = Arc::as_ptr(sub) as usize;
@@ -128,8 +129,14 @@ fn down(
         return Ok(found.clone());
     }
     let body = sub.body.try_map_stmts(&mut |stmt| {
-        let Statement::Call(call) = &**stmt else {
-            return Ok::<_, crate::Error>(Some(stmt.clone()));
+        let call = match &**stmt {
+            Statement::Call(call) => call,
+            // A load of the buffer that stands in the state's place is a read of the state.
+            Statement::Load(load) if Some(load.input) == state => {
+                let read = read_of(load.names[0], Name::from(BACK), &load.index, load.dtype);
+                return Ok(Some(read));
+            }
+            _ => return Ok::<_, crate::Error>(Some(stmt.clone())),
         };
         Ok(Some(match read(call) {
             Some((buffer, cell)) => {
@@ -137,7 +144,7 @@ fn down(
             }
             None if call.target.is_recurrence() || call.target.is_open() => stmt.clone(),
             None => Arc::new(Statement::Call(Call {
-                target: SubroutineRef(down(&call.target.0, read, made)?),
+                target: SubroutineRef(down(&call.target.0, read, state, made)?),
                 ..call.clone()
             })),
         }))
@@ -147,22 +154,70 @@ fn down(
     Ok(found)
 }
 
-/// The step of `sub` from `before`: `sub` written out down to its reads of that state. A value `apart` gives a place
-/// stands outside the step, and is read as a load of a buffer of its own: what the state before reaches too is no
-/// part of the step. It is the kernel that stores the step, cut and not yet written out.
+/// The step of `sub` from `before`: `sub` cut at its reads of that state, which are loads of one buffer. A first
+/// state has no state before it: there the buffer `state` stands in the state's place, and its loads are those reads.
+/// A value `apart` gives a place stands outside the step, and is read as a load of a buffer of its own: what the
+/// state before reaches too is no part of the step. It is the kernel that stores the step, cut and not written out.
 fn cut_from(
     sub: &Arc<Subroutine>,
-    before: &Arc<Subroutine>,
+    before: Option<&Arc<Subroutine>>,
+    state: Option<Name>,
     apart: &dyn Fn(&Arc<Subroutine>) -> Option<usize>,
 ) -> Result<Body> {
     let read = |call: &Call| -> Option<(Name, Arc<[Expression]>)> {
-        match Arc::ptr_eq(&call.target.0, before) {
+        match before.is_some_and(|before| Arc::ptr_eq(&call.target.0, before)) {
             true => Some((Name::from(BACK), call.args.clone())),
             false => apart(&call.target.0).map(|place| (outside(place), call.args.clone())),
         }
     };
-    let down = down(sub, &read, &mut HashMap::new())?;
+    let down = down(sub, &read, state, &mut HashMap::new())?;
     Ok(nest(&down, RETURN))
+}
+
+/// The buffers `body` loads, in itself and in the subroutines it calls that are no recurrence, each with the type
+/// its first load says.
+fn loaded(body: &Body) -> HashMap<Name, Option<DType>> {
+    fn visit(body: &Body, seen: &mut HashSet<usize>, out: &mut HashMap<Name, Option<DType>>) {
+        body.walk(&mut |here| match &**here.stmt() {
+            Statement::Load(load) => {
+                out.entry(load.input).or_insert(load.dtype);
+            }
+            Statement::Call(call)
+                if !call.target.is_recurrence()
+                    && seen.insert(Arc::as_ptr(&call.target.0) as usize) =>
+            {
+                visit(&call.target.body, seen, out);
+            }
+            _ => {}
+        });
+    }
+    let mut out = HashMap::new();
+    visit(body, &mut HashSet::new(), &mut out);
+    out
+}
+
+/// The buffer `buffer` read at a cell of `sub`, a first state, as the value its walk starts from: what `sub` reads
+/// where the steps after it read the state before.
+fn seed_of(sub: &Arc<Subroutine>, buffer: Name, dtype: Option<DType>) -> Result<Arc<Subroutine>> {
+    let result = Name::from("_seed");
+    let cell = sub
+        .axes
+        .iter()
+        .map(|axis| Expression::var(axis.name.as_ref()));
+    let load = Arc::new(Statement::Load(Load {
+        names: Arc::from([result]),
+        input: buffer,
+        index: cell.collect(),
+        dtype,
+        carried: Name::from(""),
+    }));
+    Subroutine::new(
+        seed_name(sub.name),
+        sub.axes.clone(),
+        Body::new(vec![load]),
+        result,
+        None,
+    )
 }
 
 /// The name of the value a walk starts from, after `first`, its first state: one name a walk, so the seeds of two
@@ -349,7 +404,16 @@ fn rolled_once(body: &Body) -> Result<Option<Body>> {
     let stored_of = |at: usize, before: usize| -> Result<Body> {
         let apart =
             |target: &Arc<Subroutine>| place(target).filter(|at| reaches[before].contains(at));
-        cut_from(&subs[at], &subs[before], &apart)
+        cut_from(&subs[at], Some(&subs[before]), None, &apart)
+    };
+    // The kernel that stores the first state `at` of a chain as a step from the buffer `state`: its loads of that
+    // buffer are its reads of the state, and it holds outside what the step beside it, `beside`, holds outside.
+    let stored_from = |at: usize, state: Name, beside: &Body| -> Result<Body> {
+        let held = loaded(beside);
+        let apart = |target: &Arc<Subroutine>| {
+            place(target).filter(|place| held.contains_key(&outside(*place)))
+        };
+        cut_from(&subs[at], None, Some(state), &apart)
     };
     let mut made: HashMap<(usize, usize), Rc<Body>> = HashMap::new();
     let mut step = |at: usize, before: usize| -> Result<Rc<Body>> {
@@ -370,8 +434,9 @@ fn rolled_once(body: &Body) -> Result<Option<Body>> {
     };
     // The runs the chains hold, each read as it stands: a step is the kernel that stores a state, cut at the state
     // before, its calls left as calls. The numbering sees through a call, so no step is written out to be compared.
-    // A run is the state its first step starts from and the states its steps give.
-    let mut runs: Vec<Vec<usize>> = Vec::new();
+    // A run is the states of a chain it takes, and the buffer its first state reads as the state where that state is
+    // a step too; without one, its first state is what the steps after it start from.
+    let mut runs: Vec<(Option<Name>, Vec<usize>)> = Vec::new();
     for end in 0..subs.len() {
         if before[end].is_none() || before.contains(&Some(end)) {
             continue;
@@ -385,6 +450,24 @@ fn rolled_once(body: &Body) -> Result<Option<Body>> {
         };
         // The steps a run found so far takes: a run from one of them is a part of that one.
         let mut taken = 0;
+        // The first state of a chain is a step too where a buffer it reads stands in the state's place: with that
+        // buffer spelled as the state, it is the skeleton of the steps after it. A buffer the next step loads is
+        // none: a step reads the state where the first reads what the walk starts from.
+        let beside = loaded(&stood[0]);
+        let own = subs[states[0]].buffers.iter();
+        for buffer in own.filter(|buffer| !beside.contains_key(buffer)) {
+            let Ok(first) = stored_from(states[0], *buffer, &stood[0]) else {
+                continue;
+            };
+            let walk: Vec<Body> = std::iter::once(first)
+                .chain(stood.iter().cloned())
+                .collect();
+            if let Ok(proved) = prove(&walk) {
+                taken = proved.steps - 1;
+                runs.push((Some(*buffer), states[..proved.steps].to_vec()));
+                break;
+            }
+        }
         for from in 0..stood.len() {
             if from < taken {
                 continue;
@@ -394,39 +477,74 @@ fn rolled_once(body: &Body) -> Result<Option<Body>> {
                 continue;
             };
             taken = from + proved.steps;
-            runs.push(states[from..from + 1 + proved.steps].to_vec());
+            runs.push((None, states[from..from + 1 + proved.steps].to_vec()));
         }
     }
+    // The states the steps of a run give.
+    let given = |(state, states): &(Option<Name>, Vec<usize>)| -> Vec<usize> {
+        match state {
+            Some(_) => states.clone(),
+            None => states[1..].to_vec(),
+        }
+    };
     // The run inside the step of another rolls first: once it is a recurrence the step around it holds a call of it,
     // and is written out without it. Of two that stand so alike, the one of more steps.
-    let inside = |run: &Vec<usize>| {
-        let reached = |other: &&Vec<usize>| {
-            let read = |state: &usize| other[1..].iter().any(|held| reaches[*state].contains(held));
-            !std::ptr::eq(*other, run) && run[1..].iter().any(read)
+    let inside = |run: &(Option<Name>, Vec<usize>)| {
+        let own = given(run);
+        let reached = |other: &&(Option<Name>, Vec<usize>)| {
+            let theirs = given(other);
+            let read = |state: &usize| theirs.iter().any(|held| reaches[*state].contains(held));
+            !std::ptr::eq(*other, run) && own.iter().any(read)
         };
         runs.iter().filter(reached).count()
     };
-    let mut order: Vec<&Vec<usize>> = runs.iter().collect();
-    order.sort_by_cached_key(|run| (inside(run), std::cmp::Reverse(run.len())));
-    for states in order {
+    let mut order: Vec<&(Option<Name>, Vec<usize>)> = runs.iter().collect();
+    order.sort_by_cached_key(|run| (inside(run), std::cmp::Reverse(given(run).len())));
+    for (state, states) in order {
         // The steps of the run that is taken are written out, they alone, and the walk is proved of them as written:
         // the recurrence is the first of them at any step.
-        let steps: Result<Vec<Rc<Body>>> = (states.windows(2))
-            .map(|pair| step(pair[1], pair[0]))
-            .collect();
-        let Ok(steps) = steps else {
+        let mut steps: Vec<Rc<Body>> = Vec::with_capacity(states.len());
+        let written: Result<()> = (|| {
+            if let Some(buffer) = state {
+                let beside = stored_of(states[1], states[0])?;
+                let first = stored_from(states[0], *buffer, &beside)?;
+                steps.push(Rc::new(form(&expanded(&first)?)?));
+            }
+            for pair in states.windows(2) {
+                steps.push(step(pair[1], pair[0])?);
+            }
+            Ok(())
+        })();
+        if written.is_err() {
             continue;
-        };
+        }
         let plains: Vec<Body> = steps.iter().map(|step| (**step).clone()).collect();
+        let gives = given(&(*state, states.clone()));
         // Written out, a step at the edge of the run may hold another text (a loop of one trip is its body): the
         // run is then the steps past it that are alike as written, from the state before the first of those.
         for from in 0..plains.len() {
             let Ok(proved) = prove(&plains[from..]) else {
                 continue;
             };
+            // What the run starts from: the state before its first step, or the buffer the first state reads.
+            let before = match (state, from) {
+                (Some(_), 0) => None,
+                (Some(_), _) => Some(gives[from - 1]),
+                (None, _) => Some(states[from]),
+            };
+            let seed = match (before, state) {
+                (Some(before), _) => subs[before].clone(),
+                (None, Some(buffer)) => {
+                    // The type the first state reads the buffer at is the seed's.
+                    let first = &subs[states[0]];
+                    let dtype = loaded(&first.body).get(buffer).copied().flatten();
+                    seed_of(first, *buffer, dtype)?
+                }
+                (None, None) => continue,
+            };
             let run = Run {
-                seed: subs[states[from]].clone(),
-                states: states[from + 1..from + 1 + proved.steps].to_vec(),
+                seed,
+                states: gives[from..from + proved.steps].to_vec(),
                 proved,
             };
             if let Some(rolled) = rolled(body, &subs, &run)? {
