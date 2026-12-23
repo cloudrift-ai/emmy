@@ -10,7 +10,7 @@ from dataclasses import replace
 from emmy.compiler.graph import Node
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.pipeline import Match, Pattern
-from emmy.compiler.pipeline.passes.tile._row import lift_kernel
+from emmy.compiler.pipeline.passes.tile._row import kernel_own_buffers, lift_kernel
 from emmy.compiler.pipeline.passes.tile._split import add_output_piece, input_fragment, redirects, state_ports
 
 PATTERN = [Pattern("root", LoopOp)]
@@ -20,7 +20,7 @@ def rewrite(match: Match, root: Node, ctx=None):
     del ctx
     loop: LoopOp = root.op
     tile = lift_kernel(loop)
-    if not tile.own_buffers:
+    if not kernel_own_buffers(tile):
         return replace(tile, outputs={root.output.name: root.output})
     # A buffer of the kernel's own, which it stores and loads again: the node gains its port here, a splice where
     # every other lift is a rebind — which threads the loop op in as the tile's ``source``, so the splice does the

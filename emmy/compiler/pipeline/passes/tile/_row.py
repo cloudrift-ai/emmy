@@ -22,6 +22,7 @@ from functools import lru_cache
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.expression import Expression, Literal, Var, affine_form
 from emmy.compiler.ir.loop import LoopOp
+from emmy.compiler.ir.loop.assembly import recurrences
 from emmy.compiler.ir.pure import Fold
 from emmy.compiler.ir.schedule.choices import Stage, Tile, Work
 from emmy.compiler.ir.schedule.classic import ClassicProblem
@@ -36,10 +37,11 @@ from emmy.compiler.pipeline.passes.tile._free_axes import canonical_free_axes
 from emmy.compiler.pipeline.passes.tile._fromloop import (
     in_fewest_slots,
     lift_loop_op,
-    own_ports,
+    node_ports,
     own_shared_shapes,
     ported,
     shared_state_bytes,
+    state_port,
 )
 from emmy.compiler.pipeline.passes.tile._twist import rewrite_twisted
 from emmy.compiler.structural import form
@@ -219,13 +221,22 @@ def _resident_tiles(tile: TileOp, ctx) -> tuple[Tile, ...]:
     )
 
 
+#: The storage of a state whose steps run in one launch, read in the global memory of that launch (``Stage.direct``).
+_IN_ONE_LAUNCH = Stage.direct().spell()
+
+
 def pinned_terms(terms: tuple[ClassicProblem, ...], row: Mapping[str, str]) -> tuple[ClassicProblem, ...]:
     """The terms of ``terms`` (:func:`schedule_terms`) a ``row`` of knobs can schedule: those whose states may take
-    the storage the row names for them at their keys; every term where the row names none."""
+    the storage the row names for them at their keys; every term where the row names none. A term that holds no state
+    a key names (a scan, whose running sum is a state of the kernel launched once a step alone) takes the empty value
+    there: its steps run in one launch."""
+
+    every = tuple(dict.fromkeys(key for term in terms for key in classic_state_keys(term.tile)))
 
     def takes(term: ClassicProblem) -> bool:
-        named = [row[key] for key in classic_state_keys(term.tile) if key in row]
-        return all(storage in {stage.spell() for stage in term.state_stages} for storage in named)
+        held = classic_state_keys(term.tile)
+        stages = {stage.spell() for stage in term.state_stages} if held else {_IN_ONE_LAUNCH}
+        return all(row[key] in stages for key in every if key in row)
 
     return tuple(term for term in terms if takes(term)) or terms
 
@@ -240,10 +251,29 @@ def launched(tile: TileOp, prefix: str) -> TileOp | None:
     return None if carrying is None else ported(carrying, own_ports(tile, prefix))
 
 
+def kernel_own_buffers(tile: TileOp) -> tuple[str, ...]:
+    """The buffers of the kernel's own in any term the classic schedule offers ``tile`` on (:func:`schedule_terms`):
+    its own, then those of the kernel launched once a step (:func:`one_step`) it has not. A running sum is no state of
+    the kernel that runs its steps itself (a scan), and is one of the kernel launched once a step, read one launch
+    back. A term launched once a step is its own launched form."""
+    once = None if tile.place.serial else one_step(tile)
+    return tuple(dict.fromkeys((*tile.own_buffers, *(once.own_buffers if once is not None else ()))))
+
+
+def own_ports(tile: TileOp, prefix: str) -> dict[str, str]:
+    """Each buffer of the kernel's own (:func:`kernel_own_buffers`) that its node keeps in a port, and that port
+    (``_fromloop.node_ports``), or a name under ``prefix`` where ``tile`` is bound to no node. Read off the node, never
+    named again from it: a node is named after its first output, which a cut may hand to another piece than the one
+    that named the ports."""
+    owned = [name for name in kernel_own_buffers(tile) if name not in tile.outputs]
+    ports = (node_ports(tile) or [state_port(tile, name, prefix) for name in owned]) if owned else ()
+    return dict(zip(owned, ports, strict=True))
+
+
 def one_step(tile: TileOp) -> TileOp | None:
     """``tile`` lifted as one step of its states, ``None`` where it is none (:func:`launched`). Its exp family is
     rewritten (``_twist``) as every kernel's is before its schedule (``020_twisted``)."""
-    if tile.op is None or not tile.own_buffers or (loop := formed_from(tile)) is None:
+    if tile.op is None or (loop := formed_from(tile)) is None or not recurrences(loop.body):
         return None
     walk = _walk(tile)
     if "launched" not in walk:
@@ -282,6 +312,10 @@ def kernel_offers(tile: TileOp, ctx, node: str = "") -> tuple[tuple[ClassicProbl
         for each in offers:
             for key, values in each.items():
                 joined.setdefault(key, set()).update(values)
+        # A state's key belongs to the kernel: a term that holds no such state runs the steps in one launch there.
+        for term in terms:
+            for key in {key for other in terms for key in classic_state_keys(other.tile)} - set(classic_state_keys(term.tile)):
+                joined[key].add(_IN_ONE_LAUNCH)
         walk[card] = tuple((term, {key: tuple(sorted(joined[key])) for key in each}) for term, each in zip(terms, offers, strict=True))
     return walk[card]
 

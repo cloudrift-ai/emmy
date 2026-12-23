@@ -488,7 +488,8 @@ def test_an_integer_running_sum_is_a_scan() -> None:
 def test_a_port_holds_a_slot_for_every_step_of_a_symbolic_count() -> None:
     """Launched once a step, a recurrence over ``seq_len`` steps stores step ``t`` in slot ``t + 1`` of its port: the
     port has ``1 + seq_len`` slots, the slot of the seed among them. In one launch it needs two."""
-    from emmy.compiler.pipeline.passes.tile._fromloop import in_fewest_slots, own_ports, ported  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._fromloop import in_fewest_slots, ported
+    from emmy.compiler.pipeline.passes.tile._row import own_ports  # noqa: PLC0415
     from emmy.compiler.pipeline.passes.tile._row import launched as launched_once  # noqa: PLC0415
 
     graph, _, _ = graph_from_code(_SHIFTED_COUNT, dynamic_shapes={"m": {1: torch.export.Dim("seq_len", min=2, max=4096)}})
@@ -519,7 +520,7 @@ def test_an_integer_state_is_kept_at_its_own_type() -> None:
     from emmy.compiler.ir.tile.ir import loaded_buffers  # noqa: PLC0415
 
     assert {str(load.dtype) for load in loaded_buffers(kernel.op) if load.input in kernel.own_buffers} == {"i64"}
-    from emmy.compiler.pipeline.passes.tile._fromloop import own_ports  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._row import own_ports  # noqa: PLC0415
     from emmy.compiler.pipeline.passes.tile._row import launched as launched_once  # noqa: PLC0415
 
     walk, _ = launched_walk(lifted)
@@ -1440,10 +1441,10 @@ def test_the_chunked_gated_delta_rule_of_a_real_model_rolls_and_matches_eager() 
     walks = [tile for tile in tiles if one_step(tile) is not None]
     serial = sorted(axis.extent.as_static() for tile in walks for axis in one_step(tile).place.serial)
     # Cut out, the chunks' state stores every step it has, and nothing reads the one the last chunk leaves.
-    assert serial == [3, 7], "the rows and the chunks can be launched once a step; the decays' sum is one ordered reduction"
+    assert serial == [3, 7, 8], "the rows, the chunks and the decays' running sum can each be launched once a step"
     # A step holds what it reads of the kernel's other values in place, and each is a seam: whether it is stored
-    # once or computed again by every cell of every step is the cut's choice.
-    assert all(cuttable_seams(tile) for tile in walks)
+    # once or computed again by every cell of every step is the cut's choice. The decays' sum reads the input alone.
+    assert [bool(cuttable_seams(tile)) for tile in walks] == [bool(tile.own_buffers) for tile in walks] == [False, True, True]
     (placed,) = pieces.outputs
     np.testing.assert_allclose(_run(pieces, arrays)[placed].reshape(reference.shape), reference, rtol=1e-4, atol=1e-5)
 

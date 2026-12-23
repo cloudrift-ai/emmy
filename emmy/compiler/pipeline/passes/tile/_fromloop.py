@@ -801,7 +801,8 @@ def running_sums(body: Body) -> tuple[Body, frozenset[Subroutine]]:
     only at its own steps, in a loop over them no other recurrence steps in, the call is the accumulator of that
     loop, observed at every step: the scan the lift reads as an observed fold (``scan_from_loop``). A sum called
     any other way stays a recurrence, and so does one another recurrence's step or seed reads (``fed``), and one a
-    step stores a value of that is no observation of it (``_observers``)."""
+    step stores a value of that is no observation of it (``_observers``). Launched once a step, a running sum is a
+    state like any other (``peeled_steps``)."""
     calls: dict[Subroutine, list[Call]] = {}
     for stmt in body.iter():
         if isinstance(stmt, Call) and stmt.target.seed is not None:
@@ -827,8 +828,13 @@ def stored_form(body: Body) -> tuple[Body, dict[str, State]]:
     """``body``'s storing kernel (``stored_in_place``) and its states, by name. A running sum is no state: it is
     the ordered reduction over its steps (``running_sums``)."""
     summed, _ = running_sums(body)
-    plain, seeds = stored_in_place(summed)
-    plain = _typed_states(plain, summed)
+    return _stored(summed)
+
+
+def _stored(body: Body) -> tuple[Body, dict[str, State]]:
+    """``body``'s storing kernel (``stored_in_place``) and its states, by name: every recurrence ``body`` calls."""
+    plain, seeds = stored_in_place(body)
+    plain = _typed_states(plain, body)
     return plain, {write.output: State(write, seeds[write.output]) for write in plain.writes if write.output in seeds}
 
 
@@ -982,9 +988,9 @@ def peeled_steps(body: Body, *, launched: bool = False) -> tuple[dict[str, State
     ``launched`` peels the kernel as one step of its states instead, for the schedule that launches it once a step
     (``_row.launched``): one outermost loop is the steps of every state and reads none at another step than the one
     before (``_read_a_step_back``), and each state starts from a buffer or a number, which a launch reads at any
-    step (``read_whole``). That loop is the serial axis. ``None`` where the
-    kernel is no such loop."""
-    plain, states = stored_form(body)
+    step (``read_whole``). That loop is the serial axis. Every recurrence is a state there, a running sum's too: a
+    launch reads it one launch back like any other. ``None`` where the kernel is no such loop."""
+    plain, states = _stored(body) if launched else stored_form(body)
     if launched:
         free, serial, cell = _peel(stores_beside_folds(one_loop_a_fold(plain)), states)
         if not (
@@ -1184,15 +1190,6 @@ def node_ports(tile: TileOp) -> tuple[str, ...]:
     the term names, in the order the node took them."""
     written = {spec.write.output for spec in tile.output_specs}
     return tuple(name for name in tile.outputs if name not in written)
-
-
-def own_ports(tile: TileOp, prefix: str) -> dict[str, str]:
-    """Each buffer of the kernel's own that its node keeps in a port, and that port (:func:`node_ports`), or a name
-    under ``prefix`` where ``tile`` is bound to no node. Read off the node, never named again from it: a node is
-    named after its first output, which a cut may hand to another piece than the one that named the ports."""
-    owned = [name for name in tile.own_buffers if name not in tile.outputs]
-    ports = (node_ports(tile) or [state_port(tile, name, prefix) for name in owned]) if owned else ()
-    return dict(zip(owned, ports, strict=True))
 
 
 def ported(carrying: TileOp, port: dict[str, str]) -> TileOp:
@@ -1490,7 +1487,6 @@ __all__ = [
     "lift_body",
     "lift_loop_op",
     "node_ports",
-    "own_ports",
     "ported",
     "seed_read",
     "state_port",

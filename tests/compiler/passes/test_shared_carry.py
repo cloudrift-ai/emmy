@@ -339,7 +339,8 @@ def _column_step(n=32):
 def test_a_block_owns_a_cell_the_step_repeats_over_though_it_stands_behind_the_one_it_folds():
     """The batch is the cells the step repeats over, wherever they stand: a step that folds over the row of its state
     and repeats over the column gives each column a block of its own, which holds that column alone."""
-    from emmy.compiler.pipeline.passes.tile._fromloop import own_ports, own_shared_shapes, ported  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._fromloop import own_shared_shapes, ported
+    from emmy.compiler.pipeline.passes.tile._row import own_ports  # noqa: PLC0415
 
     lifted = Pipeline.build(["tile/lift"], select=["lift"]).run(_column_step())
     (node,) = (node for node in lifted.nodes.values() if isinstance(node.op, TileOp))

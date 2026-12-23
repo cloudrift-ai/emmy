@@ -264,7 +264,8 @@ def binder_refusal(leaf, root) -> str | None:
     from emmy.compiler.ir.stmt import Body
     from emmy.compiler.ir.tile.ops import UnbindableProjection
     from emmy.compiler.pipeline.passes.lowering.kernel._factor import factorize
-    from emmy.compiler.pipeline.passes.tile._fromloop import in_fewest_slots, own_ports, ported
+    from emmy.compiler.pipeline.passes.tile._fromloop import in_fewest_slots, ported
+    from emmy.compiler.pipeline.passes.tile._row import own_ports
 
     unbound_names = import_module("emmy.compiler.pipeline.passes.lowering.materialize.010_materialize")._unbound_names
     (tile,) = leaf.expand()
@@ -689,7 +690,7 @@ def host_kernel(node):
     from dataclasses import replace
 
     from emmy.compiler.ir.loop import LoopOp
-    from emmy.compiler.pipeline.passes.tile._fromloop import own_ports
+    from emmy.compiler.pipeline.passes.tile._row import own_ports
 
     tile = node.op
     bound = replace(tile, outputs=dict(zip(node.buffer_names(), node.outputs, strict=True)))

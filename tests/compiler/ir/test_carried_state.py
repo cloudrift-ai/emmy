@@ -259,7 +259,8 @@ def test_a_kernel_that_reads_another_step_than_the_one_before_is_not_launched_on
     """An output mixes the state at the step the same loop stores, or at the first step where there is none before. A
     launch a step finds in the state's buffer the step before alone, and the seed ahead of the first, so this kernel
     runs its steps itself."""
-    from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op, own_ports, ported
+    from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op, ported
+    from emmy.compiler.pipeline.passes.tile._row import own_ports
 
     seen = f"""
         for c in 0..{STEPS}:

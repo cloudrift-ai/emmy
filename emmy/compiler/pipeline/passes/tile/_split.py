@@ -45,6 +45,7 @@ from emmy.compiler.dim import Dim
 from emmy.compiler.dtype import BF16, F16, F32
 from emmy.compiler.graph import Graph, Node, Tensor
 from emmy.compiler.ir.address import clamp_to, gmem_axis_step
+from emmy.compiler.ir.loop.assembly import next_step
 from emmy.compiler.ir.axis import Axis, Window
 from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.expression import BinaryExpression, Literal, SimplifyCtx, Var, affine_form, apply
@@ -71,7 +72,7 @@ from emmy.compiler.pipeline.passes.tile._fromloop import (
     seed_read,
     state_port,
 )
-from emmy.compiler.pipeline.passes.tile._row import io_shapes, lift_nest, one_step, reformed
+from emmy.compiler.pipeline.passes.tile._row import io_shapes, kernel_own_buffers, lift_nest, one_step, reformed
 from emmy.compiler.pipeline.search.space import REDUCE, WORK
 
 logger = logging.getLogger(__name__)
@@ -256,7 +257,9 @@ def split_forks(match: Match | None, root: Node, *, unsplit_tile: TileOp | None 
     a pin with no ``g`` half decides UNSPLIT, exactly as a spelled row with no ``g`` half does.
     Enumeration-only callers may omit ``match``; materializing an arm requires it."""
     tile: TileOp = root.op
-    if (carrying := one_step(tile)) is not None:
+    # The steps of the states a kernel carries itself split across kernels. A running sum a scan holds is a state of
+    # its launch once a step alone, and its split is left until one is measured.
+    if tile.own_buffers and (carrying := one_step(tile)) is not None:
         return _carry_split_forks(match, root, carrying)
     node = head(tile.op)
     if not split_pending(tile):
@@ -591,13 +594,14 @@ def _seed_buffers(state) -> tuple[str, ...]:
 
 
 def state_ports(tile: TileOp, prefix: str, declared: Collection[str] = ()) -> tuple[Tensor, ...]:
-    """The buffers the node of ``tile`` owns for the kernel's own buffers (``TileOp.own_buffers``), named under
-    ``prefix``: one per buffer, with a slot for every position a store of it reaches, of the type its loads say. The
-    lift adds them to the node. A buffer the node has already under the kernel's own name for it (an output of
-    ``tile``, or of ``declared`` where the tile is not bound to its node yet: a value a cut's arm keeps) needs
-    none."""
+    """The buffers the node of ``tile`` owns for the kernel's own buffers in any of its terms
+    (``_row.kernel_own_buffers``), named under ``prefix``: one per buffer, with a slot for every position a store of it
+    reaches, of the type its loads say. A state only the kernel launched once a step has (a running sum) is laid out as
+    every state is (``_fromloop.ported``): the slot after each step holds the state after it. The lift adds them to
+    the node. A buffer the node has already under the kernel's own name for it (an output of ``tile``, or of
+    ``declared`` where the tile is not bound to its node yet: a value a cut's arm keeps) needs none."""
 
-    def reach(index) -> tuple[Dim, int]:
+    def reach(index, term: TileOp) -> tuple[Dim, int]:
         """One past the last position ``index`` reaches (a coordinate, a number, a coordinate some slots on, or the
         digits of a coordinate), and the least that is: every extent is at least one."""
         anchor, terms = affine_form(index, index.free_vars()) or (None, {})
@@ -606,7 +610,7 @@ def state_ports(tile: TileOp, prefix: str, declared: Collection[str] = ()) -> tu
         assert isinstance(anchor, Literal) and all(by > 0 for by in terms.values()), (
             f"TileOp {tile.name!r}: no extent bounds the store of one of its own buffers at {index}"
         )
-        ends = (by * tile.axis_of(name).extent for name, by in terms.items())
+        ends = (by * term.axis_of(name).extent for name, by in terms.items())
         return sum(ends, Dim(1 + int(anchor.value) - sum(terms.values()))), 1 + int(anchor.value)
 
     def widest(reaches: list[tuple[Dim, int]]) -> Dim:
@@ -622,12 +626,15 @@ def state_ports(tile: TileOp, prefix: str, declared: Collection[str] = ()) -> tu
         return found[0]
 
     ports = []
-    for name in tile.own_buffers:
+    for name in kernel_own_buffers(tile):
         if name in declared or name in tile.outputs:
             continue
-        writes = [spec.write for spec in tile.output_specs if spec.write.output == name]
-        dtype = next((load.dtype for load in loaded_buffers(tile.op) if load.input == name and load.dtype is not None), F32)
-        reached = ([reach(write.index[place]) for write in writes] for place in range(len(writes[0].index)))
+        term = tile if name in tile.own_buffers else one_step(tile)
+        writes = [spec.write for spec in term.output_specs if spec.write.output == name]
+        if term is not tile:
+            writes = [write.replace(index=(next_step(write.index[0]), *write.index[1:])) for write in writes]
+        dtype = next((load.dtype for load in loaded_buffers(term.op) if load.input == name and load.dtype is not None), F32)
+        reached = ([reach(write.index[place], term) for write in writes] for place in range(len(writes[0].index)))
         shape = tuple(widest(reaches) for reaches in reached)
         ports.append(Tensor(name=state_port(tile, name, prefix), shape=shape, dtype=dtype))
     return tuple(ports)

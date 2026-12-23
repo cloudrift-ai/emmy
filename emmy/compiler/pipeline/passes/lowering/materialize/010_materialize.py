@@ -48,7 +48,8 @@ def rewrite(match: Match, root: Node, ctx=None) -> KernelOp | None:
     # request is a bug — the materializer only lowers single-launch kernels.
     if tile.schedule is not None and tile.schedule.kernel.state.transport == "reg":
         return _in_registers(match, root, tile)
-    from emmy.compiler.pipeline.passes.tile._fromloop import in_fewest_slots, in_one_slot, own_ports, ported  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._fromloop import in_fewest_slots, in_one_slot, ported  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._row import own_ports  # noqa: PLC0415
 
     tile, in_place = in_fewest_slots(ported(tile, own_ports(tile, root.id)))
     node, root = root, replace(root, outputs=tuple(tile.outputs.get(tensor.name, tensor) for tensor in root.outputs))
@@ -71,7 +72,11 @@ def rewrite(match: Match, root: Node, ctx=None) -> KernelOp | None:
         kernel = KernelOp(body=body, serial=tuple(tile.place.serial))
         # An output no statement writes is a store the emission lost: the kernel would compile and
         # leave the buffer unwritten. Decline the row, so the retry moves on or the compile fails loudly.
+        # A port of a state only another term of the kernel keeps (a running sum launched once a step) is private and
+        # unwritten here: the node drops it, as register storage drops a state's port.
         written = {name for stmt in body.iter() for name in stmt.external_writes()}
+        private = {name for name in _private(match, root) if name not in written}
+        root = replace(root, outputs=tuple(t for t in root.outputs if t.name not in private))
         if unwritten := [t.name for t in root.outputs if t.name not in written]:
             raise RuleSkipped(f"kernel {tile.name!r} declares outputs no statement writes: {unwritten}", reject=True)
         if node.op.schedule is not None and node.op.schedule.kernel.held:
@@ -172,11 +177,15 @@ def _in_registers(match: Match, root: Node, tile: TileOp):
     return _drop_private_ports(match, root, KernelOp(body=Body((body,)), source=tile, knobs=tile.knobs), "resident")
 
 
+def _private(match: Match, root: Node) -> set[str]:
+    """The buffers of ``root`` no other node reads and the graph does not return: the ports of its kernel's own."""
+    return {t.name for t in root.outputs if t.name not in match.graph.outputs and not match.graph.buffer_users(t.name)}
+
+
 def _drop_private_ports(match: Match, root: Node, kernel: KernelOp, suffix: str):
     """Remove unused global state allocations after a resident materialization."""
     written = {name for stmt in kernel.body.iter() for name in stmt.external_writes()}
-    ports = {t.name for t in root.outputs if t.name not in written and t.name not in match.graph.outputs}
-    ports = {name for name in ports if not match.graph.buffer_users(name)}
+    ports = {name for name in _private(match, root) if name not in written}
     if not ports:
         return kernel
     return _with_outputs(match, root, kernel, tuple(t for t in root.outputs if t.name not in ports), suffix)

@@ -265,12 +265,16 @@ def test_the_split_fork_offers_atomic_and_deferred_arms(unpinned) -> None:
 
 
 def test_an_observed_fold_offers_serial_and_warp_prefix_scans(unpinned) -> None:
-    """Warp cooperation preserves every prefix; partial reductions and splits do not."""
+    """Warp cooperation preserves every prefix; partial reductions and splits do not. Launched once a step, the scan is
+    a state of its own read one launch back, and its row says so at the state's key."""
     rows = _rows(_code_graph("torch.cumsum(torch.randn(8, 32), -1)"))
-    assert {row["REDUCE"] for row in rows} == {"", "coop"}
-    for row in rows:
+    whole = [row for row in rows if not any(key.startswith("STAGE@") for key in row)]
+    assert {row["REDUCE"] for row in whole} == {"", "coop"}
+    for row in whole:
         if row["REDUCE"]:
             assert Work.parse(row["WORK"]).units[0] <= 32
+    launched = [row for row in rows if row not in whole]
+    assert launched and all("REDUCE" not in row and "serial" in row.values() for row in launched)
 
 
 def test_a_row_read_against_its_kernel_is_held_to_the_walks_offer(unpinned) -> None:
