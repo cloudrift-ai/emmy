@@ -308,6 +308,19 @@ current one; the dated section above it is kept for the record.
   record run on the card gives those programs cuts again, and that run checks each answer against torch. Whether the
   cut half lands before that record run or after it is the user's decision, not yet taken. `--program N --pin-route`
   (#1693) compiles a stored program under every cut its file records, for the day the cuts exist.
+- **Since #1690 the card check is open for six of the 24.** A value that calls a recurrence is a cut seam, so the
+  default pick from the priors, with no evidence in scope, ends in pieces that get a grid: RTX 5090 golden programs
+  154 and 155 run on main and pass the answer check against eager (702 us and 140 us). On the cut half the same seams
+  are there (77 of about 80 the same) and the pick has no one-block kernel either. The check of the six programs
+  #1690 opens (154, 155, 101, 102, 426, 427), main beside the cut half, is prepared and waits for the user's word on
+  their card. The other 18 stay unchecked on both trees until the record run.
+- **Measured rows the cut half can no longer realize.** Of the measured rows whose kernel changes form on the cut half
+  and keeps its identity there (366 over all cards), 8 realize on main and not on the cut half: 2 on the RTX 5090 and
+  6 on the V100 SXM2, all decode-attention copies whose row pins `TILE@map.1/inner`, a site the kernel's new tile does
+  not have. Until a restamp such a row still wins its fork and the compile deploys another schedule than the one
+  measured, with no message: the evidence pick checks only the knobs a branch decided, and `--strict-evidence` fires
+  only where no row vouches. That gap is the pipeline's, on main too, and is handed to the main plan's side. The cut
+  half's restamp demotes all 8 to proposals. 51 more of the 366 fail on both trees and are main's own.
 
 ## Other work in the same code
 
