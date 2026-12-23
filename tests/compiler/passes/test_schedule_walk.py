@@ -277,6 +277,23 @@ def test_an_observed_fold_offers_serial_and_warp_prefix_scans(unpinned) -> None:
     assert launched and all("REDUCE" not in row and "serial" in row.values() for row in launched)
 
 
+def test_a_scan_over_a_product_builds_every_row_it_is_offered(unpinned) -> None:
+    """A running sum of a product is offered the scan in one launch and the kernel launched once a step, whose step
+    takes the reduce schedules of its product. Every row goes through the binder, the materializer and ptxas."""
+    from emmy.compiler.pipeline import LOOP_PASSES, Pipeline  # noqa: PLC0415
+    from tests.compiler.helpers import built_row, offered_rows  # noqa: PLC0415
+
+    ctx = Context.from_target(_CC)
+    graph = _code_graph("x=torch.randn(128,512);w=torch.randn(512,256);torch.cumsum(x @ w, 0)")
+    lifted = Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(graph, ctx=ctx)
+    rows = offered_rows(lifted, ctx)
+    launched = [row for row in rows if "serial" in row.values()]
+    assert (len(rows) - len(launched), len(launched)) == (9, 107)
+    assert any(value.startswith("coop") for row in launched for key, value in row.items() if key.startswith("REDUCE"))
+    for row in rows:
+        built_row(lifted, row, ctx)
+
+
 def test_a_row_read_against_its_kernel_is_held_to_the_walks_offer(unpinned) -> None:
     """A row meets its kernel where the codec decodes it on the walk's offer (``_row.kernel_offers``): a value its
     site does not offer is refused, a key of another kernel is refused, and a site that offers one value spells no
