@@ -110,7 +110,7 @@ pub(crate) fn operations(body: &Body) -> Result<Body> {
 /// of its seed where no earlier step defined the cell, which is expanded like any other.
 pub fn written_out(body: &Body) -> Result<Body> {
     WRITTEN_FORMS.of(body, |body| {
-        let rolled = roll_chains(&windows_of_one(body)?)?;
+        let rolled = roll_chains(body)?;
         let rolled = drop_single_cells(&merge_given_copies(&rolled)?)?;
         let written = expanded(&rolled)?;
         // The order of a recurrence's cells is read off its step written out, so it is settled here and nowhere
@@ -198,11 +198,7 @@ pub fn normalize_uncached(body: &Body) -> Result<Body> {
                 return Ok(Some(merged));
             }
         }
-        let rolled = in_each(written, &roll_statements)?;
-        match rolled.ptr_eq(written) {
-            true => Ok(None),
-            false => written_out(&rolled).map(Some),
-        }
+        Ok(None)
     })?;
     if ruled.ptr_eq(&written) {
         return Ok(written);
@@ -434,7 +430,7 @@ pub use calls::{expand_calls, expand_step_values};
 pub use canonical::*;
 use cells::{drop_single_cells, order_cells};
 pub use congruent::*;
-use copies::{in_each, merge_copies, merge_given_copies};
+use copies::{merge_copies, merge_given_copies};
 pub use definitions::*;
 pub use demand::*;
 pub use fold::*;
@@ -445,7 +441,7 @@ pub use place::*;
 pub use ranges::*;
 pub use repeated::reductions_outlined;
 use repeated::repeated_work;
-use roll::{roll_chains, roll_statements, windows_of_one};
+use roll::roll_chains;
 pub use selects::*;
 pub use siblings::*;
 pub use simplify::*;

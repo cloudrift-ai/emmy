@@ -18,9 +18,8 @@
 //! calls, from a recurrence of the body at one step, or taken from the neutral value of the operation that takes the
 //! state before.
 //!
-//! A chain of steps that each read the state at the cell they store is left where nothing moves in it, and ahead of
-//! the writing out unless something but the next step reads a state ([`roll_skeletons`]). Steps that only move their
-//! state are left.
+//! A chain of steps that each read the state at the cell they store is left where nothing moves in it, and unless
+//! something but the next step reads a state ([`roll_skeletons`]). Steps that only move their state are left.
 //!
 //! Which subroutines are states is read off their kind: the skeleton of a subroutine as it stands, its calls of
 //! values over cells like its own loads of the one buffer. The state before one is the nearest of its kind it
@@ -526,8 +525,8 @@ struct Run {
 }
 
 /// `body` with one chain of its subroutines that is a recurrence rolled into it; `None` where it holds none. A chain
-/// no step of which reads the state before at more than one cell is left unless `flat`.
-fn rolled_once(body: &Body, flat: bool) -> Result<Option<Body>> {
+/// no step of which reads the state before at more than one cell is left.
+fn rolled_once(body: &Body) -> Result<Option<Body>> {
     let mut subs = Vec::new();
     reached(body, &mut subs);
     let place = |sub: &Arc<Subroutine>| subs.iter().position(|held| Arc::ptr_eq(held, sub));
@@ -928,7 +927,7 @@ fn rolled_once(body: &Body, flat: bool) -> Result<Option<Body>> {
                 // function applied again and again to a cell, the operations it is. A step that only moves its state
                 // computes nothing.
                 let still = proved.moving().is_empty();
-                if own_cell(&first) && (still || (!flat && !read_outside(&run))) {
+                if own_cell(&first) && (still || !read_outside(&run)) {
                     continue;
                 }
                 if only_moves(&first) {
@@ -1007,13 +1006,12 @@ fn rolled_once(body: &Body, flat: bool) -> Result<Option<Body>> {
 }
 
 /// `body` with every chain of its subroutines that is a recurrence rolled into one. A chain no step of which reads
-/// the state before at more than one cell is left as it is unless `flat`: written out it doubles nowhere, and a chain
-/// of additions is the terms of one sum there. `flat` says the body is a kernel written out, its states made
-/// subroutines to be read here.
-pub(super) fn roll_skeletons(body: &Body, flat: bool) -> Result<Body> {
+/// the state before at more than one cell is left as it is: written out it doubles nowhere, and a chain of additions
+/// is the terms of one sum there.
+pub(super) fn roll_skeletons(body: &Body) -> Result<Body> {
     let mut current = body.clone();
     // Each roll takes two subroutines or more out of the body, so the rolls end.
-    while let Some(next) = rolled_once(&current, flat)? {
+    while let Some(next) = rolled_once(&current)? {
         current = next;
     }
     Ok(current)
