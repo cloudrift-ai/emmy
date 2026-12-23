@@ -45,10 +45,10 @@ from emmy.compiler.dim import Dim
 from emmy.compiler.dtype import BF16, F16, F32
 from emmy.compiler.graph import Graph, Node, Tensor
 from emmy.compiler.ir.address import clamp_to, gmem_axis_step
-from emmy.compiler.ir.loop.assembly import next_step
 from emmy.compiler.ir.axis import Axis, Window
 from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.expression import BinaryExpression, Literal, SimplifyCtx, Var, affine_form, apply
+from emmy.compiler.ir.loop.assembly import next_step
 from emmy.compiler.ir.pure import Lambda
 from emmy.compiler.ir.pure.fold import Fold
 from emmy.compiler.ir.schedule import Reduce, Work

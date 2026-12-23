@@ -489,8 +489,8 @@ def test_a_port_holds_a_slot_for_every_step_of_a_symbolic_count() -> None:
     """Launched once a step, a recurrence over ``seq_len`` steps stores step ``t`` in slot ``t + 1`` of its port: the
     port has ``1 + seq_len`` slots, the slot of the seed among them. In one launch it needs two."""
     from emmy.compiler.pipeline.passes.tile._fromloop import in_fewest_slots, ported
-    from emmy.compiler.pipeline.passes.tile._row import own_ports  # noqa: PLC0415
     from emmy.compiler.pipeline.passes.tile._row import launched as launched_once  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._row import own_ports  # noqa: PLC0415
 
     graph, _, _ = graph_from_code(_SHIFTED_COUNT, dynamic_shapes={"m": {1: torch.export.Dim("seq_len", min=2, max=4096)}})
     lifted = _lifted(graph)
@@ -520,8 +520,8 @@ def test_an_integer_state_is_kept_at_its_own_type() -> None:
     from emmy.compiler.ir.tile.ir import loaded_buffers  # noqa: PLC0415
 
     assert {str(load.dtype) for load in loaded_buffers(kernel.op) if load.input in kernel.own_buffers} == {"i64"}
-    from emmy.compiler.pipeline.passes.tile._row import own_ports  # noqa: PLC0415
     from emmy.compiler.pipeline.passes.tile._row import launched as launched_once  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._row import own_ports  # noqa: PLC0415
 
     walk, _ = launched_walk(lifted)
     ports = set(own_ports(walk.op, walk.id).values())
