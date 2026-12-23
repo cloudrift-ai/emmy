@@ -646,6 +646,32 @@ fn rolled_once(body: &Body) -> Result<Option<Body>> {
             let Some((proved, anchor)) = found else {
                 continue;
             };
+            // What is no walk. A step that computes nothing only moves the state before it: the chain is the one
+            // read it comes to. And where the table holds no integer that is another at the next step, and a step
+            // reads the state before at the cell it stores alone, the steps are one function applied again to a
+            // cell: written out, it is the operations it is. A step that reads other cells of the state is a walk
+            // though nothing moves: written out, every cell of it would hold every step before it.
+            let step = plains[anchor].iter_stmts();
+            fn back(stmt: &Arc<Statement>) -> Option<&Arc<[Expression]>> {
+                match &**stmt {
+                    Statement::Load(load) if load.input == Name::from(BACK) => Some(&load.index),
+                    _ => None,
+                }
+            }
+            let stored = step.iter().find_map(|stmt| match &**stmt {
+                Statement::Write(write) if write.output == Name::from(RETURN) => Some(&write.index),
+                _ => None,
+            });
+            let computes = |stmt: &Arc<Statement>| {
+                back(stmt).is_none() && !matches!(&**stmt, Statement::Loop(_) | Statement::Write(_))
+            };
+            let own = step
+                .iter()
+                .filter_map(back)
+                .all(|cell| Some(cell) == stored);
+            if !step.iter().any(computes) || (proved.moving().is_empty() && own) {
+                continue;
+            }
             // The steps beside the proved ones that are that step at their places are steps of the walk too.
             let (mut lo, mut hi) = (anchor, anchor + proved.steps);
             while lo > 0 && is_at(&proved, anchor, lo - 1) {
