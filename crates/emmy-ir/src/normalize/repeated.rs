@@ -249,23 +249,10 @@ fn heads(body: &Body) -> Result<Vec<Vec<Name>>> {
             loops_of.insert(name, held.clone());
         }
     }
-    // The key: a call is of the value's type, over loops of the same extents. A loop that states its range is as long
-    // as the range says, which the solver compares.
-    let ranged: HashSet<Name> = (reading.stmts.iter())
-        .filter_map(|stmt| match &**stmt {
-            Statement::Loop(l) if l.range.is_some() => Some(l.axis.name),
-            _ => None,
-        })
-        .collect();
+    // The key: a call is of the value's type, over loops of the same extents.
     let key = |name: &Name| {
         let mut loops: Vec<Option<i64>> = (loops_of[name].iter())
-            .map(|axis| {
-                reading
-                    .extents
-                    .get(axis)
-                    .copied()
-                    .filter(|_| !ranged.contains(axis))
-            })
+            .map(|axis| reading.extents.get(axis).copied())
             .collect();
         loops.sort();
         (types.get(name).copied(), loops)

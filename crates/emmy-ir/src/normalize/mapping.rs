@@ -37,45 +37,9 @@ pub(super) type Bound = BTreeMap<Name, Name>;
 /// What is told each answer: the values of the parameters and the buffers; it says whether to stop.
 type Found<'a> = dyn FnMut(&HashMap<Name, Expression>, &Bound) -> Result<bool> + 'a;
 
-/// One access: its buffer and the entries of its index. `soft` where it is no access but the bounds of a loop or a
-/// test of a select: it says what it can, and a value with no such bound or test to go with is one all the same.
-struct Access {
-    of: Name,
-    entries: Vec<Entry>,
-    soft: bool,
-}
-
-/// One entry of an index, or one bound of a loop: the sum of names it is. Where it holds a choice, the sums it is with
-/// each choice at its first value and at its second, and where it holds one choice alone, the test of that choice. A
-/// test of a select is an entry with a test and no sum.
-#[derive(Clone)]
-struct Entry {
-    whole: Option<Affine>,
-    sides: Option<[Affine; 2]>,
-    test: Option<Test>,
-}
-
-/// A test of integers as a sum against zero: `sum < 0`, or `sum == 0` where `equal`.
-#[derive(Clone)]
-struct Test {
-    equal: bool,
-    sum: Affine,
-}
-
-/// What two tests say where they are one test: their sums are equal, or, of two orders, each is the other turned
-/// round (`s < 0` is not `-s - 1 < 0`), which swaps the values chosen; of two equalities, each may be the other
-/// negated. Each as a sum that is zero, with whether the values are swapped.
-fn one_test(mine: &Option<Test>, theirs: &Option<Test>) -> Vec<(bool, Affine)> {
-    match (mine, theirs) {
-        (Some(mine), Some(theirs)) if mine.equal == theirs.equal => {
-            let same = mine.sum.plus(&theirs.sum.scaled(-1));
-            let mut turned = mine.sum.plus(&theirs.sum);
-            turned.constant += i64::from(!mine.equal);
-            vec![(false, same), (!mine.equal, turned)]
-        }
-        _ => Vec::new(),
-    }
-}
+/// One access: its buffer and the entries of its index. An entry is the sum of names it is, and after that, where it
+/// holds a choice, the sums it is at each value of the choices.
+type Access = (Name, Vec<Vec<Affine>>);
 
 /// Calls `found` with each value of the parameters `unknowns` of `mine` at which every access of `mine` is one of
 /// `theirs`, and the buffers they go with, until it says to stop. `mine` reads its parameters by name, each between
@@ -91,19 +55,11 @@ pub(super) fn mappings(
     found: &mut Found<'_>,
 ) -> Result<bool> {
     let (own, other) = (loops(mine), loops(theirs));
-    // A loop that states its range is as long as the range says, and the ranges are compared.
-    let ranged = |a: &Ranged, b: &Ranged| a.2.is_some() && b.2.is_some();
-    if own.len() != other.len()
-        || (own.iter().zip(&other)).any(|(a, b)| a.1 != b.1 && !ranged(a, b))
-    {
+    if own.len() != other.len() || own.iter().zip(&other).any(|(a, b)| a.1 != b.1) {
         return Ok(false);
     }
     let spelled: HashMap<Name, Name> = other.iter().zip(&own).map(|(b, a)| (b.0, a.0)).collect();
     let theirs = theirs.map_each(&mut |stmt| Statement::rename(stmt, &spelled));
-    let (bounds, tests) = (
-        [loops(mine), loops(&theirs)],
-        [tests_of(mine), tests_of(&theirs)],
-    );
     let empty = SimplifyCtx::empty();
     let (mine, theirs) = (touches(mine, &empty), touches(&theirs, &empty));
     let read = |touches: &[Touch], other: &[Touch]| {
@@ -122,11 +78,6 @@ pub(super) fn mappings(
     }
     let mut bound: Bound = (mine.iter()).map(|touch| (touch.of, touch.of)).collect();
     bound.extend(own_read.into_iter().zip(others));
-    let (tested, looped) = (Name::new("_test"), |at: usize| {
-        Name::new(&format!("_loop{at}"))
-    });
-    bound.insert(tested, tested);
-    bound.extend((0..own.len()).map(|at| (looped(at), looped(at))));
     let mut solving = Solving {
         unknowns: unknowns.iter().map(|held| held.0).collect(),
         sums: Sums {
@@ -141,84 +92,30 @@ pub(super) fn mappings(
         bound: &bound,
     };
     let mut held = Pinned::new();
-    // The names a test may read: the parameters, the coordinates of the other value and the loops of the two.
-    let coordinate = |name: &Name| {
-        solving.sums.sought.contains(name)
-            || solving.sums.loops.contains(name)
-            || ctx.ranges.contains_key(name)
-    };
-    let index_test = |test: &Expression| {
-        test.operation().is_some_and(|(op, _)| op.is_comparison())
-            && test.free_vars().iter().all(|name| coordinate(name))
-    };
-    let tests = tests.map(|held| -> Vec<Expression> {
-        held.into_iter().filter(|test| index_test(test)).collect()
-    });
-    let mut accesses = |side: usize, touches: &[Touch]| -> Vec<Access> {
-        let sums = &mut solving.sums;
-        let mut out: Vec<Access> = Vec::new();
-        for touch in touches {
+    let mut accesses = |touches: &[Touch]| -> Vec<Access> {
+        let mut entries = |touch: &Touch| {
             let entries = touch.index.iter();
-            out.push(Access {
-                of: touch.of,
-                entries: entries.map(|entry| sums.entry(entry, &mut held)).collect(),
-                soft: false,
-            });
-        }
-        // The bounds of each loop both values give a range, and each test of a select over coordinates alone.
-        for (at, ((_, _, mine), (_, _, theirs))) in bounds[0].iter().zip(&bounds[1]).enumerate() {
-            let own = [mine, theirs][side];
-            if let (Some((start, end)), true) = (own, mine.is_some() && theirs.is_some()) {
-                out.push(Access {
-                    of: looped(at),
-                    entries: vec![sums.entry(start, &mut held), sums.entry(end, &mut held)],
-                    soft: true,
-                });
-            }
-        }
-        for test in &tests[side] {
-            if let Some((test, _)) = sums.test(test, &mut held) {
-                out.push(Access {
-                    of: tested,
-                    entries: vec![Entry {
-                        whole: None,
-                        sides: None,
-                        test: Some(test),
-                    }],
-                    soft: true,
-                });
-            }
-        }
-        out
+            let sums = &mut solving.sums;
+            entries.map(|entry| sums.entry(entry, &mut held)).collect()
+        };
+        (touches.iter())
+            .map(|touch| (touch.of, entries(touch)))
+            .collect()
     };
-    let (mine, theirs) = (accesses(0, &mine), accesses(1, &theirs));
+    let (mine, theirs) = (accesses(&mine), accesses(&theirs));
     solving.search(&mine, &theirs, &held, &mut HashSet::new(), &mut |at| {
         found(at, &bound)
     })
 }
 
-/// A loop: its name, its extent, and the range it states.
-type Ranged = (Name, Dim, Option<(Expression, Expression)>);
-
-/// The loops of `body` in order, each with its extent and the range it states.
-fn loops(body: &Body) -> Vec<Ranged> {
+/// The loops of `body` in order, each with its extent.
+fn loops(body: &Body) -> Vec<(Name, Dim)> {
     let stmts = body.iter_stmts().into_iter();
     let loops = stmts.filter_map(|stmt| match &*stmt {
-        Statement::Loop(l) => Some((l.axis.name, l.axis.extent.clone(), l.range.clone())),
+        Statement::Loop(l) => Some((l.axis.name, l.axis.extent.clone())),
         _ => None,
     });
     loops.collect()
-}
-
-/// The tests of the selects of `body`, in order.
-fn tests_of(body: &Body) -> Vec<Expression> {
-    let mut out = Vec::new();
-    for stmt in body.iter_stmts() {
-        if let Statement::Select(select) = &*stmt {
-            out.extend(select.branches.iter().map(|branch| branch.select.clone()));
-        }
-    }
-    out
 }
 
 /// `expression` as a quotient or a remainder by an integer above one: what is divided, by what, and whether it is
@@ -348,57 +245,14 @@ impl Sums {
         stated(held, sum)
     }
 
-    /// `expression` as a sum of names ([`Sums::sum`]). Where a term of it is a choice, also the sums it is with each
-    /// choice at its first value and with each at its second, and where it holds one choice alone, the test of that
-    /// one, the value it chooses where the test holds first.
-    fn entry(&mut self, expression: &Expression, held: &mut Pinned) -> Entry {
+    /// `expression` as a sum of names ([`Sums::sum`]), and after it, where a term of it is a choice, the sums it is
+    /// with each choice its first value and with each its second.
+    fn entry(&mut self, expression: &Expression, held: &mut Pinned) -> Vec<Affine> {
         let terms = affine_terms(expression, ExprClass::Index).terms;
-        let tests: Vec<&Expression> = (terms.iter())
-            .filter_map(|(_, part)| part.choice().map(|(test, _)| test))
-            .collect();
-        let whole = Some(self.sum(expression, None, held));
-        if tests.is_empty() {
-            let (sides, test) = (None, None);
-            return Entry { whole, sides, test };
-        }
-        let mut sides = [0, 1].map(|side| self.sum(expression, Some(side), held));
-        let test = match tests[..] {
-            [test] => self.test(test, held),
-            _ => None,
-        };
-        if test.as_ref().is_some_and(|(_, swapped)| *swapped) {
-            sides.swap(0, 1);
-        }
-        Entry {
-            whole,
-            sides: Some(sides),
-            test: test.map(|(test, _)| test),
-        }
-    }
-
-    /// The comparison `test` of two integers as a sum against zero ([`Test`]), and whether it is that test denied
-    /// (`a != b` is `a - b == 0` denied); `None` where it is no such comparison.
-    fn test(&mut self, test: &Expression, held: &mut Pinned) -> Option<(Test, bool)> {
-        use Operation::{Equal, Greater, GreaterEqual, Less, LessEqual, NotEqual};
-        let (op, left, right) = test.as_binary()?;
-        if !op.is_comparison()
-            || [left, right]
-                .iter()
-                .any(|side| ExprClass::Index.check(side).is_err())
-        {
-            return None;
-        }
-        let (left, right) = (self.sum(left, None, held), self.sum(right, None, held));
-        let (mut sum, less, equal) = match op {
-            Less => (left.plus(&right.scaled(-1)), 0, false),
-            LessEqual => (left.plus(&right.scaled(-1)), 1, false),
-            Greater => (right.plus(&left.scaled(-1)), 0, false),
-            GreaterEqual => (right.plus(&left.scaled(-1)), 1, false),
-            Equal | NotEqual => (left.plus(&right.scaled(-1)), 0, true),
-            _ => return None,
-        };
-        sum.constant -= less;
-        Some((Test { equal, sum }, op == NotEqual))
+        let chooses = terms.iter().any(|(_, part)| part.choice().is_some());
+        let sides = chooses.then_some([Some(0), Some(1)]);
+        let sides = [None].into_iter().chain(sides.into_iter().flatten());
+        sides.map(|side| self.sum(expression, side, held)).collect()
     }
 
     /// The name of `part`, which is no sum.
@@ -495,15 +349,11 @@ impl Solving<'_> {
     /// `held` with `sum == 0` too: a name sought that it holds at a coefficient of one is that sum of the other names.
     /// Where the other names sought go by a multiple the name's ends are less than apart, the name and they are the
     /// remainder and the quotient of the rest by that multiple, the remainder from the name's least. `false` where
-    /// it contradicts what is held, or holds the names sought at larger coefficients only. A part that is no sum is a
-    /// name of the other value where it reads no name sought; a sum that reads one that does says nothing.
+    /// it contradicts what is held, or holds the names sought at larger coefficients only. A sum that reads a part
+    /// that is no sum says nothing.
     fn hold(&mut self, held: &mut Pinned, sum: Affine) -> bool {
         let mut sum = stated(held, sum);
-        // A part that is no sum is a value of the other where it reads none of the names sought, and a name sought may
-        // be a sum that holds it; one that reads a name sought says nothing.
-        let mut parts = (self.sums.parts.values()).filter(|part| sum.terms.contains_key(part));
-        let reads_part = parts.clone().next().is_some();
-        if parts.any(|part| !self.sums.stands.contains_key(part)) {
+        if (self.sums.parts.values()).any(|part| sum.terms.contains_key(part)) {
             return true;
         }
         // `16 * x == 16 * y` is `x == y`.
@@ -517,7 +367,7 @@ impl Solving<'_> {
         let sought = |name: &Name| self.sums.sought.contains(name);
         let pivot = (sum.terms.iter()).find(|(name, by)| sought(name) && by.abs() == 1);
         let Some((name, by)) = pivot.map(|(name, by)| (*name, *by)) else {
-            return reads_part || (sum.terms.is_empty() && sum.constant == 0);
+            return sum.terms.is_empty() && sum.constant == 0;
         };
         // `by * name + rest == 0` with `by` of one: the name is `-by * rest`.
         let mut rest = sum.scaled(-by);
@@ -525,9 +375,7 @@ impl Solving<'_> {
         let others = || rest.terms.iter().filter(|(name, _)| sought(name));
         let multiple = others().fold(0, |held, (_, at)| gcd(held, *at)).abs();
         let ends = self.sums.ranges.get(&name).copied();
-        // A remainder is by a multiple above zero: a name of no value (a loop of no trip) is within none.
-        let within = |ends: &Interval| multiple > 0 && ends.hi - ends.lo < i128::from(multiple);
-        let Some(ends) = ends.filter(within) else {
+        let Some(ends) = ends.filter(|ends| ends.hi - ends.lo < i128::from(multiple)) else {
             // A parameter that reads a loop of the values, and no name still sought, is a value of none.
             let turns = self.unknowns.contains(&name)
                 && multiple == 0
@@ -568,78 +416,29 @@ impl Solving<'_> {
                 None => Ok(false),
             };
         };
-        let to = self.bound[&first.of];
-        let alike = |other: &&Access| other.of == to && other.entries.len() == first.entries.len();
+        let to = self.bound[&first.0];
+        let alike = |other: &&Access| other.0 == to && other.1.len() == first.1.len();
         for other in theirs.iter().filter(alike) {
-            // What the entries say together, each way they may be read ([`Solving::ways`]).
-            let mut ways = vec![held.clone()];
-            for (mine, theirs) in first.entries.iter().zip(&other.entries) {
-                let mut next = Vec::new();
-                for held in &ways {
-                    for way in self.ways(held, mine, theirs) {
-                        if !next.contains(&way) {
-                            next.push(way);
-                        }
+            // What the entries say together. Two entries that hold a choice say what their values say, each of the
+            // one against the same of the other, where that contradicts nothing held.
+            let mut next = held.clone();
+            let fits = first.1.iter().zip(&other.1).all(|(mine, theirs)| {
+                if mine.len() == 1 || mine.len() != theirs.len() {
+                    return self.hold(&mut next, mine[0].plus(&theirs[0].scaled(-1)));
+                }
+                for (mine, theirs) in mine[1..].iter().zip(&theirs[1..]) {
+                    let mut with = next.clone();
+                    if self.hold(&mut with, mine.plus(&theirs.scaled(-1))) {
+                        next = with;
                     }
                 }
-                ways = next;
-            }
-            for next in ways {
-                if self.search(rest, theirs, &next, seen, found)? {
-                    return Ok(true);
-                }
+                true
+            });
+            if fits && self.search(rest, theirs, &next, seen, found)? {
+                return Ok(true);
             }
         }
-        // A bound or a test with none to go with says nothing.
-        Ok(first.soft && self.search(rest, theirs, held, seen, found)?)
-    }
-
-    /// `held` with what the entries `mine` and `theirs` say where they are one, each way they may be read. Two plain
-    /// entries are equal. Two entries that hold a choice say what their values say, each of the one against the same
-    /// of the other, where that contradicts nothing held; first with their tests one test too ([`one_test`]), then
-    /// without. Two tests are one test or say nothing.
-    fn ways(&mut self, held: &Pinned, mine: &Entry, theirs: &Entry) -> Vec<Pinned> {
-        let mut out = Vec::new();
-        let tests = one_test(&mine.test, &theirs.test);
-        match (&mine.whole, &theirs.whole) {
-            (Some(mine_whole), Some(theirs_whole)) => {
-                let (Some(mine_sides), Some(theirs_sides)) = (&mine.sides, &theirs.sides) else {
-                    let mut next = held.clone();
-                    if self.hold(&mut next, mine_whole.plus(&theirs_whole.scaled(-1))) {
-                        out.push(next);
-                    }
-                    return out;
-                };
-                let values = |solving: &mut Self, mut next: Pinned, swapped: bool| {
-                    for side in 0..2 {
-                        let other = &theirs_sides[if swapped { 1 - side } else { side }];
-                        let mut with = next.clone();
-                        if solving.hold(&mut with, mine_sides[side].plus(&other.scaled(-1))) {
-                            next = with;
-                        }
-                    }
-                    next
-                };
-                for (swapped, zero) in tests {
-                    let mut next = held.clone();
-                    if self.hold(&mut next, zero) {
-                        out.push(values(self, next, swapped));
-                    }
-                }
-                out.push(values(self, held.clone(), false));
-            }
-            (None, None) => {
-                for (_, zero) in tests {
-                    let mut next = held.clone();
-                    if self.hold(&mut next, zero) {
-                        out.push(next);
-                    }
-                }
-                out.push(held.clone());
-            }
-            _ => {}
-        }
-        out
+        Ok(false)
     }
 
     /// Each parameter's value where `held` pins it to names of the other value; `None` where one is left free.

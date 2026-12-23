@@ -114,48 +114,6 @@ pub(super) fn simplify_binary(
     {
         return Ok(folded);
     }
-    // A test of a choice is the test of each value it chooses, read where the choice takes it. Where both are decided
-    // there, the test is what the choice tests, or that turned round: `0 == (b == 0 ? 0 : 3 - b)` is `b == 0` for `b`
-    // in `0..3`. It only folds: a test one side leaves open stays as it is written.
-    if whole {
-        for (chosen, other, first) in [(&left, &right, true), (&right, &left, false)] {
-            let Expr::Ternary(test, one, two) = &**chosen else {
-                continue;
-            };
-            if matches!(&**other, Expr::Ternary(..)) {
-                continue;
-            }
-            let tested = |value: &Expression| match first {
-                true => Expression::binary(op, value.clone(), other.clone()),
-                false => Expression::binary(op, other.clone(), value.clone()),
-            };
-            let decided = |value: &Expression, holds: bool| -> Result<Option<Option<bool>>> {
-                // `None` where the side is never reached, `Some(None)` where the test is left open there.
-                let Some(under) = ctx.assuming(test, holds) else {
-                    return Ok(None);
-                };
-                let pins = ctx.pinned_in(&under);
-                let read = tested(&value.substitute(&pins)).simplify_as(&under, class)?;
-                Ok(Some(match (read.is_truthy(), read.is_falsy()) {
-                    (true, _) => Some(true),
-                    (_, true) => Some(false),
-                    _ => None,
-                }))
-            };
-            let truth = |holds: bool| Expression::int(i64::from(holds));
-            match (decided(one, true)?, decided(two, false)?) {
-                (Some(Some(yes)), Some(Some(no))) if yes == no => return Ok(truth(yes)),
-                (Some(Some(true)), Some(Some(false))) => return Ok(test.clone()),
-                (Some(Some(false)), Some(Some(true))) => {
-                    if let Some(opposite) = test.opposite(ctx) {
-                        return Ok(opposite);
-                    }
-                }
-                (Some(Some(only)), None) | (None, Some(Some(only))) => return Ok(truth(only)),
-                _ => {}
-            }
-        }
-    }
     // A quotient and a remainder the ranges leave one value are that value, and the remainder beside such a quotient is
     // what the quotient leaves: `i % 2` is `i - 2` for `i` in `2..4`. The constant of a dividend keeps no whole divisor
     // that every value has to spare: for `k` in `0..4`, `(5 - k) % 2` is `(3 - k) % 2` and `(5 - k) / 2` is
