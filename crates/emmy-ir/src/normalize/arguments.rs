@@ -23,7 +23,13 @@ pub(super) struct Parameter {
     value: Expression,
     ends: (i64, i64),
     axis: Option<Dim>,
+    /// The value as a sum: each part it takes a multiple of, with the multiple and the least and the greatest value of
+    /// the part, and the integer added. `None` where a part has no such range.
+    sum: Option<(Vec<Part>, i64)>,
 }
+
+/// One part of a sum: the multiple, what is multiplied, and the least and the greatest value that takes.
+type Part = (i64, Expression, (i64, i64));
 
 impl Parameter {
     /// The parameter a value passes one integer for.
@@ -32,6 +38,7 @@ impl Parameter {
             value: Expression::int(value),
             ends: (value, value),
             axis: None,
+            sum: Some((Vec::new(), value)),
         }
     }
 
@@ -81,24 +88,131 @@ pub(super) struct Side {
     pub(super) at: Vec<Expression>,
 }
 
-/// The values several values of one way read of a parameter between them, `read` what each does: one side, every
+/// The values several values of one way read of a parameter between them, `read` what each does, as the sides of a
+/// box that holds no value between the parts the calls read. Where every value passes a sum of the same multiples
+/// (a block and a row in it, `64 * b + r`), each part is a side that steps by its multiple, and the integers the
+/// values add are one side more, stepping by what they differ by. Two sides that tile are one: sixteenth rows at
+/// blocks of 64 are every sixteenth row. The sides stand from the greatest step. Anything else is one side, every
 /// integer from the least to the greatest.
 pub(super) fn boxed(read: Vec<Parameter>) -> Vec<Side> {
-    let least = read.iter().map(|held| held.ends.0).min().unwrap_or(0);
-    let most = read.iter().map(|held| held.ends.1).max().unwrap_or(0);
-    let at = |held: &Parameter| {
-        Expression::binary(
-            Operation::Subtract,
-            held.value.clone(),
-            Expression::int(least),
-        )
+    by_parts(&read).unwrap_or_else(|| {
+        let least = read.iter().map(|held| held.ends.0).min().unwrap_or(0);
+        let most = read.iter().map(|held| held.ends.1).max().unwrap_or(0);
+        let at = |held: &Parameter| past(held.value.clone(), least);
+        vec![Side {
+            least,
+            step: 1,
+            count: most - least + 1,
+            at: read.iter().map(at).collect(),
+        }]
+    })
+}
+
+/// `value` less `least`.
+fn past(value: Expression, least: i64) -> Expression {
+    Expression::binary(Operation::Subtract, value, Expression::int(least))
+}
+
+/// [`boxed`] by the parts of the sums `read` are; `None` where they are no sums of the same multiples, each
+/// multiple positive and taken once.
+fn by_parts(read: &[Parameter]) -> Option<Vec<Side>> {
+    let sums: Vec<&(Vec<Part>, i64)> = read
+        .iter()
+        .map(|held| held.sum.as_ref())
+        .collect::<Option<_>>()?;
+    let mut ordered: Vec<Vec<&Part>> = Vec::with_capacity(sums.len());
+    for (parts, _) in &sums {
+        let mut parts: Vec<&Part> = parts.iter().collect();
+        parts.sort_by_key(|(multiple, ..)| *multiple);
+        let apart = parts.windows(2).all(|pair| pair[0].0 < pair[1].0);
+        if !apart || parts.iter().any(|(multiple, ..)| *multiple < 1) {
+            return None;
+        }
+        ordered.push(parts);
+    }
+    let multiples = |parts: &Vec<&Part>| {
+        parts
+            .iter()
+            .map(|(multiple, ..)| *multiple)
+            .collect::<Vec<i64>>()
     };
-    vec![Side {
+    if ordered
+        .iter()
+        .any(|parts| multiples(parts) != multiples(&ordered[0]))
+    {
+        return None;
+    }
+    // Each part over the values the sites read of it between them, and what a site adds once its parts count from
+    // their least.
+    let mut sides = Vec::with_capacity(ordered[0].len() + 1);
+    let mut added: Vec<i64> = sums.iter().map(|(_, more)| *more).collect();
+    for part in 0..ordered[0].len() {
+        let step = ordered[0][part].0;
+        let least = ordered.iter().map(|parts| parts[part].2.0).min()?;
+        let most = ordered.iter().map(|parts| parts[part].2.1).max()?;
+        for held in added.iter_mut() {
+            *held += step * least;
+        }
+        let at = ordered
+            .iter()
+            .map(|parts| past(parts[part].1.clone(), least));
+        sides.push(Side {
+            least: 0,
+            step,
+            count: most - least + 1,
+            at: at.collect(),
+        });
+    }
+    let least = added.iter().copied().min()?;
+    let step = added
+        .iter()
+        .fold(0, |step, held| gcd(step, held - least))
+        .max(1);
+    let most = added.iter().copied().max()?;
+    sides.push(Side {
         least,
-        step: 1,
-        count: most - least + 1,
-        at: read.iter().map(at).collect(),
-    }]
+        step,
+        count: (most - least) / step + 1,
+        at: (added
+            .iter()
+            .map(|held| Expression::int((held - least) / step)))
+        .collect(),
+    });
+    // A side of one value is the integer it is. Of the others, the lesser step first: two that tile are one, and two
+    // that overlap are no digits of one number, which leaves the box from the least to the greatest.
+    let (fixed, mut moving): (Vec<Side>, Vec<Side>) =
+        sides.into_iter().partition(|side| side.count == 1);
+    moving.sort_by_key(|side| side.step);
+    let mut tiled: Vec<Side> = Vec::with_capacity(moving.len());
+    for side in moving {
+        match tiled.last_mut() {
+            Some(under) if under.step * under.count > side.step => return None,
+            Some(under) if under.step * under.count == side.step => {
+                let over = |(low, high): (&Expression, &Expression)| {
+                    let high = Expression::binary(
+                        Operation::Multiply,
+                        Expression::int(under.count),
+                        high.clone(),
+                    );
+                    Expression::binary(Operation::Add, low.clone(), high)
+                };
+                under.at = under.at.iter().zip(&side.at).map(over).collect();
+                under.least += side.least;
+                under.count *= side.count;
+            }
+            _ => tiled.push(side),
+        }
+    }
+    tiled.reverse();
+    tiled.extend(fixed);
+    Some(tiled)
+}
+
+fn gcd(one: i64, other: i64) -> i64 {
+    match other {
+        0 => one.abs(),
+        _ => gcd(other, one % other),
+    }
 }
 
 /// The name of the parameter at `place` in the arguments ([`made_of`]).
@@ -127,10 +241,23 @@ pub(super) fn made_of(
                 (end(range.lo)?, end(range.hi)?)
             }
         };
+        // The value as a sum of parts, each with the values it takes.
+        let whole = |value: i128| i64::try_from(value).ok();
+        let sum = super::outline::terms(&held.value, ctx)
+            .ok()
+            .and_then(|(parts, more)| {
+                let ranged = |(multiple, part): (i64, Expression)| {
+                    let range = part.range(ctx)?;
+                    Some((multiple, part, (whole(range.lo)?, whole(range.hi)?)))
+                };
+                let parts: Option<Vec<Part>> = parts.into_iter().map(ranged).collect();
+                Some((parts?, more))
+            });
         parameters.push(Parameter {
             value: held.value.clone(),
             ends,
             axis,
+            sum,
         });
     }
     let arguments = (0..passed.len()).map(|place| Expression::var(&parameter(place)));
