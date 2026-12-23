@@ -16,7 +16,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-use super::arguments::{Affine, Parameter, boxed, made_of, parameter};
+use super::arguments::{Affine, Parameter, Side, boxed, made_of, parameter};
 use super::canonical::{AffineTerms, affine_sum, value_canonical};
 use super::ties::unranked;
 use super::{
@@ -876,11 +876,46 @@ fn related(sites: &[&Site]) -> Vec<Option<Relation>> {
             }
             Some(Relation::Of(other, shape?))
         };
+        // Or it is a part of the other: its quotient by an integer, or what that leaves. A group read beside its
+        // head is the head's quotient, whether a site says the head whole or as `6 * group + part`. The integers
+        // to try are what a site divides by and the multiples the other is a sum of; the normal form of an
+        // expression says whether the part of the other is this one, at every site.
+        let part = |other: usize| -> Option<Relation> {
+            let mut divisors: Vec<i64> = Vec::new();
+            for site in sites {
+                let own = site.parameters[place].value();
+                if let Some((Operation::Divide | Operation::Remainder, [_, by])) = own.operation() {
+                    divisors.extend(by.int_literal());
+                }
+                if let Ok((parts, _)) = terms(site.parameters[other].value(), &site.ctx) {
+                    divisors.extend(parts.iter().map(|(multiple, _)| *multiple));
+                }
+            }
+            divisors.retain(|by| *by > 1);
+            divisors.sort_unstable();
+            divisors.dedup();
+            for by in divisors {
+                for op in [Operation::Divide, Operation::Remainder] {
+                    let holds = sites.iter().all(|site| {
+                        let whole = site.parameters[other].value().clone();
+                        let taken = Expression::binary(op, whole, Expression::int(by));
+                        let own = site.parameters[place].value();
+                        summed(&taken, &site.ctx) == summed(own, &site.ctx)
+                    });
+                    if holds {
+                        let taken =
+                            Expression::binary(op, Expression::var(OTHER), Expression::int(by));
+                        return Some(Relation::Of(other, taken));
+                    }
+                }
+            }
+            None
+        };
         if found[place].is_some() || bases.contains(&place) {
             continue;
         }
-        let kept = (0..count).filter(|other| *other != place && found[*other].is_none());
-        if let Some(relation) = kept.into_iter().find_map(of) {
+        let kept = || (0..count).filter(|other| *other != place && found[*other].is_none());
+        if let Some(relation) = kept().find_map(of).or_else(|| kept().find_map(part)) {
             if let Relation::Of(other, _) = &relation {
                 bases.insert(*other);
             }
@@ -901,6 +936,19 @@ fn parameters_of(sites: &[&Site]) -> (Vec<Dim>, HashMap<Name, Expression>, Vec<V
     let mut passed: Vec<Vec<Expression>> = vec![Vec::new(); sites.len()];
     let kept = |place: usize| Expression::var(&kept_name(place));
     let relations = related(sites);
+    // The integer a parameter is read through a quotient or a remainder by, where another is that part of it.
+    let divided = |place: usize| -> Option<i64> {
+        relations
+            .iter()
+            .flatten()
+            .find_map(|relation| match relation {
+                Relation::Of(other, shape) if *other == place => match shape.operation() {
+                    Some((Operation::Divide | Operation::Remainder, [_, by])) => by.int_literal(),
+                    _ => None,
+                },
+                _ => None,
+            })
+    };
     for place in 0..first.parameters.len() {
         if relations[place].is_some() {
             continue;
@@ -915,7 +963,36 @@ fn parameters_of(sites: &[&Site]) -> (Vec<Dim>, HashMap<Name, Expression>, Vec<V
             continue;
         }
         let (mut least, mut terms) = (0, Vec::new());
-        for side in boxed(read.collect()) {
+        let mut sides = boxed(read.collect());
+        // A parameter read through its quotient by an integer, over whole rows of that many, is a row and a column:
+        // the two are the sides of its box, and each site passes its quotient and what that leaves.
+        let moving: Vec<&Side> = sides.iter().filter(|side| side.count > 1).collect();
+        if let (Some(by), [side]) = (divided(place), &moving[..]) {
+            let from: i64 = sides.iter().map(|side| side.least).sum();
+            if side.step == 1 && from % by == 0 && side.count % by == 0 && side.count > by {
+                let part = |op: Operation| -> Vec<Expression> {
+                    let of =
+                        |at: &Expression| Expression::binary(op, at.clone(), Expression::int(by));
+                    side.at.iter().map(of).collect()
+                };
+                let (rows, columns) = (part(Operation::Divide), part(Operation::Remainder));
+                sides = vec![
+                    Side {
+                        least: from,
+                        step: by,
+                        count: side.count / by,
+                        at: rows,
+                    },
+                    Side {
+                        least: 0,
+                        step: 1,
+                        count: by,
+                        at: columns,
+                    },
+                ];
+            }
+        }
+        for side in sides {
             least += side.least;
             if side.count == 1 {
                 continue;
