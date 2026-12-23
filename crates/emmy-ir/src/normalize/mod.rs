@@ -109,18 +109,7 @@ pub(crate) fn operations(body: &Body) -> Result<Body> {
 /// range become one loop. A recurrence's call stays, since its steps are a loop. Forming a recurrence can leave a call
 /// of its seed where no earlier step defined the cell, which is expanded like any other.
 pub fn written_out(body: &Body) -> Result<Body> {
-    WRITTEN_FORMS.of(body, |body| {
-        let rolled = roll_chains(body)?;
-        let rolled = drop_single_cells(&rolled)?;
-        let written = expanded(&rolled)?;
-        // The order of a recurrence's cells is read off its step written out, so it is settled here and nowhere
-        // else: the body read again holds each recurrence over the cells in the order of their content.
-        let ordered = order_cells(&written)?;
-        match ordered.ptr_eq(&written) {
-            true => Ok(written),
-            false => operations_over_shared_loops(&ordered),
-        }
-    })
+    WRITTEN_FORMS.of(body, |body| expanded(&roll_chains(body)?))
 }
 
 /// `body` with each call expanded and the normal form of the operations taken, as far as there are any: the writing
@@ -386,7 +375,6 @@ pub mod calls;
 pub mod canonical;
 #[cfg(test)]
 mod cases;
-mod cells;
 mod copies;
 pub mod definitions;
 pub mod demand;
@@ -411,7 +399,6 @@ pub mod ties;
 pub use axes::*;
 pub use calls::{expand_calls, expand_step_values};
 pub use canonical::*;
-use cells::{drop_single_cells, order_cells};
 pub use definitions::*;
 pub use demand::*;
 pub use fold::*;
