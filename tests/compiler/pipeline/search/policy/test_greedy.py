@@ -626,13 +626,12 @@ def test_a_recorded_bench_failure_moves_the_next_compile_off_the_arm_that_hung(t
 def test_a_retry_takes_each_kernel_set_fork_of_one_kernel_from_the_memo(monkeypatch) -> None:
     """One kernel meets its placement fork and then its split fork. A retry that shares the memo takes both
     decisions from it: neither fork reads the other's arm, so neither is ranked again."""
+    from emmy.compiler.pipeline.pipeline import _structural_domain
     from tests.compiler.helpers import case_target_tile
 
     tile = case_target_tile("fused/norm-linear-f16-scalar-reduce.json")
     ranked: list[tuple] = []
-    monkeypatch.setattr(
-        greedy, "kernel_set_ranking", lambda fp, *_: (ranked.append(greedy._structural_domain(fp.options)), list(fp.options))[1]
-    )
+    monkeypatch.setattr(greedy, "kernel_set_ranking", lambda fp, *_: (ranked.append(_structural_domain(fp.options)), list(fp.options))[1])
     ctx = SimpleNamespace(backend_name="cpu", structural_key=lambda: "ctx", gpu_name="")
     match = SimpleNamespace(root_node_id="node", rule=SimpleNamespace(name="030_cut"), graph=None)
 
