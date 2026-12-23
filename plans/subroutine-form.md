@@ -1567,6 +1567,10 @@ kernels, so a restamp, a record and a refit run before it lands would be run aga
    search picked before rings were offered (`map.9` f26x2, `map.8/map.1` f1x2, `map.15` f1x14, `map.7` f1x8:
    544 µs) and with the prior's own pick once rings are offered (`map.9` f26x14 among others: 2,114 µs), so the
    refit sees tiles over a sweep and rings at those sites.
+   From #1708 (closed): `cumsum(x @ w)` at 128 × 512 × 256 on the RTX 5090, a scan over a product. With no evidence
+   the prior picks the scan in one launch with no cooperation (877 µs) where `WORK=t32` with a cooperative scan runs
+   at 24.8 µs, as fast as eager (24 µs): a mispricing of 35 times. Record the uncooperative row, `WORK=t32` coop and
+   `WORK=t8` coop (33.8 µs), or the refit sees no cooperative scan.
    From #1667: a program that stores a row a step and reads the column-0 cell the step before stored (64 × 8 × 1024,
    five steps, kept whole), at one thread (6,727 µs), `t8` (313 µs) and `t256` (372 µs). With no evidence the prior
    picks one thread, the slowest right arm, on main too.
