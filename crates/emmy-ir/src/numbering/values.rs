@@ -330,6 +330,14 @@ impl Context<'_> {
         self.binding.iter().rposition(|bound| *bound == name)
     }
 
+    /// The loops `axes` a fold is over, the outermost first. A fold lists them by name, which is no part of what it
+    /// computes.
+    fn as_they_stand(&self, axes: &[Name]) -> Vec<Name> {
+        let mut axes = axes.to_vec();
+        axes.sort_by_key(|axis| self.depth_of(*axis));
+        axes
+    }
+
     fn reads_axis(&self, e: &Expression) -> bool {
         match &**e {
             Expr::Var(name) => self.axes.contains_key(name),
@@ -1153,7 +1161,7 @@ impl Context<'_> {
                     // and its value reads whatever coordinate its operand does.
                     let own_trip = self.seeded_at.get(&s.name) == Some(&self.loops.len());
                     let bound: Vec<Name> = if !s.axes.is_empty() {
-                        s.axes.to_vec()
+                        self.as_they_stand(&s.axes)
                     } else if own_trip {
                         Vec::new()
                     } else {
@@ -1673,6 +1681,24 @@ mod tests {
         let first = of();
         for _ in 0..32 {
             assert_eq!(of(), first);
+        }
+    }
+
+    /// A fold over two loops numbers alike whatever the loops are called: it lists them by name, and two copies of one
+    /// fold can list theirs in two orders. So does a value that reads such a state as it stood a step before.
+    #[test]
+    fn a_fold_over_two_loops_numbers_alike_under_any_names() {
+        for update in ["s <- add(s, x) over", "p = s * x\n    s <- add(s, p) over"] {
+            let numbered = |outer: &str, inner: &str, axes: &str| {
+                let body = crate::text::parse_body(&format!(
+                    "for {outer} in 0..2:\n  for {inner} in 0..4 seed=false:\n    \
+                     f32 x = load A[{outer}, {inner}]\n    {update} {axes}\nO[0] = s"
+                ))
+                .unwrap();
+                let numbering = value_numbers(&body, &|name| Key::Str(*name), Chains::Flat);
+                numbering.values[&Name::from("s")].clone()
+            };
+            assert_eq!(numbered("a", "b", "a, b"), numbered("z", "b", "b, z"));
         }
     }
 

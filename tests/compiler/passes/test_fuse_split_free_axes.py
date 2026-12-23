@@ -16,8 +16,6 @@ noncommutative one computes a different value."""
 
 from __future__ import annotations
 
-from dataclasses import replace
-
 from emmy.compiler.dim import Dim
 from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.axis import Axis
@@ -58,20 +56,19 @@ def _split_n_body(write_index: str) -> Body:
     )
 
 
-def _free_chain(op: LoopOp) -> list[Loop]:
-    out, cur = [], op.body
+def _free_chain(body: Body) -> list[Loop]:
+    out, cur = [], body
     while len(cur) == 1 and isinstance(cur[0], Loop) and not cur[0].is_reduce:
         out.append(cur[0])
         cur = cur[0].body
     return out
 
 
-def _run(g: Graph) -> LoopOp:
-    """The ``out`` kernel's loop op with its free coordinates canonical, as the tile lift leaves them."""
+def _run(g: Graph) -> Body:
+    """The ``out`` kernel's body with its free coordinates canonical, as the tile lift reads it."""
     node = g.nodes["out"]
     op = node.op.with_io(g, node)
-    body = _SPLIT.canonical_free_axes(op.body, {name: t.shape for name, t in {**op.inputs, **op.outputs}.items()})
-    return op if body is None else replace(op, body=body)
+    return _SPLIT.canonical_free_axes(op.body, {name: t.shape for name, t in {**op.inputs, **op.outputs}.items()}) or op.body
 
 
 def _mixed_row_head_graph(extent: int) -> Graph:
@@ -92,44 +89,44 @@ def _mixed_row_head_graph(extent: int) -> Graph:
 
 def test_flattened_row_head_restores_separate_operand_axes():
     graph = _mixed_row_head_graph(M * H)
-    op = _run(graph)
-    loads = {load.input: load for load in op.loads}
+    body = _run(graph)
+    loads = {load.input: load for load in body.loads}
     assert not any(
         isinstance(expression, BinaryExpression) and expression.op in ("/", "//", "%")
-        for load in op.loads
+        for load in body.loads
         for index in load.index
         for expression in index.subterms()
     )
     assert len(loads["x"].index[1].free_vars()) == 1
     assert not loads["x"].index[1].free_vars() & loads["w"].index[0].free_vars()
-    assert _run(graph).body == op.body
+    assert _run(graph) == body
 
 
 def test_flattened_row_head_with_partial_last_head_stays_flat():
     graph = _mixed_row_head_graph(M * H - 1)
     before = graph.nodes["out"].op
-    assert _run(graph).body == before.body
+    assert _run(graph) == before.body
 
 
-def _lift(op: LoopOp, shape=(1,)) -> TileOp:
+def _lift(body: Body, shape=(1,)) -> TileOp:
     graph = Graph()
-    graph.add_node(op, [], Tensor("out", shape), node_id="out")
+    graph.add_node(LoopOp(body=body), [], Tensor("out", shape), node_id="out")
     graph.outputs = ["out"]
     return Pipeline.build(["tile/lift"], select=["lift"]).run(graph).nodes["out"].op
 
 
-def _reduce_name(op: LoopOp) -> str:
-    return next(s.axis.name for s in op.body.iter() if isinstance(s, Loop) and s.is_reduce)
+def _reduce_name(body: Body) -> str:
+    return next(s.axis.name for s in body.iter() if isinstance(s, Loop) and s.is_reduce)
 
 
 def test_split_n_pair_fuses():
-    op = _run(_graph(_split_n_body("0, a0, a1, a2"), (1, M, H, D)))
-    chain = _free_chain(op)
+    body = _run(_graph(_split_n_body("0, a0, a1, a2"), (1, M, H, D)))
+    chain = _free_chain(body)
     assert [ln.axis.extent for ln in chain] == [Dim(M), Dim(H * D)], "the (h, d) pair must fuse into one N axis"
     n = chain[1].axis.name
-    wv = next(s for s in op.body.iter() if isinstance(s, Load) and s.input == "w")
-    assert wv.index == (Var(n), Var(_reduce_name(op))), "the composite operand index must collapse to the bare fused axis"
-    wr = next(s for s in op.body.iter() if isinstance(s, Write))
+    wv = next(s for s in body.iter() if isinstance(s, Load) and s.input == "w")
+    assert wv.index == (Var(n), Var(_reduce_name(body))), "the composite operand index must collapse to the bare fused axis"
+    wr = next(s for s in body.iter() if isinstance(s, Write))
     assert wr.index[2] == BinaryExpression("/", Var(n), Literal(D, "int"))
     assert wr.index[3] == BinaryExpression("%", Var(n), Literal(D, "int"))
 
@@ -155,11 +152,11 @@ def test_split_m_pair_fuses():
     g.add_node(InputOp(), [], Tensor("w", (H * D, K)), node_id="w")
     g.add_node(LoopOp(body=body), ["x", "w"], Tensor("out", (1, 2, 4, H * D)), node_id="out")
     g.inputs, g.outputs = ["x", "w"], ["out"]
-    op = _run(g)
-    chain = _free_chain(op)
+    body = _run(g)
+    chain = _free_chain(body)
     assert [ln.axis.extent for ln in chain] == [Dim(M), Dim(H * D)]
-    xv = next(s for s in op.body.iter() if isinstance(s, Load) and s.input == "x")
-    assert xv.index == (Literal(0, "int"), Var(chain[0].axis.name), Var(_reduce_name(op)))
+    xv = next(s for s in body.iter() if isinstance(s, Load) and s.input == "x")
+    assert xv.index == (Literal(0, "int"), Var(chain[0].axis.name), Var(_reduce_name(body)))
 
 
 def _packed_split_graph() -> Graph:
@@ -191,11 +188,11 @@ def _packed_split_graph() -> Graph:
 def test_packed_operand_split_pair_fuses():
     """A pair-packed weight address holds the row axis inside a division. The pair still fuses: the
     composite collapses to the bare axis, and the division that remains reads ``k`` alone."""
-    op = _run(_packed_split_graph())
-    chain = _free_chain(op)
+    body = _run(_packed_split_graph())
+    chain = _free_chain(body)
     assert [ln.axis.extent for ln in chain] == [Dim(M), Dim(H * D)], "the packed pair must fuse"
     n = chain[1].axis.name
-    wv = next(s for s in op.body.iter() if isinstance(s, Load) and s.input == "w")
+    wv = next(s for s in body.iter() if isinstance(s, Load) and s.input == "w")
     assert wv.index[0] == Var(n), "the packed row dim must collapse to the bare fused axis"
     assert n not in wv.index[1].free_vars(), f"the row axis stayed inside the packed offset: {wv.index[1]}"
 
@@ -232,16 +229,16 @@ def test_axis_addressed_alone_declines():
     g.add_node(InputOp(), [], Tensor("b", (D,)), node_id="b")
     g.add_node(LoopOp(body=body), ["x", "w", "b"], Tensor("out", (1, M, H, D)), node_id="out")
     g.inputs, g.outputs = ["x", "w", "b"], ["out"]
-    op = _run(g)
-    assert [ln.axis.extent for ln in _free_chain(op)] == [Dim(M), Dim(H), Dim(D)], "the pair must decline"
+    body = _run(g)
+    assert [ln.axis.extent for ln in _free_chain(body)] == [Dim(M), Dim(H), Dim(D)], "the pair must decline"
 
 
 def test_permuted_split_store_keeps_the_axes_separate():
     """Output-storage order is canonical, so a transposed ``[d, h]`` store keeps the pair split."""
-    op = _run(_graph(_split_n_body("0, a0, a2, a1"), (1, M, D, H)))
-    chain = _free_chain(op)
+    body = _run(_graph(_split_n_body("0, a0, a2, a1"), (1, M, D, H)))
+    chain = _free_chain(body)
     assert [ln.axis.extent for ln in chain] == [Dim(M), Dim(D), Dim(H)]
-    wr = next(s for s in op.body.iter() if isinstance(s, Write))
+    wr = next(s for s in body.iter() if isinstance(s, Write))
     assert wr.index == (Literal(0, "int"), *(Var(loop.axis.name) for loop in chain))
 
 
@@ -268,13 +265,13 @@ def test_split_pair_fuses_across_an_intervening_free_loop():
     """The transposed projection: the pair interchanges past ``s`` (free loops are parallel) and
     fuses under it — the weight load collapses to the bare axis, the store keeps the permuted
     ``[0, f//D, s, f%D]``."""
-    op = _run(_graph(_transposed_body(), (1, H, M, D)))
-    chain = _free_chain(op)
+    body = _run(_graph(_transposed_body(), (1, H, M, D)))
+    chain = _free_chain(body)
     assert [ln.axis.extent for ln in chain] == [Dim(M), Dim(H * D)], "s stays outer; the (h, d) pair fuses under it"
     n = chain[1].axis.name
-    wv = next(s for s in op.body.iter() if isinstance(s, Load) and s.input == "w")
-    assert wv.index == (Var(n), Var(_reduce_name(op)))
-    wr = next(s for s in op.body.iter() if isinstance(s, Write))
+    wv = next(s for s in body.iter() if isinstance(s, Load) and s.input == "w")
+    assert wv.index == (Var(n), Var(_reduce_name(body)))
+    wr = next(s for s in body.iter() if isinstance(s, Write))
     s_name = chain[0].axis.name
     assert wr.index == (
         Literal(0, "int"),
@@ -290,8 +287,8 @@ def test_transposed_canonical_nest_orders_free_by_the_remainder_dim():
     one) and the contraction binds with the weight as B. Positioning by the quotient dim would
     make the fused axis ``m`` and the stride-``D`` ``s`` the column — the mma store's ``+ col``
     would then address the wrong element (and did: a hang on the GPU)."""
-    op = _run(_graph(_transposed_body(), (1, H, M, D)))
-    tile = _lift(op)
+    body = _run(_graph(_transposed_body(), (1, H, M, D)))
+    tile = _lift(body)
     assert [a.extent for a in tile.place.free] == [Dim(M), Dim(H * D)]
     node = tile.op
     assert node.axis is not None and node.as_contraction() is not None
@@ -314,7 +311,7 @@ def test_canonical_nest_classifies_as_contraction():
                 out[0, a0, n // {D}, n % {D}] = acc
         """
     )
-    tile = _lift(LoopOp(body=body))
+    tile = _lift(body)
     assert [a.extent for a in tile.place.free] == [Dim(M), Dim(H * D)]
     node = tile.op
     assert node.axis is not None and node.as_contraction() is not None

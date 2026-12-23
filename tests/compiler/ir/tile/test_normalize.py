@@ -416,7 +416,8 @@ def test_promoted_attention_output_sweep_closes_the_a100_b_seam_idempotently() -
     tile = case_target_tile("attention/rmsnorm-gqa-b-cut.json")
     reconstructed = TileOp(op=tile.op, place=tile.place, axes=tile.axes, output_specs=tile.output_specs)
 
-    assert tuple(axis.extent for axis in tile.place.free) == (Dim(4), Dim(4), Dim(16))
+    # The four heads are two loops of two: two query heads read one key head.
+    assert tuple(axis.extent for axis in tile.place.free) == (Dim(2), Dim(2), Dim(4), Dim(16))
     assert all(spec.sweep == () for spec in tile.output_specs)
     assert reconstructed.op is tile.op
     # The authored seam — the normalized K the score reads, per KV head, key and value-width element — is offered.

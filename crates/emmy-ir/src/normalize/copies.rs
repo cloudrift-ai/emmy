@@ -20,6 +20,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use super::axes::digits_at;
 use super::calls::{self, object};
 use super::nests::operations_over_shared_loops;
 use super::roll::stored;
@@ -216,10 +217,16 @@ impl Site {
         let rename: HashMap<Name, Name> =
             own.map(|name| (*name, fresh(name, &mut taken))).collect();
         let merged = merged.map_each(&mut |stmt| Statement::rename(stmt, &rename));
-        let (flat, _, store) = taken_off(&merged)?;
-        // The loops around the statement are the ones around the copy's store, told by the index of the store.
+        let (flat, around, store) = taken_off(&merged)?;
+        // The loops around the statement are the ones around the copy's store, told by the index of the store: each
+        // loop an entry spells is its digit of the statement's loop.
+        let extent = |name: Name| {
+            (around.iter().find(|axis| axis.name == name)).map(|axis| axis.extent.clone())
+        };
         let mut here: HashMap<Name, Expression> = (store.index.iter().zip(&self.axes))
-            .filter_map(|(at, axis)| Some((*at.as_var()?, Expression::var(axis))))
+            .flat_map(|(at, axis)| {
+                digits_at(at, &extent, &Expression::var(axis)).unwrap_or_default()
+            })
             .collect();
         here.insert(Name::from(PLACE), place.clone());
         let mut stmts: Vec<Arc<Statement>> =
@@ -770,5 +777,45 @@ sub out{t}(i in 0..8) -> v:
         for taps in permutations(&[0, 1, 2, 3]) {
             assert_eq!(form(&taps), first, "{taps:?}");
         }
+    }
+
+    #[test]
+    fn copies_stored_over_the_digits_of_a_loop_read_back_at_its_digits() {
+        // The halves of a rotation meet in a select over a loop of 72, and the halves of each half over 36: the loop a
+        // merged copy is stored over is cut into digits, and the copy reads each digit of the statement's loop.
+        let given = "sub c(p0 in 0..4, p1 in 0..36) -> v:
+  x = load P[p0, 0]
+  y = load P[p0, 1]
+  a = load C[x, p1 < 18 ? p1 : 0]
+  b = load C[y, p1 < 18 ? 0 : p1 - 18]
+  v = select:
+    a when p1 < 18
+    b when true
+sub h(p0 in 0..4, p1 in 0..72) -> v:
+  l = call c[P, C](p0, p1 < 36 ? p1 : 0)
+  r = call c[P, C](p0, p1 < 36 ? 0 : p1 - 36)
+  q0 = load Q[p0, p1 < 36 ? p1 : 0]
+  q1 = load Q[p0, p1 < 36 ? 0 : p1 - 36]
+  m = l * q0
+  n = r * q1
+  v = select:
+    m when p1 < 36
+    n when true
+for i in 0..4:
+  for j in 0..72:
+    v = call h[P, C, Q](i, j)
+    out[i, j] = v";
+        crate::memo::clear_all();
+        let seen = text(&crate::normalize::written_out(&body(given)).unwrap());
+        let expected = "for a0 in 0..4:
+  for a1 in 0..2:
+    for a2 in 0..2:
+      in0 = load P[a0, a2]
+      for a3 in 0..18:
+        in1 = load Q[a0, 18 * a2 + a3]
+        in2 = load C[in0, a3]
+        v0 = in1 * in2
+        out[a0, 36 * a1 + 18 * a2 + a3] = v0";
+        assert_eq!(seen, expected);
     }
 }

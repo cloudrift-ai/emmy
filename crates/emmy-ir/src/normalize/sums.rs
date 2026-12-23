@@ -410,13 +410,6 @@ mod tests {
         text(&normalize_body(&body(source)).unwrap())
     }
 
-    /// `given` in one reading is final: its normal form reads back as itself.
-    fn final_form(given: &str) -> String {
-        let once = normal(given);
-        assert_eq!(text(&afresh(&once)), once, "{given}");
-        once
-    }
-
     /// Rows of `exp(X)` combined one by one with `op`, the last `kept` results stored.
     fn combined(op: char, rows: &[usize], kept: usize) -> String {
         let mut lines = vec!["for j in 0..5:".to_owned()];

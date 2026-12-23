@@ -18,6 +18,7 @@ use std::slice::from_ref;
 use std::sync::Arc;
 
 use super::arguments::{Parameter, boxed, levelled, made_of, parameter};
+use super::axes::stored_cells;
 use super::canonical::{AffineTerms, affine_sum, value_canonical};
 use super::mapping::mappings;
 use super::subroutines::{RETURN, nest};
@@ -905,10 +906,11 @@ pub fn value_subroutine(
 }
 
 /// The value `body` stores to `output` as a subroutine over the cells it is stored at, and what else it reads. Its
-/// first parameters are the store's index, entry by entry: the coordinate an entry names, or a parameter of one
-/// position where the entry names none (the `0` of a size-one dimension). After them come the other coordinates
-/// the value reads, returned as they stand. `None` where the value is no subroutine ([`value_subroutine`]), or
-/// `body` does not store `output` once, one value a cell.
+/// first parameters are the store's index, entry by entry: the cell of the loops an entry spells as digits, each loop
+/// read as its digit of the parameter ([`stored_cells`]), so a loop named alone is the parameter itself; or a parameter
+/// of one position where the entry is a constant (the `0` of a size-one dimension). After them come the other
+/// coordinates the value reads, returned as they stand. `None` where the value is no subroutine
+/// ([`value_subroutine`]), or `body` does not store `output` once, one value a cell.
 ///
 /// A cell the value does not read is a parameter all the same: a call of the subroutine names the cell it reads
 /// whatever the value there is computed from, and names it as an index of the buffer does. What tells the states of
@@ -947,36 +949,23 @@ pub fn stored_subroutine(body: &Body, output: Name) -> Result<Option<(Arc<Subrou
         return Ok(None);
     };
     let read: Vec<Option<Name>> = at.iter().map(|held| held.as_var().copied()).collect();
+    let called = |place| argument(target.axes.len() + place);
+    let Ok((cells, digits)) = stored_cells(&write.index, around, &called) else {
+        return Ok(None);
+    };
     let mut taken: Vec<bool> = vec![false; read.len()];
-    let mut fresh = target.axes.len();
-    let mut axes: Vec<Arc<Axis>> = Vec::with_capacity(write.index.len());
-    for entry in write.index.iter() {
-        // The coordinate the entry names, once: the parameter the value reads it by, or one it does not read.
-        let cell = entry
-            .as_var()
-            .filter(|name| around.iter().any(|axis| axis.name == **name));
-        let held = cell.and_then(|name| {
-            read.iter()
-                .position(|held| *held == Some(*name))
-                .filter(|position| !std::mem::replace(&mut taken[*position], true))
-        });
-        axes.push(match held {
-            Some(position) => target.axes[position].clone(),
-            None => {
-                let extent = match cell {
-                    Some(name) => around
-                        .iter()
-                        .rfind(|axis| axis.name == *name)
-                        .unwrap()
-                        .extent
-                        .clone(),
-                    None => Dim::static_(1),
-                };
-                fresh += 1;
-                Axis::new(&argument(fresh - 1), extent, None)
-            }
-        });
+    let mut digit_of: HashMap<Name, Expression> = HashMap::new();
+    for (name, digit) in digits {
+        if let Some(position) = read.iter().position(|held| *held == Some(name)) {
+            taken[position] = true;
+            digit_of.insert(target.axes[position].name, digit);
+        }
     }
+    let mut axes: Vec<Arc<Axis>> = (cells.into_iter().enumerate())
+        .map(|(place, cell)| {
+            cell.unwrap_or_else(|| Axis::new(&called(place), Dim::static_(1), None))
+        })
+        .collect();
     let mut others: Vec<Expression> = Vec::new();
     for (position, held) in taken.iter().enumerate() {
         if !held {
@@ -987,7 +976,7 @@ pub fn stored_subroutine(body: &Body, output: Name) -> Result<Option<(Arc<Subrou
     let stored = Subroutine::new(
         target.name,
         axes.into(),
-        target.body.clone(),
+        substituted(&target.body, &digit_of),
         target.result,
         None,
     )?;
@@ -1035,7 +1024,7 @@ fn called(body: &Body, name: Name, call: Arc<Statement>) -> Body {
 
 #[cfg(test)]
 mod tests {
-    use super::{outline_value, outline_values, value_subroutine};
+    use super::{Sites, outline_value, outline_values, value_subroutine};
     use crate::Name;
     use crate::identity::canonicalize_identity;
     use crate::normalize::testing::*;
@@ -1201,9 +1190,8 @@ for a3 in 0..8:
         );
         // Which parameter comes first is their roles' to say.
         assert!(
-            kept.contains("(p0 in 0..2, p1 in 0..8) -> v1:") && kept.contains("](a0 / 2, a1)")
-                || kept.contains("(p0 in 0..8, p1 in 0..2) -> v1:")
-                    && kept.contains("](a1, a0 / 2)"),
+            kept.contains("(p0 in 0..2, p1 in 0..8) -> v1:") && kept.contains("](a0, a2)")
+                || kept.contains("(p0 in 0..8, p1 in 0..2) -> v1:") && kept.contains("](a2, a0)"),
             "{kept}"
         );
     }
@@ -1305,11 +1293,31 @@ for a3 in 0..8:
             "acc0",
         );
         assert!(
-            kept.contains("(p0 in 0..16, p1 in 0..128, p2 in 0..3) -> acc0:")
-                && kept.contains("load W[128 * p0 + p1, a0]")
-                && kept.contains("load X[3 * p0 + p2, a0]")
-                && kept.contains("](a0 / 3, a1, a0 % 3)"),
+            kept.contains("(p0 in 0..16, p1 in 0..3, p2 in 0..128) -> acc0:")
+                && kept.contains("load W[128 * p0 + p2, a0]")
+                && kept.contains("load X[3 * p0 + p1, a0]")
+                && kept.contains("](a0, a1, a2)"),
             "{kept}"
+        );
+    }
+
+    /// An argument is one spelling whatever the coordinates around the value are called: its sum's terms stand by
+    /// their text, where `3 * a + b` comes before `8 * c + d` and `a14 + 3 * a6` behind it.
+    #[test]
+    fn an_argument_is_spelled_alike_under_any_names() {
+        let read = |[p, a, b, c, d]: [&str; 5]| {
+            let kernel = body(&format!(
+                "for {p} in 0..2:\n  for {a} in 0..16:\n    for {b} in 0..3:\n      for {c} in 0..16:\n        \
+                 for {d} in 0..8:\n          \
+                 x = load X[128 * ({p} < 1 ? 3 * {a} + {b} : 0) + ({p} < 1 ? 8 * {c} + {d} : 0), {p}, {a}, {b}, {c}, {d}]\n          \
+                 y = exp(x)\n          O[{p}, {a}, {b}, {c}, {d}] = y"
+            ));
+            let site = Sites::of(&kernel, &[]).at(Name::from("y")).unwrap();
+            site.unwrap().arguments
+        };
+        assert_eq!(
+            read(["a0", "a6", "a14", "a22", "a23"]),
+            read(["a0", "a176", "a184", "a192", "a193"])
         );
     }
 

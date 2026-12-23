@@ -1112,8 +1112,9 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   computes values: a reduction inside it stays the reduction it is, over its own axes. This includes
   decode-softmax values that fusion hoists into the enclosing scope; copy-alias elimination then removes the identity
   update before total reduction lifting.
-- `storage_order` — the free loops of one nest by their row-major position in its boundary writes, so output
-  storage geometry rather than axis spelling decides the nest. When the writes cannot totally order the chain (no
+- `storage_order` — the free loops of one nest by their row-major position in its boundary writes, and at one position
+  by their multiples there (in `128 * a + b` the loop `a` is outside `b`), so output storage geometry rather than axis
+  spelling decides the nest. When the writes cannot totally order the chain (no
   store carries a pair of axes together, or two stores order a pair differently, as a value stored in two layouts
   does), what the body does with each axis decides, and then the nest of the least identity. Both are read off the
   body's identity digest, never off its text: the text names values and orders statements as the round before left
@@ -1257,6 +1258,14 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   the tests around it. The spelling is a Loop IR body's, where it is part of the identity. A kernel body keeps the tests
   its passes wrote, as it keeps its loops: no identity reads it, and a test spelled another way is other code under a
   schedule that was measured.
+- `split_coordinates` — a loop whose body reads its coordinate by a quotient or a remainder (`h / 3`, `h % 3`, or of
+  an affine sum of `h`) is the loops of the coordinate's digits, the highest outermost, and the coordinate is the sum
+  they spell (`3 * q + r`) where it stood. The quotient then folds to the digit above and the remainder to the digits
+  below, so an index reads its loops by sums alone. A store's divisors are taken first, then the reads', each smaller
+  first: a store holds one value per cell, so its index is the loops and the reads are cut to fit it. A divisor that
+  does not divide the extent, or does not nest with those taken (dividing or a multiple of each), cuts nothing, and a
+  read by it keeps its quotient. A loop that walks a range or steps stays one loop. Where the digits stand is
+  `storage_order`'s to say, so a coordinate a store holds at one place keeps its place.
 - `simplify_under_demand` — a value is simplified under the tests it is read under. A select reads its first branch's
   value only where that branch's test holds, and what the value is computed from is read only there too. What holds
   there is the integer polyhedron of the tests over coordinates beside the tests that are no constraint; readers share
@@ -1339,8 +1348,9 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   - **What is legal is asked first.** A buffer one nest stores and another touches is touched at the merged coordinate at
     every access, else the two coordinates are never one, whatever else speaks for them. An index that reads a loaded
     value (`b[k + i]`) is met only by one that reads the same value, computed ahead of both nests.
-  - **Digits.** A coordinate one nest reads by a quotient and another by its parts (`h / 3` beside `3 * g + j`) is
-    compared by its digits, cut by every divisor any nest reads it by. Digits every nest reads together are one loop.
+  - **Digits.** No nest reads a loop by a quotient by then (`split_coordinates`). A whole loop one nest walks beside
+    another's digits of it (`h` beside `3 * g + j` at one position of a buffer) is cut by their multiples. Digits every
+    nest reads together are one loop.
   - **The order.** The coordinate the most nests have stands outermost, so a batch every nest shares spreads the whole
     kernel. Ties go to the steps of a state, then to what the buffers match, then to storage order. Ahead of the count
     stand the orders the nests ask for: a nest wants the steps of its state outside the cells it mixes, and nests that
@@ -1351,8 +1361,8 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
     it (a step that reads a value the kernel keeps, which reads the state). Its steps are the coordinate every such
     read takes at an earlier value, shown by ranges, branch by branch of a clamp like `1 <= t ? t - 1 : 0`, or at a
     number: a state of two steps reads its one earlier step at 0. A load of an earlier step is legal in the step loop
-    at any cell. A cell the step reads at another value of itself is one it mixes. The step loop is never cut into
-    digits.
+    at any cell. A cell the step reads at another value of itself is one it mixes. The merge never cuts the step
+    loop into digits.
   - **Where a nest stands.** **A kernel stores each cell once, and a load of a buffer the kernel stores reads what the
     kernel stores there.** So a body is a set of definitions, and the order of its text says nothing: a nest stands
     behind every nest that stores what it loads, and a load of an earlier step anywhere in the step loop the two share.
@@ -1450,7 +1460,10 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   Affine integer expressions over bound loop coordinates have a unique coefficient form in lexical axis order; for
   proven nonnegative indices, positive constant quotient chains collapse to one divisor, and `/` and `//` share that
   spelling. A value beside its own quotient is the two digits it is, in a sum and between the two sides of a test:
-  `x - 8 * (x / 8)` is `x % 8`. A quotient or a remainder the ranges leave one value is that value, and the remainder
+  `x - 8 * (x / 8)` is `x % 8`. A quotient of an affine sum that is not below zero is the quotient of its terms
+  the divisor divides and the quotient of the rest: `(2 * a + b + 1) / 2` is `a + (b + 1) / 2`, and its remainder is
+  the rest's. A test of a sum whose low terms stay within one multiple of the high terms' common factor is the test of
+  the high terms: `4 * a + b < 8` is `a < 2` for `b` in `0..4`. A quotient or a remainder the ranges leave one value is that value, and the remainder
   beside such a quotient is the value less a constant: `i % 4` is `i - 4` where a test says `i` is past the first
   block of two. The constant of a dividend keeps no divisor that every value has to spare: for `k` in `0..4`, `(5 - k)
   / 2` is `(3 - k) / 2 + 1`. A quotient of coordinates is an integer in a test as it is in an index: `5 / 3 == j` is

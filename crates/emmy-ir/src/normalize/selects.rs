@@ -1804,11 +1804,10 @@ for i in 0..8:
         let seen = normal(&chunks("", &sums("  ")));
         assert!(!seen.contains("select"), "{seen}");
         assert_eq!(seen.matches(" <- add(").count(), 1, "{seen}");
-        // The one sum is read at the quotient of the joined coordinate, which every chunk's rows share: it is
-        // repeated work, a subroutine over the four chunks.
-        assert!(seen.contains("(p0 in 0..4) -> acc0:"), "{seen}");
-        assert!(seen.contains("load k[8 * p0 + a0]"), "{seen}");
-        assert!(seen.contains("](a0 / 8)"), "{seen}");
+        // The one sum is read at the quotient of the joined coordinate, which is a loop of its own: the sum stands in it,
+        // once per chunk, ahead of the chunk's rows.
+        assert!(!seen.contains(") -> "), "{seen}");
+        assert!(seen.contains("load k[8 * a0 + a1]"), "{seen}");
         assert_eq!(normal(&chunks(&sums(""), "")), seen);
         // A test that compares the chunk's number, the coordinate's quotient, says the same ranges: one form.
         let by_number = chunks("", &sums("  ")).replace(
@@ -1821,7 +1820,8 @@ for i in 0..8:
     #[test]
     fn a_merged_branch_takes_no_point_from_a_branch_between_its_copies() {
         // `other` takes rows four to seven ahead of the copy that tests the same rows, which no point reaches: the
-        // copies at rows eight on are one body, and rows four to seven keep the other value.
+        // copies at rows eight on are one body, and rows four to seven keep the other value. The merged copy reads its
+        // rows by blocks of four, so the loop is the loops of its digits and rows four to seven are the block `1`.
         let seen = normal(
             "for t in 0..16:
   a = load A[t]
@@ -1837,7 +1837,7 @@ for i in 0..8:
     zero when true
   out[t] = v",
         );
-        assert!(seen.contains("when 4 <= a0 && a0 < 8"), "{seen}");
+        assert!(seen.contains("when 1 == a0"), "{seen}");
         assert_eq!(seen.matches(" when ").count(), 3, "{seen}");
         assert_eq!(seen.matches("log(").count(), 1, "{seen}");
     }

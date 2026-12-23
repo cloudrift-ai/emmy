@@ -39,15 +39,16 @@
     "    acc0 <- add(acc0, v0) over a0",
     "  v1 = call s_e8a559452c49[x0, x1](p3, p2, p1, p0)",
     "  v2 = v1 / acc0",
-    "for a0 in 0..16:",
-    "  for a1 in 0..512:",
-    "    for a2 in 0..128:",
-    "      for a3 in 0..a1 + 1 of 512:",
-    "        v0 = call s_80bdcd09050c[x0, x1](a1, a0 % 2, a0 / 2, a3)",
-    "        f16 in0 = load x2[0, a0 / 2, a3, a2]",
-    "        v1 = in0 * v0",
-    "        acc0 <- add(acc0, v1) over a3",
-    "      scaled_dot_product_attention[0, a0, a1, a2] = acc0"
+    "for a0 in 0..8:",
+    "  for a1 in 0..2:",
+    "    for a2 in 0..512:",
+    "      for a3 in 0..128:",
+    "        for a4 in 0..a2 + 1 of 512:",
+    "          v0 = call s_80bdcd09050c[x0, x1](a2, a1, a0, a4)",
+    "          f16 in0 = load x2[0, a0, a4, a3]",
+    "          v1 = in0 * v0",
+    "          acc0 <- add(acc0, v1) over a4",
+    "        scaled_dot_product_attention[0, 2 * a0 + a1, a2, a3] = acc0"
    ]},"inputs":["x0","x1","x2"],"outputs":[["scaled_dot_product_attention","f16",[1,16,512,128]]]}
   ]},"formed":true,"traced":0,"origins":["scaled_dot_product_attention"]}
  ],

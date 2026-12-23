@@ -290,7 +290,16 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
             stmts.clone()
         };
         let read = fold_neutral_operands(&fold_literal_wheres(&inline_literals(&merged)));
-        let simplified = simplify_body(&read)?;
+        let mut simplified = simplify_body(&read)?;
+        // A loop read by its digits is their loops, of what the simplification left: a quotient of a quotient is one.
+        if canonical_loops {
+            let split = split_coordinates(&simplified);
+            if !split.ptr_eq(&simplified) {
+                // A coordinate spelled by its digits is a sum of whole numbers, in a value of any type, once the
+                // quotients of it are folded.
+                simplified = sums_at_one_type(&simplify_body(&split)?);
+            }
+        }
         let simplified =
             canonicalize_expressions(&drop_unread_values(&simplified), &[], canonical_loops)?;
         if settled && simplified == *stmts {
@@ -1191,6 +1200,13 @@ pub(crate) mod testing {
     pub(crate) fn afresh(given: &str) -> Body {
         crate::memo::clear_all();
         super::normalize_body(&body(given)).unwrap_or_else(|err| panic!("{err}\n{given}"))
+    }
+
+    /// The normal form of the body `given` spells, checked final: it reads back [`afresh`] as itself.
+    pub(crate) fn final_form(given: &str) -> String {
+        let once = text(&afresh(given));
+        assert_eq!(text(&afresh(&once)), once, "not final: {given}");
+        once
     }
 
     /// [`afresh`] of the body `given` spells written out: the form a kernel takes again from its written-out form.

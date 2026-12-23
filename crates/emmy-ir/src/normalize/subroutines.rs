@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use sha2::Digest;
 
+use super::axes::stored_cells;
 use super::operations;
 use super::seeds::read_recurrence_seeds;
 use crate::axis::Axis;
@@ -177,33 +178,21 @@ fn storing(sub: &Subroutine) -> Result<Body> {
 fn formed(sub: &Arc<Subroutine>, stored: &Body) -> Result<Arc<Subroutine>> {
     // The parameter loops are the ones around the store; what lies beside them is the subroutine's body.
     let (mut flat, around, store) = unnest(stored, &is_store)?;
-    let mut rename: HashMap<Name, Name> = HashMap::new();
-    let mut axes = Vec::with_capacity(sub.axes.len());
-    for (position, (entry, given)) in store.index.iter().zip(sub.axes.iter()).enumerate() {
-        let name = Name::from(format!("p{position}").as_str());
-        // A parameter of one value has no loop left: it keeps its extent and nothing reads it.
-        let axis = match entry.as_var() {
-            Some(bound) => {
-                rename.insert(*bound, name);
-                around
-                    .iter()
-                    .find(|axis| axis.name == *bound)
-                    .ok_or_else(|| {
-                        Error::Value("a subroutine is stored at a name no loop binds".into())
-                    })?
-                    .clone()
-            }
-            None => given.clone(),
-        };
-        axes.push(axis.renamed(&mut |_| Some(name)));
-    }
+    let called = |position| Name::from(format!("p{position}").as_str());
+    let (cells, digit_of) = stored_cells(&store.index, &around, &called)?;
+    // A parameter of one value has no loop left: it keeps its extent and nothing reads it.
+    let axes: Vec<Arc<Axis>> = (cells.into_iter().zip(sub.axes.iter()).enumerate())
+        .map(|(position, (cell, given))| {
+            cell.unwrap_or_else(|| given.renamed(&mut |_| Some(called(position))))
+        })
+        .collect();
     // One scope binds every parameter, so the body is the normal form of that one scope. The nest held a value in
     // the loop of the last parameter it reads, and which values stood together there followed the parameters'
     // order: two reductions over one range were one loop under one order and two under another.
     flat.push(Arc::new(Statement::Write(store.clone())));
     let scope = operations(&Body::new(
         flat.iter()
-            .map(|stmt| Statement::rename(stmt, &rename))
+            .map(|stmt| Statement::substitute(stmt, &digit_of))
             .collect(),
     ))?;
     let (store, body) = match scope.stmts().split_last() {

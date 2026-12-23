@@ -23,7 +23,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use super::mapping::{Sums, divided, ends, pair, start};
-use super::outline::{Passed, sum_of, terms};
+use super::outline::{Passed, sum_of, summed, terms};
 use crate::Name;
 use crate::axis::{Axis, Dim};
 use crate::elementwise::Operation;
@@ -642,8 +642,10 @@ impl Reading {
                 (row_name(row), sum_of(terms, *offset))
             })
             .collect();
-        let arguments = read.iter().map(|held| held.substitute(&stated)).collect();
-        (arguments, parameters)
+        // A sum's terms stand by their text, so they are put in order again over the parameters: what the coordinates
+        // around the value are called says nothing.
+        let over = |held: &Expression| summed(&held.substitute(&stated), &SimplifyCtx::empty());
+        (read.iter().map(over).collect(), parameters)
     }
 }
 

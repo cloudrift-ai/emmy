@@ -1,0 +1,36 @@
+# A state over 8 steps, and a reader of each step that reads y by a quotient of 4. Both loops are cut: the steps are
+# walked by the reader's digits in order, the reader shares them, and every index is affine.
+# body xfail: the join does not cut a loop of steps to meet a reader's digits
+for t in 0..8:
+  f32 old = load s[t]
+  f32 x = load X[t]
+  new = old + x
+  s[t + 1] = new
+for u in 0..8:
+  f32 v = load y[u / 4]
+  f32 w = load s[u + 1]
+  r = v * w
+  out[u] = r
+# body xfail: the join does not cut a loop of steps to meet a reader's digits
+for t in 0..8:
+  f32 old = load s[t]
+  f32 x = load X[t]
+  new = old + x
+  s[t + 1] = new
+for a in 0..2:
+  for b in 0..4:
+    f32 v = load y[a]
+    f32 w = load s[4 * a + b + 1]
+    r = v * w
+    out[4 * a + b] = r
+# form xfail: the check of a state's steps does not follow a step from one digit to the next
+for a0 in 0..2:
+  f32 in0 = load y[a0]
+  for a1 in 0..4:
+    f32 in1 = load s[4 * a0 + a1]
+    f32 in2 = load X[4 * a0 + a1]
+    v0 = in1 + in2
+    s[4 * a0 + a1 + 1] = v0
+    f32 in3 = load s[4 * a0 + a1 + 1]
+    v1 = in3 * in0
+    out[4 * a0 + a1] = v1

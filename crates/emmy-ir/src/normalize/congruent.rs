@@ -273,6 +273,27 @@ mod tests {
         assert_eq!(accums, 2, "{listing}");
     }
 
+    /// A fold over two loops is seeded at the outer one, which the inner one seeds nothing under: two equal folds over
+    /// the loops of a split loop are one, and the form is final.
+    #[test]
+    fn two_equal_folds_over_the_loops_of_a_split_loop_are_one() {
+        let source = "
+      for i in 0..512:
+        x = load X[i / 256]
+        v = exp(x)
+        l <- add(l, v) over i
+      for j in 0..512:
+        y = load X[j / 256]
+        w = exp(y)
+        r <- add(r, w) over j
+      A[0] = l
+      B[0] = r
+            ";
+        let (accums, listing) = states(source);
+        assert_eq!(accums, 1, "{listing}");
+        assert_eq!(text(&afresh(&listing)), listing, "not final");
+    }
+
     /// A member read ahead of its update after the first member's update has no equal value placement can merge it
     /// into, so it stays; what it computes is still the old value.
     #[test]

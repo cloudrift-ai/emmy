@@ -97,7 +97,7 @@ def test_the_position_mask_is_a_coordinate_select_the_chunk_tier_takes() -> None
     _, graph = _attention()
     _, ctx, twist, tile = _twist(graph)
     assert twist.chunked(), "the value expectation must join the twist as its one bilinear channel"
-    assert [str(bound) for bound in twist.range] == ["0", "minimum(cache_tokens, a1 + in0 + 1)"]
+    assert [str(bound) for bound in twist.range] == ["0", "minimum(cache_tokens, a0 + in0 + 1)"]
     assert "where" not in str(twist.lift.body), "the mask is gone from the lift"
     assert refusals._chunk_refusal(tile, twist) is None
     assert refusals._warp_atoms(tile, ctx, twist) == ("mma_m16n8k16_bf16_f32",)

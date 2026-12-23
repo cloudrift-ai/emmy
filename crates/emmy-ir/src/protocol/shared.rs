@@ -99,12 +99,14 @@ impl Loop {
         }
     }
 
-    /// A loop is a reduce loop iff it carries something: an `Accum` in its immediate body.
+    /// A loop is a reduce loop iff it carries something: an `Accum` in its immediate body, or one deeper that folds
+    /// over its axis (the outer loop of a fold over several).
     pub fn is_reduce(&self) -> bool {
-        self.body
-            .stmts()
-            .iter()
-            .any(|s| matches!(**s, Statement::Accum(_)))
+        let mut folds = (self.body.stmts().iter()).any(|s| matches!(**s, Statement::Accum(_)));
+        self.body.walk(&mut |here| {
+            folds |= matches!(&**here.stmt(), Statement::Accum(a) if a.axes.contains(&self.axis.name));
+        });
+        folds
     }
 }
 

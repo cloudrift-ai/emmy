@@ -39,6 +39,7 @@ use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use super::axes::stored_cells;
 use super::calls::object;
 use super::copies::{Content, computes, content, sites};
 use super::demand::truth;
@@ -2113,8 +2114,8 @@ fn among(at: &Exprs, cells: &[bool]) -> impl Iterator<Item = Expression> {
 pub(super) type Stored = (Body, Vec<Option<Arc<Axis>>>, Name);
 
 /// What `walked`, the kernel of a step, stores to `output`: the statements it is computed with, the loops around
-/// its store taken off, the axis of each entry of the store's index and the name of the value. An entry of one
-/// position has no loop left, and so no axis.
+/// its store taken off, the axis of each entry of the store's index ([`stored_cells`]) and the name of the value. An
+/// entry of one position has no loop left, and so no axis.
 pub(super) fn stored(walked: &Body, output: Name) -> Result<Stored> {
     // The kernel with that store alone, as the kernel that stores a subroutine is.
     let alone = walked
@@ -2130,20 +2131,11 @@ pub(super) fn stored(walked: &Body, output: Name) -> Result<Stored> {
         })
         .pruned(&[])?;
     let (flat, around, store) = unnest(&alone, &is_store)?;
-    let mut axes = Vec::with_capacity(store.index.len());
-    for cell in store.index.iter() {
-        axes.push(match cell.as_var() {
-            Some(bound) => Some(
-                around
-                    .iter()
-                    .find(|axis| axis.name == *bound)
-                    .cloned()
-                    .ok_or_else(|| Error::Value("a step stores at a name no loop binds".into()))?,
-            ),
-            None => None,
-        });
-    }
-    Ok((Body::new(flat), axes, store.values[0]))
+    let called = |place| Name::new(&format!("_cell{place}"));
+    let (axes, digit_of) = stored_cells(&store.index, &around, &called)?;
+    let read = |stmt: &Arc<Statement>| Statement::substitute(stmt, &digit_of);
+    let flat = Body::new(flat.iter().map(read).collect());
+    Ok((flat, axes, store.values[0]))
 }
 
 /// `body` with each read of a state of `at` a call of `recurrence` at the step `at` gives it: a call of the state,
@@ -2964,5 +2956,34 @@ sub m{row}(r in 0..N, c in 0..N) -> v:
         );
         assert!(seen.contains("load X[3 * p0 + 1, p1]"), "{seen}");
         assert!(seen.contains("load X[2, p1]"), "{seen}");
+    }
+
+    #[test]
+    fn a_chain_read_at_a_digit_of_its_cell_keeps_every_cell() {
+        // Each state is read at `(2 * i + 1) % 8`, a digit of the cell, so the loop of a step is cut into digits and
+        // the cell a step stores at is spelled by two loops. It is one parameter of the recurrence all the same.
+        let chain = |ahead: &str, cell: &str| {
+            let mut given = "sub v0(p in 0..8) -> v:\n  v = load b[p]\n".to_string();
+            for (back, at) in (0..3).zip(1..) {
+                given += &format!(
+                    "sub v{at}(p in 0..8) -> r:\n  c = call v{back}[b]((2 * p + 1) % 8)\n  r = c * c\n"
+                );
+            }
+            given
+                + &format!(
+                    "{ahead}d = call v3[b]((2 * ({cell}) + 1) % 8)\n    w = d * d\n    O[{cell}] = w"
+                )
+        };
+        for (ahead, cell) in [
+            ("for i in 0..8:\n    ", "i"),
+            ("for i in 0..2:\n  for j in 0..4:\n    ", "4 * i + j"),
+        ] {
+            crate::memo::clear_all();
+            let form = text(&normalize_body(&body(&chain(ahead, cell))).unwrap());
+            assert!(form.contains("recur(p0 - 1, 2 * p1 + 1)"), "{form}");
+            assert!(form.contains("load b[p0]"), "{form}");
+            crate::memo::clear_all();
+            assert_eq!(text(&normalize_body(&body(&form)).unwrap()), form);
+        }
     }
 }

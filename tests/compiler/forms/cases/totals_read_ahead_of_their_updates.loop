@@ -21,21 +21,22 @@ for i in 0..6:
       u <- add(u, g) over k
     O[i, j] = s
 # form
-for a0 in 0..6:
-  in0 = load X[a0 % 2]
-  in1 = load X[a0 + 2]
-  for a1 in 0..4:
-    in2 = load X[a1 < 2 ? 0 : a1 - 2]
-    v0 = in0 * in2
-    for a2 in 0..2:
-      in3 = load X[a2, a2]
-      v1 = acc0 * in3
-      acc0 <- add(acc0, v0) over a2
-      acc1 <- add(acc1, v1) over a2
-    v2 = acc1 * in1
-    for a3 in 0..2:
-      in4 = load X[a3, a3]
-      v3 = acc3 * in4
-      acc2 <- add(acc2, v3) over a3
-      acc3 <- add(acc3, v2) over a3
-    O[a0, a1] = acc2
+for a0 in 0..3:
+  for a1 in 0..2:
+    in0 = load X[2 * a0 + a1 + 2]
+    in1 = load X[a1]
+    for a2 in 0..4:
+      in2 = load X[a2 < 2 ? 0 : a2 - 2]
+      v0 = in2 * in1
+      for a3 in 0..2:
+        in3 = load X[a3, a3]
+        v1 = acc0 * in3
+        acc0 <- add(acc0, v0) over a3
+        acc1 <- add(acc1, v1) over a3
+      v2 = acc1 * in0
+      for a4 in 0..2:
+        in4 = load X[a4, a4]
+        v3 = acc3 * in4
+        acc2 <- add(acc2, v3) over a4
+        acc3 <- add(acc3, v2) over a4
+      O[2 * a0 + a1, a2] = acc2

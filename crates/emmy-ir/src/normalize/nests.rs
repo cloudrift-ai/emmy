@@ -5,9 +5,9 @@
 //! A nest is read alone: the free loops around one store and everything the store reads. The nests are taken in the
 //! order of what they compute, and each has its coordinates in storage order ([`storage_order`]).
 //!
-//! - *Digits.* A coordinate one nest reads by a quotient (`h / 3`) and another by its parts is compared by its digits,
-//!   cut by every divisor any nest reads it by ([`cut`]). Digits every nest reads together are one loop again
-//!   ([`rejoined`]).
+//! - *Digits.* No nest reads a loop by a quotient by now (`split_coordinates`). A whole loop one nest walks beside
+//!   another nest's digits of it (`h` beside `3 * g + j` at one position of a buffer) is cut by their multiples
+//!   ([`cut`]). Digits every nest reads together are one loop again ([`rejoined`]).
 //! - *One coordinate.* Two coordinates correspond where the nests touch one buffer at one position by them, by the
 //!   same expression: first where one nest stores what the other loads, then where both load or both store. The
 //!   coordinates left go by their extent once they are cut, a digit to a digit and a whole loop to a whole loop: each
@@ -28,7 +28,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use super::axes::{loop_over, nest_over, storage_order};
+use super::axes::{Digits, digits, loop_over, nest_over, spelled, storage_order};
 use super::ranges::{canonical_directions, reductions_to_turn};
 use super::siblings::reductions_apart;
 use super::{SHARED_FORMS, extend_simplify_ctx, operations, until_final};
@@ -251,56 +251,6 @@ impl Nest {
 
 // --- the digits of a coordinate ----------------------------------------------------------------------------
 
-/// The digits of a coordinate, the highest first: the multiple of each and its extent.
-type Digits = Vec<(i64, i64)>;
-
-/// The digits a coordinate of `extent` has by `divisors`, or `None` where they cut it into no whole digits.
-pub(crate) fn digits(extent: i64, divisors: &BTreeSet<i64>) -> Option<Digits> {
-    let mut out = Vec::with_capacity(divisors.len() + 1);
-    let mut below = 1;
-    for end in divisors.iter().copied().chain([extent]) {
-        if end <= below || end % below != 0 {
-            return None;
-        }
-        out.push((below, end / below));
-        below = end;
-    }
-    out.reverse();
-    (out.len() > 1).then_some(out)
-}
-
-/// The coordinate its `digits` spell, each under its name.
-pub(crate) fn spelled(digits: &[(i64, i64)], names: &[Name]) -> Expression {
-    let terms = digits.iter().zip(names).map(|((multiple, _), name)| {
-        let digit = Expression::var(name);
-        match *multiple {
-            1 => digit,
-            multiple => Expression::binary(Operation::Multiply, Expression::int(multiple), digit),
-        }
-    });
-    terms
-        .reduce(|sum, term| Expression::binary(Operation::Add, sum, term))
-        .unwrap_or_else(|| Expression::int(0))
-}
-
-/// The divisors `accesses` read the coordinate `name` by, in a quotient or a remainder.
-fn divisors(accesses: &[Access], name: Name) -> BTreeSet<i64> {
-    use Operation::{Divide, FloorDivide, Remainder};
-    accesses
-        .iter()
-        .flat_map(|access| &access.index)
-        .flat_map(|entry| entry.subterms())
-        .filter_map(|term| match term.as_binary() {
-            Some((Divide | FloorDivide | Remainder, left, right))
-                if left.as_var() == Some(&name) =>
-            {
-                right.int_literal().filter(|by| *by > 1)
-            }
-            _ => None,
-        })
-        .collect()
-}
-
 /// The multiples in `entry`, an index that is the digits of one coordinate (`8 * g + j` with `j` below 8): each is one
 /// past what the ones below reach.
 fn multiples(entry: &Expression, loops: &[Around]) -> BTreeSet<i64> {
@@ -331,19 +281,11 @@ fn multiples(entry: &Expression, loops: &[Around]) -> BTreeSet<i64> {
     out
 }
 
-/// Per nest, the digits each of its loops is cut into, where it is cut: by every divisor some nest reads the
-/// coordinate by, or one that is one with it. `read` and `shared` are the nests over their loops uncut. The steps of a
-/// state run in order: a loop over them is never cut.
+/// Per nest, the digits each of its loops is cut into, where it is cut: by the multiples another nest's index spells a
+/// coordinate one with it by, at one position of a buffer. `read` and `shared` are the nests over their loops uncut.
+/// The steps of a state run in order: the merge never cuts a loop over them.
 fn cut(nests: &[Nest], read: &[Read], shared: &Shared) -> Vec<Vec<Option<Digits>>> {
     let mut by: HashMap<usize, BTreeSet<i64>> = HashMap::new();
-    for nest in read {
-        for held in &nest.coordinates {
-            let divisors = divisors(&nest.accesses, held.name);
-            by.entry(shared.class[&held.at])
-                .or_default()
-                .extend(divisors);
-        }
-    }
     // The coordinates of one position of one buffer, and the digits an index there spells one by.
     let mut positions: BTreeMap<Place, (BTreeSet<Coordinate>, BTreeSet<i64>)> = BTreeMap::new();
     for (nest, read) in nests.iter().zip(read) {
@@ -374,7 +316,7 @@ fn cut(nests: &[Nest], read: &[Read], shared: &Shared) -> Vec<Vec<Option<Digits>
     let digits_of = |held: &Digit| {
         let class = shared.class[&held.at];
         let stepped = |at: &Coordinate| read[at.nest].steps.contains(at);
-        digits(held.extent.as_static()?, &by[&class])
+        digits(held.extent.as_static()?, by.get(&class)?.iter().copied())
             .filter(|_| !shared.members[&class].iter().any(stepped))
     };
     read.iter()
@@ -2063,32 +2005,6 @@ for t in 0..8:
         assert!(error.contains("every cell of s ahead"), "{error}");
     }
 
-    /// Another nest reads `u / 4` and runs the steps beside the state.
-    #[test]
-    fn a_loop_over_steps_is_not_cut_into_digits() {
-        let kernel = "for t in 0..8:
-  old = load s[1 <= t ? t - 1 : 0]
-  new = load x[t]
-  sum = old + new
-  s[t] = sum
-for u in 0..8:
-  v = load y[u / 4]
-  w = load s[u]
-  r = v * w
-  out[u] = r";
-        let shared = "for a0 in 0..8:
-  in0 = load s[0 == a0 ? 0 : a0 - 1]
-  in1 = load y[a0 / 4]
-  in2 = load x[a0]
-  v0 = in0 + in2
-  s[a0] = v0
-  in3 = load s[a0]
-  v1 = in3 * in1
-  out[a0] = v1";
-        assert_eq!(merged(kernel), shared);
-        assert_eq!(merged(shared), shared);
-    }
-
     /// The step reads cell `2 * (i % 4) + 1`, which is past `i` at some cells and behind it at others.
     #[test]
     fn a_cell_read_at_another_value_of_itself_is_mixed_not_a_step() {
@@ -2102,14 +2018,16 @@ for c in 0..8:
   last = load s[7, c]
   out[c] = last";
         let shared = "for a0 in 0..8:
-  for a1 in 0..8:
-    in0 = load s[0 == a0 ? 0 : a0 - 1, 2 * (a1 % 4) + 1]
-    in1 = load x[a0, a1]
-    v0 = in0 + in1
-    s[a0, a1] = v0
-for a2 in 0..8:
-  in2 = load s[7, a2]
-  out[a2] = in2";
+  for a1 in 0..4:
+    for a2 in 0..2:
+      in0 = load s[0 == a0 ? 0 : a0 - 1, 2 * a1 + 1]
+      in1 = load x[a0, a1 + 4 * a2]
+      v0 = in0 + in1
+      s[a0, a1 + 4 * a2] = v0
+for a3 in 0..4:
+  for a4 in 0..2:
+    in2 = load s[7, a3 + 4 * a4]
+    out[a3 + 4 * a4] = in2";
         assert_eq!(merged(kernel), shared);
         assert_eq!(merged(shared), shared);
     }
