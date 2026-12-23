@@ -426,10 +426,13 @@ block owns those cells with their readers and they fit alone, a state in the few
 and walks the choices of buffers one at a time, since `n` buffers have `2^n` of them. Where the kernel's steps are its outermost loop and each reads its
 state one step back, the kernel launched once a step is the other term (`_row.launched`): `serial` keeps the state in
 a global buffer, one launch per step, and `d1/reg` keeps it in registers, one slot without prefetch. Both are values
-over that term, and so is the split across the sequence (`REDUCE@s_<hex>`). A sweep width (`WORK=t<n>`) is offered to a
-kernel where some store has a sweep, or that runs its states itself (`output_sweep_works`): the threads of a block share
-out each sweep, and every lane runs the rest and stores the same value where a store has none (a scalar beside a sweep,
-a state's seed). A single-cell kernel is offered it the same way; with no width it runs on one thread.
+over that term, and so is the split across the sequence (`REDUCE@s_<hex>`). A scan's running sum is a state of that
+term alone: a row that names `serial` at its key takes the launched term, and the scan in one launch, which holds no
+state there, reads that key as `direct`. The split is offered only where the kernel has buffers of its own.
+A sweep width (`WORK=t<n>`) is offered to a kernel where some store has a sweep, or that runs its states itself
+(`output_sweep_works`): the threads of a block share out each sweep, and every lane runs the rest and stores the same
+value where a store has none (a scalar beside a sweep, a state's seed). A single-cell kernel is offered it the same way;
+with no width it runs on one thread.
 
 The `reg` transport names stored register intermediates. Reuse can span consumers or loop iterations; recurrence
 is not part of the transport's meaning. The current implementation supports this transport through the ordered

@@ -123,7 +123,9 @@ A recurrence is always lifted as a loop of the term whose state is a buffer of t
 and each step's state in the slot after it. The classic schedule offers that kernel on its terms
 (`_row.schedule_terms`): the kernel itself, its steps run inside one launch with each buffer of its own in global or
 in shared memory, and, where its steps are its outermost loop and every step reads its state one step back, the kernel
-launched once a step along its **serial axis** (`Placement.serial`, `_row.launched`): the term of one step, each slab
+launched once a step along its **serial axis** (`Placement.serial`, `_row.launched`). A scan is offered it too: there
+each recurrence the kernel calls is a state, its running sum's too, in a port the lift adds to the node beside the
+ports of the kernel's own buffers (`_row.kernel_own_buffers`). That term is the term of one step, each slab
 over the state a load of the state's buffer at the slot the launch before stored, the seed at the first, and the
 state's update a store of the next slot; a store that does not read the step is made by the last launch alone.
 Register storage takes that term too, and realizes the loop inside each CTA when the state rows are independent. Each
