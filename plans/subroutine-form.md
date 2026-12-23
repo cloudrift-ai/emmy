@@ -1531,6 +1531,13 @@ kernels, so a restamp, a record and a refit run before it lands would be run aga
    102, 155, 426, 427 on RTX 5090; 410, 414, 415, 417, 419, 420 on RTX PRO 6000 SE; 123, 124, 175, 176, 336, 337 on V100
    SXM2; recipes Qwen3.6 35B A3B FP8 (RTX 5090: 7, 8) and Qwen3.8 27B NVFP4 NVIDIA (RTX 5090: 10, 11, 72, 73). Record
    the arms that repeat a value at every reader beside the ones that compute it once, or the refit sees no case of it.
+   Two more RTX 5090 programs where the prior prices such an arm as cheap, both a projection kept whole with the norm
+   that reads it. Program 380, before #1686: the root fork takes `PLACE@store.3` (0.014 against 0.023 for the
+   seven-piece arm), then keeps the K and V products whole with their k-norm (0.055 against 0.137 for the cut), a
+   CUDA-core kernel computing the 3840-long product again for each of the 256 norm positions, about 200 ms; with #1686
+   the seven-piece arm is 0.009 and runs in 172 µs. Program 368, on both trees: the last fork keeps the q projection
+   whole with its per-head q-norm (0.003 against 0.022 for `PLACE@s_eb2b2ad2cda7`, the cut), a kernel on a 32 × 512
+   grid that walks 16 heads and computes the 512 × 3840 product again for each output; it is over the bench limit.
 2. Restamp every golden and candidate file from main's. Take the test functions of PR 8 off the list.
    Before the restamp, respell by hand the rows whose spelling changed its meaning. From PR 11: a state's empty
    `STAGE` value that meant a launch a step becomes `serial` (44 rows). From PR 12: a state keyed by its position takes
