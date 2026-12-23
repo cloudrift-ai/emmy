@@ -617,12 +617,12 @@ or split, imported as one — and its price on this card is the sum of its piece
 projection of the fork's bindings, all-or-nothing (`SearchDB.priced_arms`); a decision no piece's row prices is off
 the measured ballot, which is what a golden's cross-CTA split timed as a whole is until its pieces are benched. A
 decision's pieces never include its parent, whose price would then read itself: the DB refuses to store such a row
-(`SearchDB.record_routing`), and the cut pass offers no cut that hands the kernel back. An
-offered split or cut that no routing row names is priced the same way, from its own pieces' rows, so a bench that
-measured a split's partial and finalize (and wrote no routing row) still puts that split on the ballot. Pricing an
-arm from its pieces builds them, so the pick asks the DB whether the regime holds any clean row before it prices the
-offered arms, and computes a piece's exact identity only where a kernel's measured variants have failed; a fresh
-card's compile skips both.
+(`SearchDB.record_routing`), and the cut pass offers no cut that hands the kernel back. The
+routing row is the one way a cut is priced: an offered split or cut that no routing row names is off the measured
+ballot, however its pieces were measured, and the fork builds no arm to look. So every clean bench stores the
+decisions its own compile took beside its pieces' rows, the greedy re-bench and each pinned row alike
+(`run._record_bench_evidence`). The placement prior's ranking computes a piece's exact identity only where a
+kernel's measured variants have failed.
 `greedy._route_candidates` maps measured rows and priced decisions to the pass's OWN arms (`pins.spelled_arm`).
 A schedule row prices fused / unsplit. A later layout decision prices fuse at a placement fork so replay reaches
 that layout; it does not price a later split fork. A cut route prices the arm of its decision (`pins.spelled_arm`): the

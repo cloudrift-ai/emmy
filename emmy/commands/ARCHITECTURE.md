@@ -420,10 +420,12 @@ decision for a compile nothing pins. `--record-greedy` turns on strict evidence,
 prior chose as if it were measured. A new candidate is therefore measured first with `--bench`, which writes its
 per-kernel rows into the tune DB, and is then recorded with that same DB in scope. This includes a fresh whole-file
 walk with no measured rows: its successful greedy comparison is re-benched in isolation to record each kernel. A
-`run --golden PATH` bench also writes, as tune-DB routing rows, the kernel-set decisions its greedy compile took,
-when the same bench measured every piece of the decision; a piece that is itself cut again counts as measured when
-the decision that cuts it is written too. It writes none under `--no-record-evidence`, outside the deployable
-regime, or when the greedy isolated re-bench is not clean or records no perf rows. In a nested cut (a cut one of
+`run --golden PATH` bench also writes, as tune-DB routing rows, the kernel-set decisions its greedy compile and each
+pinned row's compile (a golden row, an `--ab` row) took, when the same bench measured every piece of the decision; a
+piece that is itself cut again counts as measured when the decision that cuts it is written too. A routing row is
+the one way a cut is priced, so an `--ab` row whose pins cut where the greedy compile does not prices its cut at the
+next compile through it. It writes none under `--no-record-evidence`, outside the deployable regime, or for a bench
+that is not clean or records no perf rows. In a nested cut (a cut one of
 whose pieces is cut again) the piece cut again never runs as a kernel, so only the decision that cuts it gives it a
 price. A cut route no golden stores is therefore recorded with no pinned decisions or schedules: `--bench`, then
 `--record-greedy`. A `--record-greedy` run benches no proposal (a row with no schedule and no measurement, such as a

@@ -239,7 +239,7 @@ _OBSOLETE_TABLES = (
 #: The schema and cached identities (``PRAGMA user_version``): kernel wire, exact kernel identity and context key, and
 #: what a context's regime measures. A file holding another is re-created; bump when any changes. The DB tests pin
 #: kernel and context identities.
-VERSION = 59  # A guard's equality on the axis is a bound whichever branch holds the neutral value: such kernels change form.
+VERSION = 60  # A cut is priced through its routing row alone: piece rows recorded with no routing row price nothing.
 
 # What one perf read selects, in ``_row_to_perf`` order: the context's columns, then the row's.
 _PERF_SEL = "c.gpu_name, c.arch, c.backend, p.kernel, p.bindings, p.schedule, p.status, p.us, p.error, p.source, c.cold_cache, c.precision"
@@ -733,8 +733,8 @@ class SearchDB:
         return us
 
     def has_perf(self, ctx: Context) -> bool:
-        """Whether ``ctx``'s context holds any clean measurement at all — what a pick asks before it prices
-        kernel-set arms from their pieces' rows, since pricing an arm builds its pieces."""
+        """Whether ``ctx``'s context holds any clean measurement at all — what a schedule pick asks before it reads
+        the evidence, so a fresh card's compile skips the reads."""
         return (
             self._conn.execute("SELECT 1 FROM perf WHERE context = ? AND status = 'ok' LIMIT 1", (self._context_of(ctx),)).fetchone()
             is not None

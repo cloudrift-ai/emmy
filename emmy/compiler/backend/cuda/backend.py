@@ -94,14 +94,15 @@ class CudaBackend(Backend):
             await self._async_worker_obj.aclose()
             self._async_worker_obj = None
 
-    def compile(self, graph: Graph, *, ctx: Context | None = None) -> Graph:
-        """Lower ``Graph`` → ``Graph[LoopOp]`` → ``Graph[TileOp]`` → ``Graph[CudaOp]``."""
+    def compile(self, graph: Graph, *, ctx: Context | None = None, strategies: tuple = ()) -> Graph:
+        """Lower ``Graph`` → ``Graph[LoopOp]`` → ``Graph[TileOp]`` → ``Graph[CudaOp]``. ``strategies`` are per-run
+        strategies the compile hears through (``Pipeline.with_strategies``), such as the splice watcher."""
         db = None
         if self.tune_db is not None:
             from emmy.compiler.pipeline.search.db import SearchDB
 
             db = SearchDB.for_compile(self.tune_db)
-        return Pipeline.build(CUDA_PASSES).run(graph, ctx=ctx, db=db, dump=self.dump)
+        return Pipeline.build(CUDA_PASSES).with_strategies(*strategies).run(graph, ctx=ctx, db=db, dump=self.dump)
 
     def run(
         self,

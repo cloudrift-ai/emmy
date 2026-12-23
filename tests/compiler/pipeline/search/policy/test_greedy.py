@@ -402,10 +402,11 @@ def test_a_stored_cut_is_priced_from_its_pieces_at_the_fork() -> None:
     assert _route_candidates(SimpleNamespace(**{**vars(point), "ctx": other}), db) == []
 
 
-def test_a_measured_split_is_priced_from_its_pieces_with_no_routing_row() -> None:
-    """A sweep benches a split's pieces but writes no routing row: the deploy reads only perf rows. The
-    split arm is then priced as the sum of its pieces' fastest rows, so a 21 + 1.4 us split beats a
-    52 us unsplit GEMV, and a split whose pieces are slower than the GEMV loses to it."""
+def test_a_measured_split_is_priced_through_its_routing_row_alone() -> None:
+    """A split's arm is priced as the sum of its pieces' fastest rows through the routing row its bench stored, so a
+    21 + 1.4 us split beats a 52 us unsplit GEMV, and a split whose pieces are slower than the GEMV loses to it.
+    Pieces measured with no routing row price nothing: the fork builds no arm to look for them, and takes the
+    measured unsplit kernel."""
     from emmy.compiler.context import Context
     from emmy.compiler.graph import Graph, Tensor
     from emmy.compiler.ir.base import InputOp
@@ -414,6 +415,7 @@ def test_a_measured_split_is_priced_from_its_pieces_with_no_routing_row() -> Non
     from emmy.compiler.pipeline.pipeline import Run
     from emmy.compiler.pipeline.search.bench_record import kernel_row
     from emmy.compiler.pipeline.search.db import SearchDB
+    from emmy.compiler.pipeline.search.inventory import record_routing
     from tests.compiler.pipeline.search.helpers import GPU_5090
 
     ctx = Context.from_target((12, 0), gpu_name=GPU_5090)
@@ -440,15 +442,18 @@ def test_a_measured_split_is_priced_from_its_pieces_with_no_routing_row() -> Non
     pieces = kernels(arm("g8k"))
     assert set(pieces) == {"y__partial", "y"}, "the g8k arm runs as a partial and a finalize"
 
-    def deployed(partial_us: float) -> set[str]:
+    def deployed(partial_us: float, *, routed: bool = True) -> set[str]:
         db = SearchDB()
         measured(db, fused, 52.0)
         for nid, op in pieces.items():
             measured(db, op, partial_us if nid == "y__partial" else 1.4)
+        if routed:
+            record_routing(db, fused, {"REDUCE": "g8k"}, list(pieces.values()))
         return set(kernels(greedy.greedy_decide(prior=None, db=db)))
 
     assert deployed(21.0) == {"y__partial", "y"}, "a measured split faster than the unsplit kernel must be taken"
     assert deployed(60.0) == {"y"}, "a measured split slower than the unsplit kernel must lose to it"
+    assert deployed(21.0, routed=False) == {"y"}, "pieces measured with no routing row price no cut"
 
 
 def test_a_kernel_measured_at_two_sizes_is_ranked_at_the_size_it_compiles_at() -> None:
@@ -463,6 +468,7 @@ def test_a_kernel_measured_at_two_sizes_is_ranked_at_the_size_it_compiles_at() -
     from emmy.compiler.pipeline.pipeline import Run
     from emmy.compiler.pipeline.search.bench_record import kernel_row
     from emmy.compiler.pipeline.search.db import SearchDB
+    from emmy.compiler.pipeline.search.inventory import record_routing
     from emmy.compiler.specialize import rehint_program
     from emmy.compiler.trace.torch import trace_module
     from emmy.compiler.wire import kernel_bindings
@@ -494,8 +500,10 @@ def test_a_kernel_measured_at_two_sizes_is_ranked_at_the_size_it_compiles_at() -
     for size, us in ((4096, 10.0), (131072, 300.0)):
         [fused] = kernels(size, arm("")).values()
         measured(fused, us)
-    for nid, op in kernels(131072, arm("g8k")).items():
+    pieces = kernels(131072, arm("g8k"))
+    for nid, op in pieces.items():
         measured(op, 20.0 if nid.endswith("__partial") else 1.0)
+    record_routing(db, fused, {"REDUCE": "g8k"}, list(pieces.values()))  # the split's bench stores its routing row
 
     assert len(kernels(4096, greedy.greedy_decide(prior=None, db=db))) == 1, "measured whole at 4,096, the matvec stays whole"
     assert len(kernels(131072, greedy.greedy_decide(prior=None, db=db))) == 2, "the long matvec's whole time is its own 300 us"

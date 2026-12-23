@@ -766,7 +766,7 @@ def test_bench_golden_variants_retraces_with_dynamic_spec(monkeypatch):
     async def fake_bench_pinned_async(g, *, run_inputs=None, run_inputs_key=None, warmup, num_iters):
         return BenchmarkResult(min_ms=1.0, time_ms=1.0, per_launch=[]), None
 
-    backend = SimpleNamespace(compile=lambda g: g, bench_pinned_async=fake_bench_pinned_async)
+    backend = SimpleNamespace(compile=lambda g, **_kw: g, bench_pinned_async=fake_bench_pinned_async)
     dyn = PinnedRow(name="g.dynM", knobs={"TILE": "f2x2"}, dynamic=("seq_len@x0:0",))
     static = PinnedRow(name="g", knobs={"TILE": "f2x2"})
     benches = asyncio.run(
@@ -812,7 +812,7 @@ def test_bench_golden_variants_quantizes_each_retraced_ab(monkeypatch):
     async def bench(_graph, *, run_inputs=None, run_inputs_key=None, warmup, num_iters):
         return BenchmarkResult(min_ms=0.1, time_ms=0.1, per_launch=[]), None
 
-    backend = SimpleNamespace(compile=lambda graph: compiled, bench_pinned_async=bench)
+    backend = SimpleNamespace(compile=lambda graph, **_kw: compiled, bench_pinned_async=bench)
     sample = PinnedRow(name="ab", knobs={"TILE": "nvfp4"}, pins={})
 
     rows = asyncio.run(_bench_golden_variants(backend, "torch linear", [sample], warmup=1, iters=2, quantize="nvfp4"))
@@ -1360,7 +1360,7 @@ def test_bench_golden_variants_unmatched_pin_fails_row_without_benching(monkeypa
         benched.append(g)
         return BenchmarkResult(min_ms=1.0, time_ms=1.0, per_launch=[]), None
 
-    backend = SimpleNamespace(compile=lambda g: next(compiled), bench_pinned_async=fake_bench_pinned_async)
+    backend = SimpleNamespace(compile=lambda g, **_kw: next(compiled), bench_pinned_async=fake_bench_pinned_async)
     dropped = PinnedRow(name="g.dropped", knobs={"TILE": "mma_m16n8k16_f16_f32/f1x8"})
     honored = PinnedRow(name="g.honored", knobs={"TILE": "mma_m16n8k16_f16_f32/f1x8"})
     benches = asyncio.run(_bench_golden_variants(backend, "torch.matmul(a, b)", [dropped, honored], warmup=1, iters=1))
@@ -1402,7 +1402,7 @@ def test_bench_golden_variants_unmatched_place_pin_fails_row_without_benching(mo
         benched.append(graph)
         return BenchmarkResult(min_ms=1.0, time_ms=1.0, per_launch=[]), None
 
-    backend = SimpleNamespace(compile=lambda graph: next(compiled), bench_pinned_async=fake_bench_pinned_async)
+    backend = SimpleNamespace(compile=lambda graph, **_kw: next(compiled), bench_pinned_async=fake_bench_pinned_async)
     pin = {"PLACE@s_0123456789ab": "cut"}
     missed = PinnedRow(name="g.missed", knobs=pin)
     realized = PinnedRow(name="g.realized", knobs=pin)
@@ -1436,7 +1436,7 @@ def test_bench_golden_variants_gates_the_live_env_route_too(monkeypatch):
     async def fake_bench_pinned_async(g, *, run_inputs=None, run_inputs_key=None, warmup, num_iters):
         raise AssertionError("a row whose env route did not realize must not be benched")
 
-    backend = SimpleNamespace(compile=lambda g: graph, bench_pinned_async=fake_bench_pinned_async)
+    backend = SimpleNamespace(compile=lambda g, **_kw: graph, bench_pinned_async=fake_bench_pinned_async)
     row = PinnedRow(name="g.row", knobs={"WORK": "t128"})
 
     (bench,) = asyncio.run(_bench_golden_variants(backend, "torch.exp(a)", [row], warmup=1, iters=1))
@@ -1482,7 +1482,7 @@ def test_bench_golden_variants_survives_row_bench_fail(monkeypatch, failure):
             raise exc
         return BenchmarkResult(min_ms=1.0, time_ms=1.0, per_launch=[]), None
 
-    backend = SimpleNamespace(compile=lambda g: next(compiled), bench_pinned_async=fake_bench_pinned_async)
+    backend = SimpleNamespace(compile=lambda g, **_kw: next(compiled), bench_pinned_async=fake_bench_pinned_async)
     rows = [
         PinnedRow(name="g.slow", knobs={"TILE": "mma_m16n8k16_f16_f32/f1x8"}),
         PinnedRow(name="g.fine", knobs={"TILE": "mma_m16n8k16_f16_f32/f1x8"}),
@@ -1525,7 +1525,7 @@ def test_bench_golden_variants_wrong_answer_gate_uses_worker_outputs(monkeypatch
         outs = next(row_outputs) if run_inputs is not None else None
         return BenchmarkResult(min_ms=1.0, time_ms=1.0, per_launch=[]), outs
 
-    backend = SimpleNamespace(compile=lambda g: next(compiled), bench_pinned_async=fake_bench_pinned_async)
+    backend = SimpleNamespace(compile=lambda g, **_kw: next(compiled), bench_pinned_async=fake_bench_pinned_async)
     rows = [
         PinnedRow(name="g.good", knobs={"TILE": "mma_m16n8k16_f16_f32/f1x8"}),
         PinnedRow(name="g.bad", knobs={"TILE": "mma_m16n8k16_f16_f32/f1x8"}),
@@ -1713,6 +1713,31 @@ def test_ab_evidence_captures_each_rows_precision_scope(tmp_path, monkeypatch):
         run_mod._record_bench_evidence(SimpleNamespace(), benches, None)
     assert [ctx.precision_pins()["FAST_EXP"] for ctx in seen] == [False, True]
     assert seen[0].structural_key() != seen[1].structural_key()
+
+
+def test_every_clean_bench_stores_the_decisions_its_compile_took(tmp_path, monkeypatch):
+    """A routing row is the one way a cut is priced, so every clean bench stores the kernel-set decisions its own
+    compile took beside its perf rows: the greedy re-bench the greedy compile's, and each pinned row its own. A
+    flagged row measured something untrue and stores neither."""
+    from types import SimpleNamespace
+
+    from emmy.commands import compile as compile_mod
+    from emmy.commands import run as run_mod
+    from emmy.compiler.pipeline.search import bench_record
+
+    stored: list = []
+    monkeypatch.setattr(run_mod, "_records_evidence", lambda _args: True)
+    monkeypatch.setattr(compile_mod, "resolve_tune_db", lambda: tmp_path / "bench.db")
+    monkeypatch.setattr(bench_record, "record_bench_perf", lambda _path, _ctx, _graph, _bench: 1)
+    monkeypatch.setattr(bench_record, "record_bench_routing", lambda _path, *call: (stored.append(call), (1, []))[1])
+    cut, wrong, greedy = run_mod._ab_samples(["PLACE@s_0123456789ab=cut", "WORK=t32", "WORK=t64"])
+    rows = [
+        run_mod._GoldenBench(cut, "cut graph", object(), [], "ok", decisions=["the row's cut"]),
+        run_mod._GoldenBench(wrong, "wrong graph", object(), ["wrong answer"], "ok", decisions=["a wrong row's cut"]),
+    ]
+    iso = run_mod._GoldenBench(greedy, "greedy graph", object(), [], "ok")
+    run_mod._record_bench_evidence(SimpleNamespace(), rows, iso, decisions=["the greedy cut"])
+    assert stored == [("greedy graph", ["the greedy cut"]), ("cut graph", ["the row's cut"])]
 
 
 _NCU_CSV = """"ID","Kernel Name","Metric Name","Metric Unit","Metric Value"
@@ -2922,12 +2947,12 @@ def test_pinned_rows_compile_the_same_on_forked_workers(monkeypatch):
     picked = space[:: max(1, len(space) // 4)][:4]
     assert len({tuple(sorted(row.items())) for row in picked}) > 1
     samples = _ab_samples([",".join(f"{k}={v}" for k, v in row.items()) for row in picked])
-    backend = SimpleNamespace(compile=lambda graph: CudaBackend().compile(graph, ctx=ctx))
+    backend = SimpleNamespace(compile=lambda graph, **kw: CudaBackend().compile(graph, ctx=ctx, **kw))
 
     def compiled(workers):
         monkeypatch.setenv("EMMY_WORKERS", str(workers))
         before = dict(os.environ)
-        graphs = _compile_pinned_rows(backend, _graph(), samples)
+        graphs = [graph for graph, _decisions in _compile_pinned_rows(backend, _graph(), samples)]
         assert dict(os.environ) == before
         return [
             (_cuda_knob_dicts(graph), [node.op.kernel_source for node in graph.nodes.values() if isinstance(node.op, CudaOp)])
@@ -2947,12 +2972,39 @@ def test_a_pinned_row_that_does_not_compile_keeps_its_place_on_forked_workers(mo
     from emmy.commands.run import _compile_pinned_rows
     from emmy.compiler.graph import Graph
 
-    def compile(graph):
+    def compile(graph, **_kw):
         if os.environ.get("EMMY_TILE") == "bad":
             raise ValueError("no such tile")
         return os.environ["EMMY_TILE"], os.environ["EMMY_WORKERS"]
 
     monkeypatch.setenv("EMMY_WORKERS", "2")
     samples = [PinnedRow(name=tile, knobs={"TILE": tile}) for tile in ("f2", "bad", "f4")]
-    assert _compile_pinned_rows(SimpleNamespace(compile=compile), Graph(), samples) == [("f2", "1"), "no such tile", ("f4", "1")]
+    compiled = [graph for graph, _decisions in _compile_pinned_rows(SimpleNamespace(compile=compile), Graph(), samples)]
+    assert compiled == [("f2", "1"), "no such tile", ("f4", "1")]
+
+
+def test_a_pinned_row_reports_the_cut_its_pins_take():
+    """A pinned row whose pin cuts where the greedy compile does not comes back with the decision its compile took,
+    from a forked worker, so the bench evidence can store its routing row beside its pieces' perf rows."""
+    from types import SimpleNamespace
+
+    from emmy.commands.run import _ab_samples, _compile_pinned_rows
+    from emmy.compiler.backend.cuda.backend import CudaBackend
+    from emmy.compiler.context import Context
+    from emmy.compiler.graph import Graph, Tensor
+    from emmy.compiler.ir.base import InputOp
+    from emmy.compiler.ir.frontend.ir import MatmulOp
+
+    g = Graph()
+    g.add_node(InputOp(), [], Tensor("x", (1, 1024), "f16"), node_id="x")
+    g.add_node(InputOp(), [], Tensor("w", (1024, 16), "f16"), node_id="w")
+    g.add_node(MatmulOp(), ["x", "w"], Tensor("y", (1, 16), "f16"), node_id="y")
+    g.inputs, g.outputs = ["x", "w"], ["y"]
+    ctx = Context.from_target((12, 0))
+    backend = SimpleNamespace(compile=lambda graph, **kw: CudaBackend().compile(graph, ctx=ctx, **kw))
+    [(compiled, decisions)] = _compile_pinned_rows(backend, g, _ab_samples(["REDUCE=g8k"]))
+    assert not isinstance(compiled, str), compiled
+    assert [arm for _parent, arm, _pieces in decisions] == [{"REDUCE": "g8k"}]
+    [(_parent, _arm, pieces)] = decisions
+    assert len(pieces) == 2, "the split runs as a partial and a finalize"
     assert "EMMY_TILE" not in os.environ
