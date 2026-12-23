@@ -267,6 +267,22 @@ pub fn descriptor(axis: &crate::axis::Axis, stmt: &Statement) -> Key {
     Key::tuple([axis_key(axis), flags])
 }
 
+/// `plain`, what a loop says of its axis, and for a loop that walks a range or takes a step those too, spelled by
+/// `spell`: how the loop walks, beside what its body does. A loop with neither keys as it always did.
+pub fn walked(l: &crate::statement::Loop, plain: Key, spell: &dyn Fn(&Expression) -> Key) -> Key {
+    let mut parts = vec![plain];
+    if let Some((start, end)) = &l.range {
+        parts.extend([spell(start), spell(end)]);
+    }
+    if let Some(step) = &l.step {
+        parts.extend([Key::str("step"), spell(step)]);
+    }
+    match parts.len() {
+        1 => parts.remove(0),
+        _ => Key::tuple(parts),
+    }
+}
+
 fn depths(key: &Key, out: &mut Vec<usize>) {
     if let Key::Tuple(parts) = key {
         if let [Key::Str(tag), Key::Int(depth)] = &parts[..]
@@ -300,17 +316,7 @@ impl Context<'_> {
             };
             parts[0] = Key::tuple([Key::str(OFFSET), window]);
         }
-        let mut parts = vec![plain];
-        if let Some((start, end)) = &l.range {
-            parts.extend([self.by_depth(start), self.by_depth(end)]);
-        }
-        if let Some(step) = &l.step {
-            parts.extend([Key::str("step"), self.by_depth(step)]);
-        }
-        match parts.len() {
-            1 => parts.remove(0),
-            _ => Key::tuple(parts),
-        }
+        walked(l, plain, &|e| self.by_depth(e))
     }
 
     fn static_extent(axis: &crate::axis::Axis) -> Option<i64> {
