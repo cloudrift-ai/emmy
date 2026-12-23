@@ -10,7 +10,7 @@ use crate::expr::{ExprClass, Expression};
 use crate::memo::{BODY_MEMO_WEIGHT, Memo};
 use crate::normalize::canonical::affine_terms;
 use crate::normalize::operations;
-use crate::numbering::{Chains, digest};
+use crate::numbering::{Chains, Identity, digest};
 use crate::statement::{Accum, Assign, Statement};
 use crate::{Name, Result};
 
@@ -24,8 +24,8 @@ pub struct IdentityKey {
 /// A body's identity material: its key and the external buffers in canonical rank order (`arguments[i]` fills role
 /// `i`).
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub struct Identity {
-    pub key: String,
+pub struct Identified {
+    pub key: Identity,
     pub arguments: Vec<Name>,
 }
 
@@ -118,8 +118,8 @@ fn clustered(value: &Expression, represent: &mut dyn FnMut(Operation) -> Operati
 
 /// The identities of the normal forms met in this process, per coloring: a cut's arms lower the same pieces again and
 /// again. An entry weighs the statements of the body it keys.
-pub fn identities() -> &'static Memo<(MemoKey, IdentityKey), Identity> {
-    static MEMO: OnceLock<Memo<(MemoKey, IdentityKey), Identity>> = OnceLock::new();
+pub fn identities() -> &'static Memo<(MemoKey, IdentityKey), Identified> {
+    static MEMO: OnceLock<Memo<(MemoKey, IdentityKey), Identified>> = OnceLock::new();
     MEMO.get_or_init(|| Memo::weighted(BODY_MEMO_WEIGHT, |key, _| key.0.0.statement_count() as u64))
 }
 
@@ -129,7 +129,7 @@ pub fn canonicalize_identity(
     body: &Body,
     cluster: bool,
     colors: Option<&HashMap<Name, String>>,
-) -> Result<Identity> {
+) -> Result<Identified> {
     let mut stmts = operations(body)?;
     if cluster {
         stmts = operations(&canonicalize_op_clusters(&stmts))?;
@@ -151,8 +151,8 @@ pub fn canonicalize_identity(
             colors,
             if cluster { Chains::Kept } else { Chains::Flat },
         );
-        Ok(Identity {
-            key: tree.hex(),
+        Ok(Identified {
+            key: Identity::of(tree),
             arguments,
         })
     })
@@ -167,7 +167,10 @@ mod tests {
     use crate::normalize::testing::*;
 
     fn identity_key(given: &Body, cluster: bool) -> String {
-        canonicalize_identity(given, cluster, None).unwrap().key
+        canonicalize_identity(given, cluster, None)
+            .unwrap()
+            .key
+            .hex()
     }
 
     /// The exact identity of the body `source` spells.

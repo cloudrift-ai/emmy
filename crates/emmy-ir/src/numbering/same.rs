@@ -8,6 +8,8 @@
 //!   statements.
 //! - [`Told`] is what a body computes: where its statements stand and what its values are called are not read.
 //! - [`Skeleton`] is that with the integers left out: bodies of one skeleton are one computation at several places.
+//! - [`Identity`] is what a kernel is: what its normal form computes, each buffer told by its type and its use and
+//!   not by its name ([`crate::identity`]). Evidence joins on it, and a kernel is named after it.
 //!
 //! [`same_computation`] takes the cheapest of them that answers, and the normal form where none does. A body of
 //! another's skeleton lies some way from it, which is no equality: [`mapping`] gives the way.
@@ -27,6 +29,21 @@ pub struct Skeleton(Number);
 pub struct Told {
     pub skeleton: Skeleton,
     pub integers: Vec<i64>,
+}
+
+/// What a kernel is, whatever its buffers are called: equal for two kernels that are one over other buffers. Its
+/// hex is how it is written where a key has to leave the process: a kernel's name, a row of the tune database.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Identity(Number);
+
+impl Identity {
+    pub(crate) fn of(number: Number) -> Identity {
+        Identity(number)
+    }
+
+    pub fn hex(&self) -> String {
+        self.0.hex()
+    }
 }
 
 impl Body {

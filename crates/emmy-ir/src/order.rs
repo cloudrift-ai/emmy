@@ -511,7 +511,12 @@ mod tests {
         ];
         let keys: HashSet<String> = protocols
             .iter()
-            .map(|text| canonicalize_identity(&body(text), false, None).unwrap().key)
+            .map(|text| {
+                canonicalize_identity(&body(text), false, None)
+                    .unwrap()
+                    .key
+                    .hex()
+            })
             .collect();
         assert_eq!(keys.len(), protocols.len());
     }
@@ -559,17 +564,18 @@ mod tests {
                 )
                 .unwrap()
                 .key
+                .hex()
             })
             .collect();
         assert_eq!(keys.len(), 1);
     }
 
     fn structural_key(given: &Body) -> String {
-        canonicalize_identity(given, true, None).unwrap().key
+        canonicalize_identity(given, true, None).unwrap().key.hex()
     }
 
     fn exact_key(given: &Body) -> String {
-        canonicalize_identity(given, false, None).unwrap().key
+        canonicalize_identity(given, false, None).unwrap().key.hex()
     }
 
     #[test]

@@ -688,7 +688,7 @@ impl PyBody {
             .transpose()?;
         let identity =
             emmy_ir::identity::canonicalize_identity(&self.body, cluster, colors.as_ref()).py()?;
-        Ok((identity.key, str_tuple(py, &identity.arguments)?))
+        Ok((identity.key.hex(), str_tuple(py, &identity.arguments)?))
     }
 }
 
