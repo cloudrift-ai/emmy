@@ -1,0 +1,27 @@
+# Two loops of one extent that the stores do not order and that are the same thing to the nest with no buffer named:
+# a sum reads one by X and the other by Y. The buffers order them, so the nest given with its loops the other way
+# round is one form.
+# body
+for i in 0..8:
+  for j in 0..8:
+    a = load X[i]
+    b = load Y[j]
+    c = a + b
+    A[i, j] = c
+    B[j, i] = c
+# body
+for j in 0..8:
+  for i in 0..8:
+    a = load X[i]
+    b = load Y[j]
+    c = a + b
+    A[i, j] = c
+    B[j, i] = c
+# form
+for a0 in 0..8:
+  in0 = load X[a0]
+  for a1 in 0..8:
+    in1 = load Y[a1]
+    v0 = in0 + in1
+    A[a0, a1] = v0
+    B[a1, a0] = v0

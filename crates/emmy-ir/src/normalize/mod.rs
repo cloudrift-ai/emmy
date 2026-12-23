@@ -232,7 +232,7 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
     let mut stmts = topological_sort(body)?;
     if canonical_loops {
         stmts = drop_size_one_free_axes(&state_types(&stmts));
-        stmts = free_loops_in_storage_order(&drop_size_one_reduce_axes(&stmts));
+        stmts = free_loops_in_storage_order(&drop_size_one_reduce_axes(&stmts))?;
         stmts = siblings::nests_that_go_on(&stmts)?;
         stmts = siblings::nests_over_shared_loops(&stmts)?;
     }

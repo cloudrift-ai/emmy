@@ -757,7 +757,7 @@ impl<'a> Sites<'a> {
         let stated: Vec<Name> = (0..passed.len()).map(argument).collect();
         let mut roles = vec![None; stated.len()];
         for place in (0..stated.len()).filter(|_| stated.len() > 1) {
-            roles[place] = role(&cone, name, &stated, place)?;
+            roles[place] = role(&cone, Some(name), &stated, place, &[], &|_| Key::None)?;
         }
         let mut order: Vec<usize> = (0..stated.len()).collect();
         order.sort_by_cached_key(|place| roles[*place].clone());

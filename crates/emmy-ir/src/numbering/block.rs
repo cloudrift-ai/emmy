@@ -75,28 +75,34 @@ pub fn block_number(body: &Body, input: &dyn Fn(&Name) -> Key) -> Number {
     numbered(body, input, Chains::Flat, false).number()
 }
 
-/// What the coordinate at `place` of `coordinates` is to the value `gives` of `body`: the value's number where that
-/// coordinate is one and another stands for all the others, with no buffer named. Where the statements of the value
-/// stand, what anything is called and which coordinate was stated first are not read. The sums are spelled again, so
-/// a sum of two coordinates is one spelling whichever they were.
-pub fn role(body: &Body, gives: Name, coordinates: &[Name], place: usize) -> Result<Option<Value>> {
+/// What the coordinate at `place` of `coordinates` is to `body`: what the body gives, the value `gives` or all it
+/// stores, where that coordinate is one, each of `kept` is one, and another stands for all the others, its buffers
+/// spelled by `input`. Where the statements stand, what a value is called and which coordinate was stated first are
+/// not read. The sums are spelled again, so a sum of two coordinates is one spelling whichever they were.
+pub fn role(
+    body: &Body,
+    gives: Option<Name>,
+    coordinates: &[Name],
+    place: usize,
+    kept: &[Name],
+    input: &dyn Fn(&Name) -> Key,
+) -> Result<Option<Value>> {
     let [own, rest] = [Name::from("_self"), Name::from("_rest")];
     let stands: HashMap<Name, Expression> = (coordinates.iter().enumerate())
+        .filter(|(_, name)| !kept.contains(name))
         .map(|(other, name)| {
             let stand = if other == place { own } else { rest };
             (*name, Expression::var(&stand))
         })
         .collect();
-    let around = [own, rest];
+    let around: Vec<Name> = kept.iter().copied().chain([own, rest]).collect();
     let singled = body.map_each(&mut |stmt| Statement::substitute(stmt, &stands));
     let singled = canonicalize_expressions(&singled, &around, true)?;
-    let mut numbering = numbered(
-        &over_any(&singled, &around),
-        &|_| Key::None,
-        Chains::Flat,
-        false,
-    );
-    Ok(numbering.values.remove(&gives))
+    let mut numbering = numbered(&over_any(&singled, &around), input, Chains::Flat, false);
+    Ok(match gives {
+        Some(name) => numbering.values.remove(&name),
+        None => Some((numbering.number(), Vec::new())),
+    })
 }
 
 fn over_any(body: &Body, around: &[Name]) -> Body {

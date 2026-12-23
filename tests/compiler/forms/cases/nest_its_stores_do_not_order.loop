@@ -1,0 +1,27 @@
+# Two stores that name two loops of one extent in opposite orders do not order the nest. What each loop is to the
+# nest does: the same kernel with its loops the other way round, its statements in another order and its values
+# under other names is one form.
+# body
+for i in 0..8:
+  for j in 0..8:
+    a = load X[i]
+    b = load Y[j]
+    c = a - b
+    A[i, j] = c
+    B[j, i] = c
+# body
+for q in 0..8:
+  for p in 0..8:
+    zb = load Y[q]
+    za = load X[p]
+    zc = za - zb
+    B[q, p] = zc
+    A[p, q] = zc
+# form
+for a0 in 0..8:
+  in0 = load Y[a0]
+  for a1 in 0..8:
+    in1 = load X[a1]
+    v0 = in1 - in0
+    B[a0, a1] = v0
+    A[a1, a0] = v0
