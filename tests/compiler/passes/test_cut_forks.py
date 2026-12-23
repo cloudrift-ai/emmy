@@ -43,6 +43,7 @@ from emmy.compiler.pipeline.search.golden import Measurements, Row, evidence_sco
 from emmy.compiler.pipeline.search.pins import pinned_knobs
 from emmy.compiler.wire import kernel_tile
 from tests.compiler.helpers import case_target_tile, direct_classic_leaf, inventory_document, requires_cuda
+from tests.compiler.passes.test_kept_value import _KEPT, _TWO_KEPT, _keeps, _mixed, _walk
 
 _CTX = Context.from_target((12, 0))
 _CUT = import_module("emmy.compiler.pipeline.passes.tile.cut.030_cut")
@@ -772,6 +773,36 @@ def test_a_moved_seam_is_re_spelled_by_the_pieces_it_minted() -> None:
     assert fresh == document
     assert report.respelled == [f"{document.kernel(route.parent).name} { {_STALE: 'cut'} } -> { {score: 'cut'} }"]
     assert not report.dropped_routes and not report.rekeyed and not report.demoted
+
+
+@pytest.mark.parametrize("position", [0, 1])
+def test_a_moved_keep_is_re_spelled_by_the_kernel_it_left(position: int) -> None:
+    """A decision that keeps a value mints no piece to find it by: it leaves one kernel, the parent that keeps the
+    value. The restamp tries each value the fresh parent can keep in the place of the key it no longer offers, takes
+    the one whose kernel is the stored one, and keeps that kernel and its measured row. The kernel here can keep two
+    values of one content, so the stored kernel alone says which."""
+    graph = _traced(_TWO_KEPT)
+    keeps = [seam.spelling for seam in _keeps(_walk(graph.copy()).op)]
+    assert len(keeps) == 2
+    document, route = _routed(inventory_document(graph, (12, 0)), {keeps[position]: "keep"})
+    moved = replace(document, routing=[replace(route, arm={_STALE: "keep"})])
+    fresh, report = restamp(moved)
+    assert fresh == document
+    assert report.respelled == [f"{document.kernel(route.parent).name} { {_STALE: 'keep'} } -> { {keeps[position]: 'keep'} }"]
+    assert not report.dropped_routes and not report.rekeyed and not report.demoted
+
+
+def test_a_moved_keep_is_re_spelled_beside_the_cut_its_decision_takes() -> None:
+    """A decision that cuts a seam and keeps a value beside it names both. Where the key of the kept value moved and
+    the cut's did not, the cut stands as it is named and the value is found by the kernels the decision left."""
+    graph = _traced(_KEPT)
+    arm = _mixed(_walk(graph.copy()))
+    document, route = _routed(inventory_document(graph, (12, 0)), arm)
+    stale = {**{key: value for key, value in arm.items() if value == "cut"}, _STALE: "keep"}
+    fresh, report = restamp(replace(document, routing=[replace(route, arm=stale)]))
+    assert fresh == document
+    assert report.respelled == [f"{document.kernel(route.parent).name} {stale} -> {arm}"]
+    assert not report.dropped_routes
 
 
 def test_a_respell_that_stops_at_its_bound_says_so(monkeypatch) -> None:
