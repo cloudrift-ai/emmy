@@ -663,7 +663,11 @@ fn rolled_once(body: &Body, flat: bool) -> Result<Option<Body>> {
                 && walk.axes.len() == subs[at].axes.len() + 1
                 && (walk.axes[1..].iter().zip(subs[at].axes.iter()))
                     .all(|(a, b)| a.extent == b.extent);
-            if let (true, Some(walk), Some(step)) = (cells, place(walk), number(&call.args[0])) {
+            // A subroutine of no parameters is called with no arguments: it is read at no step.
+            if !cells {
+                continue;
+            }
+            if let (Some(walk), Some(step)) = (place(walk), number(&call.args[0])) {
                 let start = Start::Walk(walk, step);
                 if !found.contains(&start) {
                     found.push(start);
