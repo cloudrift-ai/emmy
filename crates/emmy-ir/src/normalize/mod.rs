@@ -17,7 +17,7 @@ use crate::body::Body;
 use crate::dtype::DType;
 use crate::expr::{Expression, Interval, SimplifyCtx};
 use crate::memo::Forms;
-use crate::numbering::{Chains, congruent_states, spelled_key, value_numbers};
+use crate::numbering::{Chains, spelled_key, value_numbers};
 use crate::order::topological_sort;
 use crate::statement::*;
 use crate::{Error, Name, Result};
@@ -272,9 +272,7 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
             return Ok(None);
         }
         let numbering = value_numbers(&simplified, &spelled_key, Chains::Flat);
-        let groups = congruent_states(&simplified, &numbering);
-        let placed_values = place_values_numbered(&simplified, &numbering)?;
-        let mut next = merge_congruent_states(&placed_values, &groups);
+        let mut next = place_values_numbered(&simplified, &numbering)?;
         if canonical_loops {
             // What a Loop IR body says of its selects, each once: a value under the tests it is read under, and a
             // select of a select as one. Each reads a test off its integer polyhedron, so neither waits on its
@@ -389,7 +387,6 @@ pub mod canonical;
 #[cfg(test)]
 mod cases;
 mod cells;
-pub mod congruent;
 mod copies;
 pub mod definitions;
 pub mod demand;
@@ -415,7 +412,6 @@ pub use axes::*;
 pub use calls::{expand_calls, expand_step_values};
 pub use canonical::*;
 use cells::{drop_single_cells, order_cells};
-pub use congruent::*;
 pub use definitions::*;
 pub use demand::*;
 pub use fold::*;
