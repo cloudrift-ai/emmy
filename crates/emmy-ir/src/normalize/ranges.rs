@@ -920,7 +920,7 @@ mod tests {
             let guarded = of(
                 "    v = load X[i, k]\n    let zero = 0.0\n    x = select:\n      v when k < 3\n      zero when true",
             );
-            assert!(guarded.contains("when a1 < 3"), "{guarded}");
+            assert!(guarded.contains("when a1 - 3 < 0"), "{guarded}");
         }
     }
 
@@ -953,8 +953,8 @@ mod tests {
         assert_eq!(masked("i + 1 == k"), row);
     }
 
-    /// Of two values each way turns a test into the other, and the choice by it: whichever way the source walks them, one
-    /// is first.
+    /// Of two values each way turns a test into the other: whichever way the source walks them, one is first. The test
+    /// of the other value is another test, since a test is spelled without the range.
     #[test]
     fn a_reduction_of_two_values_under_a_test_walks_one_way() {
         let of = |index: &str| {
@@ -962,7 +962,9 @@ mod tests {
                 "for i in 0..4:\n  for k in 0..2:\n    for l in 0..4:\n      x = load X[i, ({index}) / 2]\n      m <- maximum(m, x) over l\n    s <- add(s, m) over k\n  O[i] = s"
             ))
         };
-        assert_eq!(of("0 == k ? l : 0"), of("0 == k ? 0 : l"));
+        assert_eq!(of("0 == k ? l : 0"), of("1 == k ? l : 0"));
+        assert_eq!(of("0 == k ? 0 : l"), of("1 == k ? 0 : l"));
+        assert_eq!(of("0 != k ? l : 0"), of("0 == k ? 0 : l"));
     }
 
     /// One sum under a guard, walked up and down.
@@ -1015,7 +1017,7 @@ mod tests {
             );
             let other = guarded(op, nothing, "k <= i && 2 <= i", false);
             assert!(other.contains("a1 in 0..a0 + 1 of 8:"), "{other}");
-            assert!(other.contains("when a0 < 2"), "{other}");
+            assert!(other.contains("when a0 - 2 < 0"), "{other}");
             assert_eq!(
                 guarded(op, nothing, "k < 2 || i < k", true),
                 ranged(op, "2..i + 1")
@@ -1073,7 +1075,7 @@ mod tests {
         assert_eq!(walked("0..i + 1 of 8", "k", "i - k"), both);
         // A test says nothing of the way.
         let tested = walked("0..4", "k < 3 ? k : 0", "k");
-        assert!(tested.contains("[a0 < 3 ? a0 : 0]"), "{tested}");
+        assert!(tested.contains("[a0 - 3 < 0 ? a0 : 0]"), "{tested}");
     }
 
     /// A convolution over the taps a row has, from the newest tap or from the oldest: the range turns over the axis.

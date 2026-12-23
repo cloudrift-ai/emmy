@@ -17,7 +17,7 @@ sub s_190350794f3b(p0 in 0..32) -> acc0:
     acc0 <- add(acc0, in0) over a0
 for a0 in 0..4:
   for a1 in 0..8:
-    v0 = call s_190350794f3b[A]((a1 < 4 ? a1 : 0) + 8 * a0 + 4)
+    v0 = call s_190350794f3b[A]((a1 - 4 < 0 ? a1 : 0) + 8 * a0 + 4)
     v1 = call s_190350794f3b[A](8 * a0 + a1)
     v2 = v0 * v1
     out[a0, a1] = v2

@@ -43,13 +43,13 @@ sub s_3149e37d7d93(p0 in 0..7, p1 in 0..8) -> acc0:
     v0 = recur(p0 - 1, a0, p1)
     v1 = in0 * v0
     acc0 <- add(acc0, v1) over a0
-sub s_7f63f7f1a74e(p0 in 0..7, p1 in 0..8, p2 in 0..8) -> v2 seed s_5a910c167691[a]:
+sub s_c0f0d158c3b5(p0 in 0..7, p1 in 0..8, p2 in 0..8) -> v2 seed s_5a910c167691[a]:
   v0 = call s_3149e37d7d93[a](p0, p2)
   v1 = recur(p0 - 1, p1, p2)
   v2 = select:
-    v0 when p0 + 1 == p1
+    v0 when p0 - p1 + 1 == 0
     v1 when true
 for a0 in 0..8:
   for a1 in 0..8:
-    v0 = call s_7f63f7f1a74e[a](6, a0, a1)
+    v0 = call s_c0f0d158c3b5[a](6, a0, a1)
     out[a0, a1] = v0

@@ -1,6 +1,6 @@
 # A sum over two trips whose test reads the row and the trip, repeated by a loop it does not read. In the subroutine
 # over the row, the loop of the sum is walked the other way, and its test is spelled over the parameter and the loop
-# as it is over any coordinate: `0 == p0 + a0`.
+# as it is over any coordinate: `p0 - a0 + 1 == 0`.
 # body
 for i in 0..6:
   for j in 0..4:
@@ -19,20 +19,20 @@ for i in 0..3:
     v23 = load B[0]
     P[i, j] = v23
 # form
-sub s_9c3ee879de16(p0 in 0..6) -> acc0:
+sub s_089a5e9b00e2(p0 in 0..6) -> acc0:
   in0 = load B[0]
   in1 = load A[0]
   for a0 in 0..2:
-    in2 = load X[(0 == a0 ? 0 : p0) / 2]
+    in2 = load X[(a0 == 0 ? p0 : 0) / 2]
     v0 = select:
-      in0 when 0 == p0 + a0
+      in0 when p0 - a0 + 1 == 0
       in1 when true
     v1 = in2 * v0
     acc0 <- add(acc0, v1) over a0
 in0 = load B[0]
 for a0 in 0..4:
   for a1 in 0..6:
-    v0 = call s_9c3ee879de16[B, A, X](a1)
+    v0 = call s_089a5e9b00e2[B, A, X](a1)
     O[a1, a0] = v0
   for a2 in 0..3:
     P[a2, a0] = in0

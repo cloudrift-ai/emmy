@@ -39,22 +39,22 @@ for i in 0..8:
     q = r * yl
     out[i, j] = q
 # form
-sub s_377b2cb5c8ca(p0 in 0..8, p1 in 0..9) -> v2:
+sub s_d6f7848ebb12(p0 in 0..8, p1 in 0..9) -> v2:
   for a0 in 0..4:
-    in0 = load X[p1 + a0 < 3 ? 0 : p1 + a0 - 3, p0]
-    in1 = load H[p0, p1 + a0 < 3 ? p1 + a0 : 0]
+    in0 = load X[p1 + a0 - 3 < 0 ? 0 : p1 + a0 - 3, p0]
+    in1 = load H[p0, p1 + a0 - 3 < 0 ? p1 + a0 : 0]
     in2 = load C[p0, a0]
     v0 = select:
-      in1 when p1 + a0 < 3
+      in1 when p1 + a0 - 3 < 0
       in0 when true
     v1 = in2 * v0
     acc0 <- add(acc0, v1) over a0
   v2 = exp(acc0)
 for a0 in 0..8:
-  v0 = call s_377b2cb5c8ca[X, H, C](a0, 0)
-  v1 = call s_377b2cb5c8ca[X, H, C](a0, 2)
+  v0 = call s_d6f7848ebb12[X, H, C](a0, 0)
+  v1 = call s_d6f7848ebb12[X, H, C](a0, 2)
   for a1 in 0..9:
-    v2 = call s_377b2cb5c8ca[X, H, C](a0, a1)
+    v2 = call s_d6f7848ebb12[X, H, C](a0, a1)
     v3 = v0 * v2
     v4 = v3 * v1
     out[a0, a1] = v4

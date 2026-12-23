@@ -22,7 +22,7 @@ sub s_7f2ac80475f8(p0 in 0..4, p1 in 0..4) -> acc0:
 for a0 in 0..2:
   for a1 in 0..4:
     for a2 in 0..64:
-      v0 = call s_7f2ac80475f8[W, X](a2 < 4 ? a2 : 0, a1)
+      v0 = call s_7f2ac80475f8[W, X](a2 - 4 < 0 ? a2 : 0, a1)
       in0 = load M[a0, a2]
       v1 = in0 * v0
       out[a0, a1, a2] = v1

@@ -21,13 +21,13 @@ for i in 0..2:
     f32 v = t * y
     O[i, j] = v
 # form
-sub s_5f7428f4ab60(p0 in 0..4) -> acc0:
-  for a0 in 0 == p0 ? 0 : p0 - 1..p0 + 1 of 4:
+sub s_9c080a488d70(p0 in 0..4) -> acc0:
+  for a0 in p0 == 0 ? 0 : p0 - 1..p0 + 1 of 4:
     f32 in0 = load X[0, a0]
     acc0 <- maximum(acc0, in0) over a0
 for a0 in 0..2:
   for a1 in 0..4:
-    v0 = call s_5f7428f4ab60[X](a1)
+    v0 = call s_9c080a488d70[X](a1)
     f32 in0 = load W[a0, a1]
     v1 = in0 * v0
     O[a0, a1] = v1

@@ -882,7 +882,8 @@ mod tests {
         );
     }
 
-    /// An accumulation sums a name: a select it summed is a definition ahead of it.
+    /// An accumulation sums a name: a select it summed is a definition ahead of it. Its test is a sum against zero,
+    /// two operations: the sum, then the comparison.
     #[test]
     fn an_accumulation_sums_a_select_by_name() {
         let loads = "for i in 0..8:\n  for k in 0..4:\n    x = load X[i, k]\n";
@@ -900,8 +901,9 @@ mod tests {
         );
         assert_eq!(selected, chain);
         assert!(
-            selected.contains("v1 = v0 ? in0 : 0.0\n")
-                && selected.contains("acc0 <- add(acc0, v1) over a1"),
+            selected.contains("v0 = a0 - a1\n    v1 = 0 < v0\n")
+                && selected.contains("v2 = v1 ? in0 : 0.0\n")
+                && selected.contains("acc0 <- add(acc0, v2) over a1"),
             "{selected}"
         );
     }

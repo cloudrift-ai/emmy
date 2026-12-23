@@ -42,6 +42,7 @@ measurement kept; of the rows on one measurement key stands the one a DB import 
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
@@ -903,16 +904,17 @@ def _offers(tile: TileOp, ctx) -> dict[str, tuple[str, ...]]:
 def _respelled_keys(knobs: Mapping[str, object], offered: frozenset[str]) -> tuple[dict[str, str], list[str]]:
     """Each key of a row by its spelling on the row's kernel as the fresh lowering built it, and the keys that have
     none. A scoped schedule key the fresh tile no longer offers moves to the one offered key of its
-    family and kind (last route segment) one segment away, when no other offered key is as near and no key of the row
-    lands there already. A site address is an operand position, so a node the lift forms before it moves the address
-    while the site stays; a key the rule cannot map to exactly one site is dropped, never guessed."""
+    family and kind (last route segment, :func:`_kind`) one segment away, when no other offered key is as near and no
+    key of the row lands there already. A site address is an operand position, so a node the lift forms before it moves
+    the address while the site stays, and a subroutine's name is its content's, so a change to how the value is written
+    moves the name while the site stays; a key the rule cannot map to exactly one site is dropped, never guessed."""
     moved = {key: key for key in knobs}
     dropped: list[str] = []
     taken = {key for key in knobs if not _scoped(key) or key in offered}
     for key in knobs:
         if not _scoped(key) or key in offered:
             continue
-        same = [other for other in offered - taken if family_of(other) == family_of(key) and _segments(other)[-1] == _segments(key)[-1]]
+        same = [other for other in offered - taken if family_of(other) == family_of(key) and _kind(other) == _kind(key)]
         ranked = sorted((_distance(key, other), other) for other in same)
         if ranked and ranked[0][0] == 1 and (len(ranked) == 1 or ranked[1][0] > 1):
             moved[key] = ranked[0][1]
@@ -920,6 +922,18 @@ def _respelled_keys(knobs: Mapping[str, object], offered: frozenset[str]) -> tup
         else:
             dropped.append(key)
     return moved, dropped
+
+
+#: A subroutine's name as a route segment spells it: ``s_`` and twelve hex of its content, and the place among
+#: subroutines of one content where there are several.
+_SUBROUTINE_NAME = re.compile(r"s_[0-9a-f]{12}(_\d+)?")
+
+
+def _kind(key: str) -> str:
+    """The kind of a scoped schedule key's site, its last route segment: a subroutine's name is one kind whatever its
+    content, since the content's spelling moves the name and not the site."""
+    last = _segments(key)[-1]
+    return "s_" if _SUBROUTINE_NAME.fullmatch(last) else last
 
 
 def _segments(key: str) -> tuple[str, ...]:

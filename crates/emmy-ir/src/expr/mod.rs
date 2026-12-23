@@ -1550,31 +1550,33 @@ impl Expression {
                 if cond.is_falsy() {
                     return if_false.simplify_as(ctx, class);
                 }
-                if let Some(opposite) = cond.opposite_of_a_guard(ctx) {
+                if let Some((Operation::NotEqual, _)) = cond.operation()
+                    && let Some(opposite) = cond.opposite(ctx)
+                {
                     let (one, other) = (if_false.clone(), if_true.clone());
                     return Expression::new(Expr::Ternary(opposite, one, other))
                         .simplify_as(ctx, class);
                 }
                 // Each side is read where its test holds or fails: what that pins to a number is that number there,
                 // and the ranges it leaves decide the tests and the remainders of the side.
-                let mut held = if_true.clone();
-                for conjunct in cond.chain(Operation::LogicalAnd) {
-                    if let Some((Operation::Equal, [left, right])) = conjunct.operation() {
-                        match (left.int_literal(), right.int_literal()) {
-                            (Some(_), None) => held = held.replacing(right, left),
-                            (None, Some(_)) => held = held.replacing(left, right),
-                            _ => {}
-                        }
-                    }
-                }
                 let reached = (ctx.assuming(&cond, true), ctx.assuming(&cond, false));
                 let (here, there) = match reached {
                     (Some(here), Some(there)) => (here, there),
                     (None, _) => return if_false.simplify_as(ctx, class),
-                    (_, None) => return held.simplify_as(ctx, class),
+                    (_, None) => return if_true.simplify_as(ctx, class),
                 };
                 let (pins, left) = (ctx.pinned_in(&here), ctx.pinned_in(&there));
-                let a = held.substitute(&pins).simplify_as(&here, class)?;
+                let mut a = if_true.substitute(&pins).simplify_as(&here, class)?;
+                for conjunct in cond.chain(Operation::LogicalAnd) {
+                    if let Some((Operation::Equal, _)) = conjunct.operation()
+                        && let Some(pinned) = simplify::Pinned::by(&conjunct.substitute(&pins), ctx)
+                    {
+                        let held = pinned.in_side(&a);
+                        if held != a {
+                            a = held.simplify_as(&here, class)?;
+                        }
+                    }
+                }
                 let b = if_false.substitute(&left).simplify_as(&there, class)?;
                 if a == b {
                     return Ok(a);

@@ -1,7 +1,9 @@
 # A sum of a choice between two reads of one row, under a range that starts at a quotient of the outer axis, beside a
-# nest over other extents. The merge of sibling nests does not settle. Generator seed 46704411 (`store two ahead deep`),
-# shrunk. For the merge of sibling nests, which the one fusion path (`dissolve-sibling-merge.md`) replaces.
-# body xfail: refuses: the merge of sibling nests did not settle in 256 rounds
+# nest over other extents. The merge of sibling nests did not settle while a choice of two read where a range ends on
+# the outermost coordinate of its test; read on the innermost, as a constraint is, it settles. Generator seed 46704411
+# (`store two ahead deep`), shrunk. For the merge of sibling nests, which the one fusion path
+# (`dissolve-sibling-merge.md`) replaces.
+# body
 for i1 in 0..4:
   for i2 in 0..4:
     for k3 in i1 / 2..2:

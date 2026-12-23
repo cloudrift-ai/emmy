@@ -108,6 +108,29 @@ def test_restamp_respells_a_rows_site_keys() -> None:
     assert not restamp(document)[1].changed
 
 
+def test_restamp_follows_a_key_whose_subroutine_was_renamed() -> None:
+    """A key scoped by a subroutine names it by its content, so a change to how the value is written renames the site:
+    the key moves to the one offered site that names a subroutine and is not the row's already, and the row loses its
+    measurement as any re-spelled key's does. Where two such sites are open the key is dropped, never guessed."""
+    from emmy.compiler.pipeline.search.golden.format import Measurements
+    from emmy.compiler.pipeline.search.golden.restamp import restamp
+
+    document = GoldenFile.load(corpus.CASES_DIR / "scan/recurrence-mma-tile-over-the-sweep.json")
+    (row,) = document.rows
+    named = sorted(key for key in row.knobs if key.startswith("STAGE@s_"))
+    assert len(named) == 2
+    renamed = {key.replace(named[0], "STAGE@s_000000000000"): value for key, value in row.knobs.items()}
+    fresh, report = restamp(replace(document, rows=[replace(row, knobs=renamed, measurements=Measurements(emmy_us=12.5))]))
+    assert fresh.rows[0].knobs == row.knobs and not report.dropped_keys
+    assert report.respelled_rows == [f"{row.name} STAGE@s_000000000000 -> {named[0]}"]
+    assert report.demoted == [row.name] and fresh.rows[0].measurements is None
+    # With both renamed, each has two sites to go to.
+    others = {named[0]: "STAGE@s_000000000000", named[1]: "STAGE@s_111111111111"}
+    both = {others.get(key, key): value for key, value in row.knobs.items()}
+    fresh, report = restamp(replace(document, rows=[replace(row, knobs=both)]))
+    assert len(report.dropped_keys) == 2
+
+
 def test_restamp_keys_a_carried_kernels_rows_against_its_serial_form() -> None:
     """A row that keeps a kernel's state in registers schedules the kernel launched once a step (``_row.launched``),
     and its scoped keys address that term's sites: the state's fragment geometry (``TILE@map.1/scan``) is a key of
