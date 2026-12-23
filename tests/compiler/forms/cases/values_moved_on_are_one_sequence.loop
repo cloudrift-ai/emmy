@@ -1,0 +1,36 @@
+# Values that are one value moved on again and again: each takes the one before a place further on and brings one new
+# element at its end. They are windows of one sequence, each read at its place in it.
+# body
+sub s0(p in 0..3) -> z:
+  z = load A[p]
+sub s1(p in 0..3) -> v:
+  a = call s0[A](p < 2 ? p + 1 : 0)
+  b = load X[0]
+  v = select:
+    a when p < 2
+    b when true
+sub s2(p in 0..3) -> v:
+  a = call s1[A, X](p < 2 ? p + 1 : 0)
+  b = load X[1]
+  v = select:
+    a when p < 2
+    b when true
+sub s3(p in 0..3) -> v:
+  a = call s2[A, X](p < 2 ? p + 1 : 0)
+  b = load X[2]
+  v = select:
+    a when p < 2
+    b when true
+sub s4(p in 0..3) -> v:
+  a = call s3[A, X](p < 2 ? p + 1 : 0)
+  b = load X[3]
+  v = select:
+    a when p < 2
+    b when true
+for i in 0..3:
+  v = call s4[A, X](i)
+  out[i] = v
+# form
+for a0 in 0..3:
+  in0 = load X[a0 + 1]
+  out[a0] = in0

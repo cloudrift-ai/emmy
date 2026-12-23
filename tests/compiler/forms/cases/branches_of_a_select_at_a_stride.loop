@@ -1,0 +1,20 @@
+# The branches of a select over the step, each a row of one buffer: successive values of the step take successive
+# rows. They are one body at a stride, written once at the coordinate.
+# body
+for t in 0..4:
+  for j in 0..8:
+    r0 = load A[0, j]
+    r1 = load A[1, j]
+    r2 = load A[2, j]
+    r3 = load A[3, j]
+    v = select:
+      r0 when 0 == t
+      r1 when 1 == t
+      r2 when 2 == t
+      r3 when true
+    out[t, j] = v
+# form
+for a0 in 0..4:
+  for a1 in 0..8:
+    in0 = load A[a0, a1]
+    out[a0, a1] = in0
