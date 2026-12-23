@@ -305,8 +305,46 @@ pub(crate) fn chain_among_the_statements(body: &Body) -> Result<Option<Body>> {
         }
         Ok(reads)
     };
+    // What the statement of each value reads, and what it is but for the names: its kind of statement and its
+    // operation.
+    let mut read_by = HashMap::new();
+    for stmt in reading.stmts.iter().filter(|stmt| stmt.nested().is_empty()) {
+        let operation = match &**stmt {
+            Statement::Assign(assign) => assign.value.operation().map(|(op, _)| op),
+            _ => None,
+        };
+        let shape = (std::mem::discriminant(&**stmt), operation);
+        for name in stmt.defines() {
+            read_by.insert(name, (stmt.deps(), shape));
+        }
+    }
     for names in keyed.iter().filter(|names| names.len() > 1) {
         let members: HashSet<Name> = names.iter().copied().collect();
+        // A chain takes one step again: two values of the kind that are one statement but for their names, one
+        // reading the other through the values between them. A kind that holds no such two is not read again.
+        let reached = |from: Name| -> HashSet<Name> {
+            let (mut found, mut open) = (HashSet::new(), vec![from]);
+            while let Some(at) = open.pop() {
+                for held in read_by.get(&at).into_iter().flat_map(|held| &held.0) {
+                    if found.insert(*held) {
+                        open.push(*held);
+                    }
+                }
+            }
+            found
+        };
+        let shape = |name: &Name| read_by.get(name).map(|held| held.1);
+        let again = names.iter().any(|name| {
+            let reached = reached(*name);
+            let alike = |other: &&Name| *other != name && shape(other) == shape(name);
+            names
+                .iter()
+                .filter(alike)
+                .any(|other| reached.contains(other))
+        });
+        if !again {
+            continue;
+        }
         let cut = cut_at_its_kind(body, &members, &types, &mut Vec::new(), &HashSet::new());
         let sites_of = Sites::of(&cut, &[]);
         let mut sites = Vec::with_capacity(names.len());
