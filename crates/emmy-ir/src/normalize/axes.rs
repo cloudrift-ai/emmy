@@ -1,5 +1,5 @@
-//! The axis steps: a free loop of extent one is inlined, a canonical extent-one reduction is its single update, and an
-//! outer free-loop chain takes row-major output storage order.
+//! The axis steps: a free loop of extent one is inlined, a canonical extent-one reduction is its single update, and the
+//! free loops of a nest take row-major output storage order.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -8,7 +8,7 @@ use super::calls;
 use super::{assign, substituted, with_bodies};
 use crate::Name;
 use crate::body::{Body, free_ssa};
-use crate::expr::Expression;
+use crate::expr::{Expression, affine_form};
 use crate::statement::*;
 
 // --- size-one axes ----------------------------------------------------------------------------------------
@@ -172,6 +172,117 @@ pub fn drop_size_one_reduce_axes(body: &Body) -> Body {
 }
 
 // --- the free-axis order ----------------------------------------------------------------------------------
+
+// --- the free-loop order ----------------------------------------------------------------------------------
+
+/// How far from the right the stores of `stmts` carry `axis`: the depth of its loop in row-major storage order. `None`
+/// where they do not agree on it or carry it at a stride.
+fn output_storage_depth(stmts: &Body, axis: &Name) -> Option<usize> {
+    let mut depths: Vec<usize> = Vec::new();
+    for write in stmts.writes() {
+        let Statement::Write(w) = &**write.stmt() else {
+            continue;
+        };
+        let mut positions = Vec::new();
+        for (position, expression) in w.index.iter().enumerate() {
+            if !expression.reads(*axis) {
+                continue;
+            }
+            if let Some((_, coeffs)) = affine_form(expression, &|name| name == **axis)
+                && coeffs.get(axis).copied().unwrap_or(0) != 1
+            {
+                return None;
+            }
+            positions.push(position);
+        }
+        if let Some(last) = positions.last() {
+            depths.push(w.index.len() - last - 1);
+        }
+    }
+    match depths.first() {
+        Some(first) if depths.iter().all(|d| d == first) => Some(*first),
+        _ => None,
+    }
+}
+
+/// Whether `l` can stand inside or outside another loop: it walks its whole axis, and nothing is folded in it along
+/// that axis or from a trip of it to the next.
+fn free(l: &Loop) -> bool {
+    let whole = l.seed && !l.unroll && !l.unrolled && l.range.is_none() && l.step.is_none();
+    let carried = |stmt: &Arc<Statement>| matches!(**stmt, Statement::Accum(_));
+    let folded = l.body.accums().iter().any(|held| {
+        matches!(&**held.stmt(), Statement::Accum(accum)
+            if accum.axes.is_empty() || accum.axes.contains(&l.axis.name))
+    });
+    whole && !folded && !l.body.stmts().iter().any(carried)
+}
+
+/// The loops of the nest the free loop `outer` heads that can stand in any order, the outermost first, and the nest
+/// with every statement in its innermost loop. A loop goes on into the one statement of its body that stores, where
+/// that is a free loop: what stands beside that loop computes values alone, and goes in with it.
+fn free_chain(outer: &Loop) -> (Vec<Loop>, Body) {
+    let stores = |stmt: &Arc<Statement>| !Body::new(vec![stmt.clone()]).writes().is_empty();
+    let moves = |stmt: &Arc<Statement>| !matches!(&**stmt, Statement::Loop(l) if !l.seed);
+    let (mut chain, mut sunk) = (vec![outer.clone()], Vec::new());
+    loop {
+        let here = &chain[chain.len() - 1].body;
+        let (storing, beside): (Vec<_>, Vec<_>) = here.stmts().iter().cloned().partition(stores);
+        let inner = match storing.as_slice() {
+            [only] => match &**only {
+                Statement::Loop(inner) if free(inner) && beside.iter().all(moves) => {
+                    Some(inner.clone())
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some(inner) = inner else {
+            sunk.extend(here.stmts().iter().cloned());
+            return (chain, Body::new(sunk));
+        };
+        sunk.extend(beside);
+        chain.push(inner);
+    }
+}
+
+/// `body` with the free loops of each nest in row-major output storage order: the loop of the coordinate the stores
+/// carry last is the innermost. The order a nest was given in says nothing, so one kernel has one nest. A nest keeps
+/// its order where its stores do not carry each loop at a depth of its own, or where it reads its own store back along
+/// one of them (`Body::reads_back`): the rounds of that loop run in order.
+pub fn free_loops_in_storage_order(body: &Body) -> Body {
+    let ordered = |stmt: &Arc<Statement>| -> Arc<Statement> {
+        let Statement::Loop(l) = &**stmt else {
+            return stmt.clone();
+        };
+        if free(l) {
+            let (chain, terminal) = free_chain(l);
+            let depth = |held: &Loop| output_storage_depth(&terminal, &held.axis.name);
+            let depths: Vec<Option<usize>> = chain.iter().map(depth).collect();
+            let apart = depths.iter().collect::<HashSet<_>>().len() == depths.len();
+            let in_order = depths.windows(2).all(|pair| pair[0] > pair[1]);
+            let back = chain
+                .iter()
+                .any(|held| terminal.reads_back(&held.axis.name));
+            if depths.iter().all(Option::is_some) && apart && !in_order && !back {
+                let mut loops: Vec<(Option<usize>, Loop)> = depths.into_iter().zip(chain).collect();
+                loops.sort_by_key(|(depth, _)| *depth);
+                let nest = loops.into_iter().fold(
+                    free_loops_in_storage_order(&terminal),
+                    |body, (_, held)| {
+                        Body::new(vec![Arc::new(Statement::Loop(Loop { body, ..held }))])
+                    },
+                );
+                return nest.stmts()[0].clone();
+            }
+        }
+        let inner = free_loops_in_storage_order(&l.body);
+        match inner.ptr_eq(&l.body) {
+            true => stmt.clone(),
+            false => with_bodies(stmt, vec![inner]),
+        }
+    };
+    body.rebuilt(body.stmts().iter().map(ordered).collect())
+}
 
 #[cfg(test)]
 mod tests {

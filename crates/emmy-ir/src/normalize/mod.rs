@@ -232,7 +232,7 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
     let mut stmts = topological_sort(body)?;
     if canonical_loops {
         stmts = drop_size_one_free_axes(&state_types(&stmts));
-        stmts = drop_size_one_reduce_axes(&stmts);
+        stmts = free_loops_in_storage_order(&drop_size_one_reduce_axes(&stmts));
     }
     // A kernel's selects and conditions are folded; a Loop IR body keeps its selects as they were given.
     if !canonical_loops {
