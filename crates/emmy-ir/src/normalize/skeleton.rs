@@ -18,7 +18,7 @@
 //! values over cells like its own loads of the one buffer. The state before one is the nearest of its kind it
 //! reaches, so the products and the sums of `x = a * x + b` are two chains, and the one of more steps is rolled.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -315,6 +315,37 @@ struct Run {
     seed: Arc<Subroutine>,
 }
 
+/// The chains inside the chain of `states` whose steps `stood` come round again every few: where two values of one
+/// step are alike, the chain takes both for states and its steps alternate, so no two that stand together are one
+/// step. Every state that many apart is then a chain of its own, one for each place in the round. A step is told
+/// as it stands, by the buffers it reads and how much it holds, as the proof tells two that are no step
+/// ([`prove`]): nothing is numbered to find the round, and the proof of each chain it gives is what decides. Which
+/// value outside a step it reads is no part of that, and the first round is left out of the reading, since it starts
+/// from what the walk starts from. Steps that are all alike so are one step already, and give nothing.
+fn apart_by(states: &[usize], stood: &[Body]) -> Vec<Vec<usize>> {
+    let kind = |step: &Body| {
+        let read = step
+            .buffers()
+            .0
+            .iter()
+            .map(|name| match name.starts_with(OUTSIDE) {
+                true => OUTSIDE.to_string(),
+                false => name.to_string(),
+            });
+        let read: BTreeSet<String> = read.collect();
+        (read, step.statement_count())
+    };
+    let kinds: Vec<(BTreeSet<String>, usize)> = stood.iter().map(kind).collect();
+    let round = (1..=kinds.len() / 3)
+        .find(|round| (*round..kinds.len() - round).all(|at| kinds[at] == kinds[at + round]));
+    match round {
+        Some(round) if round > 1 => (0..round)
+            .map(|place| states[place..].iter().copied().step_by(round).collect())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// `body` with one chain of its subroutines that is a recurrence rolled into it; `None` where it holds none.
 fn rolled_once(body: &Body) -> Result<Option<Body>> {
     let mut subs = Vec::new();
@@ -462,11 +493,15 @@ fn rolled_once(body: &Body) -> Result<Option<Body>> {
     // The chains of two steps or more that hold no run as they stand: their steps may be one step all the same,
     // each simplified at its own integers by the normal form of the kernel it came from.
     let mut chains: Vec<(Option<Name>, Vec<usize>)> = Vec::new();
-    for end in 0..subs.len() {
-        if before[end].is_none() || before.contains(&Some(end)) {
-            continue;
-        }
-        let states = chain_to(end);
+    // The chains to read: each whole, and behind them the ones a whole chain gives where its steps come round
+    // again every few ([`apart_by`]).
+    let ends =
+        (0..subs.len()).filter(|end| before[*end].is_some() && !before.contains(&Some(*end)));
+    let mut open: Vec<(Vec<usize>, bool)> = ends.map(|end| (chain_to(end), true)).collect();
+    let mut read = 0;
+    while read < open.len() {
+        let (states, whole) = open[read].clone();
+        read += 1;
         let stood: Result<Vec<Body>> = (states.windows(2))
             .map(|pair| stored_of(pair[1], pair[0]))
             .collect();
@@ -506,6 +541,13 @@ fn rolled_once(body: &Body) -> Result<Option<Body>> {
             runs.push((None, states[from..from + 1 + proved.steps].to_vec()));
         }
         if runs.len() == held && stood.len() > 1 {
+            if whole {
+                open.extend(
+                    apart_by(&states, &stood)
+                        .into_iter()
+                        .map(|states| (states, false)),
+                );
+            }
             chains.push((None, states));
         }
     }
