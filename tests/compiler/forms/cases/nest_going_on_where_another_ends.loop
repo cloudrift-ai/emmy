@@ -1,0 +1,43 @@
+# Two nests of one body that store one buffer, the second at the rows past the first's: one nest over both ranges, in
+# whichever order the two stand. A kernel written in pieces has the form of the kernel written whole. This case holds
+# the decision that a nest that goes on where another ends is one nest with it.
+# body
+for t in 0..3:
+  for j in 0..8:
+    f32 x = load X[t, j]
+    f32 w = load W[j]
+    e = x * w
+    out[t, j] = e
+for u in 0..9:
+  for j in 0..8:
+    f32 y = load X[u + 3, j]
+    f32 w = load W[j]
+    g = y * w
+    out[u + 3, j] = g
+# body
+for u in 0..9:
+  for j in 0..8:
+    f32 y = load X[u + 3, j]
+    f32 w = load W[j]
+    g = y * w
+    out[u + 3, j] = g
+for t in 0..3:
+  for j in 0..8:
+    f32 x = load X[t, j]
+    f32 w = load W[j]
+    e = x * w
+    out[t, j] = e
+# body
+for t in 0..12:
+  for j in 0..8:
+    f32 x = load X[t, j]
+    f32 w = load W[j]
+    e = x * w
+    out[t, j] = e
+# form
+for a0 in 0..12:
+  for a1 in 0..8:
+    f32 in0 = load W[a1]
+    f32 in1 = load X[a0, a1]
+    v0 = in0 * in1
+    out[a0, a1] = v0

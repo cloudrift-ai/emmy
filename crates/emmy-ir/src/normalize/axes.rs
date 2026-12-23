@@ -207,7 +207,7 @@ fn output_storage_depth(stmts: &Body, axis: &Name) -> Option<usize> {
 
 /// Whether `l` can stand inside or outside another loop: it walks its whole axis, and nothing is folded in it along
 /// that axis or from a trip of it to the next.
-fn free(l: &Loop) -> bool {
+pub(super) fn free(l: &Loop) -> bool {
     let whole = l.seed && !l.unroll && !l.unrolled && l.range.is_none() && l.step.is_none();
     let carried = |stmt: &Arc<Statement>| matches!(**stmt, Statement::Accum(_));
     let folded = l.body.accums().iter().any(|held| {

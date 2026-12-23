@@ -233,6 +233,7 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
     if canonical_loops {
         stmts = drop_size_one_free_axes(&state_types(&stmts));
         stmts = free_loops_in_storage_order(&drop_size_one_reduce_axes(&stmts));
+        stmts = siblings::nests_that_go_on(&stmts)?;
     }
     // A kernel's selects and conditions are folded; a Loop IR body keeps its selects as they were given.
     if !canonical_loops {
