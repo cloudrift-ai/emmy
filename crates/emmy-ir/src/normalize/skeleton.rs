@@ -11,9 +11,6 @@
 //!
 //! A run is seeded by the state before its first step: a subroutine of the body, called as it stands.
 //!
-//! A chain of steps that each read the state at the cell they store is left where nothing moves in it, and unless
-//! something but the next step reads a state ([`roll_skeletons`]). Steps that only move their state are left.
-//!
 //! Which subroutines are states is read off their kind: the skeleton of a subroutine as it stands, its calls of
 //! values over cells like its own loads of the one buffer. The state before one is the nearest of its kind it
 //! reaches, so the products and the sums of `x = a * x + b` are two chains, and the one of more steps is rolled.
@@ -22,7 +19,6 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use super::calls::WRITTEN_OUT_RATIO;
 use super::roll::stored;
 use super::subroutines::{RETURN, nest};
 use super::{expanded, operations};
@@ -68,45 +64,6 @@ fn reached(body: &Body, out: &mut Vec<Arc<Subroutine>>) {
 /// computes and reads nowhere.
 fn form(stored: &Body) -> Result<Body> {
     operations(stored)?.pruned(&[])
-}
-
-/// Whether `step` reads the state before it at the cell it stores alone. Written out, a chain of such steps derives
-/// no state again, and with nothing moving in them they are one function applied again and again to a cell.
-fn own_cell(step: &Body) -> bool {
-    let stmts = step.iter_stmts();
-    let mut stores = stmts.iter().filter_map(|stmt| match &**stmt {
-        Statement::Write(write) if write.output == Name::from(RETURN) => Some(&write.index),
-        _ => None,
-    });
-    let (Some(cell), None) = (stores.next(), stores.next()) else {
-        return false;
-    };
-    stmts.iter().all(|stmt| match &**stmt {
-        Statement::Load(load) if load.input == Name::from(BACK) => load.index == *cell,
-        _ => true,
-    })
-}
-
-/// Whether `step` computes nothing of the state before it: it loads it, chooses among it and stores it. Such a state
-/// is a choice among values that are there already, whatever step it is read at.
-fn only_moves(step: &Body) -> bool {
-    let mut moved: HashSet<Name> = HashSet::new();
-    step.iter_stmts().iter().all(|stmt| {
-        let reads = match &**stmt {
-            Statement::Load(load) => load.input == Name::from(BACK),
-            _ => stmt.deps().iter().any(|name| moved.contains(name)),
-        };
-        if !reads {
-            return true;
-        }
-        moved.extend(stmt.defines());
-        match &**stmt {
-            Statement::Load(_) | Statement::Select(_) | Statement::Write(_) => true,
-            Statement::Assign(assign) => assign.value.as_var().is_some(),
-            // A loop says what its statements say.
-            _ => !stmt.nested().is_empty(),
-        }
-    })
 }
 
 /// The buffer a call of the subroutine at `place` is a load of while steps are compared, where that value stands
@@ -185,43 +142,6 @@ fn down(
     let found = sub.with_parts(sub.axes.clone(), body, sub.seed.clone())?;
     made.insert(key, found.clone());
     Ok(found)
-}
-
-/// How many statements `stored` holds written out, counted ahead: a call site is its subroutine's statements once
-/// more. `None` where that is more than the writing out takes ([`WRITTEN_OUT_RATIO`]): a step that reaches a chain
-/// the roll has not rolled is then refused without being written out, which costs the memory the count spares.
-fn size(stored: &Body) -> Option<usize> {
-    fn held(body: &Body, seen: &mut HashSet<usize>) -> usize {
-        let mut count = 0;
-        for stmt in body.iter_stmts() {
-            count += 1;
-            if let Statement::Call(call) = &*stmt
-                && !call.target.is_recurrence()
-                && seen.insert(Arc::as_ptr(&call.target.0) as usize)
-            {
-                count += held(&call.target.body, seen);
-            }
-        }
-        count
-    }
-    fn spend(body: &Body, left: &mut usize) -> bool {
-        for stmt in body.iter_stmts() {
-            if *left == 0 {
-                return false;
-            }
-            *left -= 1;
-            if let Statement::Call(call) = &*stmt
-                && !call.target.is_recurrence()
-                && !spend(&call.target.body, left)
-            {
-                return false;
-            }
-        }
-        true
-    }
-    let most = WRITTEN_OUT_RATIO * held(stored, &mut HashSet::new());
-    let mut left = most;
-    spend(stored, &mut left).then(|| most - left)
 }
 
 /// The step of `sub` from `before`: `sub` written out down to its reads of that state. A value `apart` gives a place
@@ -329,8 +249,7 @@ struct Run {
     seed: Arc<Subroutine>,
 }
 
-/// `body` with one chain of its subroutines that is a recurrence rolled into it; `None` where it holds none. A chain
-/// no step of which reads the state before at more than one cell is left.
+/// `body` with one chain of its subroutines that is a recurrence rolled into it; `None` where it holds none.
 fn rolled_once(body: &Body) -> Result<Option<Body>> {
     let mut subs = Vec::new();
     reached(body, &mut subs);
@@ -422,33 +341,6 @@ fn rolled_once(body: &Body) -> Result<Option<Body>> {
             earlier.iter().copied().find(nearest)
         })
         .collect();
-    // Who reads each subroutine: the others that call it or start from it, and the body itself (`None`).
-    let mut callers: Vec<Vec<Option<usize>>> = vec![Vec::new(); subs.len()];
-    for (at, sub) in subs.iter().enumerate() {
-        let seed = sub.seed.as_ref().and_then(Seed::value).and_then(place);
-        for read in called[at].iter().copied().chain(seed) {
-            callers[read].push(Some(at));
-        }
-    }
-    for stmt in body.iter_stmts() {
-        if let Statement::Call(call) = &*stmt
-            && let Some(at) = place(&call.target.0)
-        {
-            callers[at].push(None);
-        }
-    }
-    // Written out, a chain derives a state again where anything but the step after it reads that state.
-    let read_outside = |run: &[usize]| {
-        run.windows(2).any(|pair| {
-            let (mut within, mut open) = (HashSet::from([pair[1]]), vec![pair[1]]);
-            while let Some(at) = open.pop() {
-                let further = called[at].iter().filter(|read| **read != pair[0]);
-                open.extend(further.filter(|read| within.insert(**read)));
-            }
-            let outside = |caller: &Option<usize>| caller.is_none_or(|at| !within.contains(&at));
-            callers[pair[0]].iter().any(outside)
-        })
-    };
     // The kernel that stores the value `at` as a step from the state `before`, cut and not yet written out: what the
     // state before reaches too stands outside the step.
     let stored_of = |at: usize, before: usize| -> Result<Body> {
@@ -456,24 +348,12 @@ fn rolled_once(body: &Body) -> Result<Option<Body>> {
             |target: &Arc<Subroutine>| place(target).filter(|at| reaches[before].contains(at));
         cut_from(&subs[at], &subs[before], &apart)
     };
-    // How many statements that kernel holds written out, counted and not written.
-    let mut sizes: HashMap<(usize, usize), Option<usize>> = HashMap::new();
-    let mut size_of = |at: usize, before: usize| -> Option<usize> {
-        let counted = || stored_of(at, before).ok().and_then(|stored| size(&stored));
-        *sizes.entry((at, before)).or_insert_with(counted)
-    };
     let mut made: HashMap<(usize, usize), Rc<Body>> = HashMap::new();
     let mut step = |at: usize, before: usize| -> Result<Rc<Body>> {
         if let Some(found) = made.get(&(at, before)) {
             return Ok(found.clone());
         }
-        let stored = stored_of(at, before)?;
-        if size(&stored).is_none() {
-            return Err(crate::Error::Value(
-                "a step written out takes more than the writing out does".into(),
-            ));
-        }
-        let found = Rc::new(form(&expanded(&stored)?)?);
+        let found = Rc::new(form(&expanded(&stored_of(at, before)?)?)?);
         made.insert((at, before), found.clone());
         Ok(found)
     };
@@ -485,28 +365,11 @@ fn rolled_once(body: &Body) -> Result<Option<Body>> {
         }
         states
     };
-    // The chains, by the size of their largest step: the walk inside the step of another has the smaller steps, and
-    // rolls first. Once it is a recurrence the step around it holds a call of it, and is small in its turn. So the
-    // chains of the smallest steps that give a run are the only ones read, and a step that holds a walk not yet
-    // rolled is not written out to find that it is none.
-    let mut ends: Vec<(usize, usize)> = Vec::new();
+    let mut best: Option<Run> = None;
     for end in 0..subs.len() {
         if before[end].is_none() || before.contains(&Some(end)) {
             continue;
         }
-        let states = chain_to(end);
-        let steps = states.windows(2);
-        let largest = steps.map(|pair| size_of(pair[1], pair[0]).unwrap_or(usize::MAX));
-        ends.push((largest.max().unwrap_or(usize::MAX), end));
-    }
-    ends.sort_unstable();
-    let mut best: Option<Run> = None;
-    let mut read = None;
-    for (largest, end) in ends {
-        if best.is_some() && read != Some(largest) {
-            break;
-        }
-        read = Some(largest);
         let states = chain_to(end);
         // A step that cannot be written out is no step: its chain is left as it is.
         let steps: Result<Vec<Rc<Body>>> = (states.windows(2))
@@ -528,17 +391,6 @@ fn rolled_once(body: &Body) -> Result<Option<Body>> {
             };
             let run = states[from + 1..from + 1 + proved.steps].to_vec();
             if run.len() < 2 {
-                continue;
-            }
-            // A chain of steps that each read the state at the cell they store derives no state again when it is
-            // written out, unless something else reads a state; and with nothing moving in them they are one
-            // function applied again and again to a cell, the operations it is. A step that only moves its state
-            // computes nothing.
-            let still = proved.moving().is_empty();
-            if own_cell(&steps[from]) && (still || !read_outside(&run)) {
-                continue;
-            }
-            if only_moves(&steps[from]) {
                 continue;
             }
             taken = from + proved.steps;
@@ -608,9 +460,7 @@ fn rolled_once(body: &Body) -> Result<Option<Body>> {
     Ok(Some(out))
 }
 
-/// `body` with every chain of its subroutines that is a recurrence rolled into one. A chain no step of which reads
-/// the state before at more than one cell is left as it is: written out it doubles nowhere, and a chain of additions
-/// is the terms of one sum there.
+/// `body` with every chain of its subroutines that is a recurrence rolled into one.
 pub(super) fn roll_skeletons(body: &Body) -> Result<Body> {
     let mut current = body.clone();
     // Each roll takes two subroutines or more out of the body, so the rolls end.

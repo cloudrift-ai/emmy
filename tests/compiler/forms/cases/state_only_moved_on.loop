@@ -1,0 +1,20 @@
+# Four steps that each only move the state before them, one place round a ring. A step that computes nothing is no
+# step of a walk: the chain is the one read it comes to.
+# body
+sub s0(j in 0..4) -> v:
+  f32 v = load X[j]
+sub s1(j in 0..4) -> v:
+  v = call s0[X]((j + 1) % 4)
+sub s2(j in 0..4) -> v:
+  v = call s1[X]((j + 1) % 4)
+sub s3(j in 0..4) -> v:
+  v = call s2[X]((j + 1) % 4)
+sub s4(j in 0..4) -> v:
+  v = call s3[X]((j + 1) % 4)
+for j in 0..4:
+  o = call s4[X](j)
+  out[j] = o
+# form
+for a0 in 0..4:
+  f32 in0 = load X[((((a0 + 1) % 4 + 1) % 4 + 1) % 4 + 1) % 4]
+  out[a0] = in0
