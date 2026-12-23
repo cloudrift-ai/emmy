@@ -1527,10 +1527,20 @@ def test_a_kept_value_s_storage_is_addressed_by_its_content() -> None:
 
 
 def _one_held() -> dict:
-    """The pins of the chunk rule's two states, the first in shared memory and the second in global memory."""
+    """The pins of the chunk rule's two states, the one of more cells in shared memory and the other in global memory.
+    A state's key is its content's, so the order of the keys says nothing of which state a key is: the kernel tells
+    the cells of each."""
     pins = _held_pins("one chunk")
-    *_, second = (key for key in pins if key.startswith("STAGE@"))
-    return {**pins, second: ""}
+    compiled, node_id, _ = _steps(_ONE_CHUNK, pins, Context.from_target((12, 0)))
+    scheduled = _scheduled(compiled.nodes[node_id].op)
+    cells = {
+        key: np.prod([dim.as_static() for dim in scheduled.outputs[name].shape])
+        for key in pins
+        if key.startswith("STAGE@")
+        for name in scheduled.own_buffers
+        if name.endswith(key.removeprefix("STAGE@"))
+    }
+    return {**pins, min(cells, key=cells.__getitem__): ""}
 
 
 def test_each_buffer_of_the_kernels_own_has_its_own_storage() -> None:
