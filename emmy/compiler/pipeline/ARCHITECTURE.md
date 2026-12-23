@@ -753,13 +753,15 @@ cost of traversing the row space until schedule composition and scoring are fact
 falls to the first leaf in emission order, which is meaningless and may be slow. Greedy benches nothing, so it can
 only *use* a prior.
 
-**And it scores each decision once.** A decision is a conclusion over evidence, so it is memoized GREEDY-SIDE (one
-factory call — one compile attempt; never shared ambient state): the memo
-keys on the minted pool identity (`Fork.pool_id` — the deploy identity plus the knob / hint / pin
-discriminators it excludes) plus the node's blocklist content, so N same-shape kernels score once and the rest replay
-by descending the lazy tree to the one matching leaf (`_find_decided_leaf`, through the same `Fork.admits` — an
-O(path) descent),
-while a validate-retry with a blocked tile is a different key and re-decides.
+**And it scores each decision once.** A decision is a conclusion over evidence, so it is memoized GREEDY-SIDE, for
+one compile and every attempt of it (`GreedyStrategy.run` makes the memo; within one run the DB is the same object;
+never shared ambient state). A schedule fork keys on the minted pool identity (`Fork.pool_id` — the deploy identity
+plus the knob / hint / pin discriminators it excludes) plus the node's blocklist content, so N same-shape kernels
+score once and the rest replay by descending the lazy tree to the one matching leaf (`_find_decided_leaf`, through
+the same `Fork.admits` — an O(path) descent). A kernel-set fork keys on the root's exact variant, its sizes, the live
+pins and the cuts retired at its node, and replays onto the offered arm with the kept receipt, so no arm is built
+again. A retry is a different key only where it blocked something, and decides again there alone; an `unranked` node
+of the last resolve takes nothing from the memo, which holds the prior's pick there.
 
 **Every deploy pick breaks ties by candidate content, never enumeration order.** The model can score many
 same-featurized siblings identically (the offline `D_*` geometry doesn't separate an `f2x4` from an `f4x2` fragment or

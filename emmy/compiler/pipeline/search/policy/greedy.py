@@ -238,10 +238,11 @@ def _leaf_graph(leaf: object) -> Graph:
 def _decision_key(fp: ForkPoint, blocked: dict | None) -> tuple | None:
     """The decision memo's key for one schedule fork, or ``None`` where the memo does not apply.
 
-    GREEDY-ONLY and scoped to one factory call (one compile attempt), because a decision is a
-    CONCLUSION over evidence — MCTS must explore, and evidence may move between attempts. Within
-    one attempt the pick is deterministic, so N same-shape kernels — 28 identical per-layer
-    matmuls — decide once and the rest replay by tree descent instead of a flatten-and-score.
+    GREEDY-ONLY and scoped to one greedy compile (``GreedyStrategy.run``, every attempt of it), because a
+    decision is a CONCLUSION over evidence — MCTS must explore, and evidence moves between compiles. Within one
+    compile the DB is the same object and the pick is deterministic, so N same-shape kernels — 28 identical
+    per-layer matmuls — decide once and the rest replay by tree descent instead of a flatten-and-score, and a
+    retry decides again only where its blocklist changed.
 
     ``TileOp``-rooted forks only, keyed on the enumeration's MINTED pool identity
     (:attr:`~emmy.compiler.pipeline.fork.Fork.pool_id` — the enumeration's minted stamp: the
@@ -265,6 +266,49 @@ def _decision_key(fp: ForkPoint, blocked: dict | None) -> tuple | None:
         pid if pid is not None else (fp.root_op.identity_key(with_io=True, with_knobs=True), schedule_pin_fingerprint()),
         frozenset(node_blocked) if node_blocked else frozenset(),
     )
+
+
+def _kernel_set_key(fp: ForkPoint, blocked: dict | None) -> tuple | None:
+    """The decision memo's key for a kernel-set fork, or ``None`` for any other fork and a root with no identity. Scoped as
+    :func:`_decision_key` is, to one greedy compile: the root's exact variant (identity with io and knobs) at its
+    sizes under the live pins offers one ballot, which the same DB decides the same way, so a retry decides again
+    only where it retired one of the fork's cuts."""
+    from emmy.compiler.pipeline.knob import family_pins  # noqa: PLC0415
+    from emmy.compiler.pipeline.pipeline import _choice_knobs, _structural_domain  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.pins import KERNEL_SET_DOMAINS  # noqa: PLC0415
+
+    if _schedule_fork(fp) or _structural_domain(fp.options) not in KERNEL_SET_DOMAINS:
+        return None
+    identity = fp.root_op.identity_key(with_io=True, with_knobs=True)
+    if identity is None:
+        return None
+    rule = fp.match.rule
+    node_blocked = blocked.get(fp.node_id) if blocked else None
+    if node_blocked:
+        # Only the blocked entries that are this fork's own cuts count, read off the whole offer (the caller keys it
+        # before a retired cut leaves it): a piece that writes the root's output keeps the root's node, so the node's
+        # blocklist also holds that piece's refused schedule rows, which this fork never offers.
+        cuts = {tile_identity(_choice_knobs(option, option, fp.root_op)) for option in fp.splices}
+        node_blocked = node_blocked & cuts
+    return (
+        "kernel-set",
+        getattr(getattr(rule, "pass_", None), "name", None),
+        getattr(rule, "name", None),
+        identity,
+        tuple(sorted(kernel_bindings(fp.root_op).items())),
+        family_pins("PLACE", kernels=True),
+        family_pins("LAYOUT", kernels=True),
+        schedule_pin_fingerprint(),
+        frozenset(node_blocked) if node_blocked else frozenset(),
+    )
+
+
+def _replayed_arm(fp: ForkPoint, receipt: dict) -> object | None:
+    """The one offered leaf whose decided knobs are ``receipt``, or ``None`` and the fork decides again."""
+    from emmy.compiler.pipeline.pipeline import _option_receipt  # noqa: PLC0415
+
+    matches = [option for option in fp.flat() if _option_receipt(option, fp.root_op.knobs) == receipt]
+    return matches[0] if len(matches) == 1 else None
 
 
 def _measured(db, ctx, kernel: str | None, bindings: dict) -> list[tuple[dict, float]]:
@@ -662,6 +706,7 @@ def greedy_decide(
     placement_prior: object = _LOAD_PRIOR,
     db: object | None = None,
     unranked: frozenset[str] = frozenset(),
+    memo: dict | None = None,
 ) -> Callable[[ForkPoint], object]:
     """The greedy compile pick as a :meth:`Run.resolve` ``decide`` callback, in two kinds of decision that never
     price one through the other.
@@ -686,14 +731,16 @@ def greedy_decide(
     decision knobs — and ``Pipeline.run`` retries the deterministic resolution with them
     blocklisted so the next best non-blocked leaf is picked, or the fork decides again without
     the withdrawn splice (the analogue of how ``tune`` benches-and-skips an unviable tile;
-    greedy benches nothing, so the validity signal must come from the retry)."""
+    greedy benches nothing, so the validity signal must come from the retry). ``memo`` holds the decisions, so the
+    attempts of one compile share them (``GreedyStrategy``); a fresh one when omitted."""
     from emmy.compiler.pipeline.pipeline import _is_structural_option  # noqa: PLC0415
     from emmy.compiler.pipeline.search.pins import KERNEL_SET_DOMAINS  # noqa: PLC0415
 
-    #: The DECISION memo (:func:`_decision_key` → the winning row + its price), one compile attempt. A repeat
-    #: offer replays by :func:`~emmy.compiler.pipeline.fork.find_leaf` descent; only genuinely new (key,
-    #: blocklist) states pay the stream-and-score.
-    decisions: dict = {}
+    #: The DECISION memo, one compile: a schedule fork's (:func:`_decision_key` → the winning row + its price),
+    #: replayed by :func:`~emmy.compiler.pipeline.fork.find_leaf` descent, and a kernel-set fork's
+    #: (:func:`_kernel_set_key` → the chosen arm's receipt + its price), replayed onto the offer's one leaf with that
+    #: receipt. Only genuinely new (key, blocklist) states pay the stream-and-score or the arms' build.
+    decisions: dict = memo if memo is not None else {}
     loaded = prior is not _LOAD_PRIOR
     the_prior = prior if loaded else None
     placement = placement_prior if placement_prior is not _LOAD_PRIOR else _load_placement_prior()
@@ -715,6 +762,20 @@ def greedy_decide(
         return asked["failed"]
 
     def decide(fp: ForkPoint) -> object:
+        from emmy.compiler.pipeline.pipeline import _option_receipt  # noqa: PLC0415
+
+        # A kernel-set fork offered again with the same ballot and the same retired cuts takes the memo's arm. The key
+        # is read off the whole offer, before a retired cut leaves it.
+        fkey = _kernel_set_key(fp, blocked)
+        if fkey is not None and fkey in decisions and (arm := _replayed_arm(fp, decisions[fkey][0])) is not None:
+            fp.score = decisions[fkey][1]
+            return arm
+        chosen = _decide(fp)
+        if fkey is not None and chosen is not NO_OPTION:
+            decisions[fkey] = (_option_receipt(chosen, fp.root_op.knobs), fp.score)
+        return chosen
+
+    def _decide(fp: ForkPoint) -> object:
         # A retired cut: a splice whose decision identity the strategy blocklisted at this node
         # (the same identity its trace entry carries) is withdrawn, and the fork decides again over
         # what remains — the one structural pick retired, every other arm still on the ballot.
@@ -762,7 +823,8 @@ def greedy_decide(
         if not _schedule_fork(fp) and (domain := _structural_domain(fp.options)) in KERNEL_SET_DOMAINS:
             return kernel_set(fp, domain)
         dkey = _decision_key(fp, blocked)
-        if dkey is not None and dkey in decisions:
+        # An ``unranked`` node takes no remembered pick: what an earlier attempt kept there is the prior's.
+        if dkey is not None and dkey in decisions and fp.node_id not in unranked:
             want, price = decisions[dkey]
             found = _find_decided_leaf(fp, want)
             if found is not None:

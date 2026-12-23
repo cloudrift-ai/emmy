@@ -264,6 +264,69 @@ def test_emission_order_fallback_keeps_the_prior_at_every_other_node(monkeypatch
     assert terminal.nodes["z"].op.knobs.get("BN") == 16 + 8 * 11, "its neighbour keeps the prior's widest tile"
 
 
+def test_a_retry_decides_again_only_at_the_blocked_node(monkeypatch):
+    # Two matmuls of two shapes, two kernels. The first attempt's first scored row is refused once, so the compile
+    # retries. The attempts of one compile share the schedule decision memo: the retry scores the blocked node alone
+    # and takes every other decision from the memo, still recorded in its trace as a compile that never retried
+    # records it. A second compile shares nothing and scores every node again.
+    import emmy.compiler.pipeline.search.policy.greedy as policy
+    import emmy.compiler.pipeline.search.strategy.greedy as strategy
+    from emmy.compiler.ir.frontend.ir import MatmulOp
+    from emmy.compiler.pipeline import CUDA_PASSES
+    from emmy.compiler.pipeline.pipeline import Run
+
+    scored: list[list[str]] = []
+    traces: list = []
+    stream, resolve, stuck = policy._stream_tiers, Run.resolve, strategy._stuck
+
+    def resolving(self, *args, **kwargs):
+        scored.append([])
+        terminal, trace = resolve(self, *args, **kwargs)
+        traces.append(trace)
+        return terminal, trace
+
+    refuse = [True]
+
+    def refused_once(terminal, rejections, **kwargs):
+        if refuse[0] and len(traces) == 1:
+            return {scored[0][0]: ("test", "the first attempt's row is refused")}
+        return stuck(terminal, rejections, **kwargs)
+
+    monkeypatch.setattr(policy, "_stream_tiers", lambda fp, *a: (scored[-1].append(fp.node_id), stream(fp, *a))[1])
+    monkeypatch.setattr(Run, "resolve", resolving)
+    monkeypatch.setattr(strategy, "_stuck", refused_once)
+
+    def graph() -> Graph:
+        g = Graph()
+        for i, (m, k, n) in enumerate([(64, 64, 64), (128, 256, 128)]):
+            g.add_node(InputOp(), [], Tensor(f"x{i}", (m, k), "f16"), node_id=f"x{i}")
+            g.add_node(InputOp(), [], Tensor(f"w{i}", (k, n), "f16"), node_id=f"w{i}")
+            g.add_node(MatmulOp(), [f"x{i}", f"w{i}"], Tensor(f"o{i}", (m, n), "f16"), node_id=f"o{i}")
+        g.inputs, g.outputs = ["x0", "w0", "x1", "w1"], ["o0", "o1"]
+        return g
+
+    def schedules(trace) -> dict:
+        return {d.node_id: dict(d.knob_delta) for d in trace}
+
+    ctx = Context.from_target((12, 0))
+    Pipeline.build(CUDA_PASSES).run(graph(), ctx=ctx)
+    blocked = scored[0][0]
+    assert len(traces) == 2 and len(set(scored[0])) == 2, "two kernels scored, then one retry"
+    assert scored[1] == [blocked], "the retry scores the blocked node alone"
+    retried = schedules(traces[1])
+    assert retried[blocked] != schedules(traces[0])[blocked], "the blocked node took another row"
+
+    refuse[0] = False
+    scored.clear()
+    traces.clear()
+    Pipeline.build(CUDA_PASSES).run(graph(), ctx=ctx)
+    assert len(traces) == 1 and len(set(scored[0])) == 2, "a fresh compile scores every node again"
+    single = schedules(traces[0])
+    assert {n: r for n, r in retried.items() if n != blocked} == {n: r for n, r in single.items() if n != blocked}, (
+        "every decision the retry took from the memo is a single attempt's"
+    )
+
+
 def test_emission_order_fallback_skips_the_blocked_leaves(monkeypatch):
     # The widest tile is emitted first and overflows, and the first retry blocks it. Emission
     # order alone would pick it again in the fallback; the fallback takes the first leaf the
@@ -557,6 +620,35 @@ def test_refused_piece_rows_rerank_within_the_composed_route(monkeypatch):
     pipeline = _composed_route_pipeline({"k_residual": {24, 16}}, rows=(8, 16, 24))
     terminal = pipeline.run(_graph_with_tile(), ctx=_small_smem_ctx())
     assert _kernels(terminal) == {"y_ws": ("k_ws", 24), "y": ("k_residual", 8)}, "the refused piece re-ranks onto its third row"
+
+
+def test_a_retry_takes_the_cut_from_the_memo(monkeypatch):
+    # The consumer piece's first two rows are refused, so the compile takes three attempts. The root's cut fork has
+    # the same ballot and blocklist in each, so the placement prior ranks it once in the compile and the later
+    # attempts take the cut from the memo, recorded in their receipts as a single attempt records it. A second
+    # compile shares nothing.
+    import emmy.compiler.pipeline.search.policy.greedy as greedy_mod
+    from emmy.compiler.ir.tile.ir import TileOp
+    from emmy.compiler.pipeline.pipeline import Run
+    from emmy.compiler.pipeline.search.pins import PLACEMENT_DECISIONS_HINT
+
+    _elect_composed_route(monkeypatch)
+    # These tiles have no body, so each is known by its knobs.
+    monkeypatch.setattr(TileOp, "identity_key", lambda self, **_: tuple(sorted(self.knobs.items())))
+    ranked: list[str] = []
+    rank = greedy_mod.kernel_set_ranking
+    monkeypatch.setattr(greedy_mod, "kernel_set_ranking", lambda fp, *a: (ranked.append(fp.node_id), rank(fp, *a))[1])
+    attempts: list = []
+    resolve = Run.resolve
+    monkeypatch.setattr(Run, "resolve", lambda self, *a, **k: (attempts.append(1), resolve(self, *a, **k))[1])
+
+    retried = _composed_route_pipeline({"k_residual": {24, 16}}, rows=(8, 16, 24)).run(_graph_with_tile(), ctx=_small_smem_ctx())
+    assert len(attempts) == 3 and ranked == ["y"], "three attempts, one ranking of the root's cut"
+    ranked.clear()
+    attempts.clear()
+    single = _composed_route_pipeline({}, rows=(8, 16, 24)).run(_graph_with_tile(), ctx=_small_smem_ctx())
+    assert len(attempts) == 1 and ranked == ["y"], "a fresh compile ranks the cut again"
+    assert retried.hints.get(PLACEMENT_DECISIONS_HINT) == single.hints.get(PLACEMENT_DECISIONS_HINT)
 
 
 def test_greedy_compile_retains_final_placement_receipt(monkeypatch):

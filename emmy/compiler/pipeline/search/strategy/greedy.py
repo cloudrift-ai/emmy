@@ -106,6 +106,8 @@ class GreedyStrategy(SearchStrategy):
         # truncated build terminates in an earlier dialect, where a surviving tile is the answer.
         complete = pipeline.lowers_to_cuda
         blocked: dict[str, set[frozenset]] = {}
+        # One decision memo for every attempt: a retry decides again only where its blocklist changed.
+        decisions: dict = {}
         # The evidence is the DB: the tune DB's rows, and the golden rows in scope imported among them
         # (``evidence.evidence_db``). Only a pipeline that reaches the cut pass consults it: the
         # loop-level lowerings a golden record's derivations run (hundreds per file) never do, and
@@ -120,7 +122,7 @@ class GreedyStrategy(SearchStrategy):
                 resolved.clear()
                 rejections: list[tuple[str, str, str]] = []
                 run = Run(pipeline=pipeline, ctx=ctx, db=db, backend=backend, dump=dump, rejections=rejections)
-                terminal, trace = run.resolve(graph.copy(), greedy_decide(blocked=blocked, db=db))
+                terminal, trace = run.resolve(graph.copy(), greedy_decide(blocked=blocked, db=db, memo=decisions))
                 stuck = _stuck(terminal, rejections, lowers_to_cuda=complete)
                 if not stuck or not _retire(blocked, trace, stuck):
                     break
@@ -135,7 +137,8 @@ class GreedyStrategy(SearchStrategy):
                 resolved.clear()
                 rejections = []
                 run = Run(pipeline=pipeline, ctx=ctx, db=db, backend=backend, dump=dump, rejections=rejections)
-                terminal, trace = run.resolve(graph.copy(), greedy_decide(blocked=blocked, db=db, unranked=frozenset(stuck)))
+                decide = greedy_decide(blocked=blocked, db=db, unranked=frozenset(stuck), memo=decisions)
+                terminal, trace = run.resolve(graph.copy(), decide)
         _raise_on_unlowered(terminal, rejections, lowers_to_cuda=complete)
         if report_pins:
             for key in unmatched_place_pins(resolved):
