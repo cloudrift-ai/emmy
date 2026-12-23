@@ -13,15 +13,15 @@ use super::values::numbered;
 use super::{
     Chains, Key, Number, Numbering, Site, Value, hash_parts, offset_of, params_key, spelled_key,
 };
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, StmtRef};
-use crate::expr::{ExprClass, Expression, Interval, SimplifyCtx};
+use crate::expr::{ExprClass, Expression, SimplifyCtx};
 use crate::field::Exprs;
 use crate::normalize::canonical::value_canonical;
-use crate::normalize::{canonicalize_expressions, inner_ctx, summed};
+use crate::normalize::{canonicalize_expressions, inner_ctx};
 use crate::statement::{Call, Loop, Statement};
 use crate::{Name, Result};
 
@@ -131,14 +131,12 @@ pub fn role(
     })
 }
 
-/// One place a block reads or stores: the buffer, or the state a called subroutine is, the index, and the ranges of
-/// the coordinates the block binds around it.
+/// One place a block reads or stores: the buffer, or the state a called subroutine is, and the index.
 pub struct Touch {
     pub stmt: Arc<Statement>,
     pub of: Name,
     pub stores: bool,
     pub index: Exprs,
-    pub ctx: SimplifyCtx,
 }
 
 /// Everything `body` touches at an index, in order, its coordinates in the ranges `ctx`.
@@ -161,7 +159,6 @@ pub fn touches(body: &Body, ctx: &SimplifyCtx) -> Vec<Touch> {
             of,
             stores,
             index: index.clone(),
-            ctx: ctx.clone(),
         });
     }
     out
@@ -169,34 +166,6 @@ pub fn touches(body: &Body, ctx: &SimplifyCtx) -> Vec<Touch> {
 
 /// A place of a buffer: the buffer, or the state a called subroutine is, and a position of its index.
 pub type Place = (Name, usize);
-
-/// One entry of an index at its place: in the one spelling of a sum, and the range it takes over the coordinates
-/// around it, `None` where it has no ends.
-pub struct Entry {
-    pub index: Expression,
-    pub range: Option<Interval>,
-}
-
-/// What `touches` hold at each place: every entry of an index there, in order.
-pub fn places(touches: impl IntoIterator<Item = Touch>) -> BTreeMap<Place, Vec<Entry>> {
-    let mut out: BTreeMap<Place, Vec<Entry>> = BTreeMap::new();
-    for touch in touches {
-        for (position, entry) in touch.index.iter().enumerate() {
-            let index = summed(entry, &touch.ctx);
-            let range = index.range(&touch.ctx);
-            let held = out.entry((touch.of, position)).or_default();
-            held.push(Entry { index, range });
-        }
-    }
-    out
-}
-
-/// How far `entries` reach between them: `None` where one has no ends.
-pub fn reach(entries: &[Entry]) -> Option<Interval> {
-    let mut ranges = entries.iter().map(|entry| entry.range);
-    let first = ranges.next()??;
-    ranges.try_fold(first, |held, range| Some(held.hull(range?)))
-}
 
 /// A name for what `call` reads at its arguments: what its subroutine computes, over the buffers it reads.
 fn state_of(call: &Call) -> Name {
@@ -313,56 +282,5 @@ impl Apart {
 
     pub fn values(&self) -> Vec<i64> {
         self.integers.iter().map(|site| site.value).collect()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::normalize::testing::*;
-
-    /// A place holds every entry an index has there, each in one spelling of a sum and with its range: two loads of a
-    /// row reach from the first cell either reads to the last, and a store is a place of its own buffer.
-    #[test]
-    fn a_place_holds_every_entry_read_or_stored_there() {
-        let kernel = body(
-            "
-        for i in 0..4:
-          for k in 0..8:
-            x = load X[i, k + 2]
-            y = load X[i, 1 + k + 4]
-            v = x + y
-            O[i, k] = v
-            ",
-        );
-        let table = places(touches(&kernel, &SimplifyCtx::empty()));
-        let spelled = |place: Place| -> Vec<String> {
-            let held = table[&place].iter();
-            held.map(|entry| entry.index.text()).collect()
-        };
-        let x = Name::from("X");
-        assert_eq!(spelled((x, 1)), ["k + 2", "k + 5"]);
-        assert_eq!(reach(&table[&(x, 0)]), Some(Interval::new(0, 3)));
-        assert_eq!(reach(&table[&(x, 1)]), Some(Interval::new(2, 12)));
-        assert_eq!(
-            reach(&table[&(Name::from("O"), 1)]),
-            Some(Interval::new(0, 7))
-        );
-    }
-
-    /// An entry that reads a name no loop of the block binds has no ends, and neither has the place it is at.
-    #[test]
-    fn a_place_read_at_a_name_the_block_does_not_bind_has_no_ends() {
-        let kernel = body(
-            "
-        for i in 0..4:
-          x = load X[i + j]
-          y = load X[0]
-          v = x + y
-          O[i] = v
-            ",
-        );
-        let table = places(touches(&kernel, &SimplifyCtx::empty()));
-        assert_eq!(reach(&table[&(Name::from("X"), 0)]), None);
     }
 }

@@ -2,10 +2,9 @@
 //! alone.
 //!
 //! An argument is an integer expression of the coordinates around a value. A coordinate the arguments read by a
-//! divisor is its quotient and its remainder, the pair the solver makes of every division
-//! ([`super::mapping::Sums`]), where the two cut it into whole digits (a row read as `r / 16` and as `r % 16` is two
-//! digits), and an expression with no affine form that reads a coordinate nothing else reads (a clamp, a quotient
-//! no digit spells) is a digit of its own. Each argument is then a sum of multiples of digits and an offset. A
+//! divisor is its quotient and its remainder where the two cut it into whole digits (a row read as `r / 16` and as
+//! `r % 16` is two digits), and an expression with no affine form that reads a coordinate nothing else reads (a clamp,
+//! a quotient no digit spells) is a digit of its own. Each argument is then a sum of multiples of digits and an offset. A
 //! parameter is one digit, or the digits every argument reads only together, as one sum: a flat index of rows and
 //! columns is one parameter until something reads its row. An expression with no affine form over coordinates that
 //! are all read beside it is computed from the parameters (a padded row beside the row shifted).
@@ -21,12 +20,23 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::mapping::ends;
-use super::outline::{Passed, sum_of, terms};
+use super::outline::{Passed, sum_of};
 use crate::Name;
 use crate::axis::{Axis, Dim};
 use crate::expr::polyhedron::Affine;
 use crate::expr::{Expression, Interval, SimplifyCtx, gcd};
+
+/// The least and the greatest value of `sum`, where `of` says those of each name it reads.
+fn ends(sum: &Affine, of: &dyn Fn(&Name) -> Option<Interval>) -> Option<(i128, i128)> {
+    let constant = i128::from(sum.constant);
+    sum.terms
+        .iter()
+        .try_fold((constant, constant), |held, (name, at)| {
+            let range = of(name)?;
+            let (lo, hi) = (i128::from(*at) * range.lo, i128::from(*at) * range.hi);
+            Some((held.0 + lo.min(hi), held.1 + lo.max(hi)))
+        })
+}
 
 /// The values a coordinate takes: every integer from the least to the greatest, or those of an axis of symbolic
 /// extent, which is read as it is.
@@ -54,61 +64,10 @@ struct Digit {
 }
 
 impl Parameter {
-    /// The parameter that is `value`, an expression of the coordinates `ctx` holds the ranges of; `None` where a term
-    /// of it has no end.
-    pub(super) fn of(value: &Expression, ctx: &SimplifyCtx) -> Option<Parameter> {
-        let (terms, constant) = terms(value, ctx).ok()?;
-        let digit = |(_, value): &(i64, Expression)| {
-            let span = value.exact_range(ctx).and_then(cells_of)?;
-            let (name, value) = (Name::new(&value.text()), value.clone());
-            Some(Digit { name, value, span })
-        };
-        let digits: Vec<Digit> = terms.iter().map(digit).collect::<Option<_>>()?;
-        let terms = digits
-            .iter()
-            .zip(&terms)
-            .map(|(digit, (by, _))| (digit.name, *by));
-        let terms = terms.collect();
-        Some(Parameter {
-            sum: Affine { terms, constant },
-            digits,
-        })
-    }
-
     /// Each digit with its multiple.
     fn terms(&self) -> impl Iterator<Item = (i64, &Digit)> {
         let digits = self.digits.iter();
         digits.map(|digit| (self.sum.terms[&digit.name], digit))
-    }
-
-    /// The parameter as one expression of the coordinates around the value.
-    #[cfg(test)]
-    pub(super) fn value(&self) -> Expression {
-        let terms = self.terms().map(|(by, digit)| (by, digit.value.clone()));
-        sum_of(terms, self.sum.constant)
-    }
-
-    /// The parameter over what a value is sought for where another is it, called `named`, and the ends of that: the
-    /// parameter `whole`, or its one digit, so a block read as `8 * b` beside a row keeps its step, which tells the
-    /// two apart. The finest parameter of every argument that reads it is sought whole: a value between two of its
-    /// steps is a call all the same, at a place of the finer run the two read between them. `None` where it is an axis
-    /// read as it is.
-    pub(super) fn sought(&self, named: Name, whole: bool) -> Option<(Expression, Interval)> {
-        let ends = |(lo, hi): (i64, i64)| Interval::new(lo.into(), hi.into());
-        match self.terms().collect::<Vec<_>>()[..] {
-            [(_, digit)] if matches!(digit.span, Span::Axis(_)) => None,
-            [(by, digit)] if !whole => Some((
-                sum_of([(by, Expression::var(&named))], self.sum.constant),
-                self.cells(&digit.name)?,
-            )),
-            _ => Some((Expression::var(&named), ends(self.ends()))),
-        }
-    }
-
-    /// The least multiple a digit of the parameter goes by.
-    pub(super) fn step(&self) -> i64 {
-        let multiples = self.sum.terms.values().map(|by| by.abs());
-        multiples.min().unwrap_or(1)
     }
 
     /// The axis it stands over and the coordinate it is, where it is one read as it is.
