@@ -10,6 +10,14 @@
 //! buffer. Nothing is searched and nothing is proved apart: a step is the recurrence at its place by how the
 //! recurrence is written.
 //!
+//! The length of a loop is a hole too, so a walk whose loop grows by a trip a step is one recurrence, its loop over
+//! the range of its step. A step beside a run that holds another text is one of the run all the same where the
+//! run's skeleton, filled as at its place, has that step's text in normal form ([`placed`]): the first row of a walk
+//! over rows sums over one row and holds no loop, and a test of the last row can be the end of a range.
+//!
+//! A chain no step of which reads the state before at more than one cell is left as it is until the kernel is written
+//! out ([`roll_skeletons`]): it doubles nowhere, and a chain of additions is the terms of one sum there.
+//!
 //! Which subroutines are states is read off their kind: the skeleton of a subroutine as it stands, its calls of
 //! values over cells like its own loads of the one buffer. The state before one is the nearest of its kind it
 //! reaches, so the products and the sums of `x = a * x + b` are two chains, and the one of more steps is rolled.
@@ -27,7 +35,7 @@ use crate::dtype::DType;
 use crate::elementwise::Operation;
 use crate::expr::{ExprClass, Expression, SimplifyCtx};
 use crate::field::Rewriter;
-use crate::statement::{Call, INDEX, Load, Recur, Roles, Statement};
+use crate::statement::{Call, INDEX, Load, Loop, Recur, Roles, Statement};
 use crate::text::body_text;
 use crate::{Name, Result};
 
@@ -42,12 +50,31 @@ struct Holes<'a> {
     /// The values the body defines: an expression that reads one is no expression of coordinates.
     defined: &'a HashSet<Name>,
     slots: Vec<Expression>,
+    /// The hole that is the length of each loop that states no range, by the loop's axis.
+    lengths: HashMap<Name, usize>,
 }
 
 impl Holes<'_> {
     fn hole(&mut self, expression: &Expression) -> Expression {
         self.slots.push(expression.clone());
         Expression::var(&hole(self.slots.len() - 1))
+    }
+
+    /// `expression`, an entry of an index: a hole where it is a sum of coordinates and a number, and else its parts,
+    /// each a hole in turn. A choice of two places is a test against zero and two holes, so a row read at
+    /// `2 == i ? j : 0` moves with its step as one read at `i + 2` does.
+    fn entry(&mut self, expression: &Expression) -> Expression {
+        let test = expression.operation().is_some_and(|(op, _)| {
+            op.is_comparison() || matches!(op, Operation::LogicalAnd | Operation::LogicalOr)
+        });
+        if test {
+            return self.tests(expression);
+        }
+        let sum = terms(expression, &SimplifyCtx::empty());
+        match sum.is_ok_and(|(terms, _)| terms.iter().all(|(_, part)| part.as_var().is_some())) {
+            true => self.hole(expression),
+            false => expression.map_children(&mut |child| self.entry(child)),
+        }
     }
 
     /// `expression`, a value's, with each test of coordinates a hole against zero: `l < r` is `l - r < 0`, and so
@@ -82,11 +109,31 @@ impl Holes<'_> {
 
     fn scope(&mut self, body: &Body) -> Body {
         let stmts = body.stmts().iter().map(|stmt| {
-            let fields = stmt.rewrite_fields(self);
-            let stmt = if fields.same(stmt) {
-                stmt.clone()
-            } else {
-                Arc::new(fields)
+            let length = match &**stmt {
+                Statement::Loop(l) if l.range.is_none() && l.step.is_none() => {
+                    l.axis.extent.as_static().map(|length| (l, length))
+                }
+                _ => None,
+            };
+            let stmt = match length {
+                // A loop of a number of trips walks `0.._s<n>`: its length is a hole, and its extent no part of
+                // the skeleton.
+                Some((l, length)) => {
+                    let end = self.hole(&Expression::int(length));
+                    self.lengths.insert(l.axis.name, self.slots.len() - 1);
+                    Arc::new(Statement::Loop(Loop {
+                        axis: Axis::new(&l.axis.name, Dim::static_(0), l.axis.window.clone()),
+                        range: Some((Expression::int(0), end)),
+                        ..l.clone()
+                    }))
+                }
+                None => {
+                    let fields = stmt.rewrite_fields(self);
+                    match fields.same(stmt) {
+                        true => stmt.clone(),
+                        false => Arc::new(fields),
+                    }
+                }
             };
             let nested = stmt.nested();
             if nested.is_empty() {
@@ -105,7 +152,7 @@ impl Rewriter for Holes<'_> {
         // stays in the skeleton, with the tests of coordinates it holds.
         let reads_a_value = (expression.free_vars().iter()).any(|name| self.defined.contains(name));
         match roles.contains_any(INDEX) && !reads_a_value {
-            true => self.hole(expression),
+            true => self.entry(expression),
             false => self.tests(expression),
         }
     }
@@ -116,18 +163,20 @@ fn hole(position: usize) -> Name {
     Name::new(&format!("_s{position}"))
 }
 
-/// `body` with every expression of coordinates a hole, and what stood in each, in the order they stand: every entry
-/// of an index, every bound of a loop that states its range, every test of coordinates as its difference against
-/// zero. It is the skeleton of what `body` computes: its operations, whatever places and numbers it reads at.
-fn holed(body: &Body) -> (Body, Vec<Expression>) {
+/// `body` with every expression of coordinates a hole, what stood in each, in the order they stand, and which hole
+/// is the length of which loop: every entry of an index, every bound of a loop that states its range, the length of
+/// one that states none, every test of coordinates as its difference against zero. It is the skeleton of what `body`
+/// computes: its operations, whatever places and numbers it reads at and however long its loops are.
+fn holed(body: &Body) -> (Body, Vec<Expression>, HashMap<Name, usize>) {
     let stmts = body.iter_stmts();
     let defined: HashSet<Name> = stmts.iter().flat_map(|stmt| stmt.defines()).collect();
     let mut holes = Holes {
         defined: &defined,
         slots: Vec::new(),
+        lengths: HashMap::new(),
     };
     let skeleton = holes.scope(body);
-    (skeleton, holes.slots)
+    (skeleton, holes.slots, holes.lengths)
 }
 
 /// Every subroutine `body` reaches, each once.
@@ -151,11 +200,14 @@ fn reached(body: &Body, out: &mut Vec<Arc<Subroutine>>) {
     }
 }
 
-/// A step ready to compare: the text of its skeleton, the skeleton, and what stands in each hole.
+/// A step ready to compare: the text of its skeleton, the skeleton, what stands in each hole, the hole each loop's
+/// length is, and the text of the step as it is.
 struct Step {
     text: String,
     skeleton: Body,
     slots: Vec<Expression>,
+    lengths: HashMap<Name, usize>,
+    plain: String,
     /// The type its loads of the buffer it starts from say, where it starts from one.
     dtype: Option<DType>,
 }
@@ -163,13 +215,116 @@ struct Step {
 /// `stored`, a kernel that stores one value, as a step: in normal form, without what it computes and reads nowhere,
 /// and holed.
 fn form(stored: &Body, dtype: Option<DType>) -> Result<Step> {
-    let (skeleton, slots) = holed(&operations(stored)?.pruned(&[])?);
+    let normal = operations(stored)?.pruned(&[])?;
+    let (skeleton, slots, lengths) = holed(&normal);
     Ok(Step {
         text: body_text(&skeleton)?,
         skeleton,
         slots,
+        lengths,
+        plain: body_text(&normal)?,
         dtype,
     })
+}
+
+/// The number `expression` is, where it is one.
+fn number(expression: &Expression) -> Option<i64> {
+    let (terms, offset) = terms(expression, &SimplifyCtx::empty()).ok()?;
+    terms.is_empty().then_some(offset)
+}
+
+/// What stands in each hole of `step` once every hole has moved on by `by` times `times`.
+fn moved_on(step: &Step, by: &[i64], times: &Expression) -> Vec<Expression> {
+    let empty = SimplifyCtx::empty();
+    let moved = |(slot, by): (&Expression, &i64)| match (*by, terms(slot, &empty)) {
+        (0, _) | (_, Err(_)) => slot.clone(),
+        (by, Ok((mut terms, offset))) => match number(times) {
+            Some(times) => sum_of(terms, offset + by * times),
+            None => {
+                terms.push((by, times.clone()));
+                sum_of(terms, offset)
+            }
+        },
+    };
+    step.slots.iter().zip(by).map(moved).collect()
+}
+
+/// The skeleton of `step` with `stands` in its holes, each loop whose length is a hole a loop again: one of the
+/// number of trips that stands there, or where no number stands there one over the range `0..` what stands, inside
+/// the extent `most` gives. `None` where a loop is left no trip.
+fn filled(step: &Step, stands: &[Expression], most: &dyn Fn(usize) -> i64) -> Option<Body> {
+    fn sized(
+        body: &Body,
+        step: &Step,
+        stands: &[Expression],
+        most: &dyn Fn(usize) -> i64,
+    ) -> Option<Body> {
+        let mut stmts = Vec::with_capacity(body.stmts().len());
+        for stmt in body.stmts() {
+            let stmt = match &**stmt {
+                Statement::Loop(l) if step.lengths.contains_key(&l.axis.name) => {
+                    let position = step.lengths[&l.axis.name];
+                    let trips = number(&stands[position]);
+                    let extent = trips.unwrap_or_else(|| most(position));
+                    if extent < 1 {
+                        return None;
+                    }
+                    Arc::new(Statement::Loop(Loop {
+                        axis: Axis::new(&l.axis.name, Dim::static_(extent), l.axis.window.clone()),
+                        range: l.range.clone().filter(|_| trips.is_none()),
+                        ..l.clone()
+                    }))
+                }
+                _ => stmt.clone(),
+            };
+            let nested = stmt.nested();
+            if nested.is_empty() {
+                stmts.push(stmt);
+                continue;
+            }
+            let bodies: Option<Vec<Body>> = (nested.iter())
+                .map(|child| sized(child, step, stands, most))
+                .collect();
+            stmts.push(with_bodies(&stmt, bodies?));
+        }
+        Some(body.rebuilt(stmts))
+    }
+    let at: HashMap<Name, Expression> = (stands.iter().enumerate())
+        .map(|(position, held)| (hole(position), held.clone()))
+        .collect();
+    sized(&substituted(&step.skeleton, &at), step, stands, most)
+}
+
+/// Whether `step` reads the state before it at more than one cell: at two places, or inside a loop of its own.
+/// Written out, such a chain doubles at every link.
+fn reads_twice(step: &Step) -> bool {
+    fn reads(body: &Body, many: bool) -> usize {
+        let stores = |body: &Body| {
+            let stmts = body.iter_stmts();
+            stmts
+                .iter()
+                .any(|stmt| matches!(&**stmt, Statement::Write(_)))
+        };
+        let of = |stmt: &Arc<Statement>| match &**stmt {
+            Statement::Load(load) if load.input == Name::from(BACK) => 1 + usize::from(many),
+            Statement::Loop(l) => reads(&l.body, many || !stores(&l.body)),
+            _ => stmt.nested().iter().map(|child| reads(child, many)).sum(),
+        };
+        body.stmts().iter().map(of).sum()
+    }
+    reads(&step.skeleton, false) > 1
+}
+
+/// The text of the step that stands `places` steps after `first` in a walk whose holes move by `by` a step: the
+/// skeleton with what stands in each hole there, in normal form. A step of that text is the recurrence at its place,
+/// whatever its skeleton is: a loop of one trip is no loop, and a test of the last row can be the end of a range.
+/// `None` where a loop is left no trip there.
+fn placed(first: &Step, by: &[i64], places: i64) -> Result<Option<String>> {
+    let stands = moved_on(first, by, &Expression::int(places));
+    let Some(stored) = filled(first, &stands, &|_| 0) else {
+        return Ok(None);
+    };
+    Ok(Some(body_text(&operations(&stored)?.pruned(&[])?)?))
 }
 
 /// The load of [`BACK`] a read of the state before is while steps are compared. It says no type: a recurrence is
@@ -270,30 +425,37 @@ fn strides(earlier: &Step, later: &Step) -> Option<Vec<i64>> {
     by.filter(|by| by.iter().any(|by| *by != 0))
 }
 
-/// The recurrence of `count` steps that `first` is the first of, each hole moving by `by` a step, seeded by `seed`:
-/// the skeleton with `first + stride * step` in each hole, its loads of [`BACK`] reads of itself one step back. `None`
-/// where the cell it stores is not the loops around its store, each once.
+/// The recurrence of `count` steps of which `ahead` stand before `step`, each hole moving by `by` a step, seeded by
+/// `seed`: the skeleton with `first + stride * step` in each hole, its loads of [`BACK`] reads of itself one step
+/// back. A loop whose length moves walks the range of its step, inside the extent of its longest. `None` where the
+/// cell it stores is not the loops around its store, each once, or a loop is left no trip at its longest.
 fn recurrence(
-    first: &Step,
+    step: &Step,
     by: &[i64],
     count: usize,
+    ahead: usize,
     name: Name,
     seed: &Arc<Subroutine>,
 ) -> Result<Option<Arc<Subroutine>>> {
-    let empty = SimplifyCtx::empty();
     let at = Expression::var(STEP);
-    let mut stands: HashMap<Name, Expression> = HashMap::new();
-    for (position, (slot, by)) in first.slots.iter().zip(by).enumerate() {
-        let moved = match (*by, terms(slot, &empty)) {
-            (0, _) | (_, Err(_)) => slot.clone(),
-            (by, Ok((mut terms, offset))) => {
-                terms.push((by, at.clone()));
-                sum_of(terms, offset)
-            }
-        };
-        stands.insert(hole(position), moved);
-    }
-    let stored = substituted(&first.skeleton, &stands);
+    let from = Expression::binary(
+        Operation::Subtract,
+        at.clone(),
+        Expression::int(ahead as i64),
+    );
+    let stands = moved_on(step, by, &from.simplify(&SimplifyCtx::empty())?);
+    // A loop is as long as at the step where it is longest: the first or the last.
+    let ends = [-(ahead as i64), count as i64 - 1 - ahead as i64];
+    let most = |position: usize| {
+        let least = number(&step.slots[position]).unwrap_or(0);
+        ends.map(|places| least + by[position] * places)
+            .into_iter()
+            .max()
+            .unwrap()
+    };
+    let Some(stored) = filled(step, &stands, &most) else {
+        return Ok(None);
+    };
     let (flat, around, store) = unnest(&stored, &|name| *name == Name::from(RETURN))?;
     let cell: Option<Vec<Arc<Axis>>> = (store.index.iter())
         .map(|entry| {
@@ -337,17 +499,20 @@ fn recurrence(
     Ok(Some(made))
 }
 
-/// A run of steps that are one recurrence: the first step, what each hole moves by, the states the steps give, by
-/// their places among the subroutines of the body, and what the first step starts from.
+/// A run of steps that are one recurrence: one of its steps, how many of the run stand before that one, what each
+/// hole moves by, the states the steps give, by their places among the subroutines of the body, and what the first
+/// step starts from.
 struct Run {
-    first: Rc<Step>,
+    step: Rc<Step>,
+    ahead: usize,
     by: Vec<i64>,
     states: Vec<usize>,
     seed: Arc<Subroutine>,
 }
 
-/// `body` with one chain of its subroutines that is a recurrence rolled into it; `None` where it holds none.
-fn rolled_once(body: &Body) -> Result<Option<Body>> {
+/// `body` with one chain of its subroutines that is a recurrence rolled into it; `None` where it holds none. A chain
+/// no step of which reads the state before at more than one cell is left unless `flat`.
+fn rolled_once(body: &Body, flat: bool) -> Result<Option<Body>> {
     let mut subs = Vec::new();
     reached(body, &mut subs);
     let names: HashSet<Name> = subs.iter().map(|sub| sub.name).collect();
@@ -460,6 +625,9 @@ fn rolled_once(body: &Body) -> Result<Option<Body>> {
         let moves: Vec<Option<Vec<i64>>> = (steps.windows(2))
             .map(|pair| strides(&pair[0], &pair[1]))
             .collect();
+        // The first value of a chain is a step too, where it reads a buffer as the next reads the state before: the
+        // first of all, or the first of its kind.
+        let starts = |at: usize| at == 0 || (at == 1 && kinds[states[0]] != kinds[states[1]]);
         for from in 0..steps.len() {
             let after = |by: &Vec<i64>, from: usize| {
                 let alike = moves[from..]
@@ -467,38 +635,70 @@ fn rolled_once(body: &Body) -> Result<Option<Body>> {
                     .take_while(|held| held.as_ref() == Some(by));
                 alike.count()
             };
-            // The first value of a chain is a step too, where it reads a buffer as the next reads the state before:
-            // the first of all, or the first of its kind.
-            let first = from == 0 || (from == 1 && kinds[states[0]] != kinds[states[1]]);
-            let mut found: Option<Run> = None;
-            for buffer in subs[states[from]].buffers.iter().filter(|_| first) {
+            // Two steps alike are the least of a run: the first value from a buffer and the step after it, or two
+            // steps from the states before them. The run is `states[lo..hi]`, and `anchor` the state of its `step`.
+            let mut found: Option<(Rc<Step>, Vec<i64>, usize, usize, Option<Arc<Subroutine>>)> =
+                None;
+            for buffer in subs[states[from]].buffers.iter().filter(|_| starts(from)) {
                 let early = step(states[from], Start::Buffer(*buffer))?;
                 if let Some(by) = strides(&early, &steps[from]) {
-                    let count = 2 + after(&by, from);
-                    found = Some(Run {
-                        seed: seed_of(&subs[states[from]], *buffer, early.dtype)?,
-                        first: early,
-                        by,
-                        states: states[from..from + count].to_vec(),
-                    });
+                    let seed = seed_of(&subs[states[from]], *buffer, early.dtype)?;
+                    let hi = from + 2 + after(&by, from);
+                    found = Some((early, by, from, hi, Some(seed)));
                     break;
                 }
             }
             if found.is_none()
                 && let Some(Some(by)) = moves.get(from)
             {
-                let count = 2 + after(by, from + 1);
-                found = Some(Run {
-                    seed: subs[states[from]].clone(),
-                    first: steps[from].clone(),
-                    by: by.clone(),
-                    states: states[from + 1..from + 1 + count].to_vec(),
-                });
+                let hi = from + 3 + after(by, from + 1);
+                found = Some((steps[from].clone(), by.clone(), from + 1, hi, None));
             }
-            if let Some(found) = found
-                && best
-                    .as_ref()
-                    .is_none_or(|best| best.states.len() < found.states.len())
+            let Some((first, by, anchor, mut hi, mut seed)) = found else {
+                continue;
+            };
+            if !flat && !reads_twice(&first) {
+                continue;
+            }
+            // A step beside the run that holds another text is one of it all the same, where it is the run's
+            // skeleton at its place.
+            let is_placed = |at: usize, held: &Step| -> Result<bool> {
+                let places = at as i64 - anchor as i64;
+                Ok(placed(&first, &by, places)?.as_deref() == Some(&held.plain[..]))
+            };
+            while hi < states.len() && is_placed(hi, &steps[hi - 1])? {
+                hi += 1;
+            }
+            let mut lo = anchor;
+            while seed.is_none() && lo >= 2 && is_placed(lo - 1, &steps[lo - 2])? {
+                lo -= 1;
+            }
+            // The state such a run starts from is a step too, where it reads a buffer as the run's skeleton does.
+            if seed.is_none() && starts(lo - 1) {
+                let front = states[lo - 1];
+                for buffer in subs[front].buffers.iter() {
+                    let early = step(front, Start::Buffer(*buffer))?;
+                    if is_placed(lo - 1, &early)? {
+                        seed = Some(seed_of(&subs[front], *buffer, early.dtype)?);
+                        lo -= 1;
+                        break;
+                    }
+                }
+            }
+            let seed = match seed {
+                Some(seed) => seed,
+                None => subs[states[lo - 1]].clone(),
+            };
+            let found = Run {
+                seed,
+                step: first,
+                ahead: anchor - lo,
+                by,
+                states: states[lo..hi].to_vec(),
+            };
+            if best
+                .as_ref()
+                .is_none_or(|best| best.states.len() < found.states.len())
             {
                 best = Some(found);
             }
@@ -508,7 +708,8 @@ fn rolled_once(body: &Body) -> Result<Option<Body>> {
         return Ok(None);
     };
     let name = subs[run.states[0]].name;
-    let Some(made) = recurrence(&run.first, &run.by, run.states.len(), name, &run.seed)? else {
+    let count = run.states.len();
+    let Some(made) = recurrence(&run.step, &run.by, count, run.ahead, name, &run.seed)? else {
         return Ok(None);
     };
     // Every read of a state is a call of the recurrence at its step.
@@ -538,11 +739,14 @@ fn rolled_once(body: &Body) -> Result<Option<Body>> {
     Ok(Some(calls(&out)))
 }
 
-/// `body` with every chain of its subroutines that is a recurrence rolled into one.
-pub(super) fn roll_skeletons(body: &Body) -> Result<Body> {
+/// `body` with every chain of its subroutines that is a recurrence rolled into one. A chain no step of which reads
+/// the state before at more than one cell is left as it is unless `flat`: written out it doubles nowhere, and a chain
+/// of additions is the terms of one sum there. `flat` says the body is a kernel written out, its states made
+/// subroutines to be read here.
+pub(super) fn roll_skeletons(body: &Body, flat: bool) -> Result<Body> {
     let mut current = body.clone();
     // Each roll takes two subroutines or more out of the body, so the rolls end.
-    while let Some(next) = rolled_once(&current)? {
+    while let Some(next) = rolled_once(&current, flat)? {
         current = next;
     }
     Ok(current)

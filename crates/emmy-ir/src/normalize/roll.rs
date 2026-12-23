@@ -32,7 +32,7 @@ use crate::{Error, Name, Result};
 /// `body` with every chain of values that is a recurrence rolled into one ([`roll_skeletons`]). The roll by skeleton
 /// says of no chain why it left it, so the reasons are none.
 pub(crate) fn roll_chains(body: &Body) -> Result<(Body, Vec<String>)> {
-    Ok((roll_skeletons(body)?, Vec::new()))
+    Ok((roll_skeletons(body, false)?, Vec::new()))
 }
 
 /// `body`, a kernel written out, with a chain of its statements that is a recurrence rolled into one; `body` itself where
@@ -145,7 +145,7 @@ pub(super) fn roll_statements(body: &Body) -> Result<Body> {
                 called = next;
             }
         }
-        let rolled = roll_skeletons(&called)?;
+        let rolled = roll_skeletons(&called, true)?;
         if !rolled.ptr_eq(&called) {
             return Ok(rolled);
         }
