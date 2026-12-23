@@ -190,10 +190,11 @@ fn by_parts(read: &[Parameter]) -> Option<Vec<Side>> {
             at: at.collect(),
         });
     }
-    // What the values add is read by the least multiple: how many of it each adds goes to that part, and what is
-    // left counts from where the values lie closest together, so the row before a block is the block's own row
-    // less one and no row from a block's first to its last.
-    if let Some(under) = sides.first_mut() {
+    // What the values add is read by each multiple, the greatest first: how many of it each adds goes to that part,
+    // so a value sixteen heads on is the head sixteen on and no row far past its own. What is left counts from where
+    // the values lie closest together, so the row before a block is the block's own row less one and no row from a
+    // block's first to its last.
+    for under in sides.iter_mut().rev() {
         let rest = |held: i64| held.rem_euclid(under.step);
         let mut left: Vec<i64> = added.iter().map(|held| rest(*held)).collect();
         left.sort_unstable();
