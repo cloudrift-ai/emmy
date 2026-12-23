@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use super::calls;
 use super::fold::read_counts;
-use super::{assign, folded, ties, with_bodies, without_accum};
+use super::{assign, folded, unranked, with_bodies, without_accum};
 use crate::Name;
 use crate::body::{Body, exposed_defines};
 use crate::dtype::DType;
@@ -106,7 +106,7 @@ fn negated(value: &Expression) -> Option<Expression> {
     } else {
         -form.offset
     };
-    Some(affine_sum(form, &|_| ties::unranked()))
+    Some(affine_sum(form, &|_| unranked()))
 }
 
 /// [`signs_outwards`] of one scope under loops over `around`: `signed` is what each negated value is the negation of,
@@ -330,7 +330,7 @@ fn joined(
         // Like terms are one term here, so a chain of sums each read twice does not double at a link.
         let form = affine_terms(&joined, ExprClass::Value);
         Assign {
-            value: affine_sum(form, &|_| ties::unranked()),
+            value: affine_sum(form, &|_| unranked()),
             ..target.clone()
         }
     })
@@ -375,7 +375,7 @@ fn sum_of(mut terms: Vec<Term>, float: bool) -> Expression {
         offset,
         float,
     };
-    affine_sum(form, &|_| ties::unranked())
+    affine_sum(form, &|_| unranked())
 }
 
 /// The sign at which `terms` holds every term of `part`: the opposite one only for a part that adds every term.

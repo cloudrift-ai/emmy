@@ -17,9 +17,8 @@ statement, a body and the normal form ARE; this file says how the crate holds th
 The modules stand in a tower: each imports only the ones below it (`field`, `statement` and `body` aside, which define
 each other's types), from the interned names and the expression tree at the bottom, through the operation table, the
 dtypes, the axes, the field types, the statement declarations and `Body`, the protocol, the text, the ordering
-constraints and the value numbering, to `normalize/` (the driver `normalize_body` and the steps, one module per step,
-every tie-break in `ties.rs`) and `identity.rs`. Every file imports what it uses by name; no child module takes its
-parent's imports.
+constraints and the value numbering, to `normalize/` (the driver `normalize_body` and the steps, one module per step)
+and `identity.rs`. Every file imports what it uses by name; no child module takes its parent's imports.
 
 ## Data
 
@@ -398,10 +397,10 @@ with every memo emptied first, as a process that has normalized nothing: `testin
 
 The canonical order decides what the digest leaves open, and the lift of a body into terms reads that order: sibling
 regions are addressed by position in every recorded cut decision, and a product's operand order is its orientation
-where neither operand owns an output axis. `normalize/ties.rs` states the two rules that stand ahead of the value, each
-with its reason: among siblings a scope may place either way, the blocks that store nothing, then the values, then the
-stores; among the operands of a commutative operation, the accumulators, then the loads and the copies that widen them,
-then the computed values with the deeper cone first. Then both go by value, one numbering after the other, each in full:
+where neither operand owns an output axis. One rule stands ahead of the value among the siblings a scope may place
+either way: the stores stand last, which the lift needs. The operands of a commutative operation stand in the order of
+the names the canonical order gave them: the accumulators, then the loads, then the computed values. The siblings then
+go by value, one numbering after the other, each in full:
 by role first, so two loads that differ in an integer of their index (`x[i]` beside `y[i + 1]`) stand in the order of
 their indices whatever their buffers are called. Changing a rule moves identities: a restamp decision.
 The order permutes and names, and the operand order inside a value reads the ranks the order gives.

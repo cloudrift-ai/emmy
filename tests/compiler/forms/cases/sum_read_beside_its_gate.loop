@@ -25,7 +25,7 @@ sub s_150043525ad0(p0 in 0..4, p1 in 0..8) -> acc0:
 sub s_442e0a715804(p0 in 0..4, p1 in 0..8) -> v2:
   v0 = call s_150043525ad0[W, X](p0, p1)
   v1 = sigmoid(v0)
-  v2 = v1 * v0
+  v2 = v0 * v1
 for a0 in 0..2:
   for a1 in 0..4:
     in0 = load M[a0, a1]

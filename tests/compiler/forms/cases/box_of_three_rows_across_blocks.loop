@@ -23,5 +23,5 @@ for a0 in 0..8:
   v1 = call s_092559a13b26[A](a0, 1)
   v2 = call s_092559a13b26[A](a0, 2)
   v3 = v1 * v2
-  v4 = v3 * v0
+  v4 = v0 * v3
   out[a0] = v4

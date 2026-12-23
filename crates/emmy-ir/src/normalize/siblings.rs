@@ -506,9 +506,8 @@ impl Nest {
         (!chain.iter().any(back)).then_some(Nest { chain, terminal })
     }
 
-    /// What the nest computes, alone and with every statement in its innermost loop, then the buffers it stores:
-    /// which of two nests leads is told by this, never by where they stand in the body.
-    fn key(&self) -> Result<(Number, Vec<Name>)> {
+    /// What the nest computes, alone and with every statement in its innermost loop: which of two nests leads is told by this, never by where they stand in the body.
+    fn key(&self) -> Result<Number> {
         let alone = (self.chain.iter().rev()).fold(self.terminal.clone(), |body, held| {
             Body::new(vec![Arc::new(Statement::Loop(Loop {
                 body,
@@ -516,8 +515,7 @@ impl Nest {
             }))])
         });
         let alone = canonicalize_expressions(&alone, &[], true)?;
-        let stored = self.terminal.buffers().1.clone();
-        Ok((digest(&alone, None, Chains::Flat).0, stored))
+        Ok(digest(&alone, None, Chains::Flat).0)
     }
 
     /// Where the nest touches a buffer itself: the buffer, whether it stores there, and the index.

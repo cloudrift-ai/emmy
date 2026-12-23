@@ -32,5 +32,5 @@ for a0 in 0..4:
     v4 = v2 - in0
     v5 = in0 + v1
     v6 = v3 * v5
-    v7 = v6 * v4
+    v7 = v4 * v6
     out[16 * a0 + a1] = v7

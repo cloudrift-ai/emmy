@@ -17,10 +17,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::arguments::{Affine, Parameter, affine, made_of, parameter, repeated_over};
-use super::canonical::{AffineTerms, affine_sum, value_canonical};
+use super::canonical::{AffineTerms, affine_sum, unranked, value_canonical};
 use super::digits::parameters_in_their_digits;
 use super::solve::solve;
-use super::ties::unranked;
 use super::{
     affine_terms, canonical_subroutine, extend_simplify_ctx, folded, inner_ctx, with_bodies,
     without_accum,

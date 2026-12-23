@@ -6,7 +6,6 @@ use std::sync::Arc;
 
 use super::definitions::fresh;
 use super::simplify::sides_turned;
-use super::ties;
 use super::{refilled, with_bodies};
 use crate::body::{Body, free_names, unique};
 use crate::dtype::DType;
@@ -267,7 +266,7 @@ fn ordered(
     let priorities: Vec<Vec<Key>> = (0..body.len())
         .map(|index| {
             let here = body.at(index);
-            let category = Key::Int(ties::sibling_category(here.stmt()));
+            let category = Key::Bool(here.stmt().has_side_effects());
             let trees = numberings
                 .iter()
                 .map(|numbering| Key::Num(numbering.statement(&here)));
@@ -300,24 +299,22 @@ pub fn fragment_order(body: &Body, outer: &HashSet<Name>) -> Result<Body> {
 }
 
 pub fn canonical_order(body: &Body) -> Result<Body> {
-    let stmts = canonicalize_expressions(body, &[], true)?;
-    let role = roles(&stmts, None);
+    let role = roles(body, None);
     let by_role = role_key(&role);
-    let mut numberings = vec![value_numbers(&stmts, &by_role, Chains::Flat)];
+    let mut numberings = vec![value_numbers(body, &by_role, Chains::Flat)];
     // What tells two statements apart by the buffers alone, where those fill one role, is how the buffers are called.
     if role.values().collect::<HashSet<_>>().len() < role.len() {
-        numberings.push(value_numbers(&stmts, &spelled_key, Chains::Flat));
+        numberings.push(value_numbers(body, &spelled_key, Chains::Flat));
     }
-    let placed = ordered(
-        &stmts,
-        &numberings,
-        &HashSet::new(),
-        Some(&value_types(&stmts)),
-    )?;
+    let types = value_types(body);
+    let placed = ordered(body, &numberings, &HashSet::new(), Some(&types))?;
     let result = rename_ssa_sequential(&placed);
-    let operand = ties::operand_ranks(&placed, &result, &numberings[0]);
-    let operand_key = |name: &Name| operand.get(name).cloned().unwrap_or_else(ties::unranked);
-    let canonical = canonical_under(&result, &[], &|name, _| operand_key(name), true);
+    let defined = result.definitions();
+    let operand = |name: &Name| match defined.contains_key(name) {
+        true => Key::tuple([Key::Int(0)]),
+        false => unranked(),
+    };
+    let canonical = canonical_under(&result, &[], &|name, _| operand(name), true);
     canonical.mark_sorted();
     Ok(canonical)
 }
@@ -734,6 +731,11 @@ fn constraint_spelled(
     )
 }
 
+/// The key of a name no statement of the body defines: after every defined one.
+pub fn unranked() -> Key {
+    Key::tuple([Key::Int(3), Key::str("")])
+}
+
 /// The rank a value sub-expression sorts by: a name's operand rank, then literals, built-ins and nodes by their text.
 fn ranked(e: &Expression, rank: &dyn Fn(&Name) -> Key) -> Key {
     match &**e {
@@ -741,7 +743,7 @@ fn ranked(e: &Expression, rank: &dyn Fn(&Name) -> Key) -> Key {
         // them; a name the order did not rank (an axis) keeps its place, which the binding order decided.
         Expr::Var(name) => {
             let key = rank(name);
-            if key == ties::unranked() {
+            if key == unranked() {
                 Key::tuple([key, Key::None])
             } else {
                 Key::tuple([key, Key::Str(*name)])

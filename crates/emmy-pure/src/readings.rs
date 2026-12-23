@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use emmy_ir::body::Body;
 use emmy_ir::elementwise::ElementwiseOp;
 use emmy_ir::expr::{Expr, ExprClass, Expression};
-use emmy_ir::normalize::{AffineTerms, affine_sum, affine_terms, ties};
+use emmy_ir::normalize::{AffineTerms, affine_sum, affine_terms, unranked};
 use emmy_ir::statement::{Accum, Assign, PURE, Statement};
 use emmy_ir::{Error, Name, Result};
 
@@ -897,7 +897,7 @@ impl Fold {
                                 offset: form.offset,
                                 float: form.float,
                             },
-                            &|_| ties::unranked(),
+                            &|_| unranked(),
                         )
                     } else {
                         state_var.clone()

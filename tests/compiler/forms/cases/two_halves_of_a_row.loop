@@ -27,5 +27,5 @@ for a0 in 0..4:
     v0 = call s_f213eceaedd8[X, W](a0, a1)
     v1 = call s_f213eceaedd8[X, W](a0, a1 + 8)
     v2 = sigmoid(v1)
-    v3 = v2 * v0
+    v3 = v0 * v2
     out[a0, a1] = v3
