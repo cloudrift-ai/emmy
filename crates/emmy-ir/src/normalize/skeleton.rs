@@ -30,7 +30,7 @@ use crate::body::{Body, Seed, Subroutine};
 use crate::dtype::DType;
 use crate::elementwise::Operation;
 use crate::expr::Expression;
-use crate::field::{Axes, SubroutineRef};
+use crate::field::{Axes, AxisRef, SubroutineRef};
 use crate::numbering::{By, Number, Proved, prove, told};
 use crate::statement::{Call, Load, Recur, Statement};
 use crate::types::returned_type;
@@ -742,11 +742,118 @@ fn rolled(body: &Body, subs: &[Arc<Subroutine>], run: &Run) -> Result<Option<Bod
     Ok(Some(out))
 }
 
+/// The places of the parameters of `target` that `call` passes, in the order its callee has them: where the callee is
+/// a value over cells like `target`'s, and the call passes each parameter once and nothing else.
+fn cells_passed(target: &Subroutine, call: &Call) -> Option<Vec<usize>> {
+    let plain = |sub: &Subroutine| sub.seed.is_none() && sub.open.is_none();
+    let cells = &call.target.axes;
+    if !plain(target) || !plain(&call.target.0) || cells.len() != target.axes.len() {
+        return None;
+    }
+    let place = |(arg, cell): (&Expression, &AxisRef)| {
+        let name = arg.as_var()?;
+        let at = target.axes.iter().position(|axis| axis.name == *name)?;
+        (target.axes[at].extent == cell.extent).then_some(at)
+    };
+    let order: Vec<usize> = (call.args.iter().zip(cells.iter()))
+        .map(place)
+        .collect::<Option<_>>()?;
+    let once = order.iter().collect::<HashSet<_>>().len() == order.len();
+    once.then_some(order)
+}
+
+/// `body` with the cells of its subroutines in one order along every chain: a subroutine that calls a value over its
+/// own cells in another order takes that value's order, and its calls pass their arguments so. A value so called that
+/// calls none itself may be the first state of a chain, where a buffer it loads at its own cells stands in the
+/// state's place: it takes the order the buffer has them in. The order of a subroutine's parameters is read off what
+/// it computes, and a state holds the state before it, so the states of one chain take theirs in orders of their
+/// own. A state stands over the cells of the state before it, and which of them a subroutine names first is no part
+/// of that.
+fn cells_in_one_order(body: &Body) -> Result<Body> {
+    let mut subs = Vec::new();
+    reached(body, &mut subs);
+    // The values another calls over its own cells: the states before one.
+    let mut before: HashSet<Name> = HashSet::new();
+    for sub in &subs {
+        for stmt in sub.body.iter_stmts() {
+            if let Statement::Call(call) = &*stmt
+                && cells_passed(sub, call).is_some()
+            {
+                before.insert(call.target.name);
+            }
+        }
+    }
+    if before.is_empty() {
+        return Ok(body.clone());
+    }
+    // What a recurrence starts from stands over the recurrence's cells, in its order.
+    let seeds: HashSet<Name> = (subs.iter())
+        .filter_map(|sub| match &sub.seed {
+            Some(Seed::Value(seed)) => Some(seed.name),
+            _ => None,
+        })
+        .collect();
+    // For each subroutine whose parameters moved, the place each one stood at before.
+    let mut moved: HashMap<Name, Vec<usize>> = HashMap::new();
+    let passed = |body: &Body, moved: &HashMap<Name, Vec<usize>>| {
+        body.map_stmts(&mut |stmt| {
+            Some(match &**stmt {
+                Statement::Call(call) if moved.contains_key(&call.target.name) => {
+                    let stood = &moved[&call.target.name];
+                    let args: Vec<Expression> =
+                        stood.iter().map(|at| call.args[*at].clone()).collect();
+                    Arc::new(Statement::Call(Call {
+                        args: args.into(),
+                        ..call.clone()
+                    }))
+                }
+                _ => stmt.clone(),
+            })
+        })
+    };
+    let out = body.map_reached(&mut |target: Arc<Subroutine>| {
+        let inner = passed(&target.body, &moved);
+        let held = inner.iter_stmts();
+        let calls = held.iter().filter_map(|stmt| match &**stmt {
+            Statement::Call(call) => cells_passed(&target, call),
+            _ => None,
+        });
+        let mut orders: Vec<Vec<usize>> = calls.collect();
+        if orders.is_empty() && before.contains(&target.name) {
+            let loads = held.iter().filter_map(|stmt| match &**stmt {
+                Statement::Load(load) if load.index.len() == target.axes.len() => {
+                    let place = |cell: &Expression| {
+                        let name = cell.as_var()?;
+                        target.axes.iter().position(|axis| axis.name == *name)
+                    };
+                    let order: Vec<usize> = load.index.iter().map(place).collect::<Option<_>>()?;
+                    let once = order.iter().collect::<HashSet<_>>().len() == order.len();
+                    once.then_some(order)
+                }
+                _ => None,
+            });
+            orders = loads.collect();
+        }
+        // One that reads such a value or buffer in its own order stands with it already.
+        let stands = |order: &Vec<usize>| order.iter().copied().eq(0..order.len());
+        let axes = match orders.first() {
+            Some(order) if !orders.iter().any(stands) && !seeds.contains(&target.name) => {
+                moved.insert(target.name, order.clone());
+                order.iter().map(|at| target.axes[*at].clone()).collect()
+            }
+            _ => target.axes.clone(),
+        };
+        target.with_parts(axes, inner, target.seed.clone())
+    })?;
+    Ok(passed(&out, &moved))
+}
+
 /// `body` with every chain of its subroutines that is a recurrence rolled into one.
 pub(super) fn roll_skeletons(body: &Body) -> Result<Body> {
     let mut current = body.clone();
-    // Each roll takes two subroutines or more out of the body, so the rolls end.
-    while let Some(next) = rolled_once(&current)? {
+    // Each roll takes two subroutines or more out of the body, so the rolls end. A body that holds no chain is the
+    // body it was, the order of its subroutines' parameters with it.
+    while let Some(next) = rolled_once(&cells_in_one_order(&current)?)? {
         current = next;
     }
     Ok(current)

@@ -1,0 +1,49 @@
+# A walk of three steps, each a subroutine that takes the state before it and scales it by a row of W. The second
+# spelling gives the middle state its cells in the other order. A state stands over the cells of the state before it,
+# and which of them a subroutine names first is no part of that: both spellings are one recurrence of three steps
+# from the buffer.
+# body
+sub one(i in 0..4, j in 0..6) -> r:
+  f32 x = load S[i, j]
+  f32 w = load W[0, i]
+  r = x * w
+sub two(i in 0..4, j in 0..6) -> r:
+  x = call one[S, W](i, j)
+  f32 w = load W[1, i]
+  r = x * w
+sub three(i in 0..4, j in 0..6) -> r:
+  x = call two[S, W](i, j)
+  f32 w = load W[2, i]
+  r = x * w
+for i in 0..4:
+  for j in 0..6:
+    v = call three[S, W](i, j)
+    out[i, j] = v
+# body
+sub one(i in 0..4, j in 0..6) -> r:
+  f32 x = load S[i, j]
+  f32 w = load W[0, i]
+  r = x * w
+sub two(j in 0..6, i in 0..4) -> r:
+  x = call one[S, W](i, j)
+  f32 w = load W[1, i]
+  r = x * w
+sub three(i in 0..4, j in 0..6) -> r:
+  x = call two[S, W](j, i)
+  f32 w = load W[2, i]
+  r = x * w
+for i in 0..4:
+  for j in 0..6:
+    v = call three[S, W](i, j)
+    out[i, j] = v
+# form
+sub s_c7ca768adc16(p0 in 0..4, p1 in 0..6) -> in0:
+  f32 in0 = load S[p0, p1]
+sub s_240f6cc1e468(p0 in 0..3, p1 in 0..4, p2 in 0..6) -> v1 seed s_c7ca768adc16[S]:
+  f32 in0 = load W[p0, p1]
+  v0 = recur(p0 - 1, p1, p2)
+  v1 = in0 * v0
+for a0 in 0..4:
+  for a1 in 0..6:
+    v0 = call s_240f6cc1e468[W, S](2, a0, a1)
+    out[a0, a1] = v0
