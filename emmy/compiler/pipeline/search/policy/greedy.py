@@ -280,16 +280,11 @@ def _kernel_rows(db, ctx, op) -> list[tuple[dict, float]]:
     return _measured(db, ctx, _read(kernel_identity(op)), kernel_bindings(tile) if tile is not None else {})
 
 
-def _db_measured_pick(
-    measured: list[tuple[dict, float]],
-    rows: list[dict],
-    *,
-    exact_families: frozenset[str] = frozenset(),
-) -> tuple[int, float] | None:
+def _db_measured_pick(measured: list[tuple[dict, float]], rows: list[dict]) -> tuple[int, float] | None:
     """Measured-evidence argmin over candidate knob rows against ``measured``, the rows the DB holds
-    for the kernel the candidates schedule — the prefix-consistency contract of
-    :func:`~emmy.compiler.pipeline.knob.evidence_row_vouches` (every knob the candidate specifies must
-    match the measured row; undecided knobs are free). Every indexed row was measured in this compile's
+    for the kernel the candidates schedule, each row counted for the candidates it vouches for
+    (:func:`~emmy.compiler.pipeline.knob.evidence_row_vouches`: the candidate realizes every schedule knob the row
+    names, a site the candidate lacks among them). Every indexed row was measured in this compile's
     regime, so the argmin over matching rows is the answer. This keeps a config tune measured fastest
     from losing deploy to an unmeasured model extrapolation.
     """
@@ -311,9 +306,9 @@ def _db_measured_pick(
     for i, cand in enumerate(rows):
         cand_tun = {k: str(v) for k, v in cand.items()}
         for row_tun, us in measured:
-            # A row counts as evidence when it matches every knob the candidate
-            # has decided; undecided knobs are free (``evidence_row_vouches``).
-            if not evidence_row_vouches(cand_tun, row_tun, exact_families=exact_families):
+            # A row counts as evidence when the candidate realizes every schedule knob it names; knobs the
+            # candidate decides and the row leaves out are free (``evidence_row_vouches``).
+            if not evidence_row_vouches(cand_tun, row_tun):
                 continue
             if better(us, i, best):
                 best = (i, us)
