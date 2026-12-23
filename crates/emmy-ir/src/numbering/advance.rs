@@ -12,10 +12,10 @@
 //!
 //! The first block with an expression at each such integer is written by one function ([`moved`]).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use super::{Apart, Number, spelled_key};
+use super::{Apart, Number, Site, spelled_key};
 use crate::Name;
 use crate::axis::{Axis, Dim};
 use crate::body::Body;
@@ -95,6 +95,66 @@ impl Holes {
         moves.filter(|(.., delta)| *delta != 0).collect()
     }
 }
+
+/// What each integer of `body` is read for, by its place: an entry of an index, a test, or the extent of a loop, by what
+/// the loop walks. A loop that stores is left out: it runs over the cells, as many at every step.
+fn uses(body: &Body) -> HashMap<usize, String> {
+    fn within(e: &Expression, of: &str, out: &mut HashMap<usize, String>) {
+        out.insert(Arc::as_ptr(&e.0) as usize, of.to_string());
+        let mut each = |children: &[Expression], of: &str| {
+            children.iter().for_each(|child| within(child, of, out));
+        };
+        match e.operation() {
+            // What a coordinate is divided or multiplied by is no place along it.
+            Some((
+                Operation::Divide | Operation::Remainder | Operation::Multiply,
+                [along, by @ ..],
+            )) => {
+                each(std::slice::from_ref(along), of);
+                each(by, &format!("{of} by"));
+            }
+            // A test is one wherever it stands: in a select, or in a coordinate it chooses.
+            Some((op, sides)) if op.is_comparison() => each(sides, "test"),
+            _ => each(&e.children(), of),
+        }
+    }
+    fn read(stmt: &Statement) -> Vec<(String, Expression)> {
+        let (of, at) = match stmt {
+            Statement::Load(load) => (load.input.to_string(), &load.index),
+            Statement::Call(call) if call.target.is_recurrence() => {
+                (format!("{STEPS}{}", call.target.name), &call.args)
+            }
+            Statement::Call(call) => (call.target.name.to_string(), &call.args),
+            Statement::Recur(recur) => (STEPS.to_string(), &recur.args),
+            _ => {
+                let own = stmt.own_expressions().into_iter();
+                return own.map(|e| (format!("{:?}", stmt.ty()), e)).collect();
+            }
+        };
+        let entry = |(place, e): (usize, &Expression)| (format!("{of} {place}"), e.clone());
+        at.iter().enumerate().map(entry).collect()
+    }
+    let mut out = HashMap::new();
+    for stmt in body.iter_stmts() {
+        for (of, e) in read(&stmt) {
+            within(&e, &of, &mut out);
+        }
+        if let Statement::Loop(l) = &*stmt
+            && l.body.writes().is_empty()
+        {
+            let walked = l.body.iter_stmts();
+            let walks: BTreeSet<String> = (walked.iter().flat_map(|stmt| read(stmt)))
+                .filter(|(_, e)| e.free_vars().contains(&l.axis.name))
+                .map(|(of, _)| of)
+                .collect();
+            out.insert(Arc::as_ptr(&l.axis) as usize, format!("{walks:?}"));
+        }
+    }
+    out
+}
+
+/// What a read of a recurrence is told by, ahead of its name: its first entry is the step.
+const STEPS: &str = "step ";
 
 /// What [`prove`] found: the first body, how far each of its integers moves per step, and how many of the bodies
 /// it holds for.
@@ -265,6 +325,84 @@ pub fn prove(bodies: &[Body]) -> std::result::Result<Proved, String> {
 }
 
 impl Proved {
+    /// `body` as one step taken alone, where `beside`, the step `by` from it (`1` or `-1`), is another body as it stands:
+    /// the first of a walk that sums over one row holds no loop, and what a test says of the last row folds, so no
+    /// integer of the two is paired. An integer is told by what it is read for ([`uses`]), and moves to the nearest on
+    /// that side of it that `beside` holds for the same. One that `beside` holds as it is stays, or moves too in the
+    /// second reading. Whether either reading is the step is for the caller to ask of it at the place of `beside`.
+    pub fn alone(body: &Body, beside: &Body, by: i64) -> Vec<Proved> {
+        let step = unshared(body);
+        let read = |body: &Body| -> Vec<(Site, String)> {
+            let mut uses = uses(body);
+            let integers = Apart::of(body, &spelled_key).integers.into_iter();
+            integers
+                .filter_map(|site| Some((site, uses.remove(&site.place)?)))
+                .collect()
+        };
+        let (own, mut there) = (read(&step), HashMap::<String, BTreeSet<i64>>::new());
+        for (site, of) in read(&unshared(beside)) {
+            there.entry(of).or_default().insert(site.value);
+        }
+        let any: BTreeSet<i64> = there.values().flatten().copied().collect();
+        // A recurrence `beside` does not read stood ahead of its first step there, at what it starts from.
+        for (_, of) in &own {
+            if of.starts_with(STEPS) && of.ends_with(" 0") {
+                there
+                    .entry(of.clone())
+                    .or_insert_with(|| BTreeSet::from([-1]));
+            }
+        }
+        let reading = |stays: bool| -> Option<Vec<(usize, i64, i64)>> {
+            let holds = |of: &String, value: i64| {
+                (own.iter()).any(|(site, other)| other == of && site.value == value)
+            };
+            let from = |value: i64, of: &String| -> i64 {
+                // What `beside` reads for nothing the same is told by the integers it holds at all.
+                let (held, met) = match there.get(of) {
+                    Some(held) => (held, true),
+                    None => (&any, false),
+                };
+                if (stays || !met) && held.contains(&value) {
+                    return value;
+                }
+                let open = |other: &&i64| !(stays && met && holds(of, **other));
+                let next = match by < 0 {
+                    true => held.range(..value).rev().find(open),
+                    false => held.range(value + 1..).find(open),
+                };
+                next.copied().unwrap_or(value)
+            };
+            let mut moves = Vec::new();
+            // Two integers read for one thing move to two: `x[7] - x[5]` read at one row twice would be nothing.
+            let mut taken: HashMap<(&String, i64), i64> = HashMap::new();
+            for (site, of) in &own {
+                let next = from(site.value, of);
+                if next == site.value {
+                    continue;
+                }
+                // What a value is divided by is no zero at any step, as it is none at this one.
+                if next == 0 && of.ends_with(" by") {
+                    return None;
+                }
+                if *taken.entry((of, next)).or_insert(site.value) != site.value {
+                    return None;
+                }
+                moves.push((site.place, site.value, (next - site.value) * by));
+            }
+            Some(moves)
+        };
+        let mut readings: Vec<_> = [true, false].into_iter().filter_map(reading).collect();
+        readings.dedup();
+        readings.retain(|moves| !moves.is_empty());
+        let alone = |moves| Proved {
+            step: step.clone(),
+            moves,
+            steps: 1,
+            stopped: None,
+        };
+        readings.into_iter().map(alone).collect()
+    }
+
     /// Every integer that moves: its value in the first body and its move per step.
     pub fn moving(&self) -> Vec<(i64, i64)> {
         self.moves

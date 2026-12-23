@@ -242,22 +242,28 @@ fn at_step(first: Name, cell: &Axes, walk: &Arc<Subroutine>, at: i64) -> Result<
     )
 }
 
-/// The recurrence of `count` steps, seeded by `seed`: the proved step with every integer that moves at
-/// `first + stride * step`, its loads of [`BACK`] reads of itself one step back. A loop whose length moves walks the
-/// range of its step, inside the extent of its longest. `cells` are the cells its states stand over: one of a single
-/// position has no loop left, and keeps its axis. `subs` are the subroutines of the body, by the places the buffers
-/// of the values outside the step name. `None` where the step cannot be written over the steps of the walk.
+/// The recurrence of `count` steps of which `ahead` stand before the first proved one, seeded by `seed`: the proved
+/// step with every integer that moves at `first + stride * step`, its loads of [`BACK`] reads of itself one step
+/// back. A loop whose length moves walks the range of its step, inside the extent of its longest. `cells` are the
+/// cells its states stand over: one of a single position has no loop left, and keeps its axis. `subs` are the
+/// subroutines of the body, by the places the buffers of the values outside the step name. `None` where the step
+/// cannot be written over the steps of the walk.
 fn recurrence(
     proved: &Proved,
     count: usize,
+    ahead: usize,
     name: Name,
     seed: &Arc<Subroutine>,
     cells: &Axes,
     subs: &[Arc<Subroutine>],
 ) -> Result<Option<Arc<Subroutine>>> {
     let at = Expression::var(STEP);
-    let count = count as i64;
-    let Ok(walked) = proved.at(&By::Walk(at.clone()), 0..count) else {
+    let (count, ahead) = (count as i64, ahead as i64);
+    let from = match ahead {
+        0 => at.clone(),
+        _ => Expression::binary(Operation::Subtract, at.clone(), Expression::int(ahead)),
+    };
+    let Ok(walked) = proved.at(&By::Walk(from), -ahead..count - ahead) else {
         return Ok(None);
     };
     let (flat, axes, result) = stored(&walked, Name::from(RETURN))?;
@@ -303,6 +309,8 @@ fn recurrence(
 /// the subroutines of the body, and the state the first step starts from.
 struct Run {
     proved: Proved,
+    /// How many of the states stand before the first proved step.
+    ahead: usize,
     states: Vec<usize>,
     seed: Arc<Subroutine>,
 }
@@ -451,6 +459,9 @@ fn rolled_once(body: &Body) -> Result<Option<Body>> {
     // A run is the states of a chain it takes, and the buffer its first state reads as the state where that state is
     // a step too; without one, its first state is what the steps after it start from.
     let mut runs: Vec<(Option<Name>, Vec<usize>)> = Vec::new();
+    // The chains of two steps or more that hold no run as they stand: their steps may be one step all the same,
+    // each simplified at its own integers by the normal form of the kernel it came from.
+    let mut chains: Vec<(Option<Name>, Vec<usize>)> = Vec::new();
     for end in 0..subs.len() {
         if before[end].is_none() || before.contains(&Some(end)) {
             continue;
@@ -482,6 +493,7 @@ fn rolled_once(body: &Body) -> Result<Option<Body>> {
                 break;
             }
         }
+        let held = runs.len();
         for from in 0..stood.len() {
             if from < taken {
                 continue;
@@ -493,6 +505,9 @@ fn rolled_once(body: &Body) -> Result<Option<Body>> {
             taken = from + proved.steps;
             runs.push((None, states[from..from + 1 + proved.steps].to_vec()));
         }
+        if runs.len() == held && stood.len() > 1 {
+            chains.push((None, states));
+        }
     }
     // The states the steps of a run give.
     let given = |(state, states): &(Option<Name>, Vec<usize>)| -> Vec<usize> {
@@ -503,18 +518,24 @@ fn rolled_once(body: &Body) -> Result<Option<Body>> {
     };
     // The run inside the step of another rolls first: once it is a recurrence the step around it holds a call of it,
     // and is written out without it. Of two that stand so alike, the one of more steps.
-    let inside = |run: &(Option<Name>, Vec<usize>)| {
-        let own = given(run);
-        let reached = |other: &&(Option<Name>, Vec<usize>)| {
-            let theirs = given(other);
-            let read = |state: &usize| theirs.iter().any(|held| reaches[*state].contains(held));
-            !std::ptr::eq(*other, run) && own.iter().any(read)
+    let ordered = |runs: &[(Option<Name>, Vec<usize>)]| -> Vec<(Option<Name>, Vec<usize>)> {
+        let inside = |run: &(Option<Name>, Vec<usize>)| {
+            let own = given(run);
+            let reached = |other: &&(Option<Name>, Vec<usize>)| {
+                let theirs = given(other);
+                let read = |state: &usize| theirs.iter().any(|held| reaches[*state].contains(held));
+                !std::ptr::eq(*other, run) && own.iter().any(read)
+            };
+            runs.iter().filter(reached).count()
         };
-        runs.iter().filter(reached).count()
+        let mut order: Vec<&(Option<Name>, Vec<usize>)> = runs.iter().collect();
+        order.sort_by_cached_key(|run| (inside(run), std::cmp::Reverse(given(run).len())));
+        order.into_iter().cloned().collect()
     };
-    let mut order: Vec<&(Option<Name>, Vec<usize>)> = runs.iter().collect();
-    order.sort_by_cached_key(|run| (inside(run), std::cmp::Reverse(given(run).len())));
-    for (state, states) in order {
+    // The runs found as they stand are taken first, then the chains that hold none so, in the same order.
+    let offered = ordered(&runs).into_iter().chain(ordered(&chains));
+    for (state, states) in offered {
+        let (state, states) = (&state, &states);
         // The steps of the run that is taken have their calls written in, they alone, and the walk is proved of them
         // so: the recurrence is the first of them at any step.
         let mut steps: Vec<Rc<Body>> = Vec::with_capacity(states.len());
@@ -534,17 +555,56 @@ fn rolled_once(body: &Body) -> Result<Option<Body>> {
         }
         let plains: Vec<Body> = steps.iter().map(|step| (**step).clone()).collect();
         let gives = given(&(*state, states.clone()));
-        // A walk as it stands is a walk with its calls written in. Were a step to come out another text all the
-        // same, the run is the steps past it, from the state before the first of those.
+        // A step the normal form has already simplified at its own integers is another text than the step beside it:
+        // a loop of one trip is its body, a test one value passes is an equality. So whether a step is the proved
+        // one at its place is asked of the normal form itself: the proved step, put at that step's integers and in
+        // normal form, is that step in normal form.
+        let is_at = |proved: &Proved, anchor: usize, at: usize| -> bool {
+            let places = at as i64 - anchor as i64;
+            let Ok(there) = proved.at(&By::Step(places), 0..1) else {
+                return false;
+            };
+            match (form(&there), form(&plains[at])) {
+                (Ok(there), Ok(given)) => told(&there) == told(&given),
+                _ => false,
+            }
+        };
         for from in 0..plains.len() {
-            let Ok(proved) = prove(&plains[from..]) else {
+            // Two steps alike are the least a proof takes. With none, one step is told from the one beside it: which
+            // of its integers move is read off that one, and the reading holds where the step put there is that one.
+            let found = prove(&plains[from..]).ok().map(|proved| (proved, from));
+            let found = found.or_else(|| {
+                let lone = |anchor: usize, beside: usize| {
+                    let by = beside as i64 - anchor as i64;
+                    let readings = Proved::alone(&plains[anchor], &plains[beside], by);
+                    readings
+                        .into_iter()
+                        .find(|proved| is_at(proved, anchor, beside))
+                };
+                let beside = from + 1;
+                (beside < plains.len()).then_some(())?;
+                (lone(beside, from).map(|proved| (proved, beside)))
+                    .or_else(|| lone(from, beside).map(|proved| (proved, from)))
+            });
+            let Some((proved, anchor)) = found else {
                 continue;
             };
+            // The steps beside the proved ones that are that step at their places are steps of the walk too.
+            let (mut lo, mut hi) = (anchor, anchor + proved.steps);
+            while lo > 0 && is_at(&proved, anchor, lo - 1) {
+                lo -= 1;
+            }
+            while hi < plains.len() && is_at(&proved, anchor, hi) {
+                hi += 1;
+            }
+            if hi - lo < 2 {
+                continue;
+            }
             // What the run starts from: the state before its first step, or the buffer the first state reads.
-            let before = match (state, from) {
+            let before = match (state, lo) {
                 (Some(_), 0) => None,
-                (Some(_), _) => Some(gives[from - 1]),
-                (None, _) => Some(states[from]),
+                (Some(_), _) => Some(gives[lo - 1]),
+                (None, _) => Some(states[lo]),
             };
             let seed = match (before, state) {
                 (Some(before), _) => subs[before].clone(),
@@ -558,7 +618,8 @@ fn rolled_once(body: &Body) -> Result<Option<Body>> {
             };
             let run = Run {
                 seed,
-                states: gives[from..from + proved.steps].to_vec(),
+                ahead: anchor - lo,
+                states: gives[lo..hi].to_vec(),
                 proved,
             };
             if let Some(rolled) = rolled(body, &subs, &run)? {
@@ -574,7 +635,7 @@ fn rolled_once(body: &Body) -> Result<Option<Body>> {
 fn rolled(body: &Body, subs: &[Arc<Subroutine>], run: &Run) -> Result<Option<Body>> {
     let name = subs[run.states[0]].name;
     let (count, cells) = (run.states.len(), &subs[run.states[0]].axes);
-    let made = recurrence(&run.proved, count, name, &run.seed, cells, subs)?;
+    let made = recurrence(&run.proved, count, run.ahead, name, &run.seed, cells, subs)?;
     let Some(made) = made else {
         return Ok(None);
     };
