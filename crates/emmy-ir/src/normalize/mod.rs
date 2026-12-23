@@ -244,7 +244,7 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
     stmts = drop_unread_values(&stmts);
     let placed = |stmts: &Body, settled: bool| -> Result<Option<Body>> {
         let merged = if canonical_loops {
-            state_types(stmts)
+            siblings::merge_sibling_reduce_loops(&state_types(stmts))?
         } else {
             stmts.clone()
         };

@@ -3,19 +3,165 @@
 //! A nest that goes on where a sibling ends is one nest with it ([`nests_that_go_on`]), and sibling nests share the
 //! loops that are one loop of both ([`nests_over_shared_loops`]).
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::axes::{free, free_chain};
 use super::simplify::simplify_body;
-use super::{canonicalize_expressions, with_bodies};
+use super::{canonicalize_expressions, distinct_names, with_bodies};
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, exposed_defines, free_names, ordered_sibling_defs};
 use crate::elementwise::Operation;
 use crate::expr::Expression;
-use crate::numbering::{Chains, Number, digest, told};
+use crate::numbering::{Chains, Key, Number, digest, expression_key, told};
+use crate::order::ordering_constraints;
 use crate::statement::*;
 use crate::{Name, Result};
+
+/// `body` with the sibling reduce loops that are one loop merged, in every scope, parents before children.
+///
+/// A scope is read one walk at a time, a walk being the extent, the range and the step of a loop and whether it seeds,
+/// in the order of [`walk_key`]. The loops of one walk stand at their place on the longest chain of dependences among
+/// them, through any statement, and the loops at one place are one loop ([`merged_at`]): none waits on another of its
+/// place, and what each waits on stands at an earlier one. A merged loop is one loop to the walks after it.
+pub fn merge_sibling_reduce_loops(body: &Body) -> Result<Body> {
+    if !repeats_a_walk(body) {
+        return Ok(body.clone());
+    }
+    // Two copies of one computation bind the same names for values of their own: told apart, a name two statements
+    // share is a dependence.
+    merged_under(&distinct_names(body), &mut Vec::new())
+}
+
+/// How a loop walks its axis, and whether it starts what it folds: one loop cannot start one sum and go on with another.
+type Walk = (
+    Expression,
+    Option<(Expression, Expression)>,
+    Option<Expression>,
+    bool,
+);
+
+/// The walk of a loop of reductions alone. One that stores while it folds is the nest of its store, and the nests say
+/// where it stands: a reduction it holds that the store does not read leaves it first.
+fn walk_of(stmt: &Statement) -> Option<Walk> {
+    match stmt {
+        Statement::Loop(l) if l.is_reduce() && l.body.writes().is_empty() => Some((
+            l.axis.extent.expression.clone(),
+            l.range.clone(),
+            l.step.clone(),
+            l.seed,
+        )),
+        _ => None,
+    }
+}
+
+/// Whether `stmt` is a loop that stores while it folds.
+fn folds_and_stores(stmt: &Statement) -> bool {
+    matches!(stmt, Statement::Loop(l) if l.is_reduce() && l.body.has_side_effects())
+}
+
+/// Whether two reduce loops of one scope of `body` walk alike, or one may hold a reduction beside a store.
+fn repeats_a_walk(body: &Body) -> bool {
+    let mut seen = HashSet::new();
+    body.stmts().iter().any(|stmt| {
+        folds_and_stores(stmt)
+            || walk_of(stmt).is_some_and(|walk| !seen.insert(walk))
+            || stmt.nested().iter().any(repeats_a_walk)
+    })
+}
+
+/// The order of the walks of a scope inside the axes `around`: by what they are, an axis around the scope by how
+/// deep it stands.
+fn walk_key((extent, range, step, seeds): &Walk, around: &[Name]) -> Key {
+    let mut place = |e: &Expression| {
+        let at = around.iter().rposition(|axis| e.as_var() == Some(axis))?;
+        Some(Key::Int(at as i64))
+    };
+    let mut parts = vec![expression_key(extent, &mut place)];
+    for e in range
+        .iter()
+        .flat_map(|(start, end)| [start, end])
+        .chain(step)
+    {
+        parts.push(expression_key(e, &mut place));
+    }
+    parts.push(Key::Bool(*seeds));
+    Key::Tuple(parts)
+}
+
+fn merged_under(given: &Body, around: &mut Vec<Name>) -> Result<Body> {
+    let mut apart = Vec::with_capacity(given.len());
+    for stmt in given.stmts() {
+        match folds_and_stores(stmt) {
+            true => apart.extend(reductions_apart(stmt)?),
+            false => apart.push(stmt.clone()),
+        }
+    }
+    let body = &match apart.len() == given.len() {
+        true => given.clone(),
+        false => distinct_names(&given.rebuilt(apart)),
+    };
+    let mut counts: HashMap<Walk, usize> = HashMap::new();
+    for walk in body.stmts().iter().filter_map(|stmt| walk_of(stmt)) {
+        *counts.entry(walk).or_default() += 1;
+    }
+    let mut walks: Vec<Walk> = counts
+        .into_iter()
+        .filter_map(|(walk, count)| (count > 1).then_some(walk))
+        .collect();
+    walks.sort_by_cached_key(|walk| walk_key(walk, around));
+    let mut merged = body.clone();
+    for walk in walks {
+        merged = merged_at(&parted(&merged, &walk)?, &walk)?;
+    }
+    merged.try_map_each(&mut |stmt| {
+        let nested = stmt.nested();
+        if nested.is_empty() {
+            return Ok(stmt.clone());
+        }
+        let depth = around.len();
+        around.extend(stmt.binds_axes());
+        let bodies: Result<Vec<Body>> = nested
+            .iter()
+            .map(|child| merged_under(child, around))
+            .collect();
+        around.truncate(depth);
+        Ok(with_bodies(stmt, bodies?))
+    })
+}
+
+/// `body` with each loop of `walk` whose reductions stand at places of their own a loop for each. A reduction stands
+/// where what it reads lets it, whichever loop holds it: beside one that waits, it would not meet its equal in an
+/// earlier loop.
+fn parted(body: &Body, walk: &Walk) -> Result<Body> {
+    let mut out: Vec<Arc<Statement>> = Vec::new();
+    // Per loop that holds several reductions, where the loops of them stand.
+    let mut strands: Vec<std::ops::Range<usize>> = Vec::new();
+    for stmt in body.stmts() {
+        let from = out.len();
+        match walk_of(stmt).as_ref() == Some(walk) {
+            true => out.extend(reductions_apart(stmt)?),
+            false => out.push(stmt.clone()),
+        }
+        if out.len() - from > 1 {
+            strands.push(from..out.len());
+        }
+    }
+    if strands.is_empty() {
+        return Ok(body.clone());
+    }
+    let parts = distinct_names(&body.rebuilt(out));
+    let place = places(&parts, walk, &ordering_constraints(&parts, true))?;
+    let moves = |held: std::ops::Range<usize>| {
+        place[held.clone()]
+            .iter()
+            .any(|at| *at != place[held.start])
+    };
+    Ok(match strands.into_iter().any(moves) {
+        true => parts,
+        false => body.clone(),
+    })
+}
 
 /// `stmt`, a loop with each reduction it folds in a loop of its own, and what it stores last, with what that reads.
 pub(super) fn reductions_apart(stmt: &Arc<Statement>) -> Result<Vec<Arc<Statement>>> {
@@ -123,6 +269,77 @@ fn reductions(body: &Body) -> Result<Vec<Body>> {
     };
     parts.into_iter().map(of).collect()
 }
+/// Per statement of `body`, how many loops of `walk` the longest chain of dependences that ends in it has.
+fn places(body: &Body, walk: &Walk, before: &[HashSet<usize>]) -> Result<Vec<usize>> {
+    let stmts = body.stmts();
+    let mut place = vec![0; stmts.len()];
+    for index in body.topological_permutation::<()>(before, None)? {
+        let waits = before[index].iter().map(|source| place[*source]).max();
+        let own = walk_of(&stmts[index]).as_ref() == Some(walk);
+        place[index] = waits.unwrap_or(0) + usize::from(own);
+    }
+    Ok(place)
+}
+
+/// `body` with its loops of `walk` that stand at one place ([`places`]) merged.
+fn merged_at(body: &Body, walk: &Walk) -> Result<Body> {
+    let stmts = body.stmts();
+    let before = ordering_constraints(body, true);
+    let mut places_of: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (index, place) in places(body, walk, &before)?.into_iter().enumerate() {
+        if walk_of(&stmts[index]).as_ref() == Some(walk) {
+            places_of.entry(place).or_default().push(index);
+        }
+    }
+    // The statement each one stands in afterwards: itself, or the first loop of its place.
+    let mut held: Vec<usize> = (0..stmts.len()).collect();
+    let mut out = stmts.to_vec();
+    for members in places_of.into_values() {
+        let Statement::Loop(first) = &*stmts[members[0]] else {
+            continue;
+        };
+        let mut parts: Vec<Arc<Statement>> = Vec::new();
+        for member in members.iter().copied() {
+            held[member] = members[0];
+            let Statement::Loop(l) = &*stmts[member] else {
+                continue;
+            };
+            // The two axes change names, so a loop inside that is called as the merged one is stays apart from it.
+            let names = HashMap::from([
+                (l.axis.name, first.axis.name),
+                (first.axis.name, l.axis.name),
+            ]);
+            let renamed = l.body.map_each(&mut |stmt| Statement::rename(stmt, &names));
+            parts.extend(renamed.stmts().iter().cloned());
+        }
+        out[members[0]] = Arc::new(Statement::Loop(Loop {
+            body: first.body.rebuilt(parts),
+            ..first.clone()
+        }));
+    }
+    let kept: Vec<usize> = (0..stmts.len())
+        .filter(|index| held[*index] == *index)
+        .collect();
+    if kept.len() == stmts.len() {
+        return Ok(body.clone());
+    }
+    let mut incoming: Vec<HashSet<usize>> = vec![HashSet::new(); stmts.len()];
+    for (index, sources) in before.iter().enumerate() {
+        incoming[held[index]].extend(sources.iter().map(|source| held[*source]));
+    }
+    let at: HashMap<usize, usize> = kept
+        .iter()
+        .enumerate()
+        .map(|(at, index)| (*index, at))
+        .collect();
+    let incoming: Vec<HashSet<usize>> = kept
+        .iter()
+        .map(|index| incoming[*index].iter().map(|source| at[source]).collect())
+        .collect();
+    body.rebuilt(kept.iter().map(|index| out[*index].clone()).collect())
+        .topological_order(&incoming)
+}
+
 // --- nests that go on where another ends ------------------------------------------------------------------
 
 /// `l` over `extent` trips.
