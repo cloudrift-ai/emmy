@@ -51,12 +51,6 @@ pub fn launch_ctx(ctx: &SimplifyCtx, stmt: &Statement) -> Option<SimplifyCtx> {
     })
 }
 
-/// Whether a name is an integer coordinate under `ctx`: an axis in scope, which is what it holds a range of. A
-/// condition's integer polyhedron is read over these.
-pub(crate) fn coordinates(ctx: &SimplifyCtx) -> impl Fn(Name) -> bool + '_ {
-    |name| ctx.ranges.contains_key(&name)
-}
-
 /// `ctx` inside `stmt`'s child bodies: under the ranges of the axes it binds for them. A loop that walks a range
 /// binds its axis to that range, with the comparisons it states.
 pub fn inner_ctx(ctx: &SimplifyCtx, stmt: &Statement) -> SimplifyCtx {
@@ -206,7 +200,7 @@ fn operations_of_renamed(first: &Body) -> Result<Body> {
         "the normal form of the operations",
         |stmts| {
             let prepared = prepare_body(stmts)?;
-            let split = one_region_per_sum(&signs_outwards(&fold_trivial_selects(&prepared)));
+            let split = one_region_per_sum(&signs_outwards(&prepared));
             if split != prepared {
                 return Ok(Some(split));
             }
@@ -240,7 +234,10 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
         stmts = drop_size_one_free_axes(&state_types(&stmts));
         stmts = drop_size_one_reduce_axes(&stmts);
     }
-    stmts = fold_trivial_selects(&stmts);
+    // A kernel's selects and conditions are folded; a Loop IR body keeps its selects as they were given.
+    if !canonical_loops {
+        stmts = fold_trivial_selects(&stmts);
+    }
     stmts = inline_literals(&stmts);
     stmts = drop_unread_values(&stmts);
     let placed = |stmts: &Body, settled: bool| -> Result<Option<Body>> {
@@ -249,7 +246,11 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
         } else {
             stmts.clone()
         };
-        let read = fold_neutral_operands(&fold_literal_wheres(&inline_literals(&merged)));
+        let literal = inline_literals(&merged);
+        let read = fold_neutral_operands(&match canonical_loops {
+            true => literal,
+            false => fold_literal_wheres(&literal),
+        });
         let simplified = simplify_body(&read)?;
         let simplified =
             canonicalize_expressions(&drop_unread_values(&simplified), &[], canonical_loops)?;
@@ -257,12 +258,7 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
             return Ok(None);
         }
         let numbering = value_numbers(&simplified, &spelled_key, Chains::Flat);
-        let mut next = place_values_numbered(&simplified, &numbering)?;
-        if canonical_loops {
-            // What a Loop IR body says of its selects, each once: a select of a select as one.
-            let chosen = flatten_selects(&masks_as_selects(&next))?;
-            next = plain_selects_as_wheres(&operations_into_choices(&chosen)?);
-        }
+        let next = place_values_numbered(&simplified, &numbering)?;
         // A round that gives back what it was given has settled too, though a step of it took the body apart and
         // placement put it back (the reductions of one loop, each in a loop of its own until the merge).
         Ok((!settled || next != *stmts).then_some(next))
@@ -366,7 +362,6 @@ pub mod axes;
 pub mod calls;
 pub mod canonical;
 pub mod definitions;
-pub mod demand;
 pub mod fold;
 pub mod outline;
 pub mod place;
@@ -392,7 +387,6 @@ pub use place::*;
 pub use repeated::reductions_outlined;
 use repeated::repeated_work;
 use roll::roll_chains;
-pub use selects::*;
 pub use simplify::*;
 pub(crate) use subroutines::canonical_calls;
 pub use subroutines::{canonical_contents, canonical_subroutine, with_content, with_contents};

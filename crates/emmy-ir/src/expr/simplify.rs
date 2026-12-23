@@ -1080,34 +1080,6 @@ impl SimplifyCtx {
 }
 
 impl Expression {
-    /// The comparison that holds where this one fails: the other bound, or for an equality with the one value at an end
-    /// of a range the bound that leaves it out.
-    pub(crate) fn failed(&self, ctx: &SimplifyCtx) -> Option<Expression> {
-        let (op, [left, right]) = self.operation()? else {
-            return None;
-        };
-        let less = |a: &Expression, b: &Expression| {
-            Some(Expression::binary(Operation::Less, a.clone(), b.clone()))
-        };
-        match op {
-            Operation::Less => Some(Expression::binary(
-                Operation::LessEqual,
-                right.clone(),
-                left.clone(),
-            )),
-            Operation::LessEqual => less(right, left),
-            Operation::Equal => {
-                let (la, lb) = (left.range(ctx)?, right.range(ctx)?);
-                match (la.lo >= lb.hi, lb.lo >= la.hi) {
-                    (true, _) => less(right, left),
-                    (_, true) => less(left, right),
-                    _ => None,
-                }
-            }
-            _ => None,
-        }
-    }
-
     /// The test that holds where this one fails, where a choice of two is read by it and not by this one: the one value
     /// of a range ahead of all the others (`7 == i` for `i < 7`, where `7` is the last value `i` takes, and `j + 7 == i`
     /// for `i < j + 7`, where the two go no further apart), and of two values the first (`0 == i` for `1 == i`). Two

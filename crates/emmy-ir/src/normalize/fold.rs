@@ -329,17 +329,6 @@ fn one_type(value: &Expression, e: &Expression, types: &HashMap<Name, DType>) ->
         .is_some_and(|dtype| type_under(e, types) == Some(dtype) && (dtype.is_whole() || !rounds))
 }
 
-/// `e`, an operation on literals and names, as the literal or the name it is whatever the names hold.
-pub(crate) fn settled(
-    e: &Expression,
-    infinities: &Infinities,
-    types: &HashMap<Name, DType>,
-) -> Option<Expression> {
-    let number = |e: &Expression| e.as_literal().map(|lit| lit.value.as_f64());
-    let other = || other_operand(e, &number).filter(|value| one_type(value, e, types));
-    infinities.literal(e).or_else(other)
-}
-
 /// A `Select` whose branches all bind one value is a copy of it, at the type of the select.
 pub fn fold_trivial_selects(body: &Body) -> Body {
     let mut types: Option<HashMap<Name, DType>> = None;
@@ -684,42 +673,6 @@ mod tests {
         assert!(narrowed.contains("f32 v2 = exp(v1)"), "{narrowed}");
     }
 
-    /// An infinity added to a value is that infinity, so a mask added to the scores is the scores filled by it. An
-    /// infinity the body spells keeps its exact arithmetic: a value it may reach is not taken to be finite.
-    #[test]
-    fn a_sum_with_an_infinity_is_that_infinity_over_finite_values_alone() {
-        let normal = |lines: &str| {
-            let given = format!(
-                "for i in 0..8:
-  for j in 0..8:
-    f32 x = load X[i, j]
-    let f32 low = -inf
-    let f32 none = 0.0
-{lines}
-    O[i, j] = y"
-            );
-            text(&normalize_body(&body(&given)).unwrap())
-        };
-        let filled = normal("    y = select:\n      low when i < j\n      x when true");
-        let mask = "    k = select:\n      low when i < j\n      none when true\n";
-        assert_eq!(normal(&format!("{mask}    y = x + k")), filled);
-        // Two masks of one sign are one infinity, and a sum takes the choice in whatever else it adds.
-        let twice =
-            "    h = select:\n      low when j < 2\n      none when true\n    y = x + k + h";
-        let twice = normal(&format!("{mask}{twice}"));
-        assert!(twice.contains("in0 when a1 < a0 + 1 && 2 <= a1"), "{twice}");
-        let shifted = normal(&format!("{mask}    y = 2.0 * x + k - 3.0"));
-        assert_eq!(shifted.matches("select:").count(), 1, "{shifted}");
-        assert!(shifted.contains("v1 when a1 < a0 + 1"), "{shifted}");
-        assert!(!normal("    y = x + low").contains("load"));
-        // Where the mask is minus infinity the sum is no number.
-        let met = normal(&format!("{mask}    y = x + k + inf"));
-        assert!(met.contains("= nan"), "{met}");
-        // Multiplied out, an infinity times a sum could be a sum of two of opposite signs.
-        let spread = normal("    f32 z = load Z[i]\n    y = -inf * (x + z)");
-        assert_eq!(spread.matches("inf").count(), 1, "{spread}");
-    }
-
     /// A chain of products from zero is zero however long it is, read in one pass; from a load it is none.
     #[test]
     fn a_chain_of_products_from_zero_is_zero_at_any_length() {
@@ -959,8 +912,6 @@ for i in 0..4:
         format!("for a0 in 0..8:\n  in0 = load X[a0]\n  v0 = {coefficient} * in0\n  O[a0] = v0")
     }
 
-    const COPY: &str = "for a0 in 0..8:\n  in0 = load X[a0]\n  O[a0] = in0";
-
     /// Every spelling of a scale by a float literal is one body, and the literal the fold took is dropped; `x + x`
     /// is the integer scale, another body, since an integer coefficient keeps an integer operand integer.
     #[test]
@@ -1009,14 +960,6 @@ for i in 0..4:
     }
 
     #[test]
-    fn a_select_whose_branches_bind_one_value_is_that_value() {
-        assert_eq!(
-            affine_normal(&["o = select:", "  x when i < i", "  x when i < i"]),
-            COPY
-        );
-    }
-
-    #[test]
     fn a_sum_of_zeros_is_zero_and_a_sum_of_anything_else_stays() {
         let reader = "for i in 0..4:\n  x = load a[i]\n  y = x + s\n  out[i] = y";
         let zeros = body(&format!(
@@ -1040,62 +983,6 @@ for i in 0..4:
         ] {
             let other = body(&format!("for k in 0..8:\n  {kept}\n{reader}"));
             assert_eq!(inline_literals(&other), other, "{kept}");
-        }
-    }
-
-    /// An operation over literals folds to what the operation gives at the type it computes at: integers wrap and keep
-    /// every digit, an integer a float operation reads is the `f32` it is there, and a value holds what its type holds.
-    #[test]
-    fn an_operation_over_literals_folds_at_the_type_it_computes_at() {
-        let normal = |given: &str| text(&normalize_body(&body(given)).unwrap());
-        for (given, value) in [
-            ("i64 v = 9007199254740993 - 1", "9007199254740992"),
-            ("i64 v = 1099511627779 * 16777217", "1099561959427"),
-            ("i64 v = 9223372036854775807 + 1", "-9223372036854775808"),
-            ("f32 v = 50331651 / 3", "16777218.0"),
-            ("f32 v = 7 / 2", "3.5"),
-            ("bool v = 16777217 == 16777216.0", "1"),
-            ("bool v = 16777217 > 16777216.0", "0"),
-            ("i32 a = 2147483652 + 1\nbool v = a < 100", "1"),
-            (
-                "i32 a = 2147483647\ni32 b = a + 1\ni64 v = b + 1",
-                "-2147483647",
-            ),
-        ] {
-            let seen = normal(&format!("{given}\nO[] = v"));
-            assert!(seen.contains(&format!("v0 = {value}\n")), "{given}: {seen}");
-        }
-        for (given, value) in [
-            // A constant is what its type holds of it.
-            (
-                "f32 x = load A[]\nu8 a = 255 + 1\nv = where(a, x, 2.0)",
-                "f32 v0 = 2.0",
-            ),
-            (
-                "i64 x = load A[]\nu8 a = 299 + 1\ni64 v = x + a",
-                "u8 v0 = 44",
-            ),
-            // A literal nobody gave a type is a number, whatever 32 bits hold.
-            (
-                "i64 x = load A[]\ni64 v = x + 3000000000 * 3",
-                "in0 + 9000000000",
-            ),
-            (
-                "i64 x = load A[]\na = 3000000000 + 1\nv = maximum(x, a)",
-                "maximum(3000000001, in0)",
-            ),
-            // A sum of whole numbers no coefficient holds is left as it is written.
-            (
-                "i64 x = load A[]\ni64 v = x + 9007199254740993 + 2",
-                "in0 + 9007199254740993 + 2",
-            ),
-            (
-                "i64 x = load A[]\ni64 v = x * 9007199254740993 * 3",
-                "in0 * 9007199254740993 * 3",
-            ),
-        ] {
-            let seen = normal(&format!("{given}\nO[] = v"));
-            assert!(seen.contains(value), "{given}: {seen}");
         }
     }
 }
