@@ -17,7 +17,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use super::outline::{Site, Sites, by_value, outline_value, outline_values};
+use super::outline::{Site, Sites, by_value, outline_matched, outline_value};
 use super::{canonical_subroutine, folded, without_accum};
 use crate::axis::Axis;
 use crate::body::Body;
@@ -197,7 +197,7 @@ impl Readers {
 /// The values of `body` that are one computation at two or more places, each group the values that are one
 /// subroutine, in the order their first values stand: every one of a group but one is a call of that one
 /// ([`by_value`]), the buffers of each its own.
-fn heads(body: &Body) -> Result<Vec<Vec<Name>>> {
+fn heads(body: &Body) -> Result<Vec<Vec<Vec<Site>>>> {
     let reading = Readers::of(body);
     // Every value that computes.
     let mut values: Vec<Name> = Vec::new();
@@ -266,22 +266,23 @@ fn heads(body: &Body) -> Result<Vec<Vec<Name>>> {
             None => keyed.push(vec![*name]),
         }
     }
-    let mut groups: Vec<Vec<Name>> = Vec::new();
+    let mut groups: Vec<Vec<Vec<Site>>> = Vec::new();
     let sites_of = Sites::of(body, &[]);
     for names in keyed.into_iter().filter(|names| names.len() > 1) {
         let mut sites = Vec::with_capacity(names.len());
         for name in names {
             sites.extend(sites_of.at(name)?);
         }
-        // The solver and the proof: which of them is which at another place.
-        let held = by_value(sites, &|_| true)?;
-        let held = held.iter().filter(|sites| sites.len() > 1);
-        groups.extend(held.map(|sites| sites.iter().map(Site::name).collect()));
+        // The one reading: which of them is which at another place.
+        let held = by_value(sites)?;
+        let read_twice = |group: &Vec<Vec<Site>>| group.iter().map(Vec::len).sum::<usize>() > 1;
+        groups.extend(held.into_iter().filter(read_twice));
     }
     let places: HashMap<Name, usize> = values.iter().copied().zip(0..).collect();
     // The value that reads the others first: what it takes with it is one computation then.
-    groups.sort_by_key(|names: &Vec<Name>| {
-        std::cmp::Reverse(names.iter().map(|name| places[name]).max())
+    groups.sort_by_key(|group: &Vec<Vec<Site>>| {
+        let names = group.iter().flatten().map(Site::name);
+        std::cmp::Reverse(names.map(|name| places[&name]).max())
     });
     Ok(groups)
 }
@@ -290,8 +291,9 @@ fn heads(body: &Body) -> Result<Vec<Vec<Name>>> {
 /// holds none.
 fn placed(body: &Body) -> Result<Body> {
     let mut out = body.clone();
+    // The groups are read once, of the body as it is given, and each is built as that reading gave it.
     for group in heads(body)? {
-        if let Some((kept, _)) = outline_values(&out, &group, &[], &[], &|_| true)? {
+        if let Some((kept, _)) = outline_matched(&out, &group, &[], &|_| true)? {
             out = kept;
         }
     }

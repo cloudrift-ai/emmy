@@ -41,20 +41,25 @@ impl Holes {
         }
     }
 
-    /// `other`, a block of the first one's skeleton, as one more place.
-    pub fn take(&mut self, other: &Apart) {
+    /// `other`, a block of the first one's skeleton, as one more place; `false` where it holds another count of
+    /// integers, and is taken for none.
+    pub fn take(&mut self, other: &Apart) -> bool {
+        if other.integers.len() != self.values.len() {
+            return false;
+        }
         for (held, site) in self.values.iter_mut().zip(&other.integers) {
             held.push(site.value);
         }
+        true
     }
 
-    /// The rule's reading: each integer that is not the same at every block, where it is written and what it is at
-    /// each.
+    /// The rule's reading: each integer that is not the same at every block, which of the integers it is and what it
+    /// is at each block.
     pub fn apart(&self) -> Vec<(usize, &[i64])> {
         let differs = |held: &Vec<i64>| held.iter().any(|value| *value != held[0]);
-        (self.places.iter().zip(&self.values))
+        (self.values.iter().enumerate())
             .filter(|(_, held)| differs(held))
-            .map(|(place, held)| (*place, &held[..]))
+            .map(|(at, held)| (at, &held[..]))
             .collect()
     }
 
@@ -242,7 +247,10 @@ pub fn prove(bodies: &[Body]) -> std::result::Result<Proved, String> {
             stopped = Some(why);
             break;
         }
-        holes.take(&other);
+        if !holes.take(&other) {
+            stopped = Some(another(index));
+            break;
+        }
         steps += 1;
     }
     if steps < 2 {

@@ -147,9 +147,11 @@ struct Context<'a> {
     depths_of: HashMap<Param, Vec<usize>>,
     /// Whether the integer a coordinate expression adds is a parameter of its own ([`Apart`](super::Apart)).
     apart: bool,
-    /// With integers apart, the subroutines a call has named so far: the integers of one are parameters where it is
-    /// first called, and a second call of it reads the same ones.
-    called: HashSet<usize>,
+    /// With integers apart, the subroutines a call has named so far, each by what it computes, its integers and the
+    /// buffers it is bound to: the integers of one are parameters where it is first called, and a second call of it
+    /// reads the same ones. No object tells two of them apart: whether two calls name one object is no fact of the
+    /// computation.
+    called: HashSet<Key>,
     /// With integers apart, the static extent of each loop around the statement: a parameter of what folds over the
     /// loop and of what is stored in it.
     extents: HashMap<Name, Param>,
@@ -755,9 +757,17 @@ impl Context<'_> {
             false => target.number(),
             true => {
                 let (number, integers) = target.apart();
-                if self.called.insert(target as *const Subroutine as usize) {
+                let values = integers.iter().map(|site| Key::Int(site.value));
+                let named = Key::tuple([
+                    Key::Num(number.clone()),
+                    Key::Tuple(values.collect()),
+                    Key::Tuple(buffers.clone()),
+                ]);
+                if self.called.insert(named) {
+                    // An integer of what is called is written nowhere in this body, and says so: no node of this
+                    // body is its place. Where it was written in the subroutine is no fact that outlives its reading.
                     for site in integers {
-                        let integer = self.site(site.place, site.value);
+                        let integer = self.site(INSIDE_A_CALL, site.value);
                         params.push(integer);
                     }
                 }
@@ -1418,6 +1428,9 @@ pub fn value_numbers(
 fn bare(depth: usize) -> Param {
     Param::new(Key::tuple([Key::tag(Tag::Expr), bound_axis(depth)]))
 }
+
+/// The place of an integer that stands inside a subroutine a body calls: no node of the body, so nothing writes it.
+pub const INSIDE_A_CALL: usize = 0;
 
 /// What marks a parameter as the integer a coordinate expression adds, beside the integer and the place it is
 /// written at ([`numbered`]).

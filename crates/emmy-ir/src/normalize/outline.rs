@@ -158,25 +158,34 @@ impl Site {
     }
 }
 
-/// `sites` by the value each is a call of: the values read one way are calls of one ([`Site::way`]), a buffer
-/// `renames` takes left unnamed. The numbering says so and nothing else does: values that are one block once their
-/// integers are left out are one computation, each at its own place ([`at_their_places`]).
-pub(super) fn by_value(sites: Vec<Site>, renames: &dyn Fn(Name) -> bool) -> Result<Vec<Vec<Site>>> {
-    let way = |site: Site| (site.way(renames), site);
-    let mut left: Vec<(Option<(Way, Apart)>, Site)> = sites.into_iter().map(way).collect();
+/// One value among those read one way: the value, what it is with its integers apart whatever buffers it reads, and
+/// what tells the buffers it reads.
+type Member = (Site, Option<Apart>, Option<Number>);
+
+/// `sites` by the value each is a call of, from one reading of them. The values that are one block once their
+/// integers are left out, whatever buffers they read, are one computation ([`Site::way`]), each at its own place
+/// ([`at_their_places`]). A group is given by the buffers its values read: those that read the same ones are calls
+/// of one subroutine, and the others call the same content bound to their own.
+pub(super) fn by_value(sites: Vec<Site>) -> Result<Vec<Vec<Vec<Site>>>> {
+    let read = |site: Site| {
+        let any = site.way(&|_| true);
+        let own = site.way(&|_| false).map(|(way, _)| way.content);
+        (any, own, site)
+    };
+    let mut left: Vec<_> = sites.into_iter().map(read).collect();
     // No order of the statements decides which group stands first, nor which of its values the others are calls of:
     // of as many parameters, the one of the greatest content, and of those the one at the least integers.
-    left.sort_by_cached_key(|(way, site)| {
-        let content = way.as_ref().map(|(way, _)| way.content.clone());
-        let integers = way.as_ref().map(|(_, read)| read.values());
+    left.sort_by_cached_key(|(any, _, site)| {
+        let content = any.as_ref().map(|(way, _)| way.content.clone());
+        let integers = any.as_ref().map(|(_, read)| read.values());
         (Reverse(site.parameters.len()), Reverse(content), integers)
     });
-    let mut groups: Vec<(Option<Way>, Vec<(Site, Option<Apart>)>)> = Vec::new();
-    for (read, site) in left {
-        let (way, read) = read.map_or((None, None), |(way, read)| (Some(way), Some(read)));
+    let mut groups: Vec<(Option<Way>, Vec<Member>)> = Vec::new();
+    for (any, own, site) in left {
+        let (way, read) = any.map_or((None, None), |(way, read)| (Some(way), Some(read)));
         match (groups.iter_mut()).find(|(held, _)| way.is_some() && *held == way) {
-            Some((_, group)) => group.push((site, read)),
-            None => groups.push((way, vec![(site, read)])),
+            Some((_, group)) => group.push((site, read, own)),
+            None => groups.push((way, vec![(site, read, own)])),
         }
     }
     // The value read at the most places first.
@@ -187,47 +196,62 @@ pub(super) fn by_value(sites: Vec<Site>, renames: &dyn Fn(Name) -> bool) -> Resu
         .collect())
 }
 
-/// The values of one way as calls of the first of them. An integer that is not the same at every one is one more
-/// parameter of the value they all are, and each passes its own ([`Holes::apart`]): the first with that parameter
-/// where the integer stood is the value at any place.
-fn at_their_places(group: Vec<(Site, Option<Apart>)>) -> Vec<Site> {
-    let read: Option<Vec<&Apart>> = group.iter().map(|(_, read)| read.as_ref()).collect();
-    let apart = read.filter(|read| read.len() > 1).map(|read| {
+/// The values of one way, by the buffers they read, each as a call of the first of those that read its buffers. An
+/// integer that is not the same at every value of the way is one more parameter of the value they all are, and each
+/// passes its own ([`Holes::apart`]): the first with that parameter where the integer stood is the value at any
+/// place. The parameters are those of the whole way, so the values over other buffers are one content.
+fn at_their_places(group: Vec<Member>) -> Vec<Vec<Site>> {
+    let read: Option<Vec<&Apart>> = group.iter().map(|(_, read, _)| read.as_ref()).collect();
+    // Values of one way hold their integers alike; were one to hold another count, none of them is a place.
+    let holes = read.filter(|read| read.len() > 1).and_then(|read| {
         let mut holes = Holes::of(read[0]);
-        for other in &read[1..] {
-            holes.take(other);
-        }
-        holes
+        let all = read[1..].iter().all(|other| holes.take(other));
+        all.then_some(holes)
     });
-    let apart = apart.as_ref().map_or(vec![], Holes::apart);
-    if apart.is_empty() {
-        return group.into_iter().map(|(site, _)| site).collect();
+    let apart = holes.as_ref().map_or(vec![], Holes::apart);
+    let mut by_buffers: Vec<(&Option<Number>, Vec<usize>)> = Vec::new();
+    for (index, (.., own)) in group.iter().enumerate() {
+        match (by_buffers.iter_mut()).find(|(held, _)| own.is_some() && *held == own) {
+            Some((_, members)) => members.push(index),
+            None => by_buffers.push((own, vec![index])),
+        }
     }
-    let general = &group[0].0;
-    let from = general.arguments.len();
-    let more: HashMap<usize, Expression> = (apart.iter().enumerate())
-        .map(|(at, (place, held))| {
-            let passed = Expression::var(&argument(from + at));
-            let past = Expression::binary(Operation::Subtract, passed, Expression::int(held[0]));
-            (*place, past)
-        })
-        .collect();
-    let cone = moved(&general.cone, &|place| more.get(&place).cloned());
-    let mut arguments = general.arguments.clone();
-    arguments.extend((0..apart.len()).map(|at| Expression::var(&parameter(from + at))));
-    let placed = group.iter().enumerate().map(|(index, (site, _))| {
-        let mut parameters = site.parameters.clone();
-        parameters.extend((apart.iter()).map(|(_, held)| Parameter::literal(held[index])));
-        Site {
-            name: site.name,
-            cone: cone.clone(),
-            result: general.result,
-            arguments: arguments.clone(),
-            parameters,
-            ctx: site.ctx.clone(),
-        }
-    });
-    placed.collect()
+    let placed = |members: &Vec<usize>| -> Vec<Site> {
+        let (general, read, _) = &group[members[0]];
+        let Some(read) = read.as_ref().filter(|_| !apart.is_empty()) else {
+            return members.iter().map(|at| group[*at].0.clone()).collect();
+        };
+        let from = general.arguments.len();
+        let more: HashMap<usize, Expression> = (apart.iter().enumerate())
+            .map(|(at, (hole, held))| {
+                let passed = Expression::var(&argument(from + at));
+                let first = Expression::int(held[members[0]]);
+                let past = Expression::binary(Operation::Subtract, passed, first);
+                (read.integers[*hole].place, past)
+            })
+            .collect();
+        let cone = moved(&general.cone, &|place| more.get(&place).cloned());
+        let mut arguments = general.arguments.clone();
+        arguments.extend((0..apart.len()).map(|at| Expression::var(&parameter(from + at))));
+        let at_its_place = |index: &usize| {
+            let site = &group[*index].0;
+            let mut parameters = site.parameters.clone();
+            parameters.extend((apart.iter()).map(|(_, held)| Parameter::literal(held[*index])));
+            Site {
+                name: site.name,
+                cone: cone.clone(),
+                result: general.result,
+                arguments: arguments.clone(),
+                parameters,
+                ctx: site.ctx.clone(),
+            }
+        };
+        members.iter().map(at_its_place).collect()
+    };
+    by_buffers
+        .iter()
+        .map(|(_, members)| placed(members))
+        .collect()
 }
 
 /// `body` with each name of `at` the expression it maps to, at any depth, all at once: a parameter may take the name
@@ -648,15 +672,34 @@ pub(super) fn outline_values(
             None => {}
         }
     }
-    let groups = by_value(sites, &|_| false)?;
+    let groups: Vec<Vec<Site>> = by_value(sites)?.into_iter().flatten().collect();
+    outline_matched(body, &groups, roots, kept)
+}
+
+/// `body` with the values of `groups` calls: each group is the values that are calls of one subroutine, as one
+/// reading of the body gave them ([`by_value`]), and nothing is matched again here. A value the body no longer holds
+/// went into a subroutine made ahead of this one, with the value that alone read it.
+pub(super) fn outline_matched(
+    body: &Body,
+    groups: &[Vec<Site>],
+    roots: &[Name],
+    kept: &dyn Fn(&[Name]) -> bool,
+) -> Result<Option<Outlined>> {
     let mut rewritten = body.clone();
     let mut made = Vec::with_capacity(groups.len());
-    for sites in &groups {
+    for sites in groups {
+        let held = |site: &&Site| {
+            matches!(
+                locate(&rewritten, site.name, &mut Vec::new()),
+                Search::At(_)
+            )
+        };
+        let sites: Vec<&Site> = sites.iter().filter(held).collect();
         let values: Vec<Name> = sites.iter().map(|site| site.name).collect();
-        if !kept(&values) {
+        if sites.is_empty() || !kept(&values) {
             continue;
         }
-        let (target, passed) = one_subroutine(&sites.iter().collect::<Vec<_>>())?;
+        let (target, passed) = one_subroutine(&sites)?;
         for (name, args) in values.iter().zip(passed) {
             let call = Call::of(*name, &target, args);
             rewritten = called(&rewritten, *name, call);
