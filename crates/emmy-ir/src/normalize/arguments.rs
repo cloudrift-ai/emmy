@@ -42,6 +42,11 @@ impl Parameter {
         }
     }
 
+    /// What a value passes for the parameter.
+    pub(super) fn value(&self) -> &Expression {
+        &self.value
+    }
+
     /// The parameter as a sum of the coordinates it reads and an integer: how many times it takes each, and the
     /// integer. `None` where it is no such sum (a quotient, a choice between two).
     pub(super) fn affine(&self) -> Option<Affine> {

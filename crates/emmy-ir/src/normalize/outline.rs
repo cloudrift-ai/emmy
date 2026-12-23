@@ -800,14 +800,27 @@ pub(super) fn sum_of(
     affine_sum(form, &|_| unranked())
 }
 
-/// What each parameter of the values `sites` is of one ahead of it, `(place, times, more)`: that one taken `times`
-/// times and `more` added, the same integers at every site. Such a parameter is none: a row read at `i` and at `i + 1`
-/// is one row, and the body computes the second from the first. The table of what each parameter is at each site says
-/// it ([`Parameter::affine`]): the two are sums of the same coordinates, one a multiple of the other. One that is
-/// another at some sites and not at others stays a parameter.
-fn related(sites: &[&Site]) -> Vec<Option<(usize, i64, i64)>> {
+/// What a parameter is of another, where the body computes it from that one.
+#[derive(Clone)]
+enum Relation {
+    /// The other at `place` taken `times` times, and `more` added.
+    Sum(usize, i64, i64),
+    /// An expression of the other at `place`, which stands in it as [`OTHER`].
+    Of(usize, Expression),
+}
+
+/// What the other parameter is called in the expression a parameter is of it ([`Relation::Of`]).
+const OTHER: &str = "_x";
+
+/// What each parameter of the values `sites` is of another, the same at every site ([`Relation`]). Such a parameter
+/// is none, and the body computes it from the other. The table of what each parameter is at each site says it. A
+/// parameter is one ahead of it taken some integer times with an integer more: a row read at `i` and at `i + 1` is
+/// one row ([`Parameter::affine`]). Or it is an expression of the coordinate another parameter is, to an integer: a
+/// column read through a clamp, beside a test of the column itself, is the column, and the clamp is the body's. One
+/// that is another at some sites and not at others stays a parameter.
+fn related(sites: &[&Site]) -> Vec<Option<Relation>> {
     let count = sites[0].parameters.len();
-    let mut found: Vec<Option<(usize, i64, i64)>> = vec![None; count];
+    let mut sums: Vec<Option<(usize, i64, i64)>> = vec![None; count];
     for place in 0..count {
         let of = |ahead: usize| -> Option<(usize, i64, i64)> {
             let mut read = Vec::with_capacity(sites.len());
@@ -830,8 +843,49 @@ fn related(sites: &[&Site]) -> Vec<Option<(usize, i64, i64)>> {
             };
             (times != 0 && read.iter().all(holds)).then_some((ahead, times, more))
         };
-        let kept = (0..place).filter(|ahead| found[*ahead].is_none());
-        found[place] = kept.into_iter().find_map(of);
+        let kept = (0..place).filter(|ahead| sums[*ahead].is_none());
+        sums[place] = kept.into_iter().find_map(of);
+    }
+    let mut found: Vec<Option<Relation>> = (sums.iter())
+        .map(|held| held.map(|(ahead, times, more)| Relation::Sum(ahead, times, more)))
+        .collect();
+    // What others are computed from stays a parameter.
+    let mut bases: HashSet<usize> = sums.iter().flatten().map(|(ahead, ..)| *ahead).collect();
+    for place in 0..count {
+        let of = |other: usize| -> Option<Relation> {
+            let mut shape: Option<Expression> = None;
+            for site in sites {
+                // The other is one coordinate and an integer more; this one reads that coordinate alone.
+                let own = site.parameters[place].value();
+                let (base, more) = site.parameters[other].affine()?;
+                let (coordinate, times) = base.iter().next().filter(|_| base.len() == 1)?;
+                let read = own.free_vars();
+                let alone = !read.is_empty() && read.iter().all(|name| name == coordinate);
+                let less = Expression::binary(
+                    Operation::Subtract,
+                    Expression::var(OTHER),
+                    Expression::int(more),
+                );
+                let here = own.substitute(&HashMap::from([(*coordinate, less)]));
+                let here = here.simplify(&SimplifyCtx::empty()).ok()?;
+                let other = shape.as_ref().is_some_and(|held| *held != here);
+                if *times != 1 || !alone || own.as_var().is_some() || other {
+                    return None;
+                }
+                shape = Some(here);
+            }
+            Some(Relation::Of(other, shape?))
+        };
+        if found[place].is_some() || bases.contains(&place) {
+            continue;
+        }
+        let kept = (0..count).filter(|other| *other != place && found[*other].is_none());
+        if let Some(relation) = kept.into_iter().find_map(of) {
+            if let Relation::Of(other, _) = &relation {
+                bases.insert(*other);
+            }
+            found[place] = Some(relation);
+        }
     }
     found
 }
@@ -848,9 +902,7 @@ fn parameters_of(sites: &[&Site]) -> (Vec<Dim>, HashMap<Name, Expression>, Vec<V
     let kept = |place: usize| Expression::var(&kept_name(place));
     let relations = related(sites);
     for place in 0..first.parameters.len() {
-        if let Some((ahead, times, more)) = relations[place] {
-            let base = stands[&parameter(ahead)].clone();
-            stands.insert(parameter(place), sum_of([(times, base)], more));
+        if relations[place].is_some() {
             continue;
         }
         let read = sites.iter().map(|site| site.parameters[place].clone());
@@ -875,6 +927,20 @@ fn parameters_of(sites: &[&Site]) -> (Vec<Dim>, HashMap<Name, Expression>, Vec<V
             }
         }
         stands.insert(parameter(place), sum_of(terms, least));
+    }
+    // What is computed from another parameter, once every parameter stands.
+    for (place, relation) in relations.iter().enumerate() {
+        let made = match relation {
+            Some(Relation::Sum(ahead, times, more)) => {
+                sum_of([(*times, stands[&parameter(*ahead)].clone())], *more)
+            }
+            Some(Relation::Of(other, shape)) => {
+                let other = stands[&parameter(*other)].clone();
+                shape.substitute(&HashMap::from([(Name::from(OTHER), other)]))
+            }
+            None => continue,
+        };
+        stands.insert(parameter(place), made);
     }
     (extents, stands, passed)
 }
