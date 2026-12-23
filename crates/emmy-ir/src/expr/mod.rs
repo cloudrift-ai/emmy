@@ -1568,7 +1568,9 @@ impl Expression {
                 let (pins, left) = (ctx.pinned_in(&here), ctx.pinned_in(&there));
                 let mut a = if_true.substitute(&pins).simplify_as(&here, class)?;
                 for conjunct in cond.chain(Operation::LogicalAnd) {
-                    if let Some(pinned) = simplify::Pinned::by(&conjunct.substitute(&pins), ctx) {
+                    if let Some((Operation::Equal, _)) = conjunct.operation()
+                        && let Some(pinned) = simplify::Pinned::by(&conjunct.substitute(&pins), ctx)
+                    {
                         let held = pinned.in_side(&a);
                         if held != a {
                             a = held.simplify_as(&here, class)?;

@@ -341,12 +341,29 @@ pub(super) fn simplify_binary(
         | Operation::GreaterEqual
         | Operation::Equal => {
             if let (Some(la), Some(lb)) = (left.range(ctx), right.range(ctx)) {
-                let apart = || static_cmp(op, difference(&left, &right, ctx)?, Interval::new(0, 0));
-                if let Some(decided) = static_cmp(op, la, lb).or_else(apart) {
+                let (mut apart, zero) = (None, Interval::new(0, 0));
+                let decided = static_cmp(op, la, lb).or_else(|| {
+                    apart = difference(&left, &right, ctx);
+                    static_cmp(op, apart?, zero)
+                });
+                if let Some(decided) = decided {
                     return Ok(Expression::int(decided as i64));
                 }
                 if let Some((low, high)) = met(op, la, lb) {
                     return Ok(pinned_sides(left, right, la, lb, low, high));
+                }
+                // The difference of the sides, what both read counted once, may hold at one point where neither side
+                // tells: `s + k - 1 < 0` with `s` and `k` never below zero holds where `s + k - 1` is -1.
+                if let Some(apart) = apart
+                    && let Some((low, _)) = met(op, apart, zero)
+                {
+                    let apart = Expression::binary(Operation::Subtract, left, right);
+                    return Expression::binary(
+                        Operation::Equal,
+                        apart,
+                        Expression::int(low as i64),
+                    )
+                    .simplify_as(ctx, class);
                 }
                 // A test reads how far its sides are apart: a value on one and its quotient on the other are its digits.
                 let apart = Expression::binary(Operation::Subtract, left.clone(), right.clone());
@@ -555,38 +572,28 @@ fn difference(left: &Expression, right: &Expression, ctx: &SimplifyCtx) -> Optio
     sum_range(&collected(terms)?, ctx)
 }
 
-/// The one value a test leaves the difference of its sides, where its ranges leave it one: the difference's terms
-/// and that value. `i - 3 == 0` leaves `i - 3` at 0, and `s + k - 1 < 0` with `s` and `k` never below zero leaves
-/// `s + k - 1` at -1. A bound that holds at one point pins as the equality it is.
+/// The difference of the sides of an equality of integers, which is zero where it holds: `i + k - 3 == 0` leaves `i + k`
+/// at 3. A bound its ranges leave one point is that equality already.
 pub(crate) struct Pinned {
     terms: Vec<(i64, Expression)>,
-    value: i128,
 }
 
 impl Pinned {
     pub(crate) fn by(test: &Expression, ctx: &SimplifyCtx) -> Option<Pinned> {
-        let (op, [left, right]) = test.operation()? else {
+        let (Operation::Equal, [left, right]) = test.operation()? else {
             return None;
         };
         let mut terms = Vec::new();
         signed_terms(left, 1, &mut terms);
         signed_terms(right, -1, &mut terms);
         let terms = collected(terms)?;
-        let range = sum_range(&terms, ctx)?;
-        let value = match op {
-            Operation::Equal => 0,
-            Operation::Less if range.lo == -1 => -1,
-            Operation::LessEqual if range.lo == 0 => 0,
-            Operation::Greater if range.hi == 1 => 1,
-            Operation::GreaterEqual if range.hi == 0 => 0,
-            _ => return None,
-        };
         let named = terms.iter().any(|(_, term)| term.int_literal().is_none());
-        named.then_some(Pinned { terms, value })
+        let integers = terms.iter().all(|(_, term)| term.has_range(ctx));
+        (named && integers).then_some(Pinned { terms })
     }
 
-    /// `side` with each integer it holds that is the pinned difference and an integer that number: `s + k` is 0 where
-    /// `s + k - 1` is -1, and `i` is 3 where `i - 3` is 0.
+    /// `side` with each integer it holds that is the pinned difference and an integer that number: `s + k` is 1 where
+    /// `s + k - 1` is 0.
     pub(crate) fn in_side(&self, side: &Expression) -> Expression {
         if let Some(value) = self.value_of(side) {
             return value;
@@ -606,14 +613,11 @@ impl Pinned {
         let mut terms = Vec::new();
         signed_terms(e, 1, &mut terms);
         terms.extend(self.terms.iter().map(|(by, term)| (-by, term.clone())));
-        let mut apart: i128 = 0;
+        let mut apart: i64 = 0;
         for (by, term) in collected(terms)? {
-            apart =
-                apart.checked_add(i128::from(by).checked_mul(i128::from(term.int_literal()?))?)?;
+            apart = apart.checked_add(by.checked_mul(term.int_literal()?)?)?;
         }
-        Some(Expression::int(
-            i64::try_from(self.value.checked_add(apart)?).ok()?,
-        ))
+        Some(Expression::int(apart))
     }
 }
 
@@ -790,6 +794,12 @@ fn in_digits(terms: &[(i64, Expression)], ctx: &SimplifyCtx) -> Option<Vec<(i64,
 pub(super) fn fold_digits(sum: &Expression, ctx: &SimplifyCtx) -> Result<Option<Expression>> {
     let mut terms = Vec::new();
     signed_terms(sum, 1, &mut terms);
+    // Every digit is a quotient or a remainder by a literal.
+    if !(terms.iter())
+        .any(|(_, term)| int_quotient(term).is_some() || int_remainder(term).is_some())
+    {
+        return Ok(None);
+    }
     let Some(terms) = collected(terms) else {
         return Ok(None);
     };
@@ -1103,22 +1113,36 @@ impl SimplifyCtx {
             (Operation::LogicalAnd, false) | (Operation::LogicalOr, true) => Some(self.clone()),
             _ => {
                 let mut out = self.clone();
-                // The test as `name op value` for each name it reads once and with a coefficient of one, however it
-                // is spelled: `i - j + 1 < 0` holds `i` below `j - 1` and `j` past `i + 1`.
-                let apart = Expression::binary(Operation::Subtract, left.clone(), right.clone());
-                for name in cond.free_vars() {
-                    let Some(held) = out.ranges.get(&name).copied() else {
+                // The test as `name op value` for each name that is a term of the difference of its sides, taken once
+                // and read by no other term, however the test is spelled: `i - j + 1 < 0` holds `i` below `j - 1` and
+                // `j` past `i + 1`.
+                let mut terms = Vec::new();
+                signed_terms(left, 1, &mut terms);
+                signed_terms(right, -1, &mut terms);
+                let Some(terms) = collected(terms) else {
+                    return Some(out);
+                };
+                for (at, (by, term)) in terms.iter().enumerate() {
+                    let (Some(&name), 1 | -1) = (term.as_var(), by) else {
                         continue;
                     };
-                    let Some((rest, terms)) = affine_form(&apart, &|read| read == name) else {
+                    let elsewhere = |(other, (_, read)): (usize, &(i64, Expression))| {
+                        other != at && read.reads(name)
+                    };
+                    if terms.iter().enumerate().any(elsewhere) {
+                        continue;
+                    }
+                    let Some(held) = out.ranges.get(&name).copied() else {
                         continue;
                     };
                     // What the name is to the rest of the test: `name + rest < 0` is `name < -rest`, and
                     // `rest - name < 0` is `name > rest`.
-                    let (value, relation) = match terms.get(&name) {
-                        Some(1) => (Expression::apply(Operation::Negative, vec![rest]), op),
-                        Some(-1) => (rest, op.mirror().unwrap_or(op)),
-                        _ => continue,
+                    let rest = terms.iter().enumerate().filter(|(other, _)| *other != at);
+                    let value = summed(rest.map(|(_, (k, term))| (-by * k, term.clone())));
+                    let relation = if *by == 1 {
+                        op
+                    } else {
+                        op.mirror().unwrap_or(op)
                     };
                     let Some(bound) = value.range(self) else {
                         continue;
