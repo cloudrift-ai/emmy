@@ -12,7 +12,7 @@
 //!
 //! The length of a loop is a hole too, so a walk whose loop grows by a trip a step is one recurrence, its loop over
 //! the range of its step. A step beside a run that holds another text is one of the run all the same where the
-//! run's skeleton, filled as at its place, has that step's text in normal form ([`placed`]): the first row of a walk
+//! run's skeleton, filled as at its place, computes what that step does ([`placed`]): the first row of a walk
 //! over rows sums over one row and holds no loop, and a test of the last row can be the end of a range.
 //!
 //! A chain no step of which reads the state before at more than one cell is left as it is until the kernel is written
@@ -26,6 +26,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use super::copies::is_copy;
 use super::outline::{substituted, sum_of, terms};
 use super::subroutines::{RETURN, nest, unnest};
 use super::{expanded, operations, with_bodies};
@@ -37,6 +38,7 @@ use crate::expr::{ExprClass, Expression, SimplifyCtx};
 use crate::field::Rewriter;
 use crate::statement::{Call, INDEX, Load, Loop, Recur, Roles, Statement};
 use crate::text::body_text;
+use crate::types::returned_type;
 use crate::{Name, Result};
 
 /// The buffer a step's read of the step before is a load of, while the steps are compared.
@@ -201,13 +203,13 @@ fn reached(body: &Body, out: &mut Vec<Arc<Subroutine>>) {
 }
 
 /// A step ready to compare: the text of its skeleton, the skeleton, what stands in each hole, the hole each loop's
-/// length is, and the text of the step as it is.
+/// length is, and the step as it is.
 struct Step {
     text: String,
     skeleton: Body,
     slots: Vec<Expression>,
     lengths: HashMap<Name, usize>,
-    plain: String,
+    plain: Body,
     /// The type its loads of the buffer it starts from say, where it starts from one.
     dtype: Option<DType>,
 }
@@ -222,7 +224,7 @@ fn form(stored: &Body, dtype: Option<DType>) -> Result<Step> {
         skeleton,
         slots,
         lengths,
-        plain: body_text(&normal)?,
+        plain: normal,
         dtype,
     })
 }
@@ -295,6 +297,38 @@ fn filled(step: &Step, stands: &[Expression], most: &dyn Fn(usize) -> i64) -> Op
     sized(&substituted(&step.skeleton, &at), step, stands, most)
 }
 
+/// What each hole of `step` moves by, told from `beside` alone, the step `places` from it (one ahead or one back)
+/// that holds another text: with no two steps alike, nothing says which holes move. The holes that hold one number
+/// are tried, then all that hold any, then all but one, each moving by one up or down; a reading is the walk where
+/// the skeleton filled at the place of `beside` computes what it does ([`placed`]).
+fn alone(step: &Step, beside: &Step, places: i64) -> Result<Option<Vec<i64>>> {
+    let empty = SimplifyCtx::empty();
+    let offsets: Vec<i64> = (step.slots.iter())
+        .map(|slot| terms(slot, &empty).map_or(0, |(_, offset)| offset))
+        .collect();
+    let mut held: Vec<i64> = offsets.iter().map(|offset| offset.abs()).collect();
+    held.retain(|held| *held != 0);
+    held.sort_unstable();
+    held.dedup();
+    let mut readings: Vec<Vec<i64>> = held.iter().map(|one| vec![*one]).collect();
+    readings.push(held.clone());
+    let without = |one: &i64| held.iter().copied().filter(|other| other != one).collect();
+    readings.extend(held.iter().map(without));
+    for moving in readings.iter().filter(|moving| !moving.is_empty()) {
+        for way in [1, -1] {
+            let moves = |offset: &i64| match moving.contains(&offset.abs()) {
+                true => way * offset.signum(),
+                false => 0,
+            };
+            let by: Vec<i64> = offsets.iter().map(moves).collect();
+            if placed(step, &by, places, beside)? {
+                return Ok(Some(by));
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// Whether `step` reads the state before it at more than one cell: at two places, or inside a loop of its own.
 /// Written out, such a chain doubles at every link.
 fn reads_twice(step: &Step) -> bool {
@@ -315,26 +349,26 @@ fn reads_twice(step: &Step) -> bool {
     reads(&step.skeleton, false) > 1
 }
 
-/// The text of the step that stands `places` steps after `first` in a walk whose holes move by `by` a step: the
-/// skeleton with what stands in each hole there, in normal form. A step of that text is the recurrence at its place,
-/// whatever its skeleton is: a loop of one trip is no loop, and a test of the last row can be the end of a range.
-/// `None` where a loop is left no trip there.
-fn placed(first: &Step, by: &[i64], places: i64) -> Result<Option<String>> {
+/// Whether `held` is the step that stands `places` steps after `first` in a walk whose holes move by `by` a step:
+/// the skeleton with what stands in each hole there is the kernel `held` is, and reads inside its buffers
+/// ([`is_copy`]). Such a step is the recurrence at its place, whatever its skeleton is: a loop of one trip is no loop,
+/// and a test of the last row can be the end of a range. It is none where a loop is left no trip there.
+fn placed(first: &Step, by: &[i64], places: i64, held: &Step) -> Result<bool> {
     let stands = moved_on(first, by, &Expression::int(places));
-    let Some(stored) = filled(first, &stands, &|_| 0) else {
-        return Ok(None);
-    };
-    Ok(Some(body_text(&operations(&stored)?.pruned(&[])?)?))
+    match filled(first, &stands, &|_| 0) {
+        Some(there) => is_copy(&there, &held.plain, &[&first.plain]),
+        None => Ok(false),
+    }
 }
 
-/// The load of [`BACK`] a read of the state before is while steps are compared. It says no type: a recurrence is
-/// read at the type that holds both its seed and its step.
-fn back(name: Name, index: &Arc<[Expression]>) -> Arc<Statement> {
+/// The load of [`BACK`] a read of the state before is while steps are compared, of the type the state says: `f32`
+/// where it says none, so the steps of one walk read one buffer whether the state is a value or a buffer.
+fn back(name: Name, index: &Arc<[Expression]>, dtype: Option<DType>) -> Arc<Statement> {
     Arc::new(Statement::Load(Load {
         names: Arc::from([name]),
         input: Name::from(BACK),
         index: index.clone(),
-        dtype: None,
+        dtype: dtype.or(Some(DType::F32)),
         carried: Name::from(""),
     }))
 }
@@ -343,7 +377,9 @@ fn back(name: Name, index: &Arc<[Expression]>) -> Arc<Statement> {
 fn cut(body: &Body, is_state: &dyn Fn(&Arc<Subroutine>) -> bool) -> Body {
     body.map_stmts(&mut |stmt| {
         Some(match &**stmt {
-            Statement::Call(call) if is_state(&call.target.0) => back(call.name, &call.args),
+            Statement::Call(call) if is_state(&call.target.0) => {
+                back(call.name, &call.args, returned_type(&call.target.0))
+            }
             _ => stmt.clone(),
         })
     })
@@ -377,7 +413,7 @@ fn step_from_buffer(sub: &Arc<Subroutine>, buffer: Name) -> Result<Step> {
         Some(match &**stmt {
             Statement::Load(load) if load.input == buffer => {
                 dtype = load.dtype;
-                back(load.names[0], &load.index)
+                back(load.names[0], &load.index, load.dtype)
             }
             _ => stmt.clone(),
         })
@@ -654,6 +690,16 @@ fn rolled_once(body: &Body, flat: bool) -> Result<Option<Body>> {
                 let hi = from + 3 + after(by, from + 1);
                 found = Some((steps[from].clone(), by.clone(), from + 1, hi, None));
             }
+            // With no two steps alike, a step is told from the one beside it: the one after it, or the one before.
+            if found.is_none()
+                && let Some(next) = steps.get(from + 1).cloned()
+            {
+                if let Some(by) = alone(&next, &steps[from], -1)? {
+                    found = Some((next.clone(), by, from + 2, from + 3, None));
+                } else if let Some(by) = alone(&steps[from], &next, 1)? {
+                    found = Some((steps[from].clone(), by, from + 1, from + 2, None));
+                }
+            }
             let Some((first, by, anchor, mut hi, mut seed)) = found else {
                 continue;
             };
@@ -664,7 +710,7 @@ fn rolled_once(body: &Body, flat: bool) -> Result<Option<Body>> {
             // skeleton at its place.
             let is_placed = |at: usize, held: &Step| -> Result<bool> {
                 let places = at as i64 - anchor as i64;
-                Ok(placed(&first, &by, places)?.as_deref() == Some(&held.plain[..]))
+                placed(&first, &by, places, held)
             };
             while hi < states.len() && is_placed(hi, &steps[hi - 1])? {
                 hi += 1;
@@ -689,6 +735,9 @@ fn rolled_once(body: &Body, flat: bool) -> Result<Option<Body>> {
                 Some(seed) => seed,
                 None => subs[states[lo - 1]].clone(),
             };
+            if hi - lo < 2 {
+                continue;
+            }
             let found = Run {
                 seed,
                 step: first,
