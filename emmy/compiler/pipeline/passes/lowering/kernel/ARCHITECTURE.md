@@ -878,7 +878,7 @@ only the last step's are read. Launched once a step, the kernel makes that store
 with `LoopOp`: every expression simplified under the ranges of the `Tile`'s axes and the loops around it, each pure
 value a scope computes twice computed once (the scalar tier's copies of one fold step under `__c{i}_{j}` read one
 value), each value placed at the shallowest scope that holds its operands, congruent carried states merged, unread
-values dropped. These are the optimizing steps of the normal form a `LoopOp` takes. Its canonical steps (sibling
+values dropped, and loops a thread walks alike that load a cell in common joined, so the cell is loaded once. These are the optimizing steps of the normal form a `LoopOp` takes. Its canonical steps (sibling
 reduce loops merged into one, the sibling order, the sequential names) are left out: no identity reads a kernel body,
 so its loops and statements stand as the pass that built them wrote them, under its names, and a later binder of a
 spelling takes a number (`_lane`, `_lane_1`). So no pass cleans a body up by hand, and a listing reads as the passes wrote it. What makes this sound for

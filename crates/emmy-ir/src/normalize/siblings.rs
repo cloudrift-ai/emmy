@@ -66,8 +66,8 @@ fn all_together(_: &[Arc<Statement>], members: Vec<usize>) -> Vec<Vec<usize>> {
 }
 
 /// The loops of a walk at one place that load a cell another of them loads in the same round, with that one: there the
-/// join loads it once. Loops that load nothing in common stay apart, since joined they remove no work and only make
-/// one loop of several: four rows' reduce loops ran at half the speed as one kernel loop on an A100.
+/// join loads it once. The step is the removal of a load two walks of one range repeat, so loops that load nothing in
+/// common stay apart: joined, they remove no work, and that is no simplification.
 fn loading_a_cell_in_common(stmts: &[Arc<Statement>], members: Vec<usize>) -> Vec<Vec<usize>> {
     let cells = |index: usize, axis: Name| -> Vec<Cell> {
         let Statement::Loop(l) = &*stmts[index] else {

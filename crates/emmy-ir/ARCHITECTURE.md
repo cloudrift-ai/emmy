@@ -328,7 +328,11 @@ the normal form of the operations (`operations`) takes both. No identity reads a
 and under the names the pass
 that built them wrote, and its loops stay the loops its schedule wrote, which is what a listing shows and what the
 CUDA compiler schedules. The merge is the step that shows the difference: four rows' reduce loops are one body in Loop
-IR, and as one kernel loop four times the size they ran at half the speed on an A100. Motion can put two bindings of
+IR and four loops in a kernel. One join of loops is an optimizing step (`join_loops_of_one_walk`): loops of one walk
+where neither waits on the other and both load a cell are one loop, which loads the cell once. It is the removal of a
+load two walks of one range repeat, so loops that load nothing in common stay apart; whether they should run as one
+loop is a schedule question. It shares the merge's placement (`places`, `merged_at`), and differs in which loops count
+as a walk and which of one place become one. Motion can put two bindings of
 one name in one scope, so the optimizing steps start from `distinct_names`: the first binder of a spelling keeps it, a
 later one takes it with a number, sibling loops over one axis keep the one name, and storage a statement updates in
 place keeps its name whether or not a statement in scope declares it.
