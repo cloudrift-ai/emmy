@@ -1,0 +1,26 @@
+# A reader of a total given ahead of the nest that stores the total. A kernel stores each cell once, and a load of a
+# buffer the kernel stores reads what the kernel stores there: which of the two nests the body was given first says
+# nothing. The reader stands behind the store, and the two share the outer loop as they do given the other way round.
+# body
+for i in 0..8:
+  for k in 0..16:
+    f32 s = load S[i, k]
+    f32 t = load T[i]
+    r = s / t
+    R[i, k] = r
+for i in 0..8:
+  for k in 0..16:
+    f32 s = load S[i, k]
+    acc <- add(acc, s) over k
+  T[i] = acc
+# form
+for a0 in 0..8:
+  for a1 in 0..16:
+    f32 in0 = load S[a0, a1]
+    acc0 <- add(acc0, in0) over a1
+  T[a0] = acc0
+  f32 in1 = load T[a0]
+  for a2 in 0..16:
+    f32 in2 = load S[a0, a2]
+    v0 = in2 / in1
+    R[a0, a2] = v0

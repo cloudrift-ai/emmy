@@ -18,7 +18,7 @@ use crate::dtype::DType;
 use crate::expr::{Expression, Interval, SimplifyCtx};
 use crate::memo::Forms;
 use crate::numbering::{Chains, spelled_key, value_numbers};
-use crate::order::topological_sort;
+use crate::order::{stores_ahead_of_loads, topological_sort};
 use crate::statement::*;
 use crate::{Error, Name, Result};
 
@@ -182,7 +182,7 @@ fn operations_uncached(body: &Body) -> Result<Body> {
     let body = &canonical_calls(&sums_at_one_type(body))?;
     // Motion can put two lexical bindings of one name in one scope; the order keeps their lexical reading and the
     // sequential names tell them apart.
-    let first = rename_ssa_sequential(&topological_sort(body)?);
+    let first = rename_ssa_sequential(&stores_ahead_of_loads(&topological_sort(body)?)?);
     // Every step from here on reads the names the body has now, so the copies of one kernel that differ in the names
     // they were given are formed once.
     RENAMED_FORMS.of(&first, operations_of_renamed)

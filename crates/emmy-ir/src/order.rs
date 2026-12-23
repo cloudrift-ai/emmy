@@ -375,6 +375,35 @@ pub fn topological_sort(body: &Body) -> Result<Body> {
     Ok(sorted)
 }
 
+/// `body` with each statement behind the ones of its scope that store what it loads, in every scope. A kernel stores
+/// each cell once, and a load of a buffer the kernel stores reads what the kernel stores there: which of the two the
+/// body was given first says nothing. The statements stand as they were given wherever that asks nothing, and a
+/// scope where two wait on each other stays as it is.
+pub fn stores_ahead_of_loads(body: &Body) -> Result<Body> {
+    let body = body.try_map_each(&mut |stmt| {
+        let nested = stmt.nested();
+        if nested.is_empty() {
+            return Ok(stmt.clone());
+        }
+        let bodies: Result<Vec<Body>> = nested.iter().map(stores_ahead_of_loads).collect();
+        Ok(Statement::rebuild_bodies(stmt, bodies?))
+    })?;
+    let touched: Vec<Body> = (body.stmts().iter())
+        .map(|stmt| Body::new(vec![stmt.clone()]))
+        .collect();
+    if touched.iter().all(|held| held.buffers().1.is_empty()) {
+        return Ok(body);
+    }
+    let mut incoming = ordering_constraints(&body, false);
+    for (reader, waits) in incoming.iter_mut().enumerate() {
+        let loads = &touched[reader].buffers().0;
+        let stores = |held: &Body| held.buffers().1.iter().any(|name| loads.contains(name));
+        let ahead = (0..touched.len()).filter(|at| *at != reader && stores(&touched[*at]));
+        waits.extend(ahead);
+    }
+    Ok(body.topological_order(&incoming).unwrap_or(body))
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
