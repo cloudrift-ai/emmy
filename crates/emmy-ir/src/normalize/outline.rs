@@ -16,7 +16,9 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-use super::arguments::{Parameter, Side, Sum, boxed, made_of, parameter, repeated_over};
+use super::arguments::{
+    Affine, Parameter, Side, Sum, affine, boxed, made_of, parameter, repeated_over,
+};
 use super::canonical::{AffineTerms, affine_sum, value_canonical};
 use super::ties::unranked;
 use super::{
@@ -30,7 +32,7 @@ use crate::expr::{Expr, ExprClass, Expression, SimplifyCtx, affine_form};
 use crate::field::{Axes, Exprs, Rewriter};
 use crate::numbering::{Apart, Holes, Key, Number, Value, moved, places, role, unshared};
 use crate::order::updates_ahead;
-use crate::statement::{Call, Load, Roles, Statement};
+use crate::statement::{Call, Load, Roles, Select, SelectBranch, Statement};
 use crate::{Name, Result};
 
 /// Where a search for a value's definition ended.
@@ -444,6 +446,10 @@ struct Abstraction<'a> {
     reading: &'a Reading,
     /// The integers made arguments so far: the place, the integer and the argument.
     fixed: Vec<(Place, i64, usize)>,
+    /// The values of the cone that are a constant.
+    constants: HashSet<Name>,
+    /// Whether the cone is of a value of a recurrence's step.
+    step: bool,
 }
 
 /// A place of a buffer: the buffer and which entry of its index.
@@ -614,12 +620,139 @@ impl Abstraction<'_> {
         }))
     }
 
+    /// `apart`, a sum of the coordinates outside the cone that a test bounds, by the arguments the cone has: one of
+    /// them or two, each added or taken off, and an integer more. A test moves with what it compares, so how far
+    /// apart its sides are is how far apart two places the value reads are, and the integer is the cone's. Of several
+    /// ways the one of the fewest arguments, then of the least integer. Where there is none it is an argument of its
+    /// own.
+    fn told(&mut self, apart: &Expression) -> Expression {
+        let Some((own, more)) = affine(apart) else {
+            return self.param(apart);
+        };
+        let held: Vec<(usize, Affine)> = (self.params.iter().enumerate())
+            .filter_map(|(at, held)| Some((at, affine(&held.value)?)))
+            .filter(|(_, (read, _))| !read.is_empty())
+            .collect();
+        // What is left of the sum once the arguments `taken`, each with its sign, are taken off: an integer, where
+        // they are the whole of what it reads.
+        let left = |taken: &[(i64, &(usize, Affine))]| -> Option<i64> {
+            let (mut read, mut more) = (own.clone(), more);
+            for (times, (_, (other, held))) in taken {
+                for (name, each) in other {
+                    *read.entry(*name).or_insert(0) -= times * each;
+                }
+                more -= times * held;
+            }
+            read.values().all(|times| *times == 0).then_some(more)
+        };
+        let mut ways: Vec<(usize, i64, Vec<(i64, usize)>)> = Vec::new();
+        for (ahead, one) in held.iter().enumerate() {
+            for times in [1, -1] {
+                if let Some(more) = left(&[(times, one)]) {
+                    ways.push((1, more, vec![(times, one.0)]));
+                }
+                for other in &held[ahead + 1..] {
+                    for by in [1, -1] {
+                        if let Some(more) = left(&[(times, one), (by, other)]) {
+                            ways.push((2, more, vec![(times, one.0), (by, other.0)]));
+                        }
+                    }
+                }
+            }
+        }
+        match ways
+            .into_iter()
+            .min_by_key(|(count, more, _)| (*count, more.abs()))
+        {
+            Some((_, more, taken)) => {
+                let taken = taken.into_iter();
+                sum_of(
+                    taken.map(|(times, at)| (times, Expression::var(&argument(at)))),
+                    more,
+                )
+            }
+            None => self.param(apart),
+        }
+    }
+
+    /// `stmt`, a choice of two under a test of integers, read by the bound it is: `e < 0` for the one sum `e` of what
+    /// the test compares, so the choice is told by how far apart those are. The normal form spells a test by what the
+    /// ranges of its place leave of it, an equality where a bound holds or fails at one point alone, with the sides
+    /// of the choice turned, and a coordinate both sides read is gone from it. Two places of one choice spell it two
+    /// ways, and the bound is what they share. Of its two readings the one that puts a constant side last is taken,
+    /// and of two sides that are both constants or neither, the one an equality holds for.
+    fn choice(&mut self, stmt: &Arc<Statement>) -> Arc<Statement> {
+        let Statement::Select(select) = &**stmt else {
+            return stmt.clone();
+        };
+        let [one, other] = &select.branches[..] else {
+            return stmt.clone();
+        };
+        let Some((op, [left, right])) = one.select.operation() else {
+            return stmt.clone();
+        };
+        // A test of the coordinates outside the cone alone: they are integers, and their ranges are known. What a
+        // test of a value or of a loop of the cone holds for is not read here.
+        let read = one.select.free_vars();
+        let outside = !read.is_empty() && read.iter().all(|name| self.outside(name));
+        let integers = |side: &Expression| ExprClass::Index.check(side).is_ok();
+        let tests = outside && integers(left) && integers(right);
+        // A value of a recurrence's step keeps its tests as they are spelled: read by their bounds, the steps of the
+        // two model bodies were not final.
+        if !self.whole || self.step || !other.select.is_truthy() || !tests {
+            return stmt.clone();
+        }
+        let less = |one: &Expression, other: &Expression, more: i64| {
+            let apart = Expression::binary(Operation::Subtract, one.clone(), other.clone());
+            let apart = Expression::binary(Operation::Add, apart, Expression::int(more));
+            summed(&apart, self.ctx)
+        };
+        // Which way round an equality the ranges leave one side of is a bound.
+        let side = || {
+            let range = less(left, right, 0).range(self.ctx)?;
+            (range.hi <= 0 || range.lo >= 0).then_some(range.hi <= 0)
+        };
+        // The sum that is below zero where the test holds, and the one that is where it fails.
+        let (holds, fails) = match (op, side()) {
+            (Operation::Less, _) => (less(left, right, 0), less(right, left, -1)),
+            (Operation::LessEqual, _) => (less(left, right, -1), less(right, left, 0)),
+            (Operation::Greater, _) => (less(right, left, 0), less(left, right, -1)),
+            (Operation::GreaterEqual, _) => (less(right, left, -1), less(left, right, 0)),
+            (Operation::Equal, Some(true)) => (less(right, left, -1), less(left, right, 0)),
+            (Operation::Equal, Some(false)) => (less(left, right, -1), less(right, left, 0)),
+            (Operation::NotEqual, Some(true)) => (less(left, right, 0), less(right, left, -1)),
+            (Operation::NotEqual, Some(false)) => (less(right, left, 0), less(left, right, -1)),
+            _ => return stmt.clone(),
+        };
+        let constant = |branch: &SelectBranch| self.constants.contains(&branch.value);
+        let turned = match (constant(one), constant(other)) {
+            (true, false) => true,
+            (false, true) => false,
+            _ => op == Operation::Equal,
+        };
+        let (first, last, apart) = match turned {
+            true => (other, one, fails),
+            false => (one, other, holds),
+        };
+        let branch = |value: Name, select: Expression| SelectBranch { value, select };
+        let bound = Expression::binary(Operation::Less, self.told(&apart), Expression::int(0));
+        Arc::new(Statement::Select(Select {
+            name: select.name,
+            branches: [
+                branch(first.value, bound),
+                branch(last.value, other.select.clone()),
+            ]
+            .into(),
+        }))
+    }
+
     /// `body`, a scope of the cone, with its reads of the outside parameters. A loop's own range is read outside it.
     fn scope(&mut self, body: &Body) -> Body {
         let stmts = body
             .stmts()
             .iter()
             .map(|stmt| {
+                let stmt = &self.choice(stmt);
                 let stmt = &self.places(stmt);
                 let fields = stmt.rewrite_fields(self);
                 let stmt = if fields.same(stmt) {
@@ -694,6 +827,13 @@ fn opened(
         params: Vec::new(),
         reading,
         fixed: Vec::new(),
+        step,
+        constants: (cone.iter_stmts().iter())
+            .filter_map(|stmt| match &**stmt {
+                Statement::Let(held) if held.value.as_literal().is_some() => Some(held.name),
+                _ => None,
+            })
+            .collect(),
     };
     let cone = abstraction.scope(&cone);
     Ok(Some((cone, abstraction.params, axes, ctx, nest)))
@@ -1002,7 +1142,33 @@ fn related(sites: &[&Site]) -> Vec<Option<Relation>> {
                 shapes.push(here);
             }
             let at = |site: &Site| passed(site).into_iter().collect();
-            Some(Relation::Over(shape(&shapes, &at)?))
+            let shape = shape(&shapes, &at)?;
+            // The others stand over a box, and the box holds cells no site is at. The expression is the body's only
+            // where it stays, over the whole box, among the values the sites read of this parameter: a row computed
+            // at a cell no call is at could lie outside its buffer.
+            let ends = |at: usize| -> Option<(i64, i64)> {
+                let ends: Option<Vec<(i64, i64)>> = (sites.iter())
+                    .map(|site| site.parameters[at].ends())
+                    .collect();
+                let ends = ends?;
+                let least = ends.iter().map(|held| held.0).min()?;
+                Some((least, ends.iter().map(|held| held.1).max()?))
+            };
+            let mut over = SimplifyCtx::empty();
+            for other in others
+                .iter()
+                .filter(|other| shape.reads(parameter(**other)))
+            {
+                let (least, most) = ends(*other)?;
+                (over.ranges).insert(
+                    parameter(*other),
+                    crate::expr::Interval::new(least.into(), most.into()),
+                );
+            }
+            let (least, most) = ends(place)?;
+            let within =
+                |range: crate::expr::Interval| range.lo >= least.into() && range.hi <= most.into();
+            (shape.range(&over).is_some_and(within)).then_some(Relation::Over(shape))
         };
         // Or it is a part of the other: its quotient by an integer, or what that leaves. A group read beside its
         // head is the head's quotient, whether a site says the head whole or as `6 * group + part`. The integers

@@ -53,11 +53,12 @@ impl Parameter {
     /// The parameter as a sum of the coordinates it reads and an integer: how many times it takes each, and the
     /// integer. `None` where it is no such sum (a quotient, a choice between two).
     pub(super) fn affine(&self) -> Option<Affine> {
-        let (more, terms) = affine_form(&self.value, &|_| true)?;
-        let terms = terms.into_iter().filter(|(_, times)| *times != 0);
-        // The integer comes back as the sum it was read off, `0 + 1`.
-        let more = more.simplify(&SimplifyCtx::empty()).ok()?.int_literal()?;
-        Some((terms.collect(), more))
+        affine(&self.value)
+    }
+
+    /// The least and the greatest value it takes.
+    pub(super) fn ends(&self) -> Option<(i64, i64)> {
+        self.axis.is_none().then_some(self.ends)
     }
 
     /// The parameter as a sum of parts and an integer: how many times it takes each part, by the part's text, and the
@@ -104,6 +105,15 @@ impl Parameter {
     pub(super) fn axis(&self) -> Option<(&Dim, &Expression)> {
         self.axis.as_ref().map(|extent| (extent, &self.value))
     }
+}
+
+/// `value` as a sum of the coordinates it reads and an integer; `None` where it is no such sum.
+pub(super) fn affine(value: &Expression) -> Option<Affine> {
+    let (more, terms) = affine_form(value, &|_| true)?;
+    let terms = terms.into_iter().filter(|(_, times)| *times != 0);
+    // The integer comes back as the sum it was read off, `0 + 1`.
+    let more = more.simplify(&SimplifyCtx::empty()).ok()?.int_literal()?;
+    Some((terms.collect(), more))
 }
 
 /// One axis of the box of a parameter: `count` values from `least`, a `step` apart, and the place on it each value
@@ -194,7 +204,7 @@ fn by_parts(read: &[Parameter]) -> Option<Vec<Side>> {
     // so a value sixteen heads on is the head sixteen on and no row far past its own. What is left counts from where
     // the values lie closest together, so the row before a block is the block's own row less one and no row from a
     // block's first to its last.
-    for under in sides.iter_mut().rev() {
+    for (part, under) in sides.iter_mut().enumerate().rev() {
         let rest = |held: i64| held.rem_euclid(under.step);
         let mut left: Vec<i64> = added.iter().map(|held| rest(*held)).collect();
         left.sort_unstable();
@@ -210,14 +220,28 @@ fn by_parts(read: &[Parameter]) -> Option<Vec<Side>> {
             .map(|held| held.div_euclid(under.step) + i64::from(from > 0 && rest(*held) >= from))
             .collect();
         let fewest = more.iter().copied().min()?;
+        // What each site reads of the part with what it adds, from the least any site reads of it: the side holds
+        // the values the sites read between them, and a site that reads few of them far on reaches no further.
+        let floor = ordered.iter().map(|parts| parts[part].2.0).min()?;
+        let spans = ordered.iter().zip(&more).map(|(parts, more)| {
+            let (low, high) = parts[part].2;
+            (low - floor + more - fewest, high - floor + more - fewest)
+        });
+        let spans: Vec<(i64, i64)> = spans.collect();
+        let from = spans.iter().map(|span| span.0).min()?;
+        let to = spans.iter().map(|span| span.1).max()?;
         for (held, more) in added.iter_mut().zip(&more) {
-            *held -= under.step * (more - fewest);
+            *held -= under.step * (more - fewest - from);
         }
         let moved = |(at, more): (&Expression, &i64)| {
-            Expression::binary(Operation::Add, at.clone(), Expression::int(more - fewest))
+            Expression::binary(
+                Operation::Add,
+                at.clone(),
+                Expression::int(more - fewest - from),
+            )
         };
         under.at = under.at.iter().zip(&more).map(moved).collect();
-        under.count += more.iter().copied().max()? - fewest;
+        under.count = to - from + 1;
     }
     let least = added.iter().copied().min()?;
     let step = added
