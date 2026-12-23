@@ -317,14 +317,21 @@ struct Run {
 
 /// The chains inside the chain of `states` whose steps `stood` come round again every few: where two values of one
 /// step are alike, the chain takes both for states and its steps alternate, so no two that stand together are one
-/// step. Every state that many apart is then a chain of its own, one for each place in the round. A step is told
-/// as it stands, by the buffers it reads and how much it holds, as the proof tells two that are no step
-/// ([`prove`]): nothing is numbered to find the round, and the proof of each chain it gives is what decides. Which
-/// value outside a step it reads is no part of that, and the first round is left out of the reading, since it starts
-/// from what the walk starts from. Steps that are all alike so are one step already, and give nothing.
+/// step. Every state that many apart is then a chain of its own, one for each place in the round, and the proof of
+/// each is what decides.
+///
+/// Only the first rounds are read: a chain may hold two walks one after the other, and the proof reads the rest.
+/// The first round is left out, since it starts from what the walk starts from. A step is told as it stands, by the
+/// buffers it reads and how much it holds, as the proof tells two that are no step ([`prove`]); which value outside
+/// a step it reads is no part of that. Steps that are all alike so are told by their skeletons: two halves of one
+/// step that hold the same statements, a sum over the rows and a sum over the columns.
 fn apart_by(states: &[usize], stood: &[Body]) -> Vec<Vec<usize>> {
-    let kind = |step: &Body| {
-        let read = step
+    // The least round of the steps, each told by `kind`: `Some(1)` where they are all alike so.
+    fn round<K: PartialEq>(count: usize, kind: &mut dyn FnMut(usize) -> K) -> Option<usize> {
+        (1..=count / 4).find(|round| (*round..3 * round).all(|at| kind(at) == kind(at + round)))
+    }
+    let as_it_stands = |at: usize| {
+        let read = stood[at]
             .buffers()
             .0
             .iter()
@@ -333,12 +340,20 @@ fn apart_by(states: &[usize], stood: &[Body]) -> Vec<Vec<usize>> {
                 false => name.to_string(),
             });
         let read: BTreeSet<String> = read.collect();
-        (read, step.statement_count())
+        (read, stood[at].statement_count())
     };
-    let kinds: Vec<(BTreeSet<String>, usize)> = stood.iter().map(kind).collect();
-    let round = (1..=kinds.len() / 3)
-        .find(|round| (*round..kinds.len() - round).all(|at| kinds[at] == kinds[at + round]));
-    match round {
+    let mut skeletons: HashMap<usize, Number> = HashMap::new();
+    let mut skeleton = |at: usize| -> Number {
+        skeletons
+            .entry(at)
+            .or_insert_with(|| told(&stood[at]).0)
+            .clone()
+    };
+    let found = match round(stood.len(), &mut { as_it_stands }) {
+        Some(1) => round(stood.len(), &mut skeleton),
+        found => found,
+    };
+    match found {
         Some(round) if round > 1 => (0..round)
             .map(|place| states[place..].iter().copied().step_by(round).collect())
             .collect(),
