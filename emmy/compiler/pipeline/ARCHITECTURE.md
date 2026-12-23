@@ -758,9 +758,10 @@ one compile and every attempt of it (`GreedyStrategy.run` makes the memo; within
 never shared ambient state). A schedule fork keys on the minted pool identity (`Fork.pool_id` — the deploy identity
 plus the knob / hint / pin discriminators it excludes) plus the node's blocklist content, so N same-shape kernels
 score once and the rest replay by descending the lazy tree to the one matching leaf (`_find_decided_leaf`, through
-the same `Fork.admits` — an O(path) descent). A kernel-set fork keys on the root's exact variant, its sizes, the live
-pins and the cuts retired at its node, and replays onto the offered arm with the kept receipt, so no arm is built
-again. A retry is a different key only where it blocked something, and decides again there alone; an `unranked` node
+the same `Fork.admits` — an O(path) descent). A kernel-set fork keys on its domain (one kernel meets its placement,
+layout and split forks in turn), the root's exact variant, its sizes, the live pins and the cuts retired at its node,
+and replays onto the offered arm with the kept receipt, or, where the ballot offers no such leaf (a recurrence's cut of
+its steps), onto the arm that takes it (`pins.spelled_arm`), so no ballot is ranked again. A retry is a different key only where it blocked something, and decides again there alone; an `unranked` node
 of the last resolve takes nothing from the memo, which holds the prior's pick there.
 
 **Every deploy pick breaks ties by candidate content, never enumeration order.** The model can score many
