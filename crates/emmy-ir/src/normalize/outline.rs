@@ -91,6 +91,8 @@ pub(super) struct Site {
     parameters: Vec<Parameter>,
     /// The ranges of the coordinates around the value.
     ctx: SimplifyCtx,
+    /// Whether a loop around the value repeats it: one none of its arguments read, around one they do read.
+    repeated: bool,
 }
 
 /// How a value is read, which every value of one subroutine has in common: what is computed from its arguments once
@@ -108,6 +110,11 @@ struct Way {
 impl Site {
     pub(super) fn name(&self) -> Name {
         self.name
+    }
+
+    /// Whether a loop around the value repeats it.
+    pub(super) fn repeats(&self) -> bool {
+        self.repeated
     }
 
     /// How the value is read ([`Way`]), a buffer `renames` takes left unnamed, and the value with its integers apart:
@@ -244,6 +251,7 @@ fn at_their_places(group: Vec<Member>) -> Vec<Vec<Site>> {
                 arguments: arguments.clone(),
                 parameters,
                 ctx: site.ctx.clone(),
+                repeated: site.repeated,
             }
         };
         members.iter().map(at_its_place).collect()
@@ -464,11 +472,17 @@ impl Rewriter for Abstraction<'_> {
 }
 
 /// A value opened over what it reads ([`opened`]).
-type Opened = (Body, Vec<Passed>, HashMap<Name, Arc<Axis>>, SimplifyCtx);
+type Opened = (
+    Body,
+    Vec<Passed>,
+    HashMap<Name, Arc<Axis>>,
+    SimplifyCtx,
+    Vec<Name>,
+);
 
 /// The value `name` of `body`, its cone over arguments, what each argument is of the coordinates around the value (a
-/// whole expression or, with `whole` off, one coordinate), and those coordinates with their ranges; `None` where it is
-/// no subroutine.
+/// whole expression or, with `whole` off, one coordinate), those coordinates with their ranges, and the coordinates
+/// of the loops around it from the outermost; `None` where it is no subroutine.
 fn opened(body: &Body, name: Name, around: &[Arc<Axis>], whole: bool) -> Result<Option<Opened>> {
     let Some((cone, loops)) = cone_of(body, name, around)? else {
         return Ok(None);
@@ -480,7 +494,9 @@ fn opened(body: &Body, name: Name, around: &[Arc<Axis>], whole: bool) -> Result<
     let mut ctx = around.iter().fold(SimplifyCtx::empty(), |ctx, axis| {
         extend_simplify_ctx(&ctx, axis)
     });
+    let mut nest = Vec::with_capacity(loops.len());
     for stmt in &loops {
+        nest.extend(stmt.binds_axes());
         axes.extend(stmt.bound_axes().into_iter().map(|axis| (axis.name, axis)));
         ctx = inner_ctx(&ctx, stmt);
     }
@@ -493,7 +509,7 @@ fn opened(body: &Body, name: Name, around: &[Arc<Axis>], whole: bool) -> Result<
         params: Vec::new(),
     };
     let cone = abstraction.scope(&cone);
-    Ok(Some((cone, abstraction.params, axes, ctx)))
+    Ok(Some((cone, abstraction.params, axes, ctx, nest)))
 }
 
 /// The values of one body, each as a site.
@@ -510,12 +526,22 @@ impl<'a> Sites<'a> {
 
     /// The value `name` as a site; `None` where it is no subroutine ([`outline_values`]).
     pub(super) fn at(&self, name: Name) -> Result<Option<Site>> {
-        let Some((cone, passed, axes, ctx)) = opened(self.body, name, self.around, true)? else {
+        let Some((cone, passed, axes, ctx, nest)) = opened(self.body, name, self.around, true)?
+        else {
             return Ok(None);
         };
         let Some((arguments, parameters)) = made_of(&passed, &axes, &ctx) else {
             return Ok(None);
         };
+        // A loop that none of the value's arguments read, around one they do read, walks it again at every trip: its
+        // call stands in the innermost loop it reads, which placement cannot move out of the other.
+        let read = |name: &Name| {
+            passed
+                .iter()
+                .any(|held| held.value.free_vars().contains(name))
+        };
+        let innermost = nest.iter().rposition(read).unwrap_or(0);
+        let repeated = nest[..innermost].iter().any(|name| !read(name));
         Ok(Some(Site {
             name,
             // Each node of the cone its own, so an integer of it is one place ([`Site::way`]).
@@ -524,6 +550,7 @@ impl<'a> Sites<'a> {
             arguments,
             parameters,
             ctx,
+            repeated,
         }))
     }
 }
@@ -726,7 +753,7 @@ pub fn value_subroutine(
     name: Name,
     around: &[Arc<Axis>],
 ) -> Result<Option<(Arc<Subroutine>, Exprs)>> {
-    let Some((cone, at, axes, _)) = opened(body, name, around, false)? else {
+    let Some((cone, at, axes, _, _)) = opened(body, name, around, false)? else {
         return Ok(None);
     };
     let at: Exprs = at.into_iter().map(|held| held.value).collect();

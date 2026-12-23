@@ -268,7 +268,7 @@ fn heads(body: &Body) -> Result<Vec<Vec<Vec<Site>>>> {
     }
     let mut groups: Vec<Vec<Vec<Site>>> = Vec::new();
     let sites_of = Sites::of(body, &[]);
-    for names in keyed.into_iter().filter(|names| names.len() > 1) {
+    for names in keyed {
         let mut sites = Vec::with_capacity(names.len());
         for name in names {
             sites.extend(sites_of.at(name)?);
@@ -279,9 +279,17 @@ fn heads(body: &Body) -> Result<Vec<Vec<Vec<Site>>>> {
         let folds = sites
             .first()
             .is_some_and(|site| !loops_of[&site.name()].is_empty());
-        let held = by_value(sites, folds)?;
-        let read_twice = |group: &Vec<Vec<Site>>| group.iter().map(Vec::len).sum::<usize>() > 1;
-        groups.extend(held.into_iter().filter(read_twice));
+        let held = match sites.len() {
+            0 => continue,
+            1 => vec![vec![sites]],
+            _ => by_value(sites, folds)?,
+        };
+        // Repeated work: values that are one computation at two places or more, or one value a loop repeats.
+        let repeated = |group: &Vec<Vec<Site>>| {
+            let mut values = group.iter().flatten();
+            group.iter().map(Vec::len).sum::<usize>() > 1 || values.any(Site::repeats)
+        };
+        groups.extend(held.into_iter().filter(repeated));
     }
     let places: HashMap<Name, usize> = values.iter().copied().zip(0..).collect();
     // The value that reads the others first: what it takes with it is one computation then.
