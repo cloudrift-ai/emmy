@@ -163,12 +163,12 @@ impl Site {
 type Member = (Site, Option<Apart>, Option<Number>);
 
 /// `sites` by the value each is a call of, from one reading of them. The values that are one block once their
-/// integers are left out, whatever buffers they read, are one computation ([`Site::way`]), each at its own place
-/// ([`at_their_places`]). A group is given by the buffers its values read: those that read the same ones are calls
-/// of one subroutine, and the others call the same content bound to their own.
-pub(super) fn by_value(sites: Vec<Site>) -> Result<Vec<Vec<Vec<Site>>>> {
+/// integers are left out are one computation ([`Site::way`]), each at its own place ([`at_their_places`]); a buffer
+/// goes with another where `others` says so. A group is given by the buffers its values read: those that read the
+/// same ones are calls of one subroutine, and the others call the same content bound to their own.
+pub(super) fn by_value(sites: Vec<Site>, others: bool) -> Result<Vec<Vec<Vec<Site>>>> {
     let read = |site: Site| {
-        let any = site.way(&|_| true);
+        let any = site.way(&|_| others);
         let own = site.way(&|_| false).map(|(way, _)| way.content);
         (any, own, site)
     };
@@ -672,7 +672,7 @@ pub(super) fn outline_values(
             None => {}
         }
     }
-    let groups: Vec<Vec<Site>> = by_value(sites)?.into_iter().flatten().collect();
+    let groups: Vec<Vec<Site>> = by_value(sites, false)?.into_iter().flatten().collect();
     outline_matched(body, &groups, roots, kept)
 }
 

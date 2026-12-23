@@ -273,8 +273,13 @@ fn heads(body: &Body) -> Result<Vec<Vec<Vec<Site>>>> {
         for name in names {
             sites.extend(sites_of.at(name)?);
         }
-        // The one reading: which of them is which at another place.
-        let held = by_value(sites)?;
+        // The one reading: which of them is which at another place. A buffer goes with another only for a value
+        // that folds: an operation on two other buffers is another operation, and a reduction over two weights is
+        // one reduction bound to each.
+        let folds = sites
+            .first()
+            .is_some_and(|site| !loops_of[&site.name()].is_empty());
+        let held = by_value(sites, folds)?;
         let read_twice = |group: &Vec<Vec<Site>>| group.iter().map(Vec::len).sum::<usize>() > 1;
         groups.extend(held.into_iter().filter(read_twice));
     }
