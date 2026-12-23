@@ -468,6 +468,7 @@ def test_a_kernel_measured_at_two_sizes_is_ranked_at_the_size_it_compiles_at() -
     from emmy.compiler.pipeline.pipeline import Run
     from emmy.compiler.pipeline.search.bench_record import kernel_row
     from emmy.compiler.pipeline.search.db import SearchDB
+    from emmy.compiler.pipeline.search.inventory import record_routing
     from emmy.compiler.specialize import rehint_program
     from emmy.compiler.trace.torch import trace_module
     from emmy.compiler.wire import kernel_bindings
@@ -499,8 +500,10 @@ def test_a_kernel_measured_at_two_sizes_is_ranked_at_the_size_it_compiles_at() -
     for size, us in ((4096, 10.0), (131072, 300.0)):
         [fused] = kernels(size, arm("")).values()
         measured(fused, us)
-    for nid, op in kernels(131072, arm("g8k")).items():
+    pieces = kernels(131072, arm("g8k"))
+    for nid, op in pieces.items():
         measured(op, 20.0 if nid.endswith("__partial") else 1.0)
+    record_routing(db, fused, {"REDUCE": "g8k"}, list(pieces.values()))  # the split's bench stores its routing row
 
     assert len(kernels(4096, greedy.greedy_decide(prior=None, db=db))) == 1, "measured whole at 4,096, the matvec stays whole"
     assert len(kernels(131072, greedy.greedy_decide(prior=None, db=db))) == 2, "the long matvec's whole time is its own 300 us"

@@ -733,8 +733,8 @@ class SearchDB:
         return us
 
     def has_perf(self, ctx: Context) -> bool:
-        """Whether ``ctx``'s context holds any clean measurement at all — what a pick asks before it prices
-        kernel-set arms from their pieces' rows, since pricing an arm builds its pieces."""
+        """Whether ``ctx``'s context holds any clean measurement at all — what a schedule pick asks before it reads
+        the evidence, so a fresh card's compile skips the reads."""
         return (
             self._conn.execute("SELECT 1 FROM perf WHERE context = ? AND status = 'ok' LIMIT 1", (self._context_of(ctx),)).fetchone()
             is not None

@@ -766,7 +766,7 @@ def test_bench_golden_variants_retraces_with_dynamic_spec(monkeypatch):
     async def fake_bench_pinned_async(g, *, run_inputs=None, run_inputs_key=None, warmup, num_iters):
         return BenchmarkResult(min_ms=1.0, time_ms=1.0, per_launch=[]), None
 
-    backend = SimpleNamespace(compile=lambda g: g, bench_pinned_async=fake_bench_pinned_async)
+    backend = SimpleNamespace(compile=lambda g, **_kw: g, bench_pinned_async=fake_bench_pinned_async)
     dyn = PinnedRow(name="g.dynM", knobs={"TILE": "f2x2"}, dynamic=("seq_len@x0:0",))
     static = PinnedRow(name="g", knobs={"TILE": "f2x2"})
     benches = asyncio.run(
@@ -812,7 +812,7 @@ def test_bench_golden_variants_quantizes_each_retraced_ab(monkeypatch):
     async def bench(_graph, *, run_inputs=None, run_inputs_key=None, warmup, num_iters):
         return BenchmarkResult(min_ms=0.1, time_ms=0.1, per_launch=[]), None
 
-    backend = SimpleNamespace(compile=lambda graph: compiled, bench_pinned_async=bench)
+    backend = SimpleNamespace(compile=lambda graph, **_kw: compiled, bench_pinned_async=bench)
     sample = PinnedRow(name="ab", knobs={"TILE": "nvfp4"}, pins={})
 
     rows = asyncio.run(_bench_golden_variants(backend, "torch linear", [sample], warmup=1, iters=2, quantize="nvfp4"))
@@ -1360,7 +1360,7 @@ def test_bench_golden_variants_unmatched_pin_fails_row_without_benching(monkeypa
         benched.append(g)
         return BenchmarkResult(min_ms=1.0, time_ms=1.0, per_launch=[]), None
 
-    backend = SimpleNamespace(compile=lambda g: next(compiled), bench_pinned_async=fake_bench_pinned_async)
+    backend = SimpleNamespace(compile=lambda g, **_kw: next(compiled), bench_pinned_async=fake_bench_pinned_async)
     dropped = PinnedRow(name="g.dropped", knobs={"TILE": "mma_m16n8k16_f16_f32/f1x8"})
     honored = PinnedRow(name="g.honored", knobs={"TILE": "mma_m16n8k16_f16_f32/f1x8"})
     benches = asyncio.run(_bench_golden_variants(backend, "torch.matmul(a, b)", [dropped, honored], warmup=1, iters=1))
@@ -1402,7 +1402,7 @@ def test_bench_golden_variants_unmatched_place_pin_fails_row_without_benching(mo
         benched.append(graph)
         return BenchmarkResult(min_ms=1.0, time_ms=1.0, per_launch=[]), None
 
-    backend = SimpleNamespace(compile=lambda graph: next(compiled), bench_pinned_async=fake_bench_pinned_async)
+    backend = SimpleNamespace(compile=lambda graph, **_kw: next(compiled), bench_pinned_async=fake_bench_pinned_async)
     pin = {"PLACE@s_0123456789ab": "cut"}
     missed = PinnedRow(name="g.missed", knobs=pin)
     realized = PinnedRow(name="g.realized", knobs=pin)
@@ -1436,7 +1436,7 @@ def test_bench_golden_variants_gates_the_live_env_route_too(monkeypatch):
     async def fake_bench_pinned_async(g, *, run_inputs=None, run_inputs_key=None, warmup, num_iters):
         raise AssertionError("a row whose env route did not realize must not be benched")
 
-    backend = SimpleNamespace(compile=lambda g: graph, bench_pinned_async=fake_bench_pinned_async)
+    backend = SimpleNamespace(compile=lambda g, **_kw: graph, bench_pinned_async=fake_bench_pinned_async)
     row = PinnedRow(name="g.row", knobs={"WORK": "t128"})
 
     (bench,) = asyncio.run(_bench_golden_variants(backend, "torch.exp(a)", [row], warmup=1, iters=1))
@@ -1482,7 +1482,7 @@ def test_bench_golden_variants_survives_row_bench_fail(monkeypatch, failure):
             raise exc
         return BenchmarkResult(min_ms=1.0, time_ms=1.0, per_launch=[]), None
 
-    backend = SimpleNamespace(compile=lambda g: next(compiled), bench_pinned_async=fake_bench_pinned_async)
+    backend = SimpleNamespace(compile=lambda g, **_kw: next(compiled), bench_pinned_async=fake_bench_pinned_async)
     rows = [
         PinnedRow(name="g.slow", knobs={"TILE": "mma_m16n8k16_f16_f32/f1x8"}),
         PinnedRow(name="g.fine", knobs={"TILE": "mma_m16n8k16_f16_f32/f1x8"}),
@@ -1525,7 +1525,7 @@ def test_bench_golden_variants_wrong_answer_gate_uses_worker_outputs(monkeypatch
         outs = next(row_outputs) if run_inputs is not None else None
         return BenchmarkResult(min_ms=1.0, time_ms=1.0, per_launch=[]), outs
 
-    backend = SimpleNamespace(compile=lambda g: next(compiled), bench_pinned_async=fake_bench_pinned_async)
+    backend = SimpleNamespace(compile=lambda g, **_kw: next(compiled), bench_pinned_async=fake_bench_pinned_async)
     rows = [
         PinnedRow(name="g.good", knobs={"TILE": "mma_m16n8k16_f16_f32/f1x8"}),
         PinnedRow(name="g.bad", knobs={"TILE": "mma_m16n8k16_f16_f32/f1x8"}),
