@@ -384,7 +384,7 @@ pub(super) fn by_value(sites: Vec<Site>, renames: bool) -> Result<Vec<Vec<Site>>
 
 /// `body` with each name of `at` the expression it maps to, at any depth, all at once: a parameter may take the name
 /// another had.
-pub(super) fn substituted(body: &Body, at: &HashMap<Name, Expression>) -> Body {
+fn substituted(body: &Body, at: &HashMap<Name, Expression>) -> Body {
     body.rebuilt(
         body.stmts()
             .iter()
