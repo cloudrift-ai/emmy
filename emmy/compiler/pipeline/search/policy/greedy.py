@@ -238,10 +238,11 @@ def _leaf_graph(leaf: object) -> Graph:
 def _decision_key(fp: ForkPoint, blocked: dict | None) -> tuple | None:
     """The decision memo's key for one schedule fork, or ``None`` where the memo does not apply.
 
-    GREEDY-ONLY and scoped to one factory call (one compile attempt), because a decision is a
-    CONCLUSION over evidence — MCTS must explore, and evidence may move between attempts. Within
-    one attempt the pick is deterministic, so N same-shape kernels — 28 identical per-layer
-    matmuls — decide once and the rest replay by tree descent instead of a flatten-and-score.
+    GREEDY-ONLY and scoped to one greedy compile (``GreedyStrategy.run``, every attempt of it), because a
+    decision is a CONCLUSION over evidence — MCTS must explore, and evidence moves between compiles. Within one
+    compile the DB is the same object and the pick is deterministic, so N same-shape kernels — 28 identical
+    per-layer matmuls — decide once and the rest replay by tree descent instead of a flatten-and-score, and a
+    retry decides again only where its blocklist changed.
 
     ``TileOp``-rooted forks only, keyed on the enumeration's MINTED pool identity
     (:attr:`~emmy.compiler.pipeline.fork.Fork.pool_id` — the enumeration's minted stamp: the
@@ -662,6 +663,7 @@ def greedy_decide(
     placement_prior: object = _LOAD_PRIOR,
     db: object | None = None,
     unranked: frozenset[str] = frozenset(),
+    memo: dict | None = None,
 ) -> Callable[[ForkPoint], object]:
     """The greedy compile pick as a :meth:`Run.resolve` ``decide`` callback, in two kinds of decision that never
     price one through the other.
@@ -686,14 +688,15 @@ def greedy_decide(
     decision knobs — and ``Pipeline.run`` retries the deterministic resolution with them
     blocklisted so the next best non-blocked leaf is picked, or the fork decides again without
     the withdrawn splice (the analogue of how ``tune`` benches-and-skips an unviable tile;
-    greedy benches nothing, so the validity signal must come from the retry)."""
+    greedy benches nothing, so the validity signal must come from the retry). ``memo`` holds the schedule
+    decisions, so the attempts of one compile share them (``GreedyStrategy``); a fresh one when omitted."""
     from emmy.compiler.pipeline.pipeline import _is_structural_option  # noqa: PLC0415
     from emmy.compiler.pipeline.search.pins import KERNEL_SET_DOMAINS  # noqa: PLC0415
 
-    #: The DECISION memo (:func:`_decision_key` → the winning row + its price), one compile attempt. A repeat
-    #: offer replays by :func:`~emmy.compiler.pipeline.fork.find_leaf` descent; only genuinely new (key,
-    #: blocklist) states pay the stream-and-score.
-    decisions: dict = {}
+    #: The DECISION memo (:func:`_decision_key` → the winning row + its price), one compile. A repeat offer
+    #: replays by :func:`~emmy.compiler.pipeline.fork.find_leaf` descent; only genuinely new (key, blocklist)
+    #: states pay the stream-and-score.
+    decisions: dict = memo if memo is not None else {}
     loaded = prior is not _LOAD_PRIOR
     the_prior = prior if loaded else None
     placement = placement_prior if placement_prior is not _LOAD_PRIOR else _load_placement_prior()
@@ -762,7 +765,8 @@ def greedy_decide(
         if not _schedule_fork(fp) and (domain := _structural_domain(fp.options)) in KERNEL_SET_DOMAINS:
             return kernel_set(fp, domain)
         dkey = _decision_key(fp, blocked)
-        if dkey is not None and dkey in decisions:
+        # An ``unranked`` node takes no remembered pick: what an earlier attempt kept there is the prior's.
+        if dkey is not None and dkey in decisions and fp.node_id not in unranked:
             want, price = decisions[dkey]
             found = _find_decided_leaf(fp, want)
             if found is not None:

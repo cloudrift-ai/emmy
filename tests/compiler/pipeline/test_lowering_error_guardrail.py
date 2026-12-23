@@ -264,6 +264,44 @@ def test_emission_order_fallback_keeps_the_prior_at_every_other_node(monkeypatch
     assert terminal.nodes["z"].op.knobs.get("BN") == 16 + 8 * 11, "its neighbour keeps the prior's widest tile"
 
 
+def test_a_retry_decides_again_only_at_the_blocked_node(monkeypatch):
+    # ``y``'s two wide tiles overflow, so the compile takes three attempts; ``z``'s every tile fits. The attempts
+    # of one compile share the schedule decision memo: the prior scores ``y`` once an attempt, each under a new
+    # blocklist, and ``z`` once in the whole compile, whose later attempts take its decision from the memo and still
+    # record it in their trace, as a compile that never retried does. A second compile shares nothing.
+    import emmy.compiler.pipeline.search.policy.greedy as greedy_mod
+    from emmy.compiler.pipeline.pipeline import Run
+
+    monkeypatch.setattr(greedy_mod, "_load_prior_safe", lambda: _BiggestBNFirstPrior())
+    scored: list[str] = []
+    stream = greedy_mod._stream_tiers
+    monkeypatch.setattr(greedy_mod, "_stream_tiers", lambda fp, *a: (scored.append(fp.node_id), stream(fp, *a))[1])
+    traces: list = []
+    resolve = Run.resolve
+    monkeypatch.setattr(Run, "resolve", lambda self, *a, **k: (r := resolve(self, *a, **k), traces.append(r[1]))[0])
+
+    def graph() -> Graph:
+        g = _graph_with_tile()
+        g.add_node(op=TileOp(knobs={"S_test": 2.0}), inputs=["x"], output=Tensor("z", (4,), "f32"), node_id="z")
+        g.outputs = ["y", "z"]
+        return g
+
+    def z_decision() -> dict:
+        (decision,) = [d for d in traces[-1] if d.node_id == "z"]
+        return dict(decision.knob_delta)
+
+    terminal = _two_pass_tile_pipeline(n_over_budget=2, overflowing="y").run(graph(), ctx=_small_smem_ctx())
+    assert terminal.nodes["y"].op.knobs.get("BN") == 8 and len(traces) == 3, "two retries walk y past its wide tiles"
+    assert scored.count("y") == 3 and scored.count("z") == 1, "a retry scores the blocked node alone"
+    retried = z_decision()
+
+    scored.clear()
+    traces.clear()
+    _two_pass_tile_pipeline(n_over_budget=2).run(graph(), ctx=_small_smem_ctx())
+    assert len(traces) == 1 and z_decision() == retried, "z's decision after two retries is a single attempt's"
+    assert scored.count("y") == 1 and scored.count("z") == 1, "a fresh compile scores every node again"
+
+
 def test_emission_order_fallback_skips_the_blocked_leaves(monkeypatch):
     # The widest tile is emitted first and overflows, and the first retry blocks it. Emission
     # order alone would pick it again in the fallback; the fallback takes the first leaf the
