@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use super::roll::stored;
 use super::subroutines::{RETURN, nest};
-use super::{expanded, operations};
+use super::{expand_calls, operations};
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, Seed, Subroutine};
 use crate::dtype::DType;
@@ -415,12 +415,26 @@ fn rolled_once(body: &Body) -> Result<Option<Body>> {
         };
         cut_from(&subs[at], None, Some(state), &apart)
     };
+    // A step with its calls written in and nothing else done to it: what a recurrence is built from. The normal form
+    // simplifies what it can at one integer (a loop of one trip is its body, a test one value passes is an equality),
+    // so a step at the edge of a walk, in normal form, is another text than the steps beside it. Written in alone,
+    // every step keeps the loops and the tests it stands with, and the normal form is taken once, of the recurrence.
+    let written_in = |stored: Body| -> Result<Body> {
+        let mut written = stored;
+        loop {
+            let next = expand_calls(&written)?;
+            if next.ptr_eq(&written) || next == written {
+                return Ok(written);
+            }
+            written = next;
+        }
+    };
     let mut made: HashMap<(usize, usize), Rc<Body>> = HashMap::new();
     let mut step = |at: usize, before: usize| -> Result<Rc<Body>> {
         if let Some(found) = made.get(&(at, before)) {
             return Ok(found.clone());
         }
-        let found = Rc::new(form(&expanded(&stored_of(at, before)?)?)?);
+        let found = Rc::new(written_in(stored_of(at, before)?)?);
         made.insert((at, before), found.clone());
         Ok(found)
     };
@@ -501,14 +515,14 @@ fn rolled_once(body: &Body) -> Result<Option<Body>> {
     let mut order: Vec<&(Option<Name>, Vec<usize>)> = runs.iter().collect();
     order.sort_by_cached_key(|run| (inside(run), std::cmp::Reverse(given(run).len())));
     for (state, states) in order {
-        // The steps of the run that is taken are written out, they alone, and the walk is proved of them as written:
-        // the recurrence is the first of them at any step.
+        // The steps of the run that is taken have their calls written in, they alone, and the walk is proved of them
+        // so: the recurrence is the first of them at any step.
         let mut steps: Vec<Rc<Body>> = Vec::with_capacity(states.len());
         let written: Result<()> = (|| {
             if let Some(buffer) = state {
                 let beside = stored_of(states[1], states[0])?;
                 let first = stored_from(states[0], *buffer, &beside)?;
-                steps.push(Rc::new(form(&expanded(&first)?)?));
+                steps.push(Rc::new(written_in(first)?));
             }
             for pair in states.windows(2) {
                 steps.push(step(pair[1], pair[0])?);
@@ -520,8 +534,8 @@ fn rolled_once(body: &Body) -> Result<Option<Body>> {
         }
         let plains: Vec<Body> = steps.iter().map(|step| (**step).clone()).collect();
         let gives = given(&(*state, states.clone()));
-        // Written out, a step at the edge of the run may hold another text (a loop of one trip is its body): the
-        // run is then the steps past it that are alike as written, from the state before the first of those.
+        // A walk as it stands is a walk with its calls written in. Were a step to come out another text all the
+        // same, the run is the steps past it, from the state before the first of those.
         for from in 0..plains.len() {
             let Ok(proved) = prove(&plains[from..]) else {
                 continue;
