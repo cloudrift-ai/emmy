@@ -277,25 +277,34 @@ def test_an_observed_fold_offers_serial_and_warp_prefix_scans(unpinned) -> None:
     assert launched and all("REDUCE" not in row and "serial" in row.values() for row in launched)
 
 
-def test_a_scan_over_a_product_builds_every_row_it_is_offered(unpinned) -> None:
-    """A running sum of a product is offered the scan in one launch and the kernel launched once a step, whose step
-    takes the reduce schedules of its product. Every row goes through the binder, the materializer and ptxas, and the
-    kernel realizes the row it was offered under, by its own name."""
+@pytest.mark.parametrize(
+    ("code", "counts"),
+    [
+        ("x=torch.randn(128,512);w=torch.randn(512,256);torch.cumsum(x @ w, 0)", (9, 107)),
+        ("x=torch.randn(64,128);torch.cumsum(x, -1)", (9, 4)),
+    ],
+    ids=["over-a-product", "alone"],
+)
+def test_a_scan_builds_every_row_it_is_offered_under_its_own_name(unpinned, code: str, counts: tuple[int, int]) -> None:
+    """A running sum is offered the scan in one launch and the kernel launched once a step, whose step takes the
+    reduce schedules of its products. Every row goes through the binder, the materializer and ptxas, and the kernel
+    realizes the row it was offered under, by its own name: a row of the scan in one launch names its sites and no
+    state, and is no row of the launched kernel."""
     from emmy.compiler.pipeline import LOOP_PASSES, Pipeline  # noqa: PLC0415
     from emmy.compiler.pipeline.knob import tuning_knob_items  # noqa: PLC0415
     from emmy.compiler.pipeline.search.pins import unreproducible_pin_flag  # noqa: PLC0415
     from tests.compiler.helpers import built_row, offered_rows  # noqa: PLC0415
 
     ctx = Context.from_target(_CC)
-    graph = _code_graph("x=torch.randn(128,512);w=torch.randn(512,256);torch.cumsum(x @ w, 0)")
+    graph = _code_graph(code)
     lifted = Pipeline.build([*LOOP_PASSES, "tile/lift"]).run(graph, ctx=ctx)
     rows = offered_rows(lifted, ctx)
     launched = [row for row in rows if "serial" in row.values()]
-    assert (len(rows) - len(launched), len(launched)) == (9, 107)
-    assert any(value.startswith("coop") for row in launched for key, value in row.items() if key.startswith("REDUCE"))
+    assert (len(rows) - len(launched), len(launched)) == counts
     for row in rows:
         _, kernel = built_row(lifted, row, ctx)
         assert unreproducible_pin_flag(dict(tuning_knob_items(row)), [dict(kernel.knobs or {})]) is None, row
+        assert bool(kernel.serial) == (row in launched), row
 
 
 def test_a_row_read_against_its_kernel_is_held_to_the_walks_offer(unpinned) -> None:

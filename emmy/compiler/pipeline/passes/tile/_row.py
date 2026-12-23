@@ -227,13 +227,13 @@ _IN_ONE_LAUNCH = Stage.direct().spell()
 
 def pinned_terms(terms: tuple[ClassicProblem, ...], row: Mapping[str, str]) -> tuple[ClassicProblem, ...]:
     """The terms of ``terms`` (:func:`schedule_terms`) a ``row`` of knobs can schedule: those whose states may take
-    the storage the row names for them at their keys, and that have every site of the kernel the row names; every term
+    the storage the row names for them at their keys, and that have every key of the kernel the row names; every term
     where the row names neither. A term that holds no state a key names (a scan, whose running sum is a state of the
     kernel launched once a step alone) takes ``direct`` there: its steps run in one launch. So a row reaches the term
     it was offered on, under its own name."""
 
     every = tuple(dict.fromkeys(key for term in terms for key in classic_state_keys(term.tile)))
-    sites = {key for term in terms for key in classic_keys(term.tile) if "@" in key} - set(every)
+    sites = {key for term in terms for key in classic_keys(term.tile)} - set(every)
 
     def takes(term: ClassicProblem) -> bool:
         held = classic_state_keys(term.tile)
