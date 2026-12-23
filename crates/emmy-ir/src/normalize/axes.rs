@@ -220,7 +220,7 @@ pub(super) fn free(l: &Loop) -> bool {
 /// The loops of the nest the free loop `outer` heads that can stand in any order, the outermost first, and the nest
 /// with every statement in its innermost loop. A loop goes on into the one statement of its body that stores, where
 /// that is a free loop: what stands beside that loop computes values alone, and goes in with it.
-fn free_chain(outer: &Loop) -> (Vec<Loop>, Body) {
+pub(super) fn free_chain(outer: &Loop) -> (Vec<Loop>, Body) {
     let stores = |stmt: &Arc<Statement>| !Body::new(vec![stmt.clone()]).writes().is_empty();
     let moves = |stmt: &Arc<Statement>| !matches!(&**stmt, Statement::Loop(l) if !l.seed);
     let (mut chain, mut sunk) = (vec![outer.clone()], Vec::new());

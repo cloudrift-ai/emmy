@@ -1,18 +1,19 @@
 //! Sibling loops. The reduce loops of one scope that walk one range are one loop wherever none waits on another: which
 //! loop of the source held a reduction says nothing, and one that could stand ahead of the others of its loop does.
-//! And a nest that goes on where a sibling ends is one nest with it ([`nests_that_go_on`]).
+//! A nest that goes on where a sibling ends is one nest with it ([`nests_that_go_on`]), and sibling nests share the
+//! loops that are one loop of both ([`nests_over_shared_loops`]).
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use super::axes::free;
+use super::axes::{free, free_chain};
 use super::simplify::simplify_body;
 use super::{canonicalize_expressions, with_bodies};
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, exposed_defines, free_names, ordered_sibling_defs};
 use crate::elementwise::Operation;
 use crate::expr::Expression;
-use crate::numbering::{Number, told};
+use crate::numbering::{Chains, Number, digest, told};
 use crate::statement::*;
 use crate::{Name, Result};
 
@@ -152,6 +153,23 @@ fn past(first: &Loop, extent: i64, count: i64) -> Arc<Statement> {
     }))
 }
 
+/// Whether `stmts[late]` may stand at `stmts[early]`: it moves up past nothing that touches what it stores, stores
+/// what it loads, or defines what it reads.
+fn moves_up(stmts: &[Arc<Statement>], early: usize, late: usize) -> bool {
+    let names = |held: &[Name]| held.iter().copied().collect::<BTreeSet<Name>>();
+    let moving = Body::new(vec![stmts[late].clone()]);
+    let between = Body::new(stmts[early + 1..late].to_vec());
+    let (loads, stores) = (names(&moving.buffers().0), names(&moving.buffers().1));
+    let (loaded, written) = (names(&between.buffers().0), names(&between.buffers().1));
+    let defined: HashSet<Name> = (between.stmts().iter())
+        .flat_map(|stmt| exposed_defines(stmt))
+        .collect();
+    stores.is_disjoint(&loaded)
+        && stores.is_disjoint(&written)
+        && loads.is_disjoint(&written)
+        && !moving.free().iter().any(|name| defined.contains(name))
+}
+
 /// What a nest is told by once its expressions are simplified: its skeleton, and its integers ([`told`]).
 fn read(nest: &Arc<Statement>) -> Result<(Number, Vec<i64>)> {
     let simplified = simplify_body(&Body::new(vec![nest.clone()]))?;
@@ -193,19 +211,7 @@ fn gone_on(stmts: &[Arc<Statement>], first: usize, next: usize) -> Result<Option
     if next < first && !loads.is_disjoint(&stores) {
         return Ok(None);
     }
-    // The later one moves up past what stands between.
-    let (early, late) = (first.min(next), first.max(next));
-    let moving = Body::new(vec![stmts[late].clone()]);
-    let between = Body::new(stmts[early + 1..late].to_vec());
-    let (loaded, written) = (names(&between.buffers().0), names(&between.buffers().1));
-    let defined: HashSet<Name> = (between.stmts().iter())
-        .flat_map(|stmt| exposed_defines(stmt))
-        .collect();
-    if !stores.is_disjoint(&loaded)
-        || !stores.is_disjoint(&written)
-        || !loads.is_disjoint(&written)
-        || moving.free().iter().any(|name| defined.contains(name))
-    {
+    if !moves_up(stmts, first.min(next), first.max(next)) {
         return Ok(None);
     }
     Ok((read(&past(a, trips, more))? == read(&stmts[next])?)
@@ -243,4 +249,261 @@ pub(super) fn nests_that_go_on(body: &Body) -> Result<Body> {
         }
         return Ok(body.rebuilt(stmts));
     }
+}
+// --- nests over the same loops -----------------------------------------------------------------------------
+
+/// One sibling nest: its free loops from the outermost, and what they hold with every statement in the innermost.
+struct Nest {
+    chain: Vec<Loop>,
+    terminal: Body,
+}
+
+impl Nest {
+    /// The nest `stmt` heads: a free loop that stores, whose loops may stand in any order.
+    fn of(stmt: &Arc<Statement>) -> Option<Nest> {
+        let Statement::Loop(l) = &**stmt else {
+            return None;
+        };
+        if !free(l) || l.body.writes().is_empty() {
+            return None;
+        }
+        let (chain, terminal) = free_chain(l);
+        let back = |held: &Loop| terminal.reads_back(&held.axis.name);
+        (!chain.iter().any(back)).then_some(Nest { chain, terminal })
+    }
+
+    /// What the nest computes, alone and with every statement in its innermost loop, then the buffers it stores:
+    /// which of two nests leads is told by this, never by where they stand in the body.
+    fn key(&self) -> Result<(Number, Vec<Name>)> {
+        let alone = (self.chain.iter().rev()).fold(self.terminal.clone(), |body, held| {
+            Body::new(vec![Arc::new(Statement::Loop(Loop {
+                body,
+                ..held.clone()
+            }))])
+        });
+        let alone = canonicalize_expressions(&alone, &[], true)?;
+        let stored = self.terminal.buffers().1.clone();
+        Ok((digest(&alone, None, Chains::Flat).0, stored))
+    }
+
+    /// Where the nest touches a buffer itself: the buffer, whether it stores there, and the index.
+    fn touches(&self) -> Vec<(Name, bool, Vec<Expression>)> {
+        let mut out = Vec::new();
+        for stmt in self.terminal.iter_stmts() {
+            match &*stmt {
+                Statement::Load(load) => out.push((load.input, false, load.index.to_vec())),
+                Statement::Write(write) => out.push((write.output, true, write.index.to_vec())),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// Which loop of the chain `e` reads, where it reads one alone.
+    fn loop_of(&self, e: &Expression) -> Option<usize> {
+        let read = e.free_vars();
+        let mut held = (0..self.chain.len()).filter(|at| read.contains(&self.chain[*at].axis.name));
+        held.next().filter(|_| held.next().is_none())
+    }
+}
+
+/// `e` of the nest `other` as the nest `one` reads it: each loop of `other` that `pairs` say is one of `one`'s by that
+/// one's coordinate.
+fn as_read(e: &Expression, one: &Nest, other: &Nest, pairs: &[(usize, usize)]) -> Expression {
+    let sigma: HashMap<Name, Expression> = (pairs.iter())
+        .map(|(u, v)| {
+            (
+                other.chain[*v].axis.name,
+                Expression::var(&one.chain[*u].axis.name),
+            )
+        })
+        .collect();
+    e.substitute(&sigma)
+}
+
+/// The loops of `one` and of `other` that are one loop, each pair by its places in the two chains. Two loops are one
+/// where the nests touch one buffer at one position by them, by the same expression: first where one stores what the
+/// other loads, then where both load or both store. The loops left pair by their extent, in the order each nest has
+/// them.
+fn paired(one: &Nest, other: &Nest) -> Vec<(usize, usize)> {
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
+    let (ours, theirs) = (one.touches(), other.touches());
+    for across in [true, false] {
+        for (buffer, stores, index) in &ours {
+            let met = theirs.iter().filter(|(its, stored, at)| {
+                its == buffer && (stores != stored) == across && at.len() == index.len()
+            });
+            for (_, _, at) in met {
+                for (e, f) in index.iter().zip(at) {
+                    let (Some(u), Some(v)) = (one.loop_of(e), other.loop_of(f)) else {
+                        continue;
+                    };
+                    let free = !pairs.iter().any(|(a, b)| *a == u || *b == v);
+                    let alike = one.chain[u].axis.extent == other.chain[v].axis.extent
+                        && as_read(f, one, other, &[(u, v)]) == *e;
+                    if free && alike {
+                        pairs.push((u, v));
+                    }
+                }
+            }
+        }
+    }
+    for v in 0..other.chain.len() {
+        let open = |u: &usize| {
+            !pairs.iter().any(|(a, b)| a == u || *b == v)
+                && one.chain[*u].axis.extent == other.chain[v].axis.extent
+        };
+        if let Some(u) = (0..one.chain.len()).find(open) {
+            pairs.push((u, v));
+        }
+    }
+    pairs
+}
+
+/// Whether `other`, which stood behind `one`, may run in the loops `pairs` share: it stores no buffer `one` touches,
+/// and a buffer `one` stores it loads at the cell `one` stores in the same trip of every shared loop.
+fn in_step(one: &Nest, other: &Nest, pairs: &[(usize, usize)]) -> bool {
+    let names = |held: &[Name]| held.iter().copied().collect::<BTreeSet<Name>>();
+    let (loads, stores) = one.terminal.buffers();
+    let (loaded, stored) = other.terminal.buffers();
+    let (stores, stored) = (names(stores), names(stored));
+    if !stored.is_disjoint(&stores) || !stored.is_disjoint(&names(loads)) {
+        return false;
+    }
+    let waited: BTreeSet<Name> = stores.intersection(&names(loaded)).copied().collect();
+    // A buffer read inside a subroutine is read at cells the nest does not say.
+    let called = other.terminal.iter_stmts().iter().any(|stmt| {
+        matches!(&**stmt, Statement::Call(_))
+            && stmt
+                .external_reads()
+                .iter()
+                .any(|name| waited.contains(name))
+    });
+    let shared = |e: &Expression| {
+        let read = e.free_vars();
+        (pairs.iter()).any(|(u, _)| read.contains(&one.chain[*u].axis.name))
+    };
+    let (ours, theirs) = (one.touches(), other.touches());
+    let same_trip = ours
+        .iter()
+        .filter(|(_, stores, _)| *stores)
+        .all(|(buffer, _, index)| {
+            let loads = theirs
+                .iter()
+                .filter(|(its, stored, _)| its == buffer && !stored);
+            loads.into_iter().all(|(_, _, at)| {
+                at.len() == index.len()
+                    && (index.iter().zip(at))
+                        .all(|(e, f)| !shared(e) || as_read(f, one, other, pairs) == *e)
+            })
+        });
+    !called && same_trip
+}
+
+/// `one` and `other` as one nest over the loops `pairs` share, in the order `one` has them: each keeps its other
+/// loops inside, around what it holds, and `one` stands ahead of `other` inside where `first`.
+fn over_shared(one: &Nest, other: &Nest, pairs: &[(usize, usize)], first: bool) -> Arc<Statement> {
+    let nested = |body: Body, held: &Loop| {
+        Body::new(vec![Arc::new(Statement::Loop(Loop {
+            body,
+            ..held.clone()
+        }))])
+    };
+    let inside = |nest: &Nest, shared: &dyn Fn(usize) -> bool, terminal: Body| {
+        let own = (0..nest.chain.len()).rev().filter(|at| !shared(*at));
+        own.fold(terminal, |body, at| nested(body, &nest.chain[at]))
+    };
+    let sigma: HashMap<Name, Expression> = (pairs.iter())
+        .map(|(u, v)| {
+            (
+                other.chain[*v].axis.name,
+                Expression::var(&one.chain[*u].axis.name),
+            )
+        })
+        .collect();
+    let read = |stmt: &Arc<Statement>| Statement::substitute(stmt, &sigma);
+    let theirs = Body::new(other.terminal.stmts().iter().map(read).collect());
+    let ours = inside(
+        one,
+        &|at| pairs.iter().any(|(u, _)| *u == at),
+        one.terminal.clone(),
+    );
+    let theirs = inside(other, &|at| pairs.iter().any(|(_, v)| *v == at), theirs);
+    let (ahead, behind) = match first {
+        true => (ours, theirs),
+        false => (theirs, ours),
+    };
+    let both = Body::new(
+        ahead
+            .stmts()
+            .iter()
+            .chain(behind.stmts())
+            .cloned()
+            .collect(),
+    );
+    let shared = (0..one.chain.len())
+        .rev()
+        .filter(|at| pairs.iter().any(|(u, _)| u == at));
+    let nest = shared.fold(both, |body, at| nested(body, &one.chain[at]));
+    nest.stmts()[0].clone()
+}
+
+/// `body` with its sibling nests over the loops they share: a loop of one nest is a loop of another where the two
+/// touch one buffer at one position by it, and otherwise by its extent ([`paired`]). The shared loops stand outermost
+/// and each nest keeps its other loops inside. A nest joins the one ahead of it only where it may run in step with it
+/// ([`in_step`]), and the nests inside a shared loop share theirs the same way. Of two nests the one that computes
+/// the lesser thing leads ([`Nest::key`]): the shared loops stand in its order, and its loops pair first.
+pub(super) fn nests_over_shared_loops(body: &Body) -> Result<Body> {
+    let mut stmts: Vec<Arc<Statement>> = body.stmts().to_vec();
+    let merged = |stmts: &[Arc<Statement>]| -> Result<Option<(usize, usize, Arc<Statement>)>> {
+        for early in 0..stmts.len() {
+            let Some(one) = Nest::of(&stmts[early]) else {
+                continue;
+            };
+            for late in early + 1..stmts.len() {
+                let Some(other) = Nest::of(&stmts[late]) else {
+                    continue;
+                };
+                let held = |name: &Name| one.terminal.defined().contains(name);
+                let walked = |l: &Loop| one.chain.iter().any(|own| own.axis.name == l.axis.name);
+                if other.terminal.defined().iter().any(held)
+                    || other.chain.iter().any(walked)
+                    || !moves_up(stmts, early, late)
+                {
+                    continue;
+                }
+                let leads = one.key()? <= other.key()?;
+                let (lead, follow) = match leads {
+                    true => (&one, &other),
+                    false => (&other, &one),
+                };
+                let pairs = paired(lead, follow);
+                let stood: Vec<(usize, usize)> = match leads {
+                    true => pairs.clone(),
+                    false => pairs.iter().map(|(u, v)| (*v, *u)).collect(),
+                };
+                if !pairs.is_empty() && in_step(&one, &other, &stood) {
+                    let nest = over_shared(lead, follow, &pairs, leads);
+                    return Ok(Some((early, late, nest)));
+                }
+            }
+        }
+        Ok(None)
+    };
+    while let Some((early, late, nest)) = merged(&stmts)? {
+        stmts[early] = nest;
+        stmts.remove(late);
+    }
+    let inner = |stmt: &Arc<Statement>| match &**stmt {
+        Statement::Loop(l) if !l.body.writes().is_empty() => {
+            let inner = nests_over_shared_loops(&l.body)?;
+            Ok(match inner.ptr_eq(&l.body) {
+                true => stmt.clone(),
+                false => with_bodies(stmt, vec![inner]),
+            })
+        }
+        _ => Ok(stmt.clone()),
+    };
+    let stmts: Result<Vec<Arc<Statement>>> = stmts.iter().map(inner).collect();
+    Ok(body.rebuilt(stmts?))
 }
