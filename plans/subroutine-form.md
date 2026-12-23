@@ -1570,6 +1570,25 @@ kernels, so a restamp, a record and a refit run before it lands would be run aga
    `WORK=t16x8` too). Those times are from before #1659, which computes the decayed product twice (`s_da9fe29e0696`
    beside `s_eb5b555aa166`): the same four arms take 163, 211, 987 and 482 µs since, with the pins respelled. Check first
    whether that is fixed: a fix renames the keys again and gives the 108 µs kernel back.
+   From the evidence gate (`test_every_program_has_evidence_for_its_default`, on the list until this PR): a
+   program has evidence for its default compile (no pins, at the sizes its traced program binds) when each of its root
+   kernels is priced from the file's rows, its own or its pieces' through a stored decision. The record list starts
+   from what it names, counted on main a1fc26605. A program priced only under another regime (all of them with fast
+   math off) needs a record run with the default's pins; one with an unpriced root needs a row at all. Whether the
+   rows of another regime stay beside the new ones is the user's call at this PR.
+
+   | hardware golden | programs | evidence | only another regime | a root with no price | no stored kernel |
+   | --- | --- | --- | --- | --- | --- |
+   | A100 | 438 | 171 | 17 | 234 | 16 |
+   | H100 | 438 | 160 | 34 | 229 | 15 |
+   | RTX 4090 | 438 | 160 | 33 | 230 | 15 |
+   | RTX 5090 | 439 | 161 | 40 | 223 | 15 |
+   | RTX PRO 6000 SE | 438 | 189 | 0 | 233 | 16 |
+   | V100 SXM2 | 433 | 185 | 18 | 215 | 15 |
+   | V100 (`v100_sm70`) | 41 | 12 | 27 | 2 | 0 |
+   | RTX 4080 | 8 | 0 | 8 | 0 | 0 |
+   | RTX PRO 6000 (`rtxpro6000_sm120`) | 9 | 0 | 8 | 1 | 0 |
+   | RTX PRO 6000 WS | 9 | 0 | 9 | 0 | 0 |
 4. Fill the candidate files from what the runs measured.
 5. Refit both priors and run the whole reproduction gate. Remove `recurrence_unmeasured` for good. If the gate then
    fails on those kernels, the evidence or the features are short, and that is what gets fixed.
