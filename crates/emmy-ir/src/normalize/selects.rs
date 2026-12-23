@@ -28,19 +28,14 @@ use std::sync::Arc;
 
 use super::calls;
 use super::canonical::{affine_node, compared_integers, stand_ins, stood_for, with_stand_ins};
-use super::copies::{
-    Apart, PLACE, Site, is_copy, merged_at_each, one_kernel, read_at, replaced, slice,
-    stands_alone, taken_off,
-};
 use super::definitions::fresh;
-use super::demand::{Facts, read_under, truth};
+use super::demand::{Facts, truth};
 use super::fold::{Infinities, settled};
-use super::{assign, coordinates, expanded, inner_ctx, read_counts, with_bodies};
+use super::{assign, coordinates, inner_ctx, with_bodies};
 use crate::body::{Body, free_names};
 use crate::dtype::{DType, promote};
 use crate::elementwise::Operation;
-use crate::expr::{Expr, ExprClass, Expression, IntegerPolyhedron, SimplifyCtx};
-use crate::numbering::{By, Proved, prove};
+use crate::expr::{ExprClass, Expression, IntegerPolyhedron, SimplifyCtx};
 use crate::statement::*;
 use crate::types::value_types;
 use crate::{Name, Result};
@@ -571,23 +566,12 @@ fn all_but_kept(kept: &Expression, under: &Expression, ctx: &SimplifyCtx) -> Opt
 
 // --- what a branch takes ------------------------------------------------------------------------------------
 
-/// Whether `stmt` is a select.
-fn is_select(stmt: &Statement) -> bool {
-    matches!(stmt, Statement::Select(_))
-}
-
 /// The values of one coordinate from `lo` to `hi`, both included.
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Span {
     coordinate: Name,
     lo: i128,
     hi: i128,
-}
-
-impl Span {
-    fn width(&self) -> i128 {
-        self.hi - self.lo + 1
-    }
 }
 
 /// The values `test` holds for, where it bounds one coordinate and says nothing else: the coordinate's range cut to
@@ -618,12 +602,10 @@ fn bounded(test: &Expression, ctx: &SimplifyCtx) -> Option<Span> {
     })
 }
 
-/// What a branch takes of the points the branches before it left: whether any point reaches it, and the values of
-/// one coordinate it takes, where its test bounds that coordinate alone and those values are one range.
+/// What a branch takes of the points the branches before it left: whether any point reaches it.
 #[derive(Clone, Copy)]
 struct Reach {
     reached: bool,
-    span: Option<Span>,
 }
 
 /// The part of `ranges` from `lo` to `hi`.
@@ -676,13 +658,8 @@ fn reach(branches: &[SelectBranch], ctx: &SimplifyCtx) -> (Vec<Reach>, bool) {
             before = None;
             None
         };
-        let span = match (taken.as_deref(), before) {
-            (Some(&[(lo, hi)]), Some(coordinate)) => Some(Span { coordinate, lo, hi }),
-            _ => None,
-        };
         out.push(Reach {
             reached: !taken.is_some_and(|taken| taken.is_empty()),
-            span,
         });
     }
     (out, none_left)
@@ -718,25 +695,6 @@ fn reach_through(
         .collect();
     let (reach, none_left) = reach(&tested, &told);
     (reach, none_left, stood_for(&stands))
-}
-
-/// `span` as a range of a coordinate of `ctx`: itself where it is one, and where its coordinate stands for the
-/// quotient of a coordinate that starts at zero by a number (`stood`), the values of that coordinate whose quotient
-/// lies in it. `None` for any other integer: its values are no one range of a coordinate.
-fn of_coordinate(span: Span, stood: &HashMap<Name, Expression>, ctx: &SimplifyCtx) -> Option<Span> {
-    let Some(integer) = stood.get(&span.coordinate) else {
-        return Some(span);
-    };
-    let (Operation::Divide, [whole, by]) = integer.operation()? else {
-        return None;
-    };
-    let (coordinate, by) = (*whole.as_var()?, i128::from(by.int_literal()?));
-    let range = ctx.ranges.get(&coordinate).filter(|range| range.lo == 0)?;
-    (by > 0 && span.lo >= 0).then(|| Span {
-        coordinate,
-        lo: span.lo * by,
-        hi: (span.hi * by + by - 1).min(range.hi),
-    })
 }
 
 /// `branches` without those no point reaches, the last of the rest under no test where no point is left past it,
@@ -807,413 +765,6 @@ fn same_cell(
 }
 
 // --- branches at a stride ------------------------------------------------------------------------------------
-
-/// `body` with the branches of a select that are one body at a stride written once, as that body at the
-/// coordinate. The branches stand side by side and take successive ranges of one width of one coordinate, each
-/// from a multiple of the width: successive values (`1 == c`, `2 == c`), or the chunks of a concatenation
-/// (`t < 8`, `t < 16`), where the body is at the quotient. The step proof decides which of them are one body with
-/// every integer moving by one amount from each to the next, and a branch that is another body stays a branch.
-/// The values `elsewhere` have a reader outside `body` too.
-pub(super) fn merge_select_branches(body: &Body, elsewhere: &HashSet<Name>) -> Result<Body> {
-    merged_at_each(body, &is_select, &|root, site, reads| {
-        merged_at(root, site, elsewhere, reads)
-    })
-}
-
-/// The runs of branches that may be copies of one body, each in the order of its ranges: branches side by side
-/// that take successive ranges of one width of one coordinate. Each range starts at a multiple of the width, so a
-/// coordinate's place in its range is its remainder by the width, which is never the remainder of a negative value:
-/// generated code truncates one where the normal form floors it.
-fn runs(reach: &[Reach]) -> Vec<Vec<(usize, Span)>> {
-    let fit: Vec<(usize, Span)> = reach
-        .iter()
-        .enumerate()
-        .filter_map(|(position, reach)| {
-            let span = reach.span.filter(|span| span.lo % span.width() == 0)?;
-            Some((position, span))
-        })
-        .collect();
-    let beside = |(at, a): &(usize, Span), (next, b): &(usize, Span)| {
-        at + 1 == *next && a.coordinate == b.coordinate && a.width() == b.width()
-    };
-    let mut runs = Vec::new();
-    for group in fit.chunk_by(beside) {
-        let mut group = group.to_vec();
-        group.sort_by_key(|(_, span)| span.lo);
-        runs.extend(
-            group
-                .chunk_by(|(_, a), (_, b)| a.hi + 1 == b.lo)
-                .filter(|run| run.len() > 1)
-                .map(<[_]>::to_vec),
-        );
-    }
-    runs
-}
-
-/// `root` with one run of copies among the branches of `site`'s select merged, or `None` where it holds none.
-/// `reads` holds how often each name of `root` is read, once it was counted. A copy that is a choice itself stands in
-/// the select as its own branches ([`flatten_selects`]), so the select is read by its copies too ([`by_span`]).
-fn merged_at(
-    root: &Body,
-    site: &Site,
-    elsewhere: &HashSet<Name>,
-    reads: &mut Option<HashMap<Name, usize>>,
-) -> Result<Option<Body>> {
-    if let Some(merged) = merged_branches(root, site, elsewhere, reads)? {
-        return Ok(Some(merged));
-    }
-    let Statement::Select(chosen) = &*site.stmt else {
-        return Ok(None);
-    };
-    let mut tested: Vec<Name> = Vec::new();
-    for name in (chosen.branches.iter()).flat_map(|branch| branch.select.free_vars()) {
-        if site.ctx.ranges.contains_key(&name) && !tested.contains(&name) {
-            tested.push(name);
-        }
-    }
-    for coordinate in tested {
-        if let Some((root, site)) = by_span(root, site, chosen, coordinate)
-            && let Some(merged) = merged_branches(&root, &site, elsewhere, &mut None)?
-        {
-            return Ok(Some(merged));
-        }
-    }
-    Ok(None)
-}
-
-/// `root` and `site` with the branches of the site's select `chosen` that take one range of `coordinate`, each but
-/// the last under a test of something else too, one branch that binds a select of them: `a when 0 == c && i < 3`,
-/// `b when 0 == c` is `0 == c` of `a when i < 3`, `b`. `None` where no two branches do.
-fn by_span(root: &Body, site: &Site, chosen: &Select, coordinate: Name) -> Option<(Body, Site)> {
-    let ctx = &site.ctx;
-    let of_it = |e: &Expression| e.free_vars().into_iter().eq([coordinate]);
-    // The branches a test of the coordinate alone decides, and the one no test does, which takes what they leave.
-    let plain = |branch: &&SelectBranch| {
-        branch.select.is_truthy() || of_it(&branch.select) && bounded(&branch.select, ctx).is_some()
-    };
-    let alone: Vec<SelectBranch> = chosen.branches.iter().filter(plain).cloned().collect();
-    let mut spans = reach(&alone, ctx).0.into_iter().map(|reach| reach.span);
-    let mut taken: HashSet<Name> = super::calls::names(root);
-    let (mut inner, mut branches) = (Vec::new(), Vec::new());
-    // The branches since the last one decided so.
-    let mut under: Vec<SelectBranch> = Vec::new();
-    for branch in chosen.branches.iter() {
-        if !plain(&branch) {
-            under.push(branch.clone());
-            continue;
-        }
-        // What each of them tests beside the range this branch takes, for as many as take it.
-        let last = branch.select.is_truthy();
-        let span = spans.next().flatten();
-        let beside = |of: &SelectBranch| {
-            let (bounds, rest): (Vec<_>, Vec<_>) =
-                (of.select.chain(Operation::LogicalAnd).into_iter()).partition(of_it);
-            let all = |tests: Vec<Expression>| {
-                (tests.into_iter()).reduce(|a, b| Expression::binary(Operation::LogicalAnd, a, b))
-            };
-            let within = match all(bounds) {
-                Some(bounds) => bounded(&bounds, ctx) == span,
-                None => last,
-            };
-            let select = all(rest).filter(|_| within && span.is_some())?;
-            Some(SelectBranch {
-                value: of.value,
-                select,
-            })
-        };
-        let mut held: Vec<SelectBranch> = under.iter().rev().map_while(beside).collect();
-        under.truncate(under.len() - held.len());
-        branches.append(&mut under);
-        let mut branch = branch.clone();
-        if !held.is_empty() {
-            held.reverse();
-            held.push(SelectBranch {
-                value: branch.value,
-                select: truth(true),
-            });
-            branch.value = fresh(&chosen.name, &mut taken);
-            inner.push(Arc::new(Statement::Select(Select {
-                name: branch.value,
-                branches: held.into(),
-            })));
-        }
-        branches.push(branch);
-    }
-    if inner.is_empty() {
-        return None;
-    }
-    branches.append(&mut under);
-    let stmt = Arc::new(Statement::Select(Select {
-        name: chosen.name,
-        branches: branches.into(),
-    }));
-    let mut path = site.path.clone();
-    *path.last_mut()? += inner.len();
-    inner.push(stmt.clone());
-    let root = replaced(root, &site.path, inner);
-    let site = Site {
-        path,
-        axes: site.axes.clone(),
-        ctx: ctx.clone(),
-        stmt,
-    };
-    Some((root, site))
-}
-
-/// [`merged_at`], a branch at a time.
-fn merged_branches(
-    root: &Body,
-    site: &Site,
-    elsewhere: &HashSet<Name>,
-    reads: &mut Option<HashMap<Name, usize>>,
-) -> Result<Option<Body>> {
-    let Statement::Select(chosen) = &*site.stmt else {
-        return Ok(None);
-    };
-    // A chunk's number is read where it is a coordinate and where it is a coordinate's quotient: the copies are
-    // then ranges of that coordinate, as wide as the divisor.
-    let (mut reach, _, stood) = reach_through(&chosen.branches, &site.ctx);
-    for reach in &mut reach {
-        reach.span = reach
-            .span
-            .and_then(|span| of_coordinate(span, &stood, &site.ctx));
-    }
-    for run in runs(&reach) {
-        let (coordinate, width) = (run[0].1.coordinate, run[0].1.width() as i64);
-        let slices = run
-            .iter()
-            .map(|(position, span)| {
-                let value = Expression::var(&chosen.branches[*position].value);
-                slice(root, site, &value, &within_span(span))
-            })
-            .collect::<Result<Vec<Body>>>()?;
-        let apart = Apart::of(slices)?;
-        let slices = &apart.copies;
-        for slice in slices {
-            if !stands_alone(slice)? {
-                return Ok(None);
-            }
-        }
-        // The copies from the first one that are one body at a stride, else those from the next one, and where no two
-        // stand so, one and the copy ahead of it: the first chunk of two reads what the walk starts from.
-        let mut found: Vec<(usize, Proved)> = (0..run.len() - 1)
-            .filter_map(|start| Some((start, prove(&slices[start..]).ok()?)))
-            .collect();
-        if found.is_empty() {
-            for (ahead, pair) in slices.windows(2).enumerate() {
-                found.extend(alone(&pair[1], &pair[0], -1)?.map(|proved| (ahead, proved)));
-            }
-        }
-        for (start, proved) in found {
-            let ahead = usize::from(proved.steps == 1);
-            let steps = proved.steps + ahead;
-            let copies = &run[start..start + steps];
-            // The merge takes out of the body the copies the select alone reads. A copy another statement reads
-            // stays, so merging fewer than two of the others would add the one body and take none away.
-            let reads = reads.get_or_insert_with(|| read_counts(root, elsewhere));
-            let its = |(position, _): &&(usize, Span)| {
-                reads.get(&chosen.branches[*position].value) == Some(&1)
-            };
-            if copies.iter().filter(its).count() < 2 {
-                continue;
-            }
-            let (lo, hi) = (copies[0].1.lo, copies[copies.len() - 1].1.hi);
-            let test = lies_in(&Expression::var(&coordinate), lo, hi).simplify(&site.ctx)?;
-            // The step a point stands at: the range its coordinate lies in, counted from the first copy's. A point
-            // the copies leave to another branch stands at the first step: the one body is computed there too,
-            // and reads inside its buffers where the first copy did.
-            let chunk = Expression::binary(
-                Operation::Divide,
-                Expression::var(&coordinate),
-                Expression::int(width),
-            );
-            let origin = run[start].1.lo as i64 / width;
-            let mut step = Expression::binary(Operation::Subtract, chunk, Expression::int(origin));
-            if !test.is_truthy() {
-                step = Expression::new(Expr::Ternary(test.clone(), step, Expression::int(0)));
-            }
-            let place = Expression::binary(
-                Operation::Subtract,
-                Expression::var(PLACE),
-                Expression::int(ahead as i64),
-            );
-            let Ok(moved) = proved.at(&By::Walk(place), 0..steps as i64) else {
-                continue;
-            };
-            let merged: Vec<usize> = copies.iter().map(|(position, _)| *position).collect();
-            let select = |value| one_branch(chosen, &merged, value, &test, &site.ctx);
-            return site
-                .with(root, &apart.called(&moved), &step, &select)
-                .map(Some);
-        }
-    }
-    let beside = reach.iter().zip(&reach[1..]).enumerate();
-    for (position, spans) in beside {
-        let (Some(a), Some(b)) = (spans.0.span, spans.1.span) else {
-            continue;
-        };
-        if a.coordinate != b.coordinate || (a.hi + 1 != b.lo && b.hi + 1 != a.lo) {
-            continue;
-        }
-        let both = [(position, a), (position + 1, b)];
-        let reads = reads.get_or_insert_with(|| read_counts(root, elsewhere));
-        let alone = |at: usize| reads.get(&chosen.branches[at].value) == Some(&1);
-        if !both.iter().all(|(at, _)| alone(*at)) {
-            continue;
-        }
-        for (one, other) in [(both[0], both[1]), (both[1], both[0])] {
-            if let Some(merged) = covered(root, site, chosen, one, other)? {
-                return Ok(Some(merged));
-            }
-        }
-    }
-    Ok(None)
-}
-
-/// `root` with the branches `one` and `other` of `site`'s select, two branches side by side, one branch: the body of
-/// `one`, where that body at the values `other` takes is what `other` computes ([`is_copy`]). `None` where it is not.
-///
-/// An edge the source writes apart is the body beside it at the edge: the first steps of a causal convolution read a
-/// history the later ones do not, and the body that reads either reads none of it past them. What `one` is guarded by
-/// because it is computed at every value is read under the values it takes, so that its guards say nothing there.
-fn covered(
-    root: &Body,
-    site: &Site,
-    chosen: &Select,
-    (at, one): (usize, Span),
-    (beside, other): (usize, Span),
-) -> Result<Option<Body>> {
-    let value = |position: usize| Expression::var(&chosen.branches[position].value);
-    let coordinate = Expression::var(&one.coordinate);
-    let mine = slice(root, site, &value(at), &HashMap::new())?;
-    let mine = read_under(&mine, &lies_in(&coordinate, one.lo, one.hi), &site.ctx)?;
-    let theirs = slice(root, site, &value(beside), &within_span(&other))?;
-    let apart = Apart::of(vec![mine, theirs])?;
-    let [mine, theirs] = &apart.copies[..] else {
-        return Ok(None);
-    };
-    // Written out, a copy has names of its own: the store says which of them the coordinate is.
-    let (_, _, store) = taken_off(mine)?;
-    let place = site.axes.iter().position(|axis| *axis == one.coordinate);
-    let Some(named) = place.and_then(|place| store.index[place].as_var().copied()) else {
-        return Ok(None);
-    };
-    let there = |span: &Span| {
-        let here = Span {
-            coordinate: named,
-            ..*span
-        };
-        expanded(&read_at(mine, &within_span(&here)))
-    };
-    // Most edges are another kernel, which the body at their values tells alone.
-    let (edge, theirs) = (there(&other)?, expanded(theirs)?);
-    if !stands_alone(&theirs)? || !one_kernel(&edge, &theirs)? {
-        return Ok(None);
-    }
-    let here = there(&one)?;
-    if !stands_alone(&here)? || !is_copy(&edge, &theirs, &[&here])? {
-        return Ok(None);
-    }
-    let mine = read_at(mine, &HashMap::from([(named, Expression::var(PLACE))]));
-    let (lo, hi) = (one.lo.min(other.lo), one.hi.max(other.hi));
-    let test = lies_in(&coordinate, lo, hi).simplify(&site.ctx)?;
-    // A point the two leave to another branch computes the body too: it stands at the first value they take.
-    let step = match test.is_truthy() {
-        true => coordinate,
-        false => Expression::new(Expr::Ternary(
-            test.clone(),
-            coordinate,
-            Expression::int(lo as i64),
-        )),
-    };
-    let select = |value| one_branch(chosen, &[at, beside], value, &test, &site.ctx);
-    site.with(root, &apart.called(&mine), &step, &select)
-        .map(Some)
-}
-
-/// `lo <= value <= hi`.
-pub(super) fn lies_in(value: &Expression, lo: i128, hi: i128) -> Expression {
-    let at =
-        |low: Expression, high: Expression| Expression::binary(Operation::LessEqual, low, high);
-    Expression::binary(
-        Operation::LogicalAnd,
-        at(Expression::int(lo as i64), value.clone()),
-        at(value.clone(), Expression::int(hi as i64)),
-    )
-}
-
-/// `chosen` with one branch, `value` under `test`, in the place of the first of the branches `merged`.
-fn one_branch(
-    chosen: &Select,
-    merged: &[usize],
-    value: Name,
-    test: &Expression,
-    ctx: &SimplifyCtx,
-) -> Arc<Statement> {
-    let mut branches = Vec::new();
-    for (position, branch) in chosen.branches.iter().enumerate() {
-        if !merged.contains(&position) {
-            branches.push(branch.clone());
-        } else if merged.iter().all(|other| position <= *other) {
-            branches.push(SelectBranch {
-                value,
-                select: test.clone(),
-            });
-        }
-    }
-    Arc::new(Statement::Select(Select {
-        name: chosen.name,
-        branches: reached(&branches, ctx).into(),
-    }))
-}
-
-/// Whether `copy`, a branch's body, is the proved body at the step `step` ([`is_copy`]), with a recurrence read before
-/// its first step written as its seed.
-///
-/// The first chunk of a walk reads what its state starts from. A trace writes a zero start as a number, and what
-/// reads it folds away, so the first chunk's body is shorter than the others' and no stride pairs it with them. The
-/// others' body, put at the first chunk's place, reads the state before its first step, which is the seed: with the
-/// seed written in, the normal form folds it the same way. An edge the source writes another way is another kernel,
-/// and stays a branch.
-pub(super) fn placed(proved: &Proved, step: i64, copy: &Body) -> Result<bool> {
-    placed_from(proved, step, copy, &Ok)
-}
-
-/// [`placed`], where `copy` is what `from` makes of the proved body at its step.
-pub(super) fn placed_from(
-    proved: &Proved,
-    step: i64,
-    copy: &Body,
-    from: &dyn Fn(Body) -> Result<Body>,
-) -> Result<bool> {
-    let at = |step: i64| proved.at(&By::Step(step), 0..1);
-    match (at(step), at(0), at(proved.steps as i64 - 1)) {
-        (Ok(there), Ok(first), Ok(last)) => is_copy(&from(there)?, copy, &[&first, &last]),
-        _ => Ok(false),
-    }
-}
-
-/// The step `body` is, told from `beside`, which is that step at the place `by` from it and another body as it stands.
-pub(super) fn alone(body: &Body, beside: &Body, by: i64) -> Result<Option<Proved>> {
-    for proved in Proved::alone(body, beside, by) {
-        if placed(&proved, by, beside)? {
-            return Ok(Some(proved));
-        }
-    }
-    Ok(None)
-}
-
-/// The coordinate of `span` at the values of the span: its place in a range of that width, past the start of the
-/// span.
-fn within_span(span: &Span) -> HashMap<Name, Expression> {
-    let place = Expression::binary(
-        Operation::Remainder,
-        Expression::var(&span.coordinate),
-        Expression::int(span.width() as i64),
-    );
-    let pinned = Expression::binary(Operation::Add, place, Expression::int(span.lo as i64));
-    HashMap::from([(span.coordinate, pinned)])
-}
 
 #[cfg(test)]
 mod tests {

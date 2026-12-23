@@ -295,33 +295,6 @@ fn tested(
     }
 }
 
-/// `body` with every expression read under `test`, and every guard `test` decides gone with it: what `body` computes
-/// where `test` holds, and somewhere else only what that body computes there.
-pub(super) fn read_under(body: &Body, test: &Expression, ctx: &SimplifyCtx) -> Result<Body> {
-    fn scope(body: &Body, facts: &Facts, ctx: &SimplifyCtx) -> Result<Body> {
-        body.stmts()
-            .iter()
-            .map(|stmt| {
-                let seen = Statement::try_map_classed_expressions(stmt, &mut |class, e| {
-                    assume(e, facts, ctx, class)
-                })?;
-                let inner = inner_ctx(ctx, &seen);
-                let nested = seen.nested();
-                let nested: Result<Vec<Body>> = nested
-                    .iter()
-                    .map(|child| scope(child, facts, &inner))
-                    .collect();
-                Ok(match nested? {
-                    none if none.is_empty() => seen,
-                    nested => with_bodies(&seen, nested),
-                })
-            })
-            .collect::<Result<_>>()
-            .map(Body::new)
-    }
-    scope(body, &Facts::default().with(test, ctx), ctx)
-}
-
 /// `facts` with each test that is no constraint read under the others, so one a guard hides (`(p ? i : 0) < 4`
 /// beside `p`) is the constraint it is once the guard is gone (`i < 4`).
 fn closed(facts: &Facts, ctx: &SimplifyCtx) -> Result<Facts> {

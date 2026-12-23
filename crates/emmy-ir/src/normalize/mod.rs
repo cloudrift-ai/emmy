@@ -111,7 +111,7 @@ pub(crate) fn operations(body: &Body) -> Result<Body> {
 pub fn written_out(body: &Body) -> Result<Body> {
     WRITTEN_FORMS.of(body, |body| {
         let rolled = roll_chains(body)?;
-        let rolled = drop_single_cells(&merge_given_copies(&rolled)?)?;
+        let rolled = drop_single_cells(&rolled)?;
         let written = expanded(&rolled)?;
         // The order of a recurrence's cells is read off its step written out, so it is settled here and nowhere
         // else: the body read again holds each recurrence over the cells in the order of their content.
@@ -123,19 +123,13 @@ pub fn written_out(body: &Body) -> Result<Body> {
     })
 }
 
-/// `body` with each call expanded, the normal form of the operations taken and the copies of one computation merged
-/// ([`merge_copies`]), as far as there are any: the writing out without the roll, which the roll reads a step with.
+/// `body` with each call expanded and the normal form of the operations taken, as far as there are any: the writing
+/// out without the roll, which the roll reads a step with.
 pub(crate) fn expanded(body: &Body) -> Result<Body> {
     // The calls are expanded ahead of the normal form: a subroutine that is written out is never named.
     let first = operations_over_shared_loops(&expand_calls(body)?)?;
     until_final(first, "the writing out of a body's calls", |out| {
-        // Copies are merged once every call is expanded and equal values are one: who reads a copy is then all there.
         let next = expand_calls(out)?;
-        let next = if next.ptr_eq(out) {
-            merge_copies(out)?
-        } else {
-            next
-        };
         match next.ptr_eq(out) {
             true => Ok(None),
             false => operations_over_shared_loops(&next).map(Some),
@@ -190,13 +184,6 @@ pub fn normalize_uncached(body: &Body) -> Result<Body> {
         let rolled = roll_chains(&ruled)?;
         if !rolled.ptr_eq(&ruled) {
             return written_out(&rolled).map(Some);
-        }
-        let merged = merge_given_copies(&ruled)?;
-        if !merged.ptr_eq(&ruled) {
-            let merged = written_out(&merged)?;
-            if merged != *written {
-                return Ok(Some(merged));
-            }
         }
         Ok(None)
     })?;
@@ -422,7 +409,6 @@ pub mod siblings;
 pub mod simplify;
 mod skeleton;
 pub mod subroutines;
-mod sums;
 pub mod ties;
 
 pub use axes::*;
@@ -430,7 +416,6 @@ pub use calls::{expand_calls, expand_step_values};
 pub use canonical::*;
 use cells::{drop_single_cells, order_cells};
 pub use congruent::*;
-use copies::{merge_copies, merge_given_copies};
 pub use definitions::*;
 pub use demand::*;
 pub use fold::*;
