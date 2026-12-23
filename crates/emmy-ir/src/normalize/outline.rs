@@ -1185,6 +1185,13 @@ fn boxes_of(
     (extents, stands, passed, own)
 }
 
+/// What the one subroutine of the values `sites` stands over: the box of its parameters, and what each argument of
+/// the way is made of them. Values of one way over other buffers are calls of one subroutine where these are one.
+pub(super) fn stands_over(sites: &[&Site]) -> (Vec<Dim>, HashMap<Name, Expression>) {
+    let (extents, stands, _) = parameters_of(sites);
+    (extents, stands)
+}
+
 /// The values `sites`, which are read one way, as calls of one subroutine: the subroutine, canonical, and what each
 /// passes.
 pub(super) fn one_subroutine(sites: &[&Site]) -> Result<(Arc<Subroutine>, Vec<Exprs>)> {

@@ -18,7 +18,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use super::outline::{Reading, Site, Sites, by_value, outline_matched, outline_value};
+use super::outline::{Reading, Site, Sites, by_value, outline_matched, outline_value, stands_over};
 use super::{canonical_subroutine, folded, without_accum};
 use crate::axis::Axis;
 use crate::body::{Body, Subroutine};
@@ -324,23 +324,19 @@ fn heads(
         {
             site.goes_with_its_readers();
         }
-        // The one reading: which of them is which at another place. A buffer goes with another only for a value
-        // that folds: an operation on two other buffers is another operation, and a reduction over two weights is
-        // one reduction bound to each.
+        // The one reading: which of them is which at another place, whatever buffers each reads.
         let folds = sites
             .first()
             .is_some_and(|site| !loops_of[&site.name()].is_empty());
         let held = match sites.len() {
             0 => continue,
             1 => vec![vec![sites]],
-            _ => by_value(sites, folds)?,
+            _ => by_value(sites, true)?,
         };
-        // Repeated work: values that are one computation at two places or more, or one value a loop repeats.
-        let repeated = |group: &Vec<Vec<Site>>| {
-            let mut values = group.iter().flatten();
-            group.iter().map(Vec::len).sum::<usize>() > 1 || values.any(Site::repeats)
-        };
-        groups.extend(held.into_iter().filter(repeated));
+        groups.extend(
+            held.into_iter()
+                .filter_map(|group| repeated_among(group, folds)),
+        );
     }
     let places: HashMap<Name, usize> = values.iter().copied().zip(0..).collect();
     // The value that reads the others first: what it takes with it is one computation then.
@@ -351,8 +347,32 @@ fn heads(
     Ok(groups)
 }
 
-/// `body` with the values that are one computation at two or more places made subroutines; `body` itself where it
-/// holds none.
+/// The values of `group`, which are one way and stand by the buffers they read, that are repeated work: values that
+/// are one computation at two places or more, or one value a loop repeats. Values over other buffers are calls of one
+/// subroutine where theirs stands over one box ([`stands_over`]), and those alone go together. They are places of one
+/// computation only where the value `folds`: an operation on two other buffers is another operation, and a reduction
+/// over two weights is one reduction bound to each. Where one of them is repeated work of its own, the others are
+/// calls of its subroutine, each bound to its buffers.
+fn repeated_among(group: Vec<Vec<Site>>, folds: bool) -> Option<Vec<Vec<Site>>> {
+    let own = |set: &Vec<Site>| set.len() > 1 || set.iter().any(Site::repeats);
+    if group.len() == 1 {
+        return group.iter().all(own).then_some(group);
+    }
+    let over: Vec<_> = (group.iter())
+        .map(|set| stands_over(&set.iter().collect::<Vec<_>>()))
+        .collect();
+    let kept = |at: usize| {
+        let alike = || (0..group.len()).filter(|other| over[*other] == over[at]);
+        alike().any(|other| own(&group[other]))
+            || folds && alike().map(|other| group[other].len()).sum::<usize>() > 1
+    };
+    let kept: Vec<bool> = (0..group.len()).map(kept).collect();
+    let group: Vec<Vec<Site>> = (group.into_iter().zip(kept))
+        .filter_map(|(set, kept)| kept.then_some(set))
+        .collect();
+    (!group.is_empty()).then_some(group)
+}
+
 /// The groups of `groups` that are made ahead of the values that compute theirs on the way. A value goes with the
 /// value that holds it: a sum and its gate are one subroutine. It is a subroutine of its own where it goes into more
 /// than one computation: something outside the outermost value that holds it reads it too, that value computes two of
