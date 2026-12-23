@@ -1626,6 +1626,26 @@ kernels, so a restamp, a record and a refit run before it lands would be run aga
    - `qwen3_5.hybrid.f16.verify3`: 3, in its programs of two and three rows.
    No other runner and no wrapper has one. Once the regen covers them, the rider split test in `test_gen_capture_gpu.py`
    goes back to strict evidence (it passes `strict=False` until then).
+   From #1711: a row is evidence only where the kernel carries every site the row names. 98 rows vouched before it and
+   do not now, every one for a site or a family its kernel no longer carries (counted on 5d6d0a2a1 and 397f92859,
+   with each row's own kernel rebuilt in isolation; 190 rows could not be rebuilt and are not counted):
+
+   | file | rows | value still at some site of the old pick | old pick ran another schedule |
+   | --- | --- | --- | --- |
+   | lane `serving_sm120` | 21 | 17 | 4 |
+   | lane `serving_sm80` | 19 | 17 | 2 |
+   | lane `serving_sm90` | 19 | 17 | 2 |
+   | lane `serving_sm70` | 17 | 13 | 4 |
+   | lane `serving_sm89` | 17 | 13 | 4 |
+   | recipe `gemma-4-12B-it` (RTX 5090) | 5 | 0 | 5 |
+
+   In the 77, the row's value sits at a respelled site of what the pick took before #1711 (`coop` at `REDUCE@inner`
+   where the row names `REDUCE@map.1/inner`): likely the measured schedule, not proven. In the 21 it ran another: a
+   serial reduce where the row names `coop` (the `k_unsqueeze_reduce` rows), or no tile where the gemma rows name
+   `TILE=f4` on a kernel with no TILE site. For a lane row, recording again is the serving regen: a record run of
+   the lane that writes the schedule each kernel realizes as a stand-in row, with no card timing. The MoE generation
+   tests build under strict evidence from those rows, so they are on `tests/stale_goldens.py` until this item; it
+   takes them off.
 7. Empty `tests/stale_goldens.py`, start the nightly fill again, rewrite the stale documents (about 35 places) and
    `AGENTS.md`, run the full suite and the other cards' goldens, and delete every host.
 
