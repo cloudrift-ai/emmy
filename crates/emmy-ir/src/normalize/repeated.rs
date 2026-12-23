@@ -315,16 +315,60 @@ fn heads(body: &Body, around: &[Arc<Axis>], roots: &[Name]) -> Result<Vec<Vec<Ve
 
 /// `body` with the values that are one computation at two or more places made subroutines; `body` itself where it
 /// holds none.
+/// The groups of `groups` that are made ahead of the values that compute theirs on the way. A value goes with the
+/// value that holds it: a sum and its gate are one subroutine. It is a subroutine of its own where it goes into more
+/// than one computation: something outside the outermost value that holds it reads it too, or that value computes two
+/// of the group.
+fn ahead_of_their_readers(body: &Body, groups: &[Vec<Vec<Site>>]) -> Vec<usize> {
+    let reading = Readers::of(body);
+    fn sites(group: &[Vec<Site>]) -> Vec<&Site> {
+        group.iter().flatten().collect()
+    }
+    let all: Vec<&Site> = groups.iter().flat_map(|group| sites(group)).collect();
+    // The outermost values: no other value of a group computes them on its way.
+    let outermost: Vec<&Site> = (all.iter().copied())
+        .filter(|site| !all.iter().any(|other| other.holds(site.name())))
+        .collect();
+    let read_outside = |name: Name, around: &Site| {
+        let mut readers = Vec::new();
+        reading.of_value(name, &mut readers);
+        let inside = |place: &usize| {
+            let defined = reading.stmts[*place].defines();
+            (defined.iter()).any(|held| *held == around.name() || around.holds(*held))
+        };
+        !readers.iter().all(inside)
+    };
+    let ahead = |inner: &Vec<Vec<Site>>| {
+        outermost.iter().any(|around| {
+            let names = sites(inner).into_iter().map(|site| site.name());
+            let held: Vec<Name> = names.filter(|name| around.holds(*name)).collect();
+            held.len() > 1 || held.iter().any(|name| read_outside(*name, around))
+        })
+    };
+    (0..groups.len()).filter(|at| ahead(&groups[*at])).collect()
+}
+
 fn placed(body: &Body) -> Result<Body> {
     fn within(body: &Body, around: &[Arc<Axis>], roots: &[Name]) -> Result<Body> {
         let mut out = body.clone();
-        // The groups are read once, of the body as it is given, and each is built as that reading gave it.
-        for group in heads(body, around, roots)? {
-            if let Some((kept, _)) = outline_matched(&out, &group, roots, &|_| true)? {
-                out = kept;
+        loop {
+            // The groups are read of the body as it stands, and each is built as that reading gave it. The ones
+            // that are subroutines of their own inside another's value are made first, and the body is read
+            // again: the value around them then holds their calls.
+            let groups = heads(&out, around, roots)?;
+            let first = ahead_of_their_readers(&out, &groups);
+            let mut made = false;
+            for (at, group) in groups.iter().enumerate() {
+                if (first.is_empty() || first.contains(&at))
+                    && let Some((kept, _)) = outline_matched(&out, group, roots, &|_| true)?
+                {
+                    (out, made) = (kept, true);
+                }
+            }
+            if first.is_empty() || !made {
+                return Ok(out);
             }
         }
-        Ok(out)
     }
     // The step of each recurrence the kernel reaches is read the same way, its parameters the loops around it: a
     // value of the step that its cells repeat is a subroutine the step calls.

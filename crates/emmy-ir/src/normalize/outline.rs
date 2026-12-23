@@ -117,6 +117,11 @@ impl Site {
         self.repeated
     }
 
+    /// Whether the value computes `name` on its way: a value of its cone, not itself.
+    pub(super) fn holds(&self, name: Name) -> bool {
+        name != self.name && self.cone.defined().contains(&name)
+    }
+
     /// The places of buffers the value loads at an argument alone, each with which argument, each pair once.
     fn read_by(&self) -> Vec<(Place, usize)> {
         let mut out: Vec<(Place, usize)> = Vec::new();
