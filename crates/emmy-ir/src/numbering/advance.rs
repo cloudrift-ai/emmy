@@ -1,7 +1,16 @@
-//! The proof that bodies are one step taken again and again, and that step at any place in the walk.
+//! Blocks that are one computation at several places, and what tells the places apart.
 //!
-//! The bodies are read with their integers apart ([`Apart`]). They are one step where they are one block once those
-//! integers are left out, and where every integer moves by one amount from each body to the next.
+//! A block is read with its integers apart ([`Apart`]): what is left is its skeleton, and two blocks of one skeleton
+//! are one computation at two places. What each integer is at each of the blocks is one table ([`Holes`]), and the
+//! two finders of repeated work read it:
+//!
+//! - *The roll* reads it along a chain of steps ([`prove`]): the steps are one step taken again and again where every
+//!   integer moves by one amount from each to the next, and the step at any place in the walk is the first with each
+//!   integer at its place ([`Proved::at`]).
+//! - *The rule for what is a subroutine* reads it over the values of a body ([`Holes::apart`]): an integer that is
+//!   not the same at every value is a parameter, and each value passes its own.
+//!
+//! The first block with an expression at each such integer is written by one function ([`moved`]).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -13,6 +22,74 @@ use crate::body::Body;
 use crate::elementwise::Operation;
 use crate::expr::Expression;
 use crate::statement::{Loop, Statement};
+
+/// The integers of blocks of one skeleton: where each is written in the first block, and what it is at each block.
+#[derive(Debug, Clone)]
+pub struct Holes {
+    places: Vec<usize>,
+    values: Vec<Vec<i64>>,
+}
+
+impl Holes {
+    /// The integers of `first`, a block read with its integers apart.
+    pub fn of(first: &Apart) -> Holes {
+        Holes {
+            places: first.integers.iter().map(|site| site.place).collect(),
+            values: (first.integers.iter())
+                .map(|site| vec![site.value])
+                .collect(),
+        }
+    }
+
+    /// `other`, a block of the first one's skeleton, as one more place.
+    pub fn take(&mut self, other: &Apart) {
+        for (held, site) in self.values.iter_mut().zip(&other.integers) {
+            held.push(site.value);
+        }
+    }
+
+    /// The rule's reading: each integer that is not the same at every block, where it is written and what it is at
+    /// each.
+    pub fn apart(&self) -> Vec<(usize, &[i64])> {
+        let differs = |held: &Vec<i64>| held.iter().any(|value| *value != held[0]);
+        (self.places.iter().zip(&self.values))
+            .filter(|(_, held)| differs(held))
+            .map(|(place, held)| (*place, &held[..]))
+            .collect()
+    }
+
+    /// The roll's reading of one more block, `its` integers: why it is no next step of the blocks so far, where it
+    /// is none. Every integer moves by one amount from each block to the next, and the second block says the amount.
+    fn off_stride(&self, its: &[i64]) -> Option<String> {
+        let index = self.values.first().map_or(1, Vec::len);
+        self.values.iter().zip(its).find_map(|(held, value)| {
+            let delta = match held.get(1) {
+                Some(second) => second - held[0],
+                None => value - held[0],
+            };
+            let expected = held[0] + delta * index as i64;
+            (*value != expected).then(|| {
+                format!(
+                    "an integer of step {index} is {value}, where {} moving {delta} a step gives {expected}",
+                    held[0]
+                )
+            })
+        })
+    }
+
+    /// The roll's reading of the blocks: each integer that moves, where it is written, its value at the first block
+    /// and its move per step.
+    fn strides(&self) -> Vec<(usize, i64, i64)> {
+        let moves = (self.places.iter().zip(&self.values)).map(|(place, held)| {
+            (
+                *place,
+                held[0],
+                held.get(1).map_or(0, |next| next - held[0]),
+            )
+        });
+        moves.filter(|(.., delta)| *delta != 0).collect()
+    }
+}
 
 /// What [`prove`] found: the first body, how far each of its integers moves per step, and how many of the bodies
 /// it holds for.
@@ -39,7 +116,7 @@ pub enum By {
 
 /// `body` with every expression node and every loop axis an object of its own: two places that held one shared
 /// node are then two nodes, and a place is told by its node.
-fn unshared(body: &Body) -> Body {
+pub fn unshared(body: &Body) -> Body {
     fn fresh(e: &Expression) -> Expression {
         let over = e.map_children(&mut |child| fresh(child));
         Expression::new(over.0.expr.clone())
@@ -53,6 +130,24 @@ fn unshared(body: &Body) -> Body {
             })),
             _ => stmt,
         }])
+    })
+}
+
+/// `body`, whose expression nodes are each its own ([`unshared`]), with each node `add` names more by what it gives:
+/// the block at another place of the integer that node adds. A sum that moves holds its own integers, as a choice
+/// between coordinates it reads does, and each moves too.
+pub fn moved(body: &Body, add: &dyn Fn(usize) -> Option<Expression>) -> Body {
+    fn within(e: &Expression, add: &dyn Fn(usize) -> Option<Expression>) -> Expression {
+        let inner = e.map_children(&mut |child| within(child, add));
+        match add(Arc::as_ptr(&e.0) as usize) {
+            Some(more) => Expression::binary(Operation::Add, inner, more),
+            None => inner,
+        }
+    }
+    body.map(&mut |stmt| {
+        Some(vec![Statement::map_expressions(stmt, &mut |e| {
+            within(e, add)
+        })])
     })
 }
 
@@ -111,52 +206,28 @@ pub fn prove(bodies: &[Body]) -> std::result::Result<Proved, String> {
     }
     let step = unshared(&bodies[0]);
     let first = Apart::of(&step, &spelled_key);
-    // Each integer of the first body: its value at every step so far.
-    let mut values: Vec<Vec<i64>> = first
-        .values()
-        .into_iter()
-        .map(|value| vec![value])
-        .collect();
+    let mut holes = Holes::of(&first);
     let mut steps = 1;
     for (index, body) in bodies.iter().enumerate().skip(1) {
         let other = Apart::of(body, &spelled_key);
-        let its = other.values();
-        let why = if other.number != first.number || its.len() != values.len() {
-            Some(another(index))
-        } else {
-            values.iter().zip(&its).find_map(|(held, value)| {
-                let delta = if index == 1 {
-                    value - held[0]
-                } else {
-                    held[1] - held[0]
-                };
-                let expected = held[0] + delta * index as i64;
-                (*value != expected).then(|| {
-                    format!(
-                        "an integer of step {index} is {value}, where {} moving {delta} a step gives {expected}",
-                        held[0]
-                    )
-                })
-            })
+        let one = other.number == first.number && other.integers.len() == first.integers.len();
+        let why = match one {
+            true => holes.off_stride(&other.values()),
+            false => Some(another(index)),
         };
         if let Some(why) = why {
             stopped = Some(why);
             break;
         }
-        for (held, value) in values.iter_mut().zip(its) {
-            held.push(value);
-        }
+        holes.take(&other);
         steps += 1;
     }
     if steps < 2 {
         return Err(stopped.unwrap_or_default());
     }
-    let moves = (first.integers.iter().zip(&values))
-        .map(|(site, held)| (site.place, held[0], held[1] - held[0]));
-    let moves = moves.filter(|(.., delta)| *delta != 0).collect();
     Ok(Proved {
         step,
-        moves,
+        moves: holes.strides(),
         steps,
         stopped,
     })
@@ -187,26 +258,17 @@ impl Proved {
             .iter()
             .map(|(place, base, delta)| (*place, (*base, *delta)))
             .collect();
-        fn moved(
-            e: &Expression,
-            places: &HashMap<usize, (i64, i64)>,
-            add: &dyn Fn(i64) -> Expression,
-        ) -> Expression {
-            // A sum that moves holds its own integers, as a choice between coordinates it reads does: each moves too.
-            let within = e.map_children(&mut |child| moved(child, places, add));
-            match places.get(&(Arc::as_ptr(&e.0) as usize)) {
-                Some((_, delta)) => Expression::binary(Operation::Add, within, add(*delta)),
-                None => within,
-            }
-        }
+        let at_its_place = moved(&self.step, &|place| {
+            places.get(&place).map(|(_, delta)| add(*delta))
+        });
         let mut refused = None;
-        let body = self.step.map(&mut |stmt| {
-            let stmt = Statement::map_expressions(stmt, &mut |e| moved(e, &places, &add));
-            let Statement::Loop(l) = &*stmt else {
-                return Some(vec![stmt]);
+        // The loops stand as they stood: `moved` writes expressions alone, so an axis is still told by its place.
+        let body = at_its_place.map(&mut |stmt| {
+            let Statement::Loop(l) = &**stmt else {
+                return Some(vec![stmt.clone()]);
             };
             let Some((extent, delta)) = places.get(&(Arc::as_ptr(&l.axis) as usize)) else {
-                return Some(vec![stmt]);
+                return Some(vec![stmt.clone()]);
             };
             let sized = |extent: i64| {
                 Arc::new(Axis {

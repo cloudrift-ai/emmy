@@ -71,19 +71,6 @@ pub fn block_number(body: &Body, input: &dyn Fn(&Name) -> Key) -> Number {
     numbered(body, input, Chains::Flat, false).number()
 }
 
-/// The value `name` of `body` as the block that stores it at the coordinates `around`, each of any extent: its number
-/// and the coordinate expressions it is read at. Where its statements stand and what they are called is not read: it is
-/// what the normal form shares equal values by.
-pub fn value_in(
-    body: &Body,
-    name: Name,
-    around: &[Name],
-    input: &dyn Fn(&Name) -> Key,
-) -> Option<Value> {
-    let mut numbering = numbered(&over_any(body, around), input, Chains::Flat, false);
-    numbering.values.remove(&name)
-}
-
 fn over_any(body: &Body, around: &[Name]) -> Body {
     let axes = around.iter().rev();
     axes.fold(body.clone(), |inner, name| {
@@ -101,23 +88,27 @@ pub struct Apart {
     pub integers: Vec<Site>,
 }
 
+/// One value of `numbering`, which holds its integers apart: its number with those left out of its parameters, and
+/// the integers.
+fn set_apart(numbering: &Numbering, (number, params): &Value) -> (Number, Vec<Site>) {
+    let mut integers = Vec::new();
+    let form = params.iter().map(|param| match offset_of(param) {
+        Some((_, site)) => {
+            integers.push(numbering.sites[site as usize]);
+            Key::None
+        }
+        None => Key::Param(param.clone()),
+    });
+    let form = Key::Tuple(form.collect());
+    (hash_parts([Key::Num(number.clone()), form]), integers)
+}
+
 impl Apart {
     pub fn of(body: &Body, input: &dyn Fn(&Name) -> Key) -> Apart {
         let numbering = numbered(body, input, Chains::Flat, true);
         let mut stores: Vec<(Number, Vec<Site>)> = (numbering.given(0, numbering.refs.len()))
             .into_iter()
-            .map(|(number, params)| {
-                let mut integers = Vec::new();
-                let form = params.iter().map(|param| match offset_of(param) {
-                    Some((_, site)) => {
-                        integers.push(numbering.sites[site as usize]);
-                        Key::None
-                    }
-                    None => Key::Param(param.clone()),
-                });
-                let form = Key::Tuple(form.collect());
-                (hash_parts([Key::Num(number.clone()), form]), integers)
-            })
+            .map(|value| set_apart(&numbering, value))
             .collect();
         let values = |sites: &[Site]| sites.iter().map(|site| site.value).collect::<Vec<_>>();
         stores.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| values(&a.1).cmp(&values(&b.1))));
@@ -129,6 +120,20 @@ impl Apart {
             number: hash_parts(numbers),
             integers: integers.concat(),
         }
+    }
+
+    /// The value `name` of `body` as the block that stores it at the coordinates `around`, each of any extent, with
+    /// its integers apart: what the rule for what is a subroutine compares two values by. Where its statements stand
+    /// and what they are called is not read.
+    pub fn value(
+        body: &Body,
+        name: Name,
+        around: &[Name],
+        input: &dyn Fn(&Name) -> Key,
+    ) -> Option<Apart> {
+        let numbering = numbered(&over_any(body, around), input, Chains::Flat, true);
+        let (number, integers) = set_apart(&numbering, numbering.values.get(&name)?);
+        Some(Apart { number, integers })
     }
 
     pub fn values(&self) -> Vec<i64> {

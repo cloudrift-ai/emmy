@@ -23,6 +23,15 @@ pub(super) struct Parameter {
 }
 
 impl Parameter {
+    /// The parameter a value passes one integer for.
+    pub(super) fn literal(value: i64) -> Parameter {
+        Parameter {
+            value: Expression::int(value),
+            ends: (value, value),
+            axis: None,
+        }
+    }
+
     /// The axis it stands over and the coordinate it is, where it is one read as it is.
     pub(super) fn axis(&self) -> Option<(&Dim, &Expression)> {
         self.axis.as_ref().map(|extent| (extent, &self.value))

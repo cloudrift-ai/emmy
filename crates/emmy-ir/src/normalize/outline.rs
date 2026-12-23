@@ -4,9 +4,10 @@
 //! back to the outermost loop that binds what it reads.
 //!
 //! A parameter is an expression, not a coordinate: a key head read at `h / 2` is a value over the key heads, and a
-//! column read at `j + 8` a value over the columns. What an expression is made of is read off each value alone
-//! ([`super::arguments`]), and a value that is another at a place of its own is a call of it ([`Site::call`]): one
-//! subroutine, called at the place of each, its parameters over what the calls read between them.
+//! column read at `j + 8` a value over the columns ([`super::arguments`]). Two values are one subroutine where they
+//! are one block once their integers are left out, the comparison the roll makes of two steps
+//! ([`crate::numbering::Holes`]): an integer that is not the same at each is one more parameter, and each value is a
+//! call at its own place ([`at_their_places`]).
 //!
 //! What a value reads beside its other readers is copied, not moved: a load or a constant is read again where the
 //! subroutine needs it, and a value two places read is a subroutine of its own before either of them is outlined.
@@ -27,7 +28,7 @@ use crate::body::{Body, Subroutine};
 use crate::elementwise::Operation;
 use crate::expr::{Expr, ExprClass, Expression, SimplifyCtx, affine_form};
 use crate::field::{Axes, Exprs, Rewriter};
-use crate::numbering::{Key, Value, value_in};
+use crate::numbering::{Apart, Holes, Key, Number, moved, unshared};
 use crate::order::updates_ahead;
 use crate::statement::{Call, Roles, Statement};
 use crate::{Name, Result};
@@ -92,13 +93,15 @@ pub(super) struct Site {
     ctx: SimplifyCtx,
 }
 
-/// How a value is read, which every value of one subroutine has in common: what is computed from its arguments, the
-/// arguments over the parameters, and the axis of each parameter that is read as it is.
+/// How a value is read, which every value of one subroutine has in common: what is computed from its arguments once
+/// its integers are left out ([`Apart`]), the arguments over the parameters, the axis of each parameter that is read
+/// as it is, and the lengths of its own loops, which are no place of a value.
 #[derive(PartialEq)]
 struct Way {
-    content: Value,
+    content: Number,
     arguments: Vec<Expression>,
     axes: Vec<Option<Dim>>,
+    extents: Vec<i64>,
 }
 
 impl Site {
@@ -106,21 +109,34 @@ impl Site {
         self.name
     }
 
-    /// How the value is read ([`Way`]), a buffer `renames` takes left unnamed: two values read one way are one
-    /// subroutine, called at the place of each.
-    fn way(&self, renames: &dyn Fn(Name) -> bool) -> Option<Way> {
+    /// How the value is read ([`Way`]), a buffer `renames` takes left unnamed, and the value with its integers apart:
+    /// two values read one way are one subroutine, called at the place of each.
+    fn way(&self, renames: &dyn Fn(Name) -> bool) -> Option<(Way, Apart)> {
         let around: Vec<Name> = (0..self.arguments.len()).map(argument).collect();
         let buffer = |name: &Name| match renames(*name) {
             true => Key::None,
             false => Key::Str(*name),
         };
-        Some(Way {
-            content: value_in(&self.cone, self.result, &around, &buffer)?,
+        let read = Apart::value(&self.cone, self.result, &around, &buffer)?;
+        let mut loops = HashSet::new();
+        self.cone.walk(&mut |here| {
+            if let Statement::Loop(l) = &**here.stmt() {
+                loops.insert(Arc::as_ptr(&l.axis) as usize);
+            }
+        });
+        let lengths = read
+            .integers
+            .iter()
+            .filter(|site| loops.contains(&site.place));
+        let way = Way {
+            content: read.number.clone(),
             arguments: self.arguments.clone(),
             axes: (self.parameters.iter())
                 .map(|held| held.axis().map(|(extent, _)| extent.clone()))
                 .collect(),
-        })
+            extents: lengths.map(|site| site.value).collect(),
+        };
+        Some((way, read))
     }
 }
 
@@ -140,27 +156,75 @@ impl Site {
 }
 
 /// `sites` by the value each is a call of: the values read one way are calls of one ([`Site::way`]), a buffer
-/// `renames` takes left unnamed. The numbering says so and nothing else does: two values of one number over the same
-/// arguments are one computation, and a value at another place of its integers is another value.
+/// `renames` takes left unnamed. The numbering says so and nothing else does: values that are one block once their
+/// integers are left out are one computation, each at its own place ([`at_their_places`]).
 pub(super) fn by_value(sites: Vec<Site>, renames: &dyn Fn(Name) -> bool) -> Result<Vec<Vec<Site>>> {
     let way = |site: Site| (site.way(renames), site);
-    let mut left: Vec<(Option<Way>, Site)> = sites.into_iter().map(way).collect();
-    // No order of the statements decides which group stands first: of as many parameters, the one of the greatest
-    // content.
+    let mut left: Vec<(Option<(Way, Apart)>, Site)> = sites.into_iter().map(way).collect();
+    // No order of the statements decides which group stands first, nor which of its values the others are calls of:
+    // of as many parameters, the one of the greatest content, and of those the one at the least integers.
     left.sort_by_cached_key(|(way, site)| {
-        let content = way.as_ref().map(|way| way.content.clone());
-        (Reverse(site.parameters.len()), Reverse(content))
+        let content = way.as_ref().map(|(way, _)| way.content.clone());
+        let integers = way.as_ref().map(|(_, read)| read.values());
+        (Reverse(site.parameters.len()), Reverse(content), integers)
     });
-    let mut groups: Vec<(Option<Way>, Vec<Site>)> = Vec::new();
-    for (way, site) in left {
+    let mut groups: Vec<(Option<Way>, Vec<(Site, Option<Apart>)>)> = Vec::new();
+    for (read, site) in left {
+        let (way, read) = read.map_or((None, None), |(way, read)| (Some(way), Some(read)));
         match (groups.iter_mut()).find(|(held, _)| way.is_some() && *held == way) {
-            Some((_, group)) => group.push(site),
-            None => groups.push((way, vec![site])),
+            Some((_, group)) => group.push((site, read)),
+            None => groups.push((way, vec![(site, read)])),
         }
     }
     // The value read at the most places first.
     groups.sort_by_key(|(_, group)| Reverse(group.len()));
-    Ok(groups.into_iter().map(|(_, group)| group).collect())
+    Ok(groups
+        .into_iter()
+        .map(|(_, group)| at_their_places(group))
+        .collect())
+}
+
+/// The values of one way as calls of the first of them. An integer that is not the same at every one is one more
+/// parameter of the value they all are, and each passes its own ([`Holes::apart`]): the first with that parameter
+/// where the integer stood is the value at any place.
+fn at_their_places(group: Vec<(Site, Option<Apart>)>) -> Vec<Site> {
+    let read: Option<Vec<&Apart>> = group.iter().map(|(_, read)| read.as_ref()).collect();
+    let apart = read.filter(|read| read.len() > 1).map(|read| {
+        let mut holes = Holes::of(read[0]);
+        for other in &read[1..] {
+            holes.take(other);
+        }
+        holes
+    });
+    let apart = apart.as_ref().map_or(vec![], Holes::apart);
+    if apart.is_empty() {
+        return group.into_iter().map(|(site, _)| site).collect();
+    }
+    let general = &group[0].0;
+    let from = general.arguments.len();
+    let more: HashMap<usize, Expression> = (apart.iter().enumerate())
+        .map(|(at, (place, held))| {
+            let passed = Expression::var(&argument(from + at));
+            let past = Expression::binary(Operation::Subtract, passed, Expression::int(held[0]));
+            (*place, past)
+        })
+        .collect();
+    let cone = moved(&general.cone, &|place| more.get(&place).cloned());
+    let mut arguments = general.arguments.clone();
+    arguments.extend((0..apart.len()).map(|at| Expression::var(&parameter(from + at))));
+    let placed = group.iter().enumerate().map(|(index, (site, _))| {
+        let mut parameters = site.parameters.clone();
+        parameters.extend((apart.iter()).map(|(_, held)| Parameter::literal(held[index])));
+        Site {
+            name: site.name,
+            cone: cone.clone(),
+            result: general.result,
+            arguments: arguments.clone(),
+            parameters,
+            ctx: site.ctx.clone(),
+        }
+    });
+    placed.collect()
 }
 
 /// `body` with each name of `at` the expression it maps to, at any depth, all at once: a parameter may take the name
@@ -427,7 +491,8 @@ impl<'a> Sites<'a> {
         };
         Ok(Some(Site {
             name,
-            cone,
+            // Each node of the cone its own, so an integer of it is one place ([`Site::way`]).
+            cone: unshared(&cone),
             result: name,
             arguments,
             parameters,
