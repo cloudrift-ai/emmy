@@ -622,6 +622,35 @@ def test_refused_piece_rows_rerank_within_the_composed_route(monkeypatch):
     assert _kernels(terminal) == {"y_ws": ("k_ws", 24), "y": ("k_residual", 8)}, "the refused piece re-ranks onto its third row"
 
 
+def test_a_retry_takes_the_cut_from_the_memo(monkeypatch):
+    # The consumer piece's first two rows are refused, so the compile takes three attempts. The root's cut fork has
+    # the same ballot and blocklist in each, so the placement prior ranks it once in the compile and the later
+    # attempts take the cut from the memo, recorded in their receipts as a single attempt records it. A second
+    # compile shares nothing.
+    import emmy.compiler.pipeline.search.policy.greedy as greedy_mod
+    from emmy.compiler.ir.tile.ir import TileOp
+    from emmy.compiler.pipeline.pipeline import Run
+    from emmy.compiler.pipeline.search.pins import PLACEMENT_DECISIONS_HINT
+
+    _elect_composed_route(monkeypatch)
+    # These tiles have no body, so each is known by its knobs.
+    monkeypatch.setattr(TileOp, "identity_key", lambda self, **_: tuple(sorted(self.knobs.items())))
+    ranked: list[str] = []
+    rank = greedy_mod.kernel_set_ranking
+    monkeypatch.setattr(greedy_mod, "kernel_set_ranking", lambda fp, *a: (ranked.append(fp.node_id), rank(fp, *a))[1])
+    attempts: list = []
+    resolve = Run.resolve
+    monkeypatch.setattr(Run, "resolve", lambda self, *a, **k: (attempts.append(1), resolve(self, *a, **k))[1])
+
+    retried = _composed_route_pipeline({"k_residual": {24, 16}}, rows=(8, 16, 24)).run(_graph_with_tile(), ctx=_small_smem_ctx())
+    assert len(attempts) == 3 and ranked == ["y"], "three attempts, one ranking of the root's cut"
+    ranked.clear()
+    attempts.clear()
+    single = _composed_route_pipeline({}, rows=(8, 16, 24)).run(_graph_with_tile(), ctx=_small_smem_ctx())
+    assert len(attempts) == 1 and ranked == ["y"], "a fresh compile ranks the cut again"
+    assert retried.hints.get(PLACEMENT_DECISIONS_HINT) == single.hints.get(PLACEMENT_DECISIONS_HINT)
+
+
 def test_greedy_compile_retains_final_placement_receipt(monkeypatch):
     """The A/B pin gate can verify a consumed graph splice after CUDA emission."""
     from emmy.compiler.pipeline.search.pins import PLACEMENT_DECISIONS_HINT

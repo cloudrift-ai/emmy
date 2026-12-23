@@ -106,7 +106,7 @@ class GreedyStrategy(SearchStrategy):
         # truncated build terminates in an earlier dialect, where a surviving tile is the answer.
         complete = pipeline.lowers_to_cuda
         blocked: dict[str, set[frozenset]] = {}
-        # One schedule decision memo for every attempt: a retry decides again only where its blocklist changed.
+        # One decision memo for every attempt: a retry decides again only where its blocklist changed.
         decisions: dict = {}
         # The evidence is the DB: the tune DB's rows, and the golden rows in scope imported among them
         # (``evidence.evidence_db``). Only a pipeline that reaches the cut pass consults it: the
