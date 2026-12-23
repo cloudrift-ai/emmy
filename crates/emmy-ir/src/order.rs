@@ -388,20 +388,23 @@ pub fn stores_ahead_of_loads(body: &Body) -> Result<Body> {
         let bodies: Result<Vec<Body>> = nested.iter().map(stores_ahead_of_loads).collect();
         Ok(Statement::rebuild_bodies(stmt, bodies?))
     })?;
+    Ok(scope_in_store_order(&body).unwrap_or(body))
+}
+
+/// The statements of one scope, each behind the ones that define what it reads and behind the ones that store what it
+/// loads ([`stores_ahead_of_loads`]), as given wherever that asks nothing. `None` where two wait on each other.
+pub fn scope_in_store_order(body: &Body) -> Option<Body> {
     let touched: Vec<Body> = (body.stmts().iter())
         .map(|stmt| Body::new(vec![stmt.clone()]))
         .collect();
-    if touched.iter().all(|held| held.buffers().1.is_empty()) {
-        return Ok(body);
-    }
-    let mut incoming = ordering_constraints(&body, false);
+    let mut incoming = ordering_constraints(body, false);
     for (reader, waits) in incoming.iter_mut().enumerate() {
         let loads = &touched[reader].buffers().0;
         let stores = |held: &Body| held.buffers().1.iter().any(|name| loads.contains(name));
         let ahead = (0..touched.len()).filter(|at| *at != reader && stores(&touched[*at]));
         waits.extend(ahead);
     }
-    Ok(body.topological_order(&incoming).unwrap_or(body))
+    body.topological_order(&incoming).ok()
 }
 
 #[cfg(test)]

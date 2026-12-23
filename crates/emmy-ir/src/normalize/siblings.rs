@@ -10,11 +10,11 @@ use super::axes::{free, free_chain};
 use super::simplify::simplify_body;
 use super::{canonicalize_expressions, distinct_names, with_bodies};
 use crate::axis::{Axis, Dim};
-use crate::body::{Body, exposed_defines, free_names, ordered_sibling_defs};
+use crate::body::{Body, free_names, ordered_sibling_defs};
 use crate::elementwise::Operation;
 use crate::expr::Expression;
 use crate::numbering::{Chains, Key, Number, digest, expression_key, told};
-use crate::order::ordering_constraints;
+use crate::order::{ordering_constraints, scope_in_store_order};
 use crate::statement::*;
 use crate::{Name, Result};
 
@@ -370,21 +370,58 @@ fn past(first: &Loop, extent: i64, count: i64) -> Arc<Statement> {
     }))
 }
 
-/// Whether `stmts[late]` may stand at `stmts[early]`: it moves up past nothing that touches what it stores, stores
-/// what it loads, or defines what it reads.
-fn moves_up(stmts: &[Arc<Statement>], early: usize, late: usize) -> bool {
-    let names = |held: &[Name]| held.iter().copied().collect::<BTreeSet<Name>>();
-    let moving = Body::new(vec![stmts[late].clone()]);
-    let between = Body::new(stmts[early + 1..late].to_vec());
-    let (loads, stores) = (names(&moving.buffers().0), names(&moving.buffers().1));
-    let (loaded, written) = (names(&between.buffers().0), names(&between.buffers().1));
-    let defined: HashSet<Name> = (between.stmts().iter())
-        .flat_map(|stmt| exposed_defines(stmt))
-        .collect();
-    stores.is_disjoint(&loaded)
-        && stores.is_disjoint(&written)
-        && loads.is_disjoint(&written)
-        && !moving.free().iter().any(|name| defined.contains(name))
+/// `stmts` with `joined` where `stmts[early]` stood and `stmts[late]` gone, each statement behind what defines what it
+/// reads and what stores what it loads: where the joined statement can stand at all. `None` where it can stand
+/// nowhere: a statement between the two waits on one of them and the other on it.
+fn joined_at(
+    stmts: &[Arc<Statement>],
+    early: usize,
+    late: usize,
+    joined: Arc<Statement>,
+) -> Option<Vec<Arc<Statement>>> {
+    let mut held = stmts.to_vec();
+    held[early] = joined;
+    held.remove(late);
+    Some(scope_in_store_order(&Body::new(held))?.stmts().to_vec())
+}
+
+/// `stmts` with the loops of each named apart from the loops of the ones ahead of it: two nests a body was given
+/// under the same names are still two nests.
+fn loops_named_apart(stmts: &[Arc<Statement>]) -> Vec<Arc<Statement>> {
+    let mut taken: HashSet<Name> = HashSet::new();
+    for stmt in stmts {
+        let held = Body::new(vec![stmt.clone()]);
+        taken.extend(held.defined().iter().copied());
+        taken.extend(held.free().iter().copied());
+    }
+    let mut seen: HashSet<Name> = HashSet::new();
+    let mut out = Vec::with_capacity(stmts.len());
+    for stmt in stmts {
+        let held = Body::new(vec![stmt.clone()]);
+        let loops: Vec<Name> = (held.iter_stmts().iter())
+            .flat_map(|inner| inner.binds_axes())
+            .collect();
+        let mut names: HashMap<Name, Name> = HashMap::new();
+        for name in loops
+            .iter()
+            .filter(|name| seen.contains(name) || taken.contains(name))
+        {
+            let other = (0..)
+                .map(|count| Name::new(&format!("{name}_{count}")))
+                .find(|other| !seen.contains(other) && !taken.contains(other));
+            names.insert(*name, other.expect("a counter has a free name"));
+        }
+        seen.extend(
+            loops
+                .iter()
+                .map(|name| names.get(name).copied().unwrap_or(*name)),
+        );
+        out.push(match names.is_empty() {
+            true => stmt.clone(),
+            false => Statement::rename(stmt, &names),
+        });
+    }
+    out
 }
 
 /// What a nest is told by once its expressions are simplified: its skeleton, and its integers ([`told`]).
@@ -394,8 +431,7 @@ fn read(nest: &Arc<Statement>) -> Result<(Number, Vec<i64>)> {
 }
 
 /// The one nest `stmts[first]` and `stmts[next]` are where the second goes on where the first ends: the first nest
-/// written at the trips past its own is the second, skeleton and integers. The nest that stands later in the body
-/// moves up to the other, past nothing that touches what it stores or stores what it reads.
+/// written at the trips past its own is the second, skeleton and integers.
 fn gone_on(stmts: &[Arc<Statement>], first: usize, next: usize) -> Result<Option<Arc<Statement>>> {
     let (Statement::Loop(a), Statement::Loop(b)) = (&*stmts[first], &*stmts[next]) else {
         return Ok(None);
@@ -428,9 +464,6 @@ fn gone_on(stmts: &[Arc<Statement>], first: usize, next: usize) -> Result<Option
     if next < first && !loads.is_disjoint(&stores) {
         return Ok(None);
     }
-    if !moves_up(stmts, first.min(next), first.max(next)) {
-        return Ok(None);
-    }
     Ok((read(&past(a, trips, more))? == read(&stmts[next])?)
         .then(|| Arc::new(Statement::Loop(sized(a, trips + more)))))
 }
@@ -457,9 +490,11 @@ pub(super) fn nests_that_go_on(body: &Body) -> Result<Body> {
         let nests: Vec<usize> = (0..stmts.len()).filter(|at| nest(&stmts[*at])).collect();
         for &first in &nests {
             for &next in nests.iter().filter(|next| **next != first) {
-                if let Some(one) = gone_on(&stmts, first, next)? {
-                    stmts[first.min(next)] = one;
-                    stmts.remove(first.max(next));
+                let one = gone_on(&stmts, first, next)?;
+                let joined =
+                    one.and_then(|one| joined_at(&stmts, first.min(next), first.max(next), one));
+                if let Some(joined) = joined {
+                    stmts = joined;
                     continue 'again;
                 }
             }
@@ -671,45 +706,51 @@ fn over_shared(one: &Nest, other: &Nest, pairs: &[(usize, usize)], first: bool) 
 /// ([`in_step`]), and the nests inside a shared loop share theirs the same way. Of two nests the one that computes
 /// the lesser thing leads ([`Nest::key`]): the shared loops stand in its order, and its loops pair first.
 pub(super) fn nests_over_shared_loops(body: &Body) -> Result<Body> {
-    let mut stmts: Vec<Arc<Statement>> = body.stmts().to_vec();
-    let merged = |stmts: &[Arc<Statement>]| -> Result<Option<(usize, usize, Arc<Statement>)>> {
-        for early in 0..stmts.len() {
-            let Some(one) = Nest::of(&stmts[early]) else {
-                continue;
-            };
-            for late in early + 1..stmts.len() {
-                let Some(other) = Nest::of(&stmts[late]) else {
-                    continue;
-                };
-                let held = |name: &Name| one.terminal.defined().contains(name);
-                let walked = |l: &Loop| one.chain.iter().any(|own| own.axis.name == l.axis.name);
-                if other.terminal.defined().iter().any(held)
-                    || other.chain.iter().any(walked)
-                    || !moves_up(stmts, early, late)
-                {
+    let mut stmts: Vec<Arc<Statement>> = loops_named_apart(body.stmts());
+    let merged = |stmts: &[Arc<Statement>]| -> Result<Option<Vec<Arc<Statement>>>> {
+        // The nests in the order of what they compute: which two are tried first is no fact of where they stand.
+        let found = stmts.iter().enumerate();
+        let found: Vec<(usize, Nest)> = found
+            .filter_map(|(at, stmt)| Some((at, Nest::of(stmt)?)))
+            .collect();
+        if found.len() < 2 {
+            return Ok(None);
+        }
+        let mut nests = Vec::with_capacity(found.len());
+        for (at, nest) in found {
+            nests.push((nest.key()?, at, nest));
+        }
+        nests.sort_by(|(a, ..), (b, ..)| a.cmp(b));
+        for (place, (_, at, lead)) in nests.iter().enumerate() {
+            for (_, other, follow) in &nests[place + 1..] {
+                let held = |name: &Name| lead.terminal.defined().contains(name);
+                if follow.terminal.defined().iter().any(held) {
                     continue;
                 }
-                let leads = one.key()? <= other.key()?;
-                let (lead, follow) = match leads {
-                    true => (&one, &other),
-                    false => (&other, &one),
+                // The one that stood first in the body runs first inside the shared loops.
+                let leads = at < other;
+                let (one, behind) = match leads {
+                    true => (lead, follow),
+                    false => (follow, lead),
                 };
                 let pairs = paired(lead, follow);
                 let stood: Vec<(usize, usize)> = match leads {
                     true => pairs.clone(),
                     false => pairs.iter().map(|(u, v)| (*v, *u)).collect(),
                 };
-                if !pairs.is_empty() && in_step(&one, &other, &stood) {
-                    let nest = over_shared(lead, follow, &pairs, leads);
-                    return Ok(Some((early, late, nest)));
+                if pairs.is_empty() || !in_step(one, behind, &stood) {
+                    continue;
+                }
+                let nest = over_shared(lead, follow, &pairs, leads);
+                if let Some(joined) = joined_at(stmts, *at.min(other), *at.max(other), nest) {
+                    return Ok(Some(joined));
                 }
             }
         }
         Ok(None)
     };
-    while let Some((early, late, nest)) = merged(&stmts)? {
-        stmts[early] = nest;
-        stmts.remove(late);
+    while let Some(joined) = merged(&stmts)? {
+        stmts = joined;
     }
     let inner = |stmt: &Arc<Statement>| match &**stmt {
         Statement::Loop(l) if !l.body.writes().is_empty() => {
