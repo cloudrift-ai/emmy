@@ -806,18 +806,15 @@ pub(super) fn div_mod_decompose(
         {
             l = split_addend(left, n, ctx)?;
         }
-        let (Some((ql, rl)), Some((qr, rr))) = (l, r) else {
-            return Ok(None);
-        };
-        let r_sum = Expression::binary(Operation::Add, rl, rr).simplify(ctx)?;
-        let Some(rng) = r_sum.range(ctx) else {
-            return Ok(None);
-        };
-        if rng.lo < 0 || rng.hi >= n as i128 {
-            return Ok(None);
+        if let (Some((ql, rl)), Some((qr, rr))) = (l, r) {
+            let r_sum = Expression::binary(Operation::Add, rl, rr).simplify(ctx)?;
+            let below = |rng: Interval| rng.lo >= 0 && rng.hi < n as i128;
+            if r_sum.range(ctx).is_some_and(below) {
+                let q = Expression::binary(Operation::Add, ql, qr).simplify(ctx)?;
+                return Ok(Some((q, r_sum)));
+            }
         }
-        let q = Expression::binary(Operation::Add, ql, qr).simplify(ctx)?;
-        return Ok(Some((q, r_sum)));
+        return by_a_shared_multiple(expression, n, ctx);
     }
     if let Some((op, left, divisor)) = expression.as_binary()
         && op.is_division()
@@ -830,6 +827,42 @@ pub(super) fn div_mod_decompose(
             q_inner,
             Expression::binary(op, r_inner, divisor.clone()).simplify(ctx)?,
         )));
+    }
+    Ok(None)
+}
+
+/// A sum as `k·x + r`, `0 <= r < k`, for a `k` that divides `n` and every multiple of the terms `x` is made of: its
+/// quotient by `n` is `x / (n / k)` and its remainder `k·(x % (n / k)) + r`. The terms share the multiple, where no one
+/// of them shows the divisor alone: `(6144·a + 256·b + c) / 4096` is `(24·a + b) / 16` for `c` in `0..256`. So a flat
+/// index has one spelling, whether it was given flat or by the row and the column it is made of. The terms of the
+/// greatest multiples are tried first, so `x` holds as few terms as it can.
+fn by_a_shared_multiple(
+    expression: &Expression,
+    n: i64,
+    ctx: &SimplifyCtx,
+) -> Result<Option<(Expression, Expression)>> {
+    let mut terms = Vec::new();
+    signed_terms(expression, 1, &mut terms);
+    let Some(mut terms) = collected(terms) else {
+        return Ok(None);
+    };
+    terms.sort_by_key(|(by, _)| std::cmp::Reverse(*by));
+    for cut in 1..=terms.len() {
+        let (over, rest) = terms.split_at(cut);
+        let k = over.iter().fold(n, |k, (by, _)| gcd(k, *by));
+        let below = |rng: Interval| rng.lo >= 0 && rng.hi < k as i128;
+        if k <= 1 || k == n || over[cut - 1].0 <= 0 || !sum_range(rest, ctx).is_some_and(below) {
+            continue;
+        }
+        let x = summed(over.iter().map(|(by, term)| (by / k, term.clone()))).simplify(ctx)?;
+        if !non_negative(&x, ctx) {
+            continue;
+        }
+        let d = Expression::int(n / k);
+        let q = Expression::binary(Operation::Divide, x.clone(), d.clone()).simplify(ctx)?;
+        let low = Expression::binary(Operation::Remainder, x, d);
+        let r = summed([(k, low)].into_iter().chain(rest.iter().cloned())).simplify(ctx)?;
+        return Ok(Some((q, r)));
     }
     Ok(None)
 }
@@ -1392,6 +1425,37 @@ mod tests {
         assert_eq!(
             simplified("(i % 4 + 3) / 4 + i / 4"),
             simplified("(i + 3) / 4")
+        );
+    }
+
+    /// The terms of a flat index share a multiple where no one of them shows the divisor: its quotient and its
+    /// remainder are those of what is left with the multiple taken out. So the index given flat and the one given by
+    /// the row and the column it is made of are one spelling.
+    #[test]
+    fn a_quotient_of_terms_that_share_a_multiple_is_one_of_what_is_left() {
+        let mut ctx = SimplifyCtx::empty();
+        for (name, last) in [("a", 1), ("b", 23), ("c", 255)] {
+            ctx.ranges.insert(name.into(), Interval::new(0, last));
+        }
+        let simplified = |text: &str| {
+            crate::expr::parse(text)
+                .unwrap()
+                .simplify(&ctx)
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(
+            simplified("(6144 * a + 256 * b + c) / 4096"),
+            "(24 * a + b) / 16"
+        );
+        assert_eq!(
+            simplified("(6144 * a + 256 * b + c) % 4096"),
+            simplified("256 * ((24 * a + b) % 16) + c")
+        );
+        // A term that reaches the multiple leaves the terms no multiple to share but its own.
+        assert_eq!(
+            simplified("(6144 * a + 256 * b + 2 * c) / 4096"),
+            "(3072 * a + 128 * b + c) / 2048"
         );
     }
 
