@@ -868,6 +868,16 @@ enum Relation {
     Sum(usize, i64, i64),
     /// An expression of the other at `place`, which stands in it as [`OTHER`].
     Of(usize, Expression),
+    /// An expression of several others, each in it by the name of its place ([`parameter`]).
+    Over(Expression),
+}
+
+/// `e` with every part of it that is `of` named `by`.
+fn named(e: &Expression, of: &Expression, by: &Expression) -> Expression {
+    match e == of {
+        true => by.clone(),
+        false => e.map_children(&mut |child| named(child, of, by)),
+    }
 }
 
 /// What the other parameter is called in the expression a parameter is of it ([`Relation::Of`]).
@@ -877,8 +887,9 @@ const OTHER: &str = "_x";
 /// is none, and the body computes it from the other. The table of what each parameter is at each site says it. A
 /// parameter is one ahead of it taken some integer times with an integer more: a row read at `i` and at `i + 1` is
 /// one row ([`Parameter::affine`]). Or it is an expression of the coordinate another parameter is, to an integer: a
-/// column read through a clamp, beside a test of the column itself, is the column, and the clamp is the body's. One
-/// that is another at some sites and not at others stays a parameter.
+/// column read through a clamp, beside a test of the column itself, is the column, and the clamp is the body's. Or it
+/// is an expression of several others and of nothing else: a clamp of a quotient, beside the quotient and the column
+/// the clamp tests. One that is another at some sites and not at others stays a parameter.
 fn related(sites: &[&Site]) -> Vec<Option<Relation>> {
     let count = sites[0].parameters.len();
     let mut sums: Vec<Option<(usize, i64, i64)>> = vec![None; count];
@@ -911,9 +922,31 @@ fn related(sites: &[&Site]) -> Vec<Option<Relation>> {
     let mut found: Vec<Option<Relation>> = (sums.iter())
         .map(|held| held.map(|(ahead, times, more)| Relation::Sum(ahead, times, more)))
         .collect();
-    // What others are computed from stays a parameter.
-    let mut bases: HashSet<usize> = sums.iter().flatten().map(|(ahead, ..)| *ahead).collect();
+    // What an expression of another is computed from stays a parameter. What another is a multiple of may be an
+    // expression of others itself: a clamped group read at two multiples is computed once, from what it clamps.
+    let mut bases: HashSet<usize> = HashSet::new();
     for place in 0..count {
+        // The shape of `shapes`, one a site, that is this parameter at every site in the ranges each has, `at` what
+        // a site passes for each name of a shape. A test is spelled by what a site's range leaves of it, so the
+        // first row's is an equality where another row's is a bound: the same test there. Of several that hold, the
+        // least by its text.
+        let shape = |shapes: &[Expression],
+                     at: &dyn Fn(&Site) -> HashMap<Name, Expression>|
+         -> Option<Expression> {
+            let holds = |shape: &&Expression| {
+                sites.iter().all(|site| {
+                    let own = site.parameters[place].value();
+                    summed(&shape.substitute(&at(site)), &site.ctx) == summed(own, &site.ctx)
+                })
+            };
+            let first = shapes.first()?;
+            match shapes.iter().all(|held| held == first) {
+                true => Some(first.clone()),
+                false => (shapes.iter().filter(holds))
+                    .min_by_key(|shape| shape.text())
+                    .cloned(),
+            }
+        };
         let of = |other: usize| -> Option<Relation> {
             let mut shapes: Vec<Expression> = Vec::with_capacity(sites.len());
             for site in sites {
@@ -935,22 +968,41 @@ fn related(sites: &[&Site]) -> Vec<Option<Relation>> {
                 }
                 shapes.push(here);
             }
-            // The shape a site spells that is this parameter at every site, in the ranges each has. A test is spelled
-            // by what a site's range leaves of it, so the first row's is an equality where another row's is a bound:
-            // the same test there. Of several that hold, the least by its text.
-            let holds = |shape: &&Expression| {
-                sites.iter().all(|site| {
-                    let whole = site.parameters[other].value().clone();
-                    let at = shape.substitute(&HashMap::from([(Name::new(OTHER), whole)]));
-                    summed(&at, &site.ctx) == summed(site.parameters[place].value(), &site.ctx)
-                })
+            let whole = |site: &Site| {
+                HashMap::from([(Name::new(OTHER), site.parameters[other].value().clone())])
             };
-            let first = shapes.first()?;
-            let shape = match shapes.iter().all(|held| held == first) {
-                true => first,
-                false => (shapes.iter().filter(holds)).min_by_key(|shape| shape.text())?,
+            Some(Relation::Of(other, shape(&shapes, &whole)?))
+        };
+        // Or it is an expression of several others, each where the site passes it, and of nothing else.
+        let over = || -> Option<Relation> {
+            let others = (0..count).filter(|other| *other != place && found[*other].is_none());
+            let others: Vec<usize> = others.collect();
+            let passed = |site: &Site| -> Vec<(Name, Expression)> {
+                let passed = others.iter();
+                let passed = passed
+                    .map(|other| (parameter(*other), site.parameters[*other].value().clone()));
+                let mut passed: Vec<_> = passed
+                    .filter(|(_, held)| !held.free_vars().is_empty())
+                    .collect();
+                // The longest first: a quotient ahead of the coordinate it divides.
+                passed.sort_by_key(|(_, held)| Reverse(held.subterms().len()));
+                passed
             };
-            Some(Relation::Of(other, shape.clone()))
+            let mut shapes: Vec<Expression> = Vec::with_capacity(sites.len());
+            for site in sites {
+                let own = site.parameters[place].value();
+                let here = (passed(site).iter()).fold(own.clone(), |here, (name, held)| {
+                    named(&here, held, &Expression::var(name))
+                });
+                let read = here.free_vars();
+                let others = |name: &Name| others.iter().any(|other| *name == parameter(*other));
+                if own.as_var().is_some() || read.is_empty() || !read.iter().all(others) {
+                    return None;
+                }
+                shapes.push(here);
+            }
+            let at = |site: &Site| passed(site).into_iter().collect();
+            Some(Relation::Over(shape(&shapes, &at)?))
         };
         // Or it is a part of the other: its quotient by an integer, or what that leaves. A group read beside its
         // head is the head's quotient, whether a site says the head whole or as `6 * group + part`. The integers
@@ -1040,9 +1092,15 @@ fn related(sites: &[&Site]) -> Vec<Option<Relation>> {
             continue;
         }
         let kept = || (0..count).filter(|other| *other != place && found[*other].is_none());
-        if let Some(relation) = kept().find_map(of).or_else(|| kept().find_map(part)) {
-            if let Relation::Of(other, _) = &relation {
-                bases.insert(*other);
+        let relation = kept().find_map(of).or_else(|| kept().find_map(part));
+        if let Some(relation) = relation.or_else(over) {
+            match &relation {
+                Relation::Of(other, _) => drop(bases.insert(*other)),
+                Relation::Over(shape) => {
+                    let read = shape.free_vars();
+                    bases.extend((0..count).filter(|other| read.contains(&parameter(*other))));
+                }
+                Relation::Sum(..) => {}
             }
             found[place] = Some(relation);
         }
@@ -1056,7 +1114,48 @@ fn related(sites: &[&Site]) -> Vec<Option<Relation>> {
 /// them off.
 fn parameters_of(sites: &[&Site]) -> (Vec<Dim>, HashMap<Name, Expression>, Vec<Vec<Expression>>) {
     let first = sites[0];
-    let (extents, stands, passed, own) = boxes_of(sites);
+    let (extents, stands, passed, own, relations) = boxes_of(sites);
+    // An argument that is an expression of others is the body's, so what each of the others is to the value is read
+    // with that expression where the argument stood. A part of another, its quotient or what that leaves, is read
+    // as it stands: the two are the digits of one parameter, each a side of its box.
+    let stated = |place: usize| Expression::var(&argument(place));
+    let part = |shape: &Expression| match shape.operation() {
+        Some((Operation::Divide | Operation::Remainder, [of, by])) => {
+            of.as_var() == Some(&Name::from(OTHER)) && by.int_literal().is_some()
+        }
+        _ => false,
+    };
+    let folded: HashMap<Name, Expression> = (relations.iter().enumerate())
+        .filter_map(|(place, relation)| {
+            let made = match relation.as_ref()? {
+                Relation::Of(_, shape) if part(shape) => return None,
+                Relation::Of(other, shape) => {
+                    shape.substitute(&HashMap::from([(Name::from(OTHER), stated(*other))]))
+                }
+                Relation::Over(shape) => {
+                    let others =
+                        (0..relations.len()).map(|other| (parameter(other), stated(other)));
+                    shape.substitute(&others.collect())
+                }
+                Relation::Sum(..) => return None,
+            };
+            Some((argument(place), made))
+        })
+        .collect();
+    let roles: Vec<Option<Value>> = match folded.is_empty() {
+        true => first.roles.clone(),
+        false => {
+            let cone = substituted(&first.cone, &folded);
+            let names: Vec<Name> = (0..own.len()).map(argument).collect();
+            let read = |place: usize| {
+                let read = role(&cone, Some(first.result), &names, place, &[], &|_| {
+                    Key::None
+                });
+                read.ok().flatten()
+            };
+            (0..first.roles.len()).map(read).collect()
+        }
+    };
     // Arguments of one role stand by what each stands over: the order they were stated in is no part of the value.
     let content = |place: usize| -> Vec<(Option<i64>, String)> {
         let extent = |kept: &usize| {
@@ -1066,7 +1165,7 @@ fn parameters_of(sites: &[&Site]) -> (Vec<Dim>, HashMap<Name, Expression>, Vec<V
         own[place].iter().map(extent).collect()
     };
     let mut places: Vec<usize> = (0..own.len()).collect();
-    places.sort_by_cached_key(|place| match first.roles.get(*place) {
+    places.sort_by_cached_key(|place| match roles.get(*place) {
         Some(role) => (0, role.clone(), content(*place), 0),
         None => (1, None, Vec::new(), *place),
     });
@@ -1095,6 +1194,7 @@ fn boxes_of(
     HashMap<Name, Expression>,
     Vec<Vec<Expression>>,
     Vec<Vec<usize>>,
+    Vec<Option<Relation>>,
 ) {
     let first = sites[0];
     let mut own: Vec<Vec<usize>> = vec![Vec::new(); first.parameters.len()];
@@ -1192,11 +1292,12 @@ fn boxes_of(
                 let other = stands[&parameter(*other)].clone();
                 shape.substitute(&HashMap::from([(Name::from(OTHER), other)]))
             }
+            Some(Relation::Over(shape)) => shape.substitute(&stands),
             None => continue,
         };
         stands.insert(parameter(place), made);
     }
-    (extents, stands, passed, own)
+    (extents, stands, passed, own, relations)
 }
 
 /// What the one subroutine of the values `sites` stands over: the box of its parameters, and what each argument of
