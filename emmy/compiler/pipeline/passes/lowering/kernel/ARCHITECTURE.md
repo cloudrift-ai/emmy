@@ -874,20 +874,21 @@ only the last step's are read. Launched once a step, the kernel makes that store
 
 ## Kernel-IR peepholes
 
-**A kernel body is optimized at construction.** `KernelOp` runs `optimize_body` on its body, in the base it shares
-with `LoopOp`: every expression simplified under the ranges of the `Tile`'s axes and the loops around it, each pure
-value a scope computes twice computed once (the scalar tier's copies of one fold step under `__c{i}_{j}` read one
-value), each value placed at the shallowest scope that holds its operands, congruent carried states merged, unread
-values dropped, and loops a thread walks alike that load a cell in common joined, so the cell is loaded once. These are the optimizing steps of the normal form a `LoopOp` takes. Its canonical steps (sibling
-reduce loops merged into one, the sibling order, the sequential names) are left out: no identity reads a kernel body,
-so its loops and statements stand as the pass that built them wrote them, under its names, and a later binder of a
-spelling takes a number (`_lane`, `_lane_1`). So no pass cleans a body up by hand, and a listing reads as the passes wrote it. What makes this sound for
-hardware statements is their declarations: a statement that updates storage in place says so (a cross-thread combine's
-states, a fragment an `mma` accumulates into), a statement that writes a buffer says so (an async copy and a TMA load
-write their slab), a barrier is ordered against every sibling, and a read of storage the body writes carries the
-version it reads and the barrier it stands behind, while a read of storage the body never writes is one value
-throughout and is shared across a barrier. An effect a statement does not declare is a wrong kernel: the slab of an
-async copy that did not declare its write read as never written, and its drain left the chunk loop.
+**A kernel body is optimized at construction.** `KernelOp` runs `optimize_body` on its body, in the base it shares with
+`LoopOp`: every expression simplified under the ranges of the `Tile`'s axes and the loops around it, each pure value a
+scope computes twice computed once (the scalar tier's copies of one fold step under `__c{i}_{j}` read one value), each
+value placed at the shallowest scope that holds its operands, congruent carried states merged, unread values dropped,
+and loops a thread walks alike that load a cell in common joined, so the cell is loaded once. These are the optimizing
+steps of the normal form a `LoopOp` takes. Its canonical steps (sibling reduce loops merged into one, the sibling order,
+the sequential names) are left out: no identity reads a kernel body, so its loops and statements stand as the pass that
+built them wrote them, under its names, and a later binder of a spelling takes a number (`_lane`, `_lane_1`). So no pass
+cleans a body up by hand, and a listing reads as the passes wrote it. What makes this sound for hardware statements is
+their declarations: a statement that updates storage in place says so (a cross-thread combine's states, a fragment an
+`mma` accumulates into), a statement that writes a buffer says so (an async copy and a TMA load write their slab), a
+barrier is ordered against every sibling, and a read of storage the body writes carries the version it reads and the
+barrier it stands behind, while a read of storage the body never writes is one value throughout and is shared across a
+barrier. An effect a statement does not declare is a wrong kernel: the slab of an async copy that did not declare its
+write read as never written, and its drain left the chunk loop.
 
 Three consequences shape every pass here:
 
