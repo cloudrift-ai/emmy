@@ -1572,8 +1572,8 @@ kernels, so a restamp, a record and a refit run before it lands would be run aga
    refit sees tiles over a sweep and rings at those sites.
    From the narrower refusal: the binder builds rows it used to refuse, and the prior picks one of them for a kernel of
    the four-chunk recurrence in `test_recurrence_realizations.py` launched once a step (`WORK=t16x8`, inner tile f4x4:
-   5.5 µs, where a kernel on no tile takes 2.9). Record both. No pick of a served program moves (the PR lists 21);
-   the hardware golden's programs 432 and 433 were not answered: 432 did not finish, 433 fails on main.
+   5.5 µs, where a kernel on no tile takes 2.9). Record both. Of the 23 Gated DeltaNet programs of
+   served shapes, 21 keep their picks (the PR lists them); the hardware golden's 432 did not finish and 433 fails on main.
    From #1667: a program that stores a row a step and reads the column-0 cell the step before stored (64 × 8 × 1024,
    five steps, kept whole), at one thread (6,727 µs), `t8` (313 µs) and `t256` (372 µs). With no evidence the prior
    picks one thread, the slowest right arm, on main too.
