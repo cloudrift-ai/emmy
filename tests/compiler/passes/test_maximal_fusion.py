@@ -283,6 +283,47 @@ def test_loops_no_path_joins_are_one_kernel() -> None:
         np.testing.assert_allclose(got.reshape(want.shape), want, rtol=1e-4, atol=1e-5)
 
 
+_DECODE_STEP = """
+import math, torch, torch.nn as nn
+D, H, V, T = 8, 2, 8, 3
+class M(nn.Module):
+    # one decode step of a one-layer decoder: the token in, its logits out, the cache passed in and handed back
+    def forward(self, tok, keys, values, emb, g1, g2, wq, wk, wv, wo, wup, wdown, whead):
+        norm = lambda x, g: x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + 1e-6) * g
+        heads = lambda x: x.view(1, H, D // H).transpose(0, 1)
+        x = emb[tok]
+        h = norm(x, g1)
+        keys = torch.cat([keys, heads(h @ wk)], 1)
+        values = torch.cat([values, heads(h @ wv)], 1)
+        scores = heads(h @ wq) @ keys.transpose(1, 2) / math.sqrt(D // H)
+        attended = torch.softmax(scores, -1) @ values
+        x = x + attended.transpose(0, 1).reshape(1, D) @ wo
+        x = x + torch.nn.functional.silu(norm(x, g2) @ wup) @ wdown
+        return x @ whead, keys, values
+torch.manual_seed(0)
+m = M()
+w = lambda rows, columns: torch.randn(rows, columns) / 4
+cache, gains, (wq, wk, wv, wo) = torch.randn(2, H, T, D // H), torch.rand(2, D), [w(D, D) for _ in range(4)]
+m(torch.tensor([3]), cache[0], cache[1], torch.randn(V, D), gains[0], gains[1], wq, wk, wv, wo, w(D, 4 * D), w(4 * D, D), w(D, V))
+"""
+
+
+def test_a_decode_step_is_one_kernel_that_writes_nothing_out_twice() -> None:
+    """A whole decode step, from the token to its logits and the cache with the new key and value, has no boundary
+    of fusion in it, so it is one kernel of three outputs. What its values share is a subroutine at every depth:
+    the three projections are one subroutine over one weight each, and the scores are one, though the greatest of
+    them, the total of their exponents and each weight of the attention read them, each inside a subroutine."""
+    fused, outputs = _fused_beside_eager(_DECODE_STEP)
+    (kernel,) = [node for node in fused.nodes.values() if isinstance(node.op, LoopOp)]
+    assert len(kernel.outputs) == 3
+    text = str(kernel.op.body)
+    loads = {name: text.count(f"load {name}[") for name in kernel.inputs}
+    assert loads["wq"] + loads["wk"] + loads["wv"] == 1
+    assert loads["keys"] == loads["values"] == 1
+    for got, want in outputs:
+        np.testing.assert_allclose(got.reshape(want.shape), want, rtol=1e-4, atol=1e-5)
+
+
 _WRITTEN_IN_PLACE_SIDE_BY_SIDE = """
 import torch, torch.nn as nn
 class M(nn.Module):

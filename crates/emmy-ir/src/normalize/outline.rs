@@ -706,6 +706,9 @@ pub(super) struct Sites<'a> {
     around: &'a [Arc<Axis>],
     /// Whether the body is the step of a recurrence, whose values may read the state a step back.
     step: bool,
+    /// Whether the coordinates the body stands under are loops, which repeat a value that reads none of them: the
+    /// cells of a step are, and the parameters of a subroutine are places its calls name.
+    walked: bool,
 }
 
 impl<'a> Sites<'a> {
@@ -714,6 +717,17 @@ impl<'a> Sites<'a> {
             body,
             around,
             step: false,
+            walked: true,
+        }
+    }
+
+    /// The values of `body`, the body of a subroutine over `around`.
+    pub(super) fn of_subroutine(body: &'a Body, around: &'a [Arc<Axis>]) -> Sites<'a> {
+        Sites {
+            body,
+            around,
+            step: false,
+            walked: false,
         }
     }
 
@@ -723,6 +737,7 @@ impl<'a> Sites<'a> {
             body,
             around,
             step: true,
+            walked: true,
         }
     }
 
@@ -766,7 +781,11 @@ impl<'a> Sites<'a> {
         let repeats = |(place, name): &(usize, &Name)| {
             (*place < innermost && !read(name)) || repeated_over(&parameters, **name, &ctx)
         };
-        let repeated: Vec<Name> = (nest.iter().enumerate())
+        let loops = match self.walked {
+            true => 0,
+            false => self.around.len(),
+        };
+        let repeated: Vec<Name> = (nest.iter().enumerate().skip(loops))
             .filter(repeats)
             .map(|(_, name)| *name)
             .collect();

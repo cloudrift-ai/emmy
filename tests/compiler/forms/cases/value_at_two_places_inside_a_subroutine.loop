@@ -1,0 +1,64 @@
+# A sum of products per token, the exponent of that sum less the greatest of the sums, and that exponent over the total
+# of the exponents, read by eight columns: a softmax over scores, as four kernels. The columns repeat the weight, so it
+# is a subroutine. It holds the exponent at two places, the token and every token of the total, so the exponent is a
+# subroutine it calls, and the exponent holds the sum at two places the same way, at the token and under the greatest.
+# A subroutine is a computation like the kernel's own nest: a value at two places in it is a subroutine it calls. This
+# case holds a form the rule did not give: it read the kernel's nest alone, and the sum stood written out twice inside
+# the exponent.
+# kernels
+for t in 0..7:
+  for k in 0..16:
+    f32 a = load Q[k]
+    f32 b = load K[t, k]
+    p = a * b
+    s <- add(s, p) over k
+  S[t] = s
+for t in 0..7:
+  for u in 0..7:
+    f32 x = load S[u]
+    m <- maximum(m, x) over u
+  f32 y = load S[t]
+  g = y - m
+  h = exp(g)
+  E[t] = h
+for t in 0..7:
+  for u in 0..7:
+    f32 x = load E[u]
+    n <- add(n, x) over u
+  f32 y = load E[t]
+  r = y / n
+  W[t] = r
+for c in 0..8:
+  for t in 0..7:
+    f32 e = load W[t]
+    f32 v = load V[t, c]
+    w = e * v
+    o <- add(o, w) over t
+  out[c] = o
+# form
+sub s_dedd38cf6aea(p0 in 0..7) -> acc0:
+  for a0 in 0..16:
+    f32 in0 = load Q[a0]
+    f32 in1 = load K[p0, a0]
+    v0 = in0 * in1
+    acc0 <- add(acc0, v0) over a0
+sub s_56244e37a4ed(p0 in 0..7) -> v3:
+  for a0 in 0..7:
+    v0 = call s_dedd38cf6aea[Q, K](a0)
+    acc0 <- maximum(acc0, v0) over a0
+  v1 = call s_dedd38cf6aea[Q, K](p0)
+  v2 = v1 - acc0
+  v3 = exp(v2)
+sub s_bb64117274d0(p0 in 0..7) -> v2:
+  for a0 in 0..7:
+    v0 = call s_56244e37a4ed[Q, K](a0)
+    acc0 <- add(acc0, v0) over a0
+  v1 = call s_56244e37a4ed[Q, K](p0)
+  v2 = v1 / acc0
+for a0 in 0..8:
+  for a1 in 0..7:
+    v0 = call s_bb64117274d0[Q, K](a1)
+    f32 in0 = load V[a1, a0]
+    v1 = in0 * v0
+    acc0 <- add(acc0, v1) over a1
+  out[a0] = acc0

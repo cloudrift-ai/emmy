@@ -12,7 +12,8 @@
 //! in place, as the nest that stores it ([`InPlace`]): a value a step computes and another place reads goes into two.
 //!
 //! Each such value is made a subroutine ([`super::outline`]), the values it reads first, so a subroutine calls the
-//! ones its value reads.
+//! ones its value reads. A subroutine that is made is a computation like the kernel's own nest and is read the same
+//! way: a value at two places in it is a subroutine it calls.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -20,7 +21,7 @@ use std::sync::Arc;
 use super::outline::{Reading, Site, Sites, by_value, outline_matched, outline_value};
 use super::{canonical_subroutine, folded, without_accum};
 use crate::axis::Axis;
-use crate::body::Body;
+use crate::body::{Body, Subroutine};
 use crate::dtype::DType;
 use crate::statement::{Assign, Statement};
 use crate::{Name, Result};
@@ -197,7 +198,12 @@ impl Readers {
 /// The values of `body` that are one computation at two or more places, each group the values that are one
 /// subroutine, in the order their first values stand: every one of a group but one is a call of that one
 /// ([`by_value`]), the buffers of each its own.
-fn heads(body: &Body, around: &[Arc<Axis>], roots: &[Name]) -> Result<Vec<Vec<Vec<Site>>>> {
+fn heads(
+    body: &Body,
+    around: &[Arc<Axis>],
+    roots: &[Name],
+    step: bool,
+) -> Result<Vec<Vec<Vec<Site>>>> {
     let reading = Readers::of(body);
     // Every value that computes.
     let mut values: Vec<Name> = Vec::new();
@@ -266,9 +272,10 @@ fn heads(body: &Body, around: &[Arc<Axis>], roots: &[Name]) -> Result<Vec<Vec<Ve
             None => keyed.push(vec![*name]),
         }
     }
-    let sites_of = match around.is_empty() {
-        true => Sites::of(body, around),
-        false => Sites::of_step(body, around),
+    let sites_of = match (around.is_empty(), step) {
+        (true, _) => Sites::of(body, around),
+        (false, true) => Sites::of_step(body, around),
+        (false, false) => Sites::of_subroutine(body, around),
     };
     let mut kinds: Vec<Vec<Site>> = Vec::new();
     for names in keyed {
@@ -404,13 +411,13 @@ fn ahead_of_their_readers(body: &Body, groups: &[Vec<Vec<Site>>]) -> Vec<usize> 
 }
 
 fn placed(body: &Body) -> Result<Body> {
-    fn within(body: &Body, around: &[Arc<Axis>], roots: &[Name]) -> Result<Body> {
+    fn within(body: &Body, around: &[Arc<Axis>], roots: &[Name], step: bool) -> Result<Body> {
         let mut out = body.clone();
         loop {
             // The groups are read of the body as it stands, and each is built as that reading gave it. The ones
             // that are subroutines of their own inside another's value are made first, and the body is read
             // again: the value around them then holds their calls.
-            let groups = heads(&out, around, roots)?;
+            let groups = heads(&out, around, roots, step)?;
             let first = ahead_of_their_readers(&out, &groups);
             let mut made = false;
             for (at, group) in groups.iter().enumerate() {
@@ -425,21 +432,35 @@ fn placed(body: &Body) -> Result<Body> {
             }
         }
     }
-    // The step of each recurrence the kernel reaches is read the same way, its parameters the loops around it: a
-    // value of the step that its cells repeat is a subroutine the step calls.
-    within(body, &[], &[])?.map_reached(&mut |target| {
-        if !target.is_recurrence() {
-            return Ok(target.clone());
-        }
-        let step = within(&target.body, &target.axes, &[target.result])?;
-        match step.ptr_eq(&target.body) {
-            true => Ok(target.clone()),
-            false => {
-                let made = target.with_parts(target.axes.clone(), step, target.seed.clone())?;
-                canonical_subroutine(&made)
+    // Each subroutine the kernel reaches is a computation of its own and is read the same way: a value that stands
+    // at two places in it, or that a loop of it repeats, is a subroutine it calls. The cells of a recurrence's step
+    // are loops around it, so a value of the step that they repeat is one too; the parameters of another subroutine
+    // are places its calls name, and repeat nothing. The ones a reading makes are read too; `read` holds each
+    // subroutine that was, by the object it is, with what it became.
+    type Read = HashMap<usize, (Arc<Subroutine>, Arc<Subroutine>)>;
+    fn reached(body: &Body, read: &mut Read) -> Result<Body> {
+        body.map_reached(&mut |target| {
+            let key = Arc::as_ptr(&target) as usize;
+            if let Some((_, found)) = read.get(&key) {
+                return Ok(found.clone());
             }
-        }
-    })
+            let step = target.is_recurrence();
+            let ruled = within(&target.body, &target.axes, &[target.result], step)?;
+            let ruled = reached(&ruled, read)?;
+            let found = match ruled.ptr_eq(&target.body) {
+                true => target.clone(),
+                false => {
+                    let made =
+                        target.with_parts(target.axes.clone(), ruled, target.seed.clone())?;
+                    canonical_subroutine(&made)?
+                }
+            };
+            read.insert(Arc::as_ptr(&found) as usize, (found.clone(), found.clone()));
+            read.insert(key, (target, found.clone()));
+            Ok(found)
+        })
+    }
+    reached(&within(body, &[], &[], false)?, &mut HashMap::new())
 }
 
 #[cfg(test)]
