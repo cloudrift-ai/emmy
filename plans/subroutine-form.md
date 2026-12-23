@@ -922,6 +922,22 @@ Each goes to the PR of the four rules the user kept (under "Found after PR 9b"),
   sibling nests, the quotient and remainder in one sum, the nest above and its twin, four forms that are not final) are
   under `tests/compiler/ir/stmt/implementation/settles/`; the two whose form is known (the product read twice since
   #1659, the subroutine settled on a second pass) are forms cases.
+- **Found by a probe that wrote each normal form out again, fixed in a PR of its own:** a maximum over two cells of
+  which only cell 0 is live, beside a store of the same choice, was not final (seed 21171, `store two`; on main since
+  #1581). The step that reads a guard as a range read an equality on the axis (`0 == k`) as the bound it is only where
+  the first branch held the neutral value, so a live first cell kept its choice, while a live last cell became its
+  range. It now reads the equality as a bound on either branch. The probe took `maximum(-1e+30, in0)` for another
+  value; it is the start every maximum has, so the body stores the same. The test that replays these kernels now
+  checks values on inputs that hold infinities too.
+- **The written-out form is not final under its own writing out, and nothing may rest on it:** the normal form written
+  out is not always the body written out. A probe found 77 of about 30,000 normal forms (76 differ in content, one in
+  names), none among the RTX 5090 golden's 24,600, and the fix above leaves 75 of them. The smallest is the forms case
+  of a maximum over a clamped window: written out, the body keeps the range `0..a1 - (0 == a1 ? 0 : a1 - 1) + 1` and a
+  choice in the index; the normal form written out has the range `0 == a1 ? 0 : a1 - 1..a1 + 1` and the index `0`. One
+  computation, two spellings. Nothing depends on this today: each reader of a body written out writes out the body it
+  was given. A memo that would give a body's written-out form from its normal form was not built for this reason; do
+  not build one before the written-out form is final. The three seeds the probe saw panic (10860 `run`, 21570 `store
+  two`, 30018 with all five flags) are the two divide-by-zero faults held by tests: no new fault.
 - **Found by another session's sweep, on main too, fixed in a PR of its own:** the normal form overflowed the stack (seed
   31044846). The step that turns ranges upward moved a loop by how far its reads stand past its axis, and counted the
   reads inside its inner loops: one at `Y[m + k]` stands past `k` by the inner axis `m`. Moved by it, a loop further in

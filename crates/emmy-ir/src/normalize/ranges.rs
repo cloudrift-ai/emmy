@@ -253,10 +253,9 @@ fn trips_left(
     }
     // Any other integer of coordinates a bound compares with the axis is told by name, as a coordinate is.
     let mut compared = Vec::new();
-    let mut tests = first.select.chain(Operation::LogicalOr);
-    if nothing(first) {
-        tests = tests.into_iter().map(|test| as_bound(test, ctx)).collect();
-    }
+    let tests: Vec<_> = (first.select.chain(Operation::LogicalOr).into_iter())
+        .map(|test| as_bound(test, ctx))
+        .collect();
     for test in &tests {
         compared_integers(test, &|name| coordinates(name).then_some(0), &mut compared);
     }
@@ -951,6 +950,23 @@ mod tests {
         let row = masked("i < k");
         assert!(row.contains("for a1 in 0..a0 + 1 of"), "{row}");
         assert_eq!(masked("i + 1 == k"), row);
+    }
+
+    /// An equality the ranges make a bound is one whichever branch of the choice holds the neutral value: the one live
+    /// cell of a maximum is its range, whether the cell is the first trip or the last (seed 21171).
+    #[test]
+    fn an_equality_on_the_axis_is_a_bound_on_either_branch() {
+        let one = |test: &str, first: &str, last: &str| {
+            normal(&format!(
+                "for i in 0..4:\n  for k in 0..2:\n    f32 x = load X[i + k, k]\n    let f32 w = -inf\n    v = select:\n      {first} when {test}\n      {last} when true\n    s <- maximum(s, v) over k\n  O[i] = s"
+            ))
+        };
+        let first = one("0 == k", "x", "w");
+        assert!(!first.contains("select"), "{first}");
+        assert_eq!(one("0 < k", "w", "x"), first);
+        let last = one("1 == k", "x", "w");
+        assert!(!last.contains("select"), "{last}");
+        assert_eq!(one("k < 1", "w", "x"), last);
     }
 
     /// Of two values each way turns a test into the other, and the choice by it: whichever way the source walks them, one
