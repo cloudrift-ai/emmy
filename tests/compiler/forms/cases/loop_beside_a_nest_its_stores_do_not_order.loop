@@ -1,0 +1,38 @@
+# A loop of 8 beside a nest of 8 x 8 that touches no buffer of it: the loop is one loop with a loop of the nest, by
+# extent, in the order the nest has its loops. The stores of the nest do not order its loops, so that order is what
+# each loop is to the nest, and the pair is the same loop whichever way round the nest was given.
+# body
+for i in 0..8:
+  for j in 0..8:
+    a = load X[i]
+    b = load Y[j]
+    c = a - b
+    A[i, j] = c
+    B[j, i] = c
+for k in 0..8:
+  z = load Z[k]
+  w = exp(z)
+  P[k] = w
+# body
+for k in 0..8:
+  z = load Z[k]
+  w = exp(z)
+  P[k] = w
+for j in 0..8:
+  for i in 0..8:
+    a = load X[i]
+    b = load Y[j]
+    c = a - b
+    A[i, j] = c
+    B[j, i] = c
+# form
+for a0 in 0..8:
+  in0 = load Z[a0]
+  v0 = exp(in0)
+  in1 = load Y[a0]
+  for a1 in 0..8:
+    in2 = load X[a1]
+    v1 = in2 - in1
+    B[a0, a1] = v1
+    A[a1, a0] = v1
+  P[a0] = v0

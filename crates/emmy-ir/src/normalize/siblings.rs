@@ -558,7 +558,7 @@ fn as_read(e: &Expression, one: &Nest, other: &Nest, pairs: &[(usize, usize)]) -
 /// The loops of `one` and of `other` that are one loop, each pair by its places in the two chains. Two loops are one
 /// where the nests touch one buffer at one position by them, by the same expression: first where one stores what the
 /// other loads, then where both load or both store. The loops left pair by their extent, in the order each nest has
-/// them.
+/// them: its storage order, which no order the nest was given in decides ([`super::axes::free_loops_in_storage_order`]).
 fn paired(one: &Nest, other: &Nest) -> Vec<(usize, usize)> {
     let mut pairs: Vec<(usize, usize)> = Vec::new();
     let (ours, theirs) = (one.touches(), other.touches());
