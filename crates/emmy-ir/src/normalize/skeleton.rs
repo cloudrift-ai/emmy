@@ -32,7 +32,7 @@ use crate::dtype::DType;
 use crate::elementwise::Operation;
 use crate::expr::{Expression, SimplifyCtx};
 use crate::field::{Axes, AxisRef, SubroutineRef};
-use crate::numbering::{By, Number, Proved, prove, told};
+use crate::numbering::{By, Proved, Skeleton, prove};
 use crate::statement::{Call, Let, Load, Loop, Recur, Statement, Write};
 use crate::types::returned_type;
 use crate::{Name, Result};
@@ -370,13 +370,7 @@ fn apart_by(states: &[usize], stood: &[Body]) -> Vec<Vec<usize>> {
         let read: BTreeSet<String> = read.collect();
         (read, stood[at].statement_count())
     };
-    let mut skeletons: HashMap<usize, Number> = HashMap::new();
-    let mut skeleton = |at: usize| -> Number {
-        skeletons
-            .entry(at)
-            .or_insert_with(|| told(&stood[at]).0)
-            .clone()
-    };
+    let mut skeleton = |at: usize| -> Skeleton { stood[at].skeleton() };
     let found = match round(stood.len(), &mut { as_it_stands }) {
         Some(1) => round(stood.len(), &mut skeleton),
         found => found,
@@ -477,7 +471,7 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
             .filter(|other| plain(at) && plain(*other) && alike(at, *other))
             .collect()
     };
-    let mut kinds: Vec<Option<Number>> = Vec::with_capacity(subs.len());
+    let mut kinds: Vec<Option<Skeleton>> = Vec::with_capacity(subs.len());
     for (at, sub) in subs.iter().enumerate() {
         let read = read(at);
         if read.is_empty() {
@@ -503,7 +497,7 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
             None,
         )?;
         let step = form(&nest(&as_it_stands, RETURN))?;
-        kinds.push(Some(told(&step).0));
+        kinds.push(Some(step.skeleton()));
     }
     // The state before one: the nearest of its kind it reaches, or with none of its kind the one value over cells
     // like its own that it calls.
@@ -704,7 +698,7 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
                 return false;
             };
             match (form(&there), form(&plains[at])) {
-                (Ok(there), Ok(given)) => told(&there) == told(&given),
+                (Ok(there), Ok(given)) => there.told() == given.told(),
                 _ => false,
             }
         };
@@ -854,7 +848,7 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
                 let read = chain.windows(2).any(|pair| read_elsewhere(pair[0], pair[1]));
                 if walks && !read && op.info().commutative && op.info().associative {
                     let alone = kernel(&flat.pruned(&[term])?, cells, term);
-                    if form(&alone).is_ok_and(|term| told(&term).0 == told(start).0) {
+                    if form(&alone).is_ok_and(|term| term.skeleton() == start.skeleton()) {
                         continue;
                     }
                 }
@@ -879,7 +873,7 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
                     Some((neutral, form(&there).ok()?))
                 });
                 if let Some((neutral, there)) = there
-                    && told(&there) == told(start)
+                    && there.told() == start.told()
                 {
                     let first = &subs[before];
                     let read = Arc::new(Statement::Let(Let {

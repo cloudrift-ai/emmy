@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::expr::{Expression, Lit, Num};
 use crate::field::{Axes, AxisRef, Exprs, Names, Visitor};
-use crate::numbering::{Key, Number, Site, expression_key, subroutine_apart, subroutine_number};
+use crate::numbering::{
+    Apart, Key, Number, Site, expression_key, spelled_key, subroutine_apart, subroutine_number,
+};
 use crate::order::updates_ahead;
 use crate::statement::{Roles, Statement, StatementType};
 use crate::{Error, Name, Result, infallible, locked};
@@ -94,6 +96,7 @@ pub struct BodyData {
     exact: OnceLock<u64>,
     normalized: OnceLock<Normalized>,
     sorted: OnceLock<()>,
+    apart: OnceLock<Apart>,
 }
 
 /// What a body knows of its normal form once it was taken: that it is its own, or which body it is. Never the body's
@@ -251,7 +254,14 @@ impl Body {
             exact: OnceLock::new(),
             normalized: OnceLock::new(),
             sorted: OnceLock::new(),
+            apart: OnceLock::new(),
         }))
+    }
+
+    /// The body with its integers apart, its buffers by their names, taken once: what [`crate::numbering::same`]
+    /// compares two bodies by. The places of its integers are nodes of this body, and live as long as it does.
+    pub fn apart(&self) -> &Apart {
+        self.0.apart.get_or_init(|| Apart::of(self, &spelled_key))
     }
 
     /// What the memo key compares beyond equality, collected from the whole subtree.

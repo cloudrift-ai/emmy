@@ -13,7 +13,7 @@ use crate::axis::{Axis, Dim};
 use crate::body::{Body, free_names, ordered_sibling_defs};
 use crate::elementwise::Operation;
 use crate::expr::Expression;
-use crate::numbering::{Chains, Key, Number, descriptor, digest, expression_key, told, walked};
+use crate::numbering::{Chains, Key, Number, Told, descriptor, digest, expression_key, walked};
 use crate::order::{ordering_constraints, scope_in_store_order};
 use crate::statement::*;
 use crate::{Name, Result};
@@ -406,10 +406,10 @@ fn loops_named_apart(stmts: &[Arc<Statement>]) -> Vec<Arc<Statement>> {
     out
 }
 
-/// What a nest is told by once its expressions are simplified: its skeleton, and its integers ([`told`]).
-fn read(nest: &Arc<Statement>) -> Result<(Number, Vec<i64>)> {
+/// What a nest computes once its expressions are simplified ([`Told`]).
+fn read(nest: &Arc<Statement>) -> Result<Told> {
     let simplified = simplify_body(&Body::new(vec![nest.clone()]))?;
-    Ok(told(&canonicalize_expressions(&simplified, &[], true)?))
+    Ok(canonicalize_expressions(&simplified, &[], true)?.told())
 }
 
 /// The one nest `stmts[first]` and `stmts[next]` are where the second goes on where the first ends: the first nest

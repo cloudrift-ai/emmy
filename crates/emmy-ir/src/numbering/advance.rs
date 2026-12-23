@@ -15,7 +15,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use super::{Apart, Number, Site, spelled_key};
+use super::{Apart, Site, spelled_key};
 use crate::Name;
 use crate::axis::{Axis, Dim};
 use crate::body::Body;
@@ -239,14 +239,6 @@ pub fn moved(body: &Body, add: &dyn Fn(usize) -> Option<Expression>) -> Body {
     })
 }
 
-/// What tells `body` from another once the integers are left out, and its integers in the order its number fixes: two
-/// bodies the proof may pair agree in the first, and the second says which stands ahead.
-pub fn told(body: &Body) -> (Number, Vec<i64>) {
-    let read = Apart::of(body, &spelled_key);
-    let integers = read.values();
-    (read.number, integers)
-}
-
 /// What the proof says of a body whose tree is not the first one's.
 fn another(index: usize) -> String {
     format!("step {index} is another body once the integers are left out")
@@ -297,7 +289,7 @@ pub fn prove(bodies: &[Body]) -> std::result::Result<Proved, String> {
     let mut holes = Holes::of(&first);
     let mut steps = 1;
     for (index, body) in bodies.iter().enumerate().skip(1) {
-        let other = Apart::of(body, &spelled_key);
+        let other = body.apart();
         let one = other.number == first.number && other.integers.len() == first.integers.len();
         let why = match one {
             true => holes.off_stride(&other.values()),
@@ -307,7 +299,7 @@ pub fn prove(bodies: &[Body]) -> std::result::Result<Proved, String> {
             stopped = Some(why);
             break;
         }
-        if !holes.take(&other) {
+        if !holes.take(other) {
             stopped = Some(another(index));
             break;
         }
