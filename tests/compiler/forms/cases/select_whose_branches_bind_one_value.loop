@@ -1,0 +1,12 @@
+# A select whose branches all bind one value is that value, whatever it tests.
+# body
+for i in 0..8:
+  a = load A[i]
+  v = select:
+    a when i < 3
+    a when true
+  out[i] = v
+# form
+for a0 in 0..8:
+  in0 = load A[a0]
+  out[a0] = in0

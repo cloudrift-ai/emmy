@@ -1,0 +1,18 @@
+# A reduction that folds nothing where a bound on its axis fails runs over what the bound leaves: a sum of a row
+# masked to its first columns is a sum over a range of the columns.
+# body
+for i in 0..8:
+  for k in 0..8:
+    f32 x = load X[i, k]
+    let f32 w = 0.0
+    v = select:
+      x when k <= i
+      w when true
+    s <- add(s, v) over k
+  O[i] = s
+# form
+for a0 in 0..8:
+  for a1 in 0..a0 + 1 of 8:
+    f32 in0 = load X[a0, a1]
+    acc0 <- add(acc0, in0) over a1
+  O[a0] = acc0

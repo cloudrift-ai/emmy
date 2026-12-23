@@ -1,0 +1,20 @@
+# Two reductions of one scope that walk one range, neither waiting on the other: one loop folds both.
+# body
+for i in 0..4:
+  for k in 0..8:
+    x = load X[i, k]
+    s <- add(s, x) over k
+  for m in 0..8:
+    y = load Y[i, m]
+    t <- maximum(t, y) over m
+  v = s * t
+  out[i] = v
+# form
+for a0 in 0..4:
+  for a1 in 0..8:
+    in0 = load X[a0, a1]
+    in1 = load Y[a0, a1]
+    acc0 <- add(acc0, in0) over a1
+    acc1 <- maximum(acc1, in1) over a1
+  v0 = acc0 * acc1
+  out[a0] = v0
