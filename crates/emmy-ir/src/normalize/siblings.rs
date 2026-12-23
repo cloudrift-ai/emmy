@@ -4,7 +4,7 @@
 use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
-use super::{distinct_names, with_bodies};
+use super::with_bodies;
 use crate::body::{Body, free_names, ordered_sibling_defs};
 use crate::statement::*;
 use crate::{Name, Result};
@@ -20,32 +20,6 @@ pub(super) fn reductions_apart(stmt: &Arc<Statement>) -> Result<Vec<Arc<Statemen
         false => (parts.into_iter())
             .map(|body| with_bodies(stmt, vec![body]))
             .collect(),
-    })
-}
-
-/// `body` with every reduction of the loops `of` says in a loop of its own, at every depth, each value named once:
-/// `body` itself where each has one.
-pub(super) fn every_reduction_apart(body: &Body, of: &dyn Fn(&Loop) -> bool) -> Result<Body> {
-    fn scope(body: &Body, of: &dyn Fn(&Loop) -> bool) -> Result<Body> {
-        let mut out = Vec::with_capacity(body.len());
-        for stmt in body.stmts() {
-            let parts = match &**stmt {
-                Statement::Loop(l) if of(l) => reductions_apart(stmt)?,
-                _ => vec![stmt.clone()],
-            };
-            for part in parts {
-                let nested = part.nested();
-                let nested = nested.iter().map(|child| scope(child, of));
-                let nested = nested.collect::<Result<Vec<Body>>>()?;
-                out.push(with_bodies(&part, nested));
-            }
-        }
-        Ok(body.rebuilt(out))
-    }
-    let apart = scope(body, of)?;
-    Ok(match apart == *body {
-        true => body.clone(),
-        false => distinct_names(&apart),
     })
 }
 

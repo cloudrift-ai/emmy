@@ -245,8 +245,7 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
     stmts = drop_unread_values(&stmts);
     let placed = |stmts: &Body, settled: bool| -> Result<Option<Body>> {
         let merged = if canonical_loops {
-            let stated = state_types(stmts);
-            canonical_directions(&guards_as_ranges(&canonical_ranges(&stated)?)?)?
+            state_types(stmts)
         } else {
             stmts.clone()
         };
@@ -366,7 +365,6 @@ mod arguments;
 pub mod axes;
 pub mod calls;
 pub mod canonical;
-mod copies;
 pub mod definitions;
 pub mod demand;
 pub mod fold;
@@ -374,7 +372,6 @@ pub mod outline;
 pub mod place;
 #[cfg(test)]
 mod random;
-pub mod ranges;
 pub mod repeated;
 pub mod roll;
 pub mod seeds;
@@ -392,7 +389,6 @@ pub use definitions::*;
 pub use fold::*;
 pub use outline::{stored_subroutine, value_subroutine};
 pub use place::*;
-pub use ranges::*;
 pub use repeated::reductions_outlined;
 use repeated::repeated_work;
 use roll::roll_chains;
