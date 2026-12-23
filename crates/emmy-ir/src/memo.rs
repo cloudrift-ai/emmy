@@ -52,7 +52,6 @@ pub fn clear_all() {
         forms.memo().clear();
     }
     crate::identity::identities().clear();
-    crate::normalize::outline::forget_value_forms();
 }
 
 /// One form of the bodies met in this process, by their exact form; an entry weighs the statements of both.

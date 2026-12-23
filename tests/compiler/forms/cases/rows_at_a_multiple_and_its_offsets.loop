@@ -1,7 +1,6 @@
 # Three blocks of one weight at rows 0, 64 and 128, each read at every sixteenth row, and the sum of such a row read
-# by sixteen columns: one subroutine over the four rows of a block and the three blocks, called at the column's group
-# and at the block. It holds the twelve rows the blocks read between them, and does not stand over the 177 rows from
-# the first to the last. The block is a parameter of its own: an offset of whole steps is not moved into the row.
+# by sixteen columns: one subroutine over the twelve rows the blocks read between them, called at the column's group
+# moved by its block. It does not stand over the 177 rows from the first to the last.
 # body
 for k in 0..64:
   for e in 0..8:
@@ -19,18 +18,18 @@ for k in 0..64:
   v = u * d
   out[k] = v
 # form
-sub s_1b8281b33bc2(p0 in 0..4, p1 in 0..3) -> acc0:
+sub s_94d653505fcc(p0 in 0..12) -> acc0:
   for a0 in 0..8:
-    in0 = load X[16 * p0 + 64 * p1, a0]
+    in0 = load X[16 * p0, a0]
     acc0 <- add(acc0, in0) over a0
 for a0 in 0..64:
-  v0 = call s_1b8281b33bc2[X](a0 / 16, 0)
-  v1 = call s_1b8281b33bc2[X](a0 / 16, 1)
-  v2 = call s_1b8281b33bc2[X](a0 / 16, 2)
+  v0 = call s_94d653505fcc[X](a0 / 16 + 4)
+  v1 = call s_94d653505fcc[X](a0 / 16 + 8)
+  v2 = call s_94d653505fcc[X](a0 / 16)
   in0 = load O[a0]
-  v3 = in0 * v0
-  v4 = v2 - in0
-  v5 = in0 + v1
+  v3 = in0 * v2
+  v4 = v1 - in0
+  v5 = in0 + v0
   v6 = v3 * v5
   v7 = v6 * v4
   out[a0] = v7

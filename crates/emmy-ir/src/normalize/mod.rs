@@ -411,7 +411,6 @@ mod copies;
 pub mod definitions;
 pub mod demand;
 pub mod fold;
-mod in_place;
 mod mapping;
 pub mod nests;
 pub mod outline;

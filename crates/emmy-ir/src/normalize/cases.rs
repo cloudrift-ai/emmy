@@ -100,7 +100,7 @@ fn passes(site: &Site) -> Vec<String> {
 /// Whether the rule's grouping says of `sites` what `verdict` says, every buffer going with another. The state of a
 /// recurrence, which goes with itself alone, is the forms set's to hold: the rule tells one from the kernel it reads.
 fn grouped(sites: Vec<Site>, verdict: &Verdict) -> Result<(), String> {
-    let groups = by_value(sites, true, &|_| true).map_err(|error| error.to_string())?;
+    let groups = by_value(sites, &|_| true).map_err(|error| error.to_string())?;
     if !verdict.same {
         let one = groups.iter().find(|group| group.len() > 1);
         return one.map_or(Ok(()), |group| {
@@ -143,7 +143,7 @@ fn checked(body: &Body, verdict: &Verdict) -> Result<(), String> {
             .map(|site| match site.name() == general.name() {
                 true => Ok(Some(site.clone())),
                 false => general
-                    .call(site, false, &|_| true)
+                    .call(site, &|_| false)
                     .map_err(|error| error.to_string()),
             });
         each.collect()
