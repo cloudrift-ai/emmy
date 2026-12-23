@@ -636,6 +636,38 @@ pub(super) fn sum_of(
     affine_sum(form, &|_| unranked())
 }
 
+/// What each parameter of the values `sites` is of one ahead of it, `(place, times, more)`: that one taken `times`
+/// times and `more` added, the same integers at every site. Such a parameter is none: a row read at `i` and at `i + 1`
+/// is one row, and the body computes the second from the first. The table of what each parameter is at each site says
+/// it ([`Parameter::affine`]): the two are sums of the same coordinates, one a multiple of the other. One that is
+/// another at some sites and not at others stays a parameter.
+fn related(sites: &[&Site]) -> Vec<Option<(usize, i64, i64)>> {
+    let count = sites[0].parameters.len();
+    let mut found: Vec<Option<(usize, i64, i64)>> = vec![None; count];
+    for place in 0..count {
+        let of = |ahead: usize| -> Option<(usize, i64, i64)> {
+            let mut relation = None;
+            for site in sites {
+                let (own, more) = site.parameters[place].affine()?;
+                let (base, least) = site.parameters[ahead].affine()?;
+                let (name, each) = base.iter().next()?;
+                let times = own.get(name)? / each;
+                let multiple = |(name, each): (&Name, &i64)| own.get(name) == Some(&(each * times));
+                let here = (ahead, times, more - times * least);
+                let holds = times != 0 && own.len() == base.len() && base.iter().all(multiple);
+                if !holds || relation.is_some_and(|held| held != here) {
+                    return None;
+                }
+                relation = Some(here);
+            }
+            relation
+        };
+        let kept = (0..place).filter(|ahead| found[*ahead].is_none());
+        found[place] = kept.into_iter().find_map(of);
+    }
+    found
+}
+
 /// The parameters of the one subroutine of the values `sites`, which are read one way: what each stands over, what each
 /// parameter of the way is made of them, and what each site passes. A parameter stands over the values the sites read
 /// of it between them ([`boxed`]) and counts them from the first: the body has the least and the step, and a call takes
@@ -646,7 +678,13 @@ fn parameters_of(sites: &[&Site]) -> (Vec<Dim>, HashMap<Name, Expression>, Vec<V
     let mut stands: HashMap<Name, Expression> = HashMap::new();
     let mut passed: Vec<Vec<Expression>> = vec![Vec::new(); sites.len()];
     let kept = |place: usize| Expression::var(&kept_name(place));
+    let relations = related(sites);
     for place in 0..first.parameters.len() {
+        if let Some((ahead, times, more)) = relations[place] {
+            let base = stands[&parameter(ahead)].clone();
+            stands.insert(parameter(place), sum_of([(times, base)], more));
+            continue;
+        }
         let read = sites.iter().map(|site| site.parameters[place].clone());
         if let Some((extent, _)) = first.parameters[place].axis() {
             stands.insert(parameter(place), kept(extents.len()));

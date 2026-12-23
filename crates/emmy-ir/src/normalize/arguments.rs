@@ -4,14 +4,14 @@
 //! read into digits and no offset is moved. What the values of one way read of a parameter between them is its box
 //! ([`boxed`]): every integer from the least any of them reads to the greatest.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use super::outline::Passed;
 use crate::Name;
 use crate::axis::{Axis, Dim};
 use crate::elementwise::Operation;
-use crate::expr::{Expression, SimplifyCtx};
+use crate::expr::{Expression, SimplifyCtx, affine_form};
 
 /// One parameter at one value: the expression passed for it and the least and the greatest value that takes, or a
 /// coordinate over an axis of symbolic extent, which is read as it is.
@@ -30,6 +30,16 @@ impl Parameter {
             ends: (value, value),
             axis: None,
         }
+    }
+
+    /// The parameter as a sum of the coordinates it reads and an integer: how many times it takes each, and the
+    /// integer. `None` where it is no such sum (a quotient, a choice between two).
+    pub(super) fn affine(&self) -> Option<(BTreeMap<Name, i64>, i64)> {
+        let (more, terms) = affine_form(&self.value, &|_| true)?;
+        let terms = terms.into_iter().filter(|(_, times)| *times != 0);
+        // The integer comes back as the sum it was read off, `0 + 1`.
+        let more = more.simplify(&SimplifyCtx::empty()).ok()?.int_literal()?;
+        Some((terms.collect(), more))
     }
 
     /// The axis it stands over and the coordinate it is, where it is one read as it is.
