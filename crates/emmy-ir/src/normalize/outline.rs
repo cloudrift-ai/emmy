@@ -117,6 +117,16 @@ impl Site {
         self.name
     }
 
+    /// The buffers the value loads itself.
+    pub(super) fn loads(&self) -> Vec<Name> {
+        let stmts = self.cone.iter_stmts();
+        let loads = stmts.iter().filter_map(|stmt| match &**stmt {
+            Statement::Load(load) => Some(load.input),
+            _ => None,
+        });
+        loads.collect()
+    }
+
     /// Whether a loop around the value repeats it.
     pub(super) fn repeats(&self) -> bool {
         !self.repeated.is_empty()

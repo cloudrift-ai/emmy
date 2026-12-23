@@ -19,11 +19,13 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::outline::{Reading, Site, Sites, by_value, outline_matched, outline_value, stands_over};
-use super::{canonical_subroutine, folded, without_accum};
+use super::roll::roll_chains;
+use super::{canonical_subroutine, folded, with_bodies, without_accum};
 use crate::axis::Axis;
 use crate::body::{Body, Subroutine};
 use crate::dtype::DType;
-use crate::statement::{Assign, Statement};
+use crate::expr::Expression;
+use crate::statement::{Assign, Load, Statement};
 use crate::{Name, Result};
 
 /// `body`, a kernel written out, with every value that is repeated work a call of a subroutine; `body` itself where
@@ -195,21 +197,210 @@ impl Readers {
 
 // --- which values are made subroutines ------------------------------------------------------------------
 
-/// The values of `body` that are one computation at two or more places, each group the values that are one
-/// subroutine, in the order their first values stand: every one of a group but one is a call of that one
-/// ([`by_value`]), the buffers of each its own.
-fn heads(
+// --- a chain among the statements --------------------------------------------------------------------------
+
+/// What a read of the value `name` is a load of, while each value of its kind is read cut at the others
+/// ([`chain_among_the_statements`]).
+fn back(name: Name) -> Name {
+    Name::new(&format!("{BACK}{name}"))
+}
+
+/// What the buffers of [`back`] are called.
+const BACK: &str = "_back_";
+
+/// `scope` with every read of a value of `members` a read of a load of that value's own buffer, at the coordinates
+/// around the value: each of them is then a value cut at the others of its kind. `seen` are the members bound
+/// outside the scope.
+fn cut_at_its_kind(
+    scope: &Body,
+    members: &HashSet<Name>,
+    types: &HashMap<Name, DType>,
+    around: &mut Vec<Name>,
+    seen: &HashSet<Name>,
+) -> Body {
+    let mut seen = seen.clone();
+    let mut out: Vec<Arc<Statement>> = Vec::with_capacity(scope.len());
+    for stmt in scope.stmts() {
+        // The members the statement gives its scope: what it defines, or the reductions a loop folds.
+        let gives: Vec<Name> = match &**stmt {
+            Statement::Loop(l) if l.seed => {
+                let folds = l.body.defined_states().iter().copied();
+                folds.filter(|name| folded(l, *name).is_some()).collect()
+            }
+            _ if stmt.nested().is_empty() => stmt.defines(),
+            _ => Vec::new(),
+        };
+        let gives: Vec<Name> = (gives.into_iter())
+            .filter(|name| members.contains(name))
+            .collect();
+        let nested = stmt.nested();
+        out.push(match nested.is_empty() {
+            true => Statement::rename_with(stmt, &|name| {
+                (seen.contains(&name) && !gives.contains(&name)).then(|| loaded(name))
+            }),
+            false => {
+                let bound = stmt.binds_axes();
+                around.extend(bound.iter().copied());
+                let bodies = nested.iter();
+                let bodies =
+                    bodies.map(|inner| cut_at_its_kind(inner, members, types, around, &seen));
+                let bodies = bodies.collect();
+                around.truncate(around.len() - bound.len());
+                with_bodies(stmt, bodies)
+            }
+        });
+        for name in gives {
+            let cell: Vec<Expression> = match around.is_empty() {
+                true => vec![Expression::int(0)],
+                false => around
+                    .iter()
+                    .map(|axis| Expression::var(axis.as_ref()))
+                    .collect(),
+            };
+            out.push(Arc::new(Statement::Load(Load {
+                names: Arc::from([loaded(name)]),
+                input: back(name),
+                index: cell.into(),
+                dtype: types.get(&name).copied(),
+                carried: Name::from(""),
+            })));
+            seen.insert(name);
+        }
+    }
+    scope.rebuilt(out)
+}
+
+/// The name a value of a kind is read by where it is a load of its own buffer ([`cut_at_its_kind`]).
+fn loaded(name: Name) -> Name {
+    Name::new(&format!("{name}__back"))
+}
+
+/// `body`, a kernel written out, with one chain among its statements rolled into a recurrence; `None` where it holds
+/// none. The states of such a chain are values no subroutine names, each computed from the one before it.
+///
+/// They are found by the rule's own reading. Each value of a kind is read cut at the others of its kind, a read of
+/// one a load of a buffer of its own, and the values that are then one computation, whatever buffers each reads, are
+/// one group ([`by_value`]): the values a step gives at one place of it. A step may hold several values of the kind,
+/// so the values of one group are read again cut at one another alone. A chain is a run of them, each reading the
+/// one before it. Its values are made subroutines from the first, so each calls the one before it, and the roll
+/// takes them as it takes any chain of subroutines: it proves the steps one step, and refuses what is no walk.
+pub(crate) fn chain_among_the_statements(body: &Body) -> Result<Option<Body>> {
+    let (reading, types) = (Readers::of(body), said(body));
+    let (_, _, keyed) = kinds(body, &[], &reading, &types);
+    // The values of `among` each of `names` reads, with `body` cut at `among`.
+    let read = |names: &[Name], among: &[Name]| -> Result<HashMap<Name, Vec<Name>>> {
+        let members: HashSet<Name> = among.iter().copied().collect();
+        let cut = cut_at_its_kind(body, &members, &types, &mut Vec::new(), &HashSet::new());
+        let sites_of = Sites::of(&cut, &[]);
+        let mut reads = HashMap::new();
+        for name in names {
+            if let Some(site) = sites_of.at(*name)? {
+                let loads = site.loads();
+                let held = among.iter().copied();
+                reads.insert(
+                    *name,
+                    held.filter(|other| loads.contains(&back(*other))).collect(),
+                );
+            }
+        }
+        Ok(reads)
+    };
+    for names in keyed.iter().filter(|names| names.len() > 1) {
+        let members: HashSet<Name> = names.iter().copied().collect();
+        let cut = cut_at_its_kind(body, &members, &types, &mut Vec::new(), &HashSet::new());
+        let sites_of = Sites::of(&cut, &[]);
+        let mut sites = Vec::with_capacity(names.len());
+        for name in names {
+            sites.extend(sites_of.at(*name)?);
+        }
+        let reads: HashMap<Name, Vec<Name>> = (sites.iter())
+            .map(|site| {
+                let loads = site.loads();
+                let held = names.iter().copied();
+                (
+                    site.name(),
+                    held.filter(|other| loads.contains(&back(*other))).collect(),
+                )
+            })
+            .collect();
+        if reads.values().all(Vec::is_empty) {
+            continue;
+        }
+        // The values of the kind a value reaches through the ones it reads.
+        let reaches = |name: Name| -> HashSet<Name> {
+            let (mut found, mut open) = (HashSet::new(), vec![name]);
+            while let Some(at) = open.pop() {
+                for held in reads.get(&at).into_iter().flatten() {
+                    if found.insert(*held) {
+                        open.push(*held);
+                    }
+                }
+            }
+            found
+        };
+        let read_by_none = |name: &Name| !reads.values().any(|held| held.contains(name));
+        let mut groups: Vec<Vec<Name>> = (by_value(sites, true)?.iter())
+            .map(|group| group.iter().flatten().map(Site::name).collect())
+            .collect();
+        // The group of the value the chain ends in first: no other of the kind reads it.
+        groups.sort_by_key(|group: &Vec<Name>| !group.iter().any(read_by_none));
+        for group in groups.iter().filter(|group| group.len() > 1) {
+            if !group
+                .iter()
+                .any(|name| group.iter().any(|other| reaches(*name).contains(other)))
+            {
+                continue;
+            }
+            let between = read(group, group)?;
+            let before = |name: &Name| match between.get(name).map(|held| &held[..]) {
+                Some([one]) => Some(*one),
+                _ => None,
+            };
+            let after = |name: &Name| {
+                let mut next = group.iter().filter(|other| before(other) == Some(*name));
+                next.next().filter(|_| next.next().is_none()).copied()
+            };
+            let firsts = group
+                .iter()
+                .filter(|name| between.get(*name).is_some_and(Vec::is_empty));
+            for first in firsts {
+                let mut chain: Vec<Name> = vec![*first];
+                while let Some(next) = after(&chain[chain.len() - 1]) {
+                    chain.push(next);
+                }
+                if chain.len() < 2 {
+                    continue;
+                }
+                let mut made = body.clone();
+                for name in &chain {
+                    match outline_value(&made, *name, &[], &[])? {
+                        Some((kept, _)) => made = kept,
+                        None => break,
+                    }
+                }
+                let rolled = roll_chains(&made)?;
+                if !rolled.ptr_eq(&made) {
+                    return Ok(Some(rolled));
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// The values of `body` that compute, but for `roots`, in the order they stand; the loops that fold what each reads;
+/// and the values by their kind: a call is of the value's type, over loops of the same extents.
+#[allow(clippy::type_complexity)]
+fn kinds(
     body: &Body,
-    around: &[Arc<Axis>],
     roots: &[Name],
-    step: bool,
-) -> Result<Vec<Vec<Vec<Site>>>> {
-    let reading = Readers::of(body);
+    reading: &Readers,
+    types: &HashMap<Name, DType>,
+) -> (Vec<Name>, HashMap<Name, BTreeSet<Name>>, Vec<Vec<Name>>) {
     // Every value that computes.
     let mut values: Vec<Name> = Vec::new();
-    let types = said(body);
     let mut consider = |name: Name, stmt: &Statement| {
-        if computes(stmt, &types) && !roots.contains(&name) {
+        if computes(stmt, types) && !roots.contains(&name) {
             values.push(name);
         }
     };
@@ -272,6 +463,20 @@ fn heads(
             None => keyed.push(vec![*name]),
         }
     }
+    (values, loops_of, keyed)
+}
+
+/// The values of `body` that are one computation at two or more places, each group the values that are one
+/// subroutine, in the order their first values stand: every one of a group but one is a call of that one
+/// ([`by_value`]), the buffers of each its own.
+fn heads(
+    body: &Body,
+    around: &[Arc<Axis>],
+    roots: &[Name],
+    step: bool,
+) -> Result<Vec<Vec<Vec<Site>>>> {
+    let (reading, types) = (Readers::of(body), said(body));
+    let (values, loops_of, keyed) = kinds(body, roots, &reading, &types);
     let sites_of = match (around.is_empty(), step) {
         (true, _) => Sites::of(body, around),
         (false, true) => Sites::of_step(body, around),

@@ -167,7 +167,11 @@ pub fn normalize_uncached(body: &Body) -> Result<Body> {
         if !rolled.ptr_eq(&ruled) {
             return written_out(&rolled).map(Some);
         }
-        Ok(None)
+        // A chain among the statements is one the rule names nothing of, and is rolled after those.
+        match repeated::chain_among_the_statements(written)? {
+            Some(rolled) => written_out(&rolled).map(Some),
+            None => Ok(None),
+        }
     })?;
     if ruled.ptr_eq(&written) {
         return Ok(written);
