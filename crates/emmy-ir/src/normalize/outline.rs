@@ -291,7 +291,7 @@ type Outlined = (Body, Vec<(Arc<Subroutine>, Vec<Name>)>);
 
 /// The cone of the value `name` of `body` ([`Cone`]); `None` where the value is no subroutine (see
 /// [`outline_values`]).
-fn cone_of(body: &Body, name: Name, around: &[Arc<Axis>]) -> Result<Option<Cone>> {
+fn cone_of(body: &Body, name: Name, around: &[Arc<Axis>], step: bool) -> Result<Option<Cone>> {
     let mut loops = Vec::new();
     let Search::At(at) = locate(body, name, &mut loops) else {
         return Ok(None);
@@ -346,7 +346,8 @@ fn cone_of(body: &Body, name: Name, around: &[Arc<Axis>]) -> Result<Option<Cone>
     let continued = scopes[loops.len()].stmts()[at + 1..]
         .iter()
         .any(|stmt| matches!(&**stmt, Statement::Loop(later) if folded(later, name).is_some()));
-    if running || recurs || unfinished || carried || continued {
+    // A value of a step may read the state a step back: it is then a value of that step, which the step calls.
+    if running || (recurs && !step) || unfinished || carried || continued {
         return Ok(None);
     }
     Ok(Some((
@@ -483,8 +484,14 @@ type Opened = (
 /// The value `name` of `body`, its cone over arguments, what each argument is of the coordinates around the value (a
 /// whole expression or, with `whole` off, one coordinate), those coordinates with their ranges, and the coordinates
 /// of the loops around it from the outermost; `None` where it is no subroutine.
-fn opened(body: &Body, name: Name, around: &[Arc<Axis>], whole: bool) -> Result<Option<Opened>> {
-    let Some((cone, loops)) = cone_of(body, name, around)? else {
+fn opened(
+    body: &Body,
+    name: Name,
+    around: &[Arc<Axis>],
+    whole: bool,
+    step: bool,
+) -> Result<Option<Opened>> {
+    let Some((cone, loops)) = cone_of(body, name, around, step)? else {
         return Ok(None);
     };
     let mut axes: HashMap<Name, Arc<Axis>> = around
@@ -494,7 +501,8 @@ fn opened(body: &Body, name: Name, around: &[Arc<Axis>], whole: bool) -> Result<
     let mut ctx = around.iter().fold(SimplifyCtx::empty(), |ctx, axis| {
         extend_simplify_ctx(&ctx, axis)
     });
-    let mut nest = Vec::with_capacity(loops.len());
+    // The coordinates the body stands under are loops around every value of it: the parameters of a step.
+    let mut nest: Vec<Name> = around.iter().map(|axis| axis.name).collect();
     for stmt in &loops {
         nest.extend(stmt.binds_axes());
         axes.extend(stmt.bound_axes().into_iter().map(|axis| (axis.name, axis)));
@@ -517,17 +525,32 @@ pub(super) struct Sites<'a> {
     body: &'a Body,
     /// The coordinates the body stands under.
     around: &'a [Arc<Axis>],
+    /// Whether the body is the step of a recurrence, whose values may read the state a step back.
+    step: bool,
 }
 
 impl<'a> Sites<'a> {
     pub(super) fn of(body: &'a Body, around: &'a [Arc<Axis>]) -> Sites<'a> {
-        Sites { body, around }
+        Sites {
+            body,
+            around,
+            step: false,
+        }
+    }
+
+    /// The values of `body`, the step of a recurrence over `around`.
+    pub(super) fn of_step(body: &'a Body, around: &'a [Arc<Axis>]) -> Sites<'a> {
+        Sites {
+            body,
+            around,
+            step: true,
+        }
     }
 
     /// The value `name` as a site; `None` where it is no subroutine ([`outline_values`]).
     pub(super) fn at(&self, name: Name) -> Result<Option<Site>> {
-        let Some((cone, passed, axes, ctx, nest)) = opened(self.body, name, self.around, true)?
-        else {
+        let opened = opened(self.body, name, self.around, true, self.step)?;
+        let Some((cone, passed, axes, ctx, nest)) = opened else {
             return Ok(None);
         };
         let Some((arguments, parameters)) = made_of(&passed, &axes, &ctx) else {
@@ -753,7 +776,7 @@ pub fn value_subroutine(
     name: Name,
     around: &[Arc<Axis>],
 ) -> Result<Option<(Arc<Subroutine>, Exprs)>> {
-    let Some((cone, at, axes, _, _)) = opened(body, name, around, false)? else {
+    let Some((cone, at, axes, _, _)) = opened(body, name, around, false, false)? else {
         return Ok(None);
     };
     let at: Exprs = at.into_iter().map(|held| held.value).collect();

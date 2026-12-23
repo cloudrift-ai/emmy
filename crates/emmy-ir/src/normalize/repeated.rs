@@ -197,13 +197,13 @@ impl Readers {
 /// The values of `body` that are one computation at two or more places, each group the values that are one
 /// subroutine, in the order their first values stand: every one of a group but one is a call of that one
 /// ([`by_value`]), the buffers of each its own.
-fn heads(body: &Body) -> Result<Vec<Vec<Vec<Site>>>> {
+fn heads(body: &Body, around: &[Arc<Axis>], roots: &[Name]) -> Result<Vec<Vec<Vec<Site>>>> {
     let reading = Readers::of(body);
     // Every value that computes.
     let mut values: Vec<Name> = Vec::new();
     let types = said(body);
     let mut consider = |name: Name, stmt: &Statement| {
-        if computes(stmt, &types) {
+        if computes(stmt, &types) && !roots.contains(&name) {
             values.push(name);
         }
     };
@@ -267,7 +267,10 @@ fn heads(body: &Body) -> Result<Vec<Vec<Vec<Site>>>> {
         }
     }
     let mut groups: Vec<Vec<Vec<Site>>> = Vec::new();
-    let sites_of = Sites::of(body, &[]);
+    let sites_of = match around.is_empty() {
+        true => Sites::of(body, around),
+        false => Sites::of_step(body, around),
+    };
     for names in keyed {
         let mut sites = Vec::with_capacity(names.len());
         for name in names {
@@ -303,14 +306,31 @@ fn heads(body: &Body) -> Result<Vec<Vec<Vec<Site>>>> {
 /// `body` with the values that are one computation at two or more places made subroutines; `body` itself where it
 /// holds none.
 fn placed(body: &Body) -> Result<Body> {
-    let mut out = body.clone();
-    // The groups are read once, of the body as it is given, and each is built as that reading gave it.
-    for group in heads(body)? {
-        if let Some((kept, _)) = outline_matched(&out, &group, &[], &|_| true)? {
-            out = kept;
+    fn within(body: &Body, around: &[Arc<Axis>], roots: &[Name]) -> Result<Body> {
+        let mut out = body.clone();
+        // The groups are read once, of the body as it is given, and each is built as that reading gave it.
+        for group in heads(body, around, roots)? {
+            if let Some((kept, _)) = outline_matched(&out, &group, roots, &|_| true)? {
+                out = kept;
+            }
         }
+        Ok(out)
     }
-    Ok(out)
+    // The step of each recurrence the kernel reaches is read the same way, its parameters the loops around it: a
+    // value of the step that its cells repeat is a subroutine the step calls.
+    within(body, &[], &[])?.map_reached(&mut |target| {
+        if !target.is_recurrence() {
+            return Ok(target.clone());
+        }
+        let step = within(&target.body, &target.axes, &[target.result])?;
+        match step.ptr_eq(&target.body) {
+            true => Ok(target.clone()),
+            false => {
+                let made = target.with_parts(target.axes.clone(), step, target.seed.clone())?;
+                canonical_subroutine(&made)
+            }
+        }
+    })
 }
 
 #[cfg(test)]
