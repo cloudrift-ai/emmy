@@ -915,7 +915,7 @@ fn related(sites: &[&Site]) -> Vec<Option<Relation>> {
     let mut bases: HashSet<usize> = sums.iter().flatten().map(|(ahead, ..)| *ahead).collect();
     for place in 0..count {
         let of = |other: usize| -> Option<Relation> {
-            let mut shape: Option<Expression> = None;
+            let mut shapes: Vec<Expression> = Vec::with_capacity(sites.len());
             for site in sites {
                 // The other is one coordinate and an integer more; this one reads that coordinate alone.
                 let own = site.parameters[place].value();
@@ -930,13 +930,27 @@ fn related(sites: &[&Site]) -> Vec<Option<Relation>> {
                 );
                 let here = own.substitute(&HashMap::from([(*coordinate, less)]));
                 let here = here.simplify(&SimplifyCtx::empty()).ok()?;
-                let other = shape.as_ref().is_some_and(|held| *held != here);
-                if *times != 1 || !alone || own.as_var().is_some() || other {
+                if *times != 1 || !alone || own.as_var().is_some() {
                     return None;
                 }
-                shape = Some(here);
+                shapes.push(here);
             }
-            Some(Relation::Of(other, shape?))
+            // The shape a site spells that is this parameter at every site, in the ranges each has. A test is spelled
+            // by what a site's range leaves of it, so the first row's is an equality where another row's is a bound:
+            // the same test there. Of several that hold, the least by its text.
+            let holds = |shape: &&Expression| {
+                sites.iter().all(|site| {
+                    let whole = site.parameters[other].value().clone();
+                    let at = shape.substitute(&HashMap::from([(Name::new(OTHER), whole)]));
+                    summed(&at, &site.ctx) == summed(site.parameters[place].value(), &site.ctx)
+                })
+            };
+            let first = shapes.first()?;
+            let shape = match shapes.iter().all(|held| held == first) {
+                true => first,
+                false => (shapes.iter().filter(holds)).min_by_key(|shape| shape.text())?,
+            };
+            Some(Relation::Of(other, shape.clone()))
         };
         // Or it is a part of the other: its quotient by an integer, or what that leaves. A group read beside its
         // head is the head's quotient, whether a site says the head whole or as `6 * group + part`. The integers
