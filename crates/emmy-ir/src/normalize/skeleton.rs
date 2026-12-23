@@ -268,13 +268,15 @@ fn size(stored: &Body) -> Option<usize> {
 }
 
 /// What a step reads the state before it as: a subroutine, by its place among those of the body, a recurrence of
-/// the body at one step, a buffer, or nothing, where the value is read whole.
+/// the body at one step, a buffer, or nothing, where the value is read whole. A value read from a buffer or whole
+/// has no state before it to say what stands outside the step, so the places of those values go with it: the ones
+/// the step beside it holds outside.
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Start {
     State(usize),
     Walk(usize, i64),
-    Buffer(Name),
-    Whole,
+    Buffer(Name, Rc<[usize]>),
+    Whole(Rc<[usize]>),
 }
 
 /// The step of `sub` from `before`, read at its step `at` where it is a recurrence: `sub` written out down to its
@@ -643,15 +645,22 @@ fn rolled_once(body: &Body, flat: bool) -> Result<Option<Body>> {
             callers[pair[0]].iter().any(outside)
         })
     };
+    // The values a step holds outside, by their places: what stands outside the value read beside it, where that
+    // one starts from a buffer or is read whole.
+    let outside_of = |beside: &Step| -> Rc<[usize]> {
+        let loaded = loads(beside);
+        let held = (0..subs.len()).filter(|at| loaded.contains(&outside(*at)));
+        held.collect()
+    };
     // What a value may start from: a buffer it loads, a value over cells like its own that it calls, or a recurrence
     // of such cells that it calls at one step.
     // A buffer is one the step `beside` does not load: a step reads the state before where the first reads what the
     // walk starts from, and a buffer every step loads is no state.
     let starts_of = |at: usize, beside: &Step| -> Vec<Start> {
-        let loaded = loads(beside);
+        let (loaded, apart) = (loads(beside), outside_of(beside));
         let mut found: Vec<Start> = (subs[at].buffers.iter())
             .filter(|buffer| !loaded.contains(buffer))
-            .map(|buffer| Start::Buffer(*buffer))
+            .map(|buffer| Start::Buffer(*buffer, apart.clone()))
             .collect();
         found.extend(read(at).into_iter().map(Start::State));
         for stmt in subs[at].body.iter_stmts() {
@@ -690,7 +699,14 @@ fn rolled_once(body: &Body, flat: bool) -> Result<Option<Body>> {
                 };
                 cut_from(&subs[at], &subs[*before], walked, &apart)
             }
-            Start::Buffer(_) | Start::Whole => Ok(nest(&subs[at], RETURN)),
+            Start::Buffer(_, apart) | Start::Whole(apart) => {
+                let read = |call: &Call| {
+                    let place = place(&call.target.0).filter(|at| apart.contains(at))?;
+                    Some((outside(place), call.args.clone()))
+                };
+                let down = down(&subs[at], &read, &mut HashMap::new())?;
+                Ok(nest(&down, RETURN))
+            }
         }
     };
     // How many statements that kernel holds written out, counted and not written: what a value must not pass to be
@@ -713,7 +729,7 @@ fn rolled_once(body: &Body, flat: bool) -> Result<Option<Body>> {
         };
         let whole = expanded(&stored)?;
         let found = Rc::new(match &start {
-            Start::Buffer(buffer) => step_from_buffer(&subs[at], *buffer, &whole, count)?,
+            Start::Buffer(buffer, _) => step_from_buffer(&subs[at], *buffer, &whole, count)?,
             _ => form(&whole, None, count)?,
         });
         made.insert((at, start), found.clone());
@@ -721,13 +737,13 @@ fn rolled_once(body: &Body, flat: bool) -> Result<Option<Body>> {
     };
     // The value a walk starts from, where its first step `at` reads `start`, and the state it is where it is one.
     let seed_of_start = |at: usize, start: &Start, early: &Step| match start {
-        Start::Buffer(buffer) => Ok((Some(seed_of(&subs[at], *buffer, early)?), None)),
+        Start::Buffer(buffer, _) => Ok((Some(seed_of(&subs[at], *buffer, early)?), None)),
         Start::Walk(walk, step) => {
             let seed = at_step(subs[at].name, &subs[at].axes, &subs[*walk], *step)?;
             Ok((Some(seed), None))
         }
         Start::State(state) => Ok::<_, crate::Error>((None, Some(*state))),
-        Start::Whole => Ok((None, None)),
+        Start::Whole(_) => Ok((None, None)),
     };
     // The chain that ends at a value, from the value its first step reads.
     let chain_to = |end: usize| -> Vec<usize> {
@@ -796,7 +812,7 @@ fn rolled_once(body: &Body, flat: bool) -> Result<Option<Body>> {
                 for start in starts_of(states[from], &steps[from])
                     .into_iter()
                     .filter(|start| {
-                        from == 0 || (starts(from) && matches!(start, Start::Buffer(_)))
+                        from == 0 || (starts(from) && matches!(start, Start::Buffer(..)))
                     })
                 {
                     // A value that holds more than the step after it is no step of its walk: it is not written out.
@@ -860,7 +876,7 @@ fn rolled_once(body: &Body, flat: bool) -> Result<Option<Body>> {
                     front = Some(value);
                     let offered = starts_of(value, &first).into_iter();
                     let offered = offered
-                        .filter(|start| starts(lo - 1) || !matches!(start, Start::Buffer(_)));
+                        .filter(|start| starts(lo - 1) || !matches!(start, Start::Buffer(..)));
                     for start in offered {
                         if size_of(value, &start).is_none_or(|size| size > first.size) {
                             continue;
@@ -879,9 +895,10 @@ fn rolled_once(body: &Body, flat: bool) -> Result<Option<Body>> {
                         }
                     }
                 }
+                let whole = Start::Whole(outside_of(&first));
                 if let (None, Some(value)) = (&seed, front)
-                    && size_of(value, &Start::Whole).is_some_and(|size| size <= first.size)
-                    && let Ok(whole) = step(value, Start::Whole)
+                    && size_of(value, &whole).is_some_and(|size| size <= first.size)
+                    && let Ok(whole) = step(value, whole)
                 {
                     let places = -(ahead as i64) - 1;
                     seed = neutral_seed(&proved, places, &whole, &subs[value])?;
