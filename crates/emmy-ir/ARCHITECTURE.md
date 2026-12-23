@@ -273,7 +273,11 @@ leave, and makes two branches that bind one value one where the points their tes
 a diagonal and the cells below it, a band in two parts, pieces of a square in any order. This reads the branches of a
 select alone; two loops or two totals over ranges that are one range stay two, and so does a range that is one only as
 more than two pieces taken at once. A bound has one spelling because `Constraint::scaled` divides it by the factor its
-coefficients share.
+coefficients share. A test is its difference against zero, spelled by the points where it holds under its range; one
+point is the equality, and a run that ends at an end of the range is one bound. The range is the simplifier's to read
+(`expr/simplify.rs`): a bound that the ranges of its sides, or of their difference, leave one point is the equality
+there, and a select's side is read where that equality holds. `normalize/canonical.rs` spells what is left, reading no
+range.
 
 `normalize/repeated.rs` is the rule: the values of the written-out body in groups, each the values that are one
 subroutine, and each group asked whether it is repeated work (`repeated`). A group that is the subroutine of a repeated

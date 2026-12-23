@@ -879,7 +879,7 @@ buffers, and they gain no recurrence by it.
   from is a step of its own where it is their body at its place, the two one kernel there. So is a state after the
   last of them. A test at the edge of a
   range has one spelling for that: a bound that leaves one point is the equality it is (`7 <= i` under a loop of
-  eight is `7 == i`), so the last row is the others' step by the proof.
+  eight is `i - 7 == 0`), so the last row is the others' step by the proof.
 - **The order.** The chains stand in the order of what they take of the body, then of their content, and a chain is
   asked for its reading in that order, the chains its steps hold too. A chain read every second state is another
   reading of the same chain, and no recurrence it holds. A walk among the statements that starts from a state of
@@ -1235,27 +1235,33 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   and `guards_as_ranges` leaves it all its trips.
 - A condition takes the spelling of its integer polyhedron (GLOSSARY), as a sum takes its affine form:
   `canonicalize_expressions` collects the comparisons of loop coordinates a condition joins with `&&` a constraint at a
-  time and spells them back. Two bounds on one sum are the tighter, two that meet are the equality they are (`i < s + 3
-  && s + 2 <= i` is `s + 2 == i`), and two that leave no point are the literal `0`. Each constraint has one spelling,
-  read as a constraint on its innermost coordinate: an inclusive start (`s + 2 <= i`), an exclusive end (`i < s + 3`),
-  or an equality with that coordinate on the right, the constant on the other side. No part of the shape reads the
-  constant, so one test at another offset is the same test with another integer: the copies of an unrolled step have one
-  number once their integers are left out (`numbering::Apart`), which is how the roll finds them. The price is one
-  addition where an end has no offset (`j <= i` is `j < i + 1`). The equalities stand first, then the bounds, by the
+  time and spells them back. Two bounds on one sum are the tighter, two that meet are the equality they are (`k < i + 3
+  && i + 2 <= k` is `i - k + 2 == 0`), and two that leave no point are the literal `0`. A test is its difference
+  against zero, spelled by the points where it holds under its range; one point is the equality, and a run that ends at
+  an end of the range is one bound. The simplifier reads the range: a bound that the ranges of its sides, or the range
+  of their difference, leave one point is the equality it is (`7 <= i` under a loop of eight is `i - 7 == 0`). The
+  spelling then reads none: the sum's leading term, the one bound outermost, is positive, and a bound is strict, since
+  the sum is an integer. So `k < i` and `i > k` are the one test `i - k > 0`, `k <= i` is `i - k + 1 > 0`, and a test
+  that two values are apart is their difference against zero too (`i != k` is `i - k != 0`). No part of the shape reads
+  the constant, so one test at another offset is the same test with another integer: the copies of an unrolled step
+  have one number once their integers are left out (`numbering::Apart`), which is how the roll finds them. The price is
+  a subtraction where a test compares two coordinates: the Tile lift takes a select's test as it is spelled, so
+  `i - k + 1 > 0` computes the difference before it compares. The equalities stand first, then the bounds, by the
   coordinates they name from the outermost; a test that is no constraint follows, once, by rank. A coordinate is an axis
   a loop binds, or a parameter of a subroutine, which the subroutine's result is stored at. An integer of coordinates
   that is no sum of them (a clamp, a remainder, an index's quotient) stands in a constraint as a coordinate does, bound
-  inside the innermost coordinate it reads: `clamp + 1 < 4` is `clamp < 3`, as `p + 1 < 4` is `p < 3`. So a test has one
-  spelling whether it compares a coordinate or what a subroutine's parameter stands for, and a kernel written out again
-  keeps its tests. A comparison that reads any other name is no constraint and stays as it was written: a loaded value
-  may be a float, and `y <= k && k < y + 1` holds at `k = y + 0.5`; a symbolic size is an integer no loop binds, and is
-  not read as a coordinate yet. The spelling is one per set of constraints, not per set of points: a bound that follows
-  from two others on different sums stays, and a bound is not rewritten through an equality beside it. A bound is
-  divided by what its coefficients share, its constant rounded down: `2 * i < 7` is `i < 4`. A choice of two reads the
-  end of a range and never the start of the rest (`3 <= i ? b : a` is `i < 3 ? a : b`), and the one value of a range
-  ahead of the others. Every question a step or a pass has of a condition is asked of the polyhedron and never of the
-  spelling: the range a test leaves a coordinate, the row a step's test pins to the step, whether a test follows from
-  the tests around it. The spelling is a Loop IR body's, where it is part of the identity. A kernel body keeps the tests
+  inside the innermost coordinate it reads: `clamp + 1 < 4` is `clamp - 3 < 0`, as `p + 1 < 4` is `p - 3 < 0`. So a
+  test has one spelling whether it compares a coordinate or what a subroutine's parameter stands for, and a kernel
+  written out again keeps its tests. A comparison that reads any other name is no constraint and stays as it was
+  written: a loaded value may be a float, and `y <= k && k < y + 1` holds at `k = y + 0.5`; a symbolic size is an
+  integer no loop binds, and is not read as a coordinate yet. The spelling is one per set of constraints, not per set of
+  points: a bound that follows from two others on different sums stays, and a bound is not rewritten through an
+  equality beside it. A bound is divided by what its coefficients share, its constant rounded down: `2 * i < 7` is
+  `i - 4 < 0`. A choice of two reads where a range ends on its innermost coordinate, never where the rest starts
+  (`i - 2 > 0 ? b : a` is `i - 3 < 0 ? a : b`, and `i - k > 0` with `k` inside `i` holds `k` from above and stays), and
+  the one value of a range ahead of the others. Every question a step or a pass has of a condition is asked of the
+  polyhedron and never of the spelling: the range a test leaves a coordinate, the row a step's test pins to the step,
+  whether a test follows from the tests around it. The spelling is a Loop IR body's, where it is part of the identity. A kernel body keeps the tests
   its passes wrote, as it keeps its loops: no identity reads it, and a test spelled another way is other code under a
   schedule that was measured.
 - `simplify_under_demand` — a value is simplified under the tests it is read under. A select reads its first branch's

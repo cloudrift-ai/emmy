@@ -447,6 +447,32 @@ that read one loop otherwise (`(m, m)`, `(m / 2, m / 3)`), a loop of a step more
 call under a condition. On main the box check keeps a box's loads inside what the kernel reads: no corpus kernel's
 read cells change.
 
+**Row 3e, one normal form for an integer test** (#1696). The owner's proposal: "Maybe we just introduce a
+normalization such that expressions are always of the form EXPR < 0 or EXPR > 0 ?". Asked "Make it a rule of the
+normal form, in a phase of its own, and accept the re-keyed kernels?": "Yes, own phase". As built, a test is its
+difference against zero, spelled by the points where it holds under its range; one point is the equality, and a run
+that ends at an end of the range is one bound. The sum's leading term is positive and a bound is strict: `k <= i` is
+`i - k + 1 > 0`, and `7 <= i` under a loop of eight is `i - 7 == 0`. A comparison of floats keeps its spelling. The
+simplifier reads the range (a bound that the ranges of its sides, or of their difference, leave one point is the
+equality); the spelling in `normalize/canonical.rs` reads none.
+
+Two other spellings were tried and dropped:
+
+- **An equality at an end of its range read as the bound past it** (`r == 0` over `r` in 0..8 as `r - 1 < 0`), the
+  orchestrator's addition to the proposal. The rows of a two-step roll spell apart: over rows 0..3, `r == 1` stays an
+  equality and `r == 2` is the bound `r - 1 > 0`. The owner, asked "Drop the range-dependent part, so an equality
+  always stays an equality?": "Yes, drop it".
+- **A spelling that reads no range,** main's fold of a bound that holds at one point into the equality taken out too
+  (`8b1a8b804`). The 537 stored programs took 2,658 s and 2,656 s to lower against main's 1,583 s and 1,542 s, and 12
+  roll and compose-walk pass tests were red: the last row of an unrolled loop (`3 <= r` under `r` in 0..4) stayed a
+  bound beside the other rows' equalities, so the traced chunk rule did not roll (884 lines written out, main 178).
+  The owner, asked "Should a test be spelled by the points where it holds in its range, as main does (one point is
+  the equality)?": "Yes, the equality".
+
+What the phase leaves: `levelled`'s reading of an equality at an end in `normalize/arguments.rs` stays, and the
+direction of a parameter a test reads first goes once #1685 merges, which edits that file. A kernel pays one
+subtraction where a select's test compares two coordinates, since the Tile lift takes the test as it is spelled.
+
 ## Unsolved
 
 One row per marked case or per group of them. A session adds a row when it marks a case and removes it when the mark
@@ -488,6 +514,7 @@ both sets, by the rules of "How an iteration goes".
 | 3b | The proof by value numbers: after the solver's answer the two values are compared by their plain numbers, and the normal form proves only where the numbers differ; then what keeps two values read one way without a proof goes, one piece at a time and each measured | next phase, a new session after #1668 merges | decided by the owner, not built; see "Row 3b" under this table |
 | 3d | The finest parameter of an argument is sought at any place, and a cut stores a subroutine at the cells the kernel's calls read | session `subroutine-other-buffers`, branch `feature/subroutine-span-matching`, #1676, stacked on #1668 | done: the row sum at `2 * j + 1` is a call of the one at `2 * j` by the solver; a box may hold cells no call is at, and the piece that stores it takes a read cell again there; the bound #1668 put on a box's split is gone and `box_of_three_rows_across_blocks` is unmarked; one box per set of buffers stays (open point 14) |
 | 3c | A parameter that is a function of the others is eliminated and computed in the body, the functions tried taken from what the calls pass | a later phase, after row 3b | decided by the owner, not built; see "Row 3c" under this table |
+| 3e | One normal form for an integer test: its difference against zero, spelled by the points where it holds under its range | session `normal-form-of-tests`, branch `feature/normal-form-of-tests`, #1696 | the rule built; `levelled`'s reading of an equality at an end stays; the direction of a parameter a test reads first goes after #1685 merges; see "Row 3e" under this table |
 | 4 | One mode for the roll's step proof, the merge of copies and the rule | in part by #1659 | the rule reads no mode; the roll's integers apart and the plain numbering are left (open point 5) |
 | 5 | A recurrence's state read inside its step | #1654 | done; since #1659 no number takes part, and the cones the proof compares hold no store |
 | 6 | The stored files: restamp, record, refit | PR 14 of `subroutine-form.md` | the last PR of the stack |

@@ -555,7 +555,7 @@ fn condition_canonical(
 ) -> Option<Expression> {
     // An integer a test compares that is no sum of coordinates (a clamp, a quotient of a coordinate) stands in its
     // constraint as a coordinate does, so a test has one spelling whether it compares a coordinate or what a
-    // subroutine's parameter stands for: `clamp + 1 < 4` is `clamp < 3`, as `p + 1 < 4` is `p < 3`.
+    // subroutine's parameter stands for: `clamp + 1 < 4` is `clamp - 3 < 0`, as `p + 1 < 4` is `p - 3 < 0`.
     let mut compared: Vec<(Expression, usize)> = Vec::new();
     compared_integers(e, coordinate, &mut compared);
     compared.sort_by_cached_key(|(integer, _)| ranked(integer, rank));
@@ -2122,8 +2122,9 @@ for r in 0..4:
 
     #[test]
     fn an_equality_stays_an_equality_and_a_bound_a_bound() {
-        // `i` takes 0..8: the spelling of a test reads no range, so the first value of a range and the bound that
-        // holds there alone are two tests, and so are a test that two values are apart and the bound past them.
+        // `i` takes 0..8. The spelling reads no range: the simplifier makes a bound the range leaves one point the
+        // equality before. Spelled alone, the first value of a range and the bound that holds there alone are two
+        // tests, and so are a test that two values are apart and the bound past them.
         assert_eq!(condition("i == 0"), "i == 0");
         assert_eq!(condition("0 == i"), "i == 0");
         assert_eq!(condition("i < 1"), "i - 1 < 0");
