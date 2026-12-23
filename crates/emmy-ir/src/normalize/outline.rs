@@ -30,7 +30,7 @@ use crate::expr::{Expr, ExprClass, Expression, SimplifyCtx, affine_form};
 use crate::field::{Axes, Exprs, Rewriter};
 use crate::numbering::{Apart, Holes, Key, Number, moved, places, unshared};
 use crate::order::updates_ahead;
-use crate::statement::{Call, Roles, Statement};
+use crate::statement::{Call, Load, Roles, Statement};
 use crate::{Name, Result};
 
 /// Where a search for a value's definition ended.
@@ -115,6 +115,31 @@ impl Site {
     /// Whether a loop around the value repeats it.
     pub(super) fn repeats(&self) -> bool {
         self.repeated
+    }
+
+    /// The places of buffers the value loads at an argument (`at_arguments`) or at an integer: a buffer and which
+    /// entry of its index.
+    pub(super) fn loaded(&self, at_arguments: bool) -> Places {
+        let argument = |place: &Expression| {
+            let read = place.free_vars();
+            (0..self.arguments.len()).any(|at| read.contains(&argument(at)))
+        };
+        let mut out = Places::new();
+        for stmt in self.cone.iter_stmts() {
+            let Statement::Load(load) = &*stmt else {
+                continue;
+            };
+            for (position, place) in load.index.iter().enumerate() {
+                let held = match at_arguments {
+                    true => argument(place),
+                    false => place.int_literal().is_some(),
+                };
+                if held {
+                    out.insert((load.input, position));
+                }
+            }
+        }
+        out
     }
 
     /// How the value is read ([`Way`]), a buffer `renames` takes left unnamed, and the value with its integers apart:
@@ -374,7 +399,13 @@ struct Abstraction<'a> {
     /// Whether a parameter is a whole expression over the outside, or each coordinate alone.
     whole: bool,
     params: Vec<Passed>,
+    /// The places of buffers, a buffer and which entry of its index, where an integer is an argument
+    /// ([`Abstraction::places`]).
+    fixed: &'a Places,
 }
+
+/// Places of buffers: a buffer and which entry of its index.
+pub(super) type Places = HashSet<(Name, usize)>;
 
 /// An expression of the coordinates outside a cone that the cone reads: an argument of it.
 #[derive(Clone)]
@@ -439,12 +470,44 @@ impl Abstraction<'_> {
         expression.map_children(&mut |child| self.lift(child))
     }
 
+    /// `stmt` with each integer it loads a buffer at an argument, at the places `fixed` names: a row read at 7 is
+    /// the value at any row, read at that one. Each is an argument of its own, whatever other place holds the same
+    /// integer.
+    fn places(&mut self, stmt: &Arc<Statement>) -> Arc<Statement> {
+        let Statement::Load(load) = &**stmt else {
+            return stmt.clone();
+        };
+        let named = |(position, place): (usize, &Expression)| {
+            place.int_literal().is_some() && self.fixed.contains(&(load.input, position))
+        };
+        if !load.index.iter().enumerate().any(named) {
+            return stmt.clone();
+        }
+        let mut index = Vec::with_capacity(load.index.len());
+        for (position, place) in load.index.iter().enumerate() {
+            index.push(match named((position, place)) {
+                true => {
+                    self.params.push(Passed {
+                        value: place.clone(),
+                    });
+                    Expression::var(&argument(self.params.len() - 1))
+                }
+                false => place.clone(),
+            });
+        }
+        Arc::new(Statement::Load(Load {
+            index: index.into(),
+            ..load.clone()
+        }))
+    }
+
     /// `body`, a scope of the cone, with its reads of the outside parameters. A loop's own range is read outside it.
     fn scope(&mut self, body: &Body) -> Body {
         let stmts = body
             .stmts()
             .iter()
             .map(|stmt| {
+                let stmt = &self.places(stmt);
                 let fields = stmt.rewrite_fields(self);
                 let stmt = if fields.same(stmt) {
                     stmt.clone()
@@ -490,6 +553,7 @@ fn opened(
     around: &[Arc<Axis>],
     whole: bool,
     step: bool,
+    fixed: &Places,
 ) -> Result<Option<Opened>> {
     let Some((cone, loops)) = cone_of(body, name, around, step)? else {
         return Ok(None);
@@ -515,6 +579,7 @@ fn opened(
         own: Vec::new(),
         whole,
         params: Vec::new(),
+        fixed,
     };
     let cone = abstraction.scope(&cone);
     Ok(Some((cone, abstraction.params, axes, ctx, nest)))
@@ -549,7 +614,12 @@ impl<'a> Sites<'a> {
 
     /// The value `name` as a site; `None` where it is no subroutine ([`outline_values`]).
     pub(super) fn at(&self, name: Name) -> Result<Option<Site>> {
-        let opened = opened(self.body, name, self.around, true, self.step)?;
+        self.at_places(name, &Places::new())
+    }
+
+    /// [`Sites::at`] with each integer the value loads a buffer at, at the places `fixed`, an argument of it.
+    pub(super) fn at_places(&self, name: Name, fixed: &Places) -> Result<Option<Site>> {
+        let opened = opened(self.body, name, self.around, true, self.step, fixed)?;
         let Some((cone, passed, axes, ctx, nest)) = opened else {
             return Ok(None);
         };
@@ -814,7 +884,8 @@ pub fn value_subroutine(
     name: Name,
     around: &[Arc<Axis>],
 ) -> Result<Option<(Arc<Subroutine>, Exprs)>> {
-    let Some((cone, at, axes, _, _)) = opened(body, name, around, false, false)? else {
+    let Some((cone, at, axes, _, _)) = opened(body, name, around, false, false, &Places::new())?
+    else {
         return Ok(None);
     };
     let at: Exprs = at.into_iter().map(|held| held.value).collect();
