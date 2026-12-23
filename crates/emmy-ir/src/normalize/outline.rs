@@ -881,31 +881,59 @@ fn related(sites: &[&Site]) -> Vec<Option<Relation>> {
         // to try are what a site divides by and the multiples the other is a sum of; the normal form of an
         // expression says whether the part of the other is this one, at every site.
         let part = |other: usize| -> Option<Relation> {
+            let divisor = |held: &Expression| match held.operation() {
+                Some((Operation::Divide | Operation::Remainder, [_, by])) => by.int_literal(),
+                _ => None,
+            };
             let mut divisors: Vec<i64> = Vec::new();
             for site in sites {
-                let own = site.parameters[place].value();
-                if let Some((Operation::Divide | Operation::Remainder, [_, by])) = own.operation() {
-                    divisors.extend(by.int_literal());
-                }
-                if let Ok((parts, _)) = terms(site.parameters[other].value(), &site.ctx) {
-                    divisors.extend(parts.iter().map(|(multiple, _)| *multiple));
+                let (own, whole) = (site.parameters[place].value(), site.parameters[other].value());
+                let multiples = terms(whole, &site.ctx).map_or_else(|_| Vec::new(), |(parts, _)| {
+                    parts.iter().map(|(multiple, _)| *multiple).collect()
+                });
+                divisors.extend(multiples.iter().copied());
+                if let Some(by) = divisor(own) {
+                    divisors.push(by);
+                    // The quotient of a multiple by as many times the integer, and of a quotient by the rest of it.
+                    divisors.extend(multiples.iter().map(|multiple| multiple * by));
+                    divisors.extend(divisor(whole).filter(|under| by % under == 0).map(|under| by / under));
                 }
             }
             divisors.retain(|by| *by > 1);
             divisors.sort_unstable();
             divisors.dedup();
+            // Whether `own` is the part `op` takes of `whole` by `by`, at one site.
+            let taken = |site: &Site, op: Operation, by: i64| -> bool {
+                let (own, whole) = (site.parameters[place].value(), site.parameters[other].value());
+                let part = Expression::binary(op, whole.clone(), Expression::int(by));
+                if summed(&part, &site.ctx) == summed(own, &site.ctx) {
+                    return true;
+                }
+                // A quotient of something is the quotient of its quotient, and of a multiple of it with less than
+                // the multiple more: `j / 8` is `(j / 4) / 2`, and `(2 * j + 1) / 16`.
+                let (Operation::Divide, Some((Operation::Divide, [of, over]))) = (op, own.operation()) else {
+                    return false;
+                };
+                let Some(over) = over.int_literal().filter(|over| *over > 0 && by % over == 0) else {
+                    return false;
+                };
+                if let Some((Operation::Divide, [inner, under])) = whole.operation()
+                    && inner == of
+                    && under.int_literal() == Some(over / by).filter(|_| over % by == 0)
+                {
+                    return true;
+                }
+                let times = by / over;
+                let multiple = Expression::binary(Operation::Multiply, Expression::int(times), of.clone());
+                let rest = Expression::binary(Operation::Subtract, whole.clone(), multiple);
+                let within = |range: crate::expr::Interval| range.lo >= 0 && range.hi < i128::from(times);
+                summed(&rest, &site.ctx).range(&site.ctx).is_some_and(within)
+            };
             for by in divisors {
                 for op in [Operation::Divide, Operation::Remainder] {
-                    let holds = sites.iter().all(|site| {
-                        let whole = site.parameters[other].value().clone();
-                        let taken = Expression::binary(op, whole, Expression::int(by));
-                        let own = site.parameters[place].value();
-                        summed(&taken, &site.ctx) == summed(own, &site.ctx)
-                    });
-                    if holds {
-                        let taken =
-                            Expression::binary(op, Expression::var(OTHER), Expression::int(by));
-                        return Some(Relation::Of(other, taken));
+                    if sites.iter().all(|site| taken(site, op, by)) {
+                        let part = Expression::binary(op, Expression::var(OTHER), Expression::int(by));
+                        return Some(Relation::Of(other, part));
                     }
                 }
             }
@@ -938,16 +966,18 @@ fn parameters_of(sites: &[&Site]) -> (Vec<Dim>, HashMap<Name, Expression>, Vec<V
     let relations = related(sites);
     // The integer a parameter is read through a quotient or a remainder by, where another is that part of it.
     let divided = |place: usize| -> Option<i64> {
-        relations
-            .iter()
-            .flatten()
-            .find_map(|relation| match relation {
-                Relation::Of(other, shape) if *other == place => match shape.operation() {
-                    Some((Operation::Divide | Operation::Remainder, [_, by])) => by.int_literal(),
-                    _ => None,
-                },
+        let by = |shape: &Expression| {
+            shape.subterms().iter().find_map(|part| match part.operation() {
+                Some((Operation::Divide | Operation::Remainder, [of, by])) => {
+                    by.int_literal().filter(|_| of.as_var() == Some(&Name::from(OTHER)))
+                }
                 _ => None,
             })
+        };
+        relations.iter().flatten().find_map(|relation| match relation {
+            Relation::Of(other, shape) if *other == place => by(shape),
+            _ => None,
+        })
     };
     for place in 0..first.parameters.len() {
         if relations[place].is_some() {
