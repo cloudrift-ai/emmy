@@ -144,7 +144,7 @@ fn by_parts(read: &[Parameter]) -> Option<Vec<Side>> {
     }
     // Each part over the values the sites read of it between them, and what a site adds once its parts count from
     // their least.
-    let mut sides = Vec::with_capacity(ordered[0].len() + 1);
+    let mut sides: Vec<Side> = Vec::with_capacity(ordered[0].len() + 1);
     let mut added: Vec<i64> = sums.iter().map(|(_, more)| *more).collect();
     for part in 0..ordered[0].len() {
         let step = ordered[0][part].0;
@@ -162,6 +162,34 @@ fn by_parts(read: &[Parameter]) -> Option<Vec<Side>> {
             count: most - least + 1,
             at: at.collect(),
         });
+    }
+    // What the values add is read by the least multiple: how many of it each adds goes to that part, and what is
+    // left counts from where the values lie closest together, so the row before a block is the block's own row
+    // less one and no row from a block's first to its last.
+    if let Some(under) = sides.first_mut() {
+        let rest = |held: i64| held.rem_euclid(under.step);
+        let mut left: Vec<i64> = added.iter().map(|held| rest(*held)).collect();
+        left.sort_unstable();
+        left.dedup();
+        // The widest gap between two of them, round the multiple: the values count from the one behind it.
+        let gap = |at: usize| match at + 1 < left.len() {
+            true => left[at + 1] - left[at],
+            false => left[0] + under.step - left[at],
+        };
+        let widest = (0..left.len()).max_by_key(|at| (gap(*at), *at))?;
+        let from = left[(widest + 1) % left.len()];
+        let more: Vec<i64> = (added.iter())
+            .map(|held| held.div_euclid(under.step) + i64::from(from > 0 && rest(*held) >= from))
+            .collect();
+        let fewest = more.iter().copied().min()?;
+        for (held, more) in added.iter_mut().zip(&more) {
+            *held -= under.step * (more - fewest);
+        }
+        let moved = |(at, more): (&Expression, &i64)| {
+            Expression::binary(Operation::Add, at.clone(), Expression::int(more - fewest))
+        };
+        under.at = under.at.iter().zip(&more).map(moved).collect();
+        under.count += more.iter().copied().max()? - fewest;
     }
     let least = added.iter().copied().min()?;
     let step = added
