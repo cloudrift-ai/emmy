@@ -147,11 +147,6 @@ struct Context<'a> {
     depths_of: HashMap<Param, Vec<usize>>,
     /// Whether the integer a coordinate expression adds is a parameter of its own ([`Apart`](super::Apart)).
     apart: bool,
-    /// With integers apart, the subroutines a call has named so far, each by what it computes, its integers and the
-    /// buffers it is bound to: the integers of one are parameters where it is first called, and a second call of it
-    /// reads the same ones. No object tells two of them apart: whether two calls name one object is no fact of the
-    /// computation.
-    called: HashSet<Key>,
     /// With integers apart, the static extent of each loop around the statement: a parameter of what folds over the
     /// loop and of what is stored in it.
     extents: HashMap<Name, Param>,
@@ -763,19 +758,12 @@ impl Context<'_> {
             false => target.number(),
             true => {
                 let (number, integers) = target.apart();
-                let values = integers.iter().map(|site| Key::Int(site.value));
-                let named = Key::tuple([
-                    Key::Num(number.clone()),
-                    Key::Tuple(values.collect()),
-                    Key::Tuple(buffers.clone()),
-                ]);
-                if self.called.insert(named) {
-                    // An integer of what is called is written nowhere in this body, and says so: no node of this
-                    // body is its place. Where it was written in the subroutine is no fact that outlives its reading.
-                    for site in integers {
-                        let integer = self.site(INSIDE_A_CALL, site.value);
-                        params.push(integer);
-                    }
+                // An integer of what is called is written nowhere in this body, and says so: no node of this body
+                // is its place. Where it was written in the subroutine is no fact that outlives its reading. Every
+                // call passes them: were they the first call's alone, which call stands first would be read.
+                for site in integers {
+                    let integer = self.site(INSIDE_A_CALL, site.value);
+                    params.push(integer);
                 }
                 number.clone()
             }
@@ -1269,7 +1257,13 @@ impl Context<'_> {
                     let value = self.compose(Tag::Store, payload, ops, &params, &[]);
                     self.define(ordinal, &stmt, &[], value.clone());
                     let held = self.stored.remove(&s.output).map_or(Key::None, Key::Num);
-                    let now = hash_parts([held, Key::Num(value.0), params_key(&value.1)]);
+                    // What a later load of the buffer reads is what was stored, not where: an integer set apart
+                    // is told by the place it is written at, which moves with the order of the statements.
+                    let said = value.1.iter().map(|param| match offset_of(param) {
+                        Some(_) => Key::None,
+                        None => Key::Param(param.clone()),
+                    });
+                    let now = hash_parts([held, Key::Num(value.0), Key::Tuple(said.collect())]);
                     self.stored.insert(s.output, now);
                 }
                 _ if !stmt.nested().is_empty() => {
@@ -1496,7 +1490,6 @@ pub(super) fn numbered(
             defined_by: HashMap::new(),
             depths_of: HashMap::new(),
             apart,
-            called: HashSet::new(),
             extents: HashMap::new(),
             stored: HashMap::new(),
             written: body.buffers().1.iter().copied().collect(),

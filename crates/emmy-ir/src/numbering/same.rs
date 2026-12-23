@@ -122,6 +122,25 @@ mod tests {
     }
 
     #[test]
+    fn what_a_body_computes_reads_no_order_where_a_store_is_loaded_back() {
+        // The two loads ahead of the store stand either way, and the integers they read at are told by their place:
+        // what a later load of the stored buffer reads holds no such place.
+        let stored = |first: &str, second: &str| {
+            body(&format!(
+                "for i in 0..8:
+  {first}
+  {second}
+  c = a * b
+  Z[i] = c
+  d = load Z[i]
+  out[i] = d"
+            ))
+        };
+        let (a, b) = ("a = load X[i + 1]", "b = load Y[i + 2]");
+        assert_eq!(stored(a, b).told(), stored(b, a).told());
+    }
+
+    #[test]
     fn a_body_at_another_place_is_another_computation_of_one_skeleton() {
         let (one, other) = (
             product(0, 8, ["a", "b", "c"]),
