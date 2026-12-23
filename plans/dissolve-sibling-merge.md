@@ -362,7 +362,7 @@ current one; the dated section above it is kept for the record.
 - **The join half of the coordinate rule (#1636).** 193 of 197 forms final; it waits on the one path. Rebased on the
   cut half, its full suite fails six tests main passes: the form gates of RTX 5090 programs 428 to 431 (`view_6`) and
   two roll tests where the merge of sibling nests does not settle in 256 rounds, which the one path removes.
-- **The answer check of the cut half's recurrence kernels.** 10 of 31 are bit-equal with main on the CPU. The other 24
+- **The answer check of the cut half's recurrence kernels.** 7 of 31 are bit-equal with main on the CPU. The other 24
   cannot be checked on a card today, on main or on the branch: main itself cannot run their programs, because their
   measured cuts no longer apply to it. Program 154 of the RTX 5090 hardware golden has had no measured row since
   #1539's restamp; with no evidence the compile keeps the maximal kernel and the watchdog stops it. A restamp onto
