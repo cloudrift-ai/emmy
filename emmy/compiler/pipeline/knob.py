@@ -25,7 +25,7 @@ features in processes that featurized without the pipeline loaded.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum
@@ -631,35 +631,43 @@ def schedule_match_key(knobs: dict) -> tuple[tuple[str, str], ...]:
     return tuple((key, value) for key, value in schedule_row_key(knobs) if not is_off_value(family_of(key), value))
 
 
-def evidence_row_vouches(cand_tun: dict, row_tun: dict, *, exact_families: frozenset[str] = frozenset()) -> bool:
-    """Whether a measured evidence row can vouch for a candidate under value-of-position
-    semantics: every tunable knob the candidate specifies must match the row, a key absent
-    from the ROW reading as free (a later pass decides it). A bare row key against a candidate
-    that spells the family per site reads as a bare pin does (:func:`pin_key_matches`,
-    ``unreproducible_pin_flag``): some site carries the value and every other site is OFF — so an
-    authored row spelled plain reads the same as the pin it was measured under. Families in
-    ``exact_families`` instead require the candidate and row to carry the same
-    complete family subset."""
-    if exact_families:
-        candidate_exact = {k: v for k, v in cand_tun.items() if family_of(k) in exact_families}
-        row_exact = {k: v for k, v in row_tun.items() if family_of(k) in exact_families}
-        if candidate_exact != row_exact:
-            return False
-    sites: dict[str, list] = {}
-    for key, value in cand_tun.items():
-        family = family_of(key)
-        if family in exact_families:
-            continue
-        if key in row_tun:
-            if row_tun[key] != value:
-                return False
-        elif key != family and family in row_tun:
-            sites.setdefault(family, []).append(value)
-    for family, values in sites.items():
-        want = row_tun[family]
-        if want not in values or any(value != want and not is_off_value(family, value) for value in values):
-            return False
-    return True
+def carries(keys: Iterable[str], key: str) -> bool:
+    """Whether a kernel that spells ``keys`` has the site ``key`` names: the key itself, or, for a bare family key,
+    some site of the family. The key set alone answers it, so a schedule tree can ask it before it builds a leaf."""
+    family = family_of(key)
+    return any(have == key or (key == family and family_of(have) == family) for have in keys)
+
+
+def realizes(carried: Mapping[str, object], key: str, value) -> bool:
+    """Whether a kernel whose knobs are ``carried`` realizes the schedule knob ``key=value``: THE reading of a schedule
+    knob against a kernel, which the evidence pick asks of each knob a measured row names
+    (:func:`evidence_row_vouches`) and the gate a pinned row is held to asks of each knob it pins
+    (``pins.unreproducible_pin_flag``), so a row no compile realizes is no evidence either. A key the kernel carries
+    realizes its own value. A bare key on a kernel that spells the family per site is a disjunction, as a bare pin
+    is: one site carries the value and every other is OFF (a bare OFF stamp beside the sites is an anchor). A key
+    that names a site the kernel does not carry (:func:`carries`) realizes only OFF, which names no schedule: a row
+    measured at a site the kernel has lost is not the kernel this compile builds."""
+    family = family_of(key)
+    sites = [str(have) for name, have in carried.items() if key == family and name != family and family_of(name) == family]
+    if sites:
+        want = str(value)
+        return want in sites and all(have == want or is_off_value(family, have) for have in sites)
+    if key in carried:
+        return values_equal(key, value, carried[key])
+    return is_off_value(family, value)
+
+
+def evidence_row_vouches(cand_tun: dict, row_tun: dict) -> bool:
+    """Whether a measured evidence row vouches for a candidate: the candidate realizes every schedule knob the row
+    names (:func:`realizes`), and agrees with every other knob both name. Any other knob the candidate decides is
+    free in the row (a later pass decides it), and so is a later fork's knob the row names and the candidate does not
+    carry."""
+    return all(
+        realizes(cand_tun, key, value)
+        if family_of(key) in SCHEDULE_FAMILIES
+        else key not in cand_tun or values_equal(key, value, cand_tun[key])
+        for key, value in row_tun.items()
+    )
 
 
 def complete_kernel_row(knobs: dict) -> dict[str, str]:

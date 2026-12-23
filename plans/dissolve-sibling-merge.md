@@ -155,10 +155,35 @@ Left in the lowering (#1630's session):
   store of `gdn-recurrence-state-kv` reads the state transposed in the fold's loop, and main swaps its two loops. And
   the seams of the cut, which reads the kernel's loops and not the lifted term: a value the fold and the store both read
   is a seam in main's form, where two loops repeat it, and none in the one-loop form.
-- **A running sum whose loop stores more than its state.** The lift could read it as a scan, and keeps it a recurrence,
-  as main does. As a scan it is offered the serial reduce and the one-warp lanes alone, and loses the launch once a
-  step, a block over the cells, and the reduce schedules of its step's products: 9 schedules for 124 where two FP8
-  products stand beside the sum. The condition goes when a scan is offered those too.
+- **A running sum whose loop stores more than its state stays a recurrence.** Kept by the plan's orchestrator on
+  2026-12-23, on the measurements below; the user has not ruled on it. A store that reads more than the carried state
+  is no scan's observer, so its sum is a recurrence (`_unobserved`). Since #1663 a scan's
+  observer reads the state alone, so the lift could not read such a sum as a scan anyway. The sums it holds are
+  refused nothing: as recurrences they are offered the kernel that runs its steps and the one launched once a step.
+  They lack only the scan's prefix rows. On the stored kernels it holds back none of 237. On the traced programs lowered
+  fresh it holds back 1 of 185 kernels that call a recurrence, RTX 5090 hardware golden program 434 (a `cumsum - 1`).
+  #1630's general observer would make that one a scan with warp-prefix rows. It costs what #1663 removed, about 55
+  lines in the crates and 16 under `emmy/`, and is not built; the user can ask for it.
+- **A scan is not offered the kernel launched once a step (built and measured, #1708, closed).** #1708 offered it the
+  way a recurrence is offered it, through the same code path, with the state's port added at the lift: 9 rows became
+  116 on `cumsum(x @ w)` at 128 × 512 × 256, 107 of them launched, most with cooperative reduces of the product. No
+  stored kernel re-keyed, and the corpus's scan rows built main's code. On an RTX 5090 the launched rows lose to the
+  cooperative scan main already offers, by ten times:
+
+  | row | µs |
+  | --- | --- |
+  | Eager PyTorch | 24 |
+  | scan in one launch, `WORK=` (main's default pick, no evidence) | 877 |
+  | scan, `WORK=t32` coop | 24.8 |
+  | scan, `WORK=t8` coop | 33.8 |
+  | scan, `WORK=t16` coop | 34.1 |
+  | launched, `WORK=t32x4`, `REDUCE=coop/v4` (best launched) | 240 |
+  | launched, `WORK=t128`, `REDUCE=coop/v4` | 337 |
+
+  A cooperative scan splits the steps over a warp's lanes, so it holds at least the parallelism of the launched form
+  without a launch a step, and where the products are too long for that, the cut between the product and the scan is
+  offered. No repository golden has a measured row on a scan kernel. So the launched form is not built until a program
+  is found where it wins. The mispricing the bench found is PR 14's in `plans/subroutine-form.md`.
 - **A recurrence's steps walked by several loops (case 8).** Where the kernel runs its steps in one launch, the lift
   reads the hand-written shape today, in order. A running sum is no exception: a call at the digits of a step is not
   read as a scan, so it stays a recurrence too. Two things are left. The launch once a step needs the steps as one
@@ -190,7 +215,7 @@ sibling stores.
 | The Tile lift reads a fold over several loops as one reduction over the product of their ranges (the coordinate rule needs it) | #1647, branch `feature/fold-over-several-loops` | a PR for main. The lift reads the digit loops back as their one flat coordinate, so the Tile IR and the schedules stay as they are. Tried on #1613's stack: all 181 kernels lift |
 | A fold beside a store is offered the same schedules in one loop as in two | #1663, branch `feature/fold-loop-reduce-catalog` | a PR for main, after the two above. The lift reads a store that reads no running state as a loop beside the fold, so a fold's observer is a scan's stores alone again, as before #1630. Case 7's one-loop form is offered main's 95 schedules, 9 before, and each builds main's kernel |
 | A lifted kernel written back as loops stores each cell once | branch `feature/lifted-stores-once` | a PR for main, after #1663. A term's stores stand at its own scope alone; a reader deeper in gets a definition and no store. 70 stored kernels and 143 kernels of programs, all NVFP4 block scales, take the identity of their own loops; each stored one builds the same Kernel IR and PTX |
-| A running sum that stores more than its state is a scan | the same session, a fourth PR | after #1663. A scan is offered the launch once a step, and with it the reduce schedules of its step's products; then the condition that keeps such a sum a recurrence goes |
+| A running sum that stores more than its state is a scan | #1708, closed | not built: a scan offered the launch once a step lost ten times to the cooperative scan main offers. The plan's orchestrator kept the condition, with its structural reason (above); the user has not ruled on it |
 | A smaller merge of sibling nests | #1614, #1616 | parked: the merge is to go, not to shrink |
 
 What the parked stack found stays useful: only the storing kernels of recurrences hold a store and a load of one buffer

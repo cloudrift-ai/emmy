@@ -139,13 +139,13 @@ them back. A chain that starts from the state of another recurrence is a recurre
 cut leaves no chain to roll. An inner recurrence that reads the outer state does not roll. A running sum is a recurrence
 over its own axis (`025_lower_scan`), so it fuses as any other; the lift reads one the kernel calls only at its own
 steps back as an ordered reduction (`running_sums`), the scan it has always scheduled. It keeps two kinds a recurrence:
-one another recurrence reads, and one whose loop stores more than the running state, which as a scan would lose the
-launch once a step and the reduce schedules of its step's products. Where the state lives is the row's `STAGE` at the
-state's content (`STAGE@s_<hex>`), a site of the same schedule, and so is each other buffer of the kernel's own. The
-kernel in one launch keeps each in global memory, or in each block's shared memory where a block holds its cells and
-they fit. Where the loop of the step is outermost and reads the state one step back, the schedule also offers the kernel
-launched once a step: global storage over a port of the state, or register storage, which realizes the steps inside a
-CTA when every state read stays within its warp's rows.
+one another recurrence reads, and one whose loop stores more than the running state, which is no scan's observer: a
+scan's observer reads the state alone. Where the state lives is the row's `STAGE` at the state's content
+(`STAGE@s_<hex>`), a site of the same schedule, and so is each other buffer of the kernel's own. The kernel in one
+launch keeps each in global memory, or in each block's shared memory where a block holds its cells and they fit. Where
+the loop of the step is outermost and reads the state one step back, the schedule also offers the kernel launched once a
+step: global storage over a port of the state, or register storage, which realizes the steps inside a CTA when every
+state read stays within its warp's rows.
 
 `020_twisted` first applies the general exp-family Fold rewrite described at the boundary below. The single `030_cut`
 pass runs to a fixpoint over three ordered domains: the placement of the kernel's subroutines, the layout of a

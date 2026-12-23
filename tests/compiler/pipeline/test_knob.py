@@ -733,6 +733,19 @@ def test_evidence_row_vouches_reads_a_bare_row_key_like_a_bare_pin() -> None:
     assert not evidence_row_vouches({"WORK": "t32", "REDUCE": "r4"}, row)
 
 
+def test_a_row_naming_a_site_the_candidate_lacks_vouches_for_none() -> None:
+    """A row measured at a site the candidate does not carry is not the schedule the candidate builds: it vouches only
+    where it names OFF there. A later fork's knob the candidate does not carry is still free."""
+    from emmy.compiler.pipeline.knob import evidence_row_vouches
+
+    candidate = {"WORK": "t16x8", "TILE": "f4x4", "REDUCE": "", "RASTER": ""}
+    assert evidence_row_vouches(candidate, {"WORK": "t16x8", "TILE": "f4x4"})
+    assert not evidence_row_vouches(candidate, {"WORK": "t16x8", "TILE@map.9/inner": "f2x2"}), "a site the kernel lacks"
+    assert not evidence_row_vouches(candidate, {"WORK": "t16x8", "TILE": "f4x4", "STAGE": "d2/smem-tma"}), "no STAGE site"
+    assert evidence_row_vouches(candidate, {"WORK": "t16x8", "STAGE": ""}), "OFF names no schedule"
+    assert evidence_row_vouches(candidate, {"WORK": "t16x8", "FAST_EXP": True}), "a later fork's knob"
+
+
 def test_a_kernel_pin_names_one_kernel_by_its_name(monkeypatch):
     """``REDUCE@k_<hash>`` is the REDUCE pin of every kernel of that name, matched whole: a kernel of another name,
     or a name it only starts like, keeps the bare pin. Site readers never see it as a site key."""

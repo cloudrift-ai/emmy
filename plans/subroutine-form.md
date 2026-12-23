@@ -1575,6 +1575,10 @@ kernels, so a restamp, a record and a refit run before it lands would be run aga
    5.5 µs, where a kernel on no tile takes 2.9). Record both. Of the 23 Gated DeltaNet programs of
    served shapes, 21 keep their picks (the PR lists them); the hardware golden's 432 did not finish, and 433 fails on
    main.
+   From #1708 (closed): `cumsum(x @ w)` at 128 × 512 × 256 on the RTX 5090, a scan over a product. With no evidence
+   the prior picks the scan in one launch with no cooperation (877 µs) where `WORK=t32` with a cooperative scan runs
+   at 24.8 µs, as fast as eager (24 µs): a mispricing of 35 times. Record the uncooperative row, `WORK=t32` coop and
+   `WORK=t8` coop (33.8 µs), or the refit sees no cooperative scan.
    From #1667: a program that stores a row a step and reads the column-0 cell the step before stored (64 × 8 × 1024,
    five steps, kept whole), at one thread (6,727 µs), `t8` (313 µs) and `t256` (372 µs). With no evidence the prior
    picks one thread, the slowest right arm, on main too.
