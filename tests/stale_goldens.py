@@ -18,6 +18,7 @@ FUNCTIONS = {
     f"{_SEARCH}/test_golden.py::test_a_repository_golden_is_the_fresh_lowering": "the fresh lowering",
     f"{_SEARCH}/test_golden.py::test_every_kernel_forms_from_its_own_program": "its one final form",
     f"{_SEARCH}/test_golden.py::test_every_measured_row_imports": "its import",
+    f"{_SEARCH}/test_golden.py::test_every_program_has_evidence_for_its_default": "the evidence for its default",
     f"{_SEARCH}/test_golden.py::test_restamp_keys_a_carried_kernels_rows_against_its_serial_form": "a row of a kernel that carries a state",
     f"{_SEARCH}/test_golden.py::test_a_cut_piece_is_the_kernel_its_stored_definition_lifts_to": "the pieces its cuts mint",
     f"{_SEARCH}/test_candidates.py::test_a_candidate_file_is_the_fresh_lowering": "the fresh lowering",
