@@ -772,9 +772,8 @@ def _suffixed(suffix: str, names: frozenset[str]):
 
 def _unobserved(body: Body, sums: dict[str, Subroutine]) -> set[Subroutine]:
     """The sums, by the name of their accumulator, whose loop stores at a step a value that is no observation of
-    the running state (``_observers``), or stores under a loop of the step. A scan has no place for the second. The
-    first may stand beside a scan, but as a recurrence the sum is offered what a scan is not: the launch once a step
-    and the reduce schedules of the products in its step."""
+    the running state (``_observers``), or stores under a loop of the step. A scan's observer reads the state alone,
+    once a round, so it has a place for neither."""
     out: set[Subroutine] = set()
     for loop in body.iter():
         if not isinstance(loop, Loop):

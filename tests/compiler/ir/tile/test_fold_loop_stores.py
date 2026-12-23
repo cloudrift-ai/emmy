@@ -654,7 +654,7 @@ def test_a_step_launched_once_holds_a_store_beside_its_fold() -> None:
 
 def test_a_running_sum_beside_a_store_stays_a_recurrence() -> None:
     """A running sum whose loop stores its state alone is a scan. One whose loop stores a value of the step too stays
-    a recurrence: as a scan it would lose the launch once a step and the reduce schedules of its step's products."""
+    a recurrence: a scan's observer reads the state alone."""
     inputs, outputs = {"x": (2, 4)}, {"neg": (2, 4), "out": (2, 4)}
     alone = _RUNNING_SUM.replace("    neg[a0, a1] = v0\n", "")
     for text, scan in ((_RUNNING_SUM, False), (alone, True)):
