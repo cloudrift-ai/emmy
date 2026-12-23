@@ -511,20 +511,6 @@ mod tests {
     }
 
     #[test]
-    fn two_calls_at_other_columns_share_what_the_column_does_not_reach() {
-        let shifted = expanded(&two_calls(PROJECT, "project", "project", 4));
-        // The row of `x` is read once for both columns, in one loop over the reduce axis the calls share.
-        assert_eq!(shifted.matches("load x[").count(), 1, "{shifted}");
-        assert_eq!(shifted.matches(" <- add(").count(), 2, "{shifted}");
-        assert_eq!(shifted.matches("for ").count(), 3, "{shifted}");
-        // The caller's `k` is its row, and the subroutine's `k` a loop of its own.
-        assert!(shifted.contains("load x[a0, a2]"), "{shifted}");
-        // Equal calls are one demand.
-        let same = expanded(&two_calls(PROJECT, "project", "project", 0));
-        assert_eq!(same.matches(" <- add(").count(), 1, "{same}");
-    }
-
-    #[test]
     fn a_call_inside_a_subroutine_is_expanded_with_it() {
         let wrapper = format!(
             "{PROJECT}sub wrapper(row in 0..3, col in 0..8) -> result:
@@ -623,25 +609,6 @@ for t in 0..3:
             .find(|line| line.contains("load state[0"))
             .unwrap();
         assert_eq!(load.len() - load.trim_start().len(), 4, "{listed}");
-    }
-
-    #[test]
-    fn independent_reductions_of_two_subroutines_are_one_loop() {
-        // The two reductions read no buffer in common: they walk one range and neither reads the other.
-        let other = PROJECT
-            .replace("sub project", "sub other")
-            .replace("load x[", "load y[")
-            .replace("load weight[", "load v[");
-        let out = expanded(&format!(
-            "{PROJECT}{other}for r in 0..3:
-  for c in 0..8:
-    left = call project[x, weight](r, c)
-    right = call other[y, v](r, c)
-    value = add(left, right)
-    out[r, c] = value"
-        ));
-        assert_eq!(out.matches("for ").count(), 3, "{out}");
-        assert_eq!(out.matches(" <- add(").count(), 2, "{out}");
     }
 
     #[test]

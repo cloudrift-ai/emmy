@@ -10,20 +10,12 @@
 //! neither where a statement stands nor what it is called is read.
 
 use super::values::numbered;
-use super::{
-    Chains, Key, Number, Numbering, Site, Value, hash_parts, offset_of, params_key, spelled_key,
-};
-use std::collections::HashMap;
-use std::sync::Arc;
+use super::{Chains, Key, Number, Numbering, Site, Value, hash_parts, offset_of, params_key};
 
+use crate::Name;
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, StmtRef};
-use crate::expr::{ExprClass, Expression, SimplifyCtx};
-use crate::field::Exprs;
-use crate::normalize::canonical::value_canonical;
-use crate::normalize::{canonicalize_expressions, inner_ctx};
-use crate::statement::{Call, Loop, Statement};
-use crate::{Name, Result};
+use crate::statement::{Loop, Statement};
 
 /// The extent of a coordinate that stands for any: wider than any the program has, so that no simplification holds
 /// for it alone.
@@ -98,147 +90,6 @@ fn over_any(body: &Body, around: &[Name]) -> Body {
         let axis = Axis::new(name, Dim::static_(ANY_EXTENT), None);
         Body::new(vec![Loop::over(axis, inner)])
     })
-}
-
-/// What the coordinate at `place` of `coordinates` is to `body`: what the body gives, the value `gives` or all it
-/// stores, where that coordinate is one, each of `kept` is one, and a third stands for all the others, with no buffer
-/// named. Two coordinates of one role are the block's to swap, as far as that tells. The sums are spelled again, so a
-/// sum of two coordinates is one spelling whichever they were.
-pub fn role(
-    body: &Body,
-    gives: Option<Name>,
-    coordinates: &[Name],
-    place: usize,
-    kept: &[Name],
-) -> Result<Option<Value>> {
-    let [own, rest] = [Name::from("_self"), Name::from("_rest")];
-    let stands: HashMap<Name, Expression> = (coordinates.iter().enumerate())
-        .filter(|(_, name)| !kept.contains(name))
-        .map(|(other, name)| {
-            let stand = if other == place { own } else { rest };
-            (*name, Expression::var(&stand))
-        })
-        .collect();
-    let around: Vec<Name> = kept.iter().copied().chain([own, rest]).collect();
-    let singled = body.map_each(&mut |stmt| Statement::substitute(stmt, &stands));
-    let singled = canonicalize_expressions(&singled, &around, true)?;
-    Ok(match gives {
-        Some(name) => value_in(&singled, name, &around, &|_| Key::None),
-        None => {
-            let number = block_number(&over_any(&singled, &around), &|_| Key::None);
-            Some((number, Vec::new()))
-        }
-    })
-}
-
-/// One place a block reads or stores: the buffer, or the state a called subroutine is, and the index.
-pub struct Touch {
-    pub stmt: Arc<Statement>,
-    pub of: Name,
-    pub stores: bool,
-    pub index: Exprs,
-}
-
-/// Everything `body` touches at an index, in order, its coordinates in the ranges `ctx`.
-pub fn touches(body: &Body, ctx: &SimplifyCtx) -> Vec<Touch> {
-    let mut out = Vec::new();
-    for stmt in body.stmts() {
-        let (of, stores, index) = match &**stmt {
-            Statement::Load(load) => (load.input, false, &load.index),
-            Statement::Write(write) => (write.output, true, &write.index),
-            Statement::Call(call) => (state_of(call), false, &call.args),
-            _ => {
-                let inner = inner_ctx(ctx, stmt);
-                let nested = stmt.nested();
-                out.extend(nested.iter().flat_map(|child| touches(child, &inner)));
-                continue;
-            }
-        };
-        out.push(Touch {
-            stmt: stmt.clone(),
-            of,
-            stores,
-            index: index.clone(),
-        });
-    }
-    out
-}
-
-/// A place of a buffer: the buffer, or the state a called subroutine is, and a position of its index.
-pub type Place = (Name, usize);
-
-/// A name for what `call` reads at its arguments: what its subroutine computes, over the buffers it reads.
-fn state_of(call: &Call) -> Name {
-    let buffers: Vec<&str> = call.target.buffers.iter().map(|name| &**name).collect();
-    Name::from(format!("{}({})", call.target.name, buffers.join(", ")).as_str())
-}
-
-/// `index` with each name what `stands` says, in the one spelling of these names: whatever order its terms, its
-/// operands and the sides of its tests were written in.
-fn spelled_over(index: &Expression, stands: &dyn Fn(&Name) -> Name) -> Expression {
-    let names = index.free_vars().into_iter();
-    let sigma: HashMap<Name, Expression> = names
-        .map(|name| (name, Expression::var(&stands(&name))))
-        .collect();
-    let index = index.substitute(&sigma);
-    let mut names: Vec<Name> = index.free_vars().into_iter().collect();
-    names.sort();
-    let depth = |name: Name| names.iter().position(|held| *held == name);
-    value_canonical(
-        &index,
-        &spelled_key,
-        ExprClass::Index,
-        Some(&depth),
-        None,
-        None,
-    )
-}
-
-/// An index over coordinates of its block, whatever they are called: each with its role, which is the index where it is
-/// one, every other coordinate a second and any other name a third, sorted; and the index over the coordinates by
-/// their place in that order. Two indices of equal roles are one where the coordinates of each role are one and `over`
-/// is equal.
-#[derive(PartialEq)]
-pub struct Form<T> {
-    pub roles: Vec<(String, T)>,
-    pub over: Expression,
-}
-
-impl<T: Copy + Ord> Form<T> {
-    /// The form of `index`, a name of it a coordinate as `coordinate` says, or a value called what `value` says.
-    pub fn of(
-        index: &Expression,
-        coordinate: &dyn Fn(&Name) -> Option<T>,
-        value: &dyn Fn(&Name) -> Name,
-    ) -> Form<T> {
-        let mut roles: Vec<(String, T, Name)> = (index.free_vars().into_iter())
-            .filter_map(|own| {
-                let role = spelled_over(index, &|name| match coordinate(name) {
-                    Some(_) if *name == own => Name::from("_s"),
-                    Some(_) => Name::from("_re"),
-                    None => Name::from("_val"),
-                });
-                Some((role.text(), coordinate(&own)?, own))
-            })
-            .collect();
-        roles.sort();
-        let place = |name: &Name| roles.iter().position(|(_, _, own)| own == name);
-        let over = spelled_over(index, &|name| match place(name) {
-            Some(place) => Name::from(format!("_{place:03}").as_str()),
-            None => value(name),
-        });
-        let roles = roles.into_iter().map(|(role, at, _)| (role, at)).collect();
-        Form { roles, over }
-    }
-
-    pub fn coordinates(&self) -> impl Iterator<Item = T> {
-        self.roles.iter().map(|(_, at)| *at)
-    }
-
-    /// Whether two coordinates have one role, so the index does not say which is which.
-    pub fn alike(&self) -> bool {
-        self.roles.windows(2).any(|pair| pair[0].0 == pair[1].0)
-    }
 }
 
 /// A block with its integers apart: the integer every coordinate expression adds and the extent of every loop. Two

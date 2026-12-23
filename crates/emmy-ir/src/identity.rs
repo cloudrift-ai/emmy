@@ -9,7 +9,6 @@ use crate::elementwise::Operation;
 use crate::expr::{ExprClass, Expression};
 use crate::memo::{BODY_MEMO_WEIGHT, Memo};
 use crate::normalize::canonical::affine_terms;
-use crate::normalize::nests::operations_over_shared_loops;
 use crate::normalize::operations;
 use crate::numbering::{Chains, digest};
 use crate::statement::{Accum, Assign, Statement};
@@ -131,7 +130,7 @@ pub fn canonicalize_identity(
     cluster: bool,
     colors: Option<&HashMap<Name, String>>,
 ) -> Result<Identity> {
-    let mut stmts = operations_over_shared_loops(body)?;
+    let mut stmts = operations(body)?;
     if cluster {
         stmts = operations(&canonicalize_op_clusters(&stmts))?;
     }
@@ -713,62 +712,6 @@ mod tests {
         assert_eq!(key(&make("z", "a")), key(&make("a", "z")));
     }
 
-    /// A composed batch coordinate stays outside matrix rows and columns after alpha-renaming.
-    #[test]
-    fn a_batch_axis_stays_outside_the_output_rows_and_columns() {
-        let make = |[batch, row, column]: [&str; 3], order: [usize; 3]| {
-            let index = format!("{batch} // 3, {batch} % 3, {row}, {column}");
-            let axes = [(batch, 6), (row, 128), (column, 128)];
-            order.iter().rev().fold(
-                format!("x = load X[{index}]\nO[{index}] = x"),
-                |inner, &position| {
-                    let (axis, extent) = axes[position];
-                    looped(axis, extent, &[inner])
-                },
-            )
-        };
-        let first = normal(&make(["batch", "row", "column"], [0, 1, 2]));
-        let second = normal(&make(["b", "m", "n"], [2, 0, 1]));
-        assert_eq!(first, second);
-        // The three loops nest in that order: each header one level deeper, the batch outermost.
-        let headers: Vec<&str> = first.lines().take(3).collect();
-        let depths: Vec<usize> = headers
-            .iter()
-            .map(|header| header.find("for ").unwrap())
-            .collect();
-        let extents: Vec<&str> = headers
-            .iter()
-            .map(|header| header.split(" in ").nth(1).unwrap())
-            .collect();
-        assert_eq!(depths, [0, 2, 4], "{first}");
-        assert_eq!(extents, ["0..6:", "0..128:", "0..128:"], "{first}");
-    }
-
-    /// Axis and parent provenance names cannot choose the order of otherwise ambiguous loops.
-    #[test]
-    fn axis_and_parent_names_do_not_order_ambiguous_windowed_loops() {
-        let make = |[first, second]: [&str; 2], [a, b]: [&str; 2], reverse: bool| {
-            let loops = [
-                format!("for {first} in 0..4 window(parent={a} in 0..8):"),
-                format!("for {second} in 0..4 window(parent={b} in 0..8, partition=true):"),
-            ];
-            let (outer, inner) = if reverse {
-                (&loops[1], &loops[0])
-            } else {
-                (&loops[0], &loops[1])
-            };
-            format!("{outer}\n  {inner}\n    x = load X[]\n    O[] = x")
-        };
-        assert_eq!(
-            key(&make(["outer", "inner"], ["source_a", "source_b"], false)),
-            key(&make(
-                ["renamed_outer", "renamed_inner"],
-                ["renamed_a", "renamed_b"],
-                true
-            )),
-        );
-    }
-
     /// The key includes codegen-relevant fields excluded from equality.
     #[test]
     fn axis_windows_key_apart_though_the_bodies_compare_equal() {
@@ -1250,17 +1193,6 @@ mod tests {
         output[element] = result
             ";
         assert_eq!(key(repeated), key(shared));
-    }
-
-    /// A read of a buffer the kernel stores reads what the kernel stores there, on whichever side of the write it is.
-    #[test]
-    fn a_read_of_a_stored_buffer_has_one_key_on_either_side_of_the_write() {
-        let write = "let replacement = 7.0\nB[] = replacement";
-        let read = "new = load B[]\nO[] = new";
-        assert_eq!(
-            key(&[write, read].join("\n")),
-            key(&[read, write].join("\n"))
-        );
     }
 
     /// Updates to one reduction state retain their execution order.

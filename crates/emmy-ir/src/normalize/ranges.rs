@@ -1074,14 +1074,4 @@ mod tests {
         let one = walked("k", "1 <= k", "1 - k", "k");
         assert_eq!(walked("1 - k", "k < 1", "k", "1 - k"), one);
     }
-
-    #[test]
-    fn each_reduction_of_a_loop_walks_its_own_way() {
-        let walked = |read: &str| {
-            normal(&format!(
-                "for i in 0..6:\n  for k in 0..4:\n    x = load X[{read}]\n    s <- add(s, x) over k\n    y = load Y[k / 2, k]\n    z = load Z[5 - k, 2 * i]\n    p = y * z\n    t <- add(t, p) over k\n  v = s - t\n  O[i] = v"
-            ))
-        };
-        assert_eq!(walked("i + 3 - k"), walked("i + k"));
-    }
 }

@@ -906,55 +906,6 @@ mod tests {
         );
     }
 
-    /// A sum is written into every sum that reads it, so a sum that is stored and read on and the same sum written
-    /// twice are one form, and what cancels in a reader cancels however many read the sum.
-    #[test]
-    fn a_sum_is_written_into_every_sum_that_reads_it() {
-        let seen = |source: &str| text(&normalize_body(&body(source)).unwrap());
-        let sum = "  f32 x = load X[{i}]\n  f32 z = load Z[{i}]\n  f32 v = x + z\n";
-        let named = format!(
-            "for i in 0..6:\n{}  f32 w = v - z\n  T[i] = w\n  S[i] = v",
-            sum.replace("{i}", "i")
-        );
-        let twice = format!(
-            "for i in 0..6:\n{}  S[i] = v\nfor j in 0..6:\n{}  f32 w = v - z\n  T[j] = w",
-            sum.replace("{i}", "i"),
-            sum.replace("{i}", "j")
-        );
-        assert_eq!(seen(&named), seen(&twice));
-        assert_eq!(
-            seen(&named),
-            "for a0 in 0..6:
-  f32 in0 = load Z[a0]
-  f32 in1 = load X[a0]
-  v0 = in0 + in1
-  S[a0] = v0
-  T[a0] = in1"
-        );
-        // A reader that is no sum keeps the value, and the sum beside it reads the value by its name.
-        assert_eq!(
-            seen(
-                "for i in 0..8:\n  x = load X[i]\n  s = load S[i]\n  w = (x + s) + exp(x + s)\n  O[i] = w"
-            ),
-            "for a0 in 0..8:
-  in0 = load S[a0]
-  in1 = load X[a0]
-  v0 = in0 + in1
-  v1 = exp(v0)
-  v2 = v1 + v0
-  O[a0] = v2"
-        );
-        // Each reader is joined by what it reads: of two readers behind an update of a total the sum read, the one
-        // that reads none of the update joins the sum, and the one that reads the updated total keeps the value.
-        let total = seen(
-            "for i in 0..8:\n  for k in 0..4:\n    x = load X[i, k]\n    y = load Y[i, k]\n    \
-             acc <- add(acc, x) over k\n    t = acc + y\n    acc <- add(acc, y) over k\n    u = t + acc\n    \
-             w = t - y\n    U[i, k] = u\n    W[i, k] = w\n  O[i] = acc",
-        );
-        let joined = "    v0 = acc0\n    v1 = acc0 + in1\n    acc0 <- add(acc0, in1) over a1\n    v2 = acc0 + v1\n";
-        assert!(total.contains(joined), "{total}");
-    }
-
     /// What two sums share is a value again, whether the source named it or spelled it in each: at the same
     /// multiples, or added in one and taken away in the other, where the value is the part that adds.
     #[test]

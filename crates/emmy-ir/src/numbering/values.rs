@@ -55,10 +55,6 @@ impl Numbering {
         self.index[here]
     }
 
-    pub fn ordinal_of(&self, here: &StmtRef) -> Option<usize> {
-        self.index.get(here).copied()
-    }
-
     /// The number applied to its coordinate expressions as spelled.
     pub fn instance(&self, ordinal: usize) -> Option<&(Number, Vec<Param>)> {
         self.numbers[ordinal].as_ref()

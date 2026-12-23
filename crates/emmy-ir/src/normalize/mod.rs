@@ -80,7 +80,6 @@ pub fn inner_ctx(ctx: &SimplifyCtx, stmt: &Statement) -> SimplifyCtx {
 pub static NORMAL_FORMS: Forms = Forms::new(true);
 pub(crate) static OPERATION_FORMS: Forms = Forms::new(true);
 pub(crate) static RENAMED_FORMS: Forms = Forms::new(false);
-pub(crate) static SHARED_FORMS: Forms = Forms::new(true);
 pub(crate) static WRITTEN_FORMS: Forms = Forms::new(false);
 pub static OPTIMIZED_FORMS: Forms = Forms::new(false);
 
@@ -116,12 +115,12 @@ pub fn written_out(body: &Body) -> Result<Body> {
 /// out without the roll, which the roll reads a step with.
 pub(crate) fn expanded(body: &Body) -> Result<Body> {
     // The calls are expanded ahead of the normal form: a subroutine that is written out is never named.
-    let first = operations_over_shared_loops(&expand_calls(body)?)?;
+    let first = operations(&expand_calls(body)?)?;
     until_final(first, "the writing out of a body's calls", |out| {
         let next = expand_calls(out)?;
         match next.ptr_eq(out) {
             true => Ok(None),
-            false => operations_over_shared_loops(&next).map(Some),
+            false => operations(&next).map(Some),
         }
     })
 }
@@ -247,9 +246,7 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
     let placed = |stmts: &Body, settled: bool| -> Result<Option<Body>> {
         let merged = if canonical_loops {
             let stated = state_types(stmts);
-            merge_sibling_reduce_loops(&canonical_directions(&guards_as_ranges(
-                &canonical_ranges(&stated)?,
-            )?)?)?
+            canonical_directions(&guards_as_ranges(&canonical_ranges(&stated)?)?)?
         } else {
             stmts.clone()
         };
@@ -373,7 +370,6 @@ mod copies;
 pub mod definitions;
 pub mod demand;
 pub mod fold;
-pub mod nests;
 pub mod outline;
 pub mod place;
 #[cfg(test)]
@@ -394,7 +390,6 @@ pub use calls::{expand_calls, expand_step_values};
 pub use canonical::*;
 pub use definitions::*;
 pub use fold::*;
-use nests::operations_over_shared_loops;
 pub use outline::{stored_subroutine, value_subroutine};
 pub use place::*;
 pub use ranges::*;
@@ -402,7 +397,6 @@ pub use repeated::reductions_outlined;
 use repeated::repeated_work;
 use roll::roll_chains;
 pub use selects::*;
-pub use siblings::*;
 pub use simplify::*;
 pub(crate) use subroutines::canonical_calls;
 pub use subroutines::{canonical_contents, canonical_subroutine, with_content, with_contents};
@@ -591,34 +585,6 @@ for a0 in 0..5:
     }
 
     #[test]
-    fn stores_of_different_rank_order_the_free_loops_they_agree_on() {
-        // Both stores carry `i` ahead of `j`, at different depths from the right: the loop over `i` is outermost
-        // however the body was spelled, and whatever it computes.
-        let spelled = |outer: &str, inner: &str, extents: (i64, i64)| {
-            format!(
-                "for {outer} in 0..{}:
-  for {inner} in 0..{}:
-    x = load a[i, j]
-    y = exp(x)
-    row[i, j] = y
-    for k in 0..3:
-      z = load b[i, j, k]
-      cube[i, j, k] = z",
-                extents.0, extents.1
-            )
-        };
-        let rows_first = normalize_body(&parse_body(&spelled("i", "j", (4, 32))).unwrap()).unwrap();
-        let columns_first =
-            normalize_body(&parse_body(&spelled("j", "i", (32, 4))).unwrap()).unwrap();
-        let text = body_text(&rows_first).unwrap();
-        assert!(
-            text.starts_with("for a0 in 0..4:\n  for a1 in 0..32:"),
-            "{text}"
-        );
-        assert_eq!(text, body_text(&columns_first).unwrap());
-    }
-
-    #[test]
     fn a_normal_form_is_freed_with_its_body() {
         let body = parse_body("x = load X[a]\nO[a] = x").unwrap();
         let normal = normalize_body(&body).unwrap();
@@ -674,45 +640,6 @@ for a0 in 0..5:
                 .key,
             ia.key
         );
-    }
-
-    #[test]
-    fn atomic_partition_axis_order_converges_independently_of_affine_spelling() {
-        // An axis absent from an atomic output must not trade places with a scaled output axis every round.
-        let mut forms: HashSet<String> = HashSet::new();
-        for (row, part) in [("row", "part"), ("z", "a")] {
-            for reverse_loops in [false, true] {
-                for reverse_sum in [false, true] {
-                    let terms = [format!("{row} * 256"), format!("{part} * 64")];
-                    let index = if reverse_sum {
-                        format!("{} + {}", terms[1], terms[0])
-                    } else {
-                        format!("{} + {}", terms[0], terms[1])
-                    };
-                    let mut spelled = format!("x = load X[{index}]\nO[{row} * 2] += x");
-                    let wrapping = if reverse_loops {
-                        [row, part]
-                    } else {
-                        [part, row]
-                    };
-                    for name in wrapping {
-                        spelled = format!("for {name} in 0..2:\n{}", testing::indented(&spelled));
-                    }
-                    let given = parse_body(&spelled).unwrap();
-                    let mut prepared = rename_ssa_sequential(&given);
-                    // A bounded number of rounds before the fixed-point driver: the regression used to cycle.
-                    for _ in 0..4 {
-                        prepared = prepare_body(&prepared).unwrap();
-                    }
-                    assert_eq!(prepare_body(&prepared).unwrap(), prepared);
-                    let normalized = normalize_body(&given).unwrap();
-                    let reread = parse_body(&body_text(&normalized).unwrap()).unwrap();
-                    assert_eq!(normalize_body(&reread).unwrap(), normalized);
-                    forms.insert(body_text(&normalized).unwrap());
-                }
-            }
-        }
-        assert_eq!(forms.len(), 1);
     }
 
     #[test]
@@ -976,47 +903,6 @@ v3 = exp(v2)",
             assert!(settled, "the split did not settle");
             assert_eq!(prepare_body(&prepared).unwrap(), prepared);
         }
-    }
-
-    #[test]
-    fn a_reduction_only_another_bindings_readers_kept_alive_is_dropped() {
-        // A cut can splice one cone twice under the same names: a statistic, then a contraction that reads it,
-        // twice. Placement keeps the first statistic for both readers and the merge folds the second into a
-        // contraction, where nothing reads it. It shares the first one's name, and the unread-value drop reads by
-        // name, so only the names the order gives tell the two apart: the normal form holds one statistic, and
-        // normalization leaves it alone.
-        let cone = |weights: &str, out: &str| {
-            format!(
-                "
-      for k in 0..4:
-        x = load X[i, k]
-        sq = multiply(x, x)
-        s <- add(s, sq)
-      r = rsqrt(s)
-      for m in 0..4:
-        y = load X[i, m]
-        scaled = multiply(y, r)
-        w_{out} = load {weights}[m, j]
-        p_{out} = multiply(w_{out}, scaled)
-        {out} <- add({out}, p_{out})"
-            )
-        };
-        let writes = "
-      O1[i, j] = o1
-      O2[i, j] = o2";
-        let given = testing::body(&format!(
-            "for i in 0..8:\n  for j in 0..3:{}{}{writes}",
-            cone("W1", "o1"),
-            cone("W2", "o2")
-        ));
-        let written = written_out(&given).unwrap();
-        assert_eq!(
-            written.accums().len(),
-            3,
-            "{}",
-            body_text(&written).unwrap()
-        );
-        assert_eq!(operations_uncached(&written).unwrap(), written);
     }
 }
 
