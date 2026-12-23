@@ -200,16 +200,18 @@ offer the same keys.
 
 **The cut** (`realize`) leaves one piece per subroutine: the subroutine under a loop over its parameters, storing its
 value in a workspace. Every call of it becomes a load of the workspace at the call's arguments, in the rest of the
-kernel, in the other subroutines and in the other pieces. A subroutine's box may hold cells none of its calls is at
-(three rows of nine blocks, from the row before the first block). The piece stores the value at the cells the
-kernel's calls read (`read_cells`) and takes one of them again at any other, so it loads nothing the kernel does
-not. Those cells are exact where the arguments of a call read each loop of it as one number in digits: the loop's
-coordinate times a number and a number added, or its quotients and remainders by numbers that each divide the next
-(`m / 64`, `m / 8 % 8`, `m % 8`), which are at whole blocks and a partial block at each end of the loop, and where no
-two arguments read one digit: `(m / 8, m % 8)` over 31 cells is at three rows of eight and seven cells of the fourth,
-and the eighth, past a buffer of 31 rows where the value reads row `8 * p0 + p1`, is no cell a call is at. Two
-arguments that read one loop otherwise, as `(m, m)` or `(m / 2, m / 3)` do, are at every pair of what each is at,
-and an argument of no such form is at its integer range: a box that may hold cells no call is at.
+kernel, in the other subroutines and in the other pieces. The piece stores the value over its whole box, which may
+hold cells none of its calls is at: three rows of nine blocks hold the row before the first block, four rows of eight
+over a flat index of 31 cells hold a cell past it, a value called at `(m, m)` and `(j, i)` is at six of its sixteen
+cells, and a sum called under a loop over `0..i + 1` spans its argument over the loop's whole extent, three rows
+before the buffer. At such a cell an index may leave its buffer, so the piece clamps each entry of a load's index into
+its buffer where the loops around can take it out (`clamped` of `ir/loop/assembly`), and a read of a recurrence into
+the recurrence's cells. An entry stays as it is where the ranges of the coordinates keep it inside, or the bounds the
+loops put on them do (a symbolic extent, a range that starts at another coordinate), or where it reads no coordinate:
+a number, a size, or a value a buffer holds, which the kernel reads as it finds it. A cell no call reads then holds
+what loads inside the buffers give, and nothing reads it. A piece with nothing to clamp keeps its body and its
+identity. A clamped index is a select, which no TMA copy stages: a clamped operand of a product is offered its other
+schedules, but no TMA move.
 A piece that reads another's workspace follows the node that
 writes it. The workspace spans the subroutine's parameters, each standing by how slowly its argument moves along
 the walk of the kernel that reads it, the slower ahead, so the workspace is laid out as that kernel walks it,
@@ -308,8 +310,7 @@ boundary.
 A value no kernel of its own can compute ahead of the steps it reads has one arm beside fuse, `keep` (`realize_kept`): a value of a step, and, in a kernel that runs its recurrences itself, a value that reads one. One
 kernel replaces the parent, with the value stored once (a value of a step once a step) in a buffer of its own and
 every reader loading it; values kept together are stored in the order they call each other, ahead of what reads them.
-The buffer holds the value at the cells its calls read and takes one of them again at any other, as a piece does; a
-value of a step keeps its step and the cells the loops around bind.
+The buffer holds the value over its box, each load and each read of a recurrence clamped inside, as a piece does.
 Where `keep` is legal is read off the kernel, not tried (`_can_keep`): the buffer has a type, a value of a step is
 stored at a step the body holds (`stepped_at`), and one block owns each cell of the buffer with every reader of it —
 each grid loop a call of the value reads, every call takes bare at one parameter. The kernel `keep` leaves has its

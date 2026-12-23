@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from dataclasses import replace
 from importlib import import_module
-from itertools import permutations, product
+from itertools import permutations
 
 import numpy as np
 import pytest
@@ -18,9 +18,10 @@ from emmy.compiler.graph import Graph, Node, Tensor
 from emmy.compiler.ir.axis import Window
 from emmy.compiler.ir.base import ConstantOp, InputOp
 from emmy.compiler.ir.cuda.ir import CudaOp
+from emmy.compiler.ir.expression import Literal
 from emmy.compiler.ir.frontend.ir import SdpaOp, SoftmaxOp
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.loop.assembly import cut_subroutines, definitions, read_cells
+from emmy.compiler.ir.loop.assembly import clamped, cut_subroutines, definitions
 from emmy.compiler.ir.stmt import Body, Call, Load, Loop, expand_calls, parse_body
 from emmy.compiler.ir.tensor.ir import ElementwiseOp
 from emmy.compiler.ir.tile import TileOp
@@ -405,26 +406,18 @@ def _rows_loaded(body: Body, buffer: str) -> set[int]:
     }
 
 
-def _cells_called(body: Body, target) -> set[tuple[int, ...]]:
-    """Every cell of ``target`` the calls of ``body`` itself are at, over the loops around them."""
-    return {
-        tuple(int(arg.eval(at)) for arg in stmt.args)
-        for stmt, at in _each_statement(body)
-        if isinstance(stmt, Call) and stmt.target is target
-    }
-
-
-def test_a_piece_stores_a_value_at_the_cells_the_calls_read() -> None:
+def test_a_piece_loads_inside_its_buffer_at_the_cells_no_call_reads() -> None:
     """No call is at three cells of the box of nine blocks and three rows: the row before the buffer and two rows
-    past it. There the piece takes a cell that is read again, so it loads no row the kernel's calls do not, and the
-    pieces compute the kernel."""
+    past it. There the piece clamps its load into the buffer, so every row it loads is a row of the buffer, it loads
+    every row the kernel's calls do, and the pieces compute the kernel."""
     graph = _hand_written(_THREE_ROWS, {"A": (512, 8)}, {"out": (8,)})
     lifted, root = _lifted(graph)
     (seam,) = (seam for seam in cuttable_seams(root.op) if seam.target is not None)
     assert sorted(axis.extent.as_static() for axis in seam.target.axes) == [3, 9]
     fragment = realize(root, (seam,))
     (producer,) = _producers(fragment)
-    assert _rows_loaded(producer.op.loop_body, "A") == {64 * block + row for block in range(8) for row in (0, 1, 63)}
+    read = {64 * block + row for block in range(8) for row in (0, 1, 63)}
+    assert read <= _rows_loaded(producer.op.loop_body, "A") <= set(range(512))
     _assert_cut_computes_the_kernel(lifted, fragment, seed=0)
     assert len(_kernels(_lower_cut(graph, seam.spelling))) == 2, "the piece and its reader lower to kernels"
 
@@ -462,7 +455,8 @@ def _loaded(target) -> set[str]:
 def test_a_piece_of_a_flat_index_loads_the_rows_the_calls_read() -> None:
     """Whether the value is over the 31 cells or over four rows of eight, called at the quotient and the remainder of
     the flat index, the piece loads the 31 rows of the buffer the kernel's calls read, and the pieces compute the
-    kernel. Over four rows of eight, the last cell of the last row is past the buffer, and no call is at it."""
+    kernel. Over four rows of eight, the last cell of the last row is past the buffer, no call is at it, and its load
+    is clamped to the last row."""
     graph = _hand_written(_FLAT, {"A": (31, 8), "B": (4, 8), "C": (3, 31)}, {"out": (3, 8), "out2": (3,)})
     lifted, root = _lifted(graph)
     (seam,) = (seam for seam in cuttable_seams(root.op) if seam.target is not None and "A" in _loaded(seam.target))
@@ -473,7 +467,7 @@ def test_a_piece_of_a_flat_index_loads_the_rows_the_calls_read() -> None:
 
 
 #: A value over four rows of eight, called at the quotient and the remainder of a flat index of 31 cells and at its
-#: rows: no call is at the last cell, which loads the row past the buffer.
+#: rows: no call is at the last cell, which loads the row past a buffer of 31 rows.
 _FLAT_FORM = """\
 sub s(p0 in 0..4, p1 in 0..8) -> acc0:
   for a0 in 0..8:
@@ -511,32 +505,124 @@ for a0 in 0..3:
 """
 
 
+#: The kernel of #1685 with the subroutine rule's box check deleted: one value over four rows by four, called at
+#: ``(m, m)`` and at ``(j, i)``. No call is at 10 of its 16 cells, and there it reads rows -2 to 4 of a buffer of 3.
+_DIAGONAL_FORM = """\
+sub s(p0 in 0..4, p1 in 0..4) -> acc0:
+  for a0 in 0..8:
+    f32 in0 = load A[p1 - p0 + 1, a0]
+    f32 in1 = load B[p1, a0]
+    v0 = in0 * in1
+    f32 in2 = load C[p0, a0]
+    v1 = v0 * in2
+    acc0 <- add(acc0, v1) over a0
+for a0 in 0..2:
+  for a1 in 0..2:
+    v0 = call s[A, B, C](a1, a0)
+    out[a0, a1] = v0
+for a2 in 0..4:
+  v1 = call s[A, B, C](a2, a2)
+  out2[a2] = v1
+"""
+#: A join of #1685 with the box check in place: one value over seven rows by four, called at ``(i + j, j)`` and at
+#: ``(u, v)``. The kernel reads rows 0 to 4 of ``Z``, and the box rows -2 to 7.
+_SHIFTED_FORM = """\
+sub s(p0 in 0..7, p1 in 0..4) -> acc0:
+  for a0 in 0..8:
+    f32 in0 = load X[p0, a0]
+    f32 in1 = load Y[p1, a0]
+    v0 = in0 * in1
+    f32 in2 = load Z[p0 - p1 + 1, a0]
+    v1 = v0 * in2
+    acc0 <- add(acc0, v1) over a0
+for a0 in 0..4:
+  for a1 in 0..4:
+    v0 = call s[X, Y, Z](a0 + a1, a1)
+    out[a0, a1] = v0
+for a2 in 0..2:
+  for a3 in 0..2:
+    v1 = call s[X, Y, Z](a2, a3)
+    out2[a2, a3] = v1
+"""
+
+
 @pytest.mark.parametrize(
-    ("form", "inputs", "outputs"),
+    ("form", "inputs", "outputs", "leaves"),
     [
-        (_FLAT_FORM, {"A": (31, 8), "B": (4, 8), "C": (3, 31)}, {"out": (3, 8), "out2": (3,)}),
-        (_NESTED_FORM, {"A": (100, 8), "B": (2, 8), "C": (3, 100)}, {"out": (3,)}),
+        (_FLAT_FORM, {"A": (31, 8), "B": (4, 8), "C": (3, 31)}, {"out": (3, 8), "out2": (3,)}, True),
+        (_FLAT_FORM, {"A": (32, 8), "B": (4, 8), "C": (3, 31)}, {"out": (3, 8), "out2": (3,)}, False),
+        (_NESTED_FORM, {"A": (100, 8), "B": (2, 8), "C": (3, 100)}, {"out": (3,)}, True),
+        (_DIAGONAL_FORM, {"A": (3, 8), "B": (4, 8), "C": (4, 8)}, {"out": (2, 2), "out2": (4,)}, True),
+        (_SHIFTED_FORM, {"X": (7, 8), "Y": (4, 8), "Z": (5, 8)}, {"out": (4, 4), "out2": (2, 2)}, True),
     ],
-    ids=["flat index", "nested division"],
+    ids=["flat index", "flat index inside", "nested division", "diagonal", "shifted"],
 )
-def test_calls_at_the_digits_of_a_flat_index_read_the_cells_they_are_at(form, inputs, outputs) -> None:
-    """The cells calls at the quotients and remainders of a flat index read are whole blocks and a partial block at the
-    end, exactly the cells they are at. The piece takes a cell that is read at any other, so it loads the rows the
-    kernel's calls load, and the pieces compute the kernel."""
+def test_a_piece_over_a_box_loads_inside_its_buffers(form, inputs, outputs, leaves) -> None:
+    """A value stored over its box loads, at a cell no call is at, wherever its index says: the last cell of four rows
+    of eight past a buffer of 31 rows, the cells of two blocks of eight rows of eight past one of 100, of a value
+    called at ``(m, m)`` and ``(j, i)`` ten of sixteen cells from row -2 to row 4 of a buffer of 3, and of one called
+    at ``(i + j, j)`` and ``(u, v)`` rows -2 to 7 of a buffer of 5. Clamped, every row the piece loads is a row of its
+    buffer, it loads every row the kernel's calls do, and the pieces compute the kernel. A piece whose loads stay
+    inside its buffers is left as it is."""
     body = parse_body(form)
     (target,) = definitions(body)
-    read = read_cells(body)
-    cells = {cell for box in read[target] for cell in product(*(range(least, least + step * count, step) for least, step, count in box))}
-    assert cells == _cells_called(body, target)
-    pieces, rest = cut_subroutines(body, {target: "w"}, cells_read=read)
-    assert _rows_loaded(pieces["w"], "A") == _rows_loaded(body, "A") == set(range(inputs["A"][0]))
+    pieces, rest = cut_subroutines(body, {target: "w"})
+    stored = {"w": tuple(axis.extent.as_static() for axis in target.axes)}
+    shapes = {name: tuple(Literal(extent, "int") for extent in held) for name, held in {**inputs, **stored}.items()}
+    piece = clamped(pieces["w"], shapes, ("w",))
+    assert (piece != pieces["w"]) == leaves
+    for name in target.buffers:
+        assert _rows_loaded(body, name) <= _rows_loaded(piece, name) <= set(range(inputs[name][0])), name
     rng = np.random.default_rng(0)
     data = {name: rng.standard_normal(held).astype(np.float32) for name, held in inputs.items()}
-    stored = {"w": tuple(axis.extent.as_static() for axis in target.axes)}
     want = _host_outputs(_program((body, outputs), inputs=inputs), data)
-    got = _host_outputs(_program((pieces["w"], stored), (rest, outputs), inputs=inputs), data)
+    got = _host_outputs(_program((piece, stored), (rest, outputs), inputs=inputs), data)
     for each, kernel in zip(got, want, strict=True):
         np.testing.assert_allclose(each, kernel, rtol=1e-5, atol=1e-5)
+
+
+#: A reduction over ``j`` in a range that starts at the row, of sums over ``k`` at row ``j - i``: the calls read rows 0
+#: to 3, and the subroutine's box is the rows they read.
+_RANGE_FROM_THE_ROW = """\
+for i in 0..4:
+  for j in i..4:
+    for k in 0..8:
+      x = load A[j - i, k]
+      s <- add(s, x) over k
+    y = load B[i, j]
+    p = s * y
+    t <- add(t, p) over j
+  out[i] = t
+"""
+#: The causal form: over ``j`` in ``0..i + 1``, sums over ``k`` at row ``i - j``. The calls read rows 0 to 3, and the
+#: subroutine's box spans what the argument takes over the whole extent of ``j``: seven rows from row -3.
+_RANGE_TO_THE_ROW = """\
+for i in 0..4:
+  for j in 0..i + 1 of 4:
+    for k in 0..8:
+      x = load A[i - j, k]
+      s <- add(s, x) over k
+    y = load B[i, j]
+    p = s * y
+    t <- add(t, p) over j
+  out[i] = t
+"""
+
+
+@pytest.mark.parametrize(("body", "rows"), [(_RANGE_FROM_THE_ROW, 4), (_RANGE_TO_THE_ROW, 7)], ids=["from the row", "to the row"])
+def test_a_piece_of_a_reduction_called_under_a_range_loads_inside_its_buffer(body: str, rows: int) -> None:
+    """A sum the kernel calls under a loop over a range of a row is stored over a box that spans its argument over the
+    loop's whole extent. Over ``0..i + 1`` that is seven rows from three before the buffer, which the piece loads at
+    the cells no call is at unless they are clamped; clamped, every row it loads is a row of the buffer, and the
+    pieces compute the kernel."""
+    graph = _hand_written(body, {"A": (4, 8), "B": (4, 4)}, {"out": (4,)})
+    lifted, root = _lifted(graph)
+    (seam,) = (seam for seam in cuttable_seams(root.op) if seam.target is not None and _loaded(seam.target) == {"A"})
+    assert [axis.extent.as_static() for axis in seam.target.axes] == [rows]
+    fragment = realize(root, (seam,))
+    (producer,) = _producers(fragment)
+    assert _rows_loaded(producer.op.loop_body, "A") == set(range(4))
+    _assert_cut_computes_the_kernel(lifted, fragment, seed=0)
 
 
 def _norm_residual_graph(m: int = 16) -> Graph:

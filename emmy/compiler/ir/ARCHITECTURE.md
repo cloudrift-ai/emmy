@@ -1051,11 +1051,10 @@ of a step there. Its parameters are what it reads of the coordinates bound outsi
   width the start that is the least remainder is taken. Remainders that take every value within one `by` are one run
   with the multiples again. A box may hold cells no call is at: rows on both sides of a block's first row (`64 * b`,
   `64 * b + 1`, `64 * b + 63`) are nine blocks of three rows that hold the row before the first block and two past
-  the last. A cut, and a kernel that keeps a value, stores a subroutine at the cells its calls read and takes one of them again at any other, so it
-  loads nothing the kernel's calls do not (the passes `ARCHITECTURE.md` says where those cells are exact). Values over
-  other buffers are one subroutine only where each stands over
-  the same box: a subroutine stands over one box whatever it is bound to, and the smaller of two would be stored over
-  the larger's. The box counts its steps from the least, as the loops of the kernel that stores the subroutine do:
+  the last. A cut, and a kernel that keeps a value, stores a subroutine over its whole box and clamps a load that can
+  leave its buffer there (the passes `ARCHITECTURE.md`). Values over other buffers are one subroutine only where each
+  stands over the same box: a subroutine stands over one box whatever it is bound to, and the smaller of two would be
+  stored over the larger's. The box counts its steps from the least, as the loops of the kernel that stores the subroutine do:
   the body has the least and the step, and a call takes them off.
 - **The order of the parameters is their roles'.** An argument's role is the number of the value with that argument
   singled out and every buffer left unnamed. The order the kernel states them in follows where its statements stand,
