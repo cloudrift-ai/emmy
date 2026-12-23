@@ -26,7 +26,7 @@ from emmy.compiler.ir.loop.assembly import recurrences
 from emmy.compiler.ir.pure import Fold
 from emmy.compiler.ir.schedule.choices import Stage, Tile, Work
 from emmy.compiler.ir.schedule.classic import ClassicProblem
-from emmy.compiler.ir.schedule.classic.schedule import classic_state_keys
+from emmy.compiler.ir.schedule.classic.schedule import classic_keys, classic_state_keys
 from emmy.compiler.ir.schedule.classic.sites import site_offers
 from emmy.compiler.ir.sigma import Sigma
 from emmy.compiler.ir.stmt import Body, Load, Loop, Statement, Write
@@ -227,16 +227,19 @@ _IN_ONE_LAUNCH = Stage.direct().spell()
 
 def pinned_terms(terms: tuple[ClassicProblem, ...], row: Mapping[str, str]) -> tuple[ClassicProblem, ...]:
     """The terms of ``terms`` (:func:`schedule_terms`) a ``row`` of knobs can schedule: those whose states may take
-    the storage the row names for them at their keys; every term where the row names none. A term that holds no state
-    a key names (a scan, whose running sum is a state of the kernel launched once a step alone) takes the empty value
-    there: its steps run in one launch."""
+    the storage the row names for them at their keys, and that have every site of the kernel the row names; every term
+    where the row names neither. A term that holds no state a key names (a scan, whose running sum is a state of the
+    kernel launched once a step alone) takes ``direct`` there: its steps run in one launch. So a row reaches the term
+    it was offered on, under its own name."""
 
     every = tuple(dict.fromkeys(key for term in terms for key in classic_state_keys(term.tile)))
+    sites = {key for term in terms for key in classic_keys(term.tile) if "@" in key} - set(every)
 
     def takes(term: ClassicProblem) -> bool:
         held = classic_state_keys(term.tile)
         stages = {stage.spell() for stage in term.state_stages} if held else {_IN_ONE_LAUNCH}
-        return all(row[key] in stages for key in every if key in row)
+        own = set(classic_keys(term.tile))
+        return all(row[key] in stages for key in every if key in row) and all(key in own for key in sites if key in row)
 
     return tuple(term for term in terms if takes(term)) or terms
 
