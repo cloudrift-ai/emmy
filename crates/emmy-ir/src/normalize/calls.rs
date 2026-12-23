@@ -30,7 +30,7 @@ use crate::{Error, Name, Result};
 /// count doubles a link. Such a chain is a recurrence the roll did not find, and no budget writes it out, so the first
 /// statement past the bound is an error. Whole layers take over a hundred copies of a statement, the tracer unrolling
 /// per-head work into copies that each derive the shared input again: hence 256.
-const WRITTEN_OUT_RATIO: usize = 256;
+pub(super) const WRITTEN_OUT_RATIO: usize = 256;
 
 /// `body` with every call of a subroutine expanded: the subroutine's body at the call's arguments. A call of a
 /// recurrence stays, since a value that reads itself has no body to expand into, and names the recurrence with the

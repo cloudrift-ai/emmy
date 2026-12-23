@@ -30,6 +30,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use super::calls::WRITTEN_OUT_RATIO;
 use super::roll::stored;
 use super::selects::{alone, placed, placed_from};
 use super::subroutines::{RETURN, nest};
@@ -39,7 +40,7 @@ use crate::body::{Body, Seed, Subroutine};
 use crate::dtype::DType;
 use crate::elementwise::Operation;
 use crate::expr::{Expression, Num};
-use crate::field::Axes;
+use crate::field::{Axes, SubroutineRef};
 use crate::numbering::{By, Number, Proved, prove, told};
 use crate::statement::{Call, Let, Load, Recur, Statement};
 use crate::types::returned_type;
@@ -137,30 +138,128 @@ fn only_moves(step: &Step) -> bool {
     })
 }
 
-/// The load of [`BACK`] a read of the state before is while steps are compared, of the type the state says: `f32`
-/// where it says none, so the steps of one walk read one buffer whether the state is a value or a buffer.
-fn back(name: Name, index: &Arc<[Expression]>, dtype: Option<DType>) -> Arc<Statement> {
+/// The buffer a call of the subroutine at `place` is a load of while steps are compared, where that value stands
+/// outside the step.
+fn outside(place: usize) -> Name {
+    Name::new(&format!("{OUTSIDE}{place}"))
+}
+
+/// What the buffers of the values outside a step are called ([`outside`]).
+const OUTSIDE: &str = "_out";
+
+/// The load a call is while steps are compared: of `buffer`, at the cell `index`, of the type `dtype`, `f32` where
+/// it says none, so the steps of one walk read one buffer whether the state is a value or a buffer.
+fn read_of(
+    name: Name,
+    buffer: Name,
+    index: &Arc<[Expression]>,
+    dtype: Option<DType>,
+) -> Arc<Statement> {
     Arc::new(Statement::Load(Load {
         names: Arc::from([name]),
-        input: Name::from(BACK),
+        input: buffer,
         index: index.clone(),
         dtype: dtype.or(Some(DType::F32)),
         carried: Name::from(""),
     }))
 }
 
-/// `body` with each call that reads the state before a load of [`BACK`] at the cell `read` says it reads.
-fn cut(body: &Body, read: &dyn Fn(&Call) -> Option<Arc<[Expression]>>) -> Body {
+/// What a call is read as while steps are compared: the buffer it is a load of and the cell, or `None` where it
+/// stays a call.
+type Read<'a> = dyn Fn(&Call) -> Option<(Name, Arc<[Expression]>)> + 'a;
+
+/// `body` with each call `read` gives a buffer a load of that buffer at the cell.
+fn cut(body: &Body, read: &Read<'_>) -> Body {
     body.map_stmts(&mut |stmt| {
-        let cell = match &**stmt {
-            Statement::Call(call) => read(call).map(|cell| (call, cell)),
+        let held = match &**stmt {
+            Statement::Call(call) => read(call).map(|held| (call, held)),
             _ => None,
         };
-        Some(match cell {
-            Some((call, cell)) => back(call.name, &cell, returned_type(&call.target.0)),
+        Some(match held {
+            Some((call, (buffer, cell))) => {
+                read_of(call.name, buffer, &cell, returned_type(&call.target.0))
+            }
             None => stmt.clone(),
         })
     })
+}
+
+/// `sub` with the calls of it and of every subroutine it reaches read as `read` says. A subroutine `read` turns into
+/// a load is not entered: what lies behind the state before, and behind a value outside the step, is no part of the
+/// step.
+fn down(
+    sub: &Arc<Subroutine>,
+    read: &Read<'_>,
+    made: &mut HashMap<usize, Arc<Subroutine>>,
+) -> Result<Arc<Subroutine>> {
+    let key = Arc::as_ptr(sub) as usize;
+    if let Some(found) = made.get(&key) {
+        return Ok(found.clone());
+    }
+    let body = sub.body.try_map_stmts(&mut |stmt| {
+        let Statement::Call(call) = &**stmt else {
+            return Ok::<_, crate::Error>(Some(stmt.clone()));
+        };
+        Ok(Some(match read(call) {
+            Some((buffer, cell)) => {
+                read_of(call.name, buffer, &cell, returned_type(&call.target.0))
+            }
+            None if call.target.is_recurrence() || call.target.is_open() => stmt.clone(),
+            None => Arc::new(Statement::Call(Call {
+                target: SubroutineRef(down(&call.target.0, read, made)?),
+                ..call.clone()
+            })),
+        }))
+    })?;
+    let found = sub.with_parts(sub.axes.clone(), body, sub.seed.clone())?;
+    made.insert(key, found.clone());
+    Ok(found)
+}
+
+/// Whether `stored` written out stays under what the writing out takes ([`WRITTEN_OUT_RATIO`]), counted ahead: a
+/// call site is its subroutine's statements once more. A step that reaches a chain the roll has not rolled is then
+/// refused without being written out, which costs the memory the count spares.
+fn fits(stored: &Body) -> bool {
+    fn held(body: &Body, seen: &mut HashSet<usize>) -> usize {
+        let mut count = 0;
+        for stmt in body.iter_stmts() {
+            count += 1;
+            if let Statement::Call(call) = &*stmt
+                && !call.target.is_recurrence()
+                && seen.insert(Arc::as_ptr(&call.target.0) as usize)
+            {
+                count += held(&call.target.body, seen);
+            }
+        }
+        count
+    }
+    fn spend(body: &Body, left: &mut usize) -> bool {
+        for stmt in body.iter_stmts() {
+            if *left == 0 {
+                return false;
+            }
+            *left -= 1;
+            if let Statement::Call(call) = &*stmt
+                && !call.target.is_recurrence()
+                && !spend(&call.target.body, left)
+            {
+                return false;
+            }
+        }
+        true
+    }
+    let mut left = WRITTEN_OUT_RATIO * held(stored, &mut HashSet::new());
+    spend(stored, &mut left)
+}
+
+/// `stored`, a kernel that stores a step, written out; an error where that takes more than the writing out does.
+fn written(stored: &Body) -> Result<Body> {
+    match fits(stored) {
+        true => expanded(stored),
+        false => Err(crate::Error::Value(
+            "a step written out takes more than the writing out does".into(),
+        )),
+    }
 }
 
 /// What a step reads the state before it as: a subroutine, by its place among those of the body, a recurrence of
@@ -174,26 +273,26 @@ enum Start {
 }
 
 /// The step of `sub` from `before`, read at its step `at` where it is a recurrence: `sub` written out down to its
-/// reads of that state.
-fn step_from(sub: &Arc<Subroutine>, before: &Arc<Subroutine>, at: Option<i64>) -> Result<Step> {
-    let read = |call: &Call| -> Option<Arc<[Expression]>> {
+/// reads of that state. A value `apart` gives a place stands outside the step, and is read as a load of a buffer of
+/// its own: what the state before reaches too is no part of the step.
+fn step_from(
+    sub: &Arc<Subroutine>,
+    before: &Arc<Subroutine>,
+    at: Option<i64>,
+    apart: &dyn Fn(&Arc<Subroutine>) -> Option<usize>,
+) -> Result<Step> {
+    let read = |call: &Call| -> Option<(Name, Arc<[Expression]>)> {
         if !Arc::ptr_eq(&call.target.0, before) {
-            return None;
+            return apart(&call.target.0).map(|place| (outside(place), call.args.clone()));
         }
-        match at {
+        let cell: Option<Arc<[Expression]>> = match at {
             None => Some(call.args.clone()),
             Some(at) => (number(&call.args[0]) == Some(at)).then(|| call.args[1..].into()),
-        }
+        };
+        cell.map(|cell| (Name::from(BACK), cell))
     };
-    let down = sub.map_reached(&mut |target| match Arc::ptr_eq(&target, before) {
-        true => Ok::<_, crate::Error>(target),
-        false => target.with_parts(
-            target.axes.clone(),
-            cut(&target.body, &read),
-            target.seed.clone(),
-        ),
-    })?;
-    form(&expanded(&nest(&down, RETURN))?, None)
+    let down = down(sub, &read, &mut HashMap::new())?;
+    form(&written(&nest(&down, RETURN))?, None)
 }
 
 /// The name of the value a walk starts from, after `first`, its first state: one name a walk, so the seeds of two
@@ -226,7 +325,7 @@ fn step_from_buffer(sub: &Arc<Subroutine>, buffer: Name) -> Result<Step> {
         .collect();
     let several = single.iter().filter(|single| !**single).count();
     let (mut dtype, mut short) = (None, false);
-    let written = expanded(&nest(sub, RETURN))?.map_stmts(&mut |stmt| {
+    let written = written(&nest(sub, RETURN))?.map_stmts(&mut |stmt| {
         Some(match &**stmt {
             Statement::Load(load) if load.input == buffer => {
                 dtype = load.dtype;
@@ -242,7 +341,7 @@ fn step_from_buffer(sub: &Arc<Subroutine>, buffer: Name) -> Result<Step> {
                     }
                     _ => load.index.clone(),
                 };
-                back(load.names[0], &index, load.dtype)
+                read_of(load.names[0], Name::from(BACK), &index, load.dtype)
             }
             _ => stmt.clone(),
         })
@@ -341,7 +440,8 @@ fn neutral_seed(
 /// The recurrence of `count` steps of which `ahead` stand before the first proved one, seeded by `seed`: the proved
 /// step with every integer that moves at `first + stride * step`, its loads of [`BACK`] reads of itself one step
 /// back. A loop whose length moves walks the range of its step, inside the extent of its longest. `cells` are the
-/// cells its states stand over: one of a single position has no loop left, and keeps its axis. `None` where the step
+/// cells its states stand over: one of a single position has no loop left, and keeps its axis. `subs` are the
+/// subroutines of the body, by the places the buffers of the values outside the step name. `None` where the step
 /// cannot be written over the steps of the walk.
 fn recurrence(
     proved: &Proved,
@@ -350,6 +450,7 @@ fn recurrence(
     name: Name,
     seed: &Arc<Subroutine>,
     cells: &Axes,
+    subs: &[Arc<Subroutine>],
 ) -> Result<Option<Arc<Subroutine>>> {
     let at = Expression::var(STEP);
     let (count, ahead) = (count as i64, ahead as i64);
@@ -375,6 +476,14 @@ fn recurrence(
                     name: load.names[0],
                     args: args.into(),
                 }))
+            }
+            // A value outside the step is the call it was.
+            Statement::Load(load) => {
+                let place = load.input.strip_prefix(OUTSIDE);
+                match place.and_then(|place| place.parse::<usize>().ok()) {
+                    Some(place) => Call::of(load.names[0], &subs[place], load.index.clone()),
+                    None => stmt.clone(),
+                }
             }
             _ => stmt.clone(),
         })
@@ -455,14 +564,21 @@ fn rolled_once(body: &Body, flat: bool) -> Result<Option<Body>> {
             kinds.push(None);
             continue;
         }
-        let of_state = |call: &Call| {
+        // Every call is a load here: of the one buffer where it reads a value over cells like its own, and of a
+        // buffer its count of arguments names for any other. So the kind of a subroutine is read off its own
+        // statements, and none it reaches is formed for it.
+        let as_a_load = |call: &Call| {
             let state = place(&call.target.0).filter(|at| read.contains(at));
-            state.map(|_| call.args.clone())
+            let buffer = match state {
+                Some(_) => Name::from(BACK),
+                None => Name::new(&format!("_any{}", call.args.len())),
+            };
+            Some((buffer, call.args.clone()))
         };
         let as_it_stands = Subroutine::new(
             sub.name,
             sub.axes.clone(),
-            cut(&sub.body, &of_state),
+            cut(&sub.body, &as_a_load),
             sub.result,
             None,
         )?;
@@ -547,10 +663,19 @@ fn rolled_once(body: &Body, flat: bool) -> Result<Option<Body>> {
             return Ok(found.clone());
         }
         let found = Rc::new(match &start {
-            Start::State(before) => step_from(&subs[at], &subs[*before], None)?,
-            Start::Walk(walk, step) => step_from(&subs[at], &subs[*walk], Some(*step))?,
+            Start::State(before) | Start::Walk(before, _) => {
+                // What the state before reaches too stands outside the step.
+                let apart = |target: &Arc<Subroutine>| {
+                    place(target).filter(|at| reaches[*before].contains(at))
+                };
+                let walked = match &start {
+                    Start::Walk(_, step) => Some(*step),
+                    _ => None,
+                };
+                step_from(&subs[at], &subs[*before], walked, &apart)?
+            }
             Start::Buffer(buffer) => step_from_buffer(&subs[at], *buffer)?,
-            Start::Whole => form(&expanded(&nest(&subs[at], RETURN))?, None)?,
+            Start::Whole => form(&written(&nest(&subs[at], RETURN))?, None)?,
         });
         made.insert((at, start), found.clone());
         Ok(found)
@@ -739,7 +864,7 @@ fn rolled_once(body: &Body, flat: bool) -> Result<Option<Body>> {
     };
     let name = subs[run.states[0]].name;
     let (count, cells) = (run.states.len(), &subs[run.states[0]].axes);
-    let made = recurrence(&run.proved, count, run.ahead, name, &run.seed, cells)?;
+    let made = recurrence(&run.proved, count, run.ahead, name, &run.seed, cells, &subs)?;
     let Some(made) = made else {
         return Ok(None);
     };
