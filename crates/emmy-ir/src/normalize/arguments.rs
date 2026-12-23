@@ -122,11 +122,22 @@ impl Parameter {
         }
     }
 
-    /// The coordinates the parameter reads, and those whose value it says.
+    /// The coordinates the parameter reads, and those it reads at every value: the ones whose value it says, and the
+    /// terms of a sum of coordinates, which takes a new value at each. A clamp or a quotient reads its coordinate at
+    /// fewer values than the coordinate takes.
     pub(super) fn coordinates(&self) -> (Vec<Name>, Vec<Name>) {
+        let empty = SimplifyCtx::empty();
         let read = self.digits.iter().flat_map(|digit| digit.value.free_vars());
-        let told = self.digits.iter().flat_map(|digit| digit.tells.clone());
-        (read.collect(), told.collect())
+        let whole = self.digits.iter().flat_map(|digit| {
+            let sum = terms(&digit.value, &empty).ok();
+            let plain =
+                sum.filter(|(terms, _)| terms.iter().all(|(_, part)| part.as_var().is_some()));
+            match plain {
+                Some(_) => digit.value.free_vars(),
+                None => digit.tells.clone(),
+            }
+        });
+        (read.collect(), whole.collect())
     }
 
     /// The least multiple a digit of the parameter goes by.

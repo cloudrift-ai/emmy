@@ -203,7 +203,7 @@ impl Readers {
 /// The values of `body` that are one computation at two or more places, each group the values that are one
 /// subroutine, in the order their first values stand: every one of a group but one is a call of that one
 /// ([`by_value`]), the buffers of each its own.
-fn heads(body: &Body, states: &InPlace) -> Result<(Vec<Vec<Name>>, HashSet<Name>)> {
+fn heads(body: &Body, states: &InPlace) -> Result<(Vec<Vec<Name>>, Read)> {
     let reading = Readers::of(body);
     // Every value that computes.
     let mut values: Vec<Name> = Vec::new();
@@ -285,14 +285,18 @@ fn heads(body: &Body, states: &InPlace) -> Result<(Vec<Vec<Name>>, HashSet<Name>
             None => keyed.push(vec![*name]),
         }
     }
-    let mut groups: Vec<Vec<Name>> = Vec::new();
+    let mut all: Vec<Vec<Name>> = Vec::new();
     let mut repeated: HashSet<Name> = HashSet::new();
     let sites_of = Sites::of(body, &[]);
+    // Each value as it stands: a value that is a call of another is read as that one at its place, so what holds
+    // a value and what repeats it are asked of the value itself.
+    let mut own: HashMap<Name, Site> = HashMap::new();
     for names in keyed {
         let mut sites = Vec::with_capacity(names.len());
         for name in names {
             sites.extend(sites_of.at(name)?);
         }
+        own.extend(sites.iter().map(|site| (site.name(), site.clone())));
         // A value a loop repeats is repeated work at its one place.
         let again = sites.iter().filter(|site| site.repeated());
         repeated.extend(again.map(Site::name));
@@ -304,31 +308,111 @@ fn heads(body: &Body, states: &InPlace) -> Result<(Vec<Vec<Name>>, HashSet<Name>
             || sites.iter().any(|site| repeated.contains(&site.name()));
         // The state of a recurrence is no buffer a caller passes, and goes with itself alone.
         let held = by_value(sites, folds, &|buffer| !states.is_state(buffer))?;
-        let work = |sites: &&Vec<Site>| {
-            sites.len() > 1 || sites.iter().any(|site| repeated.contains(&site.name()))
-        };
-        let held = held.iter().filter(work);
-        groups.extend(held.map(|sites| sites.iter().map(Site::name).collect()));
+        all.extend(
+            held.iter()
+                .map(|sites| sites.iter().map(Site::name).collect()),
+        );
     }
     let places: HashMap<Name, usize> = values.iter().copied().zip(0..).collect();
-    // The value that reads the others first: what it takes with it is one computation then.
-    groups.sort_by_key(|names: &Vec<Name>| {
-        std::cmp::Reverse(names.iter().map(|name| places[name]).max())
-    });
-    Ok((groups, repeated))
+    let last = |names: &Vec<Name>| names.iter().map(|name| places[name]).max();
+    // The value that reads the others is asked first: what it holds is one computation where it is a subroutine.
+    all.sort_by_key(|sites| std::cmp::Reverse(last(sites)));
+    // A value is repeated work where it goes into more than one of the computations made of it, the kernel's own nest
+    // and each subroutine, or where a loop repeats it in the computation that reads it. The copies of one subroutine
+    // are one computation, so of the values they hold alike the ones of one copy count. A part of a value a loop
+    // repeats is repeated by that loop too, and is computed once for each time its value is: it is repeated work of
+    // its own only where a loop repeats it that does not repeat the value that holds it.
+    let mut named: Vec<usize> = Vec::new();
+    let mut read = Read::default();
+    for (at, names) in all.iter().enumerate() {
+        for name in names {
+            let mut readers = Vec::new();
+            reading.of_value(*name, &mut readers);
+            let repeating = own[name].repeating();
+            let (mut direct, mut again, mut held) = (false, false, HashSet::new());
+            for reader in readers {
+                let stmt = &reading.stmts[reader];
+                // What the reader computes: the value it defines, or the total it folds into.
+                let made: Vec<Name> = match &**stmt {
+                    Statement::Accum(accum) => vec![accum.name],
+                    _ => stmt.defines(),
+                };
+                // The subroutines that hold the reader, and of them the one no other of them holds.
+                let mut holders: Vec<(usize, &Site)> = Vec::new();
+                for group in &named {
+                    let copies = all[*group].iter().map(|copy| &own[copy]);
+                    let holding = copies.filter(|copy| made.iter().any(|name| copy.holds(*name)));
+                    holders.extend(holding.map(|copy| (*group, copy)));
+                }
+                let innermost = holders.iter().find(|(_, copy)| {
+                    let inner = |(_, other): &(usize, &Site)| {
+                        other.name() != copy.name() && copy.holds(other.name())
+                    };
+                    !holders.iter().any(inner)
+                });
+                match innermost {
+                    Some((group, copy)) => {
+                        again |= repeating.iter().any(|name| copy.repeats_within(*name));
+                        held.extend([(*group, copy.name())]);
+                    }
+                    None => {
+                        again |= !repeating.is_empty();
+                        direct = true;
+                    }
+                }
+            }
+            read.by
+                .insert(*name, (direct, held.into_iter().collect(), again));
+        }
+        if read.work(names) {
+            named.push(at);
+        }
+    }
+    // The values the others read are made first, so a subroutine calls the ones its value reads.
+    let mut groups: Vec<Vec<Name>> = named.iter().map(|at| all[*at].clone()).collect();
+    groups.sort_by_key(|names| last(names));
+    Ok((groups, read))
+}
+
+/// What reads each value of a kernel: whether a statement of the kernel's own nest does, the subroutines that do,
+/// each a group of values and the copy of it that holds the reader, and whether a loop repeats the value where it is
+/// read.
+#[derive(Default)]
+struct Read {
+    by: HashMap<Name, (bool, Vec<(usize, Name)>, bool)>,
+}
+
+impl Read {
+    /// Whether `values`, one value at their places, are repeated work: a loop repeats one of them, or they go into
+    /// more than one computation. The copies of one subroutine are one computation, so of the values they hold alike
+    /// the ones of one copy count.
+    fn work(&self, values: &[Name]) -> bool {
+        let held = values.iter().filter_map(|name| self.by.get(name));
+        let (mut own, mut again) = (0, false);
+        let mut inside: HashMap<usize, HashMap<Name, usize>> = HashMap::new();
+        for (direct, copies, repeated) in held {
+            own += usize::from(*direct);
+            again |= repeated;
+            for (group, copy) in copies {
+                *inside.entry(*group).or_default().entry(*copy).or_default() += 1;
+            }
+        }
+        let most = |copies: &HashMap<Name, usize>| copies.values().copied().max().unwrap_or(0);
+        again || own + inside.values().map(most).sum::<usize>() > 1
+    }
 }
 
 /// `body` with the values that are one computation at two or more places made subroutines; `body` itself where it
 /// holds none.
 fn placed(body: &Body, states: &InPlace) -> Result<Body> {
     let mut out = body.clone();
-    let (groups, repeated) = heads(body, states)?;
-    // A subroutine is called at two or more places, or is a value a loop repeats.
-    let kept = |values: &[Name], calls: usize| {
-        calls > 1 || values.iter().any(|name| repeated.contains(name))
-    };
+    let (groups, read) = heads(body, states)?;
+    // The values of a group that are one subroutine are asked again: a group can hold two subroutines, each of its
+    // own content, and each is kept where it is repeated work.
     for group in groups {
-        if let Some((kept, _)) = outline_values(&out, &group, &[], &[], &kept)? {
+        if let Some((kept, _)) =
+            outline_values(&out, &group, &[], &[], &|values| read.work(values))?
+        {
             out = kept;
         }
     }

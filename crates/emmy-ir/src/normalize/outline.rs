@@ -134,17 +134,40 @@ impl Site {
         self.name
     }
 
+    /// Whether the value is computed from `name`, or is it: its subroutine holds that value.
+    pub(super) fn holds(&self, name: Name) -> bool {
+        name == self.name
+            || self.cone.definitions().contains_key(&name)
+            || self.cone.defined_states().contains(&name)
+    }
+
     /// Whether a loop repeats the value: one around it, down to the innermost it reads, whose coordinate no
-    /// parameter says. It is then computed at more trips than it has values: it does not read that loop, or reads
-    /// it only through what takes fewer values (a clamp, a quotient, a sum with another).
+    /// parameter reads at every value. It is then computed at more trips than it has values: it does not read that
+    /// loop, or reads it only through what takes fewer values (a clamp, a quotient).
     pub(super) fn repeated(&self) -> bool {
+        !self.repeating().is_empty()
+    }
+
+    /// The loops that repeat the value ([`Site::repeated`]).
+    pub(super) fn repeating(&self) -> Vec<Name> {
         let held = self.parameters.iter().map(Parameter::coordinates);
         let (read, told): (Vec<Vec<Name>>, Vec<Vec<Name>>) = held.unzip();
         let (read, told) = (read.concat(), told.concat());
-        let innermost = self.loops.iter().rposition(|name| read.contains(name));
-        innermost.is_some_and(|innermost| {
-            (self.loops[..=innermost].iter()).any(|name| !told.contains(name))
-        })
+        let Some(innermost) = self.loops.iter().rposition(|name| read.contains(name)) else {
+            return Vec::new();
+        };
+        let untold = self.loops[..=innermost]
+            .iter()
+            .filter(|name| !told.contains(name));
+        untold.copied().collect()
+    }
+
+    /// Whether the loop `name` repeats the value `part`, which this one holds, apart from this one: `name` repeats
+    /// `part`, and it is a loop inside this value or one this value reads at every trip. A loop around this value
+    /// that it does not read so repeats the whole of it, or none of it where the value stands outside the loop.
+    pub(super) fn repeats_within(&self, name: Name) -> bool {
+        let told = self.parameters.iter().flat_map(|held| held.coordinates().1);
+        !self.loops.contains(&name) || told.into_iter().any(|held| held == name)
     }
 
     /// The number of what the value computes from its arguments: its cone with each argument a coordinate of any
@@ -809,9 +832,9 @@ pub(super) fn one_subroutine(sites: &[&Site]) -> Result<(Arc<Subroutine>, Vec<Ex
 /// stand by their roles ([`by_role`]): one order for every site of one computation wherever its statements stand in
 /// `body`. [`value_subroutine`] is the layer under this one, the making alone.
 ///
-/// `kept` says whether the values that would be calls of one subroutine are to be, given how many of `names` are calls
-/// of its content: the rule keeps a subroutine called at two or more places, and a value that is none stays where
-/// it is.
+/// `kept` says whether the values that would be calls of one subroutine are to be, given every one of `names` that is
+/// a call of its content, whatever buffers each is bound to: the rule keeps a subroutine more than one computation
+/// reads, and a value that is none stays where it is.
 ///
 /// `None` where no value is made a subroutine: the first stands under a condition, it is an accumulator another
 /// statement reads while it runs or a later loop goes on folding, it reads such an accumulator as far as its loop
@@ -821,7 +844,7 @@ pub(super) fn outline_values(
     names: &[Name],
     around: &[Arc<Axis>],
     roots: &[Name],
-    kept: &dyn Fn(&[Name], usize) -> bool,
+    kept: &dyn Fn(&[Name]) -> bool,
 ) -> Result<Option<Outlined>> {
     let mut sites = Vec::with_capacity(names.len());
     let reading = Sites::of(body, around);
@@ -843,16 +866,17 @@ pub(super) fn outline_values(
         let (target, passed) = one_subroutine(&sites.iter().collect::<Vec<_>>())?;
         built.push((values, target, passed));
     }
-    let calls: Vec<usize> = (built.iter())
+    let alike: Vec<Vec<Name>> = (built.iter())
         .map(|(_, target, _)| {
             let same = built
                 .iter()
                 .filter(|(_, other, _)| other.name == target.name);
-            same.map(|(values, ..)| values.len()).sum()
+            same.flat_map(|(values, ..)| values.iter().copied())
+                .collect()
         })
         .collect();
-    for ((values, target, passed), calls) in built.into_iter().zip(calls) {
-        if !kept(&values, calls) {
+    for ((values, target, passed), alike) in built.into_iter().zip(alike) {
+        if !kept(&alike) {
             continue;
         }
         for (name, args) in values.iter().zip(passed) {
@@ -989,7 +1013,7 @@ pub(super) fn outline_value(
     around: &[Arc<Axis>],
     roots: &[Name],
 ) -> Result<Option<(Body, Arc<Subroutine>)>> {
-    Ok(outline_values(body, &[name], around, roots, &|_, _| true)?
+    Ok(outline_values(body, &[name], around, roots, &|_| true)?
         .and_then(|(kept, made)| Some((kept, made.into_iter().next()?.0))))
 }
 
@@ -1095,7 +1119,7 @@ for a3 in 0..8:
     two[a3, a10] = w",
         );
         let names = [Name::from("v"), Name::from("w")];
-        let outlined = outline_values(&given, &names, &[], &[], &|_, _| true).unwrap();
+        let outlined = outline_values(&given, &names, &[], &[], &|_| true).unwrap();
         let (_, made) = outlined.unwrap();
         assert_eq!(made.len(), 1);
     }
