@@ -11,10 +11,10 @@ import torch
 from emmy.commands.trace import graph_from_code
 from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.base import InputOp
-from emmy.compiler.ir.expression import Var
+from emmy.compiler.ir.expression import Literal, Var
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.loop.assembly import NotSupported, definitions
-from emmy.compiler.ir.stmt import Write, parse_body
+from emmy.compiler.ir.loop.assembly import NotSupported, clamped, cut_subroutines, definitions, recurrences
+from emmy.compiler.ir.stmt import Call, Write, parse_body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.ir.tile.ir import loaded_buffers
 from emmy.compiler.pipeline import LOOP_PASSES, Pipeline
@@ -318,6 +318,116 @@ def test_a_kept_value_of_a_step_holds_what_the_step_computes(reads: str) -> None
     np.testing.assert_allclose(got["out"], np.add(gains, states) if reads is _BOTH else gains, rtol=1e-5)
 
 
+#: A state whose step reads rows 0, 1 and 5 of each block of six rows of a weight, each against the state a step
+#: back, and an output that reads the same three sums: one value of a step over the six rows of a block.
+_THREE_OF_SIX = """\
+sub S(c in 0..3, j in 0..4) -> s seed 0.0:
+  for k in 0..4:
+    back = recur(c - 1, k)
+    w0 = load W[6 * c, k]
+    p0 = back * w0
+    a0 <- add(a0, p0) over k
+    w1 = load W[6 * c + 1, k]
+    p1 = back * w1
+    a1 <- add(a1, p1) over k
+    w5 = load W[6 * c + 5, k]
+    p5 = back * w5
+    a5 <- add(a5, p5) over k
+  x = load X[c, j]
+  t = a0 * a1
+  u = t * a5
+  s = u + x
+for c in 0..3:
+  for i in 0..4:
+    for k in 0..4:
+      st = call S[W, X](c - 1, k)
+      w0 = load W[6 * c, k]
+      p0 = st * w0
+      a0 <- add(a0, p0) over k
+      w1 = load W[6 * c + 1, k]
+      p1 = st * w1
+      a1 <- add(a1, p1) over k
+      w5 = load W[6 * c + 5, k]
+      p5 = st * w5
+      a5 <- add(a5, p5) over k
+    q = load Q[c, i]
+    t = a0 + a1
+    u = t + a5
+    o = u * q
+    out[c, i] = o
+"""
+
+
+def test_a_kept_value_is_stored_over_its_box_inside_its_buffers() -> None:
+    """The value of a step is over the six rows of a block, and its calls read three of them. The kernel that keeps it
+    stores all six, every row it loads a row of the weight, and it computes the kernel."""
+    pytest.importorskip("cppyy")
+    from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
+    from tests.compiler.passes.test_cut_forks import _rows_loaded
+
+    shapes = {"W": (18, 4), "X": (3, 4), "Q": (3, 4)}
+    graph = Graph()
+    for name, shape in shapes.items():
+        graph.add_node(InputOp(), [], Tensor(name, shape), node_id=name)
+    graph.add_node(LoopOp(body=parse_body(_THREE_OF_SIX)), list(shapes), Tensor("out", (3, 4)), node_id="out")
+    graph.inputs, graph.outputs = list(shapes), ["out"]
+    walk = _walk(graph)
+    (seam,) = _keeps(walk.op)
+    assert [axis.extent.as_static() for axis in seam.target.axes] == [3, 6]
+    loop, (tensor,) = kept_kernel(walk.op, {seam.target: "kept"})
+    assert {6 * c + row for c in range(3) for row in (0, 1, 5)} <= _rows_loaded(loop.body, "W") <= set(range(18))
+    data = {name: np.random.default_rng(0).uniform(0.1, 1.0, size=shape).astype(np.float32) for name, shape in shapes.items()}
+    want = execute_loop_op_cpp(walk.op.loop, data, {"out": (3, 4)})
+    got = dict(zip(loop.outputs, execute_loop_op_cpp(loop, data, {"out": (3, 4), tensor.name: (3, 6)}), strict=True))
+    np.testing.assert_allclose(got["out"], want, rtol=1e-5)
+
+
+#: A value of a step over two rows of two, called at the quotient and the remainder of a cell of three: no call is at
+#: the last of its four cells, where it reads row 3 of a weight of three rows and the state at a fourth cell of three.
+_PAST_THE_CELLS = """\
+sub start(i in 0..3) -> z:
+  let f32 z = 0.0
+sub gain(t in 0..3, q in 0..2, r in 0..2) -> u:
+  x = load a[2 * q + r, t]
+  back = recur(t - 1, 2 * q + r)
+  u = x * back
+sub walk(t in 0..3, i in 0..3) -> s seed start[]:
+  u = call gain[a](t, i / 2, i % 2)
+  b = load b[t, i]
+  s = u + b
+for t in 0..3:
+  for i in 0..3:
+    s = call walk[a, b](t, i)
+    u = call gain[a](t, i / 2, i % 2) recur walk[a, b]
+    o = s + u
+    out[t, i] = o
+"""
+
+
+def test_a_kept_value_of_a_step_reads_inside_its_buffer_and_its_state_at_the_cell_no_call_reads() -> None:
+    """Kept, a value of a step is stored over its box once a step. At the cell no call is at, its load of the weight
+    is clamped into the weight's rows and its read of the state a step back into the state's cells, and the kernel
+    that keeps it computes the kernel."""
+    pytest.importorskip("cppyy")
+    from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
+    from tests.compiler.passes.test_cut_forks import _each_statement, _rows_loaded
+
+    body = parse_body(_PAST_THE_CELLS)
+    (gain,) = [target for target in definitions(body) if target.open]
+    pieces, rest = cut_subroutines(body, {gain: "kept"})
+    assert not pieces
+    shapes = {"a": (3, 3), "b": (3, 3), "kept": (3, 2, 2)}
+    kept = clamped(rest, {name: tuple(Literal(extent, "int") for extent in held) for name, held in shapes.items()}, ("kept",))
+    assert _rows_loaded(kept, "a") == {0, 1, 2}
+    states = {int(stmt.args[1].eval(at)) for stmt, at in _each_statement(kept) if isinstance(stmt, Call) and stmt.target.seed is not None}
+    assert states == {0, 1, 2}
+    data = {name: np.random.default_rng(0).uniform(0.1, 1.0, size=(3, 3)).astype(np.float32) for name in ("a", "b")}
+    want = execute_loop_op_cpp(LoopOp(body=body), data, {"out": (3, 3)})
+    loop = LoopOp(body=kept)
+    got = dict(zip(loop.outputs, execute_loop_op_cpp(loop, data, {"out": (3, 3), "kept": (3, 2, 2)}), strict=True))
+    np.testing.assert_allclose(got["out"], want, rtol=1e-5)
+
+
 def test_one_list_holds_every_seam_a_kernel_offers_with_its_values() -> None:
     """``kernel_seams`` is the one list of a kernel's seams: every key the cut pass offers an arm of one seam at is in
     it, with the value that arm takes, a kept value's ``keep`` beside the cuts."""
@@ -384,8 +494,11 @@ def _mixed(walk) -> dict[str, str]:
     seams = kernel_seams(walk.op)
     (keep,) = (seam.spelling for seam in seams if "keep" in seam.values)
     for seam in (seam for seam in seams if "cut" in seam.values):
+        built = arm(walk, {seam.spelling: "cut", keep: "keep"})
+        if built is None:
+            continue  # the cut value reads the kept one: no decision
         try:
-            arm(walk, {seam.spelling: "cut", keep: "keep"}).expand()
+            built.expand()
         except ValueError:
             continue
         return {seam.spelling: "cut", keep: "keep"}
@@ -435,7 +548,11 @@ def test_a_decision_cuts_a_value_the_value_it_keeps_reads(run_graph) -> None:
     walk = _walk(graph)
     seams = kernel_seams(walk.op)
     keep = {seam.spelling: "keep" for seam in seams if "keep" in seam.values}
-    (projection,) = (seam for seam in seams if "cut" in seam.values and seam.target.seed is None and "w" in seam.target.buffers)
+    (projection,) = (
+        seam
+        for seam in seams
+        if "cut" in seam.values and seam.target.seed is None and "w" in seam.target.buffers and not recurrences(seam.target.body)
+    )
     decision = {projection.spelling: "cut", **keep}
     pieces = _tiles(arm(walk, decision).expand()[0])
     assert len(pieces) == 2 and [piece.op.placement_decided for piece in pieces].count(True) == 1

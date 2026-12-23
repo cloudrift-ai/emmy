@@ -11,6 +11,8 @@ that re-derive no state when fused whole, stay available for ordinary fusion.
 
 from __future__ import annotations
 
+import random
+from dataclasses import replace
 from importlib import import_module
 
 import numpy as np
@@ -23,12 +25,12 @@ from emmy.compiler.dtype import F32
 from emmy.compiler.graph import Graph
 from emmy.compiler.ir.base import ConstantOp, InputOp
 from emmy.compiler.ir.cuda import CudaOp
-from emmy.compiler.ir.expression import Var
-from emmy.compiler.ir.kernel import KernelOp, Smem
+from emmy.compiler.ir.expression import Literal, Var
+from emmy.compiler.ir.kernel import KernelOp, Smem, Sync
 from emmy.compiler.ir.loop import LoopOp
 from emmy.compiler.ir.loop.assembly import definitions, own_steps, stored_in_place
 from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
-from emmy.compiler.ir.stmt import Call, Load, Loop, Write, normalize_body, parse_body, written_out
+from emmy.compiler.ir.stmt import Body, Call, Load, Loop, Write, normalize_body, parse_body, written_out
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import CUDA_PASSES, LOOP_PASSES, TILE_PASSES, Pipeline
 from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op
@@ -239,7 +241,7 @@ def test_a_kernel_that_holds_a_recurrence_parts_its_outputs_where_they_share_no_
 def _steps(code: str, pins: dict, ctx: Context | None = None) -> tuple[Graph, str, KernelOp]:
     """``code`` compiled for the card under ``pins``, every placement fork beyond them keeping what its kernel holds
     (the live card's context unless ``ctx`` names one): the program, and the node id and Kernel IR of the one kernel
-    that runs the steps itself, a loop whose rounds run in order inside one launch."""
+    that runs the steps itself, which keeps buffers of its own wherever its schedule says."""
     from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
 
     graph, _, _ = graph_from_code(code)
@@ -248,11 +250,14 @@ def _steps(code: str, pins: dict, ctx: Context | None = None) -> tuple[Graph, st
     ((node_id, kernel),) = (
         (node_id, kernels[node_id])
         for node_id, node in compiled.nodes.items()
-        if isinstance(node.op, CudaOp)
-        and not node.op.serial
-        and any(isinstance(stmt, Loop) and stmt.reads_back for stmt in kernels[node_id].body.iter())
+        if isinstance(node.op, CudaOp) and not node.op.serial and _scheduled(node.op).own_buffers
     )
     return compiled, node_id, kernel
+
+
+def _scheduled(op) -> TileOp:
+    """The scheduled kernel ``op`` is lowered from."""
+    return next(source for source in op.source_chain() if isinstance(source, TileOp))
 
 
 def _steps_on_the_gpu(code: str, pins: dict, inputs: tuple[str, ...] = ("q", "k", "v", "g")) -> tuple[CudaOp, KernelOp]:
@@ -483,7 +488,7 @@ def test_an_integer_running_sum_is_a_scan() -> None:
 def test_a_port_holds_a_slot_for_every_step_of_a_symbolic_count() -> None:
     """Launched once a step, a recurrence over ``seq_len`` steps stores step ``t`` in slot ``t + 1`` of its port: the
     port has ``1 + seq_len`` slots, the slot of the seed among them. In one launch it needs two."""
-    from emmy.compiler.pipeline.passes.tile._fromloop import in_two_slots, own_ports, ported  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._fromloop import in_fewest_slots, own_ports, ported  # noqa: PLC0415
     from emmy.compiler.pipeline.passes.tile._row import launched as launched_once  # noqa: PLC0415
 
     graph, _, _ = graph_from_code(_SHIFTED_COUNT, dynamic_shapes={"m": {1: torch.export.Dim("seq_len", min=2, max=4096)}})
@@ -492,7 +497,8 @@ def test_a_port_holds_a_slot_for_every_step_of_a_symbolic_count() -> None:
     (port,) = own_ports(node.op, node.id).values()
     once = launched_once(node.op, node.id)
     assert once is not None and str(once.outputs[port].shape[0]) == "1 + seq_len"
-    assert in_two_slots(ported(node.op, own_ports(node.op, node.id))).outputs[port].shape[0] == 2
+    held, in_place = in_fewest_slots(ported(node.op, own_ports(node.op, node.id)))
+    assert held.outputs[port].shape[0] == 2 and not in_place
 
 
 def test_an_integer_state_is_kept_at_its_own_type() -> None:
@@ -772,12 +778,84 @@ def _state_shapes(graph) -> tuple[list[int], list[int]]:
     return found[0], found[1]
 
 
-def test_a_state_read_by_the_next_step_alone_keeps_two_slots() -> None:
-    """A step reads the slot of the step before, and the reader the last slot after the steps. The term holds a slot
-    for the seed and for every step, so it stores each cell once, and Kernel IR keeps two slots, each step storing
-    over the slot two steps back."""
+def test_a_triangular_solve_is_updated_in_place() -> None:
+    """A step of the solve stores one row and reads the rows above it, so its state stands in one slot. The term holds a
+    slot for the seed and for every step, so it stores each cell once."""
     term, kernel = _state_shapes(graph_from_code(_INVERSE.format(n=8))[0])
-    assert term == [8, 2, 8, 8] and kernel == [2, 2, 8, 8], "the slots, then the batch and the cells"
+    assert term == [8, 2, 8, 8] and kernel == [1, 2, 8, 8], "the slots, then the batch and the cells"
+
+
+# A step stores the cells its test names and keeps the others: what it loads decides the slots.
+_CHANGED = {
+    "the cells below the one it stores": ("i == p0 + 1", "for j in 0..p0 + 1 of 5", "j", 1),
+    "the cell it stores": ("i == p0 + 1", "for j in 0..p0 + 2 of 6", "j", 2),
+    "a neighbour's cell the same step stores": ("i <= p0", "for j in 0..1", "5 - i", 2),
+}
+
+
+def _changed(case: str):
+    """A recurrence over five steps whose step stores the cells one test names, and its steps by hand."""
+    test, loop, read, slots = _CHANGED[case]
+    text = f"""\
+sub start(b in 0..2, i in 0..6) -> v0:
+  v0 = load x[b, i]
+sub state(p0 in 0..5, b in 0..2, i in 0..6) -> v4 seed start[x]:
+  in0 = load k[p0, b, i]
+  {loop}:
+    v1 = recur(p0 - 1, b, {read})
+    in1 = load w[p0, j]
+    v2 = in1 * v1
+    acc <- add(acc, v2) over j
+  v3 = acc + in0
+  old = recur(p0 - 1, b, i)
+  v4 = select:
+    v3 when {test}
+    old when true
+for b in 0..2:
+  for i in 0..6:
+    v0 = call state[k, w, x](4, b, i)
+    last[b, i] = v0
+"""
+    shapes = {"x": (2, 6), "k": (5, 2, 6), "w": (5, 6)}
+    graph = Graph()
+    for name, shape in shapes.items():
+        graph.add_node(InputOp(), [], Tensor(name, shape, "f32"), node_id=name)
+    graph.add_node(LoopOp(body=parse_body(text)), list(shapes), Tensor("last", (2, 6), "f32"), node_id="last")
+    graph.inputs, graph.outputs = list(shapes), ["last"]
+    rng = np.random.default_rng(0)
+    given = {name: rng.random(shape, dtype=np.float32) for name, shape in shapes.items()}
+    state = given["x"]
+    for p0 in range(5):
+        old, state = state, state.copy()
+        for i in range(6):
+            reads = {"5 - i": [5 - i], "j": range(int(loop.split("p0 + ")[1][0]) + p0) if "p0" in loop else ()}[read]
+            if eval(test, {"i": i, "p0": p0}):
+                state[:, i] = sum(given["w"][p0, j] * old[:, at] for j, at in enumerate(reads)) + given["k"][p0, :, i]
+    return graph, given, state, slots
+
+
+@pytest.mark.parametrize("case", _CHANGED)
+def test_a_state_needs_a_second_slot_where_a_step_loads_a_cell_it_stores(case: str) -> None:
+    graph, given, state, slots = _changed(case)
+    term, kernel = _state_shapes(graph)
+    assert term == [6, 2, 6] and kernel == [slots, 2, 6], "the slots, then the batch and the cells"
+    np.testing.assert_allclose(_run(_lifted(graph), given)["last"], state, rtol=1e-5)
+
+
+@requires_cuda
+@pytest.mark.xdist_group("cuda")
+@pytest.mark.parametrize("work", ["", "t8"])
+@pytest.mark.parametrize("case", _CHANGED)
+def test_a_state_in_its_fewest_slots_matches_on_the_gpu(case: str, work: str) -> None:
+    """Under a sweep width every thread of the block runs every round."""
+    from emmy.compiler.backend.cuda.program import run_program  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
+
+    graph, given, state, _ = _changed(case)
+    with pinned_knobs({"FAST_MATH": False, "WORK": work, "STAGE": ""}):
+        compiled, _ = compile_with_kernels(graph, decide=uncut())
+        result, _ = run_program(compiled, given)
+    np.testing.assert_allclose(np.asarray(result.outputs["last"]).reshape(2, 6), state, rtol=1e-5)
 
 
 def test_a_state_read_at_an_earlier_step_after_the_steps_keeps_every_slot() -> None:
@@ -803,6 +881,280 @@ for b in 0..2:
     graph.inputs, graph.outputs = ["k"], ["last"]
     term, kernel = _state_shapes(graph)
     assert term == kernel == [6, 2, 4]
+
+
+@pytest.mark.parametrize("test", ["in0 < 0.5", "i == p0 + 1"])
+def test_a_state_whose_steps_load_no_cell_but_the_one_they_keep_holds_two_slots(test: str) -> None:
+    """The load of the cell kept is what says the steps run in order, so the slot it reads stands."""
+    text = f"""\
+sub start(b in 0..2, i in 0..6) -> v0:
+  v0 = load x[b, i]
+sub state(p0 in 0..5, b in 0..2, i in 0..6) -> v2 seed start[x]:
+  in0 = load k[p0, b, i]
+  v1 = in0 * 2.0
+  old = recur(p0 - 1, b, i)
+  v2 = select:
+    v1 when {test}
+    old when true
+for b in 0..2:
+  for i in 0..6:
+    v0 = call state[k, x](4, b, i)
+    last[b, i] = v0
+"""
+    graph = Graph()
+    graph.add_node(InputOp(), [], Tensor("x", (2, 6), "f32"), node_id="x")
+    graph.add_node(InputOp(), [], Tensor("k", (5, 2, 6), "f32"), node_id="k")
+    graph.add_node(LoopOp(body=parse_body(text)), ["x", "k"], Tensor("last", (2, 6), "f32"), node_id="last")
+    graph.inputs, graph.outputs = ["x", "k"], ["last"]
+    assert _state_shapes(graph)[1] == [2, 2, 6]
+
+
+def _steps_back(back: int, cells: int = 4) -> tuple[Graph, dict[str, np.ndarray], np.ndarray]:
+    """A state whose step reads it ``back`` steps back, and its steps by hand: a step before the first is the seed."""
+    text = f"""\
+sub start(i in 0..{cells}) -> v0:
+  v0 = load x[i]
+sub state(p0 in 0..5, i in 0..{cells}) -> v1 seed start[x]:
+  in0 = load k[p0, i]
+  r0 = recur(p0 - {back}, i)
+  v1 = in0 + r0
+for i in 0..{cells}:
+  v0 = call state[k, x](4, i)
+  last[i] = v0
+"""
+    shapes = {"x": (cells,), "k": (5, cells)}
+    graph = Graph()
+    for name, shape in shapes.items():
+        graph.add_node(InputOp(), [], Tensor(name, shape, "f32"), node_id=name)
+    graph.add_node(LoopOp(body=parse_body(text)), list(shapes), Tensor("last", (cells,), "f32"), node_id="last")
+    graph.inputs, graph.outputs = list(shapes), ["last"]
+    rng = np.random.default_rng(0)
+    given = {name: rng.random(shape, dtype=np.float32) for name, shape in shapes.items()}
+    steps = [given["x"]] * back
+    for p0 in range(5):
+        steps.append(given["k"][p0] + steps[-back])
+    return graph, given, steps[-1]
+
+
+@pytest.mark.parametrize("back", [1, 2, 3])
+def test_a_step_that_reads_its_state_steps_back_before_the_first_reads_the_seed(back: int) -> None:
+    """The storing kernel holds the seed in one slot ahead of the first step: a read of a step before it reads that
+    slot, on the host runner of the Loop IR and in the lifted kernel."""
+    graph, given, want = _steps_back(back)
+    (op,) = (node.op for node in graph.nodes.values() if isinstance(node.op, LoopOp))
+    np.testing.assert_allclose(np.asarray(execute_loop_op_cpp(op, given, {"last": want.shape})), want, rtol=1e-5)
+    np.testing.assert_allclose(_run(_lifted(graph), given)["last"], want, rtol=1e-5)
+
+
+@requires_cuda
+@pytest.mark.xdist_group("cuda")
+@pytest.mark.parametrize(("back", "work", "stage"), [(2, "", ""), (2, "t128", ""), (3, "t128", "d1/smem")])
+def test_a_step_that_reads_its_state_steps_back_matches_on_the_gpu(back: int, work: str, stage: str) -> None:
+    from emmy.compiler.backend.cuda.program import run_program  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
+
+    graph, given, want = _steps_back(back, 256)
+    with pinned_knobs({"FAST_MATH": False, "WORK": work, "STAGE": stage}):
+        compiled, _ = compile_with_kernels(graph, decide=uncut())
+        result, _ = run_program(compiled, given)
+    np.testing.assert_allclose(np.asarray(result.outputs["last"]).reshape(want.shape), want, rtol=1e-5)
+
+
+def _reads_column_0(columns: int = 6, back: int = 1) -> tuple[Graph, dict[str, np.ndarray], np.ndarray]:
+    """A recurrence whose steps read column 0 of its state ``back`` steps back, whatever column they store, and its
+    steps by hand. The normal form puts the loop over the columns around the steps, since column 0 is an earlier
+    round of each; the lift moves it inside them where the read is one step back."""
+    text = f"""\
+sub start(b in 0..2, i in 0..6, j in 0..{columns}) -> v0:
+  v0 = load x[b, i, j]
+sub state(p0 in 0..5, b in 0..2, i in 0..6, j in 0..{columns}) -> v2 seed start[x]:
+  in0 = load k[p0, b, i, j]
+  r0 = recur(p0 - {back}, b, p0 + 1, 0)
+  v1 = in0 + r0
+  old = recur(p0 - 1, b, i, j)
+  v2 = select:
+    v1 when i == p0
+    old when true
+for b in 0..2:
+  for i in 0..6:
+    for j in 0..{columns}:
+      v0 = call state[k, x](4, b, i, j)
+      last[b, i, j] = v0
+"""
+    shapes = {"x": (2, 6, columns), "k": (5, 2, 6, columns)}
+    graph = Graph()
+    for name, shape in shapes.items():
+        graph.add_node(InputOp(), [], Tensor(name, shape, "f32"), node_id=name)
+    graph.add_node(LoopOp(body=parse_body(text)), list(shapes), Tensor("last", (2, 6, columns), "f32"), node_id="last")
+    graph.inputs, graph.outputs = list(shapes), ["last"]
+    rng = np.random.default_rng(0)
+    given = {name: rng.random(shape, dtype=np.float32) for name, shape in shapes.items()}
+    states = [given["x"]] * back
+    for p0 in range(5):
+        state = states[-1].copy()
+        state[:, p0] = given["k"][p0, :, p0] + states[-back][:, p0 + 1, :1]
+        states.append(state)
+    return graph, given, states[-1]
+
+
+@pytest.fixture(params=["ahead", "inside"])
+def fill(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Where the column-0 program's storing kernel stores the seed: in a loop of its own ahead of the loop over the
+    columns, as the join leaves it, or inside that loop beside the steps, as a join that pairs the two nests by the
+    state's buffer gives. Both are one kernel to the lift."""
+    if request.param == "inside":
+        fromloop = import_module("emmy.compiler.pipeline.passes.tile._fromloop")
+        seeded = fromloop.seeded
+
+        def inside(nests: Body, seeds: dict) -> tuple[Body, dict]:
+            body, extents = seeded(nests, seeds)
+            (batch,) = body
+            if len(batch.body) == 1:
+                return body, extents  # the join gave the seed inside the loop over the columns already
+            rows, columns = batch.body
+            (cells,) = rows.body
+            seed = rows.replace(body=Body(tuple(stmt.substitute({cells.axis.name: Var(columns.axis.name)}) for stmt in cells.body)))
+            return Body((batch.replace(body=Body((columns.replace(body=Body((seed, *columns.body))),))),)), extents
+
+        monkeypatch.setattr(fromloop, "seeded", inside)
+    return request.param
+
+
+def test_the_steps_of_a_state_that_read_another_column_stand_outside_the_columns(fill: str) -> None:
+    """Every column's step ``p0`` runs before any column's next, so each reads column 0 as step ``p0`` left it. A
+    step changes one row and reads another: the state stands in one slot."""
+    graph, given, state = _reads_column_0()
+    assert _state_shapes(graph)[1] == [1, 2, 6, 6]
+    np.testing.assert_allclose(_run(_lifted(graph), given)["last"], state, rtol=1e-5)
+
+
+def test_the_threads_of_a_block_share_out_the_columns_of_each_step_and_wait_once_a_step(fill: str) -> None:
+    """Every thread runs every step in order, and a barrier ends each, since the next reads what any thread stored
+    in it. The columns of a step are shared out."""
+    from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
+
+    graph, _, _ = _reads_column_0()
+    with pinned_knobs({"WORK": "t8", "STAGE": ""}):
+        lowered, _ = compile_with_kernels(
+            graph, passes=[*TILE_PASSES, "lowering/materialize"], decide=uncut(), ctx=Context.from_target((12, 0))
+        )
+    (kernel,) = (node.op for node in lowered.nodes.values() if isinstance(node.op, KernelOp))
+    (steps,) = (loop for loop in kernel.body.iter_of_type(Loop) if isinstance(loop.body[-1], Sync))
+    (columns,) = (loop for loop in steps.body if isinstance(loop, Loop))
+    assert not steps.walk()[0].free_vars()
+    assert columns.walk()[0].free_vars(), "a column's thread is the lane its walk starts at"
+
+
+@requires_cuda
+@pytest.mark.xdist_group("cuda")
+@pytest.mark.parametrize(("work", "stage"), [("", ""), ("t128", ""), ("t128", "d1/smem")])
+def test_a_state_whose_steps_read_another_column_matches_on_the_gpu(work: str, stage: str, fill: str) -> None:
+    """Under a block of four warps: the threads of one warp run in step, so they meet no race."""
+    from emmy.compiler.backend.cuda.program import run_program  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
+
+    graph, given, state = _reads_column_0(128)
+    with pinned_knobs({"FAST_MATH": False, "WORK": work, "STAGE": stage}):
+        compiled, _ = compile_with_kernels(graph, decide=uncut())
+        result, _ = run_program(compiled, given)
+    np.testing.assert_allclose(np.asarray(result.outputs["last"]).reshape(state.shape), state, rtol=1e-5)
+
+
+def test_a_loop_whose_rounds_run_in_order_is_no_placement_axis(fill: str) -> None:
+    """A step that reads column 0 two steps back keeps the loop over the columns around the steps. With the seed
+    inside that loop, the loop is the only statement under the batch: it stays a loop of the kernel, which runs its
+    rounds in order, and is no axis of the grid, whose blocks run at once."""
+    graph, given, state = _reads_column_0(back=2)
+    (tile,) = (node.op for node in _lifted(graph).nodes.values() if isinstance(node.op, TileOp))
+    assert [axis.extent for axis in tile.place.free] == [2]
+    np.testing.assert_allclose(_run(_lifted(graph), given)["last"], state, rtol=1e-5)
+
+
+@requires_cuda
+@pytest.mark.xdist_group("cuda")
+@pytest.mark.parametrize(("work", "stage"), [("", ""), ("t128", ""), ("t128", "d1/smem")])
+def test_a_loop_whose_rounds_run_in_order_matches_on_the_gpu(work: str, stage: str, fill: str) -> None:
+    from emmy.compiler.backend.cuda.program import run_program  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
+
+    graph, given, state = _reads_column_0(128, back=2)
+    with pinned_knobs({"FAST_MATH": False, "WORK": work, "STAGE": stage}):
+        compiled, _ = compile_with_kernels(graph, decide=uncut())
+        result, _ = run_program(compiled, given)
+    np.testing.assert_allclose(np.asarray(result.outputs["last"]).reshape(state.shape), state, rtol=1e-5)
+
+
+def _read_past_the_steps(n: int = 6) -> tuple[Graph, dict[str, np.ndarray], np.ndarray]:
+    """Two recurrences, the second's steps reading its column 0 and the first at another row, and a value of the first
+    read beside the second's steps and again after them; the Loop IR run on the host is the reference. The loop over
+    the columns stays around the second's steps, since the value would stand in another loop than its reader."""
+    text = f"""\
+sub start(b in 0..2, i in 0..{n}, j in 0..{n}) -> v0:
+  v0 = load x[b, i, j]
+sub start2(b in 0..2, i in 0..{n}, j in 0..{n}) -> v0:
+  v0 = load y[b, i, j]
+sub one(p0 in 0..5, b in 0..2, i in 0..{n}, j in 0..{n}) -> v4 seed start[x]:
+  in0 = load k[p0, b, i, j]
+  for s in 0..p0 + 1 of 5:
+    r0 = recur(p0 - 1, b, j, j)
+    w0 = load w[p0, s]
+    t0 = r0 * w0
+    acc0 <- add(acc0, t0) over s
+  v3 = in0 + acc0
+  old = recur(p0 - 1, b, i, j)
+  v4 = select:
+    v3 when i == p0 + 1 && j <= p0
+    old when true
+sub two(p0 in 0..5, b in 0..2, i in 0..{n}, j in 0..{n}) -> v4 seed start2[y]:
+  in0 = load k[p0, b, j, i]
+  for s in 0..p0 of 4:
+    r0 = recur(p0 - 1, b, i, 0)
+    w0 = call one[k, w, x](p0, b, (i + 1) % {n}, j)
+    t0 = r0 * w0
+    acc0 <- add(acc0, t0) over s
+  v3 = in0 + acc0
+  old = recur(p0 - 1, b, i, j)
+  v4 = select:
+    v3 when i < 3
+    old when true
+for b in 0..2:
+  for i in 0..{n}:
+    for j in 0..{n}:
+      v0 = call two[k, w, x, y](4, b, i, j)
+      v1 = call one[k, w, x](4, b, i, j)
+      v2 = v0 + v1
+      last[b, i, j] = v2
+"""
+    shapes = {"x": (2, n, n), "y": (2, n, n), "k": (5, 2, n, n), "w": (5, 6)}
+    graph = Graph()
+    for name, shape in shapes.items():
+        graph.add_node(InputOp(), [], Tensor(name, shape, "f32"), node_id=name)
+    op = LoopOp(body=parse_body(text))
+    graph.add_node(op, list(shapes), Tensor("last", (2, n, n), "f32"), node_id="last")
+    graph.inputs, graph.outputs = list(shapes), ["last"]
+    rng = np.random.default_rng(0)
+    given = {name: (rng.random(shape, dtype=np.float32) * (0.3 if name == "w" else 1)).astype(np.float32) for name, shape in shapes.items()}
+    return graph, given, np.asarray(execute_loop_op_cpp(op, given, {"last": (2, n, n)}))
+
+
+def test_a_loop_whose_value_is_read_past_the_steps_stays_around_them() -> None:
+    graph, given, want = _read_past_the_steps()
+    np.testing.assert_allclose(_run(_lifted(graph), given)["last"], want, rtol=1e-4, atol=1e-5)
+
+
+@requires_cuda
+@pytest.mark.xdist_group("cuda")
+@pytest.mark.parametrize(("work", "stage"), [("", ""), ("t128", ""), ("t256", "")])
+def test_a_loop_whose_value_is_read_past_the_steps_runs_its_rounds_in_order_on_the_gpu(work: str, stage: str) -> None:
+    """Past one warp, threads that shared out the columns would race: every thread runs every column in order."""
+    from emmy.compiler.backend.cuda.program import run_program  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
+
+    graph, given, want = _read_past_the_steps(128)
+    with pinned_knobs({"FAST_MATH": False, "WORK": work, "STAGE": stage}):
+        compiled, _ = compile_with_kernels(graph, decide=uncut())
+        result, _ = run_program(compiled, given)
+    np.testing.assert_allclose(np.asarray(result.outputs["last"]).reshape(want.shape), want, rtol=1e-4, atol=1e-5)
 
 
 @pytest.mark.parametrize("read", ["a0", "a0 - 1"])
@@ -856,7 +1208,7 @@ for b in 0..2:
 
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
-def test_a_state_in_two_slots_matches_eager_on_the_gpu() -> None:
+def test_a_triangular_solve_updated_in_place_matches_eager_on_the_gpu() -> None:
     from emmy.compiler.backend.cuda.program import run_program  # noqa: PLC0415
     from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
 
@@ -1129,7 +1481,7 @@ def _held(kernel: KernelOp) -> set[str]:
 @pytest.mark.parametrize("case", list(_HELD))
 def test_a_sweep_width_keeps_the_buffers_of_the_kernels_own_in_shared_memory_on_the_gpu(case: str) -> None:
     """A block a head holds every cell of its head's states, so each buffer of the kernel's own may live in the
-    block's shared memory (``STAGE@<state>=d1/smem`` at each, one storage for all of them), the head the grid binds
+    block's shared memory (``STAGE@<state>=d1/smem`` at each), the head the grid binds
     dropped from its index: the delta rule's state, and the gated delta rule's decays' running sum, rows and chunks.
     In one chunk the decays' seed is one value a head, which every lane of the block stores. No buffer of the
     kernel's own is left in global memory, and the outputs match eager."""
@@ -1157,6 +1509,135 @@ def test_a_buffer_held_in_shared_memory_is_no_buffer_the_launch_owns(case: str) 
     assert launch.own == ()
 
 
+def test_a_kept_value_s_storage_is_addressed_by_its_content() -> None:
+    """The key of a buffer's storage names what the buffer holds, a state or a value the kernel keeps, so a row says
+    the same of the kernel whatever its graph names its buffers."""
+    from emmy.compiler.pipeline.passes.tile._row import lift_kernel  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
+
+    graph = graph_from_code(_ONE_CHUNK)[0]
+    keep = _every_value_kept(_lifted(graph))
+    with pinned_knobs(keep):
+        cut = Pipeline.build([*LOOP_PASSES, "tile/lift", "tile/cut"]).run(graph.copy())
+    (tile,) = (node.op for node in cut.nodes.values() if isinstance(node.op, TileOp) and node.op.own_buffers)
+    kept = [name for name in tile.loop.outputs if "__kept_" in name]
+    renamed = lift_kernel(tile.loop.rename_buffers({name: f"other_{at}" for at, name in enumerate(kept)}))
+    assert len(kept) == len(keep) and len(set(tile.state_routes)) == len(tile.own_buffers)
+    assert renamed.state_routes == tile.state_routes and all(route.startswith("s_") for route in tile.state_routes)
+
+
+def _one_held() -> dict:
+    """The pins of the chunk rule's two states, the one of more cells in shared memory and the other in global memory.
+    A state's key is its content's, so the order of the keys says nothing of which state a key is: the kernel tells
+    the cells of each."""
+    pins = _held_pins("one chunk")
+    compiled, node_id, _ = _steps(_ONE_CHUNK, pins, Context.from_target((12, 0)))
+    scheduled = _scheduled(compiled.nodes[node_id].op)
+    cells = {
+        key: np.prod([dim.as_static() for dim in scheduled.outputs[name].shape])
+        for key in pins
+        if key.startswith("STAGE@")
+        for name in scheduled.own_buffers
+        if name.endswith(key.removeprefix("STAGE@"))
+    }
+    return {**pins, min(cells, key=cells.__getitem__): ""}
+
+
+def test_each_buffer_of_the_kernels_own_has_its_own_storage() -> None:
+    """One state in shared memory, each row of it a column longer than the state's so that threads a row apart meet no
+    bank conflict, and the other in global memory: a buffer the launch owns."""
+    compiled, node_id, kernel = _steps(_ONE_CHUNK, _one_held(), Context.from_target((12, 0)))
+    (held,) = (stmt for stmt in kernel.body.iter() if isinstance(stmt, Smem))
+    (owned,) = compiled.nodes[node_id].op.own_buffers
+    scheduled = _scheduled(compiled.nodes[node_id].op)
+    (state,) = (name for name in scheduled.own_buffers if f"{name}__held" == held.name)
+    assert owned != state and held.extents[-1] == scheduled.outputs[state].shape[-1].as_static() + 1
+
+
+@requires_cuda
+@pytest.mark.xdist_group("cuda")
+def test_a_state_in_shared_memory_beside_one_in_global_memory_matches_eager_on_the_gpu() -> None:
+    _steps_on_the_gpu(_ONE_CHUNK, _one_held(), _HELD["one chunk"][1])
+
+
+def test_the_buffers_shared_memory_holds_fit_together() -> None:
+    """Each buffer is offered shared memory where a block's room holds it alone, and no row keeps more there than the
+    room holds together: with room for either state and not both, every row holds one, or none."""
+    from emmy.compiler.pipeline.passes.tile._row import schedule_terms  # noqa: PLC0415
+
+    (node,) = (node for node in _lifted(graph_from_code(_ONE_CHUNK)[0]).nodes.values() if isinstance(node.op, TileOp))
+
+    def rows(room: int) -> tuple[dict[str, int], set[frozenset[str]]]:
+        ctx = replace(Context.from_target((12, 0)), max_dynamic_smem=room)
+        term = schedule_terms(node.op, ctx, node.id)[0]
+        site = term.kernel_site
+        kernels = set(site.offered())
+        assert len(kernels) <= site.bound and all(site.offers(kernel) for kernel in kernels)
+        assert set(site.drawn(random.Random(0))) <= kernels
+        return dict(term.state_bytes), {kernel.held for kernel in kernels}
+
+    taken, held = rows(1 << 20)
+    first, second = map(frozenset, zip(taken))
+    assert held == {frozenset(), first, second, first | second}
+    assert rows(max(taken.values())) == (taken, {frozenset(), first, second})
+
+
+def test_pins_that_name_buffers_for_shared_memory_no_row_can_hold_are_an_error() -> None:
+    """Refused with the sizes where the schedule first reads the kernel, in a piece of a cut too, since each key names
+    one buffer by its content: no other row of the kernel is tried. A row the compile follows is refused quietly."""
+    from emmy.compiler.ir.schedule.classic import ClassicProblem, ClassicScheduleContext  # noqa: PLC0415
+    from emmy.compiler.ir.schedule.classic.schedule import classic_state_keys  # noqa: PLC0415
+    from emmy.compiler.pipeline.passes.tile._row import schedule_terms  # noqa: PLC0415
+
+    (node,) = (node for node in _lifted(graph_from_code(_ONE_CHUNK)[0]).nodes.values() if isinstance(node.op, TileOp))
+    sizes = schedule_terms(node.op, Context.from_target((12, 0)), node.id)[0].state_bytes
+    room = max(sizes.values())
+    ctx = replace(Context.from_target((12, 0)), max_dynamic_smem=room)
+    term = schedule_terms(node.op, ctx, node.id)[0]
+    named = dict.fromkeys(classic_state_keys(term.tile), "d1/smem")
+    row = {"WORK": "t8", **named}
+
+    def first(problem: ClassicProblem):
+        return next(ClassicScheduleContext(term.tile, ctx, problem).extensions(), None)
+
+    for validate in (True, False):
+        with pytest.raises(ValueError, match=f"keep {sum(sizes.values())} bytes in shared memory, and a block has {room}: "):
+            first(replace(term, row=row, validate_pins=validate))
+    assert term.with_row(row, strict=True).kernel_site.kernels == ()
+    one = {"WORK": "", **named, next(iter(named)): ""}
+    with pytest.raises(ValueError, match="takes a WORK of threads, not ''"):
+        first(replace(term, row=one))
+    with pytest.raises(ValueError, match="takes a WORK of threads"):
+        first(replace(term, row=one, validate_pins=False))
+
+
+def test_a_row_the_lowered_kernel_has_no_room_for_is_not_taken(monkeypatch) -> None:
+    """The room the schedule reads is of the kernel's own buffers alone. Where the lowered kernel needs more, the row
+    is declined and its kernel is left unlowered, which moves the pick on: none is built that says it keeps a buffer
+    where it does not."""
+    from emmy.compiler.pipeline.search.pins import pinned_knobs  # noqa: PLC0415
+
+    monkeypatch.setattr(KernelOp, "smem_bytes", lambda op: 1 << 20 if op.smem_buffers else 0)
+    with pinned_knobs(_held_pins("one chunk")):
+        compiled, _ = compile_with_kernels(graph_from_code(_ONE_CHUNK)[0], ctx=Context.from_target((12, 0)), decide=uncut())
+    ops = [node.op for node in compiled.nodes.values()]
+    assert any(isinstance(op, TileOp) for op in ops) and not any(isinstance(op, CudaOp) for op in ops)
+
+
+def test_a_block_owns_the_cells_its_coordinates_spell_as_digits() -> None:
+    """A position the block coordinates fill as the digits of one coordinate is the block's own, as one they fill
+    alone. One that also moves with a coordinate of the cells, or that two accesses fill otherwise, is not."""
+    from emmy.compiler.pipeline.passes.tile._fromloop import block_positions  # noqa: PLC0415
+
+    a, b, row = Var("a"), Var("b"), Var("row")
+    block, three = {"a": 4, "b": 3}, Literal(3, "int")
+    assert block_positions([(a * three + b, row), (a * three + b, row + Literal(1, "int"))], block) == (0,)
+    assert block_positions([(a, b, row)], block) == (0, 1)
+    assert block_positions([(a * three + b + row, row)], block) is None
+    assert block_positions([(a * three + b, row), (b * Literal(4, "int") + a, row)], block) is None
+    assert block_positions([(a * Literal(2, "int") + b, row)], block) is None
+
+
 def test_a_state_kept_in_global_memory_is_a_buffer_the_launch_owns() -> None:
     """Compiled for the card, which needs no card: a state the kernel keeps in global memory is one of the node's
     buffers the launch stores and loads again, so its CUDA op and the slab planner both name it."""
@@ -1177,10 +1658,12 @@ def _every_value_kept(lifted) -> dict[str, str]:
 
 def _every_value_held() -> tuple[dict[str, str], int]:
     """The pins that keep every value of the chunk rule's kernel, and how many buffers of its own it holds in shared
-    memory: its two states and one a kept value. Its products take no tile, so the storage is the prior's only
-    choice: the bare pin reaches every product, wherever the form places it."""
-    keep = _every_value_kept(_lifted(graph_from_code(_ONE_CHUNK)[0]))
-    return {**keep, "TILE": ""}, 2 + len(keep)
+    memory: its two states and one a kept value. Its products take no tile: the bare pin reaches every product,
+    wherever the form places it."""
+    graph = graph_from_code(_ONE_CHUNK)[0]
+    keep = _every_value_kept(_lifted(graph))
+    pins = {**keep, "TILE": "", "WORK": "t32"}
+    return {**pins, **state_pins(graph, {"STAGE": "d1/smem"}, pins=pins)}, 2 + len(keep)
 
 
 def test_a_kernel_that_runs_its_recurrences_keeps_every_value_that_reads_one() -> None:

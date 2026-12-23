@@ -9,11 +9,20 @@ graph nodes or LoopOps: the splicer chooses graph regions and wraps the resultin
 from __future__ import annotations
 
 from collections.abc import Collection
-from functools import partial
+from functools import partial, reduce
 from graphlib import TopologicalSorter
 
-from emmy.compiler.ir.axis import Axis
-from emmy.compiler.ir.expression import BinaryExpression, Expression, Literal, SimplifyCtx, TernaryExpression, Var, affine_form
+from emmy.compiler.ir.axis import Axis, extend_simplify_ctx
+from emmy.compiler.ir.expression import (
+    BinaryExpression,
+    Expression,
+    IntegerPolyhedron,
+    Literal,
+    SimplifyCtx,
+    TernaryExpression,
+    Var,
+    affine_form,
+)
 from emmy.compiler.ir.loop.analysis import BodyAnalysis, Scope
 from emmy.compiler.ir.stmt import (
     Assign,
@@ -439,12 +448,16 @@ def workspace_cell(at: tuple, order: tuple[int | None, ...] | None = None, last:
 
 
 def storing_value(
-    target: Subroutine, workspace: str, order: tuple[int | None, ...] | None = None, last: bool = False, rounds: int = 0
+    target: Subroutine,
+    workspace: str,
+    order: tuple[int | None, ...] | None = None,
+    last: bool = False,
+    rounds: int = 0,
 ) -> Body:
     """The nest that stores the value of ``target`` over its parameters in ``workspace``, its loops and the
     workspace's coordinates in ``order`` (:func:`workspace_cell`). Where ``rounds`` is more than the first parameter's
     extent, its loop runs so many, and each round past the last takes the last again: it reads nothing the value does
-    not."""
+    not. The nest stores every cell of the box, which may hold cells no call reads (:func:`clamped`)."""
     axes, at, value = list(target.axes), tuple(Var(axis.name) for axis in target.axes), f"{workspace}__value"
     taken = at
     if axes and axes[0].extent.is_static and rounds > (steps := axes[0].extent.as_static()):
@@ -456,6 +469,75 @@ def storing_value(
         if position is not None:
             stmts = (Loop(axes[position], stmts),)
     return Body(stmts)
+
+
+def clamped(body: Body, shapes: dict[str, tuple[Expression, ...]], stored: Collection[str]) -> Body:
+    """``body`` with each value it stores in a buffer of ``stored`` loading inside its buffers. Such a value is stored
+    over its box (:func:`storing_value`), which may hold cells no call reads, and there an index may leave its buffer:
+    three rows of nine blocks hold the row before the first block. Each entry of a load's index that the loops around
+    can take out of the extent ``shapes`` gives its buffer on that axis is clamped into it (:func:`_inside`), so such
+    a cell holds what loads inside the buffers give, and nothing reads it. A read of a recurrence, which a value of a
+    step makes, is clamped into the recurrence's cells the same way; its step is no cell, since a recurrence is read
+    at a step it has or, before the first, at its seed. An entry that reads no coordinate takes there a value it takes
+    where a call reads: a number, a size, or a value a buffer holds, which the kernel reads as it finds it. A value
+    with nothing to clamp stays as it is; one with a clamped read is written out, as forming the kernel reads the
+    call."""
+
+    def walk(stmts: Body, loops: tuple[Loop, ...], within: bool) -> Body:
+        values = {stmt.values[0] for stmt in stmts if isinstance(stmt, Write) and stmt.output in stored}
+        out: list[Statement] = []
+        for stmt in stmts:
+            if isinstance(stmt, Call) and stmt.name in values:
+                written = expand_calls(Body((stmt,)))
+                bounded = walk(written, loops, True)
+                out.extend((stmt,) if bounded == written else bounded)
+            elif isinstance(stmt, Load) and within and stmt.input in shapes:
+                # One entry is a flat index into the buffer, as an address reads it (``flat_index``).
+                shape = shapes[stmt.input]
+                flat = reduce(partial(BinaryExpression, "*"), shape, Literal(1, "int")).simplify(SimplifyCtx.empty())
+                extents = shape if len(stmt.index) == len(shape) else (flat,)
+                index = tuple(_inside(entry, extent, loops) for entry, extent in zip(stmt.index, extents, strict=False))
+                out.append(stmt.replace(index=index))
+            elif isinstance(stmt, Call) and within and stmt.target.seed is not None:
+                cells = (_inside(arg, axis.extent.expression, loops) for arg, axis in zip(stmt.args[1:], stmt.target.axes[1:], strict=True))
+                out.append(stmt.replace(args=(stmt.args[0], *cells)))
+            elif nested := stmt.nested():
+                inner = (*loops, stmt) if isinstance(stmt, Loop) else loops
+                out.append(stmt.with_bodies(tuple(walk(child, inner, within) for child in nested)))
+            else:
+                out.append(stmt)
+        return Body(tuple(out))
+
+    return walk(body, (), False)
+
+
+def _inside(entry: Expression, extent: Expression, loops: tuple[Loop, ...]) -> Expression:
+    """``entry``, an index along an axis of ``extent`` under ``loops``, clamped into ``0..extent`` on each side the
+    loops can take it past. A side holds where the ranges of the coordinates decide it, or where the bounds the loops
+    put on them, their extents and ranges, leave no point past it: a size the extent and a coordinate share, or a range
+    that starts at another coordinate."""
+    if not entry.free_vars() & {loop.axis.name for loop in loops}:
+        return entry
+    ctx = reduce(extend_simplify_ctx, (loop.axis for loop in loops), SimplifyCtx.empty())
+    bounds = []
+    for loop in loops:
+        at = Var(loop.axis.name)
+        bounds += [BinaryExpression("<=", Literal(0, "int"), at), BinaryExpression("<", at, loop.axis.extent.expression)]
+        if loop.range is not None:
+            bounds += [BinaryExpression("<=", loop.range[0], at), BinaryExpression("<", at, loop.range[1])]
+    coordinates = {name for bound in bounds for name in bound.free_vars()}
+    held, _ = IntegerPolyhedron.of(reduce(partial(BinaryExpression, "&&"), bounds), coordinates)
+    zero, last = Literal(0, "int"), BinaryExpression("-", extent, Literal(1, "int")).simplify(SimplifyCtx.empty())
+    sides = (
+        (BinaryExpression("<", entry, extent), BinaryExpression("<=", extent, entry), last),
+        (BinaryExpression("<=", zero, entry), BinaryExpression("<", entry, zero), zero),
+    )
+    out = entry
+    for side, past, edge in sides:
+        told = side.simplify(ctx)
+        if not (isinstance(told, Literal) and told.value) and not held.refutes(past):
+            out = TernaryExpression(side, out, edge)
+    return out
 
 
 def in_step(target: Subroutine, args: tuple) -> tuple | None:
@@ -564,8 +646,8 @@ def seeded(nests: Body, seeds: dict[str, Subroutine]) -> tuple[Body, dict[str, t
     """The storing kernel of the states ``seeds`` names (its ``storing_nests``) with each state's seed stored in the
     state's own buffer, written out, and the extents of each buffer. The buffer has one slot ahead of the first
     step, which holds the seed: the slot of step ``k + 1`` holds the state after step ``k``. So a step loads the slot
-    at its own coordinate and stores the next one, and no read is of a step before the first. The seed is stored over
-    the state's cells in the order its store keeps them.
+    at its own coordinate and stores the next one. A read of a step before the first, two steps back or more, reads
+    the seed's slot. The seed is stored over the state's cells in the order its store keeps them.
 
     A kernel reads its states this way where it runs their steps itself, among its other statements: the host runner,
     and a kernel whose steps are loops of its term. A buffer has a slot for every step the kernel's loop runs, which
@@ -590,12 +672,28 @@ def seeded(nests: Body, seeds: dict[str, Subroutine]) -> tuple[Body, dict[str, t
     stmts += nests
 
     def slot(stmt: Statement) -> Statement:
-        """A read or a store of a state at the slot that holds its step: one past it."""
+        """A read or a store of a state at the slot that holds its step: one past it. A read of a step that may be
+        before the first, two steps back or more, reads the seed's slot there: every step before the first is the
+        seed."""
         if (isinstance(stmt, Load) and stmt.input in seeds) or (isinstance(stmt, Write) and stmt.output in seeds):
-            return stmt.replace(index=(next_step(stmt.index[0]), *stmt.index[1:]))
+            at = next_step(stmt.index[0])
+            if isinstance(stmt, Load) and _may_be_negative(at):
+                started = BinaryExpression("<=", Literal(0, "int"), at)
+                at = Literal(max(at.value, 0), "int") if isinstance(at, Literal) else TernaryExpression(started, at, Literal(0, "int"))
+            return stmt.replace(index=(at, *stmt.index[1:]))
         return stmt
 
     return _over_shared_loops(Body(tuple(stmts)).map(slot), seeds), extents
+
+
+def _may_be_negative(at: Expression) -> bool:
+    """Whether ``at``, affine in loop coordinates (each 0 or more), is below 0 somewhere: its number is, or a
+    coordinate takes away from it."""
+    found = affine_form(at, at.free_vars())
+    if found is None:
+        return False
+    anchor = found[0].simplify(SimplifyCtx.empty())
+    return (isinstance(anchor, Literal) and anchor.value < 0) or any(coefficient < 0 for coefficient in found[1].values())
 
 
 def next_step(step: Expression) -> Expression:

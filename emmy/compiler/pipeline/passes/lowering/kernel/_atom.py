@@ -252,7 +252,9 @@ def _direct_operand(load, inputs, *, k_name: str, own: str | None, legacy: tuple
     Reduction-minor means the reduction coordinate is the unit-stride one — the A loader's only
     layout, and B's transposed one. ``legacy`` is the dim-position answer, kept for an address that
     is not affine in the coordinates and for a symbolic extent, which leaves the strides of every
-    earlier dim unknown. Neither coordinate unit-stride raises: the loader has no such address."""
+    earlier dim unknown. Neither coordinate unit-stride raises: the loader has no such address. Nor has it one
+    whose leading dimension walks backwards, a coordinate the address takes away (``w[n - 1 - j, k]``): a
+    fragment's rows run forward."""
     coords = (k_name, *(() if own is None else (own,)))
     tensor = inputs.get(load.input) if inputs else None
     if tensor is None or len(tensor.shape) != len(load.index):
@@ -275,6 +277,8 @@ def _direct_operand(load, inputs, *, k_name: str, own: str | None, legacy: tuple
         return legacy
     strides = {name: form[1].get(name, 0) for name in coords}
     own_stride = 1 if own is None else strides[own]
+    if min(strides[k_name], own_stride) < 0:
+        raise ValueError(f"gmem-direct fragment read of {load.input!r}: its leading dimension walks backwards ({strides})")
     if strides[k_name] == 1:
         return True, own_stride
     if own_stride == 1:

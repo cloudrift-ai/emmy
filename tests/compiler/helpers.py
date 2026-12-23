@@ -264,11 +264,11 @@ def binder_refusal(leaf, root) -> str | None:
     from emmy.compiler.ir.stmt import Body
     from emmy.compiler.ir.tile.ops import UnbindableProjection
     from emmy.compiler.pipeline.passes.lowering.kernel._factor import factorize
-    from emmy.compiler.pipeline.passes.tile._fromloop import in_two_slots, own_ports, ported
+    from emmy.compiler.pipeline.passes.tile._fromloop import in_fewest_slots, own_ports, ported
 
     unbound_names = import_module("emmy.compiler.pipeline.passes.lowering.materialize.010_materialize")._unbound_names
     (tile,) = leaf.expand()
-    scheduled = in_two_slots(ported(tile, own_ports(tile, root.id))).scheduled()
+    scheduled = in_fewest_slots(ported(tile, own_ports(tile, root.id)))[0].scheduled()
     try:
         body = Body((factorize(scheduled, root),))
     except UnbindableProjection as exc:
@@ -276,6 +276,62 @@ def binder_refusal(leaf, root) -> str | None:
     if unbound := unbound_names(scheduled, root, body):
         return f"reads names it never binds {sorted(unbound)}: {dict(leaf.knobs)}"
     return None
+
+
+def one_kernel(body, inputs: Mapping[str, tuple], outputs: Mapping[str, tuple]):
+    """A program of the one kernel ``body`` lifts to as it is spelled, over buffers of the given shapes."""
+    from emmy.compiler.graph import Tensor
+    from emmy.compiler.ir.loop import LoopOp
+    from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op
+
+    stored, read = ({name: Tensor(name, shape) for name, shape in shapes.items()} for shapes in (outputs, inputs))
+    return tile_program(lift_loop_op(LoopOp(body=body, inputs=read, outputs=stored), body=body), read, stored)
+
+
+def tile_program(tile, read: Mapping, stored: Mapping):
+    """A program of the one kernel ``tile`` over the buffers ``read`` and ``stored``. Its reduction is not split across
+    kernels, so its schedules are the one kernel's."""
+    from emmy.compiler.graph import Graph
+    from emmy.compiler.ir.base import InputOp
+
+    graph = Graph()
+    for name, tensor in read.items():
+        graph.add_node(InputOp(), [], tensor, node_id=name)
+    graph.add_node(dataclasses.replace(tile, split_consumed=True), list(read), outputs=list(stored.values()), node_id=next(iter(stored)))
+    graph.inputs, graph.outputs = list(read), list(stored)
+    return graph
+
+
+def offered_rows(graph, ctx) -> list[dict]:
+    """Every schedule offered to the one kernel of ``graph`` (:func:`one_kernel`), as the pins that take it."""
+    from importlib import import_module
+
+    from emmy.compiler.ir.tile import TileOp
+    from emmy.compiler.pipeline.fork import iter_leaves
+    from emmy.compiler.pipeline.search.pins import pinned_knobs
+
+    classic_forks = import_module("emmy.compiler.pipeline.passes.tile.schedule.040_schedule").classic_forks
+    (node,) = (node for node in graph.nodes.values() if isinstance(node.op, TileOp))
+    with pinned_knobs({"FAST_MATH": "off"}):
+        rows = [dict(leaf.knobs) for leaf in iter_leaves(classic_forks(node.op, node.op.knobs, ctx, node=node.id))]
+    assert rows, "the kernel offers a schedule"
+    return [{"FAST_MATH": "off", **row} for row in rows]
+
+
+def built_row(graph, row: Mapping[str, object], ctx):
+    """``graph`` compiled under the offered ``row``, and its one kernel, which ptxas assembles where it is installed.
+    The materializer refuses a kernel that reads a name nothing binds, or stores no statement for an output."""
+    from emmy.compiler.backend.cuda import ptxas
+    from emmy.compiler.ir.cuda import CudaOp
+    from emmy.compiler.pipeline import LOWERING_PASSES
+    from emmy.compiler.pipeline.search.pins import pinned_knobs
+
+    with pinned_knobs(row):
+        compiled, _ = compile_with_kernels(graph.copy(), ctx=ctx, passes=LOWERING_PASSES)
+    (kernel,) = (node.op for node in compiled.nodes.values() if isinstance(node.op, CudaOp))
+    if ptxas.ptxas_path() is not None:
+        ptxas.compile_to_cubin(kernel.kernel_source, kernel.kernel_name)
+    return compiled, kernel
 
 
 def direct_classic_leaf(fork_point):

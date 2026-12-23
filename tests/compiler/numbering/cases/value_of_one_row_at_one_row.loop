@@ -19,4 +19,3 @@ for i in 0..8:
 # same
 s(i)
 t(3)
-constants: 0, 0

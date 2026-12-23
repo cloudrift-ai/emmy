@@ -70,6 +70,18 @@ pub(super) fn fold_binop_literals(
     Ok(Some(Expression::float(folded.as_f64())))
 }
 
+/// The integer `e` with every quotient of two literals in it at its floor.
+fn floored(e: &Expression) -> Expression {
+    let e = e.map_children(&mut |child| floored(child));
+    match e.as_binary() {
+        Some((Operation::Divide, l, r)) => match (l.int_literal(), r.int_literal()) {
+            (Some(over), Some(by)) if by > 0 => Expression::int(over.div_euclid(by)),
+            _ => e,
+        },
+        _ => e,
+    }
+}
+
 pub(super) fn simplify_binary(
     this: &Expression,
     op: Operation,
@@ -79,8 +91,21 @@ pub(super) fn simplify_binary(
     class: ExprClass,
 ) -> Result<Expression> {
     let (orig_left, orig_right) = (left, right);
-    let left = left.simplify_as(ctx, class)?;
-    let right = right.simplify_as(ctx, class)?;
+    // A test of two integers holds an index's arithmetic, in a value too: a quotient in it floors, also where a number
+    // stands for the last coordinate it read. `i / 2 < k` where `i` is 1 is `0 < k`.
+    let whole = op.is_comparison() && left.has_range(ctx) && right.has_range(ctx);
+    let class = if whole { ExprClass::Index } else { class };
+    let side = |side: &Expression| {
+        let simple = side.simplify_as(ctx, class)?;
+        match whole
+            .then(|| floored(&simple))
+            .filter(|floor| *floor != simple)
+        {
+            Some(floor) => floor.simplify_as(ctx, class),
+            None => Ok(simple),
+        }
+    };
+    let (left, right) = (side(left)?, side(right)?);
     // The integer rules hold over integers: an index's operands, or a value's the ranges prove integer (a float has
     // no range), as a predicate over coordinates is.
     let integer = class == ExprClass::Index || (left.has_range(ctx) && right.has_range(ctx));
@@ -256,12 +281,10 @@ pub(super) fn simplify_binary(
                 return Ok(rebuilt(this, op, left, right, orig_left, orig_right));
             }
             if let Some(n) = right.int_literal().filter(|n| *n > 1) {
-                // `(x % a) % n` is `x % n` when `n` divides `a`.
-                if let Some((x, a)) = int_remainder(&left)
-                    && a % n == 0
-                    && non_negative(x, ctx)
-                {
-                    return Expression::binary(Operation::Remainder, x.clone(), right.clone())
+                // `(m * (x % a) + r) % n` is `(m * x + r) % n` when `n` divides `m * a` and not `m`: a multiple of `n`
+                // is dropped whole.
+                if let Some(whole) = low_digit_whole(&left, n, ctx, |_, a, times| times % a != 0) {
+                    return Expression::binary(Operation::Remainder, whole, right.clone())
                         .simplify(ctx);
                 }
                 if non_negative(&left, ctx)
@@ -560,6 +583,33 @@ fn sum_range(terms: &[(i64, Expression)], ctx: &SimplifyCtx) -> Option<Interval>
         })
 }
 
+/// `sum`, not below zero, with a low digit in it the whole value: `m·(x % c) + r` as `m·x + r`, `x` not below zero, where
+/// `m·c` is `times` the divisor `d`, so the quotient by `d` grows by `times·(x / c)` and the remainder stays. `holds`
+/// says of `x`, `c` and `times` whether that digit is one to take. A sum that holds the high digit `x / c` beside it is
+/// the value spelled by its digits, the form a sum of the two takes, and keeps them.
+fn low_digit_whole(
+    sum: &Expression,
+    d: i64,
+    ctx: &SimplifyCtx,
+    holds: impl Fn(&Expression, i64, i64) -> bool,
+) -> Option<Expression> {
+    let mut parts = Vec::new();
+    signed_terms(sum, 1, &mut parts);
+    let (at, whole) = parts.iter().enumerate().find_map(|(at, (m, part))| {
+        let (x, c) = int_remainder(part)?;
+        if parts
+            .iter()
+            .any(|(_, other)| int_quotient(other) == Some((x, c)))
+        {
+            return None;
+        }
+        let span = m.checked_mul(c).filter(|span| *m > 0 && span % d == 0)?;
+        (holds(x, c, span / d) && non_negative(x, ctx)).then(|| (at, x.clone()))
+    })?;
+    parts[at].1 = whole;
+    non_negative(sum, ctx).then(|| summed(parts))
+}
+
 /// Two terms of a sum that are digits of one value, as the one term they make, with `x` proven non-negative where a
 /// rule takes a quotient of a quotient:
 ///
@@ -567,9 +617,9 @@ fn sum_range(terms: &[(i64, Expression)], ctx: &SimplifyCtx) -> Option<Interval>
 ///   quotient and its next digit (`8·(i / 8) + i % 8` is `i`, `2·(i / 4) + (i / 2) % 2` is `i / 2`);
 /// - `(b·k)·((x / b) % c) + k·(x % b)` is `k·(x % (b·c))`: two low digits (`2·((i / 2) % 4) + i % 2` is `i % 8`);
 /// - `k·x - k·(x % c)` is `(c·k)·(x / c)`: a value less its low digit, rounded down (`i - i % 8` is `8·(i / 8)`);
-/// - `k·(x / c) + k·((x % c + r) / c)` is `k·((x + r) / c)`, where `x % c + r` is not below zero: a quotient beside the
-///   quotient of its low digit (`i / 2 + (i % 2 + 1) / 2` is `(i + 1) / 2`), which a call of a subroutine whose
-///   quotient gave up a multiple of its divisor writes out.
+/// - `(t·k)·(x / c) + k·((m·(x % c) + r) / d)` is `k·((m·x + r) / d)`, where `m·c` is `t·d` and `m·(x % c) + r` is not
+///   below zero: a quotient beside the quotient of its low digit (`i / 2 + (i % 2 + 1) / 2` is `(i + 1) / 2`), which a
+///   call of a subroutine whose quotient gave up a multiple of its divisor writes out.
 fn digit_pair(
     (ka, a): &(i64, Expression),
     (kb, b): &(i64, Expression),
@@ -607,21 +657,14 @@ fn digit_pair(
     }
     if let Some((x, c)) = int_quotient(a)
         && let Some((y, d)) = int_quotient(b)
-        && ka == kb
-        && c == d
-        && non_negative(x, ctx)
-        && non_negative(y, ctx)
+        && let Some(whole) = low_digit_whole(y, d, ctx, |low, by, times| {
+            low == x && by == c && kb.checked_mul(times) == Some(ka)
+        })
     {
-        let low = Expression::binary(Operation::Remainder, x.clone(), Expression::int(c));
-        let mut parts = Vec::new();
-        signed_terms(y, 1, &mut parts);
-        if let Some(at) = parts.iter().position(|part| *part == (1, low.clone())) {
-            parts[at] = (1, x.clone());
-            return Some((
-                ka,
-                Expression::binary(Operation::Divide, summed(parts), Expression::int(c)),
-            ));
-        }
+        return Some((
+            kb,
+            Expression::binary(Operation::Divide, whole, Expression::int(d)),
+        ));
     }
     if let Some((x, c)) = int_remainder(b)
         && x == a
@@ -1396,6 +1439,32 @@ mod tests {
             simplified("(i % 4 + 3) / 4 + i / 4"),
             simplified("(i + 3) / 4")
         );
+        // A reshape reads the digits so: a row of 6 cells at `6 * i + 1`, of a buffer 4 wide.
+        assert_eq!(
+            simplified("(6 * (i % 4) + 1) / 4 + 6 * (i / 4)"),
+            simplified("(6 * i + 1) / 4")
+        );
+        assert_eq!(
+            simplified("(6 * (i % 4) + 1) % 4"),
+            simplified("(6 * i + 1) % 4")
+        );
+        // The low digit's multiple of 9 is no multiple of 4.
+        assert_ne!(simplified("(i % 9 + 1) % 4"), simplified("(i + 1) % 4"));
+        // The high digit beside the low one: the value's own digits, read by the remainder.
+        assert_eq!(
+            simplified("(512 * (i / 256) + i % 256) % 128"),
+            simplified("i % 128")
+        );
+        // And one whose high digit is no multiple of the divisor keeps its digits, and stops.
+        assert_eq!(
+            simplified("(3 * (i / 256) + i % 256 + 256) % 128"),
+            simplified("(3 * (i / 256) + i % 256 + 256) % 128")
+        );
+        // A multiple of the divisor drops, its digit with it.
+        assert_eq!(
+            simplified("(6144 * ((i / 1536) % 3) + i % 256) % 256"),
+            simplified("i % 256")
+        );
     }
 
     #[test]
@@ -1605,5 +1674,28 @@ mod tests {
             over_coordinates.simplify(&ctx).unwrap(),
             "integer math over coordinates is an index's wherever it sits"
         );
+    }
+
+    /// A test of integers floors the quotient a number leaves in it; one of a float, and a value, keep the true quotient.
+    #[test]
+    fn a_quotient_in_a_test_of_integers_floors_at_a_number() {
+        let ctx = digits_ctx(0, 64);
+        let simple = |text: &str| {
+            let e = crate::expr::parse::parse(text).unwrap();
+            e.simplify_as(&ctx, ExprClass::Value).unwrap().text()
+        };
+        for (given, want) in [
+            ("1 / 2 + 1 == i", "1 == i"),
+            ("i == 3 && i / 2 < j", "i == 3 && 1 < j"),
+            ("i == 3 && (1 - i * 2) / 2 + 4 < j", "i == 3 && 1 < j"),
+            (
+                "i == 3 ? (i / 2 < j ? 7 : 8) : 9",
+                "i == 3 ? (1 < j ? 7 : 8) : 9",
+            ),
+            ("3 / 2 < x", "3 / 2 < x"),
+        ] {
+            assert_eq!(simple(given), simple(want), "{given}");
+        }
+        assert_eq!(simple("i == 3 ? i / 2 + 1 : 9"), "i == 3 ? 3 / 2 + 1 : 9");
     }
 }

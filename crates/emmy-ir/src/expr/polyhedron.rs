@@ -26,7 +26,7 @@ use crate::Name;
 use crate::elementwise::Operation;
 
 /// An affine sum over integer coordinates: `Σ coefficient · name + constant`, with no zero coefficient.
-#[derive(Clone, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Default)]
 pub struct Affine {
     pub terms: BTreeMap<Name, i64>,
     pub constant: i64,
@@ -54,7 +54,7 @@ impl Affine {
         )
     }
 
-    fn scaled(&self, factor: i64) -> Affine {
+    pub fn scaled(&self, factor: i64) -> Affine {
         Affine {
             terms: self
                 .terms
@@ -89,7 +89,7 @@ impl Affine {
         Some(Affine { terms, constant })
     }
 
-    fn plus(&self, other: &Affine) -> Affine {
+    pub fn plus(&self, other: &Affine) -> Affine {
         let mut terms = self.terms.clone();
         for (name, coefficient) in &other.terms {
             *terms.entry(*name).or_insert(0) += coefficient;

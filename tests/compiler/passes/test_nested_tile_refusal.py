@@ -236,8 +236,8 @@ def test_the_codec_respells_a_value_the_builder_does_not_read(graph, pins, spell
     (tile,) = (node.op for node in cut.nodes.values() if isinstance(node.op, TileOp))
     with pinned_knobs(pins):
         leaf = next(iter_leaves(classic_forks(tile, tile.knobs, ctx))).knobs
-    ((term, _, offers),) = kernel_offers(tile, ctx)  # a kernel with no state is offered on itself alone
-    codec = ClassicScheduleCodec(ClassicScheduleContext(term, ctx), offers)
+    ((term, offers),) = kernel_offers(tile, ctx)  # a kernel with no state is offered on itself alone
+    codec = ClassicScheduleCodec(ClassicScheduleContext(term.tile, ctx), offers)
     row = {key: leaf[key] for key in codec.keys()}
     assert {key: row.get(key) for key in spelled} != spelled
     assert codec.canonical({**row, **spelled}) == row

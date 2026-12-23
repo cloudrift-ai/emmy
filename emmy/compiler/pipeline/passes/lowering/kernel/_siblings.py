@@ -13,7 +13,8 @@ import heapq
 from collections.abc import Callable, Collection, Iterable
 
 from emmy.compiler.ir.kernel.ir import Sync
-from emmy.compiler.ir.stmt import Body, Loop, Statement, ordering_constraints
+from emmy.compiler.ir.stmt import Body, Statement, ordering_constraints
+from emmy.compiler.pipeline.passes.tile._fromloop import in_order
 
 
 def with_barriers(stmts: Iterable[Statement], spread: Callable[[Statement], bool], buffers: Collection[str]) -> list[Statement]:
@@ -44,12 +45,6 @@ def own_buffers(stmts: Iterable[Statement], outputs: Iterable[str]) -> tuple[str
     stmts = tuple(stmts)
     written, read = set().union(*map(stored, stmts)), set().union(*map(loaded, stmts))
     return tuple(name for name in outputs if name in written and name in read)
-
-
-def in_order(stmt: Statement) -> bool:
-    """Whether ``stmt`` is a loop whose rounds run in order (``Loop.reads_back``): a state stored at one round and
-    loaded at the next. No thread of a block may take a round for itself: every thread runs every round."""
-    return isinstance(stmt, Loop) and stmt.reads_back
 
 
 def over_rounds(stmts: Iterable[Statement], share: Callable[[Statement], Statement]) -> list[Statement]:

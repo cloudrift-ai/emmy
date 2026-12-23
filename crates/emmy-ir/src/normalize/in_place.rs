@@ -154,16 +154,16 @@ impl InPlace {
         }
     }
 
-    /// Whether `buffer` is the state of a recurrence, which no caller passes, and not one the kernel is given.
-    pub(super) fn is_state(&self, buffer: Name) -> bool {
-        self.buffers.contains_key(&buffer)
-    }
-
     /// Whether `value` reads `buffer` inside the step that stores it; `None` where `buffer` is no state of a
     /// recurrence but one the kernel is given.
     pub(super) fn in_its_step(&self, value: Name, buffer: Name) -> Option<bool> {
         let state = self.buffers.get(&buffer)?;
         Some(self.owner.get(&value) == Some(state))
+    }
+
+    /// Whether `buffer` is the state of a recurrence.
+    pub(super) fn is_state(&self, buffer: Name) -> bool {
+        self.buffers.contains_key(&buffer)
     }
 
     /// The value the seed at `index`, whose nest is `nest`, only passes on, and the places of the recurrence it is

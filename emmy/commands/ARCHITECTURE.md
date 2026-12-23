@@ -337,7 +337,9 @@ records it is evidence for it).
 There is no second spelling: no file flag beside `--golden`, no name flag beside `--realization`. `--pin-route` compiles
 the named row under the kernel-set decisions that mint its kernel — the cut, a cross-CTA split — as a hand pin, the
 same one `EMMY_KNOBS` publishes (a hand pin of the same seam with another value is refused); without it the compile
-picks the kernel set from the evidence, and a routing row alone prices nothing.
+picks the kernel set from the evidence, and a routing row alone prices nothing. With `--program N` it pins the kernel
+sets the rows of every target traced from program N time, so a stored program compiles under the cuts its file records
+whether or not they are measured; a program none of whose rows times a cut is refused.
 Replay remints the stored path to address fresh child names. Each cut keeps its parent's kernel and remainder-step
 scope, including a bare cut recorded on a child with one site.
 

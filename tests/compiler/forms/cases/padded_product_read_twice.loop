@@ -1,0 +1,76 @@
+# A forward substitution whose step reads one product of two rows twice: at the row it writes and each row above it, in
+# its sum, and at the row it writes and the state's column, beside it. The seed reads the product at every two rows. The
+# product folds two values that each read the sum over their own row, so inside the step's sum the one row's own sum
+# stands outside the loop over the rows above and the other's inside it. One value at two places: one subroutine.
+# The recurrence kernel of golden program 7 of the Qwen3.8-27B-NVFP4 RTX 5090 golden, made small; one subroutine
+# before #1659, two since. For the subroutine rule. The name is the one agreed; the kernel has no padding.
+# body xfail: the product in the step's sum and the one beside it are two subroutines, one read at the other's p0 + 1
+sub n(p in 0..4) -> s:
+  for k in 0..8:
+    x = load K[p, k]
+    s <- add(s, x) over k
+sub q(p in 0..4, k in 0..8) -> v:
+  a = load K[p, k]
+  m = call n[K](p)
+  v = a * m
+sub W(p in 0..4, r in 0..4) -> s:
+  for k in 0..8:
+    a = call q[K](p, k)
+    b = call q[K](r, k)
+    c = exp(b)
+    x = a * c
+    s <- add(s, x) over k
+sub first(i in 0..4, c in 0..4) -> v:
+  v = call W[K](c, i)
+sub A(s in 0..3, i in 0..4, c in 0..4) -> v seed first[K]:
+  for m in 0..s + 1 of 3:
+    w = call W[K](m, s + 1)
+    u = recur(s - 1, m, c)
+    x = w * u
+    acc <- add(acc, x) over m
+  w2 = call W[K](c, s + 1)
+  h = acc + w2
+  old = recur(s - 1, i, c)
+  v = select:
+    h when s + 1 == i
+    old when true
+for i in 0..4:
+  for c in 0..4:
+    p = call A[K](2, i, c)
+    out[i, c] = p
+# form xfail: formed again, the one subroutine is two
+sub s_88029929ee2e(p0 in 0..4) -> acc0:
+  for a0 in 0..8:
+    in0 = load K[p0, a0]
+    acc0 <- add(acc0, in0) over a0
+sub s_74c6d6e42c4e(p0 in 0..4, p1 in 0..8) -> v1:
+  v0 = call s_88029929ee2e[K](p0)
+  in0 = load K[p0, p1]
+  v1 = in0 * v0
+sub s_4a6ec4ca70ba(p0 in 0..4, p1 in 0..8) -> v1:
+  v0 = call s_74c6d6e42c4e[K](p0, p1)
+  v1 = exp(v0)
+sub s_08106d85e23e(p0 in 0..4, p1 in 0..4) -> acc0:
+  for a0 in 0..8:
+    v0 = call s_4a6ec4ca70ba[K](p0, a0)
+    v1 = call s_74c6d6e42c4e[K](p1, a0)
+    v2 = v0 * v1
+    acc0 <- add(acc0, v2) over a0
+sub s_cbd46d4ae409(p0 in 0..3, p1 in 0..4) -> v4:
+  for a0 in 0..p0 + 1 of 3:
+    v0 = call s_08106d85e23e[K](p0 + 1, a0)
+    v1 = recur(p0 - 1, a0, p1)
+    v2 = v0 * v1
+    acc0 <- add(acc0, v2) over a0
+  v3 = call s_08106d85e23e[K](p0 + 1, p1)
+  v4 = acc0 + v3
+sub s_da397a3ef473(p0 in 0..3, p1 in 0..4, p2 in 0..4) -> v2 seed s_08106d85e23e[K]:
+  v0 = call s_cbd46d4ae409[K](p0, p2)
+  v1 = recur(p0 - 1, p1, p2)
+  v2 = select:
+    v0 when p0 + 1 == p1
+    v1 when true
+for a0 in 0..4:
+  for a1 in 0..4:
+    v0 = call s_da397a3ef473[K](2, a0, a1)
+    out[a0, a1] = v0

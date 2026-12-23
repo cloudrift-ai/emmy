@@ -65,8 +65,9 @@ Read the reason on each line:
 - `demoted to a proposal NAME` — a measured row whose kernel was re-keyed: the schedule stays, the microseconds go.
 - `re-spelled row NAME OLD -> NEW` — a scoped schedule key (`TILE@…`, `REDUCE@…`, `STAGE@…`) the kernel's fresh tile
   no longer offers, moved as a seam is: to the one offered key of its family and kind one segment away (a node the
-  lift now forms before the site moved its operand index). `dropped key NAME: KEY names no site of KERNEL` is a key no
-  such rule maps to exactly one site, removed from its row.
+  lift now forms before the site moved its operand index, or a change to how a value is written renamed the
+  subroutine the key names, since every subroutine name is one kind). `dropped key NAME: KEY names no site of KERNEL`
+  is a key no such rule maps to exactly one site, removed from its row.
 
 To see what moved in one program, compare the stored body (the kernel's `loop_ir` entry in the file) with the fresh
 one:

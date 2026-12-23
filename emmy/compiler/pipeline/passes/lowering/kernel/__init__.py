@@ -1,8 +1,8 @@
 """Kernel-IR lowering passes: post-materialize codegen.
 
 ``lowering/materialize`` binds a scheduled :class:`~emmy.compiler.ir.tile.TileOp` to hardware first
-(``010_materialize``), stamps dtypes (``030_stamp_types``) and moves a state to shared memory
-(``035_shared_carry``): the rules that can splice. No rule here splices, so each visits a kernel once, in order.
+(``010_materialize``) and stamps dtypes (``030_stamp_types``): the rules that can splice. No rule here splices, so
+each visits a kernel once, in order.
 
 The rules are ``KernelOp`` → ``KernelOp`` codegen-quality passes that
 walk the materialized body of statements, which is optimized (every ``KernelOp`` takes the optimizing
@@ -19,7 +19,8 @@ steps of the normal form at construction and keeps its order and names):
 - ``050_vectorize_loads`` / ``080_vectorize_stores`` — fold consecutive scalar
   Loads / Writes into one wide vector access.
 - ``083_share_rescale_exponential`` — compute an online softmax's two rescale factors with one exponential.
-- ``090_guard_reductions`` — skip pure scalar reductions outside the coordinates that consume their results.
+- ``090_guard_reductions`` — skip pure scalar reductions outside the coordinates that consume their results, or that
+  any of their terms adds to.
 - ``095_interleave_loads`` — sink each Load to just before its first consumer.
 - ``096_pair_ldmatrix_loads`` — pair adjacent staged fragment loads into one wide shared-memory instruction.
 - ``097_widen_fragment_stores`` — store four adjacent ``wgmma`` accumulator cells as one

@@ -1238,7 +1238,9 @@ re-keyed a piece too, pieces that read the same target inputs and write outputs 
 one (a stored kernel the file holds for several places, the pieces of two projections of one shape or another
 program's target, has the buffer names of one of them, so it counts by what it writes), at the seam that mints the
 most stored pieces again and at none on a tie between kernel sets (seams that mint
-one kernel set are one re-spelling, the first taken); a seam a re-keyed parent still offers but whose pieces are
+one kernel set are one re-spelling, the first taken); a decision that keeps a value mints no piece to find it by, so
+each value the fresh parent can keep is tried in the place of a key it no longer offers, and the one that leaves the
+stored kernel is the decision; a seam a re-keyed parent still offers but whose pieces are
 neither the stored ones nor read and write as they do (a chain of single cuts peeling the projections off one kernel,
 in another order) is re-spelled the same way — and is otherwise dropped with its pieces' rows, as is a decision the
 fresh parent takes with another arm or that mints another number of pieces; a row whose kernel was re-keyed keeps its
@@ -1654,9 +1656,10 @@ kernel's own (a state's slots, a kept value) is another, with a site at the cont
 - empty — the buffers live in global memory and the steps run inside one launch, on every kernel.
 - `serial` — the buffers live in global memory and each step is one ordered launch (`_row.launched`). The schedule
   offers it only where the kernel's steps are its outermost loop and each reads its state one step back.
-- `d1/smem` — each buffer lives in the shared memory of the block that owns it, each row padded by one column, and the
-  steps run inside one launch. The schedule offers it only where one block owns the buffer's cells with their readers
-  and they fit the card's shared memory. `lowering/materialize/035_shared_carry` realizes it. A store that does not
+- `d1/smem` — the buffer lives in the shared memory of the block that owns it, each row padded by one column, and the
+  steps run inside one launch. Each buffer takes it or global memory on its own. The schedule offers it only where one
+  block owns the buffer's cells with their readers and they fit the card's shared memory, and declines a row whose
+  buffers do not fit there together. `lowering/materialize/010_materialize` realizes it. A store that does not
   read the step — the state a recurrence ends with — is written once under every storage. Shared storage is not a
   rule: with few independent batches and a large per-step grid it serializes the card (2 CTAs doing every row: 163
   ms against 2.8 ms for ordered launches on a V100), so evidence decides.

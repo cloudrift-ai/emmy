@@ -1,0 +1,19 @@
+# A sum holds a coordinate with its half and its parity (`a0`, `(a0 + 1) / 2`, `(a0 + 1) % 2`). The simplification moves
+# between those bases when the direction step turns the loop, so the turn of the turn is the body in another spelling,
+# and the two ways of the loop stand first in turn. Generator seed 46364092, shrunk. For the form's open questions: it
+# needs a canonical form for a quotient and a remainder of one value in one sum.
+# body xfail: refuses: the merge, simplification and placement did not settle in 256 rounds
+for i1 in 0..2:
+  for k2 in 0..i1 + 1 of 2:
+    for k12 in 0..2:
+      f32 x14 = load Y[2 - k12 - i1, k2 <= k12 ? k12 - k2 : 0]
+      let f32 z15 = -inf
+      v16 = select:
+        z15 when k12 < (i1 + 1) / 2 || 1 - k12 < i1
+        x14 when true
+      t13 <- maximum(t13, v16) over k12
+      f32 x20 = load X[k2]
+      t19 <- maximum(t19, x20) over k12
+    f32 v22 = t13 + t19
+    t11 <- add(t11, v22) over k2
+  O27[i1] = t11

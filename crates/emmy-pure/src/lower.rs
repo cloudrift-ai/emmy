@@ -7,7 +7,7 @@
 //! are evaluated over, ties in declaration order — and the reduce loop of each term on the way down. A boundary store
 //! follows the term that defines the value it writes, at that term's scope. The free loops form a tree: a term's
 //! operands sit on its path, so what a term reads is always in scope, and a shared term defines its names once per
-//! scope. Kernel identity digests what this returns.
+//! scope. Its stores stand at its own scope alone, so a cell is stored once. Kernel identity digests what this returns.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -319,7 +319,9 @@ impl Lowering<'_> {
     }
 
     /// The stores over what `term` defines as `kind`, right after it in `target`; `computed` selects the stores whose
-    /// coordinates name a value some term computes, the others, or every store.
+    /// coordinates name a value some term computes, the others, or every store. A reader can stand in loops the term
+    /// does not depend on, and the term is defined again there. Its stores follow it at its own scope alone, the
+    /// shallowest that binds what it depends on, so a cell is stored once.
     #[allow(clippy::too_many_arguments)]
     fn attach(
         &mut self,
@@ -334,6 +336,10 @@ impl Lowering<'_> {
         let Some(specs) = self.owned.get(&(term.address(), kind)).cloned() else {
             return Ok(());
         };
+        let in_nest = self.nests[nest].paths.get(node) == Some(&target);
+        if in_nest && self.path_of(nest, &self.depends_on(term)?, None)? != node {
+            return self.place(term, &Vec::new(), None, nest);
+        }
         for index in specs {
             let spec = &self.stores[index];
             let read = spec.read_names();
@@ -367,6 +373,15 @@ impl Lowering<'_> {
             self.lists[list].push(stmt);
         }
         Ok(())
+    }
+
+    /// The coordinates a term under no reduce loop is placed by.
+    fn depends_on(&self, term: &Fold) -> Result<HashSet<Name>> {
+        if term.axis().is_some() {
+            self.evaluated_over(term.free_axes())
+        } else {
+            self.evaluated_over(&self.needs(term)?)
+        }
     }
 
     /// The coordinates a map's step is evaluated over: what it reads itself and what the operands it reads are
@@ -413,12 +428,7 @@ impl Lowering<'_> {
                     path.map(<[Name]>::to_vec),
                 )
             } else {
-                let free = if term.axis().is_some() {
-                    evaluated_free.clone()
-                } else {
-                    self.evaluated_over(&self.needs(term)?)?
-                };
-                let node = self.path_of(nest, &free, path)?;
+                let node = self.path_of(nest, &self.depends_on(term)?, path)?;
                 let mut scope = self.nests[nest].bound.clone();
                 scope.extend(node.iter().copied());
                 (scope, None, Vec::new(), Some(node))
@@ -891,7 +901,11 @@ impl Fold {
         let root = lowering.new_nest(opened, bound);
         lowering.place(self, &Vec::new(), None, root)?;
         let writes: Vec<&Statement> = stores.iter().map(|spec| &*spec.write).collect();
-        Ok(in_store_order(&lowering.assemble(root, &[])?, &writes))
+        Ok(in_store_order(
+            &lowering.assemble(root, &[])?,
+            &writes,
+            &HashMap::new(),
+        ))
     }
 }
 

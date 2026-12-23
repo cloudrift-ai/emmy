@@ -1,9 +1,8 @@
 # Kernel lowering — `TileOp` → `KernelOp`
 
 This stage turns a scheduled `TileOp` into a `KernelOp` (a thread-bound CUDA-IR body), then runs a short chain of
-Kernel-IR peepholes over it. It is two passes. `lowering/materialize` holds the rules that can splice: `010_materialize`,
-`030_stamp_types` and `035_shared_carry` (a kernel whose ports nothing reads leaves either through a fragment that drops
-them). A splice restarts its pass's scan, and every rule after it would visit each kernel again, a rewrite that
+Kernel-IR peepholes over it. It is two passes. `lowering/materialize` holds the rules that can splice: `010_materialize`
+(a kernel whose ports nothing reads leaves it through a fragment that drops them) and `030_stamp_types`. A splice restarts its pass's scan, and every rule after it would visit each kernel again, a rewrite that
 skipped a kernel early then rewriting the body a later rule left. `lowering/kernel` holds the rewrites, and no rule
 splices there, so its scan runs once: each rule visits each kernel once, in order. The CUDA lowering (`lowering/cuda`) compiles the `KernelOp` to PTX afterwards, after one
 rule of its own: `007_decode_grid` turns the `Tile` into a `Grid` whose axes hold their decode as
@@ -202,8 +201,14 @@ Whatever tier shares a kernel's statements out over the threads of a block, a st
 kernel's own in global memory that an earlier one wrote reads cells other threads wrote, so materialize puts a
 `Sync` ahead of it (`with_barriers`, the rule the one-cell spread uses): a kernel that keeps a value stores its
 buffer in one sweep and loads it in the next. Which buffers those are is one count over the Kernel IR
-(`_siblings.own_buffers`), which the Sync cleanup, the shared-memory storage and the launch's live ranges read too. The rule fences the statements at the top of the tile; a store and a
-load of one buffer inside one of them are the tier's own to order, and so are the barriers of a shared-memory slab.
+(`_siblings.own_buffers`), which the Sync cleanup, the shared-memory storage and the launch's live ranges read too.
+The rule fences the statements at the top of the tile, and inside a loop whose rounds run in order (`in_order`). Every
+thread runs every round of such a loop, the loops inside it are shared out, and a barrier ends each round. Two loops
+are such: the steps of a state, and a loop around those steps where a round loads the state at a position another
+round stored and the lift could not move the loop inside the steps (a value the loop defines beside the steps and
+reads after them, or a step that reads its state two steps back). No such loop is an axis of the grid: the lift's peel
+reads the same rule, since the blocks of a grid run at once and nothing orders them. A store and a load of one buffer
+inside any other statement are the tier's own to order, and so are the barriers of a shared-memory slab.
 That third path is what a placement cut needs — it leaves the reduction in one piece and a bare elementwise map in
 the other, and without it that map runs one thread per row with the sweep serial inside (an RTX 5090 measured 885.9
 us against 4.2 us for the same kernel once the sweep is distributed). There is **no** separate "scalar tier"
@@ -525,8 +530,10 @@ tier's gmem reads take theirs the same way — the hoisted query fragments and t
 `[seq, head, dim]` strides its rows by every head's dim, and read at its trailing extent the Qwen3-0.6B layer's flash
 piece disagreed with eager on 487k of 524k outputs. Wherever the dims separate the two coordinates this says exactly
 what the dim positions said. Neither coordinate unit-stride raises rather than emitting an address the loader cannot
-express; a symbolic extent leaves the strides of every earlier dim unknown and keeps the dim-position reading. The
-staged transports have their own contracts: a TMA box is a rectangle in the descriptor's coordinates, so an operand
+express, and so does a leading dimension that walks backwards (`w[n - 1 - j, k]`), since a fragment's rows run
+forward: the register path then packs the operand from its own block; a symbolic extent leaves the strides of every
+earlier dim unknown and keeps the dim-position reading. The staged transports have their own contracts: a TMA box
+is a rectangle in the descriptor's coordinates, so an operand
 whose trailing dims do not each hold one tile coordinate affinely declines it (the packed byte-slab stage asks the same
 of A: a width-1 product reading its activation as a bare vector has no rows a box can address, so it keeps cp.async). A
 box deposits one gmem row per slab row, so an operand that does not read its tile axis declines it too wherever the tile
@@ -845,13 +852,17 @@ the two apply paths stay distinct on a coop-K contraction.
 
 ## Shared carried state
 
-`035_shared_carry` realizes the shared storage a row's `STAGE=d1/smem` asks for. A recurrence is always a loop of
-the term whose state is a buffer of the kernel's own, so the kernel already runs its steps inside one launch: under
-`d1/smem` the pass moves each of its own buffers into a 16-byte aligned shared buffer of the block, the positions the
-block coordinates fill dropped from every index (`_held`), and its global port goes. The schedule offers the value
-only where one block owns every cell of each such buffer with its readers and shared memory has room for them
-(`_row.schedule_terms`), so the pass decides nothing. The barriers that already stand between a store of an own
-buffer and its loads stand as they are, and a state the lowering keeps in two slots is held in two. The scheduled
+`010_materialize` realizes the shared storage a row's `STAGE=d1/smem` asks for. A recurrence is always a loop of
+the term whose state is a buffer of the kernel's own, so the kernel already runs its steps inside one launch: a buffer
+whose key says `d1/smem` moves into a 16-byte aligned shared buffer of the block, the positions the
+block coordinates fill dropped from every index (`_held`), and its global port goes. The other buffers stay in global
+memory. Each row of a shared buffer is one column longer than the state's: threads that load rows apart then meet on
+no bank, where a power-of-two row would put them all on one. The schedule offers the value
+only where one block owns every cell of the buffer with its readers and shared memory has room for it
+(`_row.schedule_terms`), so the lowering chooses nothing. It declines a row the kernel has no room for once its staged
+operands stand beside the buffers. The node then stays a `TileOp`, so no kernel is built that keeps a buffer elsewhere
+than its row says. The barriers that already stand between a store of an own
+buffer and its loads stand as they are, and a state is held in the slots the lowering keeps it in. The scheduled
 reduction and its combine order remain unchanged. This changes kernel lowering, not Loop or Tile canonicalization, so
 the kernel keeps its identity. Requested snapshots and externally read ports remain global outputs. Evidence picks
 between shared and global storage, and between one launch and a launch a step; ownership, supported geometry and the
@@ -863,20 +874,21 @@ only the last step's are read. Launched once a step, the kernel makes that store
 
 ## Kernel-IR peepholes
 
-**A kernel body is optimized at construction.** `KernelOp` runs `optimize_body` on its body, in the base it shares
-with `LoopOp`: every expression simplified under the ranges of the `Tile`'s axes and the loops around it, each pure
-value a scope computes twice computed once (the scalar tier's copies of one fold step under `__c{i}_{j}` read one
-value), each value placed at the shallowest scope that holds its operands, congruent carried states merged, unread
-values dropped. These are the optimizing steps of the normal form a `LoopOp` takes. Its canonical steps (sibling
-reduce loops merged into one, the sibling order, the sequential names) are left out: no identity reads a kernel body,
-so its loops and statements stand as the pass that built them wrote them, under its names, and a later binder of a
-spelling takes a number (`_lane`, `_lane_1`). So no pass cleans a body up by hand, and a listing reads as the passes wrote it. What makes this sound for
-hardware statements is their declarations: a statement that updates storage in place says so (a cross-thread combine's
-states, a fragment an `mma` accumulates into), a statement that writes a buffer says so (an async copy and a TMA load
-write their slab), a barrier is ordered against every sibling, and a read of storage the body writes carries the
-version it reads and the barrier it stands behind, while a read of storage the body never writes is one value
-throughout and is shared across a barrier. An effect a statement does not declare is a wrong kernel: the slab of an
-async copy that did not declare its write read as never written, and its drain left the chunk loop.
+**A kernel body is optimized at construction.** `KernelOp` runs `optimize_body` on its body, in the base it shares with
+`LoopOp`: every expression simplified under the ranges of the `Tile`'s axes and the loops around it, each pure value a
+scope computes twice computed once (the scalar tier's copies of one fold step under `__c{i}_{j}` read one value), each
+value placed at the shallowest scope that holds its operands, congruent carried states merged, unread values dropped,
+and loops a thread walks alike that load a cell in common joined, so the cell is loaded once. These are the optimizing
+steps of the normal form a `LoopOp` takes. Its canonical steps (sibling reduce loops merged into one, the sibling order,
+the sequential names) are left out: no identity reads a kernel body, so its loops and statements stand as the pass that
+built them wrote them, under its names, and a later binder of a spelling takes a number (`_lane`, `_lane_1`). So no pass
+cleans a body up by hand, and a listing reads as the passes wrote it. What makes this sound for hardware statements is
+their declarations: a statement that updates storage in place says so (a cross-thread combine's states, a fragment an
+`mma` accumulates into), a statement that writes a buffer says so (an async copy and a TMA load write their slab), a
+barrier is ordered against every sibling, and a read of storage the body writes carries the version it reads and the
+barrier it stands behind, while a read of storage the body never writes is one value throughout and is shared across a
+barrier. An effect a statement does not declare is a wrong kernel: the slab of an async copy that did not declare its
+write read as never written, and its drain left the chunk loop.
 
 Three consequences shape every pass here:
 
@@ -1016,8 +1028,9 @@ buffer an input of the launch is read through the non-coherent path (`ld.global.
 shares memory with its inputs.
 
 `090_guard_reductions` propagates coordinate demand backward through pure scalar expressions and selects. A scalar
-reduction whose result is read only under an enclosing-coordinate predicate becomes a zero-trip loop elsewhere.
-Its identity seed stays outside the loop. Stores, synchronization, warp operations and predicates depending on values
+reduction whose result is read only under an enclosing-coordinate predicate becomes a zero-trip loop elsewhere. So
+does one whose every term is its identity there: each term of a product over a padded operand is a select against
+zero, and outside what was padded the whole sum is zero. Its identity seed stays outside the loop. Stores, synchronization, warp operations and predicates depending on values
 computed later cannot be guarded this way.
 
 This pass also supplies the coordinate-demand transform for transposed cooperative reductions. They guard their

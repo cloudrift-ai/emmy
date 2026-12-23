@@ -156,7 +156,7 @@ class ClassicScheduleContext(ScheduleContext[KernelSchedule, NodeSchedule, EdgeS
         if self.problem is None:
             raise ValueError("classic compatibility composition requires a projected problem")
         if self.nodes_complete:
-            for kernel in self.problem.kernel_site.kernels:
+            for kernel in self.problem.kernel_site.offered():
                 if self._kernel_composes(kernel):
                     yield Schedule(kernel, {}, {})
             return
@@ -175,7 +175,7 @@ class ClassicScheduleContext(ScheduleContext[KernelSchedule, NodeSchedule, EdgeS
         if self.problem is None:
             raise ValueError("classic compatibility composition requires a projected problem")
         if self.nodes_complete:
-            kernels = list(self.problem.kernel_site.kernels)
+            kernels = list(self.problem.kernel_site.drawn(rng))
             rng.shuffle(kernels)
             kernel = next((kernel for kernel in kernels if self._kernel_composes(kernel)), None)
             return None if kernel is None else self.extend(Schedule(kernel, {}, {}))
@@ -330,7 +330,7 @@ class ClassicScheduleContext(ScheduleContext[KernelSchedule, NodeSchedule, EdgeS
             or not isinstance(pick.kernel, KernelSchedule)
             or pick.nodes
             or pick.edges
-            or (self.problem is not None and pick.kernel not in self.problem.kernel_site.kernel_set)
+            or (self.problem is not None and not self.problem.kernel_site.offers(pick.kernel))
         ):
             self._refuse("pick is incompatible with the classic kernel position")
         work = self._relation.work or Work()
@@ -352,7 +352,7 @@ class ClassicScheduleContext(ScheduleContext[KernelSchedule, NodeSchedule, EdgeS
             self._refuse("producer band is incompatible with the selected transport")
         shared = pick.kernel.state.transport == "smem"
         if shared and not (self.tile_op.state_routes and holds_state(pick.kernel.work, pick.kernel.raster)):
-            self._refuse("a carried state is kept in shared memory by a one-dimensional cooperative thread tile only")
+            self._refuse("shared memory keeps the buffers of a kernel whose threads share out its sweeps only")
         schedule = Schedule(pick.kernel, self.schedule.nodes, self.schedule.edges)
         self._require_kernel_prefix(schedule)
         if self.problem is not None and (why := self.problem.unrealized_bare_pin(schedule)):

@@ -13,7 +13,7 @@
 //!
 //! Which copy of the value a kernel reads is where its bytes come from, and that is a lowering's to say, not this
 //! form's: a kernel that keeps its state in shared memory serves such a read from the state it holds, which still
-//! is the seed there (`lowering/kernel/035_shared_carry`).
+//! is the seed there (`lowering/materialize/010_materialize`).
 
 use std::sync::Arc;
 

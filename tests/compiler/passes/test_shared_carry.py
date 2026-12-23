@@ -2,7 +2,6 @@
 
 import os
 from dataclasses import replace
-from importlib import import_module
 
 import numpy as np
 import pytest
@@ -23,7 +22,6 @@ from emmy.compiler.pipeline.passes.tile._fromloop import stored_form
 from emmy.compiler.pipeline.search.pins import pinned_knobs
 from tests.compiler.helpers import compile_with_kernels, recurrent, requires_cuda, state_pins, statements, text
 
-shared = import_module("emmy.compiler.pipeline.passes.lowering.materialize.035_shared_carry")
 #: A row both terms take: the kernel in one launch offers no cooperative reduce inside its steps.
 _PINS = {"PLACE": "fuse", "WORK": "t512", "REDUCE": "", "FAST_MATH": True}
 
@@ -178,8 +176,8 @@ def test_both_terms_spell_the_state_at_one_key_and_the_step_s_operand_at_its_own
     ctx = Context.from_target((7, 0))
     tile = Pipeline.build(["tile/lift"]).run(_graph(), ctx=ctx).nodes["out"].op
     offered = {
-        tuple(key for key in classic_keys(term) if key.startswith("STAGE")): tuple(stage.spell() for stage in stages)
-        for term, stages, _ in schedule_terms(tile, ctx, "out")
+        tuple(key for key in classic_keys(term.tile) if key.startswith("STAGE")): tuple(stage.spell() for stage in term.state_stages)
+        for term in schedule_terms(tile, ctx, "out")
     }
     assert offered == {("STAGE@map.2/map.1/inner", _scan()): ("", "d1/smem"), ("STAGE@map.1/inner", _scan()): ("serial",)}
 

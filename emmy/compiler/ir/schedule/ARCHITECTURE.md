@@ -101,8 +101,11 @@ whose values its sites offer where it names them. `ClassicScheduleContext` is th
 that problem. Everything a schedule choice cannot change is derived from the tile and the target and memoized on the
 term it derives from — a contraction's `ContractionFacts` on the Fold root (`TileOp.contractions`), the packed operand
 readings, the placement and the three site relations the binder dictates (`shared_roots`, `chain_pairs`,
-`nested_tiles`) on the TileOp, and a node choice's supports on the problem, in one table every problem narrowed from
-it shares (a support reads no row; a draw narrows one root to every golden row of its card). The compatibility rules —
+`nested_tiles`) on the TileOp, and a site's catalog and a node choice's supports on the problem, in one table every
+problem narrowed from it shares. Nothing in the table reads the row, the precision policy or the paged buffers: a
+narrower policy takes the catalog's plans of its own atoms, and a paged buffer drops transports from it. So a site has
+one catalog a compile: the schedule fork narrows the problem the kernel's walk holds, and a draw narrows the fork's to
+every golden row of its card. The compatibility rules —
 worker inventory, physical-axis agreement, fragment seams, the shared-root, chain and nested-tile rules — are stated
 in `refusals` beside the
 per-choice ones, as one function of a pick and a RELATION: what a prefix has decided that those rules read (the
@@ -197,8 +200,8 @@ once, so the binder waits for a cp.async copy left in flight at the end of each 
 the next round initializes again, so TMA feeds a tile over a sweep in one slot. TMA reads no buffer the kernel stores
 itself at any site: the box copy reads in the async proxy, and nothing fences the generic stores ahead of it. An
 observed root without a provider chain also offers cooperative widths up to one warp, with no register partials or
-transposition: the materializer retains every inclusive prefix. An observed contraction takes no tile: a tile folds
-its cells' partials apart, and the stores of its loop read every round. Whether a fill takes a root's cone over is the
+transposition: the materializer retains every inclusive prefix. A scan over a product takes no tile: a tile folds
+its cells' partials apart, and the store of the running sum reads every round. Whether a fill takes a root's cone over is the
 SCHEDULE's answer and not the term's, so a contraction a tier could fold whole still offers its own row statistic the
 member catalog: the untiled tiers bind it as a fold beside the root, and reading the tier off the term left a
 cooperative reduce evaluating a 16384-wide statistic once per thread. The contraction per-cell tier reads that same
@@ -240,8 +243,8 @@ A site with one legal value spells no key. What a site offers is its own catalog
 composed space: the kernel, its states and the card with no row, read under the widest precision policy
 (`sites.site_offers`), so the offer depends on neither a pin nor `FAST_MATH`. A key is spelled where its offer has more
 than one value (`schedule.unspelled` is the one place that rule is read). The walk of a kernel's decisions holds each
-site's offer per card (`_row.kernel_offers`), joined over the kernel's terms; the codec, the restamp and the featurizer
-all read it there, and no reader asks the catalog itself. The codec writes a row without its one-value keys and reads
+term's problem and its sites' offers per card (`_row.kernel_offers`), joined over the kernel's terms; the schedule fork,
+the codec, the restamp and the featurizer all read it there, and none of them builds a problem of its own. The codec writes a row without its one-value keys and reads
 one back with them; a row that names a one-value site at another value (a row-only atom a pin names) keeps the key.
 Under a narrower policy a site that spells a key may be left one value: that is by design, since the key says what the
 site offers on the card, not what one regime leaves of it. The featurizer reads each site of the walk at the value the
@@ -351,8 +354,10 @@ offered and never manufacture one. A named value the site cannot take empties th
 row — the loud direction; under `validate_pins=False`, the reading a row published across the peer kernels of a
 multi-kernel target takes, the site keeps its catalog instead. A warp-group tile its grid cannot feed, a transport
 the card cannot run, a hand-pinned transport no support resolves, and a `TILE` pin naming a site (`TILE@<route>`)
-the site does not offer raise with the rule's own message (`loud_pins`), which the descent's `with_row` turns off: a stale row is answered by an empty site and the caller
-re-decides. Strict complete-row decode does not take that tolerant catalog fallback: once parsing or an intrinsic
+the site does not offer raise with the rule's own message (`loud_pins`). So do pins that keep more of the kernel's own
+buffers in shared memory than a block has room for (`STAGE@s_<hex>=d1/smem`), or name one beside a `WORK` that shares
+out no sweep, in a piece of a cut too, since the key names a buffer by its content. The descent's `with_row` turns that off: a stale row is answered by an empty site and the
+caller re-decides. Strict complete-row decode does not take that tolerant catalog fallback: once parsing or an intrinsic
 check fails, the empty site is returned without walking the catalog.
 
 A kernel-scoped hand pin remains partial: every named value must realize, while unnamed families retain their
@@ -409,15 +414,16 @@ fresh piece re-enters the same rule. `030_cut` presents its restricted structura
 
 `STAGE` names where a site keeps a value it reads more than once: an operand reused along an axis, or a buffer of
 the kernel's own (a state's slots, a kept value). A kernel with such buffers has one more `STAGE` site for each, at
-its content, the name the lift gives the buffer (`s_<hex>`, the recurrence it stores; `TileOp.state_routes`,
+its content (`s_<hex>`: the recurrence a state stores, the nest that stores a kept value; `TileOp.state_routes`,
 `classic_state_keys`), never bare and never a position, so one state is spelled one way whatever storage it takes and
-whatever its buffers are named. The buffers take one storage, spelled under every key: a row whose keys name two
-storages for the buffers of one kernel is not realized. The kernel is offered on its terms
-(`_row.schedule_terms`), and the storage says which. On the kernel itself its steps run inside one launch: direct
-keeps the buffers in global memory, and `d1/smem` keeps each in the shared memory of the block that owns it, at the
-cells one block holds (`own_shared_shapes`: the positions a free axis fills, the same in every store and load,
-dropped); the schedule offers it where one block owns those cells with their readers and they fit together, a state in
-two slots where it needs no more (`in_two_slots`). Where the kernel's steps are its outermost loop and each reads its
+whatever its buffers are named. The kernel is offered on its terms
+(`_row.schedule_terms`), and the storage says which. On the kernel itself its steps run inside one launch, and each
+buffer takes a storage of its own: direct keeps it in global memory, and `d1/smem` in the shared memory of the block
+that owns it, at the cells one block holds (`own_shared_shapes`: the positions a free axis fills, alone or as the
+digits of one coordinate, the same in every store and load, dropped). The schedule offers a buffer `d1/smem` where one
+block owns those cells with their readers and they fit alone, a state in the fewest slots it needs
+(`in_fewest_slots`). It offers no row whose buffers do not fit together (`KernelSchedule.held`, one sum of their bytes),
+and walks the choices of buffers one at a time, since `n` buffers have `2^n` of them. Where the kernel's steps are its outermost loop and each reads its
 state one step back, the kernel launched once a step is the other term (`_row.launched`): `serial` keeps the state in
 a global buffer, one launch per step, and `d1/reg` keeps it in registers, one slot without prefetch. Both are values
 over that term, and so is the split across the sequence (`REDUCE@s_<hex>`). A sweep width (`WORK=t<n>`) is offered to a

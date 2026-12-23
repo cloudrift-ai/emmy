@@ -25,7 +25,7 @@ error.
 | `lift` | pure per-element `Lambda`; nested reductions occupy their original structural position here |
 | `init` / `combine` | componentwise monoid read mechanically from the loop's `Accum` statements |
 | `operands` | explicit materialized or computed inputs used by later transforms |
-| `observe` | optional observer — the stores of the loop's round: a pure `λ(round…, state…)` evaluated after each combine |
+| `observe` | optional per-step observer — the scan spelling: a pure `λ(k, state…)` evaluated after each combine |
 
 `Fold.defines()` exposes the fold results to its containing lambda. This is what lets later statements in an SDPA
 cell read the maximum, denominator, or nested QK result without extracting or relocating any subtree.
@@ -36,16 +36,11 @@ A stored `combine` is read, never annotated: `Lambda.components()` says whether 
 one `Accum` per state) or twisted (a recipe's program, `ir/pure/twist.py`), and `Fold.merge` realizes either as the
 cross-partition merge statements.
 
-A fold's loop is a loop: it holds any store a loop holds. Its stores are the fold's `observe`, one lambda per round
-that binds every param of the fold's lift, in the lift's order (the axis, every operand-bound param, the coordinates
-it reads), and then the carried state. Its results are fresh names only kernel-boundary `OutputSpec` writes consume,
-and the streamed store reconstitutes inside the reduce loop after the observer stmts (`observed_result_names` + the
-`observed=` reconstitution arm). What a store reads — the state, the axis, a load, a value of the step — is read off
-the observer's body, never asked of it: a **scan** is the observer that reads the state, and one that reads none is a
-plain store of the round. Every observed fold makes the stream order-visible and offers what a scan offers, so its
-route kind is `scan`: the kind follows the offers. A root without a provider chain offers a cooperative warp prefix
-scan beside the serial plan; register partials, transposed bands, cross-CTA splits and a contraction's tile remain
-unavailable.
+A fold with an `observe` is a **scan**: the observer binds `(axis, *state)` positionally, its results are fresh names
+only kernel-boundary `OutputSpec` writes consume, and the streamed store reconstitutes inside the reduce loop after
+the observer stmts (`observed_result_names` + the `observed=` reconstitution arm). An observed fold makes the stream
+order-visible. A root without a provider chain offers a cooperative warp prefix scan beside the serial plan;
+register partials, transposed bands, cross-CTA splits and a contraction's tile remain unavailable.
 
 A recurrence's steps are a loop of the kernel that holds it. The loop runs in order, because the kernel loads there what
 it stored at the round before (`Loop.reads_back`), and the state is one of the kernel's **own buffers**
@@ -152,17 +147,19 @@ is repeated work, and the lift reads it with its subroutines written out and the
 `ir/ARCHITECTURE.md`): a fold is formed from a reduce loop, and which reductions share a loop is settled by that normal
 form. Two projections against one operand are one loop with two accumulators there, and so one fold with two states.
 The term holds no call. A fold over several loops is first the fold over the flat coordinate of their product
-(`one_loop_a_fold`), so a `Fold` that reduces has one axis. On that body the conversion is:
+(`one_loop_a_fold`), so a `Fold` that reduces has one axis. And a store of a fold's loop that reads no running state is
+a map over that loop, which the lift reads as a loop beside the fold (`stores_beside_folds`): the exact identity does
+not say which loops a fold and a store share, so the two spellings are one term and are offered one schedule space. A
+store that reads the state stays with its fold (a scan), and a loop that loads back what it stored a round before stays
+whole. On that body the conversion is:
 
 1. recursively lift nested reductions in place;
 2. remove the current loop's `Accum` statements from its step body;
 3. build the `lift`, `init`, and `combine` directly from those accumulators;
-4. every per-step `Write` peels into the observer — the fold gains `observe` with fresh `<value>__obs` results, and
-   the store, rewritten to read the observed name, rides the stream position after the node, where output-spec
-   extraction claims it as an ordinary boundary write. The observer takes the statements of what the stores read
-   that read the state; a value of the step a store reads beside them moves into the observer where the fold does
-   not read it, and is copied in where it does. What a store reads of an enclosing level closes the lift as the
-   step's reads do. A store under a loop of the step is no store of the round, and is refused;
+4. a per-step `Write` over the carried state (the shape `running_sums` reads a running sum's recurrence back to) peels
+   into an observer — the fold gains `observe` with fresh `<state>__obs` results, and the store, rewritten to read the
+   observed name, rides the stream position after the node, where output-spec extraction claims it as an ordinary
+   boundary write;
 5. the loop of a recurrence's step, in its storing kernel, is peeled with the parallel loops as the kernel's serial
    axis where the kernel is the steps of its states and nothing else: its body lifts as any step does, each store into
    the state a store the boundary extracts beside the writes, each load of the state a slab. Every other loop of steps
@@ -336,7 +333,9 @@ the sweep store follows the term defining its value inside that loop. A non-cont
 projection: its slabs read the sweep axis, so the placement rule puts its loop inside the sweep loop, while a
 sibling evaluated over the grid axes alone stays ahead of it. Sibling loops that store stand in the order of the
 kernel's output specifications, which is the order the lifted kernel stores in: a loop that stores a buffer the
-kernel keeps stays ahead of the loops that load it. Two sibling sweeps are two coordinates: a loop that
+kernel keeps stays ahead of the loops that load it. A read is a read wherever it stands: a statement that reads a
+fold's edge reads what the edge loads, so a value over a state's last step stays behind the state's stores (a
+piece that computes a head's RMS factor from the state it also stores). Two sibling sweeps are two coordinates: a loop that
 reuses an enclosing or sibling sweep's name (the fused quantize kernel's byte sweep and scale sweep, both `a1`) is
 alpha-renamed at the lift, binder and references together, since a term tree names one coordinate per name. The
 kernel binder's serial arm hands the stores to the term the same way, so the emitted kernel places them exactly as

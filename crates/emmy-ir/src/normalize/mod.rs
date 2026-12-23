@@ -79,6 +79,8 @@ pub fn inner_ctx(ctx: &SimplifyCtx, stmt: &Statement) -> SimplifyCtx {
 /// reads it back instead of taking it again.
 pub static NORMAL_FORMS: Forms = Forms::new(true);
 pub(crate) static OPERATION_FORMS: Forms = Forms::new(true);
+pub(crate) static RENAMED_FORMS: Forms = Forms::new(false);
+pub(crate) static SHARED_FORMS: Forms = Forms::new(true);
 pub(crate) static WRITTEN_FORMS: Forms = Forms::new(false);
 pub static OPTIMIZED_FORMS: Forms = Forms::new(false);
 
@@ -159,7 +161,8 @@ pub fn steps_written_out(body: &Body) -> Result<Body> {
 }
 
 /// The optimizing half of the normal form: every exact simplification and every value computed once at the
-/// shallowest scope that can hold it, with the statement order and the names as they stand wherever nothing moved.
+/// shallowest scope that can hold it, with the statement order and the names as they stand wherever nothing moved, and
+/// the loops a thread walks alike that neither waits on joined ([`join_loops_of_one_walk`]).
 /// It is what a body no identity reads takes (a Kernel IR body): [`normalize_body`] is this and then the canonical
 /// order and names.
 pub fn optimize_body(body: &Body) -> Result<Body> {
@@ -171,7 +174,8 @@ pub fn optimize_uncached(body: &Body) -> Result<Body> {
     let first = distinct_names(&topological_sort(body)?);
     until_final(first, "the optimized form", |stmts| {
         let folded = fold_conditions(&fold_trivial_selects(&prepared(stmts, false)?));
-        let next = one_operation_per_definition(&folded, &HashSet::new());
+        let joined = join_loops_of_one_walk(&folded)?;
+        let next = one_operation_per_definition(&joined, &HashSet::new());
         Ok((next != *stmts).then_some(next))
     })
 }
@@ -222,18 +226,30 @@ fn operations_uncached(body: &Body) -> Result<Body> {
     // Motion can put two lexical bindings of one name in one scope; the order keeps their lexical reading and the
     // sequential names tell them apart.
     let first = rename_ssa_sequential(&topological_sort(body)?);
+    // Every step from here on reads the names the body has now, so the copies of one kernel that differ in the names
+    // they were given are formed once.
+    RENAMED_FORMS.of(&first, operations_of_renamed)
+}
+
+/// The normal form of the operations of `first`, which holds its statements in dependency order under sequential
+/// names, its calls canonical.
+fn operations_of_renamed(first: &Body) -> Result<Body> {
     // The split feeds the steps ahead of it, so the steps run again after a split that changed the body, until one
     // whole round leaves it alone. The order permutes and names, and ranks the operands inside a value by the places
     // it gave. It reads what each statement computes and no step ahead of it reads the order, so it is taken once, of
     // the body the rounds leave.
-    let settled = until_final(first, "the normal form of the operations", |stmts| {
-        let prepared = prepare_body(stmts)?;
-        let split = one_region_per_sum(&signs_outwards(&fold_trivial_selects(&prepared)));
-        if split != prepared {
-            return Ok(Some(split));
-        }
-        Ok((prepared != *stmts).then_some(prepared))
-    })?;
+    let settled = until_final(
+        first.clone(),
+        "the normal form of the operations",
+        |stmts| {
+            let prepared = prepare_body(stmts)?;
+            let split = one_region_per_sum(&signs_outwards(&fold_trivial_selects(&prepared)));
+            if split != prepared {
+                return Ok(Some(split));
+            }
+            Ok((prepared != *stmts).then_some(prepared))
+        },
+    )?;
     // The common parts of the sums are values, prepared and ordered like any other. The step is the inverse of the
     // writing through, so inside the rounds the two would undo each other; and it reads a body whose equal values
     // are one, in its one order.
@@ -395,6 +411,8 @@ mod arguments;
 pub mod axes;
 pub mod calls;
 pub mod canonical;
+#[cfg(test)]
+mod cases;
 mod cells;
 pub mod congruent;
 mod copies;
@@ -402,6 +420,7 @@ pub mod definitions;
 pub mod demand;
 pub mod fold;
 mod in_place;
+mod mapping;
 pub mod nests;
 pub mod outline;
 pub mod place;

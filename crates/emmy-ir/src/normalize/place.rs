@@ -12,7 +12,7 @@ use crate::body::{Body, free_names};
 use crate::elementwise::Operation;
 use crate::expr::{Affine, Expression, SimplifyCtx};
 use crate::numbering::{Chains, Number, Numbering, Param, spelled_key, value_numbers};
-use crate::order::{Site, is_protocol, site_kinds};
+use crate::order::{is_protocol, updates_ahead};
 use crate::statement::*;
 use crate::{Error, Name, Result};
 
@@ -148,6 +148,15 @@ impl Placer<'_> {
     fn pure(stmt: &Statement) -> bool {
         (stmt.is_pure() || matches!(stmt, Statement::Call(_))) && stmt.nested().is_empty()
     }
+    /// Whether the block `stmt` has an effect, which runs where it stands and as often: it writes a buffer, reaches an
+    /// ordered protocol (a barrier), or updates a state that starts ahead of it, which would leave the seed and the
+    /// other updates behind.
+    fn stays(stmt: &Statement) -> bool {
+        let mut members = stmt.nested().into_iter().flat_map(|body| body.iter_stmts());
+        stmt.has_side_effects()
+            || !updates_ahead(stmt).is_empty()
+            || members.any(|member| is_protocol(&member))
+    }
     fn reads(stmt: &Statement) -> HashSet<Name> {
         let mut out: HashSet<Name> = stmt.deps().into_iter().collect();
         for e in stmt.expressions() {
@@ -221,10 +230,8 @@ impl Placer<'_> {
         // reading of an update site is the one reading: a leaf, or a block holding the update under a condition or
         // inside a map loop of the step.
         for stmt in body.stmts() {
-            for (name, kind) in site_kinds(stmt) {
-                if kind != Site::Binding {
-                    self.defined.entry(name).or_insert(depth);
-                }
+            for name in updates_ahead(stmt) {
+                self.defined.entry(name).or_insert(depth);
             }
         }
         for index in 0..body.len() {
@@ -344,10 +351,8 @@ impl Placer<'_> {
             // cooperative fold's combine after its loop).
             for child in &nested {
                 for member in child.stmts() {
-                    for (name, kind) in site_kinds(member) {
-                        if kind != Site::Binding {
-                            self.defined.insert(name, depth + 1);
-                        }
+                    for name in updates_ahead(member) {
+                        self.defined.insert(name, depth + 1);
                     }
                 }
             }
@@ -416,10 +421,8 @@ impl Placer<'_> {
             .iter()
             .flat_map(|child| child.defined_states().to_vec())
             .collect();
-        // A block moves up only when nothing in it is an effect: a write, or an ordered protocol (a barrier) that
-        // every thread must reach as often as it did.
         let mut where_ = depth;
-        if !stmt.has_side_effects() && !members.iter().any(|m| is_protocol(m)) {
+        if !Placer::stays(&built) {
             where_ = self.target(
                 depth,
                 &built,
@@ -478,7 +481,7 @@ impl Placer<'_> {
             );
             if target >= where_
                 || !names.iter().all(|name| self.folded_once.contains(name))
-                || members.iter().any(|member| is_protocol(member))
+                || Placer::stays(&alone)
             {
                 kept.extend(names);
                 continue;
@@ -518,12 +521,16 @@ impl Placer<'_> {
         let mut hoisted = Vec::new();
         let mut taken: HashSet<usize> = HashSet::new();
         let mut remaining = Vec::new();
+        let mut bound: HashSet<Name> = HashSet::new();
         for (stmt, key) in children[0].0.clone() {
-            let index = key.as_ref().and_then(|k| in_else.get(k).copied());
+            let reads = Placer::reads(&stmt);
+            // What reads a name the branch goes on binding, a sum it starts, stays with it.
+            let stays = reads.iter().any(|name| bound.contains(name));
+            let index = (key.as_ref().filter(|_| !stays)).and_then(|k| in_else.get(k).copied());
             if let (Some(key), Some(index)) = (&key, index)
                 && !taken.contains(&index)
             {
-                let where_ = self.target(depth, &stmt, &Placer::reads(&stmt), &key.2);
+                let where_ = self.target(depth, &stmt, &reads, &key.2);
                 if where_ <= depth {
                     taken.insert(index);
                     for (other, own) in else_kept[index].0.defines().iter().zip(stmt.defines()) {
@@ -536,6 +543,7 @@ impl Placer<'_> {
                     continue;
                 }
             }
+            bound.extend(stmt.defines());
             remaining.push((stmt, key));
         }
         children[0].0 = remaining;
@@ -1452,6 +1460,94 @@ for t in 0..8:
         );
         assert_eq!(loop_axes(&out), ["a"]);
         assert_eq!(loop_axes(&inner(&out.stmts()[0])), ["b"]);
+    }
+
+    /// A block that updates a sum seeded ahead of it stays with the seed, though it reads nothing of the loop's axis:
+    /// a branch, a branch in a branch, a loop that does not seed, one around a branch. So does one seeded outside the
+    /// loop, whose every pass adds, and what reads the sum ahead of it.
+    #[test]
+    fn a_block_that_updates_a_sum_seeded_ahead_of_it_stays() {
+        for block in [
+            "
+          if a + 1 < 6:
+            next = load X[a + 1]
+            acc <- add(acc, next)",
+            "
+          if a < 4:
+            if 0 < a:
+              next = load X[a + 1]
+              acc <- add(acc, next)",
+            "
+          for k in 0..3 seed=false:
+            next = load Y[a, k]
+            acc <- add(acc, next)",
+            "
+          for k in 0..3 seed=false:
+            if k < 2:
+              next = load Y[a, k]
+              acc <- add(acc, next)",
+        ] {
+            unchanged(&format!(
+                "
+      for a in 0..5:
+        first = load X[a]
+        for b in 0..6:
+          init f32 acc = 0.0
+          acc <- add(acc, first){block}
+          out[a, b] = acc"
+            ));
+            unchanged(&format!(
+                "
+      for a in 0..5:
+        init f32 acc = 0.0
+        for b in 0..6 seed=false:
+          before = exp(acc)
+          out[a, b] = before{block}
+        total[a] = acc"
+            ));
+        }
+    }
+
+    /// A branch that seeds the sum it updates holds all of it, and moves as a value does.
+    #[test]
+    fn a_branch_that_seeds_its_own_sum_moves() {
+        let out = placed(
+            "
+      for a in 0..5:
+        for b in 0..6:
+          if a + 1 < 6:
+            init f32 acc = 0.0
+            first = load X[a]
+            acc <- add(acc, first)
+            next = load X[a + 1]
+            acc <- add(acc, next)
+          out[a, b] = a
+            ",
+        );
+        assert_eq!(statement_types(&inner(&out.stmts()[0])), ["Cond", "Loop"]);
+    }
+
+    /// A loop that seeds starts every sum its body holds, also one a branch in it updates and one that names a loop
+    /// further out among its axes: it leaves the loop it reads nothing of.
+    #[test]
+    fn a_loop_that_seeds_a_sum_moves_with_it() {
+        for (block, axes) in [
+            (
+                "if j < 2:\n              x = load X[a, j]\n              acc <- add(acc, x)",
+                "j",
+            ),
+            ("x = load X[a, j]\n            acc <- add(acc, x)", "b, j"),
+        ] {
+            let out = placed(&format!(
+                "
+      for a in 0..5:
+        for b in 0..6:
+          for j in 0..3:
+            {block} over {axes}
+          out[a, b] = acc"
+            ));
+            assert_eq!(loop_axes(&inner(&out.stmts()[0])), ["j", "b"]);
+        }
     }
 
     #[test]

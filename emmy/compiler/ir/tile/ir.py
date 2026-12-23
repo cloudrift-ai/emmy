@@ -40,7 +40,7 @@ from emmy.compiler.dim import Dim
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.base import Op, buffer_types
 from emmy.compiler.ir.expression import BinaryExpression, Interval, Literal, SimplifyCtx, Var
-from emmy.compiler.ir.loop.assembly import recurrence
+from emmy.compiler.ir.loop.assembly import recurrence, storing
 from emmy.compiler.ir.pure.fold import Fold, binding_extents
 from emmy.compiler.ir.schedule import Placement, WarpSpec
 from emmy.compiler.ir.schedule.base import Schedule
@@ -232,15 +232,17 @@ def _parted(stmts, path: tuple = ()) -> tuple[list[Statement], list[OutputSpec]]
     return pure, stores
 
 
-def extract_output_specs(stmts) -> tuple[tuple[Statement, ...], tuple[OutputSpec, ...]] | None:
+def extract_output_specs(stmts, outside=None) -> tuple[tuple[Statement, ...], tuple[OutputSpec, ...]] | None:
     """Split an effectful projection stmt stream into ``(pure stmts, OutputSpec decorations)`` — the conversion-side
     inverse of :func:`apply_output_specs`, valid only where putting the stores back gives the stream again, each scope
     in the order of its stores (``in_store_order``); ``None`` otherwise. A store is a plain spec, one under output
-    loops a ``sweep`` spec over their axis path (:func:`_parted`). An already pure stream returns ``(stmts, ())``."""
+    loops a ``sweep`` spec over their axis path (:func:`_parted`). An already pure stream returns ``(stmts, ())``.
+    ``outside`` maps each value the stream reads that it does not compute, a fold's edge, to the buffers it loads: a
+    statement that reads one stands behind the stores of those buffers, as one that loads them does."""
     if (parted := _parted(stmts)) is None:
         return None
     pure, stores = parted
-    if apply_output_specs(pure, stores) != in_store_order(stmts, [spec.write for spec in stores]):
+    if apply_output_specs(pure, stores, outside=outside) != in_store_order(stmts, [spec.write for spec in stores], outside):
         return None
     return tuple(pure), tuple(stores)
 
@@ -495,12 +497,13 @@ class TileOp(Op):
 
     @cached_property
     def state_routes(self) -> tuple[str, ...]:
-        """The address of the storage of each buffer this kernel keeps between steps: its content, the name the lift
-        gives it (a state stored by ``storing_nests``, named as the recurrence it stores), whatever port a later form
-        of the kernel keeps it in. A carried state (:attr:`states`) is one, its own or, for its serial form
-        (:attr:`Placement.serial`), the carrying kernel's; so is a buffer of the kernel's own (:attr:`own_buffers`)
-        where it runs its states itself. Each is a ``STAGE`` site, one key per buffer: no node of the term is the
-        state, so the address is the content's, never a position or a buffer name."""
+        """The address of the storage of each buffer this kernel keeps between steps: its content, ``s_<hex>``,
+        whatever port a later form of the kernel keeps it in. A carried state (:attr:`states`) is one, its own or, for
+        its serial form (:attr:`Placement.serial`), the carrying kernel's; so is a buffer of the kernel's own
+        (:attr:`own_buffers`) where it runs its states itself. A state is named by the recurrence it stores
+        (``storing_nests``), a value the kernel keeps by the nest that stores it. Each is a ``STAGE`` site, one key per
+        buffer: no node of the term is the state, so the address is the content's, never a position or a buffer
+        name."""
         carrying = self._carrying
         if carrying is not None:
             return tuple(spec.write.output for spec in carrying.states)
@@ -508,7 +511,17 @@ class TileOp(Op):
             return ()
         lifted = [op for op in self.source_chain() if isinstance(op, TileOp)][-1]
         assert len(lifted.own_buffers) == len(self.own_buffers), "a later form of a kernel keeps the buffers it was lifted with"
-        return lifted.own_buffers
+        if lifted is not self:
+            return lifted.state_routes
+        body = Body(()) if self.loop is None else self.loop.body
+        stored = {write.output for write in body.iter_of_type(Write)}
+        routes: list[str] = []
+        for name in self.own_buffers:
+            if name in stored:  # a value the kernel keeps: the lift names the states alone
+                name = f"s_{written_out(storing(body, (name,))).identity(structural=False).key[:12]}"
+            alike = sum(route.split("_")[1] == name.split("_")[1] for route in routes) if name.startswith("s_") else 0
+            routes.append(f"{name}_{alike + 1}" if alike else name)
+        return tuple(routes)
 
     @cached_property
     def resident_state(self) -> ResidentState | None:

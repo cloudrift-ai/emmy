@@ -10,19 +10,23 @@ epilogue — so the bilinear reading is canonical by construction. There is no r
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from functools import partial, reduce
 from itertools import count
 from math import prod
 from typing import NamedTuple
 
 from emmy.compiler.dim import Dim
+from emmy.compiler.ir.address import digits_of
 from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.elementwise import ElementwiseImpl
 from emmy.compiler.ir.expression import (
     BinaryExpression,
     Expression,
+    IntegerPolyhedron,
     Literal,
+    SimplifyCtx,
     Var,
     apply,
 )
@@ -51,7 +55,7 @@ from emmy.compiler.ir.stmt import (
 )
 from emmy.compiler.ir.tile import Placement, TileOp, extract_output_specs
 from emmy.compiler.ir.tile.ir import guarded_store, loaded_buffers
-from emmy.compiler.pipeline.passes.tile._free_axes import one_loop_a_fold
+from emmy.compiler.pipeline.passes.tile._free_axes import one_loop_a_fold, stores_beside_folds
 from emmy.compiler.structural import digest
 
 
@@ -120,28 +124,21 @@ def _supply(names: set[str], levels: tuple[_Level, ...]) -> tuple[Fold, ...]:
     return tuple(extra)
 
 
-def _close(lead: tuple, operands: tuple, body, results: tuple, scope: tuple, levels: tuple, also: tuple = ()) -> tuple[tuple, Lambda]:
+def _close(lead: tuple, operands: tuple, body, results: tuple, scope: tuple, levels: tuple) -> tuple[tuple, Lambda]:
     """Form a lift CLOSED over its levels — ``(operands, lift)``.
 
     ``Lambda.closing`` binds the operand results positionally and leaves whatever else the body
     reads as trailing params. A VALUE among those arrives as one more operand (:func:`_supply`);
     what remains free are coordinates, which a term reads without binding — only the binder can
-    tell the two apart, by ``scope``. ``also`` is what the term's observer reads of its round
-    beside the body: it closes the lift the same way.
+    tell the two apart, by ``scope``.
     """
-
-    def closed(operands: tuple) -> Lambda:
-        bound = tuple(name for edge in operands for name in edge.exposes)
-        lift = Lambda.closing((*lead, *bound), body, results)
-        extra = tuple(dict.fromkeys(name for name in also if name not in lift.params))
-        return Lambda(params=(*lift.params, *extra), body=lift.body, results=lift.results) if extra else lift
-
-    lift = closed(operands)
-    bound = sum(len(edge.exposes) for edge in operands)
-    values = set(lift.params[len(lead) + bound :]) - {axis.name for axis in scope} - EXTENTS.get()
+    bound = tuple(name for edge in operands for name in edge.exposes)
+    lift = Lambda.closing((*lead, *bound), body, results)
+    values = set(lift.params[len(lead) + len(bound) :]) - {axis.name for axis in scope} - EXTENTS.get()
     if values:
         operands = (*operands, *_supply(values, levels))
-        lift = closed(operands)
+        bound = tuple(name for edge in operands for name in edge.exposes)
+        lift = Lambda.closing((*lead, *bound), body, results)
     return operands, lift
 
 
@@ -463,10 +460,10 @@ def lift_body(body, axes: tuple = (), levels: tuple = ()) -> tuple[tuple, Body]:
     level = _Level(axes)
     inner_levels = (*levels, level)
     edges: list = []
-    bound = {axis.name for axis in axes}  # one coordinate per name: a sibling sweep reusing one is renamed apart
+    bound = {axis.name for axis in axes}  # one coordinate per name: a sweep reusing a sibling loop's is renamed apart
     for stmt in _accums_sum_names(Body.coerce(body)):
-        if isinstance(stmt, Loop) and not stmt.is_reduce:
-            if stmt.axis.name in bound:
+        if isinstance(stmt, Loop):
+            if not stmt.is_reduce and stmt.axis.name in bound:
                 stmt = _renamed_sweep(stmt, bound)
             bound.add(stmt.axis.name)
         if isinstance(stmt, Loop) and stmt.is_reduce:
@@ -535,19 +532,17 @@ def fold_from_loop(loop: Loop) -> Fold:
     """Lift one PURE reduction from its explicit ``Accum`` statements."""
     fold, trailing = scan_from_loop(loop)
     if trailing:
-        raise ValueError(f"reduce loop {loop.axis.name!r} carries per-step stores — not a pure reduction")
+        raise ValueError(f"reduce loop {loop.axis.name!r} carries per-step stores — a scan, not a pure reduction")
     return fold
 
 
 def scan_from_loop(loop: Loop, axes: tuple = (), levels: tuple = ()) -> tuple[Fold, tuple[Write, ...]]:
-    """Lift one reduction from its explicit ``Accum`` statements. A ``Write`` in its loop gives the fold
-    an observer: the stores of the loop's round, a pure lambda over what the round's lift binds and the
-    carried state after the round, binding fresh ``<value>__obs`` names (:func:`_observer`). A store
-    that reads the state is a scan's; one that reads a load or a value of the step reads it as the lift
-    does. Each store returns rewritten to read the observed name. The rewritten stores ride the stream
-    position after the node (the observed names are the fold's extra ``defines``), where boundary
-    extraction claims them as ordinary ``OutputSpec``\\ s and reconstitution splices them back into
-    the loop."""
+    """Lift one reduction from its explicit ``Accum`` statements. A per-step ``Write`` makes it a
+    SCAN: the store observes the carried state, so the fold gains an observer — a pure per-step
+    tap binding fresh ``<state>__obs`` names — and each store returns rewritten to read the
+    observed name. The rewritten stores ride the stream position after the node (the observed
+    names are the fold's extra ``defines``), where boundary extraction claims them as ordinary
+    ``OutputSpec``\\ s and reconstitution splices them back into the loop."""
     loop = _stamp_axes(loop)
     scope = (*axes, loop.axis)
     edges, body = lift_body(loop.body, scope, levels)
@@ -557,9 +552,6 @@ def scan_from_loop(loop: Loop, axes: tuple = (), levels: tuple = ()) -> tuple[Fo
     if any(stmt.base is not None or stmt.dtype is not None for stmt in accums):
         raise ValueError(f"reduce loop {loop.axis.name!r} is not in canonical Loop IR")
     writes = tuple(stmt for stmt in body if isinstance(stmt, Write))
-    inner = {stmt.axis.name for stmt in loop.body.iter() if isinstance(stmt, Loop)}
-    if under := [stmt.output for stmt in writes if inner & {name for index in stmt.index for name in index.free_vars()}]:
-        raise ValueError(f"reduce loop {loop.axis.name!r} stores {under} under a loop of its step: no store of its round")
     write_ids = {id(stmt) for stmt in writes}
     names = tuple(stmt.name for stmt in accums)
     # Already separated by :func:`lift_body` — ``edges`` are the step's nested reductions, ``plain``
@@ -583,73 +575,46 @@ def scan_from_loop(loop: Loop, axes: tuple = (), levels: tuple = ()) -> tuple[Fo
     slabs, plain = _slabs(step, _values_in_scope(levels))
     ops = tuple(stmt.op for stmt in accums)
     edges, plain, hoists = _factor_products(plain, values, ops, (*edges, *slabs), scope, levels, axes, hoist=not writes)
+    # FORM the lift closed: a value the step reads from an enclosing level arrives as an operand;
+    # the coordinates it reads outright (a mask's ``Select``) stay free — at the construction
+    # site, which is the one that knows it is turning a Loop into a term.
+    edges, lift = _close((loop.axis.name,), edges, plain, values, axes, levels)
     if not all(op.has_identity for op in ops):
         raise ValueError(f"reduce loop {loop.axis.name!r}: an Accum op without an identity is not a monoid ⊕")
     init, combine = tuple(op.identity for op in ops), Lambda.componentwise(ops, names)
-    stored = tuple(dict.fromkeys(value for stmt in writes for value in stmt.values))
-    observed, plain = _observer(observed, plain, values, stored, names) if writes else ((), plain)
-    # FORM the lift closed: a value the step or a store reads from an enclosing level arrives as an
-    # operand; the coordinates they read outright (a mask's ``Select``) stay free — at the construction
-    # site, which is the one that knows it is turning a Loop into a term.
-    reads = tuple(sorted(name for name in Body(observed).free if name not in names))
-    edges, lift = _close((loop.axis.name,), edges, plain, values, axes, levels, also=reads)
     if not writes:
         fold = Fold(operands=edges, lift=lift, init=init, base=combine, range=loop.range)
         return (_hoisted(fold, names, hoists, axes, levels) if hoists else fold), ()
-    observe = Lambda(params=(*lift.params, *names), body=Body(observed), results=tuple(f"{value}__obs" for value in stored))
+    stored = tuple(dict.fromkeys(value for stmt in writes for value in stmt.values))
+    observe = Lambda(
+        params=(loop.axis.name, *names),
+        body=Body((*observed, *(Assign(f"{value}__obs", Var(value)) for value in stored))),
+        results=tuple(f"{value}__obs" for value in stored),
+    )
     fold = Fold(operands=edges, lift=lift, init=init, base=combine, observe=observe, range=loop.range)
     renamed = tuple(stmt.replace(values=tuple(f"{value}__obs" for value in stmt.values)) for stmt in writes)
     return fold, renamed
 
 
 def _observers(step: tuple, stored: tuple[str, ...], names: tuple[str, ...], axis: str) -> tuple[tuple[Statement, ...], tuple]:
-    """Split the step of a fold whose loop stores into the statements that read the carried state
-    toward a STORED value — the observer's alone, in step order — and the rest, which the lift reads
-    as it reads any step (:func:`_observer` copies what a store reads of them). A statement that reads
-    the state is no value of the round: a load or a loop over it cannot be one."""
+    """Split the step of a scan into the statements that compute its STORED values from the carried
+    state — a per-step tap reading only the state, the axis and its own definitions, in step order —
+    and the rest. A stored value that is the state itself needs no statement; one that reads anything
+    the step computes is no observation of the state and is refused."""
     defined = {name: stmt for stmt in step for name in stmt.defines()}
-    reads_state: dict[int, bool] = {}
-
-    def reads(stmt: Statement) -> bool:
-        if id(stmt) not in reads_state:
-            reads_state[id(stmt)] = any(dep in names or (dep in defined and reads(defined[dep])) for dep in stmt.deps() if dep != axis)
-        return reads_state[id(stmt)]
-
     taken: dict[int, Statement] = {}
-    pending = [value for value in stored if value in defined]
+    pending = [value for value in stored if value not in names]
     while pending:
-        stmt = defined[pending.pop()]
-        if id(stmt) in taken or not reads(stmt):
+        value = pending.pop()
+        stmt = defined.get(value)
+        if stmt is None or isinstance(stmt, (Load, Loop)):
+            raise ValueError(f"a per-step store may only observe the carried state {names}, not {value!r}")
+        if id(stmt) in taken:
             continue
-        if isinstance(stmt, (Load, Loop)):
-            raise ValueError(
-                f"a store of the loop over the state {names} reads {stmt.defines()[0]!r}, which cannot be a value of its round"
-            )
         taken[id(stmt)] = stmt
-        pending.extend(dep for dep in stmt.deps() if dep in defined)
+        pending.extend(dep for dep in stmt.deps() if dep not in names and dep != axis)
     observed = tuple(stmt for stmt in step if id(stmt) in taken)
     return observed, tuple(stmt for stmt in step if id(stmt) not in taken)
-
-
-def _observer(
-    observed: tuple, plain: tuple, values: tuple[str, ...], stored: tuple[str, ...], names: tuple[str, ...]
-) -> tuple[tuple, tuple]:
-    """The body of the stores of a fold's loop, and what is left of ``plain`` for the lift.
-
-    ``observed`` reads the state (:func:`_observers`). A statement of ``plain`` a store reads beside it
-    moves into the stores' body where the fold's ``values`` do not read it, and is copied in under a fresh
-    ``<name>__obs`` where they do, so the stores keep every definition their own and the lift keeps only
-    what its fold reads. Each stored value is spelled ``<value>__obs``."""
-    defined = {name for stmt in observed for name in stmt.defines()}
-    wanted = [value for value in stored if value not in defined] + [dep for stmt in observed for dep in stmt.deps() if dep not in defined]
-    local = {name for stmt in plain for name in stmt.defines()}
-    plain_body = Body(plain)
-    cone = {id(member) for member in plain_body.backward_cone(tuple(dict.fromkeys(name for name in wanted if name in local))).members}
-    folded = {id(member) for member in plain_body.backward_cone(values).members}
-    fresh = {name: f"{name}__obs" for stmt in plain if id(stmt) in cone & folded for name in stmt.defines()}
-    body = (*(stmt.rename(fresh) for stmt in plain if id(stmt) in cone), *(stmt.rename(fresh) for stmt in observed))
-    taps = tuple(Assign(f"{value}__obs", Var(value)) for value in stored if value not in fresh)
-    return (*body, *taps), tuple(stmt for stmt in plain if id(stmt) not in cone or id(stmt) in folded)
 
 
 def _values_in_scope(levels: tuple) -> frozenset[str]:
@@ -806,25 +771,26 @@ def _suffixed(suffix: str, names: frozenset[str]):
 
 
 def _unobserved(body: Body, sums: dict[str, Subroutine]) -> set[Subroutine]:
-    """The sums, by the name of their accumulator, whose loop stores more than the running state: a value that reads
-    anything beside the state and the step, or a store under a loop of the step. The fold over the steps could hold
-    the first (``_observer``), but as a scan it is offered the serial reduce and the lanes of one warp. The
-    recurrence keeps what a scan is not offered: the launch once a step, a block over the cells, and the reduce
-    schedules of the products in its step."""
+    """The sums, by the name of their accumulator, whose loop stores at a step a value that is no observation of
+    the running state (``_observers``), or stores under a loop of the step. A scan has no place for the second. The
+    first may stand beside a scan, but as a recurrence the sum is offered what a scan is not: the launch once a step
+    and the reduce schedules of the products in its step."""
     out: set[Subroutine] = set()
     for loop in body.iter():
         if not isinstance(loop, Loop):
             continue
-        names = {stmt.name for stmt in loop.body if isinstance(stmt, Accum)}
-        if not names & sums.keys():
+        accums = [stmt for stmt in loop.body if isinstance(stmt, Accum)]
+        stored = tuple(dict.fromkeys(value for stmt in loop.body if isinstance(stmt, Write) for value in stmt.values))
+        below = any(isinstance(inner, Write) for stmt in loop.body if stmt.nested() for inner in Body((stmt,)).iter())
+        if not (stored or below) or not any(stmt.name in sums for stmt in accums):
             continue
-        step = Body(tuple(stmt for stmt in loop.body if not isinstance(stmt, (Accum, Write))))
-        stored = {value for stmt in loop.body if isinstance(stmt, Write) for value in stmt.values}
-        local = {name for stmt in step for name in stmt.defines()}
-        cone = Body(step.backward_cone(tuple(sorted(stored & local))).members)
-        below = any(isinstance(inner, Write) for inner in step.iter())
-        if below or any(isinstance(stmt, (Load, Loop)) for stmt in cone) or (cone.free | stored - local) - names - {loop.axis.name}:
-            out.update(sums[name] for name in names & sums.keys())
+        step = tuple(stmt for stmt in loop.body if not isinstance(stmt, (Accum, Write)))
+        try:
+            if below:
+                raise ValueError("a store under a loop of the step")
+            _observers(step, stored, tuple(stmt.name for stmt in accums), loop.axis.name)
+        except ValueError:
+            out.update(sums[stmt.name] for stmt in accums if stmt.name in sums)
     return out
 
 
@@ -834,8 +800,8 @@ def running_sums(body: Body) -> tuple[Body, frozenset[Subroutine]]:
     (``025_lower_scan`` writes one, and fusion merges it with its producer and readers). Where ``body`` calls it
     only at its own steps, in a loop over them no other recurrence steps in, the call is the accumulator of that
     loop, observed at every step: the scan the lift reads as an observed fold (``scan_from_loop``). A sum called
-    any other way stays a recurrence, and so does one another recurrence's step or seed reads (``fed``), and one whose
-    loop stores more than the running state (``_unobserved``)."""
+    any other way stays a recurrence, and so does one another recurrence's step or seed reads (``fed``), and one a
+    step stores a value of that is no observation of it (``_observers``)."""
     calls: dict[Subroutine, list[Call]] = {}
     for stmt in body.iter():
         if isinstance(stmt, Call) and stmt.target.seed is not None:
@@ -944,8 +910,8 @@ def seed_read(state: State, at: tuple[Expression, ...], name: str) -> Statement:
 
 def _peel(body: Body, states: dict[str, State]) -> tuple[list, list, list[Statement]]:
     """Peel the outer loop chain into placement axes: the parallel loops, and among them the loop over a state's
-    steps, which is the kernel's time (returned apart too). A loop whose rounds run in order (``Loop.reads_back``)
-    is no parallel loop: it stays a loop of what is left."""
+    steps, which is the kernel's time (returned apart too). A loop whose rounds run in order (``in_order``) is no
+    parallel loop: the blocks of a grid run at once and nothing orders them, so it stays a loop of what is left."""
     axes, time = [], []
     prefix: list[Statement] = []
     current = list(body)
@@ -958,7 +924,7 @@ def _peel(body: Body, states: dict[str, State]) -> tuple[list, list, list[Statem
         # The steps of a state are the kernel's time only where they are its outermost loop: under a parallel loop
         # each of its rounds runs every step.
         stepped = loop is not None and not axes and bool(carries(loop, states))
-        if loop is None or ((loop.is_reduce or loop.reads_back) and not stepped):
+        if loop is None or ((loop.is_reduce or in_order(loop)) and not stepped):
             return axes, time, prefix + current
         prefix.extend(head)
         axes.append(loop.axis)
@@ -1020,7 +986,7 @@ def peeled_steps(body: Body, *, launched: bool = False) -> tuple[dict[str, State
     kernel is no such loop."""
     plain, states = stored_form(body)
     if launched:
-        free, serial, cell = _peel(one_loop_a_fold(plain), states)
+        free, serial, cell = _peel(stores_beside_folds(one_loop_a_fold(plain)), states)
         if not (
             states
             and serial
@@ -1033,8 +999,94 @@ def peeled_steps(body: Body, *, launched: bool = False) -> tuple[dict[str, State
         summed, _ = running_sums(body)
         nests, seeds = storing_nests(summed)
         plain, _ = seeded(_typed_states(nests, summed), seeds)
-    free, serial, cell = _peel(one_loop_a_fold(plain), {})
+        plain = steps_outside(plain, seeds)
+    free, serial, cell = _peel(stores_beside_folds(one_loop_a_fold(plain)), {})
     return {}, free, serial, cell
+
+
+def steps_outside(body: Body, states: Collection[str]) -> Body:
+    """``body``, a kernel that runs the steps of ``states`` itself (``seeded``), with the steps standing outside each
+    loop around them that a step reads at another position of, where that is legal: each such loop moves inside the
+    loops it stands around, and runs right inside the steps, so every step runs its rounds side by side and they wait
+    on each other once a step. The normal form puts such a loop outside the steps where a step reads its first round
+    (column 0), which is an earlier round of each, and the loop then runs its rounds in order.
+
+    It is legal where every load, inside the loop, of a buffer the loop stores is at the store's position along it
+    (``same_position``), or is of a state inside its steps, at the step before the one stored, or of the state's first
+    slot stored ahead of the steps, its seed, which no step stores: a step then reads nothing the same step stores at
+    another round. The statements beside the steps take a loop of their own each, so the seed is stored at every
+    round before the first step and the last slot read after the last; where a value one
+    of them defines is read in another, the loop stays where it is, and the lowering runs its rounds in order."""
+
+    def steps_loop(stmt: Statement) -> bool:
+        return isinstance(stmt, Loop) and any(
+            write.output in states and write.index[0] == next_step(Var(stmt.axis.name)) for write in Body(stmt.body).writes
+        )
+
+    def holds_steps(stmt: Statement) -> bool:
+        return isinstance(stmt, Loop) and any(steps_loop(inner) for inner in Body((stmt,)).iter_of_type(Loop))
+
+    def sinks(loop: Loop) -> bool:
+        """Whether ``loop`` stands around steps a load reads at another of its positions, and may move inside them."""
+        if steps_loop(loop) or not holds_steps(loop):
+            return False
+        axis, inside = {loop.axis.name}, Body(loop.body)
+        first = next(n for n, stmt in enumerate(loop.body) if holds_steps(stmt) or steps_loop(stmt))
+        fills = [write for write in Body(loop.body[:first]).writes if write.output in states and write.index[0] == Literal(0, "int")]
+        apart = True
+        for write in inside.writes:
+            for load in inside.loads:
+                if load.input != write.output or same_position(write.index, load.index, axis):
+                    continue
+                stepped = [steps for steps in inside.iter_of_type(Loop) if steps_loop(steps) and load in Body(steps.body).loads]
+                if write in fills and stepped:
+                    continue
+                apart = False
+                if not (write.output in states and stepped and next_step(load.index[0]) == write.index[0]):
+                    return False
+        return not apart
+
+    def sunk(loop: Loop) -> list[Statement] | None:
+        """``loop`` moved inside the loops around the steps, and right inside the steps; beside them, a loop each.
+        ``None`` where a value one of those loops defines is read in another: the loop stays as it is."""
+        out: list[Statement] = []
+        beside: list[Statement] = []
+        for stmt in loop.body:
+            if not holds_steps(stmt) and not steps_loop(stmt):
+                beside.append(stmt)
+                continue
+            if beside:
+                out.append(loop.replace(body=Body(tuple(beside))))
+                beside = []
+            inner = loop.replace(body=stmt.body)
+            within = (inner,) if steps_loop(stmt) else sunk(inner)
+            if within is None:
+                return None
+            out.append(stmt.replace(body=Body(tuple(within))))
+        if beside:
+            out.append(loop.replace(body=Body(tuple(beside))))
+        defined = [{name for each in Body((piece,)).iter() for name in each.defines()} for piece in out]
+        reads = [{name for each in Body((piece,)).iter() for name in _value_reads(each)} for piece in out]
+        read = [names - mine for names, mine in zip(reads, defined, strict=True)]
+        return out if not any(mine & theirs for mine in defined for theirs in read) else None
+
+    def over(stmts: Body) -> Body:
+        out: list[Statement] = []
+        for stmt in stmts:
+            if isinstance(stmt, Loop) and sinks(stmt) and (moved := sunk(stmt)) is not None:
+                out.extend(over(Body(tuple(moved))))
+            elif nested := stmt.nested():
+                out.append(stmt.with_bodies(tuple(over(child) for child in nested)))
+            else:
+                out.append(stmt)
+        return Body(tuple(out))
+
+    return over(body)
+
+
+def _value_reads(stmt: Statement) -> tuple[str, ...]:
+    """The values ``stmt`` reads, a store's included."""
+    return (*stmt.deps(), *(stmt.values if isinstance(stmt, Write) else ()))
 
 
 def _lift_loop_op(op: LoopOp, body, launched: bool) -> TileOp | None:
@@ -1043,7 +1095,9 @@ def _lift_loop_op(op: LoopOp, body, launched: bool) -> TileOp | None:
         return None
     states, free, serial, cell = peeled
     edges, stmts = lift_body(cell, tuple(free))
-    split = extract_output_specs(stmts)
+    # A statement that reads an edge reads what the edge loads: behind the stores of those buffers, a state's included.
+    outside = {name: [load.input for load in loaded_buffers(edge)] for edge in edges for name in edge.exposes}
+    split = extract_output_specs(stmts, outside)
     if split is None:
         raise ValueError("Loop IR effects cannot be represented as output specifications")
     body, output_specs = split
@@ -1080,16 +1134,17 @@ def _lift_loop_op(op: LoopOp, body, launched: bool) -> TileOp | None:
 
 
 def shared_state_bytes(shape: tuple[int, ...], dtype) -> int:
-    """Shared memory a buffer of ``shape`` takes, each row padded by one column."""
-    return prod(shape[:-1]) * (shape[-1] + 1) * dtype.nbytes
+    """Shared memory a buffer of ``shape`` takes, each row padded by one column and the whole to 16 bytes."""
+    return -(-prod(shape[:-1]) * (shape[-1] + 1) * dtype.nbytes // 16) * 16
 
 
-def block_positions(indices, block: Collection[str]) -> tuple[int, ...] | None:
-    """The positions of a buffer's index that the ``block`` coordinates fill, the same in each of ``indices`` (every
-    store and load of the buffer), or ``None`` where an access reaches a cell another block stores: it spells a
-    ``block`` coordinate anywhere else. Dropped, the rest of the index is the cells one block holds alone."""
+def block_positions(indices, block: Mapping[str, int]) -> tuple[int, ...] | None:
+    """The positions of a buffer's index that the ``block`` coordinates (each with its extent, 0 where that is
+    symbolic) fill, alone or as the digits of one coordinate, the same in each of ``indices`` (every store and load of
+    the buffer), or ``None`` where an access reaches a cell another block stores: it spells a ``block`` coordinate
+    anywhere else. Dropped, the rest of the index is the cells one block holds alone."""
     first = indices[0]
-    positions = tuple(at for at, entry in enumerate(first) if isinstance(entry, Var) and entry.name in block)
+    positions = tuple(at for at, entry in enumerate(first) if set(entry.free_vars()) <= set(block) and digits_of(entry, block))
     for index in indices:
         for at, entry in enumerate(index):
             if (entry != first[at]) if at in positions else bool(set(entry.free_vars()) & set(block)):
@@ -1097,14 +1152,14 @@ def block_positions(indices, block: Collection[str]) -> tuple[int, ...] | None:
     return positions
 
 
-def own_shared_shapes(tile: TileOp) -> dict[str, tuple[int, ...]] | None:
-    """For a kernel that runs its states itself, a cell of its free axes a block (a sweep width): each of its own
-    buffers (:attr:`TileOp.own_buffers`) by the static shape of the cells one block holds, the positions its free
-    axes fill dropped (:func:`block_positions`). ``None`` where a block reaches another's cells or a shape is
-    symbolic: shared memory cannot hold those buffers."""
-    if tile.place.serial or not tile.own_buffers:
-        return None
-    free = {axis.name for axis in tile.place.free}
+def own_shared_shapes(tile: TileOp) -> dict[str, tuple[int, ...]]:
+    """For a kernel that runs its states itself, a cell of its free axes a block (a sweep width): the buffers of its
+    own (:attr:`TileOp.own_buffers`) shared memory can hold, each by the static shape of the cells one block holds, the
+    positions its free axes fill dropped (:func:`block_positions`). One a block reaches another's cells of, or of a
+    symbolic shape, is none of them."""
+    if tile.place.serial:
+        return {}
+    free = {axis.name: axis.extent.as_static() if axis.extent.is_static else 0 for axis in tile.place.free}
     loads = list(loaded_buffers(tile.op))
     shapes = {}
     for name in tile.own_buffers:
@@ -1112,9 +1167,8 @@ def own_shared_shapes(tile: TileOp) -> dict[str, tuple[int, ...]] | None:
         indices += [load.index for load in loads if load.input == name]
         positions = block_positions(indices, free)
         held = [dim for at, dim in enumerate(tile.outputs[name].shape) if positions is not None and at not in positions]
-        if positions is None or not held or any(not dim.is_static for dim in held):
-            return None
-        shapes[name] = tuple(dim.as_static() for dim in held)
+        if held and all(dim.is_static for dim in held):
+            shapes[name] = tuple(dim.as_static() for dim in held)
     return shapes
 
 
@@ -1212,61 +1266,216 @@ def _renamed(tile: TileOp, buffers: dict[str, str], source: TileOp) -> TileOp:
 
 def _accessed(tile: TileOp, accessed: Callable[[Load | Write], Load | Write]) -> TileOp:
     """``tile`` with every load of the term and every store as ``accessed`` gives it."""
-    done: dict[int, Fold] = {}
 
     def named(stmt: Statement) -> Statement:
         return accessed(stmt) if isinstance(stmt, Load) else stmt
 
+    specs = tuple(replace(spec, write=accessed(spec.write)) for spec in tile.output_specs)
+    return replace(tile, op=_restated(tile.op, lambda body: body.map(named)), output_specs=specs)
+
+
+def _restated(op: Fold, restated: Callable[[Body], Body]) -> Fold:
+    """The term ``op`` with the body of each step as ``restated`` gives it: a step reads the coordinates its body
+    names, and what its operands give it."""
+    done: dict[int, Fold] = {}
+
     def over(node: Fold) -> Fold:
         if id(node) not in done:
             operands = tuple(over(edge) for edge in node.operands)
-            body = node.lift.body.map(named)
+            body = restated(node.lift.body)
             changed = body != node.lift.body or any(new is not old for new, old in zip(operands, node.operands, strict=True))
-            lift = node.lift if body == node.lift.body else Lambda.closing(node.lift.params, body, node.lift.results)
+            given = node.lift.params[: sum(len(edge.exposes) for edge in node.operands)]
+            lift = node.lift if body == node.lift.body else Lambda.closing(given, body, node.lift.results)
             done[id(node)] = node.replace(operands=operands, lift=lift) if changed else node
         return done[id(node)]
 
-    specs = tuple(replace(spec, write=accessed(spec.write)) for spec in tile.output_specs)
-    return replace(tile, op=over(tile.op), output_specs=specs)
+    return over(op)
 
 
-def in_two_slots(tile: TileOp) -> TileOp:
-    """``tile``, whose buffers have their node's names (:func:`own_ports`), with two slots for each state it runs
-    itself that needs no more: a step stores the slot after its own and loads either of the two, and every other load
-    is of the last slot, so a step stores over the slot two steps back, which nothing loads again. It stores one cell
-    many times, which no body of a kernel may: it is how the kernel's memory is laid out, taken where the term is
-    lowered to Kernel IR and where shared memory is sized for it."""
-    if tile.place.serial or not tile.own_buffers:
-        return tile
-    body = tile.stored_body
-    loops = [stmt for stmt in body.iter() if isinstance(stmt, Loop)]
+def in_fewest_slots(tile: TileOp) -> tuple[TileOp, frozenset[str]]:
+    """``tile``, whose buffers have their node's names (:func:`own_ports`), with each state it runs itself in the
+    fewest slots one launch needs, and the states it holds in one. It is how the kernel's memory is laid out, taken
+    where the term is lowered to Kernel IR and where shared memory is sized for it: a step stores over a cell an
+    earlier one stored, which no body of a kernel may.
 
-    def two(name: str) -> bool:
-        slots = tile.outputs[name].shape[0]
-        steps = [
-            (loop, Var(loop.axis.name))
-            for loop in loops
-            if any(write.output == name and write.index[0] == next_step(Var(loop.axis.name)) for write in Body(loop.body).writes)
-        ]
-        if len(steps) != 1:
-            return False
-        ((loop, step),) = steps
-        last = Literal(slots.as_static() - 1, "int") if slots.is_static else (slots - 1).expression
-        within = [load.index[0] for load in Body(loop.body).loads if load.input == name]
-        early = [load for load in body.loads if load.input == name and load.index[0] != last]
-        return len(early) == len(within) and all(at in (step, next_step(step)) for at in within)
-
-    found = {name for name in tile.own_buffers if two(name)}
+    A state whose step loads no slot but its own and the one it stores, and which is loaded after the steps at the last
+    slot alone, needs two: a step stores over the slot two steps back, which nothing loads again. It needs one where a
+    step changes no cell it loads (:func:`_changed_alone`): the step stores the cells it changes, and the others stand.
+    The accesses of such a state inside its steps still name the term's slots, which say that the rounds of the loop
+    run in order; :func:`in_one_slot` drops them from the body the schedule is written into."""
+    slots: dict[str, int] = {}
+    for name in tile.own_buffers:
+        if (loop := _steps(tile, name)) is not None:
+            alone = _changed_alone(tile, name, loop)
+            slots[name], tile = (2, tile) if alone is None else (1, alone)
 
     def slot(access: Load | Write) -> Load | Write:
-        if (access.input if isinstance(access, Load) else access.output) not in found:
+        count = slots.get(access.input if isinstance(access, Load) else access.output)
+        if count is None or (count == 1 and not isinstance(access.index[0], Literal)):
             return access
         at = access.index[0]
-        held = Literal(at.value % 2, "int") if isinstance(at, Literal) else BinaryExpression("%", at, Literal(2, "int"))
+        held = Literal(at.value % count, "int") if isinstance(at, Literal) else BinaryExpression("%", at, Literal(count, "int"))
         return access.replace(index=(held, *access.index[1:]))
 
-    shapes = {name: replace(tensor, shape=(Dim(2), *tensor.shape[1:])) for name, tensor in tile.outputs.items() if name in found}
-    return replace(_accessed(tile, slot), outputs={**tile.outputs, **shapes}) if found else tile
+    if not slots:
+        return tile, frozenset()
+    shapes = {name: replace(tile.outputs[name], shape=(Dim(count), *tile.outputs[name].shape[1:])) for name, count in slots.items()}
+    held = replace(_accessed(tile, slot), outputs={**tile.outputs, **shapes})
+    return held, frozenset(name for name, count in slots.items() if count == 1)
+
+
+def in_one_slot(body: Body, states: Collection[str]) -> Body | None:
+    """``body``, the Kernel IR of a term :func:`in_fewest_slots` gave, with every load and store of ``states`` of their
+    one slot. ``None`` where another statement reads or writes one of them: the address it holds names the slot."""
+
+    def held(stmt: Statement) -> Statement:
+        if isinstance(stmt, Load | Write) and (stmt.input if isinstance(stmt, Load) else stmt.output) in states:
+            return stmt.replace(index=(Literal(0, "int"), *stmt.index[1:]))
+        return stmt
+
+    touching = [stmt for stmt in body.iter() if not stmt.nested() and {*stmt.external_reads(), *stmt.external_writes()} & set(states)]
+    return body.map(held) if all(isinstance(stmt, Load | Write) for stmt in touching) else None
+
+
+def in_order(stmt: Statement) -> bool:
+    """Whether ``stmt`` is a loop whose rounds run in order: a state stored at one round and loaded at the next
+    (``Loop.reads_back``), or the loop around a state's steps where a round loads what another stored (each column's
+    steps read column 0). No thread of a block may take a round for itself: every thread runs every round."""
+    return isinstance(stmt, Loop) and (stmt.reads_back or not _steps_apart(stmt))
+
+
+def _steps_apart(loop: Loop) -> bool:
+    """Whether each round of ``loop`` runs the steps of its states alone: every load of a state is at the position the
+    steps store it at, wherever that position names the loop."""
+    axis, body = {loop.axis.name}, Body(loop.body)
+    stores = [write for steps in body.iter_of_type(Loop) if steps.reads_back for write in Body(steps.body).writes]
+    return all(same_position(write.index, load.index, axis) for write in stores for load in body.loads if load.input == write.output)
+
+
+def same_position(stored: Sequence[Expression], loaded: Sequence[Expression], axes: Collection[str]) -> bool:
+    """Whether a load of a buffer at ``loaded`` is where a store of it at ``stored`` is along the loops ``axes``: the
+    two spell alike each entry of the index the store names one of them in."""
+    return all(at == to for to, at in zip(stored, loaded, strict=True) if set(to.free_vars()) & set(axes))
+
+
+def _steps(tile: TileOp, name: str) -> Loop | None:
+    """The loop of the steps of ``name``, a state ``tile`` runs itself, where a step loads no slot but its own and the
+    one it stores, at the position the loops around the steps are at, and every other load is of the last slot; ``None``
+    where that does not hold. The steps of another position have all run, or none has: a load there wants the slot of an
+    earlier step."""
+    if tile.place.serial:
+        return None
+    body, slots = tile.stored_body, tile.outputs[name].shape[0]
+    steps = [
+        (loop, write)
+        for loop in body.iter()
+        if isinstance(loop, Loop)
+        for write in Body(loop.body).writes
+        if write.output == name and write.index[0] == next_step(Var(loop.axis.name))
+    ]
+    if len(steps) != 1:
+        return None
+    ((loop, write),) = steps
+    step, inside = Var(loop.axis.name), {inner.axis.name for inner in Body((loop,)).iter_of_type(Loop)}
+    last = Literal(slots.as_static() - 1, "int") if slots.is_static else (slots - 1).expression
+    within = [load.index for load in Body(loop.body).loads if load.input == name]
+    early = [load for load in body.loads if load.input == name and load.index[0] != last]
+    around = {name for at in write.index for name in at.free_vars()} - inside
+    here = all(at[0] in (step, next_step(step)) and same_position(write.index, at, around) for at in within)
+    return loop if here and len(early) == len(within) else None
+
+
+def _changed_alone(tile: TileOp, name: str, loop: Loop) -> TileOp | None:
+    """``tile`` with each step of its state ``name``, a round of ``loop``, storing the cells it changes alone, where it
+    changes no cell it loads; ``None`` where that is not proved.
+
+    A step stores a new value where one test of the cell holds, and elsewhere the cell as the step before left it. No
+    other load of the state in the step is of a cell the test names, whatever position the loops around the load and
+    around the store are at. So the state can stand in one slot under every schedule: what a round loads is the same
+    before and after each of its stores, whichever thread runs them and however many run the same one. A step that
+    loads a cell it changes keeps its second slot, even where it is the cell's own old value: a thread that runs a
+    round another ran already would load the cell changed. So does one that loads no cell of the state but the one it
+    keeps: that load is what says the rounds run in order (``Loop.reads_back``), and the one slot drops it. The forward
+    substitution of a triangular solve is held in one slot: a step changes one row and loads the rows above it."""
+    (spec,) = (spec for spec in tile.output_specs if spec.write.output == name and not isinstance(spec.write.index[0], Literal))
+    write, step = spec.write, loop.axis.name
+    round_ = [(stmt, around) for stmt, around in _placed(tile.stored_body) if loop in around and not stmt.nested()]
+    named = {defined: stmt for stmt, _ in round_ for defined in stmt.defines()}
+    select = named.get(write.values[0])
+    if spec.when is not None or not isinstance(select, Select) or len(select.branches) != 2:
+        return None
+    test, new, kept = select.branches[0].select, select.branches[0].value, named.get(select.branches[1].value)
+    if not isinstance(kept, Load) or kept.input != name or kept.index != (Var(step), *write.index[1:]):
+        return None
+    # The cell kept is loaded once, for the select, and the select is what the store alone reads.
+    if sum(defined in stmt.deps() for defined in (kept.name, select.name) for stmt, _ in round_) != 2:
+        return None
+
+    def within(loops: Iterable[Loop], at: Mapping[str, Expression]) -> list[Expression]:
+        """The tests that each of ``loops`` is in its range, its position the one ``at`` gives it."""
+        walks = [(at.get(each.axis.name, Var(each.axis.name)), *each.walk()[:2]) for each in loops]
+        ends = [BinaryExpression("<", position, end.substitute(at)) for position, _, end in walks]
+        return [BinaryExpression("<=", start.substitute(at), position) for position, start, _ in walks] + ends
+
+    def points(tests: list[Expression], axes: Iterable[str]) -> IntegerPolyhedron:
+        return IntegerPolyhedron.of(reduce(partial(BinaryExpression, "&&"), tests), {*axes, *tile.extents})[0]
+
+    if not any(isinstance(stmt, Load) and stmt.input == name and stmt is not kept for stmt, _ in round_):
+        return None
+
+    ((_, storing),) = [(stmt, around) for stmt, around in round_ if stmt == write]
+    axes = [each.axis.name for each in storing]
+    elsewhere = {axis: Var(f"{axis}__stored") for axis in axes if axis != step}
+    changed = [test.substitute(elsewhere), *within(storing, elsewhere)]
+    for load, around in round_:
+        if isinstance(load, Load) and load.input == name and load is not kept:
+            same = [
+                BinaryExpression("==", cell.substitute(elsewhere), at) for cell, at in zip(write.index[1:], load.index[1:], strict=True)
+            ]
+            names = (*axes, *(var.name for var in elsewhere.values()), *(each.axis.name for each in around))
+            tests = [*changed, *same, *within(around, {})]
+            if load.index[0] != Var(step) or not any(map(points(tests, names).refutes, tests)):
+                return None
+
+    alone = _restated(
+        tile.op,
+        lambda body: (
+            Body(Assign(select.name, Var(new)) if stmt == select else stmt for stmt in body if stmt != kept) if select in body else body
+        ),
+    )
+    # A cell the test pins to the step is one position of its loop, which the store is under only where its value is.
+    inner = {each.axis.name: each for each in storing[storing.index(loop) + 1 :]}
+    pinned: dict[str, Expression] = {}
+    for axis, past in points([test], (step, *inner)).pinned_to(step):
+        at = {axis: (Var(step) + Literal(past, "int")).simplify(SimplifyCtx.empty())}
+        if (
+            axis in inner
+            and axis not in _value_axes(alone, select.name)
+            and all(map(points(within(storing, {}), axes).implies, within((inner[axis],), at)))
+        ):
+            pinned.update(at)
+    spec_alone = replace(
+        spec,
+        write=write.replace(index=tuple(cell.substitute(pinned) for cell in write.index)),
+        sweep=tuple(axis for axis in spec.sweep if axis.name not in pinned),
+        when=test.substitute(pinned).simplify(SimplifyCtx.empty()),
+    )
+    return replace(tile, op=alone, output_specs=tuple(spec_alone if each is spec else each for each in tile.output_specs))
+
+
+def _placed(body: Body, around: tuple[Loop, ...] = ()) -> Iterator[tuple[Statement, tuple[Loop, ...]]]:
+    """Every statement of ``body``, at any depth, and the loops around it, outermost first."""
+    for stmt in body:
+        yield stmt, around
+        for nested in stmt.nested():
+            yield from _placed(nested, (*around, stmt) if isinstance(stmt, Loop) else around)
+
+
+def _value_axes(op: Fold, name: str) -> frozenset[str]:
+    """The coordinates the term of ``op`` that defines ``name`` is evaluated over."""
+    if any(name in stmt.defines() for stmt in op.lift.body):
+        return op.free_axes
+    return frozenset().union(*(_value_axes(edge, name) for edge in op.operands))
 
 
 __all__ = [
@@ -1276,7 +1485,8 @@ __all__ = [
     "buffer_seed",
     "carries",
     "fold_from_loop",
-    "in_two_slots",
+    "in_fewest_slots",
+    "in_one_slot",
     "lift_body",
     "lift_loop_op",
     "node_ports",

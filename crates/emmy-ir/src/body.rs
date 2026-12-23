@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use crate::expr::{Expression, Lit, Num};
 use crate::field::{Axes, AxisRef, Exprs, Names, Visitor};
 use crate::numbering::{Key, Number, expression_key, subroutine_number};
+use crate::order::updates_ahead;
 use crate::statement::{Roles, Statement, StatementType};
 use crate::{Error, Name, Result, infallible, locked};
 
@@ -712,6 +713,10 @@ impl Body {
                     }
                 };
                 needed.extend(free_names(&stmt));
+                // A block that goes on with a state needs every other update of it.
+                if !stmt.nested().is_empty() {
+                    needed.extend(updates_ahead(&stmt));
+                }
                 kept.push(stmt);
             }
             if !dropped[mark..].iter().any(|name| needed.contains(name)) {
@@ -1328,8 +1333,13 @@ fn read_dependencies(
 /// that none beside it parts ([`by_runs`]). What loads a buffer the kernel stores itself, or reads what does, stands
 /// right ahead of the first store that reads it, so behind the ones it loads. Everything else stays ahead. A store is
 /// told by its buffer and where it stores: a kernel may store one buffer from two of its loops, a state's seed ahead of
-/// its steps.
-pub fn in_store_order(body: &Body, stores: &[&Statement]) -> Body {
+/// its steps. A read is a read wherever it stands: `outside` names the values `body` reads that something outside it
+/// computes (a fold's edge), with the buffers each loads, so what reads such a value loads them too.
+pub fn in_store_order(
+    body: &Body,
+    stores: &[&Statement],
+    outside: &HashMap<Name, Vec<Name>>,
+) -> Body {
     let store_at = |stmt: &Statement| {
         match stmt {
         Statement::Write(write) => stores.iter().position(|store| {
@@ -1343,7 +1353,11 @@ pub fn in_store_order(body: &Body, stores: &[&Statement]) -> Body {
             .iter()
             .any(|store| matches!(store, Statement::Write(own) if own.output == *buffer))
     };
-    let mut late: HashSet<Name> = HashSet::new();
+    let mut late: HashSet<Name> = outside
+        .iter()
+        .filter(|(_, buffers)| buffers.iter().any(stored))
+        .map(|(name, _)| *name)
+        .collect();
     let mut items: Vec<(Option<usize>, bool, &Arc<Statement>)> = Vec::new();
     let parted = by_runs(body, &store_at);
     for stmt in parted.as_deref().unwrap_or(body.stmts()) {
@@ -1375,7 +1389,7 @@ pub fn in_store_order(body: &Body, stores: &[&Statement]) -> Body {
         let stmt = match &**stmt {
             Statement::Loop(l) if first.is_some() && !l.is_reduce() => {
                 let mut held = l.clone();
-                held.body = in_store_order(&l.body, stores);
+                held.body = in_store_order(&l.body, stores, outside);
                 Arc::new(Statement::Loop(held))
             }
             _ => stmt.clone(),
@@ -1472,7 +1486,7 @@ mod tests {
         let (seed, last) = (&kernel.writes()[0], &kernel.writes()[1]);
         let step = &kernel.writes()[2];
         let (ordered, want) = (
-            in_store_order(&kernel, &[seed, step, last]),
+            in_store_order(&kernel, &[seed, step, last], &HashMap::new()),
             "
       for c in 0..8:
         a0 = load x[c]
@@ -1488,8 +1502,43 @@ mod tests {
     ",
         );
         assert_eq!(ordered, body(want));
-        assert_eq!(in_store_order(&ordered, &[seed, step, last]), ordered);
-        assert_eq!(in_store_order(&kernel, &[seed, last, step]), kernel);
+        assert_eq!(
+            in_store_order(&ordered, &[seed, step, last], &HashMap::new()),
+            ordered
+        );
+        assert_eq!(
+            in_store_order(&kernel, &[seed, last, step], &HashMap::new()),
+            kernel
+        );
+    }
+
+    /// A value read from outside the body that loads a stored buffer, a fold's edge, is a read of that buffer: what
+    /// reads it stands behind the buffer's store.
+    #[test]
+    fn a_statement_that_reads_an_outside_load_of_a_stored_buffer_stands_behind_its_store() {
+        let kernel = body(
+            "
+      a0 = load x[0]
+      v1 = acc + 1.0
+      s[0] = a0
+      o[0] = v1
+    ",
+        );
+        let (seed, out) = (&kernel.writes()[0], &kernel.writes()[1]);
+        assert_eq!(
+            in_store_order(&kernel, &[seed, out], &HashMap::new()),
+            kernel
+        );
+        let outside = HashMap::from([(Name::from("acc"), vec![Name::from("s")])]);
+        let want = body(
+            "
+      a0 = load x[0]
+      s[0] = a0
+      v1 = acc + 1.0
+      o[0] = v1
+    ",
+        );
+        assert_eq!(in_store_order(&kernel, &[seed, out], &outside), want);
     }
 
     fn names(list: &[&str]) -> HashSet<Name> {

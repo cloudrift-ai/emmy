@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use crate::Name;
 use crate::Result;
-use crate::body::{Body, free_ssa, loop_parts, ordered_sibling_defs};
+use crate::body::{Body, free_ssa, ordered_sibling_defs};
 use crate::dtype::DType;
 use crate::elementwise::ElementwiseOp;
 use crate::statement::Statement;
@@ -73,7 +73,7 @@ fn scope_sites(
 ) -> (
     Vec<(Vec<Name>, HashSet<Name>)>,
     HashMap<Name, Vec<usize>>,
-    HashMap<Name, Site>,
+    HashSet<Name>,
 ) {
     let stmts = body.stmts();
     let defs_uses: Vec<(Vec<Name>, HashSet<Name>)> = stmts
@@ -86,26 +86,12 @@ fn scope_sites(
             definitions.entry(*name).or_default().push(index);
         }
     }
-    let site_kinds: Vec<HashMap<Name, Site>> = stmts.iter().map(|stmt| site_kinds(stmt)).collect();
-    let kinds = definitions
-        .iter()
-        .map(|(name, sites)| {
-            let kind_at = |site: &usize| {
-                site_kinds[*site]
-                    .get(name)
-                    .copied()
-                    .unwrap_or(Site::Binding)
-            };
-            let first = kind_at(&sites[0]);
-            let kind = if sites.iter().all(|site| kind_at(site) == first) {
-                first
-            } else {
-                Site::Binding
-            };
-            (*name, kind)
-        })
+    let ahead: Vec<HashSet<Name>> = stmts.iter().map(|stmt| updates_ahead(stmt)).collect();
+    let accumulators = (definitions.iter())
+        .filter(|(name, sites)| sites.iter().all(|site| ahead[*site].contains(*name)))
+        .map(|(name, _)| *name)
         .collect();
-    (defs_uses, definitions, kinds)
+    (defs_uses, definitions, accumulators)
 }
 
 /// The runs of each accumulator's updates in `body` that commute under the kernel's value types `types`: sites one
@@ -115,13 +101,13 @@ fn runs(
     body: &Body,
     defs_uses: &[(Vec<Name>, HashSet<Name>)],
     definitions: &HashMap<Name, Vec<usize>>,
-    kinds: &HashMap<Name, Site>,
+    accumulators: &HashSet<Name>,
     types: &HashMap<Name, DType>,
 ) -> Vec<(Name, Vec<usize>)> {
     let stmts = body.stmts();
     let mut out: Vec<(Name, Vec<usize>)> = Vec::new();
     for (name, sites) in definitions {
-        if kinds.get(name) != Some(&Site::Accumulator) {
+        if !accumulators.contains(name) {
             continue;
         }
         let mut touches: Vec<usize> = (0..stmts.len())
@@ -154,8 +140,8 @@ fn runs(
 /// The runs of two or more commuting updates of one accumulator in `body` (see [`ordering_constraints_within`]):
 /// to the numbering they are a set, each update read on the value ahead of the run.
 pub(crate) fn commuting_runs(body: &Body, types: &HashMap<Name, DType>) -> Vec<(Name, Vec<usize>)> {
-    let (defs_uses, definitions, kinds) = scope_sites(body);
-    let mut runs = runs(body, &defs_uses, &definitions, &kinds, types);
+    let (defs_uses, definitions, accumulators) = scope_sites(body);
+    let mut runs = runs(body, &defs_uses, &definitions, &accumulators, types);
     runs.retain(|(_, run)| run.len() > 1);
     runs
 }
@@ -190,13 +176,13 @@ pub fn ordering_constraints_within(
     types: Option<&HashMap<Name, DType>>,
 ) -> Vec<HashSet<usize>> {
     let stmts = body.stmts();
-    let (defs_uses, definitions, kinds) = scope_sites(body);
+    let (defs_uses, definitions, accumulators) = scope_sites(body);
     let sites_of = |name: &Name| definitions.get(name).map_or(&[][..], |v| &v[..]);
     // A run is one site to the rules below: no update of it waits on another, and what follows the run waits on all
     // of it.
     let mut first_of: HashMap<(Name, usize), usize> = HashMap::new();
     for (name, run) in types.map_or_else(Vec::new, |types| {
-        runs(body, &defs_uses, &definitions, &kinds, types)
+        runs(body, &defs_uses, &definitions, &accumulators, types)
     }) {
         for site in &run {
             first_of.insert((name, *site), run[0]);
@@ -224,10 +210,7 @@ pub fn ordering_constraints_within(
         if let Some(preceding) = sites.iter().rev().find(|site| **site < consumer) {
             return Some(*preceding);
         }
-        if kinds.get(name) == Some(&Site::Accumulator)
-            || sites.contains(&consumer)
-            || outer.contains(name)
-        {
+        if accumulators.contains(name) || sites.contains(&consumer) || outer.contains(name) {
             return None;
         }
         sites.first().copied()
@@ -323,60 +306,53 @@ pub fn ordering_constraints_within(
     incoming
 }
 
-/// How a sibling statement defines a name: as a binding or a producer, which its readers follow; or as an update of
-/// an accumulator, read where it stands.
-#[derive(Clone, Copy, PartialEq)]
-pub(crate) enum Site {
-    Binding,
-    Accumulator,
-}
-
-/// How `stmt` defines each name it exposes, in one walk of its subtree. A leaf `Accum`, or a block holding one, is
-/// the update it holds, unless the block holds the loops that fold the accumulator (the loops on the path to it bind
-/// every one of its axes, or any loop when it names none) — that block produces the value and its readers follow it. A statement that updates a name in place is an update too. A fold whose outer axis is bound outside the block is an update of the
-/// block's scope, whatever loops the block holds. A name the walk meets no update of is a binding.
-pub(crate) fn site_kinds(stmt: &Statement) -> HashMap<Name, Site> {
-    fn walk(
-        stmt: &Statement,
-        bound: &HashSet<Name>,
-        under_loop: bool,
-        kinds: &mut HashMap<Name, Site>,
-    ) {
-        match stmt {
-            Statement::Accum(a) => {
-                let folded = if a.axes.is_empty() {
-                    under_loop
-                } else {
-                    a.axes.iter().all(|axis| bound.contains(axis))
-                };
-                kinds.insert(
-                    a.name,
-                    if folded {
-                        Site::Binding
-                    } else {
-                        Site::Accumulator
-                    },
-                );
-            }
-            _ => {
-                // An update in place is read where it stands, as an accumulator's update is.
-                for name in stmt.updates() {
-                    kinds.entry(name).or_insert(Site::Accumulator);
-                }
-                let is_loop = loop_parts(stmt).is_some();
-                let mut inner = bound.clone();
-                inner.extend(stmt.binds_axes());
-                for body in stmt.nested() {
-                    for child in body.stmts() {
-                        walk(child, &inner, under_loop || is_loop, kinds);
-                    }
+/// The states `stmt` updates that start ahead of it: the accumulators it folds into, and the storage it updates in
+/// place. Such an update is an effect on the scope around `stmt`: it is read where it stands, and it runs as often as
+/// it did. Any other state is a value `stmt` produces, which its readers follow.
+///
+/// A state starts in `stmt` where a loop of `stmt` that seeds folds it: such a loop starts every state that escapes its
+/// body ([`Body::escaping_states`]). It starts there too where another statement defines the name beside its updates (an
+/// `Init`, a fragment's declaration). So a branch folds into a state ahead of it, and so does a loop that does not seed.
+pub(crate) fn updates_ahead(stmt: &Statement) -> HashSet<Name> {
+    if let Statement::Accum(a) = stmt {
+        return HashSet::from([a.name]);
+    }
+    let nested = stmt.nested();
+    if nested.is_empty() {
+        return stmt.updates().into_iter().collect();
+    }
+    let mut ahead = HashSet::new();
+    for body in nested
+        .iter()
+        .filter(|body| !body.defined_states().is_empty())
+    {
+        let mut inside: HashSet<Name> = body
+            .stmts()
+            .iter()
+            .flat_map(|child| updates_ahead(child))
+            .collect();
+        if matches!(stmt, Statement::Loop(l) if l.seed) {
+            let started = body.escaping_states();
+            inside.retain(|name| !started.contains(name));
+        }
+        for child in body.stmts() {
+            if child.nested().is_empty()
+                && !matches!(**child, Statement::Accum(_))
+                && !inside.is_empty()
+            {
+                let updates = child.updates();
+                for name in child
+                    .defines()
+                    .iter()
+                    .filter(|name| !updates.contains(name))
+                {
+                    inside.remove(name);
                 }
             }
         }
+        ahead.extend(inside);
     }
-    let mut kinds = HashMap::new();
-    walk(stmt, &HashSet::new(), false, &mut kinds);
-    kinds
+    ahead
 }
 
 /// Stable recursive dependency sort used before structural normalization. A name bound twice in one scope, which

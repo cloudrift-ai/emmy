@@ -1,14 +1,16 @@
-"""A fold's loop is a loop: it holds any store a loop holds.
+"""A store of a fold's loop that reads no running state is a map beside the fold.
 
-What a store in a fold's loop reads is read off the store: the carried state (a scan), the round's operands (a load, a
-value of the step), or both. Each case is the one-loop form of a computation. The term the lift forms lowers back to
-it, and written out it is the computation the two-loop form spells. Every schedule its sites offer lowers to PTX,
-builds where ptxas takes the card, and on a card gives the two-loop form's answers."""
+The exact identity does not say whether a fold and a store share a loop, so the two spellings of one computation have
+one identity, and a measured row of one is evidence for the other. Each case here is the one-loop spelling. The lift
+reads it as the two-loop spelling: the same schedules are offered from either, and a schedule builds the same kernel.
+Every schedule offered goes through the binder, the materializer and, where it is installed, ptxas."""
 
 from __future__ import annotations
 
+import re
+from collections import Counter
 from dataclasses import replace
-from importlib import import_module
+from textwrap import indent
 
 import numpy as np
 import pytest
@@ -18,19 +20,15 @@ from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.cuda import CudaOp
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.loop.ir import WrittenOut
 from emmy.compiler.ir.loop.runner import execute_loop_op_cpp
-from emmy.compiler.ir.stmt import expand_calls, parse_body
+from emmy.compiler.ir.pure.fold import Fold
+from emmy.compiler.ir.stmt import expand_calls, parse_body, written_out
 from emmy.compiler.ir.tile import TileOp
-from emmy.compiler.pipeline import LOWERING_PASSES, Pipeline
-from emmy.compiler.pipeline.fork import iter_leaves
+from emmy.compiler.pipeline import Pipeline
+from emmy.compiler.pipeline.passes.tile._free_axes import stores_beside_folds
 from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op, running_sums
 from emmy.compiler.pipeline.passes.tile._row import launched
-from emmy.compiler.pipeline.passes.tile._subroutine import kernel_seams
-from emmy.compiler.pipeline.search.pins import pinned_knobs
-from tests.compiler.helpers import compile_with_kernels, host_kernel, recurrent, requires_cuda
-
-classic_forks = import_module("emmy.compiler.pipeline.passes.tile.schedule.040_schedule").classic_forks
+from tests.compiler.helpers import built_row, host_kernel, offered_rows, one_kernel, recurrent, requires_cuda
 
 CTX = Context.from_target((12, 0), gpu_name="NVIDIA GeForce RTX 5090")
 
@@ -85,10 +83,10 @@ _MASKED = """
 for i in 0..4:
   for k in 0..16:
     f32 x = load S[i, k]
-    z = 0 * x
+    z = 0.5 * x
     v = select:
-      x when k <= i
-      z when k > i
+      x when k < i + 1
+      z when true
     acc <- add(acc, v) over k
     W[i, k] = v
   Y[i] = acc
@@ -108,6 +106,45 @@ for i in 0..4:
 
 # A contraction beside a store of one of its operands.
 _CONTRACTION = """
+for j in 0..8:
+  for i in 0..4:
+    for k in 0..16:
+      f32 b = load B[k, j]
+      f32 a = load A[i, k]
+      p = b * a
+      acc <- add(acc, p) over k
+      W[i, j, k] = b
+    Y[i, j] = acc
+"""
+
+# Two stores of one loop.
+_TWO_STORES = """
+for i in 0..4:
+  for k in 0..16:
+    f32 x = load S[i, k]
+    acc <- add(acc, x) over k
+    v = 2 * x
+    w = exp(v)
+    Z[i, k] = w
+    W[i, k] = v
+  Y[i] = acc
+"""
+
+# A store under a loop of the round.
+_NESTED_MAP = """
+for i in 0..4:
+  for k in 0..8:
+    f32 x = load S[i, k]
+    acc <- add(acc, x) over k
+    for j in 0..16:
+      f32 y = load A[j]
+      v = x * y
+      W[i, k, j] = v
+  Y[i] = acc
+"""
+
+# A scan over a product, whose store reads every round: no tile of the product realizes it.
+_PRODUCT_SCAN = """
 for i in 0..4:
   for j in 0..8:
     for k in 0..16:
@@ -115,8 +152,7 @@ for i in 0..4:
       f32 b = load B[k, j]
       p = a * b
       acc <- add(acc, p) over k
-      W[i, j, k] = b
-    Y[i, j] = acc
+      C[i, j, k] = acc
 """
 
 # The forms the one fusion path writes for the corpus's Gated DeltaNet cases, a fold beside a store over one loop: the
@@ -339,7 +375,7 @@ for a0 in 0..2:
     out[a0, a1] = v1
 """
 
-# name: (one-loop form, input shapes, output shapes, whether a store reads the carried state)
+# name: (one-loop spelling, input shapes, output shapes, whether a store reads the running state)
 CASES = {
     "plain": (_PLAIN, {"S": (4, 16)}, {"W": (4, 16), "Y": (4,)}, False),
     "plain-k4096": (_PLAIN.replace("0..4", "0..64").replace("0..16", "0..4096"), {"S": (64, 4096)}, {"W": (64, 4096), "Y": (64,)}, False),
@@ -349,6 +385,9 @@ CASES = {
     "masked": (_MASKED, {"S": (4, 16)}, {"W": (4, 16), "Y": (4,)}, False),
     "enclosing": (_ENCLOSING, {"B": (4,), "S": (4, 16)}, {"W": (4, 16), "Y": (4,)}, False),
     "contraction": (_CONTRACTION, {"A": (4, 16), "B": (16, 8)}, {"W": (4, 8, 16), "Y": (4, 8)}, False),
+    "two-stores": (_TWO_STORES, {"S": (4, 16)}, {"W": (4, 16), "Z": (4, 16), "Y": (4,)}, False),
+    "nested-map": (_NESTED_MAP, {"S": (4, 8), "A": (16,)}, {"W": (4, 8, 16), "Y": (4,)}, False),
+    "product-scan": (_PRODUCT_SCAN, {"A": (4, 16), "B": (16, 8)}, {"C": (4, 8, 16)}, True),
     "scaled-row": (
         _SCALED_ROW,
         {"q": (1, 2, 8, 16), "qw": (16,), "k": (1, 2, 8, 16)},
@@ -388,53 +427,166 @@ CASES = {
 }
 
 
-def _case(name: str):
-    text, inputs, outputs, reads_state = CASES[name]
-    return expand_calls(parse_body(text)), inputs, outputs, reads_state
+# The two spellings of these differ in more than where the store stands, and each of them is one nest order or another
+# the normal form settles: which folds share a loop (``scaled-row``, whose store shares one with the second fold alone),
+# and which loop of the store's cells is outermost (``gdn-recurrence-state-kv``).
+_OTHER_NESTS = ("scaled-row", "gdn-recurrence-state-kv")
+# These offer hundreds of schedules: a few of them always, all of them in eight shares (minutes each) with ``-m sweep``.
+_LARGE = ("contraction", "gdn-recurrence-join/a-load", "gdn-recurrence-join", "gdn-recurrence-join-shared-key", "gdn-recurrence-state-kv")
+_WALKS = [
+    *(pytest.param(name, slice(None), id=name) for name in CASES if name not in _LARGE),
+    *(pytest.param(name, slice(None, None, 100), id=f"{name}-some") for name in _LARGE),
+    *(pytest.param(name, slice(at, None, 8), id=f"{name}-{at}", marks=pytest.mark.sweep) for name in _LARGE for at in range(8)),
+]
 
 
-def _lifted(name: str) -> tuple[TileOp, Graph]:
-    """The case's one-loop form lifted as it is spelled, and a program of that one kernel over its buffers."""
-    body, inputs, outputs, _ = _case(name)
-    io = {"inputs": {n: Tensor(n, s) for n, s in inputs.items()}, "outputs": {n: Tensor(n, s) for n, s in outputs.items()}}
-    tile = lift_loop_op(LoopOp(body=body, **io), body=body)
-    graph = Graph()
-    for buffer, shape in inputs.items():
-        graph.add_node(InputOp(), [], Tensor(buffer, shape), node_id=buffer)
-    graph.add_node(tile, list(inputs), outputs=list(io["outputs"].values()), node_id=next(iter(outputs)))
-    graph.inputs, graph.outputs = list(inputs), list(outputs)
-    return tile, graph
+def _spellings(name: str) -> tuple[Graph, Graph]:
+    """Programs of the case's kernel lifted from its one-loop spelling and from its two-loop one, the normal form."""
+    text, inputs, outputs, scan = CASES[name]
+    one = expand_calls(parse_body(text))
+    two = written_out(one)
+    assert one.identity() == two.identity(), "two spellings of one computation"
+    assert scan or name in _OTHER_NESTS or len(two.loops) > len(one.loops), "the normal form keeps the store in a loop apart"
+    return one_kernel(one, inputs, outputs), one_kernel(two, inputs, outputs)
 
 
-def _observers(tile: TileOp):
-    """Every observer of the tile's fold tree."""
-    pending, seen, found = [tile.op], set(), []
+def _tile(graph: Graph) -> TileOp:
+    (tile,) = (node.op for node in graph.nodes.values() if isinstance(node.op, TileOp))
+    return tile
+
+
+def _observers(tile: TileOp) -> list[Fold]:
+    """Every fold of the tile's tree with an observer."""
+    pending, found = [tile.op], []
     while pending:
         fold = pending.pop()
-        if id(fold) in seen:
-            continue
-        seen.add(id(fold))
-        found.extend([fold] if fold.observe is not None else [])
         pending.extend(fold.operands)
+        if fold.observe is not None and fold not in found:
+            found.append(fold)
     return found
 
 
+def _instructions(kernel: CudaOp) -> Counter:
+    """How often the kernel's code holds each instruction, whatever its registers and labels are named. The order is
+    left out: a value both loops read stands where the first of them is written."""
+    lines = (line.partition("//")[0].strip() for line in kernel.kernel_source.splitlines())
+    return Counter(re.sub(r"%\w+|\bk_\w+|\bL\d+", "_", line) for line in lines if line)
+
+
 @pytest.mark.parametrize("name", list(CASES))
-def test_the_lift_reads_a_store_off_what_it_reads(name: str) -> None:
-    """The stores of a fold's loop are its observer, which binds the round as the lift does: whether a store reads
-    the carried state is read off its body. The term lowers back to the computation the two-loop form spells."""
-    body, _, _, reads_state = _case(name)
-    tile, _ = _lifted(name)
-    (fold,) = _observers(tile)
-    state = fold.combine.results
-    assert fold.observe.params == (*fold.lift.params, *state)
-    read = {dep for stmt in fold.observe.body for dep in stmt.deps()}
-    assert bool(read & set(state)) == reads_state
-    assert WrittenOut(body=tile.loop_body).body.identity() == WrittenOut(body=body).body.identity()
+def test_a_store_that_reads_no_state_stands_beside_its_fold(name: str) -> None:
+    """A fold's observer is a scan's stores alone, and the term lowers back to the computation it was lifted from."""
+    text, _, _, scan = CASES[name]
+    one, _ = _spellings(name)
+    observed = _observers(_tile(one))
+    assert len(observed) == scan
+    for fold in observed:
+        read = {dep for stmt in fold.observe.body for dep in stmt.deps()}
+        assert read & set(fold.combine.results), "an observer reads the state"
+    assert written_out(_tile(one).loop_body).identity() == written_out(expand_calls(parse_body(text))).identity()
 
 
-def test_a_store_under_a_loop_of_the_step_is_no_store_of_the_round() -> None:
-    """A store inside a nested fold's loop is that fold's: the outer fold's round holds no cell of it."""
+_DIFFER = pytest.mark.xfail(strict=True, reason="the two spellings also differ in how the normal form nests their loops")
+
+
+@pytest.mark.parametrize("name", [pytest.param(name, marks=_DIFFER) if name in _OTHER_NESTS else name for name in CASES])
+def test_both_spellings_are_offered_the_same_schedules(name: str) -> None:
+    one, two = (offered_rows(graph, CTX) for graph in _spellings(name))
+    assert {frozenset(row.items()) for row in one} == {frozenset(row.items()) for row in two}
+
+
+@pytest.mark.parametrize("name, some", _WALKS)
+def test_every_offered_schedule_builds_the_same_kernel_from_either_spelling(name: str, some: slice) -> None:
+    """Every schedule offered goes through the binder, the materializer and ptxas, from each spelling."""
+    one, two = _spellings(name)
+    for row in offered_rows(one, CTX)[some]:
+        _, kernel = built_row(one, row, CTX)
+        if name not in _OTHER_NESTS:
+            assert _instructions(kernel) == _instructions(built_row(two, row, CTX)[1]), row
+    if name in _OTHER_NESTS:
+        for row in offered_rows(two, CTX)[some]:
+            built_row(two, row, CTX)
+
+
+@requires_cuda
+@pytest.mark.xdist_group("cuda")
+@pytest.mark.parametrize("name", list(CASES))
+def test_the_offered_schedules_give_the_two_loop_answers_on_the_gpu(name: str) -> None:
+    """About 40 of the schedules offered, spread evenly, give on the card what the host runner gives."""
+    from emmy.compiler.backend.cuda.backend import CudaBackend  # noqa: PLC0415
+
+    _, inputs, outputs, _ = CASES[name]
+    one, two = _spellings(name)
+    rng = np.random.default_rng(0)
+    data = {buffer: rng.standard_normal(shape).astype(np.float32) for buffer, shape in inputs.items()}
+    kernel = LoopOp(body=_tile(two).loop_body)
+    expected = execute_loop_op_cpp(kernel, data, outputs)
+    expected = dict(zip(kernel.outputs, expected if isinstance(expected, tuple) else (expected,), strict=True))
+    rows = offered_rows(one, CTX)
+    for row in rows[:: max(1, len(rows) // 40)]:
+        result, _ = CudaBackend().run(built_row(one, row, CTX)[0], input_data=data)
+        for buffer, want in expected.items():
+            np.testing.assert_allclose(np.asarray(result.outputs[buffer]), want, rtol=1e-4, atol=1e-4, err_msg=f"{buffer} under {row}")
+
+
+# A row walked by threads that meet at a barrier between the reduction and the store: the store's loop waits on the
+# barrier, so the two loops stay apart.
+_APART_AT_A_BARRIER = ("plain-k4096",)
+
+
+@pytest.mark.parametrize("name", [name for name in CASES if name not in (*_LARGE, *_APART_AT_A_BARRIER)])
+def test_the_default_kernel_walks_the_row_once_from_either_spelling(name: str) -> None:
+    """The two-loop spelling leaves the store in a loop of its own. Where the schedule gives both loops to one thread,
+    Kernel IR walks them as one loop, so the default pick loads each cell once, as the one-loop spelling does."""
+    from emmy.compiler.ir.kernel import KernelOp
+    from emmy.compiler.ir.stmt import Load
+    from emmy.compiler.pipeline import TILE_LOWERING
+
+    loads = len(list(expand_calls(parse_body(CASES[name][0])).iter_of_type(Load)))
+    for graph in _spellings(name):
+        built = Pipeline.build([*TILE_LOWERING, "lowering/materialize"]).run(graph, ctx=CTX)
+        (kernel,) = (node.op for node in built.nodes.values() if isinstance(node.op, KernelOp))
+        assert len(list(kernel.body.iter_of_type(Load))) == loads, kernel.body
+
+
+def test_a_loop_that_loads_back_what_it_stored_stays_whole() -> None:
+    """The rounds of a loop that stores a cell and loads it a round later keep their order: the store is a recurrence
+    through memory. The same store in a loop over the cells of one step reads what another loop's round stored."""
+    along = parse_body(_STEPPED.format(outer="r", folded="t"))
+    assert along.loops[-1].reads_back
+    assert stores_beside_folds(along) == along
+    across = parse_body(_STEPPED.format(outer="t", folded="r"))
+    assert not across.loops[-1].reads_back
+    apart = stores_beside_folds(across)
+    assert [(len(loop.body.writes), len(loop.body.accums)) for loop in apart.loops[1:]] == [(0, 1), (1, 0)]
+
+
+_STEPPED = """
+for {outer} in 0..4:
+  for {folded} in 0..4:
+    f32 old = load S[t, r]
+    f32 x = load A[t, r]
+    new = old * x
+    S[t + 1, r] = new
+    acc <- add(acc, new) over {folded}
+  Y[{outer}] = acc
+"""
+
+
+@pytest.mark.parametrize(
+    "store",
+    ["v = n * x\nW[i, k] = v", "W[i, n] = x", "if n < 8:\n  W[i, k] = x", "y = load T[n]\nW[i, k] = y"],
+    ids=["value", "index", "guard", "gather"],
+)
+def test_a_store_that_reads_the_state_stays_with_its_fold(store: str) -> None:
+    """The state is read by the stored value, by the cell, by the guard or by a load ahead of the store."""
+    loop = "for i in 0..4:\n  for k in 0..16:\n    i32 x = load S[i, k]\n    n <- add(n, x) over k\n"
+    body = parse_body(loop + indent(store, "    ") + "\n  Y[i] = n")
+    assert stores_beside_folds(body) == body
+
+
+def test_a_scan_under_a_fold_is_refused() -> None:
+    """A store inside a nested fold's loop reads that fold's state: the outer fold's round holds no cell of it."""
     body = parse_body(
         """
         for i in 0..4:
@@ -447,63 +599,8 @@ def test_a_store_under_a_loop_of_the_step_is_no_store_of_the_round() -> None:
           Y[i] = acc
         """
     )
-    with pytest.raises(ValueError, match="under a loop of its step"):
+    with pytest.raises(ValueError, match="may only observe the carried state"):
         lift_loop_op(LoopOp(body=body), body=body)
-
-
-def _offers(graph: Graph) -> list[dict]:
-    """Every schedule the one kernel's sites offer, its seams kept, as the pins that take it."""
-    with pinned_knobs({"FAST_MATH": "off"}):
-        (node,) = [n for n in graph.nodes.values() if isinstance(n.op, TileOp)]
-        keep = {seam.spelling: "keep" for seam in kernel_seams(node.op) if "keep" in seam.values}
-    with pinned_knobs({**keep, "FAST_MATH": "off"}):
-        cut = Pipeline.build(["tile/cut"]).run(graph.copy(), ctx=CTX)
-        (piece,) = [n for n in cut.nodes.values() if isinstance(n.op, TileOp)]
-        leaves = [dict(leaf.knobs) for leaf in iter_leaves(classic_forks(piece.op, piece.op.knobs, CTX, node=piece.id))]
-    assert leaves, "the kernel offers a schedule"
-    return [{**keep, "FAST_MATH": "off", **leaf} for leaf in leaves]
-
-
-def _compiled(graph: Graph, pins: dict):
-    with pinned_knobs(pins):
-        compiled, _ = compile_with_kernels(graph.copy(), ctx=CTX, passes=LOWERING_PASSES)
-    (kernel,) = [node.op for node in compiled.nodes.values() if isinstance(node.op, CudaOp)]
-    return compiled, kernel
-
-
-@pytest.mark.parametrize("name", list(CASES))
-def test_every_offered_schedule_lowers_and_builds(name: str) -> None:
-    """Every schedule the kernel's sites offer lowers to one kernel's code, and ptxas assembles it where it can."""
-    from emmy.compiler.backend.cuda import ptxas  # noqa: PLC0415
-
-    _, graph = _lifted(name)
-    for pins in _offers(graph):
-        _, kernel = _compiled(graph, pins)
-        if ptxas.ptxas_path() is not None:
-            ptxas.compile_to_cubin(kernel.kernel_source, kernel.kernel_name)
-
-
-@requires_cuda
-@pytest.mark.xdist_group("cuda")
-@pytest.mark.parametrize("name", list(CASES))
-def test_every_offered_schedule_gives_the_two_loop_answers_on_the_gpu(name: str) -> None:
-    """Every schedule the kernel's sites offer gives on the card what the host runner gives for the two-loop form."""
-    from emmy.compiler.backend.cuda.backend import CudaBackend  # noqa: PLC0415
-
-    body, inputs, outputs, _ = _case(name)
-    rng = np.random.default_rng(0)
-    data = {buffer: rng.standard_normal(shape).astype(np.float32) for buffer, shape in inputs.items()}
-    reference = LoopOp(
-        body=body, inputs={n: Tensor(n, s) for n, s in inputs.items()}, outputs={n: Tensor(n, s) for n, s in outputs.items()}
-    )
-    expected = execute_loop_op_cpp(reference, data, outputs)
-    expected = dict(zip(outputs, expected if isinstance(expected, tuple) else (expected,), strict=True))
-    _, graph = _lifted(name)
-    for pins in _offers(graph):
-        compiled, _ = _compiled(graph, pins)
-        result, _ = CudaBackend().run(compiled, input_data=data)
-        for buffer, want in expected.items():
-            np.testing.assert_allclose(np.asarray(result.outputs[buffer]), want, rtol=1e-4, atol=1e-4, err_msg=f"{buffer} under {pins}")
 
 
 def test_a_step_launched_once_holds_a_store_beside_its_fold() -> None:

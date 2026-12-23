@@ -425,35 +425,8 @@ fn over_range(parts: &Parts, lift: Lambda) -> Result<Lambda> {
     ))
 }
 
-/// `observe` over what `lift` binds, in the lift's order, then the carried state: the orientation swaps the lift's
-/// operand params, the pruning drops the ones nothing reads and a range adds the coordinates it reads, and the observer
-/// reads the same round. One that reads a name the lift does not bind is left as it is, for the check to refuse.
-fn over_round(parts: &Parts, lift: &Lambda, observe: Lambda) -> Lambda {
-    let Some(base) = &parts.base else {
-        return observe;
-    };
-    let params: Vec<Name> = lift
-        .params()
-        .iter()
-        .chain(base.results())
-        .copied()
-        .collect();
-    let defined = observe.body().defined();
-    let bound = observe
-        .body()
-        .ssa_uses()
-        .iter()
-        .all(|name| params.contains(name) || defined.contains(name));
-    if observe.params() == params.as_slice() || !bound {
-        return observe;
-    }
-    Lambda::formed(params, observe.body().clone(), observe.results().to_vec())
-}
-
 impl Fold {
-    /// An observer, the stores of the loop's round, binds what the lift binds (the iteration var, every operand-bound
-    /// param, the coordinates it reads) then the carried state, and defines fresh names. Whether it reads the state is
-    /// a reading of its body: a scan's does, a plain store's does not.
+    /// An observer binds the iteration var then the carried state, and defines fresh names.
     fn check_observer(&self, observe: &Lambda) -> Result<()> {
         let combine = self
             .combine()?
@@ -466,16 +439,13 @@ impl Fold {
             ));
         }
         let expected: Vec<Name> = self
-            .0
-            .lift
-            .params()
-            .iter()
-            .chain(combine.results())
-            .copied()
+            .axis()
+            .into_iter()
+            .chain(combine.results().iter().copied())
             .collect();
         if observe.params() != expected.as_slice() {
             return Err(Error::Value(format!(
-                "observer params {:?} must bind what the lift binds then the carried state {expected:?} positionally",
+                "observer params {:?} must bind the iteration var then the carried state {expected:?} positionally",
                 observe.params()
             )));
         }
@@ -514,9 +484,6 @@ impl Fold {
             check_zero_axis(&parts, &lift)?;
         }
         let lift = over_range(&parts, lift)?;
-        if let Some(observe) = parts.observe.take() {
-            parts.observe = Some(over_round(&parts, &lift, observe));
-        }
         parts.lift = Some(lift);
         let fold = Fold::formed(parts);
         // What the term exposes is read off its applied lift: a lift that does not apply is refused here.
@@ -713,25 +680,6 @@ impl Fold {
         }
         let applied = self.0.lift.rename(&mapping)?;
         Ok(self.0.applied.get_or_init(|| applied))
-    }
-
-    /// The observer APPLIED to the operands, as [`Fold::applied`] applies the lift: every operand-bound param spelled
-    /// as the operand result it binds, so the observer reads the round the lift reads.
-    pub fn applied_observer(&self) -> Result<Option<Lambda>> {
-        let Some(observe) = &self.0.observe else {
-            return Ok(None);
-        };
-        let mapping: HashMap<Name, Name> = self
-            .bindings()
-            .iter()
-            .map(|binding| {
-                (
-                    binding.param,
-                    self.0.operands[binding.operand].exposes()[binding.component],
-                )
-            })
-            .collect();
-        Ok(Some(observe.rename(&mapping)?))
     }
 
     /// The applied lift of a formed term: formation refused a lift that does not apply.

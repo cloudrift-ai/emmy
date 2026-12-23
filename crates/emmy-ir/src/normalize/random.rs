@@ -294,6 +294,9 @@ impl Run {
                     let value = self.call(walk.expect("a step reads a recurrence"), &place, None);
                     at.insert(recur.name, value);
                 }
+                Statement::Init(init) => {
+                    at.insert(init.name, Num::Float(init.identity.0));
+                }
                 other => panic!("{} is not run here", other.ty()),
             }
         }
@@ -307,14 +310,16 @@ impl Run {
         open: &mut Vec<Name>,
         walk: Option<&Arc<Subroutine>>,
     ) {
-        // The reductions whose outermost axis this is start again, each from what folding nothing gives.
-        for stmt in l.body.iter_stmts() {
-            if let Statement::Accum(accum) = &*stmt
-                && accum.axes.contains(&l.axis.name)
-                && !accum.axes.iter().any(|axis| open.contains(axis))
-            {
-                let nothing = accum.op.known().unwrap().seed().unwrap();
-                at.insert(accum.name, Num::Float(f64::from(nothing as f32)));
+        // A loop that seeds starts every reduction that escapes its body, each from what folding nothing gives.
+        if l.seed {
+            let started = l.body.escaping_states();
+            for stmt in l.body.iter_stmts() {
+                if let Statement::Accum(accum) = &*stmt
+                    && started.contains(&accum.name)
+                {
+                    let nothing = accum.op.known().unwrap().seed().unwrap();
+                    at.insert(accum.name, Num::Float(f64::from(nothing as f32)));
+                }
             }
         }
         let (first, last) = match &l.range {
@@ -2277,7 +2282,8 @@ fn a_test_of_sums_quotients_and_remainders_holds_where_it_held() {
 
 /// Kernels that fold one value both in a loop of their own and beside it, or that fold several values in one loop
 /// where only some statements fold each once: a loop is taken apart into its reductions only where each value is
-/// folded by one statement, at any depth. Each, with its parts in either order where it has two, computes what it says.
+/// folded by one statement, at any depth, and no update leaves the loop it is folded over. Each, with its parts in
+/// either order where it has two, computes what it says.
 const FOLDED_BY_A_LOOP_AND_BESIDE_IT: &[&str] = &[
     // A scan stored inside the inner loop, the other update beside it.
     "for i in 0..4:
@@ -2392,6 +2398,54 @@ const FOLDED_BY_A_LOOP_AND_BESIDE_IT: &[&str] = &[
   O[i] = n
   P[i] = p
   Q[i] = q",
+    // An update that reads nothing of the axis folded, under a test, under two and in a loop: it runs every pass.
+    "for i in 0..4:
+  f32 x = load X[i]
+  for k in 0..4:
+    f32 y = load Y[i, k]
+{part}
+    m <- add(m, y) over k
+{part}
+    if i < 2:
+      m <- add(m, x) over k
+{part}
+  O[i] = m",
+    "for i in 0..4:
+  f32 x = load X[i]
+  for k in 0..4:
+    f32 y = load Y[i, k]
+{part}
+    m <- add(m, y) over k
+{part}
+    if x < 0.5:
+      if 0 < i:
+        m <- add(m, x) over k
+{part}
+  O[i] = m",
+    "for i in 0..4:
+  for k in 0..4:
+    f32 y = load Y[i, k]
+{part}
+    m <- add(m, y) over k
+{part}
+    for j in 0..2 seed=false:
+      f32 z = load Z[i, j]
+      m <- add(m, z) over k, j
+{part}
+  O[i] = m",
+    // The same in a subroutine, called at two places.
+    "sub part(i in 0..4) -> m:
+  f32 x = load X[i]
+  for k in 0..4:
+    f32 y = load Y[i, k]
+    m <- add(m, y) over k
+    if i < 2:
+      m <- add(m, x) over k
+for i in 0..4:
+  f32 a = call part[X, Y](i)
+  f32 b = call part[X, Y](3 - i)
+  f32 c = a * b
+  O[i] = c",
 ];
 
 #[test]
@@ -2528,5 +2582,468 @@ fn a_run_of_commuting_updates_has_one_form_and_one_answer() {
             "{kernel}\n{}",
             forms.into_iter().collect::<Vec<_>>().join("\n\n")
         );
+    }
+}
+
+/// Kernels that read a sum while it runs, where two reads look alike and hold two values.
+const READS_OF_A_RUNNING_SUM: &[&str] = &[
+    "for a in 0..3:
+  for b in 0..2:
+    f32 x = load Y[a, b]
+    f32 y = s * 0.5
+    W[a, b] = y
+    s <- add(s, x) over b
+    for k in 0..2 seed=false:
+      f32 z = s * 0.5
+      V[a, b, k] = z
+      f32 w = load X[a, k]
+      s <- add(s, w) over b, k
+  O[a] = s",
+    // Each update names the outer loop alone.
+    "for a in 0..3:
+  for b in 0..2:
+    f32 x = load Y[a, b]
+    f32 y = s * 0.5
+    W[a, b] = y
+    s <- add(s, x) over b
+    for j in 0..2 seed=false:
+      f32 z = s * 0.5
+      V[a, b, j] = z
+      for k in 0..2 seed=false:
+        f32 u = s * 0.5
+        U[a, b, j, k] = u
+        f32 w = load X[a, k]
+        s <- add(s, w) over b
+  O[a] = s",
+    // The loop inside updates nothing: its reads are the ones of the step around it.
+    "for a in 0..3:
+  for b in 0..2:
+    for m in 0..2:
+      f32 y = s * 0.5
+      W[a, b, m] = y
+    for k in 0..2 seed=false:
+      f32 z = s * 0.5
+      V[a, b, k] = z
+      f32 w = load X[a, k]
+      s <- add(s, w) over b, k
+    f32 x = load Y[a, b]
+    s <- add(s, x) over b
+  O[a] = s",
+    // One branch reads behind its update, the other ahead of it.
+    "for a in 0..3:
+  for b in 0..3:
+    f32 x = load Y[a, b]
+    f32 w = load X[a, b]
+    if b < 1:
+      s <- add(s, w) over b
+      f32 y = s * 0.5
+      W[a, b] = y
+    else:
+      f32 z = s * 0.5
+      V[a, b] = z
+      s <- add(s, x) over b
+    s <- add(s, x) over b
+  O[a] = s",
+    // Two sums, each with its own start, and one loop that adds the same to both.
+    "for a in 0..3:
+  for b in 0..2:
+    f32 x = load Y[a, b]
+    f32 y = load X[a, b]
+    s <- add(s, x) over b
+    t <- add(t, y) over b
+    for k in 0..2 seed=false:
+      f32 w = load X[a, k]
+      s <- add(s, w) over b, k
+      t <- add(t, w) over b, k
+      f32 p = s * 0.5
+      f32 q = t * 0.5
+      W[a, b, k] = p
+      V[a, b, k] = q
+  O[a] = s
+  P[a] = t",
+    // The sum up to one step of the outer loop, and the same sum up to one step of the inner.
+    "for a in 0..3:
+  for k in 0..2:
+    f32 x = load X[k]
+    s <- add(s, x) over k
+    f32 z = s * 0.5
+    V[a, k] = z
+    for j in 0..2:
+      f32 w = load X[j]
+      t <- add(t, w) over j
+      f32 y = t * 0.5
+      W[a, k, j] = y
+  O[a] = s",
+    // Two sums take one value first, and one of them another behind it.
+    "for a in 0..3:
+  for k in 0..3:
+    f32 x = load X[k]
+    s <- add(s, x) over k
+    t <- add(t, x) over k
+    f32 y = s * 0.5
+    W[a, k] = y
+    f32 w = load Y[a + 2]
+    s <- add(s, w) over k
+    f32 z = t * 0.5
+    V[a, k] = z
+  O[a] = s
+  P[a] = t",
+    // Two sums that start at two numbers.
+    "for a in 0..3:
+  init f32 s = 1.0
+  init f32 t = 2.0
+  for b in 0..3 seed=false:
+    f32 x = load X[a, b]
+    s <- add(s, x)
+    t <- add(t, x)
+  O[a] = s
+  P[a] = t",
+    // Each branch starts a sum of its own at one number.
+    "for a in 0..3:
+  if a < 2:
+    init f32 s = 2.0
+    f32 y = s * 0.5
+    W[a] = y
+    f32 x = load X[a]
+    s <- add(s, x)
+    O[a] = s
+  else:
+    init f32 t = 2.0
+    f32 z = t * 0.5
+    V[a] = z
+    f32 w = load Y[a]
+    t <- add(t, w)
+    P[a] = t",
+];
+
+#[test]
+fn two_reads_of_a_running_sum_are_two_values() {
+    for kernel in READS_OF_A_RUNNING_SUM {
+        let given = body(kernel);
+        let want = Run::of(&given).stored;
+        for (step, form) in [
+            ("normal", normalize_body(&given).unwrap()),
+            (
+                "optimized",
+                crate::normalize::optimize_body(&given).unwrap(),
+            ),
+        ] {
+            let got = Run::of(&form).stored;
+            assert_eq!(want.len(), got.len());
+            for (cell, want) in &want {
+                let near = (want - got[cell]).abs() <= 1e-4 * want.abs().max(1.0);
+                assert!(
+                    near,
+                    "{step} {cell:?}: {want}, {}\n{kernel}\n\n{}",
+                    got[cell],
+                    text(&form)
+                );
+            }
+        }
+    }
+}
+
+/// Kernels where a number stands for the coordinate a quotient in a test reads: the test beside it holds it to one, its
+/// loop has one trip, a call gives it, a choice reads it on the side of the number. The test compares integers.
+const QUOTIENTS_IN_A_TEST: &[&str] = &[
+    "for i in 0..4:
+  for k in 0..2:
+    f32 x = load X[i, k]
+    f32 y = load Y[i, k]
+    v = select:
+      x when i / 2 < k && k == i
+      y when true
+    O[i, k] = v",
+    "for i in 0..8:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    f32 y = load Y[i, k]
+    v = select:
+      x when (5 - i) / 2 + 1 < k && i == 2 * k
+      y when i / 4 == k && i / 2 == 1
+      x when true
+    O[i, k] = v",
+    "for i in 1..2 of 4:
+  for k in 0..2:
+    f32 x = load X[i, k]
+    f32 y = load Y[i, k]
+    v = select:
+      x when i / 2 < k
+      y when true
+    O[i, k] = v",
+    "sub s(p in 0..4, q in 0..2) -> v:
+  f32 x = load X[p, q]
+  f32 y = load Y[p, q]
+  v = select:
+    x when p / 2 < q && q == p
+    y when true
+for k in 0..2:
+  f32 a = call s[X, Y](1, k)
+  f32 b = call s[X, Y](3, k)
+  f32 c = a - b
+  O[k] = c",
+    "for i in 0..4:
+  for k in 0..2:
+    f32 x = load X[i, k]
+    f32 y = load Y[i, k]
+    O[i, k] = y
+    if i / 2 < k && k == i:
+      P[i, k] = x",
+];
+
+#[test]
+fn a_quotient_in_a_test_floors_at_a_number() {
+    for kernel in QUOTIENTS_IN_A_TEST {
+        checked(kernel);
+        let optimized = crate::normalize::optimize_body(&body(kernel)).unwrap();
+        let (want, got) = (Run::of(&body(kernel)), Run::of(&optimized));
+        assert_eq!(want.stored, got.stored, "{kernel}\n\n{}", text(&optimized));
+    }
+}
+
+/// Kernels with loops that start their sums beside loops that go on with one started further out, and with a sum
+/// updated in several places and read while it runs.
+const STARTED_AND_CONTINUED: &[&str] = &[
+    // Two loops over one range, one that starts a sum and one that goes on with the other.
+    "for a in 0..3:
+  for k in 0..3:
+    for b in 0..2 seed=false:
+      f32 x = load Y[k]
+      s <- add(s, x) over k, b
+    for c in 0..2:
+      f32 y = load Y[k]
+      t <- add(t, y) over c
+    O[a, k] = t
+  P[a] = s",
+    // The same under a test, over two ranges.
+    "for a in 0..3:
+  for k in 0..3:
+    if a < 1:
+      for c in 0..3:
+        f32 x = load X[k]
+        t <- add(t, x) over c
+      O[a, k] = t
+      for b in 0..3 seed=false:
+        f32 y = load Y[b]
+        s <- add(s, y) over k, b
+  P[a] = s",
+    // The sum so far, read in the loop around the one that goes on with it: no value of the coordinates alone.
+    "for a in 0..3:
+  for k in 0..3:
+    for b in 0..2 seed=false:
+      for c in 0..2 seed=false:
+        f32 x = load Y[k]
+        s <- add(s, x) over k, b, c
+      f32 y = s * 0.5
+      W[a, k, b] = y",
+    "for a in 0..3:
+  for k in 0..3:
+    for b in 0..2 seed=false:
+      if b < 1:
+        f32 x = load X[k]
+        s <- add(s, x) over k, b
+      f32 y = s * 0.5
+      W[a, k, b] = y",
+    // A sum read where one branch updates it needs what the other adds, whatever leaves the loop beside it.
+    "for a in 0..3:
+  for k in 0..3:
+    f32 x = load X[k]
+    s <- add(s, x) over k
+    for c in 0..3:
+      if c < 2:
+        f32 y = load X[k]
+        t <- add(t, y) over c
+      else:
+        f32 z = load Y[a, k]
+        t <- add(t, z) over c
+        f32 w = t * 0.5
+        W[a, k, c] = w
+  O[a] = s",
+];
+
+#[test]
+fn a_loop_starts_its_sums_or_goes_on_with_them() {
+    for kernel in STARTED_AND_CONTINUED {
+        checked(kernel);
+    }
+}
+
+/// Reductions read both ways take the way of the two that stands first, each way read as the round leaves it. The
+/// kernels are generator seeds whose two ways were compared under less than the round knows, or from two places, so
+/// each round took the other way and the body never settled.
+///
+/// A reduction read both ways under a guarded range (`(1 <= i1 ? i1 - 1 : 0)..`), with a read that a choice takes
+/// only where `i1` is 0 (seed 46614908). Demand writes that into the read's index in the same round. The fact belongs to
+/// the read and not to the range around it, which is read at every outer value: in the third kernel (seed 46691589)
+/// the read runs only where `i1` is past 1, and that fact written into the range of `k2` would add a trip at `i1 = 0`
+/// that reads `Y[-1]`.
+const READ_UNDER_DEMAND: &[&str] = &[
+    "for i1 in 0..4:
+  for k2 in (1 <= i1 ? i1 - 1 : 0)..i1 + 1 of 4:
+    for k4 in 0..2 of 3:
+      f32 x6 = load X[5 - k4, 2 * k2 + i1]
+      t5 <- minimum(t5, x6) over k4
+      f32 x8 = load W[13 - i1 - k2, 2 * k2 + k4]
+      let f32 z9 = -inf
+      v10 = select:
+        z9 when k4 <= i1
+        x8 when true
+      t7 <- maximum(t7, v10) over k4
+    f32 v11 = t5 * t7
+    t3 <- add(t3, v11) over k2
+  O12[i1] = t3",
+    "for i1 in 0..3:
+  for k2 in 0..i1 + 1 of 3:
+    for k4 in (1 <= i1 ? i1 - 1 : 0)..i1 + 1 of 3:
+      f32 x6 = load W[k4, 1 - 1 * k4]
+      t5 <- add(t5, x6) over k4
+    let f32 z9 = -inf
+    v10 = select:
+      t5 when i1 < k2
+      z9 when true
+    t3 <- maximum(t3, v10) over k2
+  O20[i1] = t3",
+    "for i1 in 0..3:
+  for k2 in (1 <= i1 ? i1 - 1 : 0)..2:
+    for k4 in 0..2:
+      f32 x6 = load X[(1 - k4 + k2) / 1]
+      let f32 z7 = 0.0
+      v8 = select:
+        x6 when k4 - 1 < i1 - 2
+        z7 when true
+      t5 <- add(t5, v8) over k4
+    f32 x9 = load Y[1 - 1 * k2]
+    f32 v10 = t5 + x9
+    t3 <- maximum(t3, v10) over k2
+  O14[i1] = t3",
+];
+
+/// A loop of one trip (`k5` in `i1 + 1..2`) around a loop whose range reads it (`k10` in `k5..3`) and holds a fold over
+/// both (seed 46378979). The range step writes the trip's value into the statements inside, not into that range.
+const ONE_TRIP_UNDER_A_RANGE: &[&str] = &["for i1 in 0..2:
+  for i2 in 0..1:
+    for k3 in 0..2:
+      for k5 in i1 + 1..2:
+        for k10 in k5..3:
+          f32 x11 = load Y[1 * k10 + k3, 1 - k10]
+          t6 <- minimum(t6, x11) over k5, k10
+        u14 <- add(u14, t6) over k5
+      t4 <- minimum(t4, u14) over k3
+    O22[i1, i2] = t4"];
+
+/// A reduction (`k3`) whose reads go one way or both, as the reduction inside it (`k30`, over a range that reads `k3`)
+/// is turned or not (seed 46324071). Read one way, it was placed where its reads stand; read both ways, it counted its
+/// trips from 0, so its two ways were compared from two places. It counts its trips from 0 either way.
+const WAY_WAITS_ON_A_LOOP_INSIDE: &[&str] = &["for i1 in 0..3:
+  for i2 in 0..1:
+    for k3 in 0..2:
+      for k30 in 0..k3 + 1 of 2:
+        f32 x32 = load X[k3, k30]
+        f32 x33 = load X[i1 + 1 - k30]
+        v34 = select:
+          x32 when i1 / 2 < k30
+          x33 when true
+        t31 <- add(t31, v34) over k30
+      let f32 z35 = 0.0
+      v36 = select:
+        z35 when k3 < i1
+        t31 when true
+      t29 <- add(t29, v36) over k3
+    O38[i1, i2] = t29"];
+
+/// Reductions read both ways, one inside another whose range reads the outer axis (seed 31013624, which settles on
+/// main). Taken both ways the inner one first, its two ways never met; the outer one goes first. Which order is right
+/// for every such nest is open: seed 46247912 needs the inner one first.
+const BOTH_WAYS_OUTER_FIRST: &[&str] = &["for i1 in 0..2:
+  for k2 in 0..2:
+    for k4 in k2 + 1..4:
+      f32 x6 = load Y[k4 < 2 ? k4 : 0, 1 - k4]
+      f32 x7 = load X[k4]
+      f32 v8 = x6 * x7
+      t5 <- add(t5, v8) over k4
+    let f32 z9 = -inf
+    v10 = select:
+      t5 when i1 + k2 < 2
+      z9 when true
+    t3 <- maximum(t3, v10) over k2
+  O23[i1] = t3"];
+
+#[test]
+fn the_two_ways_of_a_reduction_are_read_as_the_round_leaves_them() {
+    for kernels in [
+        READ_UNDER_DEMAND,
+        ONE_TRIP_UNDER_A_RANGE,
+        WAY_WAITS_ON_A_LOOP_INSIDE,
+        BOTH_WAYS_OUTER_FIRST,
+    ] {
+        for kernel in kernels {
+            checked(kernel);
+        }
+    }
+}
+
+/// A kernel whose reduction reads by its axis and an inner loop's (`Y[k + m]`), where a loop further in has a range that
+/// reads the inner axis. The inner loop's axis is no place the outer range can move to: moved by it, the inner loop read
+/// its axis in its own range, and taking that range ran with no end.
+const MOVED_BY_AN_INNER_AXIS: &[&str] = &["for i in 0..2:
+  for k in 0..2:
+    for m in 0..3 - k of 3:
+      f32 y = load Y[m + k]
+      for n in (1 <= m ? m - 1 : 0)..m + 1 of 3:
+        f32 v = y * 0.5
+        t <- maximum(t, v) over m, n
+      f32 h = tanh(t)
+      u <- add(u, h) over m
+    let f32 z = inf
+    w = select:
+      u when i <= k
+      z when true
+    s <- minimum(s, w) over k
+  O[i] = s"];
+
+#[test]
+fn a_range_moves_by_no_inner_axis() {
+    for kernel in MOVED_BY_AN_INNER_AXIS {
+        checked(kernel);
+    }
+}
+
+/// Two reductions over one loop, whose accesses agree only where a parameter of one reads the axis of that loop
+/// (generator seeds 46403341, shrunk, and 50008765). A parameter is one value over the whole subroutine, so that is no
+/// answer: taken, it put the axis into the loop's own range, and the proof that the two are one value never settled.
+/// The second ran for hours after #1665, until #1668 made such a parameter a value of none.
+const PARAMETER_READS_AN_AXIS: &[&str] = &[
+    "for i13 in 0..2:
+  for k14 in 0..2:
+    for k22 in k14..2:
+      f32 x24 = load X[(i13 + k22) / 1, 1 - k22]
+      t23 <- add(t23, x24) over k22
+      f32 x28 = load X[k22, k22 / 2]
+      t27 <- minimum(t27, x28) over k22
+    f32 v29 = t23 * t27
+    t21 <- maximum(t21, v29) over k14
+  O46[i13] = t21",
+    "for i1 in 0..4:
+  for k2 in 0..2:
+    f32 x4 = load W[0 == k2 ? i1 : 1, k2 < 2 ? k2 : 0]
+    t3 <- minimum(t3, x4) over k2
+    f32 x6 = load Y[5 - i1, i1 <= k2 ? k2 - i1 : 0]
+    let f32 z7 = 0.0
+    v8 = select:
+      x6 when k2 < (i1 + 1) / 2
+      z7 when true
+    t5 <- add(t5, v8) over k2
+    f32 x10 = load W[2 * k2 + i1, (9 - k2 + i1) / 2]
+    t9 <- add(t9, x10) over k2
+  f32 v11 = t3 + t5
+  f32 v12 = v11 + t9
+  O13[i1] = v12
+  O14[i1] = v12",
+];
+
+#[test]
+fn no_parameter_reads_the_axis_of_a_loop_of_its_subroutine() {
+    for kernel in PARAMETER_READS_AN_AXIS {
+        checked(kernel);
     }
 }

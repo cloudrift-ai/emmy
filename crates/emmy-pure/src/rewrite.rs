@@ -159,7 +159,7 @@ impl TermRewrite {
             .base()
             .map(|base| base.rename(&self.names))
             .transpose()?;
-        // The observer renames in lockstep: its params track the lift's round, then the carried state.
+        // The observer renames in lockstep: its first param tracks the axis, the rest the carried state.
         parts.observe = fold
             .observe()
             .map(|observe| {
