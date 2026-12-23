@@ -265,41 +265,66 @@ def test_emission_order_fallback_keeps_the_prior_at_every_other_node(monkeypatch
 
 
 def test_a_retry_decides_again_only_at_the_blocked_node(monkeypatch):
-    # ``y``'s two wide tiles overflow, so the compile takes three attempts; ``z``'s every tile fits. The attempts
-    # of one compile share the schedule decision memo: the prior scores ``y`` once an attempt, each under a new
-    # blocklist, and ``z`` once in the whole compile, whose later attempts take its decision from the memo and still
-    # record it in their trace, as a compile that never retried does. A second compile shares nothing.
-    import emmy.compiler.pipeline.search.policy.greedy as greedy_mod
+    # Two matmuls of two shapes, two kernels. The first attempt's first scored row is refused once, so the compile
+    # retries. The attempts of one compile share the schedule decision memo: the retry scores the blocked node alone
+    # and takes every other decision from the memo, still recorded in its trace as a compile that never retried
+    # records it. A second compile shares nothing and scores every node again.
+    import emmy.compiler.pipeline.search.policy.greedy as policy
+    import emmy.compiler.pipeline.search.strategy.greedy as strategy
+    from emmy.compiler.ir.frontend.ir import MatmulOp
+    from emmy.compiler.pipeline import CUDA_PASSES
     from emmy.compiler.pipeline.pipeline import Run
 
-    monkeypatch.setattr(greedy_mod, "_load_prior_safe", lambda: _BiggestBNFirstPrior())
-    scored: list[str] = []
-    stream = greedy_mod._stream_tiers
-    monkeypatch.setattr(greedy_mod, "_stream_tiers", lambda fp, *a: (scored.append(fp.node_id), stream(fp, *a))[1])
+    scored: list[list[str]] = []
     traces: list = []
-    resolve = Run.resolve
-    monkeypatch.setattr(Run, "resolve", lambda self, *a, **k: (r := resolve(self, *a, **k), traces.append(r[1]))[0])
+    stream, resolve, stuck = policy._stream_tiers, Run.resolve, strategy._stuck
+
+    def resolving(self, *args, **kwargs):
+        scored.append([])
+        terminal, trace = resolve(self, *args, **kwargs)
+        traces.append(trace)
+        return terminal, trace
+
+    refuse = [True]
+
+    def refused_once(terminal, rejections, **kwargs):
+        if refuse[0] and len(traces) == 1:
+            return {scored[0][0]: ("test", "the first attempt's row is refused")}
+        return stuck(terminal, rejections, **kwargs)
+
+    monkeypatch.setattr(policy, "_stream_tiers", lambda fp, *a: (scored[-1].append(fp.node_id), stream(fp, *a))[1])
+    monkeypatch.setattr(Run, "resolve", resolving)
+    monkeypatch.setattr(strategy, "_stuck", refused_once)
 
     def graph() -> Graph:
-        g = _graph_with_tile()
-        g.add_node(op=TileOp(knobs={"S_test": 2.0}), inputs=["x"], output=Tensor("z", (4,), "f32"), node_id="z")
-        g.outputs = ["y", "z"]
+        g = Graph()
+        for i, (m, k, n) in enumerate([(64, 64, 64), (128, 256, 128)]):
+            g.add_node(InputOp(), [], Tensor(f"x{i}", (m, k), "f16"), node_id=f"x{i}")
+            g.add_node(InputOp(), [], Tensor(f"w{i}", (k, n), "f16"), node_id=f"w{i}")
+            g.add_node(MatmulOp(), [f"x{i}", f"w{i}"], Tensor(f"o{i}", (m, n), "f16"), node_id=f"o{i}")
+        g.inputs, g.outputs = ["x0", "w0", "x1", "w1"], ["o0", "o1"]
         return g
 
-    def z_decision() -> dict:
-        (decision,) = [d for d in traces[-1] if d.node_id == "z"]
-        return dict(decision.knob_delta)
+    def schedules(trace) -> dict:
+        return {d.node_id: dict(d.knob_delta) for d in trace}
 
-    terminal = _two_pass_tile_pipeline(n_over_budget=2, overflowing="y").run(graph(), ctx=_small_smem_ctx())
-    assert terminal.nodes["y"].op.knobs.get("BN") == 8 and len(traces) == 3, "two retries walk y past its wide tiles"
-    assert scored.count("y") == 3 and scored.count("z") == 1, "a retry scores the blocked node alone"
-    retried = z_decision()
+    ctx = Context.from_target((12, 0))
+    Pipeline.build(CUDA_PASSES).run(graph(), ctx=ctx)
+    blocked = scored[0][0]
+    assert len(traces) == 2 and len(set(scored[0])) == 2, "two kernels scored, then one retry"
+    assert scored[1] == [blocked], "the retry scores the blocked node alone"
+    retried = schedules(traces[1])
+    assert retried[blocked] != schedules(traces[0])[blocked], "the blocked node took another row"
 
+    refuse[0] = False
     scored.clear()
     traces.clear()
-    _two_pass_tile_pipeline(n_over_budget=2).run(graph(), ctx=_small_smem_ctx())
-    assert len(traces) == 1 and z_decision() == retried, "z's decision after two retries is a single attempt's"
-    assert scored.count("y") == 1 and scored.count("z") == 1, "a fresh compile scores every node again"
+    Pipeline.build(CUDA_PASSES).run(graph(), ctx=ctx)
+    assert len(traces) == 1 and len(set(scored[0])) == 2, "a fresh compile scores every node again"
+    single = schedules(traces[0])
+    assert {n: r for n, r in retried.items() if n != blocked} == {n: r for n, r in single.items() if n != blocked}, (
+        "every decision the retry took from the memo is a single attempt's"
+    )
 
 
 def test_emission_order_fallback_skips_the_blocked_leaves(monkeypatch):
