@@ -16,7 +16,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-use super::arguments::{Affine, Parameter, Side, boxed, made_of, parameter};
+use super::arguments::{Parameter, Side, Sum, boxed, made_of, parameter, repeated_over};
 use super::canonical::{AffineTerms, affine_sum, value_canonical};
 use super::ties::unranked;
 use super::{
@@ -91,8 +91,9 @@ pub(super) struct Site {
     parameters: Vec<Parameter>,
     /// The ranges of the coordinates around the value.
     ctx: SimplifyCtx,
-    /// Whether a loop around the value repeats it: one none of its arguments read, around one they do read.
-    repeated: bool,
+    /// The loops around the value that repeat it: one none of its arguments read, around one they do read, or one
+    /// they read as fewer values than it has trips.
+    repeated: Vec<Name>,
 }
 
 /// How a value is read, which every value of one subroutine has in common: what is computed from its arguments once
@@ -114,7 +115,23 @@ impl Site {
 
     /// Whether a loop around the value repeats it.
     pub(super) fn repeats(&self) -> bool {
-        self.repeated
+        !self.repeated.is_empty()
+    }
+
+    /// The loops around the value that repeat it.
+    pub(super) fn repeated_by(&self) -> &[Name] {
+        &self.repeated
+    }
+
+    /// Whether the value is another at every trip of the loop `name`: it reads the loop, which does not repeat it.
+    pub(super) fn moves_with(&self, name: Name) -> bool {
+        let reads = |held: &Parameter| held.value().free_vars().contains(&name);
+        !self.repeated.contains(&name) && self.parameters.iter().any(reads)
+    }
+
+    /// The value as one no loop repeats on its own: its readers are repeated with it, and the repeated work is theirs.
+    pub(super) fn goes_with_its_readers(&mut self) {
+        self.repeated.clear();
     }
 
     /// Whether the value computes `name` on its way: a value of its cone, not itself.
@@ -297,7 +314,7 @@ fn at_their_places(group: Vec<Member>) -> Vec<Vec<Site>> {
                 arguments: arguments.clone(),
                 parameters,
                 ctx: site.ctx.clone(),
-                repeated: site.repeated,
+                repeated: site.repeated.clone(),
             }
         };
         members.iter().map(at_its_place).collect()
@@ -728,7 +745,14 @@ impl<'a> Sites<'a> {
                 .any(|held| held.value.free_vars().contains(name))
         };
         let innermost = nest.iter().rposition(read).unwrap_or(0);
-        let repeated = nest[..innermost].iter().any(|name| !read(name));
+        // So does a loop they read through a quotient alone: its trips are fewer values than it has.
+        let repeats = |(place, name): &(usize, &Name)| {
+            (*place < innermost && !read(name)) || repeated_over(&parameters, **name, &ctx)
+        };
+        let repeated: Vec<Name> = (nest.iter().enumerate())
+            .filter(repeats)
+            .map(|(_, name)| *name)
+            .collect();
         Ok(Some(Site {
             name,
             // Each node of the cone its own, so an integer of it is one place ([`Site::way`]).
@@ -826,8 +850,8 @@ fn related(sites: &[&Site]) -> Vec<Option<Relation>> {
             let mut read = Vec::with_capacity(sites.len());
             for site in sites {
                 read.push((
-                    site.parameters[place].affine()?,
-                    site.parameters[ahead].affine()?,
+                    site.parameters[place].parts()?,
+                    site.parameters[ahead].parts()?,
                 ));
             }
             // How many times: what a site that reads a coordinate says, and once where every site reads an integer.
@@ -837,8 +861,9 @@ fn related(sites: &[&Site]) -> Vec<Option<Relation>> {
             });
             let times = times.unwrap_or(1);
             let more = read[0].0.1 - times * read[0].1.1;
-            let holds = |((own, last), (base, least)): &(Affine, Affine)| {
-                let multiple = |(name, each): (&Name, &i64)| own.get(name) == Some(&(each * times));
+            let holds = |((own, last), (base, least)): &(Sum, Sum)| {
+                let multiple =
+                    |(part, each): (&String, &i64)| own.get(part) == Some(&(each * times));
                 own.len() == base.len() && base.iter().all(multiple) && last - times * least == more
             };
             (times != 0 && read.iter().all(holds)).then_some((ahead, times, more))
@@ -887,16 +912,24 @@ fn related(sites: &[&Site]) -> Vec<Option<Relation>> {
             };
             let mut divisors: Vec<i64> = Vec::new();
             for site in sites {
-                let (own, whole) = (site.parameters[place].value(), site.parameters[other].value());
-                let multiples = terms(whole, &site.ctx).map_or_else(|_| Vec::new(), |(parts, _)| {
-                    parts.iter().map(|(multiple, _)| *multiple).collect()
-                });
+                let (own, whole) = (
+                    site.parameters[place].value(),
+                    site.parameters[other].value(),
+                );
+                let multiples = terms(whole, &site.ctx).map_or_else(
+                    |_| Vec::new(),
+                    |(parts, _)| parts.iter().map(|(multiple, _)| *multiple).collect(),
+                );
                 divisors.extend(multiples.iter().copied());
                 if let Some(by) = divisor(own) {
                     divisors.push(by);
                     // The quotient of a multiple by as many times the integer, and of a quotient by the rest of it.
                     divisors.extend(multiples.iter().map(|multiple| multiple * by));
-                    divisors.extend(divisor(whole).filter(|under| by % under == 0).map(|under| by / under));
+                    divisors.extend(
+                        divisor(whole)
+                            .filter(|under| by % under == 0)
+                            .map(|under| by / under),
+                    );
                 }
             }
             divisors.retain(|by| *by > 1);
@@ -904,17 +937,25 @@ fn related(sites: &[&Site]) -> Vec<Option<Relation>> {
             divisors.dedup();
             // Whether `own` is the part `op` takes of `whole` by `by`, at one site.
             let taken = |site: &Site, op: Operation, by: i64| -> bool {
-                let (own, whole) = (site.parameters[place].value(), site.parameters[other].value());
+                let (own, whole) = (
+                    site.parameters[place].value(),
+                    site.parameters[other].value(),
+                );
                 let part = Expression::binary(op, whole.clone(), Expression::int(by));
                 if summed(&part, &site.ctx) == summed(own, &site.ctx) {
                     return true;
                 }
                 // A quotient of something is the quotient of its quotient, and of a multiple of it with less than
                 // the multiple more: `j / 8` is `(j / 4) / 2`, and `(2 * j + 1) / 16`.
-                let (Operation::Divide, Some((Operation::Divide, [of, over]))) = (op, own.operation()) else {
+                let (Operation::Divide, Some((Operation::Divide, [of, over]))) =
+                    (op, own.operation())
+                else {
                     return false;
                 };
-                let Some(over) = over.int_literal().filter(|over| *over > 0 && by % over == 0) else {
+                let Some(over) = over
+                    .int_literal()
+                    .filter(|over| *over > 0 && by % over == 0)
+                else {
                     return false;
                 };
                 if let Some((Operation::Divide, [inner, under])) = whole.operation()
@@ -924,15 +965,20 @@ fn related(sites: &[&Site]) -> Vec<Option<Relation>> {
                     return true;
                 }
                 let times = by / over;
-                let multiple = Expression::binary(Operation::Multiply, Expression::int(times), of.clone());
+                let multiple =
+                    Expression::binary(Operation::Multiply, Expression::int(times), of.clone());
                 let rest = Expression::binary(Operation::Subtract, whole.clone(), multiple);
-                let within = |range: crate::expr::Interval| range.lo >= 0 && range.hi < i128::from(times);
-                summed(&rest, &site.ctx).range(&site.ctx).is_some_and(within)
+                let within =
+                    |range: crate::expr::Interval| range.lo >= 0 && range.hi < i128::from(times);
+                summed(&rest, &site.ctx)
+                    .range(&site.ctx)
+                    .is_some_and(within)
             };
             for by in divisors {
                 for op in [Operation::Divide, Operation::Remainder] {
                     if sites.iter().all(|site| taken(site, op, by)) {
-                        let part = Expression::binary(op, Expression::var(OTHER), Expression::int(by));
+                        let part =
+                            Expression::binary(op, Expression::var(OTHER), Expression::int(by));
                         return Some(Relation::Of(other, part));
                     }
                 }
@@ -967,17 +1013,23 @@ fn parameters_of(sites: &[&Site]) -> (Vec<Dim>, HashMap<Name, Expression>, Vec<V
     // The integer a parameter is read through a quotient or a remainder by, where another is that part of it.
     let divided = |place: usize| -> Option<i64> {
         let by = |shape: &Expression| {
-            shape.subterms().iter().find_map(|part| match part.operation() {
-                Some((Operation::Divide | Operation::Remainder, [of, by])) => {
-                    by.int_literal().filter(|_| of.as_var() == Some(&Name::from(OTHER)))
-                }
+            shape
+                .subterms()
+                .iter()
+                .find_map(|part| match part.operation() {
+                    Some((Operation::Divide | Operation::Remainder, [of, by])) => by
+                        .int_literal()
+                        .filter(|_| of.as_var() == Some(&Name::from(OTHER))),
+                    _ => None,
+                })
+        };
+        relations
+            .iter()
+            .flatten()
+            .find_map(|relation| match relation {
+                Relation::Of(other, shape) if *other == place => by(shape),
                 _ => None,
             })
-        };
-        relations.iter().flatten().find_map(|relation| match relation {
-            Relation::Of(other, shape) if *other == place => by(shape),
-            _ => None,
-        })
     };
     for place in 0..first.parameters.len() {
         if relations[place].is_some() {

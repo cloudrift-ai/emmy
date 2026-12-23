@@ -16,6 +16,9 @@ use crate::expr::{Expression, SimplifyCtx, affine_form};
 /// A sum of coordinates and an integer: how many times it takes each coordinate, and the integer.
 pub(super) type Affine = (BTreeMap<Name, i64>, i64);
 
+/// A sum of parts and an integer: how many times it takes each part, by the part's text, and the integer.
+pub(super) type Sum = (BTreeMap<String, i64>, i64);
+
 /// One parameter at one value: the expression passed for it and the least and the greatest value that takes, or a
 /// coordinate over an axis of symbolic extent, which is read as it is.
 #[derive(Clone, Debug)]
@@ -55,6 +58,25 @@ impl Parameter {
         // The integer comes back as the sum it was read off, `0 + 1`.
         let more = more.simplify(&SimplifyCtx::empty()).ok()?.int_literal()?;
         Some((terms.collect(), more))
+    }
+
+    /// The parameter as a sum of parts and an integer: how many times it takes each part, by the part's text, and the
+    /// integer. A part is a coordinate, or what is no sum of them (a quotient, a remainder, a choice between two).
+    /// `None` where it is no such sum.
+    pub(super) fn parts(&self) -> Option<Sum> {
+        match &self.sum {
+            Some((parts, more)) => {
+                let parts = parts.iter().map(|(times, part, _)| (part.text(), *times));
+                Some((parts.collect(), *more))
+            }
+            None => {
+                let (terms, more) = self.affine()?;
+                let parts = terms
+                    .into_iter()
+                    .map(|(name, times)| (name.to_string(), times));
+                Some((parts.collect(), more))
+            }
+        }
     }
 
     /// Whether this and `other` are two coordinates that are no one coordinate: each a sum of coordinates, neither
@@ -246,6 +268,39 @@ fn gcd(one: i64, other: i64) -> i64 {
         0 => one.abs(),
         _ => gcd(other, one % other),
     }
+}
+
+/// Whether the trips of the coordinate `name` repeat what `parameters` are between them: they read it through
+/// quotients and remainders alone, which take fewer values between them than it has trips. Each takes as many as it
+/// has values: a row read as `m / 4` over ten trips of `m` is three rows, and one read as `m / 4` beside `m % 4` is
+/// every one of them.
+pub(super) fn repeated_over(parameters: &[Parameter], name: Name, ctx: &SimplifyCtx) -> bool {
+    let trips = Expression::var(&name).range(ctx);
+    let Some(trips) = trips.and_then(|range| i64::try_from(range.hi - range.lo + 1).ok()) else {
+        return false;
+    };
+    let reads = |held: &Expression| held.free_vars().contains(&name);
+    // A quotient or a remainder of this coordinate alone: one of two coordinates is another at every trip of each.
+    let digit = |part: &Expression| match part.operation() {
+        Some((Operation::Divide | Operation::Remainder, [_, by])) => {
+            by.int_literal().is_some() && part.free_vars().iter().all(|read| *read == name)
+        }
+        _ => false,
+    };
+    let mut counts: BTreeMap<String, i64> = BTreeMap::new();
+    for held in parameters.iter().filter(|held| reads(&held.value)) {
+        let Some((parts, _)) = &held.sum else {
+            return false;
+        };
+        for (_, part, (least, last)) in parts.iter().filter(|(_, part, _)| reads(part)) {
+            if !digit(part) {
+                return false;
+            }
+            counts.insert(part.text(), last - least + 1);
+        }
+    }
+    let values = (counts.values()).try_fold(1i64, |all, count| all.checked_mul(*count));
+    !counts.is_empty() && values.is_some_and(|values| values < trips)
 }
 
 /// The name of the parameter at `place` in the arguments ([`made_of`]).

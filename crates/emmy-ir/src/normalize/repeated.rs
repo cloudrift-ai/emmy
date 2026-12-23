@@ -266,11 +266,11 @@ fn heads(body: &Body, around: &[Arc<Axis>], roots: &[Name]) -> Result<Vec<Vec<Ve
             None => keyed.push(vec![*name]),
         }
     }
-    let mut groups: Vec<Vec<Vec<Site>>> = Vec::new();
     let sites_of = match around.is_empty() {
         true => Sites::of(body, around),
         false => Sites::of_step(body, around),
     };
+    let mut kinds: Vec<Vec<Site>> = Vec::new();
     for names in keyed {
         let mut sites = Vec::with_capacity(names.len());
         for name in names {
@@ -285,6 +285,37 @@ fn heads(body: &Body, around: &[Arc<Axis>], roots: &[Name]) -> Result<Vec<Vec<Ve
             {
                 *site = read;
             }
+        }
+        kinds.push(sites);
+    }
+    // A value a loop repeats names the repeated work where a reader of it is another at every trip of that loop.
+    // Where every reader is a value that is none, the readers are repeated with it and the work is theirs. A reader
+    // that is no such value, a store or one that is no subroutine, takes no work: the value names it.
+    let moving: HashMap<Name, &Site> = (kinds.iter().flatten())
+        .map(|site| (site.name(), site))
+        .collect();
+    let repeated_with = |reader: usize, loops: &[Name]| {
+        let defined = reading.stmts[reader].defines();
+        let value = defined.first().and_then(|name| moving.get(name));
+        value.is_some_and(|site| !loops.iter().any(|by| site.moves_with(*by)))
+    };
+    let theirs = |site: &&Site| {
+        let mut readers = Vec::new();
+        reading.of_value(site.name(), &mut readers);
+        let loops = site.repeated_by();
+        site.repeats() && !readers.is_empty() && readers.iter().all(|at| repeated_with(*at, loops))
+    };
+    let theirs: HashSet<Name> = (kinds.iter().flatten())
+        .filter(theirs)
+        .map(Site::name)
+        .collect();
+    let mut groups: Vec<Vec<Vec<Site>>> = Vec::new();
+    for mut sites in kinds {
+        for site in sites
+            .iter_mut()
+            .filter(|site| theirs.contains(&site.name()))
+        {
+            site.goes_with_its_readers();
         }
         // The one reading: which of them is which at another place. A buffer goes with another only for a value
         // that folds: an operation on two other buffers is another operation, and a reduction over two weights is
@@ -317,8 +348,8 @@ fn heads(body: &Body, around: &[Arc<Axis>], roots: &[Name]) -> Result<Vec<Vec<Ve
 /// holds none.
 /// The groups of `groups` that are made ahead of the values that compute theirs on the way. A value goes with the
 /// value that holds it: a sum and its gate are one subroutine. It is a subroutine of its own where it goes into more
-/// than one computation: something outside the outermost value that holds it reads it too, or that value computes two
-/// of the group.
+/// than one computation: something outside the outermost value that holds it reads it too, that value computes two of
+/// the group, or a loop repeats it and not its readers.
 fn ahead_of_their_readers(body: &Body, groups: &[Vec<Vec<Site>>]) -> Vec<usize> {
     let reading = Readers::of(body);
     fn sites(group: &[Vec<Site>]) -> Vec<&Site> {
@@ -338,14 +369,38 @@ fn ahead_of_their_readers(body: &Body, groups: &[Vec<Vec<Site>>]) -> Vec<usize> 
         };
         !readers.iter().all(inside)
     };
-    let ahead = |inner: &Vec<Vec<Site>>| {
-        outermost.iter().any(|around| {
-            let names = sites(inner).into_iter().map(|site| site.name());
-            let held: Vec<Name> = names.filter(|name| around.holds(*name)).collect();
-            held.len() > 1 || held.iter().any(|name| read_outside(*name, around))
-        })
+    // Whether the group goes into more than one computation, `around` one of them.
+    let beside = |inner: &Vec<Vec<Site>>, around: &Site| {
+        let names = sites(inner).into_iter().map(|site| site.name());
+        let held: Vec<Name> = names.filter(|name| around.holds(*name)).collect();
+        held.len() > 1 || held.iter().any(|name| read_outside(*name, around))
     };
-    (0..groups.len()).filter(|at| ahead(&groups[*at])).collect()
+    let ahead = |inner: &Vec<Vec<Site>>| outermost.iter().any(|around| beside(inner, around));
+    // A value a loop repeats, and not its readers, is repeated inside whatever computes it on the way.
+    let own = |inner: &Vec<Vec<Site>>| {
+        let held = |site: &&Site| all.iter().any(|other| other.holds(site.name()));
+        sites(inner).iter().any(|site| site.repeats() && held(site))
+    };
+    let found: Vec<usize> = (0..groups.len())
+        .filter(|at| ahead(&groups[*at]) || own(&groups[*at]))
+        .collect();
+    // A group that computes such a value on its way waits for it: the body is read again with the call in it.
+    let holds = |at: usize, other: usize| {
+        let inner = sites(&groups[other]);
+        (sites(&groups[at]).iter()).any(|site| inner.iter().any(|held| site.holds(held.name())))
+    };
+    // So does such a value, for a group that goes into more than one computation with it one of them.
+    let inside = |at: usize, other: usize| {
+        own(&groups[at])
+            && sites(&groups[at])
+                .iter()
+                .any(|around| beside(&groups[other], around))
+    };
+    let waits = |at: &usize| {
+        let other = |other: &&usize| *other != at && holds(*at, **other);
+        (found.iter().filter(other)).any(|other| own(&groups[*other]) || inside(*at, *other))
+    };
+    found.iter().copied().filter(|at| !waits(at)).collect()
 }
 
 fn placed(body: &Body) -> Result<Body> {
