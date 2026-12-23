@@ -44,6 +44,9 @@ pub(super) struct Parameter {
     digits: Vec<Digit>,
     /// Where it is the offset of an index that goes by a step: the step, which the offset lies within.
     within: Option<i64>,
+    /// The parameter that goes by that step in the same index, by its place, and the sign it goes by: a step of the
+    /// offset is a step of that parameter.
+    beside: Option<(usize, i64)>,
 }
 
 /// A coordinate the arguments of a value read, and a term of a parameter: a loop's, a digit of one, or an expression
@@ -84,6 +87,7 @@ impl Parameter {
             sum: Affine { terms, constant },
             digits,
             within: None,
+            beside: None,
         })
     }
 
@@ -183,6 +187,42 @@ pub(super) struct Side {
     pub(super) step: i64,
     pub(super) count: i64,
     pub(super) at: Vec<Expression>,
+}
+
+/// The parameters of several values of one way, `read` those of each, with each offset of an index that goes by a
+/// step at the places nearest one another. An offset is told only up to its step: the last row of a block of 64 is
+/// the row before the next block. Around a step, the offsets the values read stand in one run, the widest gap
+/// between two of them left outside it, and an offset past that gap is the one a step back with the parameter beside
+/// it a step on. So three rows read at 0, 1 and 63 are the rows -1, 0 and 1, and the box holds no row between.
+pub(super) fn nearest(mut read: Vec<Vec<Parameter>>) -> Vec<Vec<Parameter>> {
+    let places = read.first().map_or(0, Vec::len);
+    for place in 0..places {
+        let (Some(step), Some((beside, sign))) = (read[0][place].within, read[0][place].beside)
+        else {
+            continue;
+        };
+        let mut around: Vec<i64> = (read.iter())
+            .map(|held| held[place].sum.constant.rem_euclid(step))
+            .collect();
+        around.sort_unstable();
+        around.dedup();
+        // The widest gap between two offsets, where it is wider than the one around the end of the step.
+        let around_the_end = around[0] + step - around[around.len() - 1];
+        let gaps = around.windows(2).map(|pair| (pair[1] - pair[0], pair[1]));
+        let Some((_, from)) = gaps
+            .filter(|(gap, _)| *gap > around_the_end)
+            .max_by_key(|(gap, from)| (*gap, std::cmp::Reverse(*from)))
+        else {
+            continue;
+        };
+        for held in read.iter_mut() {
+            if held[place].sum.constant.rem_euclid(step) >= from {
+                held[place].sum.constant -= step;
+                held[beside].sum.constant += sign;
+            }
+        }
+    }
+    read
 }
 
 /// The values several values of one way read of a parameter between them, `read` what each does: one side.
@@ -452,6 +492,7 @@ pub(super) fn made_of(
         },
         digits: vec![digit],
         within: None,
+        beside: None,
     };
     let mut parameters: Vec<Parameter> = digits.into_iter().map(one).collect();
     // A parameter is what the first expression that reads it alone, by a step of one, reads: `7 - i` is a value over
@@ -488,6 +529,12 @@ pub(super) fn made_of(
         }
     }
     for (at, offset, step) in offsets {
+        let (terms, rest) = terms(&arguments[at], &empty).ok()?;
+        // The parameter the index takes by that step, where one is: `64 * b + k` goes by the block.
+        let beside = terms.iter().find_map(|(by, part)| {
+            let place = part.as_var()?.strip_prefix("_p")?.parse::<usize>().ok()?;
+            (by.abs() == step).then_some((place, by.signum()))
+        });
         parameters.push(Parameter {
             sum: Affine {
                 terms: [].into(),
@@ -495,9 +542,9 @@ pub(super) fn made_of(
             },
             digits: Vec::new(),
             within: Some(step),
+            beside,
         });
         let open = Expression::var(&parameter(parameters.len() - 1));
-        let (terms, rest) = terms(&arguments[at], &empty).ok()?;
         arguments[at] = sum_of(terms.into_iter().chain([(1, open)]), rest);
     }
     Some((arguments, parameters))

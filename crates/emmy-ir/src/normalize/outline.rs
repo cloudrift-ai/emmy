@@ -16,7 +16,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
-use super::arguments::{Parameter, boxed, made_of, parameter};
+use super::arguments::{Parameter, boxed, made_of, nearest, parameter};
 use super::canonical::{AffineTerms, affine_sum, value_canonical};
 use super::mapping::mappings;
 use super::subroutines::{RETURN, nest};
@@ -376,7 +376,15 @@ pub(super) fn by_value(
     let mut refused: HashSet<(usize, usize)> = HashSet::new();
     while !left.is_empty() {
         let mut groups_of = Vec::with_capacity(left.len());
+        // Once a value takes every other one, a value of another count of parameters is asked too, one of each
+        // count: a row and its column are a flat index to a value that reads the cells flat, and over the flat
+        // index the subroutine holds no cell past the ones read.
+        let mut counts: HashSet<usize> = HashSet::new();
+        let mut taken = false;
         for (general, (way, first)) in left.iter().enumerate() {
+            if taken && !counts.insert(first.parameters.len()) {
+                continue;
+            }
             let mut group = vec![first.clone()];
             for (held, site) in left.iter().filter(|(_, site)| site.name != first.name) {
                 if way.is_some() && held == way {
@@ -397,16 +405,27 @@ pub(super) fn by_value(
                     group.push(moved.clone());
                 }
             }
-            // A value that takes every other one takes the most, and the first such is the one taken.
-            let all = group.len() == left.len();
-            groups_of.push((general, group));
-            if all {
-                break;
+            // A value that takes every other one takes the most. Of the ones that do, the one whose subroutine
+            // stands over the fewest cells is taken, and of those the first.
+            if group.len() == left.len() {
+                taken = true;
+                counts.insert(first.parameters.len());
             }
+            groups_of.push((general, group));
         }
+        let cells = |group: &Vec<Site>| -> u64 {
+            if group.len() < left.len() {
+                return 0;
+            }
+            let (extents, ..) = parameters_of(&group.iter().collect::<Vec<_>>());
+            let cells = extents
+                .iter()
+                .map(|extent| extent.as_static().map_or(u64::MAX, |n| n.max(1) as u64));
+            cells.fold(1, u64::saturating_mul)
+        };
         let groups_of = groups_of.into_iter();
         let (_, group) = groups_of
-            .max_by_key(|(at, group)| (group.len(), Reverse(*at)))
+            .max_by_key(|(at, group)| (group.len(), Reverse(cells(group)), Reverse(*at)))
             .unwrap();
         left.retain(|(_, site)| group.iter().all(|held| held.name != site.name));
         groups.push(group);
@@ -805,8 +824,10 @@ fn parameters_of(sites: &[&Site]) -> (Vec<Dim>, HashMap<Name, Expression>, Vec<V
     let mut stands: HashMap<Name, Expression> = HashMap::new();
     let mut passed: Vec<Vec<Expression>> = vec![Vec::new(); sites.len()];
     let kept = |place: usize| Expression::var(&kept_name(place));
+    // What each value reads of each parameter, the offsets of an index at the places nearest one another.
+    let held = nearest(sites.iter().map(|site| site.parameters.clone()).collect());
     for place in 0..first.parameters.len() {
-        let read = sites.iter().map(|site| site.parameters[place].clone());
+        let read = held.iter().map(|held| held[place].clone());
         if let Some((extent, _)) = first.parameters[place].axis() {
             stands.insert(parameter(place), kept(extents.len()));
             extents.push(extent.clone());
