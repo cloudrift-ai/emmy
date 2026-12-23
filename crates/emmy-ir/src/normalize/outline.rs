@@ -28,7 +28,7 @@ use crate::body::{Body, Subroutine};
 use crate::elementwise::Operation;
 use crate::expr::{Expr, ExprClass, Expression, SimplifyCtx, affine_form};
 use crate::field::{Axes, Exprs, Rewriter};
-use crate::numbering::{Apart, Holes, Key, Number, moved, places, unshared};
+use crate::numbering::{Apart, Holes, Key, Number, Value, moved, places, role, unshared};
 use crate::order::updates_ahead;
 use crate::statement::{Call, Load, Roles, Statement};
 use crate::{Name, Result};
@@ -94,6 +94,8 @@ pub(super) struct Site {
     /// The loops around the value that repeat it: one none of its arguments read, around one they do read, or one
     /// they read as fewer values than it has trips.
     repeated: Vec<Name>,
+    /// What each argument is to the value ([`role`]), which their order follows.
+    roles: Vec<Option<Value>>,
 }
 
 /// How a value is read, which every value of one subroutine has in common: what is computed from its arguments once
@@ -315,6 +317,7 @@ fn at_their_places(group: Vec<Member>) -> Vec<Vec<Site>> {
                 parameters,
                 ctx: site.ctx.clone(),
                 repeated: site.repeated.clone(),
+                roles: site.roles.clone(),
             }
         };
         members.iter().map(at_its_place).collect()
@@ -734,6 +737,20 @@ impl<'a> Sites<'a> {
         let Some((cone, passed, axes, ctx, nest)) = opened else {
             return Ok(None);
         };
+        // The arguments in the order of what each is to the value. The order the cone states them in follows where
+        // its statements stand and how its operands were ranked in the kernel, which is no part of the value.
+        let stated: Vec<Name> = (0..passed.len()).map(argument).collect();
+        let mut roles = vec![None; stated.len()];
+        for place in (0..stated.len()).filter(|_| stated.len() > 1) {
+            roles[place] = role(&cone, name, &stated, place)?;
+        }
+        let mut order: Vec<usize> = (0..stated.len()).collect();
+        order.sort_by_cached_key(|place| roles[*place].clone());
+        let renamed = order.iter().enumerate();
+        let renamed = renamed.map(|(new, old)| (stated[*old], Expression::var(&stated[new])));
+        let cone = substituted(&cone, &renamed.collect());
+        let passed: Vec<Passed> = order.iter().map(|old| passed[*old].clone()).collect();
+        let roles: Vec<Option<Value>> = order.iter().map(|old| roles[*old].clone()).collect();
         let Some((arguments, parameters)) = made_of(&passed, &axes, &ctx) else {
             return Ok(None);
         };
@@ -762,6 +779,7 @@ impl<'a> Sites<'a> {
             parameters,
             ctx,
             repeated,
+            roles,
         }))
     }
 }
@@ -1005,6 +1023,48 @@ fn related(sites: &[&Site]) -> Vec<Option<Relation>> {
 /// them off.
 fn parameters_of(sites: &[&Site]) -> (Vec<Dim>, HashMap<Name, Expression>, Vec<Vec<Expression>>) {
     let first = sites[0];
+    let (extents, stands, passed, own) = boxes_of(sites);
+    // Arguments of one role stand by what each stands over: the order they were stated in is no part of the value.
+    let content = |place: usize| -> Vec<(Option<i64>, String)> {
+        let extent = |kept: &usize| {
+            let extent = &extents[*kept];
+            (extent.as_static(), extent.expression.text())
+        };
+        own[place].iter().map(extent).collect()
+    };
+    let mut places: Vec<usize> = (0..own.len()).collect();
+    places.sort_by_cached_key(|place| match first.roles.get(*place) {
+        Some(role) => (0, role.clone(), content(*place), 0),
+        None => (1, None, Vec::new(), *place),
+    });
+    let order: Vec<usize> = places
+        .iter()
+        .flat_map(|place| own[*place].iter().copied())
+        .collect();
+    let renamed = order.iter().enumerate();
+    let renamed: HashMap<Name, Expression> = renamed
+        .map(|(new, old)| (kept_name(*old), Expression::var(&kept_name(new))))
+        .collect();
+    let stands = stands.into_iter();
+    let stands = stands.map(|(name, held)| (name, held.substitute(&renamed)));
+    let extents = order.iter().map(|old| extents[*old].clone()).collect();
+    let passed = passed.into_iter();
+    let passed = passed.map(|held| order.iter().map(|old| held[*old].clone()).collect());
+    (extents, stands.collect(), passed.collect())
+}
+
+/// [`parameters_of`] in the order the arguments stand, and the parameters each argument stands over.
+#[allow(clippy::type_complexity)]
+fn boxes_of(
+    sites: &[&Site],
+) -> (
+    Vec<Dim>,
+    HashMap<Name, Expression>,
+    Vec<Vec<Expression>>,
+    Vec<Vec<usize>>,
+) {
+    let first = sites[0];
+    let mut own: Vec<Vec<usize>> = vec![Vec::new(); first.parameters.len()];
     let mut extents: Vec<Dim> = Vec::new();
     let mut stands: HashMap<Name, Expression> = HashMap::new();
     let mut passed: Vec<Vec<Expression>> = vec![Vec::new(); sites.len()];
@@ -1038,6 +1098,7 @@ fn parameters_of(sites: &[&Site]) -> (Vec<Dim>, HashMap<Name, Expression>, Vec<V
         let read = sites.iter().map(|site| site.parameters[place].clone());
         if let Some((extent, _)) = first.parameters[place].axis() {
             stands.insert(parameter(place), kept(extents.len()));
+            own[place].push(extents.len());
             extents.push(extent.clone());
             for (passed, held) in passed.iter_mut().zip(read) {
                 passed.extend(held.axis().map(|(_, value)| value.clone()));
@@ -1080,6 +1141,7 @@ fn parameters_of(sites: &[&Site]) -> (Vec<Dim>, HashMap<Name, Expression>, Vec<V
                 continue;
             }
             terms.push((side.step, kept(extents.len())));
+            own[place].push(extents.len());
             extents.push(Dim::static_(side.count));
             for ((passed, at), site) in passed.iter_mut().zip(side.at).zip(sites) {
                 passed.push(summed(&at, &site.ctx));
@@ -1101,7 +1163,7 @@ fn parameters_of(sites: &[&Site]) -> (Vec<Dim>, HashMap<Name, Expression>, Vec<V
         };
         stands.insert(parameter(place), made);
     }
-    (extents, stands, passed)
+    (extents, stands, passed, own)
 }
 
 /// The values `sites`, which are read one way, as calls of one subroutine: the subroutine, canonical, and what each

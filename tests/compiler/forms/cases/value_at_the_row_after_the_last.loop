@@ -16,15 +16,15 @@ for i in 0..8:
     v = s - t
     out[i, j] = v
 # form
-sub s_be821d87bfa4(p0 in 0..9, p1 in 0..8) -> acc0:
+sub s_dfee19502113(p0 in 0..8, p1 in 0..9) -> acc0:
   for a0 in 0..16:
-    in0 = load X[p0, a0]
-    in1 = load Y[p1, a0]
+    in0 = load Y[p0, a0]
+    in1 = load X[p1, a0]
     v0 = in0 * in1
     acc0 <- add(acc0, v0) over a0
 for a0 in 0..8:
   for a1 in 0..8:
-    v0 = call s_be821d87bfa4[X, Y](8, a1)
-    v1 = call s_be821d87bfa4[X, Y](a0, a1)
+    v0 = call s_dfee19502113[Y, X](a1, 8)
+    v1 = call s_dfee19502113[Y, X](a1, a0)
     v2 = v1 - v0
     out[a0, a1] = v2

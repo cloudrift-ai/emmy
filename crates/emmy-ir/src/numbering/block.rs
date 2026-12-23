@@ -12,10 +12,14 @@
 use super::values::numbered;
 use super::{Chains, Key, Number, Numbering, Site, Value, hash_parts, offset_of, params_key};
 
-use crate::Name;
+use std::collections::HashMap;
+
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, StmtRef};
+use crate::expr::Expression;
+use crate::normalize::canonicalize_expressions;
 use crate::statement::{Loop, Statement};
+use crate::{Name, Result};
 
 /// The extent of a coordinate that stands for any: wider than any the program has, so that no simplification holds
 /// for it alone.
@@ -69,6 +73,30 @@ fn value_key((number, params): &Value) -> Key {
 /// What `body` gives, as one number, its buffers spelled by `input`.
 pub fn block_number(body: &Body, input: &dyn Fn(&Name) -> Key) -> Number {
     numbered(body, input, Chains::Flat, false).number()
+}
+
+/// What the coordinate at `place` of `coordinates` is to the value `gives` of `body`: the value's number where that
+/// coordinate is one and another stands for all the others, with no buffer named. Where the statements of the value
+/// stand, what anything is called and which coordinate was stated first are not read. The sums are spelled again, so
+/// a sum of two coordinates is one spelling whichever they were.
+pub fn role(body: &Body, gives: Name, coordinates: &[Name], place: usize) -> Result<Option<Value>> {
+    let [own, rest] = [Name::from("_self"), Name::from("_rest")];
+    let stands: HashMap<Name, Expression> = (coordinates.iter().enumerate())
+        .map(|(other, name)| {
+            let stand = if other == place { own } else { rest };
+            (*name, Expression::var(&stand))
+        })
+        .collect();
+    let around = [own, rest];
+    let singled = body.map_each(&mut |stmt| Statement::substitute(stmt, &stands));
+    let singled = canonicalize_expressions(&singled, &around, true)?;
+    let mut numbering = numbered(
+        &over_any(&singled, &around),
+        &|_| Key::None,
+        Chains::Flat,
+        false,
+    );
+    Ok(numbering.values.remove(&gives))
 }
 
 fn over_any(body: &Body, around: &[Name]) -> Body {
