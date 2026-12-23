@@ -366,7 +366,7 @@ hand pin merely because it names one kernel. Omitting `WORK` from a reduction pi
 open; an impossible named worker or reduction still refuses.
 
 A bare pin on a kernel that spells its family per site is a DISJUNCTION over those sites: one carries the value and
-every other is OFF. That is the reading `unreproducible_pin_flag` and `evidence_row_vouches` already give a bare key,
+every other is OFF. That is the reading `knob.realizes` gives a bare key, for the evidence pick and the pin gate alike,
 so a row measured under a bare pin reads back the same way it was pinned. Each such site therefore offers the pin's
 value beside OFF, and the completed schedule is asked which site carried it (`unrealized_bare_pin`) — the one place
 in the enumeration where a pin is decided across sites rather than at one. Reading it as a conjunction instead makes

@@ -159,6 +159,42 @@ def test_standard_golden_schedule_cannot_win_under_fast_exp() -> None:
     assert greedy._db_measured_pick(db.measured(ctx, "k", bindings={}), candidates) == (1, 2.0)
 
 
+def test_a_measured_row_naming_a_site_the_kernel_lacks_is_no_evidence() -> None:
+    """A row filed under a kernel's exact identity but measured at a site its tile no longer carries (the lift moved
+    the site and kept the identity) prices no schedule this compile builds. The pick takes it for no leaf, so strict
+    evidence refuses the fork as it does with no row at all; a row the kernel carries still decides it."""
+    from emmy import config
+    from emmy.compiler.context import Context
+    from emmy.compiler.ir.cuda import CudaOp
+    from emmy.compiler.pipeline import CUDA_PASSES, Pipeline
+    from emmy.compiler.pipeline.knob import SCHEDULE_FAMILIES, family_of
+    from emmy.compiler.pipeline.search.db import SearchDB
+    from emmy.compiler.pipeline.search.pins import pinned_knobs
+    from emmy.compiler.wire import kernel_identity
+    from tests.compiler.helpers import matmul_graph
+    from tests.compiler.pipeline.search.helpers import kernel_row
+
+    ctx = Context.from_target((12, 0))
+
+    def compiled(db: SearchDB, *, strict: bool) -> CudaOp:
+        with pinned_knobs({"FAST_MATH": False}), config.strict_evidence_override(strict or None):
+            graph = Pipeline.build(CUDA_PASSES).run(matmul_graph(64, 64, 64), ctx=ctx, db=db)
+        (kernel,) = (node.op for node in graph.nodes.values() if isinstance(node.op, CudaOp))
+        return kernel
+
+    kernel = compiled(SearchDB(), strict=False)
+    carried = {key: value for key, value in kernel.knobs.items() if family_of(key) in SCHEDULE_FAMILIES}
+    for row, vouches in ((carried, True), ({**carried, "TILE@map.9/inner": "f2x2"}, False), ({"TILE@map.9/inner": "f2x2"}, False)):
+        db = SearchDB()
+        db.record_kernel(kernel_row(kernel_identity(kernel)))
+        db.record_perf(ctx, kernel_identity(kernel), bindings={}, knobs=row, status="ok", us=1.0)
+        if vouches:
+            assert {key: value for key, value in compiled(db, strict=True).knobs.items() if key in carried} == carried
+        else:
+            with pytest.raises(EvidenceError):
+                compiled(db, strict=True)
+
+
 def test_strict_evidence_refuses_a_fork_no_measurement_decides(monkeypatch) -> None:
     point = SimpleNamespace(
         node_id="node", root_op=SimpleNamespace(name="k_linear"), match=SimpleNamespace(rule=SimpleNamespace(name="040_schedule"))

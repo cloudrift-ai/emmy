@@ -579,11 +579,16 @@ At a **schedule fork** (one kernel's row):
 1. the **evidence index** (`SearchDB.measured`): the fastest row of the same kernel — rows are keyed by the
    exact identity of the kernel they measured and the sizes they were measured at, and the fork asks the DB for its
    own (`wire.kernel_identity`, `wire.kernel_bindings`; a row that names no size, recorded before rows named one,
-   answers at every size) — that agrees with an offered leaf, whether it came from the tune DB or from a golden file.
+   answers at every size) — that an offered leaf realizes, whether it came from the tune DB or from a golden file.
+   A leaf realizes a row when it carries every schedule knob the row names at the row's value (`knob.realizes`, the
+   reading `unreproducible_pin_flag` holds a pinned row to before a bench or `golden realize` keeps it). A row that
+   names a schedule at a site the kernel does not carry, because the lift moved the site and kept the kernel's
+   identity, is no evidence: the fork takes the next row or the prior, and strict evidence refuses it.
    `_direct_measured_pick` descends the lazy tree straight to it, asking each branch whether it admits the row
    (`Fork.admits`: a schedule branch spells a
-   prefix of what its leaves will spell, a level branch a projection of it, and a knob the row leaves undecided is
-   free), so a partial row reaches its leaf whatever the pool size. The prefix reading excludes the empty spelling: a
+   prefix of what its leaves will spell, a level branch a projection of it, a knob the row leaves undecided is
+   free, and a row naming a site no leaf spells is admitted by none), so a partial row reaches its leaf whatever the
+   pool size. The prefix reading excludes the empty spelling: a
    site the branch itself DECIDED off admits only off, since every string extends the empty one and the descent would
    otherwise fail no earlier than leaf matching. An off merely inherited down the branch is a pin rather than a
    decision and still admits. Every such question is a query of the DB, one per kernel: nothing loads the rows into
