@@ -345,7 +345,9 @@ block, taken at load before any request and counted in the default allocation, w
 the widest row's; each row's program clamps its reads to its own position (native `ARCHITECTURE.md`, "Batched steps"). A
 batched program whose experts stage shares the staging memory with the chunks that stage, since they run one at a time.
 Each row then advances as a decode step does: a row inside its prompt generates nothing, and at positive temperature its
-row of logits is sampled on the host.
+row of logits is sampled on the host. The step's sampled rows run on as many threads as the process may run at once,
+each taking a run of the rows and drawing each from its own request's seed and token index; their tokens are joined in
+request order, so they are the tokens sampling the rows one after another gives.
 
 A batched verify step gives each request `drafts + 1` rows from its position and returns each request's tokens. A
 request at temperature zero from its prompt's last token on drafts: its rows are the token it continues from and its

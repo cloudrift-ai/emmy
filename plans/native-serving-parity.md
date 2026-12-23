@@ -1005,8 +1005,8 @@ What the session changes for the milestones:
     or `--kv-cache-memory-bytes`, the server refusing to start below one region of the window. Three cases the design
     left open: a batched turn over more running requests than the widest program holds runs one batched step per group
     of that width; a generator that drafts has no batched program until 24, so its requests take their own verify steps
-    one after another; a batched step samples its positive-temperature rows on one host core (23). A request whose output
-    channel is full sits out the turns, so a slow client stops only its own work. The tower's rows are freed at the end
+    one after another; a batched step samples its positive-temperature rows on one host core (since 23, on several). A
+    request whose output channel is full sits out the turns, so a slow client stops only its own work. The tower's rows are freed at the end
     of the image prompt, not at retirement. Checked on the RTX 4080 through the HTTP server, on the tiny Qwen3.5 (Gated
     DeltaNet and attention, 8,192 context, no prefill chunks) and Qwen3.5-MoE (64 context, 4-row chunks, experts paged
     at 8 and staged at 16): at 8 requests with room for three regions and at 32, prompts of 1 to 1,500 tokens, every
@@ -1020,8 +1020,8 @@ What the session changes for the milestones:
     the server no generated token differed. Timings on the surrogates are a sanity check only: 32 requests took 4.0 s
     (Gated DeltaNet, prompts to 1,500 tokens one row a step) and 0.16 s (MoE). Waits for the RTX 5090: the benchmark
     client at 8 and 32 on both recipes, device memory at rest per `--max-num-seqs` beside stock, and the single-request
-    cells at concurrency one. `vllm bench serve` is not in the development environment; `emmy serve --bench` has no
-    flag for mixed prompt lengths (the client's `--random-range-ratio`).
+    cells at concurrency one. `vllm bench serve` is not in the development environment; `emmy serve --bench` takes the
+    client's `--random-range-ratio` since 23.
 
 23. **Sampling above temperature zero at concurrency.** Native's sampler is one host-core vocabulary sort per token per
     request; at concurrency 32 that is 32 sorts a step on one core, and retiring the plugin lane means serving positive
@@ -1029,6 +1029,29 @@ What the session changes for the milestones:
     compiled sampler beside greedy selection comes only if that is measured short; a seeded request reproduces itself.
     Gate: at temperature 1, concurrency 8 and 32, per-request TPOT within 1.1x the same cell's greedy run on both
     models; a fixed seed repeats its tokens; any new program's rows recorded. Needs 22.
+
+    **Built (PR #1718), with no RTX 5090.** A batched step's sampled rows run on as many host threads as the process
+    may run at once (its affinity and container quota), each thread taking a run of the rows, each row drawn from its
+    own request's seed and token index and the tokens joined in request order; no flag, no new program. A step of one
+    request and a batched step with one sampled row sample on the calling thread, as before. `emmy serve --bench` takes
+    `--random-range-ratio` (mixed prompt and output lengths, vLLM's bench flag) and `--temperature`, which the gate's
+    temperature-1 cells need; the bench is greedy without it. Measured on the RTX 4080 through `emmy serve --native
+    --bench` on a tiny two-layer attention-only Qwen3.5 with the recipes' 248,320-token vocabulary (64 prompt tokens,
+    128 output, top-p 1), TPOT greedy / temperature 1, main then this PR:
+
+    | concurrency | greedy | temperature 1, main | temperature 1, this PR |
+    | --- | --- | --- | --- |
+    | 8 | 5.70 ms | 21.21 ms (sampling 73% of TPOT) | 9.89 ms (42%) |
+    | 32 | 23.67 ms | 58.47 ms (60%) | 35.58 ms (33%) |
+
+    The share counts the logits download with the sort. It is a tiny-model number: the tiny step is a few
+    milliseconds where the recipes' is 15-30 ms, so the share on the RTX 5090 is smaller and unmeasured. At one request
+    the server's tokens equal main's (32 prompts, greedy, 0.8, top-p 0.9 and 1). Through the server on the test packs
+    (Gated DeltaNet, MoE, each drafted and not) at 8 and 32 requests, half sampled each from its own seed, some under
+    top-p, beside greedy and drafting ones, every request's tokens equal its solo run's, a second run at 32 repeats them,
+    and device memory returns to its baseline. Waits for the RTX 5090: the gate's TPOT cells on both recipes, at
+    temperature 1 against greedy, and whether a compiled sampler is needed. Not verified: a container with a CPU quota
+    (the thread count is the standard library's reading of it).
 
 24. **The drafter at concurrency.** By 19's estimates drafting pays at concurrency on both models: on the 27B the
     per-row cost of a step is small beside its weight read, and on Qwen3.6 a step's copies cost the same whatever it
@@ -1524,7 +1547,7 @@ this plan's own: the stored `gdn3rows` row stays whole until 17 re-records it (#
   admission and 21 clamps each row's reads to its position; both need a gate with mixed prompt lengths, which the bar's
   uniform cells never exercise.
 - **Continuous batching is the largest untested surface.** A scheduler in the Rust server, per-request cache and
-  state, capture across varying widths, and sampling that today sorts a vocabulary per token on one core (23).
+  state, capture across varying widths, and sampling that sorts a vocabulary per token (on several cores since 23).
   The bar's concurrency numbers rest on milestone 1's stock columns and the owner's revision there. The switch
   cannot happen before this stretch lands — vLLM is what serves concurrent traffic today — so the whole goal's
   schedule risk concentrates here.

@@ -53,6 +53,11 @@ def test_native_dry_run(caplog):
         "fp8",
         "--speculative-config",
         '{"method": "mtp", "num_speculative_tokens": 2}',
+        "--bench",
+        "--random-range-ratio",
+        "0.5",
+        "--temperature",
+        "1",
     )
     with caplog.at_level("INFO"):
         launch(args, forwarded)
@@ -65,6 +70,7 @@ def test_native_dry_run(caplog):
     assert "context=the checkpoint's window" in caplog.text
     assert "emmy-server" in caplog.text and "--max-model-len" not in caplog.text
     assert "--port 8123" in caplog.text
+    assert "--random-range-ratio 0.5" in caplog.text and "--temperature 1.0" in caplog.text
 
 
 @pytest.mark.parametrize(

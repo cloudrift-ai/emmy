@@ -458,11 +458,16 @@ def _server(root, log, *flags):
             server.wait(timeout=60)
 
 
-async def _complete(client, prompt, *, temperature=0.0, budget=BUDGET, read=None):
-    """One streamed completion: its status, its tokens, when it started, when its first token came and when it
-    ended. With ``read`` the client leaves after that many events, cancelling the request."""
+#: Greedy decoding: what a request asks for when it names no sampling.
+GREEDY = {"temperature": 0.0}
+
+
+async def _complete(client, prompt, *, sampling=GREEDY, budget=BUDGET, read=None):
+    """One streamed completion under ``sampling`` (temperature, top-p, seed): its status, its tokens, when it started,
+    when its first token came and when it ended. With ``read`` the client leaves after that many events, cancelling
+    the request."""
     body = {"model": "tiny", "prompt": " ".join(f"t{t}" for t in prompt), "max_tokens": budget, "ignore_eos": True}
-    body |= {"temperature": temperature, "seed": 7, "stream": True}
+    body |= {**sampling, "stream": True}
     started, first, text, events = time.monotonic(), None, "", 0
     async with client.stream("POST", "/v1/completions", json=body) as response:
         if response.status_code != 200:
@@ -480,14 +485,14 @@ async def _complete(client, prompt, *, temperature=0.0, budget=BUDGET, read=None
     return 200, [int(word[1:]) for word in text.split()], started, first, time.monotonic()
 
 
-async def _together(base, prompts, *, stagger=0.0, temperatures=None, **options):
-    """Every prompt's completion at once, sent in their order ``stagger`` seconds apart, each at its temperature."""
-    temperatures = temperatures or [0.0] * len(prompts)
+async def _together(base, prompts, *, stagger=0.0, samplings=None, **options):
+    """Every prompt's completion at once, sent in their order ``stagger`` seconds apart, each under its sampling."""
+    samplings = samplings or [GREEDY] * len(prompts)
     async with httpx.AsyncClient(base_url=base, timeout=600, limits=httpx.Limits(max_connections=None)) as client:
 
         async def one(index, prompt):
             await asyncio.sleep(index * stagger)
-            return await _complete(client, prompt, temperature=temperatures[index], **options)
+            return await _complete(client, prompt, sampling=samplings[index], **options)
 
         return await asyncio.gather(*(one(i, p) for i, p in enumerate(prompts)))
 
@@ -519,31 +524,36 @@ def _report(name, results, started):
 
 
 def test_server_batches_concurrent_requests(pack):
-    """The server at 8 and 32 requests, prompt lengths mixed, every fifth request sampled at temperature 0.8: at 8
-    with room for three regions, so most requests wait for one; at 32 with the memory the utilization gives. Every
-    request's tokens are its solo run's, served one request at a time with drafting off; requests cancelled mid-stream free their
-    regions (a server with room for one region at a time still serves the next request), and the server's device
-    memory after a long mixed run is what it held after the first batch."""
+    """The server at 8 and 32 requests, prompt lengths mixed, half the requests sampled at temperature 0.8 each from
+    its own seed, some under top-p, beside greedy ones (drafting in a drafted pack): at 8 with room for three
+    regions, so most requests wait for one; at 32 with the memory the utilization gives, twice. Every request's tokens
+    are its solo run's, served one request at a time with drafting off, so a batched step's rows, sampled on several
+    host cores, depend neither on their neighbours nor on which core samples them; requests cancelled mid-stream free
+    their regions (a server with room for one region at a time still serves the next request), and the server's
+    device memory after a long mixed run is what it held after the first batch."""
     kind, root, tmp_path = pack
     _text_pack(root)
     log = tmp_path / "server.log"
     prompts = _prompts(kind, 32, 2)
-    temperatures = [0.8 if index % 5 == 4 else 0.0 for index in range(len(prompts))]
+    samplings = [
+        {"temperature": 0.8, "top_p": 0.9 if index % 8 < 4 else 1.0, "seed": index} if index % 4 in (1, 2) else GREEDY
+        for index in range(len(prompts))
+    ]
     window, _ = _region_bytes(root, tmp_path, [])
 
     def agree(results, indices):
         """Every request's tokens are its solo run's: a sampled one draws from its own seed, step by step."""
         for got, index in zip(_tokens(results), indices, strict=True):
-            assert got == solo[index], (index, temperatures[index], got, solo[index])
+            assert got == solo[index], (index, samplings[index], got, solo[index])
 
     with gpu_lock():
         # A drafted pack's solo run decodes with drafting off: the target's own tokens, which drafting keeps.
         with _server(root, log, *(["--no-draft"] if kind.endswith("-drafted") else [])) as (base, _):
-            solo = [_tokens(asyncio.run(_together(base, [p], temperatures=[t])))[0] for p, t in zip(prompts, temperatures, strict=True)]
+            solo = [_tokens(asyncio.run(_together(base, [p], samplings=[s])))[0] for p, s in zip(prompts, samplings, strict=True)]
         assert all(len(tokens) == BUDGET for tokens in solo)
         with _server(root, log, "--max-num-seqs", "8", "--kv-cache-memory-bytes", str(3 * window)) as (base, server):
             started = time.monotonic()
-            accepted = asyncio.run(_together(base, prompts[:8], temperatures=temperatures[:8]))
+            accepted = asyncio.run(_together(base, prompts[:8], samplings=samplings[:8]))
             _report(f"{kind} at 8, room for 3", accepted, started)
             agree(accepted, range(8))
             baseline = _device_memory(server)
@@ -553,7 +563,7 @@ def test_server_batches_concurrent_requests(pack):
                     async with httpx.AsyncClient(base_url=base, timeout=600) as client:
                         return await asyncio.gather(
                             *(
-                                _complete(client, prompts[i], temperature=temperatures[i], read=1 if i % 2 else None)
+                                _complete(client, prompts[i], sampling=samplings[i], read=1 if i % 2 else None)
                                 for i in range(at, at + 8)
                             )
                         )
@@ -562,10 +572,11 @@ def test_server_batches_concurrent_requests(pack):
                 agree([r for i, r in zip(range(at, at + 8), results, strict=True) if i % 2 == 0], range(at, at + 8, 2))
             assert _device_memory(server) == baseline
         with _server(root, log, "--max-num-seqs", "32", "--gpu-memory-utilization", "0.5") as (base, _):
-            started = time.monotonic()
-            results = asyncio.run(_together(base, prompts, stagger=0.002, temperatures=temperatures))
-            _report(f"{kind} at 32", results, started)
-            agree(results, range(32))
+            for _ in range(2):
+                started = time.monotonic()
+                results = asyncio.run(_together(base, prompts, stagger=0.002, samplings=samplings))
+                _report(f"{kind} at 32", results, started)
+                agree(results, range(32))
         with _server(root, log, "--max-num-seqs", "8", "--kv-cache-memory-bytes", str(window)) as (base, _):
             # Room for one region at a time: each cancelled request must have freed its region for the next.
             assert all(status == 200 for status, *_ in asyncio.run(_together(base, prompts[:6], read=1)))
