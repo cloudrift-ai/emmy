@@ -1005,8 +1005,8 @@ What the session changes for the milestones:
     or `--kv-cache-memory-bytes`, the server refusing to start below one region of the window. Three cases the design
     left open: a batched turn over more running requests than the widest program holds runs one batched step per group
     of that width; a generator that drafts has no batched program until 24, so its requests take their own verify steps
-    one after another; a batched step samples its positive-temperature rows on one host core (since 23, on several). A
-    request whose output channel is full sits out the turns, so a slow client stops only its own work. The tower's rows are freed at the end
+    one after another; a batched step samples its positive-temperature rows on one host core (23). A request whose output
+    channel is full sits out the turns, so a slow client stops only its own work. The tower's rows are freed at the end
     of the image prompt, not at retirement. Checked on the RTX 4080 through the HTTP server, on the tiny Qwen3.5 (Gated
     DeltaNet and attention, 8,192 context, no prefill chunks) and Qwen3.5-MoE (64 context, 4-row chunks, experts paged
     at 8 and staged at 16): at 8 requests with room for three regions and at 32, prompts of 1 to 1,500 tokens, every
@@ -1044,14 +1044,21 @@ What the session changes for the milestones:
     | 8 | 5.70 ms | 21.21 ms (sampling 73% of TPOT) | 9.89 ms (42%) |
     | 32 | 23.67 ms | 58.47 ms (60%) | 35.58 ms (33%) |
 
-    The share counts the logits download with the sort. It is a tiny-model number: the tiny step is a few
-    milliseconds where the recipes' is 15-30 ms, so the share on the RTX 5090 is smaller and unmeasured. At one request
-    the server's tokens equal main's (32 prompts, greedy, 0.8, top-p 0.9 and 1). Through the server on the test packs
-    (Gated DeltaNet, MoE, each drafted and not) at 8 and 32 requests, half sampled each from its own seed, some under
-    top-p, beside greedy and drafting ones, every request's tokens equal its solo run's, a second run at 32 repeats them,
-    and device memory returns to its baseline. Waits for the RTX 5090: the gate's TPOT cells on both recipes, at
-    temperature 1 against greedy, and whether a compiled sampler is needed. Not verified: a container with a CPU quota
-    (the thread count is the standard library's reading of it).
+    The share counts the logits download with the sort. It is a tiny-model number: the tiny step is a few milliseconds
+    where the recipes' is 15-30 ms, so the share on the RTX 5090 is smaller and unmeasured. At one request the server's
+    tokens equal main's (32 prompts, greedy, 0.8, top-p 0.9 and 1). On the test packs (Gated DeltaNet, MoE, Gated
+    DeltaNet drafted): sixteen requests sampled at 0.8, each from its own seed, half under top-p 0.9, give the same
+    tokens and logits bit for bit in batched steps with the worker on every core and pinned to one; through the server
+    at 8 and 32 requests, every fifth sampled beside greedy and drafting ones, every request's tokens equal its solo
+    run's on the Gated DeltaNet packs, a second run at 32 repeats them, and device memory returns to its baseline. On
+    the MoE pack one greedy request's last token at 32 requests differs from its solo run (51 against 52), with main's
+    server and main's test as here: the server test holds batches to exact tokens, which the design does not promise (a
+    token may differ at a near tie), and that test is red on main for this pack. With half the requests sampled under
+    top-p 0.9, one sampled request also drew other tokens than its solo run, the same tokens with main's server: the
+    nucleus cut moves with a batched row's rounding. The drafted MoE pack was not checked: its export fails on main in
+    the compiler ("a term reads ['acc0'], which no enclosing level defines"). Waits for the RTX 5090: the gate's TPOT
+    cells on both recipes, at temperature 1 against greedy, and whether a compiled sampler is needed. Not verified: a
+    container with a CPU quota (the thread count is the standard library's reading of it).
 
 24. **The drafter at concurrency.** By 19's estimates drafting pays at concurrency on both models: on the 27B the
     per-row cost of a step is small beside its weight read, and on Qwen3.6 a step's copies cost the same whatever it
