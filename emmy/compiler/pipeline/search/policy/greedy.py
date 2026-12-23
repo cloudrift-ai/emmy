@@ -272,8 +272,7 @@ def _kernel_set_key(fp: ForkPoint, blocked: dict | None) -> tuple | None:
     """The decision memo's key for a kernel-set fork, or ``None`` for any other fork and a root with no identity. Scoped as
     :func:`_decision_key` is, to one greedy compile: the root's exact variant (identity with io and knobs) at its
     sizes under the live pins offers one ballot, which the same DB decides the same way, so a retry decides again
-    only where it retired one of the fork's cuts. The rest of the node's blocklist is rows of the pieces that keep
-    the root's node, which the fork does not read."""
+    only where it retired one of the fork's cuts."""
     from emmy.compiler.pipeline.knob import family_pins  # noqa: PLC0415
     from emmy.compiler.pipeline.pipeline import _choice_knobs, _structural_domain  # noqa: PLC0415
     from emmy.compiler.pipeline.search.pins import KERNEL_SET_DOMAINS  # noqa: PLC0415
@@ -286,6 +285,9 @@ def _kernel_set_key(fp: ForkPoint, blocked: dict | None) -> tuple | None:
     rule = fp.match.rule
     node_blocked = blocked.get(fp.node_id) if blocked else None
     if node_blocked:
+        # Only the blocked entries that are this fork's own cuts count, read off the whole offer (the caller keys it
+        # before a retired cut leaves it): a piece that writes the root's output keeps the root's node, so the node's
+        # blocklist also holds that piece's refused schedule rows, which this fork never offers.
         cuts = {tile_identity(_choice_knobs(option, option, fp.root_op)) for option in fp.splices}
         node_blocked = node_blocked & cuts
     return (
