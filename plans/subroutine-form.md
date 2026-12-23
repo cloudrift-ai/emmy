@@ -1538,6 +1538,12 @@ kernels, so a restamp, a record and a refit run before it lands would be run aga
    the seven-piece arm is 0.009 and runs in 172 µs. Program 368, on both trees: the last fork keeps the q projection
    whole with its per-head q-norm (0.003 against 0.022 for `PLACE@s_eb2b2ad2cda7`, the cut), a kernel on a 32 × 512
    grid that walks 16 heads and computes the 512 × 3840 product again for each output; it is over the bench limit.
+   From #1714, for the user: the placement prior reads each arm's pieces (`kernel_set_ranking`), so where nothing
+   measured decides a kernel-set fork, every default compile builds every arm of that fork to rank it. On the RTX
+   5090's golden, the cut stage with the pricing build skipped (the prior's builds and the cut itself) is 8.0 of 14.5
+   minutes of program 186's first attempt; with that build on it was 7 of 25 minutes on program 427 and most of the
+   first attempt's 4 hours on program 433. Features read without building the pieces would remove it; that is the
+   prior's design, not taken up without the user.
 2. Restamp every golden and candidate file from main's. Take the test functions of PR 8 off the list.
    Before the restamp, respell by hand the rows whose spelling changed its meaning. From PR 11: a state's empty
    `STAGE` value that meant a launch a step becomes `serial` (44 rows). From PR 12: a state keyed by its position takes
