@@ -17,7 +17,7 @@ use crate::body::Body;
 use crate::dtype::DType;
 use crate::expr::{Expression, Interval, SimplifyCtx};
 use crate::memo::Forms;
-use crate::numbering::{Chains, spelled_key, value_numbers};
+use crate::numbering::{Chains, congruent_states, spelled_key, value_numbers};
 use crate::order::{stores_ahead_of_loads, topological_sort};
 use crate::statement::*;
 use crate::{Error, Name, Result};
@@ -260,7 +260,10 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
             return Ok(None);
         }
         let numbering = value_numbers(&simplified, &spelled_key, Chains::Flat);
-        let next = place_values_numbered(&simplified, &numbering)?;
+        // Accumulators that fold one value are one: of each group one stays, and what read the others reads it.
+        let groups = congruent_states(&simplified, &numbering);
+        let placed_values = place_values_numbered(&simplified, &numbering)?;
+        let next = merge_congruent_states(&placed_values, &groups);
         // A round that gives back what it was given has settled too, though a step of it took the body apart and
         // placement put it back (the reductions of one loop, each in a loop of its own until the merge).
         Ok((!settled || next != *stmts).then_some(next))
@@ -363,6 +366,7 @@ mod arguments;
 pub mod axes;
 pub mod calls;
 pub mod canonical;
+pub mod congruent;
 pub mod definitions;
 pub mod fold;
 pub mod outline;
@@ -382,6 +386,7 @@ pub mod ties;
 pub use axes::*;
 pub use calls::{expand_calls, expand_step_values};
 pub use canonical::*;
+pub use congruent::*;
 pub use definitions::*;
 pub use fold::*;
 pub use outline::{stored_subroutine, value_subroutine};
