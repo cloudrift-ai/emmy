@@ -306,11 +306,16 @@ def _kernel_set_key(fp: ForkPoint, blocked: dict | None) -> tuple | None:
 
 
 def _replayed_arm(fp: ForkPoint, receipt: dict) -> object | None:
-    """The one offered leaf whose decided knobs are ``receipt``, or ``None`` and the fork decides again."""
+    """The one offered leaf whose decided knobs are ``receipt``, else the arm that takes that decision (a recurrence's
+    cut of its steps is offered as no leaf), or ``None`` and the fork decides again."""
     from emmy.compiler.pipeline.pipeline import _option_receipt  # noqa: PLC0415
+    from emmy.compiler.pipeline.search.pins import spelled_arm  # noqa: PLC0415
 
     matches = [option for option in fp.flat() if _option_receipt(option, fp.root_op.knobs) == receipt]
-    return matches[0] if len(matches) == 1 else None
+    if matches:
+        return matches[0] if len(matches) == 1 else None
+    spelled = spelled_arm(fp, receipt)
+    return spelled[0] if spelled is not None and _option_receipt(spelled[0], fp.root_op.knobs) == receipt else None
 
 
 def _measured(db, ctx, kernel: str | None, bindings: dict) -> list[tuple[dict, float]]:
