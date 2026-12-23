@@ -155,8 +155,9 @@ Left in the lowering (#1630's session):
   store of `gdn-recurrence-state-kv` reads the state transposed in the fold's loop, and main swaps its two loops. And
   the seams of the cut, which reads the kernel's loops and not the lifted term: a value the fold and the store both read
   is a seam in main's form, where two loops repeat it, and none in the one-loop form.
-- **A running sum whose loop stores more than its state stays a recurrence (decided 2026-12-23).** A store that reads
-  more than the carried state is no scan's observer, so its sum is a recurrence (`_unobserved`). Since #1663 a scan's
+- **A running sum whose loop stores more than its state stays a recurrence.** Kept by the plan's orchestrator on
+  2026-12-23, on the measurements below; the user has not ruled on it. A store that reads more than the carried state
+  is no scan's observer, so its sum is a recurrence (`_unobserved`). Since #1663 a scan's
   observer reads the state alone, so the lift could not read such a sum as a scan anyway. The sums it holds are
   refused nothing: as recurrences they are offered the kernel that runs its steps and the one launched once a step.
   They lack only the scan's prefix rows. On the stored kernels it holds back none of 237. On the traced programs lowered
@@ -214,7 +215,7 @@ sibling stores.
 | The Tile lift reads a fold over several loops as one reduction over the product of their ranges (the coordinate rule needs it) | #1647, branch `feature/fold-over-several-loops` | a PR for main. The lift reads the digit loops back as their one flat coordinate, so the Tile IR and the schedules stay as they are. Tried on #1613's stack: all 181 kernels lift |
 | A fold beside a store is offered the same schedules in one loop as in two | #1663, branch `feature/fold-loop-reduce-catalog` | a PR for main, after the two above. The lift reads a store that reads no running state as a loop beside the fold, so a fold's observer is a scan's stores alone again, as before #1630. Case 7's one-loop form is offered main's 95 schedules, 9 before, and each builds main's kernel |
 | A lifted kernel written back as loops stores each cell once | branch `feature/lifted-stores-once` | a PR for main, after #1663. A term's stores stand at its own scope alone; a reader deeper in gets a definition and no store. 70 stored kernels and 143 kernels of programs, all NVFP4 block scales, take the identity of their own loops; each stored one builds the same Kernel IR and PTX |
-| A running sum that stores more than its state is a scan | #1708, closed | not built. A scan offered the launch once a step loses ten times to the cooperative scan main offers; the condition stays, with its structural reason (above) |
+| A running sum that stores more than its state is a scan | #1708, closed | not built: a scan offered the launch once a step lost ten times to the cooperative scan main offers. The plan's orchestrator kept the condition, with its structural reason (above); the user has not ruled on it |
 | A smaller merge of sibling nests | #1614, #1616 | parked: the merge is to go, not to shrink |
 
 What the parked stack found stays useful: only the storing kernels of recurrences hold a store and a load of one buffer
