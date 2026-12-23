@@ -271,13 +271,14 @@ def _decision_key(fp: ForkPoint, blocked: dict | None) -> tuple | None:
 def _kernel_set_key(fp: ForkPoint, blocked: dict | None) -> tuple | None:
     """The decision memo's key for a kernel-set fork, or ``None`` for any other fork and a root with no identity. Scoped as
     :func:`_decision_key` is, to one greedy compile: the root's exact variant (identity with io and knobs) at its
-    sizes under the live pins offers one ballot, which the same DB decides the same way, so a retry decides again
-    only where it retired one of the fork's cuts."""
+    sizes under the live pins offers one ballot of each domain, which the same DB decides the same way, so a retry
+    decides again only where it retired one of the fork's cuts."""
     from emmy.compiler.pipeline.knob import family_pins  # noqa: PLC0415
     from emmy.compiler.pipeline.pipeline import _choice_knobs, _structural_domain  # noqa: PLC0415
     from emmy.compiler.pipeline.search.pins import KERNEL_SET_DOMAINS  # noqa: PLC0415
 
-    if _schedule_fork(fp) or _structural_domain(fp.options) not in KERNEL_SET_DOMAINS:
+    domain = _structural_domain(fp.options)
+    if _schedule_fork(fp) or domain not in KERNEL_SET_DOMAINS:
         return None
     identity = fp.root_op.identity_key(with_io=True, with_knobs=True)
     if identity is None:
@@ -294,6 +295,7 @@ def _kernel_set_key(fp: ForkPoint, blocked: dict | None) -> tuple | None:
         "kernel-set",
         getattr(getattr(rule, "pass_", None), "name", None),
         getattr(rule, "name", None),
+        domain,  # one kernel meets its placement, layout and split forks in turn, each a decision of its own
         identity,
         tuple(sorted(kernel_bindings(fp.root_op).items())),
         family_pins("PLACE", kernels=True),
