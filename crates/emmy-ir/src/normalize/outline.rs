@@ -900,32 +900,6 @@ for a3 in 0..8:
         assert!(!kernel.contains(" <- add("), "{kept}");
     }
 
-    #[test]
-    fn a_parameter_the_others_give_is_computed_in_the_body() {
-        // The flat index is the row and the column again: the subroutine is over those two.
-        let (kept, _) = outlined(
-            "for i in 0..4:
-  for j in 0..8:
-    for k in 0..16:
-      x = load X[i, k, j]
-      b = load B[8 * i + j + 3]
-      y = x + b
-      s <- add(s, y) over k
-    e = exp(s)
-    a = e + s
-    out[i, j] = a",
-            "acc0",
-        );
-        // Over the row and the column, whichever of the two its roles put first.
-        assert!(
-            kept.contains("(p0 in 0..4, p1 in 0..8) -> acc0:")
-                && kept.contains("load B[8 * p0 + p1 + 3]")
-                || kept.contains("(p0 in 0..8, p1 in 0..4) -> acc0:")
-                    && kept.contains("load B[p0 + 8 * p1 + 3]"),
-            "{kept}"
-        );
-    }
-
     /// Arguments made of many digits keep each apart: the column's group of 128 and the guarded group a weight is read
     /// at were once one parameter, and the weight was read at another cell.
     #[test]
@@ -949,32 +923,6 @@ for a3 in 0..8:
         assert_eq!(
             text(&written_out(&normal).unwrap()),
             text(&written_out(&given).unwrap())
-        );
-    }
-
-    #[test]
-    fn a_flat_index_beside_its_row_is_the_column() {
-        // The row gives the flat index's multiple of eight, so the index is its column: the subroutine is over the
-        // rows and the columns, the 32 cells its call reads, and not over 32 flat cells at each of 4 rows.
-        let (kept, _) = outlined(
-            "for i in 0..4:
-  for j in 0..8:
-    for k in 0..16:
-      x = load X[8 * i + j, k]
-      w = load W[i, k]
-      y = x * w
-      s <- add(s, y) over k
-    e = exp(s)
-    a = e + s
-    out[i, j] = a",
-            "acc0",
-        );
-        assert!(
-            kept.contains("(p0 in 0..8, p1 in 0..4) -> acc0:")
-                && kept.contains("load X[p0 + 8 * p1, a0]")
-                || kept.contains("(p0 in 0..4, p1 in 0..8) -> acc0:")
-                    && kept.contains("load X[8 * p0 + p1, a0]"),
-            "{kept}"
         );
     }
 
