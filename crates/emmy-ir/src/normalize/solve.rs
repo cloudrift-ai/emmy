@@ -456,6 +456,44 @@ pub(super) fn solve(
     named: &dyn Fn(usize) -> Name,
     tested: &dyn Fn(usize) -> bool,
 ) -> Option<Solved> {
+    // Holes that hold one thing at every place are one hole: a value passes a row for each place it reads it at.
+    // The table is solved for one of them, and the others stand as it does.
+    let stated = table.first()?.len();
+    let held =
+        |hole: usize| -> Vec<String> { table.iter().map(|place| place[hole].text()).collect() };
+    let mut one: Vec<(Vec<String>, Vec<usize>)> = Vec::new();
+    let mut of: Vec<usize> = Vec::with_capacity(stated);
+    for hole in 0..stated {
+        let held = held(hole);
+        let at = one.iter().position(|(other, _)| *other == held);
+        of.push(at.unwrap_or(one.len()));
+        match at {
+            Some(at) => one[at].1.push(hole),
+            None => one.push((held, vec![hole])),
+        }
+    }
+    let apart: Vec<Vec<Expression>> = (table.iter())
+        .map(|place| {
+            one.iter()
+                .map(|(_, holes)| place[holes[0]].clone())
+                .collect()
+        })
+        .collect();
+    let tested = |hole: usize| one[hole].1.iter().all(|hole| tested(*hole));
+    let found = solved(&apart, given, named, &tested)?;
+    Some(Solved {
+        stands: of.iter().map(|at| found.stands[*at].clone()).collect(),
+        ..found
+    })
+}
+
+/// [`solve`] for a table no two holes of which hold one thing at every place.
+fn solved(
+    table: &[Vec<Expression>],
+    given: &[&SimplifyCtx],
+    named: &dyn Fn(usize) -> Name,
+    tested: &dyn Fn(usize) -> bool,
+) -> Option<Solved> {
     let stated = table.first()?.len();
     // Each place reads its coordinates in their digits: the places as stated are kept for what they read and pass.
     let cut: Vec<_> = (table.iter().zip(given))

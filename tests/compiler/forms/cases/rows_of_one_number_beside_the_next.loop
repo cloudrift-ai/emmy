@@ -1,6 +1,7 @@
-# The product of the rows of one number, beside the product of a row with the next: neither is the other at a place of
-# its own, so the two sums stay two. This case holds where the decision that
-# a value at one place is a call of the value at any place stops.
+# The product of the rows of one number, beside the product of a row with the next. Each place a value reads is an
+# argument of its own, and the two rows are one at the first value and a row apart at the second, so the two sums are
+# one subroutine over the two rows, called at a row twice and at a row and the next. This case holds the decision that
+# a value at one place is a call of the value at any place.
 # body
 for i in 0..8:
   for j in 0..8:
@@ -16,17 +17,17 @@ for i in 0..8:
     v = s - t
     out[i, j] = v
 # form
-sub s_192b4dfdcdd6(p0 in 0..8) -> v2:
+sub s_dfee19502113(p0 in 0..8, p1 in 0..9) -> acc0:
   for a0 in 0..16:
-    in0 = load Y[p0 + 1, a0]
-    in1 = load Y[p0, a0]
-    in2 = load X[p0, a0]
-    v0 = in0 * in2
-    v1 = in1 * in2
+    in0 = load X[p0, a0]
+    in1 = load Y[p1, a0]
+    v0 = in0 * in1
     acc0 <- add(acc0, v0) over a0
-    acc1 <- add(acc1, v1) over a0
-  v2 = acc1 - acc0
+sub s_6fc750c46ccc(p0 in 0..8) -> v2:
+  v0 = call s_dfee19502113[X, Y](p0, p0 + 1)
+  v1 = call s_dfee19502113[X, Y](p0, p0)
+  v2 = v1 - v0
 for a0 in 0..8:
   for a1 in 0..8:
-    v0 = call s_192b4dfdcdd6[Y, X](a1)
+    v0 = call s_6fc750c46ccc[X, Y](a1)
     out[a0, a1] = v0

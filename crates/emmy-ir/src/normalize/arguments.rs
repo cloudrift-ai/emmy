@@ -11,7 +11,7 @@ use super::outline::Passed;
 use crate::Name;
 use crate::axis::{Axis, Dim};
 use crate::elementwise::Operation;
-use crate::expr::{Affine, Expression, SimplifyCtx};
+use crate::expr::{Expression, SimplifyCtx};
 
 /// One parameter at one value: the expression passed for it, and the axis where it is a coordinate over one of
 /// symbolic extent, which is read as it is.
@@ -40,30 +40,6 @@ impl Parameter {
     /// Whether the value reads it only as the bound of a test, and at no place of a buffer.
     pub(super) fn tested(&self) -> bool {
         self.tested
-    }
-
-    /// Whether this and `other` are two coordinates that are no one coordinate: each a sum of coordinates, neither
-    /// the other taken some integer times with an integer more. An integer is none, and neither is `7 - i` beside `i`.
-    pub(super) fn apart_from(&self, other: &Parameter) -> bool {
-        let sum = |held: &Parameter| Affine::of(&held.value, &|_| true);
-        let (Some(Affine { terms: own, .. }), Some(Affine { terms: base, .. })) =
-            (sum(self), sum(other))
-        else {
-            return false;
-        };
-        let multiple = |of: &BTreeMap<Name, i64>, by: &BTreeMap<Name, i64>| {
-            let times = by
-                .iter()
-                .next()
-                .and_then(|(name, each)| Some(of.get(name)? / each));
-            times.is_some_and(|times| {
-                of.len() == by.len()
-                    && by
-                        .iter()
-                        .all(|(name, each)| of.get(name) == Some(&(each * times)))
-            })
-        };
-        !own.is_empty() && !base.is_empty() && !multiple(&own, &base) && !multiple(&base, &own)
     }
 
     /// The axis it stands over and the coordinate it is, where it is one read as it is.

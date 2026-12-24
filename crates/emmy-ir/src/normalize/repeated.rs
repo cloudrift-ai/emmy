@@ -18,7 +18,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use super::outline::{Reading, Site, Sites, by_value, outline_matched, outline_value, stands_over};
+use super::outline::{Site, Sites, by_value, outline_matched, outline_value, stands_over};
 use super::roll::roll_walks;
 use super::{canonical_subroutine, folded, with_bodies, without_accum};
 use crate::axis::Axis;
@@ -551,16 +551,6 @@ fn heads(
         for name in names {
             sites.extend(sites_of.at(name)?);
         }
-        // A value that is another at a place of its own is read as that other: an integer where the other reads a
-        // coordinate is an argument, and two places the other reads at two coordinates are two arguments.
-        let reading = Reading::of(&sites);
-        for site in sites.iter_mut() {
-            if site.reads_otherwise(&reading)
-                && let Some(read) = sites_of.read_as(site.name(), &reading)?
-            {
-                *site = read;
-            }
-        }
         kinds.push(sites);
     }
     // A value a loop repeats names the repeated work where a reader of it is another at every trip of that loop.
@@ -596,11 +586,10 @@ fn heads(
         let folds = sites
             .first()
             .is_some_and(|site| !loops_of[&site.name()].is_empty());
-        let held = match sites.len() {
-            0 => continue,
-            1 => vec![vec![sites]],
-            _ => by_value(sites, true)?,
-        };
+        if sites.is_empty() {
+            continue;
+        }
+        let held = by_value(sites, true)?;
         groups.extend(
             held.into_iter()
                 .filter_map(|group| repeated_among(group, folds)),
