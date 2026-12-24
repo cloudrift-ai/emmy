@@ -1458,8 +1458,9 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   8)` is `x % 8`). A value beside its own quotient stands as it was given, the fewest operations, and a test of the
   two is decided by its digits. A quotient or a remainder the ranges leave one value is that value, and the remainder
   beside such a quotient is the value less a constant: `i % 4` is `i - 4` where a test says `i` is past the first
-  block of two. The rules hold over integers alone, so a name with no range, which may be a float, keeps what it was
-  given. A quotient of coordinates is an integer in a test as it is in an index: `5 / 3 == j` is
+  block of two. The rules hold over integers alone. A name with no range may be a float, so a sum over one only puts a
+  quotient back together with what it leaves (`(f / Q) * Q + f % Q` is `f`, the fold the free-axis re-fusion and the
+  alignment proof of a copy read an address by), and no quotient is taken apart. A quotient of coordinates is an integer in a test as it is in an index: `5 / 3 == j` is
   `1 == j`, and `i / 2 < k` where `i` is 1 is `0 < k`. In an assigned value `/` is the true division: `1 / 2` there is
   0.5. Unsupported expressions compare structurally after these rewrites.
 - The canonical order comes from the value numbering. Within a scope, blocks without a side effect come first, then

@@ -567,7 +567,8 @@ fn summed(terms: impl IntoIterator<Item = (i64, Expression)>) -> Expression {
 /// `sum`, which holds a quotient or a remainder by a number, as the quasi-affine sum reads it, where that is other
 /// terms than it was given with: a quotient beside what it leaves is the value (`8 * (i / 8) + i % 8` is `i`), and a
 /// value less its remainder the quotient (`i - i % 8` is `8 * (i / 8)`). `None` where the terms are the same, in
-/// whatever order, or the ranges do not prove the sum an integer.
+/// whatever order. Where the ranges do not prove the sum an integer, as an index read through a name with no range,
+/// a quotient is read as it was written ([`QuasiAffine::as_written`]).
 pub(super) fn fold_digits(sum: &Expression, ctx: &SimplifyCtx) -> Result<Option<Expression>> {
     // The terms of a sum as they stand, its numbers as one.
     let terms = |sum: &Expression| {
@@ -596,7 +597,7 @@ pub(super) fn fold_digits(sum: &Expression, ctx: &SimplifyCtx) -> Result<Option<
     let Some(given) = terms(sum).filter(|(given, _)| given.iter().any(divides)) else {
         return Ok(None);
     };
-    if !sum.has_range(ctx) || of_literals(sum) {
+    if of_literals(sum) {
         return Ok(None);
     }
     // A sum given with two numbers is one with their sum.
@@ -604,15 +605,23 @@ pub(super) fn fold_digits(sum: &Expression, ctx: &SimplifyCtx) -> Result<Option<
     signed_terms(sum, 1, &mut every);
     let number = |(_, term): &&(i64, Expression)| term.int_literal().is_some_and(|held| held != 0);
     let numbers = every.iter().filter(number).count();
-    let Some(written) = QuasiAffine::with_others(sum, ctx).map(|read| read.expression()) else {
+    // Where the ranges do not prove the sum an integer, a quotient stands as it was written, and only one beside
+    // what it leaves is put back together: the sum is rewritten where every quotient and remainder it is then
+    // written with is one it was given with, taken as often. A new one may be no floor of a float.
+    let whole = sum.has_range(ctx);
+    let read = match whole {
+        true => QuasiAffine::with_others(sum, ctx),
+        false => QuasiAffine::as_written(sum),
+    };
+    let Some(made) = read.and_then(|read| Some((terms(&read.expression())?, read.expression())))
+    else {
         return Ok(None);
     };
-    let same = terms(&written).is_some_and(|made| {
-        let alike =
-            made.0.len() == given.0.len() && made.0.iter().all(|term| given.0.contains(term));
-        alike && made.1 == given.1 && numbers <= 1
-    });
-    Ok((!same).then_some(written))
+    let ((made, number), written) = made;
+    let alike = made.len() == given.0.len() && made.iter().all(|term| given.0.contains(term));
+    let same = alike && number == given.1 && numbers <= 1;
+    let stands = whole || (made.iter()).all(|term| !divides(term) || given.0.contains(term));
+    Ok((!same && stands).then_some(written))
 }
 
 pub(super) fn mod_below_divisor(

@@ -100,15 +100,29 @@ impl QuasiAffine {
     /// `expression` as a quasi-affine sum, a quotient the ranges of `ctx` hold in one block a number; `None` where
     /// it is none.
     pub fn of(expression: &Expression, ctx: &SimplifyCtx) -> Option<QuasiAffine> {
-        QuasiAffine::read(expression, ctx, false)
+        QuasiAffine::read(expression, Some(ctx), false)
     }
 
     /// [`QuasiAffine::of`] for any integer expression: what is no such sum is a term of its own.
     pub fn with_others(expression: &Expression, ctx: &SimplifyCtx) -> Option<QuasiAffine> {
-        QuasiAffine::read(expression, ctx, true)
+        QuasiAffine::read(expression, Some(ctx), true)
     }
 
-    fn read(expression: &Expression, ctx: &SimplifyCtx, others: bool) -> Option<QuasiAffine> {
+    /// [`QuasiAffine::with_others`] for an expression nothing proves an integer: a quotient by a number above one is
+    /// a term as it stands, with nothing taken out of it, and a remainder is still the sum less its quotient the
+    /// divisor's times, which holds of a float too where its quotient floors. So a quotient beside what it leaves is
+    /// the value (`8 * (f / 8) + f % 8` is `f`), and nothing more is said of it.
+    pub fn as_written(expression: &Expression) -> Option<QuasiAffine> {
+        QuasiAffine::read(expression, None, true)
+    }
+
+    /// `expression` as a sum. Under `ctx` its names are integers, and a quotient is read down to its one form; with
+    /// none a quotient stands as it was written. With `others`, what is no sum is a term of its own.
+    fn read(
+        expression: &Expression,
+        ctx: Option<&SimplifyCtx>,
+        others: bool,
+    ) -> Option<QuasiAffine> {
         if let Some(constant) = expression.int_literal() {
             let terms = BTreeMap::new();
             return Some(QuasiAffine { terms, constant });
@@ -117,6 +131,13 @@ impl QuasiAffine {
             return QuasiAffine::default().with(&Term::Name(*name), 1);
         }
         let read = |held: &Expression| QuasiAffine::read(held, ctx, others);
+        let over = |of: &QuasiAffine, by: i64| match ctx {
+            Some(ctx) => of.over(by, ctx),
+            None if by > 1 && of.number().is_none() => {
+                QuasiAffine::default().with(&Term::Quotient(Arc::new(of.clone()), by), 1)
+            }
+            None => None,
+        };
         let sum = || match expression.operation()? {
             (Operation::Negative, [of]) => read(of)?.scaled(-1),
             (Operation::Add, [one, other]) => read(one)?.plus(&read(other)?, 1),
@@ -130,11 +151,11 @@ impl QuasiAffine {
                 }
             }
             (Operation::Divide | Operation::FloorDivide, [of, by]) => {
-                read(of)?.over(read(by)?.number()?, ctx)
+                over(&read(of)?, read(by)?.number()?)
             }
             (Operation::Remainder, [of, by]) => {
                 let (of, by) = (read(of)?, read(by)?.number()?);
-                of.plus(&of.over(by, ctx)?, by.checked_neg()?)
+                of.plus(&over(&of, by)?, by.checked_neg()?)
             }
             _ => None,
         };
@@ -612,6 +633,32 @@ mod tests {
             assert!(left.is_some() && left == right, "{one} and {other}");
             let back = left.unwrap().expression();
             assert_eq!(read(&back.text()), read(one), "{one}: {back}");
+        }
+    }
+
+    /// Where nothing proves the names integers, a quotient beside what it leaves is the value, and a quotient stands
+    /// as it was written: no multiple leaves it, and a quotient of a quotient stays two.
+    #[test]
+    fn a_sum_nothing_proves_an_integer_is_read_as_it_is_written() {
+        let read = |text: &str| QuasiAffine::as_written(&parse(text).unwrap()).unwrap();
+        for (one, other) in [
+            ("512 * (f // 512) + f % 512", "f"),
+            ("128 * (f // 64) + 2 * (f % 64)", "2 * f"),
+            (
+                "row * 12288 + (f // 512) * 512 + f % 512",
+                "12288 * row + f",
+            ),
+            ("f - f % 8", "8 * (f / 8)"),
+        ] {
+            assert_eq!(read(one), read(other), "{one} and {other}");
+        }
+        for kept in [
+            "(8 * a + b) / 8",
+            "value / 128 / 2",
+            "(2 * a + 4) / 6",
+            "x * y % 3 + 1",
+        ] {
+            assert_eq!(read(kept).expression().text(), kept, "{kept}");
         }
     }
 

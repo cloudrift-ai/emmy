@@ -1437,7 +1437,8 @@ impl Expression {
     /// Bottom-up rewrite of an expression of `class`. Both classes fold literals, drop algebraic identities and
     /// decide comparisons the ranges decide. A quotient or a remainder by a number, and a sum that holds one, is what
     /// its quasi-affine sum reads it as ([`QuasiAffine`]) where the ranges prove its operands integer: a name with no
-    /// range may be a float, whose quotient does not floor. Factor cancellation and a remainder below its divisor
+    /// range may be a float, whose quotient does not floor, and a sum over one only puts a quotient back together
+    /// with what it leaves. Factor cancellation and a remainder below its divisor
     /// hold over an index's operands, and a value's only where the ranges prove them integer (a predicate over
     /// coordinates). A buffer index inside a value is an index. Pure and idempotent.
     pub fn simplify_as(&self, ctx: &SimplifyCtx, class: ExprClass) -> Result<Expression> {
@@ -1990,19 +1991,13 @@ mod tests {
         }
     }
 
-    /// The ranges that prove `f` an integer: the quotient rules hold over integers alone.
-    fn whole(names: &[&str]) -> SimplifyCtx {
-        names.iter().fold(SimplifyCtx::empty(), |ctx, name| {
-            ctx.extend(name, Interval::new(0, 1 << 20), None)
-        })
-    }
-
     #[test]
     fn a_bare_divmod_pair_recomposes() {
         let e = int("(f // 512) * 512 + f % 512");
-        assert_eq!(e.simplify(&whole(&["f"])).unwrap(), Expression::var("f"));
-        // A name with no range may be a float, whose quotient does not floor.
-        assert_eq!(e.simplify(&SimplifyCtx::empty()).unwrap(), e);
+        assert_eq!(
+            e.simplify(&SimplifyCtx::empty()).unwrap(),
+            Expression::var("f")
+        );
     }
 
     #[test]
@@ -2015,7 +2010,7 @@ mod tests {
                 format!("(f % {c}) * {k}")
             };
             let e = int(&format!("(f // {c}) * {} + {rem}", c * k));
-            let s = e.simplify(&whole(&["f"])).unwrap();
+            let s = e.simplify(&SimplifyCtx::empty()).unwrap();
             let spelled = s.text();
             assert!(
                 !spelled.contains('%') && !spelled.contains('/'),
@@ -2034,7 +2029,7 @@ mod tests {
     #[test]
     fn a_divmod_pair_inside_a_longer_chain_recomposes() {
         let e = int("row * 12288 + (f // 512) * 512 + f % 512");
-        let s = e.simplify(&whole(&["f", "row"])).unwrap();
+        let s = e.simplify(&SimplifyCtx::empty()).unwrap();
         assert!(!s.text().contains('%'));
         for (fv, rv) in [(0, 0), (511, 1), (513, 3), (12287, 7)] {
             let env = [("f", fv), ("row", rv)];
