@@ -1,0 +1,27 @@
+# A select is one list of branches, read in order. Two branches side by side that bind one value are one branch, taken
+# where either test holds: the list says the value once, however many tests it was given under.
+# body
+for i in 0..8:
+  a = load A[i]
+  c = load C[i]
+  v = select:
+    a when i < 2
+    a when 5 <= i
+    c when true
+  out[i] = v
+# body
+for i in 0..8:
+  a = load A[i]
+  c = load C[i]
+  v = select:
+    a when i < 2 || 5 <= i
+    c when true
+  out[i] = v
+# form
+for a0 in 0..8:
+  in0 = load A[a0]
+  in1 = load C[a0]
+  v0 = select:
+    in0 when a0 < 2 || 5 <= a0
+    in1 when true
+  out[a0] = v0

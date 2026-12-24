@@ -5,6 +5,7 @@ use std::sync::Arc;
 use super::{inner_ctx, launch_ctx, with_bodies};
 use crate::body::Body;
 use crate::dtype::DType;
+use crate::elementwise::Operation;
 use crate::expr::{ExprClass, Expression, LitType, SimplifyCtx};
 use crate::statement::*;
 use crate::{Name, Result};
@@ -120,26 +121,34 @@ pub(crate) fn sides_turned(
     }
 }
 
-/// `s` without the branches its simplified predicates decide.
+/// `s` as its list of branches says it: without the branches its simplified predicates decide, and with neighbours
+/// that bind one value one branch, taken where either test holds. One that ends the list keeps the test that ends it.
 pub(crate) fn decided(s: &Select) -> Select {
     let mut kept: Vec<SelectBranch> = Vec::new();
-    let Some((last, rest)) = s.branches.split_last() else {
-        return s.clone();
-    };
-    for branch in rest {
-        match branch.select.literal_value() {
-            None => kept.push(branch.clone()),
-            Some(value) if value.truthy() => {
-                kept.push(branch.clone());
-                return Select {
-                    name: s.name,
-                    branches: kept.into(),
+    let last = s.branches.len().saturating_sub(1);
+    for (at, branch) in s.branches.iter().enumerate() {
+        let holds = branch.select.literal_value().map(|value| value.truthy());
+        if at < last && holds == Some(false) {
+            continue;
+        }
+        let ends = at == last || holds == Some(true);
+        match kept.last_mut() {
+            Some(before) if before.value == branch.value => {
+                let either = || {
+                    let (one, other) = (before.select.clone(), branch.select.clone());
+                    Expression::binary(Operation::LogicalOr, one, other)
+                };
+                before.select = match ends {
+                    true => branch.select.clone(),
+                    false => either(),
                 };
             }
-            Some(_) => {}
+            _ => kept.push(branch.clone()),
+        }
+        if ends {
+            break;
         }
     }
-    kept.push(last.clone());
     Select {
         name: s.name,
         branches: kept.into(),

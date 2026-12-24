@@ -1,5 +1,10 @@
-//! Building a select: the choice of the values of some arms, and a statement given others in its place. What reads
-//! a select as written builds one with these.
+//! A select is one list of branches, each a value and the test it is taken under, read in order: the first whose test
+//! holds is the value, and the last is taken where none before it is. Reading a select is reading that list, through
+//! any select a branch binds ([`selects_read_through`]); the simplification of a select writes the list back
+//! (`simplify::decided`), and a list of one branch is its value (`fold_trivial_selects`).
+//!
+//! Beside the reading stand the builders of a select: the choice of the values of some arms, and a statement given
+//! others in its place.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -9,6 +14,7 @@ use super::{assign, with_bodies};
 use crate::Name;
 use crate::body::Body;
 use crate::dtype::{DType, promote};
+use crate::elementwise::Operation;
 use crate::expr::Expression;
 use crate::statement::*;
 
@@ -52,6 +58,61 @@ pub(crate) fn choice(
         branches: branches.into(),
     })));
     Body::new(out)
+}
+
+/// `body` with each select read as one list of branches: a branch that binds a select in scope is that select's
+/// branches in its place, each taken where its own test and the branch's both hold. Where the branch's test holds
+/// the first of them that holds is what the select it bound picks, and where it fails none of them holds. The last
+/// branch of a select is taken wherever no other is, so the last of those taken in reads the branch's test alone,
+/// and those taken in for a last branch read their own. The select a branch bound stays for what else reads it.
+pub(crate) fn selects_read_through(body: &Body) -> Body {
+    fn scope(body: &Body, held: &HashMap<Name, Arc<[SelectBranch]>>) -> Body {
+        let mut held = held.clone();
+        let read = |stmt: &Arc<Statement>| {
+            let nested = stmt.nested();
+            let stmt = match nested.is_empty() {
+                true => stmt.clone(),
+                false => with_bodies(stmt, nested.iter().map(|b| scope(b, &held)).collect()),
+            };
+            for name in stmt.defines() {
+                held.remove(&name);
+            }
+            let Statement::Select(select) = &*stmt else {
+                return stmt;
+            };
+            let last = select.branches.len().saturating_sub(1);
+            let mut branches: Vec<SelectBranch> = Vec::new();
+            for (at, branch) in select.branches.iter().enumerate() {
+                let Some(bound) = held.get(&branch.value) else {
+                    branches.push(branch.clone());
+                    continue;
+                };
+                for (place, taken) in bound.iter().enumerate() {
+                    let select = match (at == last, place + 1 == bound.len()) {
+                        (true, _) => taken.select.clone(),
+                        (false, true) => branch.select.clone(),
+                        (false, false) => Expression::binary(
+                            Operation::LogicalAnd,
+                            branch.select.clone(),
+                            taken.select.clone(),
+                        ),
+                    };
+                    let value = taken.value;
+                    branches.push(SelectBranch { value, select });
+                }
+            }
+            let branches: Arc<[SelectBranch]> = branches.into();
+            held.insert(select.name, branches.clone());
+            if branches.len() == select.branches.len() {
+                return stmt;
+            }
+            let name = select.name;
+            Arc::new(Statement::Select(Select { name, branches }))
+        };
+        let stmts = body.stmts().iter().map(read).collect();
+        body.rebuilt(stmts)
+    }
+    scope(body, &HashMap::new())
 }
 
 /// `body` with each statement `by` gives others for those others.

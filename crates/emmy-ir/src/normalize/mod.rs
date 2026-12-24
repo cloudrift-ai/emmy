@@ -144,7 +144,7 @@ pub fn optimize_body(body: &Body) -> Result<Body> {
 pub fn optimize_uncached(body: &Body) -> Result<Body> {
     let first = distinct_names(&topological_sort(body)?);
     until_final(first, "the optimized form", |stmts| {
-        let folded = fold_conditions(&fold_trivial_selects(&prepared(stmts, false)?));
+        let folded = fold_conditions(&prepared(stmts, false)?);
         let next = one_operation_per_definition(&folded, &HashSet::new());
         Ok((next != *stmts).then_some(next))
     })
@@ -260,7 +260,9 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
             true => literal,
             false => fold_literal_wheres(&literal),
         });
-        let simplified = simplify_body(&read)?;
+        // A select is read as one list of branches and written back from it; a list of one branch is its value.
+        let simplified =
+            fold_trivial_selects(&simplify_body(&selects::selects_read_through(&read))?);
         let simplified =
             canonicalize_expressions(&drop_unread_values(&simplified), &[], canonical_loops)?;
         if settled && simplified == *stmts {
