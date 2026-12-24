@@ -19,6 +19,7 @@ use crate::expr::{Affine, Expression, SimplifyCtx};
 pub(super) struct Parameter {
     value: Expression,
     axis: Option<Dim>,
+    tested: bool,
 }
 
 impl Parameter {
@@ -27,12 +28,18 @@ impl Parameter {
         Parameter {
             value: Expression::int(value),
             axis: None,
+            tested: false,
         }
     }
 
     /// What a value passes for the parameter.
     pub(super) fn value(&self) -> &Expression {
         &self.value
+    }
+
+    /// Whether the value reads it only as the bound of a test, and at no place of a buffer.
+    pub(super) fn tested(&self) -> bool {
+        self.tested
     }
 
     /// Whether this and `other` are two coordinates that are no one coordinate: each a sum of coordinates, neither
@@ -132,6 +139,7 @@ pub(super) fn made_of(
         parameters.push(Parameter {
             value: held.value.clone(),
             axis,
+            tested: held.tested,
         });
     }
     let arguments = (0..passed.len()).map(|place| Expression::var(&parameter(place)));

@@ -508,6 +508,8 @@ impl Reading {
 #[derive(Clone)]
 pub(super) struct Passed {
     pub(super) value: Expression,
+    /// Whether the cone reads it only as the bound of a test, and at no place of a buffer.
+    pub(super) tested: bool,
 }
 
 impl Abstraction<'_> {
@@ -515,14 +517,15 @@ impl Abstraction<'_> {
         self.outside.contains(name) && !self.own.contains(name)
     }
 
-    /// The argument `expression` is, in the one spelling of a sum.
-    fn param(&mut self, expression: &Expression) -> Expression {
+    /// The argument `expression` is, in the one spelling of a sum; `tested` where it is read as the bound of a test.
+    fn param(&mut self, expression: &Expression, tested: bool) -> Expression {
         let value = summed(expression, self.ctx);
         let held = |held: &Passed| held.value == value;
         let position = self.params.iter().position(held).unwrap_or_else(|| {
-            self.params.push(Passed { value });
+            self.params.push(Passed { value, tested });
             self.params.len() - 1
         });
+        self.params[position].tested &= tested;
         Expression::var(&argument(position))
     }
 
@@ -534,7 +537,7 @@ impl Abstraction<'_> {
             return expression.clone();
         }
         if matches!(**expression, Expr::Var(_)) {
-            return self.param(expression);
+            return self.param(expression, false);
         }
         let test = expression.operation().is_some_and(|(op, _)| {
             op.is_comparison() || matches!(op, Operation::LogicalAnd | Operation::LogicalOr)
@@ -544,7 +547,7 @@ impl Abstraction<'_> {
             return expression.map_children(&mut |child| self.lift(child));
         }
         if free.iter().all(|name| self.outside(name)) {
-            return self.param(expression);
+            return self.param(expression, false);
         }
         if let Some((anchor, own)) = affine_form(expression, &|name| !self.outside(&name))
             && !own.is_empty()
@@ -552,7 +555,7 @@ impl Abstraction<'_> {
         {
             return own
                 .into_iter()
-                .fold(self.param(&anchor), |sum, (name, coefficient)| {
+                .fold(self.param(&anchor, false), |sum, (name, coefficient)| {
                     let term = match coefficient {
                         1 => Expression::var(&name),
                         other => Expression::binary(
@@ -593,6 +596,7 @@ impl Abstraction<'_> {
                     if with.is_none() {
                         self.params.push(Passed {
                             value: place.clone(),
+                            tested: false,
                         });
                     }
                     self.fixed.push((at, fixed, argument));
@@ -605,7 +609,10 @@ impl Abstraction<'_> {
                         .any(|(one, other)| *one == at || *other == at) =>
                 {
                     let value = summed(place, self.ctx);
-                    self.params.push(Passed { value });
+                    self.params.push(Passed {
+                        value,
+                        tested: false,
+                    });
                     Some(self.params.len() - 1)
                 }
                 _ => None,
@@ -628,64 +635,13 @@ impl Abstraction<'_> {
         }))
     }
 
-    /// `apart`, a sum of the coordinates outside the cone that a test bounds, by the arguments the cone has: one of
-    /// them or two, each added or taken off, and an integer more. A test moves with what it compares, so how far
-    /// apart its sides are is how far apart two places the value reads are, and the integer is the cone's. Of several
-    /// ways the one of the fewest arguments, then of the least integer. Where there is none it is an argument of its
-    /// own.
-    fn told(&mut self, apart: &Expression) -> Expression {
-        let sum = |value: &Expression| Affine::of(value, &|_| true);
-        let Some(own) = sum(apart) else {
-            return self.param(apart);
-        };
-        let held: Vec<(usize, Affine)> = (self.params.iter().enumerate())
-            .filter_map(|(at, held)| Some((at, sum(&held.value)?)))
-            .filter(|(_, read)| !read.terms.is_empty())
-            .collect();
-        // What is left of the sum once the arguments `taken`, each with its sign, are taken off: an integer, where
-        // they are the whole of what it reads.
-        let left = |taken: &[(i64, &(usize, Affine))]| -> Option<i64> {
-            let left = taken.iter().fold(own.clone(), |left, (times, (_, other))| {
-                left.plus(&other.scaled(-times))
-            });
-            left.terms.is_empty().then_some(left.constant)
-        };
-        let mut ways: Vec<(usize, i64, Vec<(i64, usize)>)> = Vec::new();
-        for (ahead, one) in held.iter().enumerate() {
-            for times in [1, -1] {
-                if let Some(more) = left(&[(times, one)]) {
-                    ways.push((1, more, vec![(times, one.0)]));
-                }
-                for other in &held[ahead + 1..] {
-                    for by in [1, -1] {
-                        if let Some(more) = left(&[(times, one), (by, other)]) {
-                            ways.push((2, more, vec![(times, one.0), (by, other.0)]));
-                        }
-                    }
-                }
-            }
-        }
-        match ways
-            .into_iter()
-            .min_by_key(|(count, more, _)| (*count, more.abs()))
-        {
-            Some((_, more, taken)) => {
-                let taken = taken.into_iter();
-                sum_of(
-                    taken.map(|(times, at)| (times, Expression::var(&argument(at)))),
-                    more,
-                )
-            }
-            None => self.param(apart),
-        }
-    }
-
     /// `stmt`, a choice of two under a test of integers, read by the bound it is: `e < 0` for the one sum `e` of what
     /// the test compares, so the choice is told by how far apart those are. The normal form spells a test by what the
     /// ranges of its place leave of it, an equality where a bound holds or fails at one point alone, with the sides
     /// of the choice turned, and a coordinate both sides read is gone from it. Two places of one choice spell it two
     /// ways, and the bound is what they share. Of its two readings the one that puts a constant side last is taken,
-    /// and of two sides that are both constants or neither, the one an equality holds for.
+    /// and of two sides that are both constants or neither, the one an equality holds for. The bound is an argument
+    /// of its own, which reads no buffer: what it is of the others is the solved table's to say ([`solve`]).
     fn choice(&mut self, stmt: &Arc<Statement>) -> Arc<Statement> {
         let Statement::Select(select) = &**stmt else {
             return stmt.clone();
@@ -740,7 +696,11 @@ impl Abstraction<'_> {
             false => (one, other, holds),
         };
         let branch = |value: Name, select: Expression| SelectBranch { value, select };
-        let bound = Expression::binary(Operation::Less, self.told(&apart), Expression::int(0));
+        let bound = Expression::binary(
+            Operation::Less,
+            self.param(&apart, true),
+            Expression::int(0),
+        );
         Arc::new(Statement::Select(Select {
             name: select.name,
             branches: [
@@ -1029,7 +989,9 @@ fn parameters_of(
     // A site reads no parameter without a range ([`made_of`]), so the table has an answer.
     let unsolved =
         || Error::Value("the parameters of a subroutine take no range a kernel has".into());
-    let found = solve(&table, &ranges, &kept_name).ok_or_else(unsolved)?;
+    // The bound of a test reads no buffer, so the body computes it from the others wherever the box takes it.
+    let tested = |hole: usize| sites.iter().all(|site| site.parameters[hole].tested());
+    let found = solve(&table, &ranges, &kept_name, &tested).ok_or_else(unsolved)?;
     let (stands, passed) = (found.stands, found.passed);
     let sides: Vec<i64> = (found.sides.iter())
         .map(|side| i64::try_from(*side).map_err(|_| unsolved()))

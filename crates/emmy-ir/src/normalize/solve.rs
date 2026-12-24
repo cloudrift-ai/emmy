@@ -240,12 +240,14 @@ struct Related {
 }
 
 /// The relationships between `columns`, each place under its ranges `given`. A column of a hole of `alone` is a
-/// parameter whatever it is of the others. `None` where a place reads something of no known range.
+/// parameter whatever it is of the others, and one of a hole `tested` says is only the bound of a test is computed
+/// wherever the box takes it. `None` where a place reads something of no known range.
 fn related(
     columns: &[Column],
     alone: &[bool],
     given: &[&SimplifyCtx],
     named: &dyn Fn(usize) -> Name,
+    tested: &dyn Fn(usize) -> bool,
 ) -> Option<Related> {
     let places = given.len();
     let (binary, kept) = (Expression::binary, |param: usize| {
@@ -404,7 +406,8 @@ fn related(
             None
         };
         // The body computes it only where that stays, over the whole box, among the values the places read there:
-        // a sum of two parameters that the places read up to 12 is no sum of them where the box takes it to 13.
+        // a sum of two parameters that the places read up to 12 is no sum of them where the box takes it to 13. The
+        // bound of a test reads no buffer, and is computed wherever the box takes it.
         let inside = |held: &Expression| {
             let read = held.range(&under);
             read.is_some_and(|read| least <= read.lo && read.hi <= most)
@@ -413,7 +416,7 @@ fn related(
             true => None,
             false => sum().or_else(expression).map(|held| summed(&held, &under)),
         };
-        if let Some(held) = computed.filter(inside) {
+        if let Some(held) = computed.filter(|held| tested(column.hole) || inside(held)) {
             found.stands[at] = held;
             continue;
         }
@@ -445,11 +448,13 @@ fn related(
 }
 
 /// The parameters of the computation whose places hold `table[place][hole]`, each place under its ranges `given`.
-/// `None` where a place reads something of no known range.
+/// `tested` says which holes the computation reads only as the bound of a test, and at no place of a buffer. `None`
+/// where a place reads something of no known range.
 pub(super) fn solve(
     table: &[Vec<Expression>],
     given: &[&SimplifyCtx],
     named: &dyn Fn(usize) -> Name,
+    tested: &dyn Fn(usize) -> bool,
 ) -> Option<Solved> {
     let stated = table.first()?.len();
     // Each place reads its coordinates in their digits: the places as stated are kept for what they read and pass.
@@ -478,7 +483,7 @@ pub(super) fn solve(
                     .map(|(weight, rows)| Column { hole, weight, rows }),
             );
         }
-        let mut found = related(&columns, &alone, given, named)?;
+        let mut found = related(&columns, &alone, given, named, tested)?;
         // Digits of one hole that tie to nothing, no column computed from them and none of them computed, and that
         // fill no smaller a box than their sum, are one column again: the two columns of a pair are the column.
         let tied = |at: usize| match found.of[at] {
@@ -509,7 +514,7 @@ pub(super) fn solve(
         }
         if joined.len() < columns.len() {
             columns = joined.into_iter().map(|held| held.0).collect();
-            found = related(&columns, &alone, given, named)?;
+            found = related(&columns, &alone, given, named, tested)?;
         }
         let under =
             (found.sides.iter().enumerate()).fold(SimplifyCtx::empty(), |ctx, (param, side)| {
@@ -725,7 +730,7 @@ mod tests {
             vec![column(4), row("i"), column(0), row("j")],
             vec![column(4), row("j"), column(0), row("i")],
         ];
-        let found = solve(&table, &[&ctx, &ctx], &named).unwrap();
+        let found = solve(&table, &[&ctx, &ctx], &named, &|_| false).unwrap();
         assert_eq!(found.sides, [4, 4, 8, 8]);
         // Each hole is of the block, the column and the two rows, and the second place passes its rows swapped.
         let (stands, passed) = (found.stands, found.passed);
@@ -745,7 +750,7 @@ mod tests {
     }
 
     fn sides(table: &[Vec<Expression>], ranges: &[&SimplifyCtx]) -> Option<Vec<u128>> {
-        solve(table, ranges, &named).map(|found| found.sides)
+        solve(table, ranges, &named, &|_| false).map(|found| found.sides)
     }
 
     /// A row of `X` and a row of `Y`, beside a row of `X` in two digits that reads the low one as the row of `Y`:
@@ -769,7 +774,7 @@ mod tests {
             vec![var("i"), var("j")],
             vec![sum(times(8, var("i")), var("j")), var("j")],
         ];
-        let found = solve(&table, &[&ctx, &ctx], &named).unwrap();
+        let found = solve(&table, &[&ctx, &ctx], &named, &|_| false).unwrap();
         let spelled = |held: &[Expression]| held.iter().map(Expression::text).collect::<Vec<_>>();
         assert_eq!(found.sides, [8, 64]);
         assert_eq!(spelled(&found.stands), ["_k1", "_k0"]);
@@ -798,7 +803,7 @@ mod tests {
     fn a_short_last_block_is_held_to_the_last_cell() {
         let ctx = under(&[("f", 31)]);
         let quotient = Expression::binary(Operation::Divide, var("f"), Expression::int(8));
-        let found = solve(&[vec![quotient, var("f")]], &[&ctx], &named).unwrap();
+        let found = solve(&[vec![quotient, var("f")]], &[&ctx], &named, &|_| false).unwrap();
         assert_eq!(found.sides, vec![4, 8]);
         let stands: Vec<String> = found.stands.iter().map(Expression::text).collect();
         assert_eq!(stands, ["_k0", "minimum(8 * _k0 + _k1, 30)"]);
@@ -820,7 +825,7 @@ mod tests {
             ]
         };
         let table = vec![place(1), place(2), place(3)];
-        let found = solve(&table, &[&ctx, &ctx, &ctx], &named).unwrap();
+        let found = solve(&table, &[&ctx, &ctx, &ctx], &named, &|_| false).unwrap();
         let spelled = |held: &[Expression]| held.iter().map(Expression::text).collect::<Vec<_>>();
         assert_eq!(found.sides, [3, 8]);
         assert_eq!(
@@ -844,7 +849,7 @@ mod tests {
             ))
         };
         let table = vec![vec![var("i"), choice(1)], vec![var("i"), choice(3)]];
-        let found = solve(&table, &[&ctx, &ctx], &named).unwrap();
+        let found = solve(&table, &[&ctx, &ctx], &named, &|_| false).unwrap();
         let spelled = |held: &[Expression]| held.iter().map(Expression::text).collect::<Vec<_>>();
         assert_eq!(found.sides, [8, 4]);
         assert_eq!(spelled(&found.stands), ["_k0", "_k1"]);
@@ -859,7 +864,7 @@ mod tests {
             vec![Expression::int(0), var("k")],
             vec![Expression::int(3), var("k")],
         ];
-        let found = solve(&table, &[&ctx, &ctx], &named).unwrap();
+        let found = solve(&table, &[&ctx, &ctx], &named, &|_| false).unwrap();
         assert_eq!(found.sides, [2, 8]);
         let (stands, passed) = (found.stands, found.passed);
         let spelled = |held: &[Expression]| held.iter().map(Expression::text).collect::<Vec<_>>();
