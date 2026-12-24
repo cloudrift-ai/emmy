@@ -542,7 +542,7 @@ for t in 0..3:
                 "{text}for i in 0..64:\n  v = call s15[x](i)\n  out[i] = v"
             ))
         };
-        let refused = expand_calls(&chain("(2 * i + 1) % 64", "(3 * i + 2) % 64")).unwrap_err();
+        let refused = expand_calls(&chain("2 * i + 1", "3 * i + 2")).unwrap_err();
         assert!(
             format!("{refused}").contains("a recurrence the roll did not find"),
             "{refused}"

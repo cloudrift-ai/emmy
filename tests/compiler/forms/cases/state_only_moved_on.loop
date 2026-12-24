@@ -1,5 +1,6 @@
 # Four steps that each only move the state before them, one place round a ring. A step that computes nothing is no
-# step of a walk: the chain is the one read it comes to.
+# step of a walk: the chain is the one read it comes to. Four places on round a ring of four is the place it started
+# at, so the read is of the coordinate itself.
 # body
 sub s0(j in 0..4) -> v:
   f32 v = load X[j]
@@ -16,5 +17,5 @@ for j in 0..4:
   out[j] = o
 # form
 for a0 in 0..4:
-  f32 in0 = load X[((((a0 + 1) % 4 + 1) % 4 + 1) % 4 + 1) % 4]
+  f32 in0 = load X[a0]
   out[a0] = in0

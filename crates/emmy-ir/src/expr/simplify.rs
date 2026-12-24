@@ -5,7 +5,9 @@ use std::collections::HashMap;
 use std::hash::Hash;
 use std::sync::Arc;
 
-use super::{Expr, ExprClass, Expression, Lit, LitType, Num, Operation, PAST_F32, apply_binop};
+use super::{
+    Expr, ExprClass, Expression, Lit, LitType, Num, Operation, PAST_F32, QuasiAffine, apply_binop,
+};
 use crate::{Name, Result};
 
 // --- the simplifier's helpers ---------------------------------------------------------------------
@@ -112,43 +114,25 @@ pub(super) fn simplify_binary(
     {
         return Ok(folded);
     }
-    // A quotient and a remainder the ranges leave one value are that value, and the remainder beside such a quotient is
-    // what the quotient leaves: `i % 2` is `i - 2` for `i` in `2..4`. The constant of a dividend keeps no whole divisor
-    // that every value has to spare: for `k` in `0..4`, `(5 - k) % 2` is `(3 - k) % 2` and `(5 - k) / 2` is
-    // `(3 - k) / 2 + 1`. One of two literals is the field's to fold.
+    // A quotient and a remainder the ranges leave one value are that value. By a number, each is what the quasi-affine
+    // sum reads it as, over operands the ranges prove integer: the whole multiples of the divisor leave it, a quotient
+    // of a quotient is one quotient, and a remainder is what its quotient leaves. One of two literals is the field's
+    // to fold.
     if integer && left.as_literal().is_none() && (op.is_division() || op == Operation::Remainder) {
-        let span = |op| {
-            let span = Expression::binary(op, left.clone(), right.clone()).spanned(ctx, false)?;
-            Some((i64::try_from(span.lo).ok()?, span.lo == span.hi))
-        };
-        if let Some((value, true)) = span(op) {
+        let given = Expression::binary(op, left.clone(), right.clone());
+        if let Some(span) = given.spanned(ctx, false)
+            && span.lo == span.hi
+            && let Ok(value) = i64::try_from(span.lo)
+        {
             return Ok(Expression::int(value));
         }
-        if let Some(by) = right.int_literal().filter(|by| *by > 0)
-            && let Some((past, one)) = span(Operation::Divide).filter(|(past, _)| *past > 0)
+        if right.int_literal().is_some()
+            && left.has_range(ctx)
+            && let Some(read) = QuasiAffine::with_others(&given, ctx)
         {
-            if one && let Some(whole) = past.checked_mul(by) {
-                let rest = Expression::binary(Operation::Subtract, left, Expression::int(whole));
-                return rest.simplify_as(ctx, class);
-            }
-            if let Some((sum @ (Operation::Add | Operation::Subtract), a, b)) = left.as_binary()
-                && let Some((constant, first)) = (a.int_literal().map(|held| (held, true)))
-                    .or_else(|| (sum == Operation::Add).then_some((b.int_literal()?, false)))
-                && constant >= by
-            {
-                let taken = past.min(constant / by);
-                let kept = Expression::int(constant - taken * by);
-                let (a, b) = if first {
-                    (kept, b.clone())
-                } else {
-                    (a.clone(), kept)
-                };
-                let rest = Expression::binary(op, Expression::binary(sum, a, b), right);
-                return match op == Operation::Remainder {
-                    true => rest,
-                    false => Expression::binary(Operation::Add, rest, Expression::int(taken)),
-                }
-                .simplify_as(ctx, class);
+            let written = read.expression();
+            if written != given {
+                return Ok(written);
             }
         }
     }
@@ -225,45 +209,11 @@ pub(super) fn simplify_binary(
             if !integer {
                 return Ok(rebuilt(this, op, left, right, orig_left, orig_right));
             }
-            if let Some(n) = right.int_literal().filter(|n| *n > 1) {
-                // `(x % a) / n` is `(x / n) % (a / n)` when `n` divides `a`: the quotient's digits below `a`.
-                if let Some((x, a)) = int_remainder(&left)
-                    && a % n == 0
-                    && non_negative(x, ctx)
-                {
-                    return Expression::binary(
-                        Operation::Remainder,
-                        Expression::binary(Operation::Divide, x.clone(), right.clone()),
-                        Expression::int(a / n),
-                    )
-                    .simplify(ctx);
-                }
-                if let Some((inner_op, inner_left, inner_right)) = left.as_binary()
-                    && inner_op.is_division()
-                    && let Some(Lit { value, dtype }) = inner_right.as_literal()
-                    && *dtype == LitType::Int
-                    && value.as_f64() > 0.0
-                    && inner_left.range(ctx).is_some_and(|bounds| bounds.lo >= 0)
-                    // Positive constant quotient chains have one denominator in index normal form.
-                    && let Ok(product) = apply_binop(Operation::Multiply, *value, Num::Int(n))
-                {
-                    return Expression::binary(
-                        Operation::Divide,
-                        inner_left.clone(),
-                        Expression::literal(product, LitType::Int),
-                    )
-                    .simplify(ctx);
-                }
-                if non_negative(&left, ctx)
-                    && let Some((q, _)) = div_mod_decompose(&left, n, ctx)?
-                {
-                    return Ok(q);
-                }
-                if op == Operation::FloorDivide
-                    && left.range(ctx).is_some_and(|bounds| bounds.lo >= 0)
-                {
-                    return Ok(Expression::binary(Operation::Divide, left, right));
-                }
+            if op == Operation::FloorDivide
+                && right.int_literal().is_some_and(|n| n > 1)
+                && left.range(ctx).is_some_and(|bounds| bounds.lo >= 0)
+            {
+                return Ok(Expression::binary(Operation::Divide, left, right));
             }
             if let Some(cancelled) = cancel_common_factors(op, &left, &right, ctx) {
                 return Ok(cancelled);
@@ -278,21 +228,9 @@ pub(super) fn simplify_binary(
             if !integer {
                 return Ok(rebuilt(this, op, left, right, orig_left, orig_right));
             }
-            if let Some(n) = right.int_literal().filter(|n| *n > 1) {
-                // `(x % a) % n` is `x % n` when `n` divides `a`.
-                if let Some((x, a)) = int_remainder(&left)
-                    && a % n == 0
-                    && non_negative(x, ctx)
-                {
-                    return Expression::binary(Operation::Remainder, x.clone(), right.clone())
-                        .simplify(ctx);
-                }
-                if non_negative(&left, ctx)
-                    && let Some((_, r)) = div_mod_decompose(&left, n, ctx)?
-                {
-                    return Ok(r);
-                }
-            } else if let Some(below) = mod_below_divisor(&left, &right, ctx)? {
+            if right.int_literal().is_none_or(|n| n <= 1)
+                && let Some(below) = mod_below_divisor(&left, &right, ctx)?
+            {
                 return Ok(below);
             }
             if let Some(cancelled) = cancel_common_factors(op, &left, &right, ctx) {
@@ -348,10 +286,11 @@ pub(super) fn simplify_binary(
                 if let Some((low, high)) = met(op, la, lb) {
                     return Ok(pinned_sides(left, right, la, lb, low, high));
                 }
-                // A test reads how far its sides are apart: a value on one and its quotient on the other are its digits.
+                // A test reads how far its sides are apart: a quotient on one and what it leaves on the other are the
+                // remainder.
                 let apart = Expression::binary(Operation::Subtract, left.clone(), right.clone());
                 if integer && let Some(digits) = fold_digits(&apart, ctx)? {
-                    return Expression::binary(op, digits, Expression::int(0)).simplify(ctx);
+                    return Ok(Expression::binary(op, digits, Expression::int(0)));
                 }
                 if integer && let Some(high) = bound_on_the_high_digits(op, &left, &right, ctx) {
                     return high.simplify(ctx);
@@ -505,20 +444,6 @@ pub(super) fn cancel_common_factors(
     Some(Expression::binary(op, new_left, new_right))
 }
 
-/// `e` as `x / d` (a true or floor quotient) by an integer literal `d > 1`: `(x, d)`.
-fn int_quotient(e: &Expression) -> Option<(&Expression, i64)> {
-    let (op, x, d) = e.as_binary()?;
-    let d = d.int_literal().filter(|d| *d > 1)?;
-    op.is_division().then_some((x, d))
-}
-
-/// `e` as `x % c` by an integer literal `c > 1`: `(x, c)`.
-fn int_remainder(e: &Expression) -> Option<(&Expression, i64)> {
-    let (op, x, c) = e.as_binary()?;
-    let c = c.int_literal().filter(|c| *c > 1)?;
-    (op == Operation::Remainder).then_some((x, c))
-}
-
 /// Whether the ranges prove that no value of `e` is negative, and so that it is an integer.
 pub(super) fn non_negative(e: &Expression, ctx: &SimplifyCtx) -> bool {
     e.range(ctx).is_some_and(|range| range.lo >= 0)
@@ -571,7 +496,11 @@ fn bound_on_the_high_digits(
             None => rest.push((by, term)),
         }
     }
-    let weight = rest.iter().map(|(by, _)| by.abs()).max().filter(|by| *by > 1)?;
+    let weight = rest
+        .iter()
+        .map(|(by, _)| by.abs())
+        .max()
+        .filter(|by| *by > 1)?;
     let (high, low): (Vec<_>, Vec<_>) = rest.into_iter().partition(|(by, _)| by % weight == 0);
     if low.is_empty() {
         return None;
@@ -591,10 +520,8 @@ fn bound_on_the_high_digits(
 /// The range of `left - right`, what both read counted once: `i + 2` is never below `i + 1`, though each takes values
 /// the other does.
 fn difference(left: &Expression, right: &Expression, ctx: &SimplifyCtx) -> Option<Interval> {
-    let mut terms = Vec::new();
-    signed_terms(left, 1, &mut terms);
-    signed_terms(right, -1, &mut terms);
-    sum_range(&collected(terms)?, ctx)
+    let apart = Expression::binary(Operation::Subtract, left.clone(), right.clone());
+    QuasiAffine::with_others(&apart, ctx)?.range(ctx)
 }
 
 /// The terms of a sum with the equal ones one, and none that is taken no times.
@@ -625,83 +552,6 @@ fn sum_range(terms: &[(i64, Expression)], ctx: &SimplifyCtx) -> Option<Interval>
         })
 }
 
-/// Two terms of a sum that are digits of one value, as the one term they make, with `x` proven non-negative where a
-/// rule takes a quotient of a quotient:
-///
-/// - `(c·k)·(y / c) + k·(y % c)` is `k·y`, where `y` is `x` or `x / b` and the quotient is `x / (b·c)`: a value's
-///   quotient and its next digit (`8·(i / 8) + i % 8` is `i`, `2·(i / 4) + (i / 2) % 2` is `i / 2`);
-/// - `(b·k)·((x / b) % c) + k·(x % b)` is `k·(x % (b·c))`: two low digits (`2·((i / 2) % 4) + i % 2` is `i % 8`);
-/// - `k·x - k·(x % c)` is `(c·k)·(x / c)`: a value less its low digit, rounded down (`i - i % 8` is `8·(i / 8)`);
-/// - `k·(x / c) + k·((x % c + r) / c)` is `k·((x + r) / c)`, where `x % c + r` is not below zero: a quotient beside the
-///   quotient of its low digit (`i / 2 + (i % 2 + 1) / 2` is `(i + 1) / 2`), which a call of a subroutine whose
-///   quotient gave up a multiple of its divisor writes out.
-fn digit_pair(
-    (ka, a): &(i64, Expression),
-    (kb, b): &(i64, Expression),
-    ctx: &SimplifyCtx,
-) -> Option<(i64, Expression)> {
-    let (ka, kb) = (*ka, *kb);
-    if let Some((x, d)) = int_quotient(a)
-        && let Some((y, c)) = int_remainder(b)
-        && kb.checked_mul(c) == Some(ka)
-    {
-        if y == x && d == c {
-            return Some((kb, y.clone()));
-        }
-        if let Some((yx, bb)) = int_quotient(y)
-            && yx == x
-            && bb.checked_mul(c) == Some(d)
-            && non_negative(x, ctx)
-        {
-            return Some((kb, y.clone()));
-        }
-    }
-    if let Some((y, c)) = int_remainder(a)
-        && let Some((x, bb)) = int_quotient(y)
-        && let Some((x_low, b_low)) = int_remainder(b)
-        && x_low == x
-        && b_low == bb
-        && kb.checked_mul(bb) == Some(ka)
-        && non_negative(x, ctx)
-        && let Some(modulus) = bb.checked_mul(c)
-    {
-        return Some((
-            kb,
-            Expression::binary(Operation::Remainder, x.clone(), Expression::int(modulus)),
-        ));
-    }
-    if let Some((x, c)) = int_quotient(a)
-        && let Some((y, d)) = int_quotient(b)
-        && ka == kb
-        && c == d
-        && non_negative(x, ctx)
-        && non_negative(y, ctx)
-    {
-        let low = Expression::binary(Operation::Remainder, x.clone(), Expression::int(c));
-        let mut parts = Vec::new();
-        signed_terms(y, 1, &mut parts);
-        if let Some(at) = parts.iter().position(|part| *part == (1, low.clone())) {
-            parts[at] = (1, x.clone());
-            return Some((
-                ka,
-                Expression::binary(Operation::Divide, summed(parts), Expression::int(c)),
-            ));
-        }
-    }
-    if let Some((x, c)) = int_remainder(b)
-        && x == a
-        && kb == -ka
-        && non_negative(x, ctx)
-        && let Some(scale) = ka.checked_mul(c)
-    {
-        return Some((
-            scale,
-            Expression::binary(Operation::Divide, x.clone(), Expression::int(c)),
-        ));
-    }
-    None
-}
-
 /// The sum of `terms`, each with how often it is taken.
 fn summed(terms: impl IntoIterator<Item = (i64, Expression)>) -> Expression {
     terms
@@ -714,212 +564,55 @@ fn summed(terms: impl IntoIterator<Item = (i64, Expression)>) -> Expression {
         .unwrap_or_else(|| Expression::int(0))
 }
 
-/// `terms` with a value that stands beside its own quotient its two digits: `i - i / 2` is `i / 2 + i % 2`. The value
-/// may be a sum, whose terms then all stand there as often as it does: `(3 - i) / 3 - i` goes by `3 - i`. Every term of
-/// the value leaves the sum, so this ends: a value comes back only where [`digit_pair`] takes its quotient out of the
-/// sum, and no quotient is new here.
-fn in_digits(terms: &[(i64, Expression)], ctx: &SimplifyCtx) -> Option<Vec<(i64, Expression)>> {
-    terms.iter().find_map(|(_, quotient)| {
-        let (x, k) = int_quotient(quotient).filter(|(x, _)| x.as_literal().is_none())?;
-        let mut parts = Vec::new();
-        signed_terms(x, 1, &mut parts);
-        let parts = collected(parts)?;
-        let times = |(by, part): &(i64, Expression)| {
-            let (there, _) = terms.iter().find(|(_, term)| term == part)?;
-            (there % by == 0).then_some(there / by)
-        };
-        let mut read = parts.iter().filter(|(_, part)| part.as_literal().is_none());
-        let often = times(read.next()?)?;
-        if !read.all(|part| times(part) == Some(often)) || !non_negative(x, ctx) {
-            return None;
-        }
-        let low = Expression::binary(Operation::Remainder, x.clone(), Expression::int(k));
-        let mut digits = vec![(often, low)];
-        digits.extend_from_slice(terms);
-        digits.push((often.checked_mul(k)?, quotient.clone()));
-        for (by, part) in parts {
-            digits.push((often.checked_mul(by)?.checked_neg()?, part));
-        }
-        collected(digits)
-    })
-}
-
-/// `sum` with two of its terms that are digits of one value recombined (`digit_pair`), or a value beside its own
-/// quotient taken apart (`in_digits`), then simplified again so the next pair can meet; `None` when no two terms
-/// meet so.
+/// `sum`, which holds a quotient or a remainder by a number, as the quasi-affine sum reads it, where that is other
+/// terms than it was given with: a quotient beside what it leaves is the value (`8 * (i / 8) + i % 8` is `i`), and a
+/// value less its remainder the quotient (`i - i % 8` is `8 * (i / 8)`). `None` where the terms are the same, in
+/// whatever order, or the ranges do not prove the sum an integer.
 pub(super) fn fold_digits(sum: &Expression, ctx: &SimplifyCtx) -> Result<Option<Expression>> {
-    let mut terms = Vec::new();
-    signed_terms(sum, 1, &mut terms);
-    let Some(terms) = collected(terms) else {
+    // The terms of a sum as they stand, its numbers as one.
+    let terms = |sum: &Expression| {
+        let (mut terms, mut number) = (Vec::new(), Some(0i64));
+        signed_terms(sum, 1, &mut terms);
+        terms.retain(|(by, term)| {
+            let held = term.int_literal();
+            if let Some(held) = held {
+                number = number.and_then(|number| number.checked_add(by.checked_mul(held)?));
+            }
+            held.is_none()
+        });
+        Some((terms, number?))
+    };
+    // A quotient of two literals is the field's class's to fold, and a sum that holds one is left to it.
+    fn of_literals(e: &Expression) -> bool {
+        let both = |(op, of, by): (Operation, &Expression, &Expression)| {
+            op.is_division() && of.as_literal().is_some() && by.as_literal().is_some()
+        };
+        e.as_binary().is_some_and(both) || e.children().iter().any(of_literals)
+    }
+    let divides = |(_, term): &(i64, Expression)| {
+        matches!(term.as_binary(), Some((op, _, by))
+            if (op.is_division() || op == Operation::Remainder) && by.int_literal().is_some())
+    };
+    let Some(given) = terms(sum).filter(|(given, _)| given.iter().any(divides)) else {
         return Ok(None);
     };
-    if let Some(digits) = in_digits(&terms, ctx) {
-        return Ok(Some(summed(digits).simplify(ctx)?));
+    if !sum.has_range(ctx) || of_literals(sum) {
+        return Ok(None);
     }
-    for i in 0..terms.len() {
-        for j in 0..terms.len() {
-            if i == j {
-                continue;
-            }
-            let Some(merged) = digit_pair(&terms[i], &terms[j], ctx) else {
-                continue;
-            };
-            let rest = terms
-                .iter()
-                .enumerate()
-                .filter(|(at, _)| *at != i && *at != j)
-                .map(|(_, term)| term.clone());
-            let folded = summed(std::iter::once(merged).chain(rest));
-            return Ok(Some(folded.simplify(ctx)?));
-        }
-    }
-    Ok(None)
-}
-
-/// `expression` as `n * q + r` with `0 <= r < n`, both proven from operand ranges: its quotient and its remainder by
-/// `n` where it is not below zero.
-pub(super) fn div_mod_decompose(
-    expression: &Expression,
-    n: i64,
-    ctx: &SimplifyCtx,
-) -> Result<Option<(Expression, Expression)>> {
-    if let Some(value) = expression.int_literal() {
-        return Ok(Some((
-            Expression::int(value.div_euclid(n)),
-            Expression::int(value.rem_euclid(n)),
-        )));
-    }
-    if let Some(rng) = expression.range(ctx)
-        && rng.lo >= 0
-        && rng.hi < n as i128
-    {
-        return Ok(Some((Expression::int(0), expression.clone())));
-    }
-    if let Some((Operation::Multiply, left, right)) = expression.as_binary() {
-        for (k_side, other_side) in [(right, left), (left, right)] {
-            let Some(k) = k_side.int_literal().filter(|k| *k > 0) else {
-                continue;
-            };
-            if other_side.range(ctx).is_none_or(|rng| rng.lo < 0) {
-                continue;
-            }
-            if k % n == 0 {
-                let q = Expression::binary(
-                    Operation::Multiply,
-                    other_side.clone(),
-                    Expression::int(k / n),
-                )
-                .simplify(ctx)?;
-                return Ok(Some((q, Expression::int(0))));
-            }
-            if n % k == 0 {
-                let d = Expression::int(n / k);
-                let q = Expression::binary(Operation::Divide, other_side.clone(), d.clone())
-                    .simplify(ctx)?;
-                let r = Expression::binary(
-                    Operation::Multiply,
-                    Expression::binary(Operation::Remainder, other_side.clone(), d),
-                    Expression::int(k),
-                )
-                .simplify(ctx)?;
-                return Ok(Some((q, r)));
-            }
-        }
-    }
-    if let Some((Operation::Subtract, left, right)) = expression.as_binary()
-        && let Some(less) = right.int_literal().and_then(i64::checked_neg)
-    {
-        let sum = Expression::binary(Operation::Add, left.clone(), Expression::int(less));
-        return div_mod_decompose(&sum, n, ctx);
-    }
-    if let Some((Operation::Add, left, right)) = expression.as_binary() {
-        let mut l = div_mod_decompose(left, n, ctx)?;
-        let mut r = div_mod_decompose(right, n, ctx)?;
-        if let Some((_, rl)) = &l
-            && r.is_none()
-            && rl.is_zero()
-        {
-            r = split_addend(right, n, ctx)?;
-        } else if let Some((_, rr)) = &r
-            && l.is_none()
-            && rr.is_zero()
-        {
-            l = split_addend(left, n, ctx)?;
-        }
-        if let (Some((ql, rl)), Some((qr, rr))) = (l, r) {
-            let r_sum = Expression::binary(Operation::Add, rl, rr).simplify(ctx)?;
-            let below = |rng: Interval| rng.lo >= 0 && rng.hi < n as i128;
-            if r_sum.range(ctx).is_some_and(below) {
-                let q = Expression::binary(Operation::Add, ql, qr).simplify(ctx)?;
-                return Ok(Some((q, r_sum)));
-            }
-        }
-        return by_a_shared_multiple(expression, n, ctx);
-    }
-    if let Some((op, left, divisor)) = expression.as_binary()
-        && op.is_division()
-        && let Some(d) = divisor.int_literal().filter(|d| *d > 0)
-        && non_negative(left, ctx)
-        && let Some(nd) = n.checked_mul(d)
-        && let Some((q_inner, r_inner)) = div_mod_decompose(left, nd, ctx)?
-    {
-        return Ok(Some((
-            q_inner,
-            Expression::binary(op, r_inner, divisor.clone()).simplify(ctx)?,
-        )));
-    }
-    Ok(None)
-}
-
-/// A sum as `k·x + r`, `0 <= r < k`, for a `k` that divides `n` and every multiple of the terms `x` is made of: its
-/// quotient by `n` is `x / (n / k)` and its remainder `k·(x % (n / k)) + r`. The terms share the multiple, where no one
-/// of them shows the divisor alone: `(6144·a + 256·b + c) / 4096` is `(24·a + b) / 16` for `c` in `0..256`. So a flat
-/// index has one spelling, whether it was given flat or by the row and the column it is made of. The terms of the
-/// greatest multiples are tried first, so `x` holds as few terms as it can.
-fn by_a_shared_multiple(
-    expression: &Expression,
-    n: i64,
-    ctx: &SimplifyCtx,
-) -> Result<Option<(Expression, Expression)>> {
-    let mut terms = Vec::new();
-    signed_terms(expression, 1, &mut terms);
-    let Some(mut terms) = collected(terms) else {
+    // A sum given with two numbers is one with their sum.
+    let mut every = Vec::new();
+    signed_terms(sum, 1, &mut every);
+    let number = |(_, term): &&(i64, Expression)| term.int_literal().is_some_and(|held| held != 0);
+    let numbers = every.iter().filter(number).count();
+    let Some(written) = QuasiAffine::with_others(sum, ctx).map(|read| read.expression()) else {
         return Ok(None);
     };
-    terms.sort_by_key(|(by, _)| std::cmp::Reverse(*by));
-    for cut in 1..=terms.len() {
-        let (over, rest) = terms.split_at(cut);
-        let k = over.iter().fold(n, |k, (by, _)| gcd(k, *by));
-        let below = |rng: Interval| rng.lo >= 0 && rng.hi < k as i128;
-        if k <= 1 || k == n || over[cut - 1].0 <= 0 || !sum_range(rest, ctx).is_some_and(below) {
-            continue;
-        }
-        let x = summed(over.iter().map(|(by, term)| (by / k, term.clone()))).simplify(ctx)?;
-        if !non_negative(&x, ctx) {
-            continue;
-        }
-        let d = Expression::int(n / k);
-        let q = Expression::binary(Operation::Divide, x.clone(), d.clone()).simplify(ctx)?;
-        let low = Expression::binary(Operation::Remainder, x, d);
-        let r = summed([(k, low)].into_iter().chain(rest.iter().cloned())).simplify(ctx)?;
-        return Ok(Some((q, r)));
-    }
-    Ok(None)
-}
-
-pub(super) fn split_addend(
-    expression: &Expression,
-    n: i64,
-    ctx: &SimplifyCtx,
-) -> Result<Option<(Expression, Expression)>> {
-    if expression.range(ctx).is_none_or(|rng| rng.lo < 0) {
-        return Ok(None);
-    }
-    let lit = Expression::int(n);
-    Ok(Some((
-        Expression::binary(Operation::Divide, expression.clone(), lit.clone()).simplify(ctx)?,
-        Expression::binary(Operation::Remainder, expression.clone(), lit).simplify(ctx)?,
-    )))
+    let same = terms(&written).is_some_and(|made| {
+        let alike =
+            made.0.len() == given.0.len() && made.0.iter().all(|term| given.0.contains(term));
+        alike && made.1 == given.1 && numbers <= 1
+    });
+    Ok((!same).then_some(written))
 }
 
 pub(super) fn mod_below_divisor(
@@ -1354,15 +1047,15 @@ mod tests {
         assert_eq!(seen("i / 2 < i + 1"), "1");
         assert_eq!(seen("3 * (i / 2) < 2 * i + 1"), "1");
         assert_eq!(seen("(i + j) / 4 <= i + j"), "1");
-        // At zero the two are one value, so which is the larger is the coordinate's to say, by its digits.
-        assert_eq!(seen("i / 2 < i"), "-1 * (i % 2) + -1 * (i / 2) < 0");
+        // At zero the two are one value, so which is the larger is the coordinate's to say.
+        assert_eq!(seen("i / 2 < i"), "i / 2 < i");
         assert_eq!(seen("i / 2 < j"), "i / 2 < j");
-        assert_eq!(seen("i < 4 * (i / 4) + 2"), "i % 4 + -2 < 0");
+        assert_eq!(seen("i < 4 * (i / 4) + 2"), "i % 4 - 2 < 0");
         assert_eq!(seen("i - 4 * (i / 4) < 2"), "i % 4 < 2");
     }
 
-    /// A value beside its own quotient is its two digits, and a multiple of the divisor goes out of a quotient and a
-    /// remainder whichever its sign, where what is divided is not below zero.
+    /// A quotient the ranges hold in one block of its divisor is a number, and the remainder beside it the value less
+    /// a number.
     #[test]
     fn a_quotient_the_ranges_leave_one_value_is_that_value() {
         let ctx = digits_ctx(2, 4);
@@ -1373,7 +1066,7 @@ mod tests {
         assert_ne!(simplified("(6 - i) / 2").to_string(), "1");
         // The remainder beside such a quotient is the value less a constant, so the two digits of one value and the
         // value itself are one spelling where a test says which quotient it has.
-        assert_eq!(simplified("(i + 2) % 4").to_string(), "i + 2 - 4");
+        assert_eq!(simplified("(i + 2) % 4").to_string(), "i - 2");
         assert_eq!(under_eight("i < 4 ? 0 : i % 4"), "i < 4 ? 0 : i - 4");
     }
 
@@ -1418,36 +1111,35 @@ mod tests {
         };
         assert_eq!(
             simplified("(6144 * a + 256 * b + c) / 4096"),
-            "(24 * a + b) / 16"
+            "a + (8 * a + b) / 16"
         );
         assert_eq!(
             simplified("(6144 * a + 256 * b + c) % 4096"),
-            simplified("256 * ((24 * a + b) % 16) + c")
+            "c + 256 * ((8 * a + b) % 16)"
         );
         // A term that reaches the multiple leaves the terms no multiple to share but its own.
         assert_eq!(
             simplified("(6144 * a + 256 * b + 2 * c) / 4096"),
-            "(3072 * a + 128 * b + c) / 2048"
+            "a + (1024 * a + 128 * b + c) / 2048"
         );
     }
 
+    /// A value beside its own quotient stands as it was given, the fewest operations: it is not taken apart into its
+    /// two digits. The whole multiples of the divisor leave a quotient whatever the sign of what is divided, since a
+    /// quotient of integers floors.
     #[test]
-    fn a_quotient_and_its_value_are_two_digits() {
+    fn a_value_beside_its_quotient_stands_and_whole_multiples_leave_a_quotient() {
         for (spelled, lo, simple) in [
-            ("i - i / 2", 0, "i % 2 + i / 2"),
-            ("i + 2 * (i / 3)", 0, "i % 3 + 5 * (i / 3)"),
+            ("i - i / 2", 0, "i - i / 2"),
+            ("i + 2 * (i / 3)", 0, "i + 2 * (i / 3)"),
             ("i - i / 2", -3, "i - i / 2"),
-            (
-                "(42 - i) / 4 - i",
-                0,
-                "(42 - i) % 4 + 5 * ((42 - i) / 4) + -42",
-            ),
-            ("(42 - 2 * i) / 4 - i", 0, "(42 - 2 * i) / 4 - i"),
-            ("(i - 18) / 9", 18, "i / 9 + -2"),
+            ("(42 - i) / 4 - i", 0, "(3 * i + 2) / 4 - 2 * i + 10"),
+            ("(42 - 2 * i) / 4 - i", 0, "(i + 1) / 2 - 2 * i + 10"),
+            ("(i - 18) / 9", 18, "i / 9 - 2"),
             ("(i - 18) % 9", 18, "i % 9"),
-            ("(i - 18) / 9", 17, "(i - 18) / 9"),
-            ("(i - 18) % 9", 17, "(i - 18) % 9"),
-            ("(i - 17) / 9", 18, "(i - 17) / 9"),
+            ("(i - 18) / 9", 17, "i / 9 - 2"),
+            ("(i - 18) % 9", 17, "i % 9"),
+            ("(i - 17) / 9", 18, "(i + 1) / 9 - 2"),
         ] {
             let mut ctx = SimplifyCtx::empty();
             ctx.ranges.insert("i".into(), Interval::new(lo, 40));
@@ -1458,9 +1150,7 @@ mod tests {
                 let env = HashMap::from([("i".into(), Num::Int(i))]);
                 e.eval(&env).unwrap().int().unwrap()
             };
-            for i in
-                (lo.max(0) as i64..41).filter(|i| *i >= 18 || !spelled.contains('-') || lo == 0)
-            {
+            for i in lo as i64..41 {
                 assert_eq!(at(&given, i), at(&simplified, i), "{spelled} at {i}");
             }
         }
@@ -1473,7 +1163,9 @@ mod tests {
         let down = Expression::apply(Operation::Negative, vec![Expression::var("k")]);
         let turned = Expression::binary(Operation::Add, down, Expression::int(2));
         let rest = Expression::binary(Operation::Remainder, turned.clone(), Expression::int(2));
-        assert_eq!(rest.simplify(&ctx).unwrap(), turned.simplify(&ctx).unwrap());
+        let read = |e: &Expression| QuasiAffine::of(&e.simplify(&ctx).unwrap(), &ctx);
+        assert_eq!(rest.simplify(&ctx).unwrap().to_string(), "2 - k");
+        assert_eq!(read(&rest), read(&turned));
     }
 
     /// `(c·x) % (c·y)` is `c·(x % y)`: the common factor scales the remainder, it does not vanish.
@@ -1529,8 +1221,9 @@ mod tests {
             .collect()
     }
 
-    /// Each pair is one value spelled two ways; the index simplifier gives both one spelling, which computes what
-    /// the spelling it came from computes everywhere in range.
+    /// Each pair is one value spelled two ways; the index simplifier gives both the terms of one sum, in the order
+    /// each was given where nothing folded, which compute what the spelling they came from computes everywhere in
+    /// range.
     #[test]
     fn two_spellings_of_one_digit_value_simplify_alike() {
         let ctx = digits_ctx(0, 64);
@@ -1552,7 +1245,11 @@ mod tests {
                 crate::expr::parse::parse(b).unwrap(),
             );
             let (sa, sb) = (a.simplify(&ctx).unwrap(), b.simplify(&ctx).unwrap());
-            assert_eq!(sa, sb, "{a} and {b}");
+            let read = |e: &Expression| QuasiAffine::of(e, &ctx);
+            assert!(
+                read(&sa).is_some() && read(&sa) == read(&sb),
+                "{a} and {b}: {sa} and {sb}"
+            );
             assert_eq!(values(&sa, 0, 64), values(&a, 0, 64), "{a} became {sa}");
         }
     }
@@ -1577,15 +1274,15 @@ mod tests {
         }
     }
 
-    /// Over a signed range a rule that needs a non-negative dividend is not taken, and what is taken stays exact.
+    /// A quotient of integers floors, so the digits of a value below zero fold as those of any other, and stay exact.
     #[test]
-    fn a_signed_dividend_keeps_its_digits() {
+    fn a_signed_dividend_folds_as_any_other() {
         let ctx = digits_ctx(-16, 16);
         for (spelling, kept) in [
-            ("(i % 8) / 2", true),
-            ("(i % 16) % 8", true),
-            ("2 * ((i / 2) % 4) + i % 2", true),
-            ("i - i % 8", true),
+            ("(i % 8) / 2", false),
+            ("(i % 16) % 8", false),
+            ("2 * ((i / 2) % 4) + i % 2", false),
+            ("i - i % 8", false),
         ] {
             let e = crate::expr::parse::parse(spelling).unwrap();
             let simplified = e.simplify(&ctx).unwrap();

@@ -388,7 +388,7 @@ expressions among other things is read by a subclass of `Parser`, which takes ea
 | `PLACEHOLDER_PREFIX`, `placeholder`                                          | Convention for output-coord placeholders in coord maps.                  |
 | `affine_terms`, `affine_sum`, `affine_node`                                  | The crate's one affine form: a value's `(coefficient, operand)` terms, offset and whether a float literal fed it, the sum they spell, and whether a node is one of the form (a sum, a difference, a negation, a literal scale or a quotient by a literal). Every reader that takes a sum apart uses these; none carries a list of operation names. |
 | `IntegerPolyhedron`                                                          | The one reading of a condition: the integer points a conjunction of affine comparisons over loop coordinates holds at, built a constraint at a time (GLOSSARY). The normal form spells a condition from it, and every step or pass that asks what a condition says (a range, a pinned coordinate, whether a test follows or cannot hold) asks it; none matches a spelling. |
-| `QuasiAffine`                                                                | The one reading of an integer expression with a quotient or a remainder by a number: whole multiples of names and of floored quotients of such sums (GLOSSARY). A remainder is the sum less its quotient, so two spellings of one index read alike, and the form of an index (`IndexForm`) is such a sum or one choice between two. It rewrites no body: a reader asks it, and writes the sum back where it needs the expression. |
+| `QuasiAffine`                                                                | The one reading of an integer expression with a quotient or a remainder by a number: whole multiples of names, of floored quotients of such sums, and of what it does not read into (GLOSSARY). A remainder is the sum less its quotient, so two spellings of one index read alike. The simplifier writes every such quotient, remainder and sum as this reading spells it, and decides a test by its range; the form of an index (`IndexForm`) is such a sum or one choice between two. No reader matches a quotient by hand. |
 | `promoted_dtype`                                                             | The dtype a value computes at: the table's promotion of its named operands, node by node; a literal contributes none. The rule is the crate's (`types.rs`), which the merge of a sum's terms asks too. |
 | `assigned_dtype`                                                             | The dtype an assignment that says none computes at: `promoted_dtype`, but f32 for an f16 square or power. The compiler stamps it and the normal form reads it. |
 | `folded_dtype`                                                               | The dtype a fold by an operation (its name) holds: a max or a min its values' own, any other the widest of their kind (i64 for an integer, f32 for a float). The compiler stamps it, the cut types a reduction's workspace by it, and the normal form reads it. |
@@ -1450,13 +1450,16 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
 - Legal motion and merging expose availability; equality alone never moves a value across a scope or an effect. This
   is scoped placement, not general partial redundancy elimination: separately executed sibling scopes and equality
   through mutable loop-carried state may remain, and loads are invalidated by writes to any element of their buffer.
-  Affine integer expressions over bound loop coordinates have a unique coefficient form in lexical axis order; for
-  proven nonnegative indices, positive constant quotient chains collapse to one divisor, and `/` and `//` share that
-  spelling. A value beside its own quotient is the two digits it is, in a sum and between the two sides of a test:
-  `x - 8 * (x / 8)` is `x % 8`. A quotient or a remainder the ranges leave one value is that value, and the remainder
+  Affine integer expressions over bound loop coordinates have a unique coefficient form in lexical axis order. A
+  quotient or a remainder of integers by a number, and a sum that holds one, is what its quasi-affine sum reads it as
+  (`QuasiAffine`, GLOSSARY), whatever the sign of what is divided, since a quotient of integers floors: the whole
+  multiples of the divisor leave it (for `k` in `0..4`, `(5 - k) / 2` is `(k + 1) / 2 - k + 2`), a quotient chain is
+  one quotient, `/` and `//` share that spelling, and a quotient beside what it leaves is the remainder (`x - 8 * (x /
+  8)` is `x % 8`). A value beside its own quotient stands as it was given, the fewest operations, and a test of the
+  two is decided by its digits. A quotient or a remainder the ranges leave one value is that value, and the remainder
   beside such a quotient is the value less a constant: `i % 4` is `i - 4` where a test says `i` is past the first
-  block of two. The constant of a dividend keeps no divisor that every value has to spare: for `k` in `0..4`, `(5 - k)
-  / 2` is `(3 - k) / 2 + 1`. A quotient of coordinates is an integer in a test as it is in an index: `5 / 3 == j` is
+  block of two. The rules hold over integers alone, so a name with no range, which may be a float, keeps what it was
+  given. A quotient of coordinates is an integer in a test as it is in an index: `5 / 3 == j` is
   `1 == j`, and `i / 2 < k` where `i` is 1 is `0 < k`. In an assigned value `/` is the true division: `1 / 2` there is
   0.5. Unsupported expressions compare structurally after these rewrites.
 - The canonical order comes from the value numbering. Within a scope, blocks without a side effect come first, then
@@ -1560,8 +1563,8 @@ each loop axis into the ctx). `SimplifyCtx.bounds` additionally tracks a
 non-literal divisor folds — `i % seq_len → i` when `i`'s loop extent is
 `seq_len` (`_mod_below_divisor`). This collapses the delinearized seq
 coordinate `((i*stride + feat) / stride) % seq_len` that compose-indexmaps
-emits back to `i`, the symbolic-shape counterpart of the literal-divisor
-`_div_mod_decompose` cleanup (a static `seq_len` already constant-folds it).
+emits back to `i`, the symbolic-shape counterpart of what the quasi-affine sum
+does for a literal divisor (a static `seq_len` already constant-folds it).
 Symbolic-extent axes get `[0, sentinel]` ranges (non-negativity for the inner
 `(i*c + …)//c → i` div fold) instead of being dropped.
 
@@ -1577,13 +1580,11 @@ parts is exact where each part is. No count bounds the cases: a test of two name
 `range` of an expression that holds a select is its exact range where the cases tell it, so a subroutine's parameter
 that stands for a clamp ranges over what the clamp takes, and a kernel written out again is the kernel it was.
 
-`_div_mod_decompose` also sees through a division standing in its way (`A / d`
-decomposes by `n` once `A` decomposes by `n·d`), and through a sum whose one
-addend is a clean multiple of the divisor (the partner then owns the whole
-remainder, so restating it as `n·(x/n) + x%n` suffices). Together those separate
-a sub-byte-packed operand address: an NVFP4 weight spells `((row·K + k)/2) %
-(K/2)`, holding the row axis inside a division, and the decomposition puts the
-row on the quotient side where a consumer asking "does this index still mention
+The quasi-affine sum reads through a division standing in the way of a remainder (a
+quotient of a quotient is one quotient), and takes the whole multiples of a divisor
+out of a sum. Together those separate a sub-byte-packed operand address: an NVFP4
+weight spells `((row·K + k)/2) % (K/2)`, holding the row axis inside a division, and
+the reading puts the row outside the quotient where a consumer asking "does this index still mention
 the row outside a div/mod" can see it. The free-axis re-fusion every kernel forms through
 is that consumer, and its answer decides whether a packed matmul binds a
 contraction at all.

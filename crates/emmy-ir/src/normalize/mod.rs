@@ -769,7 +769,7 @@ v3 = exp(v2)",
             .unwrap()
             .simplify(&ctx)
             .unwrap();
-        assert_eq!(remainder, parse_expression("h % 8 * 128 + c").unwrap());
+        assert_eq!(remainder, parse_expression("c + 128 * (h % 8)").unwrap());
     }
 
     #[test]
