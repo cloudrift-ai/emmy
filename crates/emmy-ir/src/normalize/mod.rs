@@ -90,7 +90,9 @@ pub fn normalize_body(body: &Body) -> Result<Body> {
 /// The normal form of `body`'s operations, its calls as they are: every exact simplification, every value once at
 /// the shallowest scope that can hold it, the canonical order and names, and each subroutine it calls canonical. The
 /// first layer of the normal form, which decides nothing about what is a subroutine: an identity digests it, and
-/// the kernel that stores a subroutine, built to name it, takes it.
+/// the kernel that stores a subroutine, built to name it, takes it. It writes no loop in its digits: that is the
+/// last step of the second layer ([`normalize_uncached`]), so a kernel's identity is read off its normal form,
+/// written out again.
 pub(crate) fn operations(body: &Body) -> Result<Body> {
     OPERATION_FORMS.of(body, operations_uncached)
 }
@@ -168,9 +170,16 @@ pub fn normalize_uncached(body: &Body) -> Result<Body> {
             return written_out(&rolled).map(Some);
         }
         // A chain among the statements is one the rule names nothing of, and is rolled after those.
-        match repeated::chain_among_the_statements(written)? {
-            Some(rolled) => written_out(&rolled).map(Some),
-            None => Ok(None),
+        if let Some(rolled) = repeated::chain_among_the_statements(written)? {
+            return written_out(&rolled).map(Some);
+        }
+        // The kernel's own loops are written out last, each in the digits its reads say. The rule has read a
+        // quotient of a coordinate as its digit wherever it stood, so no subroutine waits for this, and a kernel
+        // whose loops it rewrites is read again as it is then.
+        let cut = digits::loops_in_their_digits(written, &SimplifyCtx::empty())?;
+        match cut == *written {
+            true => Ok(None),
+            false => written_out(&cut).map(Some),
         }
     })?;
     if ruled.ptr_eq(&written) {
@@ -235,10 +244,7 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
     let mut stmts = topological_sort(body)?;
     if canonical_loops {
         stmts = drop_size_one_free_axes(&state_types(&stmts));
-        stmts = digits::loops_in_their_digits(
-            &drop_size_one_reduce_axes(&stmts),
-            &SimplifyCtx::empty(),
-        )?;
+        stmts = drop_size_one_reduce_axes(&stmts);
         stmts = free_loops_in_storage_order(&stmts)?;
         stmts = siblings::nests_that_go_on(&stmts)?;
         stmts = siblings::nests_over_shared_loops(&stmts)?;
@@ -405,6 +411,28 @@ mod tests {
     use crate::axis::Dim;
     use crate::expr::parse as parse_expression;
     use crate::text::{body_text, parse_body};
+
+    /// A loop read by a quotient and a remainder, and the same kernel given over the loops of its digits, are one
+    /// kernel. The first layer writes no loop in its digits, so the two are told apart read off it; a kernel's
+    /// identity is read off its normal form written out, after the loops are written, and there they are one.
+    #[test]
+    fn a_loop_and_its_digits_are_one_kernel_read_off_the_normal_form() {
+        let flat = parse_body(
+            "for h in 0..8:\n  f32 x = load X[h / 4]\n  f32 y = load Y[h % 4]\n  t = x + y\n  T[h] = t",
+        );
+        let cut = parse_body(
+            "for a in 0..2:\n  f32 x = load X[a]\n  for b in 0..4:\n    f32 y = load Y[b]\n    t = x + y\n    T[4 * a + b] = t",
+        );
+        let (flat, cut) = (flat.unwrap(), cut.unwrap());
+        let key = |body: &Body| {
+            let identity = crate::identity::canonicalize_identity(body, false, None);
+            identity.unwrap().key
+        };
+        let before = |body: &Body| key(&written_out(body).unwrap());
+        let after = |body: &Body| key(&written_out(&normalize_body(body).unwrap()).unwrap());
+        assert_ne!(before(&flat), before(&cut));
+        assert_eq!(after(&flat), after(&cut));
+    }
 
     #[test]
     fn a_chain_deeper_than_any_number_of_rounds_settles() {

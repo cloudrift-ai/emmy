@@ -12,7 +12,9 @@
 //! not nest in those keeps its quotient, which is then a quotient of the digits: `h / 3` beside `h / 2`.
 //!
 //! The cut takes a division out of every trip and adds no work, so it decides nothing: it is a canonical form like
-//! the fold of a constant.
+//! the fold of a constant. It is the last step of the normal form, taken once the rule for what is a subroutine has
+//! settled: the rule reads a quotient of a coordinate as its digit wherever it stands ([`super::solve`]), so it
+//! waits for no loop to be cut, and this step writes the kernel's own loops as the rule read them.
 //!
 //! The coordinates a value reads are cut by the same rule where a subroutine is made of it ([`super::solve`]): what
 //! the value passes for a parameter is then a sum of digits, and no quotient of a coordinate.
