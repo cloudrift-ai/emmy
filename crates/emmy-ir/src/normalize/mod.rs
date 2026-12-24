@@ -219,8 +219,7 @@ fn operations_of_renamed(first: &Body) -> Result<Body> {
     if shared != ordered {
         ordered = canonical_order(&prepare_body(&shared)?)?;
     }
-    let settled = drop_unread_values(&ordered);
-    Ok(drop_computed_types(&settled))
+    Ok(drop_computed_types(&ordered))
 }
 
 /// The exact simplifications, then every value placed once; the three run until the first two leave a placed body
@@ -244,15 +243,9 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
         stmts = siblings::nests_that_go_on(&stmts)?;
         stmts = siblings::nests_over_shared_loops(&stmts)?;
     }
-    // A kernel's selects and conditions are folded; a Loop IR body keeps its selects as they were given.
-    if !canonical_loops {
-        stmts = fold_trivial_selects(&stmts);
-    }
-    stmts = inline_literals(&stmts);
-    stmts = drop_unread_values(&stmts);
     let placed = |stmts: &Body, settled: bool| -> Result<Option<Body>> {
         let merged = if canonical_loops {
-            siblings::merge_sibling_reduce_loops(&state_types(stmts))?
+            siblings::merge_sibling_reduce_loops(stmts)?
         } else {
             stmts.clone()
         };
