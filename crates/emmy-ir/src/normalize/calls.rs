@@ -79,7 +79,7 @@ fn expand(body: &Body, steps: bool) -> Result<Body> {
 }
 
 /// How many statements `body` and the subroutines it reaches hold, each subroutine once.
-fn source_statements(body: &Body, seen: &mut HashSet<usize>) -> usize {
+pub(super) fn source_statements(body: &Body, seen: &mut HashSet<usize>) -> usize {
     let mut count = 0;
     for stmt in body.iter_stmts() {
         count += 1;

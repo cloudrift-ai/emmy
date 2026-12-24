@@ -286,7 +286,7 @@ fn loaded(name: Name) -> Name {
 /// takes them as it takes any chain of subroutines: it proves the steps one step, and refuses what is no walk.
 pub(crate) fn chain_among_the_statements(body: &Body) -> Result<Option<Body>> {
     let (reading, types) = (Readers::of(body), said(body));
-    let (_, _, keyed) = kinds(body, &[], &reading, &types);
+    let (computing, _, keyed) = kinds(body, &[], &reading, &types);
     // The values of `among` each of `names` reads, with `body` cut at `among`.
     let read = |names: &[Name], among: &[Name]| -> Result<HashMap<Name, Vec<Name>>> {
         let members: HashSet<Name> = among.iter().copied().collect();
@@ -409,21 +409,46 @@ pub(crate) fn chain_among_the_statements(body: &Body) -> Result<Option<Body>> {
                 if chain.len() < 2 {
                     continue;
                 }
-                let mut made = body.clone();
-                for name in &chain {
-                    match outline_value(&made, *name, &[], &[])? {
-                        Some((kept, _)) => made = kept,
-                        None => break,
+                // The first state of the chain may be a step too, from a value it reads: each value it reads is
+                // offered as the state before it, and the roll says which it is a step from. Of the readings the
+                // roll takes, the one of more steps stands.
+                let read = read_by.get(first).map(|held| held.0.clone());
+                let heads = read.unwrap_or_default().into_iter();
+                let heads = heads.filter(|name| computing.contains(name) && !chain.contains(name));
+                let mut best: Option<(i64, Body)> = None;
+                for head in heads.map(Some).chain([None]) {
+                    let mut made = body.clone();
+                    for name in head.iter().chain(&chain) {
+                        match outline_value(&made, *name, &[], &[])? {
+                            Some((kept, _)) => made = kept,
+                            None => break,
+                        }
+                    }
+                    let rolled = roll_walks(&made)?;
+                    let steps = steps_walked(&rolled)?;
+                    if !rolled.ptr_eq(&made) && best.as_ref().is_none_or(|held| steps > held.0) {
+                        best = Some((steps, rolled));
                     }
                 }
-                let rolled = roll_walks(&made)?;
-                if !rolled.ptr_eq(&made) {
+                if let Some((_, rolled)) = best {
                     return Ok(Some(rolled));
                 }
             }
         }
     }
     Ok(None)
+}
+
+/// How many steps the recurrences `body` reaches take between them.
+fn steps_walked(body: &Body) -> Result<i64> {
+    let mut steps = 0;
+    body.map_reached(&mut |target| {
+        if target.is_recurrence() {
+            steps += target.axes[0].extent.as_static().unwrap_or(0);
+        }
+        Ok::<_, crate::Error>(target)
+    })?;
+    Ok(steps)
 }
 
 /// The values of `body` that compute, but for `roots`, in the order they stand; the loops that fold what each reads;

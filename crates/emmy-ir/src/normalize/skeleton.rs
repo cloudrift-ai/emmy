@@ -22,6 +22,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use super::calls::{WRITTEN_OUT_RATIO, source_statements};
 use super::roll::stored;
 use super::subroutines::{RETURN, nest};
 use super::{expand_calls, extend_simplify_ctx, inner_ctx, operations};
@@ -32,7 +33,7 @@ use crate::elementwise::Operation;
 use crate::expr::{Expression, SimplifyCtx};
 use crate::field::{Axes, AxisRef, SubroutineRef};
 use crate::numbering::{By, Number, Proved, prove, told};
-use crate::statement::{Call, Load, Recur, Statement};
+use crate::statement::{Call, Let, Load, Loop, Recur, Statement, Write};
 use crate::types::returned_type;
 use crate::{Name, Result};
 
@@ -388,6 +389,50 @@ fn apart_by(states: &[usize], stood: &[Body]) -> Vec<Vec<usize>> {
     }
 }
 
+/// How many statements `body` takes with its calls written in, each subroutine counted once and added at every call
+/// of it.
+fn written_size(body: &Body, counted: &mut HashMap<usize, usize>) -> usize {
+    let mut count = 0usize;
+    for stmt in body.iter_stmts() {
+        count = count.saturating_add(1);
+        if let Statement::Call(call) = &*stmt
+            && !call.target.is_recurrence()
+            && !call.target.is_open()
+        {
+            let key = Arc::as_ptr(&call.target.0) as usize;
+            let held = match counted.get(&key) {
+                Some(held) => *held,
+                None => {
+                    let held = written_size(&call.target.body, counted);
+                    counted.insert(key, held);
+                    held
+                }
+            };
+            count = count.saturating_add(held);
+        }
+    }
+    count
+}
+
+/// The kernel that stores `result` of `flat` at `cells`, under loops over them.
+fn kernel(flat: &Body, cells: &[Arc<Axis>], result: Name) -> Body {
+    let mut stmts = flat.stmts().to_vec();
+    stmts.push(Arc::new(Statement::Write(Write {
+        output: Name::from(RETURN),
+        index: (cells.iter())
+            .map(|axis| Expression::var(&axis.name))
+            .collect(),
+        values: Arc::from([result]),
+        value_dtype: None,
+        atomic: false,
+        swizzle: Name::from("NONE"),
+    })));
+    let axes = cells.iter().rev();
+    axes.fold(Body::new(stmts), |inner, axis| {
+        Body::new(vec![Loop::over(axis.clone(), inner)])
+    })
+}
+
 /// `body` with one chain of its subroutines that is a recurrence rolled into it; `None` where it holds none.
 fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
     let mut subs = Vec::new();
@@ -501,6 +546,15 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
     // so a step at the edge of a walk, in normal form, is another text than the steps beside it. Written in alone,
     // every step keeps the loops and the tests it stands with, and the normal form is taken once, of the recurrence.
     let written_in = |stored: Body| -> Result<Body> {
+        // A step that holds a chain not yet rolled doubles at every link it reads twice, and the writing out
+        // refuses one that takes too many statements. How many it would take is counted first: the refusal
+        // comes to the same, without the statements being written to reach it.
+        let bound = WRITTEN_OUT_RATIO.saturating_mul(source_statements(&stored, &mut HashSet::new()));
+        if written_size(&stored, &mut HashMap::new()) > bound {
+            return Err(crate::Error::Value(
+                "a step written in takes too many statements".into(),
+            ));
+        }
         let mut written = stored;
         loop {
             let next = expand_calls(&written)?;
@@ -742,10 +796,112 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
                 }
                 (None, None) => continue,
             };
+            // What the step takes with the state before it, where it is one operation on the two: the operation
+            // and the other operand.
+            let (flat, cells, result) = stored(&plains[anchor], Name::from(RETURN))?;
+            let cells: Option<Vec<Arc<Axis>>> = cells.into_iter().collect();
+            let defined = |name: &Name| {
+                let stmts = flat.iter_stmts().into_iter();
+                { stmts }.find(|stmt| stmt.defines().contains(name))
+            };
+            let is_state = |held: &Expression| {
+                let read = held.as_var().and_then(&defined);
+                read.is_some_and(
+                    |stmt| matches!(&*stmt, Statement::Load(load) if load.input == Name::from(BACK)),
+                )
+            };
+            let taken = match defined(&result).as_deref() {
+                Some(Statement::Assign(assign)) => match assign.value.operation() {
+                    Some((op, [one, other])) => match (is_state(one), is_state(other)) {
+                        (true, false) => other.as_var().map(|term| (op, *term)),
+                        (false, true) => one.as_var().map(|term| (op, *term)),
+                        _ => None,
+                    },
+                    _ => None,
+                },
+                _ => None,
+            };
+            // The state the run starts from, as it stands with its calls written in, where it holds no more than
+            // twice what a step does: a state that is a step of the walk is no larger than the steps beside it,
+            // and one that is none may hold half the body.
+            let most = plains[anchor].statement_count().saturating_mul(2);
+            let start = before.and_then(|before| {
+                let stood = nest(&subs[before], RETURN);
+                (written_size(&stood, &mut HashMap::new()) <= most)
+                    .then(|| written_in(stood).and_then(|stood| form(&stood)).ok())
+                    .flatten()
+            });
+            let mut ahead = anchor - lo;
+            let mut run_states = gives[lo..hi].to_vec();
+            let mut seed = seed;
+            if let (Some((op, term)), Some(before), Some(cells), Some(start)) =
+                (taken, before, cells.as_ref(), start.as_ref())
+            {
+                // A chain among the statements is no walk where each step is one associative operation on the
+                // state before, the state it starts from is what a step takes at another place, and nothing reads
+                // a state but the step after it: `a * c * d` is one product of three terms alike, whose partial
+                // products are no values of the computation. A running sum whose every state is stored is a walk.
+                let read_elsewhere = |state: usize, next: usize| {
+                    let calls = |held: &Body| {
+                        held.iter_stmts().iter().any(|stmt| match &**stmt {
+                            Statement::Call(call) => Arc::ptr_eq(&call.target.0, &subs[state]),
+                            _ => false,
+                        })
+                    };
+                    calls(body) || (0..subs.len()).any(|at| at != next && called[at].contains(&state))
+                };
+                let chain: Vec<usize> = [before].into_iter().chain(run_states.iter().copied()).collect();
+                let read = chain.windows(2).any(|pair| read_elsewhere(pair[0], pair[1]));
+                if walks && !read && op.info().commutative && op.info().associative {
+                    let alone = kernel(&flat.pruned(&[term])?, cells, term);
+                    if form(&alone).is_ok_and(|term| told(&term).0 == told(start).0) {
+                        continue;
+                    }
+                }
+                // The state the run starts from is a step too where it is the step at its place with the neutral
+                // value of that operation for the state before: `y` where a step is `state + y`. The walk then
+                // starts from that value, which is the constant term of a sum.
+                let place = lo as i64 - 1 - anchor as i64;
+                let there = (op.info().neutral).and_then(|neutral| {
+                    let there = proved.at(&By::Step(place), 0..1).ok()?;
+                    let there = there.map_stmts(&mut |stmt| {
+                        Some(match &**stmt {
+                            Statement::Load(load) if load.input == Name::from(BACK) => {
+                                Arc::new(Statement::Let(Let {
+                                    name: load.names[0],
+                                    value: Expression::float(neutral),
+                                    dtype: load.dtype,
+                                }))
+                            }
+                            _ => stmt.clone(),
+                        })
+                    });
+                    Some((neutral, form(&there).ok()?))
+                });
+                if let Some((neutral, there)) = there
+                    && told(&there) == told(start)
+                {
+                    let first = &subs[before];
+                    let read = Arc::new(Statement::Let(Let {
+                        name: Name::from("_seed"),
+                        value: Expression::float(neutral),
+                        dtype: Some(returned_type(first).unwrap_or(DType::F32)),
+                    }));
+                    seed = Subroutine::new(
+                        seed_name(first.name),
+                        first.axes.clone(),
+                        Body::new(vec![read]),
+                        Name::from("_seed"),
+                        None,
+                    )?;
+                    ahead += 1;
+                    run_states.insert(0, before);
+                }
+            }
             let run = Run {
                 seed,
-                ahead: anchor - lo,
-                states: gives[lo..hi].to_vec(),
+                ahead,
+                states: run_states,
                 proved,
             };
             if let Some(rolled) = rolled(body, &subs, &run)? {
