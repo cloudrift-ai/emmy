@@ -1707,11 +1707,13 @@ pub fn python_repr(text: &str) -> String {
 pub mod affine;
 pub mod parse;
 pub mod polyhedron;
+pub mod quasi_affine;
 pub mod simplify;
 
 pub use affine::{Affine, IndexForm, affine_form};
 pub use parse::*;
 pub use polyhedron::{Constraint, IntegerPolyhedron};
+pub use quasi_affine::QuasiAffine;
 pub use simplify::*;
 
 /// How many blocks of `by` values the range `held` reaches into: one where every value of it has one quotient by

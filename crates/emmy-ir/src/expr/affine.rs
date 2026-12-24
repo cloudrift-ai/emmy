@@ -11,7 +11,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{Expr, Expression, Lit, LitType, SimplifyCtx};
+use super::{Expr, Expression, Lit, LitType, QuasiAffine, SimplifyCtx};
 use crate::Name;
 use crate::elementwise::Operation;
 
@@ -125,30 +125,31 @@ impl Affine {
     }
 }
 
-/// What a load reads a buffer at, in the normal form: a sum of names, each taken some whole times, and a number, or
-/// one choice between two such sums. A name is a coordinate or an integer a statement loaded, which a cast to an
-/// integer leaves as it is. A store writes at a sum alone: a choice there could write one cell twice.
+/// What a load reads a buffer at, in the normal form: a sum of names and of quotients by a number, each taken some
+/// whole times, and a number ([`QuasiAffine`]), or one choice between two such sums. A name is a coordinate or an
+/// integer a statement loaded, which a cast to an integer leaves as it is. A store writes at a sum alone: a choice
+/// there could write one cell twice.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum IndexForm {
-    Sum(Affine),
+    Sum(QuasiAffine),
     /// The first of `sides` where `apart`, the left of the test less its right, is to zero as `test` says, and the
     /// second elsewhere: a clamp, a row read in place of one past the end, a table read at a signed code.
     Choice {
         test: Operation,
-        apart: Affine,
-        sides: [Affine; 2],
+        apart: QuasiAffine,
+        sides: [QuasiAffine; 2],
     },
     /// The lesser or the greater of a sum and a number, as `held` says: a clamp the simplifier leaves whole.
     Held {
         held: Operation,
-        sum: Affine,
+        sum: QuasiAffine,
         end: i64,
     },
 }
 
 impl IndexForm {
-    /// `expression` as an index of the form, or `None`: it reads a quotient, a remainder, a product of two names, or
-    /// a choice inside a choice.
+    /// `expression` as an index of the form, or `None`: it reads a product of two names, a quotient by a name, a
+    /// choice under a quotient, or a choice inside a choice.
     pub fn of(expression: &Expression) -> Option<IndexForm> {
         fn named(expression: &Expression) -> Expression {
             match &**expression {
@@ -158,7 +159,8 @@ impl IndexForm {
                 _ => expression.map_children(&mut |child| named(child)),
             }
         }
-        let sum = |expression: &Expression| Affine::of(&named(expression), &|_| true);
+        let sum =
+            |expression: &Expression| QuasiAffine::of(&named(expression), &SimplifyCtx::empty());
         if let Some(sum) = sum(expression) {
             return Some(IndexForm::Sum(sum));
         }
@@ -166,7 +168,11 @@ impl IndexForm {
             let (test, [left, right]) = test.operation()? else {
                 return None;
             };
-            let apart = Affine::difference(&named(left), &named(right), &|_| true)?;
+            let apart = sum(&Expression::binary(
+                Operation::Subtract,
+                left.clone(),
+                right.clone(),
+            ))?;
             return test.is_comparison().then_some(IndexForm::Choice {
                 test,
                 apart,
@@ -305,11 +311,19 @@ mod tests {
             read("minimum(30, 8 * p0 + p1)"),
             Some(IndexForm::Held { end: 30, .. })
         ));
-        // A quotient, a remainder, a product of two names and a choice inside a choice are outside the form.
+        // A quotient and a remainder by a number, of a name and of a sum.
+        for quotient in ["m / 8", "a1 % 2", "(2 * a0 + a1) / 3"] {
+            assert!(
+                matches!(read(quotient), Some(IndexForm::Sum(_))),
+                "{quotient}"
+            );
+        }
+        // A product of two names, a quotient by a name, and a choice under a sum, a quotient or a choice are outside
+        // the form.
         for outside in [
-            "m / 8",
-            "a1 % 2",
             "i * j",
+            "i / j",
+            "(i < 2 ? i : 2) / 3",
             "(i < 2 ? i : 2) + j",
             "i < 2 ? (j < 1 ? 0 : j) : 2",
         ] {
