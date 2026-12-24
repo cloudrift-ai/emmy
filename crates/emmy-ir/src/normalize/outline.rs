@@ -30,7 +30,7 @@ use crate::expr::{Affine, Expr, ExprClass, Expression, SimplifyCtx, affine_form}
 use crate::field::{Axes, Exprs, Rewriter};
 use crate::numbering::{Apart, Holes, Key, Number, Value, moved, places, role, unshared};
 use crate::order::updates_ahead;
-use crate::statement::{Call, Load, Roles, Select, SelectBranch, Statement};
+use crate::statement::{Call, Load, Loop, Roles, Select, SelectBranch, Statement};
 use crate::{Error, Name, Result};
 
 /// Where a search for a value's definition ended.
@@ -943,7 +943,7 @@ fn parameters_of(
     sites: &[&Site],
 ) -> Result<(Vec<Dim>, HashMap<Name, Expression>, Vec<Vec<Expression>>)> {
     let first = sites[0];
-    let table: Vec<Vec<Expression>> = (sites.iter())
+    let mut table: Vec<Vec<Expression>> = (sites.iter())
         .map(|site| {
             site.parameters
                 .iter()
@@ -957,6 +957,28 @@ fn parameters_of(
         || Error::Value("the parameters of a subroutine take no range a kernel has".into());
     // The bound of a test reads no buffer, so the body computes it from the others wherever the box takes it.
     let tested = |hole: usize| sites.iter().all(|site| site.parameters[hole].tested());
+    // A value that is the same with two of its operands changed over is each site's either way round. Each site
+    // after the first is read the way that leaves the fewest parameters, then the least box, with the sites ahead
+    // of it as they were read: which operand a site wrote first is no part of the value.
+    let ways = turned(first)?;
+    for place in (1..table.len()).filter(|_| !ways.is_empty()) {
+        let box_of = |table: &[Vec<Expression>]| {
+            let found = solve(&table[..=place], &ranges[..=place], &kept_name, &tested);
+            found.map_or((usize::MAX, u128::MAX), |found| {
+                (found.sides.len(), found.sides.iter().product())
+            })
+        };
+        let stated = table[place].clone();
+        let mut least = (box_of(&table), stated.clone());
+        for way in &ways {
+            table[place] = way.iter().map(|at| stated[*at].clone()).collect();
+            let held = box_of(&table);
+            if held < least.0 {
+                least = (held, table[place].clone());
+            }
+        }
+        table[place] = least.1;
+    }
     let found = solve(&table, &ranges, &kept_name, &tested).ok_or_else(unsolved)?;
     let (stands, passed) = (found.stands, found.passed);
     let sides: Vec<i64> = (found.sides.iter())
@@ -1095,6 +1117,84 @@ fn parameters_of(
     });
     Ok((extents, stands.collect(), passed.collect()))
 }
+
+/// The ways the arguments of `site` change places and leave the value what it is, each the argument every place
+/// then takes. The ways tried are the two loads of a buffer the value loads twice with their arguments changed over,
+/// entry by entry, and all such buffers at once: the two operands of a product of one buffer are one value whichever
+/// is which. A way is kept where the value has one number either way round, each argument told by an extent of its
+/// own, so no way is kept that the value is not.
+fn turned(site: &Site) -> Result<Vec<Vec<usize>>> {
+    let count = site.arguments.len();
+    let stated: Vec<Name> = (0..count).map(argument).collect();
+    let argument_at = |held: &Expression| {
+        let name = held.as_var()?;
+        stated.iter().position(|other| other == name)
+    };
+    let mut loads: BTreeMap<Name, Vec<Exprs>> = BTreeMap::new();
+    for stmt in site.cone.iter_stmts() {
+        if let Statement::Load(load) = &*stmt {
+            loads
+                .entry(load.input)
+                .or_default()
+                .push(load.index.clone());
+        }
+    }
+    let same: Vec<usize> = (0..count).collect();
+    let mut ways: Vec<Vec<usize>> = Vec::new();
+    for both in loads.values() {
+        let [one, other] = &both[..] else {
+            continue;
+        };
+        let mut way = same.clone();
+        let mut alike = one.len() == other.len();
+        for (held, with) in one.iter().zip(other.iter()) {
+            match (argument_at(held), argument_at(with)) {
+                (Some(held), Some(with)) => way.swap(held, with),
+                _ => alike = alike && held == with,
+            }
+        }
+        if alike && way != same {
+            ways.push(way);
+        }
+    }
+    if ways.len() > 1 {
+        let all = ways.iter().fold(same.clone(), |all, way| {
+            all.iter().map(|at| way[*at]).collect()
+        });
+        ways.push(all);
+    }
+    if ways.is_empty() {
+        return Ok(ways);
+    }
+    let number = |way: &[usize]| -> Result<Option<Value>> {
+        let to: HashMap<Name, Expression> = (0..count)
+            .map(|at| (stated[at], Expression::var(&stated[way[at]])))
+            .collect();
+        let cone = substituted(&site.cone, &to);
+        let over = stated
+            .iter()
+            .enumerate()
+            .rev()
+            .fold(cone, |inner, (at, name)| {
+                let axis = Axis::new(name, Dim::static_(TOLD + at as i64), None);
+                Body::new(vec![Loop::over(axis, inner)])
+            });
+        role(&over, Some(site.result), &[], 0, &[], &|name| {
+            Key::Str(*name)
+        })
+    };
+    let own = number(&same)?;
+    let mut kept = Vec::with_capacity(ways.len());
+    for way in ways {
+        if own.is_some() && number(&way)? == own {
+            kept.push(way);
+        }
+    }
+    Ok(kept)
+}
+
+/// The extent the first argument of a value is told by where two ways round are compared ([`turned`]).
+const TOLD: i64 = 1 << 20;
 
 /// What the one subroutine of the values `sites` stands over: the box of its parameters, and what each argument of
 /// the way is made of them. Values of one way over other buffers are calls of one subroutine where these are one.
@@ -1348,7 +1448,7 @@ fn called(body: &Body, name: Name, call: Arc<Statement>) -> Body {
 
 #[cfg(test)]
 mod tests {
-    use super::{outline_value, outline_values, value_subroutine};
+    use super::{Sites, by_value, outline_value, outline_values, turned, value_subroutine};
     use crate::Name;
     use crate::identity::canonicalize_identity;
     use crate::normalize::testing::*;
@@ -1373,6 +1473,30 @@ mod tests {
         let back = written_out(&kept).unwrap();
         assert_eq!(key(&back), key(&normal), "{}", text(&kept));
         (text(&kept), text(&normal))
+    }
+
+    /// The two operands of a product of one buffer change over and leave the sum what it is; those of a difference
+    /// do not, and no way round is kept for them.
+    #[test]
+    fn the_operands_of_a_product_change_over_and_those_of_a_difference_do_not() {
+        let ways = |sign: &str| {
+            let given = format!(
+                "for i in 0..8:
+  for j in 0..8:
+    for k in 0..16:
+      a = load X[i, k]
+      b = load X[j, k]
+      p = a {sign} b
+      s <- add(s, p) over k
+    out[i, j] = s"
+            );
+            let normal = written_out(&body(&given)).unwrap();
+            let site = Sites::of(&normal, &[]).at(Name::from("acc0")).unwrap();
+            let read = by_value(vec![site.unwrap()], false).unwrap();
+            turned(&read[0][0][0]).unwrap()
+        };
+        assert_eq!(ways("*"), [vec![1, 0]]);
+        assert!(ways("-").is_empty());
     }
 
     #[test]
