@@ -1221,6 +1221,31 @@ def test_a_recorded_route_selects_the_arm_spelling_its_whole_cut_set() -> None:
     assert spelled_arm(fork, {one: "cut", "PLACE@s_ffffffffffff": "cut"}) is None, "a key of another kernel: not this one's"
 
 
+def test_a_retry_replays_a_cut_the_ballot_offers_as_no_arm(monkeypatch) -> None:
+    """A fork's pick can be an arm the ballot holds no leaf of (a recurrence's cut of its steps is one): a retry
+    sharing the decision memo takes it from the memo, as the arm that takes the stored decision, and ranks nothing."""
+    from emmy.compiler.pipeline.fork import leaf_knobs
+    from emmy.compiler.pipeline.search.policy import greedy
+
+    graph, node = _requant_kernel()
+    _, whole = _composed_arm(graph, node)
+    one, other = sorted(whole)[:2]
+    pair = {one: "cut", other: "cut"}
+    ranked: list[int] = []
+    monkeypatch.setattr(greedy, "kernel_set_ranking", lambda fp, *_: (ranked.append(1), [spelled_arm(fp, pair)[0]])[1])
+
+    def fork() -> ForkPoint:
+        match = _match(graph, node)
+        return ForkPoint(match=match, options=_CUT.rewrite(match, node), root_op=node.op, ctx=_CTX)
+
+    memo: dict = {}
+    first = greedy.greedy_decide(memo=memo)(fork())
+    assert leaf_knobs(first) == pair and ranked == [1]
+    retry = greedy.greedy_decide(memo=memo)(fork())
+    assert ranked == [1], "the retry takes the cut from the memo"
+    assert leaf_knobs(retry) == pair
+
+
 def test_cut_piece_sweeps_the_axis_its_row_statistic_is_invariant_in() -> None:
     """``out[m, j] = sum_n (sum_k x[m, k]^2) * w[n] * v[j, n]``: the scaled operand is a value over ``(m, n)`` that
     holds a ROW statistic the sweep over ``n`` is invariant in, which is the shape every norm-plus-rotation operand
