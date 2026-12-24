@@ -16,7 +16,9 @@
 //! The sum is written back with no help from the simplifier, so the simplifier may ask it.
 //!
 //! The reader says the names are integers: over a float a quotient does not floor. A choice, a product of two names
-//! and a quotient by a name are no such sum, and neither is one with a coefficient that leaves `i64`.
+//! and a quotient by a name are no such sum, and neither is one with a coefficient that leaves `i64`. A reader that
+//! takes any integer expression ([`QuasiAffine::with_others`]) holds each of those as a term of its own, told by its
+//! text, and says that it is an integer too.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -25,11 +27,46 @@ use super::{Expression, Interval, SimplifyCtx};
 use crate::Name;
 use crate::elementwise::Operation;
 
-/// What a quasi-affine sum takes whole times: a name, or a sum over a number above one, floored.
+/// What a quasi-affine sum takes whole times: a name, a sum over a number above one, floored, or an integer
+/// expression the sum does not read into.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum Term {
     Name(Name),
     Quotient(Arc<QuasiAffine>, i64),
+    Other(Other),
+}
+
+/// An expression held whole, told by its text.
+#[derive(Clone, Debug)]
+pub struct Other {
+    text: String,
+    held: Expression,
+}
+
+impl PartialEq for Other {
+    fn eq(&self, other: &Other) -> bool {
+        self.text == other.text
+    }
+}
+
+impl Eq for Other {}
+
+impl PartialOrd for Other {
+    fn partial_cmp(&self, other: &Other) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Other {
+    fn cmp(&self, other: &Other) -> std::cmp::Ordering {
+        self.text.cmp(&other.text)
+    }
+}
+
+impl std::hash::Hash for Other {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.text.hash(state);
+    }
 }
 
 /// `Σ coefficient · term + constant`, with no zero coefficient.
@@ -50,6 +87,15 @@ impl QuasiAffine {
     /// `expression` as a quasi-affine sum, a quotient the ranges of `ctx` hold in one block a number; `None` where
     /// it is none.
     pub fn of(expression: &Expression, ctx: &SimplifyCtx) -> Option<QuasiAffine> {
+        QuasiAffine::read(expression, ctx, false)
+    }
+
+    /// [`QuasiAffine::of`] for any integer expression: what is no such sum is a term of its own.
+    pub fn with_others(expression: &Expression, ctx: &SimplifyCtx) -> Option<QuasiAffine> {
+        QuasiAffine::read(expression, ctx, true)
+    }
+
+    fn read(expression: &Expression, ctx: &SimplifyCtx, others: bool) -> Option<QuasiAffine> {
         if let Some(constant) = expression.int_literal() {
             let terms = BTreeMap::new();
             return Some(QuasiAffine { terms, constant });
@@ -57,8 +103,8 @@ impl QuasiAffine {
         if let Some(name) = expression.as_var() {
             return QuasiAffine::default().with(&Term::Name(*name), 1);
         }
-        let read = |held: &Expression| QuasiAffine::of(held, ctx);
-        match expression.operation()? {
+        let read = |held: &Expression| QuasiAffine::read(held, ctx, others);
+        let sum = || match expression.operation()? {
             (Operation::Negative, [of]) => read(of)?.scaled(-1),
             (Operation::Add, [one, other]) => read(one)?.plus(&read(other)?, 1),
             (Operation::Subtract, [one, other]) => read(one)?.plus(&read(other)?, -1),
@@ -78,7 +124,12 @@ impl QuasiAffine {
                 of.plus(&of.over(by, ctx)?, by.checked_neg()?)
             }
             _ => None,
-        }
+        };
+        sum().or_else(|| {
+            let (text, held) = (expression.text(), expression.clone());
+            let other = Term::Other(Other { text, held });
+            QuasiAffine::default().with(&other, 1).filter(|_| others)
+        })
     }
 
     /// The number the sum is, where it reads nothing.
@@ -175,7 +226,7 @@ impl QuasiAffine {
         // A quotient of a quotient, and of what stands beside one, is one quotient.
         let mut quotients = left.terms.iter().filter_map(|(term, taken)| match term {
             Term::Quotient(of, under) => Some((term, of, *under, *taken)),
-            Term::Name(_) => None,
+            _ => None,
         });
         if let (Some((term, of, under, 1)), None) = (quotients.next(), quotients.next()) {
             let beside = left.clone().with(term, -1)?;
@@ -185,40 +236,87 @@ impl QuasiAffine {
         out.with(&Term::Quotient(Arc::new(left), by), 1)
     }
 
-    /// The least and the greatest the sum can be under the ranges `ctx` gives its names, read off the sum as it is
-    /// written, where a remainder stays under its divisor: `None` where a name has no range.
-    fn range(&self, ctx: &SimplifyCtx) -> Option<Interval> {
-        self.expression().range(ctx)
+    /// The least and the greatest the sum can be under the ranges `ctx` gives what it reads: `None` where one has no
+    /// range. It is read off the sum as it is written, where a remainder stays under its divisor, and off the sum
+    /// with each value that stands beside its own quotient as its two digits: `i - i / 2` is `i / 2 + i % 2`, never
+    /// below zero. Both hold, so the range is what the two leave.
+    pub fn range(&self, ctx: &SimplifyCtx) -> Option<Interval> {
+        let written = self.expression().range(ctx)?;
+        let (mut left, mut low) = (self.clone(), Interval::new(0, 0));
+        for term in self.terms.keys() {
+            let Term::Quotient(of, by) = term else {
+                continue;
+            };
+            // How often the value under the quotient stands in the sum: each of its terms as many times.
+            let mut times = of.terms.iter().map(|(read, taken)| {
+                let there = left.terms.get(read)?;
+                (there % taken == 0).then_some(there / taken)
+            });
+            let Some(Some(often)) = times.next() else {
+                continue;
+            };
+            if !times.all(|other| other == Some(often)) {
+                continue;
+            }
+            // The value is its quotient the divisor's times, and a remainder under the divisor.
+            let mut value = (**of).clone();
+            value.constant = 0;
+            let digits = (left.plus(&value, often.checked_neg()?))
+                .and_then(|left| left.with(term, often.checked_mul(*by)?))
+                .and_then(|left| Some((left, often.checked_mul(of.constant)?)));
+            let Some((mut digits, past)) = digits else {
+                continue;
+            };
+            digits.constant = digits.constant.checked_sub(past)?;
+            left = digits;
+            let most = i128::from(often) * i128::from(by - 1);
+            low = Interval::new(low.lo + most.min(0), low.hi + most.max(0));
+        }
+        let Some(high) = left.expression().range(ctx) else {
+            return Some(written);
+        };
+        Some(Interval::new(
+            written.lo.max(high.lo.checked_add(low.lo)?),
+            written.hi.min(high.hi.checked_add(low.hi)?),
+        ))
     }
 
-    /// What the sum costs to write: a thing for each term, one more for a term taken other than once, and one for
-    /// its number.
+    /// What the sum costs to write: a thing for each term, and one more for a term taken other than once either
+    /// way. Its number costs nothing, and a sum costs what the same sum taken away does: a test and the test that
+    /// holds where it fails, which are apart by a sign and a one, are then written with the same remainders.
     fn cost(&self) -> usize {
         let terms = self
             .terms
             .values()
-            .map(|taken| 1 + usize::from(*taken != 1));
-        terms.sum::<usize>() + usize::from(self.constant != 0)
+            .map(|taken| 1 + usize::from(taken.abs() != 1));
+        terms.sum()
     }
 
     /// What the quotient `term` of this sum is a quotient of, each with the divisor: the sum under it, and another
-    /// quotient of this sum it is a quotient of, `x / 8` of `x / 4`.
+    /// quotient of this sum with what stands beside that one under it. `x / 8` is a quotient of `x / 4`, and
+    /// `(x + 4 * y) / 8` one of `x / 4 + y`.
     fn dividends(&self, term: &Term) -> Vec<(QuasiAffine, i64)> {
         let Term::Quotient(of, by) = term else {
             return Vec::new();
         };
         let mut out = vec![((**of).clone(), *by)];
         for under in self.terms.keys().filter(|under| *under != term) {
-            if let Term::Quotient(within, inner) = under
-                && by % inner == 0
-                && within.terms == of.terms
-                && (of.constant - within.constant) % inner == 0
-            {
-                let past = (of.constant - within.constant) / inner;
-                let mut dividend = QuasiAffine::default();
-                dividend.terms.insert(under.clone(), 1);
-                dividend.constant = past;
-                out.push((dividend, by / inner));
+            let Term::Quotient(within, inner) = under else {
+                continue;
+            };
+            let Some(mut beside) = of
+                .plus(within, -1)
+                .filter(|_| by % inner == 0 && by != inner)
+            else {
+                continue;
+            };
+            let whole = |taken: &i64| taken % inner == 0;
+            if beside.terms.values().all(whole) && whole(&beside.constant) {
+                beside.terms.values_mut().for_each(|taken| *taken /= inner);
+                beside.constant /= inner;
+                if let Some(dividend) = beside.with(under, 1) {
+                    out.push((dividend, by / inner));
+                }
             }
         }
         out
@@ -246,7 +344,7 @@ impl QuasiAffine {
                     let Some(rest) = rest else {
                         continue;
                     };
-                    let cost = rest.cost() + 1 + usize::from(times != 1);
+                    let cost = rest.cost() + 1 + usize::from(times.abs() != 1);
                     if cost < best.0 {
                         let remainder =
                             binary(Operation::Remainder, dividend.expression(), int(by));
@@ -262,14 +360,17 @@ impl QuasiAffine {
         }
         let terms = left.terms.iter().map(|(term, taken)| match term {
             Term::Name(name) => (*taken, Expression::var(name)),
+            Term::Other(other) => (*taken, other.held.clone()),
             Term::Quotient(of, by) => {
                 (*taken, binary(Operation::Divide, of.expression(), int(*by)))
             }
         });
-        // What is added stands ahead of what is taken away, so the sum starts with no negation where it can.
+        // What is added stands ahead of what is taken away, and a number ahead of a sum that only takes away, so
+        // the sum starts with no negation where it can: `2 - k`.
         let mut parts: Vec<(i64, Expression)> = terms.chain(remainders).collect();
         parts.sort_by_key(|(taken, _)| *taken < 0);
-        let mut sum: Option<Expression> = None;
+        let leads = left.constant > 0 && parts.first().is_some_and(|(taken, _)| *taken < 0);
+        let mut sum = leads.then(|| int(left.constant));
         for (taken, read) in parts {
             let times = |by: i64| match by {
                 1 => read.clone(),
@@ -283,8 +384,11 @@ impl QuasiAffine {
         }
         match (sum, left.constant) {
             (None, number) => int(number),
-            (Some(sum), 0) => sum,
-            (Some(sum), number) => binary(Operation::Add, sum, int(number)),
+            (Some(sum), number) if number == 0 || leads => sum,
+            (Some(sum), number) => match number.checked_neg().filter(|_| number < 0) {
+                Some(away) => binary(Operation::Subtract, sum, int(away)),
+                None => binary(Operation::Add, sum, int(number)),
+            },
         }
     }
 }
@@ -471,6 +575,25 @@ mod tests {
                 assert!(equal_everywhere(&given, &back, &ctx), "{text}: {back}");
                 assert_eq!(QuasiAffine::of(&back, &ctx), Some(held), "{text}: {back}");
             }
+        }
+    }
+
+    #[test]
+    fn what_is_no_sum_is_a_term_of_its_own_where_the_reader_takes_any_integer() {
+        let none = SimplifyCtx::empty();
+        for (one, other) in [
+            ("(x * y) % 8", "x * y - 8 * (x * y / 8)"),
+            (
+                "(8 * (x < 2 ? x : 2) + y + 9) / 8",
+                "(x < 2 ? x : 2) + 1 + (y + 1) / 8",
+            ),
+            ("4 * (x / y / 4) + x / y % 4", "x / y"),
+        ] {
+            let read = |text: &str| QuasiAffine::with_others(&parse(text).unwrap(), &none);
+            let (left, right) = (read(one), read(other));
+            assert!(left.is_some() && left == right, "{one} and {other}");
+            let back = left.unwrap().expression();
+            assert_eq!(read(&back.text()), read(one), "{one}: {back}");
         }
     }
 
