@@ -13,6 +13,9 @@
 //!
 //! The cut takes a division out of every trip and adds no work, so it decides nothing: it is a canonical form like
 //! the fold of a constant.
+//!
+//! A parameter of a subroutine is cut by the same rule where the subroutine is made
+//! ([`parameters_in_their_digits`]): the solved table ([`super::solve`]) reads no quotient of a coordinate itself.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
@@ -22,7 +25,7 @@ use super::{extend_simplify_ctx, with_bodies};
 use crate::axis::{Axis, Dim};
 use crate::body::Body;
 use crate::elementwise::Operation;
-use crate::expr::{Expression, SimplifyCtx, affine_form};
+use crate::expr::{Expression, Interval, SimplifyCtx, affine_form};
 use crate::statement::{Loop, Statement};
 use crate::{Name, Result};
 
@@ -63,17 +66,18 @@ fn rewritten(
 /// extent of `b` times what it takes `b` at.
 fn read_together(body: &Body, a: Name, b: Name, extent: i64) -> bool {
     fn within(e: &Expression, a: Name, b: Name, extent: i64) -> bool {
-        let both = affine_form(e, &|name| name == a || name == b).is_some_and(|(_, coeffs)| {
-            match (coeffs.get(&a), coeffs.get(&b)) {
-                (Some(outer), Some(inner)) => inner.checked_mul(extent) == Some(*outer),
-                _ => false,
-            }
-        });
+        let both =
+            affine_form(e, &|name| name == a || name == b).is_some_and(|(_, coeffs)| {
+                match (coeffs.get(&a), coeffs.get(&b)) {
+                    (Some(outer), Some(inner)) => inner.checked_mul(extent) == Some(*outer),
+                    _ => false,
+                }
+            });
         both || e.children().iter().any(|child| within(child, a, b, extent))
     }
-    body.iter_stmts().iter().any(|stmt| {
-        (stmt.own_expressions().iter()).any(|e| within(e, a, b, extent))
-    })
+    body.iter_stmts()
+        .iter()
+        .any(|stmt| (stmt.own_expressions().iter()).any(|e| within(e, a, b, extent)))
 }
 
 /// `e` with the coordinates `a` and `b` read as the one coordinate `flat`, which is `extent * a + b`: a sum that
@@ -113,23 +117,25 @@ fn as_one(e: &Expression, a: Name, b: Name, flat: Name, extent: i64) -> Expressi
     }
 }
 
+/// The numbers `e` divides the coordinate `name` by, or takes its remainder by, into `out`.
+fn divisors_in(e: &Expression, name: Name, out: &mut BTreeSet<i64>) {
+    if let Some((Operation::Divide | Operation::Remainder, [of, by])) = e.operation()
+        && of.as_var() == Some(&name)
+        && let Some(by) = by.int_literal().filter(|by| *by > 1)
+    {
+        out.insert(by);
+    }
+    for child in e.children() {
+        divisors_in(&child, name, out);
+    }
+}
+
 /// The numbers the statements of `body` divide the coordinate `name` by, or take its remainder by.
 fn divisors(body: &Body, name: Name) -> BTreeSet<i64> {
-    fn within(e: &Expression, name: Name, out: &mut BTreeSet<i64>) {
-        if let Some((Operation::Divide | Operation::Remainder, [of, by])) = e.operation()
-            && of.as_var() == Some(&name)
-            && let Some(by) = by.int_literal().filter(|by| *by > 1)
-        {
-            out.insert(by);
-        }
-        for child in e.children() {
-            within(&child, name, out);
-        }
-    }
     let mut out = BTreeSet::new();
     for stmt in body.iter_stmts() {
         for e in stmt.own_expressions() {
-            within(&e, name, &mut out);
+            divisors_in(&e, name, &mut out);
         }
     }
     out
@@ -137,7 +143,7 @@ fn divisors(body: &Body, name: Name) -> BTreeSet<i64> {
 
 /// The extents of the digits a coordinate of `extent` values read by `divisors` is cut into, the most significant
 /// first: one extent where no divisor cuts it.
-pub(super) fn digits_of(extent: i64, divisors: &BTreeSet<i64>) -> Vec<i64> {
+fn digits_of(extent: i64, divisors: &BTreeSet<i64>) -> Vec<i64> {
     let mut kept: Vec<i64> = Vec::new();
     for by in divisors {
         let nests = kept.last().is_none_or(|last| by % last == 0);
@@ -172,7 +178,9 @@ fn in_digits(outer: &Loop, ctx: &SimplifyCtx) -> Result<Option<Arc<Statement>>> 
         return Ok(None);
     }
     let under = |loops: &[Walked]| {
-        (loops.iter()).fold(ctx.clone(), |ctx, walked| extend_simplify_ctx(&ctx, &walked.held.axis))
+        (loops.iter()).fold(ctx.clone(), |ctx, walked| {
+            extend_simplify_ctx(&ctx, &walked.held.axis)
+        })
     };
     // The digits each coordinate was given in, the most significant first: those of the loops read together as it.
     let mut members: Vec<Vec<i64>> = loops.iter().map(|walked| vec![walked.extent]).collect();
@@ -195,11 +203,16 @@ fn in_digits(outer: &Loop, ctx: &SimplifyCtx) -> Result<Option<Arc<Statement>>> 
                 };
                 let mut joined = members[outer].clone();
                 joined.extend(members[inner].iter().copied());
-                loops[outer] = Walked { held, extent: whole };
+                loops[outer] = Walked {
+                    held,
+                    extent: whole,
+                };
                 members[outer] = joined;
                 loops.remove(inner);
                 members.remove(inner);
-                terminal = rewritten(&terminal, &under(&loops), &|e| as_one(e, a, b, flat, extent))?;
+                terminal = rewritten(&terminal, &under(&loops), &|e| {
+                    as_one(e, a, b, flat, extent)
+                })?;
                 continue 'joined;
             }
         }
@@ -252,6 +265,70 @@ fn in_digits(outer: &Loop, ctx: &SimplifyCtx) -> Result<Option<Arc<Statement>>> 
         }))])
     });
     Ok(Some(made.stmts()[0].clone()))
+}
+
+/// The parameters of a subroutine in their digits, as the loops of a nest are. `sides` is how many values each takes,
+/// `stands` what each expression of the body that reads them is of them, by the names `named` gives, and `passed`
+/// what each call passes, under the ranges `given` of its place. A parameter the body reads through a quotient or a
+/// remainder by a number is the parameters of its digits, and a call passes the quotient and what that leaves: a flat
+/// index read beside its quotient by eight is a row and a column.
+pub(super) fn parameters_in_their_digits(
+    sides: &mut Vec<i64>,
+    stands: &mut [Expression],
+    passed: &mut [Vec<Expression>],
+    given: &[&SimplifyCtx],
+    named: &dyn Fn(usize) -> Name,
+) {
+    let binary = Expression::binary;
+    let mut at = 0;
+    while at < sides.len() {
+        let mut by = BTreeSet::new();
+        for held in stands.iter() {
+            divisors_in(held, named(at), &mut by);
+        }
+        let digits = digits_of(sides[at], &by);
+        if digits.len() == 1 {
+            at += 1;
+            continue;
+        }
+        // The parameters after it move up, and it is the sum of its digits, each by its weight.
+        let mut to: HashMap<Name, Expression> = (at + 1..sides.len())
+            .map(|later| {
+                (
+                    named(later),
+                    Expression::var(&named(later + digits.len() - 1)),
+                )
+            })
+            .collect();
+        let (mut weight, mut sum, mut weights) = (sides[at], Expression::int(0), Vec::new());
+        for (place, side) in digits.iter().enumerate() {
+            weight /= side;
+            weights.push(weight);
+            let digit = Expression::var(&named(at + place));
+            let term = binary(Operation::Multiply, Expression::int(weight), digit);
+            sum = binary(Operation::Add, sum, term);
+        }
+        to.insert(named(at), sum);
+        sides.splice(at..=at, digits.iter().copied());
+        let under = (sides.iter().enumerate()).fold(SimplifyCtx::empty(), |ctx, (at, side)| {
+            ctx.extend(&named(at), Interval::new(0, i128::from(*side) - 1), None)
+        });
+        for held in stands.iter_mut() {
+            let made = held.substitute(&to);
+            *held = made.simplify(&under).unwrap_or(made);
+        }
+        for (held, ctx) in passed.iter_mut().zip(given) {
+            let whole = held[at].clone();
+            let part = |(side, weight): (&i64, &i64)| {
+                let over = binary(Operation::Divide, whole.clone(), Expression::int(*weight));
+                let part = binary(Operation::Remainder, over, Expression::int(*side));
+                part.simplify(ctx).unwrap_or(part)
+            };
+            let parts: Vec<Expression> = digits.iter().zip(&weights).map(part).collect();
+            held.splice(at..=at, parts);
+        }
+        at += digits.len();
+    }
 }
 
 /// `body` with every nest of free loops over the digits of its coordinates ([`in_digits`]). `ctx` are the ranges of

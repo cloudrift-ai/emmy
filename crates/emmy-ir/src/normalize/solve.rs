@@ -14,7 +14,6 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use super::digits::digits_of;
 use super::outline::summed;
 use crate::Name;
 use crate::elementwise::Operation;
@@ -184,25 +183,6 @@ fn spans(terms: &[(i128, Interval)], number: i128) -> Interval {
         })
 }
 
-/// The parameters of the computation whose places hold `table[place][hole]`, each place under its ranges `given`.
-/// `None` where a place reads something of no known range.
-pub(super) fn solve(
-    table: &[Vec<Expression>],
-    given: &[&SimplifyCtx],
-    named: &dyn Fn(usize) -> Name,
-) -> Option<Solved> {
-    // A coordinate of no whole number of blocks is read as it is, and as the digits of the blocks it reaches into:
-    // a flat index of 31 cells is the parameter where a row and a column of it would read a cell past them, and
-    // the row and the column are where another place reads all 32. Of the answers that hold, the one of the fewest
-    // cells is taken, and of those the one of the most parameters.
-    let found = [false, true].into_iter();
-    fewest(
-        found
-            .filter_map(|reaching| solved_as(table, given, named, reaching))
-            .collect(),
-    )
-}
-
 /// Of the answers `found`, the one of the fewest cells, of those the one of the most parameters, and of those the
 /// first.
 fn fewest(found: Vec<Solved>) -> Option<Solved> {
@@ -214,20 +194,17 @@ fn fewest(found: Vec<Solved>) -> Option<Solved> {
     found.into_iter().find(|found| best(found) == least)
 }
 
-/// [`solve`] with a coordinate of no whole number of blocks read as it is, or, with `reaching`, as the digits of
-/// the blocks it reaches into.
-fn solved_as(
+/// The parameters of the computation whose places hold `table[place][hole]`, each place under its ranges `given`.
+/// `None` where a place reads something of no known range.
+pub(super) fn solve(
     table: &[Vec<Expression>],
     given: &[&SimplifyCtx],
     named: &dyn Fn(usize) -> Name,
-    reaching: bool,
 ) -> Option<Solved> {
     let ranges = given;
     let stated = table.first()?.len();
-    // A coordinate a place reads through a quotient or a remainder is read as its digits, as a loop is cut into
-    // them: what was a quotient is then a sum of digits like any other.
     let mut cut: Vec<Cut> = (table.iter().zip(ranges))
-        .map(|(place, ctx)| over_digits(place, ctx, reaching))
+        .map(|(place, ctx)| (by_the_least_quotient(place), (*ctx).clone(), HashMap::new()))
         .collect();
     numbers_counted(&mut cut);
     let ranges: Vec<&SimplifyCtx> = cut.iter().map(|held| &held.1).collect();
@@ -642,8 +619,8 @@ fn solved_as(
     fewest(found).or_else(|| Some(from(0, &vec![true; stated])?.0))
 }
 
-/// What one place holds at each hole, read over its digits and its counts: the ranges with those in them, and each
-/// as the expression of the place's own coordinates it is.
+/// What one place holds at each hole, read over its counts: the ranges with those in them, and each as the number
+/// it is at the place.
 type Cut = (Vec<Expression>, SimplifyCtx, HashMap<Name, Expression>);
 
 /// A number that differs between the places and is no coordinate of any is counted. The first hole that holds such
@@ -720,9 +697,10 @@ fn numbers_counted(cut: &mut [Cut]) {
     }
 }
 
-/// `place`, what one place holds at each hole, with every coordinate it reads through a quotient or a remainder by
-/// a number read as its digits, and the ranges with those digits in them.
-fn over_digits(place: &[Expression], ctx: &SimplifyCtx, reaching: bool) -> Cut {
+/// `place`, what one place holds at each hole, with a coordinate it reads by two quotients, one divisor a multiple
+/// of the other, read by the lesser alone: `x / 8` is `(x / 4) / 2`, a quotient of the quotient the place reads
+/// anyway, which the body computes from it.
+fn by_the_least_quotient(place: &[Expression]) -> Vec<Expression> {
     fn divisors(e: &Expression, out: &mut BTreeMap<Name, BTreeSet<i64>>) {
         if let Some((Operation::Divide | Operation::Remainder, [of, by])) = e.operation()
             && let Some(name) = of.as_var()
@@ -738,65 +716,7 @@ fn over_digits(place: &[Expression], ctx: &SimplifyCtx, reaching: bool) -> Cut {
     for e in place {
         divisors(e, &mut read);
     }
-    let mut at: HashMap<Name, Expression> = HashMap::new();
-    // Each digit as the expression of its coordinate it is.
-    let mut back: HashMap<Name, Expression> = HashMap::new();
-    let mut uncut: BTreeMap<Name, BTreeSet<i64>> = BTreeMap::new();
-    let mut under = ctx.clone();
-    for (name, by) in read {
-        let range = Expression::var(&name)
-            .range(ctx)
-            .filter(|range| range.lo == 0);
-        let extent = range.and_then(|range| i64::try_from(range.hi + 1).ok());
-        // A coordinate whose values are no whole number of blocks is read over the blocks it reaches into: its
-        // digits then take values the coordinate does not, which the box of the others says nothing of.
-        let whole = extent.map(|extent| {
-            let nests = by
-                .iter()
-                .fold(1, |last, by| match by % last == 0 && *by < extent {
-                    true => *by,
-                    false => last,
-                });
-            match reaching {
-                true => (extent + nests - 1) / nests * nests,
-                false => extent,
-            }
-        });
-        let digits = whole.map_or(Vec::new(), |extent| digits_of(extent, &by));
-        let Some(extent) = whole.filter(|_| digits.len() > 1) else {
-            uncut.insert(name, by);
-            continue;
-        };
-        let (mut weight, mut sum) = (extent, None);
-        for (place, side) in digits.iter().enumerate() {
-            let digit = format!("{name}.{place}");
-            weight /= side;
-            let term = Expression::binary(
-                Operation::Multiply,
-                Expression::int(weight),
-                Expression::var(&digit),
-            );
-            sum = Some(match sum {
-                Some(sum) => Expression::binary(Operation::Add, sum, term),
-                None => term,
-            });
-            under = under.extend(&digit, Interval::new(0, i128::from(*side) - 1), None);
-            let over = Expression::binary(
-                Operation::Divide,
-                Expression::var(&name),
-                Expression::int(weight),
-            );
-            let of = match place {
-                0 => over,
-                _ => Expression::binary(Operation::Remainder, over, Expression::int(*side)),
-            };
-            back.insert(Name::new(&digit), of);
-        }
-        at.extend(sum.map(|sum| (name, sum)));
-    }
-    // A coordinate that is not cut and is read by two quotients, one divisor a multiple of the other, is read by
-    // the lesser alone: `x / 8` is `(x / 4) / 2`, a quotient of the quotient the place reads anyway.
-    let least: HashMap<Name, i64> = (uncut.iter())
+    let least: HashMap<Name, i64> = (read.iter())
         .filter_map(|(name, by)| Some((*name, *by.iter().next()?)))
         .collect();
     fn by_the_least(e: &Expression, least: &HashMap<Name, i64>) -> Expression {
@@ -811,14 +731,7 @@ fn over_digits(place: &[Expression], ctx: &SimplifyCtx, reaching: bool) -> Cut {
         }
         e.map_children(&mut |child| by_the_least(child, least))
     }
-    let cut = place.iter().map(|e| {
-        let made = by_the_least(e, &least).substitute(&at);
-        match at.is_empty() {
-            true => made,
-            false => made.simplify(&under).unwrap_or(made),
-        }
-    });
-    (cut.collect(), under, back)
+    place.iter().map(|e| by_the_least(e, &least)).collect()
 }
 
 /// The hole that holds `held` at each place as its digits, the most significant first, each with the number the hole
@@ -1017,11 +930,11 @@ mod tests {
         assert_eq!(spelled(&found.passed[1]), ["j", "8 * i + j"]);
     }
 
-    /// A row and a column at one place, a flat index and its quotient at another. Where the flat index reads 31
-    /// cells, a box of rows and columns would read a cell past them, so the flat index is the parameter; where the
-    /// first place reads all 32, the row and the column are.
+    /// A row and a column at one place, a flat index and its quotient at another: the flat index is the parameter,
+    /// over the cells the two places read of it between them, and the body computes the quotient. Where it stands
+    /// over whole rows it is cut into a row and a column where the subroutine is made, as a loop is.
     #[test]
-    fn a_flat_index_is_the_parameter_where_rows_and_columns_would_read_past_it() {
+    fn a_flat_index_read_beside_its_quotient_is_the_parameter() {
         let flat = |cells: i128| under(&[("f", cells)]);
         let quotient = Expression::binary(Operation::Divide, var("f"), Expression::int(8));
         let index = sum(times(8, var("r")), var("c"));
@@ -1029,7 +942,7 @@ mod tests {
         let three = under(&[("r", 3), ("c", 8)]);
         assert_eq!(sides(&table, &[&three, &flat(31)]), Some(vec![31]));
         let four = under(&[("r", 4), ("c", 8)]);
-        assert_eq!(sides(&table, &[&four, &flat(31)]), Some(vec![8, 4]));
+        assert_eq!(sides(&table, &[&four, &flat(31)]), Some(vec![32]));
     }
 
     /// Rows eight, sixteen and twenty-four on, beside the numbers 1, 2 and 3: the numbers are one count, and the row
