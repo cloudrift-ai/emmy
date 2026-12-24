@@ -19,7 +19,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::outline::{Reading, Site, Sites, by_value, outline_matched, outline_value, stands_over};
-use super::roll::roll_chains;
+use super::roll::roll_walks;
 use super::{canonical_subroutine, folded, with_bodies, without_accum};
 use crate::axis::Axis;
 use crate::body::{Body, Subroutine};
@@ -416,7 +416,7 @@ pub(crate) fn chain_among_the_statements(body: &Body) -> Result<Option<Body>> {
                         None => break,
                     }
                 }
-                let rolled = roll_chains(&made)?;
+                let rolled = roll_walks(&made)?;
                 if !rolled.ptr_eq(&made) {
                     return Ok(Some(rolled));
                 }

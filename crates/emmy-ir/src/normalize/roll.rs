@@ -20,7 +20,13 @@ use crate::{Error, Name, Result};
 
 /// `body` with every chain of values that is a recurrence rolled into one ([`roll_skeletons`]).
 pub(crate) fn roll_chains(body: &Body) -> Result<Body> {
-    roll_skeletons(body)
+    roll_skeletons(body, false)
+}
+
+/// [`roll_chains`] of the chains that are walks alone: what the roll takes of a chain among the statements, which
+/// stays the statements it is where it is none.
+pub(crate) fn roll_walks(body: &Body) -> Result<Body> {
+    roll_skeletons(body, true)
 }
 
 /// What a step's kernel stores to one buffer ([`stored`]): the statements, the axis of each index entry, the value.

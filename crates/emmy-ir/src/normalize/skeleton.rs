@@ -389,7 +389,7 @@ fn apart_by(states: &[usize], stood: &[Body]) -> Vec<Vec<usize>> {
 }
 
 /// `body` with one chain of its subroutines that is a recurrence rolled into it; `None` where it holds none.
-fn rolled_once(body: &Body) -> Result<Option<Body>> {
+fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
     let mut subs = Vec::new();
     reached(body, &mut subs);
     let place = |sub: &Arc<Subroutine>| subs.iter().position(|held| Arc::ptr_eq(held, sub));
@@ -564,17 +564,7 @@ fn rolled_once(body: &Body) -> Result<Option<Body>> {
             let walk: Vec<Body> = std::iter::once(first)
                 .chain(stood.iter().cloned())
                 .collect();
-            // As the steps stand. Or, where the steps after the first are a run as they stand, the first step and
-            // the one after it with the values each calls written in once: a value a step calls takes its parameters
-            // in an order of its own, so those two may call one value two ways. What those values call stays called:
-            // a step that holds a chain not yet rolled is not written out.
-            let proved = prove(&walk).ok().map(|proved| proved.steps).or_else(|| {
-                let after = prove(&stood).ok()?;
-                let pair: Result<Vec<Body>> = walk[..2].iter().map(expand_calls).collect();
-                prove(&pair.ok()?).ok()?;
-                Some(after.steps + 1)
-            });
-            let proved = proved.map(|steps| steps.min(states.len()));
+            let proved = prove(&walk).ok().map(|proved| proved.steps);
             if let Some(steps) = proved {
                 taken = steps - 1;
                 runs.push((Some(*buffer), states[..steps].to_vec()));
@@ -684,40 +674,46 @@ fn rolled_once(body: &Body) -> Result<Option<Body>> {
             let Some((proved, anchor)) = found else {
                 continue;
             };
-            // What is no walk. A step that computes nothing only moves the state before it: the chain is the one
-            // read it comes to. A choice of one side and a copy compute nothing. And where the table holds no
+            // What is no walk, asked of a chain among the statements alone. A step that computes nothing only moves
+            // the state before it: a choice of one side and a copy compute nothing. And where the table holds no
             // integer that is another at the next step, and a step reads the state before at the cell it stores
-            // alone, the steps are one function applied again to a cell: written out, it is the operations it is. A
-            // step that reads other cells of the state is a walk though nothing moves: written out, every cell of it
-            // would hold every step before it.
-            let step = plains[anchor].iter_stmts();
-            fn back(stmt: &Arc<Statement>) -> Option<&Arc<[Expression]>> {
-                match &**stmt {
-                    Statement::Load(load) if load.input == Name::from(BACK) => Some(&load.index),
+            // alone, the steps are one function applied again to a cell. Such a chain stays the statements it is. A
+            // chain of subroutines is rolled whatever its step: refused, it is written out, and a long one is then
+            // an expression nested once a step, which the written-out form of a golden program did not come through.
+            if walks {
+                let step = plains[anchor].iter_stmts();
+                fn back(stmt: &Arc<Statement>) -> Option<&Arc<[Expression]>> {
+                    match &**stmt {
+                        Statement::Load(load) if load.input == Name::from(BACK) => {
+                            Some(&load.index)
+                        }
+                        _ => None,
+                    }
+                }
+                let stored = step.iter().find_map(|stmt| match &**stmt {
+                    Statement::Write(write) if write.output == Name::from(RETURN) => {
+                        Some(&write.index)
+                    }
                     _ => None,
+                });
+                let computes = |stmt: &Arc<Statement>| match &**stmt {
+                    Statement::Loop(_)
+                    | Statement::Write(_)
+                    | Statement::Load(_)
+                    | Statement::Let(_) => false,
+                    Statement::Select(select) => select.branches.len() > 1,
+                    Statement::Assign(assign) => {
+                        assign.value.as_var().is_none() && assign.value.as_literal().is_none()
+                    }
+                    _ => true,
+                };
+                let own = step
+                    .iter()
+                    .filter_map(back)
+                    .all(|cell| Some(cell) == stored);
+                if !step.iter().any(computes) || (proved.moving().is_empty() && own) {
+                    continue;
                 }
-            }
-            let stored = step.iter().find_map(|stmt| match &**stmt {
-                Statement::Write(write) if write.output == Name::from(RETURN) => Some(&write.index),
-                _ => None,
-            });
-            let computes = |stmt: &Arc<Statement>| match &**stmt {
-                Statement::Loop(_)
-                | Statement::Write(_)
-                | Statement::Load(_)
-                | Statement::Let(_) => false,
-                Statement::Select(select) => select.branches.len() > 1,
-                Statement::Assign(assign) => {
-                    assign.value.as_var().is_none() && assign.value.as_literal().is_none()
-                }
-                _ => true,
-            };
-            let own = step
-                .iter()
-                .filter_map(back)
-                .all(|cell| Some(cell) == stored);
-            if !step.iter().any(computes) || (proved.moving().is_empty() && own) {
-                continue;
             }
             // The steps beside the proved ones that are that step at their places are steps of the walk too.
             let (mut lo, mut hi) = (anchor, anchor + proved.steps);
@@ -994,12 +990,13 @@ fn cells_in_one_order(body: &Body) -> Result<Body> {
     Ok(passed(&out, &moved))
 }
 
-/// `body` with every chain of its subroutines that is a recurrence rolled into one.
-pub(super) fn roll_skeletons(body: &Body) -> Result<Body> {
+/// `body` with every chain of its subroutines that is a recurrence rolled into one. With `walks`, only a chain that
+/// is a walk: its steps compute, and something moves from one to the next or a step reads other cells of the state.
+pub(super) fn roll_skeletons(body: &Body, walks: bool) -> Result<Body> {
     let mut current = body.clone();
     // Each roll takes two subroutines or more out of the body, so the rolls end. A body that holds no chain is the
     // body it was, the order of its subroutines' parameters with it.
-    while let Some(next) = rolled_once(&cells_in_one_order(&current)?)? {
+    while let Some(next) = rolled_once(&cells_in_one_order(&current)?, walks)? {
         current = next;
     }
     Ok(current)
