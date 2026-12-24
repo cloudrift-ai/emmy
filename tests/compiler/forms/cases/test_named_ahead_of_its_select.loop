@@ -1,0 +1,32 @@
+# A test says the same whether it is written in the branch or named ahead of it. A value that is an integer of
+# coordinates, a sum of them or a comparison, is spelled out in the test that names it, so the select reads coordinates
+# either way.
+# body
+for s in 0..5:
+  w = s + 2
+  for j in 0..8:
+    m = j < w
+    a = load A[s, j]
+    b = load B[s, j]
+    v = select:
+      a when m
+      b when true
+    out[s, j] = v
+# body
+for s in 0..5:
+  for j in 0..8:
+    a = load A[s, j]
+    b = load B[s, j]
+    v = select:
+      a when j < s + 2
+      b when true
+    out[s, j] = v
+# form
+for a0 in 0..5:
+  for a1 in 0..8:
+    in0 = load A[a0, a1]
+    in1 = load B[a0, a1]
+    v0 = select:
+      in0 when a1 < a0 + 2
+      in1 when true
+    out[a0, a1] = v0

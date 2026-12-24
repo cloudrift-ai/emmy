@@ -6,7 +6,7 @@ use super::{inner_ctx, launch_ctx, with_bodies};
 use crate::body::Body;
 use crate::dtype::DType;
 use crate::elementwise::Operation;
-use crate::expr::{ExprClass, Expression, LitType, SimplifyCtx};
+use crate::expr::{ExprClass, Expression, IntegerPolyhedron, LitType, Num, SimplifyCtx};
 use crate::statement::*;
 use crate::{Name, Result};
 
@@ -74,7 +74,7 @@ pub(crate) fn simplify_stmt(stmt: &Arc<Statement>, ctx: &SimplifyCtx) -> Result<
             Ok(literal_as(held.name, &held.value, held.dtype))
         }
         Statement::Select(s) => {
-            let mut kept = decided(s);
+            let mut kept = decided(s, ctx);
             if let [one, other] = &kept.branches[..]
                 && other.select.is_truthy()
                 && let Some(opposite) = one.select.opposite(ctx)
@@ -121,32 +121,51 @@ pub(crate) fn sides_turned(
     }
 }
 
-/// `s` as its list of branches says it: without the branches its simplified predicates decide, and with neighbours
-/// that bind one value one branch, taken where either test holds. One that ends the list keeps the test that ends it.
-pub(crate) fn decided(s: &Select) -> Select {
+/// `s` as its list of branches says it. A branch is read where every test ahead of it failed: one whose test never
+/// holds there is gone, and one whose test always holds there ends the list, as the branch taken wherever no other
+/// is. Neighbours that bind one value are one branch, taken where either test holds.
+///
+/// What the tests ahead leave is the integer polyhedron of their failures over the coordinates `ctx` ranges, as far
+/// as each is one bound on them: a test of anything else says nothing here, and leaves every point.
+pub(crate) fn decided(s: &Select, ctx: &SimplifyCtx) -> Select {
+    let coordinate = |name: Name| ctx.ranges.contains_key(&name);
+    let mut failed = IntegerPolyhedron::universe();
     let mut kept: Vec<SelectBranch> = Vec::new();
     let last = s.branches.len().saturating_sub(1);
     for (at, branch) in s.branches.iter().enumerate() {
-        let holds = branch.select.literal_value().map(|value| value.truthy());
-        if at < last && holds == Some(false) {
+        let (bounds, rest) = IntegerPolyhedron::of(&branch.select, &coordinate);
+        let mut here = failed.clone();
+        (bounds.constraints().iter()).for_each(|bound| here.constrain(bound.clone()));
+        if at < last && (bounds.is_empty() || here.is_empty()) {
             continue;
         }
-        let ends = at == last || holds == Some(true);
+        let always = rest.is_empty() && bounds.constraints().iter().all(|b| failed.implies(b));
+        let ends = at == last || always;
+        let select = match ends && at < last {
+            true => Expression::literal(Num::Bool(true), LitType::Bool),
+            false => branch.select.clone(),
+        };
         match kept.last_mut() {
             Some(before) if before.value == branch.value => {
-                let either = || {
-                    let (one, other) = (before.select.clone(), branch.select.clone());
-                    Expression::binary(Operation::LogicalOr, one, other)
-                };
                 before.select = match ends {
-                    true => branch.select.clone(),
-                    false => either(),
+                    true => select,
+                    false => {
+                        Expression::binary(Operation::LogicalOr, before.select.clone(), select)
+                    }
                 };
             }
-            _ => kept.push(branch.clone()),
+            _ => kept.push(SelectBranch {
+                value: branch.value,
+                select,
+            }),
         }
         if ends {
             break;
+        }
+        if let ([bound], []) = (bounds.constraints(), &rest[..])
+            && let [failure] = &bound.failures()[..]
+        {
+            failed.constrain(failure.clone());
         }
     }
     Select {

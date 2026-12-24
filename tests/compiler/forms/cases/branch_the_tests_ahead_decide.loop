@@ -1,0 +1,43 @@
+# A branch of a select is read where every test ahead of it failed. One whose test always holds there ends the list, so
+# the branches behind it are never taken; one whose test never holds there is gone. The ranges of the coordinates say
+# neither here: each test is a bound of one coordinate by the other.
+# body
+for s in 0..5:
+  for j in 0..8:
+    a = load A[s, j]
+    b = load B[s, j]
+    c = load C[s, j]
+    v = select:
+      a when j < s + 2
+      b when s + 2 <= j
+      c when true
+    out[s, j] = v
+# body
+for s in 0..5:
+  for j in 0..8:
+    a = load A[s, j]
+    b = load B[s, j]
+    c = load C[s, j]
+    v = select:
+      a when j < s + 2
+      c when j < s + 2
+      b when true
+    out[s, j] = v
+# body
+for s in 0..5:
+  for j in 0..8:
+    a = load A[s, j]
+    b = load B[s, j]
+    v = select:
+      a when j < s + 2
+      b when true
+    out[s, j] = v
+# form
+for a0 in 0..5:
+  for a1 in 0..8:
+    in0 = load A[a0, a1]
+    in1 = load B[a0, a1]
+    v0 = select:
+      in0 when a1 < a0 + 2
+      in1 when true
+    out[a0, a1] = v0
