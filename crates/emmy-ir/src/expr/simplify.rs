@@ -355,6 +355,9 @@ pub(super) fn simplify_binary(
                 if integer && let Some(digits) = fold_digits(&apart, ctx)? {
                     return Expression::binary(op, digits, Expression::int(0)).simplify(ctx);
                 }
+                if integer && let Some(high) = bound_on_the_high_digits(op, &left, &right, ctx) {
+                    return high.simplify(ctx);
+                }
             }
         }
         // Two values are apart where the test that they are one fails.
@@ -546,6 +549,45 @@ fn signed_terms(e: &Expression, sign: i64, out: &mut Vec<(i64, Expression)>) {
         }
         _ => out.push((sign, e.clone())),
     }
+}
+
+/// `left op right` as the test of the high digits alone: where the sides are apart by `w * Q + R` with `R` in `0..w`,
+/// the sum is below zero where `Q` is, and not below it where `Q` is not. `4 * a + b < 8` is `a < 2` for `b` below 4:
+/// a bound on a coordinate cut into its digits is a bound on the digit it falls on.
+fn bound_on_the_high_digits(
+    op: Operation,
+    left: &Expression,
+    right: &Expression,
+    ctx: &SimplifyCtx,
+) -> Option<Expression> {
+    if !matches!(op, Operation::Less | Operation::GreaterEqual) {
+        return None;
+    }
+    let mut terms = Vec::new();
+    signed_terms(left, 1, &mut terms);
+    signed_terms(right, -1, &mut terms);
+    let (mut number, mut rest): (i64, Vec<(i64, Expression)>) = (0, Vec::new());
+    for (by, term) in collected(terms)? {
+        match term.int_literal() {
+            Some(held) => number = number.checked_add(by.checked_mul(held)?)?,
+            None => rest.push((by, term)),
+        }
+    }
+    let weight = rest.iter().map(|(by, _)| by.abs()).max().filter(|by| *by > 1)?;
+    let (high, low): (Vec<_>, Vec<_>) = rest.into_iter().partition(|(by, _)| by % weight == 0);
+    if low.is_empty() {
+        return None;
+    }
+    let (whole, left_over) = (number.div_euclid(weight), number.rem_euclid(weight));
+    let range = sum_range(&low, ctx)?;
+    let below = range.lo.checked_add(left_over.into())? >= 0
+        && range.hi.checked_add(left_over.into())? < i128::from(weight);
+    if !below {
+        return None;
+    }
+    let digits = summed(high.into_iter().map(|(by, term)| (by / weight, term)));
+    let digits = Expression::binary(Operation::Add, digits, Expression::int(whole));
+    Some(Expression::binary(op, digits, Expression::int(0)))
 }
 
 /// The range of `left - right`, what both read counted once: `i + 2` is never below `i + 1`, though each takes values

@@ -5,7 +5,7 @@
 for h in 0..6:
   f32 x = load X[h]
   T[h] = x
-# body xfail: loops read only together are not joined into one loop
+# body
 for a in 0..2:
   for b in 0..3:
     f32 x = load X[3 * a + b]

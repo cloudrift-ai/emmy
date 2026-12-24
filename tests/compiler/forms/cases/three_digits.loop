@@ -1,6 +1,6 @@
 # A loop of 8 read by quotients of 4 and of 2 and a remainder of 2: three digits of 2, the most significant
 # outermost, and every index affine in them.
-# body xfail: a lone loop read by quotients and a remainder is not cut into its digits
+# body
 for h in 0..8:
   f32 x = load X[h / 4]
   f32 y = load Y[h / 2]

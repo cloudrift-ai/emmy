@@ -1,13 +1,13 @@
 # A loop of 6 read by h / 3 and h / 2, divisors that do not nest, in three spellings. The loop is always cut, the
 # smaller divisor first: loops of 3 and 2, where Y is read at the outer digit and X keeps its quotient. One quotient
 # stays; that is expected.
-# body xfail: a loop read by divisors that do not nest is not cut
+# body
 for h in 0..6:
   f32 x = load X[h / 3]
   f32 y = load Y[h / 2]
   t = x + y
   T[h] = t
-# body xfail: loops cut by the larger divisor are not cut by the smaller one instead
+# body
 for a in 0..2:
   for b in 0..3:
     f32 x = load X[a]
