@@ -9,9 +9,10 @@
 //! column is a parameter, over the values the places pass for it between them, and a place passes what it holds
 //! there. No place is chosen, and no shape of relationship is looked for one by one.
 //!
-//! A column that holds a number in digits at every place, a block and a row in it, is read as its digits first:
-//! two columns that share a block are then told to, where the sums alone say only that they differ. Digits that
-//! tie to nothing, and fill no smaller a box than their sum, are one column again.
+//! A column is read as its digits first ([`in_digits`]): the things a place reads there, each group of them that
+//! every column takes alike a digit. Two columns that share a block then hold it as one digit each, where the sums
+//! alone say only that they differ. Digits that tie to nothing, and fill no smaller a box than their sum, are one
+//! column again.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -509,11 +510,17 @@ fn solved(
     let mut alone = vec![false; stated];
     loop {
         let mut columns: Vec<Column> = Vec::new();
+        // What a thing a place reads is to every hole: how far each takes it. A hole that stands alone takes none.
+        let moves = |place: usize, thing: &str| -> Vec<i64> {
+            let by = |hole: usize| rows[place][hole].terms.get(thing).map_or(0, |held| held.0);
+            let by = |hole: usize| if alone[hole] { 0 } else { by(hole) };
+            (0..stated).map(by).collect()
+        };
         for hole in 0..stated {
             let held: Vec<Row> = rows.iter().map(|place| place[hole].clone()).collect();
             let digits = match alone[hole] {
                 true => vec![(1, held)],
-                false => in_digits(held, given, 1)?,
+                false => in_digits(hole, held, &moves),
             };
             columns.extend(
                 digits
@@ -535,6 +542,7 @@ fn solved(
             if let Some((high, true)) = joined
                 .last()
                 .filter(|last| last.0.hole == column.hole && free)
+                .filter(|last| last.0.weight % column.weight == 0)
             {
                 let rows = high.rows.iter().zip(&column.rows);
                 let rows = rows.map(|(held, low)| held.over(high.weight / column.weight, low));
@@ -668,54 +676,59 @@ fn in_its_digits(
     (held.collect(), ctx, back)
 }
 
-/// The hole that holds `held` at each place as its digits, the most significant first, each with the number the hole
-/// takes it by, `taken` for the whole: it is cut at the greatest number that, at every place, leaves below it a sum
-/// that stays under it. `None` where a place reads something of no known range.
-fn in_digits(held: Vec<Row>, ranges: &[&SimplifyCtx], taken: i64) -> Option<Vec<(i64, Vec<Row>)>> {
-    let mut weights: Vec<i64> = (held.iter())
-        .flat_map(|row| row.terms.values().map(|(by, _)| by.abs()))
-        .filter(|by| *by > 1)
+/// The hole `hole`, which holds `held` at each place, as its digits, each with the number the hole takes it by. A
+/// digit is the things a place reads that are one thing to every hole: `moves` says how far each hole takes a thing,
+/// and two things all the holes take alike are read together. So two holes that share a block hold it as one digit
+/// each, whatever the rows beside it are, and a sum of two coordinates another hole reads apart is two digits. The
+/// hole is cut only where every place holds the same digits. The number a place adds goes to the digits from the
+/// one taken farthest, as many whole times as each is taken, and what is left is a digit of its own.
+fn in_digits(
+    hole: usize,
+    held: Vec<Row>,
+    moves: &dyn Fn(usize, &str) -> Vec<i64>,
+) -> Vec<(i64, Vec<Row>)> {
+    let digits: Vec<BTreeMap<Vec<i64>, Row>> = (held.iter().enumerate())
+        .map(|(place, row)| {
+            let mut digits: BTreeMap<Vec<i64>, Row> = BTreeMap::new();
+            for (thing, (_, read)) in &row.terms {
+                let digit = digits.entry(moves(place, thing)).or_default();
+                digit.terms.insert(thing.clone(), (1, read.clone()));
+            }
+            digits
+        })
         .collect();
-    weights.sort_unstable_by(|a, b| b.cmp(a));
-    weights.dedup();
-    'weights: for weight in weights {
-        let (mut high, mut low) = (Vec::new(), Vec::new());
-        for (row, ctx) in held.iter().zip(ranges) {
-            let (mut above, mut below) = (Row::default(), Row::default());
-            let mut span: Vec<(i128, Interval)> = Vec::new();
-            for (name, (by, read)) in &row.terms {
-                match by % weight == 0 {
-                    true => above
-                        .terms
-                        .insert(name.clone(), (by / weight, read.clone())),
-                    false => {
-                        span.push(((*by).into(), read.range(ctx)?));
-                        below.terms.insert(name.clone(), (*by, read.clone()))
-                    }
-                };
-            }
-            above.number = row.number.div_euclid(weight);
-            below.number = row.number.rem_euclid(weight);
-            let side = spans(&span, below.number.into());
-            if side.lo < 0 || side.hi >= i128::from(weight) {
-                continue 'weights;
-            }
-            high.push(above);
-            low.push(below);
-        }
-        // A digit is one where some place reads something there, or two places hold two numbers.
-        let split = |rows: &[Row]| {
-            rows.iter().any(|row| !row.terms.is_empty())
-                || rows.iter().any(|row| row.number != rows[0].number)
-        };
-        if !split(&high) || !split(&low) {
-            continue;
-        }
-        let mut digits = in_digits(high, ranges, taken * weight)?;
-        digits.extend(in_digits(low, ranges, taken)?);
-        return Some(digits);
+    let alike = (digits.iter()).all(|other| other.keys().eq(digits[0].keys()));
+    if !alike {
+        return vec![(1, held)];
     }
-    Some(vec![(taken, held)])
+    let mut order: Vec<Vec<i64>> = digits[0].keys().cloned().collect();
+    order.sort_by_key(|digit| (std::cmp::Reverse(digit[hole].abs()), digit.clone()));
+    let mut left: Vec<i64> = held.iter().map(|row| row.number).collect();
+    let mut cut: Vec<(i64, Vec<Row>)> = Vec::with_capacity(order.len() + 1);
+    for digit in &order {
+        let by = digit[hole];
+        let rows = digits.iter().zip(left.iter_mut()).map(|(digits, left)| {
+            let whole = left.div_euclid(by.abs());
+            *left -= whole * by.abs();
+            Row {
+                number: whole * by.signum(),
+                ..digits[digit].clone()
+            }
+        });
+        cut.push((by, rows.collect()));
+    }
+    if left.iter().any(|left| *left != 0) {
+        let rows = left.into_iter().map(|number| Row {
+            number,
+            ..Row::default()
+        });
+        cut.push((1, rows.collect()));
+    }
+    // One digit that takes the whole number is the hole as it stands.
+    match cut.len() {
+        0 | 1 => vec![(1, held)],
+        _ => cut,
+    }
 }
 
 fn common(a: i128, b: i128) -> i128 {
@@ -789,6 +802,19 @@ mod tests {
 
     fn sides(table: &[Vec<Expression>], ranges: &[&SimplifyCtx]) -> Option<Vec<u128>> {
         solve(table, ranges, &named, &|_| false).map(|found| found.sides)
+    }
+
+    /// A row read at a coordinate and a tap past it, beside the coordinate alone: the two holes take the tap unlike,
+    /// so the sum is the coordinate and the tap, and the box is the eight rows and the four taps, not the eight rows
+    /// and the eleven the sum runs over.
+    #[test]
+    fn a_sum_of_a_coordinate_another_hole_reads_alone_is_its_two_parts() {
+        let ctx = under(&[("i", 8), ("t", 4)]);
+        let table = vec![vec![sum(var("i"), var("t")), var("i")]];
+        let found = solve(&table, &[&ctx], &named, &|_| false).unwrap();
+        assert_eq!(found.sides, vec![4, 8]);
+        let stands: Vec<String> = found.stands.iter().map(Expression::text).collect();
+        assert_eq!(stands, ["_k0 + _k1", "_k1"]);
     }
 
     /// A row of `X` and a row of `Y`, beside a row of `X` in two digits that reads the low one as the row of `Y`:

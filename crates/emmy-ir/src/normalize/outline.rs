@@ -1058,10 +1058,24 @@ fn parameters_of(
             None => (1, None, Vec::new(), *place),
         }
     });
+    // Of two parameters an argument takes alike, the one an argument ahead reads alone stands first: the order the
+    // table made them in is no part of the value.
+    let read: Vec<Vec<usize>> = places.iter().map(|place| over(*place)).collect();
+    let alone = |at: &usize| read.iter().position(|held| held[..] == [*at]);
     let mut order: Vec<usize> = Vec::with_capacity(names.len());
-    for at in places.iter().flat_map(|place| over(*place)) {
-        if !order.contains(&at) {
-            order.push(at);
+    for (place, held) in places.iter().zip(&read) {
+        let mut held = held.clone();
+        held.sort_by_key(|at| {
+            (
+                Reverse(taken(*place, *at)),
+                alone(at).unwrap_or(read.len()),
+                *at,
+            )
+        });
+        for at in held {
+            if !order.contains(&at) {
+                order.push(at);
+            }
         }
     }
     order.extend(
