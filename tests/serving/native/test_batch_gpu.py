@@ -4,6 +4,7 @@ run."""
 import asyncio
 import contextlib
 import json
+import os
 import shutil
 import socket
 import subprocess
@@ -48,10 +49,10 @@ class _Worker:
         """Load the pack, its verify program drafting or, with ``draft`` off, every step decoding one token."""
         await self.job(op="load_generation", root=str(self.root), memory=MEMORY, draft=draft)
 
-    async def admit(self, prompt, budget=None, temperature=0.0):
+    async def admit(self, prompt, budget=None, temperature=0.0, top_p=1.0, seed=3):
         path = self.tmp_path / "prompt.bin"
         np.asarray(prompt, np.int64).tofile(path)
-        sampling = {"temperature": temperature, "top_p": 1.0, "seed": 3}
+        sampling = {"temperature": temperature, "top_p": top_p, "seed": seed}
         result = await self.job(op="start_generation", prompt=str(path), keep=True, budget=budget, sampling=sampling)
         return result["request"]
 
@@ -73,9 +74,9 @@ class _Worker:
         return result["tokens"], np.split(rows, np.cumsum(counts)[:-1])
 
 
-def _run(root, tmp_path, scenario):
+def _run(root, tmp_path, scenario, executable=None):
     async def run():
-        worker = _Worker(NativeWorker(executable=shutil.which("emmy-runtime-worker")), tmp_path, root)
+        worker = _Worker(NativeWorker(executable=executable or shutil.which("emmy-runtime-worker")), tmp_path, root)
         try:
             await worker.load()
             return await scenario(worker)
@@ -387,6 +388,39 @@ def test_a_short_verifying_request_beside_a_long_one_reads_its_own_region(pack):
     _agreement(f"{kind} short beside long", solo, ([beside[0][0]], [beside[0][1]], 0), [0.0])
 
 
+def test_sampled_rows_do_not_depend_on_the_host_cores(pack, tmp_path):
+    """Sixteen requests of mixed prompt lengths sampled at temperature 0.8, each from its own seed, every other one
+    under top-p 0.9, in batched steps from their first position: with the worker on every host core it may use and
+    pinned to one, each request's tokens and rows are the same bit for bit, so a sampled token depends neither on how
+    many threads sample a step's rows nor on the order they finish."""
+    kind, root, _ = pack
+    new, rng = 8, np.random.default_rng(6)
+    prompts = [rng.integers(2, 64, size=n).tolist() for n in (1, 2, 3, 5, 9, 17, 25, 33) * 2]
+    if shutil.which("taskset") is None:
+        pytest.skip("taskset is not installed")
+    one_core = tmp_path / "one-core-worker"
+    cpu = min(os.sched_getaffinity(0))
+    one_core.write_text(f'#!/bin/sh\nexec taskset -c {cpu} {shutil.which("emmy-runtime-worker")} "$@"\n')
+    one_core.chmod(0o755)
+
+    async def scenario(worker):
+        requests = [await worker.admit(p, budget=new, temperature=0.8, top_p=0.9 if i % 2 else 1.0, seed=i) for i, p in enumerate(prompts)]
+        tokens, rows = [[] for _ in prompts], [[] for _ in prompts]
+        while live := [i for i in range(len(prompts)) if len(tokens[i]) < new]:
+            generated, logits = await worker.batch([requests[i] for i in live], capture=True)
+            for i, made, row in zip(live, generated, logits, strict=True):
+                tokens[i] += made
+                rows[i] += list(row) if made else []
+        for request in requests:
+            await worker.job(op="retire_generation", request=request)
+        return tokens, [np.stack(r) for r in rows]
+
+    every, one = (_run(root, tmp_path, scenario, executable) for executable in (None, str(one_core)))
+    assert every[0] == one[0]
+    for a, b in zip(every[1], one[1], strict=True):
+        np.testing.assert_array_equal(a, b)
+
+
 #: Tokens the server's requests generate: ``ignore_eos`` makes every request run its whole budget.
 BUDGET = 16
 
@@ -520,7 +554,7 @@ def _report(name, results, started):
 
 def test_server_batches_concurrent_requests(pack):
     """The server at 8 and 32 requests, prompt lengths mixed, every fifth request sampled at temperature 0.8: at 8
-    with room for three regions, so most requests wait for one; at 32 with the memory the utilization gives. Every
+    with room for three regions, so most requests wait for one; at 32 with the memory the utilization gives, twice. Every
     request's tokens are its solo run's, served one request at a time with drafting off; requests cancelled mid-stream free their
     regions (a server with room for one region at a time still serves the next request), and the server's device
     memory after a long mixed run is what it held after the first batch."""
@@ -562,10 +596,11 @@ def test_server_batches_concurrent_requests(pack):
                 agree([r for i, r in zip(range(at, at + 8), results, strict=True) if i % 2 == 0], range(at, at + 8, 2))
             assert _device_memory(server) == baseline
         with _server(root, log, "--max-num-seqs", "32", "--gpu-memory-utilization", "0.5") as (base, _):
-            started = time.monotonic()
-            results = asyncio.run(_together(base, prompts, stagger=0.002, temperatures=temperatures))
-            _report(f"{kind} at 32", results, started)
-            agree(results, range(32))
+            for _ in range(2):
+                started = time.monotonic()
+                results = asyncio.run(_together(base, prompts, stagger=0.002, temperatures=temperatures))
+                _report(f"{kind} at 32", results, started)
+                agree(results, range(32))
         with _server(root, log, "--max-num-seqs", "8", "--kv-cache-memory-bytes", str(window)) as (base, _):
             # Room for one region at a time: each cancelled request must have freed its region for the next.
             assert all(status == 200 for status, *_ in asyncio.run(_together(base, prompts[:6], read=1)))

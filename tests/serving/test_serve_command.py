@@ -516,6 +516,16 @@ def test_serve_generate_bench_targets_completions(capsys):
     assert "--random-output-len" in out[1]  # generative bench needs a generation length
 
 
+def test_bench_mixes_lengths_and_samples(capsys):
+    """``--random-range-ratio`` and ``--temperature`` are the bench client's, as vLLM's bench spells them: mixed prompt
+    and output lengths, and a sampling temperature in place of greedy."""
+    args = _parse(["serve", MODEL, "--runner", "generate", "--bench", "--dry-run", "--random-range-ratio", "0.5", "--temperature", "1"])
+    handle_serve(args)
+    serve_line, bench_line = capsys.readouterr().out.strip().splitlines()
+    assert "--random-range-ratio 0.5" in bench_line and "--temperature 1.0" in bench_line
+    assert "--random-range-ratio" not in serve_line and "--temperature" not in serve_line
+
+
 def test_health_timeout_default():
     args = _parse(["serve", MODEL, "--runner", "pooling", "--bench"])
     assert args.health_timeout == 1800

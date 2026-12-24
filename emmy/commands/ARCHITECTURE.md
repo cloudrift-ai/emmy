@@ -865,9 +865,11 @@ Without `--bench` the process execs `vllm serve` (signals flow to vLLM directly)
 subprocess (logs to a temp file), `/health` is polled (`--health-timeout` seconds, default 1800 — first boot compiles
 the model; raise it when a fresh-serving-shape compile runs longer, e.g. a new prefill-bucket/max-num-batched-tokens
 combination on a big model, or the kill lands mid-compile and no pack is saved), then
-`vllm bench serve` runs against it (`--max-concurrency` / `--num-prompts` / `--random-input-len` / `--bench-seed`) and
-the server is torn down. The bench backend follows the model: embeddings hit `--backend openai-embeddings --endpoint
-/v1/embeddings`; **`--runner generate`** hits `--backend openai --endpoint /v1/completions` with `--random-output-len`.
+`vllm bench serve` runs against it (`--max-concurrency` / `--num-prompts` / `--random-input-len` / `--bench-seed`, and
+`--random-range-ratio`, which draws each prompt's and output's length uniformly within that ratio of theirs) and the
+server is torn down. The bench backend follows the model: embeddings hit `--backend openai-embeddings --endpoint
+/v1/embeddings`; **`--runner generate`** hits `--backend openai --endpoint /v1/completions` with `--random-output-len`,
+and `--temperature` samples at that temperature where the bench is greedy by default. `--native` takes the same bench.
 
 The vLLM child inherits an environment with this interpreter's bin dir prepended to `PATH` (`serve.py::_child_env`):
 invoking `./venv/bin/emmy` by absolute path does not activate the venv, so the generative server's inductor-compile
