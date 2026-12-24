@@ -21,7 +21,7 @@ use super::outline::summed;
 use crate::Name;
 use crate::axis::SYMBOLIC_AXIS_HI;
 use crate::elementwise::Operation;
-use crate::expr::{Expression, Interval, SimplifyCtx};
+use crate::expr::{Expression, Interval, QuasiAffine, SimplifyCtx, Term};
 
 /// A ratio of two integers, in lowest terms, the divisor above zero.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,81 +64,19 @@ impl Ratio {
     }
 }
 
-/// An integer expression as a sum: what it reads, each by the number it takes it by, and the number it adds. What
-/// is no sum, no multiple by a number and no coordinate is read whole, told by its text: a quotient that was left.
-#[derive(Clone, Debug, Default)]
-struct Row {
-    terms: BTreeMap<String, (i64, Expression)>,
-    number: i64,
-}
+/// An integer expression as a sum: what it reads, each by the number it takes it by, and the number it adds. It is
+/// the quasi-affine sum of the expression, so a quotient that was left is a term, a remainder the sum less its
+/// quotient, and what is no sum a term told by its text.
+type Row = QuasiAffine;
 
-fn read(e: &Expression, by: i64, row: &mut Row) {
-    if let Some(value) = e.int_literal() {
-        row.number += by * value;
-        return;
-    }
-    match e.operation() {
-        Some((Operation::Add, [a, b])) => {
-            read(a, by, row);
-            read(b, by, row);
-        }
-        Some((Operation::Subtract, [a, b])) => {
-            read(a, by, row);
-            read(b, -by, row);
-        }
-        Some((Operation::Negative, [a])) => read(a, -by, row),
-        Some((Operation::Multiply, [a, b])) if a.int_literal().is_some() => {
-            read(b, by * a.int_literal().unwrap_or(0), row)
-        }
-        Some((Operation::Multiply, [a, b])) if b.int_literal().is_some() => {
-            read(a, by * b.int_literal().unwrap_or(0), row)
-        }
-        _ => {
-            let held = row.terms.entry(e.text()).or_insert((0, e.clone()));
-            held.0 += by;
-            if held.0 == 0 {
-                row.terms.remove(&e.text());
-            }
-        }
-    }
-}
-
-impl Row {
-    fn of(e: &Expression) -> Row {
-        let mut row = Row::default();
-        read(e, 1, &mut row);
-        row
-    }
-
-    /// The row less `least`, a `step`th of it, as an expression.
-    fn expression(&self, least: i128, step: i128) -> Expression {
-        let number = Expression::int(((i128::from(self.number) - least) / step) as i64);
-        self.terms.values().fold(number, |sum, (by, read)| {
-            let by = Expression::int((i128::from(*by) / step) as i64);
-            let term = Expression::binary(Operation::Multiply, by, read.clone());
-            Expression::binary(Operation::Add, sum, term)
-        })
-    }
-
-    /// The least and the greatest value it takes under the ranges `ctx`.
-    fn range(&self, ctx: &SimplifyCtx) -> Option<Interval> {
-        let span: Option<Vec<(i128, Interval)>> = (self.terms.values())
-            .map(|(by, read)| Some(((*by).into(), read.range(ctx)?)))
-            .collect();
-        Some(spans(&span?, self.number.into()))
-    }
-
-    /// `by` of this row and one of `low`: a digit and the digit under it as one number.
-    fn over(&self, by: i64, low: &Row) -> Row {
-        let mut sum = low.clone();
-        sum.number += by * self.number;
-        for (text, (taken, read)) in &self.terms {
-            let held = sum.terms.entry(text.clone()).or_insert((0, read.clone()));
-            held.0 += by * taken;
-        }
-        sum.terms.retain(|_, (taken, _)| *taken != 0);
-        sum
-    }
+/// `row` less `least`, a `step`th of it, as an expression: its number, then each term as often as it is taken.
+fn stepped(row: &Row, least: i128, step: i128) -> Expression {
+    let number = Expression::int(((i128::from(row.constant) - least) / step) as i64);
+    row.terms.iter().fold(number, |sum, (read, by)| {
+        let by = Expression::int((i128::from(*by) / step) as i64);
+        let term = Expression::binary(Operation::Multiply, by, read.expression());
+        Expression::binary(Operation::Add, sum, term)
+    })
 }
 
 /// A solution of `a * x = b` in whole numbers over `unknowns` unknowns, `a` given by its rows, an unknown the rows
@@ -193,16 +131,6 @@ pub(super) struct Solved {
     pub passed: Vec<Vec<Expression>>,
 }
 
-/// The range of the sum of `terms` and `number`, each term over its own range.
-fn spans(terms: &[(i128, Interval)], number: i128) -> Interval {
-    terms
-        .iter()
-        .fold(Interval::new(number, number), |sum, (by, range)| {
-            let (one, other) = (by * range.lo, by * range.hi);
-            Interval::new(sum.lo + one.min(other), sum.hi + one.max(other))
-        })
-}
-
 /// One column of the table: a parameter of the computation as it was read, the `hole`th, or a digit of one, with the
 /// number `weight` the parameter takes it by, and what each place holds there.
 #[derive(Clone)]
@@ -221,10 +149,10 @@ impl Column {
             let held = row.range(ctx)?;
             read = Some(read.map_or(held, |read| read.hull(held)));
         }
-        let (read, first) = (read?, i128::from(self.rows.first()?.number));
+        let (read, first) = (read?, i128::from(self.rows.first()?.constant));
         let step = self.rows.iter().fold(0, |step, row| {
-            let step = common(step, i128::from(row.number) - first);
-            (row.terms.values()).fold(step, |step, (by, _)| common(step, (*by).into()))
+            let step = common(step, i128::from(row.constant) - first);
+            (row.terms.values()).fold(step, |step, by| common(step, (*by).into()))
         });
         let step = step.max(1);
         Some((read.lo, step, ((read.hi - read.lo) / step + 1) as u128))
@@ -254,13 +182,14 @@ fn related(
     let (binary, kept) = (Expression::binary, |param: usize| {
         Expression::var(&named(param))
     });
-    // What each place reads, by its text. A column is a row of numbers: for each place how far it takes each thing
+    // What each place reads, term by term. A column is a row of numbers: for each place how far it takes each thing
     // the place reads, and the number it adds there.
-    let mut read: Vec<BTreeMap<String, Expression>> = vec![BTreeMap::new(); places];
+    let mut read: Vec<BTreeMap<Term, Expression>> = vec![BTreeMap::new(); places];
     for column in columns {
         for (row, read) in column.rows.iter().zip(read.iter_mut()) {
-            for (text, (_, held)) in &row.terms {
-                read.entry(text.clone()).or_insert_with(|| held.clone());
+            for term in row.terms.keys() {
+                read.entry(term.clone())
+                    .or_insert_with(|| term.expression());
             }
         }
     }
@@ -273,11 +202,11 @@ fn related(
     let numbers = |rows: &[Row]| -> Vec<Ratio> {
         let mut out = vec![Ratio::of(0); width];
         for (place, row) in rows.iter().enumerate() {
-            for (at, text) in read[place].keys().enumerate() {
-                let by = row.terms.get(text).map_or(0, |held| held.0);
+            for (at, term) in read[place].keys().enumerate() {
+                let by = row.terms.get(term).copied().unwrap_or(0);
                 out[starts[place] + at] = Ratio::of(by.into());
             }
-            out[added(place)] = Ratio::of(row.number.into());
+            out[added(place)] = Ratio::of(row.constant.into());
         }
         out
     };
@@ -301,9 +230,9 @@ fn related(
         .map(|column| column.side(given))
         .collect::<Option<_>>()?;
     let plainness = |at: &usize| {
-        let terms = columns[*at].rows.iter().flat_map(|row| row.terms.values());
+        let terms = columns[*at].rows.iter().flat_map(|row| row.terms.keys());
         (
-            terms.map(|(_, held)| held.height()).max(),
+            terms.map(|held| held.expression().height()).max(),
             sides[*at].2,
             *at,
         )
@@ -378,7 +307,7 @@ fn related(
                 known.sort_by_key(|(thing, _)| {
                     (thing.as_var().is_some(), std::cmp::Reverse(thing.height()))
                 });
-                let mut held = column.rows[place].expression(0, 1);
+                let mut held = stepped(&column.rows[place], 0, 1);
                 let mut bare: HashMap<Name, Expression> = HashMap::new();
                 for (thing, of) in &known {
                     match thing.as_var() {
@@ -398,7 +327,7 @@ fn related(
                         .map(|(param, passed)| (named(param), passed.clone()))
                         .collect();
                     let spelled = |e: &Expression| summed(e, given[other]).text();
-                    spelled(&held.substitute(&at)) == spelled(&column.rows[other].expression(0, 1))
+                    spelled(&held.substitute(&at)) == spelled(&stepped(&column.rows[other], 0, 1))
                 });
                 if holds {
                     return Some(held);
@@ -425,7 +354,7 @@ fn related(
         let param = found.sides.len();
         under = under.extend(&named(param), Interval::new(0, count as i128 - 1), None);
         for (place, held) in column.rows.iter().enumerate() {
-            let passed = held.expression(least, step);
+            let passed = stepped(held, least, step);
             found.passed[place].push(passed.simplify(given[place]).unwrap_or(passed));
         }
         let (least, step) = (Ratio::of(least), Ratio::of(step));
@@ -503,16 +432,22 @@ fn solved(
     let (whole, own) = (table, given);
     let table: Vec<&Vec<Expression>> = cut.iter().map(|cut| &cut.0).collect();
     let given: &[&SimplifyCtx] = &cut.iter().map(|cut| &cut.1).collect::<Vec<_>>();
-    let rows: Vec<Vec<Row>> = (table.iter())
-        .map(|place| place.iter().map(Row::of).collect())
+    let rows: Option<Vec<Vec<Row>>> = (table.iter().zip(given))
+        .map(|(place, ctx)| {
+            place
+                .iter()
+                .map(|held| Row::with_others(held, ctx))
+                .collect()
+        })
         .collect();
+    let rows = rows?;
     // A hole at which the answer does not hold is a parameter as it stands, and the rest is found again.
     let mut alone = vec![false; stated];
     loop {
         let mut columns: Vec<Column> = Vec::new();
         // What a thing a place reads is to every hole: how far each takes it. A hole that stands alone takes none.
-        let moves = |place: usize, thing: &str| -> Vec<i64> {
-            let by = |hole: usize| rows[place][hole].terms.get(thing).map_or(0, |held| held.0);
+        let moves = |place: usize, thing: &Term| -> Vec<i64> {
+            let by = |hole: usize| rows[place][hole].terms.get(thing).copied().unwrap_or(0);
             let by = |hole: usize| if alone[hole] { 0 } else { by(hole) };
             (0..stated).map(by).collect()
         };
@@ -545,9 +480,9 @@ fn solved(
                 .filter(|last| last.0.weight % column.weight == 0)
             {
                 let rows = high.rows.iter().zip(&column.rows);
-                let rows = rows.map(|(held, low)| held.over(high.weight / column.weight, low));
+                let rows = rows.map(|(held, low)| low.plus(held, high.weight / column.weight));
                 let one = Column {
-                    rows: rows.collect(),
+                    rows: rows.collect::<Option<_>>()?,
                     ..column.clone()
                 };
                 if one.side(given)?.2 <= high.side(given)?.2 * column.side(given)?.2 {
@@ -685,14 +620,14 @@ fn in_its_digits(
 fn in_digits(
     hole: usize,
     held: Vec<Row>,
-    moves: &dyn Fn(usize, &str) -> Vec<i64>,
+    moves: &dyn Fn(usize, &Term) -> Vec<i64>,
 ) -> Vec<(i64, Vec<Row>)> {
     let digits: Vec<BTreeMap<Vec<i64>, Row>> = (held.iter().enumerate())
         .map(|(place, row)| {
             let mut digits: BTreeMap<Vec<i64>, Row> = BTreeMap::new();
-            for (thing, (_, read)) in &row.terms {
+            for thing in row.terms.keys() {
                 let digit = digits.entry(moves(place, thing)).or_default();
-                digit.terms.insert(thing.clone(), (1, read.clone()));
+                digit.terms.insert(thing.clone(), 1);
             }
             digits
         })
@@ -703,7 +638,7 @@ fn in_digits(
     }
     let mut order: Vec<Vec<i64>> = digits[0].keys().cloned().collect();
     order.sort_by_key(|digit| (std::cmp::Reverse(digit[hole].abs()), digit.clone()));
-    let mut left: Vec<i64> = held.iter().map(|row| row.number).collect();
+    let mut left: Vec<i64> = held.iter().map(|row| row.constant).collect();
     let mut cut: Vec<(i64, Vec<Row>)> = Vec::with_capacity(order.len() + 1);
     for digit in &order {
         let by = digit[hole];
@@ -711,15 +646,15 @@ fn in_digits(
             let whole = left.div_euclid(by.abs());
             *left -= whole * by.abs();
             Row {
-                number: whole * by.signum(),
+                constant: whole * by.signum(),
                 ..digits[digit].clone()
             }
         });
         cut.push((by, rows.collect()));
     }
     if left.iter().any(|left| *left != 0) {
-        let rows = left.into_iter().map(|number| Row {
-            number,
+        let rows = left.into_iter().map(|constant| Row {
+            constant,
             ..Row::default()
         });
         cut.push((1, rows.collect()));

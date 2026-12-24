@@ -1713,7 +1713,7 @@ pub mod simplify;
 pub use affine::{Affine, IndexForm, affine_form};
 pub use parse::*;
 pub use polyhedron::{Constraint, IntegerPolyhedron};
-pub use quasi_affine::QuasiAffine;
+pub use quasi_affine::{QuasiAffine, Term};
 pub use simplify::*;
 
 /// How many blocks of `by` values the range `held` reaches into: one where every value of it has one quotient by

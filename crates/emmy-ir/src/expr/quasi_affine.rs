@@ -36,6 +36,19 @@ pub enum Term {
     Other(Other),
 }
 
+impl Term {
+    /// The term as an expression.
+    pub fn expression(&self) -> Expression {
+        match self {
+            Term::Name(name) => Expression::var(name),
+            Term::Quotient(of, by) => {
+                Expression::binary(Operation::Divide, of.expression(), Expression::int(*by))
+            }
+            Term::Other(other) => other.held.clone(),
+        }
+    }
+}
+
 /// An expression held whole, told by its text.
 #[derive(Clone, Debug)]
 pub struct Other {
@@ -147,8 +160,8 @@ impl QuasiAffine {
         Some(self)
     }
 
-    /// The sum and `by` of `other`.
-    fn plus(&self, other: &QuasiAffine, by: i64) -> Option<QuasiAffine> {
+    /// The sum and `by` of `other`, or `None` where a coefficient leaves `i64`.
+    pub fn plus(&self, other: &QuasiAffine, by: i64) -> Option<QuasiAffine> {
         let mut sum = self.clone();
         sum.constant = sum.constant.checked_add(other.constant.checked_mul(by)?)?;
         for (term, taken) in &other.terms {
@@ -358,13 +371,7 @@ impl QuasiAffine {
             left = rest;
             remainders.push(written);
         }
-        let terms = left.terms.iter().map(|(term, taken)| match term {
-            Term::Name(name) => (*taken, Expression::var(name)),
-            Term::Other(other) => (*taken, other.held.clone()),
-            Term::Quotient(of, by) => {
-                (*taken, binary(Operation::Divide, of.expression(), int(*by)))
-            }
-        });
+        let terms = (left.terms.iter()).map(|(term, taken)| (*taken, term.expression()));
         // What is added stands ahead of what is taken away, and a number ahead of a sum that only takes away, so
         // the sum starts with no negation where it can: `2 - k`.
         let mut parts: Vec<(i64, Expression)> = terms.chain(remainders).collect();
