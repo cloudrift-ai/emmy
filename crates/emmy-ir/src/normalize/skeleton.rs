@@ -24,12 +24,12 @@ use std::sync::Arc;
 
 use super::roll::stored;
 use super::subroutines::{RETURN, nest};
-use super::{expand_calls, operations};
+use super::{expand_calls, extend_simplify_ctx, inner_ctx, operations};
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, Seed, Subroutine};
 use crate::dtype::DType;
 use crate::elementwise::Operation;
-use crate::expr::Expression;
+use crate::expr::{Expression, SimplifyCtx};
 use crate::field::{Axes, AxisRef, SubroutineRef};
 use crate::numbering::{By, Number, Proved, prove, told};
 use crate::statement::{Call, Load, Recur, Statement};
@@ -295,6 +295,15 @@ fn recurrence(
     });
     let mut axes = vec![Axis::new(STEP, Dim::static_(count), None)];
     axes.extend(cell);
+    // The states stand over one box of cells, and every step reads the state before it inside that box: a read that
+    // moves with the step may leave it. The first state of a convolution padded and then cut read its buffer one
+    // cell on, and the recurrence read its seed past its last cell.
+    let ranges = axes.iter().fold(SimplifyCtx::empty(), |ctx, axis| {
+        extend_simplify_ctx(&ctx, axis)
+    });
+    if !reads_its_cells(&body, &axes[1..], &ranges) {
+        return Ok(None);
+    }
     let made = Subroutine::new(
         name,
         axes.into(),
@@ -303,6 +312,24 @@ fn recurrence(
         Some(Seed::Value(seed.clone())),
     )?;
     Ok(Some(made))
+}
+
+/// Whether every read of the recurrence a step back in `body` is at one of `cells`, whatever the step and the cell
+/// are: each argument stays inside the extent of its cell, where the ranges `ctx` say what it takes. An argument of
+/// no known range, and a cell of no static extent, are taken for inside.
+fn reads_its_cells(body: &Body, cells: &[AxisRef], ctx: &SimplifyCtx) -> bool {
+    body.stmts().iter().all(|stmt| match &**stmt {
+        Statement::Recur(recur) => (recur.args[1..].iter().zip(cells)).all(|(at, cell)| {
+            match (at.range(ctx), cell.extent.as_static()) {
+                (Some(range), Some(extent)) => range.lo >= 0 && range.hi < i128::from(extent),
+                _ => true,
+            }
+        }),
+        _ => {
+            let inner = inner_ctx(ctx, stmt);
+            (stmt.nested().iter()).all(|held| reads_its_cells(held, cells, &inner))
+        }
+    })
 }
 
 /// A run of steps that are one recurrence: the proof of its steps, the states the steps give, by their places among
@@ -658,10 +685,11 @@ fn rolled_once(body: &Body) -> Result<Option<Body>> {
                 continue;
             };
             // What is no walk. A step that computes nothing only moves the state before it: the chain is the one
-            // read it comes to. And where the table holds no integer that is another at the next step, and a step
-            // reads the state before at the cell it stores alone, the steps are one function applied again to a
-            // cell: written out, it is the operations it is. A step that reads other cells of the state is a walk
-            // though nothing moves: written out, every cell of it would hold every step before it.
+            // read it comes to. A choice of one side and a copy compute nothing. And where the table holds no
+            // integer that is another at the next step, and a step reads the state before at the cell it stores
+            // alone, the steps are one function applied again to a cell: written out, it is the operations it is. A
+            // step that reads other cells of the state is a walk though nothing moves: written out, every cell of it
+            // would hold every step before it.
             let step = plains[anchor].iter_stmts();
             fn back(stmt: &Arc<Statement>) -> Option<&Arc<[Expression]>> {
                 match &**stmt {
@@ -673,8 +701,16 @@ fn rolled_once(body: &Body) -> Result<Option<Body>> {
                 Statement::Write(write) if write.output == Name::from(RETURN) => Some(&write.index),
                 _ => None,
             });
-            let computes = |stmt: &Arc<Statement>| {
-                back(stmt).is_none() && !matches!(&**stmt, Statement::Loop(_) | Statement::Write(_))
+            let computes = |stmt: &Arc<Statement>| match &**stmt {
+                Statement::Loop(_)
+                | Statement::Write(_)
+                | Statement::Load(_)
+                | Statement::Let(_) => false,
+                Statement::Select(select) => select.branches.len() > 1,
+                Statement::Assign(assign) => {
+                    assign.value.as_var().is_none() && assign.value.as_literal().is_none()
+                }
+                _ => true,
             };
             let own = step
                 .iter()
