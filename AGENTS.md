@@ -209,7 +209,7 @@ restamps once, in its last PR, adds to it. A test function it names holds a stor
 compiler, and does not run until that PR restamps the files and empties the list; the nightly fill of golden
 measurements is paused for as long. While a function is listed, its files may be stale and `make test` does not say so.
 What still catches a wrong kernel is never listed: the realization corpus, and the form gates
-(`tests/compiler/ir/stmt/implementation/test_normal_form_is_final.py`), which hold every kernel a fresh lowering of the
+(`tests/compiler/forms/test_normal_form_is_final.py`), which hold every kernel a fresh lowering of the
 goldens' programs writes to one final form and read no stored kernel. `make test` holds the RTX 5090's programs to that;
 run every gate (`pytest -m goldens` on that file) before a change to normalization or fusion.
 
@@ -251,14 +251,17 @@ filename: no suffix means every stage must pass, `_xfail_<stage>` means it is a 
 Before adding a case, read `tests/compiler/realization/ARCHITECTURE.md` — it owns what earns a case, the knob spelling
 rules, and what deliberately stays in Python.
 
-### The fusion and subroutine forms
+### The normal form, held as data
 
-`tests/compiler/forms/` holds the forms loop fusion and the rule for what is a subroutine must give, as data: each case
-file is one computation, its spellings in Loop IR (a body for the normal form, kernels for kernel fusion) and the one
-final form they must all give. A decision about the form, the user's or one every rule of the form agrees with, earns a
-case; a form nobody decided does not. A header marked `xfail: <reason>` is a strict expected failure. **Never add a mark to make a red node
-green**, and a marked node that passes loses its mark in the PR that made it pass. Before adding a case, read
-`tests/compiler/forms/ARCHITECTURE.md`.
+`tests/compiler/forms/` holds the tests of the normal form and of kernel fusion, as data. Under `cases/` each file is
+one computation, its spellings in Loop IR (a body for the normal form, kernels for kernel fusion) and the one final
+form they must all give. A decision about the form, at any layer of it, the user's or one every rule of the form agrees
+with, earns a case; a form nobody decided does not. Under `settles/` are valid bodies with no decided form, which must
+settle and keep their values, and under `answers/` kernels written to break a rule of the form, held to their values.
+A header marked `xfail: <reason>` is a strict expected failure. **Never add a mark to make a red node green**, and a
+marked node that passes loses its mark in the PR that made it pass. A test that takes the normal form of a whole Loop
+IR body and compares texts is a case, not a crate test: the crate keeps what no case can hold. Before adding a case,
+read `tests/compiler/forms/ARCHITECTURE.md`.
 
 `tests/compiler/numbering/` holds, the same way and under the same marks, what the value numbering says of the values of
 one body: one value with what each passes, or values apart. A crate test replays it (`cargo test -p emmy-ir`), not

@@ -373,8 +373,6 @@ pub mod digits;
 pub mod fold;
 pub mod outline;
 pub mod place;
-#[cfg(test)]
-mod random;
 pub mod repeated;
 pub mod roll;
 pub mod seeds;
@@ -407,28 +405,6 @@ mod tests {
     use crate::axis::Dim;
     use crate::expr::parse as parse_expression;
     use crate::text::{body_text, parse_body};
-
-    /// One computation: a value two readers share. One reader stands under a test in the value's own scope. The
-    /// other stands in a loop whose select is inside the loop, and whose sum is read everywhere.
-    const SHARED: &str = "
-for i in 0..8:
-  x = load X[i]
-  y = load Y[i]
-  t = 4 <= i ? x : y
-  u = t * x
-  for j in 0..4:
-    z = load Z[i, j]
-    p = t * z
-    s = select:
-      p when 4 <= i
-      z when true
-    acc <- add(acc, s) over j
-  w = select:
-    u when 4 <= i
-    y when true
-  r = w * acc
-  out[i] = r
-";
 
     #[test]
     fn a_chain_deeper_than_any_number_of_rounds_settles() {
@@ -487,44 +463,6 @@ for i in 0..8:
         }
     }
 
-    /// A sum of zeros beside another sum is zero, and no subroutine is made of it.
-    #[test]
-    fn a_sum_of_zeros_beside_another_is_zero() {
-        let given = "
-for i in 0..4:
-  for k in 0..3:
-    x = load X[i, k]
-    y = exp(x)
-    s <- add(s, y) over k
-    z = x * 0.0
-    t <- add(t, z) over k
-    d = x - x
-    u <- add(u, d) over k
-  O[i] = s
-  P[i] = t
-  Q[i] = u
-";
-        let normal = normalize_body(&parse_body(given).unwrap()).unwrap();
-        let seen = body_text(&normal).unwrap();
-        assert_eq!(seen.matches("<- add").count(), 1, "{seen}");
-        assert!(!seen.contains("sub "), "{seen}");
-        assert!(testing::afresh(&seen) == normal, "{seen}");
-    }
-
-    #[test]
-    fn a_value_two_readers_share_is_one_form_written_once_or_once_per_reader() {
-        // The expansion of a subroutine at two calls writes its value once per reader. Read under what each
-        // reader says, the copy under the test would drop its guard and stay another value than the other copy.
-        let twice = SHARED.replace("  u = t * x\n", "  t1 = 4 <= i ? x : y\n  u = t1 * x\n");
-        let shared = prepare_body(&parse_body(SHARED.trim()).unwrap()).unwrap();
-        let twice = prepare_body(&parse_body(twice.trim()).unwrap()).unwrap();
-        assert_eq!(body_text(&twice).unwrap(), body_text(&shared).unwrap());
-        assert_eq!(
-            body_text(&normalize_body(&twice).unwrap()).unwrap(),
-            body_text(&normalize_body(&shared).unwrap()).unwrap()
-        );
-    }
-
     /// A recurrence stays in a stored kernel: the identity of a body calling it does not move with the names of the
     /// buffers it reads, even where the order its body's statements sort into would.
     #[test]
@@ -555,35 +493,6 @@ for a0 in 0..2:
     }
 
     #[test]
-    fn a_recurrence_reads_its_seed_where_no_earlier_step_defined_the_cell() {
-        // Row `t + 2` is defined at step `t` from the rows above it: a read of that row a step back is the seed.
-        let text = "sub z(q in 0..8, r in 0..8) -> c:
-  c = load start[q, r]
-sub walk(t in 0..5, i in 0..8, j in 0..8) -> v seed z[start]:
-  for k in 0..t + 2 of 8:
-    c = recur(t - 1, t + 2, k)
-    x = recur(t - 1, k, j)
-    p = c * x
-    acc <- add(acc, p) over k
-  own = recur(t - 1, t + 2, j)
-  new = acc + own
-  old = recur(t - 1, i, j)
-  v = select:
-    new when t + 2 == i && j < t + 2
-    old when true
-for a0 in 0..5:
-  for a1 in 0..8:
-    for a2 in 0..8:
-      v0 = call walk[start](a0, a1, a2)
-      out[a1, a2] = v0";
-        // The seed's value is written out where the step reads it, like every call: here a load of its buffer.
-        let seen = body_text(&normalize_body(&parse_body(text).unwrap()).unwrap()).unwrap();
-        assert_eq!(seen.matches("load start[p0 + 2, ").count(), 2, "{seen}");
-        // The rows above may have been defined, and the cell a step keeps is any cell: both stay reads a step back.
-        assert_eq!(seen.matches("recur(").count(), 2, "{seen}");
-    }
-
-    #[test]
     fn a_normal_form_is_freed_with_its_body() {
         let body = parse_body("x = load X[a]\nO[a] = x").unwrap();
         let normal = normalize_body(&body).unwrap();
@@ -607,21 +516,6 @@ for a0 in 0..5:
             "the normal form is final"
         );
         body_text(&normal).unwrap()
-    }
-
-    #[test]
-    fn a_body_normalizes_and_settles() {
-        let text = normal(
-            "for i in 0..4:\n  for k in 0..8:\n    x = load a[i, k]\n    y = exp(x)\n    s <- add(s, y) over k\n  out[i] = s",
-        );
-        assert!(
-            text.contains("v0 = exp(in0)\n") && text.contains("acc0 <- add(acc0, v0) over a1"),
-            "{text}"
-        );
-        let folded = normal(
-            "for i in 0..4:\n  x = load a[i]\n  let c = 2.0\n  y = multiply(x, c)\n  z = add(y, x)\n  out[i] = z",
-        );
-        assert!(folded.contains("v0 = 3.0 * in0"), "{folded}");
     }
 
     #[test]
@@ -694,39 +588,6 @@ for a0 in 0..5:
         out[i] = v
             ",
         )
-    }
-
-    #[test]
-    fn the_operand_order_of_a_normal_form_is_final() {
-        // A gate/up pair: the order ranks a product's operands through the numbering of the body it permuted, and a
-        // rank lost there flipped the operands on every second normalization.
-        let normal = normalize_uncached(&testing::body(
-            "
-      let f32 v0 = 1.0
-      for a0 in 0..128:
-        for a1 in 0..512:
-          for a2 in 0..512:
-            in0 = load wg[a1, a2]
-            in1 = load wu[a1, a2]
-            in2 = load x[a0, a2]
-            f32 v1 = multiply(in0, in2)
-            acc0 <- add(acc0, v1) over a2
-            f32 v2 = multiply(in1, in2)
-            acc1 <- add(acc1, v2) over a2
-          f16 v3 = copy(acc1)
-          f16 v4 = copy(acc0)
-          f32 v5 = copy(v4)
-          v6 = negative(v5)
-          v7 = exp(v6)
-          v8 = add(v7, v0)
-          f16 v9 = divide(v5, v8)
-          v10 = multiply(v3, v9)
-          o[a0, a1] = v10
-            ",
-        ))
-        .unwrap();
-        let again = testing::afresh(&body_text(&normal).unwrap());
-        assert_eq!(body_text(&again).unwrap(), body_text(&normal).unwrap());
     }
 
     #[test]
@@ -930,14 +791,6 @@ pub(crate) mod testing {
     pub(crate) fn afresh(given: &str) -> Body {
         crate::memo::clear_all();
         super::normalize_body(&body(given)).unwrap_or_else(|err| panic!("{err}\n{given}"))
-    }
-
-    /// [`afresh`] of the body `given` spells written out: the form a kernel takes again from its written-out form.
-    pub(crate) fn written_out_afresh(given: &str) -> Body {
-        crate::memo::clear_all();
-        let written =
-            super::written_out(&body(given)).unwrap_or_else(|err| panic!("{err}\n{given}"));
-        super::normalize_body(&written).unwrap_or_else(|err| panic!("{err}\n{given}"))
     }
 
     /// `kernel` with its two parts, each between two `{part}` lines, in the order written and in the other order.

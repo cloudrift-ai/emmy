@@ -1,0 +1,16 @@
+# A reduce loop that reads nothing of the loop around it and the value that reads its sum leave that loop together: the
+# reader alone would read a sum still defined inside.
+# body
+for a in 0..4:
+  for b in 0..8:
+    xb = load X[b]
+    acc <- add(acc, xb)
+  v = exp(acc)
+  out[a] = v
+# form
+for a0 in 0..8:
+  in0 = load X[a0]
+  acc0 <- add(acc0, in0)
+v0 = exp(acc0)
+for a1 in 0..4:
+  out[a1] = v0

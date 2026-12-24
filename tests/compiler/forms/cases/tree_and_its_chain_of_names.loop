@@ -1,0 +1,25 @@
+# A chain of named temporaries and one tree are one form: every operation is a definition, and an affine region is one.
+# body
+for i in 0..8:
+  x = load X[i]
+  s = load S[i]
+  e = exp(x)
+  t = e + s
+  u = t * 2.0
+  v = u - x
+  w = rsqrt(v)
+  O[i] = w
+# body
+for i in 0..8:
+  x = load X[i]
+  s = load S[i]
+  w = rsqrt(2.0 * (exp(x) + s) - x)
+  O[i] = w
+# form
+for a0 in 0..8:
+  in0 = load X[a0]
+  v0 = exp(in0)
+  in1 = load S[a0]
+  v1 = 2.0 * in1 + 2.0 * v0 - in0
+  v2 = rsqrt(v1)
+  O[a0] = v2

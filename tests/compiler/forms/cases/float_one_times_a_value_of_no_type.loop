@@ -1,0 +1,13 @@
+# A value of no stated type says nothing of its type, so its product with a float `1.0` stays.
+# body
+for j in 0..8:
+  x = load X[j]
+  m = 1.0 * x
+  v = exp(m)
+  out[j] = v
+# form
+for a0 in 0..8:
+  in0 = load X[a0]
+  v0 = 1.0 * in0
+  v1 = exp(v0)
+  out[a0] = v1

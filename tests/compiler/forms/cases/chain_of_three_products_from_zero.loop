@@ -1,0 +1,46 @@
+# A chain of three steps, each the product of the state before it at other cells, from zero: one recurrence over three
+# steps, read at its last.
+# body
+sub start(i in 0..4, j in 0..4) -> z:
+  let f32 z = 0.0
+sub s0(i in 0..4, j in 0..4) -> v:
+  for k in 0..4:
+    x = call start[](i, k)
+    w = load W[0, k, j]
+    y = x * w
+    acc <- add(acc, y) over k
+  u = load U[0, i, j]
+  v = acc + u
+sub s1(i in 0..4, j in 0..4) -> v:
+  for k in 0..4:
+    x = call s0[W, U](i, k)
+    w = load W[1, k, j]
+    y = x * w
+    acc <- add(acc, y) over k
+  u = load U[1, i, j]
+  v = acc + u
+sub s2(i in 0..4, j in 0..4) -> v:
+  for k in 0..4:
+    x = call s1[W, U](i, k)
+    w = load W[2, k, j]
+    y = x * w
+    acc <- add(acc, y) over k
+  u = load U[2, i, j]
+  v = acc + u
+for a in 0..4:
+  for b in 0..4:
+    p = call s2[W, U](a, b)
+    out[a, b] = p
+# form
+sub s_651d61e0de24(p0 in 0..3, p1 in 0..4, p2 in 0..4) -> v2 seed 0.0:
+  for a0 in 0..4:
+    in0 = load W[p0, a0, p2]
+    v0 = recur(p0 - 1, p1, a0)
+    v1 = in0 * v0
+    acc0 <- add(acc0, v1) over a0
+  in1 = load U[p0, p1, p2]
+  v2 = acc0 + in1
+for a0 in 0..4:
+  for a1 in 0..4:
+    v0 = call s_651d61e0de24[W, U](2, a0, a1)
+    out[a0, a1] = v0

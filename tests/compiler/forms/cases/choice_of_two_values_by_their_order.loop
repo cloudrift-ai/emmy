@@ -1,0 +1,18 @@
+# A select of two loaded values by a comparison of the two keeps its test. Where one of two floats is no number neither
+# comparison holds, so `x <= y` is not the other side of `y < x`.
+# body
+for i in 0..8:
+  x = load X[i]
+  y = load Y[i]
+  v = select:
+    x when x <= y
+    y when true
+  o[i] = v
+# form
+for a0 in 0..8:
+  in0 = load X[a0]
+  in1 = load Y[a0]
+  v0 = select:
+    in0 when in0 <= in1
+    in1 when true
+  o[a0] = v0

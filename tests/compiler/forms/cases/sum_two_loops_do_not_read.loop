@@ -1,0 +1,26 @@
+# A sum two scopes down reads nothing of the loops around it and moves to the top, with its state. The loops it left
+# read it from there. The shape is the fused normalization of a decoder layer.
+# body
+z = load Z[]
+for a in 0..4:
+  for b in 0..4:
+    for c in 0..4:
+      accc <- add(accc, z)
+    x = load X[a, b]
+    v1 = accc + x
+    accb <- add(accb, v1)
+  acca <- add(acca, accb)
+v3 = exp(acca)
+Y[] = v3
+# form
+in0 = load Z[]
+for a0 in 0..4:
+  acc0 <- add(acc0, in0)
+for a1 in 0..4:
+  for a2 in 0..4:
+    in1 = load X[a1, a2]
+    v0 = acc0 + in1
+    acc2 <- add(acc2, v0)
+  acc1 <- add(acc1, acc2)
+v1 = exp(acc1)
+Y[] = v1

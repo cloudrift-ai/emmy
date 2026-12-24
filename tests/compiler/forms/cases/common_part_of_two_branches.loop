@@ -1,0 +1,29 @@
+# What both branches of a condition compute is computed once, ahead of the condition. What only one branch reads stays
+# in that branch: nothing is read that the source did not read.
+# body
+if predicate:
+  ai = load indices[0]
+  ax = load x[ai]
+  av = exp(ax)
+  aonly = load left[0]
+  aout = av + aonly
+  out[0] = aout
+else:
+  bi = load indices[0]
+  bx = load x[bi]
+  bv = exp(bx)
+  bonly = load right[0]
+  bout = bv + bonly
+  out[0] = bout
+# form
+in0 = load indices[0]
+in1 = load x[in0]
+v0 = exp(in1)
+if predicate:
+  in2 = load left[0]
+  v1 = in2 + v0
+  out[0] = v1
+else:
+  in3 = load right[0]
+  v2 = in3 + v0
+  out[0] = v2

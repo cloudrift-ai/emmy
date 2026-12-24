@@ -1,0 +1,15 @@
+# A quotient of two float values keeps a factor the two share: cancelling it would change the rounding.
+# body
+for i in 0..8:
+  x = load X[i]
+  y = load Y[i]
+  c = 3 * x / (3 * y)
+  O[i] = c
+# form
+for a0 in 0..8:
+  in0 = load X[a0]
+  v0 = 3 * in0
+  in1 = load Y[a0]
+  v1 = 3 * in1
+  v2 = v0 / v1
+  O[a0] = v2

@@ -1,0 +1,16 @@
+# `v * (exp(s - s) / exp(s - s))`: the difference is zero, its exponential one, the quotient one. It is a float one,
+# kept as `1.0 * v`, since it is what makes the product a float operation over a value of no stated type.
+# body
+for i in 0..8:
+  v = load x[i]
+  s = load y[i]
+  z = s - s
+  u = exp(z)
+  w = u / u
+  o = v * w
+  O[i] = o
+# form
+for a0 in 0..8:
+  in0 = load x[a0]
+  v0 = 1.0 * in0
+  O[a0] = v0

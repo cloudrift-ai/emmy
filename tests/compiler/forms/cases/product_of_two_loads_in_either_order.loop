@@ -1,0 +1,26 @@
+# A product with no literal factor is an operation like any other: its operands take the order's ranks, so the product
+# spelled either way round is one form.
+# body
+for a0 in 0..2:
+  for a2 in 0..4:
+    in0 = load A[a2]
+    in1 = load B[a2, a0]
+    f32 v0 = in0 * in1
+    acc0 <- add(acc0, v0) over a2
+  O[a0] = acc0
+# body
+for a0 in 0..2:
+  for a2 in 0..4:
+    in0 = load A[a2]
+    in1 = load B[a2, a0]
+    f32 v0 = in1 * in0
+    acc0 <- add(acc0, v0) over a2
+  O[a0] = acc0
+# form
+for a0 in 0..2:
+  for a1 in 0..4:
+    in0 = load A[a1]
+    in1 = load B[a1, a0]
+    f32 v0 = in0 * in1
+    acc0 <- add(acc0, v0) over a1
+  O[a0] = acc0

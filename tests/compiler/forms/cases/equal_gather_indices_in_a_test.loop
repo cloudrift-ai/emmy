@@ -1,0 +1,19 @@
+# Two loads of one index cell are one, so a test of their difference is decided. The value the select then always takes
+# reads nothing of the loop and stands ahead of it.
+# body
+x = load x[0]
+for i in 0..4:
+  a = load indices[i]
+  b = load indices[i]
+  s = select:
+    x when a - b < 1
+    a when 1
+  v = exp(s)
+  out[i] = v
+# form
+in0 = load x[0]
+v0 = select:
+  in0 when 1
+v1 = exp(v0)
+for a0 in 0..4:
+  out[a0] = v1

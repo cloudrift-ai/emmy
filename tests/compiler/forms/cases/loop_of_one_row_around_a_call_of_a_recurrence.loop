@@ -1,0 +1,37 @@
+# A loop over one row whose value reads a recurrence is the value at that row: the call of the recurrence at the row is
+# a value like any other.
+# body
+sub walk(t in 0..8, i in 0..4) -> s seed 1.0:
+  f32 x = load X[t, i]
+  back = recur(t - 1, i)
+  s = x * back
+for i in 0..4:
+  last = call walk[X](7, i)
+  for k in 2..3 of 8:
+    v = call walk[X](k, i)
+    d = last - v
+    t <- add(t, d) over k
+  u = exp(t)
+  O[i] = u
+# body
+sub walk(t in 0..8, i in 0..4) -> s seed 1.0:
+  f32 x = load X[t, i]
+  back = recur(t - 1, i)
+  s = x * back
+for i in 0..4:
+  last = call walk[X](7, i)
+  v = call walk[X](2, i)
+  d = last - v
+  u = exp(d)
+  O[i] = u
+# form
+sub s_215371312926(p0 in 0..8, p1 in 0..4) -> v1 seed 1.0:
+  f32 in0 = load X[p0, p1]
+  v0 = recur(p0 - 1, p1)
+  v1 = in0 * v0
+for a0 in 0..4:
+  v0 = call s_215371312926[X](2, a0)
+  v1 = call s_215371312926[X](7, a0)
+  v2 = v1 - v0
+  v3 = exp(v2)
+  O[a0] = v3

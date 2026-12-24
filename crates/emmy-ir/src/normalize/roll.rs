@@ -68,8 +68,6 @@ pub(super) fn stored(walked: &Body, output: Name) -> Result<Stored> {
 
 #[cfg(test)]
 mod tests {
-    use super::roll_chains;
-    use crate::normalize::normalize_body;
     use crate::normalize::testing::*;
 
     /// A state held in a buffer makes `b`, `b + u` and `b + 2 * u` a chain. The kernel written out is what the lift
@@ -90,97 +88,5 @@ mod tests {
         );
         let seen = text(&crate::normalize::written_out(&held).unwrap());
         assert!(!seen.contains("call "), "{seen}");
-    }
-
-    /// A state over four by four cells, each step a product of the state before with a matrix of the step: the
-    /// state is read at other cells than the one a step stores, so written out every step derives the one before.
-    fn products(steps: usize, seed: &str) -> String {
-        let mut text = format!("sub start(i in 0..4, j in 0..4) -> z:\n  {seed}\n");
-        let mut before = "start".to_string();
-        let mut buffers = if seed.contains("load") { "S" } else { "" }.to_string();
-        for step in 0..steps {
-            text.push_str(&format!(
-                "sub s{step}(i in 0..4, j in 0..4) -> v:
-  for k in 0..4:
-    x = call {before}[{buffers}](i, k)
-    w = load W[{step}, k, j]
-    y = x * w
-    acc <- add(acc, y) over k
-  u = load U[{step}, i, j]
-  v = acc + u
-"
-            ));
-            before = format!("s{step}");
-            buffers = if seed.contains("load") {
-                "S, W, U"
-            } else {
-                "W, U"
-            }
-            .to_string();
-        }
-        text.push_str(&format!(
-            "for a in 0..4:
-  for b in 0..4:
-    p = call {before}[{buffers}](a, b)
-    out[a, b] = p"
-        ));
-        text
-    }
-
-    #[test]
-    fn a_chain_of_steps_that_read_the_state_at_other_cells_is_one_recurrence() {
-        for (seed, steps) in [
-            ("let f32 z = 0.0", 3),
-            ("z = load S[i, j]", 3),
-            ("let f32 z = 0.0", 2),
-        ] {
-            let given = body(&products(steps, seed));
-            let rolled = roll_chains(&given).unwrap();
-            let spelled = text(&rolled);
-            assert_eq!(spelled.matches(" seed ").count(), 1, "{spelled}");
-            assert!(
-                spelled.contains(&format!("_step in 0..{steps}")),
-                "{spelled}"
-            );
-            assert!(spelled.contains("recur(_step - 1, "), "{spelled}");
-            // The body reads the recurrence at its last step, and the form is final.
-            assert!(
-                spelled.contains(&format!("({}, a, b)", steps - 1)),
-                "{spelled}"
-            );
-            let normal = normalize_body(&given).unwrap();
-            assert_eq!(
-                text(&normal).matches(" seed ").count(),
-                1,
-                "{}",
-                text(&normal)
-            );
-            let again = written_out_afresh(&text(&normal));
-            assert!(again == normal, "{}\n{}", text(&normal), text(&again));
-        }
-    }
-
-    fn normal(given: &str) -> String {
-        let once = normalize_body(&body(given)).unwrap();
-        assert_eq!(afresh(&text(&once)), once, "{}", text(&once));
-        text(&once)
-    }
-
-    #[test]
-    fn a_step_that_would_read_one_row_twice_is_no_step_ahead() {
-        // `s3` is `x7 - x5 + s1`, and `s1` is the start. `x0 - x0` added to the start is the start too, of a row the
-        // kernel does not read.
-        let mut source = "for j in 0..5:\n  s = load S[j]\n".to_string();
-        for (at, row) in [3, 3, 5, 7].iter().enumerate() {
-            let before = match at {
-                0 => "s".to_string(),
-                _ => format!("s{}", at - 1),
-            };
-            source.push_str(&format!(
-                "  x{at} = load X[{row}, j]\n  s{at} = x{at} - {before}\n  out[{at}, j] = s{at}\n"
-            ));
-        }
-        let seen = normal(&source);
-        assert!(!seen.contains("* p0, p1]"), "{seen}");
     }
 }

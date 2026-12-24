@@ -1,0 +1,14 @@
+# A choice of two in an index has one test however it is spelled: `3 <= i ? i - 3 : 0` and `i < 3 ? 0 : i - 3` are one
+# index, the side that ends a range first.
+# body
+for i in 0..8:
+  x = load X[3 <= i ? i - 3 : 0]
+  o[i] = x
+# body
+for i in 0..8:
+  x = load X[i < 3 ? 0 : i - 3]
+  o[i] = x
+# form
+for a0 in 0..8:
+  in0 = load X[a0 < 3 ? 0 : a0 - 3]
+  o[a0] = in0

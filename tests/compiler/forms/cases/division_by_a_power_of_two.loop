@@ -1,0 +1,18 @@
+# A division by a float literal whose reciprocal is exact is the product by that reciprocal.
+# body
+for i in 0..8:
+  x = load X[i]
+  let f32 c = 4.0
+  o = x / c
+  O[i] = o
+# body
+for i in 0..8:
+  x = load X[i]
+  let f32 c = 0.25
+  o = x * c
+  O[i] = o
+# form
+for a0 in 0..8:
+  in0 = load X[a0]
+  v0 = 0.25 * in0
+  O[a0] = v0

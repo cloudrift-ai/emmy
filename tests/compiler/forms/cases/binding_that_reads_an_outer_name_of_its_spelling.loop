@@ -1,0 +1,11 @@
+# A first binding in a loop reads an outer name of its own spelling: it reads the outer value.
+# body
+y = load A[]
+for i in 0..4:
+  y = -y
+  O[i] = y
+# form
+in0 = load A[]
+v0 = -in0
+for a0 in 0..4:
+  O[a0] = v0

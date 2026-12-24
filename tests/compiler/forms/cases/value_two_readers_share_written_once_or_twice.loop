@@ -1,0 +1,59 @@
+# The expansion of a subroutine at two calls writes its value once per reader. Read under what each reader says, the
+# copy under the test would drop its guard and stay another value than the other copy. Written once or once per reader,
+# it is one form.
+# body
+for i in 0..8:
+  x = load X[i]
+  y = load Y[i]
+  t = 4 <= i ? x : y
+  u = t * x
+  for j in 0..4:
+    z = load Z[i, j]
+    p = t * z
+    s = select:
+      p when 4 <= i
+      z when true
+    acc <- add(acc, s) over j
+  w = select:
+    u when 4 <= i
+    y when true
+  r = w * acc
+  O[i] = r
+# body
+for i in 0..8:
+  x = load X[i]
+  y = load Y[i]
+  t = 4 <= i ? x : y
+  t1 = 4 <= i ? x : y
+  u = t1 * x
+  for j in 0..4:
+    z = load Z[i, j]
+    p = t * z
+    s = select:
+      p when 4 <= i
+      z when true
+    acc <- add(acc, s) over j
+  w = select:
+    u when 4 <= i
+    y when true
+  r = w * acc
+  O[i] = r
+# form
+for a0 in 0..8:
+  v0 = a0 < 4
+  in0 = load X[a0]
+  in1 = load Y[a0]
+  v1 = v0 ? in1 : in0
+  for a1 in 0..4:
+    in2 = load Z[a0, a1]
+    v2 = in2 * v1
+    v3 = select:
+      in2 when a0 < 4
+      v2 when true
+    acc0 <- add(acc0, v3) over a1
+  v4 = in0 * v1
+  v5 = select:
+    in1 when a0 < 4
+    v4 when true
+  v6 = acc0 * v5
+  O[a0] = v6

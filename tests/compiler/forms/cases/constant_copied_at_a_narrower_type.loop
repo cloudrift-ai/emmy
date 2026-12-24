@@ -1,0 +1,16 @@
+# A stated type is a rounding the program performed: the literal keeps it, and nothing computes past it.
+# body
+for i in 0..8:
+  v = load x[i]
+  s = load y[i]
+  z = s - s
+  u = exp(z)
+  f16 h = copy(u)
+  o = v * h
+  O[i] = o
+# form
+let f16 v0 = 1.0
+for a0 in 0..8:
+  in0 = load x[a0]
+  v1 = in0 * v0
+  O[a0] = v1

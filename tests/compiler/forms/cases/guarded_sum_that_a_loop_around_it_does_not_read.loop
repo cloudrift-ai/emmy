@@ -1,0 +1,18 @@
+# A loop that seeds a sum starts every sum its body holds, also one a condition in it updates. It reads nothing of the
+# loop over columns and leaves it.
+# body
+for a in 0..5:
+  for b in 0..6:
+    for j in 0..3:
+      if j < 2:
+        x = load X[a, j]
+        acc <- add(acc, x) over j
+    out[a, b] = acc
+# form
+for a0 in 0..5:
+  for a1 in 0..3:
+    if a1 < 2:
+      in0 = load X[a0, a1]
+      acc0 <- add(acc0, in0) over a1
+  for a2 in 0..6:
+    out[a0, a2] = acc0

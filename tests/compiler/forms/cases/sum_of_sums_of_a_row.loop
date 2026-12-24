@@ -1,0 +1,39 @@
+# A sum of sums leaves with the sums it folds. The loop over the groups holds two sums of the same inner loop, and the
+# one that reads the row alone is placed at the rows with its own copy of what it folds.
+# body
+for i in 0..4:
+  for j in 0..8:
+    for c in 0..6:
+      for k in 0..16:
+        x = load X[i, c, k]
+        w = load W[j, c, k]
+        a <- add(a, x) over k
+        b <- add(b, w) over k
+      p = a * a
+      q = a * b
+      s <- add(s, p) over c
+      t <- add(t, q) over c
+    v = s * t
+    O[i, j] = v
+# form
+sub s_6694311acddc(p0 in 0..4, p1 in 0..6) -> acc0:
+  for a0 in 0..16:
+    in0 = load X[p0, p1, a0]
+    acc0 <- add(acc0, in0) over a0
+sub s_30fb9bf83afd(p0 in 0..8, p1 in 0..6) -> acc0:
+  for a0 in 0..16:
+    in0 = load W[p0, p1, a0]
+    acc0 <- add(acc0, in0) over a0
+for a0 in 0..4:
+  for a1 in 0..6:
+    v0 = call s_6694311acddc[X](a0, a1)
+    v1 = v0 * v0
+    acc0 <- add(acc0, v1) over a1
+  for a2 in 0..8:
+    for a3 in 0..6:
+      v2 = call s_6694311acddc[X](a0, a3)
+      v3 = call s_30fb9bf83afd[W](a2, a3)
+      v4 = v2 * v3
+      acc1 <- add(acc1, v4) over a3
+    v5 = acc0 * acc1
+    O[a0, a2] = v5

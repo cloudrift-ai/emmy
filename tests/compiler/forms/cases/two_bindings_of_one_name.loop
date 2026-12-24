@@ -1,0 +1,22 @@
+# Two lexical bindings of one name in one scope are two values: the reads between them read the one before, and a
+# binding in a deeper scope shadows neither.
+# body
+for i in 0..4:
+  x = load X[i]
+  y = exp(x)
+  y = -y
+  for j in 0..8:
+    y = load Z[i, j]
+    w = sqrt(y)
+    O[i, j] = w
+  P[i] = y
+# form
+for a0 in 0..4:
+  in0 = load X[a0]
+  v0 = exp(in0)
+  v1 = -v0
+  for a1 in 0..8:
+    in1 = load Z[a0, a1]
+    v2 = sqrt(in1)
+    O[a0, a1] = v2
+  P[a0] = v1

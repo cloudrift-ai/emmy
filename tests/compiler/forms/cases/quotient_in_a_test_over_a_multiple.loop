@@ -1,0 +1,29 @@
+# A quotient in a test over a multiple of a coordinate, where another coordinate cancels: `(4 * i + j + 3 - j) / 2 < j`
+# is `2 * i + 1 < j`.
+# body
+for i in 0..5:
+  for j in 0..5:
+    x = load X[i, j]
+    y = load Y[i, j]
+    v = select:
+      x when (4 * i + j + 3 - j) / 2 < j
+      y when true
+    O[i, j] = v
+# body
+for i in 0..5:
+  for j in 0..5:
+    x = load X[i, j]
+    y = load Y[i, j]
+    v = select:
+      x when 2 * i + 1 < j
+      y when true
+    O[i, j] = v
+# form
+for a0 in 0..5:
+  for a1 in 0..5:
+    in0 = load X[a0, a1]
+    in1 = load Y[a0, a1]
+    v0 = select:
+      in1 when a1 < 2 * a0 + 2
+      in0 when true
+    O[a0, a1] = v0

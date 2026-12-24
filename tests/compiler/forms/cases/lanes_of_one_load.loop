@@ -1,0 +1,23 @@
+# The lanes of a load of four names are four values: the products of each lane stay four.
+# body
+for i in 0..4:
+  x0, x1, x2, x3 = load X[i]
+  y0 = x0 * 2.0
+  y1 = x1 * 2.0
+  y2 = x2 * 2.0
+  y3 = x3 * 2.0
+  O[i, 0] = y0
+  O[i, 1] = y1
+  O[i, 2] = y2
+  O[i, 3] = y3
+# form
+for a0 in 0..4:
+  in0, in1, in2, in3 = load X[a0]
+  v0 = 2.0 * in0
+  v1 = 2.0 * in1
+  v2 = 2.0 * in2
+  v3 = 2.0 * in3
+  O[a0, 0] = v0
+  O[a0, 1] = v1
+  O[a0, 2] = v2
+  O[a0, 3] = v3

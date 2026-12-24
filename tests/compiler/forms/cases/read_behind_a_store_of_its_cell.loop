@@ -1,0 +1,13 @@
+# A read of a cell behind a store of it is another value than the read ahead of the store, which nothing reads and which
+# leaves.
+# body
+old = load B[0]
+replacement = load R[0]
+B[0] = replacement
+new = load B[0]
+O[0] = new
+# form
+in0 = load R[0]
+B[0] = in0
+in1 = load B[0]
+O[0] = in1

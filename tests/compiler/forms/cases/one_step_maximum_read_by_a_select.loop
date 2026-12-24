@@ -1,0 +1,23 @@
+# A one-step maximum read ahead of its update through a branch of a select reads the seed too. The seed is the one a
+# kernel starts a maximum from, a large negative number and not `-inf`, so a masked element meets no NaN.
+# body
+for i in 0..8:
+  for k in 0..1:
+    x = load X[i, k]
+    m_new = maximum(m, x)
+    scale = exp(m - m_new)
+    y = select:
+      m when i < 4
+      x when true
+    m <- maximum(m, x) over k
+    s_old = s * scale
+    s <- add(s_old, y) over k
+  O[i] = s
+# form
+let f32 v0 = -1e+30
+for a0 in 0..8:
+  in0 = load X[a0, 0]
+  v1 = select:
+    v0 when a0 < 4
+    in0 when true
+  O[a0] = v1

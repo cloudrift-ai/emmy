@@ -1,0 +1,22 @@
+# A value's quotient that reads coordinates is an integer too, also where the coordinates of the dividend cancel or the
+# quotient is always zero: each spelling is `i + 1`.
+# body
+for i in 0..5:
+  for j in 0..5:
+    f32 v = (j + 3 - j) / 2 + i
+    O[i, j] = v
+# body
+for i in 0..5:
+  for j in 0..5:
+    f32 v = 1 + i
+    O[i, j] = v
+# body
+for i in 0..5:
+  for j in 0..5:
+    f32 v = (i / 8 + 3) / 2 + i
+    O[i, j] = v
+# form
+for a0 in 0..5:
+  f32 v0 = a0 + 1
+  for a1 in 0..5:
+    O[a0, a1] = v0

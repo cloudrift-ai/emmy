@@ -1,0 +1,16 @@
+# A scope is order-free. A read given ahead of every binding of a name bound twice reads the first binding and stays
+# ahead of the second, whatever else it waits on.
+# body
+w = y + z
+y = load A[]
+y = -y
+z = load B[]
+O[] = w
+Q[] = y
+# form
+in0 = load A[]
+v0 = -in0
+in1 = load B[]
+v1 = in0 + in1
+Q[] = v0
+O[] = v1

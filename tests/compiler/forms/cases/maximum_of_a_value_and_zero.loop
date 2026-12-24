@@ -1,0 +1,13 @@
+# Zero is not the neutral value of a maximum: the operation stays.
+# body
+for j in 0..8:
+  f32 x = load X[j]
+  m = maximum(0.0, x)
+  v = exp(m)
+  out[j] = v
+# form
+for a0 in 0..8:
+  f32 in0 = load X[a0]
+  v0 = maximum(0.0, in0)
+  v1 = exp(v0)
+  out[a0] = v1

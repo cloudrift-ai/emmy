@@ -1,0 +1,20 @@
+# The caller's coordinate is spelled `xv`, and the subroutine binds an `xv` of its own. The argument is the caller's:
+# the value is read at the caller's row.
+# body
+sub project(row in 0..3, col in 0..8) -> sum:
+  for k in 0..16:
+    xv = load x[row, k]
+    wv = load weight[col, k]
+    product = xv * wv
+    sum <- add(sum, product) over k
+for xv in 0..3:
+  result = call project[x, weight](xv, 0)
+  out[xv] = result
+# form
+for a0 in 0..3:
+  for a1 in 0..16:
+    in0 = load weight[0, a1]
+    in1 = load x[a0, a1]
+    v0 = in0 * in1
+    acc0 <- add(acc0, v0) over a1
+  out[a0] = acc0

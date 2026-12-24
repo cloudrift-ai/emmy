@@ -1,0 +1,13 @@
+# A copy of a running sum taken ahead of its update is the sum before the update, not after.
+# body
+for i in 0..8:
+  x = load X[i]
+  p = copy(s)
+  s <- add(s, x) over i
+  O[i] = p
+# form
+for a0 in 0..8:
+  v0 = acc0
+  in0 = load X[a0]
+  acc0 <- add(acc0, in0) over a0
+  O[a0] = v0

@@ -1,0 +1,34 @@
+# A chain of differences over rows 3, 3, 5 and 7. The step two on is the difference of two rows added to the start, and
+# the first two steps would be the same with one row read twice. That is a row the kernel does not read at a multiple of
+# the step: no parameter is a multiple of the step.
+# body
+for j in 0..5:
+  s = load S[j]
+  x0 = load X[3, j]
+  s0 = x0 - s
+  out[0, j] = s0
+  x1 = load X[3, j]
+  s1 = x1 - s0
+  out[1, j] = s1
+  x2 = load X[5, j]
+  s2 = x2 - s1
+  out[2, j] = s2
+  x3 = load X[7, j]
+  s3 = x3 - s2
+  out[3, j] = s3
+# form
+sub s_696a8889f926(p0 in 0..5, p1 in 0..2) -> v0:
+  in0 = load X[2 * p1 + 3, p0]
+  in1 = load S[p0]
+  v0 = in0 - in1
+for a0 in 0..5:
+  v0 = call s_696a8889f926[X, S](a0, 0)
+  v1 = call s_696a8889f926[X, S](a0, 1)
+  in0 = load X[5, a0]
+  in1 = load X[7, a0]
+  in2 = load S[a0]
+  v2 = in1 + in2 - in0
+  out[0, a0] = v0
+  out[1, a0] = in2
+  out[2, a0] = v1
+  out[3, a0] = v2

@@ -1,0 +1,25 @@
+# A select inside an operation is a definition of its own, like any node that is no name, literal or affine node; so is
+# the comparison it reads. Written nested or as a chain of names, it is one form.
+# body
+for i in 0..8:
+  x = load X[i]
+  s = load S[i]
+  y = exp(x < s ? x * s : s)
+  O[i] = y
+# body
+for i in 0..8:
+  x = load X[i]
+  s = load S[i]
+  p = x * s
+  t = x < s ? p : s
+  y = exp(t)
+  O[i] = y
+# form
+for a0 in 0..8:
+  in0 = load S[a0]
+  in1 = load X[a0]
+  v0 = in1 < in0
+  v1 = in0 * in1
+  v2 = v0 ? v1 : in0
+  v3 = exp(v2)
+  O[a0] = v3

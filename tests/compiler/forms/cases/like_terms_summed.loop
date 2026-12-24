@@ -1,0 +1,14 @@
+# Like terms sum inside one affine region, whichever statements spelled them: `3.0 * x + x - x` is `3.0 * x`.
+# body
+for i in 0..8:
+  x = load X[i]
+  let f32 c = 3.0
+  t = x * c
+  s = t + x
+  o = s - x
+  O[i] = o
+# form
+for a0 in 0..8:
+  in0 = load X[a0]
+  v0 = 3.0 * in0
+  O[a0] = v0

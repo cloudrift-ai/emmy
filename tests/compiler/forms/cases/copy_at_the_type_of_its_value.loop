@@ -1,0 +1,15 @@
+# An assignment states a type only where the value computes at another. A copy at the type of what it copies is that
+# value.
+# body
+for j in 0..5:
+  f32 y = load Y[j]
+  f32 w = y * y
+  f32 z = copy(w)
+  f32 q = exp(z)
+  O[j] = q
+# form
+for a0 in 0..5:
+  f32 in0 = load Y[a0]
+  v0 = in0 * in0
+  v1 = exp(v0)
+  O[a0] = v1

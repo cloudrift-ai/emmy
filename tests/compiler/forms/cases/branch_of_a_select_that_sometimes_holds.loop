@@ -1,0 +1,19 @@
+# A branch of a select whose test holds at some places is kept whole.
+# body
+for a in 0..4:
+  near = load scattered[a]
+  far = load base[a]
+  cone = near * near
+  v = select:
+    cone when a < 2
+    far when true
+  out[a] = v
+# form
+for a0 in 0..4:
+  in0 = load scattered[a0]
+  v0 = in0 * in0
+  in1 = load base[a0]
+  v1 = select:
+    v0 when a0 < 2
+    in1 when true
+  out[a0] = v1

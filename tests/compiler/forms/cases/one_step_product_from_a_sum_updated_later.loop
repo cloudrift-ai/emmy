@@ -1,0 +1,17 @@
+# A one-step accumulator starts from a sibling sum that is updated later in the step. It reads that sum's seed, as the
+# loop's first step did: the product with zero is zero, not a free name.
+# body
+for i in 0..8:
+  for k in 0..1:
+    x = load X[i, k]
+    y = load Y[i, k]
+    s <- multiply(t, x) over k
+    t <- add(t, y) over k
+  S[i] = s
+  T[i] = t
+# form
+let f32 v0 = 0.0
+for a0 in 0..8:
+  in0 = load Y[a0, 0]
+  T[a0] = in0
+  S[a0] = v0

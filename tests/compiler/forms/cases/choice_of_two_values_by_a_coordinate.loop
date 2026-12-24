@@ -1,0 +1,26 @@
+# A select of two values by a test of a coordinate has one test however it is spelled: `x when 3 <= i` else `y` is `y
+# when i < 3` else `x`.
+# body
+for i in 0..8:
+  x = load X[i]
+  y = load Y[i]
+  v = select:
+    x when 3 <= i
+    y when true
+  o[i] = v
+# body
+for i in 0..8:
+  x = load X[i]
+  y = load Y[i]
+  v = select:
+    y when i < 3
+    x when true
+  o[i] = v
+# form
+for a0 in 0..8:
+  in0 = load X[a0]
+  in1 = load Y[a0]
+  v0 = select:
+    in1 when a0 < 3
+    in0 when true
+  o[a0] = v0

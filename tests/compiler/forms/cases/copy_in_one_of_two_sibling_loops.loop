@@ -1,0 +1,18 @@
+# Two sibling loops bind the same names, and one of them copies its load. The alias is the first loop's alone: the
+# second still stores its own exponential.
+# body
+for i in 0..4:
+  x = load A[i]
+  y = copy(x)
+  OA[i] = y
+for i in 0..4:
+  x = load B[i]
+  y = exp(x)
+  OB[i] = y
+# form
+for a0 in 0..4:
+  in0 = load B[a0]
+  v0 = exp(in0)
+  in1 = load A[a0]
+  OB[a0] = v0
+  OA[a0] = in1

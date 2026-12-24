@@ -1,0 +1,46 @@
+# A sum that holds two parts of one size that share a term reads neither: which of the two it would read is no fact of
+# the computation.
+# body
+for i in 0..8:
+  f32 a = load A[i]
+  f32 b = load B[i]
+  f32 c = load C[i]
+  u = a + b
+  v = b + c
+  w = a + b + c
+  O[i] = u
+  P[i] = v
+  Q[i] = w
+# body
+for i in 0..8:
+  f32 a = load A[i]
+  f32 b = load B[i]
+  f32 c = load C[i]
+  u = a + b
+  v = b + c
+  w = u + c
+  O[i] = u
+  P[i] = v
+  Q[i] = w
+# body
+for i in 0..8:
+  f32 a = load A[i]
+  f32 b = load B[i]
+  f32 c = load C[i]
+  u = a + b
+  v = b + c
+  w = a + v
+  O[i] = u
+  P[i] = v
+  Q[i] = w
+# form
+for a0 in 0..8:
+  f32 in0 = load B[a0]
+  f32 in1 = load A[a0]
+  v0 = in0 + in1
+  f32 in2 = load C[a0]
+  v1 = in0 + in2
+  v2 = in0 + in1 + in2
+  O[a0] = v0
+  P[a0] = v1
+  Q[a0] = v2

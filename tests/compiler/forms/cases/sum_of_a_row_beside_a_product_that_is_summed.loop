@@ -1,0 +1,42 @@
+# The sum of a row is given inside the loop over columns, beside a product over the same range, or at the rows with a
+# loop of its own. It is one form: the sum stands at the rows.
+# body
+for i in 0..4:
+  for j in 0..8:
+    for k in 0..8:
+      x = load X[i, k]
+      w = load W[k, j]
+      p = x * w
+      a <- add(a, p) over k
+      b <- add(b, x) over k
+    v = a * b
+    s <- add(s, v) over j
+  O[i] = s
+# body
+for i in 0..4:
+  for k in 0..8:
+    x = load X[i, k]
+    b <- add(b, x) over k
+  for j in 0..8:
+    for m in 0..8:
+      y = load X[i, m]
+      w = load W[m, j]
+      p = y * w
+      a <- add(a, p) over m
+    v = a * b
+    s <- add(s, v) over j
+  O[i] = s
+# form
+for a0 in 0..4:
+  for a1 in 0..8:
+    in0 = load X[a0, a1]
+    acc0 <- add(acc0, in0) over a1
+  for a2 in 0..8:
+    for a3 in 0..8:
+      in1 = load X[a0, a3]
+      in2 = load W[a3, a2]
+      v0 = in1 * in2
+      acc2 <- add(acc2, v0) over a3
+    v1 = acc0 * acc2
+    acc1 <- add(acc1, v1) over a2
+  O[a0] = acc1

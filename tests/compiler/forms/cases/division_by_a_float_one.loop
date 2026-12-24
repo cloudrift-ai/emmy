@@ -1,0 +1,12 @@
+# A division by a float one keeps the float literal, as the product `1.0 * x`.
+# body
+for i in 0..8:
+  x = load X[i]
+  let f32 c = 1.0
+  o = x / c
+  O[i] = o
+# form
+for a0 in 0..8:
+  in0 = load X[a0]
+  v0 = 1.0 * in0
+  O[a0] = v0

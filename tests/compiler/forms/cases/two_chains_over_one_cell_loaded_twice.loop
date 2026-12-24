@@ -1,0 +1,25 @@
+# One cell is loaded twice, and two chains of operations read the two loads with their operands in other orders. The
+# chains are one, and the two differences, which do not commute, stay two.
+# body
+z = load X[0]
+a = load X[0]
+m = load Y[0]
+z1 = m * z
+a1 = a * m
+z2 = m + z1
+a2 = a1 + m
+left = m - z1
+right = a1 - m
+O[0] = a2
+L[0] = left
+R[0] = right
+# form
+in0 = load X[0]
+in1 = load Y[0]
+v0 = in0 * in1
+v1 = in1 - v0
+v2 = v0 - in1
+v3 = in1 + v0
+L[0] = v1
+R[0] = v2
+O[0] = v3

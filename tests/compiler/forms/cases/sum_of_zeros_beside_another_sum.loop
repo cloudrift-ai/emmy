@@ -1,0 +1,25 @@
+# A sum of zeros beside another sum in one loop is zero, by a zero factor or by a difference that cancels, and no
+# subroutine is made of it.
+# body
+for i in 0..4:
+  for k in 0..3:
+    x = load X[i, k]
+    y = exp(x)
+    s <- add(s, y) over k
+    z = x * 0.0
+    t <- add(t, z) over k
+    d = x - x
+    u <- add(u, d) over k
+  O[i] = s
+  P[i] = t
+  Q[i] = u
+# form
+let f32 v0 = 0.0
+for a0 in 0..4:
+  for a1 in 0..3:
+    in0 = load X[a0, a1]
+    v1 = exp(in0)
+    acc0 <- add(acc0, v1) over a1
+  P[a0] = v0
+  Q[a0] = v0
+  O[a0] = acc0

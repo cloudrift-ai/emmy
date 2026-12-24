@@ -1,0 +1,17 @@
+# A branch of a select whose test always holds is the value: the select and the other branch's load are gone.
+# body
+for a in 0..4:
+  near = load scattered[a]
+  far = load base[a]
+  cone = near * near
+  v = select:
+    cone when a < 4
+    far when true
+  out[a] = v
+# form
+for a0 in 0..4:
+  in0 = load scattered[a0]
+  v0 = in0 * in0
+  v1 = select:
+    v0 when 1
+  out[a0] = v1

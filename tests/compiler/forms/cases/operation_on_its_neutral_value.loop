@@ -1,0 +1,43 @@
+# An operation on its neutral value is its other operand: a float zero added, a float one multiplied, the larger or the
+# smaller of a value and itself, the larger of a value and `-inf`.
+# body
+for j in 0..8:
+  f32 x = load X[j]
+  m = x
+  v = exp(m)
+  out[j] = v
+# body
+for j in 0..8:
+  f32 x = load X[j]
+  m = 0.0 + x
+  v = exp(m)
+  out[j] = v
+# body
+for j in 0..8:
+  f32 x = load X[j]
+  m = 1.0 * x
+  v = exp(m)
+  out[j] = v
+# body
+for j in 0..8:
+  f32 x = load X[j]
+  m = maximum(x, x)
+  v = exp(m)
+  out[j] = v
+# body
+for j in 0..8:
+  f32 x = load X[j]
+  m = minimum(x, x)
+  v = exp(m)
+  out[j] = v
+# body
+for j in 0..8:
+  f32 x = load X[j]
+  m = maximum(-inf, x)
+  v = exp(m)
+  out[j] = v
+# form
+for a0 in 0..8:
+  f32 in0 = load X[a0]
+  v0 = exp(in0)
+  out[a0] = v0

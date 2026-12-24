@@ -1,17 +1,30 @@
-# The fusion and subroutine forms
+# The normal form, held as data
 
-The forms loop fusion and the rule for what is a subroutine must give, kept as data. A case is one computation: one or
-more spellings of it in Loop IR, and the one form every spelling must give. `test_forms.py` replays every case file
-under `cases/`. It reads no golden and needs no GPU, and the whole set runs in a few seconds.
+The tests of the normal form of a Loop IR body and of kernel fusion, kept as data wherever they can be. This directory
+is kind-organized in the sense `tests/ARCHITECTURE.md` sanctions: its tests span the normal form (the `emmy-ir` crate)
+and kernel fusion (the `loop/fusion` pass). It holds three sets of case files, each with one runner, and the gates
+over stored programs:
 
-This directory is kind-organized in the sense `tests/ARCHITECTURE.md` sanctions: a case spans the normal form of a Loop
-IR body (the `emmy-ir` crate) and kernel fusion (the `loop/fusion` pass), and every case shares one runner.
+| Set | Runner | What a case holds |
+|---|---|---|
+| `cases/` | `test_forms.py` | a computation whose form was decided: its spellings and the one form they give |
+| `settles/` | `test_settles.py` | a valid body with no decided form: it is formed, the form is final, and it stores what the body stores |
+| `answers/` | `test_answers.py` | kernels written to break a rule of the form: each stores what it says, in a final form |
+
+None reads a golden or needs a GPU, and each set runs in seconds. Most of this file is about `cases/`; the other sets
+have a section each below.
+
+## The forms
+
+A case is one computation: one or more spellings of it in Loop IR, and the one form every spelling must give.
+`test_forms.py` replays every case file under `cases/`.
 
 ## What earns a case
 
-A decision about the form a kernel takes when its nests may share loops, or about which of its values are subroutines,
-over which parameters and called where: the user's, or a form main gives that every rule of the form agrees with. The
-rules every expected form follows:
+A decision about the form a body takes: the user's, or a form main gives that every rule of the form agrees with. That
+is any layer of the form. Which nests share loops, which values are subroutines, over which parameters and called
+where; and under those, what is one operation (a sum's region, a sign, an operation on its neutral value), what a name
+binds, where a value stands, and what the reader of an accumulator reads. The rules every expected form follows:
 
 - Fusion is maximal and the form the smallest: nests share every loop they may share. Work that sharing repeats is for
   a later cut to remove, never a reason not to share.
@@ -23,8 +36,8 @@ rules every expected form follows:
 
 A form nobody decided is not a case: it goes on the list of open questions of the work that meets it. A valid body
 the normal form refuses, crashes on or leaves not final, with no decided form, is a case of
-`tests/compiler/ir/stmt/implementation/test_normal_form_settles.py` instead. One case per decision; a second size of the
-same kernel catches nothing the first does not.
+the settles set instead (below). One case per decision; a second size of the same kernel catches nothing the first
+does not. A test that holds several forms is a case for each.
 
 ## The case file
 
@@ -67,15 +80,37 @@ The form of a marked case was written by hand. The structure its prose states is
 order of statements that do not depend on each other, and the names, follow the canonical order: the PR that removes
 the mark may correct those to what the compiler writes, and says so.
 
-## Beside this set
+## The bodies that must settle
 
-The crate keeps a unit test beside each step of the normal form (the merge of sibling nests, the cut into digits, the
-merge of copies, the making of one value a subroutine): those read one step, or a result the form does not show, not
-the whole form. A PR that deletes such a step moves the forms its tests held that are decisions into this set.
+`settles/` holds bodies the normal form was seen to refuse, crash on or leave not final, and whose form nobody has
+decided. A case is a few lines of prose, then `# body` and one body. `test_settles.py` holds what the normal form owes
+any valid body: it is formed without an error, formed again it is itself, and run on the host it stores what the body
+as written stores. A case walks each loop inside its extent and reads no buffer below 0, since the host runner reads
+memory as it is given. The marks follow the rule above.
+
+## The kernels held to their values
+
+`answers/` holds kernels written to break a rule of the normal form, and kernels a random search found the form wrong
+on. A file is one family: prose that says what the family attacks, then one kernel under each `# kernel` header.
+`test_answers.py` runs each kernel as given and in its normal form over made-up buffers, with the interpreter in
+`kernels.py`: the form stores what the kernel stores, reads no buffer outside what the kernel reads, and is final. The
+same module makes random small kernels from a seed and holds them to the same.
+
+## What stays in code
+
+Four tests here are code, since each needs more than a body and a form: `test_normal_form_is_final.py` (the gates:
+every kernel the repository goldens' programs lower to has one final form), `test_typed_forms.py` (a kernel written
+out computes at the types the compiler stamps), `test_order.py` (the order does not follow the process's hash seed)
+and `test_scoped_cse.py` (no corpus kernel computes a value twice in one scope).
+
+The crate keeps the tests no case can hold (`cargo test -p emmy-ir`): a Kernel IR body, which takes the optimizing
+steps alone; one step's own result where the form does not show it; a table of spellings of one test or literal; an
+error; the memo; an identity. A test there
+that takes the normal form of a whole Loop IR body and compares texts is a case here instead.
 `tests/compiler/passes/test_maximal_fusion.py` guards the fusion invariant, and `test_one_form_per_computation.py`
 holds spellings of one computation in PyTorch to one kernel and to the right answer; neither starts from Loop IR.
 
-**What this set does not see.** Neither this set, the comparison set (`tests/compiler/numbering/`) nor the crate's
+**What these sets do not see.** Neither these sets, the comparison set (`tests/compiler/numbering/`) nor the crate's
 tests run the cut pass, and the cut pass pins its decisions to subroutines by name: a cut is recorded at a seam that is a
 call. A change to which values are subroutines can turn a pinned cut into one no longer taken, or re-spell its key,
 while every case here holds. Such a change runs the pass tests (`tests/compiler/passes/`) and the realization corpus

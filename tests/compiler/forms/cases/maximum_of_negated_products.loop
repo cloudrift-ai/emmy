@@ -1,0 +1,23 @@
+# The largest of the negated is not the negation of the largest: under a maximum the sign stays on the product.
+# body
+for i in 0..8:
+  for j in 0..8:
+    for k in 0..4:
+      x = load X[i, k]
+      y = load Y[j, k]
+      n = -x
+      p = n * y
+      s <- maximum(s, p) over k
+    e = exp(s)
+    out[i, j] = e
+# form
+for a0 in 0..8:
+  for a1 in 0..8:
+    for a2 in 0..4:
+      in0 = load X[a0, a2]
+      in1 = load Y[a1, a2]
+      v0 = in0 * in1
+      v1 = -v0
+      acc0 <- maximum(acc0, v1) over a2
+    v2 = exp(acc0)
+    out[a0, a1] = v2

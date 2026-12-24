@@ -1,0 +1,13 @@
+# A float literal makes an operation over integers a float one: the product of an integer load with `1.0` stays.
+# body
+for j in 0..8:
+  i32 x = load X[j]
+  m = 1.0 * x
+  v = exp(m)
+  out[j] = v
+# form
+for a0 in 0..8:
+  i32 in0 = load X[a0]
+  v0 = 1.0 * in0
+  v1 = exp(v0)
+  out[a0] = v1

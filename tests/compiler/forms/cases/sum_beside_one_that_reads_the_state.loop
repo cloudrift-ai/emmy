@@ -1,0 +1,27 @@
+# One of two reductions of a loop reads a buffer the body stores, so it stays inside the loop of the store. The other
+# reads none, and leaves for the scope that binds what it reads.
+# body
+for t in 0..8:
+  for i in 0..2:
+    for k in 0..2:
+      a = load w[i, k]
+      b = load s[1 <= t ? t - 1 : 0, k]
+      c = load x[t, k]
+      m = a * b
+      p <- add(p, m) over k
+      q <- add(q, c) over k
+    v = p + q
+    s[t, i] = v
+# form
+for a0 in 0..8:
+  for a1 in 0..2:
+    in0 = load x[a0, a1]
+    acc0 <- add(acc0, in0) over a1
+  for a2 in 0..2:
+    for a3 in 0..2:
+      in1 = load s[0 == a0 ? 0 : a0 - 1, a3]
+      in2 = load w[a2, a3]
+      v0 = in1 * in2
+      acc1 <- add(acc1, v0) over a3
+    v1 = acc0 + acc1
+    s[a0, a2] = v1

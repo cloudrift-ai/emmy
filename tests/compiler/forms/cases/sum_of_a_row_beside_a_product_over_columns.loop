@@ -1,0 +1,26 @@
+# Two sums over one range are given in one loop under the columns, and one of them reads the row alone. It is placed at
+# the rows, as a value that reads the row alone is, and the loop keeps the other.
+# body
+for i in 0..4:
+  for j in 0..8:
+    for k in 0..16:
+      x = load X[i, k]
+      w = load W[j, k]
+      p = x * w
+      a <- add(a, p) over k
+      b <- add(b, x) over k
+    v = a * b
+    O[i, j] = v
+# form
+for a0 in 0..4:
+  for a1 in 0..16:
+    in0 = load X[a0, a1]
+    acc0 <- add(acc0, in0) over a1
+  for a2 in 0..8:
+    for a3 in 0..16:
+      in1 = load X[a0, a3]
+      in2 = load W[a2, a3]
+      v0 = in1 * in2
+      acc1 <- add(acc1, v0) over a3
+    v1 = acc0 * acc1
+    O[a0, a2] = v1

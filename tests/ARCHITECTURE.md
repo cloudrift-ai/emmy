@@ -28,7 +28,7 @@ source lives outside the package:
 |---|---|
 | `compiler/e2e/` | end-to-end coverage matrices — the whole pipeline per regime (matmul / reduce / attention / fused), not per pass |
 | `compiler/realization/` | checked-in reproducers of pinned schedules, replayed as data (see its `ARCHITECTURE.md`) |
-| `compiler/forms/` | the forms loop fusion and the rule for what is a subroutine must give: Loop IR spellings and their one form, replayed as data (see its `ARCHITECTURE.md`) |
+| `compiler/forms/` | the normal form of a Loop IR body and kernel fusion, held as data: the forms that were decided, the bodies that must settle, the kernels held to their values, and the gates over stored programs (see its `ARCHITECTURE.md`) |
 | `compiler/numbering/` | what the value numbering says of values of one body, replayed as data by a crate test (see its `ARCHITECTURE.md`) |
 | `compiler/cli/` | `emmy <command>` as a subprocess, via the `run_cli` fixture |
 | `compiler/fixtures/` | checked-in traces and model configs, not tests |
@@ -347,7 +347,7 @@ matches no collected test. Only a test that reads a stored file belongs there, a
 the compiler is split off and stays live. A live test that reads a stored file names a kernel by its place or its row,
 never by its `k_` name, which moves with the normal form while the file stays as it is.
 
-The form gates (`tests/compiler/ir/stmt/implementation/test_normal_form_is_final.py`) need no stored kernel, so a stale
+The form gates (`tests/compiler/forms/test_normal_form_is_final.py`) need no stored kernel, so a stale
 file does not silence them. They lower each distinct traced program of the repository goldens and hold every Loop IR
 kernel to one final form: read back from its text, and written out and formed again, it is itself, each with every
 memo emptied first (`helpers.afresh`), since a memo keeps a normal form under itself and would answer. The default lane
@@ -357,8 +357,8 @@ symbolic program bound twice, or one layer the goldens hold traced at two widths
 a divisor may have an exact reciprocal at one size alone). It is a strict expected failure: the normal form still reads
 sizes.
 
-Beside them, `test_normal_form_settles.py` replays the bodies under `settles/`: valid kernels the normal form was seen
-to refuse, crash on or leave not final, whose form nobody has decided, so they are no case of `compiler/forms/`. Each is
+Beside them, `test_settles.py` replays the bodies under `settles/`: valid kernels the normal form was seen
+to refuse, crash on or leave not final, whose form nobody has decided, so they are no case of the forms set. Each is
 a few lines of prose (what the kernel is, what goes wrong, the generator seed, who is expected to act) and one body, and
 its node holds what the normal form owes any valid body: it is formed without an error, formed again it is itself, and
 run on the host it stores what the body as written stores. A case walks each loop inside its extent and reads its

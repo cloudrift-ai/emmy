@@ -1,0 +1,13 @@
+# A load stays in a loop that may take no trip: outside it, the load would read a cell no trip reads.
+# body
+for i in 0..2:
+  for k in 0..i of 2:
+    x = load X[9 - k - i, k]
+    t <- minimum(t, x) over k
+  O[i] = t
+# form
+for a0 in 0..2:
+  for a1 in 0..a0 of 2:
+    in0 = load X[-a0 - a1 + 9, a1]
+    acc0 <- minimum(acc0, in0) over a1
+  O[a0] = acc0

@@ -151,89 +151,6 @@ mod tests {
     use super::simplify_body;
     use crate::normalize::testing::*;
 
-    /// The branches simplification leaves of one scatter read: the near value under `predicate`, the base buffer
-    /// otherwise. Nothing but the select reads `cone` or `far`, so a branch that left released its value.
-    fn branches(predicate: &str) -> Vec<String> {
-        let simplified = simplify_body(&body(&format!(
-            "
-      for a in 0..4:
-        near = load scattered[a]
-        far = load base[a]
-        cone = multiply(near, near)
-        v = select:
-          cone when {predicate}
-          far when true
-        out[a] = v
-            "
-        )))
-        .unwrap();
-        text(&simplified)
-            .lines()
-            .filter(|line| line.contains(" when "))
-            .map(|line| line.trim().to_string())
-            .collect()
-    }
-
-    #[test]
-    fn a_choice_of_two_has_one_test_however_it_is_spelled() {
-        let chosen = |test: &str, one: &str, other: &str| {
-            let given = body(&format!(
-                "for c in 0..2:
-  for i in 0..8:
-    for j in 0..8:
-      x = load X[i, j]
-      y = load Y[i, j]
-      v = select:
-        {one} when {test}
-        {other} when true
-      o[c, i, j] = v"
-            ));
-            text(&simplify_body(&given).unwrap())
-        };
-        // Of two values each is one the other is not.
-        let first = chosen("0 == c", "x", "y");
-        assert_eq!(chosen("1 == c", "y", "x"), first);
-        assert_eq!(chosen("1 <= c", "y", "x"), first);
-        // The one value stands ahead of the others.
-        let last = chosen("7 == i", "y", "x");
-        assert!(last.contains("y when 7 == i"), "{last}");
-        assert_eq!(chosen("i < 7", "x", "y"), last);
-        // The last row and the first column are the one place two coordinates are seven apart.
-        let corner = chosen("j + 7 <= i", "y", "x");
-        assert!(corner.contains("j + 7 == i"), "{corner}");
-        assert_eq!(chosen("i < j + 7", "x", "y"), corner);
-        assert_ne!(chosen("i < j + 6", "x", "y"), corner);
-        // Two values that are one, and not two that are not.
-        let one = chosen("i + j == 4", "x", "y");
-        assert!(one.contains("x when i + j == 4"), "{one}");
-        assert_eq!(chosen("i + j != 4", "y", "x"), one);
-    }
-
-    #[test]
-    fn a_branch_that_can_never_hold_leaves_and_releases_its_cone() {
-        assert_eq!(branches("a < 0"), ["far when true"]);
-    }
-
-    #[test]
-    fn a_branch_that_always_holds_becomes_the_else() {
-        let values: Vec<String> = branches("a < 4")
-            .iter()
-            .map(|branch| {
-                branch
-                    .split(" when ")
-                    .next()
-                    .unwrap_or_default()
-                    .to_string()
-            })
-            .collect();
-        assert_eq!(values, ["cone"]);
-    }
-
-    #[test]
-    fn an_undecided_branch_is_kept_whole() {
-        assert_eq!(branches("a < 2"), ["cone when a < 2", "far when true"]);
-    }
-
     /// The simplified line of `body` that holds `marker`.
     fn line(body: &str, marker: &str) -> String {
         let simplified = text(&simplify_body(&super::super::testing::body(body)).unwrap());
@@ -243,31 +160,6 @@ mod tests {
             .unwrap_or_else(|| panic!("no line with {marker}:\n{simplified}"))
             .trim()
             .to_string()
-    }
-
-    #[test]
-    fn integer_math_over_coordinates_simplifies_in_a_value_too() {
-        let body = "
-      for a in 0..4:
-        for b in 0..8:
-          x = load X[(8 * a + b) / 8]
-          c = (8 * a + b) / 8
-          O[a, b] = c
-            ";
-        assert_eq!(line(body, "load X"), "x = load X[a]");
-        assert_eq!(line(body, "c ="), "c = a");
-    }
-
-    #[test]
-    fn a_value_quotient_keeps_its_common_factor() {
-        let body = "
-      for i in 0..8:
-        x = load X[i]
-        y = load Y[i]
-        c = divide(3 * x, 3 * y)
-        O[i] = c
-            ";
-        assert_eq!(line(body, "c ="), "c = 3 * x / (3 * y)");
     }
 
     #[test]

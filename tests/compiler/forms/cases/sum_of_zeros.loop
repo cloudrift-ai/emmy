@@ -1,0 +1,13 @@
+# A sum of zeros is zero: the reader reads the zero, and the loop that summed it is gone.
+# body
+for k in 0..8:
+  s <- add(s, 0.0) over k
+for i in 0..4:
+  x = load a[i]
+  y = x + s
+  out[i] = y
+# form
+for a0 in 0..4:
+  in0 = load a[a0]
+  f32 v0 = 1.0 * in0
+  out[a0] = v0

@@ -1,0 +1,16 @@
+# Two loads of one index cell are one load, and the two gathers that read them are then one gather: the sum of the two
+# is twice the one.
+# body
+for a in 0..4:
+  idx0 = load indices[a]
+  idx1 = load indices[a]
+  x0 = load values[idx0]
+  x1 = load values[idx1]
+  sum = x0 + x1
+  out[a] = sum
+# form
+for a0 in 0..4:
+  in0 = load indices[a0]
+  in1 = load values[in0]
+  v0 = 2 * in1
+  out[a0] = v0

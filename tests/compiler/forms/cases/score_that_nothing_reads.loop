@@ -1,0 +1,21 @@
+# A one-key softmax weight is one whatever the score. The scaled score, the dot product that fed it and the loop that
+# summed it reach no output: they all leave, and the store stays.
+# body
+for i in 0..8:
+  for k in 0..4:
+    q = load Q[i, k]
+    kk = load K[i, k]
+    qk = q * kk
+    acc <- add(acc, qk) over k
+  let f32 scale = 0.125
+  s = acc * scale
+  z = s - s
+  w = exp(z)
+  v = load V[i]
+  o = v * w
+  O[i] = o
+# form
+for a0 in 0..8:
+  in0 = load V[a0]
+  f32 v0 = 1.0 * in0
+  O[a0] = v0

@@ -1,0 +1,25 @@
+# An accumulator updated under a condition is still read where it stands: the reads given ahead of the update stay ahead
+# of the condition.
+# body
+for i in 0..8:
+  for k in 0..4:
+    x = load X[i, k]
+    m_new = maximum(m, x)
+    scale = exp(m - m_new)
+    if k < 3:
+      m <- maximum(m, x) over k
+    s_old = s * scale
+    s <- add(s_old, m_new) over k
+  O[i] = s
+# form
+for a0 in 0..8:
+  for a1 in 0..4:
+    in0 = load X[a0, a1]
+    v0 = maximum(acc0, in0)
+    v1 = acc0 - v0
+    if a1 < 3:
+      acc0 <- maximum(acc0, in0) over a1
+    v2 = exp(v1)
+    v3 = acc1 * v2
+    acc1 <- add(v3, v0) over a1
+  O[a0] = acc1

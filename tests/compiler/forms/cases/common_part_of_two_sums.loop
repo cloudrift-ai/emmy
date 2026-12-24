@@ -1,0 +1,33 @@
+# What two sums share at the same multiples is a value again, whether the source named it or spelled it in each.
+# body
+for i in 0..8:
+  f32 x = load X[i]
+  f32 s = load S[i]
+  f32 y = load Y[i]
+  f32 z = load Z[i]
+  t = x + s
+  u = t + y
+  v = t - z
+  O[i] = u
+  P[i] = v
+# body
+for i in 0..8:
+  f32 x = load X[i]
+  f32 s = load S[i]
+  f32 y = load Y[i]
+  f32 z = load Z[i]
+  u = x + s + y
+  v = x + s - z
+  O[i] = u
+  P[i] = v
+# form
+for a0 in 0..8:
+  f32 in0 = load S[a0]
+  f32 in1 = load X[a0]
+  v0 = in0 + in1
+  f32 in2 = load Z[a0]
+  v1 = v0 - in2
+  f32 in3 = load Y[a0]
+  v2 = in3 + v0
+  P[a0] = v1
+  O[a0] = v2

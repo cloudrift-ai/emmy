@@ -1,0 +1,16 @@
+# A copy at a narrower type is a rounding the program performed: it keeps its type, and so does the reader that computes
+# wider again.
+# body
+for j in 0..5:
+  f32 y = load Y[j]
+  f32 w = y * y
+  f16 z = copy(w)
+  f32 q = exp(z)
+  O[j] = q
+# form
+for a0 in 0..5:
+  f32 in0 = load Y[a0]
+  v0 = in0 * in0
+  f16 v1 = v0
+  f32 v2 = exp(v1)
+  O[a0] = v2

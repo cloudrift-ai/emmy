@@ -1,0 +1,12 @@
+# Integer math over coordinates simplifies in a value as in an index: `(8 * a + b) / 8` is `a` in both.
+# body
+for a in 0..4:
+  for b in 0..8:
+    x = load X[(8 * a + b) / 8]
+    c = (8 * a + b) / 8
+    O[a, b] = c
+# form
+for a0 in 0..4:
+  f32 v0 = a0
+  for a1 in 0..8:
+    O[a0, a1] = v0

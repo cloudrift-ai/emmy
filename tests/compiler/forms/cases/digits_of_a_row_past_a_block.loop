@@ -1,0 +1,19 @@
+# A row read under a test that says which quotient it has is one spelling, by its digits or not: past the first block,
+# `4 * (i / 4) + i % 4 - 4`, `i % 4` and `i - 4` are one index.
+# body
+for i in 0..8:
+  x = load X[i < 4 ? 0 : 4 * (i / 4) + i % 4 - 4, i / 4, i % 4]
+  O[i] = x
+# body
+for i in 0..8:
+  x = load X[i < 4 ? 0 : i - 4, i / 4, i % 4]
+  O[i] = x
+# body
+for i in 0..8:
+  x = load X[i < 4 ? 0 : i % 4 + 4 - 4, i / 4, i % 4]
+  O[i] = x
+# form
+for a0 in 0..2:
+  for a1 in 0..4:
+    in0 = load X[0 == a0 ? 0 : a1, a0, a1]
+    O[4 * a0 + a1] = in0

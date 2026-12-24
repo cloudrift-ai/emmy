@@ -1,0 +1,11 @@
+# A read of a cell inside a loop that stores the cell is not the read given ahead of the loop: it stays in the loop,
+# behind the store of the trip before.
+# body
+before = load B[0]
+for a in 0..4:
+  current = load B[0]
+  B[0] = current
+# form
+for a0 in 0..4:
+  in0 = load B[0]
+  B[0] = in0

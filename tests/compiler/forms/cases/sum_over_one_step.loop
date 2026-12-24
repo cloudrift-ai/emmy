@@ -1,0 +1,11 @@
+# A sum over a loop of one step is its one addend: the zero it starts from folds away.
+# body
+for i in 0..8:
+  for k in 0..1:
+    x = load X[i, k]
+    s <- add(s, x) over k
+  S[i] = s
+# form
+for a0 in 0..8:
+  in0 = load X[a0, 0]
+  S[a0] = in0

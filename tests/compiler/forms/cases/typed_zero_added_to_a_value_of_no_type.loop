@@ -1,0 +1,13 @@
+# A load that says no type is widened by a typed zero added to it: the sum stays.
+# body
+for a0 in 0..4:
+  let i64 v0 = 0
+  in0 = load position[0]
+  v1 = in0 + v0
+  out[a0] = v1
+# form
+in0 = load position[0]
+let i64 v0 = 0
+v1 = in0 + v0
+for a0 in 0..4:
+  out[a0] = v1

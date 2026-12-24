@@ -1,0 +1,14 @@
+# A load binds one name again and another spelled `in0`, the sequential name the first would take. Each gets a name of
+# its own: the definitions go by the statement's own names, the reads by the scope's.
+# body
+x = load A[0]
+P[] = x
+x, in0 = load B[0]
+z = x + in0
+O[] = z
+# form
+in0, in1 = load B[0]
+v0 = in0 + in1
+in2 = load A[0]
+O[] = v0
+P[] = in2

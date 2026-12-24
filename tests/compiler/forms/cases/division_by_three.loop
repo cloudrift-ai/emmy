@@ -1,0 +1,12 @@
+# A division by a literal whose reciprocal is not exact stays a division: the form decides no rounding.
+# body
+for i in 0..8:
+  x = load X[i]
+  let f32 c = 3.0
+  o = x / c
+  O[i] = o
+# form
+for a0 in 0..8:
+  in0 = load X[a0]
+  v0 = in0 / 3.0
+  O[a0] = v0

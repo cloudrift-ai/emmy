@@ -1,0 +1,17 @@
+# An accumulation sums a name. What it sums is defined ahead of it, one operation at a time.
+# body
+for i in 0..8:
+  for k in 0..4:
+    x = load X[i, k]
+    s = load S[k]
+    acc <- add(acc, exp(x) * s) over k
+  O[i] = acc
+# form
+for a0 in 0..8:
+  for a1 in 0..4:
+    in0 = load X[a0, a1]
+    v0 = exp(in0)
+    in1 = load S[a1]
+    v1 = in1 * v0
+    acc0 <- add(acc0, v1) over a1
+  O[a0] = acc0

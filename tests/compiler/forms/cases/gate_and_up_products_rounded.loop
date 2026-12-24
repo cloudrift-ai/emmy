@@ -1,0 +1,43 @@
+# A gate and an up projection of one input, each rounded to f16 and read by a sigmoid gate. The order ranks a product's
+# operands through the numbering of the body it permuted: the form is final, with the operands of each product in one
+# order.
+# body
+let f32 v0 = 1.0
+for a0 in 0..128:
+  for a1 in 0..512:
+    for a2 in 0..512:
+      in0 = load wg[a1, a2]
+      in1 = load wu[a1, a2]
+      in2 = load x[a0, a2]
+      f32 v1 = in0 * in2
+      acc0 <- add(acc0, v1) over a2
+      f32 v2 = in1 * in2
+      acc1 <- add(acc1, v2) over a2
+    f16 v3 = copy(acc1)
+    f16 v4 = copy(acc0)
+    f32 v5 = copy(v4)
+    v6 = -v5
+    v7 = exp(v6)
+    v8 = v7 + v0
+    f16 v9 = v5 / v8
+    v10 = v3 * v9
+    o[a0, a1] = v10
+# form
+sub s_959468dea9e8(p0 in 0..128, p1 in 0..512) -> v1:
+  for a0 in 0..512:
+    in0 = load x[p0, a0]
+    in1 = load wg[p1, a0]
+    f32 v0 = in0 * in1
+    acc0 <- add(acc0, v0) over a0
+  f16 v1 = acc0
+for a0 in 0..128:
+  for a1 in 0..512:
+    v0 = call s_959468dea9e8[x, wg](a0, a1)
+    f32 v1 = v0
+    v2 = -v1
+    v3 = exp(v2)
+    v4 = v3 + 1.0
+    f16 v5 = v1 / v4
+    v6 = call s_959468dea9e8[x, wu](a0, a1)
+    v7 = v5 * v6
+    o[a0, a1] = v7

@@ -351,9 +351,10 @@ of every statement type, and `tests/compiler/ir/stmt/test_text.py` over every co
 corpus lowerings.
 
 The tests under `tests/compiler/ir/stmt/` state what goes into the module and what comes out, and hold for any
-implementation of it. The ones under `tests/compiler/ir/stmt/implementation/` read this implementation's own
-summaries and memo and leave with it. The inner steps of normalization are tested beside their Rust, in
-`crates/emmy-ir` (`cargo test -p emmy-ir`); the extension exports the driver and the steps a pass calls, no other.
+implementation of it. The normal form is held under `tests/compiler/forms/`, as data: the forms that were decided, the
+bodies that must settle, and the kernels held to their values (see its `ARCHITECTURE.md`). The crate keeps the tests
+no such case can hold: a Kernel IR body, one step's own result, an error, the memo (`cargo test -p emmy-ir`). The
+extension exports the driver and the steps a pass calls, no other.
 
 ## `base.py`
 
@@ -843,9 +844,9 @@ so a value two readers share and the same value written once per reader are one 
 
 So one computation has one form however its source spells it. `tests/compiler/passes/test_one_form_per_computation.py`
 holds 21 spellings of a causal convolution with a carried history to one kernel, at two to nine tokens, and
-`normalize/random.rs` runs small random kernels as given and in their normal form and asks for one answer: the same
-values, an infinity the same infinity, no read further than the given kernel's loops reach, and a form that is its own
-normal form. Two kinds of kernel may be formed again into another form: a total read while it runs and at its end, whose
+`tests/compiler/forms/test_answers.py` runs small random kernels as given and in their normal form and asks for one
+answer: the same values, an infinity the same infinity, no read further than the given kernel's loops reach, and a form
+that is its own normal form. Two kinds of kernel may be formed again into another form: a total read while it runs and at its end, whose
 end a subroutine computes and the next round turns on its own, and a subroutine whose parameters two orders read alike.
 Two things are left as they are written. One chain of operations over other buffers stays written once for each, since
 one name for both would be a call of code no loop repeats. The factor of a scaled sum stays where its source put it, on
@@ -1443,7 +1444,7 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   gives, so one round can change what the next orders; the crate's `ARCHITECTURE.md` says why the rounds settle. A
   test holds the forms to the same rule: the normal form of every kernel the repository goldens' programs lower to, and
   of every kernel the realization corpus stores, is one normalization leaves alone
-  (`tests/compiler/ir/stmt/implementation/test_normal_form_is_final.py`), so a stored kernel never reads back as
+  (`tests/compiler/forms/test_normal_form_is_final.py`), so a stored kernel never reads back as
   another.
 - Legal motion and merging expose availability; equality alone never moves a value across a scope or an effect. This
   is scoped placement, not general partial redundancy elimination: separately executed sibling scopes and equality

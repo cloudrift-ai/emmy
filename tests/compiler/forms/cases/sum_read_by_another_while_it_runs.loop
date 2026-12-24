@@ -1,0 +1,21 @@
+# A sum that another reduction reads while it runs stays in the loop where that reduction is.
+# body
+for i in 0..4:
+  for j in 0..8:
+    for k in 0..16:
+      x = load X[i, k]
+      b <- add(b, x) over k
+      w = load W[j, k]
+      p = b * w
+      a <- add(a, p) over k
+    O[i, j] = a
+# form
+for a0 in 0..4:
+  for a1 in 0..8:
+    for a2 in 0..16:
+      in0 = load X[a0, a2]
+      in1 = load W[a1, a2]
+      acc0 <- add(acc0, in0) over a2
+      v0 = acc0 * in1
+      acc1 <- add(acc1, v0) over a2
+    O[a0, a1] = acc1
