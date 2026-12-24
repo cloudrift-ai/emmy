@@ -668,42 +668,8 @@ fn in_digits(held: Vec<Row>, ranges: &[&SimplifyCtx], taken: i64) -> Option<Vec<
         if !split(&high) || !split(&low) {
             continue;
         }
-        // The low digits stand on a circle of `weight` values: row 63 of a block is the row before the next one.
-        // They are read from where the places leave the widest gap, so the digit takes the fewest values.
-        let mut sides: Vec<(i128, i128)> = Vec::with_capacity(low.len());
-        for (row, ctx) in low.iter().zip(ranges) {
-            let span: Option<Vec<(i128, Interval)>> = (row.terms.values())
-                .map(|(by, read)| Some(((*by).into(), read.range(ctx)?)))
-                .collect();
-            let side = spans(&span?, row.number.into());
-            sides.push((side.lo, side.hi));
-        }
-        let all = |from: i128| -> i128 {
-            let moved = sides.iter().map(|(lo, hi)| match *lo >= from {
-                true => (lo - i128::from(weight), hi - i128::from(weight)),
-                false => (*lo, *hi),
-            });
-            let (least, most) = moved.fold((i128::MAX, i128::MIN), |held, side| {
-                (held.0.min(side.0), held.1.max(side.1))
-            });
-            most - least
-        };
-        let from = (sides.iter().map(|side| side.0))
-            .min_by_key(|from| (all(*from), std::cmp::Reverse(*from)))
-            .filter(|from| all(*from) < all(i128::MAX));
-        if let Some(from) = from {
-            for ((above, below), side) in high.iter_mut().zip(low.iter_mut()).zip(&sides) {
-                if side.0 >= from {
-                    above.number += 1;
-                    below.number -= weight;
-                }
-            }
-        }
         let mut digits = in_digits(high, ranges, taken * weight)?;
-        match from {
-            Some(_) => digits.push((taken, low)),
-            None => digits.extend(in_digits(low, ranges, taken)?),
-        }
+        digits.extend(in_digits(low, ranges, taken)?);
         return Some(digits);
     }
     Some(vec![(taken, held)])
@@ -780,16 +746,6 @@ mod tests {
 
     fn sides(table: &[Vec<Expression>], ranges: &[&SimplifyCtx]) -> Option<Vec<u128>> {
         solve(table, ranges, &named).map(|found| found.sides)
-    }
-
-    /// Three rows of every 64, a block's first two and its last: the last is the row before the next block, so the
-    /// box is nine blocks and three rows, not the 512 rows from the first to the last.
-    #[test]
-    fn three_rows_across_blocks_stand_over_the_blocks_and_three_rows() {
-        let ctx = under(&[("b", 8)]);
-        let row = |more: i64| sum(times(64, var("b")), Expression::int(more));
-        let table = vec![vec![row(0)], vec![row(1)], vec![row(63)]];
-        assert_eq!(sides(&table, &[&ctx, &ctx, &ctx]), Some(vec![3, 9]));
     }
 
     /// A row of `X` and a row of `Y`, beside a row of `X` in two digits that reads the low one as the row of `Y`:
