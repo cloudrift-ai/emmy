@@ -12,6 +12,4 @@ for a in 0..4:
 for a0 in 0..4:
   in0 = load scattered[a0]
   v0 = in0 * in0
-  v1 = select:
-    v0 when 1
-  out[a0] = v1
+  out[a0] = v0

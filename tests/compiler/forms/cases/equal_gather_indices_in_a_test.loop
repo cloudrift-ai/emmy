@@ -12,8 +12,6 @@ for i in 0..4:
   out[i] = v
 # form
 in0 = load x[0]
-v0 = select:
-  in0 when 1
-v1 = exp(v0)
+v0 = exp(in0)
 for a0 in 0..4:
-  out[a0] = v1
+  out[a0] = v0

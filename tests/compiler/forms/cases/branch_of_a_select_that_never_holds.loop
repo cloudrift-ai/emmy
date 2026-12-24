@@ -1,4 +1,5 @@
-# A branch of a select whose test can never hold leaves, and what only it read leaves with it.
+# A branch of a select whose test can never hold leaves, and what only it read leaves with it. The one branch left is
+# its value.
 # body
 for a in 0..4:
   near = load scattered[a]
@@ -11,6 +12,4 @@ for a in 0..4:
 # form
 for a0 in 0..4:
   in0 = load base[a0]
-  v0 = select:
-    in0 when true
-  out[a0] = v0
+  out[a0] = in0
