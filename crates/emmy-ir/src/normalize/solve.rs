@@ -11,13 +11,16 @@
 //! between two places and is no coordinate of either is a count of its own, which every hole that moves with it
 //! reads. A hole at which the answer does not hold, one each place computes its own way, is a parameter alone, over
 //! every integer the places read there; where nothing is solved, every hole is one.
+//!
+//! The table is solved as it stands first. Only from a place that has no answer so is a hole that holds a number in
+//! digits, a block and a row in it, read as its digits: two holes that share a block are then told to.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::outline::summed;
 use crate::Name;
 use crate::elementwise::Operation;
-use crate::expr::{Expression, Interval, SimplifyCtx, affine_form};
+use crate::expr::{Expression, Interval, SimplifyCtx};
 
 /// A ratio of two integers, in lowest terms, the divisor above zero.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -183,13 +186,13 @@ fn spans(terms: &[(i128, Interval)], number: i128) -> Interval {
         })
 }
 
-/// Of the answers `found`, the one of the fewest cells, of those the one of the most parameters, and of those the
+/// Of the answers `found`, the one of the fewest cells, of those the one of the fewest parameters, and of those the
 /// first.
 fn fewest(found: Vec<Solved>) -> Option<Solved> {
     let cells = |found: &Solved| {
         (found.sides.iter()).fold(1u128, |cells, side| cells.saturating_mul(*side))
     };
-    let best = |found: &Solved| (cells(found), std::cmp::Reverse(found.sides.len()));
+    let best = |found: &Solved| (cells(found), found.sides.len());
     let least = found.iter().map(best).min()?;
     found.into_iter().find(|found| best(found) == least)
 }
@@ -247,11 +250,13 @@ pub(super) fn solve(
         .collect();
     let computed: Vec<Vec<bool>> = whole.iter().map(|held| held.1.clone()).collect();
     let whole: Vec<Vec<Row>> = whole.into_iter().map(|held| held.0).collect();
-    // A hole that holds a number in digits at every place, `8 * b + i` with `i` below 8, is its digits: two holes
-    // that share a block are then told to, where the sum alone says only that they differ.
-    let mut rows: Vec<Vec<Row>> = vec![Vec::new(); whole.len()];
-    // Which hole each digit is of, and the number it is taken by there.
-    let mut digit_of: Vec<(usize, i64)> = Vec::new();
+    // The rows as they stand, each hole one digit taken once, and with a hole that holds a number in digits at
+    // every place, `8 * b + i` with `i` below 8, as its digits: two holes that share a block are then told to,
+    // where the sum alone says only that they differ. The table is solved as it stands first, and in digits only
+    // from a place that has no answer so.
+    type Digits = (Vec<Vec<Row>>, Vec<(usize, i64)>);
+    let plain: Digits = (whole.clone(), (0..stated).map(|hole| (hole, 1)).collect());
+    let mut cut_rows: Digits = (vec![Vec::new(); whole.len()], Vec::new());
     for hole in 0..stated {
         let held: Vec<Row> = whole.iter().map(|place| place[hole].clone()).collect();
         // A hole some place computes is not cut: what is left of its row there is no number in digits.
@@ -260,13 +265,12 @@ pub(super) fn solve(
             false => in_digits(held, ranges, 1)?,
         };
         for (weight, digit) in digits {
-            digit_of.push((hole, weight));
+            cut_rows.1.push((hole, weight));
             for (place, row) in digit.into_iter().enumerate() {
-                rows[place].push(row);
+                cut_rows.0[place].push(row);
             }
         }
     }
-    let holes = digit_of.len();
     // What each place reads in `rows`, in the order of its text, each with its range, and each as it is read.
     type Read = (Vec<Vec<(String, Interval)>>, Vec<Vec<Expression>>);
     let read_in = |rows: &[Vec<Row>]| -> Option<Read> {
@@ -286,29 +290,30 @@ pub(super) fn solve(
         }
         Some((reads, read_as))
     };
-    let reads = read_in(&rows)?.0;
+    let reads = read_in(&whole)?.0;
     // The place that reads the most says the parameters: its coordinates.
     // Of those, the one that reads its coordinates as they are: the fewest taken backwards, the least numbers.
-    let plain = |place: usize| {
-        let terms = rows[place].iter().flat_map(|row| row.terms.values());
+    let as_they_are = |place: usize| {
+        let terms = whole[place].iter().flat_map(|row| row.terms.values());
         let backwards = terms.filter(|(by, _)| *by < 0).count();
-        let numbers: i64 = rows[place].iter().map(|row| row.number.abs()).sum();
+        let numbers: i64 = whole[place].iter().map(|row| row.number.abs()).sum();
         (backwards, numbers, place)
     };
     // Any place may be the one whose coordinates the others are solved for: a flat index is the parameter where
     // a row and a column of it would read past what is read. Each is tried in that order, and of the answers that
     // hold the one of the fewest cells is taken, the first of those.
-    let mut order: Vec<usize> = (0..rows.len()).collect();
-    order.sort_by_key(|place| (std::cmp::Reverse(reads[*place].len()), plain(*place)));
-    // The answer from the coordinates of the place `first`, with each hole of `alone` a parameter alone, and the
-    // holes at which it does not hold.
-    let from = |first: usize, alone: &[bool]| -> Option<(Solved, Vec<usize>)> {
+    let mut order: Vec<usize> = (0..whole.len()).collect();
+    order.sort_by_key(|place| (std::cmp::Reverse(reads[*place].len()), as_they_are(*place)));
+    // The answer over the digits `digits` from the coordinates of the place `first`, with each hole of `alone` a
+    // parameter alone, and the holes at which it does not hold.
+    let from = |digits: &Digits, first: usize, alone: &[bool]| -> Option<(Solved, Vec<usize>)> {
+        let (digit_of, holes) = (&digits.1, digits.1.len());
         // The digits of a hole that is a parameter alone say nothing of the others.
-        let rows: Vec<Vec<Row>> = (rows.iter())
+        let rows: Vec<Vec<Row>> = (digits.0.iter())
             .map(|place| {
                 let said = place
                     .iter()
-                    .zip(&digit_of)
+                    .zip(digit_of)
                     .map(|(row, (hole, _))| match alone[*hole] {
                         true => Row::default(),
                         false => row.clone(),
@@ -499,59 +504,6 @@ pub(super) fn solve(
             }
             passed.push(held);
         }
-        // Two parameters every hole reads together, one at the other's count of values times what it takes the
-        // other at, are one parameter: the block and the row in it where no hole reads the block alone, and the two
-        // columns of a pair, `2 * j` and `2 * j + 1`, which are the column.
-        'together: loop {
-            for with in 0..sides.len() {
-                for other in (0..sides.len()).filter(|other| *other != with) {
-                    let names = [named(with), named(other)];
-                    let read = |held: &Expression| {
-                        let form = affine_form(held, &|name| names.contains(&name))?;
-                        let by = |name: &Name| form.1.get(name).copied().unwrap_or(0);
-                        Some((form.0, by(&names[0]), by(&names[1])))
-                    };
-                    let Ok(side) = i64::try_from(sides[other]) else {
-                        continue;
-                    };
-                    let together = |held: &Expression| match read(held) {
-                        Some((_, 0, 0)) => true,
-                        Some((_, high, low)) => low != 0 && high == low * side,
-                        None => !held.reads(names[0]) && !held.reads(names[1]),
-                    };
-                    let reads = stands.iter().any(|held| held.reads(names[1]));
-                    if !reads || !stands.iter().all(together) {
-                        continue;
-                    }
-                    // The one parameter takes the place of the first, and those after the second move up.
-                    let moved: HashMap<Name, Expression> = (other + 1..sides.len())
-                        .map(|at| (named(at), kept(at - 1)))
-                        .collect();
-                    let to = with - usize::from(other < with);
-                    for held in stands.iter_mut() {
-                        let mut made = held.clone();
-                        if let Some((rest, _, low)) = read(held).filter(|read| read.2 != 0) {
-                            made = plus(rest, times(low.into(), kept(with)));
-                        }
-                        // Both moves at once: the first parameter may itself stand past the second.
-                        let mut at = moved.clone();
-                        at.insert(named(with), kept(to));
-                        // The ranges of the parameters are those of before the move, and are not read here.
-                        made = made.substitute(&at);
-                        *held = made.simplify(&SimplifyCtx::empty()).unwrap_or(made);
-                    }
-                    for (place, held) in passed.iter_mut().enumerate() {
-                        let one = plus(times(side.into(), held[with].clone()), held[other].clone());
-                        held[with] = one.simplify(given[place]).unwrap_or(one);
-                        held.remove(other);
-                    }
-                    sides[with] *= sides[other];
-                    sides.remove(other);
-                    continue 'together;
-                }
-            }
-            break;
-        }
         // No hole reads, anywhere in the box, a value no place reads there: a sum of two parameters that the
         // places read up to 12 is no sum of them where the box takes it to 13, past the rows that are read.
         // A hole whose parameters are its own alone, the digits of one row, is not asked: three rows across a
@@ -602,11 +554,11 @@ pub(super) fn solve(
         inside.then_some((found, failed))
     };
     // A hole that does not hold, one a place computes its own way, is a parameter alone, and the rest is solved
-    // again without it. Where nothing is solved every hole is one: the parameters are then the holes.
-    let answer = |first: usize| -> Option<Solved> {
+    // again without it.
+    let answer = |digits: &Digits, first: usize| -> Option<Solved> {
         let mut alone = vec![false; stated];
         loop {
-            let (found, failed) = from(first, &alone)?;
+            let (found, failed) = from(digits, first, &alone)?;
             if failed.is_empty() {
                 return Some(found);
             }
@@ -615,8 +567,12 @@ pub(super) fn solve(
             }
         }
     };
-    let found: Vec<Solved> = order.into_iter().filter_map(answer).collect();
-    fewest(found).or_else(|| Some(from(0, &vec![true; stated])?.0))
+    // Beside the answers from each place, the holes themselves as the parameters: the answer where nothing is
+    // solved, and the one of fewer parameters where digits fill the same box, the two columns of a pair.
+    let solved = |first: usize| answer(&plain, first).or_else(|| answer(&cut_rows, first));
+    let found = order.into_iter().filter_map(solved);
+    let holes = from(&plain, 0, &vec![true; stated]).map(|found| found.0);
+    fewest(found.chain(holes).collect())
 }
 
 /// What one place holds at each hole, read over its counts: the ranges with those in them, and each as the number
@@ -913,8 +869,8 @@ mod tests {
         assert_eq!(sides(&table, &[&first, &second]), Some(vec![64, 8]));
     }
 
-    /// The same where the first place reads the rows of the first block alone: the block is a parameter of its own
-    /// that the first place passes none of, and with the row in it the one parameter over the 64 rows.
+    /// The same where the first place reads the rows of the first block alone: its row is the parameter, over the 64
+    /// rows the second place reads of it.
     #[test]
     fn a_row_in_two_digits_beside_a_row_of_the_first_block_stands_over_the_rows() {
         let ctx = under(&[("i", 8), ("j", 8)]);
@@ -924,10 +880,10 @@ mod tests {
         ];
         let found = solve(&table, &[&ctx, &ctx], &named).unwrap();
         let spelled = |held: &[Expression]| held.iter().map(Expression::text).collect::<Vec<_>>();
-        assert_eq!(found.sides, [8, 64]);
-        assert_eq!(spelled(&found.stands), ["_k1", "_k0"]);
-        assert_eq!(spelled(&found.passed[0]), ["j", "i"]);
-        assert_eq!(spelled(&found.passed[1]), ["j", "8 * i + j"]);
+        assert_eq!(found.sides, [64, 8]);
+        assert_eq!(spelled(&found.stands), ["_k0", "_k1"]);
+        assert_eq!(spelled(&found.passed[0]), ["i", "j"]);
+        assert_eq!(spelled(&found.passed[1]), ["8 * i + j", "j"]);
     }
 
     /// A row and a column at one place, a flat index and its quotient at another: the flat index is the parameter,
