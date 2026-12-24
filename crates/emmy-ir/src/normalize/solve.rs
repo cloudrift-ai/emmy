@@ -582,7 +582,7 @@ fn in_its_digits(
     let read: BTreeSet<Name> = place.iter().flat_map(|held| held.free_vars()).collect();
     for name in read {
         let mut by = BTreeSet::new();
-        (place.iter()).for_each(|held| divisors_in(held, name, &mut by));
+        (place.iter()).for_each(|held| divisors_in(held, name, &ctx, &mut by));
         // A coordinate of a symbolic axis has no digits: its range ends at no number.
         let counted = |range: &&Interval| range.lo == 0 && range.hi < SYMBOLIC_AXIS_HI;
         let Some(range) = ctx.ranges.get(&name).filter(counted) else {

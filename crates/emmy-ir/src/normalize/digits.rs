@@ -27,7 +27,7 @@ use super::{extend_simplify_ctx, with_bodies};
 use crate::axis::{Axis, Dim};
 use crate::body::Body;
 use crate::elementwise::Operation;
-use crate::expr::{Expression, SimplifyCtx, affine_form};
+use crate::expr::{Expression, QuasiAffine, SimplifyCtx, Term, affine_form};
 use crate::statement::{Loop, Statement};
 use crate::{Name, Result};
 
@@ -119,25 +119,44 @@ fn as_one(e: &Expression, a: Name, b: Name, flat: Name, extent: i64) -> Expressi
     }
 }
 
-/// The numbers `e` divides the coordinate `name` by, or takes its remainder by, into `out`.
-pub(super) fn divisors_in(e: &Expression, name: Name, out: &mut BTreeSet<i64>) {
-    if let Some((Operation::Divide | Operation::Remainder, [of, by])) = e.operation()
-        && of.as_var() == Some(&name)
-        && let Some(by) = by.int_literal().filter(|by| *by > 1)
-    {
-        out.insert(by);
+/// The numbers `e` divides the coordinate `name` by, or takes its remainder by, into `out`: the divisor of each
+/// quotient of the coordinate alone that the quasi-affine sum of `e` holds, read under the ranges `ctx`. A remainder
+/// is its quotient there, and a digit, `(x / 4) % 2`, the quotients by 4 and by 8, so the coordinate is cut at both
+/// ends of the digit at once. A quotient of the coordinate and a number, `(x + 1) / 4`, is no digit of it.
+pub(super) fn divisors_in(e: &Expression, name: Name, ctx: &SimplifyCtx, out: &mut BTreeSet<i64>) {
+    fn held(sum: &QuasiAffine, name: Name, ctx: &SimplifyCtx, out: &mut BTreeSet<i64>) {
+        for term in sum.terms.keys() {
+            match term {
+                Term::Name(_) => {}
+                Term::Quotient(of, by) => {
+                    let alone = of.constant == 0
+                        && of.terms.len() == 1
+                        && of.terms.get(&Term::Name(name)) == Some(&1);
+                    if alone {
+                        out.insert(*by);
+                    }
+                    held(of, name, ctx, out);
+                }
+                Term::Other(_) => {
+                    for child in term.expression().children() {
+                        divisors_in(&child, name, ctx, out);
+                    }
+                }
+            }
+        }
     }
-    for child in e.children() {
-        divisors_in(&child, name, out);
+    match QuasiAffine::with_others(e, ctx) {
+        Some(sum) => held(&sum, name, ctx, out),
+        None => (e.children().iter()).for_each(|child| divisors_in(child, name, ctx, out)),
     }
 }
 
 /// The numbers the statements of `body` divide the coordinate `name` by, or take its remainder by.
-fn divisors(body: &Body, name: Name) -> BTreeSet<i64> {
+fn divisors(body: &Body, name: Name, ctx: &SimplifyCtx) -> BTreeSet<i64> {
     let mut out = BTreeSet::new();
     for stmt in body.iter_stmts() {
         for e in stmt.own_expressions() {
-            divisors_in(&e, name, &mut out);
+            divisors_in(&e, name, ctx, &mut out);
         }
     }
     out
@@ -223,9 +242,10 @@ fn in_digits(outer: &Loop, ctx: &SimplifyCtx) -> Result<Option<Arc<Statement>>> 
     }
     // Each coordinate is cut into the digits its reads say. A nest that stands in those digits as it was given is
     // left as it is: the loops it was given as are its digits.
+    let ranges = under(&loops);
     let digits: Vec<Vec<i64>> = (loops.iter())
         .map(|walked| {
-            let by = divisors(&terminal, walked.held.axis.name);
+            let by = divisors(&terminal, walked.held.axis.name, &ranges);
             digits_of(walked.extent, &by, false)
         })
         .collect();
@@ -294,4 +314,34 @@ pub fn loops_in_their_digits(body: &Body, ctx: &SimplifyCtx) -> Result<Body> {
         })
         .collect();
     Ok(body.rebuilt(stmts?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::expr::{Interval, parse};
+
+    /// A coordinate is cut where the quasi-affine sum of an index divides it alone: at both ends of a digit, under
+    /// a whole multiple that left the quotient, and inside a choice. A quotient of the coordinate and a number, or
+    /// of a multiple of it, is no digit of it.
+    #[test]
+    fn the_divisors_of_a_coordinate_are_those_of_its_quotients_alone() {
+        let ctx = SimplifyCtx::empty()
+            .extend("x", Interval::new(0, 63), None)
+            .extend("y", Interval::new(0, 3), None);
+        for (index, by) in [
+            ("x / 4 % 2", &[4, 8][..]),
+            ("x % 8 + x / 2", &[2, 8]),
+            ("(8 * y + x) / 4", &[4]),
+            ("(x + 16) / 8", &[8]),
+            ("x / 4 < 2 ? x / 2 : 0", &[2, 4]),
+            ("(x + 1) / 4", &[]),
+            ("3 * x / 8", &[]),
+            ("y / 4", &[]),
+        ] {
+            let mut found = BTreeSet::new();
+            divisors_in(&parse(index).unwrap(), Name::new("x"), &ctx, &mut found);
+            assert_eq!(found.into_iter().collect::<Vec<_>>(), by, "{index}");
+        }
+    }
 }
