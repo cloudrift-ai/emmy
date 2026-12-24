@@ -17,6 +17,7 @@ from emmy.compiler.ir.expression import (
     CastExpression,
     Expression,
     Literal,
+    QuasiAffine,
     SimplifyCtx,
     TernaryExpression,
     Var,
@@ -183,7 +184,7 @@ def copies_aligned(load: Load, inner: str, chunk: int, inputs, *, per: int = 1) 
     its buffer — the source alignment a vector copy of that width needs. A copy starts where ``inner`` is a multiple
     of ``chunk · per`` (``per`` is how many ``inner`` positions one stored element holds: two for a packed byte), so
     the flat address at ``inner = chunk · per · j`` must be a provable multiple of ``chunk`` for every ``j``. The
-    proof reads the whole address, simplified: a slice's offset, a row stride off the grid, and ``inner`` split across
+    proof reads the whole address as its quasi-affine sum: a slice's offset, a row stride off the grid, and ``inner`` split across
     dims at a pitch off it (a slice reshaped flat) each leave a term it cannot prove, while a dense reshape's quotient
     and remainder recombine. A symbolic dim is an unknown factor of the strides before it, and the buffer's own base
     is aligned, as an allocation is. ``False`` for an unknown buffer."""
@@ -196,7 +197,7 @@ def copies_aligned(load: Load, inner: str, chunk: int, inputs, *, per: int = 1) 
         address = BinaryExpression("+", address, BinaryExpression("*", load.index[pos].substitute(start), stride))
         dim = t.shape[pos]
         stride = BinaryExpression("*", stride, Literal(dim.as_static(), "int") if dim.is_static else Var(f"__dim{pos}"))
-    return _divisible(address.simplify(SimplifyCtx.empty()), chunk)
+    return _divisible(address, chunk)
 
 
 def _run_gcd(a: int, b: int) -> int:
@@ -212,29 +213,32 @@ def _int_lit(e: Expression) -> int | None:
 
 
 def _divisible(expression: Expression, n: int) -> bool:
-    """Whether ``expression`` is PROVABLY a multiple of ``n``: every additive term is; a product's literal factor
-    ``c`` leaves ``n / gcd(c, n)`` to the other factor, and any other product needs one factor that is; a quotient
-    ``a / c`` is when ``a`` is a multiple of ``c · n``, a remainder ``a % c`` when both ``a`` and ``c`` are. Each rule
-    holds for any integer operands under C's truncating division. Conservative: an opaque var answers no."""
-    if n == 1:
-        return True
-    if (v := _int_lit(expression)) is not None:
-        return v % n == 0
-    if not isinstance(expression, BinaryExpression):
-        return False
-    if expression.op in ("+", "-"):
-        return _divisible(expression.left, n) and _divisible(expression.right, n)
-    if expression.op == "*":
-        for side, other in ((expression.left, expression.right), (expression.right, expression.left)):
-            if (c := _int_lit(other)) is not None:
-                return _divisible(side, n // math.gcd(c, n))
-        return _divisible(expression.left, n) or _divisible(expression.right, n)
-    if (c := _int_lit(expression.right)) is not None and c > 0:
-        if expression.op == "/":
-            return _divisible(expression.left, c * n)
-        if expression.op == "%":
-            return c % n == 0 and _divisible(expression.left, n)
-    return False
+    """Whether ``expression`` is PROVABLY a multiple of ``n``. It is read as its quasi-affine sum, so the proof does
+    not turn on how a quotient or a remainder is spelled, and a quotient beside what it leaves is the value: the
+    number of the sum is a multiple; whatever the sum takes ``c`` times owes ``n / gcd(c, n)``, which a name never
+    is, a quotient ``a / c`` is when ``a`` is a multiple of ``c`` times it, a remainder ``a % c`` when both ``a`` and
+    ``c`` are, and a product when one factor is. Conservative: an opaque var answers no."""
+    read = QuasiAffine.of(expression)
+    return read is not None and _multiple(read, n)
+
+
+def _multiple(read: QuasiAffine, n: int) -> bool:
+    """:func:`_divisible` of a quasi-affine sum."""
+    names, quotients, remainders, others, number = read.written()
+
+    def owed(taken: int) -> int:
+        return n // math.gcd(taken, n)
+
+    def product(other: Expression, n: int) -> bool:
+        return isinstance(other, BinaryExpression) and other.op == "*" and (_divisible(other.left, n) or _divisible(other.right, n))
+
+    return (
+        number % n == 0
+        and all(owed(taken) == 1 for taken, _ in names)
+        and all(owed(taken) == 1 or _multiple(of, by * owed(taken)) for taken, of, by in quotients)
+        and all(owed(taken) == 1 or (by % owed(taken) == 0 and _multiple(of, owed(taken))) for taken, of, by in remainders)
+        and all(owed(taken) == 1 or product(other, owed(taken)) for taken, other in others)
+    )
 
 
 def _axis_step(expression: Expression, axis: str) -> tuple[int, int] | None:
@@ -325,17 +329,23 @@ def _delinearized(index: tuple, shape: tuple) -> Expression | None:
 
 
 def split_pair(index: tuple, name: str) -> int | None:
-    """``Q`` when the expressions of ``index`` mentioning ``name`` are exactly one integer quotient and one
-    ``name % Q`` (the split-store spelling a re-fused axis reaches a buffer with, in either dim
-    order), else ``None``."""
+    """``Q`` when the expressions of ``index`` mentioning ``name`` are exactly one integer quotient ``name / Q`` and
+    one ``name % Q`` (the split-store spelling a re-fused axis reaches a buffer with, in either dim order), else
+    ``None``. Each is read as its quasi-affine sum, so the remainder is one however it is spelled."""
     carrying = [e for e in index if name in e.free_vars()]
     if len(carrying) != 2:
         return None
+    alone = ([(1, name)], [], [], [], 0)
     parts: dict[str, int] = {}
     for e in carrying:
-        if not (isinstance(e, BinaryExpression) and e.op in ("/", "//", "%") and e.left == Var(name) and isinstance(e.right, Literal)):
-            return None
-        parts["/" if e.op == "//" else e.op] = int(e.right.value)
+        read = QuasiAffine.of(e)
+        match read.written() if read is not None else None:
+            case ([], [(1, of, q)], [], [], 0) if of.written() == alone:
+                parts["/"] = q
+            case ([], [], [(1, of, q)], [], 0) if of.written() == alone:
+                parts["%"] = q
+            case _:
+                return None
     return parts["/"] if set(parts) == {"/", "%"} and parts["/"] == parts["%"] else None
 
 

@@ -7,7 +7,7 @@ import pytest
 from emmy.compiler.dim import Dim
 from emmy.compiler.dtype import BF16
 from emmy.compiler.graph import Tensor
-from emmy.compiler.ir.address import copies_aligned, digits_of
+from emmy.compiler.ir.address import copies_aligned, digits_of, split_pair
 from emmy.compiler.ir.expression import parse
 from emmy.compiler.ir.stmt import parse_body
 
@@ -94,3 +94,27 @@ def test_digits_of_reads_loops_in_full_range_as_one_coordinate(entry: str, exten
     order the sum spells them in; an overlap, a gap or a missing unit digit is not. The last two are the spelling the
     split of a coordinate writes: the highest multiple first, the lowest digit bare, other terms after it."""
     assert digits_of(parse(entry), extents) == digits
+
+
+# --- split_pair ------------------------------------------------------------------------------------------------------
+# A re-fused axis reaches a buffer through its quotient in one dim and its remainder in another.
+
+
+@pytest.mark.parametrize(
+    ("index", "pair"),
+    [
+        (("f / 8", "f % 8"), 8),
+        (("f % 8", "s", "f / 8"), 8),
+        (("f / 8", "f - 8 * (f / 8)"), 8),
+        (("f / 4 / 2", "f % 8"), 8),
+        (("f / 8", "f % 4"), None),
+        (("f / 8", "f % 8 + 1"), None),
+        (("f / 8", "f"), None),
+        (("f / 8",), None),
+    ],
+    ids=["pair", "pair-across-a-dim", "remainder-spelled-out", "quotient-in-two-steps", "two-divisors", "offset", "whole", "one-read"],
+)
+def test_a_split_store_is_one_quotient_and_its_remainder_however_spelled(index: tuple, pair: int | None) -> None:
+    """The two dims are read as their quasi-affine sums, so the pair is one whether the remainder is written with
+    ``%`` or as the value less its quotient, and whether the quotient is taken in one step or two."""
+    assert split_pair(tuple(parse(entry) for entry in index), "f") == pair

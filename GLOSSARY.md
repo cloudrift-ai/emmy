@@ -77,14 +77,14 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   coordinate, what a coordinate is pinned to, whether another comparison follows or cannot hold) and never reads how
   the condition is spelled. It answers exactly or not at all, and a test that is not affine in the coordinates is no
   part of it.
-- **Quasi-affine sum** — An integer expression read as whole multiples of names and of quotients by a number, and
-  the type that holds one (`QuasiAffine`, beside the affine form in the `emmy-ir` crate). Integer division floors, so
-  a remainder is the sum less its quotient taken the divisor's times and is no term of its own: `x % 8` is
-  `x - 8 * (x / 8)`, and a digit of a coordinate, `(x / 4) % 2`, is the quotient by 4 less twice the quotient by 8.
-  A quotient is read down to one form by what holds of every integer, and one the ranges hold in one block of its
-  divisor is a number, so `(8 * a + b) / 8` is `a` for `b` in `0..8`. Two expressions that read alike are equal at
-  every value; two that read apart may be equal still. The form of an index is such a sum, or one choice between two,
-  and the simplifier spells every quotient and remainder of integers by a number as this sum writes it.
+- **Quasi-affine sum** — An integer expression read as whole multiples of names and of quotients by a number, and the
+  type that holds one (`QuasiAffine`, beside the affine form in the `emmy-ir` crate and in `ir.expression`). Integer
+  division floors, so a remainder is the sum less its quotient taken the divisor's times and is no term of its own:
+  `x % 8` is `x - 8 * (x / 8)`, and a digit of a coordinate, `(x / 4) % 2`, is the quotient by 4 less twice the
+  quotient by 8. A quotient is read down to one form by what holds of every integer, and one the ranges hold in one
+  block of its divisor is a number, so `(8 * a + b) / 8` is `a` for `b` in `0..8`. Two expressions that read alike
+  are equal at every value; two that read apart may be equal still. The form of an index is such a sum, or one choice
+  between two, and the simplifier spells every quotient and remainder of integers by a number as this sum writes it.
 - **Graph** — A representation of a program as nodes connected by data-flow edges. A node usually represents an
   operation; an edge means that one operation uses a value produced by another.
 - **Node** — One item in a graph. In Emmy, it stores an operation, the names of the input buffers it reads (usually

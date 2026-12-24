@@ -35,6 +35,7 @@ CastExpression = _ir.CastExpression
 FlatIndex = _ir.FlatIndex
 Interval = _ir.Interval
 IntegerPolyhedron = _ir.IntegerPolyhedron
+QuasiAffine = _ir.QuasiAffine
 SimplifyCtx = _ir.SimplifyCtx
 
 parse = _ir.parse

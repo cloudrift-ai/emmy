@@ -975,6 +975,78 @@ pub fn placeholder(py: Python<'_>, d: usize) -> PyResult<Py<PyAny>> {
     Ok(PyExpression::wrap(py, &Expression::placeholder(d))?.unbind())
 }
 
+/// A sum taken some whole times with what it divides and the divisor: a quotient, or a remainder.
+type Divided = (i64, PyQuasiAffine, i64);
+
+/// A quasi-affine sum as it is written: its names, its quotients, its remainders and what it does not read into,
+/// each with how often it is taken, and its number.
+type Written<'py> = (
+    Vec<(i64, String)>,
+    Vec<Divided>,
+    Vec<Divided>,
+    Vec<(i64, Bound<'py, PyAny>)>,
+    i64,
+);
+
+/// An integer expression read as whole multiples of names and of quotients by a number
+/// (`emmy_ir::expr::QuasiAffine`): what a reader asks of an index, whatever way its quotients and remainders are
+/// spelled.
+#[pyclass(frozen, module = "emmy.compiler.ir.expression", name = "QuasiAffine")]
+pub struct PyQuasiAffine {
+    held: emmy_ir::expr::QuasiAffine,
+}
+
+#[pymethods]
+impl PyQuasiAffine {
+    /// The sum of `expression`, whose names the reader says are integers, a quotient the ranges of `ctx` hold in
+    /// one block a number. What is no sum is a term of its own. `None` where a coefficient leaves 64 bits.
+    #[staticmethod]
+    #[pyo3(signature = (expression, ctx = None))]
+    fn of(expression: &Bound<'_, PyAny>, ctx: Option<&Bound<'_, PyAny>>) -> PyResult<Option<Self>> {
+        let ctx = ctx.map(ctx_from_py).transpose()?.unwrap_or_default();
+        let held = emmy_ir::expr::QuasiAffine::with_others(&expression_from_py(expression)?, &ctx);
+        Ok(held.map(|held| PyQuasiAffine { held }))
+    }
+
+    /// The sum as it is written (`QuasiAffine::written`): `(names, quotients, remainders, others, number)`. A name
+    /// and what the sum does not read into come with how often each is taken; a quotient and a remainder with that,
+    /// the sum divided and the divisor.
+    fn written<'py>(&self, py: Python<'py>) -> PyResult<Written<'py>> {
+        let (left, remainders) = self.held.written();
+        let (mut names, mut quotients, mut others) = (Vec::new(), Vec::new(), Vec::new());
+        for (term, taken) in &left.terms {
+            match term {
+                emmy_ir::expr::Term::Name(name) => names.push((*taken, name.to_string())),
+                emmy_ir::expr::Term::Quotient(of, by) => {
+                    let held = (**of).clone();
+                    quotients.push((*taken, PyQuasiAffine { held }, *by));
+                }
+                emmy_ir::expr::Term::Other(_) => {
+                    others.push((*taken, PyExpression::wrap(py, &term.expression())?));
+                }
+            }
+        }
+        let remainders = remainders
+            .into_iter()
+            .map(|(taken, held, by)| (taken, PyQuasiAffine { held }, by))
+            .collect();
+        Ok((names, quotients, remainders, others, left.constant))
+    }
+
+    /// The sum as an expression, as it is written.
+    fn expression<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        PyExpression::wrap(py, &self.held.expression())
+    }
+
+    fn __eq__(&self, other: &Bound<'_, PyAny>) -> bool {
+        (other.cast::<PyQuasiAffine>()).is_ok_and(|other| other.get().held == self.held)
+    }
+
+    fn __repr__(&self) -> String {
+        format!("QuasiAffine({})", self.held.expression())
+    }
+}
+
 /// The two sides of a coordinate's range, each an expression or `None`.
 type Sides<'py> = (Option<Bound<'py, PyAny>>, Option<Bound<'py, PyAny>>);
 
@@ -1073,6 +1145,7 @@ impl PyIntegerPolyhedron {
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyExpression>()?;
     m.add_class::<PyIntegerPolyhedron>()?;
+    m.add_class::<PyQuasiAffine>()?;
     register_classes(m)?;
     m.add_class::<PyInterval>()?;
     m.add_class::<PySimplifyCtx>()?;
