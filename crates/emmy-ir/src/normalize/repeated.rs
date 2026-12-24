@@ -627,8 +627,8 @@ fn repeated_among(group: Vec<Vec<Site>>, folds: bool) -> Option<Vec<Vec<Site>>> 
         return group.iter().all(own).then_some(group);
     }
     let over: Vec<_> = (group.iter())
-        .map(|set| stands_over(&set.iter().collect::<Vec<_>>()))
-        .collect();
+        .map(|set| stands_over(&set.iter().collect::<Vec<_>>()).ok())
+        .collect::<Option<_>>()?;
     let kept = |at: usize| {
         let alike = || (0..group.len()).filter(|other| over[*other] == over[at]);
         alike().any(|other| own(&group[other]))
