@@ -1,5 +1,5 @@
 //! The simplifier: folds literals, drops algebraic identities and decides static comparisons under the ranges a
-//! [`SimplifyCtx`] carries; the affine form reads an index as anchor plus integer coefficients.
+//! [`SimplifyCtx`] carries.
 
 use std::collections::HashMap;
 use std::hash::Hash;
@@ -7,8 +7,6 @@ use std::sync::Arc;
 
 use super::{Expr, ExprClass, Expression, Lit, LitType, Num, Operation, PAST_F32, apply_binop};
 use crate::{Name, Result};
-
-use std::collections::BTreeMap;
 
 // --- the simplifier's helpers ---------------------------------------------------------------------
 
@@ -1210,74 +1208,6 @@ impl Expression {
     }
 }
 
-// --- the affine form ------------------------------------------------------------------------------
-
-/// `expression` as `anchor + Σ coeffs[v]·v` over `vars`; `None` when it is not affine in them.
-pub fn affine_form(
-    expression: &Expression,
-    vars: &dyn Fn(Name) -> bool,
-) -> Option<(Expression, BTreeMap<Name, i64>)> {
-    let uses = |e: &Expression| e.free_vars().into_iter().any(vars);
-    if !uses(expression) {
-        return Some((expression.clone(), BTreeMap::new()));
-    }
-    if let Expr::Var(name) = &**expression {
-        return Some((Expression::int(0), BTreeMap::from([(*name, 1)])));
-    }
-    if let Some((Operation::Negative, [inner])) = expression.operation() {
-        // The normal form spells `a - b` as `-b + a`: a negation flips every coefficient and the anchor.
-        let (anchor, coeffs) = affine_form(inner, vars)?;
-        let coeffs = coeffs
-            .into_iter()
-            .map(|(v, c)| Some((v, c.checked_neg()?)))
-            .collect::<Option<_>>()?;
-        return Some((Expression::apply(Operation::Negative, vec![anchor]), coeffs));
-    }
-    match expression.as_binary() {
-        Some((op @ (Operation::Add | Operation::Subtract), left, right)) => {
-            let (l_anchor, l_coeffs) = affine_form(left, vars)?;
-            let (r_anchor, r_coeffs) = affine_form(right, vars)?;
-            let sign = if op == Operation::Add { 1 } else { -1 };
-            let anchor = Expression::binary(op, l_anchor, r_anchor);
-            let mut coeffs = l_coeffs;
-            for (v, c) in r_coeffs {
-                let sum = coeffs
-                    .get(&v)
-                    .copied()
-                    .unwrap_or(0)
-                    .checked_add(c.checked_mul(sign)?)?;
-                coeffs.insert(v, sum);
-            }
-            coeffs.retain(|_, c| *c != 0);
-            Some((anchor, coeffs))
-        }
-        Some((Operation::Multiply, left, right)) => {
-            let (l_uses, r_uses) = (uses(left), uses(right));
-            if l_uses && r_uses {
-                return None;
-            }
-            let (side, mult) = if l_uses { (left, right) } else { (right, left) };
-            let Lit { value, .. } = mult.as_literal()?;
-            if !value.is_integral() {
-                return None;
-            }
-            let factor = value.as_int().ok()?;
-            let (sub_anchor, sub_coeffs) = affine_form(side, vars)?;
-            let anchor = if l_uses {
-                Expression::binary(Operation::Multiply, sub_anchor, mult.clone())
-            } else {
-                Expression::binary(Operation::Multiply, mult.clone(), sub_anchor)
-            };
-            let coeffs = sub_coeffs
-                .into_iter()
-                .map(|(v, c)| Some((v, c.checked_mul(factor)?)))
-                .collect::<Option<_>>()?;
-            Some((anchor, coeffs))
-        }
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1534,27 +1464,6 @@ mod tests {
                 assert_eq!(at(&given, i), at(&simplified, i), "{spelled} at {i}");
             }
         }
-    }
-
-    #[test]
-    fn the_affine_form_reads_a_negated_coordinate() {
-        // The normal form spells `key - row` as `-row + key`: the same coefficients as the subtraction.
-        let (row, key) = (Name::from("a1"), Name::from("a2"));
-        let vars = |name: Name| name == row || name == key;
-        let negated = Expression::binary(
-            Operation::Add,
-            Expression::apply(Operation::Negative, vec![Expression::var("a1")]),
-            Expression::var("a2"),
-        );
-        let subtracted = Expression::binary(
-            Operation::Subtract,
-            Expression::var("a2"),
-            Expression::var("a1"),
-        );
-        let (_, from_negation) = affine_form(&negated, &vars).unwrap();
-        let (_, from_subtraction) = affine_form(&subtracted, &vars).unwrap();
-        assert_eq!(from_negation, from_subtraction);
-        assert_eq!(from_negation, BTreeMap::from([(row, -1), (key, 1)]));
     }
 
     /// What lies in one block of its divisor is its own remainder, whichever way its terms go.

@@ -8,8 +8,8 @@
 //! Which names are coordinates is the reader's to say: the axes its loops bind. A comparison that reads any other
 //! name is no constraint, since a loaded value may be a float, and `y <= k && k < y + 1` holds at `k = y + 0.5`.
 //!
-//! It is built up a constraint at a time, as the affine form of a sum is built a term at a time
-//! (`normalize::canonical::affine_terms`). Every constraint goes in scaled to its smallest integer coefficients, and
+//! Each side of a comparison is an [`Affine`] sum. The polyhedron is built up a constraint at a time, as the affine
+//! form of a value sum is built a term at a time (`normalize::canonical::affine_terms`). Every constraint goes in scaled to its smallest integer coefficients, and
 //! is held once: one the polyhedron already says adds nothing, a tighter bound takes the place of the looser, a bound
 //! that meets the opposite one makes the equality they are, and a contradiction leaves no point.
 //!
@@ -19,121 +19,11 @@
 //! that an integer point is left or that none is. A test that is not affine in the coordinates (a comparison of a
 //! loaded value) is no constraint: [`IntegerPolyhedron::of`] hands it back.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
-use super::{Expression, SimplifyCtx, affine_form};
+use super::{Affine, Expression};
 use crate::Name;
 use crate::elementwise::Operation;
-
-/// An affine sum over integer coordinates: `Σ coefficient · name + constant`, with no zero coefficient.
-#[derive(Clone, PartialEq, Eq, Hash, Debug, Default)]
-pub struct Affine {
-    pub terms: BTreeMap<Name, i64>,
-    pub constant: i64,
-}
-
-impl Affine {
-    /// `expression` as an affine sum of `coordinates` with integer coefficients and an integer constant, or `None`:
-    /// it is not affine, or it reads a name that is no coordinate.
-    pub fn of(expression: &Expression, coordinates: &dyn Fn(Name) -> bool) -> Option<Affine> {
-        let (anchor, mut terms) = affine_form(expression, coordinates)?;
-        let constant = anchor.simplify(&SimplifyCtx::empty()).ok()?.int_literal()?;
-        terms.retain(|_, coefficient| *coefficient != 0);
-        Some(Affine { terms, constant })
-    }
-
-    /// `left - right`.
-    pub fn difference(
-        left: &Expression,
-        right: &Expression,
-        coordinates: &dyn Fn(Name) -> bool,
-    ) -> Option<Affine> {
-        Affine::of(
-            &Expression::binary(Operation::Subtract, left.clone(), right.clone()),
-            coordinates,
-        )
-    }
-
-    pub fn scaled(&self, factor: i64) -> Affine {
-        Affine {
-            terms: self
-                .terms
-                .iter()
-                .map(|(name, coefficient)| (*name, coefficient * factor))
-                .collect(),
-            constant: self.constant * factor,
-        }
-    }
-
-    /// [`Affine::scaled`], or `None` where a coefficient overflows.
-    fn checked_scaled(&self, factor: i64) -> Option<Affine> {
-        let terms = self
-            .terms
-            .iter()
-            .map(|(name, c)| Some((*name, c.checked_mul(factor)?)));
-        Some(Affine {
-            terms: terms.collect::<Option<_>>()?,
-            constant: self.constant.checked_mul(factor)?,
-        })
-    }
-
-    /// [`Affine::plus`], or `None` where a coefficient overflows.
-    fn checked_plus(&self, other: &Affine) -> Option<Affine> {
-        let mut terms = self.terms.clone();
-        for (name, coefficient) in &other.terms {
-            let held = terms.entry(*name).or_insert(0);
-            *held = held.checked_add(*coefficient)?;
-        }
-        terms.retain(|_, coefficient| *coefficient != 0);
-        let constant = self.constant.checked_add(other.constant)?;
-        Some(Affine { terms, constant })
-    }
-
-    pub fn plus(&self, other: &Affine) -> Affine {
-        let mut terms = self.terms.clone();
-        for (name, coefficient) in &other.terms {
-            *terms.entry(*name).or_insert(0) += coefficient;
-        }
-        terms.retain(|_, coefficient| *coefficient != 0);
-        Affine {
-            terms,
-            constant: self.constant + other.constant,
-        }
-    }
-
-    /// Whether `other` is this sum's coefficients negated, whatever the constants.
-    fn opposes(&self, other: &Affine) -> bool {
-        self.terms.len() == other.terms.len()
-            && self
-                .terms
-                .iter()
-                .zip(&other.terms)
-                .all(|(mine, theirs)| mine.0 == theirs.0 && *mine.1 == -*theirs.1)
-    }
-
-    /// The sum as an expression: its terms, then its constant where there is one, the order the normal form spells.
-    pub fn expression(&self) -> Expression {
-        let mut sum: Option<Expression> = None;
-        let mut add = |term: Expression| {
-            sum = Some(match sum.take() {
-                Some(held) => Expression::binary(Operation::Add, held, term),
-                None => term,
-            });
-        };
-        for (name, coefficient) in &self.terms {
-            add(Expression::binary(
-                Operation::Multiply,
-                Expression::int(*coefficient),
-                Expression::var(name),
-            ));
-        }
-        if self.constant != 0 || self.terms.is_empty() {
-            add(Expression::int(self.constant));
-        }
-        let sum = sum.expect("a term or the constant");
-        sum.simplify(&SimplifyCtx::empty()).unwrap_or(sum)
-    }
-}
 
 /// One affine constraint: its sum is zero (`equality`), or is at least zero.
 #[derive(Clone, PartialEq, Eq, Debug)]

@@ -8,7 +8,7 @@ use crate::Name;
 use crate::body::{Body, Seed, StmtRef, Subroutine, ordered_sibling_defs};
 use crate::dtype::DType;
 use crate::elementwise::Operation;
-use crate::expr::{Expr, ExprClass, ExprType, Expression, Num, affine_form};
+use crate::expr::{Affine, Expr, ExprClass, ExprType, Expression, Num};
 use crate::normalize::subroutines::{RETURN, nest};
 use crate::normalize::{affine_node, affine_terms};
 use crate::order::{commuting_runs, is_protocol};
@@ -368,18 +368,16 @@ impl Context<'_> {
         if !self.reads_axis(e) || !self.coordinate_only(e) {
             return None;
         }
-        let (anchor, coeffs) = affine_form(e, &|name| self.axes.contains_key(&name))?;
-        let mut terms = Vec::with_capacity(coeffs.len());
-        for (name, coeff) in coeffs {
+        let sum = Affine::of(e, &|name| self.axes.contains_key(&name))?;
+        let mut terms = Vec::with_capacity(sum.terms.len());
+        for (name, coeff) in sum.terms {
             terms.push((self.depth_of(name)?, coeff));
         }
         terms.sort_unstable();
         let terms = terms
             .into_iter()
             .map(|(depth, coeff)| Key::tuple([bound_axis(depth), Key::literal(coeff)]));
-        // The anchor comes as it was summed (`0 + 4`): its value is the integer.
-        let offset = anchor.eval(&HashMap::new()).ok()?.int()?;
-        Some((Key::tuple(terms), offset))
+        Some((Key::tuple(terms), sum.constant))
     }
 
     /// A value expression as digest material: `abstract_`, with a commutative node's operands in the order of what

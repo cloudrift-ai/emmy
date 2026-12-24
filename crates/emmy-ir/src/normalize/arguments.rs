@@ -11,10 +11,7 @@ use super::outline::Passed;
 use crate::Name;
 use crate::axis::{Axis, Dim};
 use crate::elementwise::Operation;
-use crate::expr::{Expression, SimplifyCtx, affine_form};
-
-/// A sum of coordinates and an integer: how many times it takes each coordinate, and the integer.
-pub(super) type Affine = (BTreeMap<Name, i64>, i64);
+use crate::expr::{Affine, Expression, SimplifyCtx};
 
 /// One parameter at one value: the expression passed for it, and the axis where it is a coordinate over one of
 /// symbolic extent, which is read as it is.
@@ -38,16 +35,13 @@ impl Parameter {
         &self.value
     }
 
-    /// The parameter as a sum of the coordinates it reads and an integer: how many times it takes each, and the
-    /// integer. `None` where it is no such sum (a quotient, a choice between two).
-    pub(super) fn affine(&self) -> Option<Affine> {
-        affine(&self.value)
-    }
-
     /// Whether this and `other` are two coordinates that are no one coordinate: each a sum of coordinates, neither
     /// the other taken some integer times with an integer more. An integer is none, and neither is `7 - i` beside `i`.
     pub(super) fn apart_from(&self, other: &Parameter) -> bool {
-        let (Some((own, _)), Some((base, _))) = (self.affine(), other.affine()) else {
+        let sum = |held: &Parameter| Affine::of(&held.value, &|_| true);
+        let (Some(Affine { terms: own, .. }), Some(Affine { terms: base, .. })) =
+            (sum(self), sum(other))
+        else {
             return false;
         };
         let multiple = |of: &BTreeMap<Name, i64>, by: &BTreeMap<Name, i64>| {
@@ -69,15 +63,6 @@ impl Parameter {
     pub(super) fn axis(&self) -> Option<(&Dim, &Expression)> {
         self.axis.as_ref().map(|extent| (extent, &self.value))
     }
-}
-
-/// `value` as a sum of the coordinates it reads and an integer; `None` where it is no such sum.
-pub(super) fn affine(value: &Expression) -> Option<Affine> {
-    let (more, terms) = affine_form(value, &|_| true)?;
-    let terms = terms.into_iter().filter(|(_, times)| *times != 0);
-    // The integer comes back as the sum it was read off, `0 + 1`.
-    let more = more.simplify(&SimplifyCtx::empty()).ok()?.int_literal()?;
-    Some((terms.collect(), more))
 }
 
 /// Whether the trips of the coordinate `name` repeat what `parameters` are between them: they read it through

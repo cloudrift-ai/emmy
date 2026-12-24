@@ -3,8 +3,8 @@
 //! An expression is a shared, immutable tree ([`Expression`] is an `Arc`). Its text is its one form: on the wire,
 //! in every listing and as its structural identity ([`Expression::text`] and [`parse`] are exact inverses). The
 //! simplifier ([`Expression::simplify`]) folds literals, drops algebraic identities and decides static comparisons
-//! under the ranges a [`SimplifyCtx`] carries; the affine form ([`affine_form`]) reads an index as anchor plus
-//! integer coefficients.
+//! under the ranges a [`SimplifyCtx`] carries; the affine sum ([`Affine`], [`affine_form`]) reads an index as integer
+//! multiples of coordinates and what is left.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -1704,12 +1704,14 @@ pub fn python_repr(text: &str) -> String {
     out
 }
 
+pub mod affine;
 pub mod parse;
 pub mod polyhedron;
 pub mod simplify;
 
+pub use affine::{Affine, affine_form};
 pub use parse::*;
-pub use polyhedron::{Affine, Constraint, IntegerPolyhedron};
+pub use polyhedron::{Constraint, IntegerPolyhedron};
 pub use simplify::*;
 
 /// How many blocks of `by` values the range `held` reaches into: one where every value of it has one quotient by

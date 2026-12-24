@@ -16,7 +16,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-use super::arguments::{Affine, Parameter, affine, made_of, parameter, repeated_over};
+use super::arguments::{Parameter, made_of, parameter, repeated_over};
 use super::canonical::{AffineTerms, affine_sum, unranked, value_canonical};
 use super::digits::parameters_in_their_digits;
 use super::solve::solve;
@@ -27,7 +27,7 @@ use super::{
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, Subroutine};
 use crate::elementwise::Operation;
-use crate::expr::{Expr, ExprClass, Expression, SimplifyCtx, affine_form};
+use crate::expr::{Affine, Expr, ExprClass, Expression, SimplifyCtx, affine_form};
 use crate::field::{Axes, Exprs, Rewriter};
 use crate::numbering::{Apart, Holes, Key, Number, Value, moved, places, role, unshared};
 use crate::order::updates_ahead;
@@ -635,24 +635,21 @@ impl Abstraction<'_> {
     /// ways the one of the fewest arguments, then of the least integer. Where there is none it is an argument of its
     /// own.
     fn told(&mut self, apart: &Expression) -> Expression {
-        let Some((own, more)) = affine(apart) else {
+        let sum = |value: &Expression| Affine::of(value, &|_| true);
+        let Some(own) = sum(apart) else {
             return self.param(apart);
         };
         let held: Vec<(usize, Affine)> = (self.params.iter().enumerate())
-            .filter_map(|(at, held)| Some((at, affine(&held.value)?)))
-            .filter(|(_, (read, _))| !read.is_empty())
+            .filter_map(|(at, held)| Some((at, sum(&held.value)?)))
+            .filter(|(_, read)| !read.terms.is_empty())
             .collect();
         // What is left of the sum once the arguments `taken`, each with its sign, are taken off: an integer, where
         // they are the whole of what it reads.
         let left = |taken: &[(i64, &(usize, Affine))]| -> Option<i64> {
-            let (mut read, mut more) = (own.clone(), more);
-            for (times, (_, (other, held))) in taken {
-                for (name, each) in other {
-                    *read.entry(*name).or_insert(0) -= times * each;
-                }
-                more -= times * held;
-            }
-            read.values().all(|times| *times == 0).then_some(more)
+            let left = taken.iter().fold(own.clone(), |left, (times, (_, other))| {
+                left.plus(&other.scaled(-times))
+            });
+            left.terms.is_empty().then_some(left.constant)
         };
         let mut ways: Vec<(usize, i64, Vec<(i64, usize)>)> = Vec::new();
         for (ahead, one) in held.iter().enumerate() {
@@ -1081,11 +1078,8 @@ fn parameters_of(
             let [at] = over(place)[..] else {
                 return None;
             };
-            let form = affine_form(&stands[&parameter(place)], &|name| name == names[at])?;
-            let more = form
-                .0
-                .int_literal()
-                .filter(|_| form.1.get(&names[at]) == Some(&1))?;
+            let sum = Affine::of(&stands[&parameter(place)], &|name| name == names[at])?;
+            let more = (sum.terms.get(&names[at]) == Some(&1)).then_some(sum.constant)?;
             let own = Expression::var(&argument(place));
             let less = Expression::binary(Operation::Subtract, own, Expression::int(more));
             Some((names[at], less))
