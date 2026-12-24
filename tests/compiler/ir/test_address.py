@@ -7,7 +7,7 @@ import pytest
 from emmy.compiler.dim import Dim
 from emmy.compiler.dtype import BF16
 from emmy.compiler.graph import Tensor
-from emmy.compiler.ir.address import copies_aligned, digits_of, split_pair
+from emmy.compiler.ir.address import copies_aligned, digits_of, gmem_axis_step, split_pair
 from emmy.compiler.ir.expression import parse
 from emmy.compiler.ir.stmt import parse_body
 
@@ -118,3 +118,49 @@ def test_a_split_store_is_one_quotient_and_its_remainder_however_spelled(index: 
     """The two dims are read as their quasi-affine sums, so the pair is one whether the remainder is written with
     ``%`` or as the value less its quotient, and whether the quotient is taken in one step or two."""
     assert split_pair(tuple(parse(entry) for entry in index), "f") == pair
+
+
+# --- gmem_axis_step --------------------------------------------------------------------------------------------------
+# How the flat address of a load moves along an axis: ``(delta, run)``, the step and the window it holds over (0 for
+# the whole extent), or ``None`` where the read is no step.
+
+
+@pytest.mark.parametrize(
+    ("index", "shape", "axis", "step"),
+    [
+        ("x[m, k]", (64, 256), "k", (1, 0)),
+        ("x[m, k]", (64, 256), "m", (256, 0)),
+        ("x[m, 2 * k + 1]", (64, 256), "k", (2, 0)),
+        ("x[m + 3, k]", (64, 256), "m", (256, 0)),
+        ("x[k / 64, s, k % 64]", (8, 16, 64), "k", (1, 64)),
+        ("x[k / 64, k % 64]", (8, 64), "k", (1, 64)),
+        ("x[h, k % 64]", (8, 64), "k", (1, 64)),
+        ("x[k / 64, h]", (8, 64), "k", (0, 64)),
+        ("x[(64 * h + k) / 64, (64 * h + k) % 64]", (8, 64), "k", (1, 64)),
+        ("x[(64 * h + k) / 64, (64 * h + k) % 64]", (8, 64), "h", (64, 0)),
+        ("x[(3 * k + n) / 16, (3 * k + n) % 16]", (8, 16), "k", (3, 0)),
+        ("x[(3 * k + n) / 16, (3 * k + n) % 16]", (8, 16), "n", (1, 0)),
+        ("s[(n * 4096 + k) / 4096, (n * 4096 + k) / 16 % 256, (n * 4096 + k) % 16]", (4, 256, 16), "k", (1, 16)),
+        ("s[(n * 4096 + k) / 4096, (n * 4096 + k) / 16 % 256, (n * 4096 + k) % 16]", (4, 256, 16), "n", (4096, 0)),
+        ("s[(3 * k + n) / 64, (3 * k + n) / 8 % 8, (3 * k + n) % 8]", (4, 8, 8), "k", (3, 0)),
+        ("s[0, (3 * k + n) / 8, (3 * k + n) % 8]", (1, 8, 8), "k", (3, 0)),
+        ("x[minimum(k, 3), 0]", (8, 4), "k", None),
+        ("x[k * m, 0]", (8, 4), "k", None),
+        ("x[3 * k / 4, k]", (8, 16), "k", None),
+        ("x[(3 * k + n) / 16, (3 * k + n) % 8]", (8, 16), "k", None),
+        ("x[k / 4, k % 8]", (8, 8), "k", (1, 4)),
+        ("x[m, k]", (64, 256), "j", None),
+        ("x[k, m]", (64, "seq"), "k", None),
+        ("x[m, k]", ("seq", 256), "k", (1, 0)),
+        ("x[k / 8, m, k % 8]", (4, "seq", 8), "k", (1, 8)),
+        ("x[k / 8, k % 8, m]", (4, 8, "seq"), "k", None),
+    ],
+)
+def test_the_flat_address_of_a_load_steps_along_an_axis(index: str, shape: tuple, axis: str, step) -> None:
+    """A plain coordinate steps by the stride of its dim. A blocked read, a quotient in one dim and a remainder in
+    another, steps by one inside a block. A reshape, whose dims re-read one flat coordinate by its strides, steps as
+    that coordinate does, whichever dims it leaves at one value. A clamp, a product of two coordinates and a
+    quotient that crosses blocks are no step, and neither is a read through a dim of unknown size beneath it."""
+    (load,) = parse_body(f"bf16 a = load {index}")
+    inputs = {load.input: Tensor(load.input, tuple(Dim(d) for d in shape), BF16)}
+    assert gmem_axis_step(load, axis, inputs) == step
