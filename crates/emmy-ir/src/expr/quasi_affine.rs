@@ -335,11 +335,10 @@ impl QuasiAffine {
         out
     }
 
-    /// The sum as an expression: what it adds of its names, its quotients and its remainders, then what it takes
-    /// away of them, then its number. A quotient that stands with what it leaves is written as the remainder, where
+    /// The sum as it is written: its remainders, each with how often it is taken, the sum it is the remainder of and
+    /// the divisor, and what is left beside them. A quotient that stands with what it leaves is a remainder where
     /// that costs less to write: `x - 8 * (x / 8)` is `x % 8`, and `x / 4 - 2 * (x / 8)` is `x / 4 % 2`.
-    pub fn expression(&self) -> Expression {
-        let (binary, int) = (Expression::binary, Expression::int);
+    pub fn written(&self) -> (QuasiAffine, Vec<(i64, QuasiAffine, i64)>) {
         let mut left = self.clone();
         let mut remainders = Vec::new();
         loop {
@@ -359,18 +358,30 @@ impl QuasiAffine {
                     };
                     let cost = rest.cost() + 1 + usize::from(times.abs() != 1);
                     if cost < best.0 {
-                        let remainder =
-                            binary(Operation::Remainder, dividend.expression(), int(by));
-                        best = (cost, Some((rest, (times, remainder))));
+                        best = (cost, Some((rest, (times, dividend, by))));
                     }
                 }
             }
-            let Some((rest, written)) = best.1 else {
+            let Some((rest, remainder)) = best.1 else {
                 break;
             };
             left = rest;
-            remainders.push(written);
+            remainders.push(remainder);
         }
+        (left, remainders)
+    }
+
+    /// The sum as an expression, as it is written ([`QuasiAffine::written`]): what it adds of its names, its
+    /// quotients and its remainders, then what it takes away of them, then its number.
+    pub fn expression(&self) -> Expression {
+        let (binary, int) = (Expression::binary, Expression::int);
+        let (left, remainders) = self.written();
+        let remainders = remainders.into_iter().map(|(times, of, by)| {
+            (
+                times,
+                binary(Operation::Remainder, of.expression(), int(by)),
+            )
+        });
         let terms = (left.terms.iter()).map(|(term, taken)| (*taken, term.expression()));
         // What is added stands ahead of what is taken away, and a number ahead of a sum that only takes away, so
         // the sum starts with no negation where it can: `2 - k`.
