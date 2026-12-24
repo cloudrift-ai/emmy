@@ -20,6 +20,7 @@ use super::arguments::{
     Affine, Parameter, Side, Sum, affine, boxed, made_of, parameter, repeated_over,
 };
 use super::canonical::{AffineTerms, affine_sum, value_canonical};
+use super::solve::solve;
 use super::ties::unranked;
 use super::{
     affine_terms, canonical_subroutine, extend_simplify_ctx, folded, inner_ctx, with_bodies,
@@ -1289,6 +1290,9 @@ fn related(sites: &[&Site]) -> Vec<Option<Relation>> {
 /// of it between them ([`boxed`]) and counts them from the first: the body has the least and the step, and a call takes
 /// them off.
 fn parameters_of(sites: &[&Site]) -> (Vec<Dim>, HashMap<Name, Expression>, Vec<Vec<Expression>>) {
+    if let Some(found) = solved(sites) {
+        return found;
+    }
     let first = sites[0];
     let (extents, stands, passed, own, relations) = boxes_of(sites);
     // An argument that is an expression of others is the body's, so what each of the others is to the value is read
@@ -1359,6 +1363,119 @@ fn parameters_of(sites: &[&Site]) -> (Vec<Dim>, HashMap<Name, Expression>, Vec<V
     let passed = passed.into_iter();
     let passed = passed.map(|held| order.iter().map(|old| held[*old].clone()).collect());
     (extents, stands.collect(), passed.collect())
+}
+
+/// [`parameters_of`] as the solution of one table ([`solve`]): what each site holds at each parameter of the way is a
+/// row of numbers over its own coordinates, the parameters of the subroutine are the coordinates of the site that
+/// reads the most, and every other site passes the expressions of its own coordinates those are there. The
+/// parameters stand in the order of what each is to the value ([`role`]), then by what each stands over. `None`
+/// where the table has no such solution that holds at every site, or a site stands over an extent that is no
+/// number: the relations are then looked for one by one.
+#[allow(clippy::type_complexity)]
+fn solved(
+    sites: &[&Site],
+) -> Option<(Vec<Dim>, HashMap<Name, Expression>, Vec<Vec<Expression>>)> {
+    let first = sites[0];
+    let stated = |held: &Parameter| match held.axis() {
+        Some((extent, _)) => extent.as_static().is_some(),
+        None => true,
+    };
+    if !sites.iter().all(|site| site.parameters.iter().all(stated)) {
+        return None;
+    }
+    let table: Vec<Vec<Expression>> = (sites.iter())
+        .map(|site| site.parameters.iter().map(|held| held.value().clone()).collect())
+        .collect();
+    let ranges: Vec<&SimplifyCtx> = sites.iter().map(|site| &site.ctx).collect();
+    let found = solve(&table, &ranges, &kept_name)?;
+    let (stands, passed) = found.written?;
+    let sides: Vec<i64> = (found.sides.iter())
+        .map(|side| i64::try_from(*side).ok())
+        .collect::<Option<_>>()?;
+    let stands: HashMap<Name, Expression> = (stands.into_iter().enumerate())
+        .map(|(place, held)| (parameter(place), held))
+        .collect();
+    // The arguments stand by what each is to the value, then by what each stands over, and the parameters by the
+    // first argument that reads them: of one argument, the one it takes by the greater number first, the block
+    // ahead of the row in it. The order the arguments were stated in is no part of the value.
+    let names: Vec<Name> = (0..sides.len()).map(kept_name).collect();
+    // An argument the body computes from the parameters, a choice between two of them, places none.
+    let taken = |place: usize, at: usize| -> i64 {
+        let form = affine_form(&stands[&parameter(place)], &|name| names.contains(&name));
+        let by = form.and_then(|form| form.1.get(&names[at]).copied());
+        by.map_or(0, i64::abs)
+    };
+    let over = |place: usize| -> Vec<usize> {
+        let mut held: Vec<usize> = (0..names.len())
+            .filter(|at| taken(place, *at) != 0)
+            .collect();
+        held.sort_by_key(|at| (Reverse(taken(place, *at)), *at));
+        held
+    };
+    // An argument the body computes is the body's, so what each of the others is to the value is read with that
+    // expression where the argument stood: over the arguments that are a parameter and a number.
+    let count = first.parameters.len();
+    let of: HashMap<Name, Expression> = (0..count)
+        .filter_map(|place| {
+            let [at] = over(place)[..] else {
+                return None;
+            };
+            let form = affine_form(&stands[&parameter(place)], &|name| name == names[at])?;
+            let more = form.0.int_literal().filter(|_| form.1.get(&names[at]) == Some(&1))?;
+            let own = Expression::var(&argument(place));
+            let less = Expression::binary(Operation::Subtract, own, Expression::int(more));
+            Some((names[at], less))
+        })
+        .collect();
+    let computed: HashMap<Name, Expression> = (0..count)
+        .filter(|place| over(*place).is_empty())
+        .filter_map(|place| {
+            let held = &stands[&parameter(place)];
+            let known = held.free_vars().iter().all(|name| of.contains_key(name));
+            (known && !held.free_vars().is_empty())
+                .then(|| (argument(place), held.substitute(&of)))
+        })
+        .collect();
+    let roles: Vec<Option<Value>> = match computed.is_empty() {
+        true => first.roles.clone(),
+        false => {
+            let cone = substituted(&first.cone, &computed);
+            let stated: Vec<Name> = (0..count).map(argument).collect();
+            let read = |place: usize| {
+                let read = role(&cone, Some(first.result), &stated, place, &[], &|_| {
+                    Key::None
+                });
+                read.ok().flatten()
+            };
+            (0..first.roles.len()).map(read).collect()
+        }
+    };
+    let mut places: Vec<usize> = (0..count).collect();
+    places.sort_by_cached_key(|place| {
+        let content: Vec<i64> = over(*place).iter().map(|at| sides[*at]).collect();
+        match roles.get(*place) {
+            Some(role) => (0, role.clone(), content, 0),
+            None => (1, None, Vec::new(), *place),
+        }
+    });
+    let mut order: Vec<usize> = Vec::with_capacity(names.len());
+    for at in places.iter().flat_map(|place| over(*place)) {
+        if !order.contains(&at) {
+            order.push(at);
+        }
+    }
+    order.extend((0..names.len()).filter(|at| !order.contains(at)).collect::<Vec<_>>());
+    let renamed: HashMap<Name, Expression> = (order.iter().enumerate())
+        .map(|(new, old)| (kept_name(*old), Expression::var(&kept_name(new))))
+        .collect();
+    let stands = stands.into_iter();
+    let stands = stands.map(|(name, held)| (name, held.substitute(&renamed)));
+    let extents = order.iter().map(|old| Dim::static_(sides[*old])).collect();
+    let passed = passed.into_iter().zip(sites).map(|(held, site)| {
+        let held = order.iter().map(|old| summed(&held[*old], &site.ctx));
+        held.collect()
+    });
+    Some((extents, stands.collect(), passed.collect()))
 }
 
 /// [`parameters_of`] in the order the arguments stand, and the parameters each argument stands over.
