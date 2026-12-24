@@ -11,11 +11,12 @@ for i in 0..24:
       a <- add(a, p) over k
     out[i, d] = a
 # form
-for a0 in 0..24:
-  for a1 in 0..4:
-    for a2 in 0..16:
-      in0 = load X[0, a0 / 3, a2]
-      in1 = load W[4 * (a0 % 3) + a1, a2]
-      v0 = in0 * in1
-      acc0 <- add(acc0, v0) over a2
-    out[a0, a1] = acc0
+for a0 in 0..8:
+  for a1 in 0..3:
+    for a2 in 0..4:
+      for a3 in 0..16:
+        in0 = load X[0, a0, a3]
+        in1 = load W[4 * a1 + a2, a3]
+        v0 = in0 * in1
+        acc0 <- add(acc0, v0) over a3
+      out[3 * a0 + a1, a2] = acc0
