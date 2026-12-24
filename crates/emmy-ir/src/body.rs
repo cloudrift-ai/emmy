@@ -7,7 +7,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::dtype::DType;
-use crate::expr::{Expression, Lit, Num};
+use crate::expr::{Expression, IndexForm, Lit, Num};
 use crate::field::{Axes, AxisRef, Exprs, Names, Visitor};
 use crate::numbering::{
     Apart, Key, Number, Site, expression_key, spelled_key, subroutine_apart, subroutine_number,
@@ -875,6 +875,40 @@ impl Body {
 
     pub fn accums(&self) -> Vec<StmtRef> {
         self.of_types(&[StatementType::Accum])
+    }
+
+    /// The indexes of this body, and of every subroutine it reaches, that are outside the form of an index
+    /// ([`IndexForm`]): a load's that is no sum and no one choice between two, and a store's that is no sum. Each is
+    /// told by its statement, its buffer and its text. A normal form holds none where the digits of every coordinate
+    /// could be cut.
+    pub fn indexes_outside_the_form(&self) -> Vec<String> {
+        fn read(body: &Body, out: &mut Vec<String>) {
+            for stmt in body.iter_stmts() {
+                let (store, buffer, index) = match &*stmt {
+                    Statement::Load(load) => (false, load.input, &load.index),
+                    Statement::Write(write) => (true, write.output, &write.index),
+                    _ => continue,
+                };
+                for held in index.iter() {
+                    let inside = match (IndexForm::of(held), store) {
+                        (Some(IndexForm::Sum(_)), _) => true,
+                        (form, store) => form.is_some() && !store,
+                    };
+                    if !inside {
+                        let what = if store { "store" } else { "load" };
+                        out.push(format!("{what} {buffer}[{}]", held.text()));
+                    }
+                }
+            }
+        }
+        let mut out = Vec::new();
+        read(self, &mut out);
+        let reached = self.map_reached(&mut |target| {
+            read(&target.body, &mut out);
+            Ok::<_, Error>(target)
+        });
+        debug_assert!(reached.is_ok());
+        out
     }
 
     /// Whether these statements read their own store back along `axis`: they store a buffer at a position by an

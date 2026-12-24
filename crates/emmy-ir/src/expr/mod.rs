@@ -1709,7 +1709,7 @@ pub mod parse;
 pub mod polyhedron;
 pub mod simplify;
 
-pub use affine::{Affine, affine_form};
+pub use affine::{Affine, IndexForm, affine_form};
 pub use parse::*;
 pub use polyhedron::{Constraint, IntegerPolyhedron};
 pub use simplify::*;

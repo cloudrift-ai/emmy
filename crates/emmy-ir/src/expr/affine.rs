@@ -11,7 +11,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{Expr, Expression, Lit, SimplifyCtx};
+use super::{Expr, Expression, Lit, LitType, SimplifyCtx};
 use crate::Name;
 use crate::elementwise::Operation;
 
@@ -125,6 +125,72 @@ impl Affine {
     }
 }
 
+/// What a load reads a buffer at, in the normal form: a sum of names, each taken some whole times, and a number, or
+/// one choice between two such sums. A name is a coordinate or an integer a statement loaded, which a cast to an
+/// integer leaves as it is. A store writes at a sum alone: a choice there could write one cell twice.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum IndexForm {
+    Sum(Affine),
+    /// The first of `sides` where `apart`, the left of the test less its right, is to zero as `test` says, and the
+    /// second elsewhere: a clamp, a row read in place of one past the end, a table read at a signed code.
+    Choice {
+        test: Operation,
+        apart: Affine,
+        sides: [Affine; 2],
+    },
+    /// The lesser or the greater of a sum and a number, as `held` says: a clamp the simplifier leaves whole.
+    Held {
+        held: Operation,
+        sum: Affine,
+        end: i64,
+    },
+}
+
+impl IndexForm {
+    /// `expression` as an index of the form, or `None`: it reads a quotient, a remainder, a product of two names, or
+    /// a choice inside a choice.
+    pub fn of(expression: &Expression) -> Option<IndexForm> {
+        fn named(expression: &Expression) -> Expression {
+            match &**expression {
+                Expr::Cast(to, inner) if to.is(LitType::Int) && inner.as_var().is_some() => {
+                    inner.clone()
+                }
+                _ => expression.map_children(&mut |child| named(child)),
+            }
+        }
+        let sum = |expression: &Expression| Affine::of(&named(expression), &|_| true);
+        if let Some(sum) = sum(expression) {
+            return Some(IndexForm::Sum(sum));
+        }
+        if let Some((test, [one, other])) = expression.choice() {
+            let (test, [left, right]) = test.operation()? else {
+                return None;
+            };
+            let apart = Affine::difference(&named(left), &named(right), &|_| true)?;
+            return test.is_comparison().then_some(IndexForm::Choice {
+                test,
+                apart,
+                sides: [sum(one)?, sum(other)?],
+            });
+        }
+        let (held @ (Operation::Minimum | Operation::Maximum), [one, other]) =
+            expression.operation()?
+        else {
+            return None;
+        };
+        let (end, of) = match (one.int_literal(), other.int_literal()) {
+            (Some(end), _) => (end, other),
+            (_, Some(end)) => (end, one),
+            _ => return None,
+        };
+        Some(IndexForm::Held {
+            held,
+            sum: sum(of)?,
+            end,
+        })
+    }
+}
+
 /// `expression` as `anchor + Σ coeffs[v]·v` over `vars`; `None` when it is not affine in them.
 pub fn affine_form(
     expression: &Expression,
@@ -214,5 +280,40 @@ mod tests {
         let (_, from_subtraction) = affine_form(&subtracted, &vars).unwrap();
         assert_eq!(from_negation, from_subtraction);
         assert_eq!(from_negation, BTreeMap::from([(row, -1), (key, 1)]));
+    }
+
+    #[test]
+    fn an_index_is_a_sum_or_one_choice_between_two() {
+        let read = |text: &str| IndexForm::of(&crate::expr::parse(text).unwrap());
+        assert!(matches!(read("8 * p0 + p1 - 1"), Some(IndexForm::Sum(_))));
+        // A clamp, a row read in place of one past the end, and a table read at a signed code a statement loaded.
+        for choice in [
+            "t < 3 ? 0 : t - 3",
+            "p1 + a0 < 3 ? p1 + a0 + 1 : 0",
+            "(int)v < 0 ? (int)v + 256 : (int)v",
+        ] {
+            assert!(
+                matches!(read(choice), Some(IndexForm::Choice { .. })),
+                "{choice}"
+            );
+        }
+        let Some(IndexForm::Choice { test, apart, .. }) = read("i + 1 < 2 * j ? i : j") else {
+            panic!("a choice");
+        };
+        assert_eq!((test, apart.constant), (Operation::Less, 1));
+        assert!(matches!(
+            read("minimum(30, 8 * p0 + p1)"),
+            Some(IndexForm::Held { end: 30, .. })
+        ));
+        // A quotient, a remainder, a product of two names and a choice inside a choice are outside the form.
+        for outside in [
+            "m / 8",
+            "a1 % 2",
+            "i * j",
+            "(i < 2 ? i : 2) + j",
+            "i < 2 ? (j < 1 ? 0 : j) : 2",
+        ] {
+            assert_eq!(read(outside), None, "{outside}");
+        }
     }
 }
