@@ -8,8 +8,12 @@
 //! A quotient is read down to one form by what holds of every integer. The whole multiples of the divisor leave it:
 //! `(8 * a + b + 9) / 8` is `a + 1 + (b + 1) / 8`. What its terms and its divisor share is divided out:
 //! `(2 * a + 5) / 6` is `(a + 2) / 3`. A quotient of a quotient is one quotient: `(x / 4 + 1) / 2` is `(x + 4) / 8`.
-//! And one the ranges hold in one block of its divisor is a number. Two expressions that read alike are equal at
-//! every value. Two that read apart may be equal still: `x / 2 + (x + 1) / 2` is `x`, and nothing here says so.
+//! The ranges say two things more. A quotient they hold in one block of its divisor is a number, and terms they hold
+//! under what the others share with the divisor floor away: `(256 * b + c) / 4096` is `b / 16` for `c` in `0..256`.
+//! Two expressions that read alike are equal at every value. Two that read apart may be equal still:
+//! `x / 2 + (x + 1) / 2` is `x`, and nothing here says so.
+//!
+//! The sum is written back with no help from the simplifier, so the simplifier may ask it.
 //!
 //! The reader says the names are integers: over a float a quotient does not floor. A choice, a product of two names
 //! and a quotient by a name are no such sum, and neither is one with a coefficient that leaves `i64`.
@@ -114,11 +118,20 @@ impl QuasiAffine {
             ..0 => return self.scaled(-1)?.over(by.checked_neg()?, ctx),
             _ => {}
         }
-        // The whole multiples of the divisor leave the quotient.
         let number = |constant| QuasiAffine {
             terms: BTreeMap::new(),
             constant,
         };
+        // One the ranges hold in one block of its divisor is a number, as it stands and with its multiples taken out.
+        let block = |of: &QuasiAffine, by: i64| {
+            let held = of.range(ctx)?;
+            let (block, last) = (held.lo.div_euclid(by.into()), held.hi.div_euclid(by.into()));
+            i64::try_from(block).ok().filter(|_| block == last)
+        };
+        if let Some(block) = block(self, by) {
+            return Some(number(block));
+        }
+        // The whole multiples of the divisor leave the quotient.
         let mut out = number(self.constant.div_euclid(by));
         let mut left = number(self.constant.rem_euclid(by));
         for (term, taken) in &self.terms {
@@ -128,21 +141,36 @@ impl QuasiAffine {
         if left.terms.is_empty() {
             return Some(out);
         }
-        // What the terms and the divisor share is divided out, and the number floors with them.
-        let shared = left
-            .terms
-            .values()
-            .fold(by, |shared, taken| common(shared, *taken));
-        left.terms.values_mut().for_each(|taken| *taken /= shared);
-        left.constant /= shared;
-        let by = by / shared;
-        // One the ranges hold in one block of its divisor is a number.
-        let blocks =
-            |held: Interval| (held.lo.div_euclid(by.into()), held.hi.div_euclid(by.into()));
-        if let Some((block, last)) = left.range(ctx).map(blocks)
-            && block == last
-        {
-            return out.plus(&number(i64::try_from(block).ok()?), 1);
+        // What the divisor shares with the terms taken farthest is divided out, and what stands under it floors away:
+        // the number, and the terms the ranges hold under it. `(256 * b + c) / 4096` is `b / 16` for `c` in `0..256`.
+        let mut by = by;
+        loop {
+            let mut taken: Vec<i64> = left.terms.values().copied().collect();
+            taken.sort_by_key(|taken| std::cmp::Reverse(*taken));
+            let mut shared = by;
+            let found = taken.iter().find_map(|taken| {
+                shared = common(shared, *taken);
+                let mut under = number(left.constant % shared);
+                for (term, taken) in &left.terms {
+                    under = under.with(term, taken % shared)?;
+                }
+                let held = |range: Interval| range.lo >= 0 && range.hi < shared.into();
+                (shared > 1 && (under.terms.is_empty() || under.range(ctx).is_some_and(held)))
+                    .then_some(shared)
+            });
+            let Some(shared) = found else {
+                break;
+            };
+            left.terms.values_mut().for_each(|taken| *taken /= shared);
+            left.terms.retain(|_, taken| *taken != 0);
+            left.constant /= shared;
+            by /= shared;
+            if left.terms.is_empty() {
+                return Some(out);
+            }
+        }
+        if let Some(block) = block(&left, by) {
+            return out.plus(&number(block), 1);
         }
         // A quotient of a quotient, and of what stands beside one, is one quotient.
         let mut quotients = left.terms.iter().filter_map(|(term, taken)| match term {
@@ -157,26 +185,10 @@ impl QuasiAffine {
         out.with(&Term::Quotient(Arc::new(left), by), 1)
     }
 
-    /// The least and the greatest the sum can be under the ranges `ctx` gives its names: `None` where one has none.
+    /// The least and the greatest the sum can be under the ranges `ctx` gives its names, read off the sum as it is
+    /// written, where a remainder stays under its divisor: `None` where a name has no range.
     fn range(&self, ctx: &SimplifyCtx) -> Option<Interval> {
-        let constant = i128::from(self.constant);
-        let mut sum = Interval::new(constant, constant);
-        for (term, taken) in &self.terms {
-            let of = match term {
-                Term::Name(name) => *ctx.ranges.get(name)?,
-                Term::Quotient(of, by) => {
-                    let (of, by) = (of.range(ctx)?, i128::from(*by));
-                    Interval::new(of.lo.div_euclid(by), of.hi.div_euclid(by))
-                }
-            };
-            let taken = i128::from(*taken);
-            let (one, other) = (taken.checked_mul(of.lo)?, taken.checked_mul(of.hi)?);
-            sum = Interval::new(
-                sum.lo.checked_add(one.min(other))?,
-                sum.hi.checked_add(one.max(other))?,
-            );
-        }
-        Some(sum)
+        self.expression().range(ctx)
     }
 
     /// What the sum costs to write: a thing for each term, one more for a term taken other than once, and one for
@@ -212,9 +224,9 @@ impl QuasiAffine {
         out
     }
 
-    /// The sum as an expression: its names, its quotients, its remainders, then its number. A quotient that stands
-    /// with what it leaves is written as the remainder, where that costs less to write: `x - 8 * (x / 8)` is
-    /// `x % 8`, and `x / 4 - 2 * (x / 8)` is `x / 4 % 2`.
+    /// The sum as an expression: what it adds of its names, its quotients and its remainders, then what it takes
+    /// away of them, then its number. A quotient that stands with what it leaves is written as the remainder, where
+    /// that costs less to write: `x - 8 * (x / 8)` is `x % 8`, and `x / 4 - 2 * (x / 8)` is `x / 4 % 2`.
     pub fn expression(&self) -> Expression {
         let (binary, int) = (Expression::binary, Expression::int);
         let mut left = self.clone();
@@ -225,7 +237,9 @@ impl QuasiAffine {
             for (term, taken) in &left.terms {
                 for (dividend, by) in left.dividends(term) {
                     // `taken` of the quotient is `-taken / by` of the remainder, and as much less of the dividend.
-                    let times = -taken / by;
+                    let Some(times) = taken.checked_neg().map(|away| away / by) else {
+                        continue;
+                    };
                     let rest = (left.clone().with(term, -taken))
                         .filter(|_| taken % by == 0)
                         .and_then(|without| without.plus(&dividend, -times));
@@ -236,8 +250,7 @@ impl QuasiAffine {
                     if cost < best.0 {
                         let remainder =
                             binary(Operation::Remainder, dividend.expression(), int(by));
-                        let written = binary(Operation::Multiply, int(times), remainder);
-                        best = (cost, Some((rest, written)));
+                        best = (cost, Some((rest, (times, remainder))));
                     }
                 }
             }
@@ -247,18 +260,32 @@ impl QuasiAffine {
             left = rest;
             remainders.push(written);
         }
-        let terms = left.terms.iter().map(|(term, taken)| {
-            let read = match term {
-                Term::Name(name) => Expression::var(name),
-                Term::Quotient(of, by) => binary(Operation::Divide, of.expression(), int(*by)),
-            };
-            binary(Operation::Multiply, int(*taken), read)
+        let terms = left.terms.iter().map(|(term, taken)| match term {
+            Term::Name(name) => (*taken, Expression::var(name)),
+            Term::Quotient(of, by) => {
+                (*taken, binary(Operation::Divide, of.expression(), int(*by)))
+            }
         });
-        let number = (left.constant != 0).then(|| int(left.constant));
-        let sum = (terms.chain(remainders).chain(number))
-            .reduce(|sum, term| binary(Operation::Add, sum, term))
-            .unwrap_or_else(|| int(0));
-        sum.simplify(&SimplifyCtx::empty()).unwrap_or(sum)
+        // What is added stands ahead of what is taken away, so the sum starts with no negation where it can.
+        let mut parts: Vec<(i64, Expression)> = terms.chain(remainders).collect();
+        parts.sort_by_key(|(taken, _)| *taken < 0);
+        let mut sum: Option<Expression> = None;
+        for (taken, read) in parts {
+            let times = |by: i64| match by {
+                1 => read.clone(),
+                _ => binary(Operation::Multiply, int(by), read.clone()),
+            };
+            sum = Some(match (sum, taken.checked_neg().filter(|_| taken < 0)) {
+                (Some(held), Some(away)) => binary(Operation::Subtract, held, times(away)),
+                (Some(held), None) => binary(Operation::Add, held, times(taken)),
+                (None, _) => times(taken),
+            });
+        }
+        match (sum, left.constant) {
+            (None, number) => int(number),
+            (Some(sum), 0) => sum,
+            (Some(sum), number) => binary(Operation::Add, sum, int(number)),
+        }
     }
 }
 
@@ -350,6 +377,19 @@ mod tests {
             (&[("x", 8)], "x / 4 % 2", "x / 4"),
             (&[("x", 8)], "(x + 8) / 8", "1"),
             (&[("a", 3), ("b", 2)], "(2 * a + b) / 6", "0"),
+            (
+                &[("c", 256)],
+                "(6144 * a + 256 * b + c) / 4096",
+                "a + (8 * a + b) / 16",
+            ),
+            (
+                &[("c", 256)],
+                "(6144 * a + 256 * b + 2 * c) / 4096",
+                "a + (1024 * a + 128 * b + c) / 2048",
+            ),
+            (&[("i", 41)], "(i % 4 + 3) / 4 + i / 4", "(i + 3) / 4"),
+            (&[("i", 2)], "(3 - i) / 2", "1"),
+            (&[("i", 2)], "(1 - i) % 2", "1 - i"),
         ] {
             let ctx = ranges(given);
             let (left, right) = (read(one, &ctx), read(other, &ctx));
