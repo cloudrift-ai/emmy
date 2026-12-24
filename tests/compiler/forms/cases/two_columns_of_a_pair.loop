@@ -1,5 +1,6 @@
 # The two columns of a pair are read at `2 * j` and `2 * j + 1`, beside the group of eight the pair is in: one
-# subroutine over the groups and the columns, and between them the calls read every column of the group.
+# subroutine over the groups, the pairs of a group and the two columns of a pair, called at each column of the pair.
+# The calls read every column of the group between them.
 # body
 for i in 0..4:
   for j in 0..16:
@@ -14,18 +15,18 @@ for i in 0..4:
     v = s * t
     out[i, j] = v
 # form
-sub s_7c9d7964cfda(p0 in 0..2, p1 in 0..16) -> acc0:
+sub s_b228f07b5be6(p0 in 0..2, p1 in 0..8, p2 in 0..2) -> acc0:
   for a0 in 0..8:
-    in0 = load A[16 * p0 + p1, a0]
+    in0 = load A[16 * p0 + 2 * p1 + p2, a0]
     in1 = load B[p0, a0]
     v0 = in0 * in1
     acc0 <- add(acc0, v0) over a0
-sub s_fdb2a0aea636(p0 in 0..8, p1 in 0..2) -> v2:
-  v0 = call s_7c9d7964cfda[A, B](p1, 2 * p0 + 1)
-  v1 = call s_7c9d7964cfda[A, B](p1, 2 * p0)
+sub s_f8f750e15b20(p0 in 0..2, p1 in 0..8) -> v2:
+  v0 = call s_b228f07b5be6[A, B](p0, p1, 0)
+  v1 = call s_b228f07b5be6[A, B](p0, p1, 1)
   v2 = v0 * v1
 for a0 in 0..2:
   for a1 in 0..4:
     for a2 in 0..8:
-      v0 = call s_fdb2a0aea636[A, B](a2, a0)
+      v0 = call s_f8f750e15b20[A, B](a0, a2)
       out[a1, 8 * a0 + a2] = v0
