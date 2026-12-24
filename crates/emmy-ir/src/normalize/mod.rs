@@ -389,6 +389,10 @@ pub mod selects;
 pub mod siblings;
 pub mod simplify;
 mod skeleton;
+// The parameters of a subroutine as one solved problem: built beside the rule's own reading, which it does not
+// replace yet, and compared with it on every forms case and corpus kernel.
+#[cfg(test)]
+mod solve;
 pub mod subroutines;
 pub mod ties;
 

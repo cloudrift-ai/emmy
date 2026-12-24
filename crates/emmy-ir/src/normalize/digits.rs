@@ -137,7 +137,7 @@ fn divisors(body: &Body, name: Name) -> BTreeSet<i64> {
 
 /// The extents of the digits a coordinate of `extent` values read by `divisors` is cut into, the most significant
 /// first: one extent where no divisor cuts it.
-fn digits_of(extent: i64, divisors: &BTreeSet<i64>) -> Vec<i64> {
+pub(super) fn digits_of(extent: i64, divisors: &BTreeSet<i64>) -> Vec<i64> {
     let mut kept: Vec<i64> = Vec::new();
     for by in divisors {
         let nests = kept.last().is_none_or(|last| by % last == 0);
