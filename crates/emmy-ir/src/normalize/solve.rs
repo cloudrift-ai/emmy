@@ -1,9 +1,11 @@
 //! The parameters of one computation that stands at several places, found as the relationships between them.
 //!
 //! Each place passes an integer expression of its own coordinates for each parameter of the computation as it was
-//! read: a table, a row a place and a column a parameter. A column that is a sum of other columns, each taken some
-//! whole times, and a number, the same at every place, is no parameter: the body computes it from them. So is a
-//! column that is one expression of the others at every place, a clamp of another or its quotient. Every other
+//! read: a table, a row a place and a column a parameter. A place reads its coordinates in their digits
+//! ([`in_its_digits`]): one it reads through a quotient or a remainder by a number is the sum of its digits there, so
+//! what a place holds is a sum of them, or a choice between sums, and no quotient. A column that is a sum of other
+//! columns, each taken some whole times, and a number, the same at every place, is no parameter: the body computes
+//! it from them. So is a column that is one expression of the others at every place, a clamp of another. Every other
 //! column is a parameter, over the values the places pass for it between them, and a place passes what it holds
 //! there. No place is chosen, and no shape of relationship is looked for one by one.
 //!
@@ -13,8 +15,10 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use super::digits::{digits_of, divisors_in};
 use super::outline::summed;
 use crate::Name;
+use crate::axis::SYMBOLIC_AXIS_HI;
 use crate::elementwise::Operation;
 use crate::expr::{Expression, Interval, SimplifyCtx};
 
@@ -448,8 +452,15 @@ pub(super) fn solve(
     named: &dyn Fn(usize) -> Name,
 ) -> Option<Solved> {
     let stated = table.first()?.len();
+    // Each place reads its coordinates in their digits: the places as stated are kept for what they read and pass.
+    let cut: Vec<_> = (table.iter().zip(given))
+        .map(|(place, ctx)| in_its_digits(place, ctx))
+        .collect();
+    let (whole, own) = (table, given);
+    let table: Vec<&Vec<Expression>> = cut.iter().map(|cut| &cut.0).collect();
+    let given: &[&SimplifyCtx] = &cut.iter().map(|cut| &cut.1).collect::<Vec<_>>();
     let rows: Vec<Vec<Row>> = (table.iter())
-        .map(|place| by_the_least_quotient(place).iter().map(Row::of).collect())
+        .map(|place| place.iter().map(Row::of).collect())
         .collect();
     // A hole at which the answer does not hold is a parameter as it stands, and the rest is found again.
     let mut alone = vec![false; stated];
@@ -529,10 +540,37 @@ pub(super) fn solve(
         };
         let failed: Vec<usize> = (0..stated).filter(|hole| !holds(hole)).collect();
         if failed.is_empty() {
+            // A place passes each digit as what it is of the coordinate it was cut from.
+            let passed = (found.passed.iter().zip(&cut).zip(own)).map(|((held, cut), ctx)| {
+                let own = held.iter().map(|held| held.substitute(&cut.2));
+                own.map(|held| held.simplify(ctx).unwrap_or(held)).collect()
+            });
+            // A coordinate the greatest divisor does not divide is cut all the same, so its last block is short. A
+            // hole its digits take past what the places read there is held to that: the cells past the end read
+            // the last row.
+            let held = stands.into_iter().enumerate().map(|(hole, held)| {
+                // For each place where it reads to, and where its digits take it to.
+                let ends = (0..whole.len()).map(|place| {
+                    let read = whole[place][hole].range(own[place])?.hi;
+                    Some((read, table[place][hole].range(given[place])?.hi))
+                });
+                let ends: Option<Vec<(i128, i128)>> = ends.collect();
+                let short = |ends: &Vec<(i128, i128)>| ends.iter().any(|(read, cut)| cut > read);
+                let end = ends
+                    .filter(short)
+                    .and_then(|ends| ends.into_iter().map(|held| held.0).max());
+                let past = |end: &i128| held.range(&under).is_some_and(|taken| taken.hi > *end);
+                match end.filter(past) {
+                    Some(end) => {
+                        Expression::binary(Operation::Minimum, held, Expression::int(end as i64))
+                    }
+                    None => held,
+                }
+            });
             return Some(Solved {
                 sides: found.sides,
-                stands,
-                passed: found.passed,
+                stands: held.collect(),
+                passed: passed.collect(),
             });
         }
         if failed.iter().all(|hole| alone[*hole]) {
@@ -544,41 +582,47 @@ pub(super) fn solve(
     }
 }
 
-/// `place`, what one place holds at each hole, with a coordinate it reads by two quotients, one divisor a multiple
-/// of the other, read by the lesser alone: `x / 8` is `(x / 4) / 2`, a quotient of the quotient the place reads
-/// anyway, which the body computes from it.
-fn by_the_least_quotient(place: &[Expression]) -> Vec<Expression> {
-    fn divisors(e: &Expression, out: &mut BTreeMap<Name, BTreeSet<i64>>) {
-        if let Some((Operation::Divide | Operation::Remainder, [of, by])) = e.operation()
-            && let Some(name) = of.as_var()
-            && let Some(by) = by.int_literal().filter(|by| *by > 1)
-        {
-            out.entry(*name).or_default().insert(by);
+/// What `place` holds at each hole, with each coordinate it reads through a quotient or a remainder by a number in
+/// its digits, as the loops of a nest are ([`digits_of`]): it is then a sum of them and no quotient, `x / 8` the
+/// block and `x / 4` twice the block and the half of it. A coordinate the divisor does not divide is cut all the
+/// same, its last block short. With it the ranges of the place over the digits, and what each digit is of the
+/// coordinate it was cut from.
+fn in_its_digits(
+    place: &[Expression],
+    ctx: &SimplifyCtx,
+) -> (Vec<Expression>, SimplifyCtx, HashMap<Name, Expression>) {
+    let (binary, int) = (Expression::binary, Expression::int);
+    let (mut ctx, mut at, mut back) = (ctx.clone(), HashMap::new(), HashMap::new());
+    let read: BTreeSet<Name> = place.iter().flat_map(|held| held.free_vars()).collect();
+    for name in read {
+        let mut by = BTreeSet::new();
+        (place.iter()).for_each(|held| divisors_in(held, name, &mut by));
+        // A coordinate of a symbolic axis has no digits: its range ends at no number.
+        let counted = |range: &&Interval| range.lo == 0 && range.hi < SYMBOLIC_AXIS_HI;
+        let Some(range) = ctx.ranges.get(&name).filter(counted) else {
+            continue;
+        };
+        let digits = digits_of(range.hi as i64 + 1, &by, true);
+        if digits.len() == 1 {
+            continue;
         }
-        for child in e.children() {
-            divisors(&child, out);
+        let (mut weight, mut sum) = (digits.iter().product::<i64>(), int(0));
+        for (place, side) in digits.iter().enumerate() {
+            weight /= side;
+            let digit = Name::new(&format!("{name}_d{place}"));
+            ctx = ctx.extend(&digit, Interval::new(0, i128::from(*side) - 1), None);
+            let term = binary(Operation::Multiply, int(weight), Expression::var(&digit));
+            sum = binary(Operation::Add, sum, term);
+            let over = binary(Operation::Divide, Expression::var(&name), int(weight));
+            back.insert(digit, binary(Operation::Remainder, over, int(*side)));
         }
+        at.insert(name, sum);
     }
-    let mut read: BTreeMap<Name, BTreeSet<i64>> = BTreeMap::new();
-    for e in place {
-        divisors(e, &mut read);
-    }
-    let least: HashMap<Name, i64> = (read.iter())
-        .filter_map(|(name, by)| Some((*name, *by.iter().next()?)))
-        .collect();
-    fn by_the_least(e: &Expression, least: &HashMap<Name, i64>) -> Expression {
-        if let Some((Operation::Divide, [of, by])) = e.operation()
-            && let Some(name) = of.as_var()
-            && let (Some(by), Some(first)) = (by.int_literal(), least.get(name))
-            && by > *first
-            && by % first == 0
-        {
-            let lesser = Expression::binary(Operation::Divide, of.clone(), Expression::int(*first));
-            return Expression::binary(Operation::Divide, lesser, Expression::int(by / first));
-        }
-        e.map_children(&mut |child| by_the_least(child, least))
-    }
-    place.iter().map(|e| by_the_least(e, &least)).collect()
+    let held = place.iter().map(|held| {
+        let made = held.substitute(&at);
+        made.simplify(&ctx).unwrap_or(made)
+    });
+    (held.collect(), ctx, back)
 }
 
 /// The hole that holds `held` at each place as its digits, the most significant first, each with the number the hole
@@ -777,19 +821,33 @@ mod tests {
         assert_eq!(spelled(&found.passed[1]), ["j", "8 * i + j"]);
     }
 
-    /// A row and a column at one place, a flat index and its quotient at another: the flat index is the parameter,
-    /// over the cells the two places read of it between them, and the row is its quotient, which the body computes.
-    /// Where it stands over whole rows it is cut into a row and a column where the subroutine is made, as a loop is.
+    /// A row and a column at one place, a flat index and its quotient at another: the flat index is read in its
+    /// digits, the row and the column, so the parameters are those two and the body divides nothing. It is so
+    /// whether or not the flat index stands over whole rows: its last row is then short.
     #[test]
-    fn a_flat_index_read_beside_its_quotient_is_the_parameter() {
+    fn a_flat_index_read_beside_its_quotient_is_a_row_and_a_column() {
         let flat = |cells: i128| under(&[("f", cells)]);
         let quotient = Expression::binary(Operation::Divide, var("f"), Expression::int(8));
         let index = sum(times(8, var("r")), var("c"));
         let table = vec![vec![var("r"), index], vec![quotient, var("f")]];
         let three = under(&[("r", 3), ("c", 8)]);
-        assert_eq!(sides(&table, &[&three, &flat(31)]), Some(vec![31]));
+        assert_eq!(sides(&table, &[&three, &flat(31)]), Some(vec![4, 8]));
         let four = under(&[("r", 4), ("c", 8)]);
-        assert_eq!(sides(&table, &[&four, &flat(31)]), Some(vec![32]));
+        assert_eq!(sides(&table, &[&four, &flat(32)]), Some(vec![4, 8]));
+    }
+
+    /// A flat index of 31 cells read beside its quotient by eight, at one place: the last row is one cell short,
+    /// and the cell past it reads the last one, 30.
+    #[test]
+    fn a_short_last_block_is_held_to_the_last_cell() {
+        let ctx = under(&[("f", 31)]);
+        let quotient = Expression::binary(Operation::Divide, var("f"), Expression::int(8));
+        let found = solve(&[vec![quotient, var("f")]], &[&ctx], &named).unwrap();
+        assert_eq!(found.sides, vec![4, 8]);
+        let stands: Vec<String> = found.stands.iter().map(Expression::text).collect();
+        assert_eq!(stands, ["_k0", "minimum(8 * _k0 + _k1, 30)"]);
+        let passed: Vec<String> = found.passed[0].iter().map(Expression::text).collect();
+        assert_eq!(passed, ["f / 8", "f % 8"]);
     }
 
     /// Rows eight, sixteen and twenty-four on, beside the numbers 1, 2 and 3: the row is the plain row and eight

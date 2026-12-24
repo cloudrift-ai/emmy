@@ -18,7 +18,6 @@ use std::sync::Arc;
 
 use super::arguments::{Parameter, made_of, parameter, repeated_over};
 use super::canonical::{AffineTerms, affine_sum, unranked, value_canonical};
-use super::digits::parameters_in_their_digits;
 use super::solve::solve;
 use super::{
     affine_terms, canonical_subroutine, extend_simplify_ctx, folded, inner_ctx, with_bodies,
@@ -1031,11 +1030,10 @@ fn parameters_of(
     let unsolved =
         || Error::Value("the parameters of a subroutine take no range a kernel has".into());
     let found = solve(&table, &ranges, &kept_name).ok_or_else(unsolved)?;
-    let (mut stands, mut passed) = (found.stands, found.passed);
-    let mut sides: Vec<i64> = (found.sides.iter())
+    let (stands, passed) = (found.stands, found.passed);
+    let sides: Vec<i64> = (found.sides.iter())
         .map(|side| i64::try_from(*side).map_err(|_| unsolved()))
         .collect::<Result<_>>()?;
-    parameters_in_their_digits(&mut sides, &mut stands, &mut passed, &ranges, &kept_name);
     // A parameter every site passes a coordinate of one axis of symbolic extent for stands over that axis.
     let over_axis = |at: usize| -> Dim {
         let axis = |(held, site): (&Vec<Expression>, &&Site)| {
