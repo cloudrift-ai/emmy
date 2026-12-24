@@ -606,23 +606,23 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
         };
         // The steps a run found so far takes: a run from one of them is a part of that one.
         let mut taken = 0;
-        // The first state of a chain is a step too where a buffer it reads stands in the state's place: with that
-        // buffer spelled as the state, it is the skeleton of the steps after it. A buffer the next step loads is
-        // none: a step reads the state where the first reads what the walk starts from.
+        // The first state of a chain is a step too where a buffer stands in the state's place: the one buffer it
+        // loads that the step after it does not, since that step reads the state there and every other buffer the
+        // first one reads. With that buffer spelled as the state, the proof says whether it is the step.
         let beside = loaded(&stood[0]);
         let own = subs[states[0]].buffers.iter();
-        for buffer in own.filter(|buffer| !beside.contains_key(buffer)) {
-            let Ok(first) = stored_from(states[0], *buffer, &stood[0]) else {
-                continue;
-            };
+        let own: Vec<Name> = (own.copied())
+            .filter(|buffer| !beside.contains_key(buffer))
+            .collect();
+        if let [buffer] = own[..]
+            && let Ok(first) = stored_from(states[0], buffer, &stood[0])
+        {
             let walk: Vec<Body> = std::iter::once(first)
                 .chain(stood.iter().cloned())
                 .collect();
-            let proved = prove(&walk).ok().map(|proved| proved.steps);
-            if let Some(steps) = proved {
-                taken = steps - 1;
-                runs.push((Some(*buffer), states[..steps].to_vec()));
-                break;
+            if let Ok(proved) = prove(&walk) {
+                taken = proved.steps - 1;
+                runs.push((Some(buffer), states[..proved.steps].to_vec()));
             }
         }
         let held = runs.len();
