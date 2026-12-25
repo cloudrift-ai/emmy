@@ -447,14 +447,16 @@ fn related(
         };
         (tested(hole) || inside(&computed)).then_some(computed)
     };
-    // The columns by how many values each takes, the ones stated first ahead: one that takes a single value is a
-    // number and no parameter, and of two that pass the same at every place the first stands for both.
+    // The columns by how many values each takes, the ones stated first ahead: one that is one number at every place
+    // is no parameter, and of two that pass the same at every place the first stands for both. A column that reads
+    // a coordinate is none of the first, though the coordinate take one value or none: a loop of no trips.
+    let number = |column: usize| units[column].iter().all(|held| held.is_zero());
     let mut order: Vec<usize> = Vec::new();
     let mut by_side: Vec<usize> = (0..columns.len()).collect();
     by_side.sort_by_key(|column| (sides[*column].2, *column));
     for column in by_side {
         let passed_already = order.iter().any(|other| units[*other] == units[column]);
-        if sides[column].2 > 1 && !passed_already {
+        if !number(column) && !passed_already {
             order.push(column);
         }
     }
