@@ -1383,6 +1383,11 @@ impl Expression {
                     Operation::Add if exact && !args[0].together(&args[1], false, ctx) => None,
                     Operation::Subtract if exact && !args[0].together(&args[1], true, ctx) => None,
                     Operation::Multiply if exact && !apart() => None,
+                    // The smaller of two is no more than either and the larger no less: each end is that end of
+                    // the two. Both ends are taken where the two do not move with one name.
+                    Operation::Minimum | Operation::Maximum if exact && !apart() => None,
+                    Operation::Minimum => Some(Interval::new(la.lo.min(lb.lo), la.hi.min(lb.hi))),
+                    Operation::Maximum => Some(Interval::new(la.lo.max(lb.lo), la.hi.max(lb.hi))),
                     Operation::Add => Some(Interval::new(
                         la.lo.checked_add(lb.lo)?,
                         la.hi.checked_add(lb.hi)?,
