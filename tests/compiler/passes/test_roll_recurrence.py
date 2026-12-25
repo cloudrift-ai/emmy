@@ -1419,8 +1419,9 @@ def test_the_chunked_gated_delta_rule_of_a_real_model_rolls_and_matches_eager() 
     decays, chunks, rows = sorted(_recurrences(rolled.body), key=lambda target: len(target.axes))
     assert [target.axes[0].extent.as_static() for target in (decays, chunks, rows)] == [8, 3, 7]
     # The value a chunk computes beside its state (``v_new``) is one subroutine: the state's step calls it, and the
-    # output calls it naming the state.
-    (named,) = (stmt for stmt in rolled.body.iter_of_type(Call) if stmt.recur is not None)
+    # output of a chunk, a subroutine itself, calls it naming the state.
+    bodies = (rolled.body, *(target.body for target in definitions(rolled.body)))
+    (named,) = (stmt for body in bodies for stmt in body.iter_of_type(Call) if stmt.recur is not None)
     state = named.recur
     assert named.target.open and [axis.extent.as_static() for axis in state.axes] == [axis.extent.as_static() for axis in chunks.axes]
     assert [stmt.recur for stmt in state.body.iter_of_type(Call) if stmt.target is named.target] == [None]
@@ -1444,12 +1445,13 @@ def test_the_chunked_gated_delta_rule_of_a_real_model_rolls_and_matches_eager() 
     pieces, _ = launched(lifted)
     tiles = [node.op for node in pieces.nodes.values() if isinstance(node.op, TileOp)]
     walks = [tile for tile in tiles if one_step(tile) is not None]
-    serial = sorted(axis.extent.as_static() for tile in walks for axis in one_step(tile).place.serial)
+    walks.sort(key=lambda tile: one_step(tile).place.serial[0].extent.as_static())
+    serial = [axis.extent.as_static() for tile in walks for axis in one_step(tile).place.serial]
     # Cut out, the chunks' state stores every step it has, and nothing reads the one the last chunk leaves.
     assert serial == [3, 7], "the rows and the chunks can be launched once a step; the decays' sum is one ordered reduction"
     # A step holds what it reads of the kernel's other values in place, and each is a seam: whether it is stored
-    # once or computed again by every cell of every step is the cut's choice.
-    assert all(cuttable_seams(tile) for tile in walks)
+    # once or computed again by every cell of every step is the cut's choice. The rows read their own state alone.
+    assert [bool(cuttable_seams(tile)) for tile in walks] == [True, False]
     (placed,) = pieces.outputs
     np.testing.assert_allclose(_run(pieces, arrays)[placed].reshape(reference.shape), reference, rtol=1e-4, atol=1e-5)
 
