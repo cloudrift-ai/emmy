@@ -336,8 +336,9 @@ def test_a_pipeline_that_stops_at_the_cut_pass_decides_the_kernel_set_and_schedu
 @pytest.mark.parametrize("second_divisor", [8, 2, 1])
 def test_a_cut_of_an_operand_read_at_a_divided_row_computes_the_kernel(second_divisor):
     """An operand that reads its row only as ``m / 4`` and ``m / second_divisor``, the last group partial, is a seam
-    stored once per quotient of the row by the divisors' greatest common divisor (over the rows its reader sweeps
-    where one read names the row itself), and the pieces compute the fused kernel's outputs."""
+    stored over the two digits of the row: which group of the greater divisor, and which quotient by the lesser one in
+    the group. The last group is stored whole, and the piece loads inside its buffers there. The pieces compute the
+    fused kernel's outputs."""
     y = f"y.repeat_interleave({second_divisor}, 0)[:10]" if second_divisor > 1 else "y"
     lifted, root = _lifted(
         _traced(
@@ -348,11 +349,15 @@ def test_a_cut_of_an_operand_read_at_a_divided_row_computes_the_kernel(second_di
     fragment = realize(root, (_computed_operand(root.op),))
     _assert_cut_computes_the_kernel(lifted, fragment, seed=1, rtol=1e-6, atol=1e-6)
     (producer,) = _producers(fragment)
-    common = math.gcd(4, second_divisor) if second_divisor > 1 else 1
-    assert _shape(producer.output) == (-(-10 // common), 7)
+    group, one = max(4, second_divisor), min(4, second_divisor)
+    assert _shape(producer.output) == (-(-10 // group), group // one, 7)
+    for name in root.op.inputs:
+        rows = _shape(lifted.buffer(name))[0]
+        assert _rows_loaded(producer.op.loop_body, name) == (set(range(rows)) if name in producer.op.inputs else set()), name
 
 
-#: A block's first two rows and its last: read on to the row before the next block, three rows of nine blocks.
+#: A block's first two rows and its last, no three rows in turn inside a block: the forms case
+#: ``box_of_three_rows_across_blocks``, one value over the rows as they are.
 _THREE_ROWS = """\
 for b in 0..8:
   for k in 0..8:
@@ -408,13 +413,13 @@ def _rows_loaded(body: Body, buffer: str) -> set[int]:
 
 
 def test_a_piece_loads_inside_its_buffer_at_the_cells_no_call_reads() -> None:
-    """No call is at three cells of the box of nine blocks and three rows: the row before the buffer and two rows
-    past it. There the piece clamps its load into the buffer, so every row it loads is a row of the buffer, it loads
-    every row the kernel's calls do, and the pieces compute the kernel."""
+    """The value is stored over the 512 rows of the buffer, and the kernel's calls read three of every 64. At the
+    cells no call reads the piece loads a row of the buffer too, it loads every row the kernel's calls do, and the
+    pieces compute the kernel."""
     graph = _hand_written(_THREE_ROWS, {"A": (512, 8)}, {"out": (8,)})
     lifted, root = _lifted(graph)
     (seam,) = (seam for seam in cuttable_seams(root.op) if seam.target is not None)
-    assert sorted(axis.extent.as_static() for axis in seam.target.axes) == [3, 9]
+    assert sorted(axis.extent.as_static() for axis in seam.target.axes) == [512]
     fragment = realize(root, (seam,))
     (producer,) = _producers(fragment)
     read = {64 * block + row for block in range(8) for row in (0, 1, 63)}
@@ -582,8 +587,8 @@ def test_a_piece_over_a_box_loads_inside_its_buffers(form, inputs, outputs, leav
         np.testing.assert_allclose(each, kernel, rtol=1e-5, atol=1e-5)
 
 
-#: A reduction over ``j`` in a range that starts at the row, of sums over ``k`` at row ``j - i``: the calls read rows 0
-#: to 3, and the subroutine's box is the rows they read.
+#: A reduction over ``j`` in a range that starts at the row, of sums over ``k`` at row ``j - i``. The calls read rows 0
+#: to 3, and the subroutine's box spans what the argument takes over the whole extent of ``j``: seven rows from row -3.
 _RANGE_FROM_THE_ROW = """\
 for i in 0..4:
   for j in i..4:
@@ -610,16 +615,16 @@ for i in 0..4:
 """
 
 
-@pytest.mark.parametrize(("body", "rows"), [(_RANGE_FROM_THE_ROW, 4), (_RANGE_TO_THE_ROW, 7)], ids=["from the row", "to the row"])
-def test_a_piece_of_a_reduction_called_under_a_range_loads_inside_its_buffer(body: str, rows: int) -> None:
+@pytest.mark.parametrize("body", [_RANGE_FROM_THE_ROW, _RANGE_TO_THE_ROW], ids=["from the row", "to the row"])
+def test_a_piece_of_a_reduction_called_under_a_range_loads_inside_its_buffer(body: str) -> None:
     """A sum the kernel calls under a loop over a range of a row is stored over a box that spans its argument over the
-    loop's whole extent. Over ``0..i + 1`` that is seven rows from three before the buffer, which the piece loads at
+    loop's whole extent. From the row or to it that is seven rows from three before the buffer, which the piece loads at
     the cells no call is at unless they are clamped; clamped, every row it loads is a row of the buffer, and the
     pieces compute the kernel."""
     graph = _hand_written(body, {"A": (4, 8), "B": (4, 4)}, {"out": (4,)})
     lifted, root = _lifted(graph)
     (seam,) = (seam for seam in cuttable_seams(root.op) if seam.target is not None and _loaded(seam.target) == {"A"})
-    assert [axis.extent.as_static() for axis in seam.target.axes] == [rows]
+    assert [axis.extent.as_static() for axis in seam.target.axes] == [7]
     fragment = realize(root, (seam,))
     (producer,) = _producers(fragment)
     assert _rows_loaded(producer.op.loop_body, "A") == set(range(4))
@@ -782,7 +787,9 @@ def test_a_moved_keep_is_re_spelled_by_the_kernel_it_left(position: int) -> None
     the one whose kernel is the stored one, and keeps that kernel and its measured row. The kernel here can keep two
     values of one content, so the stored kernel alone says which."""
     graph = _traced(_TWO_KEPT)
-    keeps = [seam.spelling for seam in _keeps(_walk(graph.copy()).op)]
+    seams = _keeps(_walk(graph.copy()).op)
+    names = [seam.target.name for seam in seams]
+    keeps = [seam.spelling for seam in seams if names.count(seam.target.name) > 1]
     assert len(keeps) == 2
     document, route = _routed(inventory_document(graph, (12, 0)), {keeps[position]: "keep"})
     moved = replace(document, routing=[replace(route, arm={_STALE: "keep"})])
@@ -1221,7 +1228,8 @@ def test_composed_scoped_place_pins_cut_together_and_foreign_pins_are_skipped() 
     assert len([seam for seam in cuttable_seams(fused.op) if seam.outputs]) == 2
     assert not fused.op.placement_decided, "a later output cut must still be offered"
     assert not any(node.op.placement_decided for node in pieces)
-    assert any(set(node.inputs) & {producer.id for producer in producers} for node in producers)
+    workspaces = {tensor.name for producer in producers for tensor in producer.outputs}
+    assert any(set(node.inputs) & workspaces for node in producers)
 
 
 def test_a_joined_pin_whose_region_reads_the_subroutine_is_refused_by_name() -> None:
