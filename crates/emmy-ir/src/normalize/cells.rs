@@ -16,6 +16,7 @@ use std::sync::Arc;
 
 use super::calls::object;
 use super::digits::{joined_whole, read_together};
+use super::subroutines::canonical_calls;
 use crate::body::{Body, Seed, Subroutine};
 use crate::elementwise::Operation;
 use crate::expr::{Expression, SimplifyCtx};
@@ -115,9 +116,11 @@ fn with_cells(
     Ok(Some((made, passed)))
 }
 
-/// `body` with every recurrence it reaches over the cells its reads leave ([`kept_of`]).
+/// `body` with every recurrence it reaches over the cells its reads leave ([`kept_of`]). What a cell is to a step is
+/// read off the canonical form of the step: the step the roll writes is in no normal form yet, and its cells could
+/// stand in another order once it is.
 pub(crate) fn cells_by_their_reads(body: &Body) -> Result<Body> {
-    over_other_cells(body, &|sub, step| {
+    over_other_cells(&canonical_calls(body)?, &|sub, step| {
         let kept = kept_of(sub, step)?;
         if kept.iter().copied().eq(0..sub.axes.len()) {
             return Ok(None);
