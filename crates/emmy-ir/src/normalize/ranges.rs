@@ -80,15 +80,25 @@ fn under(body: &Body, ctx: &SimplifyCtx, numbers: &HashMap<Name, f64>) -> Result
 fn trips_left(l: &Loop, ctx: &SimplifyCtx, numbers: &HashMap<Name, f64>) -> Result<Option<Loop>> {
     let axis = l.axis.name;
     let stmts = l.body.stmts();
-    let folds = stmts
-        .iter()
-        .enumerate()
-        .filter_map(|(at, stmt)| match &**stmt {
-            Statement::Accum(accum) => Some((at, accum)),
-            _ => None,
-        });
-    let folds: Vec<(usize, &Accum)> = folds.collect();
-    let [(at, accum)] = folds[..] else {
+    // What a loop inside folds from no seed of its own, it folds over the trips of this one too.
+    fn folds_in(body: &Body, out: &mut Vec<Arc<Statement>>) {
+        for stmt in body.stmts() {
+            match &**stmt {
+                Statement::Accum(_) => out.push(stmt.clone()),
+                Statement::Loop(inner) if inner.seed => {}
+                _ => (stmt.nested().iter()).for_each(|held| folds_in(held, out)),
+            }
+        }
+    }
+    let mut folds = Vec::new();
+    folds_in(&l.body, &mut folds);
+    let [only] = &folds[..] else {
+        return Ok(None);
+    };
+    let (Statement::Accum(accum), Some(at)) = (
+        &**only,
+        stmts.iter().position(|stmt| Arc::ptr_eq(stmt, only)),
+    ) else {
         return Ok(None);
     };
     let read_running = (l.body.iter_stmts().iter()).any(|stmt| stmt.deps().contains(&accum.name));
@@ -182,5 +192,31 @@ fn bounds_where(test: &Expression, holds: bool, ctx: &SimplifyCtx) -> Option<Vec
             (sides.len() == 1).then_some(sides)
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::normalize::testing::*;
+
+    /// A loop inside that goes on with a fold of this one takes every trip of it, whatever bound the other fold has.
+    #[test]
+    fn a_fold_an_inner_loop_goes_on_with_keeps_every_trip() {
+        let formed = text(&afresh(
+            "for i in 0..4:
+  for k in 0..8:
+    let f32 w = 0.0
+    f32 x = load X[i, k]
+    v = select:
+      x when k < i
+      w when true
+    s <- add(s, v) over k
+    for j in 0..3 seed=false:
+      f32 y = load Y[i, k, j]
+      u <- maximum(u, y) over k, j
+  O[i] = s
+  P[i] = u",
+        ));
+        assert!(formed.contains("for a1 in 0..8:"), "{formed}");
     }
 }
