@@ -1,5 +1,8 @@
-# The same head, scaled by the norm of another group than its own: another computation, and the two stay apart. This
-# case holds where the decision that a value at one place is a call of the value at any place stops.
+# A head scaled by the norm of its own group, at every head, and a head scaled by the norm of another group than its
+# own. Each buffer is read at a place of its own, so the second is the first at another place: one subroutine over the
+# group, the head and the row, called at both. The group of the norm is a parameter beside the head, since the two
+# calls do not hold it to the head the same way. This case holds the decision that a value at one place is a call of
+# the value at any place, whatever its places are to one another.
 # body
 for i in 0..3:
   for h in 0..24:
@@ -16,19 +19,17 @@ for j in 0..4:
     yk = exp(mk)
     last[j, a] = yk
 # form
-sub s_d486ef7d804f(p0 in 0..2, p1 in 0..6) -> v1:
-  in0 = load X[6 * p0 + p1 + 12, 0]
-  in1 = load W[0, p0 + 1]
+sub s_1fcd93bc87b3(p0 in 0..4, p1 in 0..24, p2 in 0..3) -> v1:
+  in0 = load X[p1, p2]
+  in1 = load W[p2, p0]
   v0 = in0 * in1
   v1 = exp(v0)
-for a0 in 0..3:
-  for a1 in 0..24:
-    in0 = load W[a0, a1 / 6]
-    in1 = load X[a1, a0]
-    v0 = in0 * in1
-    v1 = exp(v0)
-    out[a0, a1] = v1
-for a2 in 0..4:
-  for a3 in 0..6:
-    v2 = call s_d486ef7d804f[X, W](a2 / 2, a3)
-    last[a2, a3] = v2
+for a0 in 0..6:
+  for a1 in 0..2:
+    v0 = call s_1fcd93bc87b3[X, W](a1 + 1, a0 + 6 * a1 + 12, 0)
+    for a2 in 0..2:
+      last[2 * a1 + a2, a0] = v0
+  for a3 in 0..4:
+    for a4 in 0..3:
+      v1 = call s_1fcd93bc87b3[X, W](a3, a0 + 6 * a3, a4)
+      out[a4, a0 + 6 * a3] = v1
