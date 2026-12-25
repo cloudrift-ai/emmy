@@ -1,6 +1,7 @@
 # Two loops of two trips, each with a total read ahead of its update and folded into another total. A total read ahead
-# of its update is told from another by what it folds, here one of each loop: the totals stay apart, and none is a
-# subroutine.
+# of its update is told from another by what it folds, here one of each loop: the totals stay apart. The total that
+# reads the other takes a few values over the trips around it, so each is repeated work: a subroutine with the loop of
+# both and what it folds, the second calling the first.
 # body
 for i in 0..6:
   for j in 0..4:
@@ -21,21 +22,26 @@ for i in 0..6:
       u <- add(u, g) over k
     O[i, j] = s
 # form
-for a0 in 0..6:
-  in0 = load X[a0 % 2]
-  in1 = load X[a0 + 2]
-  for a1 in 0..4:
-    in2 = load X[a1 < 2 ? 0 : a1 - 2]
-    v0 = in0 * in2
-    for a2 in 0..2:
-      in3 = load X[a2, a2]
-      v1 = acc0 * in3
-      acc0 <- add(acc0, v0) over a2
-      acc1 <- add(acc1, v1) over a2
+sub s_b214617a6711(p0 in 0..2, p1 in 0..2) -> acc0:
+  in0 = load X[p0]
+  in1 = load X[p1]
+  v0 = in0 * in1
+  for a0 in 0..2:
+    in2 = load X[a0, a0]
+    v1 = acc1 * in2
+    acc0 <- add(acc0, v1) over a0
+    acc1 <- add(acc1, v0) over a0
+sub s_973eaf0138c8(p0 in 0..3, p1 in 0..2, p2 in 0..2) -> acc0:
+  v0 = call s_b214617a6711[X](p1, p2)
+  in0 = load X[2 * p0 + p1 + 2]
+  v1 = in0 * v0
+  for a0 in 0..2:
+    in1 = load X[a0, a0]
     v2 = acc1 * in1
-    for a3 in 0..2:
-      in4 = load X[a3, a3]
-      v3 = acc3 * in4
-      acc2 <- add(acc2, v3) over a3
-      acc3 <- add(acc3, v2) over a3
-    O[a0, a1] = acc2
+    acc0 <- add(acc0, v2) over a0
+    acc1 <- add(acc1, v1) over a0
+for a0 in 0..3:
+  for a1 in 0..2:
+    for a2 in 0..4:
+      v0 = call s_973eaf0138c8[X](a0, a1, a2 < 2 ? 0 : a2 - 2)
+      O[2 * a0 + a1, a2] = v0
