@@ -1,5 +1,5 @@
 {"compute_cap": [12, 0],
- "note": "Forward substitution over an 8-row unit lower triangular matrix, a row a step, batch 2: the inverse a chunked gated delta rule computes. The recurrence is cut into a kernel of its own, and the row launches that kernel once a step (STAGE=serial at the state's content, STAGE@s_8869636b6b32), the state in global memory read one launch back: the case holds a launch a step to eager, beside the corpus's recurrences that run their steps inside one launch.",
+ "note": "Forward substitution over an 8-row unit lower triangular matrix, a row a step, batch 2: the inverse a chunked gated delta rule computes. The recurrence is cut into a kernel of its own, and the row launches that kernel once a step (STAGE=serial at the state's content, STAGE@s_3fdccf54a77c), the state in global memory read one launch back: the case holds a launch a step to eager, beside the corpus's recurrences that run their steps inside one launch.",
  "programs": [
   {"inputs":["a"],"outputs":["add_7"],"nodes":[
    {"id":"a","op":"input","outputs":[["a","f32",[2,8,8]]]},
@@ -296,11 +296,11 @@
   {"loop_ir":{"inputs":["a"],"outputs":["add_7"],"nodes":[
    {"id":"a","op":"input","outputs":[["a","f32",[2,8,8]]]},
    {"id":"add_7","op":"loop","attrs":{"body":[
-    "sub s_8ad640459ea3(p0 in 0..15) -> v2:",
+    "sub s_29ee696b6513(p0 in 0..8, p1 in 0..8) -> v2:",
     "  let f32 v0 = 0.0",
     "  let f32 v1 = 1.0",
     "  v2 = select:",
-    "    v1 when 7 == p0",
+    "    v1 when p0 == p1",
     "    v0 when true",
     "sub s_5fba9c0a51fb(p0 in 0..2, p1 in 0..8, p2 in 0..8) -> v1:",
     "  f32 in0 = load a[p0, p1, p2]",
@@ -308,32 +308,34 @@
     "  v1 = select:",
     "    in0 when p2 < p1",
     "    v0 when true",
-    "sub s_be50d79feeb5(p0 in 0..7, p1 in 0..8, p2 in 0..2) -> v2:",
-    "  for a0 in 0..p0 + 1 of 7:",
-    "    f32 in0 = load a[p2, p0 + 1, a0]",
-    "    v0 = recur(p0 - 1, p2, a0, p1)",
-    "    v1 = in0 * v0",
-    "    acc0 <- add(acc0, v1) over a0",
-    "  f32 in1 = load a[p2, p0 + 1, p1]",
-    "  v2 = acc0 + in1",
-    "sub s_8454d8efc567(p0 in 0..7, p1 in 0..2, p2 in 0..8, p3 in 0..8) -> v2 seed s_5fba9c0a51fb[a]:",
-    "  v0 = call s_be50d79feeb5[a](p0, p3, p1)",
-    "  v1 = recur(p0 - 1, p1, p2, p3)",
-    "  v2 = select:",
-    "    v0 when p0 + 1 == p2 && p3 < p0 + 1",
-    "    v1 when true",
+    "sub s_eb0f198f967c(p0 in 0..7, p1 in 0..7, p2 in 0..2) -> v4:",
+    "  for a0 in 0..p1 + 1 of 7:",
+    "    v0 = recur(p1 - 1, p2, p1 + 1, a0)",
+    "    v1 = recur(p1 - 1, p2, a0, p0)",
+    "    v2 = v0 * v1",
+    "    acc0 <- add(acc0, v2) over a0",
+    "  v3 = recur(p1 - 1, p2, p1 + 1, p0)",
+    "  v4 = acc0 + v3",
+    "sub s_78676e361e46(p0 in 0..7, p1 in 0..2, p2 in 0..8, p3 in 0..8) -> v3 seed s_5fba9c0a51fb[a]:",
+    "  v0 = call s_eb0f198f967c[]((p0 + 1 == p2 ? p3 : 0) < p0 + 1 ? p0 + 1 == p2 ? p3 : 0 : 0, p0, (p0 + 1 == p2 ? p3 : 0) < p0 + 1 ? p0 + 1 == p2 ? p1 : 0 : 0)",
+    "  v1 = recur(p0 - 1, p0 + 1 == p2 ? p1 : 0, p0 + 1, p0 + 1 == p2 ? p3 : 0)",
+    "  v2 = recur(p0 - 1, p1, p2, p3)",
+    "  v3 = select:",
+    "    v0 when p0 + 1 == p2 && (p0 + 1 == p2 ? p3 : 0) < p0 + 1",
+    "    v1 when p0 + 1 == p2",
+    "    v2 when true",
     "for a0 in 0..2:",
     "  for a1 in 0..8:",
     "    for a2 in 0..8:",
-    "      v0 = call s_8ad640459ea3[](a1 - a2 + 7)",
-    "      v1 = call s_8454d8efc567[a](6, a0, a1, a2)",
+    "      v0 = call s_29ee696b6513[](a1, a2)",
+    "      v1 = call s_78676e361e46[a](6, a0, a1, a2)",
     "      v2 = v0 + v1",
     "      add_7[a0, a1, a2] = v2"
    ]},"inputs":["a"],"outputs":[["add_7","f32",[2,8,8]]]}
   ]},"formed":true,"traced":0,"origins":["add","add_1","add_2","add_3","add_4","add_5","add_6","add_7","copy","copy_1","copy_2","copy_3","copy_4","copy_5","copy_6","eye","eye_bc","mul","mul_1","mul_2","mul_3","mul_4","mul_5","mul_6","select","select_12","select_14","select_18","select_2","select_20","select_24","select_26","select_30","select_32","select_36","select_38","select_6","select_8","select_scatter","select_scatter_1","select_scatter_2","select_scatter_3","select_scatter_4","select_scatter_5","select_scatter_6","slice_1","slice_11","slice_12","slice_16","slice_2","slice_20","slice_21","slice_25","slice_29","slice_3","slice_30","slice_34","slice_38","slice_39","slice_43","slice_47","slice_48","slice_52","slice_56","slice_57","slice_7","slice_scatter","slice_scatter_1","slice_scatter_2","slice_scatter_3","slice_scatter_4","slice_scatter_5","slice_scatter_6","sum_1","sum_1_keepdim","sum_2","sum_2_keepdim","sum_3","sum_3_keepdim","sum_4","sum_4_keepdim","sum_5","sum_5_keepdim","sum_6","sum_6_keepdim","sum_7","sum_7_keepdim","tril","unsqueeze","unsqueeze_1","unsqueeze_1_bc","unsqueeze_2","unsqueeze_2_bc","unsqueeze_3","unsqueeze_3_bc","unsqueeze_4","unsqueeze_4_bc","unsqueeze_5","unsqueeze_5_bc","unsqueeze_6","unsqueeze_6_bc"]},
-  {"loop_ir":{"inputs":["a"],"outputs":["add_7__place_a922fe8e6c_0"],"nodes":[
+  {"loop_ir":{"inputs":["a"],"outputs":["add_7__place_d82c580d48_0"],"nodes":[
    {"id":"a","op":"input","outputs":[["a","f32",[2,8,8]]]},
-   {"id":"add_7__place_a922fe8e6c_0","op":"loop","attrs":{"body":[
+   {"id":"add_7__place_d82c580d48_0","op":"loop","attrs":{"body":[
     "let f32 v0 = 0.0",
     "for a0 in 0..2:",
     "  for a1 in 0..8:",
@@ -342,58 +344,59 @@
     "      v1 = select:",
     "        in0 when a2 < a1",
     "        v0 when true",
-    "      add_7__place_a922fe8e6c_0[0, a0, a1, a2] = v1"
-   ]},"inputs":["a"],"outputs":[["add_7__place_a922fe8e6c_0","f32",[1,2,8,8]]]}
+    "      add_7__place_d82c580d48_0[a0, a1, a2] = v1"
+   ]},"inputs":["a"],"outputs":[["add_7__place_d82c580d48_0","f32",[2,8,8]]]}
   ]},"formed":true},
-  {"loop_ir":{"inputs":["add_7__place_a922fe8e6c_0","a"],"outputs":["add_7__place_994bb257c0_0"],"nodes":[
-   {"id":"a","op":"input","outputs":[["a","f32",[2,8,8]]]},
-   {"id":"add_7__place_a922fe8e6c_0","op":"input","outputs":[["add_7__place_a922fe8e6c_0","f32",[1,2,8,8]]]},
-   {"id":"add_7__place_994bb257c0_0","op":"loop","attrs":{"body":[
-    "sub s_73f422f46ec2(p0 in 0..2, p1 in 0..8, p2 in 0..8) -> in0:",
-    "  f32 in0 = load add_7__place_a922fe8e6c_0[0, p0, p1, p2]",
-    "sub s_be50d79feeb5(p0 in 0..7, p1 in 0..8, p2 in 0..2) -> v2:",
-    "  for a0 in 0..p0 + 1 of 7:",
-    "    f32 in0 = load a[p2, p0 + 1, a0]",
-    "    v0 = recur(p0 - 1, p2, a0, p1)",
-    "    v1 = in0 * v0",
-    "    acc0 <- add(acc0, v1) over a0",
-    "  f32 in1 = load a[p2, p0 + 1, p1]",
-    "  v2 = acc0 + in1",
-    "sub s_7b62185179b2(p0 in 0..7, p1 in 0..2, p2 in 0..8, p3 in 0..8) -> v2 seed s_73f422f46ec2[add_7__place_a922fe8e6c_0]:",
-    "  v0 = call s_be50d79feeb5[a](p0, p3, p1)",
-    "  v1 = recur(p0 - 1, p1, p2, p3)",
-    "  v2 = select:",
-    "    v0 when p0 + 1 == p2 && p3 < p0 + 1",
-    "    v1 when true",
-    "for a0 in 0..7:",
-    "  for a1 in 0..2:",
-    "    for a2 in 0..8:",
-    "      for a3 in 0..8:",
-    "        v0 = call s_7b62185179b2[a, add_7__place_a922fe8e6c_0](a0, a1, a2, a3)",
-    "        add_7__place_994bb257c0_0[0, a1, a2, a3] = v0"
-   ]},"inputs":["add_7__place_a922fe8e6c_0","a"],"outputs":[["add_7__place_994bb257c0_0","f32",[1,2,8,8]]]}
-  ]},"formed":true},
-  {"loop_ir":{"inputs":["add_7__place_994bb257c0_0"],"outputs":["add_7"],"nodes":[
-   {"id":"add_7__place_994bb257c0_0","op":"input","outputs":[["add_7__place_994bb257c0_0","f32",[1,2,8,8]]]},
+  {"loop_ir":{"inputs":["add_7__place_3ea1d116bc_0"],"outputs":["add_7"],"nodes":[
+   {"id":"add_7__place_3ea1d116bc_0","op":"input","outputs":[["add_7__place_3ea1d116bc_0","f32",[2,8,8]]]},
    {"id":"add_7","op":"loop","attrs":{"body":[
-    "sub s_8ad640459ea3(p0 in 0..15) -> v2:",
+    "sub s_29ee696b6513(p0 in 0..8, p1 in 0..8) -> v2:",
     "  let f32 v0 = 0.0",
     "  let f32 v1 = 1.0",
     "  v2 = select:",
-    "    v1 when 7 == p0",
+    "    v1 when p0 == p1",
     "    v0 when true",
     "for a0 in 0..2:",
     "  for a1 in 0..8:",
     "    for a2 in 0..8:",
-    "      v0 = call s_8ad640459ea3[](a1 - a2 + 7)",
-    "      f32 in0 = load add_7__place_994bb257c0_0[0, a0, a1, a2]",
+    "      v0 = call s_29ee696b6513[](a1, a2)",
+    "      f32 in0 = load add_7__place_3ea1d116bc_0[a0, a1, a2]",
     "      v1 = in0 + v0",
     "      add_7[a0, a1, a2] = v1"
-   ]},"inputs":["add_7__place_994bb257c0_0"],"outputs":[["add_7","f32",[2,8,8]]]}
+   ]},"inputs":["add_7__place_3ea1d116bc_0"],"outputs":[["add_7","f32",[2,8,8]]]}
+  ]},"formed":true},
+  {"loop_ir":{"inputs":["add_7__place_d82c580d48_0"],"outputs":["add_7__place_3ea1d116bc_0"],"nodes":[
+   {"id":"add_7__place_d82c580d48_0","op":"input","outputs":[["add_7__place_d82c580d48_0","f32",[2,8,8]]]},
+   {"id":"add_7__place_3ea1d116bc_0","op":"loop","attrs":{"body":[
+    "sub s_bed6efa1a44a(p0 in 0..2, p1 in 0..8, p2 in 0..8) -> in0:",
+    "  f32 in0 = load add_7__place_d82c580d48_0[p0, p1, p2]",
+    "sub s_eb0f198f967c(p0 in 0..7, p1 in 0..7, p2 in 0..2) -> v4:",
+    "  for a0 in 0..p1 + 1 of 7:",
+    "    v0 = recur(p1 - 1, p2, p1 + 1, a0)",
+    "    v1 = recur(p1 - 1, p2, a0, p0)",
+    "    v2 = v0 * v1",
+    "    acc0 <- add(acc0, v2) over a0",
+    "  v3 = recur(p1 - 1, p2, p1 + 1, p0)",
+    "  v4 = acc0 + v3",
+    "sub s_8ae0725f7bcd(p0 in 0..7, p1 in 0..2, p2 in 0..8, p3 in 0..8) -> v3 seed s_bed6efa1a44a[add_7__place_d82c580d48_0]:",
+    "  v0 = call s_eb0f198f967c[]((p0 + 1 == p2 ? p3 : 0) < p0 + 1 ? p0 + 1 == p2 ? p3 : 0 : 0, p0, (p0 + 1 == p2 ? p3 : 0) < p0 + 1 ? p0 + 1 == p2 ? p1 : 0 : 0)",
+    "  v1 = recur(p0 - 1, p0 + 1 == p2 ? p1 : 0, p0 + 1, p0 + 1 == p2 ? p3 : 0)",
+    "  v2 = recur(p0 - 1, p1, p2, p3)",
+    "  v3 = select:",
+    "    v0 when p0 + 1 == p2 && (p0 + 1 == p2 ? p3 : 0) < p0 + 1",
+    "    v1 when p0 + 1 == p2",
+    "    v2 when true",
+    "for a0 in 0..7:",
+    "  for a1 in 0..2:",
+    "    for a2 in 0..8:",
+    "      for a3 in 0..8:",
+    "        v0 = call s_8ae0725f7bcd[add_7__place_d82c580d48_0](a0, a1, a2, a3)",
+    "        add_7__place_3ea1d116bc_0[a1, a2, a3] = v0"
+   ]},"inputs":["add_7__place_d82c580d48_0"],"outputs":[["add_7__place_3ea1d116bc_0","f32",[2,8,8]]]}
   ]},"formed":true}
  ],
  "routing": [
-  {"parent":0,"arm":{"PLACE@s_5fba9c0a51fb":"cut","PLACE@s_b359b905d50c":"cut"},"children":[1,2,3]}
+  {"parent":0,"arm":{"PLACE@s_5fba9c0a51fb":"cut","PLACE@s_1c7a2352bc8a":"cut"},"children":[1,2,3]}
  ],
  "rows": [
   {"name":"k_301673ed4a90.k_1786a6bedab8",
@@ -401,11 +404,11 @@
    "pins":{"FAST_MATH":false},
    "knobs":{"TILE":""}},
   {"name":"k_301673ed4a90.k_17dadb460fff",
-   "kernel":2,
-   "pins":{"FAST_MATH":false},
-   "knobs":{"STAGE@s_8869636b6b32":"serial","WORK":"","REDUCE":"","RASTER":""}},
-  {"name":"k_301673ed4a90.k_c31a19d53c39",
    "kernel":3,
+   "pins":{"FAST_MATH":false},
+   "knobs":{"STAGE@s_3fdccf54a77c":"serial","WORK":"","REDUCE":""}},
+  {"name":"k_301673ed4a90.k_c31a19d53c39",
+   "kernel":2,
    "pins":{"FAST_MATH":false},
    "knobs":{"TILE":""}}
  ]}
