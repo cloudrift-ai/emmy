@@ -1961,6 +1961,39 @@ fn a_truth_value_converted_to_a_float_selects_one_or_zero() {
     );
 }
 
+/// PTX selects no predicate: a choice between two truth values is made of the integers 1 and 0, and is a predicate
+/// again where it is read.
+#[test]
+fn a_select_of_bools_selects_integers() {
+    let got = under_grid(
+        "
+        f32 x = load a[i]
+        bool low = x < 0.0
+        bool high = x > 1.0
+        bool v = select:
+            low when i < 8
+            high when true
+        f32 kept = where(v, x, 2.0)
+        f32 o[i] = kept
+        ",
+        A_O,
+        EXACT,
+    );
+    assert_eq!(
+        got[3..11],
+        [
+            "setp.lt.f32 %p0, %f0, 0f00000000",
+            "setp.gt.f32 %p1, %f0, 0f3F800000",
+            "selp.s32 %r4, 1, 0, %p1",
+            "selp.s32 %r5, 1, 0, %p0",
+            "setp.lt.s32 %p2, %r3, 8",
+            "selp.s32 %r6, %r5, %r4, %p2",
+            "setp.ne.s32 %p3, %r6, 0",
+            "selp.f32 %f1, %f0, 0f40000000, %p3",
+        ]
+    );
+}
+
 /// A `where` computes at its values' type, half or integer, and reads its test as a truth value of any type.
 #[test]
 fn a_where_selects_at_its_values_type() {
