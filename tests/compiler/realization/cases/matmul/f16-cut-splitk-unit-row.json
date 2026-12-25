@@ -56,16 +56,16 @@
    {"id":"x0","op":"input","outputs":[["x0","f16",[1,1,64]]]},
    {"id":"x1","op":"input","outputs":[["x1","f16",[64,64]]]},
    {"id":"add__place_9a77ca5a85_0__partial","op":"loop","attrs":{"body":[
-    "sub s_20e969f14eb5(p0 in 0..2, p1 in 0..64) -> acc0:",
-    "  for a0 in 32 * p0..32 * p0 + 32 of 64 window(parent=a0 in 0..64, partition=true):",
-    "    in0 = load x0[0, 0, a0]",
-    "    in1 = load x1[p1, a0]",
-    "    f32 v0 = in0 * in1",
-    "    acc0 <- add(acc0, v0) over a0",
+    "sub s_689f9259ba79(p0 in 0..64, p1 in 0..64) -> v0:",
+    "  in0 = load x0[0, 0, p0]",
+    "  in1 = load x1[p1, p0]",
+    "  f32 v0 = in0 * in1",
     "for a0 in 0..2:",
     "  for a1 in 0..64:",
-    "    v0 = call s_20e969f14eb5[x0, x1](a0, a1)",
-    "    add__place_9a77ca5a85_0__partial[a0, 0, a1] = v0"
+    "    for a2 in 32 * a0..32 * a0 + 32 of 64 window(parent=a2 in 0..64, partition=true):",
+    "      v0 = call s_689f9259ba79[x0, x1](a2, a1)",
+    "      acc0 <- add(acc0, v0) over a2",
+    "    add__place_9a77ca5a85_0__partial[a0, 0, a1] = acc0"
    ]},"inputs":["x1","x0"],"outputs":[["add__place_9a77ca5a85_0__partial","f32",[2,1,64]]]}
   ]},"formed":true},
   {"loop_ir":{"inputs":["add__place_f635b10ee3_0__partial"],"outputs":["add__place_f635b10ee3_0"],"nodes":[

@@ -128,7 +128,7 @@
     "    v3 = call s_742ae4e0c2df[input_static_fp4_scale_bits, input_static_fp4_scale_2, input_static_fp4_bits, input_static_fp4_r1_f4_pairs](a1 / 16, a1 / 2 % 8, a1 % 2)",
     "    f32 in0 = load p_weight_f4_pairs[(int)v2 < 0 ? (int)v2 + 256 : (int)v2, a1 % 2]",
     "    v4 = in0 * v1",
-    "    v5 = v4 * v3",
+    "    v5 = v3 * v4",
     "    acc0 <- add(acc0, v5) over a1",
     "  linear[0, a0] = acc0"
    ]},"inputs":["input_static_fp4_scale_bits","input_static_fp4_scale_2","input_static_fp4_bits","input_static_fp4_r1_f4_pairs","p_weight_bits","p_weight_f4_pairs","p_weight_scale_2","p_weight_scale_bits"],"outputs":[["linear","f32",[1,256]]]}

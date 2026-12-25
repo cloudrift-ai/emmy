@@ -20,14 +20,12 @@
   {"loop_ir":{"inputs":["x"],"outputs":["mean"],"nodes":[
    {"id":"x","op":"input","outputs":[["x","f32",[4,1024]]]},
    {"id":"mean","op":"loop","attrs":{"body":[
-    "sub s_27986b96fcb2(p0 in 0..2, p1 in 0..4) -> v0:",
-    "  for a0 in 512 * p0..512 * p0 + 512 of 1024 window(parent=a0 in 0..1024, partition=true):",
-    "    f32 in0 = load x[p1, a0]",
-    "    acc0 <- add(acc0, in0) over a0",
-    "  v0 = 0.0009765625 * acc0",
     "for a0 in 0..2:",
     "  for a1 in 0..4:",
-    "    v0 = call s_27986b96fcb2[x](a0, a1)",
+    "    for a2 in 512 * a0..512 * a0 + 512 of 1024 window(parent=a2 in 0..1024, partition=true):",
+    "      f32 in0 = load x[a1, a2]",
+    "      acc0 <- add(acc0, in0) over a2",
+    "    v0 = 0.0009765625 * acc0",
     "    mean[a1, 0] += v0"
    ]},"inputs":["x"],"outputs":[["mean","f32",[4,1]]]}
   ]},"formed":true}

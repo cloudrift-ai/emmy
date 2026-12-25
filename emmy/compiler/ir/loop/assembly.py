@@ -842,15 +842,16 @@ def stored_value(body: Body, output: str) -> tuple[Subroutine, tuple[Expression,
     every trip, so a reader reads the last one (the state a recurrence that keeps its last state alone ends with)."""
     write, scope = stored_at(body, output)
     around = {axis.name for axis in scope.enclosing}
-    named = [entry.name for entry in write.index if isinstance(entry, Var)]
-    cells = len(set(named)) == len(named) and around.issuperset(named)
-    if not cells or not all(isinstance(entry, (Var, Literal)) for entry in write.index):
+    # An entry names one loop, or the loops whose digits spell its coordinate (``64 * a0 + a2``): which sums are
+    # digits is ``stored_subroutine``'s to say.
+    named = [name for entry in write.index for name in sorted(entry.free_vars())]
+    if len(set(named)) != len(named) or not around.issuperset(named):
         raise NotSupported(f"{output!r} is not stored one value per cell: its index is {write.index}")
     if around - set(named) and any(stmt is write for cond in body.iter_of_type(Cond) for stmt in Body((cond,)).iter()):
         raise RuntimeError(f"the store to {output!r} is over itself under a guard the last trip may skip")
     found = stored_subroutine(storing(body, (output,)), output)
     if found is None:
-        raise NotSupported(f"the value stored to {output!r} is no subroutine")
+        raise NotSupported(f"the value stored to {output!r} is no subroutine over its cells: its index is {write.index}")
     target, _ = found
     last = (BinaryExpression("-", axis.extent.expression, Literal(1, "int")) for axis in target.axes[len(write.index) :])
     return target, tuple(last)

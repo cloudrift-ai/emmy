@@ -76,14 +76,15 @@
     "  v5 = v2 & v4",
     "  f16 v6 = v5 - v0 - v3",
     "  v7 = in1 * v6",
-    "for a0 in 0..512:",
-    "  for a1 in 0..5120:",
-    "    for a2 in 0..5120:",
-    "      v0 = call s_3e1e3f3c21cd[p_attn_q_proj_weight_zeros_grouped_view, p_attn_q_proj_weight_integers_view, p_attn_q_proj_weight_scales_view](a2 / 128, a1 / 8, a1 % 8, a2 % 8, a2 / 8 % 16)",
-    "      f16 in0 = load mul_1[0, a0, a2]",
-    "      f32 v1 = in0 * v0",
-    "      acc0 <- add(acc0, v1) over a2",
-    "    linear[0, a0, a1] = acc0"
+    "for a0 in 0..640:",
+    "  for a1 in 0..512:",
+    "    for a2 in 0..8:",
+    "      for a3 in 0..5120:",
+    "        v0 = call s_3e1e3f3c21cd[p_attn_q_proj_weight_zeros_grouped_view, p_attn_q_proj_weight_integers_view, p_attn_q_proj_weight_scales_view](a3 / 128, a0, a2, a3 % 8, a3 / 8 % 16)",
+    "        f16 in0 = load mul_1[0, a1, a3]",
+    "        f32 v1 = in0 * v0",
+    "        acc0 <- add(acc0, v1) over a3",
+    "      linear[0, a1, 8 * a0 + a2] = acc0"
    ]},"inputs":["mul_1","p_attn_q_proj_weight_scales_view","p_attn_q_proj_weight_integers_view","p_attn_q_proj_weight_zeros_grouped_view"],"outputs":[["linear","f16",[1,512,5120]]]}
   ]},"formed":true,"traced":0,"origins":["linear","p_attn_q_proj_weight","p_attn_q_proj_weight_centered","p_attn_q_proj_weight_integers","p_attn_q_proj_weight_integers_mask_bc","p_attn_q_proj_weight_integers_nibble","p_attn_q_proj_weight_integers_shift_view_bc","p_attn_q_proj_weight_integers_shifted","p_attn_q_proj_weight_integers_view_bc","p_attn_q_proj_weight_scale_values","p_attn_q_proj_weight_scaled","p_attn_q_proj_weight_scales_view_bc","p_attn_q_proj_weight_values","p_attn_q_proj_weight_zero_bias_bc","p_attn_q_proj_weight_zeros","p_attn_q_proj_weight_zeros_grouped","p_attn_q_proj_weight_zeros_grouped_mask_bc","p_attn_q_proj_weight_zeros_grouped_nibble","p_attn_q_proj_weight_zeros_grouped_shift_view_bc","p_attn_q_proj_weight_zeros_grouped_shifted","p_attn_q_proj_weight_zeros_grouped_view_bc","p_attn_q_proj_weight_zeros_unbiased","p_attn_q_proj_weight_zeros_view","p_attn_q_proj_weight_zeros_view_bc"]}
  ],

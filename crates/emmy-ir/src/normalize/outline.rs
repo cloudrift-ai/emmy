@@ -1522,6 +1522,9 @@ pub fn value_subroutine(
 /// whatever the value there is computed from, and names it as an index of the buffer does. What tells the states of
 /// a chain from one another is the cell each is read at, so the roll ([`super::roll`]) reads a region's loops, and
 /// a body's own stores, this way.
+///
+/// An entry that is the digits of loops around the store, `64 * a0 + a2` with `a2` over 64 values, names one cell
+/// a trip all the same: its parameter is the flat coordinate, and the value reads each loop as its digit of it.
 pub fn stored_subroutine(body: &Body, output: Name) -> Result<Option<(Arc<Subroutine>, Exprs)>> {
     fn stores(
         scope: &Body,
@@ -1558,7 +1561,34 @@ pub fn stored_subroutine(body: &Body, output: Name) -> Result<Option<(Arc<Subrou
     let mut taken: Vec<bool> = vec![false; read.len()];
     let mut fresh = target.axes.len();
     let mut axes: Vec<Arc<Axis>> = Vec::with_capacity(write.index.len());
+    // The loops an entry reads as the digits of one coordinate, each as its digit of the entry's parameter.
+    let mut digits: HashMap<Name, Expression> = HashMap::new();
     for entry in write.index.iter() {
+        if entry.as_var().is_none() && entry.int_literal().is_none() {
+            let Some((extent, loops)) = digits_of_one_cell(entry, around) else {
+                return Ok(None);
+            };
+            fresh += 1;
+            let flat = Axis::new(&argument(fresh - 1), Dim::static_(extent), None);
+            for (name, by, over) in loops {
+                let Some(position) = read.iter().position(|held| *held == Some(name)) else {
+                    continue;
+                };
+                if std::mem::replace(&mut taken[position], true) {
+                    return Ok(None);
+                }
+                let quotient = Expression::binary(
+                    Operation::FloorDivide,
+                    Expression::var(&flat.name),
+                    Expression::int(by),
+                );
+                let digit =
+                    Expression::binary(Operation::Remainder, quotient, Expression::int(over));
+                digits.insert(target.axes[position].name, digit);
+            }
+            axes.push(flat);
+            continue;
+        }
         // The coordinate the entry names, once: the parameter the value reads it by, or one it does not read.
         let cell = entry
             .as_var()
@@ -1595,11 +1625,41 @@ pub fn stored_subroutine(body: &Body, output: Name) -> Result<Option<(Arc<Subrou
     let stored = Subroutine::new(
         target.name,
         axes.into(),
-        target.body.clone(),
+        match digits.is_empty() {
+            true => target.body.clone(),
+            false => substituted(&target.body, &digits),
+        },
         target.result,
         None,
     )?;
     Ok(Some((stored, others.into())))
+}
+
+/// A loop read as a digit of one coordinate: its name, the number the digit is scaled by, and its extent.
+type Digit = (Name, i64, i64);
+
+/// `entry`, an entry of a store's index, as the digits of loops `around` the store: the extent of the one
+/// coordinate they spell and each loop as its digit, where the entry is their sum with no gap and no overlap
+/// (`64 * a0 + a2` with `a2` over 64 values). `None` for any other entry.
+fn digits_of_one_cell(entry: &Expression, around: &[Arc<Axis>]) -> Option<(i64, Vec<Digit>)> {
+    let extent = |name: Name| {
+        let axis = around.iter().rfind(|axis| axis.name == name)?;
+        axis.extent.as_static().filter(|_| axis.window.is_none())
+    };
+    let sum = Affine::of(entry, &|name| extent(name).is_some())?;
+    let mut loops: Vec<Digit> = Vec::with_capacity(sum.terms.len());
+    for (name, by) in &sum.terms {
+        loops.push((*name, *by, extent(*name)?));
+    }
+    loops.sort_by_key(|(_, by, _)| *by);
+    let mut next = 1;
+    for (_, by, over) in &loops {
+        if sum.constant != 0 || *by != next {
+            return None;
+        }
+        next = by.checked_mul(*over)?;
+    }
+    (loops.len() > 1).then_some((next, loops))
 }
 
 /// [`outline_values`] of one value.
