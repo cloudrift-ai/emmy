@@ -19,7 +19,7 @@ use std::sync::{Arc, OnceLock};
 
 use super::arguments::{Parameter, made_of, parameter};
 use super::canonical::{AffineTerms, affine_sum, rename_ssa_sequential, unranked, value_canonical};
-use super::solve::solve;
+use super::solve::{kept_name, solve};
 use super::subroutines::{RETURN, storing_nest};
 use super::{
     affine_terms, canonical_subroutine, extend_simplify_ctx, folded, inner_ctx, operations,
@@ -404,11 +404,6 @@ fn at_their_places(group: Vec<Member>) -> Result<Vec<Vec<Site>>> {
         .iter()
         .map(|(_, members)| placed(members))
         .collect())
-}
-
-/// The name of the `position`th parameter of a subroutine over the box of its calls, while it is built.
-fn kept_name(position: usize) -> Name {
-    Name::new(&format!("_k{position}"))
 }
 
 /// The name of the `position`th expression a cone reads of the outside, while a subroutine is built.
@@ -1000,7 +995,7 @@ impl<'a> Sites<'a> {
         let through = || -> Option<Vec<Name>> {
             let held: Vec<&Passed> = passed.iter().chain(&placed).collect();
             let table: Vec<Expression> = held.iter().map(|held| held.value.clone()).collect();
-            let found = solve(&[table], &[&ctx], &kept_name, &|hole| held[hole].tested)?;
+            let found = solve(&[table], &[&ctx], &|hole| held[hole].tested)?;
             let reads = |passes: &Expression| -> Vec<Name> {
                 let read = passes.free_vars().into_iter();
                 read.filter(|name| walked.contains(name)).collect()
@@ -1145,7 +1140,7 @@ fn parameters_of(
     let ways = turned(first)?;
     for place in (1..table.len()).filter(|_| !ways.is_empty()) {
         let box_of = |table: &[Vec<Expression>]| {
-            let found = solve(&table[..=place], &ranges[..=place], &kept_name, &tested);
+            let found = solve(&table[..=place], &ranges[..=place], &tested);
             found.map_or((usize::MAX, u128::MAX), |found| {
                 (found.sides.len(), found.sides.iter().product())
             })
@@ -1161,7 +1156,7 @@ fn parameters_of(
         }
         table[place] = least.1;
     }
-    let found = solve(&table, &ranges, &kept_name, &tested).ok_or_else(unsolved)?;
+    let found = solve(&table, &ranges, &tested).ok_or_else(unsolved)?;
     let (stands, passed) = (found.stands, found.passed);
     let sides: Vec<i64> = (found.sides.iter())
         .map(|side| i64::try_from(*side).map_err(|_| unsolved()))
