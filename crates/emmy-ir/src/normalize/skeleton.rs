@@ -559,7 +559,8 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
         // A step that holds a chain not yet rolled doubles at every link it reads twice, and the writing out
         // refuses one that takes too many statements. How many it would take is counted first: the refusal
         // comes to the same, without the statements being written to reach it.
-        let bound = WRITTEN_OUT_RATIO.saturating_mul(source_statements(&stored, &mut HashSet::new()));
+        let bound =
+            WRITTEN_OUT_RATIO.saturating_mul(source_statements(&stored, &mut HashSet::new()));
         if written_size(&stored, &mut HashMap::new()) > bound {
             return Err(crate::Error::Value(
                 "a step written in takes too many statements".into(),
@@ -644,7 +645,8 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
     let ordered = |runs: &[Vec<usize>]| -> Vec<Vec<usize>> {
         let inside = |run: &Vec<usize>| {
             let reached = |other: &&Vec<usize>| {
-                let read = |state: &usize| other[1..].iter().any(|held| reaches[*state].contains(held));
+                let read =
+                    |state: &usize| other[1..].iter().any(|held| reaches[*state].contains(held));
                 !std::ptr::eq(*other, run) && run[1..].iter().any(read)
             };
             runs.iter().filter(reached).count()
@@ -755,7 +757,7 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
                 { stmts }.find(|stmt| stmt.defines().contains(name))
             };
             let is_state = |held: &Expression| {
-                let read = held.as_var().and_then(&defined);
+                let read = held.as_var().and_then(defined);
                 read.is_some_and(
                     |stmt| matches!(&*stmt, Statement::Load(load) if load.input == Name::from(BACK)),
                 )
@@ -791,10 +793,16 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
                             _ => false,
                         })
                     };
-                    calls(body) || (0..subs.len()).any(|at| at != next && called[at].contains(&state))
+                    calls(body)
+                        || (0..subs.len()).any(|at| at != next && called[at].contains(&state))
                 };
-                let chain: Vec<usize> = [before].into_iter().chain(run_states.iter().copied()).collect();
-                let read = chain.windows(2).any(|pair| read_elsewhere(pair[0], pair[1]));
+                let chain: Vec<usize> = [before]
+                    .into_iter()
+                    .chain(run_states.iter().copied())
+                    .collect();
+                let read = chain
+                    .windows(2)
+                    .any(|pair| read_elsewhere(pair[0], pair[1]));
                 if walks && !read && op.info().commutative && op.info().associative {
                     let alone = kernel(&flat.pruned(&[term])?, cells, term);
                     if form(&alone).is_ok_and(|term| term.skeleton() == start.skeleton()) {
