@@ -577,10 +577,21 @@ fn heads(
     let moving: HashMap<Name, &Site> = (kinds.iter().flatten())
         .map(|site| (site.name(), site))
         .collect();
+    let still = |site: &Site, loops: &[Name]| !loops.iter().any(|by| site.moves_with(*by));
     let repeated_with = |reader: usize, loops: &[Name]| {
-        let defined = reading.stmts[reader].defines();
-        let value = defined.first().and_then(|name| moving.get(name));
-        value.is_some_and(|site| !loops.iter().any(|by| site.moves_with(*by)))
+        let Some(name) = reading.stmts[reader].defines().first().copied() else {
+            return false;
+        };
+        if let Some(site) = moving.get(&name) {
+            return still(site, loops);
+        }
+        // A reader that is part of another value, as a total its loop reads while it runs is of the total that
+        // reads it, reads for that value: the nearest ones that compute it on their way.
+        let around = || moving.values().filter(|site| site.holds(name));
+        let mut nearest = around()
+            .filter(|site| !around().any(|other| site.holds(other.name())))
+            .peekable();
+        nearest.peek().is_some() && nearest.all(|site| still(site, loops))
     };
     let theirs = |site: &&Site| {
         let mut readers = Vec::new();
