@@ -272,7 +272,8 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
             fold_trivial_selects(&simplify_body(&selects::selects_read_through(&read))?);
         // A reduction that folds nothing where a bound on its axis fails runs over what the bound leaves.
         let simplified = match canonical_loops {
-            true => ranges::guards_as_ranges(&simplified)?,
+            // PROTOTYPE: after the guards, a loop is cut where a choice in an index of its body turns.
+            true => regions::by_region(&ranges::guards_as_ranges(&simplified)?)?,
             false => simplified,
         };
         let simplified =
@@ -410,6 +411,7 @@ mod fold;
 mod outline;
 mod place;
 mod ranges;
+mod regions;
 mod repeated;
 mod roll;
 mod seeds;

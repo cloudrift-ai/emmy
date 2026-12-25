@@ -233,7 +233,11 @@ fn choice_folded<'a>(
 /// The bounds on the coordinates `ctx` ranges that say where `test` holds, or where it fails (`holds` false); `None`
 /// where no bounds alone do. One bound fails where another holds, and several fail where no bounds say. An equality
 /// at an end of its range is a bound: what fails it stands on the one side of it the ranges leave.
-fn bounds_where(test: &Expression, holds: bool, ctx: &SimplifyCtx) -> Option<Vec<Constraint>> {
+pub(super) fn bounds_where(
+    test: &Expression,
+    holds: bool,
+    ctx: &SimplifyCtx,
+) -> Option<Vec<Constraint>> {
     if let Some((Operation::NotEqual, one, other)) = test.as_binary() {
         let equal = Expression::binary(Operation::Equal, one.clone(), other.clone());
         return bounds_where(&equal, !holds, ctx);
