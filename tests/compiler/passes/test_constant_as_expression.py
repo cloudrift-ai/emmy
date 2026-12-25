@@ -161,19 +161,23 @@ def test_a_sequence_read_at_a_loaded_index_is_computed_from_that_index():
 
 
 @pytest.mark.parametrize(
-    ("op", "rows", "cols", "row_offset", "branches"),
+    ("op", "rows", "cols", "row_offset", "test"),
     [
-        ("less", 8, 8, 0, ["v0 when a1 < a0 + 1", "in0 when true"]),  # i < j: a strict upper triangle
-        ("greater_equal", 8, 8, 0, ["in0 when a1 < a0 + 1", "v0 when true"]),  # j <= i: a causal mask
-        ("less_equal", 6, 9, 0, ["v0 when a1 < a0", "in0 when true"]),
-        ("greater", 9, 6, -2, ["in0 when a1 < a0 - 2", "v0 when true"]),  # a band moved off the diagonal
+        ("less", 8, 8, 0, "a0 + 1 <= a1"),  # i < j: a strict upper triangle
+        ("greater_equal", 8, 8, 0, "a1 < a0 + 1"),  # j <= i: a causal mask
+        ("less_equal", 6, 9, 0, "a0 <= a1"),
+        ("greater", 9, 6, -2, "a1 < a0 - 2"),  # a band moved off the diagonal
     ],
 )
-def test_a_mask_that_compares_two_coordinates_is_the_choice_by_that_comparison(op, rows, cols, row_offset, branches):
+def test_a_mask_that_compares_two_coordinates_is_the_choice_by_that_comparison(op, rows, cols, row_offset, test):
     graph = _program(lambda r: _pair(r, op, rows, cols, row_offset))
     body = _expression(graph)
     assert "load c" not in body
-    assert [line.strip() for line in body.splitlines() if " when " in line] == branches
+    # The mask is the comparison of the two coordinates, and the choice takes it as it is.
+    assert [line.strip() for line in body.splitlines() if "bool" in line or "where" in line] == [
+        f"let bool v0 = {test}",
+        "v1 = where(v0, in0, 0.0)",
+    ]
     _assert_host_matches_reference(graph)
 
 
