@@ -6,8 +6,8 @@
 //! what a place holds is a sum of them, or a choice between sums, and no quotient.
 //!
 //! The parameters are chosen among the arguments and their digits ([`in_digits`]: the things a place reads there,
-//! each group of them every argument takes alike a digit, and each run of digits side by side as one number). An
-//! argument is computed from a set of them where it is a sum of them, each taken some whole times, and a number, the
+//! each group of them every argument takes alike a digit, and each run of digits side by side as one number, and
+//! each digit less the number a place adds to it, which another argument may hold). An argument is computed from a set of them where it is a sum of them, each taken some whole times, and a number, the
 //! same at every place, or one expression of them at every place, a clamp of another; and where that stays, over
 //! the whole box, among the values the places read there. Of the sets every argument is computed from, the one of
 //! the smallest box is the parameters ([`related`]): the product of how many values each takes, the cells the
@@ -647,7 +647,8 @@ fn solved(
         .collect();
     for (hole, held) in held.iter().enumerate() {
         let digits = in_digits(hole, held.clone(), &moves);
-        // The digits, each run of them side by side as one number, and the hole as it stands.
+        // The digits, each run of them side by side as one number, each digit less the number a place adds to it,
+        // and the hole as it stands.
         let mut runs: Vec<Vec<Row>> = Vec::new();
         for first in 0..digits.len() {
             for last in first..digits.len() {
@@ -661,6 +662,16 @@ fn solved(
                     })
                 };
                 runs.push((0..held.len()).map(at).collect::<Option<_>>()?);
+            }
+        }
+        for (_, rows) in &digits {
+            let less = |row: &Row| Row {
+                constant: 0,
+                ..row.clone()
+            };
+            let less: Vec<Row> = rows.iter().map(less).collect();
+            if !runs.contains(&less) {
+                runs.push(less);
             }
         }
         if !runs.contains(held) {
@@ -919,6 +930,23 @@ mod tests {
         assert_eq!(found.sides, vec![4, 8]);
         let stands: Vec<String> = found.stands.iter().map(Expression::text).collect();
         assert_eq!(stands, ["_k0 + _k1", "_k1"]);
+    }
+
+    /// The two halves of a head of 16 rows, each beside the row of its half: the half moves the first hole by 8 and the
+    /// second by one, so the box is the four halves and the eight rows of one, and not the 16 rows of a head beside
+    /// the half that says which 8 of them.
+    #[test]
+    fn a_number_two_holes_add_unlike_is_a_part_of_neither_digit() {
+        let ctx = under(&[("h", 2), ("d", 8)]);
+        let half = |at: i64| {
+            let head = sum(times(16, var("h")), var("d"));
+            let more = |by: i64| Expression::int(by * at);
+            vec![sum(head, more(8)), sum(times(2, var("h")), more(1))]
+        };
+        let found = solve(&[half(0), half(1)], &[&ctx, &ctx], &named, &|_| false).unwrap();
+        assert_eq!(found.sides, [4, 8]);
+        let stands: Vec<String> = found.stands.iter().map(Expression::text).collect();
+        assert_eq!(stands, ["8 * _k0 + _k1", "_k0"]);
     }
 
     /// A row of `X` and a row of `Y`, beside a row of `X` in two digits that reads the low one as the row of `Y`:

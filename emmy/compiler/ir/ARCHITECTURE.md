@@ -964,11 +964,11 @@ recurrence a step back outside that recurrence's step.
   the normal form tells the two alike.
 - **The parameters are the smallest box** (`normalize/solve.rs`). What each value passes for each argument is a table,
   a row a value and a column an argument, each value's coordinates read in their digits, so an entry is a sum and holds
-  no quotient. The parameters are chosen among the arguments and their digits. Every argument has to be one expression
-  of them, the same at every value, which over the whole box stays among the cells the values read. Of the sets that
-  do, the one whose box holds the fewest cells is taken, then the one of fewer parameters. So rows at `i + 8` and
-  `i + 16` beside the row `i` are the row and a number, and a flat index of rows and columns is one parameter until
-  something reads its row. A box may hold cells no call is at. A cut, and a kernel that keeps a value, stores a
+  no quotient. The parameters are chosen among the arguments and their digits, each digit also less the number a value
+  adds to it. Every argument has to be one expression of them, the same at every value, which over the whole box stays
+  among the cells the values read. Of the sets that do, the one whose box holds the fewest cells is taken, then the one
+  of fewer parameters. So rows at `i + 8` and `i + 16` beside the row `i` are the row and a number, and a flat index of
+  rows and columns is one parameter until something reads its row. A box may hold cells no call is at. A cut, and a kernel that keeps a value, stores a
   subroutine over its whole box and clamps a load that can leave its buffer there (the passes `ARCHITECTURE.md`).
 - **Either way round.** Where a value stays what it is with the arguments of two loads of one buffer changed over, as
   the two operands of a product do, each place is read the way that leaves the fewest parameters.
