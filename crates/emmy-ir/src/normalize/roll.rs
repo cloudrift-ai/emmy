@@ -12,10 +12,9 @@
 use std::sync::Arc;
 
 use super::skeleton::roll_skeletons;
-use super::subroutines::{RETURN, is_store, unnest};
+use super::subroutines::{is_store, unnest};
 use crate::axis::Axis;
 use crate::body::Body;
-use crate::statement::{Statement, Write};
 use crate::{Error, Name, Result};
 
 /// `body` with every chain of values that is a recurrence rolled into one ([`roll_skeletons`]).
@@ -29,27 +28,14 @@ pub(crate) fn roll_walks(body: &Body) -> Result<Body> {
     roll_skeletons(body, true)
 }
 
-/// What a step's kernel stores to one buffer ([`stored`]): the statements, the axis of each index entry, the value.
+/// What a step's kernel stores ([`stored`]): the statements, the axis of each index entry, the value.
 pub(super) type Stored = (Body, Vec<Option<Arc<Axis>>>, Name);
 
-/// What `walked`, the kernel of a step, stores to `output`: the statements it is computed with, the loops around
-/// its store taken off, the axis of each entry of the store's index and the name of the value. An entry of one
-/// position has no loop left, and so no axis.
-pub(super) fn stored(walked: &Body, output: Name) -> Result<Stored> {
-    // The kernel with that store alone, as the kernel that stores a subroutine is.
-    let alone = walked
-        .map_stmts(&mut |stmt| match &**stmt {
-            Statement::Write(write) if write.output == output => {
-                Some(Arc::new(Statement::Write(Write {
-                    output: Name::from(RETURN),
-                    ..write.clone()
-                })))
-            }
-            Statement::Write(_) => None,
-            _ => Some(stmt.clone()),
-        })
-        .pruned(&[])?;
-    let (flat, around, store) = unnest(&alone, &is_store)?;
+/// What `walked`, the kernel of a step, stores: the statements it is computed with, the loops around its store taken
+/// off, the axis of each entry of the store's index and the name of the value. An entry of one position has no loop
+/// left, and so no axis.
+pub(super) fn stored(walked: &Body) -> Result<Stored> {
+    let (flat, around, store) = unnest(&walked.pruned(&[])?, &is_store)?;
     let mut axes = Vec::with_capacity(store.index.len());
     for cell in store.index.iter() {
         axes.push(match cell.as_var() {

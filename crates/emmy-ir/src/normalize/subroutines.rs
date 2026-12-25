@@ -328,6 +328,3 @@ pub(crate) fn unnest(body: &Body, is_store: &dyn Fn(&Name) -> bool) -> Result<Un
         }
     }
 }
-
-#[cfg(test)]
-mod tests {}

@@ -477,11 +477,8 @@ fn argument(position: usize) -> Name {
 /// A value's cone, scope by scope, and the loops around its definition.
 type Cone = (Body, Vec<Arc<Statement>>);
 
-/// A body with some of its values calls, and each subroutine made with the values that are calls of it.
-type Outlined = (Body, Vec<(Arc<Subroutine>, Vec<Name>)>);
-
 /// The cone of the value `name` of `body` ([`Cone`]); `None` where the value is no subroutine (see
-/// [`outline_values`]).
+/// [`outline_value`]).
 fn cone_of(body: &Body, name: Name, around: &[Arc<Axis>], step: bool) -> Result<Option<Cone>> {
     let mut loops = Vec::new();
     let Search::At(at) = locate(body, name, &mut loops) else {
@@ -957,7 +954,7 @@ impl<'a> Sites<'a> {
         }
     }
 
-    /// The value `name` as a site; `None` where it is no subroutine ([`outline_values`]).
+    /// The value `name` as a site; `None` where it is no subroutine ([`outline_value`]).
     pub(super) fn at(&self, name: Name) -> Result<Option<Site>> {
         let opened = opened(self.body, name, self.around, true, self.step)?;
         let Some((cone, passed, placed, axes, ctx, nest)) = opened else {
@@ -1411,55 +1408,43 @@ pub(super) fn one_subroutine(sites: &[&Site]) -> Result<(Arc<Subroutine>, Vec<Ex
     ))
 }
 
-/// `body` with the values `names` calls of subroutines, and each subroutine with the values that are calls of it, the
-/// first value's first: each value with everything it reads, down to the loads and to the calls of other subroutines,
-/// over what it reads of the coordinates bound outside it. What only the values read leaves `body`, which keeps what
-/// `roots` and its stores still read. `around` are the coordinates bound around `body`: the parameters of the
-/// subroutine it is the body of, none for a kernel's own.
+/// `body` with the value `name` a call of a subroutine, and that subroutine: the value with everything it reads, down
+/// to the loads and to the calls of other subroutines, over what it reads of the coordinates bound outside it. What
+/// only the value read leaves `body`, which keeps what `roots` and its stores still read. `around` are the
+/// coordinates bound around `body`: the parameters of the subroutine it is the body of, none for a kernel's own.
 ///
-/// Values are one subroutine where one is another at a place of its own ([`Site::call`]): no size decides it. The
-/// parameters are what the arguments of the first are made of ([`super::arguments`]): a key head read at `h / 2` is a
-/// value over the key heads, and a column read at `2 * c + 1` a value over the columns.
+/// The parameters are what the arguments are made of ([`super::arguments`]): a key head read at `h / 2` is a value
+/// over the key heads, and a column read at `2 * c + 1` a value over the columns. The subroutine is canonical: named
+/// by its content, its parameters in the order its arguments read them, which stand by their roles ([`role`]): one
+/// order for every site of one computation wherever its statements stand in `body`. [`value_subroutine`] is the
+/// layer under this one, the making alone.
 ///
-/// Each subroutine is canonical: named by its content, its parameters in the order its arguments read them, which
-/// stand by their roles ([`by_role`]): one order for every site of one computation wherever its statements stand in
-/// `body`. [`value_subroutine`] is the layer under this one, the making alone.
-///
-/// `kept` says whether the values that would be calls of one subroutine are to be: the rule asks whether they are
-/// repeated work between them, and a value that is none stays where it is.
-///
-/// `None` where no value is made a subroutine: the first stands under a condition, it is an accumulator another
-/// statement reads while it runs or a later loop goes on folding, it reads such an accumulator as far as its loop
-/// has run, it reads a recurrence a step back, which only the recurrence's own body does, or `kept` keeps none.
-pub(super) fn outline_values(
+/// `None` where the value is no subroutine: it stands under a condition, it is an accumulator another statement
+/// reads while it runs or a later loop goes on folding, it reads such an accumulator as far as its loop has run, or
+/// it reads a recurrence a step back, which only the recurrence's own body does.
+pub(super) fn outline_value(
     body: &Body,
-    names: &[Name],
+    name: Name,
     around: &[Arc<Axis>],
     roots: &[Name],
-    kept: &dyn Fn(&[Name]) -> bool,
-) -> Result<Option<Outlined>> {
-    let mut sites = Vec::with_capacity(names.len());
-    let reading = Sites::of(body, around);
-    for name in names {
-        match reading.at(*name)? {
-            Some(site) => sites.push(site),
-            None if sites.is_empty() => return Ok(None),
-            None => {}
-        }
-    }
-    let groups: Vec<Vec<Site>> = by_value(sites, false)?.into_iter().flatten().collect();
-    outline_matched(body, &groups, roots, kept)
+) -> Result<Option<(Body, Arc<Subroutine>)>> {
+    let Some(site) = Sites::of(body, around).at(name)? else {
+        return Ok(None);
+    };
+    let groups: Vec<Vec<Site>> = by_value(vec![site], false)?.into_iter().flatten().collect();
+    let made = outline_matched(body, &groups, roots)?;
+    Ok(made.and_then(|(kept, made)| Some((kept, made.into_iter().next()?))))
 }
 
-/// `body` with the values of `groups` calls: each group is the values that are calls of one subroutine, as one
-/// reading of the body gave them ([`by_value`]), and nothing is matched again here. A value the body no longer holds
-/// went into a subroutine made ahead of this one, with the value that alone read it.
+/// `body` with the values of `groups` calls, and the subroutines they are calls of: each group is the values that are
+/// calls of one subroutine, as one reading of the body gave them ([`by_value`]), and nothing is matched again here. A
+/// value the body no longer holds went into a subroutine made ahead of this one, with the value that alone read it.
+/// `None` where the body holds none of them.
 pub(super) fn outline_matched(
     body: &Body,
     groups: &[Vec<Site>],
     roots: &[Name],
-    kept: &dyn Fn(&[Name]) -> bool,
-) -> Result<Option<Outlined>> {
+) -> Result<Option<(Body, Vec<Arc<Subroutine>>)>> {
     let mut rewritten = body.clone();
     let mut made = Vec::with_capacity(groups.len());
     for sites in groups {
@@ -1470,16 +1455,15 @@ pub(super) fn outline_matched(
             )
         };
         let sites: Vec<&Site> = sites.iter().filter(held).collect();
-        let values: Vec<Name> = sites.iter().map(|site| site.name).collect();
-        if sites.is_empty() || !kept(&values) {
+        if sites.is_empty() {
             continue;
         }
         let (target, passed) = one_subroutine(&sites)?;
-        for (name, args) in values.iter().zip(passed) {
-            let call = Call::of(*name, &target, args);
-            rewritten = called(&rewritten, *name, call);
+        for (site, args) in sites.iter().zip(passed) {
+            let call = Call::of(site.name, &target, args);
+            rewritten = called(&rewritten, site.name, call);
         }
-        made.push((target, values));
+        made.push(target);
     }
     if made.is_empty() {
         return Ok(None);
@@ -1489,9 +1473,9 @@ pub(super) fn outline_matched(
 
 /// The value `name` of `body` as a subroutine over the coordinates it reads of the loops around it, and those
 /// coordinates: the value with everything it reads, down to the loads and to the calls of other subroutines. `None`
-/// where it is no subroutine ([`outline_values`]).
+/// where it is no subroutine ([`outline_value`]).
 ///
-/// It is the first layer of [`outline_values`], the making alone: the parameters are the bare coordinates in the
+/// It is the first layer of [`outline_value`], the making alone: the parameters are the bare coordinates in the
 /// order the value's statements state them, nothing is compared with another value, and the subroutine is called
 /// after its value and not by its content. What is written out again at once takes this layer, as each loop of a
 /// region fusion joins is: the canonical parameters and the name cost the normal form of the subroutine, which a
@@ -1602,17 +1586,6 @@ pub fn stored_subroutine(body: &Body, output: Name) -> Result<Option<(Arc<Subrou
     Ok(Some((stored, others.into())))
 }
 
-/// [`outline_values`] of one value.
-pub(super) fn outline_value(
-    body: &Body,
-    name: Name,
-    around: &[Arc<Axis>],
-    roots: &[Name],
-) -> Result<Option<(Body, Arc<Subroutine>)>> {
-    Ok(outline_values(body, &[name], around, roots, &|_| true)?
-        .and_then(|(kept, made)| Some((kept, made.into_iter().next()?.0))))
-}
-
 /// `body` with `call` where the value `name` was defined: in place of its definition, or ahead of the loop that
 /// folded it, which loses that accumulation.
 pub(super) fn called(body: &Body, name: Name, call: Arc<Statement>) -> Body {
@@ -1643,7 +1616,7 @@ pub(super) fn called(body: &Body, name: Name, call: Arc<Statement>) -> Body {
 
 #[cfg(test)]
 mod tests {
-    use super::{Sites, by_value, outline_value, outline_values, turned, value_subroutine};
+    use super::{Sites, by_value, outline_matched, outline_value, turned, value_subroutine};
     use crate::Name;
     use crate::identity::canonicalize_identity;
     use crate::normalize::testing::*;
@@ -1738,9 +1711,10 @@ for a3 in 0..8:
     w = h * z
     two[a3, a10] = w",
         );
-        let names = [Name::from("v"), Name::from("w")];
-        let outlined = outline_values(&given, &names, &[], &[], &|_| true).unwrap();
-        let (_, made) = outlined.unwrap();
+        let sites = Sites::of(&given, &[]);
+        let sites = ["v", "w"].map(|name| sites.at(Name::from(name)).unwrap().unwrap());
+        let groups = by_value(sites.into(), false).unwrap().concat();
+        let (_, made) = outline_matched(&given, &groups, &[]).unwrap().unwrap();
         assert_eq!(made.len(), 1);
     }
 

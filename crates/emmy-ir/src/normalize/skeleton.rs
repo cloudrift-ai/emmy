@@ -267,7 +267,7 @@ fn recurrence(
     let Ok(walked) = proved.at(&By::Walk(from), -ahead..count - ahead) else {
         return Ok(None);
     };
-    let (flat, axes, result) = stored(&walked, Name::from(RETURN))?;
+    let (flat, axes, result) = stored(&walked)?;
     let cell = (axes.into_iter().zip(cells.iter())).enumerate();
     let cell = cell.map(|(position, (bound, given))| {
         bound.unwrap_or_else(|| Axis::new(&format!("_cell{position}"), given.extent.clone(), None))
@@ -750,7 +750,7 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
             let mut seed = subs[before].clone();
             // What the step takes with the state before it, where it is one operation on the two: the operation
             // and the other operand.
-            let (flat, cells, result) = stored(&plains[anchor], Name::from(RETURN))?;
+            let (flat, cells, result) = stored(&plains[anchor])?;
             let cells: Option<Vec<Arc<Axis>>> = cells.into_iter().collect();
             let defined = |name: &Name| {
                 let stmts = flat.iter_stmts().into_iter();

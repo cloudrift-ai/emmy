@@ -36,12 +36,6 @@ use crate::numbering::Told;
 use crate::statement::{Assign, Call, Load, Recur, Statement};
 use crate::{Name, Result};
 
-/// `body`, a kernel written out, with every value that is repeated work a call of a subroutine; `body` itself where
-/// it holds none.
-pub(crate) fn repeated_work(body: &Body) -> Result<Body> {
-    placed(body)
-}
-
 /// `body`, a kernel in its normal form, with every reduction a subroutine: each one `body` or a subroutine it reaches
 /// folds itself, read once, becomes a call too. A reduction is made one as its reader takes it, with the rounding to a
 /// narrower type ([`narrows`]) where that is its one reader. It is the kernel a cut reads: each of its seams is a call.
@@ -202,8 +196,6 @@ impl Readers {
         }
     }
 }
-
-// --- which values are made subroutines ------------------------------------------------------------------
 
 // --- a chain among the statements --------------------------------------------------------------------------
 
@@ -856,7 +848,9 @@ fn ahead_of_their_readers(body: &Body, groups: &[Vec<Vec<Site>>]) -> Vec<usize> 
     found.iter().copied().filter(|at| !waits(at)).collect()
 }
 
-fn placed(body: &Body) -> Result<Body> {
+/// `body`, a kernel written out, with every value that is repeated work a call of a subroutine; `body` itself where
+/// it holds none.
+pub(crate) fn repeated_work(body: &Body) -> Result<Body> {
     fn within(body: &Body, around: &[Arc<Axis>], roots: &[Name], step: bool) -> Result<Body> {
         let mut out = body.clone();
         loop {
@@ -868,7 +862,7 @@ fn placed(body: &Body) -> Result<Body> {
             let mut made = false;
             for (at, group) in groups.iter().enumerate() {
                 if (first.is_empty() || first.contains(&at))
-                    && let Some((kept, _)) = outline_matched(&out, group, roots, &|_| true)?
+                    && let Some((kept, _)) = outline_matched(&out, group, roots)?
                 {
                     (out, made) = (kept, true);
                 }
