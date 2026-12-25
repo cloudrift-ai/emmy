@@ -19,6 +19,7 @@
 //! apart the row and the tap are the parameters, over one row more than either reads, and not the row of the first
 //! tap and how far on the other is, though that box holds no cell no call reads.
 
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::convert::Infallible;
 use std::sync::OnceLock;
@@ -40,6 +41,9 @@ impl Ratio {
     }
 
     fn new(over: i128, under: i128) -> Ratio {
+        if under == 1 {
+            return Ratio(over, 1);
+        }
         let by = common(over, under).max(1) * under.signum();
         Ratio(over / by, under / by)
     }
@@ -300,16 +304,25 @@ fn related(
     // How often each parameter of `picked` is taken in `asked`, and the number added, where it is such a sum.
     let taken = |picked: &[usize], asked: &[Ratio]| -> Option<Vec<i128>> {
         let basis = basis(picked);
-        let rows: Vec<Vec<Ratio>> = (0..width)
-            .map(|dim| basis.iter().map(|held| held[dim]).collect())
+        // What none of the set moves with asks nothing, or for something the set has none of.
+        let moved = |dim: &usize| basis.iter().any(|held| !held[*dim].is_zero());
+        let (moved, still): (Vec<usize>, Vec<usize>) = (0..width).partition(moved);
+        if still.iter().any(|dim| !asked[*dim].is_zero()) {
+            return None;
+        }
+        let rows: Vec<Vec<Ratio>> = (moved.iter())
+            .map(|dim| basis.iter().map(|held| held[*dim]).collect())
             .collect();
-        whole(&rows, asked, basis.len())
+        let asked: Vec<Ratio> = moved.iter().map(|dim| asked[*dim]).collect();
+        whole(&rows, &asked, basis.len())
     };
     let under = |picked: &[usize]| {
         let sides = picked.iter().map(|column| sides[*column].2).enumerate();
-        sides.fold(SimplifyCtx::empty(), |ctx, (param, side)| {
-            ctx.extend(&kept_name(param), Interval::new(0, side as i128 - 1), None)
-        })
+        let over = |(param, side)| (kept_name(param), Interval::new(0, side as i128 - 1));
+        SimplifyCtx {
+            ranges: sides.map(over).collect(),
+            bounds: HashMap::new(),
+        }
     };
     let passed = |picked: &[usize], place: usize| -> Vec<Expression> {
         let passed = picked.iter().map(|column| {
@@ -369,18 +382,25 @@ fn related(
         }
         out
     };
+    // In the one spelling of a sum, then under the ranges of the place: the simplifier reads a test by its bound once
+    // the sum beside it is spelled, and a side of a choice under that bound.
+    let spelled = |e: &Expression, place: usize| {
+        let read = summed(e, given[place]);
+        let read = read.simplify(given[place]).unwrap_or(read);
+        summed(&read, given[place]).text()
+    };
+    let spelled_as_held: Vec<Vec<OnceCell<String>>> =
+        vec![vec![OnceCell::new(); places]; held.len()];
     // Or one expression of the parameters: what a place holds there, with each thing it reads the parameters it
     // is, where every place that passes what it passes then reads what it holds.
     let expression = |picked: &[usize], hole: usize| -> Option<Expression> {
         let (under, mut tried) = (under(picked), Vec::<String>::new());
-        let passes: Vec<HashMap<Name, Expression>> = (0..places)
-            .map(|place| {
-                let passed = passed(picked, place).into_iter().enumerate();
-                passed
-                    .map(|(param, passed)| (kept_name(param), passed))
-                    .collect()
-            })
-            .collect();
+        let passes = |place: usize| -> HashMap<Name, Expression> {
+            let passed = passed(picked, place).into_iter().enumerate();
+            passed
+                .map(|(param, passed)| (kept_name(param), passed))
+                .collect()
+        };
         for place in 0..places {
             let mut known = known(picked, place);
             // What is no coordinate first, the longest first: a quotient ahead of the coordinate it divides.
@@ -403,15 +423,9 @@ fn related(
             }
             tried.push(read.text());
             let holds = (0..places).all(|other| {
-                // In the one spelling of a sum, then under the ranges of the place: the simplifier reads a test by
-                // its bound once the sum beside it is spelled, and a side of a choice under that bound.
-                let spelled = |e: &Expression| {
-                    let read = summed(e, given[other]);
-                    let read = read.simplify(given[other]).unwrap_or(read);
-                    summed(&read, given[other]).text()
-                };
-                spelled(&read.substitute(&passes[other]))
-                    == spelled(&stepped(&held[hole][other], 0, 1))
+                let stated = spelled_as_held[hole][other]
+                    .get_or_init(|| spelled(&stepped(&held[hole][other], 0, 1), other));
+                spelled(&read.substitute(&passes(other)), other) == *stated
             });
             if holds {
                 return Some(read);
@@ -424,7 +438,6 @@ fn related(
     // that the places read up to 12 is no sum of them where the box takes it to 13. The bound of a test reads no
     // buffer, and is computed wherever the box takes it. `guessed` says whether an expression is tried.
     let stands = |picked: &[usize], hole: usize, guessed: bool| -> Option<Expression> {
-        let under = under(picked);
         // A parameter that is the argument as it stands is the argument, whatever sum of the others it is too.
         let own = (picked.iter()).position(|column| columns[*column].rows == held[hole]);
         let own = own.map(|param| {
@@ -439,7 +452,8 @@ fn related(
         let computed = own
             .or_else(|| sum(picked, &asked[hole]))
             .or_else(|| (guessed && more[hole]).then(|| expression(picked, hole))?);
-        let computed = summed(&computed?, &under);
+        let (computed, under) = (computed?, under(picked));
+        let computed = summed(&computed, &under);
         let (least, most) = reaches[hole];
         let inside = |held: &Expression| {
             let read = held.range(&under);
@@ -539,11 +553,20 @@ fn related(
         let holes: Vec<usize> = (0..held.len())
             .filter(|hole| of_hole[*hole] == Some(group))
             .collect();
+        // The sums first: an expression is asked for only where every sum holds. And of either the argument the last
+        // set did not compute: the next set, one column from it, most often does not compute it too.
+        let (rest, sums): (Vec<usize>, Vec<usize>) = holes.iter().partition(|hole| more[**hole]);
+        let asked_first = [(sums, false), (rest, true)].map(|(holes, guessed)| {
+            let holes = RefCell::new(holes);
+            (holes, guessed)
+        });
         let covers = |picked: &[usize]| {
-            // The sums first: an expression is asked for only where every sum holds.
-            let sums = |hole: &usize| more[*hole] || stands(picked, *hole, false).is_some();
-            let rest = |hole: &usize| !more[*hole] || stands(picked, *hole, true).is_some();
-            holes.iter().all(sums) && holes.iter().all(rest)
+            asked_first.iter().all(|(holes, guessed)| {
+                let mut holes = holes.borrow_mut();
+                let not = |hole: &usize| stands(picked, *hole, *guessed).is_none();
+                let lacks = holes.iter().position(not);
+                lacks.inspect(|at| holes[..=*at].rotate_right(1)).is_none()
+            })
         };
         // A sum of names is a sum of the set, so the set takes every thing the sum takes: a thing none of the set
         // takes yet comes with a later column that takes it, and the least such column says how far the box grows.
@@ -611,7 +634,14 @@ fn related(
 
 /// The name of the `position`th parameter of a solved table.
 pub(super) fn kept_name(position: usize) -> Name {
-    Name::new(&format!("_k{position}"))
+    // The search for a box names them again for every set of columns, and interning takes a global lock.
+    static NAMES: OnceLock<Vec<Name>> = OnceLock::new();
+    let named = |position: usize| Name::new(&format!("_k{position}"));
+    let names = NAMES.get_or_init(|| (0..64).map(named).collect());
+    names
+        .get(position)
+        .copied()
+        .unwrap_or_else(|| named(position))
 }
 
 /// The tables solved in this process, each by what the solver reads of it: the rule asks for the box of every value
