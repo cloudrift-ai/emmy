@@ -1,5 +1,8 @@
-# The same two taps, each stored to an output of its own: one subroutine over the thirteen rows the two read, called a
-# step apart. The offset is the call's, and a test moves with what it compares.
+# The same two taps, each stored to an output of its own: one subroutine over the thirteen rows the two read and the
+# two taps, called a step apart. The offset is the call's, and a test moves with what it compares. The subroutine is
+# the tap whole, the window's value by its weight, as it is where the taps are summed: the value that is alike at both
+# places, though no two calls are at one cell. The window's value alone, which both outputs read at one row, is no
+# subroutine of its own.
 # body
 for t in 0..12:
   for c in 0..16:
@@ -20,19 +23,17 @@ for t in 0..12:
     one[t, c] = f
     two[t, c] = g
 # form
-sub s_9cb755bc8015(p0 in 0..13, p1 in 0..16) -> v0:
+sub s_fd67a623c716(p0 in 0..13, p1 in 0..16, p2 in 0..2) -> v1:
   in0 = load H[p1, p0 < 3 ? p0 + 1 : 0]
   in1 = load X[p1, p0 < 3 ? 0 : p0 - 3]
+  in2 = load P[p1, p2]
   v0 = select:
     in0 when p0 < 3
     in1 when true
-for a0 in 0..16:
-  in0 = load P[a0, 0]
-  in1 = load P[a0, 1]
-  for a1 in 0..12:
-    v0 = call s_9cb755bc8015[H, X](a1, a0)
-    v1 = in0 * v0
-    v2 = call s_9cb755bc8015[H, X](a1 + 1, a0)
-    v3 = in1 * v2
-    one[a1, a0] = v1
-    two[a1, a0] = v3
+  v1 = in2 * v0
+for a0 in 0..12:
+  for a1 in 0..16:
+    v0 = call s_fd67a623c716[H, X, P](a0, a1, 0)
+    v1 = call s_fd67a623c716[H, X, P](a0 + 1, a1, 1)
+    one[a0, a1] = v0
+    two[a0, a1] = v1
