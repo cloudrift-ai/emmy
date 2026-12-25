@@ -1050,7 +1050,10 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
     `X[3 * a + b]`), the loop is cut into those two.
   - **What is legal.** The two store no buffer in common, and each loads what the other stores only once it is stored.
     The shared loops say when that is, from the outermost: the cell of an earlier trip is stored, the cell of a later
-    one is not, and the cell of the same trip is where the nest that stores stands ahead.
+    one is not, and the cell of the same trip is where the statement that stores it stands ahead. Each nest may wait on
+    the other inside a trip, so the statements of the shared scope are ordered one by one: each behind those of its own
+    nest it stood behind, and behind the one of the other nest that stores what it loads. Where two would each stand
+    behind the other, the nests stay two.
   - **The steps of a state** run in order. A nest that reads its own store back along a loop shares its outermost loops
     in its own order, every loop it reads back along among them.
   - **The order.** Of two nests the one that computes the lesser thing by the numbering's order leads, and the shared

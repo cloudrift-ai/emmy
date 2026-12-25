@@ -888,10 +888,10 @@ fn stored_by_then(storer: &Nest, loader: &Nest, pairs: &[(usize, usize)], ahead:
     true
 }
 
-/// Whether `other`, which stood behind `one`, may run in the loops `pairs` share, each pair a loop of `one` and the
-/// loop of `other` that is one with it, from the outermost: the two store no buffer in common, neither reads inside a
-/// subroutine a buffer the other stores, and each loads what the other stores only once it is stored
-/// ([`stored_by_then`]).
+/// Whether `one` and `other` may run in the loops `pairs` share, each pair a loop of `one` and the loop of `other` that
+/// is one with it, from the outermost: the two store no buffer in common, neither reads inside a subroutine a buffer
+/// the other stores, and each loads what the other stores in the same trip or an earlier one ([`stored_by_then`]).
+/// What one stores and the other loads in one trip, the order of the shared scope says ([`over_shared`]).
 fn in_step(one: &Nest, other: &Nest, pairs: &[(usize, usize)]) -> bool {
     let (stores, stored) = (
         names(&one.terminal.buffers().1),
@@ -911,7 +911,7 @@ fn in_step(one: &Nest, other: &Nest, pairs: &[(usize, usize)]) -> bool {
     !called(other, &stores)
         && !called(one, &stored)
         && stored_by_then(one, other, pairs, true)
-        && stored_by_then(other, one, &back, false)
+        && stored_by_then(other, one, &back, true)
 }
 
 /// `one` and `other` as one nest over the loops `pairs` share, in the order `one` has them: each keeps its other
@@ -919,13 +919,16 @@ fn in_step(one: &Nest, other: &Nest, pairs: &[(usize, usize)]) -> bool {
 /// one behind loads no cell the one ahead stores in the same trip: its loads of a buffer the one ahead stores stand
 /// ahead of those stores, as a load of a cell an earlier trip stored may, and where every load of a buffer stands
 /// before its stores the loads of one cell are one value.
+///
+/// A statement that loads a cell the other nest stores in the same trip stands behind the one that stores it, whichever
+/// nest stands ahead. `None` where two statements would each stand behind the other: the nests stay two.
 fn over_shared(
     one: &Nest,
     other: &Nest,
     pairs: &[(usize, usize)],
     first: bool,
     early: bool,
-) -> Arc<Statement> {
+) -> Option<Arc<Statement>> {
     let inside = |nest: &Nest, shared: &dyn Fn(usize) -> bool, terminal: Body| {
         let own = (0..nest.chain.len()).rev().filter(|at| !shared(*at));
         own.fold(terminal, |body, at| nest.chain[at].around(body))
@@ -945,6 +948,12 @@ fn over_shared(
         one.terminal.clone(),
     );
     let theirs = inside(other, &|at| pairs.iter().any(|(_, v)| *v == at), theirs);
+    // Both nests read the shared loops by `one`'s names here, so each shared loop is one with itself.
+    let own: Vec<(usize, usize)> = pairs.iter().map(|(u, _)| (*u, *u)).collect();
+    let alone = |stmt: &Arc<Statement>| Nest {
+        chain: one.chain.clone(),
+        terminal: Body::new(vec![stmt.clone()]),
+    };
     let (ahead, behind) = match first {
         true => (ours, theirs),
         false => (theirs, ours),
@@ -959,15 +968,45 @@ fn over_shared(
             && stored.contains(&load.input)
             && !load.index.iter().any(|at| at.free_vars().iter().any(|name| bound.contains(name))))
     };
-    let (ahead, behind) = (ahead.stmts().iter(), behind.stmts().iter());
-    let loads = behind.clone().filter(moves);
-    let rest = behind.clone().filter(|stmt| !moves(stmt));
-    let both = Body::new(loads.chain(ahead).chain(rest).cloned().collect());
+    // The statements of the scope, each by its nest and its place there.
+    let nests = [&ahead, &behind];
+    let place = |nest: usize| (0..nests[nest].len()).map(move |at| (nest, at));
+    let (loads, rest): (Vec<_>, Vec<_>) =
+        place(1).partition(|(_, at)| moves(&&behind.stmts()[*at]));
+    let order: Vec<(usize, usize)> = loads.into_iter().chain(place(0)).chain(rest).collect();
+    let stands: HashMap<(usize, usize), usize> = order
+        .iter()
+        .enumerate()
+        .map(|(at, held)| (*held, at))
+        .collect();
+    // A statement waits on those of its own nest as it did there, and on one of the other nest that stores, in the
+    // same trip, what it loads.
+    let within = nests.map(|nest| ordering_constraints(nest, true));
+    let parts = nests.map(|nest| nest.stmts().iter().map(alone).collect::<Vec<Nest>>());
+    let waits: Vec<HashSet<usize>> = (order.iter())
+        .map(|&(nest, at)| {
+            let other = 1 - nest;
+            let stores =
+                |by: &usize| !stored_by_then(&parts[other][*by], &parts[nest][at], &own, false);
+            let across = (0..parts[other].len())
+                .filter(stores)
+                .map(|by| stands[&(other, by)]);
+            let within = within[nest][at].iter().map(|by| stands[&(nest, *by)]);
+            within.chain(across).collect()
+        })
+        .collect();
+    let both = Body::new(
+        order
+            .iter()
+            .map(|(nest, at)| nests[*nest].stmts()[*at].clone())
+            .collect(),
+    );
+    let both = both.topological_order(&waits).ok()?;
     let shared = (0..one.chain.len())
         .rev()
         .filter(|at| pairs.iter().any(|(u, _)| u == at));
     let nest = shared.fold(both, |body, at| one.chain[at].around(body));
-    nest.stmts()[0].clone()
+    Some(nest.stmts()[0].clone())
 }
 
 /// `body` with its sibling nests over the loops they share: a loop of one nest is a loop of another where the two
@@ -1004,7 +1043,7 @@ pub(super) fn nests_over_shared_loops(body: &Body) -> Result<Body> {
                     cut.0.as_ref().unwrap_or(lead),
                     cut.1.as_ref().unwrap_or(follow),
                 );
-                // The one that stood first in the body runs first inside the shared loops.
+                // The one that stood first in the body runs first inside the shared loops, where neither waits.
                 let leads = at < other;
                 let (one, behind) = match leads {
                     true => (lead, follow),
@@ -1026,7 +1065,9 @@ pub(super) fn nests_over_shared_loops(body: &Body) -> Result<Body> {
                     continue;
                 }
                 let early = stored_by_then(one, behind, &stood, false);
-                let nest = over_shared(lead, follow, &pairs, leads, early);
+                let Some(nest) = over_shared(lead, follow, &pairs, leads, early) else {
+                    continue;
+                };
                 if let Some(joined) = joined_at(stmts, *at.min(other), *at.max(other), nest) {
                     return Ok(Some(joined));
                 }
@@ -1054,6 +1095,56 @@ pub(super) fn nests_over_shared_loops(body: &Body) -> Result<Body> {
 #[cfg(test)]
 mod tests {
     use crate::normalize::testing::*;
+
+    /// The normal form of the two nests in the order given.
+    fn formed(first: &str, second: &str) -> String {
+        text(&afresh(&format!("{first}\n{second}")))
+    }
+
+    /// A state's step reads a value the kernel stores in the same trip, and the kernel reads the state both a step back
+    /// and at the step: each nest waits on the other inside a trip. They are one nest, whichever is given first, and a
+    /// load of a cell stands behind its store.
+    #[test]
+    fn two_nests_that_wait_on_each_other_inside_a_trip_are_one_in_the_order_they_say() {
+        let step = "for t in 0..3:
+  for i in 0..4:
+    b = load B[t, i]
+    k = load K[t, i]
+    s = b + k
+    S[t + 1, i] = s";
+        let kernel = "for u in 0..3:
+  for j in 0..4:
+    back = load S[u, j]
+    a = load A[u, j]
+    v = a * back
+    K[u, j] = v
+  for l in 0..4:
+    now = load S[u + 1, l]
+    kept = load K[u, l]
+    o = now * kept
+    O[u, l] = o";
+        let form = formed(step, kernel);
+        assert_eq!(form, formed(kernel, step));
+        assert_eq!(form.matches("for ").count(), 2, "{form}");
+        let at = |part: &str| form.find(part).unwrap_or_else(|| panic!("{part}\n{form}"));
+        assert!(at("  K[a0, a1] =") < at("= load K[a0, a1]"), "{form}");
+        assert!(
+            at("  S[a0 + 1, a1] =") < at("= load S[a0 + 1, a1]"),
+            "{form}"
+        );
+    }
+
+    #[test]
+    fn two_nests_no_order_of_one_trip_serves_stay_two() {
+        // Each stores what the other loads in the same trip, so no order of the two statements stores both first.
+        let nest = |axis: &str, loads: &str, stores: &str| {
+            format!(
+                "for {axis} in 0..4:\n  x_{axis} = load {loads}[{axis}]\n  y_{axis} = exp(x_{axis})\n  {stores}[{axis}] = y_{axis}"
+            )
+        };
+        let form = formed(&nest("i", "P", "Q"), &nest("j", "Q", "P"));
+        assert_eq!(form.matches("for ").count(), 2, "{form}");
+    }
 
     /// A row a thread scans and a row it stores twice, over one range: `second` stands in the second loop.
     fn two_walks(second: &str) -> String {

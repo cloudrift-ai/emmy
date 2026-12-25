@@ -378,7 +378,8 @@ def test_a_kept_value_is_stored_over_its_box_inside_its_buffers() -> None:
     assert {6 * c + row for c in range(3) for row in (0, 1, 5)} <= _rows_loaded(loop.body, "W") <= set(range(18))
     data = {name: np.random.default_rng(0).uniform(0.1, 1.0, size=shape).astype(np.float32) for name, shape in shapes.items()}
     want = execute_loop_op_cpp(walk.op.loop, data, {"out": (3, 4)})
-    got = dict(zip(loop.outputs, execute_loop_op_cpp(loop, data, {"out": (3, 4), tensor.name: (3, 6)}), strict=True))
+    stored = {"out": (3, 4), tensor.name: tuple(dim.as_static() for dim in tensor.shape)}
+    got = dict(zip(loop.outputs, execute_loop_op_cpp(loop, data, stored), strict=True))
     np.testing.assert_allclose(got["out"], want, rtol=1e-5)
 
 
