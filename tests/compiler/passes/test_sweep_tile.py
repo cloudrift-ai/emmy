@@ -308,6 +308,12 @@ def test_two_tiles_over_the_sweep_take_fragments_of_their_own() -> None:
     assert len(declared) == len(set(declared))
 
 
+# The product that reads the state reads it straight from the buffer the kernel stores, as it reads an input: the
+# schedule knows that buffer's layout. So the two-slot fill these three picked on it is no longer offered there, and
+# no program here offers two staged products in one kernel. They need a program of their own.
+_NO_FILL = pytest.mark.xfail(strict=True, reason="the state's product is read directly, so its two-slot fill is not offered")
+
+
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
 @pytest.mark.parametrize(
@@ -320,9 +326,9 @@ def test_two_tiles_over_the_sweep_take_fragments_of_their_own() -> None:
         (_HEADS, "w1x2", "mma", ()),
         (_HEADS, "t16x8", "scalar", ()),
         (_GROUP, "t16x8", "scalar", ()),
-        (_BF16, "w1x2", "mma", ("d2/smem-async", "d2/smem")),
-        (_SHARED, "w2x2", "mma", ("d2/smem-async", "d2/smem")),
-        (_BF16, "w1x2", "mma", ("d1/smem-tma", "d2/smem")),
+        pytest.param(_BF16, "w1x2", "mma", ("d2/smem-async", "d2/smem"), marks=_NO_FILL),
+        pytest.param(_SHARED, "w2x2", "mma", ("d2/smem-async", "d2/smem"), marks=_NO_FILL),
+        pytest.param(_BF16, "w1x2", "mma", ("d1/smem-tma", "d2/smem"), marks=_NO_FILL),
     ],
     ids=["one", "two-blocks", "two", "shared-operand", "heads", "heads-scalar", "column-by-digits", "ring", "rings-in-rounds", "tma"],
 )
