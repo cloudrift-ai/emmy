@@ -14,7 +14,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{Expr, Expression, LitType, QuasiAffine, SimplifyCtx};
+use super::{Expr, Expression, LitType, QuasiAffine, SimplifyCtx, Term};
 use crate::Name;
 use crate::elementwise::Operation;
 
@@ -101,27 +101,13 @@ impl Affine {
                 .all(|(mine, theirs)| mine.0 == theirs.0 && *mine.1 == -*theirs.1)
     }
 
-    /// The sum as an expression: its terms, then its constant where there is one, the order the normal form spells.
+    /// The sum as an expression, as the quasi-affine sum of its names writes it.
     pub fn expression(&self) -> Expression {
-        let mut sum: Option<Expression> = None;
-        let mut add = |term: Expression| {
-            sum = Some(match sum.take() {
-                Some(held) => Expression::binary(Operation::Add, held, term),
-                None => term,
-            });
-        };
-        for (name, coefficient) in &self.terms {
-            add(Expression::binary(
-                Operation::Multiply,
-                Expression::int(*coefficient),
-                Expression::var(name),
-            ));
-        }
-        if self.constant != 0 || self.terms.is_empty() {
-            add(Expression::int(self.constant));
-        }
-        let sum = sum.expect("a term or the constant");
-        sum.simplify(&SimplifyCtx::empty()).unwrap_or(sum)
+        let terms = (self.terms.iter())
+            .map(|(name, by)| (Term::Name(*name), *by))
+            .collect();
+        let constant = self.constant;
+        QuasiAffine { terms, constant }.expression()
     }
 }
 
