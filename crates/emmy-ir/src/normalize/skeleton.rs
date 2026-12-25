@@ -722,13 +722,14 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
             let Some((proved, anchor)) = found else {
                 continue;
             };
-            // What is no walk, asked of a chain among the statements alone. A step that computes nothing only moves
-            // the state before it: a choice of one side and a copy compute nothing. And where the table holds no
-            // integer that is another at the next step, and a step reads the state before at the cell it stores
-            // alone, the steps are one function applied again to a cell. Such a chain stays the statements it is. A
-            // chain of subroutines is rolled whatever its step: refused, it is written out, and a long one is then
-            // an expression nested once a step, which the written-out form of a golden program did not come through.
-            if walks {
+            // What is no walk. A step that computes nothing only moves the state before it: a choice of one side
+            // and a copy compute nothing, and written out such a chain is the one read it comes to, however it was
+            // given. And where the table holds no integer that is another at the next step, and a step reads the
+            // state before at the cell it stores alone, the steps are one function applied again to a cell: asked
+            // of a chain among the statements alone, which stays the statements it is. A chain of subroutines whose
+            // steps compute is rolled whatever its step: refused, it is written out, and a long one is then an
+            // expression nested once a step, which the written-out form of a golden program did not come through.
+            {
                 let step = plains[anchor].iter_stmts();
                 fn back(stmt: &Arc<Statement>) -> Option<&Arc<[Expression]>> {
                     match &**stmt {
@@ -759,7 +760,8 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
                     .iter()
                     .filter_map(back)
                     .all(|cell| Some(cell) == stored);
-                if !step.iter().any(computes) || (proved.moving().is_empty() && own) {
+                let again = walks && proved.moving().is_empty() && own;
+                if !step.iter().any(computes) || again {
                     continue;
                 }
             }
