@@ -805,13 +805,22 @@ fn in_its_digits(
         if digits.len() == 1 {
             continue;
         }
-        let (names, sum) = spelled(name, &digits);
-        for ((digit, weight), side) in names.into_iter().zip(&digits) {
-            ctx = ctx.extend(&digit, Interval::new(0, i128::from(*side) - 1), None);
-            let over = binary(Operation::Divide, Expression::var(&name), int(weight));
-            back.insert(digit, binary(Operation::Remainder, over, int(*side)));
+        let Some(cut) = spelled(name, &digits) else {
+            continue;
+        };
+        for digit in cut.iter() {
+            ctx = ctx.extend(
+                &digit.name,
+                Interval::new(0, i128::from(digit.extent) - 1),
+                None,
+            );
+            let over = binary(Operation::Divide, Expression::var(&name), int(digit.by));
+            back.insert(
+                digit.name,
+                binary(Operation::Remainder, over, int(digit.extent)),
+            );
         }
-        at.insert(name, sum);
+        at.insert(name, cut.sum().expression());
     }
     let held = place.iter().map(|held| {
         let made = held.substitute(&at);

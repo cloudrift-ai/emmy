@@ -28,7 +28,7 @@ use super::{
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, MemoKey, Subroutine};
 use crate::elementwise::{ElementwiseOp, Operation};
-use crate::expr::{Affine, Expr, ExprClass, Expression, SimplifyCtx, affine_form};
+use crate::expr::{Affine, Digit, Digits, Expr, ExprClass, Expression, SimplifyCtx, affine_form};
 use crate::field::{Axes, Exprs, Rewriter};
 use crate::numbering::{
     Apart, Holes, Key, Number, Told, Value, at_its_nodes, places, role, unshared,
@@ -1622,7 +1622,12 @@ pub fn stored_subroutine(body: &Body, output: Name) -> Result<Option<(Arc<Subrou
             };
             fresh += 1;
             let flat = Axis::new(&argument(fresh - 1), Dim::static_(extent), None);
-            for (name, by, over) in loops {
+            for Digit {
+                name,
+                by,
+                extent: over,
+            } in loops.iter().copied()
+            {
                 let Some(position) = read.iter().position(|held| *held == Some(name)) else {
                     continue;
                 };
@@ -1687,31 +1692,17 @@ pub fn stored_subroutine(body: &Body, output: Name) -> Result<Option<(Arc<Subrou
     Ok(Some((stored, others.into())))
 }
 
-/// A loop read as a digit of one coordinate: its name, the number the digit is scaled by, and its extent.
-type Digit = (Name, i64, i64);
-
-/// `entry`, an entry of a store's index, as the digits of loops `around` the store: the extent of the one
-/// coordinate they spell and each loop as its digit, where the entry is their sum with no gap and no overlap
-/// (`64 * a0 + a2` with `a2` over 64 values). `None` for any other entry.
-fn digits_of_one_cell(entry: &Expression, around: &[Arc<Axis>]) -> Option<(i64, Vec<Digit>)> {
+/// `entry`, an entry of a store's index, as the digits of loops `around` the store, with the extent of the one
+/// coordinate they spell: the entry is that coordinate in its digits ([`Digits::of`]), as `64 * a0 + a2` with `a2`
+/// over 64 values. `None` for any other entry.
+fn digits_of_one_cell(entry: &Expression, around: &[Arc<Axis>]) -> Option<(i64, Digits)> {
     let extent = |name: Name| {
         let axis = around.iter().rfind(|axis| axis.name == name)?;
         axis.extent.as_static().filter(|_| axis.window.is_none())
     };
     let sum = Affine::of(entry, &|name| extent(name).is_some())?;
-    let mut loops: Vec<Digit> = Vec::with_capacity(sum.terms.len());
-    for (name, by) in &sum.terms {
-        loops.push((*name, *by, extent(*name)?));
-    }
-    loops.sort_by_key(|(_, by, _)| *by);
-    let mut next = 1;
-    for (_, by, over) in &loops {
-        if sum.constant != 0 || *by != next {
-            return None;
-        }
-        next = by.checked_mul(*over)?;
-    }
-    (loops.len() > 1).then_some((next, loops))
+    let digits = Digits::of(&sum, &extent).filter(|digits| digits.len() > 1)?;
+    Some((digits.extent()?, digits))
 }
 
 /// `body` with `call` where the value `name` was defined: in place of its definition, or ahead of the loop that

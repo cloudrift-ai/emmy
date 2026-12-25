@@ -1717,12 +1717,14 @@ pub fn python_repr(text: &str) -> String {
 }
 
 pub mod affine;
+pub mod digits;
 pub mod parse;
 pub mod polyhedron;
 pub mod quasi_affine;
 pub mod simplify;
 
 pub use affine::{Affine, IndexForm, IntegerSum, affine_form};
+pub use digits::{Digit, Digits};
 pub use parse::*;
 pub use polyhedron::{Constraint, IntegerPolyhedron};
 pub use quasi_affine::{QuasiAffine, Term};

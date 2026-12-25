@@ -12,7 +12,7 @@ use super::{canonicalize_expressions, distinct_names, extend_simplify_ctx, with_
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, free_names, ordered_sibling_defs};
 use crate::elementwise::Operation;
-use crate::expr::{Affine, Expr, Expression, SimplifyCtx};
+use crate::expr::{Affine, Digits, Expr, Expression, SimplifyCtx};
 use crate::field::Exprs;
 use crate::numbering::{Chains, Key, Number, Told, descriptor, digest, expression_key, walked};
 use crate::order::{ordering_constraints, ring_of, scope_in_store_order};
@@ -745,26 +745,22 @@ fn in_digits_of(one: &Nest, other: &Nest) -> Option<Nest> {
         for (_, _, at) in met.filter(|(its, _, at)| *its == buffer && at.len() == index.len()) {
             for (e, f) in index.iter().zip(&at) {
                 let whole = e.as_var().and_then(|name| loop_of(one, name));
-                let Some((whole, sum)) = whole.zip(Affine::of(f, &|_| true)) else {
+                let extent = |name: Name| {
+                    let held = &other.chain[loop_of(other, &name)?];
+                    held.axis.extent.as_static()
+                };
+                let digits = Affine::of(f, &|_| true).and_then(|sum| Digits::of(&sum, &extent));
+                let Some((whole, digits)) = whole.zip(digits) else {
                     continue;
                 };
                 let name = one.chain[whole].axis.name;
-                let digits: Vec<(usize, i64)> = (sum.terms.iter())
-                    .filter_map(|(name, by)| Some((loop_of(other, name)?, *by)))
-                    .collect();
-                let (high, low, by) = match digits[..] {
-                    [(high, by), (low, 1)] | [(low, 1), (high, by)] if by > 1 => (high, low, by),
-                    _ => continue,
+                let [low, high] = digits[..] else {
+                    continue;
                 };
-                let extent = |held: &Loop| held.axis.extent.as_static();
-                let (taken, halves) = (
-                    extent(&one.chain[whole]),
-                    [high, low].map(|at| extent(&other.chain[at])),
-                );
-                let fits = sum.constant == 0
-                    && sum.terms.len() == 2
-                    && halves == [taken.map(|taken| taken / by), Some(by)]
-                    && taken.is_some_and(|taken| taken % by == 0)
+                let taken = one.chain[whole].axis.extent.as_static();
+                let fits = low.extent > 1
+                    && taken.is_some()
+                    && digits.extent() == taken
                     && !one.terminal.reads_back(&name);
                 if !fits {
                     continue;
@@ -773,16 +769,11 @@ fn in_digits_of(one: &Nest, other: &Nest) -> Option<Nest> {
                     axis: Axis::new(&format!("{name}__{place}"), Dim::static_(extent), None),
                     ..one.chain[whole].clone()
                 };
-                let cut = [digit(0, taken? / by), digit(1, by)];
-                let read = Expression::binary(
-                    Operation::Add,
-                    Expression::binary(
-                        Operation::Multiply,
-                        Expression::int(by),
-                        Expression::var(&cut[0].axis.name),
-                    ),
-                    Expression::var(&cut[1].axis.name),
-                );
+                let cut = [digit(0, high.extent), digit(1, low.extent)];
+                let named = [high, low].map(|digit| digit.extent);
+                let named = cut.iter().map(|held| held.axis.name).zip(named);
+                let read = Digits::spelled(named)?;
+                let read = read.sum().expression();
                 let sigma: HashMap<Name, Expression> = [(name, read)].into();
                 let terminal = one.terminal.substitute(&sigma);
                 let mut chain = one.chain.clone();

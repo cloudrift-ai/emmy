@@ -169,7 +169,8 @@ pub(crate) fn cells_read_together(body: &Body) -> Result<Body> {
         let pairs = (cells.clone()).flat_map(|high| cells.clone().map(move |low| (high, low)));
         for (high, low) in pairs.filter(|(high, low)| high != low) {
             let (outer, inner) = (sub.axes[high].name, sub.axes[low].name);
-            let Some(by) = sub.axes[low].extent.as_static() else {
+            let extents = [high, low].map(|at| sub.axes[at].extent.as_static());
+            let [Some(taken), Some(by)] = extents else {
                 continue;
             };
             let as_they_stand = |stmt: &Arc<Statement>| match &**stmt {
@@ -178,7 +179,7 @@ pub(crate) fn cells_read_together(body: &Body) -> Result<Body> {
                     .all(|(at, name)| read.args.get(*at).and_then(|e| e.as_var()) == Some(name)),
                 _ => true,
             };
-            if !read_together(step, outer, inner, by)
+            if !read_together(step, (outer, taken), (inner, by))
                 || !step.iter_stmts().iter().all(as_they_stand)
             {
                 continue;
