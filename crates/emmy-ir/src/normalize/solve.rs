@@ -458,30 +458,98 @@ fn related(
             order.push(column);
         }
     }
-    let covers = |picked: &[usize]| {
-        // The sums first: an expression is asked for only where every sum holds.
-        let summed =
-            (0..held.len()).all(|hole| more[hole] || stands(picked, hole, false).is_some());
-        summed && (0..held.len()).all(|hole| !more[hole] || stands(picked, hole, true).is_some())
-    };
-    let search = Search {
-        order: &order,
-        count: &|column| sides[column].2,
-        covers: &covers,
-        // A column that is an argument as it stands adds to a set that does not compute that argument yet, though
-        // it is a sum of the set: the sum may leave the values the places read, and the column does not.
-        spans: &|picked, column| {
-            let hole = columns[column].hole;
-            let stated = columns[column].rows == held[hole];
-            match stated {
-                true => stands(picked, hole, false).is_some(),
-                false => taken(picked, &units[column]).is_some(),
+    // The arguments fall into groups that read nothing in common: what the columns of one group pass says nothing
+    // of another's, and the box of all is the product of theirs. So each group is searched alone, and arguments
+    // that read coordinates of their own cost what each costs, not every set of them. A group is told by what its
+    // columns move with, each as what a place passes for it: the things the places read, and the numbers they add.
+    let own: Vec<Option<usize>> = (0..held.len())
+        .map(|hole| (0..columns.len()).find(|column| columns[*column].rows == held[hole]))
+        .collect();
+    let mut joined: Vec<usize> = (0..width).collect();
+    fn root(joined: &mut [usize], mut at: usize) -> usize {
+        while joined[at] != at {
+            joined[at] = joined[joined[at]];
+            at = joined[at];
+        }
+        at
+    }
+    let moves = |column: usize| -> Vec<usize> {
+        let mut read_at: Vec<usize> = (0..width)
+            .filter(|dim| !units[column][*dim].is_zero())
+            .collect();
+        // What is more than a name reads names of its own: a clamp of a coordinate goes with the coordinate, which
+        // it may be one expression of.
+        for (place, row) in columns[column].rows.iter().enumerate() {
+            let inside = row
+                .terms
+                .keys()
+                .filter(|term| !matches!(term, Term::Name(_)));
+            for name in inside.flat_map(|term| term.expression().free_vars()) {
+                let named = |term: &Term| matches!(term, Term::Name(held) if *held == name);
+                read_at.extend(
+                    read[place]
+                        .keys()
+                        .position(named)
+                        .map(|at| starts[place] + at),
+                );
             }
-        },
+        }
+        read_at
     };
-    let mut best = None;
-    search.from(0, &mut Vec::new(), 1, &mut best);
-    let (_, mut picked) = best?;
+    for column in order.iter().copied().chain(own.iter().flatten().copied()) {
+        let read = moves(column);
+        if let Some(first) = read.first() {
+            let first = root(&mut joined, *first);
+            for other in &read[1..] {
+                let other = root(&mut joined, *other);
+                joined[other] = first;
+            }
+        }
+    }
+    let of_column: Vec<Option<usize>> = (0..columns.len())
+        .map(|column| moves(column).first().map(|dim| root(&mut joined, *dim)))
+        .collect();
+    let of_hole: Vec<Option<usize>> = (own.iter())
+        .map(|own| own.and_then(|column| of_column[column]))
+        .collect();
+    let groups: BTreeSet<usize> = order
+        .iter()
+        .filter_map(|column| of_column[*column])
+        .collect();
+    let mut picked: Vec<usize> = Vec::new();
+    for group in groups {
+        let order: Vec<usize> = (order.iter().copied())
+            .filter(|column| of_column[*column] == Some(group))
+            .collect();
+        let holes: Vec<usize> = (0..held.len())
+            .filter(|hole| of_hole[*hole] == Some(group))
+            .collect();
+        let covers = |picked: &[usize]| {
+            // The sums first: an expression is asked for only where every sum holds.
+            let sums = |hole: &usize| more[*hole] || stands(picked, *hole, false).is_some();
+            let rest = |hole: &usize| !more[*hole] || stands(picked, *hole, true).is_some();
+            holes.iter().all(sums) && holes.iter().all(rest)
+        };
+        let search = Search {
+            order: &order,
+            count: &|column| sides[column].2,
+            covers: &covers,
+            // A column that is an argument as it stands adds to a set that does not compute that argument yet,
+            // though it is a sum of the set: the sum may leave the values the places read, and the column does
+            // not.
+            spans: &|picked, column| {
+                let hole = columns[column].hole;
+                let stated = columns[column].rows == held[hole];
+                match stated {
+                    true => stands(picked, hole, false).is_some(),
+                    false => taken(picked, &units[column]).is_some(),
+                }
+            },
+        };
+        let mut best = None;
+        search.from(0, &mut Vec::new(), 1, &mut best);
+        picked.extend(best?.1);
+    }
     // The parameters stand by what each reads, a coordinate ahead of what is no sum of them, then by how many
     // values each takes: the order the search took them in is no part of the answer.
     picked.sort_by_key(|column| {
@@ -492,11 +560,20 @@ fn related(
         let height = terms.map(|held| held.expression().height()).max();
         (height, sides[*column].2, *column)
     });
+    // What each argument is of the parameters of its own group, each named by where it stands among them all.
+    let stands = |hole: usize| -> Option<Expression> {
+        let among: Vec<usize> = (0..picked.len())
+            .filter(|at| of_hole[hole].is_some() && of_column[picked[*at]] == of_hole[hole])
+            .collect();
+        let own: Vec<usize> = among.iter().map(|at| picked[*at]).collect();
+        let named: HashMap<Name, Expression> = (among.iter().enumerate())
+            .map(|(local, at)| (named(local), kept(*at)))
+            .collect();
+        Some(stands(&own, hole, true)?.substitute(&named))
+    };
     Some(Related {
         sides: picked.iter().map(|column| sides[*column].2).collect(),
-        stands: (0..held.len())
-            .map(|hole| stands(&picked, hole, true))
-            .collect::<Option<_>>()?,
+        stands: (0..held.len()).map(stands).collect::<Option<_>>()?,
         passed: (0..places).map(|place| passed(&picked, place)).collect(),
     })
 }
@@ -782,6 +859,21 @@ mod tests {
             .fold(SimplifyCtx::empty(), |ctx, (name, extent)| {
                 ctx.extend(name, Interval::new(0, extent - 1), None)
             })
+    }
+
+    /// Arguments that read coordinates of their own are groups of their own, each solved alone: 64 of them are 64
+    /// parameters, found one by one, and the one that is a sum of two of them is computed. Searched as one group
+    /// they are every set of 64 columns, which does not end.
+    #[test]
+    fn arguments_that_read_nothing_in_common_are_solved_one_by_one() {
+        let names: Vec<String> = (0..64).map(|at| format!("x{at}")).collect();
+        let ranges: Vec<(&str, i128)> = names.iter().map(|name| (name.as_str(), 4)).collect();
+        let ctx = under(&ranges);
+        let mut place: Vec<Expression> = names.iter().map(|name| var(name)).collect();
+        place.push(sum(var(&names[0]), var(&names[1])));
+        let found = solve(&[place], &[&ctx], &named, &|_| false).unwrap();
+        assert_eq!(found.sides, vec![4; 64]);
+        assert_eq!(found.stands[64].text(), "_k0 + _k1");
     }
 
     /// Two rows of a block and the same two swapped: the columns are one parameter and what it adds, and the rows
