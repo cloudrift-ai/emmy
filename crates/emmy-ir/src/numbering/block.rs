@@ -159,7 +159,7 @@ impl Apart {
     /// The value `name` of `body` as the block that stores it at the coordinates `around`, each of any extent, with
     /// its integers apart: what the rule for what is a subroutine compares two values by. Where its statements stand
     /// and what they are called is not read. The nodes `places` are places: each an integer set apart that is no
-    /// number the body spells.
+    /// number the body spells. A subroutine the value calls is told whole, its integers no integers of the value.
     pub fn value(
         body: &Body,
         name: Name,
@@ -168,7 +168,7 @@ impl Apart {
         places: &HashSet<usize>,
     ) -> Option<Apart> {
         let over = over_any(body, around);
-        let numbering = numbered_at(&over, input, Chains::Flat, true, places);
+        let numbering = numbered_at(&over, input, Chains::Flat, true, places, false);
         let (number, integers) = set_apart(&numbering, numbering.values.get(&name)?);
         Some(Apart { number, integers })
     }

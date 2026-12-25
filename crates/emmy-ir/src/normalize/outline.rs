@@ -12,12 +12,13 @@
 //! What a value reads beside its other readers is copied, not moved: a load or a constant is read again where the
 //! subroutine needs it, and a value two places read is a subroutine of its own before either of them is outlined.
 
+use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use super::arguments::{Parameter, made_of, parameter};
-use super::canonical::{AffineTerms, affine_sum, unranked, value_canonical};
+use super::canonical::{AffineTerms, affine_sum, rename_ssa_sequential, unranked, value_canonical};
 use super::solve::solve;
 use super::subroutines::{RETURN, storing_nest};
 use super::{
@@ -25,7 +26,7 @@ use super::{
     with_bodies, without_accum,
 };
 use crate::axis::{Axis, Dim};
-use crate::body::{Body, Subroutine};
+use crate::body::{Body, MemoKey, Subroutine};
 use crate::elementwise::Operation;
 use crate::expr::{Affine, Expr, ExprClass, Expression, SimplifyCtx, affine_form};
 use crate::field::{Axes, Exprs, Rewriter};
@@ -110,6 +111,9 @@ pub(super) struct Site {
     /// The values it computes on its way. Its cone is the first's of its way once the way is known, so they are
     /// kept as they were read.
     computes: Arc<[Name]>,
+    /// The value with its integers apart, its buffers left unnamed or not ([`Site::way`]): what the cone, the result
+    /// and the marks say, read once for every value that holds them.
+    read: Arc<[OnceLock<Option<Apart>>; 2]>,
 }
 
 /// How a value is read, which every value of one subroutine has in common: what is computed from its arguments once
@@ -229,16 +233,19 @@ impl Site {
             .unwrap_or_else(|| Parameter::literal(held.value))
     }
 
-    /// How the value is read ([`Way`]), a buffer `renames` takes left unnamed, and the value with its integers apart:
-    /// two values read one way are one subroutine, called at the place of each.
-    fn way(&self, renames: &dyn Fn(Name) -> bool) -> Result<(Way, Apart)> {
-        let around: Vec<Name> = (0..self.arguments.len()).map(argument).collect();
-        let buffer = |name: &Name| match renames(*name) {
-            true => Key::None,
-            false => Key::Str(*name),
+    /// How the value is read ([`Way`]), its buffers left unnamed where `others`, and the value with its integers
+    /// apart: two values read one way are one subroutine, called at the place of each.
+    fn way(&self, others: bool) -> Result<(Way, Apart)> {
+        let apart = || {
+            let around: Vec<Name> = (0..self.arguments.len()).map(argument).collect();
+            let buffer = |name: &Name| match others {
+                true => Key::None,
+                false => Key::Str(*name),
+            };
+            let marked: HashSet<usize> = self.marks.keys().copied().collect();
+            Apart::value(&self.cone, self.result, &around, &buffer, &marked)
         };
-        let marked: HashSet<usize> = self.marks.keys().copied().collect();
-        let read = Apart::value(&self.cone, self.result, &around, &buffer, &marked)
+        let read = (self.read[usize::from(others)].get_or_init(apart).clone())
             .ok_or_else(|| Error::Value("the cone of a value does not define it".into()))?;
         let mut loops = HashSet::new();
         self.cone.walk(&mut |here| {
@@ -246,7 +253,7 @@ impl Site {
                 loops.insert(Arc::as_ptr(&l.axis) as usize);
             }
         });
-        // An integer of a subroutine the value calls is written nowhere in the value: like a length, it is no place.
+        // An integer written nowhere in the value is the extent of a loop put around it to read it: a length too.
         let own = places(&self.cone);
         let fixed = |site: &&crate::numbering::Site| {
             loops.contains(&site.place) || !own.contains(&site.place)
@@ -291,8 +298,8 @@ type Member = (Site, Apart, Number);
 /// same ones are calls of one subroutine, and the others call the same content bound to their own.
 pub(super) fn by_value(sites: Vec<Site>, others: bool) -> Result<Vec<Vec<Vec<Site>>>> {
     let read = |site: Site| -> Result<(Way, Member)> {
-        let (way, read) = site.way(&|_| others)?;
-        let own = site.way(&|_| false)?.0.content;
+        let (way, read) = site.way(others)?;
+        let own = site.way(false)?.0.content;
         Ok((way, (site, read, own)))
     };
     let mut left: Vec<(Way, Member)> = sites.into_iter().map(read).collect::<Result<_>>()?;
@@ -388,6 +395,7 @@ fn at_their_places(group: Vec<Member>) -> Result<Vec<Vec<Site>>> {
                 marks: HashMap::new(),
                 ranked,
                 computes: site.computes.clone(),
+                read: Arc::default(),
             }
         };
         members.iter().map(at_its_place).collect()
@@ -840,6 +848,59 @@ pub(super) struct Sites<'a> {
     /// Whether the coordinates the body stands under are loops, which repeat a value that reads none of them: the
     /// cells of a step are, and the parameters of a subroutine are places its calls name.
     walked: bool,
+    /// The cones read so far ([`Reading`]).
+    read: RefCell<HashMap<(MemoKey, Name, Marked), Arc<Reading>>>,
+}
+
+/// Where a cone holds each place it reads at the coordinates outside it: the load and which entry of its index.
+type Marked = Vec<Option<(Name, usize)>>;
+
+/// A cone as every value that is it reads it. One value at many places is one cone once its statements are named in
+/// the order they stand, so the cone is read once, and each value takes the reading to its own place.
+struct Reading {
+    /// The arguments in the order of their roles, by where the cone stated each.
+    order: Vec<usize>,
+    /// The cone over its arguments in that order, each node its own.
+    cone: Body,
+    marks: HashMap<usize, usize>,
+    read: Arc<[OnceLock<Option<Apart>>; 2]>,
+}
+
+impl Reading {
+    /// `cone`, which gives `result` over `count` arguments and holds the places `marked`.
+    fn of(cone: &Body, result: Name, count: usize, marked: &Marked) -> Result<Reading> {
+        // The arguments in the order of what each is to the value. The order the cone states them in follows where
+        // its statements stand and how its operands were ranked in the kernel, which is no part of the value.
+        let stated: Vec<Name> = (0..count).map(argument).collect();
+        let mut roles = vec![None; count];
+        for place in (0..count).filter(|_| count > 1) {
+            roles[place] = role(cone, Some(result), &stated, place, &[], &|_| Key::None)?;
+        }
+        let mut order: Vec<usize> = (0..count).collect();
+        order.sort_by_cached_key(|place| roles[*place].clone());
+        let renamed = order.iter().enumerate();
+        let renamed = renamed.map(|(new, old)| (stated[*old], Expression::var(&stated[new])));
+        // Each node of the cone its own, so an integer of it is one place ([`Site::way`]), and a place is its node.
+        let cone = unshared(&cone.substitute(&renamed.collect()));
+        let mut marks = HashMap::new();
+        cone.walk(&mut |here| {
+            if let Statement::Load(load) = &**here.stmt() {
+                for (entry, held) in load.index.iter().enumerate() {
+                    let stands =
+                        |place: &Option<(Name, usize)>| *place == Some((load.names[0], entry));
+                    if let Some(at) = marked.iter().position(stands) {
+                        marks.insert(Arc::as_ptr(&held.0) as usize, at);
+                    }
+                }
+            }
+        });
+        Ok(Reading {
+            order,
+            cone,
+            marks,
+            read: Arc::default(),
+        })
+    }
 }
 
 impl<'a> Sites<'a> {
@@ -849,6 +910,7 @@ impl<'a> Sites<'a> {
             around,
             step: false,
             walked: true,
+            read: RefCell::default(),
         }
     }
 
@@ -859,6 +921,7 @@ impl<'a> Sites<'a> {
             around,
             step: false,
             walked: false,
+            read: RefCell::default(),
         }
     }
 
@@ -869,6 +932,7 @@ impl<'a> Sites<'a> {
             around,
             step: true,
             walked: true,
+            read: RefCell::default(),
         }
     }
 
@@ -878,19 +942,28 @@ impl<'a> Sites<'a> {
         let Some((cone, passed, placed, axes, ctx, nest)) = opened else {
             return Ok(None);
         };
-        // The arguments in the order of what each is to the value. The order the cone states them in follows where
-        // its statements stand and how its operands were ranked in the kernel, which is no part of the value.
-        let stated: Vec<Name> = (0..passed.len()).map(argument).collect();
-        let mut roles = vec![None; stated.len()];
-        for place in (0..stated.len()).filter(|_| stated.len() > 1) {
-            roles[place] = role(&cone, Some(name), &stated, place, &[], &|_| Key::None)?;
-        }
-        let mut order: Vec<usize> = (0..stated.len()).collect();
-        order.sort_by_cached_key(|place| roles[*place].clone());
-        let renamed = order.iter().enumerate();
-        let renamed = renamed.map(|(new, old)| (stated[*old], Expression::var(&stated[new])));
-        let cone = cone.substitute(&renamed.collect());
-        let passed: Vec<Passed> = order.iter().map(|old| passed[*old].clone()).collect();
+        // The cone under the names its statements take in the order they stand, which every copy of the value shares.
+        let named = rename_ssa_sequential(&cone);
+        let (given, taken) = (cone.iter_stmts(), named.iter_stmts());
+        let to: HashMap<Name, Name> = (given.iter().zip(&taken))
+            .flat_map(|(given, taken)| given.defines().into_iter().zip(taken.defines()))
+            .collect();
+        let marked: Marked = (placed.iter())
+            .map(|held| held.at.map(|(load, entry)| (to[&load], entry)))
+            .collect();
+        let key = (MemoKey(named.clone()), to[&name], marked);
+        let held = self.read.borrow().get(&key).cloned();
+        let shared = match held {
+            Some(shared) => shared,
+            None => {
+                let shared = Arc::new(Reading::of(&named, key.1, passed.len(), &key.2)?);
+                self.read.borrow_mut().insert(key.clone(), shared.clone());
+                shared
+            }
+        };
+        let passed: Vec<Passed> = (shared.order.iter())
+            .map(|old| passed[*old].clone())
+            .collect();
         let Some((arguments, parameters)) = made_of(&passed, &axes, &ctx) else {
             return Ok(None);
         };
@@ -966,31 +1039,19 @@ impl<'a> Sites<'a> {
             .filter(repeats)
             .map(|(_, name)| *name)
             .collect();
-        // Each node of the cone its own, so an integer of it is one place ([`Site::way`]), and a place is its node.
-        let cone = unshared(&cone);
-        let mut marks = HashMap::new();
-        cone.walk(&mut |here| {
-            if let Statement::Load(load) = &**here.stmt() {
-                for (entry, held) in load.index.iter().enumerate() {
-                    let stands = |place: &Passed| place.at == Some((load.names[0], entry));
-                    if let Some(at) = placed.iter().position(stands) {
-                        marks.insert(Arc::as_ptr(&held.0) as usize, at);
-                    }
-                }
-            }
-        });
         Ok(Some(Site {
             name,
-            cone: cone.clone(),
-            result: name,
+            cone: shared.cone.clone(),
+            result: key.1,
             arguments,
             parameters,
             ctx,
             repeated,
             places,
-            marks,
-            ranked: vec![true; stated.len()],
+            marks: shared.marks.clone(),
+            ranked: vec![true; passed.len()],
             computes: cone.defined().iter().copied().collect(),
+            read: shared.read.clone(),
         }))
     }
 }

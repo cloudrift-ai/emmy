@@ -756,6 +756,17 @@ impl Body {
                     }
                     stmt.clone()
                 } else {
+                    // A block that defines nothing needed, and stores nothing where stores are kept, is cut whole.
+                    let wanted = |child: &Body| {
+                        child.defined().iter().any(|name| needed.contains(name))
+                            || (stores && child.has_side_effects())
+                    };
+                    if !nested.iter().any(wanted) {
+                        for child in &nested {
+                            dropped.extend(child.defined());
+                        }
+                        continue;
+                    }
                     let inner = nested
                         .iter()
                         .map(|child| child.cut(&mut needed.clone(), dropped, stores))

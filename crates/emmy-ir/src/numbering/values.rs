@@ -145,6 +145,8 @@ struct Context<'a> {
     /// The nodes that are places: what one adds is no number the body spells, and where two operands are otherwise
     /// alike it stands behind every number, in the order the places are met.
     places: &'a HashSet<usize>,
+    /// Whether an integer written inside a subroutine the body calls is apart too ([`numbered_at`]).
+    inside_calls: bool,
     /// With integers apart, the static extent of each loop around the statement: a parameter of what folds over the
     /// loop and of what is stored in it.
     extents: HashMap<Name, Param>,
@@ -754,7 +756,7 @@ impl Context<'_> {
             .map(|name| self.resource(name, touched))
             .collect();
         let held = target.buffers.iter().map(|name| self.held(name)).collect();
-        let number = match self.apart {
+        let number = match self.apart && self.inside_calls {
             false => target.number(),
             true => {
                 let (number, integers) = target.apart();
@@ -790,24 +792,26 @@ impl Context<'_> {
     /// The parent's parameters (`params` first, then each operand's in order) and each operand's map onto them.
     fn laid_out(ops: &[Value], params: &[Param]) -> (Vec<Param>, Vec<Key>) {
         let mut parent: Vec<Param> = params.to_vec();
+        // Where each parameter first stands in the parent: a value with its integers apart carries one for every
+        // integer it is computed from, so no parameter is looked for among the others one by one.
+        let mut places: HashMap<&Param, usize> = HashMap::with_capacity(params.len());
+        for (place, param) in params.iter().enumerate() {
+            places.entry(param).or_insert(place);
+        }
         let mut mapped = Vec::with_capacity(ops.len());
         for (number, its) in ops {
-            for param in its {
-                if !parent.contains(param) {
-                    parent.push(param.clone());
-                }
-            }
-            let positions = its.iter().map(|param| {
-                Key::Int(
-                    parent
-                        .iter()
-                        .position(|p| p == param)
-                        .map_or(-1, |p| p as i64),
-                )
-            });
+            let positions: Vec<Key> = (its.iter())
+                .map(|param| {
+                    let place = *places.entry(param).or_insert_with(|| {
+                        parent.push(param.clone());
+                        parent.len() - 1
+                    });
+                    Key::Int(place as i64)
+                })
+                .collect();
             mapped.push(Key::tuple([
                 Key::Num(number.clone()),
-                Key::tuple(positions),
+                Key::Tuple(positions),
             ]));
         }
         (parent, mapped)
@@ -1469,16 +1473,21 @@ pub(super) fn numbered(
     chains: Chains,
     apart: bool,
 ) -> Numbering {
-    numbered_at(body, resource_key, chains, apart, &HashSet::new())
+    numbered_at(body, resource_key, chains, apart, &HashSet::new(), true)
 }
 
 /// [`numbered`] where the nodes `places` are places: each an integer set apart that is no number the body spells.
+/// With `inside_calls` off a call is told by the subroutine it calls, whole. Two steps of a chain call two
+/// subroutines that are one computation at two places, and the integers inside those are apart with their own. A
+/// value of a kernel calls the subroutine the rule made of what it holds, the same one at every place: there the
+/// integers inside say nothing more, and a value would carry those of everything it reaches.
 pub(super) fn numbered_at(
     body: &Body,
     resource_key: &dyn Fn(&Name) -> Key,
     chains: Chains,
     apart: bool,
     places: &HashSet<usize>,
+    inside_calls: bool,
 ) -> Numbering {
     // What a state holds is what its update computes, which may read another state so: the body is numbered again under
     // what the states were found to be, twice for each of them, as many times as it takes to tell two bodies of that
@@ -1507,6 +1516,7 @@ pub(super) fn numbered_at(
             depths_of: HashMap::new(),
             apart,
             places,
+            inside_calls,
             extents: HashMap::new(),
             stored: HashMap::new(),
             written: body.buffers().1.iter().copied().collect(),
