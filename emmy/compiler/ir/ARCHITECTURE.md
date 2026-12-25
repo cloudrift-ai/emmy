@@ -1047,11 +1047,13 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
     position by the same expression of them, first where one stores what the other loads. The loops left pair by extent,
     in storage order. Where one nest reads by one loop the cells the other reads by two of its own (`X[h]` beside
     `X[3 * a + b]`), the loop is cut into those two.
-  - **What is legal.** The two store no buffer in common, and each loads what the other stores only once it is stored.
-    The shared loops say when that is, from the outermost: the cell of an earlier trip is stored, the cell of a later
-    one is not, and the cell of the same trip is where the nest that stores stands ahead.
-  - **The steps of a state** run in order. A nest that reads its own store back along a loop shares its outermost loops
-    in its own order, every loop it reads back along among them.
+  - **What is legal.** Each loads what the other stores only once it is stored. The shared loops say when that is, from
+    the outermost: the cell of an earlier trip is stored, the cell of a later one is not, and the cell of the same trip
+    is where the nest that stores stands ahead. The two may store one buffer, each cells of its own: the seed of a
+    state and its steps.
+  - **The steps of a state** run in order. A loop along which a nest reads its own store only at the cell it stores
+    stands at any depth, so the heads of a state stand outside its steps. The other loops of the nest keep their order
+    among themselves. Two nests that cannot share every loop they pair share the ones that stand at any depth in both.
   - **The order.** Of two nests the one that computes the lesser thing by the numbering's order leads, and the shared
     loops stand in its order. So where a nest stands in the body decides nothing.
 - **A kernel stores each cell once, and a load of a buffer the kernel stores reads what the kernel stores there.** So a

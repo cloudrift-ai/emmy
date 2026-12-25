@@ -649,15 +649,33 @@ impl Nest {
         Some(Nest { chain, terminal })
     }
 
-    /// Whether the nest may share the loops `own` of its chain, given from the outermost of the shared nest. One
-    /// that reads its own store back along a loop runs the trips of that loop in order, and its loops stand as they
-    /// do: it shares its outermost loops, in its own order, every loop it reads back along among them. A nest that
-    /// reads nothing back has loops that stand in any order.
+    /// Whether each cell the nest reads of a buffer it stores itself is one the same trip of the loop `at` stores: the
+    /// loop then runs its trips in any order, and stands at any depth. A loop over the cells of a state whose step
+    /// reads the cell it stores is one, and neither the loop over the steps is nor one whose step reads other cells.
+    fn stands_anywhere(&self, at: usize) -> bool {
+        let axis = &self.chain[at].axis.name;
+        let touches = self.touches();
+        let stored = touches.iter().filter(|(_, stores, _)| *stores);
+        stored.clone().all(|(buffer, _, index)| {
+            let own: Vec<usize> = (0..index.len())
+                .filter(|position| index[*position].reads(*axis))
+                .collect();
+            let read = touches
+                .iter()
+                .filter(|(held, stores, _)| held == buffer && !stores);
+            read.clone().all(|(.., load)| {
+                !own.is_empty() && own.iter().all(|at| load.get(*at) == Some(&index[*at]))
+            })
+        })
+    }
+
+    /// Whether the nest may share the loops `own` of its chain, given from the outermost of the shared nest: the
+    /// others stand inside them, and the loops whose trips read what other trips store ([`Nest::stands_anywhere`])
+    /// keep their order among themselves.
     fn shares(&self, own: &[usize]) -> bool {
-        let back = |at: &usize| self.terminal.reads_back(&self.chain[*at].axis.name);
-        let back: Vec<usize> = (0..self.chain.len()).filter(back).collect();
-        back.is_empty()
-            || (own.iter().copied().eq(0..own.len()) && back.iter().all(|at| own.contains(at)))
+        let rest = (0..self.chain.len()).filter(|at| !own.contains(at));
+        let order = own.iter().copied().chain(rest);
+        order.filter(|at| !self.stands_anywhere(*at)).is_sorted()
     }
 
     /// What the nest computes, alone and with every statement in its innermost loop: which of two nests leads is told
@@ -889,17 +907,14 @@ fn stored_by_then(storer: &Nest, loader: &Nest, pairs: &[(usize, usize)], ahead:
 }
 
 /// Whether `other`, which stood behind `one`, may run in the loops `pairs` share, each pair a loop of `one` and the
-/// loop of `other` that is one with it, from the outermost: the two store no buffer in common, neither reads inside a
-/// subroutine a buffer the other stores, and each loads what the other stores only once it is stored
-/// ([`stored_by_then`]).
+/// loop of `other` that is one with it, from the outermost: neither reads inside a subroutine a buffer the other
+/// stores, and each loads what the other stores only once it is stored ([`stored_by_then`]). The two may store one
+/// buffer, each cells of its own: the seed of a state and its steps.
 fn in_step(one: &Nest, other: &Nest, pairs: &[(usize, usize)]) -> bool {
     let (stores, stored) = (
         names(&one.terminal.buffers().1),
         names(&other.terminal.buffers().1),
     );
-    if !stored.is_disjoint(&stores) {
-        return false;
-    }
     // A buffer read inside a subroutine is read at cells the nest does not say.
     let called = |nest: &Nest, waited: &BTreeSet<Name>| {
         nest.terminal.iter_stmts().iter().any(|stmt| {
@@ -973,7 +988,8 @@ fn over_shared(
 /// `body` with its sibling nests over the loops they share: a loop of one nest is a loop of another where the two
 /// touch one buffer at one position by it, and otherwise by its extent ([`paired`]). The shared loops stand outermost
 /// and each nest keeps its other loops inside. A nest joins the one ahead of it only where it may run in step with it
-/// ([`in_step`]), and the nests inside a shared loop share theirs the same way. Of two nests the one that computes
+/// ([`in_step`]), and the nests inside a shared loop share theirs the same way. Two that cannot share every loop they
+/// pair share those that stand anywhere ([`Nest::stands_anywhere`]). Of two nests the one that computes
 /// the lesser thing leads ([`Nest::key`]): the shared loops stand in its order, and its loops pair first.
 pub(super) fn nests_over_shared_loops(body: &Body) -> Result<Body> {
     let mut stmts: Vec<Arc<Statement>> = loops_named_apart(body.stmts());
@@ -1011,24 +1027,31 @@ pub(super) fn nests_over_shared_loops(body: &Body) -> Result<Body> {
                     false => (follow, lead),
                 };
                 // The shared loops stand in the order the lead has them.
-                let mut pairs = paired(lead, follow);
-                pairs.sort();
-                let stood: Vec<(usize, usize)> = match leads {
-                    true => pairs.clone(),
-                    false => pairs.iter().map(|(u, v)| (*v, *u)).collect(),
-                };
-                let (ours, theirs): (Vec<usize>, Vec<usize>) = pairs.iter().copied().unzip();
-                if pairs.is_empty()
-                    || !lead.shares(&ours)
-                    || !follow.shares(&theirs)
-                    || !in_step(one, behind, &stood)
-                {
-                    continue;
-                }
-                let early = stored_by_then(one, behind, &stood, false);
-                let nest = over_shared(lead, follow, &pairs, leads, early);
-                if let Some(joined) = joined_at(stmts, *at.min(other), *at.max(other), nest) {
-                    return Ok(Some(joined));
+                let mut all = paired(lead, follow);
+                all.sort();
+                // Where the two cannot share every loop they pair, they share the ones that stand anywhere: the
+                // rows of a state whose step reads other columns.
+                let some = (all.iter().copied())
+                    .filter(|(u, v)| lead.stands_anywhere(*u) && follow.stands_anywhere(*v));
+                let some: Vec<(usize, usize)> = some.collect();
+                for pairs in [all, some] {
+                    let stood: Vec<(usize, usize)> = match leads {
+                        true => pairs.clone(),
+                        false => pairs.iter().map(|(u, v)| (*v, *u)).collect(),
+                    };
+                    let (ours, theirs): (Vec<usize>, Vec<usize>) = pairs.iter().copied().unzip();
+                    if pairs.is_empty()
+                        || !lead.shares(&ours)
+                        || !follow.shares(&theirs)
+                        || !in_step(one, behind, &stood)
+                    {
+                        continue;
+                    }
+                    let early = stored_by_then(one, behind, &stood, false);
+                    let nest = over_shared(lead, follow, &pairs, leads, early);
+                    if let Some(joined) = joined_at(stmts, *at.min(other), *at.max(other), nest) {
+                        return Ok(Some(joined));
+                    }
                 }
             }
         }
@@ -1092,6 +1115,38 @@ mod tests {
             "    y = load S[i, j]\n    v = 2 * y\n    C[i, j] = v",
         ] {
             assert_eq!(walks_and_loads(&two_walks(second)).0, 2, "{second}");
+        }
+    }
+
+    /// The nest of a state's steps reads its own store back along the steps. The loops over the cells a step reads
+    /// where it stores them run in any order, so the seed, the steps and what reads the last state share them, and
+    /// the loop over the cells it reads elsewhere stays inside the steps.
+    #[test]
+    fn the_steps_of_a_state_stand_in_the_loops_over_the_cells_no_step_reads_another_of() {
+        for (read, shared) in [("j", 2), ("7 - j", 1)] {
+            let given = body(&format!(
+                "for i in 0..4:
+  for j in 0..8:
+    x = load X[i, j]
+    s[0, i, j] = x
+for t in 0..3:
+  for i in 0..4:
+    for j in 0..8:
+      y = load s[t, i, {read}]
+      a = load A[t, i, j]
+      z = y * a
+      s[t + 1, i, j] = z
+for i in 0..4:
+  for j in 0..8:
+    w = load s[3, i, j]
+    e = exp(w)
+    out[i, j] = e"
+            ));
+            let written = text(&crate::normalize::written_out(&given).unwrap());
+            let steps = written.lines().find(|line| line.contains("in 0..3:"));
+            let steps = steps.unwrap_or_else(|| panic!("no loop of the steps in\n{written}"));
+            let within = (steps.len() - steps.trim_start().len()) / 2;
+            assert_eq!(within, shared, "{written}");
         }
     }
 
