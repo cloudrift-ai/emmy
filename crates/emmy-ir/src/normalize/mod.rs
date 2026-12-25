@@ -169,6 +169,11 @@ pub fn normalize_uncached(body: &Body) -> Result<Body> {
         if !rolled.ptr_eq(&ruled) {
             return written_out(&rolled).map(Some);
         }
+        // Copies the rule named that one reduction reads a step apart are folded by one loop over the steps.
+        let folded = copies::copies_folded(&ruled);
+        if !folded.ptr_eq(&ruled) {
+            return written_out(&folded).map(Some);
+        }
         // A chain among the statements is one the rule names nothing of, and is rolled after those.
         if let Some(rolled) = repeated::chain_among_the_statements(written)? {
             return written_out(&rolled).map(Some);
@@ -376,6 +381,7 @@ pub mod axes;
 pub mod calls;
 pub mod canonical;
 pub mod congruent;
+mod copies;
 pub mod definitions;
 pub mod digits;
 pub mod fold;
