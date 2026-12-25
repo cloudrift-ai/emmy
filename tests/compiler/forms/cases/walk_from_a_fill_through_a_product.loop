@@ -1,0 +1,35 @@
+# The first state takes the fill through a product. The walk starts from the fill all the same, and has two steps.
+# body
+sub fill(i in 0..4) -> v:
+  let f32 v = 0.5
+sub p0(i in 0..4) -> v:
+  g = load G[0]
+  s = call fill[](i)
+  v = g * s
+sub s0(i in 0..4) -> v:
+  x = load X[0, i]
+  p = call p0[G](i)
+  v = x + p
+sub p1(i in 0..4) -> v:
+  g = load G[1]
+  s = call s0[X, G](i)
+  v = g * s
+sub s1(i in 0..4) -> v:
+  x = load X[1, i]
+  p = call p1[G, X](i)
+  v = x + p
+for i in 0..4:
+  s = call s1[X, G](i)
+  t = exp(s)
+  out[i] = t
+# form
+sub s_a8a718f7fce0(p0 in 0..2, p1 in 0..4) -> v2 seed 0.5:
+  in0 = load G[p0]
+  in1 = load X[p0, p1]
+  v0 = recur(p0 - 1, p1)
+  v1 = in0 * v0
+  v2 = in1 + v1
+for a0 in 0..4:
+  v0 = call s_a8a718f7fce0[G, X](1, a0)
+  v1 = exp(v0)
+  out[a0] = v1

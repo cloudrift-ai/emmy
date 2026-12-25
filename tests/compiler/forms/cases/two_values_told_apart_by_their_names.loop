@@ -1,0 +1,19 @@
+# Two values of one operation over names nothing binds, which only those names tell apart. The order breaks the tie by
+# the names, and reads nothing the form itself decides.
+# body
+for a0 in 0..48:
+  for a2 in 0..512:
+    v36 = multiply(v35, v3)
+    v37 = pad(v36)
+    reshape_9[0, a0, a2 / 64, a2 % 64] = v37
+    for a7 in 0..128:
+      v146 = pad(v145)
+      reshape_5[0, a0, a2 / 64, a2 % 64, a7] = v146
+# form
+v0 = pad(v145)
+v1 = v3 * v35
+v2 = pad(v1)
+for a0 in 0..24576:
+  for a1 in 0..128:
+    reshape_5[0, a0 / 512, a0 / 64 % 8, a0 % 64, a1] = v0
+  reshape_9[0, a0 / 512, a0 / 64 % 8, a0 % 64] = v2

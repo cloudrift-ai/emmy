@@ -206,30 +206,3 @@ pub(crate) fn decided(s: &Select, ctx: &SimplifyCtx) -> Select {
         branches: kept.into(),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::simplify_body;
-    use crate::normalize::testing::*;
-
-    /// The simplified line of `body` that holds `marker`.
-    fn line(body: &str, marker: &str) -> String {
-        let simplified = text(&simplify_body(&super::super::testing::body(body)).unwrap());
-        simplified
-            .lines()
-            .find(|line| line.contains(marker))
-            .unwrap_or_else(|| panic!("no line with {marker}:\n{simplified}"))
-            .trim()
-            .to_string()
-    }
-
-    #[test]
-    fn a_tile_binds_its_axes_for_its_body() {
-        let body = "
-      Tile(axes=(m in 0..4, n in 0..8)):
-        x = load X[(8 * m + n) / 8]
-        O[m, n] = x
-            ";
-        assert_eq!(line(body, "load X"), "x = load X[m]");
-    }
-}

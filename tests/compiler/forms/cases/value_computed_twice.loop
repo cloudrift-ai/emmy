@@ -1,0 +1,20 @@
+# A value computed twice from the same names is one value.
+# body
+for element in 0..4:
+  input = load input_buffer[element]
+  first = abs(input)
+  second = abs(input)
+  result = add(first, second)
+  output[element] = result
+# body
+for element in 0..4:
+  input = load input_buffer[element]
+  first = abs(input)
+  result = add(first, first)
+  output[element] = result
+# form
+for a0 in 0..4:
+  in0 = load input_buffer[a0]
+  v0 = abs(in0)
+  v1 = 2 * v0
+  output[a0] = v1

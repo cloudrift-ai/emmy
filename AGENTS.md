@@ -254,14 +254,16 @@ rules, and what deliberately stays in Python.
 ### The normal form, held as data
 
 `tests/compiler/forms/` holds the tests of the normal form and of kernel fusion, as data. Under `cases/` each file is
-one computation, its spellings in Loop IR (a body for the normal form, kernels for kernel fusion) and the one final
-form they must all give. A decision about the form, at any layer of it, the user's or one every rule of the form agrees
-with, earns a case; a form nobody decided does not. Under `settles/` are valid bodies with no decided form, which must
-settle and keep their values, and under `answers/` kernels written to break a rule of the form, held to their values.
-A header marked `xfail: <reason>` is a strict expected failure. **Never add a mark to make a red node green**, and a
-marked node that passes loses its mark in the PR that made it pass. A test that takes the normal form of a whole Loop
-IR body and compares texts is a case, not a crate test: the crate keeps what no case can hold. Before adding a case,
-read `tests/compiler/forms/ARCHITECTURE.md`.
+one computation, its spellings in Loop IR (a body for the normal form, kernels for kernel fusion) and the one final form
+they must all give. A decision about the form, at any layer of it, the user's or one every rule of the form agrees with,
+earns a case; a form nobody decided does not. Under `settles/` are valid bodies with no decided form, which must settle
+and keep their values, and under `answers/` kernels written to break a rule of the form, held to their values. Three
+more sets are replayed by a crate test and not by pytest (`cargo test -p emmy-ir --test cases`): `identity/` (which
+kernels are one kernel), `optimized/` (what the optimizing steps leave of a Kernel IR body) and `expressions/` (what an
+expression simplifies to). A header marked `xfail: <reason>` is a strict expected failure. **Never add a mark to make a
+red node green**, and a marked node that passes loses its mark in the PR that made it pass. A test that takes the normal
+form of a whole Loop IR body, optimizes a Kernel IR body or simplifies an expression, and compares texts, is a case, not
+a crate test: the crate keeps what no case can hold. Before adding a case, read `tests/compiler/forms/ARCHITECTURE.md`.
 
 `tests/compiler/numbering/` holds, the same way and under the same marks, what the subroutine rule's comparison says
 of the values of one body: calls of one subroutine with what each passes, or values apart. A crate test replays it

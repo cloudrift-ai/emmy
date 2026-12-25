@@ -1,0 +1,9 @@
+# A loaded value may be a float, so its remainder by one stays.
+# body
+f32 x = load X[a]
+v = remainder(x, 1)
+O[a] = v
+# form
+f32 in0 = load X[a]
+v0 = in0 % 1
+O[a] = v0

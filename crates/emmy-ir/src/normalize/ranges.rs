@@ -263,29 +263,3 @@ pub(super) fn bounds_where(
     };
     bounds.iter().map(read).collect()
 }
-
-#[cfg(test)]
-mod tests {
-    use crate::normalize::testing::*;
-
-    /// A loop inside that goes on with a fold of this one takes every trip of it, whatever bound the other fold has.
-    #[test]
-    fn a_fold_an_inner_loop_goes_on_with_keeps_every_trip() {
-        let formed = text(&afresh(
-            "for i in 0..4:
-  for k in 0..8:
-    let f32 w = 0.0
-    f32 x = load X[i, k]
-    v = select:
-      x when k < i
-      w when true
-    s <- add(s, v) over k
-    for j in 0..3 seed=false:
-      f32 y = load Y[i, k, j]
-      u <- maximum(u, y) over k, j
-  O[i] = s
-  P[i] = u",
-        ));
-        assert!(formed.contains("for a1 in 0..8:"), "{formed}");
-    }
-}

@@ -352,9 +352,10 @@ corpus lowerings.
 
 The tests under `tests/compiler/ir/stmt/` state what goes into the module and what comes out, and hold for any
 implementation of it. The normal form is held under `tests/compiler/forms/`, as data: the forms that were decided, the
-bodies that must settle, and the kernels held to their values (see its `ARCHITECTURE.md`). The crate keeps the tests
-no such case can hold: a Kernel IR body, one step's own result, an error, the memo (`cargo test -p emmy-ir`). The
-extension exports the driver and the steps a pass calls, no other.
+bodies that must settle, the kernels held to their values, the kernels that are one, the Kernel IR bodies the optimizing
+steps read and the expressions the crate simplifies (see its `ARCHITECTURE.md`). The crate keeps the tests no such case
+can hold: one step's own result, an error, the memo (`cargo test -p emmy-ir`). The extension exports the driver and the
+steps a pass calls, no other.
 
 ## `base.py`
 

@@ -1832,7 +1832,7 @@ pub(super) fn called(body: &Body, name: Name, call: Arc<Statement>) -> Body {
 
 #[cfg(test)]
 mod tests {
-    use super::{Sites, by_value, outline_matched, outline_value, turned, value_subroutine};
+    use super::{Sites, by_value, outline_value, turned, value_subroutine};
     use crate::Name;
     use crate::identity::canonicalize_identity;
     use crate::normalize::testing::*;
@@ -1883,47 +1883,6 @@ mod tests {
         assert!(ways("-").is_empty());
     }
 
-    /// The two loads of a product of two buffers are alike while the buffers are left unnamed, and each value that is
-    /// the product passes the place of each to the parameter of that buffer. Which load a site states first follows
-    /// from how it spells its places.
-    #[test]
-    fn the_places_of_two_buffers_a_product_reads_are_not_taken_for_each_other() {
-        let given = body(
-            "for i in 0..8:
-  for j in 0..8:
-    for t in 0..4:
-      k1 = load K[t + 4, i]
-      v1 = load V[t + 4, j]
-      p1 = v1 * k1
-      s1 <- add(s1, p1) over t
-    whole[i, j] = s1
-for a in 0..2:
-  for b in 0..4:
-    for i in 0..8:
-      for t in 0..4:
-        v0 = load V[t, 4 * a + b]
-        k0 = load K[t, i]
-        p0 = v0 * k0
-        s0 <- add(s0, p0) over t
-      m <- maximum(m, s0) over i
-    n <- maximum(n, m) over b
-  top[a] = n",
-        );
-        let normal = text(&normalize_body(&given).unwrap());
-        let places = |output: &str| {
-            let lines: Vec<&str> = normal.lines().map(str::trim).collect();
-            let at = (lines.iter())
-                .position(|line| line.starts_with(output))
-                .unwrap();
-            let args = |line: &str| line.split('(').nth(1).unwrap().to_string();
-            (args(lines[at - 1]), lines[at].to_string())
-        };
-        assert!(normal.contains("load V[4 * p2 + a0, p0]"), "{normal}");
-        let (passed, stored) = places("whole");
-        assert_eq!(stored, "whole[a3, a4] = v1", "{normal}");
-        assert_eq!(passed, "a4, a3, 1)", "{normal}");
-    }
-
     #[test]
     fn a_value_two_statements_read_is_a_subroutine_over_the_coordinates_it_reads() {
         let (kept, normal) = outlined(
@@ -1946,33 +1905,6 @@ for a in 0..2:
         assert!(kept.contains("v0 = call s_"), "{kept}");
         // What only the value read left with it.
         assert_eq!(kept.matches("load X[").count(), 1, "{kept}");
-    }
-
-    #[test]
-    fn an_argument_spelled_two_ways_is_one_argument() {
-        // The second value's call and its index spell one cell under two orders of the loops, the first's under one.
-        let given = body(
-            "sub f(p0 in 0..8) -> v0:
-  in0 = load X[p0]
-  v0 = exp(in0)
-for a1 in 0..8:
-  for a2 in 0..4:
-    g = call f[X](a1 + a2 < 3 ? 0 : a1 + a2 - 3)
-    y = load Y[a1 + a2 < 3 ? 0 : a1 + a2 - 3]
-    v = g * y
-    out[a1, a2] = v
-for a3 in 0..8:
-  for a10 in 0..4:
-    h = call f[X](a10 + a3 < 3 ? 0 : a10 + a3 - 3)
-    z = load Y[a3 + a10 < 3 ? 0 : a3 + a10 - 3]
-    w = h * z
-    two[a3, a10] = w",
-        );
-        let sites = Sites::of(&given, &[]);
-        let sites = ["v", "w"].map(|name| sites.at(Name::from(name)).unwrap().unwrap());
-        let groups = by_value(sites.into(), false).unwrap().concat();
-        let (_, made) = outline_matched(&given, &groups, &[]).unwrap().unwrap();
-        assert_eq!(made.len(), 1);
     }
 
     #[test]

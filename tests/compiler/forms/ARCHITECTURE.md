@@ -2,17 +2,20 @@
 
 The tests of the normal form of a Loop IR body and of kernel fusion, kept as data wherever they can be. This directory
 is kind-organized in the sense `tests/ARCHITECTURE.md` sanctions: its tests span the normal form (the `emmy-ir` crate)
-and kernel fusion (the `loop/fusion` pass). It holds three sets of case files, each with one runner, and the gates
-over stored programs:
+and kernel fusion (the `loop/fusion` pass). It holds six sets of case files and the gates over stored programs:
 
 | Set | Runner | What a case holds |
 |---|---|---|
 | `cases/` | `test_forms.py` | a computation whose form was decided: its spellings and the one form they give |
 | `settles/` | `test_settles.py` | a valid body with no decided form: it is formed, the form is final, and it stores what the body stores |
 | `answers/` | `test_answers.py` | kernels written to break a rule of the form: each stores what it says, in a final form |
+| `identity/` | the crate test `cases.rs` | kernels and which of them are one: one identity in every spelling, another for another kernel |
+| `optimized/` | the crate test `cases.rs` | a Kernel IR body and what the optimizing steps leave of it |
+| `expressions/` | the crate test `cases.rs` | tables of expressions: what each simplifies to, its range, and what may not be read into it |
 
-None reads a golden or needs a GPU, and each set runs in seconds. Most of this file is about `cases/`; the other sets
-have a section each below.
+None reads a golden or needs a GPU, and each set runs in seconds. The last three are replayed by
+`crates/emmy-ir/tests/cases.rs` (`cargo test -p emmy-ir --test cases`), which needs no Python. Most of this file is
+about `cases/`; the other sets have a section each below.
 
 ## The forms
 
@@ -96,6 +99,41 @@ on. A file is one family: prose that says what the family attacks, then one kern
 `kernels.py`: the form stores what the kernel stores, reads no buffer outside what the kernel reads, and is final. The
 same module makes random small kernels from a seed and holds them to the same.
 
+## The kernels that are one, and the kernels that are not
+
+A file of `identity/` is one family. `# kernel` starts a group and names a kernel; under it, each `# same` is a spelling
+with the kernel's exact identity, and each `# apart` is another kernel, with an identity of its own. A Kernel IR body is
+keyed as it is written, any other by its normal form. A name nothing binds is part of a kernel, so a case binds every
+name it does not mean to be one.
+
+No case is needed for names or for the order of statements: `cases.rs` takes every body and form of `cases/`,
+`settles/` and `answers/`, and every kernel of `identity/`, moves its statements where nothing waits, renames all it
+binds, and asks for the same form and the same identity, exact and clustered.
+
+## The Kernel IR bodies
+
+A file of `optimized/` is one family: under each `# given` a Kernel IR body, and under the `# optimized` behind it what
+the optimizing steps (`optimize_body`) leave. A body they leave as it is stands once, under `# given, optimized`. The
+optimized body, optimized again, is itself. A value nothing reads is dropped, so a case stores what it is about.
+
+## The tables of expressions
+
+A file of `expressions/` is blocks of rows. A block starts with what its names are: `with i in 0..8, a0 in 0..seq_len, k
+loaded`, or `with no range`. A row is one claim:
+
+| Row | What it holds |
+|---|---|
+| `E -> F` | `E` simplifies to `F`, by its text |
+| `E ~ F`, `E !~ F` | the two simplify to one expression, or to two |
+| `value` or `index` ahead of either | the same, read as a value or as an index |
+| `range E -> lo..end`, `exact E -> lo..end` | the range the simplifier takes from the ranges, and the one it proves; `none` where it takes none |
+| `test E -> F` | `E` as the test of an `if` in a kernel |
+| `cell E ~ F`, `cell E !~ F` | two kernels that load at the two are one kernel, or two |
+
+A row that simplifies an expression is also run: the expression and what it became are evaluated at every value of the
+names they read, and an `exact` range is held to the values the expression takes. So such a row is held to its text and
+to its values.
+
 ## What stays in code
 
 Four tests here are code, since each needs more than a body and a form: `test_normal_form_is_final.py` (the gates:
@@ -103,13 +141,13 @@ every kernel the repository goldens' programs lower to has one final form), `tes
 out computes at the types the compiler stamps), `test_order.py` (the order does not follow the process's hash seed)
 and `test_scoped_cse.py` (no corpus kernel computes a value twice in one scope).
 
-`crates/emmy-ir/tests/index_form.rs` reads the form of every case and holds its indices to one shape: a store writes at a
+`crates/emmy-ir/tests/cases.rs` also reads the form of every case and holds its indices to one shape: a store writes at a
 sum, a load reads at a sum or at one choice between two, and the test lists the exceptions.
 
-The crate keeps the tests no case can hold (`cargo test -p emmy-ir`): a Kernel IR body, which takes the optimizing
-steps alone; one step's own result where the form does not show it; a table of spellings of one test or literal; an
-error; the memo; an identity. A test there that takes the normal form of a whole Loop IR body and compares texts is a
-case here instead.
+The crate keeps the tests no case can hold (`cargo test -p emmy-ir`): one step's own result where the form does not show
+it; an error; the memo; what the solver, the numbering and the parser answer; which buffer takes which place of an
+identity. A test there that takes the normal form of a whole Loop IR body, optimizes a Kernel IR body or simplifies an
+expression, and compares texts, is a case here instead.
 `tests/compiler/passes/test_maximal_fusion.py` guards the fusion invariant, and `test_one_form_per_computation.py`
 holds spellings of one computation in PyTorch to one kernel and to the right answer; neither starts from Loop IR.
 

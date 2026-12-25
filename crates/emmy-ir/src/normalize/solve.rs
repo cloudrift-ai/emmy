@@ -939,19 +939,7 @@ fn common(a: i128, b: i128) -> i128 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::expr::Expr;
-
-    fn var(name: &str) -> Expression {
-        Expression::var(name)
-    }
-
-    fn sum(a: Expression, b: Expression) -> Expression {
-        Expression::binary(Operation::Add, a, b)
-    }
-
-    fn times(by: i64, of: Expression) -> Expression {
-        Expression::binary(Operation::Multiply, Expression::int(by), of)
-    }
+    use crate::expr::parse;
 
     fn under(ranges: &[(&str, i128)]) -> SimplifyCtx {
         ranges
@@ -969,220 +957,169 @@ mod tests {
         let names: Vec<String> = (0..64).map(|at| format!("x{at}")).collect();
         let ranges: Vec<(&str, i128)> = names.iter().map(|name| (name.as_str(), 4)).collect();
         let ctx = under(&ranges);
-        let mut place: Vec<Expression> = names.iter().map(|name| var(name)).collect();
-        place.push(sum(var(&names[0]), var(&names[1])));
+        let mut place: Vec<Expression> = names.iter().map(|name| Expression::var(name)).collect();
+        place.push(parse("x0 + x1").unwrap());
         let found = solve(&[place], &[&ctx], &|_| false).unwrap();
         assert_eq!(found.sides, vec![4; 64]);
         assert_eq!(found.stands[64].text(), "_k0 + _k1");
     }
 
-    /// Two rows of a block and the same two swapped: the columns are one parameter and what it adds, and the rows
-    /// are the block and each row in it, so the box is the cells the two calls read. Paired the other way the columns
-    /// swap between the places: each is a parameter over the eight values the two places pass for it, and the rows
-    /// share their block still.
+    /// What the places of a value read, solved: the box of the parameters, what the value reads at each hole computed
+    /// from them, and what each place passes. A `_` is not asked.
     #[test]
-    fn two_rows_of_a_block_swapped_fill_the_box_of_the_block_and_its_rows() {
-        let ctx = under(&[("b", 4), ("c", 4), ("i", 8), ("j", 8)]);
-        let row = |of: &str| sum(times(8, var("b")), var(of));
-        let column = |more: i64| sum(var("c"), Expression::int(more));
-        // The holes: the column and the row of the first load, then of the second.
-        let table = vec![
-            vec![column(4), row("i"), column(0), row("j")],
-            vec![column(4), row("j"), column(0), row("i")],
+    fn the_parameters_are_the_smallest_box_every_argument_is_computed_from() {
+        type Place<'a> = (&'a [(&'a str, i128)], &'a str);
+        type Row<'a> = (&'a [Place<'a>], &'a [u128], &'a str, &'a [&'a str]);
+        const BLOCK: &[(&str, i128)] = &[("b", 4), ("c", 4), ("i", 8), ("j", 8)];
+        const HEAD: &[(&str, i128)] = &[("h", 2), ("d", 8)];
+        const TWO: &[(&str, i128)] = &[("i", 8), ("j", 8)];
+        const ROW: &[(&str, i128)] = &[("i", 8)];
+        const K: &[(&str, i128)] = &[("k", 8)];
+        let rows: &[Row] = &[
+            // Two rows of a block and the same two swapped: one column and what it adds, the block, and each row in it.
+            (
+                &[
+                    (BLOCK, "c + 4 | 8 * b + i | c + 0 | 8 * b + j"),
+                    (BLOCK, "c + 4 | 8 * b + j | c + 0 | 8 * b + i"),
+                ],
+                &[4, 4, 8, 8],
+                "_k0 + 4 | 8 * _k1 + _k2 | _k0 | 8 * _k1 + _k3",
+                &["c | b | i | j", "c | b | j | i"],
+            ),
+            // Paired the other way the columns swap, and neither is a sum of the other: each is a parameter over the
+            // eight values the places pass for it. The rows share their block still.
+            (
+                &[
+                    (BLOCK, "c + 4 | 8 * b + i | c + 0 | 8 * b + j"),
+                    (BLOCK, "c + 0 | 8 * b + i | c + 4 | 8 * b + j"),
+                ],
+                &[4, 8, 8, 8, 8],
+                "_",
+                &["_", "_"],
+            ),
+            // A row read at a coordinate and a tap past it, beside the coordinate alone: the eight rows and the four
+            // taps, not the eight rows and the eleven the sum runs over.
+            (
+                &[(&[("i", 8), ("t", 4)], "i + t | i")],
+                &[4, 8],
+                "_k0 + _k1 | _k1",
+                &["_"],
+            ),
+            // The two halves of a head of 16 rows, each beside the number of its half, which moves the first hole by 8
+            // and the second by one: the four halves and the eight rows of one.
+            (
+                &[
+                    (HEAD, "16 * h + d + 0 | 2 * h + 0"),
+                    (HEAD, "16 * h + d + 8 | 2 * h + 1"),
+                ],
+                &[4, 8],
+                "8 * _k0 + _k1 | _k0",
+                &["_", "_"],
+            ),
+            // A row in two digits that reads the low one at the second hole, beside any row and any low digit.
+            (
+                &[(&[("r", 64), ("s", 8)], "r | s"), (TWO, "8 * i + j | j")],
+                &[8, 64],
+                "_",
+                &["_", "_"],
+            ),
+            // The same where the first place reads the rows of the first block alone.
+            (
+                &[(TWO, "i | j"), (TWO, "8 * i + j | j")],
+                &[8, 64],
+                "_k1 | _k0",
+                &["j | i", "j | 8 * i + j"],
+            ),
+            // A row and a column at one place, a flat index and its quotient at another: the row and the column,
+            // whether or not the flat index stands over whole rows.
+            (
+                &[
+                    (&[("r", 3), ("c", 8)], "r | 8 * r + c"),
+                    (&[("f", 31)], "f / 8 | f"),
+                ],
+                &[4, 8],
+                "_",
+                &["_", "_"],
+            ),
+            (
+                &[
+                    (&[("r", 4), ("c", 8)], "r | 8 * r + c"),
+                    (&[("f", 32)], "f / 8 | f"),
+                ],
+                &[4, 8],
+                "_",
+                &["_", "_"],
+            ),
+            // At one place alone the last row is one cell short, and the cell past it reads the last one, 30.
+            (
+                &[(&[("f", 31)], "f / 8 | f")],
+                &[4, 8],
+                "_k0 | minimum(8 * _k0 + _k1, 30)",
+                &["f / 8 | f % 8"],
+            ),
+            // Rows eight, sixteen and twenty-four on, beside the numbers 1, 2 and 3: the row is the plain row and
+            // eight times the number.
+            (
+                &[
+                    (ROW, "i + 8 | i | 1"),
+                    (ROW, "i + 16 | i | 2"),
+                    (ROW, "i + 24 | i | 3"),
+                ],
+                &[3, 8],
+                "8 * _k0 + _k1 + 8 | _k1 | _k0 + 1",
+                &["_", "_", "2 | i"],
+            ),
+            // A choice each place makes its own way is no expression of the row that holds at both places.
+            (
+                &[(ROW, "i | i < 7 ? 0 : 1"), (ROW, "i | i < 7 ? 0 : 3")],
+                &[8, 4],
+                "_k0 | _k1",
+                &["_", "i | i < 7 ? 0 : 3"],
+            ),
+            // A number that differs between two places is a parameter over its values, by their stride.
+            (
+                &[(K, "0 | k"), (K, "3 | k")],
+                &[2, 8],
+                "3 * _k0 | _k1",
+                &["0 | k", "1 | k"],
+            ),
+            // The row and the column of a head, and of the norm that scales it: its own group's at one place, another's
+            // at the other. The group is no expression of the head, and the two columns are one.
+            (
+                &[
+                    (&[("i", 3), ("q", 4), ("r", 6)], "6 * q + r + 0 | i | i | q"),
+                    (&[("q", 2), ("a", 6)], "6 * q + a + 12 | 0 | 0 | q + 1"),
+                ],
+                &[3, 4, 24],
+                "_",
+                &["_", "_"],
+            ),
         ];
-        let found = solve(&table, &[&ctx, &ctx], &|_| false).unwrap();
-        assert_eq!(found.sides, [4, 4, 8, 8]);
-        // Each hole is of the block, the column and the two rows, and the second place passes its rows swapped.
-        let (stands, passed) = (found.stands, found.passed);
-        let spelled = |held: &[Expression]| held.iter().map(Expression::text).collect::<Vec<_>>();
-        assert_eq!(
-            spelled(&stands),
-            ["_k0 + 4", "8 * _k1 + _k2", "_k0", "8 * _k1 + _k3"]
-        );
-        assert_eq!(spelled(&passed[0]), ["c", "b", "i", "j"]);
-        assert_eq!(spelled(&passed[1]), ["c", "b", "j", "i"]);
-        // Paired the other way the columns swap between the places, and neither is a sum of the other there.
-        let table = vec![
-            vec![column(4), row("i"), column(0), row("j")],
-            vec![column(0), row("i"), column(4), row("j")],
-        ];
-        assert_eq!(sides(&table, &[&ctx, &ctx]), Some(vec![4, 8, 8, 8, 8]));
-    }
-
-    fn sides(table: &[Vec<Expression>], ranges: &[&SimplifyCtx]) -> Option<Vec<u128>> {
-        solve(table, ranges, &|_| false).map(|found| found.sides)
-    }
-
-    /// A row read at a coordinate and a tap past it, beside the coordinate alone: the two holes take the tap unlike,
-    /// so the sum is the coordinate and the tap, and the box is the eight rows and the four taps, not the eight rows
-    /// and the eleven the sum runs over.
-    #[test]
-    fn a_sum_of_a_coordinate_another_hole_reads_alone_is_its_two_parts() {
-        let ctx = under(&[("i", 8), ("t", 4)]);
-        let table = vec![vec![sum(var("i"), var("t")), var("i")]];
-        let found = solve(&table, &[&ctx], &|_| false).unwrap();
-        assert_eq!(found.sides, vec![4, 8]);
-        let stands: Vec<String> = found.stands.iter().map(Expression::text).collect();
-        assert_eq!(stands, ["_k0 + _k1", "_k1"]);
-    }
-
-    /// The two halves of a head of 16 rows, each beside the row of its half: the half moves the first hole by 8 and the
-    /// second by one, so the box is the four halves and the eight rows of one, and not the 16 rows of a head beside
-    /// the half that says which 8 of them.
-    #[test]
-    fn a_number_two_holes_add_unlike_is_a_part_of_neither_digit() {
-        let ctx = under(&[("h", 2), ("d", 8)]);
-        let half = |at: i64| {
-            let head = sum(times(16, var("h")), var("d"));
-            let more = |by: i64| Expression::int(by * at);
-            vec![sum(head, more(8)), sum(times(2, var("h")), more(1))]
-        };
-        let found = solve(&[half(0), half(1)], &[&ctx, &ctx], &|_| false).unwrap();
-        assert_eq!(found.sides, [4, 8]);
-        let stands: Vec<String> = found.stands.iter().map(Expression::text).collect();
-        assert_eq!(stands, ["8 * _k0 + _k1", "_k0"]);
-    }
-
-    /// A row of `X` and a row of `Y`, beside a row of `X` in two digits that reads the low one as the row of `Y`:
-    /// the box is the 64 rows and the eight, and the second place passes `8 * i + j` and `j`.
-    #[test]
-    fn a_row_in_two_digits_beside_any_row_stands_over_the_rows() {
-        let (first, second) = (under(&[("r", 64), ("s", 8)]), under(&[("i", 8), ("j", 8)]));
-        let table = vec![
-            vec![var("r"), var("s")],
-            vec![sum(times(8, var("i")), var("j")), var("j")],
-        ];
-        assert_eq!(sides(&table, &[&first, &second]), Some(vec![8, 64]));
-    }
-
-    /// The same where the first place reads the rows of the first block alone: the row is one parameter, over the
-    /// 64 rows the second place reads of it.
-    #[test]
-    fn a_row_in_two_digits_beside_a_row_of_the_first_block_stands_over_the_rows() {
-        let ctx = under(&[("i", 8), ("j", 8)]);
-        let table = vec![
-            vec![var("i"), var("j")],
-            vec![sum(times(8, var("i")), var("j")), var("j")],
-        ];
-        let found = solve(&table, &[&ctx, &ctx], &|_| false).unwrap();
-        let spelled = |held: &[Expression]| held.iter().map(Expression::text).collect::<Vec<_>>();
-        assert_eq!(found.sides, [8, 64]);
-        assert_eq!(spelled(&found.stands), ["_k1", "_k0"]);
-        assert_eq!(spelled(&found.passed[0]), ["j", "i"]);
-        assert_eq!(spelled(&found.passed[1]), ["j", "8 * i + j"]);
-    }
-
-    /// A row and a column at one place, a flat index and its quotient at another: the flat index is read in its
-    /// digits, the row and the column, so the parameters are those two and the body divides nothing. It is so
-    /// whether or not the flat index stands over whole rows: its last row is then short.
-    #[test]
-    fn a_flat_index_read_beside_its_quotient_is_a_row_and_a_column() {
-        let flat = |cells: i128| under(&[("f", cells)]);
-        let quotient = Expression::binary(Operation::Divide, var("f"), Expression::int(8));
-        let index = sum(times(8, var("r")), var("c"));
-        let table = vec![vec![var("r"), index], vec![quotient, var("f")]];
-        let three = under(&[("r", 3), ("c", 8)]);
-        assert_eq!(sides(&table, &[&three, &flat(31)]), Some(vec![4, 8]));
-        let four = under(&[("r", 4), ("c", 8)]);
-        assert_eq!(sides(&table, &[&four, &flat(32)]), Some(vec![4, 8]));
-    }
-
-    /// A flat index of 31 cells read beside its quotient by eight, at one place: the last row is one cell short,
-    /// and the cell past it reads the last one, 30.
-    #[test]
-    fn a_short_last_block_is_held_to_the_last_cell() {
-        let ctx = under(&[("f", 31)]);
-        let quotient = Expression::binary(Operation::Divide, var("f"), Expression::int(8));
-        let found = solve(&[vec![quotient, var("f")]], &[&ctx], &|_| false).unwrap();
-        assert_eq!(found.sides, vec![4, 8]);
-        let stands: Vec<String> = found.stands.iter().map(Expression::text).collect();
-        assert_eq!(stands, ["_k0", "minimum(8 * _k0 + _k1, 30)"]);
-        let passed: Vec<String> = found.passed[0].iter().map(Expression::text).collect();
-        assert_eq!(passed, ["f / 8", "f % 8"]);
-    }
-
-    /// Rows eight, sixteen and twenty-four on, beside the numbers 1, 2 and 3: the row is the plain row and eight
-    /// times the number, so the box is the eight rows and the three numbers, not the 24 rows from the first to the
-    /// last.
-    #[test]
-    fn a_row_that_moves_with_a_number_is_computed_from_it() {
-        let ctx = under(&[("i", 8)]);
-        let place = |at: i64| {
-            vec![
-                sum(var("i"), Expression::int(8 * at)),
-                var("i"),
-                Expression::int(at),
-            ]
-        };
-        let table = vec![place(1), place(2), place(3)];
-        let found = solve(&table, &[&ctx, &ctx, &ctx], &|_| false).unwrap();
-        let spelled = |held: &[Expression]| held.iter().map(Expression::text).collect::<Vec<_>>();
-        assert_eq!(found.sides, [3, 8]);
-        assert_eq!(
-            spelled(&found.stands),
-            ["8 * _k0 + _k1 + 8", "_k1", "_k0 + 1"]
-        );
-        assert_eq!(spelled(&found.passed[2]), ["2", "i"]);
-    }
-
-    /// A choice each place makes its own way, beside a row every place reads alike: the choice is no expression of
-    /// the row that holds at both places, so it is a parameter, over the values the places read of it.
-    #[test]
-    fn a_choice_each_place_makes_its_own_way_is_a_parameter() {
-        let ctx = under(&[("i", 8)]);
-        let test = Expression::binary(Operation::Less, var("i"), Expression::int(7));
-        let choice = |other: i64| {
-            Expression::new(Expr::Ternary(
-                test.clone(),
-                Expression::int(0),
-                Expression::int(other),
-            ))
-        };
-        let table = vec![vec![var("i"), choice(1)], vec![var("i"), choice(3)]];
-        let found = solve(&table, &[&ctx, &ctx], &|_| false).unwrap();
-        let spelled = |held: &[Expression]| held.iter().map(Expression::text).collect::<Vec<_>>();
-        assert_eq!(found.sides, [8, 4]);
-        assert_eq!(spelled(&found.stands), ["_k0", "_k1"]);
-        assert_eq!(spelled(&found.passed[1]), ["i", "i < 7 ? 0 : 3"]);
-    }
-
-    /// A number that differs between two places is a parameter like any column, over its values by their stride.
-    #[test]
-    fn a_number_two_places_differ_in_is_a_parameter_over_its_two_values() {
-        let ctx = under(&[("k", 8)]);
-        let table = vec![
-            vec![Expression::int(0), var("k")],
-            vec![Expression::int(3), var("k")],
-        ];
-        let found = solve(&table, &[&ctx, &ctx], &|_| false).unwrap();
-        assert_eq!(found.sides, [2, 8]);
-        let (stands, passed) = (found.stands, found.passed);
-        let spelled = |held: &[Expression]| held.iter().map(Expression::text).collect::<Vec<_>>();
-        assert_eq!(spelled(&stands), ["3 * _k0", "_k1"]);
-        assert_eq!(spelled(&passed[0]), ["0", "k"]);
-        assert_eq!(spelled(&passed[1]), ["1", "k"]);
-    }
-
-    /// A head scaled by the norm of its own group, and one scaled by the norm of another: one place ties the group
-    /// to the head and the other does not, so the group is a parameter beside the head. The two columns that are
-    /// equal at both places are one.
-    #[test]
-    fn a_tie_one_place_holds_and_another_does_not_is_no_tie() {
-        let first = under(&[("i", 3), ("q", 4), ("r", 6)]);
-        let second = under(&[("q", 2), ("a", 6)]);
-        let head = |group: Expression, row: &str, more: i64| {
-            sum(sum(times(6, group), var(row)), Expression::int(more))
-        };
-        // The holes: the row and the column of X, the row and the column of W.
-        let table = vec![
-            vec![head(var("q"), "r", 0), var("i"), var("i"), var("q")],
-            vec![
-                head(var("q"), "a", 12),
-                Expression::int(0),
-                Expression::int(0),
-                sum(var("q"), Expression::int(1)),
-            ],
-        ];
-        assert_eq!(sides(&table, &[&first, &second]), Some(vec![3, 4, 24]));
+        for (places, sides, stands, passed) in rows {
+            let ranges: Vec<SimplifyCtx> = places.iter().map(|(ranges, _)| under(ranges)).collect();
+            let table: Vec<Vec<Expression>> = (places.iter())
+                .map(|(_, holes)| {
+                    holes
+                        .split(" | ")
+                        .map(|hole| parse(hole).unwrap())
+                        .collect()
+                })
+                .collect();
+            let given: Vec<&str> = places.iter().map(|(_, holes)| *holes).collect();
+            let found = solve(&table, &ranges.iter().collect::<Vec<_>>(), &|_| false).unwrap();
+            assert_eq!(found.sides, *sides, "{given:?}");
+            let same = |held: &[Expression], said: &str| {
+                let held: Vec<String> = held.iter().map(Expression::text).collect();
+                assert!(
+                    said == "_" || held.join(" | ") == said,
+                    "{given:?}: {held:?}"
+                );
+            };
+            same(&found.stands, stands);
+            assert_eq!(found.passed.len(), passed.len());
+            for (held, said) in found.passed.iter().zip(*passed) {
+                same(held, said);
+            }
+        }
     }
 }

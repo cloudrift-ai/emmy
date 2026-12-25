@@ -1,0 +1,52 @@
+# A step of a state reads a value the kernel stores in the same trip, and the kernel reads the state a step back and at
+# the step. The nests are one, whichever is given first, and each load of a cell stands behind its store.
+# body
+for t in 0..3:
+  for i in 0..4:
+    b = load B[t, i]
+    k = load K[t, i]
+    s = b + k
+    S[t + 1, i] = s
+for u in 0..3:
+  for j in 0..4:
+    back = load S[u, j]
+    a = load A[u, j]
+    v = a * back
+    K[u, j] = v
+  for l in 0..4:
+    now = load S[u + 1, l]
+    kept = load K[u, l]
+    o = now * kept
+    O[u, l] = o
+# body
+for u in 0..3:
+  for j in 0..4:
+    back = load S[u, j]
+    a = load A[u, j]
+    v = a * back
+    K[u, j] = v
+  for l in 0..4:
+    now = load S[u + 1, l]
+    kept = load K[u, l]
+    o = now * kept
+    O[u, l] = o
+for t in 0..3:
+  for i in 0..4:
+    b = load B[t, i]
+    k = load K[t, i]
+    s = b + k
+    S[t + 1, i] = s
+# form
+for a0 in 0..3:
+  for a1 in 0..4:
+    in0 = load S[a0, a1]
+    in1 = load A[a0, a1]
+    v0 = in0 * in1
+    in2 = load B[a0, a1]
+    K[a0, a1] = v0
+    in3 = load K[a0, a1]
+    v1 = in2 + in3
+    S[a0 + 1, a1] = v1
+    in4 = load S[a0 + 1, a1]
+    v2 = in3 * in4
+    O[a0, a1] = v2

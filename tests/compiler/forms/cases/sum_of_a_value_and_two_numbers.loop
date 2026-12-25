@@ -1,0 +1,14 @@
+# A sum of a value is in affine form as a sum of coordinates is: the numbers are one. The reassociation of a sum is
+# what every reduce schedule already takes.
+# body
+x = load X[]
+if x + 1.0 + 2.0 < 0.0:
+  O[] = x
+# body
+x = load X[]
+if x + 3.0 < 0.0:
+  O[] = x
+# form
+in0 = load X[]
+if in0 + 3.0 < 0.0:
+  O[] = in0

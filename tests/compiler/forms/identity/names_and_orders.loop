@@ -1,0 +1,219 @@
+# Kernels a rename and a reorder must not tell apart: each is spelled again under other names and in other orders its
+# statements may stand in.
+
+# Two buffers that a product or a sum reads alike.
+# kernel
+for a in 0..4:
+  x = load X[a]
+  y = load Y[a]
+  z = multiply(x, y)
+  O[a] = z
+# kernel
+x = load X[]
+y = load Y[]
+z = add(x, y)
+O[] = z
+
+# Three buffers of one shape with one role each.
+# kernel
+for row in 0..4:
+  for column in 0..4:
+    x = load X[row]
+    y = load Y[row]
+    z = load Z[row]
+    result = where(x, y, z)
+    output[row, column] = result
+
+# Two loads tie once the operations are clustered.
+# kernel
+for k in 0..3:
+  for c in 0..8:
+    for k_s1 in 0..16:
+      wv_s2 = load weight[(c + 4) % 8, k_s1]
+      xv_s1 = load x[k, k_s1]
+      wv_s1 = load weight[c, k_s1]
+      sum_s2 <- add(sum_s2, xv_s1 * wv_s2) over k_s1
+      sum_s1 <- add(sum_s1, xv_s1 * wv_s1) over k_s1
+    v = sum_s1 + sum_s2
+    out[k, c] = v
+
+# Operations that do not wait on each other.
+# kernel
+for element in 0..4:
+  input = load input_buffer[element]
+  absolute = abs(input)
+  negated = negative(input)
+  result = add(absolute, negated)
+  output[element] = result
+# kernel
+x = load X[]
+absolute = abs(x)
+y = load Y[]
+result = add(absolute, y)
+O[] = result
+
+# Two producers of one value.
+# kernel
+for element in 0..4:
+  input = load input_buffer[element]
+  first = abs(input)
+  second = abs(input)
+  exponential = exp(first)
+  logarithm = log(second)
+  result = subtract(exponential, logarithm)
+  output[element] = result
+
+# Pure work and a store it does not touch, and stores to two buffers.
+# kernel
+for element in 0..4:
+  x = load X[element]
+  absolute = abs(x)
+  A[element] = absolute
+  exponential = exp(x)
+  B[element] = exponential
+# kernel
+for element in 0..4:
+  x = load X[element]
+  absolute = abs(x)
+  exponential = exp(x)
+  A[element] = absolute
+  B[element] = exponential
+
+# Updates of two accumulators, stored in the loop's scope and exported.
+# kernel
+for reduce in 0..4:
+  x = load X[reduce]
+  y = load Y[reduce]
+  sum_x <- add(sum_x, x) over reduce
+  sum_y <- add(sum_y, y) over reduce
+A[] = sum_x
+B[] = sum_y
+# kernel
+for reduce in 0..4:
+  x = load X[reduce]
+  y = load Y[reduce]
+  absolute = abs(x)
+  exponential = exp(y)
+  total <- add(total, absolute) over reduce
+  maximum <- maximum(maximum, exponential) over reduce
+Sum[] = total
+Max[] = maximum
+
+# Coordinates: free in a store, read by a test and a reduction, and in a flat index whose terms a sort by name would
+# swap.
+# kernel
+for z in 0..2:
+  for a in 0..3:
+    x = load X[z, a]
+    O[] = x
+# kernel
+for row in 0..4:
+  predicate = load Mask[row]
+  for k in 0..4:
+    value = load X[row, k]
+    total <- add(total, value) over k
+  if predicate:
+    O[row] = total
+# kernel
+for a9 in 0..40:
+  for a10 in 0..128:
+    v = load X[128 * a9 + a10]
+    Y[a9, a10] = v
+
+# A comparison orders its coordinates by where they are bound.
+# kernel
+for a10 in 0..4:
+  for a5 in 0..4:
+    x = load X[a10, a5]
+    if a5 == a10:
+      O[a10, a5] = x
+
+# A constant and a seed are names like any other, and so is each lane of a load.
+# kernel
+let constant = 2.0
+init f32 initial = 0
+result = add(constant, initial)
+O[] = result
+# kernel
+x0, x1 = load X[]
+result = add(x0, x1)
+O[] = result
+
+# A block reads values bound around it.
+# kernel
+x = load X[]
+right = load Y[]
+if 1:
+  left_abs = abs(x)
+  right_abs = abs(right)
+  result = add(left_abs, right_abs)
+  O[] = result
+
+# Two blocks alike but for their buffers, and two whose own statements have two orders each.
+# kernel
+for axis in 0..4:
+  if axis < 4:
+    left = load X[axis]
+    left_value = abs(left)
+    X_output[axis] = left_value
+  if axis < 4:
+    right = load Y[axis]
+    right_value = abs(right)
+    Y_output[axis] = right_value
+# kernel
+for element in 0..4:
+  if element < 4:
+    left_input = load X[element]
+    left_value_0 = abs(left_input)
+    A0[element] = left_value_0
+    left_value_1 = negative(left_input)
+    A1[element] = left_value_1
+  if element < 4:
+    right_input = load Y[element]
+    right_value_0 = exp(right_input)
+    B0[element] = right_value_0
+    right_value_1 = reciprocal(right_input)
+    B1[element] = right_value_1
+
+# Two chains a store of a scalar and a load of one do not join.
+# kernel
+for element in 0..4:
+  scalar = load Scalar[]
+  Vector[element] = scalar
+  element_value = load Input[element]
+  ScalarOutput[] = element_value
+
+# Four chains, two of them alike.
+# kernel
+for r807_i in 0..4:
+  r807_x = load r807_X[r807_i]
+  r807_y = abs(r807_x)
+  r807_O[r807_i] = r807_y
+for r424_i in 0..4:
+  r424_x = load r424_X[r424_i]
+  r424_y = exp(r424_x)
+  r424_O[r424_i] = r424_y
+for r937_i in 0..4:
+  r937_x = load r937_X[r937_i]
+  r937_y = negative(r937_x)
+  r937_O[r937_i] = r937_y
+for r236_i in 0..4:
+  r236_x = load r236_X[r236_i]
+  r236_y = abs(r236_x)
+  r236_O[r236_i] = r236_y
+
+# A recurrence stays in the kernel, and the order of its own statements follows no buffer's name.
+# kernel
+sub walk(t in 0..2, i in 0..4, j in 0..4) -> v seed 0.0:
+  for k in 0..2:
+    x = load k[0, 2 * t + k, i]
+    y = load v[0, 2 * t + k, j]
+    m = x * y
+    acc <- add(acc, m) over k
+  old = recur(t - 1, i, j)
+  v = acc + old
+for a0 in 0..2:
+  for a1 in 0..4:
+    for a2 in 0..4:
+      v0 = call walk[k, v](a0, a1, a2)
+      out[a0, a1, a2] = v0

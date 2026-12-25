@@ -1,0 +1,12 @@
+# The body reads coordinates nothing in it binds, called as the form would call a loop and a load: neither name is
+# given to another.
+# body
+for k in 0..4:
+  value = load x[a0, k, in0]
+  total <- add(total, value) over k
+O[a0, in0] = total
+# form
+for a1 in 0..4:
+  in1 = load x[a0, a1, in0]
+  acc0 <- add(acc0, in1) over a1
+O[a0, in0] = acc0

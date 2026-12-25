@@ -1,0 +1,31 @@
+# Each step reads the cell it stores, so the loops over the cells run in any order: the loop of steps stands inside
+# them, beside the seed and what reads the last state.
+# body
+for i in 0..4:
+  for j in 0..8:
+    x = load X[i, j]
+    s[0, i, j] = x
+for t in 0..3:
+  for i in 0..4:
+    for j in 0..8:
+      y = load s[t, i, j]
+      a = load A[t, i, j]
+      z = y * a
+      s[t + 1, i, j] = z
+for i in 0..4:
+  for j in 0..8:
+    w = load s[3, i, j]
+    e = exp(w)
+    out[i, j] = e
+# form
+for a0 in 0..32:
+  in0 = load X[a0 / 8, a0 % 8]
+  s[0, a0 / 8, a0 % 8] = in0
+  for a1 in 0..3:
+    in1 = load s[a1, a0 / 8, a0 % 8]
+    in2 = load A[a1, a0 / 8, a0 % 8]
+    v0 = in1 * in2
+    s[a1 + 1, a0 / 8, a0 % 8] = v0
+  in3 = load s[3, a0 / 8, a0 % 8]
+  v1 = exp(in3)
+  out[a0 / 8, a0 % 8] = v1

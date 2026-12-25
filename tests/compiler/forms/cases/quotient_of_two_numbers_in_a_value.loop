@@ -1,0 +1,11 @@
+# What is left of a value once its loads cancel is a quotient of two integer literals. A value is the number the
+# promotion makes it, where an index floors.
+# body
+f32 x = load X[a]
+d = subtract(x, x)
+e = add(d, 3)
+w = divide(e, 2)
+O[a] = w
+# form
+let f32 v0 = 1.5
+O[a] = v0

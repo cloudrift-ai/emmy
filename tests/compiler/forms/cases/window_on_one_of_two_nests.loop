@@ -1,0 +1,26 @@
+# A part of a split walks a window. The loop it shares with another nest says so, whichever of the two brings it.
+# body
+for i in 0..4 window(parent=p in 0..8, partition=true):
+  x = load X[i]
+  y = exp(x)
+  one[i] = y
+for i in 0..4:
+  x = load X[i]
+  y = sin(x)
+  two[i] = y
+# body
+for i in 0..4:
+  x = load X[i]
+  y = exp(x)
+  one[i] = y
+for i in 0..4 window(parent=p in 0..8, partition=true):
+  x = load X[i]
+  y = sin(x)
+  two[i] = y
+# form
+for a0 in 0..4 window(parent=p0 in 0..8, partition=true):
+  in0 = load X[a0]
+  v0 = exp(in0)
+  v1 = sin(in0)
+  one[a0] = v0
+  two[a0] = v1

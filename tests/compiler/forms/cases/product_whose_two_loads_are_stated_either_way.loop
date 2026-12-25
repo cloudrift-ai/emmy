@@ -1,0 +1,39 @@
+# The two loads of a product are alike while their buffers are left unnamed, and two sums state them in another order.
+# Each sum passes the place of each load to the parameter of its own buffer.
+# body
+for i in 0..8:
+  for j in 0..8:
+    for t in 0..4:
+      k1 = load K[t + 4, i]
+      v1 = load V[t + 4, j]
+      p1 = v1 * k1
+      s1 <- add(s1, p1) over t
+    whole[i, j] = s1
+for a in 0..2:
+  for b in 0..4:
+    for i in 0..8:
+      for t in 0..4:
+        v0 = load V[t, 4 * a + b]
+        k0 = load K[t, i]
+        p0 = v0 * k0
+        s0 <- add(s0, p0) over t
+      m <- maximum(m, s0) over i
+    n <- maximum(n, m) over b
+  top[a] = n
+# form
+sub s_4a8ba9242caa(p0 in 0..8, p1 in 0..8, p2 in 0..2) -> acc0:
+  for a0 in 0..4:
+    in0 = load V[4 * p2 + a0, p0]
+    in1 = load K[4 * p2 + a0, p1]
+    v0 = in0 * in1
+    acc0 <- add(acc0, v0) over a0
+for a0 in 0..2:
+  for a1 in 0..4:
+    for a2 in 0..8:
+      v0 = call s_4a8ba9242caa[V, K](4 * a0 + a1, a2, 0)
+      acc1 <- maximum(acc1, v0) over a2
+    acc0 <- maximum(acc0, acc1) over a1
+  top[a0] = acc0
+for a3 in 0..64:
+  v1 = call s_4a8ba9242caa[V, K](a3 % 8, a3 / 8, 1)
+  whole[a3 / 8, a3 % 8] = v1

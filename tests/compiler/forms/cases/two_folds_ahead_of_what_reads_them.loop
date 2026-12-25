@@ -1,0 +1,23 @@
+# Two loops that do not wait on each other stand ahead of what reads their folds.
+# body
+for first_axis in 0..4:
+  first_input = load X[first_axis]
+  first_sum <- add(first_sum, first_input) over first_axis
+first_result = abs(first_sum)
+for second_axis in 0..8:
+  second_input = load Y[second_axis]
+  second_sum <- add(second_sum, second_input) over second_axis
+second_result = exp(second_sum)
+O0[] = first_result
+O1[] = second_result
+# form
+for a0 in 0..4:
+  in0 = load X[a0]
+  acc0 <- add(acc0, in0) over a0
+for a1 in 0..8:
+  in1 = load Y[a1]
+  acc1 <- add(acc1, in1) over a1
+v0 = abs(acc0)
+v1 = exp(acc1)
+O0[] = v0
+O1[] = v1

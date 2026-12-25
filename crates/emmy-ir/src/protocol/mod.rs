@@ -957,7 +957,6 @@ mod tests {
     use crate::axis::Dim;
     use crate::expr::parse::parse;
     use crate::field::{Exprs, FieldType, Names};
-    use crate::identity::canonicalize_identity;
     use crate::normalize::testing::{body, stmt_text, strs, text};
     use crate::text::parse_statement;
 
@@ -1434,17 +1433,6 @@ mod tests {
     fn a_rename_is_the_identity_off_the_mapping() {
         let sum = zeroed_sum("x", "o", "acc_buf");
         assert_eq!(sum.rename_buffers(&mapping(&[("unrelated", "name")])), sum);
-    }
-
-    #[test]
-    fn the_identity_covers_buffer_fields_other_than_load_and_write() {
-        // A body that differs only in the buffer its zero prologue clears keys as the other one does.
-        let key = |zero: &str| {
-            canonicalize_identity(&zeroed_sum("x", "o", zero), true, None)
-                .unwrap()
-                .key
-        };
-        assert_eq!(key("acc_buf"), key("differently_named"));
     }
 
     #[test]

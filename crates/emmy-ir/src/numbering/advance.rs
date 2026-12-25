@@ -604,26 +604,6 @@ mod tests {
     }
 
     #[test]
-    fn a_choice_that_moves_inside_a_sum_that_moves_moves_with_it() {
-        // Row `k` on of a solve by columns: the clamp and what is added to it each read the step.
-        let column = |k: i64| {
-            step(&format!(
-                "for a0 in 0..6:\n  in0 = load x[(a0 < {k} ? 0 : a0 - {k}) + {k}]\n  in1 = load s[a0]\n  v0 = select:\n    \
-                 in1 when a0 < {k}\n    in0 when true\n  out[a0] = v0"
-            ))
-        };
-        let copies = [column(2), column(3), column(4)];
-        let proved = prove(&copies).unwrap();
-        assert_eq!(proved.steps, 3);
-        for (index, copy) in copies.iter().enumerate() {
-            assert_eq!(
-                normal(&proved.at(&By::Step(index as i64), 0..3).unwrap()),
-                normal(copy)
-            );
-        }
-    }
-
-    #[test]
     fn two_factors_that_differ_in_the_loop_they_read_are_laid_alike_however_they_are_written() {
         // Both reads lead with a literal coordinate, so the first thing that tells them apart is an integer taken
         // apart; the loop each reads is what orders them, in every copy.

@@ -694,24 +694,3 @@ pub(crate) fn fresh(base: &Name, taken: &mut HashSet<Name>) -> Name {
         index += 1;
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use crate::normalize::optimize_body;
-    use crate::normalize::testing::*;
-
-    /// A kernel's scopes are its schedule: a sum written in two scopes stays where it was written.
-    #[test]
-    fn a_kernels_sum_stays_in_the_scopes_it_was_written_in() {
-        let apart = "for i in 0..8:
-  a = load A[i]
-  b = load B[i]
-  t = a + b
-  for j in 0..4:
-    c = load C[i, j]
-    s = t + c
-    O[i, j] = s";
-        let kernel = text(&optimize_body(&body(apart)).unwrap());
-        assert!(kernel.contains("  t = a + b\n"), "{kernel}");
-    }
-}

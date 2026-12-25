@@ -1,0 +1,12 @@
+# A float literal taken from an integer value and added again: what is left is the value as a float.
+# body
+for a0 in 0..8:
+  u8 code = load x[a0]
+  v = subtract(code, 8.0)
+  w = add(v, 8.0)
+  out[a0] = w
+# form
+for a0 in 0..8:
+  u8 in0 = load x[a0]
+  v0 = 1.0 * in0
+  out[a0] = v0

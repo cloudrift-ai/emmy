@@ -1,0 +1,16 @@
+# A sum in an index with its terms changed over, and a comparison written from its other side.
+# body
+for element in 0..8:
+  x = load X[element + 1]
+  if element < 4:
+    O[element] = x
+# body
+for element in 0..8:
+  x = load X[1 + element]
+  if 4 > element:
+    O[element] = x
+# form
+for a0 in 0..8:
+  in0 = load X[a0 + 1]
+  if a0 < 4:
+    O[a0] = in0
