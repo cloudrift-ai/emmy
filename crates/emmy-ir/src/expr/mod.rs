@@ -1146,6 +1146,17 @@ impl Expression {
     /// No count bounds the cases: a test of one name's rising expression costs the halvings that find where it
     /// turns, and a test of two names a case for each value of one where the other decides nothing.
     pub fn exact_range(&self, ctx: &SimplifyCtx) -> Option<Interval> {
+        // The analysis is asked of one select under the same ranges again and again, by every statement that reads
+        // it and every pass that simplifies it, and each asking costs the whole case analysis: an answer is kept.
+        let key = (self.clone(), ctx.of(&self.free_vars()));
+        let found = exact_ranges().get_or_try_insert(&key, || {
+            Ok::<_, std::convert::Infallible>(self.exact_range_of_cases(ctx))
+        });
+        found.unwrap_or_else(|never| match never {})
+    }
+
+    /// [`Expression::exact_range`], asked of nothing kept.
+    fn exact_range_of_cases(&self, ctx: &SimplifyCtx) -> Option<Interval> {
         if !ctx.independent(&self.free_vars()) {
             return None;
         }
@@ -1716,6 +1727,19 @@ pub use parse::*;
 pub use polyhedron::{Constraint, IntegerPolyhedron};
 pub use quasi_affine::{QuasiAffine, Term};
 pub use simplify::*;
+
+/// What tells one asking for an exact range from another: the expression, and what the ranges say of the names it
+/// reads ([`SimplifyCtx::of`]).
+type Ranged = (
+    Expression,
+    Vec<(Name, Option<Interval>, Option<Expression>)>,
+);
+
+/// The exact ranges found in this process ([`Expression::exact_range`]), each entry weighing the names it reads.
+pub(crate) fn exact_ranges() -> &'static crate::memo::Memo<Ranged, Option<Interval>> {
+    static RANGES: OnceLock<crate::memo::Memo<Ranged, Option<Interval>>> = OnceLock::new();
+    RANGES.get_or_init(|| crate::memo::Memo::weighted(2_000_000, |key, _| 1 + key.1.len() as u64))
+}
 
 /// How many blocks of `by` values the range `held` reaches into: one where every value of it has one quotient by
 /// `by`.

@@ -758,6 +758,36 @@ impl SimplifyCtx {
         })
     }
 
+    /// What the ranges say of `names` and of every name a bound of theirs reads, in the order of the names: all a
+    /// reading of an expression over `names` can ask of these ranges.
+    pub(crate) fn of(&self, names: &[Name]) -> Vec<(Name, Option<Interval>, Option<Expression>)> {
+        let mut read: Vec<Name> = names.to_vec();
+        let mut at = 0;
+        while at < read.len() {
+            for name in self
+                .bounds
+                .get(&read[at])
+                .map(Expression::free_vars)
+                .unwrap_or_default()
+            {
+                if !read.contains(&name) {
+                    read.push(name);
+                }
+            }
+            at += 1;
+        }
+        read.sort();
+        read.dedup();
+        let said = |name: Name| {
+            (
+                name,
+                self.ranges.get(&name).copied(),
+                self.bounds.get(&name).cloned(),
+            )
+        };
+        read.into_iter().map(said).collect()
+    }
+
     /// Whether each of `names` takes its range whatever the others are: none is bounded by another of them.
     pub fn independent(&self, names: &[Name]) -> bool {
         names.iter().all(|name| {
