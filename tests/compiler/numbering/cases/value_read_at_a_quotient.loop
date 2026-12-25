@@ -1,6 +1,6 @@
-# The sum of a group of sixteen, read at the group `g` and at the quotient of a column `k / 16`: one value. Where a sum
-# folds part of an index, what the index adds to the coordinate it folds over, the other coordinates and the integer
-# together, is one argument. From the forms case of the same name.
+# The sum of a group of sixteen, read at the group `g` and at the quotient of a column `k / 16`: one value. What the
+# index adds to the coordinate the sum folds over is sixteen times the group, so the group is the parameter. From the
+# forms case of the same name.
 # body
 for i in 0..8:
   for c in 0..3:
@@ -25,5 +25,5 @@ for i in 0..8:
     v = left + right
     out[i, c] = v
 # same
-t(i, 16 * g)
-z(i, 16 * (k / 16))
+t(i, g)
+z(i, k / 16)

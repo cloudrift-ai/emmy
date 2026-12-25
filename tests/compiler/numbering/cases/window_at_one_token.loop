@@ -1,8 +1,6 @@
 # A causal window at any token, and the window at token 0 as the rule reads it, written out: the simplifier, knowing
 # the range of the tap, turned the test into an equality and swapped the branches. The same computation, from the
 # forms case of the same name, which holds the decision that a value at one place is a call of the value at any place.
-# The crate's tests give the same fold in two more pairs: the token-0 window beside the window over another history,
-# and the first of two taps of a window read as one sum (the forms case `two_taps_of_a_window_as_one_sum`).
 # body
 for a0 in 0..8:
   in0 = load X[0, a0]
@@ -29,5 +27,5 @@ for a0 in 0..8:
     v9 = v4 * v8
     out[a0, a2] = v9
 # same
-acc0(a0, -3)
-acc2(a0, a2 - 3)
+acc0(a0, 0)
+acc2(a0, a2)

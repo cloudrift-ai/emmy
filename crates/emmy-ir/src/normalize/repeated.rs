@@ -598,7 +598,11 @@ fn heads(
 /// has simplified a value at an integer, so no reading of the two as they stand tells them one. A value that reads
 /// every coordinate another reads but one, and loads no buffer the other does not, is asked for at each integer that
 /// coordinate takes: the other put there is it where the normal form tells the two alike ([`Alone::told`]).
-fn at_their_integers(body: &Body, around: &[Arc<Axis>], sites: &mut [Site]) -> Result<()> {
+pub(super) fn at_their_integers(
+    body: &Body,
+    around: &[Arc<Axis>],
+    sites: &mut [Site],
+) -> Result<()> {
     if sites.len() < 2 {
         return Ok(());
     }

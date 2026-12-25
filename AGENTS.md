@@ -263,9 +263,9 @@ marked node that passes loses its mark in the PR that made it pass. A test that 
 IR body and compares texts is a case, not a crate test: the crate keeps what no case can hold. Before adding a case,
 read `tests/compiler/forms/ARCHITECTURE.md`.
 
-`tests/compiler/numbering/` holds, the same way and under the same marks, what the value numbering says of the values of
-one body: one value with what each passes, or values apart. A crate test replays it (`cargo test -p emmy-ir`), not
-pytest; read its `ARCHITECTURE.md` before adding a case.
+`tests/compiler/numbering/` holds, the same way and under the same marks, what the subroutine rule's comparison says
+of the values of one body: calls of one subroutine with what each passes, or values apart. A crate test replays it
+(`cargo test -p emmy-ir`), not pytest; read its `ARCHITECTURE.md` before adding a case.
 
 ### macOS: the suite exits 139 (SIGSEGV)
 
