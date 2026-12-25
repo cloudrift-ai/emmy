@@ -357,7 +357,8 @@ fn apart_by(states: &[usize], stood: &[Body]) -> Vec<Vec<usize>> {
     };
     let mut skeleton = |at: usize| -> Skeleton { stood[at].skeleton() };
     let found = match round(stood.len(), &mut as_it_stands) {
-        Some(1) => round(stood.len(), &mut skeleton),
+        // Fewer than six steps hold no three rounds of two.
+        Some(1) if stood.len() >= 6 => round(stood.len(), &mut skeleton),
         found => found,
     };
     match found {
@@ -573,6 +574,8 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
     // The chains of two steps or more that hold no run as they stand: their steps may be one step all the same,
     // each simplified at its own integers by the normal form of the kernel it came from.
     let mut chains: Vec<Run> = Vec::new();
+    // The chains of one step.
+    let mut pairs: Vec<Vec<usize>> = Vec::new();
     // The chains to read: each whole, and behind them the ones a whole chain gives where its steps come round
     // again every few ([`apart_by`]).
     let ends =
@@ -605,26 +608,8 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
                 steps: from..taken,
             });
         }
-        // One step from a state to another of its kind is no run, and it is two where the first of them is a step too,
-        // from a value it reaches.
-        let alone = (states.windows(2).zip(&stood))
-            .filter(|(pair, _)| whole && runs.len() == held && kinds[pair[0]] == kinds[pair[1]]);
-        for (pair, step) in alone {
-            let starts = may_start(pair[0]).into_iter().find(|value| {
-                let own = stored_of(pair[0], *value);
-                own.is_ok_and(|own| {
-                    let formed = |stood| written_in(stood).and_then(|held| form(&held));
-                    alike_as_read(&own, step)
-                        && matches!(
-                            [own, step.clone()].map(formed),
-                            [Ok(own), Ok(next)] if prove(&[own.clone(), next.clone()]).is_ok()
-                        )
-                })
-            });
-            chains.extend(starts.map(|value| Run {
-                states: vec![value, pair[0], pair[1]],
-                steps: 0..2,
-            }));
+        if let (true, [first, last]) = (whole, &states[..]) {
+            pairs.push(vec![*first, *last]);
         }
         if runs.len() == held && stood.len() > 1 {
             if whole {
@@ -640,6 +625,37 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
             });
         }
     }
+    // Where no chain holds a run: one step from a state to the only other of its kind is no run, and it is two steps
+    // where the first state is one too, from a value it reaches.
+    let mut starts: Vec<Run> = Vec::new();
+    for states in chains.iter().map(|chain| &chain.states).chain(&pairs) {
+        for pair in states.windows(2).filter(|_| runs.is_empty()) {
+            let (first, last) = (pair[0], pair[1]);
+            let of_kind = states.iter().filter(|at| kinds[**at] == kinds[last]);
+            let Ok(step) = stored_of(last, first) else {
+                continue;
+            };
+            if kinds[first] != kinds[last] || of_kind.count() != 2 {
+                continue;
+            }
+            let from = may_start(first).into_iter().find(|value| {
+                let own = stored_of(first, *value);
+                own.is_ok_and(|own| {
+                    let formed = |stood| written_in(stood).and_then(|held| form(&held));
+                    alike_as_read(&own, &step)
+                        && matches!(
+                            [own, step.clone()].map(formed),
+                            [Ok(own), Ok(next)] if prove(&[own.clone(), next.clone()]).is_ok()
+                        )
+                })
+            });
+            starts.extend(from.map(|value| Run {
+                states: vec![value, first, last],
+                steps: 0..2,
+            }));
+        }
+    }
+    chains.extend(starts);
     // The run inside the step of another rolls first: once it is a recurrence the step around it holds a call of it,
     // and is written out without it. Of two that stand so alike, the one of more steps. The states the steps of a
     // run give are all but its first.
