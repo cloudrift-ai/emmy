@@ -148,7 +148,7 @@ fn no_trip(l: &Loop, ctx: &SimplifyCtx) -> Option<Vec<Arc<Statement>>> {
             left.push(Arc::new(Statement::Let(Let {
                 name: accum.name,
                 value: accum.init(),
-                dtype: accum.dtype.clone(),
+                dtype: accum.dtype,
             })));
         }
     }
@@ -456,7 +456,7 @@ fn parted(l: &Loop, ctx: &SimplifyCtx, inner: &SimplifyCtx) -> Result<Option<Vec
         parts.push(Arc::new(Statement::Assign(Assign {
             name: accum.name,
             value: Expression::apply(op, vec![side("below"), side("above")]),
-            dtype: accum.dtype.clone(),
+            dtype: accum.dtype,
         })));
     }
     Ok(Some(parts))
