@@ -588,6 +588,24 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
     let ends =
         (0..subs.len()).filter(|end| before[*end].is_some() && !before.contains(&Some(*end)));
     let mut open: Vec<(Vec<usize>, bool)> = ends.map(|end| (chain_to(end), true)).collect();
+    // The first state of a chain may be a step too, from a value over cells like its own that it calls. Where it
+    // calls more than one, none is the state before it by what it is alone. Each is offered as that state, and the
+    // steps after it say which: the walk they are takes the first state, from that value, as one step more.
+    for (states, _) in open.iter().filter(|(states, _)| before[states[0]].is_none()) {
+        for value in read(states[0]) {
+            let chain: Vec<usize> = [value].into_iter().chain(states.iter().copied()).collect();
+            let stood: Result<Vec<Body>> = (chain.windows(2))
+                .map(|pair| stored_of(pair[1], pair[0]))
+                .collect();
+            if let Ok(stood) = stood
+                && let Ok(walk) = prove(&stood[1..])
+                && let Ok(proved) = prove(&stood)
+                && proved.steps == walk.steps + 1
+            {
+                runs.push((None, chain[..1 + proved.steps].to_vec()));
+            }
+        }
+    }
     let mut read = 0;
     while read < open.len() {
         let (states, whole) = open[read].clone();

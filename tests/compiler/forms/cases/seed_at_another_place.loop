@@ -35,9 +35,9 @@ sub s_a9ee9ceee82a(p0 in 0..6, p1 in 0..5) -> v1:
     v0 = in0 * in1
     acc0 <- add(acc0, v0) over a0
   v1 = exp(acc0)
-sub s_e403d7ff1ed8(p0 in 0..6, p1 in 0..5) -> v0:
+sub s_7a32ef00c2eb(p0 in 0..6, p1 in 0..5) -> v0:
   v0 = call s_a9ee9ceee82a[W, X](-p0 + 5, p1)
-sub s_342f7e875fb1(p0 in 0..4, p1 in 0..6, p2 in 0..5) -> v2 seed s_e403d7ff1ed8[W, X]:
+sub s_e2047fc43776(p0 in 0..4, p1 in 0..6, p2 in 0..5) -> v2 seed s_7a32ef00c2eb[W, X]:
   in0 = load K[p0]
   v0 = recur(p0 - 1, p1, p2)
   v1 = in0 * v0
@@ -51,5 +51,5 @@ for a0 in 0..6:
       acc0 <- add(acc0, v1) over a2
     two[a0, a1] = acc0
   for a3 in 0..5:
-    v2 = call s_342f7e875fb1[K, W, X](3, a0, a3)
+    v2 = call s_e2047fc43776[K, W, X](3, a0, a3)
     out[a0, a3] = v2

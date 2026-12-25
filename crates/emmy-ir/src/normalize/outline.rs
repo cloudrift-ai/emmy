@@ -126,6 +126,17 @@ impl Site {
         self.name
     }
 
+    /// The value under another name: what tells it from a value of another body that is called the same.
+    pub(super) fn named(mut self, name: Name) -> Site {
+        self.name = name;
+        self
+    }
+
+    /// How many statements the value is computed with.
+    pub(super) fn size(&self) -> usize {
+        self.cone.statement_count()
+    }
+
     /// Whether the value calls `target` itself, on its way.
     pub(super) fn calls(&self, target: &Arc<Subroutine>) -> bool {
         let mut found = false;
@@ -172,6 +183,11 @@ impl Site {
     /// Whether the value computes `name` on its way: a value of its cone, not itself.
     pub(super) fn holds(&self, name: Name) -> bool {
         name != self.name && self.computes.contains(&name)
+    }
+
+    /// The values it computes on its way, by the names its body has for them.
+    pub(super) fn computed(&self) -> &[Name] {
+        &self.computes
     }
 
     /// How many expressions of the coordinates around it the value reads, each once.

@@ -141,8 +141,21 @@ fn kept_of(sub: &Subroutine, body: &Body) -> Result<Kept> {
         .filter(|at| sub.axes[*at].extent.as_static() != Some(1))
         .collect();
     let named: Vec<Name> = cells.iter().map(|at| sub.axes[*at].name).collect();
+    // What starts the walk reads the cells too: cells that are one thing to the step stand by what each is to it.
+    let start = match &sub.seed {
+        Some(Seed::Value(seed)) => Some(seed),
+        _ => None,
+    };
+    let unkeyed = |_: &Name| Key::None;
     let mut roles = Vec::with_capacity(cells.len());
     for (place, at) in cells.iter().enumerate() {
+        let started = match start {
+            Some(seed) => {
+                let named: Vec<Name> = cells.iter().map(|at| seed.axes[at - 1].name).collect();
+                role(&seed.body, Some(seed.result), &named, place, &[], &unkeyed)?
+            }
+            None => None,
+        };
         let alone = rewritten(body, &|stmt| match stmt {
             Statement::Recur(read) if read.args.len() == sub.axes.len() => {
                 Some(Statement::Recur(Recur {
@@ -153,14 +166,8 @@ fn kept_of(sub: &Subroutine, body: &Body) -> Result<Kept> {
             _ => None,
         });
         let step = [sub.axes[0].name];
-        roles.push(role(
-            &alone,
-            Some(sub.result),
-            &named,
-            place,
-            &step,
-            &|_| Key::None,
-        )?);
+        let stepped = role(&alone, Some(sub.result), &named, place, &step, &unkeyed)?;
+        roles.push((stepped, started));
     }
     let mut order: Vec<usize> = (0..cells.len()).collect();
     order.sort_by_cached_key(|place| roles[*place].clone());

@@ -4,7 +4,7 @@
 # stands outside the loop over the rows above and the other's inside it. One value at two places: one subroutine.
 # The recurrence kernel of golden program 7 of the Qwen3.8-27B-NVFP4 RTX 5090 golden, made small; one subroutine
 # before #1659, two since. For the subroutine rule. The name is the one agreed; the kernel has no padding.
-# body xfail: the product in the step's sum and the one beside it are two subroutines, one read at the other's p0 + 1
+# body
 sub n(p in 0..4) -> s:
   for k in 0..8:
     x = load K[p, k]
@@ -38,7 +38,7 @@ for i in 0..4:
   for c in 0..4:
     p = call A[K](2, i, c)
     out[i, c] = p
-# form xfail: formed again, the one subroutine is two
+# form
 sub s_88029929ee2e(p0 in 0..4) -> acc0:
   for a0 in 0..8:
     in0 = load K[p0, a0]

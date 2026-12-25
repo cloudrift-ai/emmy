@@ -8,8 +8,9 @@
 //! statements read a value is not asked: what one computation holds it computes once. A reduction over two weights is
 //! two readings of one computation, as a value at two places is. A copy passes its readers on to what it copies, and a
 //! conversion that loses nothing is a copy; one that rounds to a narrower type computes. A load, a constant and a copy
-//! compute nothing and are never a subroutine. A recurrence and its seed stay what they are, and the rule reads each
-//! in place, as the nest that stores it ([`InPlace`]): a value a step computes and another place reads goes into two.
+//! compute nothing and are never a subroutine. A recurrence and its seed stay what they are, each read as a
+//! computation of its own; a value two computations hold, each at a place of its own, goes into two, and is one
+//! subroutine both call ([`values_of_two_called`]).
 //!
 //! Each such value is made a subroutine ([`super::outline`]), the values it reads first, so a subroutine calls the
 //! ones its value reads. A subroutine that is made is a computation like the kernel's own nest and is read the same
@@ -292,9 +293,17 @@ fn loaded(name: Name) -> Name {
 pub(crate) fn chain_among_the_statements(body: &Body) -> Result<Option<Body>> {
     let (reading, types) = (Readers::of(body), said(body));
     let (computing, _, keyed) = kinds(body, &[], &reading, &types);
+    // The states of the walks the body holds already, each a call of a recurrence: a value is cut at them as it is at
+    // the others of its kind, so a step from one is the step it is from any state.
+    let states: HashSet<Name> = (reading.stmts.iter())
+        .filter_map(|stmt| match &**stmt {
+            Statement::Call(call) if call.target.is_recurrence() => Some(call.name),
+            _ => None,
+        })
+        .collect();
     // The values of `among` each of `names` reads, with `body` cut at `among`.
     let read = |names: &[Name], among: &[Name]| -> Result<HashMap<Name, Vec<Name>>> {
-        let members: HashSet<Name> = among.iter().copied().collect();
+        let members: HashSet<Name> = among.iter().chain(&states).copied().collect();
         let cut = cut_at_its_kind(body, &members, &types, &mut Vec::new(), &HashSet::new());
         let sites_of = Sites::of(&cut, &[]);
         let mut reads = HashMap::new();
@@ -350,7 +359,8 @@ pub(crate) fn chain_among_the_statements(body: &Body) -> Result<Option<Body>> {
         if !again {
             continue;
         }
-        let cut = cut_at_its_kind(body, &members, &types, &mut Vec::new(), &HashSet::new());
+        let at: HashSet<Name> = members.union(&states).copied().collect();
+        let cut = cut_at_its_kind(body, &at, &types, &mut Vec::new(), &HashSet::new());
         let sites_of = Sites::of(&cut, &[]);
         let mut sites = Vec::with_capacity(names.len());
         for name in names {
@@ -419,7 +429,10 @@ pub(crate) fn chain_among_the_statements(body: &Body) -> Result<Option<Body>> {
                 // roll takes, the one of more steps stands.
                 let read = read_by.get(first).map(|held| held.0.clone());
                 let heads = read.unwrap_or_default().into_iter();
-                let heads = heads.filter(|name| computing.contains(name) && !chain.contains(name));
+                // A state of another walk is such a value: a call of that recurrence at one step.
+                let heads = heads.filter(|name| {
+                    (computing.contains(name) || states.contains(name)) && !chain.contains(name)
+                });
                 let mut best: Option<(i64, Body)> = None;
                 for head in heads.map(Some).chain([None]) {
                     let mut made = body.clone();
@@ -743,7 +756,211 @@ fn placed(body: &Body) -> Result<Body> {
         })
     }
     let ruled = reached(&within(body, &[], &[], false)?, &mut HashMap::new())?;
-    values_of_steps_called(&ruled)
+    values_of_steps_called(&values_of_two_called(&ruled)?)
+}
+
+/// `body`, a kernel whose subroutines the rule has read each on its own, with every value two of its computations
+/// hold a call of one subroutine in both: the kernel's own nest is a computation, and so is each subroutine it
+/// reaches, the value a walk starts from and the step of a recurrence too. A value of one that is a value of another
+/// at a place of its own ([`by_value`]) goes into two computations, as a value at two places of one body does. Where
+/// one of the two is the whole of a subroutine, that subroutine is what the other calls; where it is that value at
+/// another place, it calls the one subroutine both are.
+fn values_of_two_called(body: &Body) -> Result<Body> {
+    let mut out = body.clone();
+    loop {
+        // The subroutines the kernel reaches, each once, one that another reads ahead of it.
+        let mut subs: Vec<Arc<Subroutine>> = Vec::new();
+        out.map_reached(&mut |target: Arc<Subroutine>| -> Result<Arc<Subroutine>> {
+            if !subs.iter().any(|held| Arc::ptr_eq(held, &target)) {
+                subs.push(target.clone());
+            }
+            Ok(target)
+        })?;
+        if subs.is_empty() {
+            return Ok(out);
+        }
+        // The values of every computation, the kernel's first, each under a name that says whose it is. The value a
+        // subroutine gives is one of its own, and stands for the whole of it.
+        let computed = |at: usize| match at {
+            0 => (&out, &[][..]),
+            _ => (&subs[at - 1].body, &subs[at - 1].axes[..]),
+        };
+        // One value at two places is computed from the same buffers at both, so the values read as sites are those
+        // whose buffers a value of another computation is computed from too.
+        let mut values: Vec<Vec<(Name, BTreeSet<Name>)>> = Vec::with_capacity(subs.len() + 1);
+        for at in 0..=subs.len() {
+            let stands = computed(at).0;
+            let (reading, types) = (Readers::of(stands), said(stands));
+            let (computing, _, _) = kinds(stands, &[], &reading, &types);
+            let mut from: HashMap<Name, BTreeSet<Name>> = HashMap::new();
+            for stmt in reading.stmts.iter().filter(|stmt| stmt.nested().is_empty()) {
+                let mut buffers: BTreeSet<Name> = match &**stmt {
+                    Statement::Load(load) => [load.input].into(),
+                    Statement::Call(call) => call.target.buffers.iter().copied().collect(),
+                    _ => BTreeSet::new(),
+                };
+                for read in stmt.deps().iter().filter_map(|name| from.get(name)) {
+                    buffers.extend(read.iter().copied());
+                }
+                for name in stmt.defines() {
+                    from.insert(name, buffers.clone());
+                }
+            }
+            let of = |name: Name| from.get(&name).filter(|read| !read.is_empty()).cloned();
+            values.push(
+                (computing.into_iter())
+                    .filter_map(|name| Some((name, of(name)?)))
+                    .collect(),
+            );
+        }
+        let mut whose: HashMap<&BTreeSet<Name>, HashSet<usize>> = HashMap::new();
+        for (at, held) in values.iter().enumerate() {
+            for (_, buffers) in held {
+                whose.entry(buffers).or_default().insert(at);
+            }
+        }
+        let mut pool = Vec::new();
+        let mut held: HashMap<Name, (usize, Name)> = HashMap::new();
+        for (at, computing) in values.iter().enumerate() {
+            let (stands, around) = computed(at);
+            let sites = Sites::of_subroutine(stands, around);
+            for (name, _) in computing.iter().filter(|(_, read)| whose[read].len() > 1) {
+                if let Some(site) = sites.at(*name)? {
+                    let told = Name::new(&format!("_of{at}_{name}"));
+                    held.insert(told, (at, *name));
+                    pool.push(site.named(told));
+                }
+            }
+        }
+        if pool.is_empty() {
+            return Ok(out);
+        }
+        // The values two computations hold, the one of the most statements first: what it takes with it is one
+        // computation then.
+        let groups = by_value(pool, false)?;
+        let mut shared: Vec<&Vec<Site>> = (groups.iter().flatten())
+            .filter(|set| {
+                let whose: HashSet<usize> = set.iter().map(|site| held[&site.name()].0).collect();
+                whose.len() > 1
+            })
+            .collect();
+        shared.sort_by_key(|set| std::cmp::Reverse(set[0].size()));
+        // Each such value is made a call in this one reading, but for the ones it has made stale: a value inside one
+        // that is a call now, one that computed such a value on its way, and a value of a subroutine the others of
+        // a set call as it stands. Those are read again.
+        let mut bodies: HashMap<usize, Body> = HashMap::new();
+        let mut gone: HashMap<usize, HashSet<Name>> = HashMap::new();
+        let mut whole: HashSet<usize> = HashSet::new();
+        for set in shared {
+            let stale = set.iter().any(|site| {
+                let (at, name) = held[&site.name()];
+                let gone = gone.get(&at);
+                whole.contains(&at)
+                    || gone.is_some_and(|gone| {
+                        gone.contains(&name) || gone.iter().any(|by| site.holds(*by))
+                    })
+            });
+            let sites: Vec<&Site> = set.iter().collect();
+            let Some((target, passed)) = one_subroutine(&sites).ok().filter(|_| !stale) else {
+                continue;
+            };
+            // The whole of the subroutine the values are is that subroutine.
+            let own = (1..=subs.len()).find(|at| Arc::ptr_eq(&subs[at - 1], &target));
+            if own.is_some_and(|at| bodies.contains_key(&at)) {
+                continue;
+            }
+            for (site, args) in set.iter().zip(passed) {
+                let (at, name) = held[&site.name()];
+                if Some(at) == own {
+                    continue;
+                }
+                let stands = bodies.entry(at).or_insert_with(|| computed(at).0.clone());
+                *stands = called(stands, name, Call::of(name, &target, args));
+                let gone = gone.entry(at).or_default();
+                gone.insert(name);
+                gone.extend(site.computed().iter().copied());
+            }
+            whole.extend(own);
+        }
+        if bodies.is_empty() {
+            return Ok(out);
+        }
+        if let Some(stands) = bodies.remove(&0) {
+            out = stands.pruned(&[])?;
+        }
+        // A subroutine is told by the object it was, which stands while nothing it reaches has changed: the one that
+        // reads another is rebuilt ahead of it.
+        for at in (1..=subs.len()).rev() {
+            let Some(stands) = bodies.remove(&at) else {
+                continue;
+            };
+            let was = &subs[at - 1];
+            let stands = stands.pruned(&[was.result])?;
+            let made = was.with_parts(was.axes.clone(), stands, was.seed.clone())?;
+            let made = canonical_subroutine(&made)?;
+            out = out.map_reached(&mut |target: Arc<Subroutine>| -> Result<Arc<Subroutine>> {
+                Ok(match Arc::ptr_eq(&target, was) {
+                    true => made.clone(),
+                    false => target,
+                })
+            })?;
+        }
+        out = calls_read_through(&out)?;
+    }
+}
+
+/// `body` with each call of a subroutine that is one call of another a call of that other, at what the first passes
+/// on: such a subroutine computes nothing, and names the other at a place. A walk starts from a subroutine by what
+/// it is and not by a call of it, so the value one starts from stays the subroutine it is.
+fn calls_read_through(body: &Body) -> Result<Body> {
+    fn through(body: &Body) -> Body {
+        let mut found = false;
+        let read = body.map_stmts(&mut |stmt| {
+            let passed = match &**stmt {
+                Statement::Call(call) => {
+                    let target = &call.target.0;
+                    match target.body.stmts() {
+                        [only] if !target.is_recurrence() => match &**only {
+                            // A value of a step is read through like any other, by the recurrence either names.
+                            Statement::Call(on)
+                                if on.name == target.result
+                                    && (call.recur.is_none() || on.recur.is_none()) =>
+                            {
+                                Some((call, on))
+                            }
+                            _ => None,
+                        },
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            let Some((call, on)) = passed else {
+                return Some(stmt.clone());
+            };
+            found = true;
+            let names = call.target.axes.iter().map(|axis| axis.name);
+            let at: HashMap<Name, Expression> = names.zip(call.args.iter().cloned()).collect();
+            Some(Arc::new(Statement::Call(Call {
+                name: call.name,
+                target: on.target.clone(),
+                args: on.args.iter().map(|arg| arg.substitute(&at)).collect(),
+                recur: call.recur.clone().or(on.recur.clone()),
+            })))
+        });
+        if found { read } else { body.clone() }
+    }
+    let made = body.map_reached(&mut |target: Arc<Subroutine>| -> Result<Arc<Subroutine>> {
+        let read = through(&target.body);
+        match read.ptr_eq(&target.body) {
+            true => Ok(target),
+            false => {
+                let made = target.with_parts(target.axes.clone(), read, target.seed.clone())?;
+                canonical_subroutine(&made)
+            }
+        }
+    })?;
+    Ok(through(&made))
 }
 
 /// The buffer a value of a step is stored to while a kernel's values are read against it: no body holds it.
