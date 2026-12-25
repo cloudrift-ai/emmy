@@ -451,9 +451,15 @@ fn related(
     // is no parameter, and of two that pass the same at every place the first stands for both. A column that reads
     // a coordinate is none of the first, though the coordinate take one value or none: a loop of no trips.
     let number = |column: usize| units[column].iter().all(|held| held.is_zero());
+    // Of two columns of as many values, the one that takes nothing it reads the other way round stands first: a
+    // parameter that is a coordinate walks the way the coordinate does, and what reads it backwards says so.
+    let back = |column: &usize| {
+        let rows = columns[*column].rows.iter();
+        { rows }.any(|row| row.terms.values().any(|by| *by < 0))
+    };
     let mut order: Vec<usize> = Vec::new();
     let mut by_side: Vec<usize> = (0..columns.len()).collect();
-    by_side.sort_by_key(|column| (sides[*column].2, *column));
+    by_side.sort_by_key(|column| (sides[*column].2, back(column), *column));
     for column in by_side {
         let passed_already = order.iter().any(|other| units[*other] == units[column]);
         if !number(column) && !passed_already {
