@@ -1,10 +1,11 @@
-"""``tile/cut/030_cut`` on a value that calls a recurrence: a head's RMS factor over the last state of a decay.
+"""``tile/cut/030_cut`` on a value that calls a recurrence: a head's sum of squares over the last state of a decay.
 
-The factor is a seam like any other value: a piece computes it once in a launch of its own that runs what it reads,
-the recurrence included. Two computations read it, a group's maximum and its scaled cells, and each calls it inside
-the loop over the group's cells, which it does not read: repeated work whichever way a coordinate is written, which
-the cut takes back. One block owns the head, so the kernel can keep it too; a decision that keeps the factor and cuts
-a value that reads it is none, since a kept buffer has no reader outside its kernel."""
+The sum is a seam like any other value: a piece computes it once in a launch of its own that runs what it reads, the
+recurrence included. The head's RMS factor is computed from it, and the scaled cell from the factor and the state. Two
+computations read the scaled cell, a group's maximum and its quotients, so it is the subroutine of the normal form, and
+each call of it takes the head's sum again: repeated work, which the cut takes back. One block owns the head, so the
+kernel can keep the scaled cells too; a decision that keeps them and cuts a value that reads them is none, since a kept
+buffer has no reader outside its kernel."""
 
 from __future__ import annotations
 
@@ -17,6 +18,7 @@ from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.cuda.ir import CudaOp
 from emmy.compiler.ir.loop import LoopOp
+from emmy.compiler.ir.loop.assembly import recurrences
 from emmy.compiler.ir.stmt import parse_body
 from emmy.compiler.ir.tile import TileOp
 from emmy.compiler.pipeline import CUDA_PASSES, Pipeline
@@ -94,12 +96,12 @@ def _root():
     return node
 
 
-def _factor(tile: TileOp):
-    """The seam of the head's factor: the value over the heads that takes the square root of a sum it does not fold."""
+def _squares(tile: TileOp):
+    """The seam of the head's sum of squares: the one reduction over the heads alone."""
     (seam,) = (
         seam
         for seam in cuttable_seams(tile)
-        if seam.target is not None and len(seam.target.axes) == 1 and reduction(seam.target) is None and "rsqrt" in str(seam.target.body)
+        if seam.target is not None and len(seam.target.axes) == 1 and reduction(seam.target) is not None
     )
     return seam
 
@@ -123,17 +125,18 @@ def _eager(arrays) -> tuple[np.ndarray, np.ndarray]:
 
 
 def test_a_value_that_calls_a_recurrence_is_a_seam_the_cut_takes() -> None:
-    """The factor reads the recurrence's last step, and each of its readers computes it again for every cell of a
-    group: repeated work, and a seam the cut takes."""
+    """The sum of squares reads the recurrence's last step, and each call of the scaled cell computes it again for
+    every cell of a group: repeated work, and a seam the cut takes."""
     tile = _root().op
-    factor = _factor(tile)
-    assert factor.target in _ahead_of_a_sweep(outlined(tile))
-    assert "cut" in factor.values
+    squares = _squares(tile)
+    assert recurrences(squares.target.body), "the sum reads the state"
+    assert squares.target in _ahead_of_a_sweep(outlined(tile))
+    assert "cut" in squares.values
 
 
 def test_every_arm_the_cut_offers_builds() -> None:
-    """Each arm of the kernel, pinned, through the binder to a kernel's code: the factor's piece among them, which
-    runs the recurrence and stores a value read through a fold of its last step."""
+    """Each arm of the kernel, pinned, through the binder to a kernel's code: the sum's piece among them, which
+    runs the recurrence and stores a fold of its last step."""
     from emmy.compiler.backend.cuda import ptxas  # noqa: PLC0415
 
     seams = kernel_seams(_root().op)
@@ -148,7 +151,7 @@ def test_every_arm_the_cut_offers_builds() -> None:
 
 
 def test_a_cut_that_reads_a_kept_value_is_no_decision() -> None:
-    """One block owns the head, so the kernel can keep the factor. A cut of a value that reads it would leave a
+    """One block owns the head, so the kernel can keep the scaled cells. A cut of a value that reads them would leave a
     piece reading a buffer of the kernel's own: no arm offers it, and a pin of it is refused with that reason."""
     root = _root()
     seams = kernel_seams(root.op)
@@ -163,17 +166,17 @@ def test_a_cut_that_reads_a_kept_value_is_no_decision() -> None:
 
 
 def _decisions() -> list[dict[str, str]]:
-    """The factor cut, the factor cut with the recurrence (whose piece stores the last state once, so neither the
-    factor's piece nor the rest runs the steps again), and the factor kept."""
+    """The sum cut, the sum cut with the recurrence (whose piece stores the last state once, so neither the sum's
+    piece nor the rest runs the steps again), and the scaled cells kept."""
     tile = _root().op
-    factor, recurrence = _factor(tile), _recurrence(tile)
-    decisions = [{factor.spelling: "cut"}, {factor.spelling: "cut", recurrence.spelling: "cut"}]
-    keeps = [seam for seam in kernel_seams(tile) if "keep" in seam.values and len(seam.target.axes) == 1]
+    squares, recurrence = _squares(tile), _recurrence(tile)
+    decisions = [{squares.spelling: "cut"}, {squares.spelling: "cut", recurrence.spelling: "cut"}]
+    keeps = [seam for seam in kernel_seams(tile) if "keep" in seam.values]
     return decisions + [{seam.spelling: "keep"} for seam in keeps]
 
 
 @requires_cuda
-def test_the_factor_cut_or_kept_matches_eager() -> None:
+def test_the_sum_cut_or_the_cells_kept_matches_eager() -> None:
     from emmy.compiler.backend.cuda.program import run_program  # noqa: PLC0415
     from emmy.compiler.pipeline import LOWERING_PASSES  # noqa: PLC0415
 

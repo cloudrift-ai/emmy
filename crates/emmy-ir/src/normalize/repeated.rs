@@ -21,11 +21,13 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::calls::{object, read_through};
+use super::cells::cells_by_their_reads;
 use super::outline::{
     Alone, Site, Sites, by_value, called, one_subroutine, outline_matched, outline_value,
     stands_over,
 };
 use super::roll::roll_walks;
+use super::subroutines::canonical_calls;
 use super::{canonical_subroutine, folded, reached_from, with_bodies, without_accum};
 use crate::axis::Axis;
 use crate::body::{Body, Subroutine};
@@ -63,6 +65,9 @@ pub fn reductions_outlined(body: &Body) -> Result<Body> {
         let body = outlined(&target.body, &target.axes, &[target.result])?;
         canonical_subroutine(&target.with_parts(target.axes.clone(), body, target.seed.clone())?)
     })?;
+    // A subroutine that calls a recurrence was just formed again and has its cells by their reads. The kernel's own
+    // calls take them so too: one recurrence is one subroutine wherever it is read.
+    let called = canonical_calls(&cells_by_their_reads(&called)?)?;
     outlined(&called, &[], &[])
 }
 
@@ -1091,7 +1096,9 @@ fn values_of_two_called(body: &Body) -> Result<Body> {
                 })
             })?;
         }
-        out = calls_read_through(&out)?;
+        // A subroutine is told by its object, and a value made of a recurrence calls the canonical one: one a rebuilt
+        // subroutine left as it was would be another.
+        out = canonical_calls(&calls_read_through(&out)?)?;
     }
 }
 

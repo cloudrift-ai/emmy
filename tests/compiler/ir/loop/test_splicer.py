@@ -1013,7 +1013,7 @@ def test_a_chain_of_one_step_is_one_recurrence_at_any_depth():
         loops, edges, roots = _affine_recurrence_chain(depth)
         merged = splice_loops(loops=loops, splice_edges=edges, roots=roots)
         (rolled,) = _recurrences(merged)
-        assert rolled.axes[0].extent.as_static() == depth - 1, "every stage the kernel does not store is a step, the first from b0"
+        assert rolled.axes[0].extent.as_static() == depth, "every stage is a step, the first from the buffer it loads"
         assert rolled.seed.buffers == ("b0",)
         assert _count_type(merged, Write) == 1
         sizes.append(len(str(merged.body).splitlines()))
@@ -1043,7 +1043,7 @@ def test_a_chain_of_many_loops_joins_however_long():
     chain is not as many calls deep, and the chain is one recurrence of as many steps."""
     loops, edges, roots = _affine_recurrence_chain(400)
     (rolled,) = _recurrences(splice_loops(loops=loops, splice_edges=edges, roots=roots))
-    assert rolled.axes[0].extent.as_static() == 399
+    assert rolled.axes[0].extent.as_static() == 400
 
 
 _LAST = """

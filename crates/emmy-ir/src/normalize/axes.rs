@@ -321,9 +321,32 @@ fn storage_order(terminal: &Body, chain: &[Loop]) -> Result<Vec<usize>> {
     Ok(out)
 }
 
-/// `body` with the free loops of each nest in storage order ([`storage_order`]), so one kernel has one nest. A nest
-/// keeps its order where it reads its own store back along one of its loops (`Body::reads_back`): the rounds of that
-/// loop run in order.
+/// Whether every load of a buffer the statements `stmts` store is of a cell another trip of `axis` stored: whatever
+/// order the other loops stand in inside that one, each trip reads what is stored by then.
+fn reads_other_trips_alone(stmts: &Body, axis: &Name) -> bool {
+    let index = |held: &Arc<Statement>| match &**held {
+        Statement::Write(write) => (write.output, write.index.to_vec()),
+        Statement::Load(load) => (load.input, load.index.to_vec()),
+        _ => unreachable!("a store or a load"),
+    };
+    let loads: Vec<_> = stmts
+        .loads()
+        .iter()
+        .map(|held| index(held.stmt()))
+        .collect();
+    let apart = |stored: &[Expression], loaded: &[Expression]| {
+        (stored.iter().zip(loaded)).any(|(to, at)| to.reads(*axis) && at != to)
+    };
+    !stmts.calls_on_own_stores()
+        && stmts.writes().iter().all(|held| {
+            let (buffer, stored) = index(held.stmt());
+            (loads.iter().filter(|(input, _)| *input == buffer)).all(|(_, at)| apart(&stored, at))
+        })
+}
+
+/// `body` with the free loops of each nest in storage order ([`storage_order`]), so one kernel has one nest. The steps
+/// of a state, the one loop a nest reads its own store back along (`Body::reads_back`), stand outside the others. A
+/// nest with two such loops, or one that reads its own store at the step that stores it, keeps its order.
 pub fn free_loops_in_storage_order(body: &Body) -> Result<Body> {
     in_storage_order(body, 0)
 }
@@ -338,9 +361,18 @@ fn in_storage_order(body: &Body, settled: usize) -> Result<Body> {
         let mut inside = settled.saturating_sub(1);
         if settled == 0 && free(l) {
             let (chain, terminal) = free_chain(l);
-            let back = |held: &Loop| terminal.reads_back(&held.axis.name);
-            if !chain.iter().any(back) {
-                let order = storage_order(&terminal, &chain)?;
+            // The steps of a state run in order, outside the loops over its cells: those stand in storage order.
+            let steps: Vec<usize> = (0..chain.len())
+                .filter(|at| terminal.reads_back(&chain[*at].axis.name))
+                .collect();
+            let in_any_order = match steps[..] {
+                [] => true,
+                [step] => reads_other_trips_alone(&terminal, &chain[step].axis.name),
+                _ => false,
+            };
+            if in_any_order {
+                let mut order = storage_order(&terminal, &chain)?;
+                order.sort_by_key(|at| !steps.contains(at));
                 if !order.iter().copied().eq(0..chain.len()) {
                     let nest = (order.iter().rev())
                         .fold(in_storage_order(&terminal, 0)?, |body, at| {

@@ -146,11 +146,13 @@ def _chain_beside_a_sibling(stages: dict[str, LoopOp], widths: dict[str, int] | 
     graph.add_node(broadcast, ["root"], Tensor("broadcast", (8, 32)), node_id="broadcast")
     upstream = "broadcast"
     for tag, op in stages.items():
-        # Keep the affine recurrence's exponentially distinct bindings inside the input.
-        def bound_load(stmt):
+        # Each stage reads inside the state before it.
+        extent = (widths or {}).get(upstream, 8)
+
+        def bound_load(stmt, extent=extent):
             if not isinstance(stmt, Load):
                 return stmt
-            index = (stmt.index[0] % Literal(8, "int"),)
+            index = (stmt.index[0] % Literal(extent, "int"),)
             return stmt.replace(index=(*index, Literal(0, "int")) if stmt.input == "b0" else index)
 
         rebound = replace(op, body=op.body.map(bound_load)).rename_buffers({"b0": "broadcast"})
@@ -193,8 +195,8 @@ def test_a_recurrence_chain_rolls_and_the_rest_of_the_region_merges():
 
     (merged,) = (node.op for node in fused.nodes.values() if isinstance(node.op, LoopOp))
     (rolled,) = recurrences(merged.body)
-    assert rolled.axes[0].extent.as_static() == 11, "eleven states carried from the first, which reads the broadcast"
-    assert rolled.seed.buffers == ("b0",), "the first state is a value of the kernel: the recurrence starts from it"
+    assert rolled.axes[0].extent.as_static() == 12, "every state a step, the first from the producer behind the broadcast"
+    assert rolled.seed.buffers == ("b0",), "the producer is a value of the kernel: the recurrence starts from it"
     assert set(merged.outputs) == {"easy", last}, "the sibling and the last state the graph exports"
     after = backend.run(backend.compile(fused), input_data=inputs)[0].outputs
     for name in (last, "easy"):
@@ -203,8 +205,9 @@ def test_a_recurrence_chain_rolls_and_the_rest_of_the_region_merges():
 
 def test_a_chain_the_roll_does_not_find_is_an_error_not_a_smaller_region():
     """Every stage of this chain scales by a number of its own, so no two are states of one recurrence
-    and nothing rolls; the region the chain multiplies in raises where it is written out, at the bound.
-    Nothing catches it — the kernel set is never a fall-through."""
+    and nothing rolls. Each state is three times as wide as the next, so every read falls inside it and the first is
+    read at two to the fifteenth affine maps; the region the chain multiplies in raises where it is written out, at
+    the bound. Nothing catches it — the kernel set is never a fall-through."""
     from emmy.compiler.ir.loop import UnfusableStmt
 
     stages: dict[str, LoopOp] = {}
@@ -213,7 +216,7 @@ def test_a_chain_the_roll_does_not_find_is_an_error_not_a_smaller_region():
         stages[f"s{k}"] = LoopOp(
             body=parse_body(
                 f"""
-                for i in 0..{8 + k}:
+                for i in 0..{8 * 3 ** (15 - k)}:
                     x{k} = load {src}[2 * i + 1]
                     y{k} = load {src}[3 * i + 2]
                     z{k} = multiply({k + 2}.5, y{k})
@@ -222,7 +225,7 @@ def test_a_chain_the_roll_does_not_find_is_an_error_not_a_smaller_region():
                 """
             )
         )
-    graph, _ = _chain_beside_a_sibling(stages, widths={f"s{k}": 8 + k for k in range(16)})
+    graph, _ = _chain_beside_a_sibling(stages, widths={f"s{k}": 8 * 3 ** (15 - k) for k in range(16)})
     with pytest.raises(UnfusableStmt, match="a recurrence the roll did not find"):
         Pipeline.build(["loop/fusion"]).run(graph)
 

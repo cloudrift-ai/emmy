@@ -289,8 +289,32 @@ impl Site {
 }
 
 /// One value among those read one way: the value, what it is with its integers apart whatever buffers it reads, and
-/// what tells the buffers it reads.
-type Member = (Site, Apart, Number);
+/// what it is so with the buffers it reads.
+type Member = (Site, Apart, Apart);
+
+/// The integers of the values of one way, `group`, those of values over the same buffers in one order. With the buffers
+/// left unnamed the two factors of `K[i] * V[j]` are alike, and which of their places stands first is no part of the
+/// value. With the buffers named each has its own, so the values that read the same ones are matched by those.
+fn in_one_order(group: &mut [Member]) {
+    for index in 1..group.len() {
+        let (ahead, rest) = group.split_at_mut(index);
+        let (_, read, own) = &mut rest[0];
+        let Some((_, first, named)) = ahead.iter().find(|held| held.2.number == own.number) else {
+            continue;
+        };
+        let mut left: Vec<usize> = (0..named.integers.len()).collect();
+        let mut taken = |place: usize| -> Option<crate::numbering::Site> {
+            let at = (left.iter()).position(|at| named.integers[*at].place == place)?;
+            own.integers.get(left.remove(at)).copied()
+        };
+        let ordered: Option<Vec<_>> = (first.integers.iter())
+            .map(|held| taken(held.place))
+            .collect();
+        if let Some(ordered) = ordered {
+            read.integers = ordered;
+        }
+    }
+}
 
 /// `sites` by the value each is a call of, from one reading of them. The values that are one block once their
 /// integers are left out are one computation ([`Site::way`]), each at its own place ([`at_their_places`]); a buffer
@@ -299,7 +323,7 @@ type Member = (Site, Apart, Number);
 pub(super) fn by_value(sites: Vec<Site>, others: bool) -> Result<Vec<Vec<Vec<Site>>>> {
     let read = |site: Site| -> Result<(Way, Member)> {
         let (way, read) = site.way(others)?;
-        let own = site.way(false)?.0.content;
+        let own = site.way(false)?.1;
         Ok((way, (site, read, own)))
     };
     let mut left: Vec<(Way, Member)> = sites.into_iter().map(read).collect::<Result<_>>()?;
@@ -330,7 +354,8 @@ pub(super) fn by_value(sites: Vec<Site>, others: bool) -> Result<Vec<Vec<Vec<Sit
 /// the first with that parameter where the integer stood is the value at any place. Every place is a parameter
 /// here, and what the places are of each other is the solved table's to say ([`solve`]). The parameters are those
 /// of the whole way, so the values over other buffers are one content.
-fn at_their_places(group: Vec<Member>) -> Result<Vec<Vec<Site>>> {
+fn at_their_places(mut group: Vec<Member>) -> Result<Vec<Vec<Site>>> {
+    in_one_order(&mut group);
     let mut holes = Holes::of(&group[0].1);
     if !group[1..].iter().all(|(_, read, _)| holes.take(read)) {
         return Err(Error::Value(
@@ -346,9 +371,9 @@ fn at_their_places(group: Vec<Member>) -> Result<Vec<Vec<Site>>> {
     let apart = holes.apart(&marked);
     let mut by_buffers: Vec<(&Number, Vec<usize>)> = Vec::new();
     for (index, (.., own)) in group.iter().enumerate() {
-        match (by_buffers.iter_mut()).find(|(held, _)| *held == own) {
+        match (by_buffers.iter_mut()).find(|(held, _)| **held == own.number) {
             Some((_, members)) => members.push(index),
-            None => by_buffers.push((own, vec![index])),
+            None => by_buffers.push((&own.number, vec![index])),
         }
     }
     let placed = |members: &Vec<usize>| -> Vec<Site> {
@@ -1699,6 +1724,47 @@ mod tests {
         };
         assert_eq!(ways("*"), [vec![1, 0]]);
         assert!(ways("-").is_empty());
+    }
+
+    /// The two loads of a product of two buffers are alike while the buffers are left unnamed, and each value that is
+    /// the product passes the place of each to the parameter of that buffer. Which load a site states first follows
+    /// from how it spells its places.
+    #[test]
+    fn the_places_of_two_buffers_a_product_reads_are_not_taken_for_each_other() {
+        let given = body(
+            "for i in 0..8:
+  for j in 0..8:
+    for t in 0..4:
+      k1 = load K[t + 4, i]
+      v1 = load V[t + 4, j]
+      p1 = v1 * k1
+      s1 <- add(s1, p1) over t
+    whole[i, j] = s1
+for a in 0..2:
+  for b in 0..4:
+    for i in 0..8:
+      for t in 0..4:
+        v0 = load V[t, 4 * a + b]
+        k0 = load K[t, i]
+        p0 = v0 * k0
+        s0 <- add(s0, p0) over t
+      m <- maximum(m, s0) over i
+    n <- maximum(n, m) over b
+  top[a] = n",
+        );
+        let normal = text(&normalize_body(&given).unwrap());
+        let places = |output: &str| {
+            let lines: Vec<&str> = normal.lines().map(str::trim).collect();
+            let at = (lines.iter())
+                .position(|line| line.starts_with(output))
+                .unwrap();
+            let args = |line: &str| line.split('(').nth(1).unwrap().to_string();
+            (args(lines[at - 1]), lines[at].to_string())
+        };
+        assert!(normal.contains("load V[4 * p2 + a0, p0]"), "{normal}");
+        let (passed, stored) = places("whole");
+        assert_eq!(stored, "whole[a3, a4] = v1", "{normal}");
+        assert_eq!(passed, "a4, a3, 1)", "{normal}");
     }
 
     #[test]
