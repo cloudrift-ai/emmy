@@ -16,8 +16,9 @@ use std::collections::{HashMap, HashSet};
 
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, StmtRef};
+use crate::dtype::DType;
 use crate::expr::Expression;
-use crate::normalize::canonicalize_expressions;
+use crate::normalize::{canonicalize_expressions, canonicalize_typed};
 use crate::statement::{Loop, Statement};
 use crate::{Name, Result};
 
@@ -87,7 +88,7 @@ pub fn role(
     kept: &[Name],
     input: &dyn Fn(&Name) -> Key,
 ) -> Result<Option<Value>> {
-    let [own, rest] = [Name::from("_self"), Name::from("_rest")];
+    let [own, rest] = SINGLED.map(Name::from);
     let stands: HashMap<Name, Expression> = (coordinates.iter().enumerate())
         .filter(|(_, name)| !kept.contains(name))
         .map(|(other, name)| {
@@ -103,6 +104,25 @@ pub fn role(
         Some(name) => numbering.values.remove(&name),
         None => Some((numbering.number(), Vec::new())),
     })
+}
+
+/// What [`role`] calls the coordinate it asks for, and every other.
+pub(crate) const SINGLED: [&str; 2] = ["_self", "_rest"];
+
+/// The values of `stmts`, some statements of a body, as [`role`] numbers them over the coordinates [`SINGLED`], whatever
+/// buffers they read: `types` are the types of the body's values, and `ahead` what the statements read of the others.
+/// `None` where an accumulator is read ahead of its update, whose value is the whole body's to say.
+pub(crate) fn singled_values(
+    stmts: &Body,
+    types: &HashMap<Name, DType>,
+    ahead: &HashMap<Name, Value>,
+) -> Option<HashMap<Name, Value>> {
+    let around = SINGLED.map(Name::from);
+    let over = over_any(&canonicalize_typed(stmts, &around, types), &around);
+    let unnamed = |_: &Name| Key::None;
+    let none = HashSet::new();
+    let numbering = numbered_at(&over, &unnamed, Chains::Flat, false, &none, true, ahead);
+    numbering.states.is_empty().then_some(numbering.values)
 }
 
 fn over_any(body: &Body, around: &[Name]) -> Body {
@@ -168,7 +188,8 @@ impl Apart {
         places: &HashSet<usize>,
     ) -> Option<Apart> {
         let over = over_any(body, around);
-        let numbering = numbered_at(&over, input, Chains::Flat, true, places, false);
+        let ahead = HashMap::new();
+        let numbering = numbered_at(&over, input, Chains::Flat, true, places, false, &ahead);
         let (number, integers) = set_apart(&numbering, numbering.values.get(&name)?);
         Some(Apart { number, integers })
     }

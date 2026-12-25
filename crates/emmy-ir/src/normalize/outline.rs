@@ -18,7 +18,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 use super::arguments::{Parameter, made_of, parameter};
-use super::canonical::{AffineTerms, affine_sum, rename_ssa_sequential, unranked, value_canonical};
+use super::canonical::{
+    AffineTerms, affine_sum, known_types, rename_ssa_sequential, unranked, value_canonical,
+};
 use super::solve::{kept_name, solve};
 use super::subroutines::{RETURN, storing_nest};
 use super::{
@@ -26,14 +28,16 @@ use super::{
     with_bodies, without_accum,
 };
 use crate::axis::{Axis, Dim};
-use crate::body::{Body, MemoKey, Subroutine};
+use crate::body::{Body, MemoKey, Subroutine, exposed_defines, free_names};
+use crate::dtype::DType;
 use crate::elementwise::{ElementwiseOp, Operation};
 use crate::expr::{
     Affine, Digit, Digits, Expr, ExprClass, Expression, Num, SimplifyCtx, affine_form,
 };
 use crate::field::{Axes, Exprs, Rewriter};
 use crate::numbering::{
-    Apart, Holes, Key, Number, Told, Value, at_its_nodes, places, role, unshared,
+    Apart, Holes, Key, Number, SINGLED, Told, Value, at_its_nodes, places, role, singled_values,
+    unshared,
 };
 use crate::order::updates_ahead;
 use crate::statement::{Call, Load, Roles, Select, SelectBranch, Statement};
@@ -900,11 +904,15 @@ type Opened = (
     HashMap<Name, Arc<Axis>>,
     SimplifyCtx,
     Vec<Name>,
+    Scope,
 );
 
+/// The scope of a body a value stands in: the innermost loop around it, by the object it is, or the body itself.
+type Scope = Option<usize>;
+
 /// The value `name` of `body`, its cone over arguments, what each argument is of the coordinates around the value (a
-/// whole expression or, with `whole` off, one coordinate), those coordinates with their ranges, and the coordinates
-/// of the loops around it from the outermost; `None` where it is no subroutine.
+/// whole expression or, with `whole` off, one coordinate), those coordinates with their ranges, the coordinates of the
+/// loops around it from the outermost, and the scope it stands in; `None` where it is no subroutine.
 fn opened(
     body: &Body,
     name: Name,
@@ -952,6 +960,7 @@ fn opened(
         axes,
         ctx,
         nest,
+        loops.last().map(|stmt| Arc::as_ptr(stmt) as usize),
     )))
 }
 
@@ -967,6 +976,104 @@ pub(super) struct Sites<'a> {
     walked: bool,
     /// The cones read so far ([`Reading`]).
     read: RefCell<HashMap<(MemoKey, Name, Marked), Arc<Reading>>>,
+    /// What each expression is to the values of a scope, as far as it was asked ([`ScopeRoles`]).
+    roles: RefCell<HashMap<Scope, ScopeRoles>>,
+}
+
+/// What the expressions the values of one scope read are to them ([`role`]). A value read in two others is one
+/// statement of the scope over the same expressions in both, so what an expression is to it is said once: each
+/// statement is numbered once with every coordinate alike, and once for each expression it is computed from.
+#[derive(Default)]
+struct ScopeRoles {
+    /// The values with every expression alike.
+    alike: HashMap<Name, Value>,
+    /// Per expression, the values computed from it with that one told from the others.
+    singled: HashMap<Expression, HashMap<Name, Value>>,
+}
+
+impl ScopeRoles {
+    /// What each argument of the value `name`, computed by `cone` over the expressions `passed`, is to it: what
+    /// [`role`] says of each. `None` where a statement of the cone is not read alone.
+    fn of(&mut self, cone: &Body, name: Name, passed: &[Passed]) -> Option<Vec<Option<Value>>> {
+        if !read_alone(cone) {
+            return None;
+        }
+        let stated: Vec<Name> = (0..passed.len()).map(argument).collect();
+        let mut types = known_types(cone, &stated);
+        let [own, rest] = SINGLED.map(Name::from);
+        types.extend([(own, DType::I32), (rest, DType::I32)]);
+        let reads: Vec<(Vec<Name>, Vec<Name>)> = (cone.stmts().iter())
+            .map(|stmt| (exposed_defines(stmt), free_names(stmt)))
+            .collect();
+        // The values of the statements `places`, with the argument `singled` told from the others.
+        let numbered =
+            |places: &[usize], singled: Option<usize>, held: &dyn Fn(&Name) -> Option<Value>| {
+                let stmts = places.iter().map(|place| cone.stmts()[*place].clone());
+                let stands = stated.iter().enumerate().map(|(at, name)| {
+                    let stands = if singled == Some(at) { own } else { rest };
+                    (*name, Expression::var(&stands))
+                });
+                let stmts = Body::new(stmts.collect()).substitute(&stands.collect());
+                let read = places.iter().flat_map(|place| &reads[*place].1);
+                let ahead = read.filter_map(|name| Some((*name, held(name)?)));
+                singled_values(&stmts, &types, &ahead.collect())
+            };
+        let lacks = |held: &HashMap<Name, Value>, place: &usize| {
+            (reads[*place].0.iter()).any(|name| !held.contains_key(name))
+        };
+        let new: Vec<usize> = (0..reads.len())
+            .filter(|place| lacks(&self.alike, place))
+            .collect();
+        if !new.is_empty() {
+            let alike = numbered(&new, None, &|name| self.alike.get(name).cloned())?;
+            self.alike.extend(alike);
+        }
+        let alike = &self.alike;
+        let mut roles = Vec::with_capacity(passed.len());
+        for (at, of) in passed.iter().enumerate() {
+            let held = self.singled.entry(of.value.clone()).or_default();
+            // The statements computed from the argument, in the order they stand.
+            let mut from: HashSet<Name> = [stated[at]].into();
+            let mut new = Vec::new();
+            for (place, (defines, reads)) in reads.iter().enumerate() {
+                if reads.iter().any(|name| from.contains(name)) {
+                    from.extend(defines);
+                    if lacks(held, &place) {
+                        new.push(place);
+                    }
+                }
+            }
+            if !new.is_empty() {
+                let ahead = |name: &Name| {
+                    let read = from.contains(name).then(|| held.get(name)).flatten();
+                    read.or_else(|| alike.get(name)).cloned()
+                };
+                let made = numbered(&new, Some(at), &ahead)?;
+                held.extend(made);
+            }
+            roles.push(held.get(&name).cloned());
+        }
+        Some(roles)
+    }
+}
+
+/// Whether what each statement of `cone` computes is said by it and the values it reads: every accumulator is updated
+/// at one place, starts from nothing the cone says, and nothing in the cone is under a condition.
+fn read_alone(cone: &Body) -> bool {
+    let mut updated = HashSet::new();
+    cone.iter_stmts().iter().all(|stmt| match &**stmt {
+        Statement::Accum(accum) => {
+            accum.base.as_ref().is_none_or(|base| *base == accum.name) && updated.insert(accum.name)
+        }
+        Statement::Load(_)
+        | Statement::Let(_)
+        | Statement::Assign(_)
+        | Statement::Select(_)
+        | Statement::Call(_)
+        | Statement::Recur(_)
+        | Statement::Loop(_) => true,
+        _ => false,
+    })
 }
 
 /// Where a cone holds each place it reads at the coordinates outside it: the load and which entry of its index.
@@ -984,17 +1091,14 @@ struct Reading {
 }
 
 impl Reading {
-    /// `cone`, which gives `result` over `count` arguments and holds the places `marked`.
-    fn of(cone: &Body, result: Name, count: usize, marked: &Marked) -> Result<Reading> {
+    /// `cone`, over as many arguments as `roles` says a role of, which holds the places `marked`.
+    fn of(cone: &Body, roles: &[Option<Value>], marked: &Marked) -> Reading {
+        let count = roles.len();
         // The arguments in the order of what each is to the value. The order the cone states them in follows where
         // its statements stand and how its operands were ranked in the kernel, which is no part of the value.
         let stated: Vec<Name> = (0..count).map(argument).collect();
-        let mut roles = vec![None; count];
-        for place in (0..count).filter(|_| count > 1) {
-            roles[place] = role(cone, Some(result), &stated, place, &[], &|_| Key::None)?;
-        }
         let mut order: Vec<usize> = (0..count).collect();
-        order.sort_by_cached_key(|place| roles[*place].clone());
+        order.sort_by_key(|place| &roles[*place]);
         let renamed = order.iter().enumerate();
         let renamed = renamed.map(|(new, old)| (stated[*old], Expression::var(&stated[new])));
         // Each node of the cone its own, so an integer of it is one place ([`Site::way`]), and a place is its node.
@@ -1011,12 +1115,12 @@ impl Reading {
                 }
             }
         });
-        Ok(Reading {
+        Reading {
             order,
             cone,
             marks,
             read: Arc::default(),
-        })
+        }
     }
 }
 
@@ -1028,6 +1132,7 @@ impl<'a> Sites<'a> {
             step: false,
             walked: true,
             read: RefCell::default(),
+            roles: RefCell::default(),
         }
     }
 
@@ -1039,6 +1144,7 @@ impl<'a> Sites<'a> {
             step: false,
             walked: false,
             read: RefCell::default(),
+            roles: RefCell::default(),
         }
     }
 
@@ -1050,13 +1156,33 @@ impl<'a> Sites<'a> {
             step: true,
             walked: true,
             read: RefCell::default(),
+            roles: RefCell::default(),
         }
+    }
+
+    /// What each argument of the value `name` of `scope` is to it, `cone` over `passed` ([`role`]); one argument
+    /// alone needs no role.
+    fn roles_of(
+        &self,
+        cone: &Body,
+        name: Name,
+        passed: &[Passed],
+        scope: Scope,
+    ) -> Result<Vec<Option<Value>>> {
+        if passed.len() < 2 {
+            return Ok(vec![None; passed.len()]);
+        }
+        let mut roles = self.roles.borrow_mut();
+        let alone = roles.entry(scope).or_default().of(cone, name, passed);
+        let stated: Vec<Name> = (0..passed.len()).map(argument).collect();
+        let one = |place| role(cone, Some(name), &stated, place, &[], &|_| Key::None);
+        alone.map_or_else(|| (0..passed.len()).map(one).collect(), Ok)
     }
 
     /// The value `name` as a site; `None` where it is no subroutine ([`outline_value`]).
     pub(super) fn at(&self, name: Name) -> Result<Option<Site>> {
         let opened = opened(self.body, name, self.around, true, self.step)?;
-        let Some((cone, passed, placed, axes, ctx, nest)) = opened else {
+        let Some((cone, passed, placed, axes, ctx, nest, scope)) = opened else {
             return Ok(None);
         };
         // The cone under the names its statements take in the order they stand, which every copy of the value shares.
@@ -1073,7 +1199,8 @@ impl<'a> Sites<'a> {
         let shared = match held {
             Some(shared) => shared,
             None => {
-                let shared = Arc::new(Reading::of(&named, key.1, passed.len(), &key.2)?);
+                let roles = self.roles_of(&cone, name, &passed, scope)?;
+                let shared = Arc::new(Reading::of(&named, &roles, &key.2));
                 self.read.borrow_mut().insert(key.clone(), shared.clone());
                 shared
             }
@@ -1650,7 +1777,7 @@ pub fn value_subroutine(
     name: Name,
     around: &[Arc<Axis>],
 ) -> Result<Option<(Arc<Subroutine>, Exprs)>> {
-    let Some((cone, at, _, axes, _, _)) = opened(body, name, around, false, false)? else {
+    let Some((cone, at, _, axes, ..)) = opened(body, name, around, false, false)? else {
         return Ok(None);
     };
     let at: Exprs = at.into_iter().map(|held| held.value).collect();

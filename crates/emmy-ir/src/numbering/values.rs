@@ -1473,14 +1473,23 @@ pub(super) fn numbered(
     chains: Chains,
     apart: bool,
 ) -> Numbering {
-    numbered_at(body, resource_key, chains, apart, &HashSet::new(), true)
+    numbered_at(
+        body,
+        resource_key,
+        chains,
+        apart,
+        &HashSet::new(),
+        true,
+        &HashMap::new(),
+    )
 }
 
 /// [`numbered`] where the nodes `places` are places: each an integer set apart that is no number the body spells.
 /// With `inside_calls` off a call is told by the subroutine it calls, whole. Two steps of a chain call two
 /// subroutines that are one computation at two places, and the integers inside those are apart with their own. A
 /// value of a kernel calls the subroutine the rule made of what it holds, the same one at every place: there the
-/// integers inside say nothing more, and a value would carry those of everything it reaches.
+/// integers inside say nothing more, and a value would carry those of everything it reaches. `ahead` are the values of
+/// the names the body reads and does not define.
 pub(super) fn numbered_at(
     body: &Body,
     resource_key: &dyn Fn(&Name) -> Key,
@@ -1488,6 +1497,7 @@ pub(super) fn numbered_at(
     apart: bool,
     places: &HashSet<usize>,
     inside_calls: bool,
+    ahead: &HashMap<Name, Value>,
 ) -> Numbering {
     // What a state holds is what its update computes, which may read another state so: the body is numbered again under
     // what the states were found to be, twice for each of them, as many times as it takes to tell two bodies of that
@@ -1500,7 +1510,10 @@ pub(super) fn numbered_at(
             out: Numbering::default(),
             resource_key,
             chains,
-            env: ScopedValues::default(),
+            env: ScopedValues {
+                values: ahead.clone(),
+                journal: Vec::new(),
+            },
             axes: HashMap::new(),
             loops: Vec::new(),
             seeded_at: HashMap::new(),

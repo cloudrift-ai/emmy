@@ -1055,15 +1055,25 @@ pub fn canonical_values(body: &Body) -> Body {
 /// The names a store outside every loop is indexed by are coordinates nothing in the body binds, the parameters of a
 /// subroutine: a test over one is spelled as under the loop that binds it.
 pub fn canonicalize_expressions(body: &Body, axes: &[Name], conditions: bool) -> Result<Body> {
-    Ok(canonical_under(
-        body,
-        axes,
-        &|name, bound| match bound {
-            Some(index) => Key::tuple([Key::Int(0), Key::Int(index as i64)]),
-            None => Key::tuple([Key::Int(1), Key::Str(*name)]),
-        },
-        conditions,
-    ))
+    Ok(canonical_under(body, axes, &by_binding, conditions))
+}
+
+/// The rank of a name as [`canonicalize_expressions`] orders it.
+fn by_binding(name: &Name, bound: Option<usize>) -> Key {
+    match bound {
+        Some(index) => Key::tuple([Key::Int(0), Key::Int(index as i64)]),
+        None => Key::tuple([Key::Int(1), Key::Str(*name)]),
+    }
+}
+
+/// [`canonicalize_expressions`] of some statements of a body, with its conditions, where `types` are the types of the
+/// body's values ([`known_types`]).
+pub(crate) fn canonicalize_typed(
+    stmts: &Body,
+    axes: &[Name],
+    types: &HashMap<Name, DType>,
+) -> Body {
+    typed_under(stmts, axes, &by_binding, true, types)
 }
 
 /// The names the stores of `body` outside every loop are indexed by.
@@ -1101,7 +1111,7 @@ fn canonical_under(
 
 /// The types of `body`'s values as far as the body says them: a coordinate of `axes` or of a loop is an integer, and
 /// a value the body reads from outside has a type the body does not know.
-fn known_types(body: &Body, axes: &[Name]) -> HashMap<Name, DType> {
+pub(crate) fn known_types(body: &Body, axes: &[Name]) -> HashMap<Name, DType> {
     let mut types = value_types(body);
     for name in body.free() {
         if !axes.contains(name) {
