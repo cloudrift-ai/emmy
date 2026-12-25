@@ -163,6 +163,7 @@ fn side(rows: &[Row], given: &[&SimplifyCtx]) -> Option<(i128, i128, u128)> {
 struct Search<'a> {
     order: &'a [usize],
     count: &'a dyn Fn(usize) -> u128,
+    least: &'a dyn Fn(&[usize], usize) -> Option<u128>,
     covers: &'a dyn Fn(&[usize]) -> bool,
     spans: &'a dyn Fn(&[usize], usize) -> bool,
 }
@@ -183,6 +184,18 @@ impl Search<'_> {
         };
         if worse(volume, picked.len(), best) {
             return;
+        }
+        // The least column the set must still take, where it must take one: none later takes what it needs, or
+        // the box with it is no smaller than the best.
+        match (self.least)(picked, from) {
+            None => return,
+            Some(least) if least > 1 => {
+                let with = volume.checked_mul(least);
+                if with.is_none_or(|with| worse(with, picked.len() + 1, best)) {
+                    return;
+                }
+            }
+            Some(_) => {}
         }
         if (self.covers)(picked) {
             *best = Some((volume, picked.clone()));
@@ -512,6 +525,13 @@ fn related(
         .iter()
         .filter_map(|column| of_column[*column])
         .collect();
+    // The things a row of numbers moves with: where it takes one a place reads.
+    let things = |numbers: &[Ratio]| -> Vec<usize> {
+        let added: Vec<usize> = (0..places).map(added).collect();
+        let moved = |dim: &usize| !numbers[*dim].is_zero() && !added.contains(dim);
+        (0..width).filter(moved).collect()
+    };
+    let moved_by: Vec<Vec<usize>> = units.iter().map(|unit| things(unit)).collect();
     let mut picked: Vec<usize> = Vec::new();
     for group in groups {
         let order: Vec<usize> = (order.iter().copied())
@@ -526,9 +546,25 @@ fn related(
             let rest = |hole: &usize| !more[*hole] || stands(picked, *hole, true).is_some();
             holes.iter().all(sums) && holes.iter().all(rest)
         };
+        // A sum of names is a sum of the set, so the set takes every thing the sum takes: a thing none of the set
+        // takes yet comes with a later column that takes it, and the least such column says how far the box grows.
+        let summed: BTreeSet<usize> = (holes.iter().filter(|hole| !more[**hole]))
+            .flat_map(|hole| things(&asked[*hole]))
+            .collect();
+        let least = |picked: &[usize], from: usize| -> Option<u128> {
+            let taken = |thing: &usize, column: &usize| moved_by[*column].contains(thing);
+            let missing = summed
+                .iter()
+                .filter(|thing| !picked.iter().any(|column| taken(thing, column)));
+            let later = |thing: &usize| order[from..].iter().find(|column| taken(thing, column));
+            missing
+                .map(|thing| later(thing).map(|column| sides[*column].2))
+                .try_fold(1, |least, next| Some(least.max(next?)))
+        };
         let search = Search {
             order: &order,
             count: &|column| sides[column].2,
+            least: &least,
             covers: &covers,
             // A column that is an argument as it stands adds to a set that does not compute that argument yet,
             // though it is a sum of the set: the sum may leave the values the places read, and the column does
@@ -599,10 +635,59 @@ pub(super) fn solve(
     given: &[&SimplifyCtx],
     tested: &dyn Fn(usize) -> bool,
 ) -> Option<Solved> {
+    // The answer is a function of what the places read and not of what their coordinates are called: each
+    // coordinate, and each that bounds one, takes the name of where it is first read, and the table is solved once
+    // for every place that reads its coordinates alike.
+    let mut read: Vec<Name> = Vec::new();
+    let add = |names: Vec<Name>, read: &mut Vec<Name>| {
+        for name in names {
+            if !read.contains(&name) {
+                read.push(name);
+            }
+        }
+    };
+    for held in table.iter().flatten() {
+        add(held.free_vars(), &mut read);
+    }
+    let mut at = 0;
+    while at < read.len() {
+        let name = read[at];
+        for bound in given.iter().filter_map(|ctx| ctx.bounds.get(&name)) {
+            add(bound.free_vars(), &mut read);
+        }
+        at += 1;
+    }
+    let named = |at: usize| Name::new(&format!("_c{at}"));
+    let places = || read.iter().enumerate();
+    let to: HashMap<Name, Expression> = places()
+        .map(|(at, name)| (*name, Expression::var(&named(at))))
+        .collect();
+    let back: HashMap<Name, Expression> = places()
+        .map(|(at, name)| (named(at), Expression::var(name)))
+        .collect();
+    let table: Vec<Vec<Expression>> = (table.iter())
+        .map(|place| place.iter().map(|held| held.substitute(&to)).collect())
+        .collect();
+    let range =
+        |ctx: &SimplifyCtx, at: usize, name: &Name| Some((named(at), *ctx.ranges.get(name)?));
+    let bound = |ctx: &SimplifyCtx, at: usize, name: &Name| {
+        Some((named(at), ctx.bounds.get(name)?.substitute(&to)))
+    };
+    let under: Vec<SimplifyCtx> = (given.iter())
+        .map(|ctx| SimplifyCtx {
+            ranges: places()
+                .filter_map(|(at, name)| range(ctx, at, name))
+                .collect(),
+            bounds: places()
+                .filter_map(|(at, name)| bound(ctx, at, name))
+                .collect(),
+        })
+        .collect();
+    let given: Vec<&SimplifyCtx> = under.iter().collect();
     // What the answer is a function of: every hole of every place as it is written, the ranges and the bounds each
     // place stands under, and which holes are tested.
     let mut key = String::new();
-    for (place, ctx) in table.iter().zip(given) {
+    for (place, ctx) in table.iter().zip(&given) {
         for held in place {
             key.push_str(&held.text());
             key.push(';');
@@ -617,8 +702,15 @@ pub(super) fn solve(
     }
     key.extend((0..table.first()?.len()).map(|hole| if tested(hole) { 't' } else { 'f' }));
     let found =
-        solutions().get_or_try_insert(&key, || Ok::<_, Infallible>(unkept(table, given, tested)));
-    found.unwrap_or_else(|never| match never {})
+        solutions().get_or_try_insert(&key, || Ok::<_, Infallible>(unkept(&table, &given, tested)));
+    let found = found.unwrap_or_else(|never| match never {})?;
+    let passed = found.passed.iter();
+    Some(Solved {
+        passed: passed
+            .map(|place| place.iter().map(|held| held.substitute(&back)).collect())
+            .collect(),
+        ..found
+    })
 }
 
 /// [`solve`], asked of nothing kept.
