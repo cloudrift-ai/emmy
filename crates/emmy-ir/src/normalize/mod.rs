@@ -247,14 +247,15 @@ pub fn prepare_body(body: &Body) -> Result<Body> {
     prepared(body, true)
 }
 
-/// [`prepare_body`] with its canonical loop steps (size-one loops dropped, free axes ordered, sibling reduce loops
-/// over one axis merged into one loop) or without them. They are Loop IR's: the merge makes the four loops of four
-/// rows one body. A kernel's loops are its schedule, and stay as their builder wrote them.
+/// [`prepare_body`] with its canonical loop steps (size-one loops dropped, each fold naming its loop, free axes ordered,
+/// sibling reduce loops over one axis merged into one loop) or without them. They are Loop IR's: the merge makes the
+/// four loops of four rows one body. A kernel's loops are its schedule, and stay as their builder wrote them.
 fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
     let mut stmts = topological_sort(body)?;
     if canonical_loops {
         stmts = drop_size_one_free_axes(&state_types(&stmts));
         stmts = drop_size_one_reduce_axes(&stmts);
+        stmts = folds_that_name_their_loop(&stmts);
         stmts = free_loops_in_storage_order(&stmts)?;
         stmts = siblings::nests_that_go_on(&stmts)?;
         stmts = siblings::nests_over_shared_loops(&stmts)?;
