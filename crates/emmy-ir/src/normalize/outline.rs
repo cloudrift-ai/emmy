@@ -13,24 +13,25 @@
 //! subroutine needs it, and a value two places read is a subroutine of its own before either of them is outlined.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::arguments::{Parameter, made_of, parameter};
 use super::canonical::{AffineTerms, affine_sum, unranked, value_canonical};
 use super::solve::solve;
+use super::subroutines::RETURN;
 use super::{
-    affine_terms, canonical_subroutine, extend_simplify_ctx, folded, inner_ctx, with_bodies,
-    without_accum,
+    affine_terms, canonical_subroutine, extend_simplify_ctx, folded, inner_ctx, operations,
+    with_bodies, without_accum,
 };
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, Subroutine};
 use crate::elementwise::Operation;
 use crate::expr::{Affine, Expr, ExprClass, Expression, SimplifyCtx, affine_form};
 use crate::field::{Axes, Exprs, Rewriter};
-use crate::numbering::{Apart, Holes, Key, Number, Value, places, role, unshared};
+use crate::numbering::{Apart, Holes, Key, Number, Told, Value, places, role, unshared};
 use crate::order::updates_ahead;
-use crate::statement::{Call, Load, Roles, Select, SelectBranch, Statement};
+use crate::statement::{Call, Load, Loop, Roles, Select, SelectBranch, Statement, Write};
 use crate::{Error, Name, Result};
 
 /// Where a search for a value's definition ended.
@@ -188,6 +189,35 @@ impl Site {
     /// The values it computes on its way, by the names its body has for them.
     pub(super) fn computed(&self) -> &[Name] {
         &self.computes
+    }
+
+    /// The coordinates around the value that it reads.
+    pub(super) fn reads(&self) -> BTreeSet<Name> {
+        let passed = self.parameters.iter().chain(&self.places);
+        passed.flat_map(|held| held.value().free_vars()).collect()
+    }
+
+    /// The first and the last value the coordinate `name` takes around the value.
+    pub(super) fn range_of(&self, name: &Name) -> Option<(i64, i64)> {
+        let range = self.ctx.ranges.get(name)?;
+        Some((i64::try_from(range.lo).ok()?, i64::try_from(range.hi).ok()?))
+    }
+
+    /// The value `other`, which is this one where `coordinate` is `at`, as this one read there: this value's cone
+    /// and arguments, each parameter what it is at that integer, under the name and among the values of `other`.
+    /// The two are then one way, and a call of one subroutine each ([`by_value`]).
+    pub(super) fn put_at(&self, other: &Site, coordinate: Name, at: i64) -> Site {
+        let held: HashMap<Name, Expression> = [(coordinate, Expression::int(at))].into();
+        let there = |passed: &Parameter| passed.at(&held, &other.ctx);
+        Site {
+            name: other.name,
+            parameters: self.parameters.iter().map(there).collect(),
+            places: self.places.iter().map(there).collect(),
+            ctx: other.ctx.clone(),
+            repeated: other.repeated.clone(),
+            computes: other.computes.clone(),
+            ..self.clone()
+        }
     }
 
     /// How many expressions of the coordinates around it the value reads, each once.
@@ -526,6 +556,74 @@ fn cone_of(body: &Body, name: Name, around: &[Arc<Axis>], step: bool) -> Result<
         cone,
         loops.into_iter().map(|(_, stmt)| stmt).collect(),
     )))
+}
+
+/// One value of a body as the kernel that stores it alone: what it is computed from, and the loops around it that
+/// it reads, by their coordinates.
+pub(super) struct Alone {
+    name: Name,
+    cone: Body,
+    axes: BTreeMap<Name, Arc<Axis>>,
+}
+
+impl Alone {
+    /// The value `name` of `body`, which stands under `around`; `None` where it is no subroutine ([`cone_of`]) or
+    /// reads a coordinate no loop binds.
+    pub(super) fn of(body: &Body, name: Name, around: &[Arc<Axis>]) -> Result<Option<Alone>> {
+        let Some((cone, loops)) = cone_of(body, name, around, false)? else {
+            return Ok(None);
+        };
+        let looped = loops.iter().filter_map(|stmt| match &**stmt {
+            Statement::Loop(l) => Some(l.axis.clone()),
+            _ => None,
+        });
+        let bound: BTreeMap<Name, Arc<Axis>> = (around.iter().cloned())
+            .chain(looped)
+            .map(|axis| (axis.name, axis))
+            .collect();
+        let around = loops.iter().flat_map(|stmt| stmt.binds_axes());
+        if around.into_iter().any(|name| !bound.contains_key(&name)) {
+            return Ok(None);
+        }
+        let read = cone.free();
+        let axes = (bound.into_iter())
+            .filter(|(name, _)| read.contains(name))
+            .collect();
+        Ok(Some(Alone { name, cone, axes }))
+    }
+
+    /// What the normal form tells of the kernel that stores the value at the coordinates it reads, in the order of
+    /// their names, the coordinate `held` names at the integer it gives and no loop of the kernel. A value at one
+    /// integer is simplified there: a test one value passes is an equality, a sum with zero is its other term. So
+    /// whether a value is another put at an integer is asked of the normal form of both, and of nothing else.
+    pub(super) fn told(&self, held: Option<(Name, i64)>) -> Result<Told> {
+        let cone = match held {
+            Some((name, at)) => substituted(&self.cone, &[(name, Expression::int(at))].into()),
+            None => self.cone.clone(),
+        };
+        let kept = |name: &&Name| held.is_none_or(|(fixed, _)| fixed != **name);
+        let cell = self
+            .axes
+            .keys()
+            .filter(kept)
+            .map(|name| Expression::var(name));
+        let mut stmts = cone.stmts().to_vec();
+        stmts.push(Arc::new(Statement::Write(Write {
+            output: Name::from(RETURN),
+            index: cell.collect(),
+            values: Arc::from([self.name]),
+            value_dtype: None,
+            atomic: false,
+            swizzle: Name::from("NONE"),
+        })));
+        let mut stored = Body::new(stmts);
+        for (name, axis) in self.axes.iter().rev() {
+            if kept(&name) {
+                stored = Body::new(vec![Loop::over(axis.clone(), stored)]);
+            }
+        }
+        Ok(operations(&stored)?.pruned(&[])?.told())
+    }
 }
 
 /// Whether a statement of the scope `body` starts the accumulation `name` ahead of the updates beside it.

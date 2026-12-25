@@ -16,12 +16,14 @@
 //! ones its value reads. A subroutine that is made is a computation like the kernel's own nest and is read the same
 //! way: a value at two places in it is a subroutine it calls.
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::calls::read_through;
 use super::outline::{
-    Site, Sites, by_value, called, one_subroutine, outline_matched, outline_value, stands_over,
+    Alone, Site, Sites, by_value, called, one_subroutine, outline_matched, outline_value,
+    stands_over,
 };
 use super::roll::roll_walks;
 use super::subroutines::nest;
@@ -31,6 +33,7 @@ use crate::body::{Body, Subroutine};
 use crate::dtype::DType;
 use crate::expr::Expression;
 use crate::field::SubroutineRef;
+use crate::numbering::Told;
 use crate::statement::{Assign, Call, Load, Statement};
 use crate::{Name, Result};
 
@@ -569,6 +572,7 @@ fn heads(
         for name in names {
             sites.extend(sites_of.at(name)?);
         }
+        at_their_integers(body, around, &mut sites)?;
         kinds.push(sites);
     }
     // A value a loop repeats names the repeated work where a reader of it is another at every trip of that loop.
@@ -631,6 +635,143 @@ fn heads(
         std::cmp::Reverse(names.map(|name| places[&name]).max())
     });
     Ok(groups)
+}
+
+/// `sites`, the values of one kind of `body`, with each that is another of them put at one integer of a coordinate
+/// read as that other there ([`Site::put_at`]): the two are then one computation at two places. The normal form
+/// has simplified a value at an integer, so no reading of the two as they stand tells them one. A value that reads
+/// every coordinate another reads but one, and loads no buffer the other does not, is asked for at each integer that
+/// coordinate takes: the other put there is it where the normal form tells the two alike ([`Alone::told`]).
+fn at_their_integers(body: &Body, around: &[Arc<Axis>], sites: &mut [Site]) -> Result<()> {
+    if sites.len() < 2 {
+        return Ok(());
+    }
+    let reads: Vec<BTreeSet<Name>> = sites.iter().map(Site::reads).collect();
+    let loads: Vec<BTreeSet<Name>> = (sites.iter())
+        .map(|site| site.loads().into_iter().collect())
+        .collect();
+    let mut alone: HashMap<usize, Option<Alone>> = HashMap::new();
+    // What each value tells, alone or with one coordinate at an integer.
+    type At = (usize, Option<(Name, i64)>);
+    let mut told: HashMap<At, Option<Told>> = HashMap::new();
+    for other in 0..sites.len() {
+        for general in 0..sites.len() {
+            let more: Vec<Name> = reads[general].difference(&reads[other]).copied().collect();
+            let ([coordinate], true, true) = (
+                &more[..],
+                reads[general].len() == reads[other].len() + 1,
+                loads[other].is_subset(&loads[general]),
+            ) else {
+                continue;
+            };
+            // A value at an integer is simplified there and takes no more statements; and neither is computed on
+            // the way to the other.
+            let (one, at_any) = (&sites[other], &sites[general]);
+            if one.size() > at_any.size() || at_any.holds(one.name()) || one.holds(at_any.name()) {
+                continue;
+            }
+            let Some((first, last)) = sites[general].range_of(coordinate) else {
+                continue;
+            };
+            let mut tell = |at: usize, held: Option<(Name, i64)>| -> Result<Option<Told>> {
+                if let Some(found) = told.get(&(at, held)) {
+                    return Ok(found.clone());
+                }
+                if let Entry::Vacant(slot) = alone.entry(at) {
+                    slot.insert(Alone::of(body, sites[at].name(), around)?);
+                }
+                let found = alone[&at].as_ref().and_then(|value| value.told(held).ok());
+                told.insert((at, held), found.clone());
+                Ok(found)
+            };
+            let Some(theirs) = tell(other, None)? else {
+                break;
+            };
+            let mut there = |at: i64| tell(general, Some((*coordinate, at)));
+            if let Some(at) = told_at(first, last, &theirs, &mut there)? {
+                sites[other] = sites[general].put_at(&sites[other], *coordinate, at);
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The integer of `first..=last` at which `tell` gives `theirs`, or `None`.
+///
+/// The tellings are read in stretches. Where three integers in a row give one skeleton and every integer of it moves
+/// by one amount from each to the next, the telling is the first of them moved on, for as far as that holds, which
+/// is found by halving; and `theirs` is in the stretch where it is that telling at an integer the amounts give, which
+/// is then asked for. So a value over a long loop is asked for at a few integers of each stretch and not at each
+/// one. An integer inside a stretch whose telling is another than the stretch says is not met.
+fn told_at(
+    first: i64,
+    last: i64,
+    theirs: &Told,
+    tell: &mut dyn FnMut(i64) -> Result<Option<Told>>,
+) -> Result<Option<i64>> {
+    let moved = |from: &Told, by: &[i64], steps: i64| Told {
+        skeleton: from.skeleton.clone(),
+        integers: (from.integers.iter().zip(by))
+            .map(|(held, by)| held + steps * by)
+            .collect(),
+    };
+    let mut at = first;
+    while at <= last {
+        let Some(here) = tell(at)? else {
+            at += 1;
+            continue;
+        };
+        if here == *theirs {
+            return Ok(Some(at));
+        }
+        // What every integer moves by from one to the next, where the two after this one say one amount.
+        let mut by = None;
+        if at + 2 <= last
+            && let (Some(next), Some(third)) = (tell(at + 1)?, tell(at + 2)?)
+            && next.skeleton == here.skeleton
+            && next.integers.len() == here.integers.len()
+        {
+            let step: Vec<i64> = (next.integers.iter().zip(&here.integers))
+                .map(|(next, here)| next - here)
+                .collect();
+            by = (third == moved(&here, &step, 2)).then_some(step);
+        }
+        let Some(by) = by else {
+            at += 1;
+            continue;
+        };
+        let mut holds =
+            |to: i64| Ok::<_, crate::Error>(tell(to)? == Some(moved(&here, &by, to - at)));
+        let mut end = at + 2;
+        if holds(last)? {
+            end = last;
+        } else {
+            let mut past = last;
+            while past - end > 1 {
+                let middle = end + (past - end) / 2;
+                match holds(middle)? {
+                    true => end = middle,
+                    false => past = middle,
+                }
+            }
+        }
+        let alike =
+            theirs.skeleton == here.skeleton && theirs.integers.len() == here.integers.len();
+        if alike && let Some(moving) = by.iter().position(|by| *by != 0) {
+            let apart = theirs.integers[moving] - here.integers[moving];
+            let steps = apart / by[moving];
+            if apart % by[moving] == 0
+                && (1..=end - at).contains(&steps)
+                && moved(&here, &by, steps) == *theirs
+                && tell(at + steps)?.as_ref() == Some(theirs)
+            {
+                return Ok(Some(at + steps));
+            }
+        }
+        at = end + 1;
+    }
+    Ok(None)
 }
 
 /// The values of `group`, which are one way and stand by the buffers they read, that are repeated work: values that

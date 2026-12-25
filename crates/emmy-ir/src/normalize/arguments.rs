@@ -45,6 +45,17 @@ impl Parameter {
     pub(super) fn axis(&self) -> Option<(&Dim, &Expression)> {
         self.axis.as_ref().map(|extent| (extent, &self.value))
     }
+
+    /// The parameter where each coordinate `at` names stands at what it says, under the ranges `ctx`.
+    pub(super) fn at(&self, at: &HashMap<Name, Expression>, ctx: &SimplifyCtx) -> Parameter {
+        let value = self.value.substitute(at);
+        let value = value.simplify(ctx).unwrap_or(value);
+        Parameter {
+            axis: self.axis.clone().filter(|_| value.as_var().is_some()),
+            value,
+            tested: self.tested,
+        }
+    }
 }
 
 /// The name of the parameter at `place` in the arguments ([`made_of`]).
