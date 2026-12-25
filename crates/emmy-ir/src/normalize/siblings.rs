@@ -12,10 +12,10 @@ use super::{canonicalize_expressions, distinct_names, extend_simplify_ctx, with_
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, free_names, ordered_sibling_defs};
 use crate::elementwise::Operation;
-use crate::expr::{Affine, Expression, SimplifyCtx};
+use crate::expr::{Affine, Expr, Expression, SimplifyCtx};
 use crate::field::Exprs;
 use crate::numbering::{Chains, Key, Number, Told, descriptor, digest, expression_key, walked};
-use crate::order::{ordering_constraints, scope_in_store_order};
+use crate::order::{ordering_constraints, ring_of, scope_in_store_order};
 use crate::statement::*;
 use crate::{Name, Result};
 
@@ -494,17 +494,22 @@ fn past(first: &Loop, extent: i64, count: i64) -> Arc<Statement> {
 
 /// `stmts` with `joined` where `stmts[early]` stood and `stmts[late]` gone, each statement behind what defines what it
 /// reads and what stores what it loads: where the joined statement can stand at all. `None` where it can stand
-/// nowhere: a statement between the two waits on one of them and the other on it.
+/// nowhere: a statement between the two waits on one of them and the other on it. Two of a `ring`
+/// ([`crate::order::ring_of`]) join all the same: its statements stand in no order until all of them are one.
 fn joined_at(
     stmts: &[Arc<Statement>],
     early: usize,
     late: usize,
     joined: Arc<Statement>,
+    ring: bool,
 ) -> Option<Vec<Arc<Statement>>> {
     let mut held = stmts.to_vec();
     held[early] = joined;
     held.remove(late);
-    Some(scope_in_store_order(&Body::new(held))?.stmts().to_vec())
+    match scope_in_store_order(&Body::new(held.clone())) {
+        Some(ordered) => Some(ordered.stmts().to_vec()),
+        None => ring.then_some(held),
+    }
 }
 
 /// `stmts` with the loops of each named apart from the loops of the ones ahead of it: two nests a body was given
@@ -616,8 +621,9 @@ pub(super) fn nests_that_go_on(body: &Body) -> Result<Body> {
         for &first in &nests {
             for &next in nests.iter().filter(|next| **next != first) {
                 let one = gone_on(&stmts, first, next)?;
-                let joined =
-                    one.and_then(|one| joined_at(&stmts, first.min(next), first.max(next), one));
+                let joined = one.and_then(|one| {
+                    joined_at(&stmts, first.min(next), first.max(next), one, false)
+                });
                 if let Some(joined) = joined {
                     stmts = joined;
                     continue 'again;
@@ -828,6 +834,19 @@ fn paired(one: &Nest, other: &Nest) -> Vec<(usize, usize)> {
     pairs
 }
 
+/// The index `index` holds at its last value: `i`, of `i < 3 ? i : 2`. Where it is held, `i` is past that value, so
+/// what is loaded there is stored no later than what `i` itself names.
+fn unheld(index: &Expression) -> Option<&Expression> {
+    let Expr::Ternary(test, free, last) = &**index else {
+        return None;
+    };
+    let (Operation::Less, [tested, past]) = test.operation()? else {
+        return None;
+    };
+    free.as_var()?;
+    (tested == free && last.int_literal()? == past.int_literal()? - 1).then_some(free)
+}
+
 /// Whether every cell `loader` loads of a buffer `storer` stores is stored by the time it is loaded, the two nests
 /// in the loops `pairs` share: each pair a loop of the storer and the loop of the loader that is one with it, from
 /// the outermost. `ahead` says the storer stands ahead of the loader inside those loops.
@@ -838,7 +857,8 @@ fn paired(one: &Nest, other: &Nest) -> Vec<(usize, usize)> {
 /// outermost: where the load reads the cell a trip of that loop stored a whole number of trips before, the cell is
 /// stored, since such a loop runs its trips in order (`Body::reads_back`); where it reads the cell of a later trip, or
 /// of no one trip, it is not; and where it reads the cell of the same trip, the next loop says. A cell of the same
-/// trip of every shared loop is stored by then only where the storer stands ahead.
+/// trip of every shared loop is stored by then only where the storer stands ahead. A load at a coordinate held at its
+/// last value is read as one at the coordinate, which no trip loads later than ([`unheld`]).
 fn stored_by_then(storer: &Nest, loader: &Nest, pairs: &[(usize, usize)], ahead: bool) -> bool {
     let sigma: HashMap<Name, Expression> = (pairs.iter())
         .map(|(u, v)| {
@@ -862,7 +882,9 @@ fn stored_by_then(storer: &Nest, loader: &Nest, pairs: &[(usize, usize)], ahead:
             }
             // How far the store's position stands past the load's, where that is a whole number.
             let past = |position: usize| {
-                let read = at[position].substitute(&sigma);
+                let read = unheld(&at[position])
+                    .unwrap_or(&at[position])
+                    .substitute(&sigma);
                 Affine::difference(&index[position], &read, &|_| true)
                     .filter(|gap| gap.terms.is_empty())
                     .map(|gap| gap.constant)
@@ -1073,7 +1095,11 @@ pub(super) fn nests_over_shared_loops(body: &Body) -> Result<Body> {
     let mut stmts: Vec<Arc<Statement>> = loops_named_apart(body.stmts());
     let merged = |stmts: &[Arc<Statement>]| -> Result<Option<Vec<Arc<Statement>>>> {
         // The nests in the order of what they compute: which two are tried first is no fact of where they stand.
-        let found = stmts.iter().enumerate();
+        // Where nests wait on one another in a ring, the steps of a state and the values of a step the kernel stores,
+        // they are one nest before any other joins them.
+        let ring = ring_of(&Body::new(stmts.to_vec()));
+        let found =
+            (stmts.iter().enumerate()).filter(|(at, _)| ring.is_empty() || ring.contains(at));
         let found: Vec<(usize, Nest)> = found
             .filter_map(|(at, stmt)| Some((at, Nest::of(stmt)?)))
             .collect();
@@ -1135,7 +1161,13 @@ pub(super) fn nests_over_shared_loops(body: &Body) -> Result<Body> {
                     let Some(nest) = over_shared(lead, follow, &pairs, leads, early) else {
                         continue;
                     };
-                    if let Some(joined) = joined_at(stmts, *at.min(other), *at.max(other), nest) {
+                    if let Some(joined) = joined_at(
+                        stmts,
+                        *at.min(other),
+                        *at.max(other),
+                        nest,
+                        !ring.is_empty(),
+                    ) {
                         return Ok(Some(joined));
                     }
                 }
@@ -1283,6 +1315,53 @@ for i in 0..4:
             let steps = steps.unwrap_or_else(|| panic!("no loop of the steps in\n{written}"));
             let within = (steps.len() - steps.trim_start().len()) / 2;
             assert_eq!(within, shared, "{written}");
+        }
+    }
+
+    /// The steps of a state read a value the kernel stores a step, held at the last step in the round past it, and
+    /// each of the kernel's values waits on the state: nests that wait on one another in a ring are one nest, and what
+    /// fills the state's first slot joins none of them ahead of that.
+    #[test]
+    fn nests_that_wait_on_one_another_in_a_ring_are_one_nest() {
+        let fill = "for i in 0..2:
+  x = load X[i]
+  s[0, i] = x
+";
+        let state = "for t in 0..4:
+  for i in 0..2:
+    a = load one[t < 3 ? t : 2, i]
+    b = load s[t < 3 ? t : 2, i]
+    c = a + b
+    s[t + 1, i] = c
+";
+        let one = "for t in 0..4:
+  for i in 0..2:
+    d = load s[t, i]
+    e = exp(d)
+    one[t, i] = e
+";
+        let two = "for t in 0..4:
+  for i in 0..2:
+    f = load s[t, i]
+    g = sin(f)
+    two[t, i] = g
+";
+        let out = "for t in 0..4:
+  for i in 0..2:
+    h = load two[t, i]
+    k = load one[t, i]
+    m = h * k
+    out[t, i] = m
+";
+        for given in [
+            format!("{fill}{state}{one}"),
+            format!("{fill}{state}{two}{one}{out}"),
+            format!("{out}{one}{two}{state}{fill}"),
+        ] {
+            let formed = text(&crate::normalize::operations(&body(&given)).unwrap());
+            assert_eq!(formed.matches("in 0..4:").count(), 1, "{formed}");
+            let at = |held: &str| formed.find(held).unwrap_or_else(|| panic!("{formed}"));
+            assert!(at("    one[") < at("= load one["), "{formed}");
         }
     }
 

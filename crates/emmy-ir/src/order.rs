@@ -394,6 +394,30 @@ pub fn stores_ahead_of_loads(body: &Body) -> Result<Body> {
 /// The statements of one scope, each behind the ones that define what it reads and behind the ones that store what it
 /// loads ([`stores_ahead_of_loads`]), as given wherever that asks nothing. `None` where two wait on each other.
 pub fn scope_in_store_order(body: &Body) -> Option<Body> {
+    body.topological_order(&store_order(body)).ok()
+}
+
+/// The statements of one scope that wait on one another in a ring, or stand between two rings, by their places: none
+/// where [`scope_in_store_order`] orders the scope.
+pub fn ring_of(body: &Body) -> HashSet<usize> {
+    let incoming = store_order(body);
+    let mut ring: HashSet<usize> = (0..body.len()).collect();
+    loop {
+        let inside = |at: &usize| {
+            let waits = incoming[*at].iter().any(|on| ring.contains(on));
+            waits && ring.iter().any(|by| incoming[*by].contains(at))
+        };
+        let kept: HashSet<usize> = ring.iter().copied().filter(inside).collect();
+        if kept.len() == ring.len() {
+            return ring;
+        }
+        ring = kept;
+    }
+}
+
+/// The statements each statement of a scope stands behind: the ones that define what it reads and the ones that store
+/// what it loads.
+fn store_order(body: &Body) -> Vec<HashSet<usize>> {
     let touched: Vec<Body> = (body.stmts().iter())
         .map(|stmt| Body::new(vec![stmt.clone()]))
         .collect();
@@ -404,7 +428,7 @@ pub fn scope_in_store_order(body: &Body) -> Option<Body> {
         let ahead = (0..touched.len()).filter(|at| *at != reader && stores(&touched[*at]));
         waits.extend(ahead);
     }
-    body.topological_order(&incoming).ok()
+    incoming
 }
 
 #[cfg(test)]
