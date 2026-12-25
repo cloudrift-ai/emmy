@@ -28,7 +28,7 @@ use super::{
     with_bodies, without_accum,
 };
 use crate::axis::{Axis, Dim};
-use crate::body::{Body, MemoKey, Subroutine, exposed_defines, free_names};
+use crate::body::{Body, MemoKey, Subroutine, free_names};
 use crate::dtype::DType;
 use crate::elementwise::{ElementwiseOp, Operation};
 use crate::expr::{
@@ -1020,30 +1020,33 @@ impl ScopeRoles {
         let mut types = known_types(cone, &stated);
         let [own, rest] = SINGLED.map(Name::from);
         types.extend([(own, DType::I32), (rest, DType::I32)]);
+        // What each statement gives the ones after it, and what it reads of the ones ahead.
+        let gives = |stmt: &Arc<Statement>| match &**stmt {
+            Statement::Loop(l) => l.body.escaping_states().into_iter().collect(),
+            _ => stmt.defines(),
+        };
         let reads: Vec<(Vec<Name>, Vec<Name>)> = (cone.stmts().iter())
-            .map(|stmt| (exposed_defines(stmt), free_names(stmt)))
+            .map(|stmt| (gives(stmt), free_names(stmt)))
             .collect();
-        // The values of the statements `places`, with the argument `singled` told from the others.
+        // The values of `stmts`, with the argument `singled` told from the others.
         let numbered =
-            |places: &[usize], singled: Option<usize>, held: &dyn Fn(&Name) -> Option<Value>| {
-                let stmts = places.iter().map(|place| cone.stmts()[*place].clone());
+            |stmts: Body, singled: Option<usize>, held: &dyn Fn(&Name) -> Option<Value>| {
+                let ahead = stmts.free().iter();
+                let ahead = ahead.filter_map(|name| Some((*name, held(name)?)));
                 let stands = stated.iter().enumerate().map(|(at, name)| {
                     let stands = if singled == Some(at) { own } else { rest };
                     (*name, Expression::var(&stands))
                 });
-                let stmts = Body::new(stmts.collect()).substitute(&stands.collect());
-                let read = places.iter().flat_map(|place| &reads[*place].1);
-                let ahead = read.filter_map(|name| Some((*name, held(name)?)));
+                let stmts = stmts.substitute(&stands.collect());
                 singled_values(&stmts, &types, &ahead.collect())
             };
-        let lacks = |held: &HashMap<Name, Value>, place: &usize| {
-            (reads[*place].0.iter()).any(|name| !held.contains_key(name))
+        let lacks = |held: &HashMap<Name, Value>, place: usize| {
+            (reads[place].0.iter()).any(|name| !held.contains_key(name))
         };
-        let new: Vec<usize> = (0..reads.len())
-            .filter(|place| lacks(&self.alike, place))
-            .collect();
+        let new = (cone.stmts().iter().enumerate()).filter(|(place, _)| lacks(&self.alike, *place));
+        let new: Vec<Arc<Statement>> = new.map(|(_, stmt)| stmt.clone()).collect();
         if !new.is_empty() {
-            let alike = numbered(&new, None, &|name| self.alike.get(name).cloned())?;
+            let alike = numbered(Body::new(new), None, &|name| self.alike.get(name).cloned())?;
             self.alike.extend(alike);
         }
         let alike = &self.alike;
@@ -1053,12 +1056,13 @@ impl ScopeRoles {
             // The statements computed from the argument, in the order they stand.
             let mut from: HashSet<Name> = [stated[at]].into();
             let mut new = Vec::new();
-            for (place, (defines, reads)) in reads.iter().enumerate() {
+            for (place, stmt) in cone.stmts().iter().enumerate() {
+                let (gives, reads) = &reads[place];
                 if reads.iter().any(|name| from.contains(name)) {
-                    from.extend(defines);
-                    if lacks(held, &place) {
-                        new.push(place);
+                    if lacks(held, place) {
+                        new.extend(computed_from(stmt, &mut from));
                     }
+                    from.extend(gives);
                 }
             }
             if !new.is_empty() {
@@ -1066,13 +1070,39 @@ impl ScopeRoles {
                     let read = from.contains(name).then(|| held.get(name)).flatten();
                     read.or_else(|| alike.get(name)).cloned()
                 };
-                let made = numbered(&new, Some(at), &ahead)?;
+                let made = numbered(Body::new(new), Some(at), &ahead)?;
                 held.extend(made);
             }
             roles.push(held.get(&name).cloned());
         }
         Some(roles)
     }
+}
+
+/// `stmt` without the statements inside it that are computed from none of the names `from`, which gains the values the
+/// others define; `None` where nothing is left. A loop that stays keeps every reduction it folds.
+fn computed_from(stmt: &Arc<Statement>, from: &mut HashSet<Name>) -> Option<Arc<Statement>> {
+    let Statement::Loop(l) = &**stmt else {
+        let read = free_names(stmt).iter().any(|name| from.contains(name));
+        if read {
+            from.extend(stmt.defines());
+        }
+        return (read || matches!(**stmt, Statement::Accum(_))).then(|| stmt.clone());
+    };
+    // Whether anything in the loop is computed from them is said by what it reads, so a loop that is left whole is
+    // not walked. One that goes on with a sum around it is part of that sum's loop.
+    if l.seed && !free_names(stmt).iter().any(|name| from.contains(name)) {
+        return None;
+    }
+    // A reduction is told by how the loops it folds over walk, so one that walks as far as a name says stays whole.
+    let walks = |held: &Expression| held.free_vars().iter().any(|name| from.contains(name));
+    if stmt.own_expressions().iter().any(walks) {
+        from.extend(l.body.defined());
+        return Some(stmt.clone());
+    }
+    let kept = l.body.stmts().iter();
+    let kept = kept.filter_map(|stmt| computed_from(stmt, from)).collect();
+    Some(with_bodies(stmt, vec![l.body.rebuilt(kept)]))
 }
 
 /// Whether what each statement of `cone` computes is said by it and the values it reads: every accumulator is updated
