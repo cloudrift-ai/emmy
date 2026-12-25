@@ -57,8 +57,15 @@ fn under(body: &Body, ctx: &SimplifyCtx) -> Result<Body> {
                 (stmt, found) = (with_bodies(&stmt, bodies), true);
             }
         }
+        if let Statement::Loop(l) = &*stmt
+            && let Some(left) = no_trip(l, ctx)
+        {
+            out.extend(left);
+            found = true;
+            continue;
+        }
         let read = match &*stmt {
-            Statement::Loop(l) => bounds_listed(&stmt, l, ctx)?,
+            Statement::Loop(l) => bounds_listed(&at_its_one_value(&stmt, l, ctx), ctx)?,
             _ => stmt.clone(),
         };
         found |= !Arc::ptr_eq(&read, &stmt);
@@ -97,9 +104,71 @@ fn picks(node: &Expression) -> Option<(Expression, [&Expression; 2])> {
     })
 }
 
-/// The loop `l` (`stmt`) with each choice in its range that is the larger or the smaller of its sides spelled as
+/// What is left of the loop `l` where its range takes no trip, whatever the coordinates around it are: nothing of a
+/// loop that folds nothing, and of one that starts its folds, each at what it starts from. `None` where it may take
+/// a trip, or folds further in.
+fn no_trip(l: &Loop, ctx: &SimplifyCtx) -> Option<Vec<Arc<Statement>>> {
+    let (start, end) = l.range.as_ref()?;
+    let stated = Affine::difference(end, start, &|_| true);
+    let never = stated.is_some_and(|trips| trips.terms.is_empty() && trips.constant <= 0);
+    let walked = l.walk().interval(ctx);
+    if l.step.is_some() || !(never || walked.hi < walked.lo) {
+        return None;
+    }
+    let folds_deeper = l.body.stmts().iter().any(|stmt| match &**stmt {
+        Statement::Loop(held) => !held.seed && folds_on(&held.body),
+        Statement::Cond(held) => folds_on(&held.body) || folds_on(&held.else_body),
+        _ => false,
+    });
+    if folds_deeper {
+        return None;
+    }
+    let mut left: Vec<Arc<Statement>> = Vec::new();
+    let mut named: Vec<Name> = Vec::new();
+    for stmt in l.body.stmts() {
+        if let Statement::Accum(accum) = &**stmt
+            && l.seed
+            && !named.contains(&accum.name)
+        {
+            named.push(accum.name);
+            left.push(Arc::new(Statement::Let(Let {
+                name: accum.name,
+                value: accum.init(),
+                dtype: accum.dtype.clone(),
+            })));
+        }
+    }
+    Some(left)
+}
+
+/// The loop `l` (`stmt`) with its coordinate read as the one value its range leaves it, where it leaves one: a loop
+/// over `i..1` inside a loop from zero takes a trip at zero or none.
+fn at_its_one_value(stmt: &Arc<Statement>, l: &Loop, ctx: &SimplifyCtx) -> Arc<Statement> {
+    let walked = l.walk().interval(ctx);
+    if l.range.is_none() || l.step.is_some() || walked.lo != walked.hi {
+        return stmt.clone();
+    }
+    let Ok(value) = i64::try_from(walked.lo) else {
+        return stmt.clone();
+    };
+    let there = HashMap::from([(l.axis.name, Expression::int(value))]);
+    let body = l.body.map(&mut |held| {
+        Some(vec![Statement::map_expressions(held, &mut |e| {
+            e.substitute(&there)
+        })])
+    });
+    match body == l.body {
+        true => stmt.clone(),
+        false => Arc::new(Statement::Loop(Loop { body, ..l.clone() })),
+    }
+}
+
+/// The loop `stmt` with each choice in its range that is the larger or the smaller of its sides spelled as
 /// that: a bound of the list a range is.
-fn bounds_listed(stmt: &Arc<Statement>, l: &Loop, ctx: &SimplifyCtx) -> Result<Arc<Statement>> {
+fn bounds_listed(stmt: &Arc<Statement>, ctx: &SimplifyCtx) -> Result<Arc<Statement>> {
+    let Statement::Loop(l) = &**stmt else {
+        return Ok(stmt.clone());
+    };
     let Some((start, end)) = &l.range else {
         return Ok(stmt.clone());
     };
