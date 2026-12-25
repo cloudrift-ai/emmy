@@ -146,14 +146,18 @@ impl Site {
         self.cone.statement_count()
     }
 
-    /// The buffers the value loads itself.
+    /// The buffers the value loads, itself or by a subroutine it calls: a sum of calls reads the buffers its calls
+    /// are bound to, as a sum of loads reads its own.
     pub(super) fn loads(&self) -> Vec<Name> {
-        let stmts = self.cone.iter_stmts();
-        let loads = stmts.iter().filter_map(|stmt| match &**stmt {
-            Statement::Load(load) => Some(load.input),
-            _ => None,
-        });
-        loads.collect()
+        let mut loads = Vec::new();
+        for stmt in self.cone.iter_stmts() {
+            match &*stmt {
+                Statement::Load(load) => loads.push(load.input),
+                Statement::Call(call) => loads.extend(call.target.0.buffers.iter().copied()),
+                _ => {}
+            }
+        }
+        loads
     }
 
     /// Whether a loop around the value repeats it.
