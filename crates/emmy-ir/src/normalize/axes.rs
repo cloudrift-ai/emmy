@@ -210,10 +210,9 @@ fn output_storage_depth(stmts: &Body, axis: &Name) -> Option<usize> {
 pub(super) fn free(l: &Loop) -> bool {
     let whole = l.seed && !l.unroll && !l.unrolled && l.range.is_none() && l.step.is_none();
     let carried = |stmt: &Arc<Statement>| matches!(**stmt, Statement::Accum(_));
-    let folded = l.body.accums().iter().any(|held| {
-        matches!(&**held.stmt(), Statement::Accum(accum)
-            if accum.axes.is_empty() || accum.axes.contains(&l.axis.name))
-    });
+    let folded = l.body.accums().iter().any(
+        |held| matches!(&**held.stmt(), Statement::Accum(accum) if accum.axes.contains(&l.axis.name)),
+    );
     whole && !folded && !l.body.stmts().iter().any(carried)
 }
 
