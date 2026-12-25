@@ -8,11 +8,11 @@ use std::sync::Arc;
 
 use super::axes::{free, free_chain};
 use super::simplify::simplify_body;
-use super::{canonicalize_expressions, distinct_names, with_bodies};
+use super::{canonicalize_expressions, distinct_names, extend_simplify_ctx, with_bodies};
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, free_names, ordered_sibling_defs};
 use crate::elementwise::Operation;
-use crate::expr::{Affine, Expression};
+use crate::expr::{Affine, Expression, SimplifyCtx};
 use crate::field::Exprs;
 use crate::numbering::{Chains, Key, Number, Told, descriptor, digest, expression_key, walked};
 use crate::order::{ordering_constraints, scope_in_store_order};
@@ -913,8 +913,9 @@ fn stored_by_then(storer: &Nest, loader: &Nest, pairs: &[(usize, usize)], ahead:
 /// Whether `one` and `other` may run in the loops `pairs` share, each pair a loop of `one` and the loop of `other` that
 /// is one with it, from the outermost: neither reads inside a subroutine a buffer the other stores, and each loads
 /// what the other stores in the same trip or an earlier one ([`stored_by_then`]). What one stores and the other loads
-/// in one trip, the order of the shared scope says ([`over_shared`]). The two may store one buffer, each cells of its
-/// own: the seed of a state and its steps.
+/// in one trip, the order of the shared scope says ([`over_shared`]). The two may store one buffer where each stores
+/// cells of its own, the seed of a state and its steps: at some position of every two of their stores the ranges of
+/// the two never meet. Two stores that may fill one cell run in the order they were given, and share no loop.
 fn in_step(one: &Nest, other: &Nest, pairs: &[(usize, usize)]) -> bool {
     let (stores, stored) = (
         names(&one.terminal.buffers().1),
@@ -927,8 +928,34 @@ fn in_step(one: &Nest, other: &Nest, pairs: &[(usize, usize)]) -> bool {
             matches!(&**stmt, Statement::Call(_)) && read.iter().any(|name| waited.contains(name))
         })
     };
+    let under = |nest: &Nest| {
+        let ctx = SimplifyCtx::empty();
+        (nest.chain.iter()).fold(ctx, |ctx, held| extend_simplify_ctx(&ctx, &held.axis))
+    };
+    let (ours, theirs) = (under(one), under(other));
+    let never_meet =
+        |held: &Expression, with: &Expression| match (held.range(&ours), with.range(&theirs)) {
+            (Some(held), Some(with)) => held.hi < with.lo || with.hi < held.lo,
+            _ => false,
+        };
+    let own_cells = |(buffer, _, index): &(Name, bool, Vec<Expression>)| {
+        let touched = other.touches();
+        let mut beside = touched
+            .iter()
+            .filter(|(held, stores, _)| held == buffer && *stores);
+        beside.all(|(.., at)| {
+            index.len() == at.len()
+                && index
+                    .iter()
+                    .zip(at)
+                    .any(|(held, with)| never_meet(held, with))
+        })
+    };
     let back: Vec<(usize, usize)> = pairs.iter().map(|(u, v)| (*v, *u)).collect();
-    !called(other, &stores)
+    (one.touches().iter())
+        .filter(|(_, stores, _)| *stores)
+        .all(own_cells)
+        && !called(other, &stores)
         && !called(one, &stored)
         && stored_by_then(one, other, pairs, true)
         && stored_by_then(other, one, &back, true)
