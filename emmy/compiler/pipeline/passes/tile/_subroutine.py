@@ -301,16 +301,17 @@ def _stored_whole(body: Body) -> set[Subroutine]:
 def _only_copied(body: Body, target: Subroutine) -> bool:
     """Whether cutting ``target`` alone leaves a kernel that only copies its workspace out: ``target`` is every value
     ``body`` stores, each store at the coordinates it is computed at, in whatever order the subroutine's parameters
-    stand, converted at most by the store itself. The piece is then the kernel itself, so the cut is no decision: its
-    price is the kernel's own plus a copy, and a stored decision whose piece is its parent prices itself without
-    end."""
+    stand and however many of them are the digits of one coordinate, converted at most by the store itself. The piece
+    is then the kernel itself, so the cut is no decision: its price is the kernel's own plus a copy, and a stored
+    decision whose piece is its parent prices itself without end."""
     _, rest = cut_subroutines(body, {target: "_"})
     read: tuple | None = None
     for stmt in rest.iter():
         if isinstance(stmt, Load) and stmt.input == "_" and read in (None, stmt.index if target.axes else ()):
             read = stmt.index if target.axes else ()
         elif isinstance(stmt, Write):
-            if read is None or sorted(str(at) for at in stmt.index if not isinstance(at, Literal)) != sorted(map(str, read)):
+            # An entry names one loop, or the loops whose digits spell its coordinate (``128 * a0 + a2``).
+            if read is None or sorted(name for at in stmt.index for name in at.free_vars()) != sorted(map(str, read)):
                 return False
         elif not isinstance(stmt, Loop):
             return False

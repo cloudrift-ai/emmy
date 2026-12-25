@@ -182,7 +182,8 @@ kernel computes in passing (a one-row kernel's statistic has no parameter either
 that only loads copies global memory; a recurrence and its seed are seams only as the paragraph above on recurrences
 says; a pointwise value the kernel only stores is the value of an output,
 which a cut would store and copy; and one the kernel only copies to its outputs is the kernel itself: every store
-writes it at the coordinates it is computed at, and converts it at most by storing it. That last cut is no decision,
+writes it at the coordinates it is computed at, or at the one coordinate they are the digits of, and converts it at
+most by storing it. That last cut is no decision,
 and a stored decision whose piece is its parent would price itself without end, which the tune DB refuses to store.
 Where the kernel does more with the value (f32 sums that one statement rounds and another reads) the piece is another
 kernel and the seam stays offered.
