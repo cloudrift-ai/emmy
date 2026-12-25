@@ -56,8 +56,11 @@ impl Constraint {
             self.sum.terms.values_mut().for_each(|c| *c /= divisor);
             self.sum.constant = self.sum.constant.div_euclid(divisor);
         }
-        if self.equality && self.sum.terms.values().next().is_some_and(|c| *c < 0) {
-            self.sum = self.sum.scaled(-1);
+        if self.equality
+            && self.sum.terms.values().next().is_some_and(|c| *c < 0)
+            && let Some(turned) = self.sum.scaled(-1)
+        {
+            self.sum = turned;
         }
         self
     }
@@ -82,14 +85,16 @@ impl Constraint {
     }
 
     /// The bounds an integer point that fails the constraint holds one of: a sum that is not at least zero is at
-    /// most minus one, and one that is not zero is below zero or above it.
+    /// most minus one, and one that is not zero is below zero or above it. None where a coefficient leaves `i64`.
     pub fn failures(&self) -> Vec<Constraint> {
         let past = |sum: Affine| {
             let mut sum = sum;
             sum.constant -= 1;
             Constraint::at_least_zero(sum)
         };
-        let below = past(self.sum.scaled(-1));
+        let Some(below) = self.sum.scaled(-1).map(past) else {
+            return Vec::new();
+        };
         if self.equality {
             vec![below, past(self.sum.clone())]
         } else {
@@ -246,10 +251,10 @@ impl IntegerPolyhedron {
             return true;
         }
         if constraint.equality && !self.holds_as_spelled(constraint) {
-            let bounds = [constraint.sum.clone(), constraint.sum.scaled(-1)];
-            return bounds
-                .into_iter()
-                .all(|sum| self.holds_as_spelled(&Constraint::at_least_zero(sum)));
+            let bounds = [Some(constraint.sum.clone()), constraint.sum.scaled(-1)];
+            return bounds.into_iter().all(|sum| {
+                sum.is_some_and(|sum| self.holds_as_spelled(&Constraint::at_least_zero(sum)))
+            });
         }
         self.holds_as_spelled(constraint)
     }
@@ -307,7 +312,7 @@ impl IntegerPolyhedron {
             .filter_map(|held| {
                 let (name, coefficient) = held.sum.terms.iter().find(|(_, c)| c.abs() == 1)?;
                 // `c * name + rest == 0` with `c` of one: the coordinate is `-c * rest`.
-                let mut value = held.sum.scaled(-coefficient);
+                let mut value = held.sum.scaled(-coefficient)?;
                 value.terms.remove(name);
                 Some((*name, value))
             })
@@ -318,9 +323,13 @@ impl IntegerPolyhedron {
     fn reduced(&self, sum: &Affine) -> Affine {
         let mut sum = sum.clone();
         for (name, value) in self.pinned() {
-            if let Some(mine) = sum.terms.remove(&name) {
-                sum = sum.plus(&value.scaled(mine));
-            }
+            // A sum whose coefficients would leave `i64` keeps the coordinate.
+            let without = sum.terms.get(&name).and_then(|mine| {
+                let mut rest = sum.clone();
+                rest.terms.remove(&name);
+                rest.plus(&value, *mine)
+            });
+            sum = without.unwrap_or(sum);
         }
         sum
     }
@@ -364,7 +373,9 @@ impl IntegerPolyhedron {
                 continue;
             }
             // `c * name + rest` is zero or at least zero: `name` is, or is on the side `c` says of, `-c * rest`.
-            let mut value = held.sum.scaled(-coefficient);
+            let Some(mut value) = held.sum.scaled(-coefficient) else {
+                continue;
+            };
             value.terms.remove(&name);
             let mut past = value.clone();
             past.constant += 1;

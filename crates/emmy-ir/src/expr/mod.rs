@@ -1711,7 +1711,7 @@ pub mod polyhedron;
 pub mod quasi_affine;
 pub mod simplify;
 
-pub use affine::{Affine, IndexForm, affine_form};
+pub use affine::{Affine, IndexForm, IntegerSum, affine_form};
 pub use parse::*;
 pub use polyhedron::{Constraint, IntegerPolyhedron};
 pub use quasi_affine::{QuasiAffine, Term};

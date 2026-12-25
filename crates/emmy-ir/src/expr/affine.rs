@@ -18,12 +18,57 @@ use super::{Expr, Expression, LitType, QuasiAffine, SimplifyCtx};
 use crate::Name;
 use crate::elementwise::Operation;
 
-/// An affine sum over integer coordinates: `Σ coefficient · name + constant`, with no zero coefficient.
-#[derive(Clone, PartialEq, Eq, Hash, Debug, Default)]
-pub struct Affine {
-    pub terms: BTreeMap<Name, i64>,
+/// A sum over integer coefficients: `Σ coefficient · term + constant`, with no zero coefficient. Over names it is the
+/// affine sum ([`Affine`]), and over names and quotients by a number the quasi-affine one ([`QuasiAffine`]).
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct IntegerSum<T> {
+    pub terms: BTreeMap<T, i64>,
     pub constant: i64,
 }
+
+impl<T> Default for IntegerSum<T> {
+    fn default() -> IntegerSum<T> {
+        IntegerSum {
+            terms: BTreeMap::new(),
+            constant: 0,
+        }
+    }
+}
+
+impl<T: Ord + Clone> IntegerSum<T> {
+    /// The number the sum is, where it reads nothing.
+    pub fn number(&self) -> Option<i64> {
+        self.terms.is_empty().then_some(self.constant)
+    }
+
+    /// The sum and `taken` of `term`.
+    pub(super) fn with(mut self, term: &T, taken: i64) -> Option<IntegerSum<T>> {
+        let held = self.terms.entry(term.clone()).or_insert(0);
+        *held = held.checked_add(taken)?;
+        if *held == 0 {
+            self.terms.remove(term);
+        }
+        Some(self)
+    }
+
+    /// The sum and `by` of `other`, or `None` where a coefficient leaves `i64`.
+    pub fn plus(&self, other: &IntegerSum<T>, by: i64) -> Option<IntegerSum<T>> {
+        let mut sum = self.clone();
+        sum.constant = sum.constant.checked_add(other.constant.checked_mul(by)?)?;
+        for (term, taken) in &other.terms {
+            sum = sum.with(term, taken.checked_mul(by)?)?;
+        }
+        Some(sum)
+    }
+
+    /// `by` of the sum, or `None` where a coefficient leaves `i64`.
+    pub fn scaled(&self, by: i64) -> Option<IntegerSum<T>> {
+        IntegerSum::default().plus(self, by)
+    }
+}
+
+/// An affine sum over integer coordinates: `Σ coefficient · name + constant`, with no zero coefficient.
+pub type Affine = IntegerSum<Name>;
 
 impl Affine {
     /// `expression` as an affine sum of `coordinates` with integer coefficients and an integer constant, or `None`:
@@ -44,29 +89,6 @@ impl Affine {
             &Expression::binary(Operation::Subtract, left.clone(), right.clone()),
             coordinates,
         )
-    }
-
-    pub fn scaled(&self, factor: i64) -> Affine {
-        Affine {
-            terms: self
-                .terms
-                .iter()
-                .map(|(name, coefficient)| (*name, coefficient * factor))
-                .collect(),
-            constant: self.constant * factor,
-        }
-    }
-
-    pub fn plus(&self, other: &Affine) -> Affine {
-        let mut terms = self.terms.clone();
-        for (name, coefficient) in &other.terms {
-            *terms.entry(*name).or_insert(0) += coefficient;
-        }
-        terms.retain(|_, coefficient| *coefficient != 0);
-        Affine {
-            terms,
-            constant: self.constant + other.constant,
-        }
     }
 
     /// Whether `other` is this sum's coefficients negated, whatever the constants.

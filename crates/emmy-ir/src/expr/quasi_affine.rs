@@ -23,7 +23,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use super::{Expression, Interval, SimplifyCtx};
+use super::{Expression, IntegerSum, Interval, SimplifyCtx};
 use crate::Name;
 use crate::elementwise::Operation;
 
@@ -82,12 +82,8 @@ impl std::hash::Hash for Other {
     }
 }
 
-/// `Σ coefficient · term + constant`, with no zero coefficient.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default)]
-pub struct QuasiAffine {
-    pub terms: BTreeMap<Term, i64>,
-    pub constant: i64,
-}
+/// The quasi-affine sum: the integer sum whose terms are names, quotients by a number and expressions held whole.
+pub type QuasiAffine = IntegerSum<Term>;
 
 fn common(a: i64, b: i64) -> i64 {
     match b {
@@ -166,11 +162,6 @@ impl QuasiAffine {
         })
     }
 
-    /// The number the sum is, where it reads nothing.
-    pub fn number(&self) -> Option<i64> {
-        self.terms.is_empty().then_some(self.constant)
-    }
-
     /// The sum split by `coordinates`: how often it takes each of them, and the sum of what is left, which reads
     /// none. `None` where a quotient or a term held whole reads one: the sum is not affine in them.
     pub fn split(
@@ -197,30 +188,6 @@ impl QuasiAffine {
             }
         }
         Some((taken, rest))
-    }
-
-    /// The sum and `taken` of `term`.
-    fn with(mut self, term: &Term, taken: i64) -> Option<QuasiAffine> {
-        let held = self.terms.entry(term.clone()).or_insert(0);
-        *held = held.checked_add(taken)?;
-        if *held == 0 {
-            self.terms.remove(term);
-        }
-        Some(self)
-    }
-
-    /// The sum and `by` of `other`, or `None` where a coefficient leaves `i64`.
-    pub fn plus(&self, other: &QuasiAffine, by: i64) -> Option<QuasiAffine> {
-        let mut sum = self.clone();
-        sum.constant = sum.constant.checked_add(other.constant.checked_mul(by)?)?;
-        for (term, taken) in &other.terms {
-            sum = sum.with(term, taken.checked_mul(by)?)?;
-        }
-        Some(sum)
-    }
-
-    fn scaled(&self, by: i64) -> Option<QuasiAffine> {
-        QuasiAffine::default().plus(self, by)
     }
 
     /// The sum over `by`, floored.
