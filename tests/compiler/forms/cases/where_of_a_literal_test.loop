@@ -11,13 +11,9 @@ for i in 0..4:
   other[i] = b
   third[i] = c
 # form
-let bool v0 = false
-let bool v1 = true
 for a0 in 0..4:
   in0 = load X[a0]
-  v2 = where(v0, -inf, in0)
-  v3 = where(v1, in0, -inf)
-  v4 = where(in0, 1.0, 2.0)
-  out[a0] = v2
-  other[a0] = v3
-  third[a0] = v4
+  v0 = where(in0, 1.0, 2.0)
+  third[a0] = v0
+  other[a0] = in0
+  out[a0] = in0

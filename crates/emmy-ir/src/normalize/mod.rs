@@ -265,11 +265,7 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
         } else {
             stmts.clone()
         };
-        let literal = inline_literals(&merged);
-        let read = fold_neutral_operands(&match canonical_loops {
-            true => literal,
-            false => fold_literal_wheres(&literal),
-        });
+        let read = fold_neutral_operands(&fold_literal_wheres(&inline_literals(&merged)));
         // A select is read as one list of branches and written back from it; a list of one branch is its value.
         let simplified =
             fold_trivial_selects(&simplify_body(&selects::selects_read_through(&read))?);
