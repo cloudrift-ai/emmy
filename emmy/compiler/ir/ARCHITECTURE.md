@@ -908,7 +908,9 @@ a copy to the next.
 - Calls that one sum alone reads, a step apart from the first to the last, are one reduction over the steps: four taps
   of a convolution are a sum over the taps. Copies a product reads stay calls.
 - A select whose tests name every value of one coordinate once, each branch the load or the call a step on, is that load
-  or call at the coordinate.
+  or call at the coordinate. One branch of calls may be spelled another way: it is the call at its place where
+  the two are one kernel written out. The first trip of an unrolled loop reads what its state starts from, which is the
+  call of that recurrence at the step before its first.
 
 **A subroutine is a value that is repeated work.** A `Subroutine` is a read-only value with explicit coordinate
 parameters and captured input buffers; a symbolic dim an index names is no coordinate, so the definition reads it free,

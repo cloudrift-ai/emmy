@@ -14,14 +14,17 @@
 //!
 //! A loop of the source whose trips a trace wrote out as tests of the step leaves a select instead: `r0 when 0 == t`,
 //! `r1 when 1 == t`, each `r` the same load or the same call at the next place. The tests name every value of the
-//! coordinate once, so the select is that load or call at the coordinate, and the copies go ([`pick`]).
+//! coordinate once, so the select is that load or call at the coordinate, and the copies go ([`pick`]). One branch may
+//! hold a value spelled another way, as the first trip of a walk reads what the walk starts from: it is the copy at
+//! its place where the two are one kernel written out ([`one_value`]).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::definitions::fresh;
 use super::fold::read_counts;
-use super::{calls, with_bodies};
+use super::subroutines::{RETURN, storing_nest};
+use super::{calls, with_bodies, written_out};
 use crate::Name;
 use crate::axis::{Axis, Dim};
 use crate::body::Body;
@@ -36,7 +39,12 @@ pub(crate) fn copies_folded(body: &Body) -> Body {
     let read = Read {
         counts: read_counts(body, &HashSet::new()),
         defined: (body.iter_stmts().into_iter())
-            .filter(|stmt| matches!(&**stmt, Statement::Load(_) | Statement::Call(_)))
+            .filter(|stmt| {
+                matches!(
+                    &**stmt,
+                    Statement::Load(_) | Statement::Call(_) | Statement::Let(_)
+                )
+            })
             .flat_map(|stmt| {
                 stmt.defines()
                     .into_iter()
@@ -58,8 +66,8 @@ pub(crate) fn copies_folded(body: &Body) -> Body {
     if found { folded } else { body.clone() }
 }
 
-/// What the copies of a kernel are read with: how many statements read each value, the load or the call that
-/// defines one, and how many trips each loop takes from zero.
+/// What the copies of a kernel are read with: how many statements read each value, the load, the call or the number
+/// that defines one, and how many trips each loop takes from zero.
 struct Read {
     counts: HashMap<Name, usize>,
     defined: HashMap<Name, Arc<Statement>>,
@@ -88,8 +96,9 @@ fn scope(body: &Body, read: &Read, taken: &mut HashSet<Name>, found: &mut bool) 
 /// that coordinate, or `None` where it holds none. The branches of such a select but the last each hold at one value
 /// of one coordinate, and the last at the one value left of its loop. What they pick are loads of one buffer or
 /// calls of one subroutine, and from branch to branch each argument moves by one whole number for each value the
-/// coordinate moves: the select is that load or call with the coordinate where the numbers stood. A copy only the
-/// select read goes with it.
+/// coordinate moves: the select is that load or call with the coordinate where the numbers stood. Of calls, one
+/// branch may be a value that is no call of the subroutine and is the call at its place all the same ([`one_value`]).
+/// A copy only the select read goes with it.
 fn pick(stmts: &[Arc<Statement>], read: &Read) -> Option<Vec<Arc<Statement>>> {
     for (at, stmt) in stmts.iter().enumerate() {
         let Statement::Select(select) = &**stmt else {
@@ -154,8 +163,8 @@ fn at_the_coordinate(select: &Select, read: &Read) -> Option<Statement> {
     let copies: Vec<&Statement> = (select.branches.iter())
         .map(|branch| read.defined.get(&branch.value).map(|held| &**held))
         .collect::<Option<_>>()?;
-    let arguments = |copy: &Statement| -> Option<Vec<Expression>> {
-        match (copies[0], copy) {
+    let arguments = |of: &Statement, copy: &Statement| -> Option<Vec<Expression>> {
+        match (of, copy) {
             (Statement::Load(first), Statement::Load(load))
                 if (first.input, first.dtype, first.carried)
                     == (load.input, load.dtype, load.carried)
@@ -171,34 +180,81 @@ fn at_the_coordinate(select: &Select, read: &Read) -> Option<Statement> {
             _ => None,
         }
     };
-    let passed: Vec<Vec<Expression>> = copies
-        .iter()
-        .map(|copy| arguments(copy))
-        .collect::<Option<_>>()?;
+    // The branches that are copies of one, each by where it stands: all of them, or all but one.
+    let (base, alike) = (0..copies.len().min(2))
+        .map(|base| {
+            let alike: Vec<(usize, Vec<Expression>)> = (copies.iter().enumerate())
+                .filter_map(|(at, copy)| Some((at, arguments(copies[base], copy)?)))
+                .collect();
+            (base, alike)
+        })
+        .find(|(_, alike)| alike.len() + 1 >= copies.len() && alike.len() >= 2)?;
     // What each argument moves by where the coordinate moves by one.
-    let stand: Vec<Vec<i64>> = (passed.iter())
-        .map(|copy| apart(&passed[0], copy))
+    let first = &alike[0].1;
+    let stand: Vec<Vec<i64>> = (alike.iter())
+        .map(|(_, copy)| apart(first, copy))
         .collect::<Option<_>>()?;
-    let by = stride(&stand, &places)?;
-    let past = Expression::binary(
-        Operation::Subtract,
-        Expression::var(&coordinate),
-        Expression::int(places[0]),
-    );
-    let general = moved_on(&passed[0], &by, &past);
-    Some(match copies[0] {
-        Statement::Load(first) => Statement::Load(Load {
-            names: Names::from([select.name]),
-            index: general,
-            ..first.clone()
-        }),
-        Statement::Call(first) => Statement::Call(Call {
-            name: select.name,
-            args: general,
-            ..first.clone()
-        }),
-        _ => return None,
-    })
+    let stood: Vec<i64> = alike.iter().map(|(at, _)| places[*at]).collect();
+    let by = stride(&stand, &stood)?;
+    let copy_at = |name: Name, coordinate: Expression| -> Option<Statement> {
+        let past = Expression::binary(
+            Operation::Subtract,
+            coordinate,
+            Expression::int(places[alike[0].0]),
+        );
+        let general = moved_on(first, &by, &past);
+        Some(match copies[base] {
+            Statement::Load(load) => Statement::Load(Load {
+                names: Names::from([name]),
+                index: general,
+                ..load.clone()
+            }),
+            Statement::Call(call) => Statement::Call(Call {
+                name,
+                args: general,
+                ..call.clone()
+            }),
+            _ => return None,
+        })
+    };
+    if let Some(other) = (0..copies.len()).find(|at| alike.iter().all(|(alike, _)| alike != at)) {
+        let copy = copy_at(select.name, Expression::int(places[other]))?;
+        if !matches!(copy, Statement::Call(_)) || !one_value(copies[other], &copy, read) {
+            return None;
+        }
+    }
+    copy_at(select.name, Expression::var(&coordinate))
+}
+
+/// Whether two statements that each define one value define the same one: the kernels that store them at the
+/// coordinates they read are one kernel written out. A call of a recurrence before its first step is a read of its
+/// seed there, so what a walk starts from is the walk's value at that step.
+fn one_value(one: &Statement, other: &Statement, read: &Read) -> bool {
+    let read_at = |stmt: &Statement| match stmt {
+        Statement::Load(load) => load.index.to_vec(),
+        Statement::Call(call) => call.args.to_vec(),
+        _ => Vec::new(),
+    };
+    let bound: BTreeSet<Name> = (read_at(one).iter().chain(&read_at(other)))
+        .flat_map(|at| at.free_vars().iter().copied().collect::<Vec<_>>())
+        .collect();
+    let Some(cells) = (bound.iter())
+        .map(|name| Some(Axis::new(name, Dim::static_(*read.trips.get(name)?), None)))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return false;
+    };
+    let kernel = |stmt: &Statement| {
+        let value = *stmt.defines().first()?;
+        written_out(&storing_nest(
+            vec![Arc::new(stmt.clone())],
+            &cells,
+            value,
+            RETURN,
+        ))
+        .ok()
+    };
+    kernel(one).is_some_and(|one| kernel(other).is_some_and(|other| one == other))
 }
 
 /// The arguments `args` with each moved on by its number of `by` as often as `past` says.
