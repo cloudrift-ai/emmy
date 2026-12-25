@@ -130,10 +130,15 @@ pub(crate) fn sides_turned(
 pub(crate) fn decided(s: &Select, ctx: &SimplifyCtx) -> Select {
     let coordinate = |name: Name| ctx.ranges.contains_key(&name);
     let mut failed = IntegerPolyhedron::universe();
+    // The ranges the tests ahead leave: a coordinate one of them held at an end of its range stops one short of it
+    // where that test failed, and a test is read under them.
+    let mut left = ctx.clone();
     let mut kept: Vec<SelectBranch> = Vec::new();
     let last = s.branches.len().saturating_sub(1);
     for (at, branch) in s.branches.iter().enumerate() {
-        let (bounds, rest) = IntegerPolyhedron::of(&branch.select, &coordinate);
+        let test = branch.select.simplify_as(&left, ExprClass::Value);
+        let test = test.unwrap_or_else(|_| branch.select.clone());
+        let (bounds, rest) = IntegerPolyhedron::of(&test, &coordinate);
         let mut here = failed.clone();
         (bounds.constraints().iter()).for_each(|bound| here.constrain(bound.clone()));
         if at < last && (bounds.is_empty() || here.is_empty()) {
@@ -143,7 +148,7 @@ pub(crate) fn decided(s: &Select, ctx: &SimplifyCtx) -> Select {
         let ends = at == last || always;
         let select = match ends && at < last {
             true => Expression::literal(Num::Bool(true), LitType::Bool),
-            false => branch.select.clone(),
+            false => test.clone(),
         };
         match kept.last_mut() {
             Some(before) if before.value == branch.value => {
@@ -162,10 +167,23 @@ pub(crate) fn decided(s: &Select, ctx: &SimplifyCtx) -> Select {
         if ends {
             break;
         }
-        if let ([bound], []) = (bounds.constraints(), &rest[..])
-            && let [failure] = &bound.failures()[..]
-        {
+        let ([bound], []) = (bounds.constraints(), &rest[..]) else {
+            continue;
+        };
+        if let [failure] = &bound.failures()[..] {
             failed.constrain(failure.clone());
+        }
+        if let [(name, value)] = &bounds.pinned()[..]
+            && value.terms.is_empty()
+            && let Some(range) = left.ranges.get_mut(name)
+            && range.lo < range.hi
+        {
+            let held = i128::from(value.constant);
+            if range.lo == held {
+                range.lo += 1;
+            } else if range.hi == held {
+                range.hi -= 1;
+            }
         }
     }
     Select {

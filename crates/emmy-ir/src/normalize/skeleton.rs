@@ -740,7 +740,7 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
             let Some((proved, anchor)) = found else {
                 continue;
             };
-            // What is no walk. A step that computes nothing only moves the state before it: a choice of one side
+            // What is no walk. A step that computes nothing only moves the state before it: a choice among values
             // and a copy compute nothing, and written out such a chain is the one read it comes to, however it was
             // given. And where the table holds no integer that is another at the next step, and a step reads the
             // state before at the cell it stores alone, the steps are one function applied again to a cell: asked
@@ -767,8 +767,8 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
                     Statement::Loop(_)
                     | Statement::Write(_)
                     | Statement::Load(_)
+                    | Statement::Select(_)
                     | Statement::Let(_) => false,
-                    Statement::Select(select) => select.branches.len() > 1,
                     Statement::Assign(assign) => {
                         assign.value.as_var().is_none() && assign.value.as_literal().is_none()
                     }
