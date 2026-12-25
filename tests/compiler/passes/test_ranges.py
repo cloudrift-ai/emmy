@@ -162,8 +162,8 @@ def _masked_attention(data: dict[str, np.ndarray], keep: np.ndarray) -> np.ndarr
 def test_an_attention_folds_each_rows_keys_over_a_range(queries: int, keys: int, attrs: dict, walked: tuple[str, str]) -> None:
     """Causal attention is a range of the key axis, the keys at or before the row, and a sliding window starts it
     ``window`` keys back. Fusion keeps the range on the loops it merges, the softmax fuses with its product where
-    both walk the same range, and the carrier keeps it. The chunk tier lands one coordinate mask for each bound. A
-    row that folds no key past the queries leaves the key axis that short."""
+    both walk the same range, and the carrier keeps it. The chunk tier lands one coordinate mask for each bound. The
+    key axis is as long as the keys, whatever the range reaches: the range counts the trips."""
     from emmy.compiler.ir.loop.runner import execute_loop_op_cpp  # noqa: PLC0415
     from emmy.compiler.ir.tile.ops import head  # noqa: PLC0415
     from emmy.compiler.pipeline import LOOP_PASSES  # noqa: PLC0415
@@ -175,7 +175,7 @@ def test_an_attention_folds_each_rows_keys_over_a_range(queries: int, keys: int,
     tile = Pipeline.build(["tile/lift"]).run(fused).nodes["o"].op
     carrier = head(tile.op)
     assert carrier.twist is not None and tuple(str(bound) for bound in carrier.range) == walked
-    assert tile.axis_of(carrier.axis).extent.as_static() == min(queries, keys)
+    assert tile.axis_of(carrier.axis).extent.as_static() == keys
     assert len(_outside(carrier.range, tile.axis_of(carrier.axis), False)) == 1 + ("sliding_window" in attrs)
 
     data = _data({"q": (1, 2, queries, 8), "k": (1, 2, keys, 8), "v": (1, 2, keys, 8)})
