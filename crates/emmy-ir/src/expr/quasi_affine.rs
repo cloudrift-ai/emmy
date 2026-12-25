@@ -32,8 +32,8 @@ use crate::elementwise::Operation;
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum Term {
     Name(Name),
-    Quotient(Arc<QuasiAffine>, i64),
     Other(Other),
+    Quotient(Arc<QuasiAffine>, i64),
 }
 
 impl Term {
@@ -216,20 +216,24 @@ impl QuasiAffine {
         if let Some(block) = block(self, by) {
             return Some(number(block));
         }
-        // The whole multiples of the divisor leave the quotient.
-        let mut out = number(self.constant.div_euclid(by));
-        let mut left = number(self.constant.rem_euclid(by));
-        for (term, taken) in &self.terms {
-            out = out.with(term, taken.div_euclid(by))?;
-            left = left.with(term, taken.rem_euclid(by))?;
-        }
-        if left.terms.is_empty() {
-            return Some(out);
-        }
-        // What the divisor shares with the terms taken farthest is divided out, and what stands under it floors away:
-        // the number, and the terms the ranges hold under it. `(256 * b + c) / 4096` is `b / 16` for `c` in `0..256`.
-        let mut by = by;
+        let (mut out, mut left, mut by) = (number(0), self.clone(), by);
         loop {
+            // The whole multiples of the divisor leave the quotient.
+            let mut kept = number(left.constant.rem_euclid(by));
+            out.constant = out.constant.checked_add(left.constant.div_euclid(by))?;
+            for (term, taken) in &left.terms {
+                out = out.with(term, taken.div_euclid(by))?;
+                kept = kept.with(term, taken.rem_euclid(by))?;
+            }
+            left = kept;
+            if left.terms.is_empty() {
+                return Some(out);
+            }
+            // What the divisor shares with the terms taken farthest is divided out, and what stands under it is its
+            // own quotient by that: `(g * a + u) / (g * d)` is `(a + u / g) / d`. It is taken so where that quotient
+            // is nothing new: a number, as where the ranges hold `u` under `g` (`(256 * b + c) / 4096` is `b / 16`
+            // for `c` in `0..256`), or quotients the sum holds already (`(256 * b + t % 256) / 4096` is `b / 16`,
+            // the remainder `t` less 256 times a quotient the sum holds).
             let mut taken: Vec<i64> = left.terms.values().copied().collect();
             taken.sort_by_key(|taken| std::cmp::Reverse(*taken));
             let mut shared = by;
@@ -239,20 +243,20 @@ impl QuasiAffine {
                 for (term, taken) in &left.terms {
                     under = under.with(term, taken % shared)?;
                 }
-                let held = |range: Interval| range.lo >= 0 && range.hi < shared.into();
-                (shared > 1 && (under.terms.is_empty() || under.range(ctx).is_some_and(held)))
-                    .then_some(shared)
+                let quotient = under.over(shared, ctx).filter(|_| shared > 1)?;
+                let held = |term: &Term| {
+                    !matches!(term, Term::Quotient(..)) || left.terms.contains_key(term)
+                };
+                (quotient.terms.keys().all(held)).then_some((shared, quotient))
             });
-            let Some(shared) = found else {
+            let Some((shared, quotient)) = found else {
                 break;
             };
             left.terms.values_mut().for_each(|taken| *taken /= shared);
             left.terms.retain(|_, taken| *taken != 0);
             left.constant /= shared;
+            left = left.plus(&quotient, 1)?;
             by /= shared;
-            if left.terms.is_empty() {
-                return Some(out);
-            }
         }
         if let Some(block) = block(&left, by) {
             return out.plus(&number(block), 1);
@@ -377,6 +381,20 @@ impl QuasiAffine {
                     let Some(rest) = rest else {
                         continue;
                     };
+                    // The remainder takes its dividend out of the sum: where a term of it would be taken more
+                    // often than before, the sum is no remainder and something beside it, and is left as it is.
+                    // `8 * f + 8 * (f / 8)` is not `9 * f - f % 8`, which hides the 8 the sum is a multiple of.
+                    let without = left.clone().with(term, -taken).unwrap_or_default();
+                    let often = |sum: &QuasiAffine, read: &Term| {
+                        sum.terms.get(read).map_or(0, |by| by.abs())
+                    };
+                    if dividend
+                        .terms
+                        .keys()
+                        .any(|read| often(&rest, read) > often(&without, read))
+                    {
+                        continue;
+                    }
                     let cost = rest.cost() + 1 + usize::from(times.abs() != 1);
                     if cost < best.0 {
                         best = (cost, Some((rest, (times, dividend, by))));
@@ -532,6 +550,13 @@ mod tests {
             ),
             (&[("i", 41)], "(i % 4 + 3) / 4 + i / 4", "(i + 3) / 4"),
             (&[("i", 2)], "(3 - i) / 2", "1"),
+            (&[("t", 384)], "(256 * b + t % 256) / 983040", "b / 3840"),
+            (
+                &[("t", 384)],
+                "(256 * b + t % 256) / 256 % 3840",
+                "b % 3840",
+            ),
+            (&[("t", 256)], "(256 * b + t) / 32", "8 * b + t / 32"),
             (&[("i", 2)], "(1 - i) % 2", "1 - i"),
         ] {
             let ctx = ranges(given);
@@ -557,6 +582,7 @@ mod tests {
             ("x / 4 - 2 * (x / 8)", "x / 4 % 2"),
             ("x % 8 / 4", "x / 4 % 2"),
             ("x + x % 8", "x + x % 8"),
+            ("72 * (f / 8) + 8 * (f % 8)", "8 * f + 8 * (f / 8)"),
             ("(8 * a + b + 9) / 8", "a + (b + 1) / 8 + 1"),
             ("((((x + 1) % 4 + 1) % 4 + 1) % 4 + 1) % 4", "x % 4"),
             ("(x / 4 + 1) % 2", "(x / 4 + 1) % 2"),
