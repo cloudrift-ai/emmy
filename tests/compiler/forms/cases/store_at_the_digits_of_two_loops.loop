@@ -1,6 +1,6 @@
 # A kernel stores one cell a trip of two loops, at the digits they spell: `4 * a + b` with `b` over four values. The
 # kernel that reads the buffer joins it all the same. The cell is one coordinate however its loops spell it, and the
-# reader's loop is cut into the same digits.
+# writer's two loops are the reader's one loop.
 # kernels
 for a in 0..2:
   for b in 0..4:
@@ -13,10 +13,9 @@ for i in 0..8:
   q = p * w
   Y[i] = q
 # form
-for a0 in 0..2:
-  for a1 in 0..4:
-    f32 in0 = load X[a0, a1]
-    v0 = exp(in0)
-    f32 in1 = load W[4 * a0 + a1]
-    v1 = in1 * v0
-    Y[4 * a0 + a1] = v1
+for a0 in 0..8:
+  f32 in0 = load X[a0 / 4, a0 % 4]
+  v0 = exp(in0)
+  f32 in1 = load W[a0]
+  v1 = in1 * v0
+  Y[a0] = v1

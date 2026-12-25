@@ -12,13 +12,12 @@ for i in 0..4:
     b = a * s
     out[i, j] = b
 # form
-for a0 in 0..4:
-  for a1 in 0..8:
-    for a2 in 0..16:
-      in0 = load X[a0, a2]
-      in1 = load W[a2, a1]
-      v0 = in0 * in1
-      acc0 <- add(acc0, v0) over a2
-    v1 = sigmoid(acc0)
-    v2 = acc0 * v1
-    out[a0, a1] = v2
+for a0 in 0..32:
+  for a1 in 0..16:
+    in0 = load X[a0 / 8, a1]
+    in1 = load W[a1, a0 % 8]
+    v0 = in0 * in1
+    acc0 <- add(acc0, v0) over a1
+  v1 = sigmoid(acc0)
+  v2 = acc0 * v1
+  out[a0 / 8, a0 % 8] = v2

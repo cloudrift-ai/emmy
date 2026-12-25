@@ -43,7 +43,6 @@ sub s_240f6cc1e468(p0 in 0..3, p1 in 0..4, p2 in 0..6) -> v1 seed s_c7ca768adc16
   f32 in0 = load W[p0, p1]
   v0 = recur(p0 - 1, p1, p2)
   v1 = in0 * v0
-for a0 in 0..4:
-  for a1 in 0..6:
-    v0 = call s_240f6cc1e468[W, S](2, a0, a1)
-    out[a0, a1] = v0
+for a0 in 0..24:
+  v0 = call s_240f6cc1e468[W, S](2, a0 / 6, a0 % 6)
+  out[a0 / 6, a0 % 6] = v0

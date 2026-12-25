@@ -1,5 +1,5 @@
-# Two sums over one range are given in one loop under the columns, and one of them reads the row alone. It is placed at
-# the rows, as a value that reads the row alone is, and the loop keeps the other.
+# Two sums over one range are given in one loop under the columns, and one of them reads the row alone. It is a
+# subroutine over the rows, as a value that reads the row alone is, and the loop keeps the other.
 # body
 for i in 0..4:
   for j in 0..8:
@@ -12,15 +12,16 @@ for i in 0..4:
     v = a * b
     O[i, j] = v
 # form
-for a0 in 0..4:
+sub s_d7b98b14aab7(p0 in 0..4) -> acc0:
+  for a0 in 0..16:
+    in0 = load X[p0, a0]
+    acc0 <- add(acc0, in0) over a0
+for a0 in 0..32:
   for a1 in 0..16:
-    in0 = load X[a0, a1]
-    acc0 <- add(acc0, in0) over a1
-  for a2 in 0..8:
-    for a3 in 0..16:
-      in1 = load X[a0, a3]
-      in2 = load W[a2, a3]
-      v0 = in1 * in2
-      acc1 <- add(acc1, v0) over a3
-    v1 = acc0 * acc1
-    O[a0, a2] = v1
+    in0 = load X[a0 / 8, a1]
+    in1 = load W[a0 % 8, a1]
+    v0 = in0 * in1
+    acc0 <- add(acc0, v0) over a1
+  v1 = call s_d7b98b14aab7[X](a0 / 8)
+  v2 = acc0 * v1
+  O[a0 / 8, a0 % 8] = v2

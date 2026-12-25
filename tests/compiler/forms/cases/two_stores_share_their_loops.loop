@@ -9,9 +9,8 @@ for i in 0..4:
     y = load Y[i, j]
     B[i, j] = y
 # form
-for a0 in 0..4:
-  for a1 in 0..8:
-    in0 = load X[a0, a1]
-    in1 = load Y[a0, a1]
-    A[a0, a1] = in0
-    B[a0, a1] = in1
+for a0 in 0..32:
+  in0 = load X[a0 / 8, a0 % 8]
+  in1 = load Y[a0 / 8, a0 % 8]
+  A[a0 / 8, a0 % 8] = in0
+  B[a0 / 8, a0 % 8] = in1

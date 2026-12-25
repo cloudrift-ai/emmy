@@ -18,19 +18,18 @@ for i in 0..4:
     r = a * t
     out[i, j] = r
 # form
-for a0 in 0..4:
-  for a1 in 0..8:
-    for a2 in 0..16:
-      in0 = load X[a0, a2]
-      in1 = load G[a1, a2]
-      v0 = in0 * in1
-      acc0 <- add(acc0, v0) over a2
-    for a3 in 0..12:
-      in2 = load X[a0, a3]
-      in3 = load U[a1, a3]
-      v1 = in2 * in3
-      acc1 <- add(acc1, v1) over a3
-    v2 = sigmoid(acc0)
-    v3 = acc0 * v2
-    v4 = acc1 * v3
-    out[a0, a1] = v4
+for a0 in 0..32:
+  for a1 in 0..16:
+    in0 = load X[a0 / 8, a1]
+    in1 = load G[a0 % 8, a1]
+    v0 = in0 * in1
+    acc0 <- add(acc0, v0) over a1
+  for a2 in 0..12:
+    in2 = load X[a0 / 8, a2]
+    in3 = load U[a0 % 8, a2]
+    v1 = in2 * in3
+    acc1 <- add(acc1, v1) over a2
+  v2 = sigmoid(acc0)
+  v3 = acc0 * v2
+  v4 = acc1 * v3
+  out[a0 / 8, a0 % 8] = v4

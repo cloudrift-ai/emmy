@@ -12,11 +12,10 @@ for k2 in 0..3:
     v = call project[x, weight](k2, c)
     out[k2, c] = v
 # form
-for a0 in 0..3:
-  for a1 in 0..8:
-    for a2 in 0..16:
-      in0 = load x[a0, a2]
-      in1 = load weight[a1, a2]
-      v0 = in0 * in1
-      acc0 <- add(acc0, v0) over a2
-    out[a0, a1] = acc0
+for a0 in 0..24:
+  for a1 in 0..16:
+    in0 = load x[a0 / 8, a1]
+    in1 = load weight[a0 % 8, a1]
+    v0 = in0 * in1
+    acc0 <- add(acc0, v0) over a1
+  out[a0 / 8, a0 % 8] = acc0

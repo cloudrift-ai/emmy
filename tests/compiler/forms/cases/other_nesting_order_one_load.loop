@@ -11,10 +11,9 @@ for j in 0..4:
     q = x + 1
     Q[i, j] = q
 # form
-for a0 in 0..8:
-  for a1 in 0..4:
-    f32 in0 = load X[a0, a1]
-    v0 = 2 * in0
-    v1 = in0 + 1
-    P[a0, a1] = v0
-    Q[a0, a1] = v1
+for a0 in 0..32:
+  f32 in0 = load X[a0 / 4, a0 % 4]
+  v0 = 2 * in0
+  v1 = in0 + 1
+  P[a0 / 4, a0 % 4] = v0
+  Q[a0 / 4, a0 % 4] = v1

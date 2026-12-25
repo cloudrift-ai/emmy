@@ -28,12 +28,10 @@ sub s_7b54076e5f92(p0 in 0..3, p1 in 0..4, p2 in 0..2) -> v2 seed 0.5:
     acc0 <- add(acc0, v1) over a0
   in1 = load U[p0, p1]
   v2 = acc0 + in1
-for a0 in 0..3:
+for a0 in 0..24:
   for a1 in 0..4:
-    for a2 in 0..2:
-      for a3 in 0..4:
-        v0 = call s_7b54076e5f92[W, U](a0, a3, a2)
-        in0 = load Q[a1, a3]
-        v1 = in0 * v0
-        acc0 <- add(acc0, v1) over a3
-      out[a0, a1, a2] = acc0
+    v0 = call s_7b54076e5f92[W, U](a0 / 8, a1, a0 % 2)
+    in0 = load Q[a0 / 2 % 4, a1]
+    v1 = in0 * v0
+    acc0 <- add(acc0, v1) over a1
+  out[a0 / 8, a0 / 2 % 4, a0 % 2] = acc0

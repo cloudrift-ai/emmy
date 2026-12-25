@@ -32,9 +32,8 @@ sub s_e5acdf0718e5(p0 in 0..8, p1 in 0..4) -> acc0:
     in0 = load X[p1, a0]
     v1 = in0 * v0
     acc0 <- add(acc0, v1) over a0
-for a0 in 0..4:
-  for a1 in 0..8:
-    v0 = call s_e5acdf0718e5[A, SA, X](a1, a0)
-    v1 = call s_e5acdf0718e5[B, SB, X](a1, a0)
-    one[a0, a1] = v0
-    two[a0, a1] = v1
+for a0 in 0..32:
+  v0 = call s_e5acdf0718e5[A, SA, X](a0 % 8, a0 / 8)
+  v1 = call s_e5acdf0718e5[B, SB, X](a0 % 8, a0 / 8)
+  one[a0 / 8, a0 % 8] = v0
+  two[a0 / 8, a0 % 8] = v1

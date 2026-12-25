@@ -25,7 +25,6 @@ sub s_f0086dccc6e5(p0 in 0..4, p1 in 0..8) -> v2 seed s_448d46a9bf9f[start]:
   v0 = call s_d488876cbd07[W](p1)
   v1 = recur(p0 - 1, p1)
   v2 = v0 * v1
-for a0 in 0..4:
-  for a1 in 0..8:
-    v0 = call s_f0086dccc6e5[W, start](a0, a1)
-    out[a0, a1] = v0
+for a0 in 0..32:
+  v0 = call s_f0086dccc6e5[W, start](a0 / 8, a0 % 8)
+  out[a0 / 8, a0 % 8] = v0

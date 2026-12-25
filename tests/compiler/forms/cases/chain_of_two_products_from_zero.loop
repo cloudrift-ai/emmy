@@ -31,7 +31,6 @@ sub s_9ac3030ec06e(p0 in 0..2, p1 in 0..4, p2 in 0..4) -> v2 seed 0.0:
     acc0 <- add(acc0, v1) over a0
   in1 = load U[p0, p2, p1]
   v2 = acc0 + in1
-for a0 in 0..4:
-  for a1 in 0..4:
-    v0 = call s_9ac3030ec06e[W, U](1, a1, a0)
-    out[a0, a1] = v0
+for a0 in 0..16:
+  v0 = call s_9ac3030ec06e[W, U](1, a0 % 4, a0 / 4)
+  out[a0 / 4, a0 % 4] = v0

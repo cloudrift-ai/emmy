@@ -44,8 +44,6 @@ sub s_370316207630(p0 in 0..4, p1 in 0..8, p2 in 0..8) -> v2 seed s_9ee15259f7d0
     acc0 <- add(acc0, v1) over a0
   in1 = load U[p0, p2, p1]
   v2 = acc0 + in1
-for a0 in 0..4:
-  for a1 in 0..8:
-    for a2 in 0..8:
-      v0 = call s_370316207630[W, U, start](a0, a2, a1)
-      out[a1, a2] = v0
+for a0 in 0..256:
+  v0 = call s_370316207630[W, U, start](a0 / 64, a0 % 8, a0 / 8 % 8)
+  out[a0 / 8 % 8, a0 % 8] = v0

@@ -26,8 +26,6 @@ sub s_3f78e546988c(p0 in 0..8, p1 in 0..8) -> v0:
   v0 = select:
     in0 when 7 == p0
     in1 when true
-for a0 in 0..2:
-  for a1 in 0..8:
-    for a2 in 0..8:
-      v0 = call s_3f78e546988c[Y, X](a1, a2)
-      o[a0, a1, a2] = v0
+for a0 in 0..128:
+  v0 = call s_3f78e546988c[Y, X](a0 / 8 % 8, a0 % 8)
+  o[a0 / 64, a0 / 8 % 8, a0 % 8] = v0

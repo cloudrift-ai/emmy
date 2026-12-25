@@ -1,5 +1,6 @@
 # The sum of a row reads the row alone. Called inside the loop over columns, it does not join the product's loop over
-# the same range and run once a column: it stands at the rows.
+# the same range and run once a column: it is a subroutine over the rows,
+# called at the row.
 # body
 sub row_sum(i in 0..4) -> s:
   for k in 0..8:
@@ -20,15 +21,16 @@ for i in 0..4:
     r = call scaled[X, Y](i, j)
     out[i, j] = r
 # form
-for a0 in 0..4:
+sub s_88029929ee2e(p0 in 0..4) -> acc0:
+  for a0 in 0..8:
+    in0 = load X[p0, a0]
+    acc0 <- add(acc0, in0) over a0
+for a0 in 0..16:
   for a1 in 0..8:
-    in0 = load X[a0, a1]
-    acc0 <- add(acc0, in0) over a1
-  for a2 in 0..4:
-    for a3 in 0..8:
-      in1 = load X[a0, a3]
-      in2 = load Y[a2, a3]
-      v0 = in1 * in2
-      acc1 <- add(acc1, v0) over a3
-    v1 = acc0 * acc1
-    out[a0, a2] = v1
+    in0 = load X[a0 / 4, a1]
+    in1 = load Y[a0 % 4, a1]
+    v0 = in0 * in1
+    acc0 <- add(acc0, v0) over a1
+  v1 = call s_88029929ee2e[X](a0 / 4)
+  v2 = acc0 * v1
+  out[a0 / 4, a0 % 4] = v2

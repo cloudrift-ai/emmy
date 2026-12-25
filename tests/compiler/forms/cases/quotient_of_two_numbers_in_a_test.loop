@@ -18,11 +18,10 @@ for i in 0..5:
       y when true
     O[i, j] = v
 # form
-for a0 in 0..5:
-  for a1 in 0..5:
-    in0 = load X[a0, a1]
-    in1 = load Y[a0, a1]
-    v0 = select:
-      in0 when 1 == a1
-      in1 when true
-    O[a0, a1] = v0
+for a0 in 0..25:
+  in0 = load X[a0 / 5, a0 % 5]
+  in1 = load Y[a0 / 5, a0 % 5]
+  v0 = select:
+    in0 when 1 == a0 % 5
+    in1 when true
+  O[a0 / 5, a0 % 5] = v0

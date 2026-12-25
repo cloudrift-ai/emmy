@@ -8,10 +8,9 @@ for i in 0..4:
     w = d * 0.5
     O[i, j] = w
 # form
-for a0 in 0..4:
-  i32 in0 = load Z[a0]
-  for a1 in 0..8:
-    i32 in1 = load Q[a0, a1]
-    v0 = in1 - in0
-    v1 = 0.5 * v0
-    O[a0, a1] = v1
+for a0 in 0..32:
+  i32 in0 = load Z[a0 / 8]
+  i32 in1 = load Q[a0 / 8, a0 % 8]
+  v0 = in1 - in0
+  v1 = 0.5 * v0
+  O[a0 / 8, a0 % 8] = v1

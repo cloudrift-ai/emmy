@@ -17,7 +17,6 @@ sub s_e1601a56e3f0(p0 in 0..3, p1 in 0..4) -> v1 seed s_d76331f7a3a6[S]:
   in0 = load X[p0, p1]
   v0 = recur(p0 - 1, p1)
   v1 = in0 + v0
-for a0 in 0..3:
-  for a1 in 0..4:
-    v0 = call s_e1601a56e3f0[X, S](a0, a1)
-    out[a0, a1] = v0
+for a0 in 0..12:
+  v0 = call s_e1601a56e3f0[X, S](a0 / 4, a0 % 4)
+  out[a0 / 4, a0 % 4] = v0

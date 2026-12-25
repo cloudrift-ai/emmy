@@ -23,12 +23,9 @@ sub s_866f61dd7bca(p0 in 0..4, p1 in 0..6, p2 in 0..3) -> v1:
   in1 = load W[p2, p0]
   v0 = in0 * in1
   v1 = exp(v0)
-for a0 in 0..6:
-  for a1 in 0..2:
-    v0 = call s_866f61dd7bca[X, W](a1 + 2, a0, 0)
-    for a2 in 0..2:
-      last[2 * a1 + a2, a0] = v0
-  for a3 in 0..4:
-    for a4 in 0..3:
-      v1 = call s_866f61dd7bca[X, W](a3, a0, a4)
-      out[a4, a0 + 6 * a3] = v1
+for a0 in 0..24:
+  v0 = call s_866f61dd7bca[X, W](a0 / 12 + 2, a0 % 6, 0)
+  last[a0 / 6, a0 % 6] = v0
+for a1 in 0..72:
+  v1 = call s_866f61dd7bca[X, W](a1 / 6 % 4, a1 % 6, a1 / 24)
+  out[a1 / 24, a1 % 24] = v1

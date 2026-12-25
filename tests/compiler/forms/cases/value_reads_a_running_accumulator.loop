@@ -16,16 +16,15 @@ for i in 0..4:
     out[i, c] = s
     top[i, c] = run
 # form
-for a0 in 0..4:
-  for a1 in 0..8:
-    for a2 in 0..16:
-      in0 = load X[a0, a2]
-      v0 = maximum(acc1, in0)
-      v1 = acc1 - v0
-      v2 = exp(v1)
-      in1 = load V[a2, a1]
-      v3 = in1 * v2
-      acc0 <- add(acc0, v3) over a2
-      acc1 <- maximum(acc1, in0) over a2
-    out[a0, a1] = acc0
-    top[a0, a1] = acc1
+for a0 in 0..32:
+  for a1 in 0..16:
+    in0 = load X[a0 / 8, a1]
+    v0 = maximum(acc1, in0)
+    v1 = acc1 - v0
+    v2 = exp(v1)
+    in1 = load V[a1, a0 % 8]
+    v3 = in1 * v2
+    acc0 <- add(acc0, v3) over a1
+    acc1 <- maximum(acc1, in0) over a1
+  out[a0 / 8, a0 % 8] = acc0
+  top[a0 / 8, a0 % 8] = acc1

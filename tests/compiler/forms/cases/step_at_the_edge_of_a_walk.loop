@@ -73,7 +73,6 @@ sub s_e4d573835e26(p0 in 0..4, p1 in 0..5, p2 in 0..5) -> v2 seed s_90777efb340f
   v2 = select:
     v0 when p0 + 1 == p1 && p2 < p0 + 1
     v1 when true
-for a0 in 0..5:
-  for a1 in 0..5:
-    v0 = call s_e4d573835e26[A](3, a0, a1)
-    out[a0, a1] = v0
+for a0 in 0..25:
+  v0 = call s_e4d573835e26[A](3, a0 / 5, a0 % 5)
+  out[a0 / 5, a0 % 5] = v0

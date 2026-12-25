@@ -33,8 +33,6 @@ sub s_8992b717c1c4(p0 in 0..5, p1 in 0..8, p2 in 0..8) -> v2 seed s_5a910c167691
   v0 = call s_8a63e09fe342[](p0, p2)
   v1 = recur(p0 - 1, p0 + 2, p2)
   v2 = v0 + v1
-for a0 in 0..5:
-  for a1 in 0..8:
-    for a2 in 0..8:
-      v0 = call s_8992b717c1c4[T](a0, a1, a2)
-      out[a0, a1, a2] = v0
+for a0 in 0..320:
+  v0 = call s_8992b717c1c4[T](a0 / 64, a0 / 8 % 8, a0 % 8)
+  out[a0 / 64, a0 / 8 % 8, a0 % 8] = v0

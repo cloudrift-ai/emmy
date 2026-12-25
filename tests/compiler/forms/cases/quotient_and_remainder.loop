@@ -1,5 +1,5 @@
-# A loop of 8 read by a quotient and a remainder of 4, divisors that nest: the loop is cut into loops of 2 and 4, each
-# read alone, and every index of the loop is affine in them.
+# A loop of 8 read by a quotient and a remainder of 4, divisors that nest: the loop stays one loop, read at its quotient
+# and at its remainder.
 # body
 for h in 0..8:
   f32 x = load X[h / 4]
@@ -7,9 +7,8 @@ for h in 0..8:
   t = x + y
   T[h] = t
 # form
-for a0 in 0..2:
-  f32 in0 = load X[a0]
-  for a1 in 0..4:
-    f32 in1 = load Y[a1]
-    v0 = in0 + in1
-    T[4 * a0 + a1] = v0
+for a0 in 0..8:
+  f32 in0 = load X[a0 / 4]
+  f32 in1 = load Y[a0 % 4]
+  v0 = in0 + in1
+  T[a0] = v0

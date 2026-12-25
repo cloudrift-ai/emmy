@@ -10,12 +10,11 @@ for i in 0..4:
       a <- add(a, p) over k
     O[i, j] = a
 # form
-for a0 in 0..4:
-  for a1 in 0..8:
-    for a2 in 0..16:
-      in0 = load X[a0, a2]
-      in1 = load W[a1, a2]
-      acc0 <- add(acc0, in0) over a2
-      v0 = acc0 * in1
-      acc1 <- add(acc1, v0) over a2
-    O[a0, a1] = acc1
+for a0 in 0..32:
+  for a1 in 0..16:
+    in0 = load X[a0 / 8, a1]
+    in1 = load W[a0 % 8, a1]
+    acc0 <- add(acc0, in0) over a1
+    v0 = acc0 * in1
+    acc1 <- add(acc1, v0) over a1
+  O[a0 / 8, a0 % 8] = acc1

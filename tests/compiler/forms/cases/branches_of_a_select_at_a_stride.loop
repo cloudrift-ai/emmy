@@ -14,7 +14,6 @@ for t in 0..4:
       r3 when true
     out[t, j] = v
 # form
-for a0 in 0..4:
-  for a1 in 0..8:
-    in0 = load A[a0, a1]
-    out[a0, a1] = in0
+for a0 in 0..32:
+  in0 = load A[a0 / 8, a0 % 8]
+  out[a0 / 8, a0 % 8] = in0

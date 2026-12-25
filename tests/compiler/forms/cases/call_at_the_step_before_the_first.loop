@@ -20,8 +20,6 @@ for s in 0..5:
       v = call S[T](0 - 1, i, j)
       out[s, i, j] = v
 # form
-for a0 in 0..5:
-  for a1 in 0..8:
-    for a2 in 0..8:
-      in0 = load T[a1, a2]
-      out[a0, a1, a2] = in0
+for a0 in 0..320:
+  in0 = load T[a0 / 8 % 8, a0 % 8]
+  out[a0 / 64, a0 / 8 % 8, a0 % 8] = in0

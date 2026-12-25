@@ -18,10 +18,9 @@ for q in 0..8:
     B[q, p] = zc
     A[p, q] = zc
 # form
-for a0 in 0..8:
-  in0 = load Y[a0]
-  for a1 in 0..8:
-    in1 = load X[a1]
-    v0 = in1 - in0
-    B[a0, a1] = v0
-    A[a1, a0] = v0
+for a0 in 0..64:
+  in0 = load Y[a0 / 8]
+  in1 = load X[a0 % 8]
+  v0 = in1 - in0
+  B[a0 / 8, a0 % 8] = v0
+  A[a0 % 8, a0 / 8] = v0

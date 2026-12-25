@@ -49,7 +49,6 @@ sub s_7f63f7f1a74e(p0 in 0..7, p1 in 0..8, p2 in 0..8) -> v2 seed s_5a910c167691
   v2 = select:
     v0 when p0 + 1 == p1
     v1 when true
-for a0 in 0..8:
-  for a1 in 0..8:
-    v0 = call s_7f63f7f1a74e[a](6, a0, a1)
-    out[a0, a1] = v0
+for a0 in 0..64:
+  v0 = call s_7f63f7f1a74e[a](6, a0 / 8, a0 % 8)
+  out[a0 / 8, a0 % 8] = v0

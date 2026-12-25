@@ -9,9 +9,10 @@ for a in 0..5:
         acc <- add(acc, x) over j
     out[a, b] = acc
 # form
-for a0 in 0..5:
-  for a1 in 0..2 of 3:
-    in0 = load X[a0, a1]
-    acc0 <- add(acc0, in0) over a1
-  for a2 in 0..6:
-    out[a0, a2] = acc0
+sub s_16f34933a80e(p0 in 0..5) -> acc0:
+  for a0 in 0..2 of 3:
+    in0 = load X[p0, a0]
+    acc0 <- add(acc0, in0) over a0
+for a0 in 0..30:
+  v0 = call s_16f34933a80e[X](a0 / 6)
+  out[a0 / 6, a0 % 6] = v0

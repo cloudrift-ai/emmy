@@ -31,9 +31,8 @@ sub s_fd67a623c716(p0 in 0..13, p1 in 0..16, p2 in 0..2) -> v1:
     in0 when p0 < 3
     in1 when true
   v1 = in2 * v0
-for a0 in 0..12:
-  for a1 in 0..16:
-    v0 = call s_fd67a623c716[H, X, P](a0, a1, 0)
-    v1 = call s_fd67a623c716[H, X, P](a0 + 1, a1, 1)
-    one[a0, a1] = v0
-    two[a0, a1] = v1
+for a0 in 0..192:
+  v0 = call s_fd67a623c716[H, X, P](a0 / 16 + 1, a0 % 16, 1)
+  v1 = call s_fd67a623c716[H, X, P](a0 / 16, a0 % 16, 0)
+  one[a0 / 16, a0 % 16] = v1
+  two[a0 / 16, a0 % 16] = v0

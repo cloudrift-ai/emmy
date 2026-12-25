@@ -26,12 +26,10 @@ sub s_442e0a715804(p0 in 0..4, p1 in 0..8) -> v2:
   v0 = call s_150043525ad0[W, X](p0, p1)
   v1 = sigmoid(v0)
   v2 = v0 * v1
-for a0 in 0..2:
-  for a1 in 0..4:
-    in0 = load M[a0, a1]
-    for a2 in 0..8:
-      v0 = call s_442e0a715804[W, X](a1, a2)
-      v1 = in0 * v0
-      v2 = call s_150043525ad0[W, X](a1, a2)
-      v3 = v1 - v2
-      out[a0, a1, a2] = v3
+for a0 in 0..64:
+  v0 = call s_442e0a715804[W, X](a0 / 8 % 4, a0 % 8)
+  v1 = call s_150043525ad0[W, X](a0 / 8 % 4, a0 % 8)
+  in0 = load M[a0 / 32, a0 / 8 % 4]
+  v2 = in0 * v0
+  v3 = v2 - v1
+  out[a0 / 32, a0 / 8 % 4, a0 % 8] = v3

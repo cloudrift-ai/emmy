@@ -1,5 +1,5 @@
-# A loop of 8 read by quotients of 4 and of 2 and a remainder of 2: three digits of 2, the most significant
-# outermost, and every index affine in them.
+# A loop of 8 read by quotients of 4 and of 2 and a remainder of 2: one loop of 8, each load at its quotient or its
+# remainder.
 # body
 for h in 0..8:
   f32 x = load X[h / 4]
@@ -9,11 +9,9 @@ for h in 0..8:
   u = t + z
   T[h] = u
 # form
-for a0 in 0..2:
-  f32 in0 = load X[a0]
-  for a1 in 0..2:
-    f32 in1 = load Y[2 * a0 + a1]
-    for a2 in 0..2:
-      f32 in2 = load Z[a2]
-      v0 = in0 + in1 + in2
-      T[4 * a0 + 2 * a1 + a2] = v0
+for a0 in 0..8:
+  f32 in0 = load Y[a0 / 2]
+  f32 in1 = load X[a0 / 4]
+  f32 in2 = load Z[a0 % 2]
+  v0 = in0 + in1 + in2
+  T[a0] = v0

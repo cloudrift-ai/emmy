@@ -38,8 +38,6 @@ sub s_2703bb80a0a2(p0 in 0..5, p1 in 0..8, p2 in 0..8) -> v2 seed s_9ee15259f7d0
   v2 = select:
     v0 when p0 + 2 == p2 && p1 < p0 + 2
     v1 when true
-for a0 in 0..5:
-  for a1 in 0..8:
-    for a2 in 0..8:
-      v0 = call s_2703bb80a0a2[T](a0, a2, a1)
-      out[a0, a1, a2] = v0
+for a0 in 0..320:
+  v0 = call s_2703bb80a0a2[T](a0 / 64, a0 % 8, a0 / 8 % 8)
+  out[a0 / 64, a0 / 8 % 8, a0 % 8] = v0
