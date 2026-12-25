@@ -119,7 +119,14 @@ pub(super) struct Site {
     computes: Arc<[Name]>,
     /// The value with its integers apart, its buffers left unnamed or not ([`Site::way`]): what the cone, the result
     /// and the marks say, read once for every value that holds them.
-    read: Arc<[OnceLock<Option<Apart>>; 2]>,
+    read: Arc<[OnceLock<Option<ReadApart>>; 2]>,
+}
+
+/// A value with its integers apart, and which of them are no place of it: the length of a loop, or what is written
+/// nowhere in the value, as the extent of a loop put around it to read it.
+struct ReadApart {
+    read: Apart,
+    lengths: Vec<usize>,
 }
 
 /// How a value is read, which every value of one subroutine has in common: what is computed from its arguments once
@@ -246,29 +253,8 @@ impl Site {
     /// How the value is read ([`Way`]), its buffers left unnamed where `others`, and the value with its integers
     /// apart: two values read one way are one subroutine, called at the place of each.
     fn way(&self, others: bool) -> Result<(Way, Apart)> {
-        let apart = || {
-            let around: Vec<Name> = (0..self.arguments.len()).map(argument).collect();
-            let buffer = |name: &Name| match others {
-                true => Key::None,
-                false => Key::Str(*name),
-            };
-            let marked: HashSet<usize> = self.marks.keys().copied().collect();
-            Apart::value(&self.cone, self.result, &around, &buffer, &marked)
-        };
-        let read = (self.read[usize::from(others)].get_or_init(apart).clone())
-            .ok_or_else(|| Error::Value("the cone of a value does not define it".into()))?;
-        let mut loops = HashSet::new();
-        self.cone.walk(&mut |here| {
-            if let Statement::Loop(l) = &**here.stmt() {
-                loops.insert(Arc::as_ptr(&l.axis) as usize);
-            }
-        });
-        // An integer written nowhere in the value is the extent of a loop put around it to read it: a length too.
-        let own = places(&self.cone);
-        let fixed = |site: &&crate::numbering::Site| {
-            loops.contains(&site.place) || !own.contains(&site.place)
-        };
-        let lengths = read.integers.iter().filter(fixed);
+        let ReadApart { read, lengths } = self.apart(others)?;
+        let lengths = lengths.iter().map(|at| read.integers[*at].value);
         let way = Way {
             content: read.number.clone(),
             arguments: self.arguments.clone(),
@@ -277,9 +263,35 @@ impl Site {
                 .chain(read.integers.iter().map(|site| self.passed_at(site)))
                 .map(|held| held.axis().map(|(extent, _)| extent.clone()))
                 .collect(),
-            extents: lengths.map(|site| site.value).collect(),
+            extents: lengths.collect(),
         };
-        Ok((way, read))
+        Ok((way, read.clone()))
+    }
+
+    /// The value with its integers apart, its buffers left unnamed where `others`.
+    fn apart(&self, others: bool) -> Result<&ReadApart> {
+        let apart = || {
+            let around: Vec<Name> = (0..self.arguments.len()).map(argument).collect();
+            let buffer = |name: &Name| match others {
+                true => Key::None,
+                false => Key::Str(*name),
+            };
+            let marked: HashSet<usize> = self.marks.keys().copied().collect();
+            let read = Apart::value(&self.cone, self.result, &around, &buffer, &marked)?;
+            let mut own = places(&self.cone);
+            self.cone.walk(&mut |here| {
+                if let Statement::Loop(l) = &**here.stmt() {
+                    own.remove(&(Arc::as_ptr(&l.axis) as usize));
+                }
+            });
+            let lengths = (read.integers.iter().enumerate())
+                .filter(|(_, site)| !own.contains(&site.place))
+                .map(|(at, _)| at)
+                .collect();
+            Some(ReadApart { read, lengths })
+        };
+        let read = self.read[usize::from(others)].get_or_init(apart).as_ref();
+        read.ok_or_else(|| Error::Value("the cone of a value does not define it".into()))
     }
 }
 
@@ -298,20 +310,22 @@ impl Site {
     }
 }
 
-/// One value among those read one way: the value, what it is with its integers apart whatever buffers it reads, and
-/// what it is so with the buffers it reads.
-type Member = (Site, Apart, Apart);
+/// One value among those read one way: the value, and what it is with its integers apart whatever buffers it reads.
+type Member = (Site, Apart);
 
-/// The integers of the values of one way, `group`, those of values over the same buffers in one order. With the buffers
+/// The integers of the values of one way, `group`, those of values over the same buffers in one order, `named` what
+/// each value is with its integers apart and the buffers it reads named. With the buffers
 /// left unnamed the two factors of `K[i] * V[j]` are alike, and which of their places stands first is no part of the
 /// value. With the buffers named each has its own, so the values that read the same ones are matched by those.
-fn in_one_order(group: &mut [Member]) {
+fn in_one_order(group: &mut [Member], named: &[Apart]) {
     for index in 1..group.len() {
-        let (ahead, rest) = group.split_at_mut(index);
-        let (_, read, own) = &mut rest[0];
-        let Some((_, first, named)) = ahead.iter().find(|held| held.2.number == own.number) else {
+        let own = &named[index];
+        let Some(at) = (0..index).find(|at| named[*at].number == own.number) else {
             continue;
         };
+        let (ahead, rest) = group.split_at_mut(index);
+        let ((_, first), named) = (&ahead[at], &named[at]);
+        let (_, read) = &mut rest[0];
         let mut left: Vec<usize> = (0..named.integers.len()).collect();
         let mut taken = |place: usize| -> Option<crate::numbering::Site> {
             let at = (left.iter()).position(|at| named.integers[*at].place == place)?;
@@ -333,13 +347,12 @@ fn in_one_order(group: &mut [Member]) {
 pub(super) fn by_value(sites: Vec<Site>, others: bool) -> Result<Vec<Vec<Vec<Site>>>> {
     let read = |site: Site| -> Result<(Way, Member)> {
         let (way, read) = site.way(others)?;
-        let own = site.way(false)?.1;
-        Ok((way, (site, read, own)))
+        Ok((way, (site, read)))
     };
     let mut left: Vec<(Way, Member)> = sites.into_iter().map(read).collect::<Result<_>>()?;
     // No order of the statements decides which group stands first, nor which of its values the others are calls of:
     // of as many parameters, the one of the greatest content, and of those the one at the least integers.
-    left.sort_by_cached_key(|(way, (site, read, _))| {
+    left.sort_by_cached_key(|(way, (site, read))| {
         let content = Reverse(way.content.clone());
         (Reverse(site.passed()), content, read.values())
     });
@@ -365,29 +378,39 @@ pub(super) fn by_value(sites: Vec<Site>, others: bool) -> Result<Vec<Vec<Vec<Sit
 /// here, and what the places are of each other is the solved table's to say ([`solve`]). The parameters are those
 /// of the whole way, so the values over other buffers are one content.
 fn at_their_places(mut group: Vec<Member>) -> Result<Vec<Vec<Site>>> {
-    in_one_order(&mut group);
+    // The buffers tell no two values apart that are one cone.
+    let one = (group.iter()).all(|(site, _)| Arc::ptr_eq(&site.read, &group[0].0.read));
+    let mut by_buffers: Vec<Vec<usize>> = Vec::new();
+    if one {
+        by_buffers.push((0..group.len()).collect());
+    } else {
+        let named = group.iter().map(|(site, _)| site.apart(false));
+        let named = named.map(|named| Ok(named?.read.clone()));
+        let named: Vec<Apart> = named.collect::<Result<_>>()?;
+        in_one_order(&mut group, &named);
+        for (index, own) in named.iter().enumerate() {
+            let alike = |members: &&mut Vec<usize>| named[members[0]].number == own.number;
+            match by_buffers.iter_mut().find(alike) {
+                Some(members) => members.push(index),
+                None => by_buffers.push(vec![index]),
+            }
+        }
+    }
     let mut holes = Holes::of(&group[0].1);
-    if !group[1..].iter().all(|(_, read, _)| holes.take(read)) {
+    if !group[1..].iter().all(|(_, read)| holes.take(read)) {
         return Err(Error::Value(
             "two values of one content hold another count of integers".into(),
         ));
     }
     // Whether a value of the way holds a place at the integer `hole`: a hole then, whatever integer stands there.
     let place = |index: usize, hole: usize| {
-        let (site, read, _) = &group[index];
+        let (site, read) = &group[index];
         site.marks.contains_key(&read.integers[hole].place)
     };
     let marked = |hole: usize| (0..group.len()).any(|index| place(index, hole));
     let apart = holes.apart(&marked);
-    let mut by_buffers: Vec<(&Number, Vec<usize>)> = Vec::new();
-    for (index, (.., own)) in group.iter().enumerate() {
-        match (by_buffers.iter_mut()).find(|(held, _)| **held == own.number) {
-            Some((_, members)) => members.push(index),
-            None => by_buffers.push((&own.number, vec![index])),
-        }
-    }
     let placed = |members: &Vec<usize>| -> Vec<Site> {
-        let (general, read, _) = &group[members[0]];
+        let (general, read) = &group[members[0]];
         if apart.is_empty() {
             return members.iter().map(|at| group[*at].0.clone()).collect();
         }
@@ -412,7 +435,7 @@ fn at_their_places(mut group: Vec<Member>) -> Result<Vec<Vec<Site>>> {
         let mut arguments = general.arguments.clone();
         arguments.extend((0..apart.len()).map(|at| Expression::var(&parameter(from + at))));
         let at_its_place = |index: &usize| {
-            let (site, read, _) = &group[*index];
+            let (site, read) = &group[*index];
             let mut parameters = site.parameters.clone();
             let passes = |hole: &usize| site.passed_at(&read.integers[*hole]);
             parameters.extend((apart.iter()).map(|(hole, _)| passes(hole)));
@@ -435,10 +458,7 @@ fn at_their_places(mut group: Vec<Member>) -> Result<Vec<Vec<Site>>> {
         };
         members.iter().map(at_its_place).collect()
     };
-    Ok(by_buffers
-        .iter()
-        .map(|(_, members)| placed(members))
-        .collect())
+    Ok(by_buffers.iter().map(placed).collect())
 }
 
 /// The name of the `position`th expression a cone reads of the outside, while a subroutine is built.
@@ -1087,7 +1107,7 @@ struct Reading {
     /// The cone over its arguments in that order, each node its own.
     cone: Body,
     marks: HashMap<usize, usize>,
-    read: Arc<[OnceLock<Option<Apart>>; 2]>,
+    read: Arc<[OnceLock<Option<ReadApart>>; 2]>,
 }
 
 impl Reading {
