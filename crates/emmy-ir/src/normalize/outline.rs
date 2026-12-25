@@ -30,7 +30,7 @@ use crate::expr::{Affine, Expr, ExprClass, Expression, SimplifyCtx, affine_form}
 use crate::field::{Axes, Exprs, Rewriter};
 use crate::numbering::{Apart, Holes, Key, Number, Value, moved, places, role, unshared};
 use crate::order::updates_ahead;
-use crate::statement::{Call, Load, Loop, Roles, Select, SelectBranch, Statement};
+use crate::statement::{Call, Load, Roles, Select, SelectBranch, Statement};
 use crate::{Error, Name, Result};
 
 /// Where a search for a value's definition ended.
@@ -1116,8 +1116,8 @@ fn parameters_of(
 /// The ways the arguments of `site` change places and leave the value what it is, each the argument every place
 /// then takes. The ways tried are the two loads of a buffer the value loads twice with their arguments changed over,
 /// entry by entry, and all such buffers at once: the two operands of a product of one buffer are one value whichever
-/// is which. A way is kept where the value has one number either way round, each argument told by an extent of its
-/// own, so no way is kept that the value is not.
+/// is which. A way is kept where the value has one number either way round, each argument a coordinate of its own,
+/// so no way is kept that the value is not.
 fn turned(site: &Site) -> Result<Vec<Vec<usize>>> {
     let count = site.arguments.len();
     let stated: Vec<Name> = (0..count).map(argument).collect();
@@ -1166,15 +1166,7 @@ fn turned(site: &Site) -> Result<Vec<Vec<usize>>> {
             .map(|at| (stated[at], Expression::var(&stated[way[at]])))
             .collect();
         let cone = substituted(&site.cone, &to);
-        let over = stated
-            .iter()
-            .enumerate()
-            .rev()
-            .fold(cone, |inner, (at, name)| {
-                let axis = Axis::new(name, Dim::static_(TOLD + at as i64), None);
-                Body::new(vec![Loop::over(axis, inner)])
-            });
-        role(&over, Some(site.result), &[], 0, &[], &|name| {
+        role(&cone, Some(site.result), &[], 0, &stated, &|name| {
             Key::Str(*name)
         })
     };
@@ -1187,9 +1179,6 @@ fn turned(site: &Site) -> Result<Vec<Vec<usize>>> {
     }
     Ok(kept)
 }
-
-/// The extent the first argument of a value is told by where two ways round are compared ([`turned`]).
-const TOLD: i64 = 1 << 20;
 
 /// What the one subroutine of the values `sites` stands over: the box of its parameters, and what each argument of
 /// the way is made of them. Values of one way over other buffers are calls of one subroutine where these are one.
