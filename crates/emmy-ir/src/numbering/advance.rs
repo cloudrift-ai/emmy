@@ -439,7 +439,8 @@ impl Proved {
             places.get(&place).map(|(_, delta)| add(*delta))
         });
         let mut refused = None;
-        // The loops stand as they stood: `at_its_nodes` writes expressions alone, so an axis is still told by its place.
+        // The loops stand as they stood: `at_its_nodes` writes expressions alone, so an axis is still told by its
+        // place.
         let body = at_its_place.map(&mut |stmt| {
             let Statement::Loop(l) = &**stmt else {
                 return Some(vec![stmt.clone()]);

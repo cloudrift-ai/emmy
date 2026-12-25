@@ -411,7 +411,7 @@ macro_rules! with_statement_types {
                 /// `nbytes` ∈ {4, 8, 16} (the cp.async copy sizes). 16-byte copies use the `.cg` (cache-global, bypass-L1)
                 /// qualifier — the streaming form CUTLASS / cuBLAS use, requiring 16-byte-aligned smem + global addresses — and
                 /// 4/8-byte copies use `.ca`. `smem_index` / `src_index` address the *start* of the contiguous chunk;
-                /// the fill (`cp_async_fill`) picks the widest legal `nbytes` so e.g. an fp16 tile stages 8 halves per `cp.async`.
+                /// `cp_async_fill` picks the widest legal `nbytes` so e.g. an fp16 tile stages 8 halves per `cp.async`.
                 ///
                 /// The shared address is 32-bit and the global one 64-bit; indices flatten against the buffer's declared shape
                 /// (same as `Load` / `Write`).
