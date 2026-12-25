@@ -596,8 +596,8 @@ impl Alone {
     /// Each load of `other` is a load of this value at that integer, so the two read one cell of one buffer at each
     /// of `points`, which give a value to every other coordinate the two read. An entry of an index says so where it
     /// is closed there in both: one that reads a loop of its own value says nothing. A load the two hold is the same
-    /// load in both, and is none of the others. This value does not say what a subroutine it calls loads, so one
-    /// that calls says nothing.
+    /// load in both, and is none of the others. What a subroutine loads is no load of the value that calls it: the
+    /// normal form of the operations keeps the calls it is given, so a call is never read as a load.
     pub(super) fn where_loads_allow(
         &self,
         other: &Alone,
@@ -616,8 +616,7 @@ impl Alone {
             });
             loads.collect()
         };
-        let calls = |stmt: &Arc<Statement>| matches!(**stmt, Statement::Call(_));
-        if last - first >= MOST || self.cone.iter_stmts().iter().any(calls) {
+        if last - first >= MOST {
             return None;
         }
         let (mut ours, mut theirs) = (loads(self), loads(other));
@@ -632,8 +631,7 @@ impl Alone {
         let buffers = |loads: &HashMap<Name, (Name, Exprs)>| -> BTreeSet<Name> {
             loads.values().map(|(buffer, _)| *buffer).collect()
         };
-        if stays && !other.cone.iter_stmts().iter().any(calls) && buffers(&ours) != buffers(&theirs)
-        {
+        if stays && buffers(&ours) != buffers(&theirs) {
             return Some(Vec::new());
         }
         ours.retain(|name, _| theirs.remove(name).is_none());
