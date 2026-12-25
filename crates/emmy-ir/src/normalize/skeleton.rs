@@ -704,10 +704,9 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
             // What is no walk. A step that computes nothing only moves the state before it: a choice among values
             // and a copy compute nothing, and written out such a chain is the one read it comes to, however it was
             // given. And where the table holds no integer that is another at the next step, and a step reads the
-            // state before at the cell it stores alone, the steps are one function applied again to a cell: asked
-            // of a chain among the statements alone, which stays the statements it is. A chain of subroutines whose
-            // steps compute is rolled whatever its step: refused, it is written out, and a long one is then an
-            // expression nested once a step, which the written-out form of a golden program did not come through.
+            // state before at the cell it stores alone, the steps are one function applied again to a cell: written
+            // out, they are the operations they are, whether the chain was given as subroutines or stands among
+            // the statements.
             {
                 let step = plains[anchor].iter_stmts();
                 fn back(stmt: &Arc<Statement>) -> Option<&Arc<[Expression]>> {
@@ -728,7 +727,7 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
                     .iter()
                     .filter_map(back)
                     .all(|cell| Some(cell) == stored);
-                let again = walks && proved.moving().is_empty() && own;
+                let again = proved.moving().is_empty() && own;
                 if !step.iter().any(computes) || again {
                     continue;
                 }

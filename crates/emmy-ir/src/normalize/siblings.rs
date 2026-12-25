@@ -563,6 +563,73 @@ fn as_read(e: &Expression, one: &Nest, other: &Nest, pairs: &[(usize, usize)]) -
     e.substitute(&sigma)
 }
 
+/// `one` with a loop of it cut into two, where `other` reads by two loops of its own the cells `one` reads by that
+/// loop: the two touch one buffer at one position, `one` by the coordinate `h` of a loop and `other` by `3 * a + b`,
+/// `b` over three values and `a` over a third of what `h` takes. The loop is then the two digits, each of them a
+/// loop the other has, and what read `h` reads `3 * a + b`. A loop the nest reads its own store back along stays
+/// whole. `None` where no loop is cut.
+fn in_digits_of(one: &Nest, other: &Nest) -> Option<Nest> {
+    let loop_of =
+        |nest: &Nest, name: &Name| nest.chain.iter().position(|held| held.axis.name == *name);
+    for (buffer, _, index) in one.touches() {
+        let met = other.touches().into_iter();
+        for (_, _, at) in met.filter(|(its, _, at)| *its == buffer && at.len() == index.len()) {
+            for (e, f) in index.iter().zip(&at) {
+                let whole = e.as_var().and_then(|name| loop_of(one, name));
+                let Some((whole, sum)) = whole.zip(Affine::of(f, &|_| true)) else {
+                    continue;
+                };
+                let name = one.chain[whole].axis.name;
+                let digits: Vec<(usize, i64)> = (sum.terms.iter())
+                    .filter_map(|(name, by)| Some((loop_of(other, name)?, *by)))
+                    .collect();
+                let (high, low, by) = match digits[..] {
+                    [(high, by), (low, 1)] | [(low, 1), (high, by)] if by > 1 => (high, low, by),
+                    _ => continue,
+                };
+                let extent = |held: &Loop| held.axis.extent.as_static();
+                let (taken, halves) = (
+                    extent(&one.chain[whole]),
+                    [high, low].map(|at| extent(&other.chain[at])),
+                );
+                let fits = sum.constant == 0
+                    && sum.terms.len() == 2
+                    && halves == [taken.map(|taken| taken / by), Some(by)]
+                    && taken.is_some_and(|taken| taken % by == 0)
+                    && !one.terminal.reads_back(&name);
+                if !fits {
+                    continue;
+                }
+                let digit = |place: usize, extent: i64| Loop {
+                    axis: Axis::new(&format!("{name}__{place}"), Dim::static_(extent), None),
+                    ..one.chain[whole].clone()
+                };
+                let cut = [digit(0, taken? / by), digit(1, by)];
+                let read = Expression::binary(
+                    Operation::Add,
+                    Expression::binary(
+                        Operation::Multiply,
+                        Expression::int(by),
+                        Expression::var(&cut[0].axis.name),
+                    ),
+                    Expression::var(&cut[1].axis.name),
+                );
+                let sigma: HashMap<Name, Expression> = [(name, read)].into();
+                let stmts = one.terminal.stmts().iter();
+                let terminal = Body::new(
+                    stmts
+                        .map(|stmt| Statement::substitute(stmt, &sigma))
+                        .collect(),
+                );
+                let mut chain = one.chain.clone();
+                chain.splice(whole..=whole, cut);
+                return Some(Nest { chain, terminal });
+            }
+        }
+    }
+    None
+}
+
 /// The loops of `one` and of `other` that are one loop, each pair by its places in the two chains. Two loops are one
 /// where the nests touch one buffer at one position by them, by the same expression: first where one stores what the
 /// other loads, then where both load or both store. The loops left pair by their extent, in the order each nest has
@@ -801,6 +868,13 @@ pub(super) fn nests_over_shared_loops(body: &Body) -> Result<Body> {
                 if follow.terminal.defined().iter().any(held) {
                     continue;
                 }
+                // A loop one of them reads cells by, where the other reads the same cells by two of its own, is
+                // those two loops.
+                let cut = (in_digits_of(lead, follow), in_digits_of(follow, lead));
+                let (lead, follow) = (
+                    cut.0.as_ref().unwrap_or(lead),
+                    cut.1.as_ref().unwrap_or(follow),
+                );
                 // The one that stood first in the body runs first inside the shared loops.
                 let leads = at < other;
                 let (one, behind) = match leads {
