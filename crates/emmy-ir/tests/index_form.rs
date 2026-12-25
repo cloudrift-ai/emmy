@@ -6,8 +6,6 @@ use emmy_ir::text::parse_body;
 /// The indexes of the decided forms that are outside the form, each a quotient of a choice. One that leaves the list
 /// is a form that reads its choice over the quotient now, and a new one is an index nothing reads as a sum.
 const OUTSIDE: &[&str] = &[
-    "clamped_group_given_by_head_and_row: load Y[128 * ((p0 < 16 ? p1 : 0) / 3)]",
-    "clamped_group_given_by_head_and_row: load Z[16 * ((p0 < 16 ? p1 : 0) / 3)]",
     "test_over_a_parameter: load X[(0 == a0 ? 0 : p0) / 2]",
 ];
 

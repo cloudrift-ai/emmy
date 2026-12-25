@@ -16,7 +16,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-use super::arguments::{Parameter, made_of, parameter, repeated_over};
+use super::arguments::{Parameter, made_of, parameter};
 use super::canonical::{AffineTerms, affine_sum, unranked, value_canonical};
 use super::solve::solve;
 use super::{
@@ -879,7 +879,6 @@ impl<'a> Sites<'a> {
         let Some((_, places)) = made_of(&placed, &axes, &ctx) else {
             return Ok(None);
         };
-        let every: Vec<Parameter> = parameters.iter().chain(&places).cloned().collect();
         // A loop that none of the value's arguments read, around one they do read, walks it again at every trip: its
         // call stands in the innermost loop it reads, which placement cannot move out of the other.
         let read = |name: &Name| {
@@ -889,14 +888,61 @@ impl<'a> Sites<'a> {
         // The cells of a step are no loops one inside another: the order they stand in is the recurrence's to
         // choose, and a cell a value of the step does not read repeats it wherever it stands among the others.
         let cell = |place: usize| self.step && place < self.around.len() && nest.iter().any(read);
-        // So does a loop they read through a quotient alone: its trips are fewer values than it has.
-        let repeats = |(place, name): &(usize, &Name)| {
-            ((*place < innermost || cell(*place)) && !read(name))
-                || repeated_over(&every, **name, &ctx)
-        };
         let loops = match self.walked {
             true => 0,
             false => self.around.len(),
+        };
+        // So do the loops a value reads where the box of its parameters holds fewer cells than they have trips: it
+        // reads them through a quotient, a choice or a sum that takes fewer values, and is computed again where
+        // those come round. The box is the solved table's of this one value. A loop a parameter is, alone and
+        // whole, repeats nothing.
+        let walked: &[Name] = &nest[loops.min(nest.len())..];
+        // A value that loads a buffer the body stores is another value each time the buffer has been stored: the
+        // same row read at two trips is two contents, and no loop repeats it, whatever the value passes.
+        let stored = &self.body.buffers().1;
+        let mut settled = true;
+        cone.walk(&mut |here| {
+            if let Statement::Load(load) = &**here.stmt() {
+                settled &= !stored.contains(&load.input);
+            }
+        });
+        let through = || -> Option<Vec<Name>> {
+            let held: Vec<&Passed> = passed.iter().chain(&placed).collect();
+            let table: Vec<Expression> = held.iter().map(|held| held.value.clone()).collect();
+            let found = solve(&[table], &[&ctx], &kept_name, &|hole| held[hole].tested)?;
+            let reads = |passes: &Expression| -> Vec<Name> {
+                let read = passes.free_vars().into_iter();
+                read.filter(|name| walked.contains(name)).collect()
+            };
+            let moving: Vec<(usize, Vec<Name>)> = (found.passed[0].iter().enumerate())
+                .map(|(param, passes)| (param, reads(passes)))
+                .filter(|(_, read)| !read.is_empty())
+                .collect();
+            let cells: std::collections::BTreeSet<Name> =
+                moving.iter().flat_map(|(_, read)| read.clone()).collect();
+            let taken = (moving.iter()).try_fold(1u128, |taken, (param, _)| {
+                taken.checked_mul(found.sides[*param])
+            })?;
+            let trips = cells.iter().try_fold(1u128, |trips, name| {
+                let range = ctx.ranges.get(name)?;
+                trips.checked_mul(u128::try_from(range.hi - range.lo + 1).ok()?)
+            })?;
+            // A parameter that is one coordinate, each of its values once.
+            let is = |passes: &Expression, name: &Name| {
+                let whole = Affine::of(passes, &|read| read == *name);
+                passes.free_vars() == [*name]
+                    && whole.is_some_and(|whole| whole.terms.get(name).is_some_and(|by| *by != 0))
+            };
+            let kept = |name: &Name| found.passed[0].iter().any(|passes| is(passes, name));
+            Some(match taken < trips {
+                true => cells.into_iter().filter(|name| !kept(name)).collect(),
+                false => Vec::new(),
+            })
+        };
+        let through = through().unwrap_or_default();
+        let repeats = |(place, name): &(usize, &Name)| {
+            let unread = (*place < innermost || cell(*place)) && !read(name);
+            settled && (unread || through.contains(name))
         };
         let repeated: Vec<Name> = (nest.iter().enumerate().skip(loops))
             .filter(repeats)

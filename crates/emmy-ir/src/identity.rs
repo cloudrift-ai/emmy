@@ -272,10 +272,14 @@ mod tests {
             .iter()
             .filter(|line| line.contains(" = load "))
             .count();
+        // The sixteen cells read ten values of the buffer between them, so what is computed is a subroutine over the
+        // ten, which each cell calls.
         let computed = lines
             .iter()
             .filter(|line| {
-                !line.starts_with("for ") && !line.contains(" = load ") && !line.starts_with("out[")
+                let frame = line.starts_with("for ") || line.starts_with("sub ");
+                let read = line.contains(" = load ") || line.contains(" = call ");
+                !frame && !read && !line.starts_with("out[")
             })
             .count();
         assert_eq!(loads, 1, "{only}");
