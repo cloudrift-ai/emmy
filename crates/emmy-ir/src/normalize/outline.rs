@@ -28,7 +28,7 @@ use crate::body::{Body, Subroutine};
 use crate::elementwise::Operation;
 use crate::expr::{Affine, Expr, ExprClass, Expression, SimplifyCtx, affine_form};
 use crate::field::{Axes, Exprs, Rewriter};
-use crate::numbering::{Apart, Holes, Key, Number, Value, moved, places, role, unshared};
+use crate::numbering::{Apart, Holes, Key, Number, Value, places, role, unshared};
 use crate::order::updates_ahead;
 use crate::statement::{Call, Load, Roles, Select, SelectBranch, Statement};
 use crate::{Error, Name, Result};
@@ -95,9 +95,12 @@ pub(super) struct Site {
     /// they read as fewer values than it has trips.
     repeated: Vec<Name>,
     /// What the value passes at each place of a buffer it loads at the coordinates outside it alone. The cone writes
-    /// the `n`th as the integer [`MARK`]` + n`, so the places stand among its integers, which the values of one way
+    /// each as an integer at a node of its own, so the places stand among its integers, which the values of one way
     /// hold alike: which of them are arguments is said once every value of the way is known ([`at_their_places`]).
     places: Vec<Parameter>,
+    /// The nodes of the cone that are places, each with which of `places` it is: a place is told by its node, and
+    /// the integer written there says nothing.
+    marks: HashMap<usize, usize>,
     /// Which arguments take a role ([`role`]) in the order of the parameters: one that is an integer at every value
     /// of the way takes none, and stands last.
     ranked: Vec<bool>,
@@ -105,9 +108,6 @@ pub(super) struct Site {
     /// kept as they were read.
     computes: Arc<[Name]>,
 }
-
-/// The integer the cone of a value writes its first place as ([`Site::places`]): past every index a kernel has.
-const MARK: i64 = 1 << 40;
 
 /// How a value is read, which every value of one subroutine has in common: what is computed from its arguments once
 /// its integers are left out ([`Apart`]), the arguments over the parameters, the axis of each parameter that is read
@@ -170,25 +170,30 @@ impl Site {
         held.len()
     }
 
-    /// What the value passes where its cone holds the integer `held`: the place it marks, or the integer.
-    fn passed_at(&self, held: i64) -> Parameter {
-        let marked = usize::try_from(held - MARK).ok();
-        let place = marked.and_then(|at| self.places.get(at));
-        place.cloned().unwrap_or_else(|| Parameter::literal(held))
+    /// What the value passes at the integer `held` of its cone: the place that node is, or the integer.
+    fn passed_at(&self, held: &crate::numbering::Site) -> Parameter {
+        let place = self
+            .marks
+            .get(&held.place)
+            .and_then(|at| self.places.get(*at));
+        place
+            .cloned()
+            .unwrap_or_else(|| Parameter::literal(held.value))
     }
 
     /// The value with each place it marks an argument, in the order the places were marked: what a value that is
     /// lined up with no other is read as.
     fn alone(&self) -> Site {
         let from = self.arguments.len();
-        let placed = |held: i64| {
-            let place = usize::try_from(held - MARK).ok()?;
+        let placed = |node: usize| {
+            let place = self.marks.get(&node)?;
             Some(Expression::var(&argument(from + place)))
         };
-        let cone = with_places(&self.cone, &placed);
+        let cone = at_its_nodes(&self.cone, &placed, &|_| None);
         let more = from..from + self.places.len();
         let mut site = self.clone();
         site.cone = cone;
+        site.marks.clear();
         site.arguments
             .extend(more.map(|at| Expression::var(&parameter(at))));
         site.parameters.extend(std::mem::take(&mut site.places));
@@ -204,7 +209,8 @@ impl Site {
             true => Key::None,
             false => Key::Str(*name),
         };
-        let read = Apart::value(&self.cone, self.result, &around, &buffer)?;
+        let marked: HashSet<usize> = self.marks.keys().copied().collect();
+        let read = Apart::value(&self.cone, self.result, &around, &buffer, &marked)?;
         let mut loops = HashSet::new();
         self.cone.walk(&mut |here| {
             if let Statement::Loop(l) = &**here.stmt() {
@@ -222,7 +228,7 @@ impl Site {
             arguments: self.arguments.clone(),
             // The axis of a place it marks is the way's too, in the order the integers stand.
             axes: (self.parameters.iter().cloned())
-                .chain(read.integers.iter().map(|site| self.passed_at(site.value)))
+                .chain(read.integers.iter().map(|site| self.passed_at(site)))
                 .map(|held| held.axis().map(|(extent, _)| extent.clone()))
                 .collect(),
             extents: lengths.map(|site| site.value).collect(),
@@ -231,17 +237,29 @@ impl Site {
     }
 }
 
-/// `cone` with each integer `at` names what it gives: a place the cone marks, as the argument it is.
-fn with_places(cone: &Body, at: &dyn Fn(i64) -> Option<Expression>) -> Body {
-    fn within(e: &Expression, at: &dyn Fn(i64) -> Option<Expression>) -> Expression {
-        match e.int_literal().and_then(at) {
-            Some(held) => held,
-            None => e.map_children(&mut |child| within(child, at)),
+/// `cone`, whose expression nodes are each its own, with each node `stands` names what it gives in its place, and
+/// each node `add` names more by what it gives: a place of the cone as the argument it is, and an integer of it at
+/// another place.
+fn at_its_nodes(
+    cone: &Body,
+    stands: &dyn Fn(usize) -> Option<Expression>,
+    add: &dyn Fn(usize) -> Option<Expression>,
+) -> Body {
+    type At<'a> = &'a dyn Fn(usize) -> Option<Expression>;
+    fn within(e: &Expression, stands: At, add: At) -> Expression {
+        let node = Arc::as_ptr(&e.0) as usize;
+        if let Some(held) = stands(node) {
+            return held;
+        }
+        let inner = e.map_children(&mut |child| within(child, stands, add));
+        match add(node) {
+            Some(more) => Expression::binary(Operation::Add, inner, more),
+            None => inner,
         }
     }
     cone.map(&mut |stmt| {
         Some(vec![Statement::map_expressions(stmt, &mut |e| {
-            within(e, at)
+            within(e, stands, add)
         })])
     })
 }
@@ -313,7 +331,12 @@ fn at_their_places(group: Vec<Member>) -> Vec<Vec<Site>> {
         let all = read[1..].iter().all(|other| holes.take(other));
         all.then_some(holes)
     });
-    let marked = |held: i64| held >= MARK;
+    // Whether a value of the way holds a place at the integer `hole`: a hole then, whatever integer stands there.
+    let place = |index: usize, hole: usize| {
+        let (site, read, _) = &group[index];
+        (read.as_ref()).is_some_and(|read| site.marks.contains_key(&read.integers[hole].place))
+    };
+    let marked = |hole: usize| (0..group.len()).any(|index| place(index, hole));
     let Some(holes) = holes else {
         // Values that are no one table of integers are each read alone, a place an argument as the cone states it.
         return group.into_iter().map(|held| vec![held.0.alone()]).collect();
@@ -335,9 +358,9 @@ fn at_their_places(group: Vec<Member>) -> Vec<Vec<Site>> {
         // A place the first marks is its argument, and an integer of the first moves by what the argument is past it.
         let stated = |at: usize| Expression::var(&argument(from + at));
         let (places, integers): (Vec<_>, Vec<_>) =
-            (apart.iter().enumerate()).partition(|(_, (_, held))| marked(held[members[0]]));
-        let places: HashMap<i64, Expression> = (places.into_iter())
-            .map(|(at, (_, held))| (held[members[0]], stated(at)))
+            (apart.iter().enumerate()).partition(|(_, (hole, _))| place(members[0], *hole));
+        let places: HashMap<usize, Expression> = (places.into_iter())
+            .map(|(at, (hole, _))| (read.integers[*hole].place, stated(at)))
             .collect();
         let more: HashMap<usize, Expression> = (integers.into_iter())
             .map(|(at, (hole, held))| {
@@ -346,16 +369,22 @@ fn at_their_places(group: Vec<Member>) -> Vec<Vec<Site>> {
                 (read.integers[*hole].place, past)
             })
             .collect();
-        let cone = moved(&general.cone, &|place| more.get(&place).cloned());
-        let cone = with_places(&cone, &|held| places.get(&held).cloned());
+        let cone = at_its_nodes(&general.cone, &|node| places.get(&node).cloned(), &|node| {
+            more.get(&node).cloned()
+        });
         let mut arguments = general.arguments.clone();
         arguments.extend((0..apart.len()).map(|at| Expression::var(&parameter(from + at))));
         let at_its_place = |index: &usize| {
             let site = &group[*index].0;
             let mut parameters = site.parameters.clone();
-            parameters.extend((apart.iter()).map(|(_, held)| site.passed_at(held[*index])));
+            let own = group[*index].1.as_ref();
+            let passes = |hole: &usize| match own {
+                Some(own) => site.passed_at(&own.integers[*hole]),
+                None => Parameter::literal(0),
+            };
+            parameters.extend((apart.iter()).map(|(hole, _)| passes(hole)));
             let mut ranked = site.ranked.clone();
-            ranked.extend((apart.iter()).map(|(_, held)| held.iter().copied().any(marked)));
+            ranked.extend((apart.iter()).map(|(hole, _)| marked(*hole)));
             Site {
                 name: site.name,
                 cone: cone.clone(),
@@ -365,6 +394,7 @@ fn at_their_places(group: Vec<Member>) -> Vec<Vec<Site>> {
                 ctx: site.ctx.clone(),
                 repeated: site.repeated.clone(),
                 places: Vec::new(),
+                marks: HashMap::new(),
                 ranked,
                 computes: site.computes.clone(),
             }
@@ -501,6 +531,8 @@ pub(super) struct Passed {
     pub(super) value: Expression,
     /// Whether the cone reads it only as the bound of a test, and at no place of a buffer.
     pub(super) tested: bool,
+    /// Where the cone holds it, where it is a place: the load that reads there and which entry of its index.
+    at: Option<(Name, usize)>,
 }
 
 impl Abstraction<'_> {
@@ -513,7 +545,8 @@ impl Abstraction<'_> {
         let value = summed(expression, self.ctx);
         let held = |held: &Passed| held.value == value;
         let position = self.params.iter().position(held).unwrap_or_else(|| {
-            self.params.push(Passed { value, tested });
+            let at = None;
+            self.params.push(Passed { value, tested, at });
             self.params.len() - 1
         });
         self.params[position].tested &= tested;
@@ -561,8 +594,8 @@ impl Abstraction<'_> {
         expression.map_children(&mut |child| self.lift(child))
     }
 
-    /// `stmt` with each place it loads a buffer at the outside alone marked: the integer [`MARK`] and which place it
-    /// is. A place is no argument yet. It stands among the integers of the cone, so a row read at 7 and a row read at
+    /// `stmt` with each place it loads a buffer at the outside alone marked: an integer at a node of its own, told
+    /// by the load and the entry it stands at. A place is no argument yet. It stands among the integers of the cone, so a row read at 7 and a row read at
     /// a coordinate are one value at two places, and a value that reads two buffers at one row is the value at any
     /// two rows. Which places are arguments, and what they are of each other, is said for all the values of the way
     /// at once ([`at_their_places`], [`solve`]).
@@ -583,8 +616,9 @@ impl Abstraction<'_> {
                     self.places.push(Passed {
                         value,
                         tested: false,
+                        at: Some((load.names[0], index.len())),
                     });
-                    Expression::int(MARK + self.places.len() as i64 - 1)
+                    Expression::int(0)
                 }
                 false => place.clone(),
             });
@@ -853,16 +887,29 @@ impl<'a> Sites<'a> {
             .filter(repeats)
             .map(|(_, name)| *name)
             .collect();
+        // Each node of the cone its own, so an integer of it is one place ([`Site::way`]), and a place is its node.
+        let cone = unshared(&cone);
+        let mut marks = HashMap::new();
+        cone.walk(&mut |here| {
+            if let Statement::Load(load) = &**here.stmt() {
+                for (entry, held) in load.index.iter().enumerate() {
+                    let stands = |place: &Passed| place.at == Some((load.names[0], entry));
+                    if let Some(at) = placed.iter().position(stands) {
+                        marks.insert(Arc::as_ptr(&held.0) as usize, at);
+                    }
+                }
+            }
+        });
         Ok(Some(Site {
             name,
-            // Each node of the cone its own, so an integer of it is one place ([`Site::way`]).
-            cone: unshared(&cone),
+            cone: cone.clone(),
             result: name,
             arguments,
             parameters,
             ctx,
             repeated,
             places,
+            marks,
             ranked: vec![true; stated.len()],
             computes: cone.defined().iter().copied().collect(),
         }))

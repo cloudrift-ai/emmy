@@ -147,6 +147,9 @@ struct Context<'a> {
     depths_of: HashMap<Param, Vec<usize>>,
     /// Whether the integer a coordinate expression adds is a parameter of its own ([`Apart`](super::Apart)).
     apart: bool,
+    /// The nodes that are places: what one adds is no number the body spells, and where two operands are otherwise
+    /// alike it stands behind every number, in the order the places are met.
+    places: &'a HashSet<usize>,
     /// With integers apart, the static extent of each loop around the statement: a parameter of what folds over the
     /// loop and of what is stored in it.
     extents: HashMap<Name, Param>,
@@ -322,9 +325,13 @@ impl Context<'_> {
     fn site(&mut self, place: usize, value: i64) -> Param {
         let at = self.out.sites.len() as i64;
         self.out.sites.push(Site { place, value });
+        let held = match self.places.contains(&place) {
+            true => Key::tuple([Key::Int(at)]),
+            false => Key::literal(value),
+        };
         Param::new(Key::tuple([
             Key::tag(Tag::Expr),
-            Key::tuple([Key::str(OFFSET), Key::literal(value), Key::literal(at)]),
+            Key::tuple([Key::str(OFFSET), held, Key::literal(at)]),
         ]))
     }
 
@@ -1434,23 +1441,33 @@ pub const INSIDE_A_CALL: usize = 0;
 /// written at ([`numbered`]).
 const OFFSET: &str = "offset";
 
-/// The integer a parameter of [`numbered`] stands for and the place it is written at, in the order the
-/// body's statements are numbered; `None` for a parameter that is a coordinate form.
-pub fn offset_of(param: &Param) -> Option<(i64, i64)> {
+/// What a parameter of [`numbered`] that is an integer set apart is told by, and which of the numbering's sites it
+/// is, in the order the body's statements are numbered: the integer, or for a place where it stands among the
+/// places. `None` for a parameter that is a coordinate form.
+fn set_apart_of(param: &Param) -> Option<(&Key, i64)> {
     match param.key() {
         Key::Tuple(parts) => match &parts[..] {
             [_, Key::Tuple(held)] => match &held[..] {
-                [
-                    Key::Str(mark),
-                    Key::Literal(Num::Int(offset)),
-                    Key::Literal(Num::Int(site)),
-                ] if &**mark == OFFSET => Some((*offset, *site)),
+                [Key::Str(mark), told, Key::Literal(Num::Int(site))] if &**mark == OFFSET => {
+                    Some((told, *site))
+                }
                 _ => None,
             },
             _ => None,
         },
         _ => None,
     }
+}
+
+/// The integer a parameter of [`numbered`] stands for and the place it is written at, in the order the
+/// body's statements are numbered; `None` for a parameter that is a coordinate form. A place is told by its node,
+/// and the integer here says nothing of it.
+pub fn offset_of(param: &Param) -> Option<(i64, i64)> {
+    let (told, site) = set_apart_of(param)?;
+    Some(match told {
+        Key::Literal(Num::Int(offset)) => (*offset, site),
+        _ => (0, site),
+    })
 }
 
 /// [`value_numbers`], and where `apart`, with the integer every affine coordinate expression adds and every static extent
@@ -1461,6 +1478,17 @@ pub(super) fn numbered(
     resource_key: &dyn Fn(&Name) -> Key,
     chains: Chains,
     apart: bool,
+) -> Numbering {
+    numbered_at(body, resource_key, chains, apart, &HashSet::new())
+}
+
+/// [`numbered`] where the nodes `places` are places: each an integer set apart that is no number the body spells.
+pub(super) fn numbered_at(
+    body: &Body,
+    resource_key: &dyn Fn(&Name) -> Key,
+    chains: Chains,
+    apart: bool,
+    places: &HashSet<usize>,
 ) -> Numbering {
     // What a state holds is what its update computes, which may read another state so: the body is numbered again under
     // what the states were found to be, twice for each of them, as many times as it takes to tell two bodies of that
@@ -1488,6 +1516,7 @@ pub(super) fn numbered(
             defined_by: HashMap::new(),
             depths_of: HashMap::new(),
             apart,
+            places,
             extents: HashMap::new(),
             stored: HashMap::new(),
             written: body.buffers().1.iter().copied().collect(),
@@ -1571,8 +1600,8 @@ fn placeholder(operands: &mut Vec<Key>, key: Key) -> Name {
 
 /// The key of a parameter whatever place it is written at: an integer taken apart is its value.
 fn unplaced(param: &Param) -> Key {
-    match offset_of(param) {
-        Some((value, _)) => Key::literal(value),
+    match set_apart_of(param) {
+        Some((told, _)) => told.clone(),
         None => Key::Param(param.clone()),
     }
 }

@@ -9,10 +9,10 @@
 //! What a store computes is its number and the coordinate expressions the number is applied to ([`Numbering`]), so
 //! neither where a statement stands nor what it is called is read.
 
-use super::values::numbered;
+use super::values::{numbered, numbered_at};
 use super::{Chains, Key, Number, Numbering, Site, Value, hash_parts, offset_of, params_key};
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, StmtRef};
@@ -158,14 +158,17 @@ impl Apart {
 
     /// The value `name` of `body` as the block that stores it at the coordinates `around`, each of any extent, with
     /// its integers apart: what the rule for what is a subroutine compares two values by. Where its statements stand
-    /// and what they are called is not read.
+    /// and what they are called is not read. The nodes `places` are places: each an integer set apart that is no
+    /// number the body spells.
     pub fn value(
         body: &Body,
         name: Name,
         around: &[Name],
         input: &dyn Fn(&Name) -> Key,
+        places: &HashSet<usize>,
     ) -> Option<Apart> {
-        let numbering = numbered(&over_any(body, around), input, Chains::Flat, true);
+        let over = over_any(body, around);
+        let numbering = numbered_at(&over, input, Chains::Flat, true, places);
         let (number, integers) = set_apart(&numbering, numbering.values.get(&name)?);
         Some(Apart { number, integers })
     }

@@ -54,12 +54,11 @@ impl Holes {
     }
 
     /// The rule's reading: each integer that is not the same at every block, or that `marked` says is one whatever it
-    /// is, which of the integers it is and what it is at each block.
-    pub fn apart(&self, marked: &dyn Fn(i64) -> bool) -> Vec<(usize, &[i64])> {
-        let differs =
-            |held: &Vec<i64>| held.iter().any(|value| *value != held[0] || marked(*value));
+    /// is, told by which of the integers it is; with it what it is at each block.
+    pub fn apart(&self, marked: &dyn Fn(usize) -> bool) -> Vec<(usize, &[i64])> {
+        let differs = |held: &Vec<i64>| held.iter().any(|value| *value != held[0]);
         (self.values.iter().enumerate())
-            .filter(|(_, held)| differs(held))
+            .filter(|(at, held)| differs(held) || marked(*at))
             .map(|(at, held)| (at, &held[..]))
             .collect()
     }
