@@ -171,6 +171,34 @@ impl QuasiAffine {
         self.terms.is_empty().then_some(self.constant)
     }
 
+    /// The sum split by `coordinates`: how often it takes each of them, and the sum of what is left, which reads
+    /// none. `None` where a quotient or a term held whole reads one: the sum is not affine in them.
+    pub fn split(
+        &self,
+        coordinates: &dyn Fn(Name) -> bool,
+    ) -> Option<(BTreeMap<Name, i64>, QuasiAffine)> {
+        let mut taken = BTreeMap::new();
+        let mut rest = QuasiAffine {
+            terms: BTreeMap::new(),
+            constant: self.constant,
+        };
+        for (term, by) in &self.terms {
+            match term {
+                Term::Name(name) if coordinates(*name) => {
+                    taken.insert(*name, *by);
+                }
+                Term::Name(_) => {
+                    rest.terms.insert(term.clone(), *by);
+                }
+                _ if term.expression().free_vars().into_iter().any(coordinates) => return None,
+                _ => {
+                    rest.terms.insert(term.clone(), *by);
+                }
+            }
+        }
+        Some((taken, rest))
+    }
+
     /// The sum and `taken` of `term`.
     fn with(mut self, term: &Term, taken: i64) -> Option<QuasiAffine> {
         let held = self.terms.entry(term.clone()).or_insert(0);

@@ -1,17 +1,20 @@
 //! The affine sum: an expression read as integer multiples of coordinates and what is left.
 //!
-//! Which names are coordinates is the reader's to say. [`affine_form`] reads an expression as an anchor, which reads
-//! no coordinate and may read any other name, plus an integer multiple of each coordinate. [`Affine`] is the sum whose
-//! anchor is an integer: what the integer polyhedron's constraints are made of, and what any reader takes that
-//! adds, scales or compares such sums. A reader that needs the anchor as an expression takes `affine_form`.
+//! Both readers here are the quasi-affine sum ([`QuasiAffine`]) split by the coordinates, so there is one reading of
+//! an expression as a sum. Which names are coordinates is the reader's to say. [`affine_form`] reads an expression
+//! as an anchor, which reads no coordinate and may read any other name, plus an integer multiple of each coordinate.
+//! [`Affine`] is the sum whose anchor is an integer: what the integer polyhedron's constraints are made of, and what
+//! any reader takes that adds, scales or compares such sums. A reader that needs the anchor as an expression takes
+//! `affine_form`.
 //!
-//! Both read exactly or not at all: a product of two coordinates, a quotient, a coefficient that leaves `i64` are no
-//! affine sum. The affine form of a value sum, whose terms are whole operands under float coefficients, is the normal
-//! form's (`normalize::canonical::affine_terms`).
+//! Both read exactly or not at all: a product of two coordinates, a quotient of a coordinate, a coefficient that
+//! leaves `i64` are no affine sum. Neither says the names are integers, so a quotient stands as it was written. The
+//! affine form of a value sum, whose terms are whole operands under float coefficients, is the normal form's
+//! (`normalize::canonical::affine_terms`).
 
 use std::collections::BTreeMap;
 
-use super::{Expr, Expression, Lit, LitType, QuasiAffine, SimplifyCtx};
+use super::{Expr, Expression, LitType, QuasiAffine, SimplifyCtx};
 use crate::Name;
 use crate::elementwise::Operation;
 
@@ -26,9 +29,8 @@ impl Affine {
     /// `expression` as an affine sum of `coordinates` with integer coefficients and an integer constant, or `None`:
     /// it is not affine, or it reads a name that is no coordinate.
     pub fn of(expression: &Expression, coordinates: &dyn Fn(Name) -> bool) -> Option<Affine> {
-        let (anchor, mut terms) = affine_form(expression, coordinates)?;
-        let constant = anchor.simplify(&SimplifyCtx::empty()).ok()?.int_literal()?;
-        terms.retain(|_, coefficient| *coefficient != 0);
+        let (terms, rest) = QuasiAffine::as_written(expression)?.split(coordinates)?;
+        let constant = rest.number()?;
         Some(Affine { terms, constant })
     }
 
@@ -173,70 +175,14 @@ impl IndexForm {
     }
 }
 
-/// `expression` as `anchor + Σ coeffs[v]·v` over `vars`; `None` when it is not affine in them.
+/// `expression` as `anchor + Σ coeffs[v]·v` over `vars`; `None` when it is not affine in them. The anchor is the
+/// rest of the quasi-affine sum, as that sum writes it.
 pub fn affine_form(
     expression: &Expression,
     vars: &dyn Fn(Name) -> bool,
 ) -> Option<(Expression, BTreeMap<Name, i64>)> {
-    let uses = |e: &Expression| e.free_vars().into_iter().any(vars);
-    if !uses(expression) {
-        return Some((expression.clone(), BTreeMap::new()));
-    }
-    if let Expr::Var(name) = &**expression {
-        return Some((Expression::int(0), BTreeMap::from([(*name, 1)])));
-    }
-    if let Some((Operation::Negative, [inner])) = expression.operation() {
-        // The normal form spells `a - b` as `-b + a`: a negation flips every coefficient and the anchor.
-        let (anchor, coeffs) = affine_form(inner, vars)?;
-        let coeffs = coeffs
-            .into_iter()
-            .map(|(v, c)| Some((v, c.checked_neg()?)))
-            .collect::<Option<_>>()?;
-        return Some((Expression::apply(Operation::Negative, vec![anchor]), coeffs));
-    }
-    match expression.as_binary() {
-        Some((op @ (Operation::Add | Operation::Subtract), left, right)) => {
-            let (l_anchor, l_coeffs) = affine_form(left, vars)?;
-            let (r_anchor, r_coeffs) = affine_form(right, vars)?;
-            let sign = if op == Operation::Add { 1 } else { -1 };
-            let anchor = Expression::binary(op, l_anchor, r_anchor);
-            let mut coeffs = l_coeffs;
-            for (v, c) in r_coeffs {
-                let sum = coeffs
-                    .get(&v)
-                    .copied()
-                    .unwrap_or(0)
-                    .checked_add(c.checked_mul(sign)?)?;
-                coeffs.insert(v, sum);
-            }
-            coeffs.retain(|_, c| *c != 0);
-            Some((anchor, coeffs))
-        }
-        Some((Operation::Multiply, left, right)) => {
-            let (l_uses, r_uses) = (uses(left), uses(right));
-            if l_uses && r_uses {
-                return None;
-            }
-            let (side, mult) = if l_uses { (left, right) } else { (right, left) };
-            let Lit { value, .. } = mult.as_literal()?;
-            if !value.is_integral() {
-                return None;
-            }
-            let factor = value.as_int().ok()?;
-            let (sub_anchor, sub_coeffs) = affine_form(side, vars)?;
-            let anchor = if l_uses {
-                Expression::binary(Operation::Multiply, sub_anchor, mult.clone())
-            } else {
-                Expression::binary(Operation::Multiply, mult.clone(), sub_anchor)
-            };
-            let coeffs = sub_coeffs
-                .into_iter()
-                .map(|(v, c)| Some((v, c.checked_mul(factor)?)))
-                .collect::<Option<_>>()?;
-            Some((anchor, coeffs))
-        }
-        _ => None,
-    }
+    let (terms, rest) = QuasiAffine::as_written(expression)?.split(vars)?;
+    Some((rest.expression(), terms))
 }
 
 #[cfg(test)]
