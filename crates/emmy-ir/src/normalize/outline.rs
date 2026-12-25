@@ -875,9 +875,13 @@ impl<'a> Sites<'a> {
             (passed.iter().chain(&placed)).any(|held| held.value.free_vars().contains(name))
         };
         let innermost = nest.iter().rposition(read).unwrap_or(0);
+        // The cells of a step are no loops one inside another: the order they stand in is the recurrence's to
+        // choose, and a cell a value of the step does not read repeats it wherever it stands among the others.
+        let cell = |place: usize| self.step && place < self.around.len() && nest.iter().any(read);
         // So does a loop they read through a quotient alone: its trips are fewer values than it has.
         let repeats = |(place, name): &(usize, &Name)| {
-            (*place < innermost && !read(name)) || repeated_over(&every, **name, &ctx)
+            ((*place < innermost || cell(*place)) && !read(name))
+                || repeated_over(&every, **name, &ctx)
         };
         let loops = match self.walked {
             true => 0,
