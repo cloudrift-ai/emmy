@@ -833,15 +833,28 @@ pub(crate) fn repeated_work(body: &Body) -> Result<Body> {
             // again: the value around them then holds their calls.
             let groups = heads(&out, around, roots, step)?;
             let first = ahead_of_their_readers(&out, &groups);
-            let mut made = false;
-            for (at, group) in groups.iter().enumerate() {
-                if (first.is_empty() || first.contains(&at))
+            let (mut made, mut stale) = (false, false);
+            // A value goes with the one that holds it, so that one is made ahead of the others of its group. A group
+            // that lost a value so may be no repeated work any more, and the body is read again.
+            let all: Vec<&Site> = groups.iter().flatten().flatten().collect();
+            let held = |at: &usize| {
+                let mut names = groups[*at].iter().flatten().map(Site::name);
+                names.any(|name| all.iter().any(|site| site.holds(name)))
+            };
+            let mut order: Vec<usize> = (0..groups.len()).collect();
+            order.sort_by_key(held);
+            for at in order {
+                let group = &groups[at];
+                let defined = out.defined();
+                if !(group.iter().flatten()).all(|site| defined.contains(&site.name())) {
+                    stale = true;
+                } else if (first.is_empty() || first.contains(&at))
                     && let Some((kept, _)) = outline_matched(&out, group, roots)?
                 {
                     (out, made) = (kept, true);
                 }
             }
-            if first.is_empty() || !made {
+            if !made || first.is_empty() && !stale {
                 return Ok(out);
             }
         }
