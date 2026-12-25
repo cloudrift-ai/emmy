@@ -1,18 +1,23 @@
-//! The parameters of one computation that stands at several places, found as the relationships between them.
+//! The parameters of one computation that stands at several places: the smallest box every place is a cell of.
 //!
-//! Each place passes an integer expression of its own coordinates for each parameter of the computation as it was
-//! read: a table, a row a place and a column a parameter. A place reads its coordinates in their digits
+//! Each place passes an integer expression of its own coordinates for each argument of the computation as it was
+//! read: a table, a row a place and a column an argument. A place reads its coordinates in their digits
 //! ([`in_its_digits`]): one it reads through a quotient or a remainder by a number is the sum of its digits there, so
-//! what a place holds is a sum of them, or a choice between sums, and no quotient. A column that is a sum of other
-//! columns, each taken some whole times, and a number, the same at every place, is no parameter: the body computes
-//! it from them. So is a column that is one expression of the others at every place, a clamp of another. Every other
-//! column is a parameter, over the values the places pass for it between them, and a place passes what it holds
-//! there. No place is chosen, and no shape of relationship is looked for one by one.
+//! what a place holds is a sum of them, or a choice between sums, and no quotient.
 //!
-//! A column is read as its digits first ([`in_digits`]): the things a place reads there, each group of them that
-//! every column takes alike a digit. Two columns that share a block then hold it as one digit each, where the sums
-//! alone say only that they differ. Digits that tie to nothing, and fill no smaller a box than their sum, are one
-//! column again.
+//! The parameters are chosen among the arguments and their digits ([`in_digits`]: the things a place reads there,
+//! each group of them every argument takes alike a digit, and each run of digits side by side as one number). An
+//! argument is computed from a set of them where it is a sum of them, each taken some whole times, and a number, the
+//! same at every place, or one expression of them at every place, a clamp of another; and where that stays, over
+//! the whole box, among the values the places read there. Of the sets every argument is computed from, the one of
+//! the smallest box is the parameters ([`related`]): the product of how many values each takes, the cells the
+//! computation stands over. Of two boxes alike the one of fewer parameters, and of those the one of the columns
+//! that take the fewest values, stated first. No order of the columns decides, and no shape of relationship is
+//! looked for one by one.
+//!
+//! A parameter is an argument or a digit of one, and never a direction no argument takes alone: of two taps a step
+//! apart the row and the tap are the parameters, over one row more than either reads, and not the row of the first
+//! tap and how far on the other is, though that box holds no cell no call reads.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -131,49 +136,95 @@ pub(super) struct Solved {
     pub passed: Vec<Vec<Expression>>,
 }
 
-/// One column of the table: a parameter of the computation as it was read, the `hole`th, or a digit of one, with the
-/// number `weight` the parameter takes it by, and what each place holds there.
+/// One column the parameters are chosen among: an argument of the computation as it was read, the `hole`th, a
+/// digit of one or a run of its digits as one number, and what each place holds there.
 #[derive(Clone)]
 struct Column {
     hole: usize,
-    weight: i64,
     rows: Vec<Row>,
 }
 
-impl Column {
-    /// The least value the places hold there, how far apart the values lie, and how many there are from the least
-    /// to the greatest. `None` where a place reads something of no known range.
-    fn side(&self, given: &[&SimplifyCtx]) -> Option<(i128, i128, u128)> {
-        let mut read: Option<Interval> = None;
-        for (row, ctx) in self.rows.iter().zip(given) {
-            let held = row.range(ctx)?;
-            read = Some(read.map_or(held, |read| read.hull(held)));
-        }
-        let (read, first) = (read?, i128::from(self.rows.first()?.constant));
-        let step = self.rows.iter().fold(0, |step, row| {
-            let step = common(step, i128::from(row.constant) - first);
-            (row.terms.values()).fold(step, |step, by| common(step, (*by).into()))
-        });
-        let step = step.max(1);
-        Some((read.lo, step, ((read.hi - read.lo) / step + 1) as u128))
+/// The least value the places hold in `rows`, how far apart the values lie, and how many there are from the least to
+/// the greatest. `None` where a place reads something of no known range.
+fn side(rows: &[Row], given: &[&SimplifyCtx]) -> Option<(i128, i128, u128)> {
+    let mut read: Option<Interval> = None;
+    for (row, ctx) in rows.iter().zip(given) {
+        let held = row.range(ctx)?;
+        read = Some(read.map_or(held, |read| read.hull(held)));
     }
+    let (read, first) = (read?, i128::from(rows.first()?.constant));
+    let step = rows.iter().fold(0, |step, row| {
+        let step = common(step, i128::from(row.constant) - first);
+        (row.terms.values()).fold(step, |step, by| common(step, (*by).into()))
+    });
+    let step = step.max(1);
+    Some((read.lo, step, ((read.hi - read.lo) / step + 1) as u128))
 }
 
-/// What the relationships between the columns come to: how many values each parameter takes, what each column is of
-/// the parameters, what each place passes for each parameter, and which parameter a column is, where it is one.
+/// What the relationships between the arguments come to: how many values each parameter takes, what each argument
+/// is of the parameters, and what each place passes for each parameter.
 struct Related {
     sides: Vec<u128>,
     stands: Vec<Expression>,
     passed: Vec<Vec<Expression>>,
-    of: Vec<Option<usize>>,
 }
 
-/// The relationships between `columns`, each place under its ranges `given`. A column of a hole of `alone` is a
-/// parameter whatever it is of the others, and one of a hole `tested` says is only the bound of a test is computed
-/// wherever the box takes it. `None` where a place reads something of no known range.
+/// The sets of columns a search for the smallest box walks: the columns in the order it takes them, how many values
+/// each takes, whether a set computes every argument, and whether it computes a column already.
+struct Search<'a> {
+    order: &'a [usize],
+    count: &'a dyn Fn(usize) -> u128,
+    covers: &'a dyn Fn(&[usize]) -> bool,
+    spans: &'a dyn Fn(&[usize], usize) -> bool,
+}
+
+impl Search<'_> {
+    /// The sets that hold `picked` and columns from `from` on, each tried where its box, `volume` so far, may still
+    /// be smaller than the best, or as small with fewer columns. A set that computes every argument is taken and
+    /// none larger than it is tried; a column the set computes already adds nothing to it.
+    fn from(
+        &self,
+        from: usize,
+        picked: &mut Vec<usize>,
+        volume: u128,
+        best: &mut Option<(u128, Vec<usize>)>,
+    ) {
+        let worse = |volume: u128, columns: usize, best: &Option<(u128, Vec<usize>)>| {
+            (best.as_ref()).is_some_and(|(least, with)| (volume, columns) >= (*least, with.len()))
+        };
+        if worse(volume, picked.len(), best) {
+            return;
+        }
+        if (self.covers)(picked) {
+            *best = Some((volume, picked.clone()));
+            return;
+        }
+        for at in from..self.order.len() {
+            let column = self.order[at];
+            let Some(next) = volume.checked_mul((self.count)(column)) else {
+                break;
+            };
+            // The columns stand by how many values they take, so no later one makes a smaller box.
+            if worse(next, picked.len() + 1, best) {
+                break;
+            }
+            if (self.spans)(picked, column) {
+                continue;
+            }
+            picked.push(column);
+            self.from(at + 1, picked, next, best);
+            picked.pop();
+        }
+    }
+}
+
+/// The parameters of the table whose arguments hold `held[hole][place]`, chosen among `columns`, each place under
+/// its ranges `given`: the set of the smallest box every argument is computed from. An argument `tested` says is
+/// only the bound of a test is computed wherever the box takes it. `None` where a place reads something of no known
+/// range.
 fn related(
+    held: &[Vec<Row>],
     columns: &[Column],
-    alone: &[bool],
     given: &[&SimplifyCtx],
     named: &dyn Fn(usize) -> Name,
     tested: &dyn Fn(usize) -> bool,
@@ -185,8 +236,8 @@ fn related(
     // What each place reads, term by term. A column is a row of numbers: for each place how far it takes each thing
     // the place reads, and the number it adds there.
     let mut read: Vec<BTreeMap<Term, Expression>> = vec![BTreeMap::new(); places];
-    for column in columns {
-        for (row, read) in column.rows.iter().zip(read.iter_mut()) {
+    for rows in held {
+        for (row, read) in rows.iter().zip(read.iter_mut()) {
             for term in row.terms.keys() {
                 read.entry(term.clone())
                     .or_insert_with(|| term.expression());
@@ -210,171 +261,238 @@ fn related(
         }
         out
     };
-    // The rows every other is asked of: the number one at every place, then each parameter as what a place passes.
+    // The number one at every place, and each column as what a place passes for it: from nought, a step at a time.
     let mut one = vec![Ratio::of(0); width];
     for place in 0..places {
         one[added(place)] = Ratio::of(1);
     }
-    let mut basis: Vec<Vec<Ratio>> = vec![one];
-    let mut found = Related {
-        sides: Vec::new(),
-        stands: vec![Expression::int(0); columns.len()],
-        passed: vec![Vec::new(); places],
-        of: vec![None; columns.len()],
-    };
-    let mut under = SimplifyCtx::empty();
-    // The columns are read each of those ahead of it. What a column reads says its place: a coordinate ahead of a
-    // quotient of one, and that ahead of a quotient of the quotient. Of those that read alike the one of the fewest
-    // values stands first, so the box is the least: a coordinate ahead of a sum of two.
     let sides: Vec<(i128, i128, u128)> = (columns.iter())
-        .map(|column| column.side(given))
+        .map(|column| side(&column.rows, given))
         .collect::<Option<_>>()?;
-    let plainness = |at: &usize| {
-        let terms = columns[*at].rows.iter().flat_map(|row| row.terms.keys());
-        (
-            terms.map(|held| held.expression().height()).max(),
-            sides[*at].2,
-            *at,
+    let units: Vec<Vec<Ratio>> = (columns.iter().zip(&sides))
+        .map(|(column, (least, step, _))| {
+            let (least, step) = (Ratio::of(*least), Ratio::of(*step));
+            let passed = numbers(&column.rows);
+            let passed = passed.iter().zip(&one);
+            passed
+                .map(|(held, one)| held.less(one.times(least)).over(step))
+                .collect()
+        })
+        .collect();
+    let asked: Vec<Vec<Ratio>> = held.iter().map(|rows| numbers(rows)).collect();
+    let reaches: Vec<(i128, i128)> = (held.iter())
+        .map(|rows| {
+            let (least, step, count) = side(rows, given)?;
+            Some((least, least + step * (count as i128 - 1)))
+        })
+        .collect::<Option<_>>()?;
+    // An argument a place holds as more than a sum of names may be one expression of the parameters.
+    let more: Vec<bool> = (held.iter())
+        .map(|rows| {
+            let mut terms = rows.iter().flat_map(|row| row.terms.keys());
+            terms.any(|term| !matches!(term, Term::Name(_)))
+        })
+        .collect();
+    let basis = |picked: &[usize]| -> Vec<&Vec<Ratio>> {
+        let picked = picked.iter().map(|column| &units[*column]);
+        std::iter::once(&one).chain(picked).collect()
+    };
+    // How often each parameter of `picked` is taken in `asked`, and the number added, where it is such a sum.
+    let taken = |picked: &[usize], asked: &[Ratio]| -> Option<Vec<i128>> {
+        let basis = basis(picked);
+        let rows: Vec<Vec<Ratio>> = (0..width)
+            .map(|dim| basis.iter().map(|held| held[dim]).collect())
+            .collect();
+        whole(&rows, asked, basis.len())
+    };
+    let under = |picked: &[usize]| {
+        let sides = picked.iter().map(|column| sides[*column].2).enumerate();
+        sides.fold(SimplifyCtx::empty(), |ctx, (param, side)| {
+            ctx.extend(&named(param), Interval::new(0, side as i128 - 1), None)
+        })
+    };
+    let passed = |picked: &[usize], place: usize| -> Vec<Expression> {
+        let passed = picked.iter().map(|column| {
+            let (least, step, _) = sides[*column];
+            let passed = stepped(&columns[*column].rows[place], least, step);
+            passed.simplify(given[place]).unwrap_or(passed)
+        });
+        passed.collect()
+    };
+    // A sum of the parameters, each taken some whole times, and a number, the same at every place.
+    let sum = |picked: &[usize], asked: &[Ratio]| -> Option<Expression> {
+        let by = taken(picked, asked)?;
+        let terms = by[1..].iter().enumerate().filter(|(_, by)| **by != 0);
+        Some(
+            terms.fold(Expression::int(by[0] as i64), |sum, (param, by)| {
+                let by = Expression::int(*by as i64);
+                binary(
+                    Operation::Add,
+                    sum,
+                    binary(Operation::Multiply, by, kept(param)),
+                )
+            }),
         )
     };
-    let mut order: Vec<usize> = (0..columns.len()).collect();
-    order.sort_by_key(plainness);
-    for at in order {
-        let column = &columns[at];
-        let (least, step, count) = sides[at];
-        let most = least + step * (count as i128 - 1);
-        let row = numbers(&column.rows);
-        let params = basis.len() - 1;
-        // A sum of the parameters, each taken some whole times, and a number, the same at every place.
-        let sum = || -> Option<Expression> {
-            let rows: Vec<Vec<Ratio>> = (0..width)
-                .map(|dim| basis.iter().map(|held| held[dim]).collect())
+    // Each thing a place reads as the sum of the parameters it is there, where it is one.
+    let known = |picked: &[usize], place: usize| -> Vec<(Expression, Expression)> {
+        let basis = basis(picked);
+        let things: Vec<&Expression> = read[place].values().collect();
+        let rows: Vec<Vec<Ratio>> = (0..things.len())
+            .map(|dim| {
+                basis[1..]
+                    .iter()
+                    .map(|held| held[starts[place] + dim])
+                    .collect()
+            })
+            .collect();
+        let mut out = Vec::new();
+        for (dim, thing) in things.iter().enumerate() {
+            let unit: Vec<Ratio> = (0..things.len())
+                .map(|other| Ratio::of((other == dim).into()))
                 .collect();
-            let by = whole(&rows, &row, basis.len())?;
-            let terms = by[1..].iter().enumerate().filter(|(_, by)| **by != 0);
-            Some(
-                terms.fold(Expression::int(by[0] as i64), |sum, (param, by)| {
-                    let term = binary(
-                        Operation::Multiply,
-                        Expression::int(*by as i64),
-                        kept(param),
-                    );
-                    binary(Operation::Add, sum, term)
-                }),
-            )
-        };
-        // Each thing a place reads as the sum of the parameters it is there, where it is one.
-        let known = |place: usize| -> Vec<(Expression, Expression)> {
-            let things: Vec<&Expression> = read[place].values().collect();
-            let rows: Vec<Vec<Ratio>> = (0..things.len())
-                .map(|dim| {
-                    basis[1..]
-                        .iter()
-                        .map(|held| held[starts[place] + dim])
-                        .collect()
-                })
-                .collect();
-            let mut out = Vec::new();
-            for (dim, thing) in things.iter().enumerate() {
-                let unit: Vec<Ratio> = (0..things.len())
-                    .map(|other| Ratio::of((other == dim).into()))
-                    .collect();
-                let Some(by) = whole(&rows, &unit, params) else {
-                    continue;
-                };
-                let terms = by.iter().enumerate().filter(|(_, by)| **by != 0);
-                let sum = terms.fold(Expression::int(0), |sum, (param, by)| {
-                    let more = basis[param + 1][added(place)].whole().unwrap_or(0);
-                    let past = binary(
-                        Operation::Subtract,
-                        kept(param),
-                        Expression::int(more as i64),
-                    );
-                    let term = binary(Operation::Multiply, Expression::int(*by as i64), past);
-                    binary(Operation::Add, sum, term)
-                });
-                out.push(((*thing).clone(), sum));
-            }
-            out
-        };
-        // Or one expression of the parameters: what a place holds there, with each thing it reads the parameters it
-        // is, where every place that passes what it passes then reads what it holds.
-        let expression = || -> Option<Expression> {
-            let mut tried: Vec<String> = Vec::new();
-            for place in 0..places {
-                let mut known = known(place);
-                // What is no coordinate first, the longest first: a quotient ahead of the coordinate it divides.
-                known.sort_by_key(|(thing, _)| {
-                    (thing.as_var().is_some(), std::cmp::Reverse(thing.height()))
-                });
-                let mut held = stepped(&column.rows[place], 0, 1);
-                let mut bare: HashMap<Name, Expression> = HashMap::new();
-                for (thing, of) in &known {
-                    match thing.as_var() {
-                        Some(name) => drop(bare.insert(*name, of.clone())),
-                        None => held = held.replacing(thing, of),
-                    }
-                }
-                let held = held.substitute(&bare);
-                let held = held.simplify(&under).unwrap_or(held);
-                let of_them = |name: &Name| (0..params).any(|param| named(param) == *name);
-                if !held.free_vars().iter().all(of_them) || tried.contains(&held.text()) {
-                    continue;
-                }
-                tried.push(held.text());
-                let holds = (0..places).all(|other| {
-                    let at: HashMap<Name, Expression> = (found.passed[other].iter().enumerate())
-                        .map(|(param, passed)| (named(param), passed.clone()))
-                        .collect();
-                    let spelled = |e: &Expression| summed(e, given[other]).text();
-                    spelled(&held.substitute(&at)) == spelled(&stepped(&column.rows[other], 0, 1))
-                });
-                if holds {
-                    return Some(held);
+            let Some(by) = whole(&rows, &unit, picked.len()) else {
+                continue;
+            };
+            let terms = by.iter().enumerate().filter(|(_, by)| **by != 0);
+            let sum = terms.fold(Expression::int(0), |sum, (param, by)| {
+                let more = basis[param + 1][added(place)].whole().unwrap_or(0);
+                let past = binary(
+                    Operation::Subtract,
+                    kept(param),
+                    Expression::int(more as i64),
+                );
+                let term = binary(Operation::Multiply, Expression::int(*by as i64), past);
+                binary(Operation::Add, sum, term)
+            });
+            out.push(((*thing).clone(), sum));
+        }
+        out
+    };
+    // Or one expression of the parameters: what a place holds there, with each thing it reads the parameters it
+    // is, where every place that passes what it passes then reads what it holds.
+    let expression = |picked: &[usize], hole: usize| -> Option<Expression> {
+        let (under, mut tried) = (under(picked), Vec::<String>::new());
+        let passes: Vec<HashMap<Name, Expression>> = (0..places)
+            .map(|place| {
+                let passed = passed(picked, place).into_iter().enumerate();
+                passed
+                    .map(|(param, passed)| (named(param), passed))
+                    .collect()
+            })
+            .collect();
+        for place in 0..places {
+            let mut known = known(picked, place);
+            // What is no coordinate first, the longest first: a quotient ahead of the coordinate it divides.
+            known.sort_by_key(|(thing, _)| {
+                (thing.as_var().is_some(), std::cmp::Reverse(thing.height()))
+            });
+            let mut read = stepped(&held[hole][place], 0, 1);
+            let mut bare: HashMap<Name, Expression> = HashMap::new();
+            for (thing, of) in &known {
+                match thing.as_var() {
+                    Some(name) => drop(bare.insert(*name, of.clone())),
+                    None => read = read.replacing(thing, of),
                 }
             }
-            None
-        };
-        // The body computes it only where that stays, over the whole box, among the values the places read there:
-        // a sum of two parameters that the places read up to 12 is no sum of them where the box takes it to 13. The
-        // bound of a test reads no buffer, and is computed wherever the box takes it.
+            let read = read.substitute(&bare);
+            let read = read.simplify(&under).unwrap_or(read);
+            let of_them = |name: &Name| (0..picked.len()).any(|param| named(param) == *name);
+            if !read.free_vars().iter().all(of_them) || tried.contains(&read.text()) {
+                continue;
+            }
+            tried.push(read.text());
+            let holds = (0..places).all(|other| {
+                let spelled = |e: &Expression| summed(e, given[other]).text();
+                spelled(&read.substitute(&passes[other]))
+                    == spelled(&stepped(&held[hole][other], 0, 1))
+            });
+            if holds {
+                return Some(read);
+            }
+        }
+        None
+    };
+    // What the argument `hole` is of the parameters `picked`, where it is computed from them. The body computes it
+    // only where that stays, over the whole box, among the values the places read there: a sum of two parameters
+    // that the places read up to 12 is no sum of them where the box takes it to 13. The bound of a test reads no
+    // buffer, and is computed wherever the box takes it. `guessed` says whether an expression is tried.
+    let stands = |picked: &[usize], hole: usize, guessed: bool| -> Option<Expression> {
+        let under = under(picked);
+        // A parameter that is the argument as it stands is the argument, whatever sum of the others it is too.
+        let own = (picked.iter()).position(|column| columns[*column].rows == held[hole]);
+        let own = own.map(|param| {
+            let (least, step, _) = sides[picked[param]];
+            let moved = binary(
+                Operation::Multiply,
+                Expression::int(step as i64),
+                kept(param),
+            );
+            binary(Operation::Add, Expression::int(least as i64), moved)
+        });
+        let computed = own
+            .or_else(|| sum(picked, &asked[hole]))
+            .or_else(|| (guessed && more[hole]).then(|| expression(picked, hole))?);
+        let computed = summed(&computed?, &under);
+        let (least, most) = reaches[hole];
         let inside = |held: &Expression| {
             let read = held.range(&under);
             read.is_some_and(|read| least <= read.lo && read.hi <= most)
         };
-        let computed = match alone[column.hole] {
-            true => None,
-            false => sum().or_else(expression).map(|held| summed(&held, &under)),
-        };
-        if let Some(held) = computed.filter(|held| tested(column.hole) || inside(held)) {
-            found.stands[at] = held;
-            continue;
+        (tested(hole) || inside(&computed)).then_some(computed)
+    };
+    // The columns by how many values each takes, the ones stated first ahead: one that takes a single value is a
+    // number and no parameter, and of two that pass the same at every place the first stands for both.
+    let mut order: Vec<usize> = Vec::new();
+    let mut by_side: Vec<usize> = (0..columns.len()).collect();
+    by_side.sort_by_key(|column| (sides[*column].2, *column));
+    for column in by_side {
+        let passed_already = order.iter().any(|other| units[*other] == units[column]);
+        if sides[column].2 > 1 && !passed_already {
+            order.push(column);
         }
-        // A parameter: over the values the places hold there between them, and each passes what it holds.
-        let param = found.sides.len();
-        under = under.extend(&named(param), Interval::new(0, count as i128 - 1), None);
-        for (place, held) in column.rows.iter().enumerate() {
-            let passed = stepped(held, least, step);
-            found.passed[place].push(passed.simplify(given[place]).unwrap_or(passed));
-        }
-        let (least, step) = (Ratio::of(least), Ratio::of(step));
-        let passed = row.iter().zip(&basis[0]);
-        basis.push(
-            passed
-                .map(|(held, one)| held.less(one.times(least)).over(step))
-                .collect(),
-        );
-        let stands = binary(
-            Operation::Multiply,
-            Expression::int(step.0 as i64),
-            kept(param),
-        );
-        let stands = binary(Operation::Add, Expression::int(least.0 as i64), stands);
-        found.stands[at] = summed(&stands, &under);
-        found.sides.push(count);
-        found.of[at] = Some(param);
     }
-    Some(found)
+    let covers = |picked: &[usize]| {
+        // The sums first: an expression is asked for only where every sum holds.
+        let summed =
+            (0..held.len()).all(|hole| more[hole] || stands(picked, hole, false).is_some());
+        summed && (0..held.len()).all(|hole| !more[hole] || stands(picked, hole, true).is_some())
+    };
+    let search = Search {
+        order: &order,
+        count: &|column| sides[column].2,
+        covers: &covers,
+        // A column that is an argument as it stands adds to a set that does not compute that argument yet, though
+        // it is a sum of the set: the sum may leave the values the places read, and the column does not.
+        spans: &|picked, column| {
+            let hole = columns[column].hole;
+            let stated = columns[column].rows == held[hole];
+            match stated {
+                true => stands(picked, hole, false).is_some(),
+                false => taken(picked, &units[column]).is_some(),
+            }
+        },
+    };
+    let mut best = None;
+    search.from(0, &mut Vec::new(), 1, &mut best);
+    let (_, mut picked) = best?;
+    // The parameters stand by what each reads, a coordinate ahead of what is no sum of them, then by how many
+    // values each takes: the order the search took them in is no part of the answer.
+    picked.sort_by_key(|column| {
+        let terms = columns[*column]
+            .rows
+            .iter()
+            .flat_map(|row| row.terms.keys());
+        let height = terms.map(|held| held.expression().height()).max();
+        (height, sides[*column].2, *column)
+    });
+    Some(Related {
+        sides: picked.iter().map(|column| sides[*column].2).collect(),
+        stands: (0..held.len())
+            .map(|hole| stands(&picked, hole, true))
+            .collect::<Option<_>>()?,
+        passed: (0..places).map(|place| passed(&picked, place)).collect(),
+    })
 }
 
 /// The parameters of the computation whose places hold `table[place][hole]`, each place under its ranges `given`.
@@ -441,131 +559,89 @@ fn solved(
         })
         .collect();
     let rows = rows?;
-    // A hole at which the answer does not hold is a parameter as it stands, and the rest is found again.
-    let mut alone = vec![false; stated];
-    loop {
-        let mut columns: Vec<Column> = Vec::new();
-        // What a thing a place reads is to every hole: how far each takes it. A hole that stands alone takes none.
-        let moves = |place: usize, thing: &Term| -> Vec<i64> {
-            let by = |hole: usize| rows[place][hole].terms.get(thing).copied().unwrap_or(0);
-            let by = |hole: usize| if alone[hole] { 0 } else { by(hole) };
-            (0..stated).map(by).collect()
-        };
-        for hole in 0..stated {
-            let held: Vec<Row> = rows.iter().map(|place| place[hole].clone()).collect();
-            let digits = match alone[hole] {
-                true => vec![(1, held)],
-                false => in_digits(hole, held, &moves),
-            };
-            columns.extend(
-                digits
-                    .into_iter()
-                    .map(|(weight, rows)| Column { hole, weight, rows }),
-            );
-        }
-        let mut found = related(&columns, &alone, given, named, tested)?;
-        // Digits of one hole that tie to nothing, no column computed from them and none of them computed, and that
-        // fill no smaller a box than their sum, are one column again: the two columns of a pair are the column.
-        let tied = |at: usize| match found.of[at] {
-            Some(param) => (0..columns.len())
-                .any(|other| other != at && found.stands[other].reads(named(param))),
-            None => true,
-        };
-        let mut joined: Vec<(Column, bool)> = Vec::with_capacity(columns.len());
-        for (at, column) in columns.iter().enumerate() {
-            let free = !tied(at);
-            if let Some((high, true)) = joined
-                .last()
-                .filter(|last| last.0.hole == column.hole && free)
-                .filter(|last| last.0.weight % column.weight == 0)
-            {
-                let rows = high.rows.iter().zip(&column.rows);
-                let rows = rows.map(|(held, low)| low.plus(held, high.weight / column.weight));
-                let one = Column {
-                    rows: rows.collect::<Option<_>>()?,
-                    ..column.clone()
-                };
-                if one.side(given)?.2 <= high.side(given)?.2 * column.side(given)?.2 {
-                    joined.pop();
-                    joined.push((one, true));
+    let mut columns: Vec<Column> = Vec::new();
+    // What a thing a place reads is to every hole: how far each takes it.
+    let moves = |place: usize, thing: &Term| -> Vec<i64> {
+        let by = |hole: usize| rows[place][hole].terms.get(thing).copied().unwrap_or(0);
+        (0..stated).map(by).collect()
+    };
+    let held: Vec<Vec<Row>> = (0..stated)
+        .map(|hole| rows.iter().map(|place| place[hole].clone()).collect())
+        .collect();
+    for (hole, held) in held.iter().enumerate() {
+        let digits = in_digits(hole, held.clone(), &moves);
+        // The digits, each run of them side by side as one number, and the hole as it stands.
+        let mut runs: Vec<Vec<Row>> = Vec::new();
+        for first in 0..digits.len() {
+            for last in first..digits.len() {
+                let (low, run) = (digits[last].0, &digits[first..=last]);
+                if run.iter().any(|(weight, _)| weight % low != 0) {
                     continue;
                 }
+                let at = |place: usize| {
+                    run.iter().try_fold(Row::default(), |sum, (weight, rows)| {
+                        sum.plus(&rows[place], weight / low)
+                    })
+                };
+                runs.push((0..held.len()).map(at).collect::<Option<_>>()?);
             }
-            joined.push((column.clone(), free));
         }
-        if joined.len() < columns.len() {
-            columns = joined.into_iter().map(|held| held.0).collect();
-            found = related(&columns, &alone, given, named, tested)?;
+        if !runs.contains(held) {
+            runs.push(held.clone());
         }
-        let under =
-            (found.sides.iter().enumerate()).fold(SimplifyCtx::empty(), |ctx, (param, side)| {
-                ctx.extend(&named(param), Interval::new(0, *side as i128 - 1), None)
-            });
-        // What each hole is of the parameters: its digits, each by the number the hole takes it by.
-        let mut stands = vec![Expression::int(0); stated];
-        for (column, held) in columns.iter().zip(&found.stands) {
-            let term = Expression::binary(
-                Operation::Multiply,
-                Expression::int(column.weight),
-                held.clone(),
-            );
-            stands[column.hole] =
-                Expression::binary(Operation::Add, stands[column.hole].clone(), term);
-        }
-        let stands: Vec<Expression> = stands.iter().map(|held| summed(held, &under)).collect();
-        // The answer holds at a hole where every place, passing what it passes, reads there what the table says
-        // it reads, both in the one spelling of a sum: `16 * (a + 4)` is `16 * a + 64`.
-        let holds = |hole: &usize| {
-            (0..table.len()).all(|place| {
-                let at: HashMap<Name, Expression> = (found.passed[place].iter().enumerate())
-                    .map(|(param, held)| (named(param), held.clone()))
-                    .collect();
-                let spelled = |e: &Expression| summed(e, given[place]).text();
-                spelled(&stands[*hole].substitute(&at)) == spelled(&table[place][*hole])
-            })
-        };
-        let failed: Vec<usize> = (0..stated).filter(|hole| !holds(hole)).collect();
-        if failed.is_empty() {
-            // A place passes each digit as what it is of the coordinate it was cut from.
-            let passed = (found.passed.iter().zip(&cut).zip(own)).map(|((held, cut), ctx)| {
-                let own = held.iter().map(|held| held.substitute(&cut.2));
-                own.map(|held| held.simplify(ctx).unwrap_or(held)).collect()
-            });
-            // A coordinate the greatest divisor does not divide is cut all the same, so its last block is short. A
-            // hole its digits take past what the places read there is held to that: the cells past the end read
-            // the last row.
-            let held = stands.into_iter().enumerate().map(|(hole, held)| {
-                // For each place where it reads to, and where its digits take it to.
-                let ends = (0..whole.len()).map(|place| {
-                    let read = whole[place][hole].range(own[place])?.hi;
-                    Some((read, table[place][hole].range(given[place])?.hi))
-                });
-                let ends: Option<Vec<(i128, i128)>> = ends.collect();
-                let short = |ends: &Vec<(i128, i128)>| ends.iter().any(|(read, cut)| cut > read);
-                let end = ends
-                    .filter(short)
-                    .and_then(|ends| ends.into_iter().map(|held| held.0).max());
-                let past = |end: &i128| held.range(&under).is_some_and(|taken| taken.hi > *end);
-                match end.filter(past) {
-                    Some(end) => {
-                        Expression::binary(Operation::Minimum, held, Expression::int(end as i64))
-                    }
-                    None => held,
-                }
-            });
-            return Some(Solved {
-                sides: found.sides,
-                stands: held.collect(),
-                passed: passed.collect(),
-            });
-        }
-        if failed.iter().all(|hole| alone[*hole]) {
-            return None;
-        }
-        for hole in failed {
-            alone[hole] = true;
-        }
+        columns.extend(runs.into_iter().map(|rows| Column { hole, rows }));
     }
+    let found = related(&held, &columns, given, named, tested)?;
+    let under = (found.sides.iter().enumerate())
+        .fold(SimplifyCtx::empty(), |ctx, (param, side)| {
+            ctx.extend(&named(param), Interval::new(0, *side as i128 - 1), None)
+        });
+    let stands = found.stands.clone();
+    // The answer holds at a hole where every place, passing what it passes, reads there what the table says
+    // it reads, both in the one spelling of a sum: `16 * (a + 4)` is `16 * a + 64`.
+    let holds = |hole: &usize| {
+        (0..table.len()).all(|place| {
+            let at: HashMap<Name, Expression> = (found.passed[place].iter().enumerate())
+                .map(|(param, held)| (named(param), held.clone()))
+                .collect();
+            let spelled = |e: &Expression| summed(e, given[place]).text();
+            spelled(&stands[*hole].substitute(&at)) == spelled(&table[place][*hole])
+        })
+    };
+    // An answer that does not hold at an argument is none.
+    if !(0..stated).all(|hole| holds(&hole)) {
+        return None;
+    }
+    // A place passes each digit as what it is of the coordinate it was cut from.
+    let passed = (found.passed.iter().zip(&cut).zip(own)).map(|((held, cut), ctx)| {
+        let own = held.iter().map(|held| held.substitute(&cut.2));
+        own.map(|held| held.simplify(ctx).unwrap_or(held)).collect()
+    });
+    // A coordinate the greatest divisor does not divide is cut all the same, so its last block is short. A
+    // hole its digits take past what the places read there is held to that: the cells past the end read
+    // the last row.
+    let held = stands.into_iter().enumerate().map(|(hole, held)| {
+        // For each place where it reads to, and where its digits take it to.
+        let ends = (0..whole.len()).map(|place| {
+            let read = whole[place][hole].range(own[place])?.hi;
+            Some((read, table[place][hole].range(given[place])?.hi))
+        });
+        let ends: Option<Vec<(i128, i128)>> = ends.collect();
+        let short = |ends: &Vec<(i128, i128)>| ends.iter().any(|(read, cut)| cut > read);
+        let end = ends
+            .filter(short)
+            .and_then(|ends| ends.into_iter().map(|held| held.0).max());
+        let past = |end: &i128| held.range(&under).is_some_and(|taken| taken.hi > *end);
+        match end.filter(past) {
+            Some(end) => Expression::binary(Operation::Minimum, held, Expression::int(end as i64)),
+            None => held,
+        }
+    });
+    Some(Solved {
+        sides: found.sides,
+        stands: held.collect(),
+        passed: passed.collect(),
+    })
 }
 
 /// What `place` holds at each hole, with each coordinate it reads through a quotient or a remainder by a number in
