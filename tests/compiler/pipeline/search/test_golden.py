@@ -108,6 +108,43 @@ def test_restamp_respells_a_rows_site_keys() -> None:
     assert not restamp(document)[1].changed
 
 
+def test_restamp_follows_a_key_whose_subroutine_was_renamed() -> None:
+    """A key scoped by a subroutine names it by its content, so a change to how the value is written renames the site:
+    the key moves to the one offered site that names a subroutine and is not the row's already, and the row loses its
+    measurement as any re-spelled key's does. Where two such sites are open the key is dropped, never guessed."""
+    from emmy.compiler.pipeline.search.golden.format import Measurements
+    from emmy.compiler.pipeline.search.golden.restamp import restamp
+
+    document = GoldenFile.load(corpus.CASES_DIR / "scan/recurrence-mma-tile-over-the-sweep.json")
+    (row,) = document.rows
+    named = sorted(key for key in row.knobs if key.startswith("STAGE@s_"))
+    assert len(named) == 2
+    renamed = {key.replace(named[0], "STAGE@s_000000000000"): value for key, value in row.knobs.items()}
+    fresh, report = restamp(replace(document, rows=[replace(row, knobs=renamed, measurements=Measurements(emmy_us=12.5))]))
+    assert fresh.rows[0].knobs == row.knobs and not report.dropped_keys
+    assert report.respelled_rows == [f"{row.name} STAGE@s_000000000000 -> {named[0]}"]
+    assert report.demoted == [row.name] and fresh.rows[0].measurements is None
+    # With both renamed, each has two sites to go to.
+    others = {named[0]: "STAGE@s_000000000000", named[1]: "STAGE@s_111111111111"}
+    both = {others.get(key, key): value for key, value in row.knobs.items()}
+    fresh, report = restamp(replace(document, rows=[replace(row, knobs=both)]))
+    assert len(report.dropped_keys) == 2
+
+
+@pytest.mark.parametrize("seam", [0, 1])
+def test_restamp_follows_a_cut_whose_subroutine_was_renamed(seam: int) -> None:
+    """A cut's seam names its subroutine by its content, so a renamed seam is found by the workspace the stored pieces
+    write: a recurrence every reader reads at its last step stores that step alone, and its seam is sized so. The route
+    comes back under the fresh names and keeps its pieces and their rows."""
+    document = GoldenFile.load(corpus.CASES_DIR / "fused/recurrence-solve-launched-once-a-step.json")
+    (route,) = document.routing
+    renamed = sorted(route.arm)[seam]
+    arm = {("PLACE@s_000000000000" if key == renamed else key): value for key, value in route.arm.items()}
+    fresh, report = restamp(replace(document, routing=[replace(route, arm=arm)]))
+    assert fresh.routing == document.routing and not report.dropped_routes and not report.dropped_rows, report.lines()
+    assert len(report.respelled) == 1
+
+
 def test_restamp_keys_a_carried_kernels_rows_against_its_serial_form() -> None:
     """A row that keeps a kernel's state in registers schedules the kernel launched once a step (``_row.launched``),
     and its scoped keys address that term's sites: the state's fragment geometry (``TILE@map.1/scan``) is a key of
@@ -211,6 +248,89 @@ def test_every_measured_row_imports(path: Path) -> None:
     assert sum(1 for _ in db.iter_kernels()) == len(document.kernels)
     assert sum(1 for _ in db.iter_routing()) == len(document.routing)
     assert not any(db.drift().values())
+
+
+def _roots(document: GoldenFile) -> dict[int, list[tuple[str | None, str, dict]]]:
+    """Each traced program's root kernels, the stored kernels lowered from it that no decision mints, as ``(identity,
+    name, sizes)``: the identity the import filed it under (``None`` for a kernel the compiler no longer takes back),
+    at the sizes the traced program binds, out of the dims the kernel keeps symbolic."""
+    from emmy.compiler.wire import symbolic_vars
+
+    identity = document.identities()
+    minted = {child for route in document.routing for child in route.children}
+    roots: dict[int, list] = {}
+    for index in range(len(document.programs)):
+        hints = document.program(index).symbolic_hints()
+        roots[index] = [
+            (identity.get(kernel.ref), kernel.name, {var: hints[var] for var in symbolic_vars(kernel.loop_ir) if var in hints})
+            for kernel in document.targets()
+            if kernel.traced == index and kernel.ref not in minted
+        ]
+    return roots
+
+
+def _unpriced(document: GoldenFile, path: Path, roots: dict) -> dict[int, list[str]]:
+    """Each program's root kernels of ``roots`` with no price from ``path``'s rows in the regime pinned now, imported
+    as a compile imports them, by name."""
+    from emmy import config
+    from emmy.compiler.context import Context
+    from emmy.compiler.pipeline.search.db import SearchDB
+    from emmy.compiler.pipeline.search.golden.evidence import evidence_db
+
+    ctx = Context.from_target(tuple(document.compute_cap), gpu_name=document.gpu_name)
+    with config.golden_file_override(path):
+        db = evidence_db(SearchDB(), ctx)
+        return {
+            index: [name for ident, name, sizes in kernels if ident is None or db.best_per_op_time(ctx, ident, bindings=sizes) is None]
+            for index, kernels in roots.items()
+        }
+
+
+def _hardware_golden_parameters():
+    with repository_golden_paths() as paths:
+        return [pytest.param(path, id=path.name, marks=pytest.mark.goldens) for path in sorted(paths) if path.parent == _RECORDS_DIR]
+
+
+@pytest.mark.parametrize("path", _hardware_golden_parameters())
+def test_every_program_has_evidence_for_its_default(path: Path) -> None:
+    """Every traced program of a hardware golden has measured evidence for its default compile, the one with no pins
+    at the sizes the program binds: each root kernel is priced from the file's rows (``SearchDB.best_per_op_time``),
+    its own or its pieces' through a stored decision, so no fork of it falls to the prior; the last PR of the stack
+    on ``tests/stale_goldens.py`` records the programs this names and turns it green."""
+    from emmy.compiler.pipeline.search.golden.evidence import regime_live
+    from emmy.compiler.pipeline.search.pins import pinned_knobs
+    from emmy.compiler.pipeline.search.space import regime_pins
+
+    document = document_of(path)
+    roots = _roots(document)
+    missing = _unpriced(document, path, roots)
+    empty = [index for index, kernels in roots.items() if not kernels]
+    priced = {index for index, kernels in roots.items() if kernels and not missing[index]}
+    elsewhere: dict[int, list[dict]] = {}
+    # A regime the file spells several ways is one regime: imported once, named by its shortest spelling.
+    others: dict[tuple, dict] = {}
+    for row in document.rows:
+        if row.measured and not regime_live(row.pins):
+            regime = tuple(sorted({**row.pins, **regime_pins(row.pins)}.items()))
+            if len(row.pins) < len(others.setdefault(regime, row.pins)):
+                others[regime] = row.pins
+    for regime, spelling in sorted(others.items(), key=repr):
+        with pinned_knobs(dict(regime)):
+            there = _unpriced(document, path, roots)
+        for index, kernels in roots.items():
+            if kernels and index not in priced and not there[index]:
+                elsewhere.setdefault(index, []).append(dict(spelling))
+    unpriced = [index for index, kernels in roots.items() if kernels and index not in priced and index not in elsewhere]
+    lines = [f"{len(priced)} of {len(roots)} programs have evidence for the default compile."]
+    if elsewhere:
+        lines.append(f"Priced only under another regime ({len(elsewhere)}), a record with the default's pins:")
+        lines += [f"  program {index}: {', '.join(map(str, regimes))}" for index, regimes in sorted(elsewhere.items())]
+    if unpriced:
+        lines.append(f"A root kernel with no price in any regime ({len(unpriced)}), a row to measure:")
+        lines += [f"  program {index}: {', '.join(missing[index])}" for index in unpriced]
+    if empty:
+        lines.append(f"No stored kernel ({len(empty)}): {', '.join(map(str, empty))}")
+    assert not (elsewhere or unpriced or empty), "\n".join(lines)
 
 
 def test_repository_goldens_are_hardware_goldens_and_maintained_recipes(tmp_path, monkeypatch) -> None:

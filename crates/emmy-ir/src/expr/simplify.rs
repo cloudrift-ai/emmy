@@ -1100,6 +1100,32 @@ mod tests {
             simplified("(i % 4 + 3) / 4 + i / 4"),
             simplified("(i + 3) / 4")
         );
+        // A reshape reads the digits so: a row of 6 cells at `6 * i + 1`, of a buffer 4 wide.
+        assert_eq!(
+            simplified("(6 * (i % 4) + 1) / 4 + 6 * (i / 4)"),
+            simplified("(6 * i + 1) / 4")
+        );
+        assert_eq!(
+            simplified("(6 * (i % 4) + 1) % 4"),
+            simplified("(6 * i + 1) % 4")
+        );
+        // The low digit's multiple of 9 is no multiple of 4.
+        assert_ne!(simplified("(i % 9 + 1) % 4"), simplified("(i + 1) % 4"));
+        // The high digit beside the low one: the value's own digits, read by the remainder.
+        assert_eq!(
+            simplified("(512 * (i / 256) + i % 256) % 128"),
+            simplified("i % 128")
+        );
+        // And one whose high digit is no multiple of the divisor keeps its digits, and stops.
+        assert_eq!(
+            simplified("(3 * (i / 256) + i % 256 + 256) % 128"),
+            simplified("(3 * (i / 256) + i % 256 + 256) % 128")
+        );
+        // A multiple of the divisor drops, its digit with it.
+        assert_eq!(
+            simplified("(6144 * ((i / 1536) % 3) + i % 256) % 256"),
+            simplified("i % 256")
+        );
     }
 
     /// The terms of a flat index share a multiple where no one of them shows the divisor: its quotient and its

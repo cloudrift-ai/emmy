@@ -12,7 +12,9 @@ from emmy.compiler.ir.schedule.base import pin_refusal
 from emmy.compiler.ir.schedule.classic import CLASSIC_FAMILIES
 from emmy.compiler.pipeline.knob import (
     KERNEL_DECISION_FAMILIES,
+    SCHEDULE_FAMILIES,
     axis_of,
+    carries,
     family_of,
     family_pins,
     get,
@@ -21,6 +23,7 @@ from emmy.compiler.pipeline.knob import (
     parse_knob_spec,
     pin_key_matches,
     pinned_kernel,
+    realizes,
     values_equal,
 )
 
@@ -212,13 +215,17 @@ def unreproducible_pin_flag(
         conflicts: list[str] = []
         saw_off = False
         hit = False
+        # A schedule knob a kernel carries is realized as the evidence pick reads it (``knob.realizes``), so a row
+        # this gate refuses is a row no compile takes as evidence either.
+        site = fam in SCHEDULE_FAMILIES
         for raw in realized_knobs:
+            hit = hit or (site and carries(raw, name) and realizes(raw, name, probe))
             for key, got in raw.items():
                 if family_of(key) != fam:
                     continue
                 same_scope = pin_key_matches(name, key)
                 if same_scope and values_equal(name, probe, got):
-                    hit = True
+                    hit = hit or not site
                 elif is_off_value(fam, got):
                     saw_off = True
                 else:

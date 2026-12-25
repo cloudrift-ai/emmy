@@ -133,7 +133,8 @@ pub fn steps_written_out(body: &Body) -> Result<Body> {
 }
 
 /// The optimizing half of the normal form: every exact simplification and every value computed once at the
-/// shallowest scope that can hold it, with the statement order and the names as they stand wherever nothing moved.
+/// shallowest scope that can hold it, with the statement order and the names as they stand wherever nothing moved, and
+/// the loops a thread walks alike that neither waits on joined ([`join_loops_of_one_walk`]).
 /// It is what a body no identity reads takes (a Kernel IR body): [`normalize_body`] is this and then the canonical
 /// order and names.
 pub fn optimize_body(body: &Body) -> Result<Body> {
@@ -145,7 +146,8 @@ pub fn optimize_uncached(body: &Body) -> Result<Body> {
     let first = distinct_names(&topological_sort(body)?);
     until_final(first, "the optimized form", |stmts| {
         let folded = fold_conditions(&prepared(stmts, false)?);
-        let next = one_operation_per_definition(&folded, &HashSet::new());
+        let joined = siblings::join_loops_of_one_walk(&folded)?;
+        let next = one_operation_per_definition(&joined, &HashSet::new());
         Ok((next != *stmts).then_some(next))
     })
 }

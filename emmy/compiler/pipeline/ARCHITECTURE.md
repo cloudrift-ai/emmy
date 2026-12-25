@@ -579,11 +579,16 @@ At a **schedule fork** (one kernel's row):
 1. the **evidence index** (`SearchDB.measured`): the fastest row of the same kernel — rows are keyed by the
    exact identity of the kernel they measured and the sizes they were measured at, and the fork asks the DB for its
    own (`wire.kernel_identity`, `wire.kernel_bindings`; a row that names no size, recorded before rows named one,
-   answers at every size) — that agrees with an offered leaf, whether it came from the tune DB or from a golden file.
+   answers at every size) — that an offered leaf realizes, whether it came from the tune DB or from a golden file.
+   A leaf realizes a row when it carries every schedule knob the row names at the row's value (`knob.realizes`, the
+   reading `unreproducible_pin_flag` holds a pinned row to before a bench or `golden realize` keeps it). A row that
+   names a schedule at a site the kernel does not carry, because the lift moved the site and kept the kernel's
+   identity, is no evidence: the fork takes the next row or the prior, and strict evidence refuses it.
    `_direct_measured_pick` descends the lazy tree straight to it, asking each branch whether it admits the row
    (`Fork.admits`: a schedule branch spells a
-   prefix of what its leaves will spell, a level branch a projection of it, and a knob the row leaves undecided is
-   free), so a partial row reaches its leaf whatever the pool size. The prefix reading excludes the empty spelling: a
+   prefix of what its leaves will spell, a level branch a projection of it, a knob the row leaves undecided is
+   free, and a row naming a site no leaf spells is admitted by none), so a partial row reaches its leaf whatever the
+   pool size. The prefix reading excludes the empty spelling: a
    site the branch itself DECIDED off admits only off, since every string extends the empty one and the descent would
    otherwise fail no earlier than leaf matching. An off merely inherited down the branch is a pin rather than a
    decision and still admits. Every such question is a query of the DB, one per kernel: nothing loads the rows into
@@ -748,13 +753,16 @@ cost of traversing the row space until schedule composition and scoring are fact
 falls to the first leaf in emission order, which is meaningless and may be slow. Greedy benches nothing, so it can
 only *use* a prior.
 
-**And it scores each decision once.** A decision is a conclusion over evidence, so it is memoized GREEDY-SIDE (one
-factory call — one compile attempt; never shared ambient state): the memo
-keys on the minted pool identity (`Fork.pool_id` — the deploy identity plus the knob / hint / pin
-discriminators it excludes) plus the node's blocklist content, so N same-shape kernels score once and the rest replay
-by descending the lazy tree to the one matching leaf (`_find_decided_leaf`, through the same `Fork.admits` — an
-O(path) descent),
-while a validate-retry with a blocked tile is a different key and re-decides.
+**And it scores each decision once.** A decision is a conclusion over evidence, so it is memoized GREEDY-SIDE, for
+one compile and every attempt of it (`GreedyStrategy.run` makes the memo; within one run the DB is the same object;
+never shared ambient state). A schedule fork keys on the minted pool identity (`Fork.pool_id` — the deploy identity
+plus the knob / hint / pin discriminators it excludes) plus the node's blocklist content, so N same-shape kernels
+score once and the rest replay by descending the lazy tree to the one matching leaf (`_find_decided_leaf`, through
+the same `Fork.admits` — an O(path) descent). A kernel-set fork keys on its domain (one kernel meets its placement,
+layout and split forks in turn), the root's exact variant, its sizes, the live pins and the cuts retired at its node,
+and replays onto the offered arm with the kept receipt, or, where the ballot offers no such leaf (a recurrence's cut of
+its steps), onto the arm that takes it (`pins.spelled_arm`), so no ballot is ranked again. A retry is a different key only where it blocked something, and decides again there alone; an `unranked` node
+of the last resolve takes nothing from the memo, which holds the prior's pick there.
 
 **Every deploy pick breaks ties by candidate content, never enumeration order.** The model can score many
 same-featurized siblings identically (the offline `D_*` geometry doesn't separate an `f2x4` from an `f4x2` fragment or
@@ -1238,7 +1246,9 @@ re-keyed a piece too, pieces that read the same target inputs and write outputs 
 one (a stored kernel the file holds for several places, the pieces of two projections of one shape or another
 program's target, has the buffer names of one of them, so it counts by what it writes), at the seam that mints the
 most stored pieces again and at none on a tie between kernel sets (seams that mint
-one kernel set are one re-spelling, the first taken); a seam a re-keyed parent still offers but whose pieces are
+one kernel set are one re-spelling, the first taken); a decision that keeps a value mints no piece to find it by, so
+each value the fresh parent can keep is tried in the place of a key it no longer offers, and the one that leaves the
+stored kernel is the decision; a seam a re-keyed parent still offers but whose pieces are
 neither the stored ones nor read and write as they do (a chain of single cuts peeling the projections off one kernel,
 in another order) is re-spelled the same way — and is otherwise dropped with its pieces' rows, as is a decision the
 fresh parent takes with another arm or that mints another number of pieces; a row whose kernel was re-keyed keeps its

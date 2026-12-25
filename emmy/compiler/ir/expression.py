@@ -88,6 +88,8 @@ def apply_binop(op: str, lv: object, rv: object) -> object:
         return lv >= rv
     if op == "==":
         return lv == rv
+    if op == "!=":
+        return lv != rv
     if op == "&&":
         try:
             return bool(lv) and bool(rv)

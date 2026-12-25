@@ -66,10 +66,27 @@ def test_a_valid_body_has_one_final_form_with_its_values(given: str) -> None:
     reads = _reads(source.body, {}, {})
     assert all(min(itertools.chain(*places)) >= 0 for places in reads.values()), "the case reads a buffer below 0"
     rng = np.random.default_rng(0)
-    shape = {name: tuple(np.max(list(places), axis=0) + 1) for name, places in reads.items()}
+    # Every buffer the body loads has a shape, also one a loop of no trip never reads: the cells its loads read at its
+    # largest rank, and one cell along a position none of them reads. A load of fewer positions reads the buffer
+    # flat, as the host runner renders it, so the first dimension grows until it holds that place too.
+    ranks: dict[str, int] = {}
+    for load in source.body.iter_of_type(Load):
+        ranks[load.input] = max(ranks.get(load.input, 0), len(load.index))
+    shape: dict[str, tuple[int, ...]] = {}
+    for name, rank in ranks.items():
+        places = reads.get(name, set())
+        dims = np.max([*(place for place in places if len(place) == rank), (0,) * rank], axis=0) + 1
+        assert all(len(place) in (1, rank) for place in places), f"{name} is read at ranks the host runner cannot hold"
+        flat = max((place[0] + 1 for place in places if len(place) < rank), default=0)
+        dims[0] = max(dims[0], -(-flat // int(np.prod(dims[1:]))))
+        shape[name] = tuple(int(dim) for dim in dims)
     inputs = {name: rng.standard_normal(dims).astype(np.float32) for name, dims in shape.items()}
+    # The same inputs with some cells infinite, either sign: a maximum or a minimum the two readings start apart shows
+    # there. An infinity is compared exactly, and NaN with NaN.
+    infinite = {name: np.where(rng.random(x.shape) < 0.3, np.sign(rng.random(x.shape) - 0.5) * np.inf, x) for name, x in inputs.items()}
     shapes = source._infer_write_shapes()
-    want, got = _stored(source, inputs, shapes), _stored(LoopOp(body=parse_body(form)), inputs, shapes)
-    assert want.keys() == got.keys()
-    for name, values in want.items():
-        np.testing.assert_allclose(got[name], values, rtol=1e-5, atol=1e-5, err_msg=f"{name} differs; the form:\n{form}")
+    for given_inputs in (inputs, {name: x.astype(np.float32) for name, x in infinite.items()}):
+        want, got = _stored(source, given_inputs, shapes), _stored(LoopOp(body=parse_body(form)), given_inputs, shapes)
+        assert want.keys() == got.keys()
+        for name, values in want.items():
+            np.testing.assert_allclose(got[name], values, rtol=1e-5, atol=1e-5, err_msg=f"{name} differs; the form:\n{form}")

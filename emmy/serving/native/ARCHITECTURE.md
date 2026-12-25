@@ -438,8 +438,10 @@ normalized activations and weights with FP32 output, preserving score ordering w
 
 For positive temperature, the host computes float64 exponential weights, orders the tokens by descending FP32 logit
 and ascending token ID (signed zeros compare equal), and retains the smallest prefix of that order reaching top-p. It
-then samples that set in token-ID order with the seeded draw. This is a sort of the vocabulary per generated token on
-one core; it is not a sampling performance claim.
+then samples that set in token-ID order with the seeded draw. This is a sort of the vocabulary per generated token; a
+batched step samples its rows on as many threads as the process may run at once (its affinity and container quota, not
+the machine's cores), each row from its own request's seed and token index, so a row's token does not depend on its
+neighbours, the thread count or the order the threads finish.
 
 A SplitMix64 counter combines the request seed and generated-token index. Prefill does not consume random draws.
 Resetting a request resets the counter, and captured and uncaptured execution select the same tokens for identical
@@ -760,13 +762,13 @@ retirement, so the next image is admitted then. Three cases the design left open
 over more running requests than the widest batched program holds runs one batched step a group of that width, in
 arrival order; a group of one is that request's own step, today's decode or verify step. A generator that drafts batches
 verify steps (milestone 24, "Batched verify steps" above), drafting and sampling requests in one step. A batched step
-samples its positive-temperature rows on one host core, row after row (milestone 23). At `--max-num-seqs 1` the
-server makes the calls it made before, and the request memory is one region of the whole context.
+samples its positive-temperature rows on several host cores (milestone 23, "Sampling contract"). At `--max-num-seqs 1`
+the server makes the calls it made before, and the request memory is one region of the whole context.
 
 **Selection, sampling and the drafter.** Greedy selection runs on the device at `B` rows and the host reads `B` tokens.
 At positive temperature the host downloads each such row's logits, 32 MB for 32 rows, and sorts the rows on its cores in
-parallel; a compiled sampler beside greedy selection, fed each row's draw from the host's counter, comes only if
-milestone 23 measures the host as the bottleneck. A batched verify step runs `B (K + 1)` rows, the attention folding
+parallel (built, milestone 23); a compiled sampler beside greedy selection, fed each row's draw from the host's counter,
+comes only if milestone 23's gate on the RTX 5090 measures the host as the bottleneck. A batched verify step runs `B (K + 1)` rows, the attention folding
 each request's rows beside its group as the single-request verify step does; the accept and pick programs work per
 request, and the drafter's later steps run one row a request at its own position. By the estimates below drafting pays
 at concurrency on both models, so the batched verify step is the expected form, not a fallback.

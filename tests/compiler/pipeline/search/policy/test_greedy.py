@@ -159,6 +159,42 @@ def test_standard_golden_schedule_cannot_win_under_fast_exp() -> None:
     assert greedy._db_measured_pick(db.measured(ctx, "k", bindings={}), candidates) == (1, 2.0)
 
 
+def test_a_measured_row_naming_a_site_the_kernel_lacks_is_no_evidence() -> None:
+    """A row filed under a kernel's exact identity but measured at a site its tile no longer carries (the lift moved
+    the site and kept the identity) prices no schedule this compile builds. The pick takes it for no leaf, so strict
+    evidence refuses the fork as it does with no row at all; a row the kernel carries still decides it."""
+    from emmy import config
+    from emmy.compiler.context import Context
+    from emmy.compiler.ir.cuda import CudaOp
+    from emmy.compiler.pipeline import CUDA_PASSES, Pipeline
+    from emmy.compiler.pipeline.knob import SCHEDULE_FAMILIES, family_of
+    from emmy.compiler.pipeline.search.db import SearchDB
+    from emmy.compiler.pipeline.search.pins import pinned_knobs
+    from emmy.compiler.wire import kernel_identity
+    from tests.compiler.helpers import matmul_graph
+    from tests.compiler.pipeline.search.helpers import kernel_row
+
+    ctx = Context.from_target((12, 0))
+
+    def compiled(db: SearchDB, *, strict: bool) -> CudaOp:
+        with pinned_knobs({"FAST_MATH": False}), config.strict_evidence_override(strict or None):
+            graph = Pipeline.build(CUDA_PASSES).run(matmul_graph(64, 64, 64), ctx=ctx, db=db)
+        (kernel,) = (node.op for node in graph.nodes.values() if isinstance(node.op, CudaOp))
+        return kernel
+
+    kernel = compiled(SearchDB(), strict=False)
+    carried = {key: value for key, value in kernel.knobs.items() if family_of(key) in SCHEDULE_FAMILIES}
+    for row, vouches in ((carried, True), ({**carried, "TILE@map.9/inner": "f2x2"}, False), ({"TILE@map.9/inner": "f2x2"}, False)):
+        db = SearchDB()
+        db.record_kernel(kernel_row(kernel_identity(kernel)))
+        db.record_perf(ctx, kernel_identity(kernel), bindings={}, knobs=row, status="ok", us=1.0)
+        if vouches:
+            assert {key: value for key, value in compiled(db, strict=True).knobs.items() if key in carried} == carried
+        else:
+            with pytest.raises(EvidenceError):
+                compiled(db, strict=True)
+
+
 def test_strict_evidence_refuses_a_fork_no_measurement_decides(monkeypatch) -> None:
     point = SimpleNamespace(
         node_id="node", root_op=SimpleNamespace(name="k_linear"), match=SimpleNamespace(rule=SimpleNamespace(name="040_schedule"))
@@ -585,3 +621,34 @@ def test_a_recorded_bench_failure_moves_the_next_compile_off_the_arm_that_hung(t
     assert len(cut) > 1, "the fused arm whose kernel hung must lose to a cut"
     assert kernel_identity(fused.op) not in {kernel_identity(node.op) for node in cut}
     assert fused.op.kernel_name not in {node.op.kernel_name for node in cut}, "each piece is named by its own identity"
+
+
+def test_a_retry_takes_each_kernel_set_fork_of_one_kernel_from_the_memo(monkeypatch) -> None:
+    """One kernel meets its placement fork and then its split fork. A retry that shares the memo takes both
+    decisions from it: neither fork reads the other's arm, so neither is ranked again."""
+    from emmy.compiler.pipeline.pipeline import _structural_domain
+    from tests.compiler.helpers import case_target_tile
+
+    tile = case_target_tile("fused/norm-linear-f16-scalar-reduce.json")
+    ranked: list[tuple] = []
+    monkeypatch.setattr(greedy, "kernel_set_ranking", lambda fp, *_: (ranked.append(_structural_domain(fp.options)), list(fp.options))[1])
+    ctx = SimpleNamespace(backend_name="cpu", structural_key=lambda: "ctx", gpu_name="")
+    match = SimpleNamespace(root_node_id="node", rule=SimpleNamespace(name="030_cut"), graph=None)
+
+    def forks() -> list[ForkPoint]:
+        place = [
+            DeferredFork(materialize=lambda: None, knobs={"PLACE": "fuse"}),
+            DeferredFork(materialize=lambda: None, knobs={"PLACE@s_0123456789ab": "cut"}, structural=True),
+        ]
+        split = [
+            DeferredFork(materialize=lambda: None, knobs={"REDUCE": ""}),
+            DeferredFork(materialize=lambda: None, knobs={"REDUCE": "g2k"}),
+        ]
+        return [ForkPoint(match=match, options=options, root_op=tile, ctx=ctx) for options in (place, split)]
+
+    memo: dict = {}
+    first = [greedy.greedy_decide(memo=memo)(fp) for fp in forks()]
+    assert ranked == [("PLACE",), ("REDUCE",)]
+    retry = [greedy.greedy_decide(memo=memo)(fp) for fp in forks()]
+    assert ranked == [("PLACE",), ("REDUCE",)], "the retry ranks neither fork again"
+    assert [leaf_knobs(arm) for arm in retry] == [leaf_knobs(arm) for arm in first]

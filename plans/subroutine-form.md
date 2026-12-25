@@ -824,6 +824,15 @@ Numbers for PR 14 and later readers:
 - Random kernels against main: `gen.py` over 120,000 seeds has no wrong answer where main has two, and 49 not final
   against 51. The typed check with bytes and float literals in sums drawn often, over 64,000 seeds: 35 differ by more
   than 1%, all of them on the earlier build too, where 243 did.
+- The free-axes rule (a coordinate the output shares with an operand is one axis, as long as each side of every
+  product keeps a free axis of its own), against main 55948d31e. Of the hardware goldens' programs, 12 kernels move,
+  2 in each of the six: one-row per-head attention, whose 24 heads are now 4 groups of 6 rows and 16 heads 2 of 8, as
+  the grouped spelling reads them. Of their stored kernels, 135 change identity: A100 10, H100 21, RTX 4090 31, RTX
+  5090 33, RTX PRO 6000 23, V100 17. 93 are copy and reshape pieces that store a flat output their loops walk by
+  digits (16 x 512 is now 8192), 20 those attentions and their pieces, 22 kernels with a product, most of them linears
+  whose output column was walked by digits (16 x 256 is now 4096). Of the recipe goldens, 27 stored kernels, among them four gated-delta pieces of
+  Qwen3.8 27B NVFP4 whose 16 x 3 heads are now 48, and 3 kernels of one program. Their measured rows may name
+  schedules the new axes do not offer; the realize step covers every kernel.
 
 What the reviews taught, for every later change to the form: the suite and the random kernels of the crate missed most
 of the above. Agents that read the rules and wrote kernels against them found the faults, and a generator written for
@@ -913,6 +922,22 @@ Each goes to the PR of the four rules the user kept (under "Found after PR 9b"),
   sibling nests, the quotient and remainder in one sum, the nest above and its twin, four forms that are not final) are
   under `tests/compiler/ir/stmt/implementation/settles/`; the two whose form is known (the product read twice since
   #1659, the subroutine settled on a second pass) are forms cases.
+- **Found by a probe that wrote each normal form out again, fixed in a PR of its own:** a maximum over two cells of
+  which only cell 0 is live, beside a store of the same choice, was not final (seed 21171, `store two`; on main since
+  #1581). The step that reads a guard as a range read an equality on the axis (`0 == k`) as the bound it is only where
+  the first branch held the neutral value, so a live first cell kept its choice, while a live last cell became its
+  range. It now reads the equality as a bound on either branch. The probe took `maximum(-1e+30, in0)` for another
+  value; it is the start every maximum has, so the body stores the same. The test that replays these kernels now
+  checks values on inputs that hold infinities too.
+- **The written-out form is not final under its own writing out, and nothing may rest on it:** the normal form written
+  out is not always the body written out. A probe found 77 of about 30,000 normal forms (76 differ in content, one in
+  names), none among the RTX 5090 golden's 24,600, and the fix above leaves 75 of them. The smallest is the forms case
+  of a maximum over a clamped window: written out, the body keeps the range `0..a1 - (0 == a1 ? 0 : a1 - 1) + 1` and a
+  choice in the index; the normal form written out has the range `0 == a1 ? 0 : a1 - 1..a1 + 1` and the index `0`. One
+  computation, two spellings. Nothing depends on this today: each reader of a body written out writes out the body it
+  was given. A memo that would give a body's written-out form from its normal form was not built for this reason; do
+  not build one before the written-out form is final. The three seeds the probe saw panic (10860 `run`, 21570 `store
+  two`, 30018 with all five flags) are the two divide-by-zero faults held by tests: no new fault.
 - **Found by another session's sweep, on main too, fixed in a PR of its own:** the normal form overflowed the stack (seed
   31044846). The step that turns ranges upward moved a loop by how far its reads stand past its axis, and counted the
   reads inside its inner loops: one at `Y[m + k]` stands past `k` by the inner axis `m`. Moved by it, a loop further in
@@ -1115,6 +1140,9 @@ out).
     renamed its copy and the outer level's statements kept the old name. It takes a split as wide as the product's
     whole K, so the test's experts (K of 32) reach it and real ones (512 and up) do not. One rename covers both levels
     now. A corpus case and a walk of every row offered to the slot programs hold it.
+  - The same step refuses rows it can build, where the projection's own statements define the value it reads. A PR of
+    its own narrows that to a value nothing around the tiled product defines, with a corpus case. It is the one change
+    here that moves a default pick.
   - `test_gen_capture_gpu.py::test_rider_split_inside_outer_capture_replays_live` had lost its evidence: the restamp of
     #1514 left kernels of the serving lane's golden with no row and no decision (PR 14 item 6 lists them). The test lets
     the prior pick there until that item records the golden again.
@@ -1443,6 +1471,13 @@ keep lost its barrier with that load, and a step that loads the state at another
   needed. Open: a decision. Few kernels are re-keyed: 4 of the RTX 5090 golden's 1,642 hold such a sum, and one of the
   103 in the recipe golden of `Qwen3.8-27B-NVFP4`.
 - `map.7`'s feed (a narrower cp.async copy of `in27`): 1 µs. Dropped.
+- **A grid over the heads of a kernel that runs its own steps: not built, since no kernel needs it.** It came from
+  program 154's one-block kernel on main before #1690, which held the steps beside the output projection and the norm
+  after it, both summed over all 32 heads: no loop order gives such a kernel a head grid, and #1690's seams cut it
+  apart by default. The lift has no gap there: the delta rule's step as a kernel that runs its own steps lifts with its
+  heads and columns free, and with its seed read flat or as rows it gives the same kernel. RTX 5090 program 419's
+  kernel with no free axis, on main and with #1690, is the input norm's sum of squares over one row of 5120, with no
+  recurrence: a reduce in one block, and no fault unless its time says otherwise.
 - **The kernel's spill is `map.15`'s, and no rule on the tile's size finds it.** This list blamed `map.9`'s 26×2 tile of
   52 accumulators. Moved one at a time, `map.9` spills about 250 bytes a thread under every tile, none included. With
   `map.15` off `f1x14`, a tile of 14 accumulators, nothing spills, under `f26x2` either. The spill costs little: 128 to
@@ -1500,6 +1535,34 @@ kernels, so a restamp, a record and a refit run before it lands would be run aga
    (from PR 11), and stops reading a bare `STAGE` as a lone state's storage once the rows are respelled.
    Before the refit, write "a row with no sizes counts at every size" once (E12's second half, from PR 10): it changes
    the training set by a few kernels.
+   From #1690: the placement prior gains a feature for repeated work, so it can see an arm that computes one value at
+   every reader. It is how often a block computes a value against how many values the value's arguments take: for each
+   call in a piece, the trips of the loops a block runs around it over the values its arguments take there, read the
+   way `_repeats` in `_subroutine.py` reads a call (an argument's values bounded from above by its range, never
+   guessed), the largest of a piece's calls, then summed and maxed over the pieces like the other `S_*` features. It is
+   computed in `piece_features` in `features.py`, never stored, and `FEATURIZER_VERSION` moves with it. No rule may
+   use it: a key head read at half the query head and a readout read 2,048 times differ only by this count, and only
+   the prior may read a count. The cases: RTX 5090 hardware golden program 154 (a whole Gated DeltaNet decode layer):
+   on main its default with no evidence was a chain of one-block kernels, the last computing the state's readout again
+   for each of the 2,048 outputs, stopped by the watchdog; with #1690's seams the prior finds an arm that runs right
+   (700 µs, eager 842). And the 41 other programs where #1690 grew the arms of a kernel the prior decides with nothing
+   measured: programs 416, 420, 421, 423, 424, 425 on A100 and H100; 418, 422, 423, 425, 426, 427 on RTX 4090; 101,
+   102, 155, 426, 427 on RTX 5090; 410, 414, 415, 417, 419, 420 on RTX PRO 6000 SE; 123, 124, 175, 176, 336, 337 on V100
+   SXM2; recipes Qwen3.6 35B A3B FP8 (RTX 5090: 7, 8) and Qwen3.8 27B NVFP4 NVIDIA (RTX 5090: 10, 11, 72, 73). Record
+   the arms that repeat a value at every reader beside the ones that compute it once, or the refit sees no case of it.
+   Two more RTX 5090 programs where the prior prices such an arm as cheap, both a projection kept whole with the norm
+   that reads it. Program 380, before #1686: the root fork takes `PLACE@store.3` (0.014 against 0.023 for the
+   seven-piece arm), then keeps the K and V products whole with their k-norm (0.055 against 0.137 for the cut), a
+   CUDA-core kernel computing the 3840-long product again for each of the 256 norm positions, about 200 ms; with #1686
+   the seven-piece arm is 0.009 and runs in 172 µs. Program 368, on both trees: the last fork keeps the q projection
+   whole with its per-head q-norm (0.003 against 0.022 for `PLACE@s_eb2b2ad2cda7`, the cut), a kernel on a 32 × 512
+   grid that walks 16 heads and computes the 512 × 3840 product again for each output; it is over the bench limit.
+   From #1714, for the user: the placement prior reads each arm's pieces (`kernel_set_ranking`), so where nothing
+   measured decides a kernel-set fork, every default compile builds every arm of that fork to rank it. On the RTX
+   5090's golden, the cut stage with the pricing build skipped (the prior's builds and the cut itself) is 8.0 of 14.5
+   minutes of program 186's first attempt; with that build on it was 7 of 25 minutes on program 427 and most of the
+   first attempt's 4 hours on program 433. Features read without building the pieces would remove it; that is the
+   prior's design, not taken up without the user.
 2. Restamp every golden and candidate file from main's. Take the test functions of PR 8 off the list.
    Before the restamp, respell by hand the rows whose spelling changed its meaning. From PR 11: a state's empty
    `STAGE` value that meant a launch a step becomes `serial` (44 rows). From PR 12: a state keyed by its position takes
@@ -1529,6 +1592,15 @@ kernels, so a restamp, a record and a refit run before it lands would be run aga
    search picked before rings were offered (`map.9` f26x2, `map.8/map.1` f1x2, `map.15` f1x14, `map.7` f1x8:
    544 µs) and with the prior's own pick once rings are offered (`map.9` f26x14 among others: 2,114 µs), so the
    refit sees tiles over a sweep and rings at those sites.
+   From the narrower refusal: the binder builds rows it used to refuse, and the prior picks one of them for a kernel of
+   the four-chunk recurrence in `test_recurrence_realizations.py` launched once a step (`WORK=t16x8`, inner tile f4x4:
+   5.5 µs, where a kernel on no tile takes 2.9). Record both. Of the 23 Gated DeltaNet programs of
+   served shapes, 21 keep their picks (the PR lists them); the hardware golden's 432 did not finish, and 433 fails on
+   main.
+   From #1708 (closed): `cumsum(x @ w)` at 128 × 512 × 256 on the RTX 5090, a scan over a product. With no evidence
+   the prior picks the scan in one launch with no cooperation (877 µs) where `WORK=t32` with a cooperative scan runs
+   at 24.8 µs, as fast as eager (24 µs): a mispricing of 35 times. Record the uncooperative row, `WORK=t32` coop and
+   `WORK=t8` coop (33.8 µs), or the refit sees no cooperative scan.
    From #1667: a program that stores a row a step and reads the column-0 cell the step before stored (64 × 8 × 1024,
    five steps, kept whole), at one thread (6,727 µs), `t8` (313 µs) and `t256` (372 µs). With no evidence the prior
    picks one thread, the slowest right arm, on main too.
@@ -1539,6 +1611,25 @@ kernels, so a restamp, a record and a refit run before it lands would be run aga
    `WORK=t16x8` too). Those times are from before #1659, which computes the decayed product twice (`s_da9fe29e0696`
    beside `s_eb5b555aa166`): the same four arms take 163, 211, 987 and 482 µs since, with the pins respelled. Check first
    whether that is fixed: a fix renames the keys again and gives the 108 µs kernel back.
+   From the evidence gate (`test_every_program_has_evidence_for_its_default`, on the list until this PR): a
+   program has evidence for its default compile (no pins, at the sizes its traced program binds) when each of its root
+   kernels is priced from the file's rows, its own or its pieces' through a stored decision. The record list starts
+   from what it names, counted on main a1fc26605. A program priced only under another regime (all of them with fast
+   math off) needs a record run with the default's pins; one with an unpriced root needs a row at all. Whether the
+   rows of another regime stay beside the new ones is the user's call at this PR.
+
+   | hardware golden | programs | evidence | only another regime | a root with no price | no stored kernel |
+   | --- | --- | --- | --- | --- | --- |
+   | A100 | 438 | 171 | 17 | 234 | 16 |
+   | H100 | 438 | 160 | 34 | 229 | 15 |
+   | RTX 4090 | 438 | 160 | 33 | 230 | 15 |
+   | RTX 5090 | 439 | 161 | 40 | 223 | 15 |
+   | RTX PRO 6000 SE | 438 | 189 | 0 | 233 | 16 |
+   | V100 SXM2 | 433 | 185 | 18 | 215 | 15 |
+   | V100 (`v100_sm70`) | 41 | 12 | 27 | 2 | 0 |
+   | RTX 4080 | 8 | 0 | 8 | 0 | 0 |
+   | RTX PRO 6000 (`rtxpro6000_sm120`) | 9 | 0 | 8 | 1 | 0 |
+   | RTX PRO 6000 WS | 9 | 0 | 9 | 0 | 0 |
 4. Fill the candidate files from what the runs measured.
 5. Refit both priors and run the whole reproduction gate. Remove `recurrence_unmeasured` for good. If the gate then
    fails on those kernels, the evidence or the features are short, and that is what gets fixed.
@@ -1551,6 +1642,26 @@ kernels, so a restamp, a record and a refit run before it lands would be run aga
    - `qwen3_5.hybrid.f16.verify3`: 3, in its programs of two and three rows.
    No other runner and no wrapper has one. Once the regen covers them, the rider split test in `test_gen_capture_gpu.py`
    goes back to strict evidence (it passes `strict=False` until then).
+   From #1711: a row is evidence only where the kernel carries every site the row names. 98 rows vouched before it and
+   do not now, every one for a site or a family its kernel no longer carries (counted on 5d6d0a2a1 and 397f92859,
+   with each row's own kernel rebuilt in isolation; 190 rows could not be rebuilt and are not counted):
+
+   | file | rows | value still at some site of the old pick | old pick ran another schedule |
+   | --- | --- | --- | --- |
+   | lane `serving_sm120` | 21 | 17 | 4 |
+   | lane `serving_sm80` | 19 | 17 | 2 |
+   | lane `serving_sm90` | 19 | 17 | 2 |
+   | lane `serving_sm70` | 17 | 13 | 4 |
+   | lane `serving_sm89` | 17 | 13 | 4 |
+   | recipe `gemma-4-12B-it` (RTX 5090) | 5 | 0 | 5 |
+
+   In the 77, the row's value sits at a respelled site of what the pick took before #1711 (`coop` at `REDUCE@inner`
+   where the row names `REDUCE@map.1/inner`): likely the measured schedule, not proven. In the 21 it ran another: a
+   serial reduce where the row names `coop` (the `k_unsqueeze_reduce` rows), or no tile where the gemma rows name
+   `TILE=f4` on a kernel with no TILE site. For a lane row, recording again is the serving regen: a record run of
+   the lane that writes the schedule each kernel realizes as a stand-in row, with no card timing. The MoE generation
+   tests build under strict evidence from those rows, so they are on `tests/stale_goldens.py` until this item; it
+   takes them off.
 7. Empty `tests/stale_goldens.py`, start the nightly fill again, rewrite the stale documents (about 35 places) and
    `AGENTS.md`, run the full suite and the other cards' goldens, and delete every host.
 

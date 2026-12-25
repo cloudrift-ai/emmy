@@ -772,9 +772,8 @@ def _suffixed(suffix: str, names: frozenset[str]):
 
 def _unobserved(body: Body, sums: dict[str, Subroutine]) -> set[Subroutine]:
     """The sums, by the name of their accumulator, whose loop stores at a step a value that is no observation of
-    the running state (``_observers``), or stores under a loop of the step. A scan has no place for the second. The
-    first may stand beside a scan, but as a recurrence the sum is offered what a scan is not: the launch once a step
-    and the reduce schedules of the products in its step."""
+    the running state (``_observers``), or stores under a loop of the step. A scan's observer reads the state alone,
+    once a round, so it has a place for neither: such a store is no scan's observer, and its sum is a recurrence."""
     out: set[Subroutine] = set()
     for loop in body.iter():
         if not isinstance(loop, Loop):
@@ -910,8 +909,8 @@ def seed_read(state: State, at: tuple[Expression, ...], name: str) -> Statement:
 
 def _peel(body: Body, states: dict[str, State]) -> tuple[list, list, list[Statement]]:
     """Peel the outer loop chain into placement axes: the parallel loops, and among them the loop over a state's
-    steps, which is the kernel's time (returned apart too). A loop whose rounds run in order (``Loop.reads_back``)
-    is no parallel loop: it stays a loop of what is left."""
+    steps, which is the kernel's time (returned apart too). A loop whose rounds run in order (``in_order``) is no
+    parallel loop: the blocks of a grid run at once and nothing orders them, so it stays a loop of what is left."""
     axes, time = [], []
     prefix: list[Statement] = []
     current = list(body)
@@ -924,7 +923,7 @@ def _peel(body: Body, states: dict[str, State]) -> tuple[list, list, list[Statem
         # The steps of a state are the kernel's time only where they are its outermost loop: under a parallel loop
         # each of its rounds runs every step.
         stepped = loop is not None and not axes and bool(carries(loop, states))
-        if loop is None or ((loop.is_reduce or loop.reads_back) and not stepped):
+        if loop is None or ((loop.is_reduce or in_order(loop)) and not stepped):
             return axes, time, prefix + current
         prefix.extend(head)
         axes.append(loop.axis)
@@ -984,8 +983,8 @@ def peeled_steps(body: Body, *, launched: bool = False) -> tuple[dict[str, State
     before (``_read_a_step_back``), and each state starts from a buffer or a number, which a launch reads at any
     step (``read_whole``). That loop is the serial axis. ``None`` where the
     kernel is no such loop."""
-    plain, states = stored_form(body)
     if launched:
+        plain, states = stored_form(body)
         free, serial, cell = _peel(stores_beside_folds(one_loop_a_fold(plain)), states)
         if not (
             states
@@ -995,10 +994,11 @@ def peeled_steps(body: Body, *, launched: bool = False) -> tuple[dict[str, State
         ):
             return None
         return states, free, serial, cell
-    if states:
-        summed, _ = running_sums(body)
-        nests, seeds = storing_nests(summed)
-        plain, _ = seeded(_typed_states(nests, summed), seeds)
+    summed, _ = running_sums(body)
+    nests, seeds = storing_nests(summed)
+    plain = _typed_states(nests, summed)
+    if seeds:
+        plain, _ = seeded(plain, seeds)
         plain = steps_outside(plain, seeds)
     free, serial, cell = _peel(stores_beside_folds(one_loop_a_fold(plain)), {})
     return {}, free, serial, cell
@@ -1095,7 +1095,9 @@ def _lift_loop_op(op: LoopOp, body, launched: bool) -> TileOp | None:
         return None
     states, free, serial, cell = peeled
     edges, stmts = lift_body(cell, tuple(free))
-    split = extract_output_specs(stmts)
+    # A statement that reads an edge reads what the edge loads: behind the stores of those buffers, a state's included.
+    outside = {name: [load.input for load in loaded_buffers(edge)] for edge in edges for name in edge.exposes}
+    split = extract_output_specs(stmts, outside)
     if split is None:
         raise ValueError("Loop IR effects cannot be represented as output specifications")
     body, output_specs = split
@@ -1333,6 +1335,21 @@ def in_one_slot(body: Body, states: Collection[str]) -> Body | None:
 
     touching = [stmt for stmt in body.iter() if not stmt.nested() and {*stmt.external_reads(), *stmt.external_writes()} & set(states)]
     return body.map(held) if all(isinstance(stmt, Load | Write) for stmt in touching) else None
+
+
+def in_order(stmt: Statement) -> bool:
+    """Whether ``stmt`` is a loop whose rounds run in order: a state stored at one round and loaded at the next
+    (``Loop.reads_back``), or the loop around a state's steps where a round loads what another stored (each column's
+    steps read column 0). No thread of a block may take a round for itself: every thread runs every round."""
+    return isinstance(stmt, Loop) and (stmt.reads_back or not _steps_apart(stmt))
+
+
+def _steps_apart(loop: Loop) -> bool:
+    """Whether each round of ``loop`` runs the steps of its states alone: every load of a state is at the position the
+    steps store it at, wherever that position names the loop."""
+    axis, body = {loop.axis.name}, Body(loop.body)
+    stores = [write for steps in body.iter_of_type(Loop) if steps.reads_back for write in Body(steps.body).writes]
+    return all(same_position(write.index, load.index, axis) for write in stores for load in body.loads if load.input == write.output)
 
 
 def same_position(stored: Sequence[Expression], loaded: Sequence[Expression], axes: Collection[str]) -> bool:

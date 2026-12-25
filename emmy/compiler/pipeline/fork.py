@@ -34,7 +34,7 @@ if TYPE_CHECKING:
 
 from emmy import config
 from emmy.compiler.ir.schedule import Schedule, ScheduleContext, ScheduleRefused, schedule
-from emmy.compiler.pipeline.knob import evidence_row_vouches, values_equal
+from emmy.compiler.pipeline.knob import SCHEDULE_FAMILIES, carries, evidence_row_vouches, family_of, is_off_value, values_equal
 
 
 class Fork(ABC):
@@ -211,7 +211,17 @@ class _ScheduleFork(Fork):
         site's node and edge values when that site advances, and an unclaimed inventory stays
         ``None`` rather than spelling ``Work()``. An OFF merely INHERITED through ``branch_knobs``
         is a pin, not a decision, and still admits, as does a bare family key — a bare pin permits
-        OFF."""
+        OFF.
+
+        A row that names a schedule at a site no leaf of the tree spells (``carries``, over the codec's keys and the
+        branch's) is admitted by none: no leaf realizes it (``evidence_row_vouches``), and leaving it to the leaves
+        would walk the whole narrowed pool to learn that."""
+        if self.tree.exact_keys is not None:
+            spelled = self.tree.exact_keys | self.knobs.keys()
+            for name, value in row.items():
+                family = family_of(name)
+                if family in SCHEDULE_FAMILIES and not carries(spelled, name) and not is_off_value(family, value):
+                    return False
         for name, value in self.knobs.items():
             family = name.split("@", 1)[0]
             if name in row:

@@ -279,15 +279,21 @@ def binder_refusal(leaf, root) -> str | None:
 
 
 def one_kernel(body, inputs: Mapping[str, tuple], outputs: Mapping[str, tuple]):
-    """A program of the one kernel ``body`` lifts to as it is spelled, over buffers of the given shapes. Its reduction
-    is not split across kernels, so its schedules are the one kernel's."""
-    from emmy.compiler.graph import Graph, Tensor
-    from emmy.compiler.ir.base import InputOp
+    """A program of the one kernel ``body`` lifts to as it is spelled, over buffers of the given shapes."""
+    from emmy.compiler.graph import Tensor
     from emmy.compiler.ir.loop import LoopOp
     from emmy.compiler.pipeline.passes.tile._fromloop import lift_loop_op
 
     stored, read = ({name: Tensor(name, shape) for name, shape in shapes.items()} for shapes in (outputs, inputs))
-    tile = lift_loop_op(LoopOp(body=body, inputs=read, outputs=stored), body=body)
+    return tile_program(lift_loop_op(LoopOp(body=body, inputs=read, outputs=stored), body=body), read, stored)
+
+
+def tile_program(tile, read: Mapping, stored: Mapping):
+    """A program of the one kernel ``tile`` over the buffers ``read`` and ``stored``. Its reduction is not split across
+    kernels, so its schedules are the one kernel's."""
+    from emmy.compiler.graph import Graph
+    from emmy.compiler.ir.base import InputOp
+
     graph = Graph()
     for name, tensor in read.items():
         graph.add_node(InputOp(), [], tensor, node_id=name)

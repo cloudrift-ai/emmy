@@ -1,0 +1,18 @@
+# A maximum over two cells of a choice where only cell 0 is live, beside a store of the same choice. The step that
+# reads a guard as a range read `0 == k2` as the bound it is only where the neutral value was the first branch, so the
+# maximum of a live first cell kept its select, its turn folded, and the form was not final; it is now one form either
+# way. The written-out maximum `maximum(-1e+30, in0)` is the body's own value: every maximum starts from -1e30, so a
+# live `-inf` gives -1e30 in both, and the value check runs on inputs that hold infinities. Generator seed 21171
+# (`store two`).
+# body
+for i1 in 0..4:
+  for k2 in 0..2:
+    f32 x4 = load X[i1 + 9 - k2, 2 * k2]
+    let f32 z5 = -inf
+    v6 = select:
+      x4 when 0 == k2
+      z5 when true
+    t3 <- maximum(t3, v6) over k2
+    B7[i1, k2] = v6
+  O8[i1] = t3
+  O9[i1] = t3

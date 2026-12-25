@@ -17,7 +17,8 @@ body and its rows; a target no fresh kernel writes all the outputs of, and none 
 split), is dropped with its decisions and rows, since a row is a schedule of one kernel, and the fresh kernels that
 write its outputs are added with no row; a decision the fresh parent no longer
 takes the same way (another arm, another number of pieces) is dropped with its pieces' rows, unless only its seam
-keys moved and another cut of the fresh parent mints exactly its stored pieces (:func:`_respelled`); a row whose kernel kept its
+keys moved and another cut of the fresh parent mints exactly its stored pieces, or another value it can keep leaves the
+stored kernel (:func:`_respelled`); a row whose kernel kept its
 identity and whose keys name the same sites keeps its measurement, and one whose kernel was re-keyed, or whose
 scoped keys were re-spelled onto the nearest offered sites or dropped, keeps its schedule and loses its microseconds
 — a proposal, no evidence until a record run on the card measures it again. Re-keyed means the stored body and the
@@ -42,6 +43,7 @@ measurement kept; of the rows on one measurement key stands the one a DB import 
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
@@ -63,7 +65,15 @@ from emmy.compiler.pipeline.knob import family_of
 from emmy.compiler.pipeline.knob import get as knob_of
 from emmy.compiler.pipeline.passes.tile._layout import settled_layouts
 from emmy.compiler.pipeline.passes.tile._row import kernel_offers, pinned_terms
-from emmy.compiler.pipeline.passes.tile._subroutine import cuttable_seams, joined_halves, joined_spelling, realize, region_seams, stored_as
+from emmy.compiler.pipeline.passes.tile._subroutine import (
+    cuttable_seams,
+    joined_halves,
+    joined_spelling,
+    kernel_seams,
+    realize,
+    region_seams,
+    stored_as,
+)
 from emmy.compiler.pipeline.pipeline import Run
 from emmy.compiler.pipeline.search.bench_record import kernel_row
 from emmy.compiler.pipeline.search.db import RoutingRow, knobs_json, perf_key
@@ -741,14 +751,31 @@ def _respelled(
 
     The seams the route still names are tried first, since a name is its content's, and the subroutines of each
     workspace are found one workspace at a time, the rest as the best cut so far has them: the pieces of a cut mostly
-    stand apart, and a cut of ten seams has more combinations than can be realized."""
+    stand apart, and a cut of ten seams has more combinations than can be realized.
+
+    A route that keeps values mints no piece of them to find it by: the parent itself keeps them. So each value the
+    fresh parent can keep and the route does not name is tried in the place of a key the parent no longer offers, a cut
+    the route names beside them standing as it is named, and the route whose kernels are the stored ones is the
+    decision."""
     route = path[-1]
     tile = tiles.get(parent.exact_identity)
-    # A respell finds the cut whose pieces are the stored ones; a kept value leaves no piece to find it by.
-    if tile is None or tile.loop is None or "keep" in route.arm.values():
+    if tile is None or tile.loop is None:
         return None
     stored = [document.kernel(ref) for ref in route.children]
     want = Counter(_identity(kernel) or "" for kernel in stored)
+    if "keep" in route.arm.values():
+        offered = [seam.spelling for seam in kernel_seams(tile) if "keep" in seam.values]
+        named = {key: value for key, value in route.arm.items() if value != "keep" or key in offered}
+        free = [key for key in offered if key not in named]
+        for tried, chosen in enumerate(combinations(free, len(route.arm) - len(named))):
+            if tried == RESPELL_TRIES:
+                return False
+            candidate, found = replace(route, arm={**named, **dict.fromkeys(chosen, "keep")}), {}
+            for taken, same, kernels in mint(root, [*path[:-1], candidate], ctx, document=document, minted=found):
+                if taken is candidate and same and Counter(kernel.exact_identity for kernel in kernels) == want:
+                    tiles.update(found)
+                    return candidate, kernels
+        return None
     inputs, shared = frozenset(root.loop_ir["inputs"]), _shared(document)
     kept = set(document.kernel(route.parent).loop_ir["outputs"])
     node = Node(id=next(iter(tile.outputs)), op=tile, inputs=list(tile.inputs), outputs=tuple(tile.outputs.values()))
@@ -903,16 +930,17 @@ def _offers(tile: TileOp, ctx) -> dict[str, tuple[str, ...]]:
 def _respelled_keys(knobs: Mapping[str, object], offered: frozenset[str]) -> tuple[dict[str, str], list[str]]:
     """Each key of a row by its spelling on the row's kernel as the fresh lowering built it, and the keys that have
     none. A scoped schedule key the fresh tile no longer offers moves to the one offered key of its
-    family and kind (last route segment) one segment away, when no other offered key is as near and no key of the row
-    lands there already. A site address is an operand position, so a node the lift forms before it moves the address
-    while the site stays; a key the rule cannot map to exactly one site is dropped, never guessed."""
+    family and kind (last route segment, :func:`_kind`) one segment away, when no other offered key is as near and no
+    key of the row lands there already. A site address is an operand position, so a node the lift forms before it moves
+    the address while the site stays, and a subroutine's name is its content's, so a change to how the value is written
+    moves the name while the site stays; a key the rule cannot map to exactly one site is dropped, never guessed."""
     moved = {key: key for key in knobs}
     dropped: list[str] = []
     taken = {key for key in knobs if not _scoped(key) or key in offered}
     for key in knobs:
         if not _scoped(key) or key in offered:
             continue
-        same = [other for other in offered - taken if family_of(other) == family_of(key) and _segments(other)[-1] == _segments(key)[-1]]
+        same = [other for other in offered - taken if family_of(other) == family_of(key) and _kind(other) == _kind(key)]
         ranked = sorted((_distance(key, other), other) for other in same)
         if ranked and ranked[0][0] == 1 and (len(ranked) == 1 or ranked[1][0] > 1):
             moved[key] = ranked[0][1]
@@ -920,6 +948,18 @@ def _respelled_keys(knobs: Mapping[str, object], offered: frozenset[str]) -> tup
         else:
             dropped.append(key)
     return moved, dropped
+
+
+#: A subroutine's name as a route segment spells it: ``s_`` and twelve hex of its content, and the place among
+#: subroutines of one content where there are several.
+_SUBROUTINE_NAME = re.compile(r"s_[0-9a-f]{12}(_\d+)?")
+
+
+def _kind(key: str) -> str:
+    """The kind of a scoped schedule key's site, its last route segment: a subroutine's name is one kind whatever its
+    content, since the content's spelling moves the name and not the site."""
+    last = _segments(key)[-1]
+    return "s_" if _SUBROUTINE_NAME.fullmatch(last) else last
 
 
 def _segments(key: str) -> tuple[str, ...]:

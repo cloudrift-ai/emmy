@@ -280,9 +280,9 @@ def test_a_piece_carved_with_a_shorter_grid_takes_its_own_body_grid() -> None:
 
 
 def test_a_kernel_without_a_contraction_runs_its_unit_stride_store_axis_fastest() -> None:
-    """A store at ``[r, c + 8·s]`` writes consecutive addresses along ``c``, so the grid runs ``c`` fastest, in the
-    cut's piece and in the kernel its stored body forms alone. A read of ``y[r, c]`` keeps ``c`` and ``s`` two axes
-    and hoists ``c``'s loop outside ``s``'s, which is also the order the names sort in."""
+    """A store at ``[r, c + 8·s]`` writes consecutive addresses along ``c + 8·s``, so the grid runs it fastest, in the
+    cut's piece and in the kernel its stored body forms alone. The store and ``x`` hold ``c + 8·s`` whole, so it is one
+    axis, though ``y[r, c]`` reads its low digit alone."""
     r, c, s = Axis("r", 2), Axis("c", 8), Axis("s", 4)
     index = (Var("r"), Var("c") + Var("s") * 8)
     piece = TileOp(
@@ -295,7 +295,7 @@ def test_a_kernel_without_a_contraction_runs_its_unit_stride_store_axis_fastest(
     )
     formed = reformed(piece, {})
     alone = lift_kernel(formed.source, shapes={})
-    assert [axis.extent.as_static() for axis in formed.place.free] == [2, 4, 8]
+    assert [axis.extent.as_static() for axis in formed.place.free] == [2, 32]
     assert [axis.name for axis in alone.place.free] == [axis.name for axis in formed.place.free]
 
 

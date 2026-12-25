@@ -1088,18 +1088,34 @@ pub fn written_out<'py>(body: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBody>
 }
 
 /// The statements and loops of each scope in the order of the kernel's `stores`, a store of a buffer ahead of what
-/// loads it (`emmy_ir::body::in_store_order`).
+/// loads it (`emmy_ir::body::in_store_order`). `outside` maps each value the body reads that it does not compute to the
+/// buffers that value loads.
 #[pyfunction]
+#[pyo3(signature = (body, stores, outside = None))]
 pub fn in_store_order<'py>(
     body: &Bound<'py, PyAny>,
     stores: Vec<Bound<'py, PyAny>>,
+    outside: Option<HashMap<String, Vec<String>>>,
 ) -> PyResult<Bound<'py, PyBody>> {
     let stores: Vec<_> = stores
         .iter()
         .map(statement_from_py)
         .collect::<PyResult<_>>()?;
     let stores: Vec<&Statement> = stores.iter().map(|store| &**store).collect();
-    let ordered = emmy_ir::body::in_store_order(&PyBody::from_iterable(body)?, &stores);
+    let outside = outside
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(name, buffers)| {
+            (
+                Name::from(name.as_str()),
+                buffers
+                    .iter()
+                    .map(|buffer| Name::from(buffer.as_str()))
+                    .collect(),
+            )
+        })
+        .collect();
+    let ordered = emmy_ir::body::in_store_order(&PyBody::from_iterable(body)?, &stores, &outside);
     PyBody::wrap(body.py(), &ordered)
 }
 

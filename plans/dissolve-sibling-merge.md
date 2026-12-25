@@ -155,10 +155,35 @@ Left in the lowering (#1630's session):
   store of `gdn-recurrence-state-kv` reads the state transposed in the fold's loop, and main swaps its two loops. And
   the seams of the cut, which reads the kernel's loops and not the lifted term: a value the fold and the store both read
   is a seam in main's form, where two loops repeat it, and none in the one-loop form.
-- **A running sum whose loop stores more than its state.** The lift could read it as a scan, and keeps it a recurrence,
-  as main does. As a scan it is offered the serial reduce and the one-warp lanes alone, and loses the launch once a
-  step, a block over the cells, and the reduce schedules of its step's products: 9 schedules for 124 where two FP8
-  products stand beside the sum. The condition goes when a scan is offered those too.
+- **A running sum whose loop stores more than its state stays a recurrence.** Kept by the plan's orchestrator on
+  2026-12-23, on the measurements below; the user has not ruled on it. A store that reads more than the carried state
+  is no scan's observer, so its sum is a recurrence (`_unobserved`). Since #1663 a scan's
+  observer reads the state alone, so the lift could not read such a sum as a scan anyway. The sums it holds are
+  refused nothing: as recurrences they are offered the kernel that runs its steps and the one launched once a step.
+  They lack only the scan's prefix rows. On the stored kernels it holds back none of 237. On the traced programs lowered
+  fresh it holds back 1 of 185 kernels that call a recurrence, RTX 5090 hardware golden program 434 (a `cumsum - 1`).
+  #1630's general observer would make that one a scan with warp-prefix rows. It costs what #1663 removed, about 55
+  lines in the crates and 16 under `emmy/`, and is not built; the user can ask for it.
+- **A scan is not offered the kernel launched once a step (built and measured, #1708, closed).** #1708 offered it the
+  way a recurrence is offered it, through the same code path, with the state's port added at the lift: 9 rows became
+  116 on `cumsum(x @ w)` at 128 × 512 × 256, 107 of them launched, most with cooperative reduces of the product. No
+  stored kernel re-keyed, and the corpus's scan rows built main's code. On an RTX 5090 the launched rows lose to the
+  cooperative scan main already offers, by ten times:
+
+  | row | µs |
+  | --- | --- |
+  | Eager PyTorch | 24 |
+  | scan in one launch, `WORK=` (main's default pick, no evidence) | 877 |
+  | scan, `WORK=t32` coop | 24.8 |
+  | scan, `WORK=t8` coop | 33.8 |
+  | scan, `WORK=t16` coop | 34.1 |
+  | launched, `WORK=t32x4`, `REDUCE=coop/v4` (best launched) | 240 |
+  | launched, `WORK=t128`, `REDUCE=coop/v4` | 337 |
+
+  A cooperative scan splits the steps over a warp's lanes, so it holds at least the parallelism of the launched form
+  without a launch a step, and where the products are too long for that, the cut between the product and the scan is
+  offered. No repository golden has a measured row on a scan kernel. So the launched form is not built until a program
+  is found where it wins. The mispricing the bench found is PR 14's in `plans/subroutine-form.md`.
 - **A recurrence's steps walked by several loops (case 8).** Where the kernel runs its steps in one launch, the lift
   reads the hand-written shape today, in order. A running sum is no exception: a call at the digits of a step is not
   read as a scan, so it stays a recurrence too. Two things are left. The launch once a step needs the steps as one
@@ -190,7 +215,7 @@ sibling stores.
 | The Tile lift reads a fold over several loops as one reduction over the product of their ranges (the coordinate rule needs it) | #1647, branch `feature/fold-over-several-loops` | a PR for main. The lift reads the digit loops back as their one flat coordinate, so the Tile IR and the schedules stay as they are. Tried on #1613's stack: all 181 kernels lift |
 | A fold beside a store is offered the same schedules in one loop as in two | #1663, branch `feature/fold-loop-reduce-catalog` | a PR for main, after the two above. The lift reads a store that reads no running state as a loop beside the fold, so a fold's observer is a scan's stores alone again, as before #1630. Case 7's one-loop form is offered main's 95 schedules, 9 before, and each builds main's kernel |
 | A lifted kernel written back as loops stores each cell once | branch `feature/lifted-stores-once` | a PR for main, after #1663. A term's stores stand at its own scope alone; a reader deeper in gets a definition and no store. 70 stored kernels and 143 kernels of programs, all NVFP4 block scales, take the identity of their own loops; each stored one builds the same Kernel IR and PTX |
-| A running sum that stores more than its state is a scan | the same session, a fourth PR | after #1663. A scan is offered the launch once a step, and with it the reduce schedules of its step's products; then the condition that keeps such a sum a recurrence goes |
+| A running sum that stores more than its state is a scan | #1708, closed | not built: a scan offered the launch once a step lost ten times to the cooperative scan main offers. The plan's orchestrator kept the condition, with its structural reason (above); the user has not ruled on it |
 | A smaller merge of sibling nests | #1614, #1616 | parked: the merge is to go, not to shrink |
 
 What the parked stack found stays useful: only the storing kernels of recurrences hold a store and a load of one buffer
@@ -248,6 +273,13 @@ Measured on #1625 by its session, 2026-12-21. Open until the numbers with #1645 
   loop of its own and reads the input again. On a card that untuned pick takes 628.5 us, 232.4 us before, and the
   cooperative one 5.8 us against 5.9 us. No stored program has the shape. Where one takes it, the record run has to
   measure the cooperative and the wide arms, so that evidence and not the prior decides.
+- The Tile lift reads a coordinate the output shares with an operand as one axis, as long as each side of every
+  product keeps a free axis of its own: a tile is laid over one free axis of each side. On main's programs it moves 12
+  kernels, the one-row per-head attentions, to the grouped spelling's group and row. On the cut half it brings 232 of
+  the 250 kernels of the hardware goldens' programs whose free axes differ from main's back to main's; the 18 left are
+  those attentions and one join of two batch axes. 96 kernels (15 distinct) keep main's free axes but read a product's
+  own axes otherwise, among them gated-delta kernels that read 48 value heads as 16 key heads x 3: the lift refuses the
+  join where a reduction inside reads only the key head, and past the join something keeps the digits, not yet found.
 - A kernel whose form changes can keep its exact identity while its schedule space changes. A golden's row would then
   join the new kernel with a schedule the new form may not offer, so the restamp has to realize every such row.
 
@@ -301,6 +333,19 @@ current one; the dated section above it is kept for the record.
   record run on the card gives those programs cuts again, and that run checks each answer against torch. Whether the
   cut half lands before that record run or after it is the user's decision, not yet taken. `--program N --pin-route`
   (#1693) compiles a stored program under every cut its file records, for the day the cuts exist.
+- **Since #1690 the card check is open for six of the 24.** A value that calls a recurrence is a cut seam, so the
+  default pick from the priors, with no evidence in scope, ends in pieces that get a grid: RTX 5090 golden programs
+  154 and 155 run on main and pass the answer check against eager (702 us and 140 us). On the cut half the same seams
+  are there (77 of about 80 the same) and the pick has no one-block kernel either. The check of the six programs
+  #1690 opens (154, 155, 101, 102, 426, 427), main beside the cut half, is prepared and waits for the user's word on
+  their card. The other 18 stay unchecked on both trees until the record run.
+- **Measured rows the cut half can no longer realize.** Of the measured rows whose kernel changes form on the cut half
+  and keeps its identity there (366 over all cards), 8 realize on main and not on the cut half: 2 on the RTX 5090 and
+  6 on the V100 SXM2, all decode-attention copies whose row pins `TILE@map.1/inner`, a site the kernel's new tile does
+  not have. Until a restamp such a row still wins its fork and the compile deploys another schedule than the one
+  measured, with no message: the evidence pick checks only the knobs a branch decided, and `--strict-evidence` fires
+  only where no row vouches. That gap is the pipeline's, on main too, and is handed to the main plan's side. The cut
+  half's restamp demotes all 8 to proposals. 51 more of the 366 fail on both trees and are main's own.
 
 ## Other work in the same code
 

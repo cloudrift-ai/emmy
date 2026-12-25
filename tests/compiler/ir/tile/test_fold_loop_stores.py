@@ -529,6 +529,26 @@ def test_the_offered_schedules_give_the_two_loop_answers_on_the_gpu(name: str) -
             np.testing.assert_allclose(np.asarray(result.outputs[buffer]), want, rtol=1e-4, atol=1e-4, err_msg=f"{buffer} under {row}")
 
 
+# A row walked by threads that meet at a barrier between the reduction and the store: the store's loop waits on the
+# barrier, so the two loops stay apart.
+_APART_AT_A_BARRIER = ("plain-k4096",)
+
+
+@pytest.mark.parametrize("name", [name for name in CASES if name not in (*_LARGE, *_APART_AT_A_BARRIER)])
+def test_the_default_kernel_walks_the_row_once_from_either_spelling(name: str) -> None:
+    """The two-loop spelling leaves the store in a loop of its own. Where the schedule gives both loops to one thread,
+    Kernel IR walks them as one loop, so the default pick loads each cell once, as the one-loop spelling does."""
+    from emmy.compiler.ir.kernel import KernelOp
+    from emmy.compiler.ir.stmt import Load
+    from emmy.compiler.pipeline import TILE_LOWERING
+
+    loads = len(list(expand_calls(parse_body(CASES[name][0])).iter_of_type(Load)))
+    for graph in _spellings(name):
+        built = Pipeline.build([*TILE_LOWERING, "lowering/materialize"]).run(graph, ctx=CTX)
+        (kernel,) = (node.op for node in built.nodes.values() if isinstance(node.op, KernelOp))
+        assert len(list(kernel.body.iter_of_type(Load))) == loads, kernel.body
+
+
 def test_a_loop_that_loads_back_what_it_stored_stays_whole() -> None:
     """The rounds of a loop that stores a cell and loads it a round later keep their order: the store is a recurrence
     through memory. The same store in a loop over the cells of one step reads what another loop's round stored."""
@@ -634,7 +654,7 @@ def test_a_step_launched_once_holds_a_store_beside_its_fold() -> None:
 
 def test_a_running_sum_beside_a_store_stays_a_recurrence() -> None:
     """A running sum whose loop stores its state alone is a scan. One whose loop stores a value of the step too stays
-    a recurrence: as a scan it would lose the launch once a step and the reduce schedules of its step's products."""
+    a recurrence: a scan's observer reads the state alone."""
     inputs, outputs = {"x": (2, 4)}, {"neg": (2, 4), "out": (2, 4)}
     alone = _RUNNING_SUM.replace("    neg[a0, a1] = v0\n", "")
     for text, scan in ((_RUNNING_SUM, False), (alone, True)):
