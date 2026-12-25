@@ -227,36 +227,17 @@ impl Site {
             .unwrap_or_else(|| Parameter::literal(held.value))
     }
 
-    /// The value with each place it marks an argument, in the order the places were marked: what a value that is
-    /// lined up with no other is read as.
-    fn alone(&self) -> Site {
-        let from = self.arguments.len();
-        let placed = |node: usize| {
-            let place = self.marks.get(&node)?;
-            Some(Expression::var(&argument(from + place)))
-        };
-        let cone = at_its_nodes(&self.cone, &placed, &|_| None);
-        let more = from..from + self.places.len();
-        let mut site = self.clone();
-        site.cone = cone;
-        site.marks.clear();
-        site.arguments
-            .extend(more.map(|at| Expression::var(&parameter(at))));
-        site.parameters.extend(std::mem::take(&mut site.places));
-        site.ranked.resize(site.arguments.len(), true);
-        site
-    }
-
     /// How the value is read ([`Way`]), a buffer `renames` takes left unnamed, and the value with its integers apart:
     /// two values read one way are one subroutine, called at the place of each.
-    fn way(&self, renames: &dyn Fn(Name) -> bool) -> Option<(Way, Apart)> {
+    fn way(&self, renames: &dyn Fn(Name) -> bool) -> Result<(Way, Apart)> {
         let around: Vec<Name> = (0..self.arguments.len()).map(argument).collect();
         let buffer = |name: &Name| match renames(*name) {
             true => Key::None,
             false => Key::Str(*name),
         };
         let marked: HashSet<usize> = self.marks.keys().copied().collect();
-        let read = Apart::value(&self.cone, self.result, &around, &buffer, &marked)?;
+        let read = Apart::value(&self.cone, self.result, &around, &buffer, &marked)
+            .ok_or_else(|| Error::Value("the cone of a value does not define it".into()))?;
         let mut loops = HashSet::new();
         self.cone.walk(&mut |here| {
             if let Statement::Loop(l) = &**here.stmt() {
@@ -279,7 +260,7 @@ impl Site {
                 .collect(),
             extents: lengths.map(|site| site.value).collect(),
         };
-        Some((way, read))
+        Ok((way, read))
     }
 }
 
@@ -327,40 +308,38 @@ impl Site {
 
 /// One value among those read one way: the value, what it is with its integers apart whatever buffers it reads, and
 /// what tells the buffers it reads.
-type Member = (Site, Option<Apart>, Option<Number>);
+type Member = (Site, Apart, Number);
 
 /// `sites` by the value each is a call of, from one reading of them. The values that are one block once their
 /// integers are left out are one computation ([`Site::way`]), each at its own place ([`at_their_places`]); a buffer
 /// goes with another where `others` says so. A group is given by the buffers its values read: those that read the
 /// same ones are calls of one subroutine, and the others call the same content bound to their own.
 pub(super) fn by_value(sites: Vec<Site>, others: bool) -> Result<Vec<Vec<Vec<Site>>>> {
-    let read = |site: Site| {
-        let any = site.way(&|_| others);
-        let own = site.way(&|_| false).map(|(way, _)| way.content);
-        (any, own, site)
+    let read = |site: Site| -> Result<(Way, Member)> {
+        let (way, read) = site.way(&|_| others)?;
+        let own = site.way(&|_| false)?.0.content;
+        Ok((way, (site, read, own)))
     };
-    let mut left: Vec<_> = sites.into_iter().map(read).collect();
+    let mut left: Vec<(Way, Member)> = sites.into_iter().map(read).collect::<Result<_>>()?;
     // No order of the statements decides which group stands first, nor which of its values the others are calls of:
     // of as many parameters, the one of the greatest content, and of those the one at the least integers.
-    left.sort_by_cached_key(|(any, _, site)| {
-        let content = any.as_ref().map(|(way, _)| way.content.clone());
-        let integers = any.as_ref().map(|(_, read)| read.values());
-        (Reverse(site.passed()), Reverse(content), integers)
+    left.sort_by_cached_key(|(way, (site, read, _))| {
+        let content = Reverse(way.content.clone());
+        (Reverse(site.passed()), content, read.values())
     });
-    let mut groups: Vec<(Option<Way>, Vec<Member>)> = Vec::new();
-    for (any, own, site) in left {
-        let (way, read) = any.map_or((None, None), |(way, read)| (Some(way), Some(read)));
-        match (groups.iter_mut()).find(|(held, _)| way.is_some() && *held == way) {
-            Some((_, group)) => group.push((site, read, own)),
-            None => groups.push((way, vec![(site, read, own)])),
+    let mut groups: Vec<(Way, Vec<Member>)> = Vec::new();
+    for (way, member) in left {
+        match (groups.iter_mut()).find(|(held, _)| *held == way) {
+            Some((_, group)) => group.push(member),
+            None => groups.push((way, vec![member])),
         }
     }
     // The value read at the most places first.
     groups.sort_by_key(|(_, group)| Reverse(group.len()));
-    Ok(groups
+    groups
         .into_iter()
         .map(|(_, group)| at_their_places(group))
-        .collect())
+        .collect()
 }
 
 /// The values of one way, by the buffers they read, each as a call of the first of those that read its buffers. An
@@ -369,37 +348,32 @@ pub(super) fn by_value(sites: Vec<Site>, others: bool) -> Result<Vec<Vec<Vec<Sit
 /// the first with that parameter where the integer stood is the value at any place. Every place is a parameter
 /// here, and what the places are of each other is the solved table's to say ([`solve`]). The parameters are those
 /// of the whole way, so the values over other buffers are one content.
-fn at_their_places(group: Vec<Member>) -> Vec<Vec<Site>> {
-    let read: Option<Vec<&Apart>> = group.iter().map(|(_, read, _)| read.as_ref()).collect();
-    // Values of one way hold their integers alike; were one to hold another count, none of them is a place.
-    let holes = read.and_then(|read| {
-        let mut holes = Holes::of(read.first()?);
-        let all = read[1..].iter().all(|other| holes.take(other));
-        all.then_some(holes)
-    });
+fn at_their_places(group: Vec<Member>) -> Result<Vec<Vec<Site>>> {
+    let mut holes = Holes::of(&group[0].1);
+    if !group[1..].iter().all(|(_, read, _)| holes.take(read)) {
+        return Err(Error::Value(
+            "two values of one content hold another count of integers".into(),
+        ));
+    }
     // Whether a value of the way holds a place at the integer `hole`: a hole then, whatever integer stands there.
     let place = |index: usize, hole: usize| {
         let (site, read, _) = &group[index];
-        (read.as_ref()).is_some_and(|read| site.marks.contains_key(&read.integers[hole].place))
+        site.marks.contains_key(&read.integers[hole].place)
     };
     let marked = |hole: usize| (0..group.len()).any(|index| place(index, hole));
-    let Some(holes) = holes else {
-        // Values that are no one table of integers are each read alone, a place an argument as the cone states it.
-        return group.into_iter().map(|held| vec![held.0.alone()]).collect();
-    };
     let apart = holes.apart(&marked);
-    let mut by_buffers: Vec<(&Option<Number>, Vec<usize>)> = Vec::new();
+    let mut by_buffers: Vec<(&Number, Vec<usize>)> = Vec::new();
     for (index, (.., own)) in group.iter().enumerate() {
-        match (by_buffers.iter_mut()).find(|(held, _)| own.is_some() && *held == own) {
+        match (by_buffers.iter_mut()).find(|(held, _)| *held == own) {
             Some((_, members)) => members.push(index),
             None => by_buffers.push((own, vec![index])),
         }
     }
     let placed = |members: &Vec<usize>| -> Vec<Site> {
         let (general, read, _) = &group[members[0]];
-        let Some(read) = read.as_ref().filter(|_| !apart.is_empty()) else {
+        if apart.is_empty() {
             return members.iter().map(|at| group[*at].0.clone()).collect();
-        };
+        }
         let from = general.arguments.len();
         // A place the first marks is its argument, and an integer of the first moves by what the argument is past it.
         let stated = |at: usize| Expression::var(&argument(from + at));
@@ -421,13 +395,9 @@ fn at_their_places(group: Vec<Member>) -> Vec<Vec<Site>> {
         let mut arguments = general.arguments.clone();
         arguments.extend((0..apart.len()).map(|at| Expression::var(&parameter(from + at))));
         let at_its_place = |index: &usize| {
-            let site = &group[*index].0;
+            let (site, read, _) = &group[*index];
             let mut parameters = site.parameters.clone();
-            let own = group[*index].1.as_ref();
-            let passes = |hole: &usize| match own {
-                Some(own) => site.passed_at(&own.integers[*hole]),
-                None => Parameter::literal(0),
-            };
+            let passes = |hole: &usize| site.passed_at(&read.integers[*hole]);
             parameters.extend((apart.iter()).map(|(hole, _)| passes(hole)));
             let mut ranked = site.ranked.clone();
             ranked.extend((apart.iter()).map(|(hole, _)| marked(*hole)));
@@ -447,10 +417,10 @@ fn at_their_places(group: Vec<Member>) -> Vec<Vec<Site>> {
         };
         members.iter().map(at_its_place).collect()
     };
-    by_buffers
+    Ok(by_buffers
         .iter()
         .map(|(_, members)| placed(members))
-        .collect()
+        .collect())
 }
 
 /// `body` with each name of `at` the expression it maps to, at any depth, all at once: a parameter may take the name
