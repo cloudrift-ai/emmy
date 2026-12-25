@@ -195,8 +195,8 @@ def test_a_recurrence_chain_rolls_and_the_rest_of_the_region_merges():
 
     (merged,) = (node.op for node in fused.nodes.values() if isinstance(node.op, LoopOp))
     (rolled,) = recurrences(merged.body)
-    assert rolled.axes[0].extent.as_static() == 11, "eleven states carried from the first, which reads the broadcast"
-    assert rolled.seed.buffers == ("b0",), "the first state is a value of the kernel: the recurrence starts from it"
+    assert rolled.axes[0].extent.as_static() == 12, "every state a step, the first from the producer behind the broadcast"
+    assert rolled.seed.buffers == ("b0",), "the producer is a value of the kernel: the recurrence starts from it"
     assert set(merged.outputs) == {"easy", last}, "the sibling and the last state the graph exports"
     after = backend.run(backend.compile(fused), input_data=inputs)[0].outputs
     for name in (last, "easy"):
