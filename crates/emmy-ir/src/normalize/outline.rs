@@ -1964,9 +1964,11 @@ for a3 in 0..8:
       O[i, h, g] = t",
         );
         let normal = normalize_body(&given).unwrap();
+        // The normal form cuts the loop of `i` where the guard turns, which the kernel written out does not.
+        let cut = crate::normalize::regions::by_region(&written_out(&given).unwrap()).unwrap();
         assert_eq!(
             text(&written_out(&normal).unwrap()),
-            text(&written_out(&given).unwrap())
+            text(&written_out(&cut).unwrap())
         );
     }
 
