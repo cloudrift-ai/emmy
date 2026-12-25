@@ -118,9 +118,11 @@ fn trips_left(l: &Loop, ctx: &SimplifyCtx, met: &Met) -> Result<Option<Loop>> {
         return Ok(None);
     };
     let read_running = (l.body.iter_stmts().iter()).any(|stmt| stmt.deps().contains(&accum.name));
+    // A fold that goes on from another name takes that name again at every trip, a left-out one included.
     if l.step.is_some()
         || !l.body.writes().is_empty()
         || !accum.axes.contains(&axis)
+        || accum.base.is_some()
         || read_running
     {
         return Ok(None);

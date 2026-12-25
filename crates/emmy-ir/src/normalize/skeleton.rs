@@ -689,12 +689,19 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
             if !stmts.iter().any(computes) || again {
                 continue;
             }
-            // The steps beside the proved ones that are that step at their places are steps of the walk too.
+            // The steps beside the proved ones that are that step at their places are steps of the walk too. One that
+            // computes nothing there, its test holding at no cell, only moves the state before it and is none.
+            let mut beside = |at: usize| {
+                let there = proved.at(&By::Step(at as i64 - anchor as i64), 0..1).ok();
+                let there = there.and_then(|there| form(&there).ok());
+                there.is_some_and(|there| there.iter_stmts().iter().any(computes))
+                    && is_at(&proved, anchor, at)
+            };
             let (mut lo, mut hi) = (anchor, anchor + proved.steps);
-            while lo > 0 && is_at(&proved, anchor, lo - 1) {
+            while lo > 0 && beside(lo - 1) {
                 lo -= 1;
             }
-            while hi + 1 < states.len() && is_at(&proved, anchor, hi) {
+            while hi + 1 < states.len() && beside(hi) {
                 hi += 1;
             }
             if hi - lo < 2 {

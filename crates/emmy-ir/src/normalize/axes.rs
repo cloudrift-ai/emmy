@@ -240,9 +240,12 @@ fn output_storage_depth(stmts: &Body, axis: &Name) -> Option<usize> {
 pub(super) fn free(l: &Loop) -> bool {
     let whole = l.seed && !l.unroll && !l.unrolled && l.range.is_none() && l.step.is_none();
     let carried = |stmt: &Arc<Statement>| matches!(**stmt, Statement::Accum(_));
-    let folded = l.body.accums().iter().any(
-        |held| matches!(&**held.stmt(), Statement::Accum(accum) if accum.axes.contains(&l.axis.name)),
-    );
+    // A fold that names no loop is the update of a state started ahead of the loops ([`folds_that_name_their_loop`]
+    // names every other): it goes on from trip to trip of every loop around it.
+    let folded = l.body.accums().iter().any(|held| {
+        matches!(&**held.stmt(), Statement::Accum(accum)
+            if accum.axes.is_empty() || accum.axes.contains(&l.axis.name))
+    });
     whole && !folded && !l.body.stmts().iter().any(carried)
 }
 
