@@ -311,15 +311,16 @@ m(torch.tensor([3]), cache[0], cache[1], torch.randn(V, D), gains[0], gains[1], 
 def test_a_decode_step_is_one_kernel_that_writes_nothing_out_twice() -> None:
     """A whole decode step, from the token to its logits and the cache with the new key and value, has no boundary
     of fusion in it, so it is one kernel of three outputs. What its values share is a subroutine at every depth:
-    the three projections are one subroutine over one weight each, and the scores are one, though the greatest of
-    them, the total of their exponents and each weight of the attention read them, each inside a subroutine."""
+    the three projections are one subroutine over one weight each, the cache with its new entry is one over the keys
+    and over the values, and the scores are one, though the greatest of them, the total of their exponents and each
+    weight of the attention read them, each inside a subroutine."""
     fused, outputs = _fused_beside_eager(_DECODE_STEP)
     (kernel,) = [node for node in fused.nodes.values() if isinstance(node.op, LoopOp)]
     assert len(kernel.outputs) == 3
     text = str(kernel.op.body)
     loads = {name: text.count(f"load {name}[") for name in kernel.inputs}
     assert loads["wq"] + loads["wk"] + loads["wv"] == 1
-    assert loads["keys"] == loads["values"] == 1
+    assert loads["keys"] + loads["values"] == 1
     for got, want in outputs:
         np.testing.assert_allclose(got.reshape(want.shape), want, rtol=1e-4, atol=1e-5)
 
