@@ -19,6 +19,7 @@
 //! reaches, so the products and the sums of `x = a * x + b` are two chains, and the one of more steps is rolled.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -297,9 +298,24 @@ fn reads_its_cells(body: &Body, cells: &[AxisRef], ctx: &SimplifyCtx) -> bool {
     })
 }
 
+/// Steps of a chain that are offered as one walk: the states of the whole chain, and which of its steps they are, the
+/// step `at` from the state `at` to the one after it. The steps of the chain beside them are asked too.
+#[derive(Clone)]
+struct Run {
+    states: Vec<usize>,
+    steps: Range<usize>,
+}
+
+impl Run {
+    /// The states the steps give.
+    fn gives(&self) -> &[usize] {
+        &self.states[self.steps.start + 1..=self.steps.end]
+    }
+}
+
 /// A run of steps that are one recurrence: the proof of its steps, the states the steps give, by their places among
 /// the subroutines of the body, and the state the first step starts from.
-struct Run {
+struct Walk {
     proved: Proved,
     /// How many of the states stand before the first proved step.
     ahead: usize,
@@ -532,11 +548,10 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
     };
     // The runs the chains hold, each read as it stands: a step is the kernel that stores a state, cut at the state
     // before, its calls left as calls. The numbering sees through a call, so no step is written out to be compared.
-    // A run is the states of a chain it takes, the first of them what the steps after it start from.
-    let mut runs: Vec<Vec<usize>> = Vec::new();
+    let mut runs: Vec<Run> = Vec::new();
     // The chains of two steps or more that hold no run as they stand: their steps may be one step all the same,
     // each simplified at its own integers by the normal form of the kernel it came from.
-    let mut chains: Vec<Vec<usize>> = Vec::new();
+    let mut chains: Vec<Run> = Vec::new();
     // The chains to read: each whole, and behind them the ones a whole chain gives where its steps come round
     // again every few ([`apart_by`]).
     let ends =
@@ -564,7 +579,10 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
                 continue;
             };
             taken = from + proved.steps;
-            runs.push(states[from..from + 1 + proved.steps].to_vec());
+            runs.push(Run {
+                states: states.clone(),
+                steps: from..taken,
+            });
         }
         if runs.len() == held && stood.len() > 1 {
             if whole {
@@ -574,33 +592,36 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
                         .map(|states| (states, false)),
                 );
             }
-            chains.push(states);
+            chains.push(Run {
+                states,
+                steps: 0..stood.len(),
+            });
         }
     }
     // The run inside the step of another rolls first: once it is a recurrence the step around it holds a call of it,
     // and is written out without it. Of two that stand so alike, the one of more steps. The states the steps of a
     // run give are all but its first.
-    let ordered = |runs: &[Vec<usize>]| -> Vec<Vec<usize>> {
-        let inside = |run: &Vec<usize>| {
-            let reached = |other: &&Vec<usize>| {
-                let read =
-                    |state: &usize| other[1..].iter().any(|held| reaches[*state].contains(held));
-                !std::ptr::eq(*other, run) && run[1..].iter().any(read)
+    let ordered = |runs: &[Run]| -> Vec<Run> {
+        let inside = |run: &Run| {
+            let reached = |other: &&Run| {
+                let read = |state: &usize| {
+                    (other.gives().iter()).any(|held| reaches[*state].contains(held))
+                };
+                !std::ptr::eq(*other, run) && run.gives().iter().any(read)
             };
             runs.iter().filter(reached).count()
         };
-        let mut order: Vec<&Vec<usize>> = runs.iter().collect();
-        order.sort_by_cached_key(|run| (inside(run), std::cmp::Reverse(run.len())));
+        let mut order: Vec<&Run> = runs.iter().collect();
+        order.sort_by_cached_key(|run| (inside(run), std::cmp::Reverse(run.steps.len())));
         order.into_iter().cloned().collect()
     };
     // The runs found as they stand are taken first, then the chains that hold none so, in the same order.
     let offered = ordered(&runs).into_iter().chain(ordered(&chains));
-    for states in offered {
-        let states = &states;
+    for Run { states, steps: run } in offered {
         // The steps of the run that is taken have their calls written in, they alone, and the walk is proved of them
         // so: the recurrence is the first of them at any step.
-        let steps: Result<Vec<Rc<Body>>> = (states.windows(2))
-            .map(|pair| step(pair[1], pair[0]))
+        let steps: Result<Vec<Rc<Body>>> = (run.clone())
+            .map(|at| step(states[at + 1], states[at]))
             .collect();
         let Ok(steps) = steps else {
             continue;
@@ -611,30 +632,38 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
         // a loop of one trip is its body, a test one value passes is an equality. So whether a step is the proved
         // one at its place is asked of the normal form itself: the proved step, put at that step's integers and in
         // normal form, is that step in normal form.
-        let is_at = |proved: &Proved, anchor: usize, at: usize| -> bool {
+        let mut is_at = |proved: &Proved, anchor: usize, at: usize| -> bool {
             let places = at as i64 - anchor as i64;
-            let Ok(there) = proved.at(&By::Step(places), 0..1) else {
+            let there = proved.at(&By::Step(places), 0..1).ok();
+            let there = there.and_then(|there| form(&there).ok());
+            let (Some(there), Ok(stood)) = (there, stored_of(states[at + 1], states[at])) else {
                 return false;
             };
-            match (form(&there), form(&plains[at])) {
-                (Ok(there), Ok(given)) => there.told() == given.told(),
-                _ => false,
+            // A step that does not read what the proved one reads there is another, and is not written in to be told.
+            let held = loaded(&stood);
+            if !loaded(&there).keys().all(|read| held.contains_key(read)) {
+                return false;
             }
+            let given = step(states[at + 1], states[at]).and_then(|given| form(&given));
+            given.is_ok_and(|given| there.told() == given.told())
         };
-        for from in 0..plains.len() {
+        for from in run.clone() {
             // Two steps alike are the least a proof takes. With none, one step is told from the one beside it: which
             // of its integers move is read off that one, and the reading holds where the step put there is that one.
-            let found = prove(&plains[from..]).ok().map(|proved| (proved, from));
+            let found = prove(&plains[from - run.start..])
+                .ok()
+                .map(|proved| (proved, from));
             let found = found.or_else(|| {
-                let lone = |anchor: usize, beside: usize| {
+                let mut lone = |anchor: usize, beside: usize| {
                     let by = beside as i64 - anchor as i64;
-                    let readings = Proved::alone(&plains[anchor], &plains[beside], by);
+                    let readings =
+                        Proved::alone(&plains[anchor - run.start], &plains[beside - run.start], by);
                     readings
                         .into_iter()
                         .find(|proved| is_at(proved, anchor, beside))
                 };
                 let beside = from + 1;
-                (beside < plains.len()).then_some(())?;
+                (beside < run.end).then_some(())?;
                 (lone(beside, from).map(|proved| (proved, beside)))
                     .or_else(|| lone(from, beside).map(|proved| (proved, from)))
             });
@@ -647,7 +676,7 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
             // state before at the cell it stores alone, the steps are one function applied again to a cell: written
             // out, they are the operations they are, whether the chain was given as subroutines or stands among
             // the statements.
-            let stmts = plains[anchor].iter_stmts();
+            let stmts = plains[anchor - run.start].iter_stmts();
             let own = stmts.iter().find_map(|stmt| match &**stmt {
                 Statement::Write(write) if write.output == Name::from(RETURN) => Some(&write.index),
                 _ => None,
@@ -665,7 +694,7 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
             while lo > 0 && is_at(&proved, anchor, lo - 1) {
                 lo -= 1;
             }
-            while hi < plains.len() && is_at(&proved, anchor, hi) {
+            while hi + 1 < states.len() && is_at(&proved, anchor, hi) {
                 hi += 1;
             }
             if hi - lo < 2 {
@@ -676,7 +705,7 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
             let mut seed = subs[before].clone();
             // What the step takes with the state before it, where it is one operation on the two: the operation
             // and the other operand.
-            let (flat, cells, result) = stored(&plains[anchor])?;
+            let (flat, cells, result) = stored(&plains[anchor - run.start])?;
             let cells: Option<Vec<Arc<Axis>>> = cells.into_iter().collect();
             let defined = |name: &Name| {
                 flat.iter_stmts()
@@ -819,13 +848,13 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
                     run_states.insert(0, before);
                 }
             }
-            let run = Run {
+            let walk = Walk {
                 seed,
                 ahead,
                 states: run_states,
                 proved,
             };
-            if let Some(rolled) = rolled(body, &subs, &run)? {
+            if let Some(rolled) = rolled(body, &subs, &walk)? {
                 return Ok(Some(rolled));
             }
         }
@@ -835,7 +864,7 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
 
 /// `body` with the run `run` of its subroutines `subs` one recurrence; `None` where the step cannot be written over
 /// the steps of the walk, or the roll would leave a state of it read.
-fn rolled(body: &Body, subs: &[Arc<Subroutine>], run: &Run) -> Result<Option<Body>> {
+fn rolled(body: &Body, subs: &[Arc<Subroutine>], run: &Walk) -> Result<Option<Body>> {
     let name = subs[run.states[0]].name;
     let (count, cells) = (run.states.len(), &subs[run.states[0]].axes);
     let made = recurrence(&run.proved, count, run.ahead, name, &run.seed, cells, subs)?;

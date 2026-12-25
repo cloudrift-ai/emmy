@@ -1,0 +1,77 @@
+# A walk over the rows of a matrix in place, its first step written as the values it computes: the steps after it sum
+# over the rows ahead, and its sum is one product. Three steps are alike as they stand, and the first is the same step
+# at its place. It is a step of the walk, and no part of what the walk starts from.
+# body
+sub start(i in 0..5, j in 0..5) -> z:
+  f32 z = load A[i, j]
+sub s1(i in 0..5, j in 0..5) -> v:
+  coef = call start[A](1, 0)
+  x = call start[A](0, j)
+  p = coef * x
+  own = call start[A](1, j)
+  new = p + own
+  old = call start[A](i, j)
+  v = select:
+    new when 1 == i && j < 1
+    old when true
+sub s2(i in 0..5, j in 0..5) -> v:
+  for m in 0..2:
+    coef = call s1[A](2, m)
+    x = call s1[A](m, j)
+    p = coef * x
+    acc <- add(acc, p) over m
+  own = call s1[A](2, j)
+  new = acc + own
+  old = call s1[A](i, j)
+  v = select:
+    new when 2 == i && j < 2
+    old when true
+sub s3(i in 0..5, j in 0..5) -> v:
+  for m in 0..3:
+    coef = call s2[A](3, m)
+    x = call s2[A](m, j)
+    p = coef * x
+    acc <- add(acc, p) over m
+  own = call s2[A](3, j)
+  new = acc + own
+  old = call s2[A](i, j)
+  v = select:
+    new when 3 == i && j < 3
+    old when true
+sub s4(i in 0..5, j in 0..5) -> v:
+  for m in 0..4:
+    coef = call s3[A](4, m)
+    x = call s3[A](m, j)
+    p = coef * x
+    acc <- add(acc, p) over m
+  own = call s3[A](4, j)
+  new = acc + own
+  old = call s3[A](i, j)
+  v = select:
+    new when 4 == i && j < 4
+    old when true
+for a in 0..5:
+  for b in 0..5:
+    p = call s4[A](a, b)
+    out[a, b] = p
+# form
+sub s_90777efb340f(p0 in 0..5, p1 in 0..5) -> in0:
+  f32 in0 = load A[p0, p1]
+sub s_9512faadf6da(p0 in 0..4, p1 in 0..5) -> v2:
+  for a0 in 0..p0 + 1 of 4:
+    f32 in0 = load A[p0 + 1, a0]
+    v0 = recur(p0 - 1, a0, p1)
+    v1 = in0 * v0
+    acc0 <- add(acc0, v1) over a0
+  f32 in1 = load A[p0 + 1, p1]
+  v2 = acc0 + in1
+sub s_e4d573835e26(p0 in 0..4, p1 in 0..5, p2 in 0..5) -> v2 seed s_90777efb340f[A]:
+  v0 = call s_9512faadf6da[A](p0, p2)
+  v1 = recur(p0 - 1, p1, p2)
+  v2 = select:
+    v0 when p0 + 1 == p1 && p2 < p0 + 1
+    v1 when true
+for a0 in 0..5:
+  for a1 in 0..5:
+    v0 = call s_e4d573835e26[A](3, a0, a1)
+    out[a0, a1] = v0
