@@ -403,7 +403,13 @@ fn related(
             }
             tried.push(read.text());
             let holds = (0..places).all(|other| {
-                let spelled = |e: &Expression| summed(e, given[other]).text();
+                // In the one spelling of a sum, then under the ranges of the place: the simplifier reads a test by
+                // its bound once the sum beside it is spelled, and a side of a choice under that bound.
+                let spelled = |e: &Expression| {
+                    let read = summed(e, given[other]);
+                    let read = read.simplify(given[other]).unwrap_or(read);
+                    summed(&read, given[other]).text()
+                };
                 spelled(&read.substitute(&passes[other]))
                     == spelled(&stepped(&held[hole][other], 0, 1))
             });
