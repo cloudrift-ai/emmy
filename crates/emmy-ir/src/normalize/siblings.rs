@@ -652,7 +652,11 @@ impl Nest {
     /// Whether each cell the nest reads of a buffer it stores itself is one the same trip of the loop `at` stores: the
     /// loop then runs its trips in any order, and stands at any depth. A loop over the cells of a state whose step
     /// reads the cell it stores is one, and neither the loop over the steps is nor one whose step reads other cells.
+    /// Which cells a subroutine reads the nest does not say.
     fn stands_anywhere(&self, at: usize) -> bool {
+        if self.terminal.calls_on_own_stores() {
+            return false;
+        }
         let axis = &self.chain[at].axis.name;
         let touches = self.touches();
         let stored = touches.iter().filter(|(_, stores, _)| *stores);
@@ -1029,16 +1033,22 @@ pub(super) fn nests_over_shared_loops(body: &Body) -> Result<Body> {
                 // The shared loops stand in the order the lead has them.
                 let mut all = paired(lead, follow);
                 all.sort();
-                // Where the two cannot share every loop they pair, they share the ones that stand anywhere: the
-                // rows of a state whose step reads other columns.
-                let some = (all.iter().copied())
-                    .filter(|(u, v)| lead.stands_anywhere(*u) && follow.stands_anywhere(*v));
+                let as_stood = |pairs: &[(usize, usize)]| -> Vec<(usize, usize)> {
+                    match leads {
+                        true => pairs.to_vec(),
+                        false => pairs.iter().map(|(u, v)| (*v, *u)).collect(),
+                    }
+                };
+                // Where the two cannot share every loop they pair, they share the ones that stand anywhere and that
+                // each load waits on alone: the rows of a state whose step reads other columns.
+                let some = all.iter().copied().filter(|(u, v)| {
+                    lead.stands_anywhere(*u)
+                        && follow.stands_anywhere(*v)
+                        && in_step(one, behind, &as_stood(&[(*u, *v)]))
+                });
                 let some: Vec<(usize, usize)> = some.collect();
                 for pairs in [all, some] {
-                    let stood: Vec<(usize, usize)> = match leads {
-                        true => pairs.clone(),
-                        false => pairs.iter().map(|(u, v)| (*v, *u)).collect(),
-                    };
+                    let stood = as_stood(&pairs);
                     let (ours, theirs): (Vec<usize>, Vec<usize>) = pairs.iter().copied().unzip();
                     if pairs.is_empty()
                         || !lead.shares(&ours)
@@ -1148,6 +1158,36 @@ for i in 0..4:
             let within = (steps.len() - steps.trim_start().len()) / 2;
             assert_eq!(within, shared, "{written}");
         }
+    }
+
+    /// A step that reads the state through a subroutine reads cells the call does not say, so no loop of its nest
+    /// leaves the steps.
+    #[test]
+    fn a_step_that_calls_on_its_own_store_keeps_its_loops_inside_the_steps() {
+        let given = body(
+            "sub row(t in 0..3, i in 0..4) -> c:
+  for m in 0..8:
+    y = load s[t, i, m]
+    c <- add(c, y) over m
+for i in 0..4:
+  for j in 0..8:
+    x = load X[i, j]
+    s[0, i, j] = x
+for t in 0..3:
+  for i in 0..4:
+    for j in 0..8:
+      c = call row[s](t, i)
+      a = load A[t, i, j]
+      z = c * a
+      s[t + 1, i, j] = z",
+        );
+        let formed = text(&crate::normalize::operations(&given).unwrap());
+        assert!(
+            formed
+                .lines()
+                .any(|line| line.starts_with("for") && line.contains("in 0..3:")),
+            "{formed}"
+        );
     }
 
     #[test]

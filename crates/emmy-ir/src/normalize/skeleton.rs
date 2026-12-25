@@ -329,14 +329,19 @@ struct Walk {
 /// each is what decides.
 ///
 /// Only the first rounds are read: a chain may hold two walks one after the other, and the proof reads the rest.
-/// The first round is left out, since it starts from what the walk starts from. A step is told as it stands, by the
+/// The first round is left out, since it starts from what the walk starts from, so three rounds are the least. A step is told as it stands, by the
 /// buffers it reads and how much it holds, as the proof tells two that are no step ([`prove`]); which value outside
 /// a step it reads is no part of that. Steps that are all alike so are told by their skeletons: two halves of one
 /// step that hold the same statements, a sum over the rows and a sum over the columns.
 fn apart_by(states: &[usize], stood: &[Body]) -> Vec<Vec<usize>> {
     // The least round of the steps, each told by `kind`: `Some(1)` where they are all alike so.
     fn round<K: PartialEq>(count: usize, kind: &mut dyn FnMut(usize) -> K) -> Option<usize> {
-        (1..=count / 4).find(|round| (*round..3 * round).all(|at| kind(at) == kind(at + round)))
+        (1..=count / 3).find(|round| {
+            // The second round against the third, and the third against the fourth where the chain holds one whole:
+            // what stands behind the last round is no step of the walk.
+            let rounds = (count / round).min(4) - 1;
+            (*round..rounds * round).all(|at| kind(at) == kind(at + round))
+        })
     }
     let mut as_it_stands = |at: usize| {
         let read = stood[at]
@@ -404,6 +409,13 @@ fn computes(stmt: &Arc<Statement>) -> bool {
     }
 }
 
+/// Whether two steps may be one: they read the same buffers, in as many statements. One that does not is not written
+/// in to be asked.
+fn alike_as_read(one: &Body, other: &Body) -> bool {
+    let read = |body: &Body| body.buffers().0.iter().copied().collect::<HashSet<_>>();
+    one.statement_count() == other.statement_count() && read(one) == read(other)
+}
+
 /// `body` with one chain of its subroutines that is a recurrence rolled into it; `None` where it holds none. `walks`
 /// is what it is to [`roll_skeletons`].
 fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
@@ -440,6 +452,15 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
         states
             .filter(|other| plain(at) && plain(*other) && alike(at, *other))
             .collect()
+    };
+    // The values a walk whose first step gives the state `first` may start from: those it reaches over cells like its
+    // own. A step takes the state through values of its own, so the fill of a state may stand behind one of them.
+    let may_start = |first: usize| -> Vec<usize> {
+        let mut found: Vec<usize> = (reaches[first].iter().copied())
+            .filter(|value| plain(*value) && alike(first, *value))
+            .collect();
+        found.sort_unstable();
+        found
     };
     let mut kinds: Vec<Option<Skeleton>> = Vec::with_capacity(subs.len());
     for (at, sub) in subs.iter().enumerate() {
@@ -583,6 +604,27 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
                 states: states.clone(),
                 steps: from..taken,
             });
+        }
+        // One step from a state to another of its kind is no run, and it is two where the first of them is a step too,
+        // from a value it reaches.
+        let alone = (states.windows(2).zip(&stood))
+            .filter(|(pair, _)| whole && runs.len() == held && kinds[pair[0]] == kinds[pair[1]]);
+        for (pair, step) in alone {
+            let starts = may_start(pair[0]).into_iter().find(|value| {
+                let own = stored_of(pair[0], *value);
+                own.is_ok_and(|own| {
+                    let formed = |stood| written_in(stood).and_then(|held| form(&held));
+                    alike_as_read(&own, step)
+                        && matches!(
+                            [own, step.clone()].map(formed),
+                            [Ok(own), Ok(next)] if prove(&[own.clone(), next.clone()]).is_ok()
+                        )
+                })
+            });
+            chains.extend(starts.map(|value| Run {
+                states: vec![value, pair[0], pair[1]],
+                steps: 0..2,
+            }));
         }
         if runs.len() == held && stood.len() > 1 {
             if whole {
@@ -776,7 +818,7 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
             }
             // The state the run starts from is a step too where the proved step, put at the place before, is it
             // with what the walk starts from in the state's place. That is a value over cells like its own that it
-            // calls, a buffer it loads and the step after it does not, or nothing, which is the neutral value of the
+            // reaches, a buffer it loads and the step after it does not, or nothing, which is the neutral value of the
             // operation that takes the state: `y` where a step is `state + y`. The walk then starts from that, and
             // the state is a step of it. A step that computes nothing at that place is none: the state is what
             // it starts from.
@@ -793,15 +835,13 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
                         .map(|stored| stored.told())
                 };
                 let first = &subs[before];
-                // Only a step that is the one after it as the two stand is written in to be asked.
+                // Only a step that reads what the one after it reads, in as many statements, is written in to be asked.
                 let beside = stored_of(run_states[0], before);
                 let is_it = |stood: Result<Body>| match (&stood, &beside) {
-                    (Ok(one), Ok(next)) => {
-                        prove(&[one.clone(), next.clone()]).is_ok() && told(stood) == fits
-                    }
+                    (Ok(one), Ok(next)) => alike_as_read(one, next) && told(stood) == fits,
                     _ => false,
                 };
-                let value = read(before)
+                let value = may_start(before)
                     .into_iter()
                     .find(|value| is_it(stored_of(before, *value)));
                 let mut from: Option<Arc<Subroutine>> = value.map(|value| subs[value].clone());

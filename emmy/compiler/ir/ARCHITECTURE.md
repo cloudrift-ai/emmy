@@ -866,7 +866,8 @@ form alone does not: the lift takes it of kernels whose states it has put in buf
   is one computation as it stands, its integers left out and its calls of values over cells like its own read as loads
   of one buffer. So the products and the sums of `x = a * x + b` are two chains, and the one of more steps is rolled.
   Where two values of one step are of one kind the chain takes both, and its steps come round again every few: each
-  place in the round is then a chain of its own.
+  place in the round is then a chain of its own. A value the body stores is a state like the others
+  (`stored_subroutine`), so a chain ends in the store that holds its last state.
 - **A step** is what lies between two states: the kernel that stores the later one, its reads of the earlier one loads
   of one buffer. What the earlier state reaches too stands outside the step.
 - **The proof** (`numbering::prove`): steps are one walk where they are one computation once their integers are left out
@@ -880,9 +881,9 @@ form alone does not: the lift takes it of kernels whose states it has put in buf
   its body, a test one value passes is an equality. So a state beside the proved steps is a step too where the proved
   step, put at its place and in normal form, is that state in normal form.
 - **The start.** The state a run starts from is a step too where the proved step at the place before is that state,
-  with what the walk starts from where the step reads the state before: a value over cells alike that it calls, a
+  with what the walk starts from where the step reads the state before: a value over cells alike that it reaches, a
   buffer it loads, or the neutral value of the operation that takes the state. So a running sum whose first state is
-  its first row is the running sum from zero. Otherwise that state is the seed. It may be the state another recurrence
+  its first row is the running sum from zero, and two states from a fill are two steps. Otherwise that state is the seed. It may be the state another recurrence
   holds at one step.
 - **What is no walk.** A step that computes nothing, only choosing among values or copying one. One function applied
   again and again to a cell (`x * x * x`), where no integer moves and a step reads the state before at its own cell
@@ -1052,7 +1053,8 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
     is where the nest that stores stands ahead. The two may store one buffer, each cells of its own: the seed of a
     state and its steps.
   - **The steps of a state** run in order. A loop along which a nest reads its own store only at the cell it stores
-    stands at any depth, so the heads of a state stand outside its steps. The other loops of the nest keep their order
+    stands at any depth, so the heads of a state stand outside its steps. A nest that calls a subroutine on its own
+    store says no such loop. The other loops of the nest keep their order
     among themselves. Two nests that cannot share every loop they pair share the ones that stand at any depth in both.
   - **The order.** Of two nests the one that computes the lesser thing by the numbering's order leads, and the shared
     loops stand in its order. So where a nest stands in the body decides nothing.

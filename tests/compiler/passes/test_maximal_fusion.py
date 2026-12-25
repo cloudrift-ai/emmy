@@ -195,7 +195,7 @@ def test_a_recurrence_chain_rolls_and_the_rest_of_the_region_merges():
 
     (merged,) = (node.op for node in fused.nodes.values() if isinstance(node.op, LoopOp))
     (rolled,) = recurrences(merged.body)
-    assert rolled.axes[0].extent.as_static() == 10, "every state between the first and the one the kernel stores"
+    assert rolled.axes[0].extent.as_static() == 11, "eleven states carried from the first, which reads the broadcast"
     assert rolled.seed.buffers == ("b0",), "the first state is a value of the kernel: the recurrence starts from it"
     assert set(merged.outputs) == {"easy", last}, "the sibling and the last state the graph exports"
     after = backend.run(backend.compile(fused), input_data=inputs)[0].outputs
@@ -413,19 +413,16 @@ def test_two_stores_fused_whole_sweep_side_by_side_under_the_value_they_share() 
         assert len({write.output for write in loop.body.iter_of_type(Write)}) < 2, "one store's sweep holds the other's"
 
 
-@pytest.mark.parametrize("code, walks", [(_BESIDE_A_RUNNING_SUM, 1), (_BESIDE_A_RECURRENCE, 2)])
-def test_a_running_sum_or_a_recurrence_fuses_with_its_producer_and_its_readers(code: str, walks: int) -> None:
+@pytest.mark.parametrize("code", [_BESIDE_A_RUNNING_SUM, _BESIDE_A_RECURRENCE])
+def test_a_running_sum_or_a_recurrence_fuses_with_its_producer_and_its_readers(code: str) -> None:
     """A running sum and a rolled recurrence are values that read themselves, and a kernel holds one as it holds
-    any value: the loop that feeds it, the loop that reads it and the loop beside them are one kernel with it. The
-    chain of the second kernel is two walks: the row sums the softmax and the first step take one after the other,
-    and from there the column and the row sums by turns."""
+    any value: the loop that feeds it, the loop that reads it and the loop beside them are one kernel with it."""
     from emmy.compiler.ir.loop.assembly import recurrences
 
     fused, outputs = _fused_beside_eager(code)
     (kernel,) = (node.op for node in fused.nodes.values() if isinstance(node.op, LoopOp))
-    held = recurrences(kernel.body)
-    assert len(held) == walks and all(set(walk.buffers) < set(fused.inputs) for walk in held)
-    assert set(kernel.outputs) == set(fused.outputs)
+    (held,) = recurrences(kernel.body)
+    assert set(held.buffers) < set(fused.inputs) and set(kernel.outputs) == set(fused.outputs)
     for got, want in outputs:
         np.testing.assert_allclose(got.reshape(want.shape), want, rtol=1e-4, atol=1e-5)
 

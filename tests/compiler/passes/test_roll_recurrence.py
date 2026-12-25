@@ -328,7 +328,8 @@ def test_a_retired_cut_of_the_steps_is_not_built_again_by_the_policy() -> None:
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
 def test_the_region_that_runs_the_steps_matches_eager_on_the_gpu() -> None:
-    _steps_on_the_gpu(_BESIDE, {"PLACE@store.1": "cut"})
+    # No tile over the sweep: the binder refuses some of those rows here, and a compile then picks another.
+    _steps_on_the_gpu(_BESIDE, {"PLACE@store.1": "cut", "TILE": ""})
 
 
 #: The delta rule beside the largest value of each block of four of a chunk's outputs, the heads and their values one
