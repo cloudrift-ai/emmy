@@ -1,6 +1,7 @@
 # The same windows, the one at token 2 over another history (`a + 2 < 4`): another computation, whichever token it is
 # read at, so its sum stays in the kernel. The window at token 0 is a call of the window at any token still. This case
-# holds the decision that a value at one place is a call of the value at any place.
+# holds the decision that a value at one place is a call of the value at any place. The term the three windows sum
+# is one computation at each of them: a subroutine the window calls, and the sum the kernel keeps calls too.
 # body
 for i in 0..8:
   for j in 0..9:
@@ -38,31 +39,27 @@ for i in 0..8:
     q = r * yl
     out[i, j] = q
 # form
-sub s_377b2cb5c8ca(p0 in 0..8, p1 in 0..9) -> v2:
+sub s_4d050f09d652(p0 in 0..12, p1 in 0..4, p2 in 0..4, p3 in 0..8) -> v1:
+  in0 = load X[p0 < 3 ? 0 : p0 - 3, p3]
+  in1 = load H[p3, p1]
+  in2 = load C[p3, p2]
+  v0 = select:
+    in1 when p0 < 3
+    in0 when true
+  v1 = in2 * v0
+sub s_6d73993b60e7(p0 in 0..8, p1 in 0..9) -> v1:
   for a0 in 0..4:
-    in0 = load X[p1 + a0 < 3 ? 0 : p1 + a0 - 3, p0]
-    in1 = load H[p0, p1 + a0 < 3 ? p1 + a0 : 0]
-    in2 = load C[p0, a0]
-    v0 = select:
-      in1 when p1 + a0 < 3
-      in0 when true
-    v1 = in2 * v0
-    acc0 <- add(acc0, v1) over a0
-  v2 = exp(acc0)
+    v0 = call s_4d050f09d652[X, H, C](p1 + a0, p1 + a0 < 3 ? p1 + a0 : 0, a0, p0)
+    acc0 <- add(acc0, v0) over a0
+  v1 = exp(acc0)
 for a0 in 0..8:
   for a1 in 0..4:
-    in0 = load X[a1 < 2 ? 0 : a1 - 2, a0]
-    in1 = load H[a0, a1 < 2 ? a1 + 2 : 0]
-    in2 = load C[a0, a1]
-    v0 = select:
-      in1 when a1 < 2
-      in0 when true
-    v1 = in2 * v0
-    acc0 <- add(acc0, v1) over a1
-  v2 = exp(acc0)
-  v3 = call s_377b2cb5c8ca[X, H, C](a0, 0)
+    v0 = call s_4d050f09d652[X, H, C](a1 + 1, a1 < 2 ? a1 + 2 : 0, a1, a0)
+    acc0 <- add(acc0, v0) over a1
+  v1 = exp(acc0)
+  v2 = call s_6d73993b60e7[X, H, C](a0, 0)
   for a2 in 0..9:
-    v4 = call s_377b2cb5c8ca[X, H, C](a0, a2)
-    v5 = v3 * v4
-    v6 = v5 * v2
-    out[a0, a2] = v6
+    v3 = call s_6d73993b60e7[X, H, C](a0, a2)
+    v4 = v2 * v3
+    v5 = v1 * v4
+    out[a0, a2] = v5
