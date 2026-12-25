@@ -655,14 +655,20 @@ pub(super) fn at_their_integers(
                         }
                     }
                     // The integers the loads of the two allow are asked alone, and none where they allow none: at
-                    // every coordinate the two read at its first value, and at its last.
+                    // every coordinate the two read at its first value, at its last, and with one alone at its last.
                     let range = |name: &Name| Some((*name, sites[general].range_of(name)?));
                     let ranges: Vec<(Name, (i64, i64))> =
                         reads[other].iter().filter_map(range).collect();
-                    let firsts =
-                        (ranges.iter()).map(|(name, (first, _))| (*name, Num::Int(*first)));
-                    let lasts = (ranges.iter()).map(|(name, (_, last))| (*name, Num::Int(*last)));
-                    let points = [firsts.collect(), lasts.collect()];
+                    let point = |lasts: &dyn Fn(usize) -> bool| {
+                        let ranges = ranges.iter().enumerate();
+                        let at = ranges.map(|(place, (name, (first, last)))| {
+                            (*name, Num::Int(if lasts(place) { *last } else { *first }))
+                        });
+                        at.collect()
+                    };
+                    let mut points: Vec<HashMap<Name, Num>> = vec![point(&|_| false)];
+                    points.push(point(&|_| true));
+                    points.extend((0..ranges.len()).map(|one| point(&|place| place == one)));
                     let allowed = match (&alone[&general], &alone[&other]) {
                         (Some(any), Some(one)) => {
                             any.where_loads_allow(one, *coordinate, (first, last), &points)

@@ -12,7 +12,7 @@
 //! What a value reads beside its other readers is copied, not moved: a load or a constant is read again where the
 //! subroutine needs it, and a value two places read is a subroutine of its own before either of them is outlined.
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
@@ -32,7 +32,7 @@ use crate::body::{Body, MemoKey, Subroutine, free_names};
 use crate::dtype::DType;
 use crate::elementwise::{ElementwiseOp, Operation};
 use crate::expr::{
-    Affine, Digit, Digits, Expr, ExprClass, Expression, Num, SimplifyCtx, affine_form,
+    Affine, Digit, Digits, Expr, ExprClass, Expression, Interval, Num, SimplifyCtx, affine_form,
 };
 use crate::field::{Axes, Exprs, Rewriter};
 use crate::numbering::{
@@ -542,6 +542,8 @@ pub(super) struct Alone {
     name: Name,
     cone: Body,
     axes: BTreeMap<Name, Arc<Axis>>,
+    /// What it computes with ([`computed_with`]), read once for every value it is asked against.
+    with: OnceCell<BTreeMap<Key, usize>>,
 }
 
 impl Alone {
@@ -567,7 +569,12 @@ impl Alone {
         let axes = (bound.into_iter())
             .filter(|(name, _)| read.contains(name))
             .collect();
-        Ok(Some(Alone { name, cone, axes }))
+        Ok(Some(Alone {
+            name,
+            cone,
+            axes,
+            with: OnceCell::new(),
+        }))
     }
 
     /// What the normal form tells of the kernel that stores the value at the coordinates it reads, in the order of
@@ -589,14 +596,18 @@ impl Alone {
 }
 
 impl Alone {
+    fn computed_with(&self) -> &BTreeMap<Key, usize> {
+        self.with.get_or_init(|| computed_with(&self.cone))
+    }
+
     /// The integers of `first..=last` at which the coordinate `at` may stand for this value to be `other` there, as
     /// far as their loads say; `None` where the loads say nothing, and every integer is to be asked of the normal
     /// form ([`Alone::told`]).
     ///
     /// Each load of `other` is a load of this value at that integer, so the two read one cell of one buffer at each
     /// of `points`, which give a value to every other coordinate the two read. An entry of an index says so where it
-    /// is closed there in both: one that reads a loop of its own value says nothing. A load the two hold is the same
-    /// load in both, and is none of the others. What a subroutine loads is no load of the value that calls it: the
+    /// is closed there in both. One of this value that reads a loop of its own says between which cells that loop takes
+    /// it, and one of the other says nothing. A load the two hold is the same load in both, and is none of the others. What a subroutine loads is no load of the value that calls it: the
     /// normal form of the operations keeps the calls it is given, so a call is never read as a load.
     pub(super) fn where_loads_allow(
         &self,
@@ -606,15 +617,10 @@ impl Alone {
         points: &[HashMap<Name, Num>],
     ) -> Option<Vec<i64>> {
         const MOST: i64 = 1 << 16;
-        let loads = |value: &Alone| -> HashMap<Name, (Name, Exprs)> {
-            let stmts = value.cone.iter_stmts();
-            let loads = stmts.iter().filter_map(|stmt| match &**stmt {
-                Statement::Load(load) => {
-                    Some((*load.names.first()?, (load.input, load.index.clone())))
-                }
-                _ => None,
-            });
-            loads.collect()
+        let loads = |value: &Alone| -> HashMap<Name, Place> {
+            let mut loads = HashMap::new();
+            places_loaded(&value.cone, &mut Vec::new(), &mut loads);
+            loads
         };
         if last - first >= MOST {
             return None;
@@ -628,21 +634,42 @@ impl Alone {
         };
         let loaded = |stmt: &Arc<Statement>| matches!(**stmt, Statement::Load(_));
         let stays = (self.cone.iter_stmts().iter()).all(|stmt| loaded(stmt) || !reads(stmt));
-        let buffers = |loads: &HashMap<Name, (Name, Exprs)>| -> BTreeSet<Name> {
-            loads.values().map(|(buffer, _)| *buffer).collect()
+        // The same holds of the place a call names. And where no two reads come to one place at an integer, no value
+        // of this one goes: the other then computes with the functions, the reductions and the subroutines it does.
+        let called = |stmt: &Arc<Statement>| matches!(**stmt, Statement::Call(_));
+        let placed = |stmt: &Arc<Statement>| loaded(stmt) || called(stmt) || !reads(stmt);
+        if self.cone.iter_stmts().iter().all(placed)
+            && self.computed_with() != other.computed_with()
+            && never_one_place(&self.cone, at)
+        {
+            return Some(Vec::new());
+        }
+        let buffers = |loads: &HashMap<Name, Place>| -> BTreeSet<Name> {
+            loads.values().map(|place| place.buffer).collect()
         };
         if stays && buffers(&ours) != buffers(&theirs) {
             return Some(Vec::new());
         }
         ours.retain(|name, _| theirs.remove(name).is_none());
-        let mut theirs: Vec<(Name, (Name, Exprs))> = theirs.into_iter().collect();
+        let mut theirs: Vec<(Name, Place)> = theirs.into_iter().collect();
         theirs.sort_by_key(|(name, _)| *name);
         let mut allowed: Option<Vec<i64>> = None;
         for point in points {
             let mut there = point.clone();
-            for (_, (buffer, index)) in &theirs {
-                let cell: Vec<Option<Num>> =
-                    index.iter().map(|entry| entry.eval(point).ok()).collect();
+            // The cells each load of ours reaches from the point, over its own loops and every integer.
+            let one = |(name, held): (&Name, &Num)| {
+                let held = i128::from(held.int()?);
+                Some((*name, Interval::new(held, held)))
+            };
+            let mut from = SimplifyCtx::empty();
+            from.ranges = point.iter().filter_map(one).collect();
+            from.ranges
+                .insert(at, Interval::new(first.into(), last.into()));
+            let mut reached: HashMap<Name, Vec<Option<Interval>>> = HashMap::new();
+            for (_, their) in &theirs {
+                let cell: Vec<Option<Num>> = (their.index.iter())
+                    .map(|entry| entry.eval(point).ok())
+                    .collect();
                 // Whether a load of ours with the coordinate at an integer may read that cell.
                 let mut is = |entries: &Exprs, integer: i64| {
                     there.insert(at, Num::Int(integer));
@@ -651,9 +678,22 @@ impl Alone {
                         ours.is_none() || theirs.is_none() || ours == *theirs
                     })
                 };
-                let same = (ours.values())
-                    .filter(|(held, entries)| held == buffer && entries.len() == cell.len())
-                    .map(|(_, entries)| entries);
+                let mut reaches = |name: &Name, place: &Place| {
+                    let reached = reached.entry(*name).or_insert_with(|| place.reached(&from));
+                    reached.iter().zip(&cell).all(|(reached, theirs)| {
+                        let theirs = theirs.and_then(|cell| cell.int()).map(i128::from);
+                        let apart = |(reached, cell): (&Interval, i128)| {
+                            cell < reached.lo || reached.hi < cell
+                        };
+                        !reached.as_ref().zip(theirs).is_some_and(apart)
+                    })
+                };
+                let same = (ours.iter())
+                    .filter(|(_, held)| {
+                        held.buffer == their.buffer && held.index.len() == cell.len()
+                    })
+                    .filter(|(name, held)| reaches(name, held))
+                    .map(|(_, held)| &held.index);
                 let moves =
                     |entries: &&Exprs| entries.iter().any(|entry| entry.free_vars().contains(&at));
                 let (moving, still): (Vec<&Exprs>, Vec<&Exprs>) = same.partition(moves);
@@ -674,6 +714,122 @@ impl Alone {
         }
         // Where every integer is allowed the loads say nothing.
         allowed.filter(|held| (held.len() as i64) <= last - first)
+    }
+}
+
+/// What the statements of `cone` compute with that the normal form spells one way wherever it stands, each as often as
+/// it does: the functions, the reductions, and the subroutines they call. A sum, a product or a choice has more
+/// spellings than one, and is none of these.
+fn computed_with(cone: &Body) -> BTreeMap<Key, usize> {
+    fn functions(value: &Expression, out: &mut Vec<Key>) {
+        if let Expr::Apply(op, _) = &**value
+            && op.known().is_none_or(|op| op.infix().is_none())
+            && !matches!(op.known(), Some(Operation::Negative | Operation::Where))
+        {
+            out.push(Key::str(op.name()));
+        }
+        value.each_child(&mut |child| functions(child, out));
+    }
+    let mut held = Vec::new();
+    for stmt in cone.iter_stmts() {
+        match &*stmt {
+            Statement::Assign(assign) => functions(&assign.value, &mut held),
+            Statement::Accum(accum) => {
+                held.push(Key::tuple([Key::None, Key::str(accum.op.name())]));
+            }
+            // The operations of a kernel give a recurrence the cells its reads leave.
+            Statement::Call(call) if !call.target.is_recurrence() => {
+                held.push(Key::Num(call.target.number()));
+            }
+            _ => {}
+        }
+    }
+    let mut out = BTreeMap::new();
+    for with in held {
+        *out.entry(with).or_insert(0) += 1;
+    }
+    out
+}
+
+/// Whether no two loads of one buffer in `cone`, and no two calls of one subroutine, come to one place at an integer
+/// of `at` that are two places now: of the two, an entry that does not read `at` is another at each, or reads a loop
+/// of the value at one alone.
+fn never_one_place(cone: &Body, at: Name) -> bool {
+    type Read = (Key, Exprs);
+    fn reads(body: &Body, own: &mut Vec<Name>, out: &mut Vec<Read>) {
+        for stmt in body.stmts() {
+            match &**stmt {
+                Statement::Load(load) => out.push((Key::Str(load.input), load.index.clone())),
+                Statement::Call(call) => {
+                    out.push((Key::Num(call.target.number()), call.args.clone()));
+                }
+                _ => {}
+            }
+            own.extend(stmt.binds_axes());
+            for inner in stmt.nested() {
+                reads(&inner, own, out);
+            }
+        }
+    }
+    let (mut own, mut held) = (Vec::new(), Vec::new());
+    reads(cone, &mut own, &mut held);
+    let moves = |entry: &Expression| entry.free_vars().contains(&at);
+    let loops = |entry: &Expression| entry.free_vars().iter().any(|name| own.contains(name));
+    let apart = |one: &Exprs, other: &Exprs| {
+        one.iter().zip(other.iter()).any(|(one, other)| {
+            loops(one) != loops(other) || !moves(one) && !moves(other) && one != other
+        })
+    };
+    held.iter().enumerate().all(|(place, (what, one))| {
+        let mut others = held[place + 1..].iter();
+        let same = |other: &&Read| other.0 == *what;
+        others.by_ref().filter(same).all(|(_, other)| {
+            let moving = one.iter().chain(other.iter()).any(moves);
+            !moving || apart(one, other)
+        })
+    })
+}
+
+/// Where a value loads a buffer: the entries of the index, and the loops of the value around the load.
+struct Place {
+    buffer: Name,
+    index: Exprs,
+    loops: Vec<Arc<Statement>>,
+}
+
+impl Place {
+    /// The least and the greatest cell each entry that reads a loop of the value takes, under the ranges `from` of
+    /// the coordinates around it; `None` for one that reads none, or has no known range.
+    fn reached(&self, from: &SimplifyCtx) -> Vec<Option<Interval>> {
+        let own: Vec<Name> = self.loops.iter().flat_map(|l| l.binds_axes()).collect();
+        let reads = |entry: &&Expression| entry.free_vars().iter().any(|name| own.contains(name));
+        if !self.index.iter().any(|entry| reads(&entry)) {
+            return vec![None; self.index.len()];
+        }
+        let within = (self.loops.iter()).fold(from.clone(), |ctx, stmt| inner_ctx(&ctx, stmt));
+        let entries = self.index.iter();
+        entries
+            .map(|entry| Some(entry).filter(reads)?.range(&within))
+            .collect()
+    }
+}
+
+/// Where the statements of `body` load, each by the first name it gives; `loops` are the ones around the body.
+fn places_loaded(body: &Body, loops: &mut Vec<Arc<Statement>>, out: &mut HashMap<Name, Place>) {
+    for stmt in body.stmts() {
+        if let Statement::Load(load) = &**stmt {
+            let place = Place {
+                buffer: load.input,
+                index: load.index.clone(),
+                loops: loops.clone(),
+            };
+            out.extend(load.names.first().map(|name| (*name, place)));
+        }
+        loops.push(stmt.clone());
+        for inner in stmt.nested() {
+            places_loaded(&inner, loops, out);
+        }
+        loops.pop();
     }
 }
 
