@@ -27,7 +27,7 @@ use super::{
 };
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, MemoKey, Subroutine};
-use crate::elementwise::Operation;
+use crate::elementwise::{ElementwiseOp, Operation};
 use crate::expr::{Affine, Expr, ExprClass, Expression, SimplifyCtx, affine_form};
 use crate::field::{Axes, Exprs, Rewriter};
 use crate::numbering::{
@@ -1020,6 +1020,11 @@ impl<'a> Sites<'a> {
         let through = || -> Option<Vec<Name>> {
             let held: Vec<&Passed> = passed.iter().chain(&placed).collect();
             let table: Vec<Expression> = held.iter().map(|held| held.value.clone()).collect();
+            // A value that takes other arguments at every cell of the loops it reads is repeated by none of them:
+            // whatever its box is, it holds a cell for each.
+            if apart_at_every_cell(&table, walked, &ctx) {
+                return Some(Vec::new());
+            }
             let found = solve(&[table], &[&ctx], &|hole| held[hole].tested)?;
             let reads = |passes: &Expression| -> Vec<Name> {
                 let read = passes.free_vars().into_iter();
@@ -1073,6 +1078,70 @@ impl<'a> Sites<'a> {
             computes: cone.defined().iter().copied().collect(),
             read: shared.read.clone(),
         }))
+    }
+}
+
+/// Whether the expressions `held` take another tuple of values at every cell of the loops of `walked` they read, a
+/// name those loops do not bind at the least value of its range. It is asked cell by cell, and only of many
+/// expressions over few cells, where the search for a box ([`solve`]) is slow to say the same: `false` where it is
+/// not asked, or a name has no range.
+fn apart_at_every_cell(held: &[Expression], walked: &[Name], ctx: &SimplifyCtx) -> bool {
+    const FEWEST: usize = 8;
+    const MOST_CELLS: i128 = 4096;
+    let mut distinct: Vec<&Expression> = Vec::new();
+    for value in held {
+        if !distinct.contains(&value) {
+            distinct.push(value);
+        }
+    }
+    if distinct.len() < FEWEST {
+        return false;
+    }
+    let names: BTreeSet<Name> = distinct.iter().flat_map(|held| held.free_vars()).collect();
+    let span = |name: &Name| -> Option<(i64, i64)> {
+        let range = ctx.ranges.get(name)?;
+        Some((i64::try_from(range.lo).ok()?, i64::try_from(range.hi).ok()?))
+    };
+    let Some(spans) = names.iter().map(span).collect::<Option<Vec<_>>>() else {
+        return false;
+    };
+    let cells: Vec<usize> = (0..spans.len())
+        .filter(|at| walked.contains(names.iter().nth(*at).unwrap()))
+        .collect();
+    let trips = cells.iter().try_fold(1i128, |trips, at| {
+        trips.checked_mul(i128::from(spans[*at].1) - i128::from(spans[*at].0) + 1)
+    });
+    if !trips.is_some_and(|trips| trips <= MOST_CELLS) {
+        return false;
+    }
+    // The host evaluates no negation, and an integer's is nought less it.
+    let less = |held: Expression| match &*held {
+        Expr::Apply(ElementwiseOp::Known(Operation::Negative), of) if of.len() == 1 => {
+            Expression::binary(Operation::Subtract, Expression::int(0), of[0].clone())
+        }
+        _ => held,
+    };
+    let distinct: Vec<Expression> = (distinct.iter())
+        .map(|held| held.rebuild(&mut |part| less(part)))
+        .collect();
+    let mut at: Vec<i64> = spans.iter().map(|(least, _)| *least).collect();
+    let mut seen: HashSet<Vec<crate::expr::Num>> = HashSet::new();
+    loop {
+        let env: HashMap<Name, crate::expr::Num> = (names.iter().zip(&at))
+            .map(|(name, value)| (*name, crate::expr::Num::Int(*value)))
+            .collect();
+        let taken: Result<Vec<_>> = distinct.iter().map(|held| held.eval(&env)).collect();
+        if !taken.is_ok_and(|taken| seen.insert(taken)) {
+            return false;
+        }
+        // The next cell: the first loop that has a trip left takes it, and those before it start again.
+        let Some(next) = cells.iter().find(|cell| at[**cell] < spans[**cell].1) else {
+            return true;
+        };
+        for cell in cells.iter().take_while(|cell| *cell != next) {
+            at[*cell] = spans[*cell].0;
+        }
+        at[*next] += 1;
     }
 }
 
