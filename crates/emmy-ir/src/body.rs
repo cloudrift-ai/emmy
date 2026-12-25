@@ -366,10 +366,6 @@ impl Body {
         let _ = self.0.sorted.set(());
     }
 
-    pub fn from_statements(stmts: impl IntoIterator<Item = Statement>) -> Body {
-        Body::new(stmts.into_iter().map(Arc::new).collect())
-    }
-
     pub fn empty() -> Body {
         static EMPTY: OnceLock<Body> = OnceLock::new();
         EMPTY.get_or_init(|| Body::new(Vec::new())).clone()
@@ -1990,14 +1986,14 @@ mod tests {
             "a NaN literal keys like its copy"
         );
         let coefficient = |c: f64| {
-            Body::from_statements([Statement::Assign(Assign {
+            Body::new(vec![Arc::new(Statement::Assign(Assign {
                 name: "v".into(),
                 value: Expression::apply(
                     Operation::Multiply,
                     vec![Expression::float(c), Expression::var("x")],
                 ),
                 dtype: None,
-            })])
+            }))])
         };
         assert_eq!(
             coefficient(0.0),

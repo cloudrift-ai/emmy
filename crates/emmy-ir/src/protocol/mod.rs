@@ -1582,7 +1582,7 @@ mod tests {
             .bound_axes()
             .iter()
             .chain(moved.nested()[0].stmts()[0].bound_axes().iter())
-            .map(|axis| axis.hint_extent())
+            .map(|axis| axis.extent.as_static().or(axis.extent.hint).unwrap())
             .collect();
         assert_eq!(hints, [2, 131072]);
         assert!(*moved == *nest);

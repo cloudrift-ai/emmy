@@ -54,11 +54,6 @@ impl Numbering {
     pub fn ordinal(&self, here: &StmtRef) -> usize {
         self.index[here]
     }
-
-    /// The number applied to its coordinate expressions as spelled.
-    pub fn instance(&self, ordinal: usize) -> Option<&(Number, Vec<Param>)> {
-        self.numbers[ordinal].as_ref()
-    }
 }
 
 /// What a value is: its number, and the coordinate expressions the number is applied to.
@@ -1435,7 +1430,7 @@ fn bare(depth: usize) -> Param {
 }
 
 /// The place of an integer that stands inside a subroutine a body calls: no node of the body, so nothing writes it.
-pub const INSIDE_A_CALL: usize = 0;
+const INSIDE_A_CALL: usize = 0;
 
 /// What marks a parameter as the integer a coordinate expression adds, beside the integer and the place it is
 /// written at ([`numbered`]).
@@ -1459,15 +1454,10 @@ fn set_apart_of(param: &Param) -> Option<(&Key, i64)> {
     }
 }
 
-/// The integer a parameter of [`numbered`] stands for and the place it is written at, in the order the
-/// body's statements are numbered; `None` for a parameter that is a coordinate form. A place is told by its node,
-/// and the integer here says nothing of it.
-pub fn offset_of(param: &Param) -> Option<(i64, i64)> {
-    let (told, site) = set_apart_of(param)?;
-    Some(match told {
-        Key::Literal(Num::Int(offset)) => (*offset, site),
-        _ => (0, site),
-    })
+/// Which of the numbering's sites a parameter of [`numbered`] that is an integer set apart is, in the order the
+/// body's statements are numbered; `None` for a parameter that is a coordinate form.
+pub(super) fn offset_of(param: &Param) -> Option<i64> {
+    Some(set_apart_of(param)?.1)
 }
 
 /// [`value_numbers`], and where `apart`, with the integer every affine coordinate expression adds and every static extent

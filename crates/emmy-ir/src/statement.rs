@@ -25,14 +25,6 @@ impl Roles {
     }
 }
 
-impl std::ops::BitOr for Roles {
-    type Output = Roles;
-
-    fn bitor(self, other: Roles) -> Roles {
-        self.or(other)
-    }
-}
-
 pub const DEFINES: Roles = Roles(1 << 0);
 pub const READS: Roles = Roles(1 << 1);
 pub const UPDATES: Roles = Roles(1 << 2);
@@ -57,7 +49,6 @@ pub const NAMES: Roles = DEFINES.or(READS).or(UPDATES).or(LOCAL);
 pub const DEFINING: Roles = DEFINES.or(UPDATES);
 pub const READING: Roles = READS.or(UPDATES);
 pub const BUFFERS: Roles = BUFFER_READ.or(BUFFER_WRITE);
-pub const CARRIED: Roles = STMTS.or(TERM);
 
 /// What a statement type is as a whole, as a set of flags.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

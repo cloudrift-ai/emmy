@@ -24,15 +24,6 @@ pub enum AffineRole {
     Quotient,
 }
 
-impl AffineRole {
-    pub fn arity(self) -> usize {
-        match self {
-            AffineRole::Negation => 1,
-            _ => 2,
-        }
-    }
-}
-
 /// How an operation computes on host floats, for constant folding; `None` where it has no host form here (it stays
 /// as written).
 #[derive(Clone, Copy)]
