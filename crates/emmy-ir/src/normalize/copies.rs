@@ -176,22 +176,10 @@ fn at_the_coordinate(select: &Select, read: &Read) -> Option<Statement> {
         .map(|copy| arguments(copy))
         .collect::<Option<_>>()?;
     // What each argument moves by where the coordinate moves by one.
-    let mut by: Vec<i64> = Vec::new();
-    for (copy, place) in passed.iter().zip(&places).skip(1) {
-        let stands = apart(&passed[0], copy)?;
-        let moved = place - places[0];
-        if stands.iter().any(|stands| stands % moved != 0) {
-            return None;
-        }
-        let stride: Vec<i64> = stands.iter().map(|stands| stands / moved).collect();
-        if !by.is_empty() && by != stride {
-            return None;
-        }
-        by = stride;
-    }
-    if by.iter().all(|by| *by == 0) {
-        return None;
-    }
+    let stand: Vec<Vec<i64>> = (passed.iter())
+        .map(|copy| apart(&passed[0], copy))
+        .collect::<Option<_>>()?;
+    let by = stride(&stand, &places)?;
     let from = Expression::binary(
         Operation::Subtract,
         Expression::var(&coordinate),
@@ -272,7 +260,18 @@ fn fold(
                 .filter_map(|(place, call)| Some((apart(&first.args, &call.args)?, *place)))
                 .collect();
             run.sort();
-            let Some(step) = stepped(&run) else {
+            // The copies in the order of how far each stands from the first: one place on from each to the next.
+            let stand: Vec<Vec<i64>> = (run.iter())
+                .map(|(stands, _)| {
+                    stands
+                        .iter()
+                        .zip(&run[0].0)
+                        .map(|(at, from)| at - from)
+                        .collect()
+                })
+                .collect();
+            let places: Vec<i64> = (0..run.len() as i64).collect();
+            let Some(step) = stride(&stand, &places) else {
                 continue;
             };
             let Statement::Call(base) = &*stmts[run[0].1] else {
@@ -343,15 +342,21 @@ fn fold(
     None
 }
 
-/// The step of `run`, copies in the order of how far each stands from the first: what the second stands from the
-/// first, where each stands that far from the one before and they do not all stand at one place.
-fn stepped(run: &[(Vec<i64>, usize)]) -> Option<Vec<i64>> {
-    let [(first, _), (second, _), ..] = run else {
-        return None;
-    };
-    let step: Vec<i64> = first.iter().zip(second).map(|(a, b)| b - a).collect();
-    let even = run.iter().enumerate().all(|(nth, (stands, _))| {
-        (stands.iter().zip(first).zip(&step)).all(|((at, from), by)| at - from == nth as i64 * by)
-    });
-    (even && step.iter().any(|by| *by != 0)).then_some(step)
+/// What each argument of a copy moves by from one place to the next: the copies `stand` so far from the first, each
+/// argument by a whole number, and are at `places`, and each stands that amount for every place it is past the
+/// first. `None` where one does not, where two are at one place, or where no argument moves.
+fn stride(stand: &[Vec<i64>], places: &[i64]) -> Option<Vec<i64>> {
+    let mut by: Option<Vec<i64>> = None;
+    for (stands, place) in stand.iter().zip(places).skip(1) {
+        let past = place - places[0];
+        if past == 0 || stands.iter().any(|stands| stands % past != 0) {
+            return None;
+        }
+        let here: Vec<i64> = stands.iter().map(|stands| stands / past).collect();
+        if by.as_ref().is_some_and(|by| *by != here) {
+            return None;
+        }
+        by = Some(here);
+    }
+    by.filter(|by| by.iter().any(|by| *by != 0))
 }

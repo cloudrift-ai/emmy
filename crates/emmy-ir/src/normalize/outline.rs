@@ -138,17 +138,6 @@ impl Site {
         self.cone.statement_count()
     }
 
-    /// Whether the value calls `target` itself, on its way.
-    pub(super) fn calls(&self, target: &Arc<Subroutine>) -> bool {
-        let mut found = false;
-        self.cone.walk(&mut |here| {
-            if let Statement::Call(call) = &**here.stmt() {
-                found |= Arc::ptr_eq(&call.target.0, target);
-            }
-        });
-        found
-    }
-
     /// The buffers the value loads itself.
     pub(super) fn loads(&self) -> Vec<Name> {
         let stmts = self.cone.iter_stmts();

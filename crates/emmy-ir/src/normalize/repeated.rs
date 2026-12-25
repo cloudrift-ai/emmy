@@ -26,7 +26,6 @@ use super::outline::{
     stands_over,
 };
 use super::roll::roll_walks;
-use super::subroutines::nest;
 use super::{canonical_subroutine, folded, with_bodies, without_accum};
 use crate::axis::Axis;
 use crate::body::{Body, Subroutine};
@@ -34,7 +33,7 @@ use crate::dtype::DType;
 use crate::expr::Expression;
 use crate::field::SubroutineRef;
 use crate::numbering::Told;
-use crate::statement::{Assign, Call, Load, Statement};
+use crate::statement::{Assign, Call, Load, Recur, Statement};
 use crate::{Name, Result};
 
 /// `body`, a kernel written out, with every value that is repeated work a call of a subroutine; `body` itself where
@@ -908,7 +907,7 @@ fn placed(body: &Body) -> Result<Body> {
         })
     }
     let ruled = reached(&within(body, &[], &[], false)?, &mut HashMap::new())?;
-    values_of_steps_called(&values_of_two_called(&ruled)?)
+    values_of_two_called(&ruled)
 }
 
 /// `body`, a kernel whose subroutines the rule has read each on its own, with every value two of its computations
@@ -917,6 +916,11 @@ fn placed(body: &Body) -> Result<Body> {
 /// at a place of its own ([`by_value`]) goes into two computations, as a value at two places of one body does. Where
 /// one of the two is the whole of a subroutine, that subroutine is what the other calls; where it is that value at
 /// another place, it calls the one subroutine both are.
+///
+/// The step of a recurrence reads the state a step back by `Recur`, and every other computation reads the same state
+/// by a call of the recurrence a step back: one read in two spellings. So a step, and a value of a step, is read as
+/// the others spell it ([`read_through`]). A value a step shares with another computation is a value of that step
+/// ([`of_its_step`]): the step calls it, and the others call it naming the recurrence.
 fn values_of_two_called(body: &Body) -> Result<Body> {
     let mut out = body.clone();
     loop {
@@ -937,13 +941,52 @@ fn values_of_two_called(body: &Body) -> Result<Body> {
             0 => (&out, &[][..]),
             _ => (&subs[at - 1].body, &subs[at - 1].axes[..]),
         };
+        // The recurrence each computation is a step of, or a value of a step of: the one whose step holds its call
+        // or whose name its call gives, where that is one recurrence.
+        let mut walks: Vec<Vec<usize>> = vec![Vec::new(); subs.len() + 1];
+        let place = |sub: &Arc<Subroutine>| subs.iter().position(|held| Arc::ptr_eq(held, sub));
+        for at in 0..=subs.len() {
+            let own = (at > 0 && subs[at - 1].is_recurrence()).then(|| at - 1);
+            computed(at).0.walk(&mut |here| {
+                let Statement::Call(call) = &**here.stmt() else {
+                    return;
+                };
+                let named = call.recur.as_ref().and_then(|named| place(&named.0));
+                let of = named.or(own).into_iter().chain(walks[at].clone());
+                if let Some(value) = place(&call.target.0).filter(|_| call.target.is_open()) {
+                    for walk in of {
+                        if !walks[value + 1].contains(&walk) {
+                            walks[value + 1].push(walk);
+                        }
+                    }
+                }
+            });
+        }
+        let walk = |at: usize| -> Option<&Arc<Subroutine>> {
+            match at.checked_sub(1).map(|sub| &subs[sub]) {
+                Some(sub) if sub.is_recurrence() => Some(sub),
+                Some(sub) if sub.is_open() => match &walks[at][..] {
+                    [one] => Some(&subs[*one]),
+                    _ => None,
+                },
+                _ => None,
+            }
+        };
+        let spelled: Vec<Body> = (0..=subs.len())
+            .map(|at| match walk(at) {
+                Some(walk) => read_through(computed(at).0, &SubroutineRef(walk.clone())),
+                None => computed(at).0.clone(),
+            })
+            .collect();
         // One value at two places is computed from the same buffers at both, so the values read as sites are those
         // whose buffers a value of another computation is computed from too.
         let mut values: Vec<Vec<(Name, BTreeSet<Name>)>> = Vec::with_capacity(subs.len() + 1);
-        for at in 0..=subs.len() {
-            let stands = computed(at).0;
+        for (at, stands) in spelled.iter().enumerate() {
             let (reading, types) = (Readers::of(stands), said(stands));
-            let (computing, _, _) = kinds(stands, &[], &reading, &types);
+            // What a step gives is the state, and no value of the step.
+            let state = at.checked_sub(1).filter(|sub| subs[*sub].is_recurrence());
+            let roots: Vec<Name> = state.map(|sub| subs[sub].result).into_iter().collect();
+            let (computing, _, _) = kinds(stands, &roots, &reading, &types);
             let mut from: HashMap<Name, BTreeSet<Name>> = HashMap::new();
             for stmt in reading.stmts.iter().filter(|stmt| stmt.nested().is_empty()) {
                 let mut buffers: BTreeSet<Name> = match &**stmt {
@@ -974,7 +1017,7 @@ fn values_of_two_called(body: &Body) -> Result<Body> {
         let mut pool = Vec::new();
         let mut held: HashMap<Name, (usize, Name)> = HashMap::new();
         for (at, computing) in values.iter().enumerate() {
-            let (stands, around) = computed(at);
+            let (stands, around) = (&spelled[at], computed(at).1);
             let sites = Sites::of_subroutine(stands, around);
             for (name, _) in computing.iter().filter(|(_, read)| whose[read].len() > 1) {
                 if let Some(site) = sites.at(*name)? {
@@ -1013,9 +1056,27 @@ fn values_of_two_called(body: &Body) -> Result<Body> {
                     })
             });
             let sites: Vec<&Site> = set.iter().collect();
-            let Some((target, passed)) = one_subroutine(&sites).ok().filter(|_| !stale) else {
+            let Some((mut target, passed)) = one_subroutine(&sites).ok().filter(|_| !stale) else {
                 continue;
             };
+            // Where one of the values stands in a step, or in a value of a step, the subroutine is a value of that
+            // step where it reads the recurrence; values of the steps of two recurrences are no one subroutine.
+            let mut steps: Vec<&Arc<Subroutine>> = Vec::new();
+            for site in set {
+                if let Some(of) = walk(held[&site.name()].0)
+                    && !steps.iter().any(|held| Arc::ptr_eq(held, of))
+                {
+                    steps.push(of);
+                }
+            }
+            let of = match &steps[..] {
+                [] => None,
+                [one] => of_its_step(&target, one)?.map(|value| (value, *one)),
+                _ => continue,
+            };
+            if let Some((value, _)) = &of {
+                target = value.clone();
+            }
             // The whole of the subroutine the values are is that subroutine.
             let own = (1..=subs.len()).find(|at| Arc::ptr_eq(&subs[at - 1], &target));
             if own.is_some_and(|at| bodies.contains_key(&at)) {
@@ -1026,8 +1087,18 @@ fn values_of_two_called(body: &Body) -> Result<Body> {
                 if Some(at) == own {
                     continue;
                 }
+                // A call from outside the step names the recurrence the value reads.
+                let outside =
+                    |step: &&Arc<Subroutine>| !walk(at).is_some_and(|own| Arc::ptr_eq(own, step));
+                let recur = of.as_ref().map(|(_, step)| *step).filter(outside);
+                let call = Arc::new(Statement::Call(Call {
+                    name,
+                    target: SubroutineRef(target.clone()),
+                    args,
+                    recur: recur.map(|step| SubroutineRef(step.clone())),
+                }));
                 let stands = bodies.entry(at).or_insert_with(|| computed(at).0.clone());
-                *stands = called(stands, name, Call::of(name, &target, args));
+                *stands = called(stands, name, call);
                 let gone = gone.entry(at).or_default();
                 gone.insert(name);
                 gone.extend(site.computed().iter().copied());
@@ -1115,157 +1186,35 @@ fn calls_read_through(body: &Body) -> Result<Body> {
     Ok(through(&made))
 }
 
-/// The buffer a value of a step is stored to while a kernel's values are read against it: no body holds it.
-const READ: &str = "_read";
-
-/// `body`, a kernel whose subroutines the rule has read, with each value of it that is a value of a recurrence's
-/// step a call of that value, naming the recurrence. The step reads the state a step back by `Recur`, and a kernel
-/// reads the same state by a call of the recurrence a step back: one read in two spellings. So a value of the step
-/// is read as a kernel spells it ([`read_through`]), stored over its own parameters, and a value of the kernel that
-/// is that value at a place of its own ([`by_value`]) calls it: the kernel does once what the step does.
-fn values_of_steps_called(body: &Body) -> Result<Body> {
-    // The recurrences the kernel reaches, each once.
-    let mut recurrences: Vec<Arc<Subroutine>> = Vec::new();
-    body.map_reached(&mut |target: Arc<Subroutine>| -> Result<Arc<Subroutine>> {
-        if target.is_recurrence() {
-            recurrences.push(target.clone());
-        }
-        Ok(target)
-    })?;
-    // The values of a step `recurrence` calls.
-    let called = |recurrence: &Arc<Subroutine>| {
-        let mut values: Vec<Arc<Subroutine>> = Vec::new();
-        recurrence.body.walk(&mut |here| {
-            if let Statement::Call(call) = &**here.stmt()
-                && call.recur.is_none()
-                && call.target.is_open()
-                && !(values.iter()).any(|value| Arc::ptr_eq(value, &call.target.0))
-            {
-                values.push(call.target.0.clone());
-            }
-        });
-        values
-    };
-    let mut out = body.clone();
-    for given in recurrences {
-        // A value a step computes and nothing in the step repeats is no subroutine of the step. Where the kernel
-        // computes it too it is one: the step is read with that value a call, and the kernel against it.
-        let mut recurrence = given;
-        let (reading, types) = (Readers::of(&recurrence.body), said(&recurrence.body));
-        let (_, _, keyed) = kinds(&recurrence.body, &[recurrence.result], &reading, &types);
-        for name in keyed.into_iter().flatten() {
-            let sites = Sites::of_step(&recurrence.body, &recurrence.axes);
-            let Some(site) = sites.at(name)? else {
-                continue;
-            };
-            let groups: Vec<Vec<Site>> = (by_value(vec![site], false)?.into_iter())
-                .flatten()
-                .collect();
-            let roots = [recurrence.result];
-            let Some((kept, made)) = outline_matched(&recurrence.body, &groups, &roots, &|_| true)?
-            else {
-                continue;
-            };
-            let read = |value: &Arc<Subroutine>| kernel_calls(&out, &recurrence, value);
-            let mut found = false;
-            for (value, _) in made.iter().filter(|(value, _)| value.is_open()) {
-                found |= !read(value)?.ptr_eq(&out);
-            }
-            if !found {
-                continue;
-            }
-            let step =
-                recurrence.with_parts(recurrence.axes.clone(), kept, recurrence.seed.clone())?;
-            let step = canonical_subroutine(&step)?;
-            out = out.map_reached(&mut |target: Arc<Subroutine>| -> Result<Arc<Subroutine>> {
-                Ok(match Arc::ptr_eq(&target, &recurrence) {
-                    true => step.clone(),
-                    false => target,
-                })
-            })?;
-            recurrence = step;
-        }
-        for value in called(&recurrence) {
-            out = kernel_calls(&out, &recurrence, &value)?;
-        }
-    }
-    Ok(out)
-}
-
-/// `body`, a kernel, with each value of it that is `value`, a value of the step of `recurrence`, at a place of its
-/// own a call of it that names the recurrence; `body` itself where it holds none.
-fn kernel_calls(
-    body: &Body,
-    recurrence: &Arc<Subroutine>,
-    value: &Arc<Subroutine>,
-) -> Result<Body> {
-    let named = SubroutineRef(recurrence.clone());
-    // The value as a kernel reads it, under a name no kernel holds, stored at each of its parameters.
-    let result = Name::from("_value_of_a_step");
-    let renamed: HashMap<Name, Name> = [(value.result, result)].into();
-    let read = read_through(&value.body, &named);
-    let read = Body::new(
-        (read.stmts().iter())
-            .map(|stmt| Statement::rename(stmt, &renamed))
-            .collect(),
-    );
-    let outside = Subroutine::new(value.name, value.axes.clone(), read, result, None)?;
-    let stored = nest(&outside, READ);
-    let Some(general) = Sites::of(&stored, &[]).at(result)? else {
-        return Ok(body.clone());
-    };
-    let mut out = body.clone();
-    loop {
-        let (reading, types) = (Readers::of(&out), said(&out));
-        let (_, _, keyed) = kinds(&out, &[], &reading, &types);
-        let sites = Sites::of(&out, &[]);
-        let mut found = None;
-        for name in keyed.into_iter().flatten() {
-            let Some(site) = sites.at(name)? else {
-                continue;
-            };
-            if !site.calls(recurrence) {
-                continue;
-            }
-            // One way, one set of buffers, and the value of the step stands first: the kernel's value is it at
-            // a place of its own, over no parameter the value of the step has not.
-            let groups = by_value(vec![general.clone(), site], false)?;
-            let [group] = &groups[..] else {
-                continue;
-            };
-            let [set] = &group[..] else {
-                continue;
-            };
-            let [first, second] = &set[..] else {
-                continue;
-            };
-            if first.name() != result {
-                continue;
-            }
-            let (target, passes) = one_subroutine(&[first, second])?;
-            let args: Option<Vec<Expression>> = (value.axes.iter())
-                .map(|axis| {
-                    let is = |held: &Expression| held.as_var() == Some(&axis.name);
-                    Some(passes[1][passes[0].iter().position(is)?].clone())
-                })
-                .collect();
-            if let Some(args) = args.filter(|_| target.axes.len() == value.axes.len()) {
-                found = Some((name, args));
-                break;
-            }
-        }
-        let Some((name, args)) = found else {
-            break;
+/// `sub`, a subroutine that reads the recurrence `step` as a computation outside its step does ([`read_through`]),
+/// as a value of that step: each call of the recurrence a read of it a step back, and each value of the step it
+/// calls called with no recurrence named. `None` where it reads the recurrence nowhere, and is no value of the step.
+fn of_its_step(sub: &Arc<Subroutine>, step: &Arc<Subroutine>) -> Result<Option<Arc<Subroutine>>> {
+    let mut found = false;
+    let read = sub.body.map_stmts(&mut |stmt| {
+        let Statement::Call(call) = &**stmt else {
+            return Some(stmt.clone());
         };
-        let call = Arc::new(Statement::Call(Call {
-            name,
-            target: SubroutineRef(value.clone()),
-            args: args.into(),
-            recur: Some(named.clone()),
-        }));
-        out = called(&out, name, call).pruned(&[])?;
+        let names = |named: &SubroutineRef| Arc::ptr_eq(&named.0, step);
+        let made = match (names(&call.target), call.recur.as_ref().is_some_and(names)) {
+            (true, _) if call.recur.is_none() => Statement::Recur(Recur {
+                name: call.name,
+                args: call.args.clone(),
+            }),
+            (_, true) => Statement::Call(Call {
+                recur: None,
+                ..call.clone()
+            }),
+            _ => return Some(stmt.clone()),
+        };
+        found = true;
+        Some(Arc::new(made))
+    });
+    if !found {
+        return Ok(None);
     }
-    Ok(out)
+    let value = Subroutine::new(sub.name, sub.axes.clone(), read, sub.result, None)?;
+    canonical_subroutine(&value).map(Some)
 }
 
 #[cfg(test)]
