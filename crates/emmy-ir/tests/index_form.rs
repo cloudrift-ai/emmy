@@ -3,9 +3,9 @@
 
 use emmy_ir::text::parse_body;
 
-/// The indexes of the decided forms that are outside the form, each a quotient of a choice. One that leaves the list
-/// is a form that reads its choice over the quotient now, and a new one is an index nothing reads as a sum.
-const OUTSIDE: &[&str] = &["test_over_a_parameter: load X[(0 == a0 ? p0 : 0) / 2]"];
+/// The indexes of the decided forms that are outside the form: none now. A new one is an index nothing reads as a
+/// sum.
+const OUTSIDE: &[&str] = &[];
 
 #[test]
 fn the_decided_forms_read_and_write_at_indexes_of_the_form() {
