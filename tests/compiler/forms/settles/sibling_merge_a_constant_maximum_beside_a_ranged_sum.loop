@@ -1,6 +1,5 @@
 # A maximum of a constant over a loop of one trip, beside a nest whose sum walks a range from a quotient of the outer
-# axis. The merge of sibling nests does not settle. Generator seed 46146669 (`store two`), shrunk. For the merge of
-# sibling nests, which the one fusion path (`dissolve-sibling-merge.md`) replaces.
+# axis. The merge of sibling nests did not settle. Generator seed 46146669 (`store two`), shrunk.
 # body
 for i1 in 0..3:
   for i2 in 0..4:

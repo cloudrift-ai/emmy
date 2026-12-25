@@ -1,5 +1,5 @@
-# A sum under a choice, read at the next coordinate of the loop around it, becomes a subroutine whose range starts at
-# `maximum(0, p0 - 1)`, though its parameter's box keeps `p0 - 1` at 0 or more: formed again the `maximum` drops.
+# A sum under a choice, read at the next coordinate of the loop around it, became a subroutine whose range started at
+# `maximum(0, p0 - 1)`, though its parameter's box keeps `p0 - 1` at 0 or more: formed again the `maximum` dropped.
 # Generator seed 30503709, shrunk. For the subroutine rule.
 # body
 for i1 in 0..2:
