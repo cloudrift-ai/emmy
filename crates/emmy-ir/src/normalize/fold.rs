@@ -26,7 +26,7 @@ use crate::types::{given_types, literal_binding, type_under, value_types};
 /// A value a kernel loads or computes is taken to be finite, so an infinity added to it is that infinity, and nothing
 /// over it is nothing. An infinity the body spells is no such value: it keeps its exact arithmetic, so a name it may
 /// reach is never taken to be finite.
-pub(crate) struct Infinities(HashMap<Name, [bool; 2]>);
+struct Infinities(HashMap<Name, [bool; 2]>);
 
 impl Infinities {
     pub(crate) fn of(body: &Body) -> Infinities {
@@ -596,7 +596,7 @@ pub(crate) fn read_counts(body: &Body, exposed: &HashSet<Name>) -> HashMap<Name,
     counts
 }
 
-pub(crate) fn is_droppable_pure(stmt: &Statement) -> bool {
+fn is_droppable_pure(stmt: &Statement) -> bool {
     match stmt {
         Statement::Load(_) => stmt.is_pure(),
         // A call reads its subroutine's value and a `Recur` the recurrence's: neither does anything else.

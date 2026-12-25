@@ -19,7 +19,7 @@ use crate::{Error, Name, Result};
 // --- placement -----------------------------------------------------------------------------------------------
 
 /// `rewrite` under an alias map, made hygienic: the rename stops at a nested scope that re-binds an aliased name.
-pub fn rename_free(stmt: &Arc<Statement>, alias: &HashMap<Name, Name>) -> Arc<Statement> {
+fn rename_free(stmt: &Arc<Statement>, alias: &HashMap<Name, Name>) -> Arc<Statement> {
     if alias.is_empty() {
         return stmt.clone();
     }
@@ -82,9 +82,9 @@ pub fn rename_free(stmt: &Arc<Statement>, alias: &HashMap<Name, Name>) -> Arc<St
     refilled(stmt, &renamed, inner)
 }
 
-pub(crate) type Marks = BTreeSet<(Name, u64)>;
+type Marks = BTreeSet<(Name, u64)>;
 /// What tells two values apart for placement: the number applied to its coordinates, under the versions it read.
-pub(crate) type PlaceKey = (Option<Number>, Vec<Param>, Marks);
+type PlaceKey = (Option<Number>, Vec<Param>, Marks);
 
 /// The state of one placement walk.
 struct Placer<'a> {

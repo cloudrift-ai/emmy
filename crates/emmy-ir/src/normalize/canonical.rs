@@ -22,7 +22,7 @@ use crate::{Name, Result};
 
 // --- sequential names -----------------------------------------------------------------------------------
 
-pub(crate) fn ssa_prefix(stmt: &Statement) -> &'static str {
+fn ssa_prefix(stmt: &Statement) -> &'static str {
     match stmt {
         Statement::Load(_) => "in",
         Statement::Accum(_) | Statement::Init(_) => "acc",
@@ -30,7 +30,7 @@ pub(crate) fn ssa_prefix(stmt: &Statement) -> &'static str {
     }
 }
 
-pub(crate) struct Counters {
+struct Counters {
     counts: HashMap<Name, usize>,
     reserved: HashSet<Name>,
     /// The spellings taken so far where binders keep their names ([`distinct_names`]); `None` names sequentially.
@@ -78,7 +78,7 @@ impl Counters {
 }
 
 /// Mutable state for one lexical scope of sequential renaming.
-pub(crate) struct SequentialScope {
+struct SequentialScope {
     ssa: HashMap<Name, Name>,
     sources: HashMap<Name, Name>,
     inherited_axes: HashMap<Name, Name>,
@@ -298,7 +298,7 @@ pub fn fragment_order(body: &Body, outer: &HashSet<Name>) -> Result<Body> {
     ordered(body, &[unnamed, named], outer, None)
 }
 
-pub fn canonical_order(body: &Body) -> Result<Body> {
+pub(super) fn canonical_order(body: &Body) -> Result<Body> {
     let role = roles(body, None);
     let by_role = role_key(&role);
     let mut numberings = vec![value_numbers(body, &by_role, Chains::Flat)];
@@ -556,11 +556,7 @@ fn condition_canonical(
 
 /// The integers of coordinates the comparisons of the condition `e` compare that are no sum of coordinates, each
 /// once, with how deep the innermost coordinate it reads is bound: they join `out`.
-pub(crate) fn compared_integers(
-    e: &Expression,
-    coordinate: Coordinate,
-    out: &mut Vec<(Expression, usize)>,
-) {
+fn compared_integers(e: &Expression, coordinate: Coordinate, out: &mut Vec<(Expression, usize)>) {
     for conjunct in e.chain(Operation::LogicalAnd) {
         if let Some((op, [left, right])) = conjunct.operation()
             && op.is_comparison()
@@ -628,10 +624,10 @@ fn integer_depth(e: &Expression, coordinate: Coordinate) -> Option<usize> {
 }
 
 /// An integer a test compares under the name that stands for it, with how deep it is bound.
-pub(crate) type StandIn = (Name, Expression, usize);
+type StandIn = (Name, Expression, usize);
 
 /// Each of the integers `compared` under a name that is none of `taken`, the names in their order.
-pub(crate) fn stand_ins(compared: Vec<(Expression, usize)>, taken: Vec<Name>) -> Vec<StandIn> {
+fn stand_ins(compared: Vec<(Expression, usize)>, taken: Vec<Name>) -> Vec<StandIn> {
     let mut taken: HashSet<Name> = taken.into_iter().collect();
     let named = compared
         .into_iter()
@@ -644,13 +640,13 @@ pub(crate) fn stand_ins(compared: Vec<(Expression, usize)>, taken: Vec<Name>) ->
 }
 
 /// What each name of `stands` stands for.
-pub(crate) fn stood_for(stands: &[StandIn]) -> HashMap<Name, Expression> {
+fn stood_for(stands: &[StandIn]) -> HashMap<Name, Expression> {
     let stood = stands.iter().map(|(stand, held, _)| (*stand, held.clone()));
     stood.collect()
 }
 
 /// `e` with each compared integer of `stands` the name that stands for it.
-pub(crate) fn with_stand_ins(e: &Expression, stands: &[StandIn]) -> Expression {
+fn with_stand_ins(e: &Expression, stands: &[StandIn]) -> Expression {
     if stands.is_empty() {
         return e.clone();
     }

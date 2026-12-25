@@ -143,7 +143,7 @@ pub fn optimize_body(body: &Body) -> Result<Body> {
 }
 
 /// The optimized form, computed afresh.
-pub fn optimize_uncached(body: &Body) -> Result<Body> {
+fn optimize_uncached(body: &Body) -> Result<Body> {
     let first = distinct_names(&topological_sort(body)?);
     until_final(first, "the optimized form", |stmts| {
         let folded = fold_conditions(&prepared(stmts, false)?);
@@ -165,7 +165,7 @@ pub fn optimize_uncached(body: &Body) -> Result<Body> {
 ///
 /// This is no part of [`written_out`]: a reader that has put the states of a kernel in buffers takes that form of what
 /// it built, and is given no recurrence the kernel does not have.
-pub fn normalize_uncached(body: &Body) -> Result<Body> {
+fn normalize_uncached(body: &Body) -> Result<Body> {
     let mut ruled = body.clone();
     let written = until_final(written_out(body)?, "the roll of repeated work", |written| {
         ruled = repeated_work(written)?;
@@ -399,27 +399,27 @@ fn assign(name: &Name, value: Expression, dtype: Option<DType>) -> Arc<Statement
 }
 
 mod arguments;
-pub mod axes;
-pub mod calls;
+mod axes;
+mod calls;
 pub mod canonical;
 mod cells;
-pub mod congruent;
+mod congruent;
 mod copies;
-pub mod definitions;
-pub mod digits;
-pub mod fold;
-pub mod outline;
-pub mod place;
+mod definitions;
+mod digits;
+mod fold;
+mod outline;
+mod place;
 mod ranges;
-pub mod repeated;
-pub mod roll;
-pub mod seeds;
-pub mod selects;
-pub mod siblings;
-pub mod simplify;
+mod repeated;
+mod roll;
+mod seeds;
+mod selects;
+mod siblings;
+mod simplify;
 mod skeleton;
 mod solve;
-pub mod subroutines;
+pub(crate) mod subroutines;
 
 pub use axes::*;
 pub use calls::{expand_calls, expand_step_values};
