@@ -96,7 +96,7 @@ pub fn role(
         })
         .collect();
     let around: Vec<Name> = kept.iter().copied().chain([own, rest]).collect();
-    let singled = body.map_each(&mut |stmt| Statement::substitute(stmt, &stands));
+    let singled = body.substitute(&stands);
     let singled = canonicalize_expressions(&singled, &around, true)?;
     let mut numbering = numbered(&over_any(&singled, &around), input, Chains::Flat, false);
     Ok(match gives {

@@ -68,6 +68,14 @@ impl Loop {
         }))
     }
 
+    /// A body of this loop alone, around `body`.
+    pub fn around(&self, body: Body) -> Body {
+        Body::new(vec![Arc::new(Statement::Loop(Loop {
+            body,
+            ..self.clone()
+        }))])
+    }
+
     /// Where the axis walks: its range, `0..extent` when the loop states none.
     pub fn walk(&self) -> Range {
         match &self.range {

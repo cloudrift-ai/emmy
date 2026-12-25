@@ -9,7 +9,7 @@
 //! are one body, and the rule then reads the body again. So the form follows from the computation alone, whatever
 //! calls the body was given. A reader that needs every operation takes the first layer.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::axis::{Axis, SYMBOLIC_AXIS_HI};
@@ -371,10 +371,6 @@ pub(crate) fn without_accum(stmt: &Arc<Statement>, name: Name) -> Option<Arc<Sta
         })
         .collect();
     (!running && updates < 2).then(|| with_bodies(stmt, bodies))
-}
-
-fn substituted(stmt: &Arc<Statement>, name: &Name, value: Expression) -> Arc<Statement> {
-    Statement::substitute(stmt, &HashMap::from([(*name, value)]))
 }
 
 fn assign(name: &Name, value: Expression, dtype: Option<DType>) -> Arc<Statement> {

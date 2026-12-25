@@ -486,10 +486,8 @@ fn past(first: &Loop, extent: i64, count: i64) -> Arc<Statement> {
         Expression::int(extent),
     );
     let sigma = HashMap::from([(first.axis.name, on)]);
-    let on = |stmt: &Arc<Statement>| Statement::substitute(stmt, &sigma);
-    let body = Body::new(first.body.stmts().iter().map(on).collect());
     Arc::new(Statement::Loop(Loop {
-        body,
+        body: first.body.substitute(&sigma),
         ..sized(first, count)
     }))
 }
@@ -662,12 +660,8 @@ impl Nest {
     /// What the nest computes, alone and with every statement in its innermost loop: which of two nests leads is told
     /// by this, never by where they stand in the body.
     fn key(&self) -> Result<Number> {
-        let alone = (self.chain.iter().rev()).fold(self.terminal.clone(), |body, held| {
-            Body::new(vec![Arc::new(Statement::Loop(Loop {
-                body,
-                ..held.clone()
-            }))])
-        });
+        let alone =
+            (self.chain.iter().rev()).fold(self.terminal.clone(), |body, held| held.around(body));
         let alone = canonicalize_expressions(&alone, &[], true)?;
         Ok(digest(&alone, None, Chains::Flat).0)
     }
@@ -759,12 +753,7 @@ fn in_digits_of(one: &Nest, other: &Nest) -> Option<Nest> {
                     Expression::var(&cut[1].axis.name),
                 );
                 let sigma: HashMap<Name, Expression> = [(name, read)].into();
-                let stmts = one.terminal.stmts().iter();
-                let terminal = Body::new(
-                    stmts
-                        .map(|stmt| Statement::substitute(stmt, &sigma))
-                        .collect(),
-                );
+                let terminal = one.terminal.substitute(&sigma);
                 let mut chain = one.chain.clone();
                 chain.splice(whole..=whole, cut);
                 return Some(Nest { chain, terminal });
@@ -935,15 +924,9 @@ fn over_shared(
     first: bool,
     early: bool,
 ) -> Arc<Statement> {
-    let nested = |body: Body, held: &Loop| {
-        Body::new(vec![Arc::new(Statement::Loop(Loop {
-            body,
-            ..held.clone()
-        }))])
-    };
     let inside = |nest: &Nest, shared: &dyn Fn(usize) -> bool, terminal: Body| {
         let own = (0..nest.chain.len()).rev().filter(|at| !shared(*at));
-        own.fold(terminal, |body, at| nested(body, &nest.chain[at]))
+        own.fold(terminal, |body, at| nest.chain[at].around(body))
     };
     let sigma: HashMap<Name, Expression> = (pairs.iter())
         .map(|(u, v)| {
@@ -953,8 +936,7 @@ fn over_shared(
             )
         })
         .collect();
-    let read = |stmt: &Arc<Statement>| Statement::substitute(stmt, &sigma);
-    let theirs = Body::new(other.terminal.stmts().iter().map(read).collect());
+    let theirs = other.terminal.substitute(&sigma);
     let ours = inside(
         one,
         &|at| pairs.iter().any(|(u, _)| *u == at),
@@ -982,7 +964,7 @@ fn over_shared(
     let shared = (0..one.chain.len())
         .rev()
         .filter(|at| pairs.iter().any(|(u, _)| u == at));
-    let nest = shared.fold(both, |body, at| nested(body, &one.chain[at]));
+    let nest = shared.fold(both, |body, at| one.chain[at].around(body));
     nest.stmts()[0].clone()
 }
 

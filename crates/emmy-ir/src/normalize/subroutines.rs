@@ -20,6 +20,7 @@ use super::operations;
 use super::seeds::read_recurrence_seeds;
 use crate::axis::Axis;
 use crate::body::{Body, Seed, Subroutine};
+use crate::expr::Expression;
 use crate::field::Names;
 use crate::identity::canonicalize_identity;
 use crate::statement::{Loop, Statement, StatementType, Write};
@@ -144,20 +145,29 @@ fn canonical(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
 
 /// `sub`'s body under loops over its parameters, with one store of its result to `output` at them, as it stands.
 pub(crate) fn nest(sub: &Subroutine, output: &str) -> Body {
-    let mut nest: Vec<Arc<Statement>> = sub.body.stmts().to_vec();
-    nest.push(Arc::new(Statement::Write(Write {
+    storing_nest(sub.body.stmts().to_vec(), &sub.axes, sub.result, output)
+}
+
+/// `stmts` under loops over `cells`, with one store of their value `result` to `output` at those.
+pub(crate) fn storing_nest(
+    mut stmts: Vec<Arc<Statement>>,
+    cells: &[Arc<Axis>],
+    result: Name,
+    output: &str,
+) -> Body {
+    stmts.push(Arc::new(Statement::Write(Write {
         output: Name::from(output),
-        index: sub.its_cell(),
-        values: Arc::from([sub.result]),
+        index: (cells.iter())
+            .map(|axis| Expression::var(&axis.name))
+            .collect(),
+        values: Arc::from([result]),
         value_dtype: None,
         atomic: false,
         swizzle: Name::from("NONE"),
     })));
-    let mut stored = Body::new(nest);
-    for axis in sub.axes.iter().rev() {
-        stored = Body::new(vec![Loop::over(axis.clone(), stored)]);
-    }
-    stored
+    (cells.iter().rev()).fold(Body::new(stmts), |inner, axis| {
+        Body::new(vec![Loop::over(axis.clone(), inner)])
+    })
 }
 
 /// The kernel that stores `sub`: its body under loops over its parameters, with one store of its result at them, in

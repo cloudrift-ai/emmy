@@ -19,7 +19,7 @@ use std::sync::Arc;
 use super::arguments::{Parameter, made_of, parameter};
 use super::canonical::{AffineTerms, affine_sum, unranked, value_canonical};
 use super::solve::solve;
-use super::subroutines::RETURN;
+use super::subroutines::{RETURN, storing_nest};
 use super::{
     affine_terms, canonical_subroutine, extend_simplify_ctx, folded, inner_ctx, operations,
     with_bodies, without_accum,
@@ -31,7 +31,7 @@ use crate::expr::{Affine, Expr, ExprClass, Expression, SimplifyCtx, affine_form}
 use crate::field::{Axes, Exprs, Rewriter};
 use crate::numbering::{Apart, Holes, Key, Number, Told, Value, places, role, unshared};
 use crate::order::updates_ahead;
-use crate::statement::{Call, Load, Loop, Roles, Select, SelectBranch, Statement, Write};
+use crate::statement::{Call, Load, Roles, Select, SelectBranch, Statement};
 use crate::{Error, Name, Result};
 
 /// Where a search for a value's definition ended.
@@ -302,7 +302,7 @@ impl Site {
     fn at(&self, at: &HashMap<Name, Expression>) -> Body {
         let stated = self.arguments.iter().enumerate();
         let stated = stated.map(|(place, held)| (argument(place), held.substitute(at)));
-        substituted(&self.cone, &stated.collect())
+        self.cone.substitute(&stated.collect())
     }
 }
 
@@ -421,17 +421,6 @@ fn at_their_places(group: Vec<Member>) -> Result<Vec<Vec<Site>>> {
         .iter()
         .map(|(_, members)| placed(members))
         .collect())
-}
-
-/// `body` with each name of `at` the expression it maps to, at any depth, all at once: a parameter may take the name
-/// another had.
-pub(super) fn substituted(body: &Body, at: &HashMap<Name, Expression>) -> Body {
-    body.rebuilt(
-        body.stmts()
-            .iter()
-            .map(|stmt| Statement::substitute(stmt, at))
-            .collect(),
-    )
 }
 
 /// The name of the `position`th parameter of a subroutine over the box of its calls, while it is built.
@@ -554,30 +543,14 @@ impl Alone {
     /// whether a value is another put at an integer is asked of the normal form of both, and of nothing else.
     pub(super) fn told(&self, held: Option<(Name, i64)>) -> Result<Told> {
         let cone = match held {
-            Some((name, at)) => substituted(&self.cone, &[(name, Expression::int(at))].into()),
+            Some((name, at)) => self.cone.substitute(&[(name, Expression::int(at))].into()),
             None => self.cone.clone(),
         };
-        let kept = |name: &&Name| held.is_none_or(|(fixed, _)| fixed != **name);
-        let cell = self
-            .axes
-            .keys()
-            .filter(kept)
-            .map(|name| Expression::var(name));
-        let mut stmts = cone.stmts().to_vec();
-        stmts.push(Arc::new(Statement::Write(Write {
-            output: Name::from(RETURN),
-            index: cell.collect(),
-            values: Arc::from([self.name]),
-            value_dtype: None,
-            atomic: false,
-            swizzle: Name::from("NONE"),
-        })));
-        let mut stored = Body::new(stmts);
-        for (name, axis) in self.axes.iter().rev() {
-            if kept(&name) {
-                stored = Body::new(vec![Loop::over(axis.clone(), stored)]);
-            }
-        }
+        let axes: Vec<Arc<Axis>> = (self.axes.iter())
+            .filter(|(name, _)| held.is_none_or(|(fixed, _)| fixed != **name))
+            .map(|(_, axis)| axis.clone())
+            .collect();
+        let stored = storing_nest(cone.stmts().to_vec(), &axes, self.name, RETURN);
         Ok(operations(&stored)?.pruned(&[])?.told())
     }
 }
@@ -941,7 +914,7 @@ impl<'a> Sites<'a> {
         order.sort_by_cached_key(|place| roles[*place].clone());
         let renamed = order.iter().enumerate();
         let renamed = renamed.map(|(new, old)| (stated[*old], Expression::var(&stated[new])));
-        let cone = substituted(&cone, &renamed.collect());
+        let cone = cone.substitute(&renamed.collect());
         let passed: Vec<Passed> = order.iter().map(|old| passed[*old].clone()).collect();
         let Some((arguments, parameters)) = made_of(&passed, &axes, &ctx) else {
             return Ok(None);
@@ -1214,7 +1187,7 @@ fn parameters_of(
             (known && !held.free_vars().is_empty()).then(|| (argument(place), held.substitute(&of)))
         })
         .collect();
-    let cone = substituted(&first.cone, &computed);
+    let cone = first.cone.substitute(&computed);
     let stated: Vec<Name> = (0..count).map(argument).collect();
     // Arguments that are one expression of the parameters are one argument: what it is to the value is read once,
     // with every place it stands at. One that reads no parameter places none, and is not read.
@@ -1233,7 +1206,7 @@ fn parameters_of(
             false => {
                 let one = places[1..].iter();
                 let one = one.map(|place| (stated[*place], Expression::var(&stated[places[0]])));
-                let cone = substituted(&cone, &one.collect());
+                let cone = cone.substitute(&one.collect());
                 let read = role(&cone, Some(first.result), &stated, places[0], &[], &|_| {
                     Key::None
                 });
@@ -1343,7 +1316,7 @@ fn turned(site: &Site) -> Result<Vec<Vec<usize>>> {
         let to: HashMap<Name, Expression> = (0..count)
             .map(|at| (stated[at], Expression::var(&stated[way[at]])))
             .collect();
-        let cone = substituted(&site.cone, &to);
+        let cone = site.cone.substitute(&to);
         role(&cone, Some(site.result), &[], 0, &stated, &|name| {
             Key::Str(*name)
         })

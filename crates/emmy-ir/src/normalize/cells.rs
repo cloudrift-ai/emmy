@@ -16,7 +16,6 @@ use std::sync::Arc;
 
 use super::digits::{as_one, divisors, read_together};
 use super::extend_simplify_ctx;
-use super::outline::substituted;
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, Seed, Subroutine};
 use crate::elementwise::Operation;
@@ -90,7 +89,7 @@ pub(crate) fn cells_by_their_reads(body: &Body) -> Result<Body> {
             let left = (0..axes.len()).filter(|at| !stay(at));
             left.map(|at| (axes[at].name, Expression::int(0))).collect()
         };
-        let own = substituted(&own, &gone(&target.axes, 0));
+        let own = own.substitute(&gone(&target.axes, 0));
         let own = rewritten(&own, &|stmt| match stmt {
             Statement::Recur(read) => Some(Statement::Recur(Recur {
                 args: kept.iter().map(|at| read.args[*at].clone()).collect(),
@@ -104,7 +103,7 @@ pub(crate) fn cells_by_their_reads(body: &Body) -> Result<Body> {
                     .iter()
                     .map(|at| seed.axes[at - 1].clone())
                     .collect();
-                let body = substituted(&seed.body, &gone(&seed.axes, 1));
+                let body = seed.body.substitute(&gone(&seed.axes, 1));
                 Some(Seed::Value(seed.with_parts(
                     axes.into(),
                     body,

@@ -257,13 +257,8 @@ fn cut_at_its_kind(
                     .map(|axis| Expression::var(axis.as_ref()))
                     .collect(),
             };
-            out.push(Arc::new(Statement::Load(Load {
-                names: Arc::from([loaded(name)]),
-                input: back(name),
-                index: cell.into(),
-                dtype: types.get(&name).copied(),
-                carried: Name::from(""),
-            })));
+            let dtype = types.get(&name).copied();
+            out.push(Load::of(loaded(name), back(name), cell.into(), dtype));
             seen.insert(name);
         }
     }

@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::calls;
-use super::{assign, substituted, with_bodies};
+use super::{assign, with_bodies};
 use crate::body::{Body, free_ssa};
 use crate::expr::{Expression, affine_form};
 use crate::numbering::{Key, role, spelled_key};
@@ -56,7 +56,7 @@ fn at_trip(stmt: &Arc<Statement>, axis: &Name, only: &Expression) -> Arc<Stateme
     } else {
         with_bodies(&stmt, nested)
     };
-    substituted(&stmt, axis, only.clone())
+    Statement::substitute(&stmt, &HashMap::from([(*axis, only.clone())]))
 }
 
 /// Whether `stmt` computes or stores values and does nothing else, the reductions inside it among them.
@@ -310,10 +310,9 @@ fn in_storage_order(body: &Body, settled: usize) -> Result<Body> {
             if !chain.iter().any(back) {
                 let order = storage_order(&terminal, &chain)?;
                 if !order.iter().copied().eq(0..chain.len()) {
-                    let nest =
-                        (order.iter().rev()).fold(in_storage_order(&terminal, 0)?, |body, at| {
-                            let held = chain[*at].clone();
-                            Body::new(vec![Arc::new(Statement::Loop(Loop { body, ..held }))])
+                    let nest = (order.iter().rev())
+                        .fold(in_storage_order(&terminal, 0)?, |body, at| {
+                            chain[*at].around(body)
                         });
                     return Ok(nest.stmts()[0].clone());
                 }

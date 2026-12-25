@@ -284,12 +284,10 @@ fn in_digits(outer: &Loop, ctx: &SimplifyCtx) -> Result<Option<Arc<Statement>>> 
         at.extend(sum.map(|sum| (name, sum)));
     }
     let body = rewritten(&terminal, &under(&nest), &|e| e.substitute(&at))?;
-    let made = nest.iter().rev().fold(body, |body, walked| {
-        Body::new(vec![Arc::new(Statement::Loop(Loop {
-            body,
-            ..walked.held.clone()
-        }))])
-    });
+    let made = nest
+        .iter()
+        .rev()
+        .fold(body, |body, walked| walked.held.around(body));
     Ok(Some(made.stmts()[0].clone()))
 }
 

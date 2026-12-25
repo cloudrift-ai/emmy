@@ -451,6 +451,12 @@ impl Body {
         infallible(self.try_map_each(&mut |stmt| Ok::<_, std::convert::Infallible>(f(stmt))))
     }
 
+    /// This body with each free name of `at` the expression it maps to, at any depth, all at once: a name may take the
+    /// name another had.
+    pub fn substitute(&self, at: &HashMap<Name, Expression>) -> Body {
+        self.map_each(&mut |stmt| Statement::substitute(stmt, at))
+    }
+
     /// `f` on each statement of this body, none descended into; an error ends the walk.
     pub fn try_map_each<E>(&self, f: &mut TryMapEachFn<'_, E>) -> std::result::Result<Body, E> {
         let stmts: std::result::Result<Vec<Arc<Statement>>, E> =

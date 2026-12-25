@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use super::calls::{WRITTEN_OUT_RATIO, source_statements};
 use super::roll::stored;
-use super::subroutines::{RETURN, nest};
+use super::subroutines::{RETURN, nest, storing_nest};
 use super::{expand_calls, extend_simplify_ctx, inner_ctx, operations};
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, Seed, Subroutine};
@@ -33,7 +33,7 @@ use crate::elementwise::Operation;
 use crate::expr::{Expression, SimplifyCtx};
 use crate::field::{Axes, AxisRef, SubroutineRef};
 use crate::numbering::{By, Proved, Skeleton, prove};
-use crate::statement::{Call, Let, Load, Loop, Recur, Statement, Write};
+use crate::statement::{Call, Let, Load, Recur, Statement};
 use crate::types::returned_type;
 use crate::{Name, Result};
 
@@ -87,13 +87,7 @@ fn read_of(
     index: &Arc<[Expression]>,
     dtype: Option<DType>,
 ) -> Arc<Statement> {
-    Arc::new(Statement::Load(Load {
-        names: Arc::from([name]),
-        input: buffer,
-        index: index.clone(),
-        dtype: dtype.or(Some(DType::F32)),
-        carried: Name::from(""),
-    }))
+    Load::of(name, buffer, index.clone(), dtype.or(Some(DType::F32)))
 }
 
 /// What a call is read as while steps are compared: the buffer it is a load of and the cell, or `None` where it
@@ -197,47 +191,18 @@ fn loaded(body: &Body) -> HashMap<Name, Option<DType>> {
     out
 }
 
-/// The buffer `buffer` read at a cell of `sub`, a first state, as the value its walk starts from: what `sub` reads
-/// where the steps after it read the state before.
-fn seed_of(sub: &Arc<Subroutine>, buffer: Name, dtype: Option<DType>) -> Result<Arc<Subroutine>> {
+/// The value the walk whose first state is `first` starts from, over the cells `cells`: the value `read` defines
+/// under the name it is given. It is named after the first state, so the seeds of two walks are two names.
+fn seed_of(
+    first: Name,
+    cells: &Axes,
+    read: impl FnOnce(Name) -> Arc<Statement>,
+) -> Result<Arc<Subroutine>> {
     let result = Name::from("_seed");
-    let cell = sub
-        .axes
-        .iter()
-        .map(|axis| Expression::var(axis.name.as_ref()));
-    let load = Arc::new(Statement::Load(Load {
-        names: Arc::from([result]),
-        input: buffer,
-        index: cell.collect(),
-        dtype,
-        carried: Name::from(""),
-    }));
     Subroutine::new(
-        seed_name(sub.name),
-        sub.axes.clone(),
-        Body::new(vec![load]),
-        result,
-        None,
-    )
-}
-
-/// The name of the value a walk starts from, after `first`, its first state: one name a walk, so the seeds of two
-/// walks are two names.
-fn seed_name(first: Name) -> Name {
-    Name::new(&format!("{first}_seed"))
-}
-
-/// The state the recurrence `walk` holds at the step `at`, over the cells `cell`, as the value the walk whose first
-/// state is `first` starts from.
-fn at_step(first: Name, cell: &Axes, walk: &Arc<Subroutine>, at: i64) -> Result<Arc<Subroutine>> {
-    let result = Name::from("_seed");
-    let mut args = vec![Expression::int(at)];
-    args.extend(cell.iter().map(|axis| Expression::var(axis.name.as_ref())));
-    let read = Call::of(result, walk, args.into());
-    Subroutine::new(
-        seed_name(first),
-        cell.clone(),
-        Body::new(vec![read]),
+        Name::new(&format!("{first}_seed")),
+        cells.clone(),
+        Body::new(vec![read(result)]),
         result,
         None,
     )
@@ -422,25 +387,6 @@ fn computes(stmt: &Arc<Statement>) -> bool {
         }
         _ => true,
     }
-}
-
-/// The kernel that stores `result` of `flat` at `cells`, under loops over them.
-fn kernel(flat: &Body, cells: &[Arc<Axis>], result: Name) -> Body {
-    let mut stmts = flat.stmts().to_vec();
-    stmts.push(Arc::new(Statement::Write(Write {
-        output: Name::from(RETURN),
-        index: (cells.iter())
-            .map(|axis| Expression::var(&axis.name))
-            .collect(),
-        values: Arc::from([result]),
-        value_dtype: None,
-        atomic: false,
-        swizzle: Name::from("NONE"),
-    })));
-    let axes = cells.iter().rev();
-    axes.fold(Body::new(stmts), |inner, axis| {
-        Body::new(vec![Loop::over(axis.clone(), inner)])
-    })
 }
 
 /// `body` with one chain of its subroutines that is a recurrence rolled into it; `None` where it holds none. `walks`
@@ -794,7 +740,8 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
                     .windows(2)
                     .any(|pair| read_elsewhere(pair[0], pair[1]));
                 if walks && !read && op.info().commutative && op.info().associative {
-                    let alone = kernel(&flat.pruned(&[term])?, cells, term);
+                    let its_own = flat.pruned(&[term])?.stmts().to_vec();
+                    let alone = storing_nest(its_own, cells, term, RETURN);
                     if form(&alone).is_ok_and(|term| term.skeleton() == start.skeleton()) {
                         continue;
                     }
@@ -843,7 +790,9 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
                     if let Some(buffer) = buffer {
                         // The type the first state reads the buffer at is the seed's.
                         let dtype = loaded(&first.body).get(buffer).copied().flatten();
-                        from = Some(seed_of(first, *buffer, dtype)?);
+                        from = Some(seed_of(first.name, &first.axes, |name| {
+                            Load::of(name, *buffer, first.its_cell(), dtype)
+                        })?);
                     }
                 }
                 if from.is_none()
@@ -863,18 +812,14 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
                         })
                     });
                     if form(&alone).is_ok_and(|alone| alone.told() == start.told()) {
-                        let read = Arc::new(Statement::Let(Let {
-                            name: Name::from("_seed"),
-                            value: Expression::float(neutral),
-                            dtype: Some(returned_type(first).unwrap_or(DType::F32)),
-                        }));
-                        from = Some(Subroutine::new(
-                            seed_name(first.name),
-                            first.axes.clone(),
-                            Body::new(vec![read]),
-                            Name::from("_seed"),
-                            None,
-                        )?);
+                        let dtype = Some(returned_type(first).unwrap_or(DType::F32));
+                        from = Some(seed_of(first.name, &first.axes, |name| {
+                            Arc::new(Statement::Let(Let {
+                                name,
+                                value: Expression::float(neutral),
+                                dtype,
+                            }))
+                        })?);
                     }
                 }
                 if let Some(from) = from {
@@ -998,7 +943,12 @@ fn rolled(body: &Body, subs: &[Arc<Subroutine>], run: &Run) -> Result<Option<Bod
             }
             let seed = match &target.seed {
                 Some(Seed::Value(seed)) => Some(Seed::Value(match self.walk(seed) {
-                    Some((walk, step)) => at_step(target.name, &seed.axes, walk, step)?,
+                    // The state the recurrence `walk` holds at that step.
+                    Some((walk, step)) => seed_of(target.name, &seed.axes, |name| {
+                        let step = std::iter::once(Expression::int(step));
+                        let cell = seed.its_cell();
+                        Call::of(name, walk, step.chain(cell.iter().cloned()).collect())
+                    })?,
                     None => self.sub(seed)?,
                 })),
                 seed => seed.clone(),
