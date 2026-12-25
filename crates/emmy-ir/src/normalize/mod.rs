@@ -270,6 +270,11 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
         // A select is read as one list of branches and written back from it; a list of one branch is its value.
         let simplified =
             fold_trivial_selects(&simplify_body(&selects::selects_read_through(&read))?);
+        // A reduction that folds nothing where a bound on its axis fails runs over what the bound leaves.
+        let simplified = match canonical_loops {
+            true => ranges::guards_as_ranges(&simplified)?,
+            false => simplified,
+        };
         let simplified =
             canonicalize_expressions(&drop_unread_values(&simplified), &[], canonical_loops)?;
         if settled && simplified == *stmts {
@@ -390,6 +395,7 @@ pub mod digits;
 pub mod fold;
 pub mod outline;
 pub mod place;
+mod ranges;
 pub mod repeated;
 pub mod roll;
 pub mod seeds;
