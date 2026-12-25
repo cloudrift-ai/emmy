@@ -277,10 +277,14 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
         // A select is read as one list of branches and written back from it; a list of one branch is its value.
         let simplified =
             fold_trivial_selects(&simplify_body(&selects::selects_read_through(&read))?);
-        // A reduction that folds nothing where a bound on its axis fails runs over what the bound leaves.
+        // An index drops a test its readers imply, and then a reduction that folds nothing where a bound on its axis
+        // fails runs over what the bound leaves.
         let simplified = match canonical_loops {
             // PROTOTYPE: after the guards, every loop's range is read.
-            true => regions::ranges_read(&ranges::guards_as_ranges(&simplified)?)?,
+            true => {
+                let read = guards::implied_guards_dropped(&simplified)?;
+                regions::ranges_read(&ranges::guards_as_ranges(&read)?)?
+            }
             false => simplified,
         };
         let simplified =
@@ -415,6 +419,7 @@ mod copies;
 mod definitions;
 mod digits;
 mod fold;
+mod guards;
 mod outline;
 mod place;
 mod ranges;

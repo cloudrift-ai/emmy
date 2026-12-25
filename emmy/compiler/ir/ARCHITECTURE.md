@@ -1146,6 +1146,8 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   opposite (`x - m` beside `m - x`), and the parts of a sum that overlap. A kernel's scopes are its schedule and it
   states its types, so in a Kernel IR body (`optimize_body`) a sum joins its reader in its own scope alone, and only
   where exactly one statement reads it; no part becomes a value there, since a new value would state no type.
+- `implied_guards_dropped` — an entry of a load's index, or of a `recur`'s arguments, is read without a test that every
+  reader of the value stands under a select branch for, where the plain entry is proved inside what is read.
 - `guards_as_ranges` — a reduction that folds its neutral value wherever a bound on its axis fails runs over the trips
   the bound leaves: a sum of a row masked to its first columns is a sum over a range of the columns. It is one reduction
   alone in its loop, read after its last trip, whose choice has two branches, the neutral value last, under a test that
