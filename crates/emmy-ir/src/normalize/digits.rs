@@ -31,6 +31,10 @@ use crate::expr::{Digits, Expression, QuasiAffine, SimplifyCtx, Term, affine_for
 use crate::statement::{Loop, Statement};
 use crate::{Name, Result};
 
+/// PROTOTYPE: the opposite form. The loops of a nest are one loop, and a read of one of them alone is a quotient or a
+/// remainder of it; no loop is cut into its digits.
+const FLAT: bool = true;
+
 /// One coordinate a nest walks: its loop, and its extent.
 #[derive(Clone)]
 struct Walked {
@@ -255,13 +259,19 @@ fn in_digits(outer: &Loop, ctx: &SimplifyCtx) -> Result<Option<Arc<Statement>>> 
     // The digits each coordinate was given in, the most significant first: those of the loops read together as it.
     let mut members: Vec<Vec<i64>> = loops.iter().map(|walked| vec![walked.extent]).collect();
     let mut terminal = given.clone();
+    let (mut rest, mut one) = (false, false);
     // Loops read together as one coordinate are one loop.
     'joined: loop {
         for outer in 0..loops.len() {
             for inner in (0..loops.len()).filter(|inner| *inner != outer) {
                 let (high, low) = (&loops[outer], &loops[inner]);
                 let (a, b) = (&high.held.axis, &low.held.axis);
-                if !read_together(&terminal, (a.name, high.extent), (b.name, low.extent)) {
+                // PROTOTYPE: loops read together are joined first, in the order their reads say; then every loop
+                // left with the one inside it.
+                let adjacent = FLAT && rest && inner == outer + 1;
+                if !adjacent
+                    && !read_together(&terminal, (a.name, high.extent), (b.name, low.extent))
+                {
                     continue;
                 }
                 let Some((read, axis)) = joined(&terminal, a, b, &under(&loops))? else {
@@ -278,10 +288,22 @@ fn in_digits(outer: &Loop, ctx: &SimplifyCtx) -> Result<Option<Arc<Statement>>> 
                 let digits = members[inner].clone();
                 members[outer].extend(digits);
                 members.remove(inner);
+                one = true;
                 continue 'joined;
             }
         }
+        if FLAT && !rest {
+            rest = true;
+            continue 'joined;
+        }
         break;
+    }
+    if FLAT {
+        if !one {
+            return Ok(None);
+        }
+        let made = (loops.iter().rev()).fold(terminal, |body, walked| walked.held.around(body));
+        return Ok(Some(made.stmts()[0].clone()));
     }
     // Each coordinate is cut into the digits its reads say. A nest that stands in those digits as it was given is
     // left as it is: the loops it was given as are its digits.
@@ -353,11 +375,15 @@ fn folded_together(outer: &Loop, ctx: &SimplifyCtx) -> Result<Option<Arc<Stateme
         || inner.seed
         || folds == 0
         || !inner.body.iter_stmts().iter().all(both)
-        || !read_together(&inner.body, (a, taken), (b, extent))
+        || (!FLAT && !read_together(&inner.body, (a, taken), (b, extent)))
     {
         return Ok(None);
     }
-    let Some((read, axis)) = joined_whole(&inner.body, &outer.axis, &inner.axis, ctx)? else {
+    let made = match FLAT {
+        true => joined(&inner.body, &outer.axis, &inner.axis, ctx)?,
+        false => joined_whole(&inner.body, &outer.axis, &inner.axis, ctx)?,
+    };
+    let Some((read, axis)) = made else {
         return Ok(None);
     };
     let body = read.map(&mut |stmt| {
