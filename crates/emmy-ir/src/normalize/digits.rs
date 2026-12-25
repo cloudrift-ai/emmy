@@ -44,7 +44,7 @@ struct Walked {
 
 /// `body`, the statements of a nest, with `f` applied to each expression of it, and the result simplified under the
 /// ranges `ctx`.
-fn with_expressions_simplified(
+pub(super) fn with_expressions_simplified(
     body: &Body,
     ctx: &SimplifyCtx,
     f: &dyn Fn(&Expression) -> Expression,

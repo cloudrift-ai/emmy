@@ -7,14 +7,16 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::axes::{free, free_chain};
+use super::digits::{digits_of, divisors, divisors_in, spelled, with_expressions_simplified};
 use super::simplify::simplify_body;
+use super::solve::solve;
 use super::{
     canonicalize_expressions, distinct_names, extend_simplify_ctx, inner_ctx, with_bodies,
 };
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, free_names, ordered_sibling_defs};
 use crate::elementwise::Operation;
-use crate::expr::{Affine, Digits, Expr, Expression, Num, SimplifyCtx};
+use crate::expr::{Affine, Digits, Expr, Expression, Interval, Num, SimplifyCtx};
 use crate::field::Exprs;
 use crate::numbering::{Chains, Key, Number, Told, descriptor, digest, expression_key, walked};
 use crate::order::{ordering_constraints, ring_of, scope_in_store_order};
@@ -725,111 +727,268 @@ impl Nest {
         }
         out
     }
+}
 
-    /// Which loop of the chain `e` reads, where it reads one alone.
-    fn loop_of(&self, e: &Expression) -> Option<usize> {
-        let read = e.free_vars();
-        let mut held = (0..self.chain.len()).filter(|at| read.contains(&self.chain[*at].axis.name));
-        held.next().filter(|_| held.next().is_none())
+/// One digit of a loop of a nest: the loop by its place in the chain, the number the digit is taken by, and how many
+/// values it takes. A loop whole is its one digit.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Piece {
+    held: usize,
+    by: i64,
+    extent: i64,
+}
+
+impl Piece {
+    /// Whether the two are digits of one loop that hold a value of it in common.
+    fn meets(&self, other: &Piece) -> bool {
+        self.held == other.held
+            && self.by < other.by * other.extent
+            && other.by < self.by * self.extent
     }
 }
 
-/// `e` of the nest `other` as the nest `one` reads it: each loop of `other` that `pairs` say is one of `one`'s by that
-/// one's coordinate.
-fn as_read(e: &Expression, one: &Nest, other: &Nest, pairs: &[(usize, usize)]) -> Expression {
-    let sigma: HashMap<Name, Expression> = (pairs.iter())
-        .map(|(u, v)| {
-            (
-                other.chain[*v].axis.name,
-                Expression::var(&one.chain[*u].axis.name),
-            )
+impl Nest {
+    /// The ranges of the nest's loops.
+    fn ranges(&self) -> SimplifyCtx {
+        (self.chain.iter()).fold(SimplifyCtx::empty(), |ctx, held| {
+            extend_simplify_ctx(&ctx, &held.axis)
         })
-        .collect();
-    e.substitute(&sigma)
-}
-
-/// `one` with a loop of it cut into two, where `other` reads by two loops of its own the cells `one` reads by that
-/// loop: the two touch one buffer at one position, `one` by the coordinate `h` of a loop and `other` by `3 * a + b`,
-/// `b` over three values and `a` over a third of what `h` takes. The loop is then the two digits, each of them a
-/// loop the other has, and what read `h` reads `3 * a + b`. A loop the nest reads its own store back along stays
-/// whole. `None` where no loop is cut.
-fn in_digits_of(one: &Nest, other: &Nest) -> Option<Nest> {
-    let loop_of =
-        |nest: &Nest, name: &Name| nest.chain.iter().position(|held| held.axis.name == *name);
-    for (buffer, _, index) in one.touches() {
-        let met = other.touches().into_iter();
-        for (_, _, at) in met.filter(|(its, _, at)| *its == buffer && at.len() == index.len()) {
-            for (e, f) in index.iter().zip(&at) {
-                let whole = e.as_var().and_then(|name| loop_of(one, name));
-                let extent = |name: Name| {
-                    let held = &other.chain[loop_of(other, &name)?];
-                    held.axis.extent.as_static()
-                };
-                let digits = Affine::of(f, &|_| true).and_then(|sum| Digits::of(&sum, &extent));
-                let Some((whole, digits)) = whole.zip(digits) else {
-                    continue;
-                };
-                let name = one.chain[whole].axis.name;
-                let [low, high] = digits[..] else {
-                    continue;
-                };
-                let taken = one.chain[whole].axis.extent.as_static();
-                let fits = low.extent > 1
-                    && taken.is_some()
-                    && digits.extent() == taken
-                    && !one.terminal.reads_back(&name);
-                if !fits {
-                    continue;
-                }
-                let digit = |place: usize, extent: i64| Loop {
-                    axis: Axis::new(&format!("{name}__{place}"), Dim::static_(extent), None),
-                    ..one.chain[whole].clone()
-                };
-                let cut = [digit(0, high.extent), digit(1, low.extent)];
-                let named = [high, low].map(|digit| digit.extent);
-                let named = cut.iter().map(|held| held.axis.name).zip(named);
-                let read = Digits::spelled(named)?;
-                let read = read.sum().expression();
-                let sigma: HashMap<Name, Expression> = [(name, read)].into();
-                let terminal = one.terminal.substitute(&sigma);
-                let mut chain = one.chain.clone();
-                chain.splice(whole..=whole, cut);
-                return Some(Nest { chain, terminal });
-            }
-        }
     }
-    None
+
+    /// `e` as one number in digits of the nest's loops, the most significant first: a loop, a quotient or a remainder
+    /// of one by a number, or several of them side by side. `None` where it is no such number, or reads something
+    /// that is no loop of the nest.
+    fn number(&self, e: &Expression) -> Option<Vec<Piece>> {
+        let mut ctx = self.ranges();
+        let mut pieces: HashMap<Name, Piece> = HashMap::new();
+        let mut at: HashMap<Name, Expression> = HashMap::new();
+        let read: BTreeSet<Name> = e.free_vars().into_iter().collect();
+        for name in read {
+            let held = self.chain.iter().position(|l| l.axis.name == name)?;
+            let extent = self.chain[held].axis.extent.as_static()?;
+            let mut by = BTreeSet::new();
+            divisors_in(e, name, &ctx, &mut by);
+            let extents = digits_of(extent, &by, false);
+            if extents.len() == 1 {
+                let by = 1;
+                pieces.insert(name, Piece { held, by, extent });
+                continue;
+            }
+            let cut = spelled(name, &extents)?;
+            for digit in cut.iter() {
+                let range = Interval::new(0, i128::from(digit.extent) - 1);
+                ctx = ctx.extend(&digit.name, range, None);
+                let (by, extent) = (digit.by, digit.extent);
+                pieces.insert(digit.name, Piece { held, by, extent });
+            }
+            at.insert(name, cut.sum().expression());
+        }
+        let read = e.substitute(&at);
+        let read = read.simplify(&ctx).unwrap_or(read);
+        let sum = Affine::of(&read, &|_| true)?;
+        let digits = Digits::of(&sum, &|name| pieces.get(&name).map(|piece| piece.extent))?;
+        (digits.iter().rev())
+            .map(|digit| pieces.get(&digit.name).copied())
+            .collect()
+    }
+
+    /// The nest with each loop in the digits `pieces` name of it, and in those its own reads say where the two
+    /// agree, and where each digit stands in its chain. `None` where the digits named do not nest in one another, or
+    /// name part of a loop that stays whole: one the nest reads its own store back along, or one over a window.
+    fn in_pieces(&self, pieces: &[Piece]) -> Option<(Nest, Vec<(Piece, usize)>)> {
+        let ranges = self.ranges();
+        let (mut chain, mut stands) = (Vec::new(), Vec::new());
+        let mut sigma: HashMap<Name, Expression> = HashMap::new();
+        for (held, walked) in self.chain.iter().enumerate() {
+            let name = walked.axis.name;
+            let whole = |chain: &mut Vec<Loop>, stands: &mut Vec<(Piece, usize)>, extent: i64| {
+                stands.push((
+                    Piece {
+                        held,
+                        by: 1,
+                        extent,
+                    },
+                    chain.len(),
+                ));
+                chain.push(walked.clone());
+            };
+            let named = pieces.iter().filter(|piece| piece.held == held);
+            let Some(extent) = walked.axis.extent.as_static() else {
+                if named.clone().next().is_some() {
+                    return None;
+                }
+                chain.push(walked.clone());
+                continue;
+            };
+            let ends = |piece: &Piece| [piece.by, piece.by * piece.extent];
+            let asked: BTreeSet<i64> = (named.flat_map(|piece| ends(piece)))
+                .filter(|end| 1 < *end && *end < extent)
+                .collect();
+            let stays = walked.axis.window.is_some() || self.terminal.reads_back(&name);
+            if stays {
+                if !asked.is_empty() {
+                    return None;
+                }
+                whole(&mut chain, &mut stands, extent);
+                continue;
+            }
+            // The digits the nest's own reads say are kept where every digit asked for is still one of them.
+            let kept = |by: &BTreeSet<i64>| -> Option<Vec<i64>> {
+                let extents = digits_of(extent, by, false);
+                let mut end = 1;
+                let ends: Vec<i64> = (extents.iter().rev())
+                    .map(|extent| {
+                        end *= extent;
+                        end
+                    })
+                    .collect();
+                asked
+                    .iter()
+                    .all(|end| ends.contains(end))
+                    .then_some(extents)
+            };
+            // A digit asked for stays whole: the nest's own reads cut the loop only outside it.
+            let inside = |end: &i64| {
+                let mut named = pieces.iter().filter(|piece| piece.held == held);
+                named.any(|piece| piece.by < *end && *end < piece.by * piece.extent)
+            };
+            let own = divisors(&self.terminal, name, &ranges);
+            let own = own.into_iter().filter(|end| !inside(end));
+            let with: BTreeSet<i64> = asked.iter().copied().chain(own).collect();
+            let extents = kept(&with).or_else(|| kept(&asked))?;
+            if extents.len() == 1 {
+                whole(&mut chain, &mut stands, extent);
+                continue;
+            }
+            let cut = spelled(name, &extents)?;
+            for digit in cut.iter().rev() {
+                let (by, extent) = (digit.by, digit.extent);
+                stands.push((Piece { held, by, extent }, chain.len()));
+                chain.push(Loop {
+                    axis: Axis::new(&digit.name, Dim::static_(extent), None),
+                    ..walked.clone()
+                });
+            }
+            sigma.insert(name, cut.sum().expression());
+        }
+        if sigma.is_empty() {
+            let (chain, terminal) = (self.chain.clone(), self.terminal.clone());
+            return Some((Nest { chain, terminal }, stands));
+        }
+        let ctx = (chain.iter()).fold(SimplifyCtx::empty(), |ctx, held| {
+            extend_simplify_ctx(&ctx, &held.axis)
+        });
+        let terminal =
+            with_expressions_simplified(&self.terminal, &ctx, &|e| e.substitute(&sigma)).ok()?;
+        Some((Nest { chain, terminal }, stands))
+    }
 }
 
-/// The loops of `one` and of `other` that are one loop, each pair by its places in the two chains. Two loops are one
-/// where the nests touch one buffer at one position by them, by the same expression: first where one stores what the
-/// other loads, then where both load or both store. The states of a recurrence are such a buffer: a kernel that runs
-/// the steps stores them in one, and a loop over the rows of a state is no loop over its columns. The loops left pair by their extent, in the order each nest has
-/// them: its storage order, which no order the nest was given in decides
-/// ([`super::axes::free_loops_in_storage_order`]).
-fn paired(one: &Nest, other: &Nest) -> Vec<(usize, usize)> {
-    let mut pairs: Vec<(usize, usize)> = Vec::new();
+/// The digits two numbers of the same extent are both cut into, each pair a digit of `a` and the digit of `b` that
+/// takes the same values with it: `h` over six values and `3 * a + b` are two pairs, the half of `h` with `a` and
+/// what it leaves with `b`. None where the two take other numbers of values, or their digits do not nest.
+fn refined(a: &[Piece], b: &[Piece]) -> Vec<(Piece, Piece)> {
+    // Each digit with what it is taken by in the number, the least significant first, and how many values the
+    // number takes.
+    let weighed = |pieces: &[Piece]| -> Option<(Vec<(i64, Piece)>, i64)> {
+        let (mut by, mut out) = (1i64, Vec::with_capacity(pieces.len()));
+        for piece in pieces.iter().rev() {
+            out.push((by, *piece));
+            by = by.checked_mul(piece.extent)?;
+        }
+        Some((out, by))
+    };
+    let (Some((a, all)), Some((b, total))) = (weighed(a), weighed(b)) else {
+        return Vec::new();
+    };
+    if all != total {
+        return Vec::new();
+    }
+    let mut ends: BTreeSet<i64> = a.iter().chain(&b).map(|(by, _)| *by).collect();
+    ends.insert(all);
+    let ends: Vec<i64> = ends.into_iter().collect();
+    if !ends.windows(2).all(|pair| pair[1] % pair[0] == 0) {
+        return Vec::new();
+    }
+    let part = |held: &[(i64, Piece)], from: i64, to: i64| {
+        let (by, piece) = held.iter().rev().find(|(by, _)| *by <= from)?;
+        Some(Piece {
+            held: piece.held,
+            by: piece.by * (from / by),
+            extent: to / from,
+        })
+    };
+    (ends.windows(2))
+        .filter_map(|pair| Some((part(&a, pair[0], pair[1])?, part(&b, pair[0], pair[1])?)))
+        .collect()
+}
+
+/// `one` and `other` over the loops that are one loop of both, each nest in the digits those loops are of its own,
+/// and each pair by its places in the two chains.
+///
+/// Two loops are one where the nests touch one buffer at one position by them: first where one stores what the other
+/// loads, then where both load or both store. The states of a recurrence are such a buffer: a kernel that runs the
+/// steps stores them in one, and a loop over the rows of a state is no loop over its columns. What the two hold at
+/// the positions of such a buffer is the table of one computation at two places, and the solver ([`solve`]) says
+/// its parameters and what each nest passes for each. A parameter both pass as a number in digits of their own loops
+/// is a loop of both, digit by digit ([`refined`]): a loop of one read as two of the other, a quotient of one loop
+/// read as a loop of the other, and two loops over the same cells in another order are found alike. The loops left
+/// pair by their extent, in the order each nest has them: its storage order, which no order the nest was given in
+/// decides ([`super::axes::free_loops_in_storage_order`]), each loop in the digits its own reads say.
+fn sharing(one: &Nest, other: &Nest) -> Option<(Nest, Nest, Vec<(usize, usize)>)> {
+    let mut found: Vec<(Piece, Piece)> = Vec::new();
     let (ours, theirs) = (one.reads_states(), other.reads_states());
+    let given = [one.ranges(), other.ranges()];
+    let reads = |nest: &Nest, e: &Expression| {
+        let read = e.free_vars();
+        nest.chain.iter().any(|held| read.contains(&held.axis.name))
+    };
+    let known = |nest: &Nest, e: &Expression| {
+        let held = |name: &Name| nest.chain.iter().any(|held| held.axis.name == *name);
+        e.free_vars().iter().all(held)
+    };
     for across in [true, false] {
         for (buffer, stores, index) in &ours {
             let met = theirs.iter().filter(|(its, stored, at)| {
                 its == buffer && (stores != stored) == across && at.len() == index.len()
             });
             for (_, _, at) in met {
-                for (e, f) in index.iter().zip(at) {
-                    let (Some(u), Some(v)) = (one.loop_of(e), other.loop_of(f)) else {
+                // A position neither reads by a loop says nothing of the loops, and one that reads something
+                // that is no loop of its nest, a loop inside it or one around both, is read at no known range.
+                let read = (index.iter().zip(at)).filter(|(e, f)| {
+                    (reads(one, e) || reads(other, f)) && known(one, e) && known(other, f)
+                });
+                let (held, its): (Vec<Expression>, Vec<Expression>) =
+                    read.map(|(e, f)| (e.clone(), f.clone())).unzip();
+                if held.is_empty() {
+                    continue;
+                }
+                let Some(solved) = solve(&[held, its], &[&given[0], &given[1]], &|_| false) else {
+                    continue;
+                };
+                for (e, f) in solved.passed[0].iter().zip(&solved.passed[1]) {
+                    let (Some(a), Some(b)) = (one.number(e), other.number(f)) else {
                         continue;
                     };
-                    let free = !pairs.iter().any(|(a, b)| *a == u || *b == v);
-                    let alike = one.chain[u].axis.extent == other.chain[v].axis.extent
-                        && as_read(f, one, other, &[(u, v)]) == *e;
-                    if free && alike {
-                        pairs.push((u, v));
+                    for (u, v) in refined(&a, &b) {
+                        if !found.iter().any(|(a, b)| a.meets(&u) || b.meets(&v)) {
+                            found.push((u, v));
+                        }
                     }
                 }
             }
         }
     }
+    let (ours, theirs): (Vec<Piece>, Vec<Piece>) = found.iter().copied().unzip();
+    let ((one, stands), (other, stood)) = (one.in_pieces(&ours)?, other.in_pieces(&theirs)?);
+    let at = |stands: &[(Piece, usize)], piece: &Piece| {
+        let held = stands.iter().find(|(held, _)| held == piece);
+        held.map(|(_, at)| *at)
+    };
+    let pairs: Option<Vec<(usize, usize)>> = (found.iter())
+        .map(|(u, v)| Some((at(&stands, u)?, at(&stood, v)?)))
+        .collect();
+    let mut pairs = pairs?;
     for (v, theirs) in other.chain.iter().enumerate() {
         let open = |u: &usize| {
             !pairs.iter().any(|(a, b)| a == u || *b == v)
@@ -839,7 +998,7 @@ fn paired(one: &Nest, other: &Nest) -> Vec<(usize, usize)> {
             pairs.push((u, v));
         }
     }
-    pairs
+    Some((one, other, pairs))
 }
 
 /// The index `index` holds at its last value: `i`, of `i < 3 ? i : 2`. Where it is held, `i` is past that value, so
@@ -1131,13 +1290,11 @@ pub(super) fn nests_over_shared_loops(body: &Body) -> Result<Body> {
                 if follow.terminal.defined().iter().any(held) {
                     continue;
                 }
-                // A loop one of them reads cells by, where the other reads the same cells by two of its own, is
-                // those two loops.
-                let cut = (in_digits_of(lead, follow), in_digits_of(follow, lead));
-                let (lead, follow) = (
-                    cut.0.as_ref().unwrap_or(lead),
-                    cut.1.as_ref().unwrap_or(follow),
-                );
+                // The loops that are one loop of both, and each nest in the digits those are of its own loops.
+                let Some((lead, follow, mut all)) = sharing(lead, follow) else {
+                    continue;
+                };
+                let (lead, follow) = (&lead, &follow);
                 // The one that stood first in the body runs first inside the shared loops, where neither waits.
                 let leads = at < other;
                 let (one, behind) = match leads {
@@ -1145,7 +1302,6 @@ pub(super) fn nests_over_shared_loops(body: &Body) -> Result<Body> {
                     false => (follow, lead),
                 };
                 // The shared loops stand in the order the lead has them.
-                let mut all = paired(lead, follow);
                 all.sort();
                 let as_stood = |pairs: &[(usize, usize)]| -> Vec<(usize, usize)> {
                     match leads {
