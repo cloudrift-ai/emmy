@@ -502,7 +502,7 @@ impl Context<'_> {
         self.abstract_under(e, None, params, ops)
     }
 
-    /// [`Context::abstract_`], with the node at `kept` keyed by its parts: the term [`Context::term_apart`] found.
+    /// [`Context::abstract_`], with the node at `kept` keyed by its parts: the choice [`Context::added`] leaves.
     fn abstract_under(
         &mut self,
         e: &Expression,

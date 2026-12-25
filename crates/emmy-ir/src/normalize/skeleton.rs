@@ -443,7 +443,8 @@ fn kernel(flat: &Body, cells: &[Arc<Axis>], result: Name) -> Body {
     })
 }
 
-/// `body` with one chain of its subroutines that is a recurrence rolled into it; `None` where it holds none.
+/// `body` with one chain of its subroutines that is a recurrence rolled into it; `None` where it holds none. `walks`
+/// is what it is to [`roll_skeletons`].
 fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
     let mut subs = Vec::new();
     reached(body, &mut subs);
@@ -1141,8 +1142,9 @@ fn cells_in_one_order(body: &Body) -> Result<Body> {
     Ok(passed(&out, &moved))
 }
 
-/// `body` with every chain of its subroutines that is a recurrence rolled into one. With `walks`, only a chain that
-/// is a walk: its steps compute, and something moves from one to the next or a step reads other cells of the state.
+/// `body` with every chain of its subroutines that is a recurrence rolled into one: its steps compute, and something
+/// moves from one to the next or a step reads other cells of the state. With `walks`, the partial products or sums of
+/// one associative operation that nothing else reads are left as they are too.
 pub(super) fn roll_skeletons(body: &Body, walks: bool) -> Result<Body> {
     let mut current = body.clone();
     // Each roll takes two subroutines or more out of the body, so the rolls end. A body that holds no chain is the

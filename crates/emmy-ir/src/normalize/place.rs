@@ -610,7 +610,6 @@ pub fn place_values_numbered(body: &Body, numbering: &Numbering) -> Result<Body>
     Ok(body.rebuilt(kept.into_iter().map(|(stmt, _)| stmt).collect()))
 }
 
-/// Whether `stmt`, or one under it, updates `name`: a copy taken ahead of it does not see the update.
 /// Whether `l` is proved to take a trip under `ctx`: over its whole axis it does, and over a range where the end is past
 /// the start wherever the coordinates around it are.
 pub(super) fn takes_a_trip(l: &Loop, ctx: &SimplifyCtx) -> bool {
@@ -635,6 +634,7 @@ fn before(start: &Expression, end: &Expression, ctx: &SimplifyCtx) -> bool {
     }
 }
 
+/// Whether `stmt`, or one under it, updates `name`: a copy taken ahead of it does not see the update.
 fn updates(stmt: &Statement, name: Name) -> bool {
     let under = |body: &Body| body.stmts().iter().any(|inner| updates(inner, name));
     matches!(stmt, Statement::Accum(a) if a.name == name)

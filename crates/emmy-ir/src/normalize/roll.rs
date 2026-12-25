@@ -6,8 +6,9 @@
 //! and again once the rule for what is a subroutine has named the values of a body given without them
 //! ([`normalize_uncached`](super::normalize_uncached)).
 //!
-//! The roll itself is the roll by skeleton ([`super::skeleton`]): it reads the subroutines a body reaches, and a
-//! chain among the statements of a kernel written out is none it reads.
+//! The roll itself is the roll by skeleton ([`super::skeleton`]), which reads the subroutines a body reaches. A chain
+//! among the statements of a kernel written out is made subroutines first
+//! ([`super::repeated::chain_among_the_statements`]).
 
 use std::sync::Arc;
 
@@ -22,8 +23,8 @@ pub(crate) fn roll_chains(body: &Body) -> Result<Body> {
     roll_skeletons(body, false)
 }
 
-/// [`roll_chains`] of the chains that are walks alone: what the roll takes of a chain among the statements, which
-/// stays the statements it is where it is none.
+/// [`roll_chains`] for a chain among the statements: the partial products or sums of one associative operation that
+/// nothing else reads stay the statements they are.
 pub(crate) fn roll_walks(body: &Body) -> Result<Body> {
     roll_skeletons(body, true)
 }

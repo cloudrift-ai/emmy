@@ -1108,9 +1108,9 @@ pub(super) fn sum_of(
 /// The parameters of the one subroutine of the values `sites`, which are read one way: what each stands over, what each
 /// parameter of the way is made of them, and what each site passes. They are the solution of one table ([`solve`]):
 /// what each site holds at each parameter of the way is a row of numbers over its own coordinates, the parameters of
-/// the subroutine are the coordinates of the site that reads the most, and every other site passes the expressions
-/// of its own coordinates those are there. The parameters stand in the order of what each is to the value
-/// ([`role`]), then by what each stands over.
+/// the subroutine are the arguments and the digits of them with the smallest box, and each site passes the expressions
+/// of its own coordinates those are there. The parameters stand in the order of what each is to the value ([`role`]),
+/// then by what each stands over.
 #[allow(clippy::type_complexity)]
 fn parameters_of(
     sites: &[&Site],

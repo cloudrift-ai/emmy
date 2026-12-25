@@ -98,18 +98,18 @@ pub(crate) fn operations(body: &Body) -> Result<Body> {
 }
 
 /// `body` with every subroutine computed where it is read: a chain of subroutines that are one step taken again and
-/// again rolled into one recurrence ([`roll_chains`]), then each call expanded ([`expand_calls`]), the normal form of
-/// the operations taken and the copies of one computation merged ([`merge_copies`]), with no subroutine made. It is
-/// what makes the expanded bodies one kernel: one of every equal value is kept, and sibling reductions that walk one
-/// range become one loop. A recurrence's call stays, since its steps are a loop. Forming a recurrence can leave a call
-/// of its seed where no earlier step defined the cell, which is expanded like any other.
+/// again rolled into one recurrence ([`roll_chains`]), then each call expanded ([`expand_calls`]) and the normal form
+/// of the operations taken, with no subroutine made. It is what makes the expanded bodies one kernel: one of every
+/// equal value is kept, and sibling reductions that walk one range become one loop. A recurrence's call stays, since
+/// its steps are a loop. Forming a recurrence can leave a call of its seed where no earlier step defined the cell,
+/// which is expanded like any other.
 pub fn written_out(body: &Body) -> Result<Body> {
     WRITTEN_FORMS.of(body, |body| expanded(&roll_chains(body)?))
 }
 
-/// `body` with each call expanded and the normal form of the operations taken, as far as there are any: the writing
-/// out without the roll, which the roll reads a step with.
-pub(crate) fn expanded(body: &Body) -> Result<Body> {
+/// `body` with each call expanded and the normal form of the operations taken, as long as there is a call to expand:
+/// [`written_out`] after its roll.
+fn expanded(body: &Body) -> Result<Body> {
     // The calls are expanded ahead of the normal form: a subroutine that is written out is never named.
     let first = operations(&expand_calls(body)?)?;
     until_final(first, "the writing out of a body's calls", |out| {
@@ -155,11 +155,12 @@ pub fn optimize_uncached(body: &Body) -> Result<Body> {
 /// The normal form, computed afresh: the body written out, the rule for what is a subroutine read off it, and the
 /// operations of the body the rule leaves in normal form.
 ///
-/// The roll and the merge of copies read the values a body names, and a body may be given with its repeated work named
-/// nowhere. So a chain among the values the rule names is rolled too, the copies among them are merged, and the rule
-/// reads the kernel with that recurrence or that reduction. A chain among the statements is one the rule names nothing
-/// of, and is rolled after those. Each round takes the states of a chain out of the body, and a chain that starts from
-/// a state of another is there once that one is rolled.
+/// The roll reads the values a body names, and a body may be given with its repeated work named nowhere. So a chain
+/// among the values the rule names is rolled too. Then the copies among them are folded: copies one sum reads are one
+/// reduction, and a choice among copies by a coordinate is the copy at that coordinate. A chain among the statements is
+/// one the rule names nothing of, and is rolled after those. The rule reads the kernel again after each. A round takes
+/// the states of a chain out of the body, and a chain that starts from a state of another is there once that one is
+/// rolled.
 ///
 /// This is no part of [`written_out`]: a reader that has put the states of a kernel in buffers takes that form of what
 /// it built, and is given no recurrence the kernel does not have.
@@ -171,12 +172,10 @@ pub fn normalize_uncached(body: &Body) -> Result<Body> {
         if !rolled.ptr_eq(&ruled) {
             return written_out(&rolled).map(Some);
         }
-        // Copies the rule named that one reduction reads a step apart are folded by one loop over the steps.
         let folded = copies::copies_folded(&ruled);
         if !folded.ptr_eq(&ruled) {
             return written_out(&folded).map(Some);
         }
-        // A chain among the statements is one the rule names nothing of, and is rolled after those.
         if let Some(rolled) = repeated::chain_among_the_statements(written)? {
             return written_out(&rolled).map(Some);
         }

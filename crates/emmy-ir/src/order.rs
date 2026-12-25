@@ -683,7 +683,7 @@ mod tests {
     }
 
     /// Two updates of one sum, one beside the loop that holds the other: one form, whichever was written first, as for
-    /// the maximum of the forms case `two_updates_of_one_fold`. A sum commutes by reassociation.
+    /// the maximum of the forms case `answers/two_updates`. A sum commutes by reassociation.
     #[test]
     fn two_updates_of_one_sum_take_one_order() {
         let kernel = "
