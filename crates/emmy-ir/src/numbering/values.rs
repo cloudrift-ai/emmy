@@ -9,6 +9,7 @@ use crate::body::{Body, Seed, StmtRef, Subroutine, ordered_sibling_defs};
 use crate::dtype::DType;
 use crate::elementwise::Operation;
 use crate::expr::{Affine, Expr, ExprClass, ExprType, Expression, Num};
+use crate::hash::{WordMap, WordSet};
 use crate::normalize::subroutines::{RETURN, nest};
 use crate::normalize::{affine_node, affine_terms};
 use crate::order::{commuting_runs, is_protocol};
@@ -23,7 +24,7 @@ pub struct Numbering {
     pub index: HashMap<StmtRef, usize>,
     pub refs: Vec<StmtRef>,
     /// Leaf statement → (number, parameters).
-    pub numbers: Vec<Option<(Number, Vec<Param>)>>,
+    pub numbers: Vec<Option<Value>>,
     /// Block statement → (header, parameters).
     pub blocks: Vec<Option<(Key, Vec<Param>)>>,
     /// Statement → the statements defining the names it reads.
@@ -56,14 +57,14 @@ impl Numbering {
     }
 }
 
-/// What a value is: its number, and the coordinate expressions the number is applied to.
-pub type Value = (Number, Vec<Param>);
+/// What a value is: its number, and the coordinate expressions the number is applied to, shared by all that hold it.
+pub type Value = (Number, Arc<[Param]>);
 
 /// The values in scope, with every change since a scope opened undone when it closes: a journal of each changed
 /// name's previous value, so a block costs what it changes rather than a copy of every value defined ahead of it.
 #[derive(Default)]
 struct ScopedValues {
-    values: HashMap<Name, Value>,
+    values: WordMap<Name, Value>,
     journal: Vec<(Name, Option<Value>)>,
 }
 
@@ -120,26 +121,26 @@ struct Context<'a> {
     resource_key: &'a dyn Fn(&Name) -> Key,
     chains: Chains,
     env: ScopedValues,
-    axes: HashMap<Name, Key>,
+    axes: WordMap<Name, Key>,
     loops: Vec<Name>,
     /// The loop depth each state was last seeded at by an `init`: a fold with no axes of its own at that depth is a
     /// step on the value its own trip seeded, which the loop around it does not carry.
-    seeded_at: HashMap<Name, usize>,
+    seeded_at: WordMap<Name, usize>,
     /// What each state held where the loop that goes on with it was entered.
     entered: ScopedValues,
     /// The number each state an `init` started holds, as long as nothing updated it.
-    fresh: HashMap<Name, f64>,
+    fresh: WordMap<Name, f64>,
     /// How many updates the run of commuting ones each state is in the middle of has, those in its loops counted.
-    together: HashMap<Name, usize>,
+    together: WordMap<Name, usize>,
     /// The states a statement reads ahead of their update; an update that goes on from the step before is no such read.
-    read_ahead: HashSet<Name>,
+    read_ahead: WordSet<Name>,
     path: Vec<usize>,
-    carried: HashSet<Name>,
-    steps: &'a HashMap<Name, State>,
+    carried: WordSet<Name>,
+    steps: &'a WordMap<Name, State>,
     binding: Vec<Name>,
     /// The statements whose value a read of each name takes: every update of a run behind one.
-    defined_by: HashMap<Name, Vec<usize>>,
-    depths_of: HashMap<Param, Vec<usize>>,
+    defined_by: WordMap<Name, Vec<usize>>,
+    depths_of: WordMap<Param, Vec<usize>>,
     /// Whether the integer a coordinate expression adds is a parameter of its own ([`Apart`](super::Apart)).
     apart: bool,
     /// The nodes that are places: what one adds is no number the body spells, and where two operands are otherwise
@@ -149,11 +150,11 @@ struct Context<'a> {
     inside_calls: bool,
     /// With integers apart, the static extent of each loop around the statement: a parameter of what folds over the
     /// loop and of what is stored in it.
-    extents: HashMap<Name, Param>,
+    extents: WordMap<Name, Param>,
     /// What each buffer holds that the body has stored to: a read of it behind a store is another value than one ahead.
-    stored: HashMap<Name, Number>,
+    stored: WordMap<Name, Number>,
     /// The buffers the body stores to.
-    written: HashSet<Name>,
+    written: WordSet<Name>,
     /// The barriers ahead of the statement: statements that name nothing, each told by what was stored ahead of it.
     behind: Option<Number>,
     /// The conditions around the statement.
@@ -199,8 +200,8 @@ fn updates_of(stmt: &Statement, name: &Name) -> usize {
 }
 
 /// The accumulators of `body`, none of their updates known yet.
-fn states_of(body: &Body) -> HashMap<Name, State> {
-    fn walk(body: &Body, seeds: bool, out: &mut HashMap<Name, State>) {
+fn states_of(body: &Body) -> WordMap<Name, State> {
+    fn walk(body: &Body, seeds: bool, out: &mut WordMap<Name, State>) {
         for stmt in body.stmts() {
             let inner = match &**stmt {
                 Statement::Accum(a) => {
@@ -230,7 +231,7 @@ fn states_of(body: &Body) -> HashMap<Name, State> {
             }
         }
     }
-    let mut out = HashMap::new();
+    let mut out = WordMap::default();
     walk(body, false, &mut out);
     out
 }
@@ -691,8 +692,9 @@ impl Context<'_> {
         if depths.is_empty() {
             return value;
         }
-        let (number, mut params) = value;
-        params.extend(depths.into_iter().map(bare));
+        let (number, params) = value;
+        let steps = depths.into_iter().map(bare);
+        let params = params.iter().cloned().chain(steps).collect();
         (hash_parts([Key::tag(Tag::State), Key::Num(number)]), params)
     }
 
@@ -719,7 +721,10 @@ impl Context<'_> {
             params.extend(its.iter().cloned());
             Key::Num(number.clone())
         });
-        Some((hash_parts([Key::tag(Tag::State), seed, update]), params))
+        Some((
+            hash_parts([Key::tag(Tag::State), seed, update]),
+            params.into(),
+        ))
     }
 
     /// The buffer `name`, as the caller spells it.
@@ -790,11 +795,12 @@ impl Context<'_> {
     }
 
     /// The parent's parameters (`params` first, then each operand's in order) and each operand's map onto them.
-    fn laid_out(ops: &[Value], params: &[Param]) -> (Vec<Param>, Vec<Key>) {
+    fn laid_out(ops: &[Value], params: &[Param]) -> (Arc<[Param]>, Vec<Key>) {
         let mut parent: Vec<Param> = params.to_vec();
         // Where each parameter first stands in the parent: a value with its integers apart carries one for every
         // integer it is computed from, so no parameter is looked for among the others one by one.
-        let mut places: HashMap<&Param, usize> = HashMap::with_capacity(params.len());
+        let mut places: WordMap<&Param, usize> = WordMap::default();
+        places.reserve(params.len());
         for (place, param) in params.iter().enumerate() {
             places.entry(param).or_insert(place);
         }
@@ -814,6 +820,11 @@ impl Context<'_> {
                 Key::Tuple(positions),
             ]));
         }
+        // The first operand's parameters are the parent's where nothing stands ahead of them or adds to them.
+        let parent = match ops {
+            [(_, first), ..] if params.is_empty() && first.len() == parent.len() => first.clone(),
+            _ => parent.into(),
+        };
         (parent, mapped)
     }
 
@@ -828,7 +839,7 @@ impl Context<'_> {
     ) -> Value {
         let (parent, mapped) = Context::laid_out(&ops, params);
         let mut reduced = Key::Tuple(vec![]);
-        let mut kept: Vec<Param> = parent.clone();
+        let mut left = parent.clone();
         if !bound.is_empty() {
             let mut bound_depths: Vec<usize> = bound
                 .iter()
@@ -844,12 +855,12 @@ impl Context<'_> {
             let reduced_indices: Vec<usize> = (0..parent.len())
                 .filter(|&i| reads_bound(self, &parent[i]))
                 .collect();
-            kept = parent
+            let mut kept: Vec<Param> = parent
                 .iter()
                 .filter(|param| !reads_bound(self, param))
                 .cloned()
                 .collect();
-            for param in &parent {
+            for param in parent.iter() {
                 if reads_bound(self, param) {
                     // A bound composite still reads its free coordinates: they stay as bare parameters of the reduce.
                     for depth in self.param_depths(param) {
@@ -902,9 +913,10 @@ impl Context<'_> {
                     })
                     .collect(),
             );
+            left = kept.into();
         }
         let number = hash_parts([Key::tag(tag), payload, Key::Tuple(mapped), reduced]);
-        (number, kept)
+        (number, left)
     }
 
     fn define(&mut self, ordinal: usize, stmt: &Statement, names: &[Name], value: Value) {
@@ -1076,7 +1088,8 @@ impl Context<'_> {
                 });
                 let numbers = members.iter().map(|value| Key::Num(value.0.clone()));
                 let number = hash_parts([Key::tag(Tag::Reduce), Key::tuple(numbers)]);
-                let params: Vec<Param> = members.into_iter().flat_map(|value| value.1).collect();
+                let params = members.iter().flat_map(|value| value.1.iter().cloned());
+                let params: Arc<[Param]> = params.collect();
                 self.out
                     .values
                     .insert(*name, (number.clone(), params.clone()));
@@ -1285,13 +1298,13 @@ impl Context<'_> {
                             let cond = self.abstract_(&c.cond, &mut params, &mut ops);
                             let (number, kept) =
                                 self.compose(Tag::Cond, Key::tuple([cond]), ops, &params, &[]);
-                            params = kept;
+                            params = kept.to_vec();
                             Key::tuple([Key::tag(Tag::Cond), Key::Num(number)])
                         }
                         _ => {
                             let shape = self.generic(&stmt, &mut ops, &mut params, &mut touched);
                             let (number, kept) = self.compose(Tag::Block, shape, ops, &params, &[]);
-                            params = kept;
+                            params = kept.to_vec();
                             Key::tuple([Key::tag(Tag::Block), Key::Num(number)])
                         }
                     };
@@ -1354,7 +1367,7 @@ impl Context<'_> {
                                     let number =
                                         hash_parts([Key::tag(Tag::State), Key::tuple(both)]);
                                     held.0 = number;
-                                    held.1.extend(value.1);
+                                    held.1 = held.1.iter().chain(&*value.1).cloned().collect();
                                 }
                             }
                         }
@@ -1511,27 +1524,30 @@ pub(super) fn numbered_at(
             resource_key,
             chains,
             env: ScopedValues {
-                values: ahead.clone(),
+                values: ahead
+                    .iter()
+                    .map(|(name, held)| (*name, held.clone()))
+                    .collect(),
                 journal: Vec::new(),
             },
-            axes: HashMap::new(),
+            axes: WordMap::default(),
             loops: Vec::new(),
-            seeded_at: HashMap::new(),
+            seeded_at: WordMap::default(),
             entered: ScopedValues::default(),
-            fresh: HashMap::new(),
-            together: HashMap::new(),
-            read_ahead: HashSet::new(),
+            fresh: WordMap::default(),
+            together: WordMap::default(),
+            read_ahead: WordSet::default(),
             path: Vec::new(),
-            carried: HashSet::new(),
+            carried: WordSet::default(),
             steps: &steps,
             binding: Vec::new(),
-            defined_by: HashMap::new(),
-            depths_of: HashMap::new(),
+            defined_by: WordMap::default(),
+            depths_of: WordMap::default(),
             apart,
             places,
             inside_calls,
-            extents: HashMap::new(),
-            stored: HashMap::new(),
+            extents: WordMap::default(),
+            stored: WordMap::default(),
             written: body.buffers().1.iter().copied().collect(),
             behind: None,
             guards: Vec::new(),

@@ -9,6 +9,7 @@ pub mod elementwise;
 pub mod expr;
 pub mod field;
 pub mod fragment;
+mod hash;
 pub mod identity;
 pub mod input;
 pub mod memo;

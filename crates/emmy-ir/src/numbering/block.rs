@@ -13,6 +13,7 @@ use super::values::{numbered, numbered_at};
 use super::{Chains, Key, Number, Numbering, Site, Value, hash_parts, offset_of, params_key};
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, StmtRef};
@@ -102,7 +103,7 @@ pub fn role(
     let mut numbering = numbered(&over_any(&singled, &around), input, Chains::Flat, false);
     Ok(match gives {
         Some(name) => numbering.values.remove(&name),
-        None => Some((numbering.number(), Vec::new())),
+        None => Some((numbering.number(), Arc::default())),
     })
 }
 

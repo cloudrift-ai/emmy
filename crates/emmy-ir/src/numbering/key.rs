@@ -8,6 +8,7 @@ use crate::Name;
 use crate::closed_set;
 use crate::expr::Num;
 use crate::expr::{Expr, ExprType, Expression};
+use crate::hash::Words;
 
 /// Digest material: a tree of primitives, hashed to a number and ordered totally.
 ///
@@ -393,7 +394,7 @@ pub struct Param(Arc<(u64, Key)>);
 
 impl Param {
     pub fn new(key: Key) -> Param {
-        let mut hasher = std::hash::DefaultHasher::new();
+        let mut hasher = Words::default();
         Hash::hash(&key, &mut hasher);
         Param(Arc::new((hasher.finish(), key)))
     }

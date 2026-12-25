@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use crate::dtype::DType;
 use crate::expr::{Expression, IndexForm, Lit, Num};
 use crate::field::{Axes, AxisRef, Exprs, Names, Visitor};
+use crate::hash::WordSet;
 use crate::numbering::{
     Apart, Key, Number, Site, expression_key, spelled_key, subroutine_apart, subroutine_number,
 };
@@ -687,7 +688,7 @@ impl Body {
     /// or binds, each once, in first-read order. A name the body defines anywhere is not free, wherever it is read.
     pub fn free(&self) -> &[Name] {
         self.0.free.get_or_init(|| {
-            let defined: HashSet<Name> = self.defined().iter().copied().collect();
+            let defined: WordSet<Name> = self.defined().iter().copied().collect();
             unique(
                 self.stmts()
                     .iter()
@@ -738,7 +739,7 @@ impl Body {
     /// turned out to read: then the pass is taken again.
     fn cut(
         &self,
-        needed: &mut HashSet<Name>,
+        needed: &mut WordSet<Name>,
         dropped: &mut Vec<Name>,
         stores: bool,
     ) -> Result<Body> {
@@ -1061,7 +1062,7 @@ pub fn loop_parts(stmt: &Statement) -> Option<(bool, &Body)> {
 
 /// Names each listed once, in first appearance.
 pub fn unique(names: impl IntoIterator<Item = Name>) -> Vec<Name> {
-    let mut seen: HashSet<Name> = HashSet::new();
+    let mut seen: WordSet<Name> = WordSet::default();
     names
         .into_iter()
         .filter(|name| seen.insert(*name))
@@ -1115,7 +1116,7 @@ pub fn free_names(stmt: &Statement) -> Vec<Name> {
     if !stmt.deps_deep() {
         let nested = stmt.nested();
         if !nested.is_empty() {
-            let binds: HashSet<Name> = stmt.binds_axes().into_iter().collect();
+            let binds: WordSet<Name> = stmt.binds_axes().into_iter().collect();
             for body in &nested {
                 reads.extend(
                     body.free()
@@ -1126,7 +1127,7 @@ pub fn free_names(stmt: &Statement) -> Vec<Name> {
             }
         }
     }
-    let defined: HashSet<Name> = exposed_defines(stmt).into_iter().collect();
+    let defined: WordSet<Name> = exposed_defines(stmt).into_iter().collect();
     unique(reads.into_iter().filter(|name| !defined.contains(name)))
 }
 
