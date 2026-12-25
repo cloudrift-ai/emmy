@@ -817,15 +817,10 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
                 },
                 _ => None,
             };
-            // The state the run starts from, as it stands with its calls written in, where it holds no more than
-            // twice what a step does: a state that is a step of the walk is no larger than the steps beside it,
-            // and one that is none may hold half the body.
-            let most = plains[anchor].statement_count().saturating_mul(2);
+            // The state the run starts from, as it stands with its calls written in.
             let start = before.and_then(|before| {
                 let stood = nest(&subs[before], RETURN);
-                (written_size(&stood, &mut HashMap::new()) <= most)
-                    .then(|| written_in(stood).and_then(|stood| form(&stood)).ok())
-                    .flatten()
+                written_in(stood).and_then(|stood| form(&stood)).ok()
             });
             let mut ahead = anchor - lo;
             let mut run_states = gives[lo..hi].to_vec();

@@ -493,8 +493,6 @@ struct Abstraction<'a> {
     places: Vec<Passed>,
     /// The values of the cone that are a constant.
     constants: HashSet<Name>,
-    /// Whether the cone is of a value of a recurrence's step.
-    step: bool,
 }
 
 /// An expression of the coordinates outside a cone that the cone reads: an argument of it.
@@ -620,9 +618,7 @@ impl Abstraction<'_> {
         let outside = !read.is_empty() && read.iter().all(|name| self.outside(name));
         let integers = |side: &Expression| ExprClass::Index.check(side).is_ok();
         let tests = outside && integers(left) && integers(right);
-        // A value of a recurrence's step keeps its tests as they are spelled: read by their bounds, the steps of the
-        // two model bodies were not final.
-        if !self.whole || self.step || !other.select.is_truthy() || !tests {
+        if !self.whole || !other.select.is_truthy() || !tests {
             return stmt.clone();
         }
         let less = |one: &Expression, other: &Expression, more: i64| {
@@ -753,7 +749,6 @@ fn opened(
         whole,
         params: Vec::new(),
         places: Vec::new(),
-        step,
         constants: (cone.iter_stmts().iter())
             .filter_map(|stmt| match &**stmt {
                 Statement::Let(held) if held.value.as_literal().is_some() => Some(held.name),
