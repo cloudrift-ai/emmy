@@ -244,6 +244,7 @@ fn operations_of_renamed(first: &Body) -> Result<Body> {
     if shared != ordered {
         ordered = canonical_order(&prepare_body(&shared)?)?;
     }
+    siblings::no_cell_loaded_ahead_of_its_store(&ordered)?;
     Ok(drop_computed_types(&ordered))
 }
 

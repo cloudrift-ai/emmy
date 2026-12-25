@@ -8,16 +8,18 @@ use std::sync::Arc;
 
 use super::axes::{free, free_chain};
 use super::simplify::simplify_body;
-use super::{canonicalize_expressions, distinct_names, extend_simplify_ctx, with_bodies};
+use super::{
+    canonicalize_expressions, distinct_names, extend_simplify_ctx, inner_ctx, with_bodies,
+};
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, free_names, ordered_sibling_defs};
 use crate::elementwise::Operation;
-use crate::expr::{Affine, Digits, Expr, Expression, SimplifyCtx};
+use crate::expr::{Affine, Digits, Expr, Expression, Num, SimplifyCtx};
 use crate::field::Exprs;
 use crate::numbering::{Chains, Key, Number, Told, descriptor, digest, expression_key, walked};
 use crate::order::{ordering_constraints, ring_of, scope_in_store_order};
 use crate::statement::*;
-use crate::{Name, Result};
+use crate::{Error, Name, Result};
 
 /// `body` with the sibling reduce loops that are one loop merged, in every scope, parents before children.
 ///
@@ -1204,6 +1206,186 @@ pub(super) fn nests_over_shared_loops(body: &Body) -> Result<Body> {
     Ok(body.rebuilt(stmts?))
 }
 
+/// One place where a statement touches a buffer itself: the buffer, the index, and the loops of the statement
+/// around the place, each with the first and the last value it takes.
+struct Touch {
+    buffer: Name,
+    index: Exprs,
+    own: Vec<(Name, i64, i64)>,
+}
+
+/// The first and the last value the loop `name` takes, where `ctx` says them: it runs at least once, and no other
+/// loop bounds it.
+fn ends(ctx: &SimplifyCtx, name: &Name) -> Option<(i64, i64)> {
+    let range = ctx.ranges.get(name).filter(|range| range.lo <= range.hi)?;
+    let bound = ctx.bounds.get(name);
+    let ends = (i64::try_from(range.lo).ok()?, i64::try_from(range.hi).ok()?);
+    bound
+        .is_none_or(|bound| bound.free_vars().is_empty())
+        .then_some(ends)
+}
+
+/// The loads and the stores of `stmt`, which stands under the ranges `ctx`, each under the loops of `stmt` around it.
+/// Under a loop whose trips the ranges do not say, and inside any other statement that holds statements, nothing
+/// is read: whether a place there is reached is not known.
+fn touched(
+    stmt: &Statement,
+    ctx: &SimplifyCtx,
+    own: &mut Vec<(Name, i64, i64)>,
+    loads: &mut Vec<Touch>,
+    stores: &mut Vec<Touch>,
+) {
+    let touch = |buffer: Name, index: &Exprs, own: &[(Name, i64, i64)]| Touch {
+        buffer,
+        index: index.clone(),
+        own: own.to_vec(),
+    };
+    match stmt {
+        Statement::Load(load) => loads.push(touch(load.input, &load.index, own)),
+        Statement::Write(write) => stores.push(touch(write.output, &write.index, own)),
+        Statement::Loop(held) => {
+            let inner = inner_ctx(ctx, stmt);
+            let name = held.axis.name;
+            let Some((first, last)) = ends(&inner, &name) else {
+                return;
+            };
+            own.push((name, first, last));
+            for inside in held.body.stmts() {
+                touched(inside, &inner, own, loads, stores);
+            }
+            own.pop();
+        }
+        _ => {}
+    }
+}
+
+/// Whether `load` and `store` are shown to reach one cell in one trip of the loops around both, whose ranges `ctx`
+/// holds. With every loop at its first value, or every loop at its last, one of the two stands at a cell; the other
+/// takes that cell where each entry of its index is that number, or one of its own loops a whole number of times
+/// that comes to it inside the loop's range, no loop in two entries.
+fn reach_one_cell(load: &Touch, store: &Touch, ctx: &SimplifyCtx) -> bool {
+    let owned = |touch: &Touch, name: &Name| touch.own.iter().any(|(held, ..)| held == name);
+    let mut around: Vec<Name> = Vec::new();
+    for (touch, entry) in [load, store]
+        .into_iter()
+        .flat_map(|touch| touch.index.iter().map(move |entry| (touch, entry)))
+    {
+        around.extend(
+            entry
+                .free_vars()
+                .into_iter()
+                .filter(|name| !owned(touch, name)),
+        );
+    }
+    let stated = |name: &Name| ends(ctx, name).map(|(first, last)| (*name, first, last));
+    let Some(around) = around.iter().map(stated).collect::<Option<Vec<_>>>() else {
+        return false;
+    };
+    let at = |loops: &[(Name, i64, i64)], last: bool| -> HashMap<Name, Num> {
+        let held = loops
+            .iter()
+            .map(|(name, first, end)| (*name, Num::Int(if last { *end } else { *first })));
+        held.collect()
+    };
+    // Whether `touch` takes the cell `cell` with the loops around at `outside`.
+    let takes = |touch: &Touch, cell: &[i64], outside: &HashMap<Name, Num>| {
+        let given: HashMap<Name, Expression> = (outside.iter())
+            .filter_map(|(name, held)| match held {
+                Num::Int(held) => Some((*name, Expression::int(*held))),
+                _ => None,
+            })
+            .collect();
+        let mut used: HashSet<Name> = HashSet::new();
+        touch.index.iter().zip(cell).all(|(entry, wanted)| {
+            let entry = entry.substitute(&given);
+            let Some(sum) = Affine::of(&entry, &|name| owned(touch, &name)) else {
+                return false;
+            };
+            let mut terms = sum.terms.iter();
+            match (terms.next(), terms.next()) {
+                (None, _) => sum.constant == *wanted,
+                (Some((name, by)), None) => {
+                    let past = wanted - sum.constant;
+                    let inside = |(held, first, last): &(Name, i64, i64)| {
+                        held == name && (*first..=*last).contains(&(past / by))
+                    };
+                    past % by == 0 && touch.own.iter().any(inside) && used.insert(*name)
+                }
+                _ => false,
+            }
+        })
+    };
+    [false, true].into_iter().any(|last| {
+        let outside = at(&around, last);
+        [(load, store), (store, load)]
+            .into_iter()
+            .any(|(fixed, other)| {
+                [false, true].into_iter().any(|end| {
+                    let mut there = outside.clone();
+                    there.extend(at(&fixed.own, end));
+                    let cell: Option<Vec<i64>> = (fixed.index.iter())
+                        .map(|entry| match entry.eval(&there) {
+                            Ok(Num::Int(held)) => Some(held),
+                            _ => None,
+                        })
+                        .collect();
+                    cell.is_some_and(|cell| {
+                        fixed.index.len() == other.index.len() && takes(other, &cell, &outside)
+                    })
+                })
+            })
+    })
+}
+
+/// An error where a statement of a scope of `body` loads a cell that a statement behind it in the scope stores in the
+/// same trip of the loops around the two, and the one behind is not computed from the one ahead: the kernel would
+/// read the cell before it holds its value. A load of a cell the kernel stores reads what the kernel stores there, so
+/// the form puts a store ahead of the loads of its buffer, and leaves a scope whose statements wait on each other as
+/// it was given ([`crate::order::stores_ahead_of_loads`]). Such a scope is right where a statement stores a cell from
+/// what a load ahead of it read there, which writes the cell in place; two nests that each load what the other
+/// stores, and that no step made one, are in no right order.
+pub(super) fn no_cell_loaded_ahead_of_its_store(body: &Body) -> Result<()> {
+    fn within(scope: &Body, ctx: &SimplifyCtx) -> Result<()> {
+        let mut touches = Vec::with_capacity(scope.len());
+        for stmt in scope.stmts() {
+            let (mut loads, mut stores) = (Vec::new(), Vec::new());
+            touched(stmt, ctx, &mut Vec::new(), &mut loads, &mut stores);
+            touches.push((loads, stores));
+        }
+        let waits = ordering_constraints(scope, false);
+        // Whether the statement at `behind` is computed from the one at `ahead`.
+        let from = |behind: usize, ahead: usize| {
+            let (mut seen, mut next) = (HashSet::from([behind]), vec![behind]);
+            while let Some(at) = next.pop() {
+                next.extend(waits[at].iter().copied().filter(|on| seen.insert(*on)));
+            }
+            seen.contains(&ahead)
+        };
+        for (ahead, (loads, _)) in touches.iter().enumerate() {
+            for (behind, (_, stores)) in touches.iter().enumerate().skip(ahead + 1) {
+                let read = (loads.iter())
+                    .flat_map(|load| stores.iter().map(move |store| (load, store)))
+                    .filter(|(load, store)| load.buffer == store.buffer);
+                for (load, store) in read {
+                    if !from(behind, ahead) && reach_one_cell(load, store, ctx) {
+                        return Err(Error::Value(format!(
+                            "a cell of {} is loaded ahead of the statement that stores it",
+                            load.buffer
+                        )));
+                    }
+                }
+            }
+        }
+        for stmt in scope.stmts() {
+            if let Statement::Loop(held) = &**stmt {
+                within(&held.body, &inner_ctx(ctx, stmt))?;
+            }
+        }
+        Ok(())
+    }
+    within(body, &SimplifyCtx::empty())
+}
+
 #[cfg(test)]
 mod tests {
     use crate::normalize::testing::*;
@@ -1322,15 +1504,50 @@ for j in 0..8:
     }
 
     #[test]
-    fn two_nests_no_order_of_one_trip_serves_stay_two() {
+    fn two_nests_no_order_of_one_trip_serves_are_refused() {
         // Each stores what the other loads in the same trip, so no order of the two statements stores both first.
         let nest = |axis: &str, loads: &str, stores: &str| {
             format!(
                 "for {axis} in 0..4:\n  x_{axis} = load {loads}[{axis}]\n  y_{axis} = exp(x_{axis})\n  {stores}[{axis}] = y_{axis}"
             )
         };
-        let form = formed(&nest("i", "P", "Q"), &nest("j", "Q", "P"));
-        assert_eq!(form.matches("for ").count(), 2, "{form}");
+        let given = body(&format!("{}\n{}", nest("i", "P", "Q"), nest("j", "Q", "P")));
+        let refused = crate::normalize::operations(&given).unwrap_err();
+        assert!(refused.to_string().contains("loaded ahead"), "{refused}");
+    }
+
+    /// The steps of a state load a value a second nest stores from the state, and that nest stores the last state
+    /// too, over a loop as long as the value's: the two nests stay two, each loading what the other stores. The
+    /// kernel is refused, whichever nest is given first.
+    #[test]
+    fn nests_that_stay_two_and_wait_on_each_other_are_refused() {
+        let steps = "for t in 0..3:
+  for h in 0..2:
+    for i in 0..4:
+      b = load B[t, h, i]
+      for m in 0..4:
+        k = load K[t, h, m]
+        c <- add(c, k) over m
+      back = load S[t, h, i]
+      p = b * c
+      s = p + back
+      S[t + 1, h, i] = s";
+        let kept = "for g in 0..2:
+  for u in 0..3:
+    for j in 0..4:
+      for n in 0..4:
+        a = load A[u, j, n]
+        old = load S[u, g, n]
+        q = a * old
+        v <- add(v, q) over n
+      K[u, g, j] = v
+  for l in 0..4:
+    last = load S[3, g, l]
+    O[g, l] = last";
+        for given in [format!("{steps}\n{kept}"), format!("{kept}\n{steps}")] {
+            let refused = crate::normalize::operations(&body(&given)).unwrap_err();
+            assert!(refused.to_string().contains("loaded ahead"), "{refused}");
+        }
     }
 
     /// A row a thread scans and a row it stores twice, over one range: `second` stands in the second loop.
