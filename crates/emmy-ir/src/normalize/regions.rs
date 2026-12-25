@@ -30,19 +30,32 @@ use crate::expr::{Affine, ExprClass, Expression, LitType, Num, SimplifyCtx};
 use crate::statement::*;
 use crate::{Name, Result};
 
-/// `body` with no choice of coordinates in an index where a loop can be cut for it, and every bound of a loop a list
-/// of bounds; `body` itself where nothing changes.
+/// `body` with no choice of coordinates in an index where a loop can be cut for it, and every loop's range read
+/// ([`ranges_read`]); `body` itself where nothing changes. The kernel's own loops are cut, once what its values hold
+/// has been rolled: a walk and the copies a sum reads are found of the body as it is given, and cut by the loop they
+/// leave.
 pub(crate) fn by_region(body: &Body) -> Result<Body> {
-    let parted = under(body, &SimplifyCtx::empty())?;
-    // The parts of a loop hold copies of one body. Each binding takes a name of its own, so two parts that later
-    // stand in one scope (a part of one trip is no loop) fold no accumulator of the other.
-    Ok(match parted.ptr_eq(body) {
-        true => parted,
-        false => distinct_names(&parted),
+    distinct(body, under(body, &SimplifyCtx::empty(), true)?)
+}
+
+/// `body` with every loop's range read: a loop that takes no trip left out, a coordinate its range leaves one value
+/// read as that value, and a bound that is the larger or the smaller of two spelled so. An exact simplification, which
+/// every body takes.
+pub(crate) fn ranges_read(body: &Body) -> Result<Body> {
+    distinct(body, under(body, &SimplifyCtx::empty(), false)?)
+}
+
+/// `made` of `body`, each binding under a name of its own where it is another body: the parts of a loop hold copies
+/// of one body, so two parts that later stand in one scope (a part of one trip is no loop) fold no accumulator of
+/// the other.
+fn distinct(body: &Body, made: Body) -> Result<Body> {
+    Ok(match made.ptr_eq(body) {
+        true => made,
+        false => distinct_names(&made),
     })
 }
 
-fn under(body: &Body, ctx: &SimplifyCtx) -> Result<Body> {
+fn under(body: &Body, ctx: &SimplifyCtx, cut: bool) -> Result<Body> {
     let mut found = false;
     let mut out: Vec<Arc<Statement>> = Vec::with_capacity(body.len());
     for stmt in body.stmts() {
@@ -50,8 +63,9 @@ fn under(body: &Body, ctx: &SimplifyCtx) -> Result<Body> {
         let mut stmt = stmt.clone();
         let nested = stmt.nested();
         if !nested.is_empty() {
-            let bodies: Result<Vec<Body>> =
-                (nested.iter()).map(|held| under(held, &inner)).collect();
+            let bodies: Result<Vec<Body>> = (nested.iter())
+                .map(|held| under(held, &inner, cut))
+                .collect();
             let bodies = bodies?;
             if (bodies.iter().zip(&nested)).any(|(made, held)| !made.ptr_eq(held)) {
                 (stmt, found) = (with_bodies(&stmt, bodies), true);
@@ -70,7 +84,7 @@ fn under(body: &Body, ctx: &SimplifyCtx) -> Result<Body> {
         };
         found |= !Arc::ptr_eq(&read, &stmt);
         let parts = match &*read {
-            Statement::Loop(l) => parted(l, ctx, &inner_ctx(ctx, &read))?,
+            Statement::Loop(l) if cut => parted(l, ctx, &inner_ctx(ctx, &read))?,
             _ => None,
         };
         match parts {

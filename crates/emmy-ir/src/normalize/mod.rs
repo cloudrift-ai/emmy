@@ -184,9 +184,15 @@ fn normalize_uncached(body: &Body) -> Result<Body> {
         // quotient of a coordinate as its digit wherever it stood, so no subroutine waits for this, and a kernel
         // whose loops it rewrites is read again as it is then.
         let cut = digits::loops_in_their_digits(written, &SimplifyCtx::empty())?;
-        match cut == *written {
+        if cut != *written {
+            return written_out(&cut).map(Some);
+        }
+        // PROTOTYPE: and last, a loop is cut where a choice in an index of its body turns. What its values hold has
+        // been rolled by now, so a walk or the copies of a sum are cut by the loop they leave.
+        let parted = regions::by_region(written)?;
+        match parted.ptr_eq(written) {
             true => Ok(None),
-            false => written_out(&cut).map(Some),
+            false => written_out(&parted).map(Some),
         }
     })?;
     if ruled.ptr_eq(&written) {
@@ -272,8 +278,8 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
             fold_trivial_selects(&simplify_body(&selects::selects_read_through(&read))?);
         // A reduction that folds nothing where a bound on its axis fails runs over what the bound leaves.
         let simplified = match canonical_loops {
-            // PROTOTYPE: after the guards, a loop is cut where a choice in an index of its body turns.
-            true => regions::by_region(&ranges::guards_as_ranges(&simplified)?)?,
+            // PROTOTYPE: after the guards, every loop's range is read.
+            true => regions::ranges_read(&ranges::guards_as_ranges(&simplified)?)?,
             false => simplified,
         };
         let simplified =
