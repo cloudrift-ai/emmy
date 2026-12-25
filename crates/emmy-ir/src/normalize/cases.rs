@@ -3,7 +3,7 @@
 //! A verdict `over other buffers` is asked with a buffer going with another.
 
 use super::outline::{Site, Sites, by_value, one_subroutine, stands_over, summed};
-use super::repeated::at_their_integers;
+use super::repeated::{Asked, at_their_integers};
 use crate::Name;
 use crate::body::Body;
 use crate::expr::{Expression, SimplifyCtx};
@@ -121,7 +121,7 @@ fn checked(body: &Body, verdict: &Verdict) -> Result<(), String> {
         let site = reading.at(*name).map_err(said)?;
         sites.push(site.ok_or(format!("{name} is no value"))?);
     }
-    at_their_integers(body, &[], &mut sites).map_err(said)?;
+    at_their_integers(body, &[], &mut sites, &mut Asked::new()).map_err(said)?;
     let ways = by_value(sites, verdict.others).map_err(said)?;
     let groups: Vec<Vec<Site>> = match verdict.others {
         true => over_one_box(ways).map_err(said)?,

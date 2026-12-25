@@ -28,7 +28,9 @@ use super::{
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, MemoKey, Subroutine};
 use crate::elementwise::{ElementwiseOp, Operation};
-use crate::expr::{Affine, Digit, Digits, Expr, ExprClass, Expression, SimplifyCtx, affine_form};
+use crate::expr::{
+    Affine, Digit, Digits, Expr, ExprClass, Expression, Num, SimplifyCtx, affine_form,
+};
 use crate::field::{Axes, Exprs, Rewriter};
 use crate::numbering::{
     Apart, Holes, Key, Number, Told, Value, at_its_nodes, places, role, unshared,
@@ -555,6 +557,97 @@ impl Alone {
             .collect();
         let stored = storing_nest(cone.stmts().to_vec(), &axes, self.name, RETURN);
         Ok(operations(&stored)?.pruned(&[])?.told())
+    }
+}
+
+impl Alone {
+    /// The integers of `first..=last` at which the coordinate `at` may stand for this value to be `other` there, as
+    /// far as their loads say; `None` where the loads say nothing, and every integer is to be asked of the normal
+    /// form ([`Alone::told`]).
+    ///
+    /// Each load of `other` is a load of this value at that integer, so the two read one cell of one buffer at each
+    /// of `points`, which give a value to every other coordinate the two read. An entry of an index says so where it
+    /// is closed there in both: one that reads a loop of its own value says nothing. A load the two hold is the same
+    /// load in both, and is none of the others. This value does not say what a subroutine it calls loads, so one
+    /// that calls says nothing.
+    pub(super) fn where_loads_allow(
+        &self,
+        other: &Alone,
+        at: Name,
+        (first, last): (i64, i64),
+        points: &[HashMap<Name, Num>],
+    ) -> Option<Vec<i64>> {
+        const MOST: i64 = 1 << 16;
+        let loads = |value: &Alone| -> HashMap<Name, (Name, Exprs)> {
+            let stmts = value.cone.iter_stmts();
+            let loads = stmts.iter().filter_map(|stmt| match &**stmt {
+                Statement::Load(load) => {
+                    Some((*load.names.first()?, (load.input, load.index.clone())))
+                }
+                _ => None,
+            });
+            loads.collect()
+        };
+        let calls = |stmt: &Arc<Statement>| matches!(**stmt, Statement::Call(_));
+        if last - first >= MOST || self.cone.iter_stmts().iter().any(calls) {
+            return None;
+        }
+        let (mut ours, mut theirs) = (loads(self), loads(other));
+        // Where no statement of this value but a load reads the coordinate, nothing but the place a load reads
+        // changes at an integer of it: every load stays, and the other loads the buffers this one does.
+        let reads = |stmt: &Arc<Statement>| {
+            let read = |held: &Expression| held.free_vars().contains(&at);
+            stmt.deps().contains(&at) || stmt.own_expressions().iter().any(read)
+        };
+        let loaded = |stmt: &Arc<Statement>| matches!(**stmt, Statement::Load(_));
+        let stays = (self.cone.iter_stmts().iter()).all(|stmt| loaded(stmt) || !reads(stmt));
+        let buffers = |loads: &HashMap<Name, (Name, Exprs)>| -> BTreeSet<Name> {
+            loads.values().map(|(buffer, _)| *buffer).collect()
+        };
+        if stays && !other.cone.iter_stmts().iter().any(calls) && buffers(&ours) != buffers(&theirs)
+        {
+            return Some(Vec::new());
+        }
+        ours.retain(|name, _| theirs.remove(name).is_none());
+        let mut theirs: Vec<(Name, (Name, Exprs))> = theirs.into_iter().collect();
+        theirs.sort_by_key(|(name, _)| *name);
+        let mut allowed: Option<Vec<i64>> = None;
+        for point in points {
+            let mut there = point.clone();
+            for (_, (buffer, index)) in &theirs {
+                let cell: Vec<Option<Num>> =
+                    index.iter().map(|entry| entry.eval(point).ok()).collect();
+                // Whether a load of ours with the coordinate at an integer may read that cell.
+                let mut is = |entries: &Exprs, integer: i64| {
+                    there.insert(at, Num::Int(integer));
+                    entries.iter().zip(&cell).all(|(entry, theirs)| {
+                        let ours = entry.eval(&there).ok();
+                        ours.is_none() || theirs.is_none() || ours == *theirs
+                    })
+                };
+                let same = (ours.values())
+                    .filter(|(held, entries)| held == buffer && entries.len() == cell.len())
+                    .map(|(_, entries)| entries);
+                let moves =
+                    |entries: &&Exprs| entries.iter().any(|entry| entry.free_vars().contains(&at));
+                let (moving, still): (Vec<&Exprs>, Vec<&Exprs>) = same.partition(moves);
+                // A load of ours that reads no such coordinate is theirs at every integer or at none.
+                if still.into_iter().any(|entries| is(entries, first)) {
+                    continue;
+                }
+                let stands = |integer: &i64| moving.iter().any(|entries| is(entries, *integer));
+                let held: Vec<i64> = match allowed {
+                    Some(held) => held.into_iter().filter(stands).collect(),
+                    None => (first..=last).filter(stands).collect(),
+                };
+                if held.is_empty() {
+                    return Some(held);
+                }
+                allowed = Some(held);
+            }
+        }
+        // Where every integer is allowed the loads say nothing.
+        allowed.filter(|held| (held.len() as i64) <= last - first)
     }
 }
 

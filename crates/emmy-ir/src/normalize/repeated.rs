@@ -32,7 +32,7 @@ use super::{canonical_subroutine, folded, reached_from, with_bodies, without_acc
 use crate::axis::Axis;
 use crate::body::{Body, Subroutine};
 use crate::dtype::DType;
-use crate::expr::Expression;
+use crate::expr::{Expression, Num};
 use crate::field::SubroutineRef;
 use crate::numbering::Told;
 use crate::statement::{Assign, Call, Load, Recur, Statement};
@@ -519,6 +519,7 @@ fn heads(
     around: &[Arc<Axis>],
     roots: &[Name],
     step: bool,
+    asked: &mut Asked,
 ) -> Result<Vec<Vec<Vec<Site>>>> {
     let (reading, types) = (Readers::of(body), said(body));
     let (values, loops_of, keyed) = kinds(body, roots, &reading, &types);
@@ -533,7 +534,7 @@ fn heads(
         for name in names {
             sites.extend(sites_of.at(name)?);
         }
-        at_their_integers(body, around, &mut sites)?;
+        at_their_integers(body, around, &mut sites, asked)?;
         kinds.push(sites);
     }
     // A value a loop repeats names the repeated work where a reader of it is another at every trip of that loop.
@@ -598,6 +599,10 @@ fn heads(
     Ok(groups)
 }
 
+/// What was asked of two values and a coordinate, by their names: the integer of the coordinate at which the second
+/// is the first, or that there is none ([`at_their_integers`]).
+pub(super) type Asked = HashMap<(Name, Name, Name), Option<i64>>;
+
 /// `sites`, the values of one kind of `body`, with each that is another of them put at one integer of a coordinate
 /// read as that other there ([`Site::put_at`]): the two are then one computation at two places. The normal form
 /// has simplified a value at an integer, so no reading of the two as they stand tells them one. A value that reads
@@ -607,6 +612,7 @@ pub(super) fn at_their_integers(
     body: &Body,
     around: &[Arc<Axis>],
     sites: &mut [Site],
+    asked: &mut Asked,
 ) -> Result<()> {
     if sites.len() < 2 {
         return Ok(());
@@ -622,10 +628,11 @@ pub(super) fn at_their_integers(
     for other in 0..sites.len() {
         for general in 0..sites.len() {
             let more: Vec<Name> = reads[general].difference(&reads[other]).copied().collect();
+            // A value that loads nothing is told from another as the two stand, and is asked at no integer.
             let ([coordinate], true, true) = (
                 &more[..],
                 reads[general].len() == reads[other].len() + 1,
-                loads[other].is_subset(&loads[general]),
+                !loads[other].is_empty() && loads[other].is_subset(&loads[general]),
             ) else {
                 continue;
             };
@@ -638,22 +645,62 @@ pub(super) fn at_their_integers(
             let Some((first, last)) = sites[general].range_of(coordinate) else {
                 continue;
             };
-            let mut tell = |at: usize, held: Option<(Name, i64)>| -> Result<Option<Told>> {
-                if let Some(found) = told.get(&(at, held)) {
-                    return Ok(found.clone());
+            let key = (sites[other].name(), sites[general].name(), *coordinate);
+            let found = match asked.get(&key) {
+                Some(found) => *found,
+                None => {
+                    for at in [other, general] {
+                        if let Entry::Vacant(slot) = alone.entry(at) {
+                            slot.insert(Alone::of(body, sites[at].name(), around)?);
+                        }
+                    }
+                    // The integers the loads of the two allow are asked alone, and none where they allow none: at
+                    // every coordinate the two read at its first value, and at its last.
+                    let range = |name: &Name| Some((*name, sites[general].range_of(name)?));
+                    let ranges: Vec<(Name, (i64, i64))> =
+                        reads[other].iter().filter_map(range).collect();
+                    let firsts =
+                        (ranges.iter()).map(|(name, (first, _))| (*name, Num::Int(*first)));
+                    let lasts = (ranges.iter()).map(|(name, (_, last))| (*name, Num::Int(*last)));
+                    let points = [firsts.collect(), lasts.collect()];
+                    let allowed = match (&alone[&general], &alone[&other]) {
+                        (Some(any), Some(one)) => {
+                            any.where_loads_allow(one, *coordinate, (first, last), &points)
+                        }
+                        _ => None,
+                    };
+                    let mut tell = |at: usize, held: Option<(Name, i64)>| -> Result<Option<Told>> {
+                        if let Some(found) = told.get(&(at, held)) {
+                            return Ok(found.clone());
+                        }
+                        let found = alone[&at].as_ref().and_then(|value| value.told(held).ok());
+                        told.insert((at, held), found.clone());
+                        Ok(found)
+                    };
+                    let mut found = None;
+                    if !allowed.as_ref().is_some_and(Vec::is_empty) {
+                        let Some(theirs) = tell(other, None)? else {
+                            break;
+                        };
+                        let mut there = |at: i64| tell(general, Some((*coordinate, at)));
+                        found = match allowed {
+                            Some(integers) => {
+                                let mut integers = integers.into_iter();
+                                loop {
+                                    match integers.next() {
+                                        Some(at) if there(at)?.as_ref() != Some(&theirs) => {}
+                                        at => break at,
+                                    }
+                                }
+                            }
+                            None => told_at(first, last, &theirs, &mut there)?,
+                        };
+                    }
+                    asked.insert(key, found);
+                    found
                 }
-                if let Entry::Vacant(slot) = alone.entry(at) {
-                    slot.insert(Alone::of(body, sites[at].name(), around)?);
-                }
-                let found = alone[&at].as_ref().and_then(|value| value.told(held).ok());
-                told.insert((at, held), found.clone());
-                Ok(found)
             };
-            let Some(theirs) = tell(other, None)? else {
-                break;
-            };
-            let mut there = |at: i64| tell(general, Some((*coordinate, at)));
-            if let Some(at) = told_at(first, last, &theirs, &mut there)? {
+            if let Some(at) = found {
                 sites[other] = sites[general].put_at(&sites[other], *coordinate, at);
                 break;
             }
@@ -827,11 +874,13 @@ fn ahead_of_their_readers(body: &Body, groups: &[Vec<Vec<Site>>]) -> Vec<usize> 
 pub(crate) fn repeated_work(body: &Body) -> Result<Body> {
     fn within(body: &Body, around: &[Arc<Axis>], roots: &[Name], step: bool) -> Result<Body> {
         let mut out = body.clone();
+        // A value keeps its name from one reading to the next, so two of them are asked once.
+        let mut asked = Asked::new();
         loop {
             // The groups are read of the body as it stands, and each is built as that reading gave it. The ones
             // that are subroutines of their own inside another's value are made first, and the body is read
             // again: the value around them then holds their calls.
-            let groups = heads(&out, around, roots, step)?;
+            let groups = heads(&out, around, roots, step, &mut asked)?;
             let first = ahead_of_their_readers(&out, &groups);
             let (mut made, mut stale) = (false, false);
             // A value goes with the one that holds it, so that one is made ahead of the others of its group. A group
