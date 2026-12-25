@@ -681,8 +681,12 @@ fn solved(
             let at: HashMap<Name, Expression> = (found.passed[place].iter().enumerate())
                 .map(|(param, held)| (named(param), held.clone()))
                 .collect();
-            let spelled = |e: &Expression| summed(e, given[place]).text();
-            spelled(&stands[*hole].substitute(&at)) == spelled(&table[place][*hole])
+            let read = summed(&stands[*hole].substitute(&at), given[place]);
+            let stated = summed(&table[place][*hole], given[place]);
+            // A test has more than one spelling (`a < 1` and `0 == a` of a coordinate from 0), so two choices that
+            // are spelled apart are one where their difference is nought in every case of their tests.
+            let apart = || Expression::binary(Operation::Subtract, read.clone(), stated.clone());
+            read.text() == stated.text() || apart().range(given[place]) == Some(Interval::new(0, 0))
         })
     };
     // An answer that does not hold at an argument is none.
