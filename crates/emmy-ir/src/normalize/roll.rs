@@ -6,16 +6,16 @@
 //! and again once the rule for what is a subroutine has named the values of a body given without them
 //! ([`normalize_uncached`](super::normalize_uncached)).
 //!
-//! The roll itself is the roll by skeleton ([`super::skeleton`]): it reads the subroutines a body reaches, and a
-//! chain among the statements of a kernel written out is none it reads.
+//! The roll itself is the roll by skeleton ([`super::skeleton`]), which reads the subroutines a body reaches. A chain
+//! among the statements of a kernel written out is made subroutines first
+//! ([`super::repeated::chain_among_the_statements`]).
 
 use std::sync::Arc;
 
 use super::skeleton::roll_skeletons;
-use super::subroutines::{RETURN, is_store, unnest};
+use super::subroutines::{is_store, unnest};
 use crate::axis::Axis;
 use crate::body::Body;
-use crate::statement::{Statement, Write};
 use crate::{Error, Name, Result};
 
 /// `body` with every chain of values that is a recurrence rolled into one ([`roll_skeletons`]).
@@ -23,33 +23,20 @@ pub(crate) fn roll_chains(body: &Body) -> Result<Body> {
     roll_skeletons(body, false)
 }
 
-/// [`roll_chains`] of the chains that are walks alone: what the roll takes of a chain among the statements, which
-/// stays the statements it is where it is none.
+/// [`roll_chains`] for a chain among the statements: the partial products or sums of one associative operation that
+/// nothing else reads stay the statements they are.
 pub(crate) fn roll_walks(body: &Body) -> Result<Body> {
     roll_skeletons(body, true)
 }
 
-/// What a step's kernel stores to one buffer ([`stored`]): the statements, the axis of each index entry, the value.
+/// What a step's kernel stores ([`stored`]): the statements, the axis of each index entry, the value.
 pub(super) type Stored = (Body, Vec<Option<Arc<Axis>>>, Name);
 
-/// What `walked`, the kernel of a step, stores to `output`: the statements it is computed with, the loops around
-/// its store taken off, the axis of each entry of the store's index and the name of the value. An entry of one
-/// position has no loop left, and so no axis.
-pub(super) fn stored(walked: &Body, output: Name) -> Result<Stored> {
-    // The kernel with that store alone, as the kernel that stores a subroutine is.
-    let alone = walked
-        .map_stmts(&mut |stmt| match &**stmt {
-            Statement::Write(write) if write.output == output => {
-                Some(Arc::new(Statement::Write(Write {
-                    output: Name::from(RETURN),
-                    ..write.clone()
-                })))
-            }
-            Statement::Write(_) => None,
-            _ => Some(stmt.clone()),
-        })
-        .pruned(&[])?;
-    let (flat, around, store) = unnest(&alone, &is_store)?;
+/// What `walked`, the kernel of a step, stores: the statements it is computed with, the loops around its store taken
+/// off, the axis of each entry of the store's index and the name of the value. An entry of one position has no loop
+/// left, and so no axis.
+pub(super) fn stored(walked: &Body) -> Result<Stored> {
+    let (flat, around, store) = unnest(&walked.pruned(&[])?, &is_store)?;
     let mut axes = Vec::with_capacity(store.index.len());
     for cell in store.index.iter() {
         axes.push(match cell.as_var() {

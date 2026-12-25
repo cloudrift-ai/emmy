@@ -27,7 +27,7 @@ use crate::axis::{Axis, Dim};
 use crate::body::Body;
 use crate::elementwise::{ElementwiseOp, Operation};
 use crate::expr::{Expression, IntegerPolyhedron, QuasiAffine, SimplifyCtx};
-use crate::field::Names;
+use crate::field::{Exprs, Names};
 use crate::statement::*;
 
 /// `body`, a kernel with its repeated work named, with every run of copies a sum reads one reduction over their
@@ -180,31 +180,37 @@ fn at_the_coordinate(select: &Select, read: &Read) -> Option<Statement> {
         .map(|copy| apart(&passed[0], copy))
         .collect::<Option<_>>()?;
     let by = stride(&stand, &places)?;
-    let from = Expression::binary(
+    let past = Expression::binary(
         Operation::Subtract,
         Expression::var(&coordinate),
         Expression::int(places[0]),
     );
-    let general = passed[0].iter().zip(&by).map(|(first, by)| match by {
-        0 => first.clone(),
-        _ => {
-            let moved = Expression::binary(Operation::Multiply, Expression::int(*by), from.clone());
-            Expression::binary(Operation::Add, first.clone(), moved)
-        }
-    });
+    let general = moved_on(&passed[0], &by, &past);
     Some(match copies[0] {
         Statement::Load(first) => Statement::Load(Load {
             names: Names::from([select.name]),
-            index: general.collect(),
+            index: general,
             ..first.clone()
         }),
         Statement::Call(first) => Statement::Call(Call {
             name: select.name,
-            args: general.collect(),
+            args: general,
             ..first.clone()
         }),
         _ => return None,
     })
+}
+
+/// The arguments `args` with each moved on by its number of `by` as often as `past` says.
+fn moved_on(args: &[Expression], by: &[i64], past: &Expression) -> Exprs {
+    let moved = args.iter().zip(by).map(|(arg, by)| match by {
+        0 => arg.clone(),
+        _ => {
+            let moved = Expression::binary(Operation::Multiply, Expression::int(*by), past.clone());
+            Expression::binary(Operation::Add, arg.clone(), moved)
+        }
+    });
+    moved.collect()
 }
 
 /// How far the arguments `later` stand from the arguments `first`, each a whole number, or `None`.
@@ -279,20 +285,9 @@ fn fold(
             };
             let axis = fresh(&reader.name, taken);
             let (copy, total) = (fresh(&base.name, taken), fresh(&reader.name, taken));
-            let args = base.args.iter().zip(&step).map(|(arg, by)| match by {
-                0 => arg.clone(),
-                _ => {
-                    let moved = Expression::binary(
-                        Operation::Multiply,
-                        Expression::int(*by),
-                        Expression::var(&axis),
-                    );
-                    Expression::binary(Operation::Add, arg.clone(), moved)
-                }
-            });
             let call = Statement::Call(Call {
                 name: copy,
-                args: args.collect(),
+                args: moved_on(&base.args, &step, &Expression::var(&axis)),
                 ..base.clone()
             });
             let folded = Statement::Accum(Accum {

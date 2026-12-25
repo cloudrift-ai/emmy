@@ -22,10 +22,10 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use super::calls::{WRITTEN_OUT_RATIO, source_statements};
+use super::calls::{WRITTEN_OUT_RATIO, object, source_statements};
 use super::roll::stored;
-use super::subroutines::{RETURN, nest};
-use super::{expand_calls, extend_simplify_ctx, inner_ctx, operations};
+use super::subroutines::{RETURN, nest, storing_nest};
+use super::{expand_calls, extend_simplify_ctx, inner_ctx, operations, reached_from};
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, Seed, Subroutine};
 use crate::dtype::DType;
@@ -33,7 +33,7 @@ use crate::elementwise::Operation;
 use crate::expr::{Expression, SimplifyCtx};
 use crate::field::{Axes, AxisRef, SubroutineRef};
 use crate::numbering::{By, Proved, Skeleton, prove};
-use crate::statement::{Call, Let, Load, Loop, Recur, Statement, Write};
+use crate::statement::{Call, Let, Load, Recur, Statement};
 use crate::types::returned_type;
 use crate::{Name, Result};
 
@@ -87,13 +87,7 @@ fn read_of(
     index: &Arc<[Expression]>,
     dtype: Option<DType>,
 ) -> Arc<Statement> {
-    Arc::new(Statement::Load(Load {
-        names: Arc::from([name]),
-        input: buffer,
-        index: index.clone(),
-        dtype: dtype.or(Some(DType::F32)),
-        carried: Name::from(""),
-    }))
+    Load::of(name, buffer, index.clone(), dtype.or(Some(DType::F32)))
 }
 
 /// What a call is read as while steps are compared: the buffer it is a load of and the cell, or `None` where it
@@ -125,7 +119,7 @@ fn down(
     state: Option<Name>,
     made: &mut HashMap<usize, Arc<Subroutine>>,
 ) -> Result<Arc<Subroutine>> {
-    let key = Arc::as_ptr(sub) as usize;
+    let key = object(sub);
     if let Some(found) = made.get(&key) {
         return Ok(found.clone());
     }
@@ -184,8 +178,7 @@ fn loaded(body: &Body) -> HashMap<Name, Option<DType>> {
                 out.entry(load.input).or_insert(load.dtype);
             }
             Statement::Call(call)
-                if !call.target.is_recurrence()
-                    && seen.insert(Arc::as_ptr(&call.target.0) as usize) =>
+                if !call.target.is_recurrence() && seen.insert(object(&call.target.0)) =>
             {
                 visit(&call.target.body, seen, out);
             }
@@ -197,47 +190,18 @@ fn loaded(body: &Body) -> HashMap<Name, Option<DType>> {
     out
 }
 
-/// The buffer `buffer` read at a cell of `sub`, a first state, as the value its walk starts from: what `sub` reads
-/// where the steps after it read the state before.
-fn seed_of(sub: &Arc<Subroutine>, buffer: Name, dtype: Option<DType>) -> Result<Arc<Subroutine>> {
+/// The value the walk whose first state is `first` starts from, over the cells `cells`: the value `read` defines
+/// under the name it is given. It is named after the first state, so the seeds of two walks are two names.
+fn seed_of(
+    first: Name,
+    cells: &Axes,
+    read: impl FnOnce(Name) -> Arc<Statement>,
+) -> Result<Arc<Subroutine>> {
     let result = Name::from("_seed");
-    let cell = sub
-        .axes
-        .iter()
-        .map(|axis| Expression::var(axis.name.as_ref()));
-    let load = Arc::new(Statement::Load(Load {
-        names: Arc::from([result]),
-        input: buffer,
-        index: cell.collect(),
-        dtype,
-        carried: Name::from(""),
-    }));
     Subroutine::new(
-        seed_name(sub.name),
-        sub.axes.clone(),
-        Body::new(vec![load]),
-        result,
-        None,
-    )
-}
-
-/// The name of the value a walk starts from, after `first`, its first state: one name a walk, so the seeds of two
-/// walks are two names.
-fn seed_name(first: Name) -> Name {
-    Name::new(&format!("{first}_seed"))
-}
-
-/// The state the recurrence `walk` holds at the step `at`, over the cells `cell`, as the value the walk whose first
-/// state is `first` starts from.
-fn at_step(first: Name, cell: &Axes, walk: &Arc<Subroutine>, at: i64) -> Result<Arc<Subroutine>> {
-    let result = Name::from("_seed");
-    let mut args = vec![Expression::int(at)];
-    args.extend(cell.iter().map(|axis| Expression::var(axis.name.as_ref())));
-    let read = Call::of(result, walk, args.into());
-    Subroutine::new(
-        seed_name(first),
-        cell.clone(),
-        Body::new(vec![read]),
+        Name::new(&format!("{first}_seed")),
+        cells.clone(),
+        Body::new(vec![read(result)]),
         result,
         None,
     )
@@ -267,7 +231,7 @@ fn recurrence(
     let Ok(walked) = proved.at(&By::Walk(from), -ahead..count - ahead) else {
         return Ok(None);
     };
-    let (flat, axes, result) = stored(&walked, Name::from(RETURN))?;
+    let (flat, axes, result) = stored(&walked)?;
     let cell = (axes.into_iter().zip(cells.iter())).enumerate();
     let cell = cell.map(|(position, (bound, given))| {
         bound.unwrap_or_else(|| Axis::new(&format!("_cell{position}"), given.extent.clone(), None))
@@ -358,7 +322,7 @@ fn apart_by(states: &[usize], stood: &[Body]) -> Vec<Vec<usize>> {
     fn round<K: PartialEq>(count: usize, kind: &mut dyn FnMut(usize) -> K) -> Option<usize> {
         (1..=count / 4).find(|round| (*round..3 * round).all(|at| kind(at) == kind(at + round)))
     }
-    let as_it_stands = |at: usize| {
+    let mut as_it_stands = |at: usize| {
         let read = stood[at]
             .buffers()
             .0
@@ -371,7 +335,7 @@ fn apart_by(states: &[usize], stood: &[Body]) -> Vec<Vec<usize>> {
         (read, stood[at].statement_count())
     };
     let mut skeleton = |at: usize| -> Skeleton { stood[at].skeleton() };
-    let found = match round(stood.len(), &mut { as_it_stands }) {
+    let found = match round(stood.len(), &mut as_it_stands) {
         Some(1) => round(stood.len(), &mut skeleton),
         found => found,
     };
@@ -393,7 +357,7 @@ fn written_size(body: &Body, counted: &mut HashMap<usize, usize>) -> usize {
             && !call.target.is_recurrence()
             && !call.target.is_open()
         {
-            let key = Arc::as_ptr(&call.target.0) as usize;
+            let key = object(&call.target.0);
             let held = match counted.get(&key) {
                 Some(held) => *held,
                 None => {
@@ -424,26 +388,8 @@ fn computes(stmt: &Arc<Statement>) -> bool {
     }
 }
 
-/// The kernel that stores `result` of `flat` at `cells`, under loops over them.
-fn kernel(flat: &Body, cells: &[Arc<Axis>], result: Name) -> Body {
-    let mut stmts = flat.stmts().to_vec();
-    stmts.push(Arc::new(Statement::Write(Write {
-        output: Name::from(RETURN),
-        index: (cells.iter())
-            .map(|axis| Expression::var(&axis.name))
-            .collect(),
-        values: Arc::from([result]),
-        value_dtype: None,
-        atomic: false,
-        swizzle: Name::from("NONE"),
-    })));
-    let axes = cells.iter().rev();
-    axes.fold(Body::new(stmts), |inner, axis| {
-        Body::new(vec![Loop::over(axis.clone(), inner)])
-    })
-}
-
-/// `body` with one chain of its subroutines that is a recurrence rolled into it; `None` where it holds none.
+/// `body` with one chain of its subroutines that is a recurrence rolled into it; `None` where it holds none. `walks`
+/// is what it is to [`roll_skeletons`].
 fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
     let mut subs = Vec::new();
     reached(body, &mut subs);
@@ -464,15 +410,7 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
         })
         .collect();
     let reaches: Vec<HashSet<usize>> = (0..subs.len())
-        .map(|at| {
-            let (mut found, mut open) = (HashSet::new(), called[at].clone());
-            while let Some(at) = open.pop() {
-                if found.insert(at) {
-                    open.extend(called[at].iter().copied());
-                }
-            }
-            found
-        })
+        .map(|at| reached_from(at, |at| called[at].iter().copied()))
         .collect();
     // A state stands over cells like those of the state before it, and neither is a recurrence or a value of a step.
     let plain = |at: usize| subs[at].seed.is_none() && subs[at].open.is_none();
@@ -709,30 +647,18 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
             // state before at the cell it stores alone, the steps are one function applied again to a cell: written
             // out, they are the operations they are, whether the chain was given as subroutines or stands among
             // the statements.
-            {
-                let step = plains[anchor].iter_stmts();
-                fn back(stmt: &Arc<Statement>) -> Option<&Arc<[Expression]>> {
-                    match &**stmt {
-                        Statement::Load(load) if load.input == Name::from(BACK) => {
-                            Some(&load.index)
-                        }
-                        _ => None,
-                    }
-                }
-                let stored = step.iter().find_map(|stmt| match &**stmt {
-                    Statement::Write(write) if write.output == Name::from(RETURN) => {
-                        Some(&write.index)
-                    }
-                    _ => None,
-                });
-                let own = step
-                    .iter()
-                    .filter_map(back)
-                    .all(|cell| Some(cell) == stored);
-                let again = proved.moving().is_empty() && own;
-                if !step.iter().any(computes) || again {
-                    continue;
-                }
+            let stmts = plains[anchor].iter_stmts();
+            let own = stmts.iter().find_map(|stmt| match &**stmt {
+                Statement::Write(write) if write.output == Name::from(RETURN) => Some(&write.index),
+                _ => None,
+            });
+            let at_its_own = stmts.iter().all(|stmt| match &**stmt {
+                Statement::Load(load) if load.input == Name::from(BACK) => Some(&load.index) == own,
+                _ => true,
+            });
+            let again = proved.moving().is_empty() && at_its_own;
+            if !stmts.iter().any(computes) || again {
+                continue;
             }
             // The steps beside the proved ones that are that step at their places are steps of the walk too.
             let (mut lo, mut hi) = (anchor, anchor + proved.steps);
@@ -750,11 +676,12 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
             let mut seed = subs[before].clone();
             // What the step takes with the state before it, where it is one operation on the two: the operation
             // and the other operand.
-            let (flat, cells, result) = stored(&plains[anchor], Name::from(RETURN))?;
+            let (flat, cells, result) = stored(&plains[anchor])?;
             let cells: Option<Vec<Arc<Axis>>> = cells.into_iter().collect();
             let defined = |name: &Name| {
-                let stmts = flat.iter_stmts().into_iter();
-                { stmts }.find(|stmt| stmt.defines().contains(name))
+                flat.iter_stmts()
+                    .into_iter()
+                    .find(|stmt| stmt.defines().contains(name))
             };
             let is_state = |held: &Expression| {
                 let read = held.as_var().and_then(defined);
@@ -804,7 +731,8 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
                     .windows(2)
                     .any(|pair| read_elsewhere(pair[0], pair[1]));
                 if walks && !read && op.info().commutative && op.info().associative {
-                    let alone = kernel(&flat.pruned(&[term])?, cells, term);
+                    let its_own = flat.pruned(&[term])?.stmts().to_vec();
+                    let alone = storing_nest(its_own, cells, term, RETURN);
                     if form(&alone).is_ok_and(|term| term.skeleton() == start.skeleton()) {
                         continue;
                     }
@@ -837,23 +765,25 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
                     }
                     _ => false,
                 };
-                let value = read(before);
-                let value = { value.into_iter() }.find(|value| is_it(stored_of(before, *value)));
+                let value = read(before)
+                    .into_iter()
+                    .find(|value| is_it(stored_of(before, *value)));
                 let mut from: Option<Arc<Subroutine>> = value.map(|value| subs[value].clone());
                 if from.is_none()
                     && let Ok(beside) = &beside
                 {
                     let held = loaded(beside);
-                    let own = first
+                    let buffer = first
                         .buffers
                         .iter()
-                        .filter(|buffer| !held.contains_key(*buffer));
-                    let buffer =
-                        { own }.find(|buffer| is_it(stored_from(before, **buffer, beside)));
+                        .filter(|buffer| !held.contains_key(*buffer))
+                        .find(|buffer| is_it(stored_from(before, **buffer, beside)));
                     if let Some(buffer) = buffer {
                         // The type the first state reads the buffer at is the seed's.
                         let dtype = loaded(&first.body).get(buffer).copied().flatten();
-                        from = Some(seed_of(first, *buffer, dtype)?);
+                        from = Some(seed_of(first.name, &first.axes, |name| {
+                            Load::of(name, *buffer, first.its_cell(), dtype)
+                        })?);
                     }
                 }
                 if from.is_none()
@@ -873,18 +803,14 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
                         })
                     });
                     if form(&alone).is_ok_and(|alone| alone.told() == start.told()) {
-                        let read = Arc::new(Statement::Let(Let {
-                            name: Name::from("_seed"),
-                            value: Expression::float(neutral),
-                            dtype: Some(returned_type(first).unwrap_or(DType::F32)),
-                        }));
-                        from = Some(Subroutine::new(
-                            seed_name(first.name),
-                            first.axes.clone(),
-                            Body::new(vec![read]),
-                            Name::from("_seed"),
-                            None,
-                        )?);
+                        let dtype = Some(returned_type(first).unwrap_or(DType::F32));
+                        from = Some(seed_of(first.name, &first.axes, |name| {
+                            Arc::new(Statement::Let(Let {
+                                name,
+                                value: Expression::float(neutral),
+                                dtype,
+                            }))
+                        })?);
                     }
                 }
                 if let Some(from) = from {
@@ -944,9 +870,9 @@ fn rolled(body: &Body, subs: &[Arc<Subroutine>], run: &Run) -> Result<Option<Bod
             return Some(made.clone());
         }
         let at = bindings.iter().position(|binding| {
-            let given = own.buffers.iter().zip(target.buffers.iter());
-            own.buffers.len() == target.buffers.len() && { given }
-                .all(|(held, given)| binding.get(held) == Some(given))
+            let mut given = own.buffers.iter().zip(target.buffers.iter());
+            own.buffers.len() == target.buffers.len()
+                && given.all(|(held, given)| binding.get(held) == Some(given))
         })?;
         if bound[at].is_none() {
             let over: Option<Vec<Name>> = (made.buffers.iter())
@@ -961,7 +887,7 @@ fn rolled(body: &Body, subs: &[Arc<Subroutine>], run: &Run) -> Result<Option<Bod
     let mut walks: HashMap<usize, Arc<Subroutine>> = HashMap::new();
     for sub in subs.iter().filter(|sub| steps.contains_key(&sub.name)) {
         match walk_of(steps[&sub.name], sub) {
-            Some(walk) => walks.insert(Arc::as_ptr(sub) as usize, walk),
+            Some(walk) => walks.insert(object(sub), walk),
             None => return Ok(None),
         };
     }
@@ -974,7 +900,7 @@ fn rolled(body: &Body, subs: &[Arc<Subroutine>], run: &Run) -> Result<Option<Bod
     }
     impl Calls<'_> {
         fn walk(&self, state: &Arc<Subroutine>) -> Option<(&Arc<Subroutine>, i64)> {
-            let walk = self.walks.get(&(Arc::as_ptr(state) as usize))?;
+            let walk = self.walks.get(&object(state))?;
             Some((walk, self.steps[&state.name] as i64))
         }
 
@@ -1002,13 +928,18 @@ fn rolled(body: &Body, subs: &[Arc<Subroutine>], run: &Run) -> Result<Option<Bod
         }
 
         fn sub(&mut self, target: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
-            let key = Arc::as_ptr(target) as usize;
+            let key = object(target);
             if let Some(found) = self.made.get(&key) {
                 return Ok(found.clone());
             }
             let seed = match &target.seed {
                 Some(Seed::Value(seed)) => Some(Seed::Value(match self.walk(seed) {
-                    Some((walk, step)) => at_step(target.name, &seed.axes, walk, step)?,
+                    // The state the recurrence `walk` holds at that step.
+                    Some((walk, step)) => seed_of(target.name, &seed.axes, |name| {
+                        let step = std::iter::once(Expression::int(step));
+                        let cell = seed.its_cell();
+                        Call::of(name, walk, step.chain(cell.iter().cloned()).collect())
+                    })?,
                     None => self.sub(seed)?,
                 })),
                 seed => seed.clone(),
@@ -1141,8 +1072,9 @@ fn cells_in_one_order(body: &Body) -> Result<Body> {
     Ok(passed(&out, &moved))
 }
 
-/// `body` with every chain of its subroutines that is a recurrence rolled into one. With `walks`, only a chain that
-/// is a walk: its steps compute, and something moves from one to the next or a step reads other cells of the state.
+/// `body` with every chain of its subroutines that is a recurrence rolled into one: its steps compute, and something
+/// moves from one to the next or a step reads other cells of the state. With `walks`, the partial products or sums of
+/// one associative operation that nothing else reads are left as they are too.
 pub(super) fn roll_skeletons(body: &Body, walks: bool) -> Result<Body> {
     let mut current = body.clone();
     // Each roll takes two subroutines or more out of the body, so the rolls end. A body that holds no chain is the

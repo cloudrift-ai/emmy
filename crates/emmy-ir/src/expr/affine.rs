@@ -55,30 +55,6 @@ impl Affine {
         }
     }
 
-    /// [`Affine::scaled`], or `None` where a coefficient overflows.
-    pub(super) fn checked_scaled(&self, factor: i64) -> Option<Affine> {
-        let terms = self
-            .terms
-            .iter()
-            .map(|(name, c)| Some((*name, c.checked_mul(factor)?)));
-        Some(Affine {
-            terms: terms.collect::<Option<_>>()?,
-            constant: self.constant.checked_mul(factor)?,
-        })
-    }
-
-    /// [`Affine::plus`], or `None` where a coefficient overflows.
-    pub(super) fn checked_plus(&self, other: &Affine) -> Option<Affine> {
-        let mut terms = self.terms.clone();
-        for (name, coefficient) in &other.terms {
-            let held = terms.entry(*name).or_insert(0);
-            *held = held.checked_add(*coefficient)?;
-        }
-        terms.retain(|_, coefficient| *coefficient != 0);
-        let constant = self.constant.checked_add(other.constant)?;
-        Some(Affine { terms, constant })
-    }
-
     pub fn plus(&self, other: &Affine) -> Affine {
         let mut terms = self.terms.clone();
         for (name, coefficient) in &other.terms {

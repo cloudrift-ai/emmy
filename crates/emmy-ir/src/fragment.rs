@@ -57,13 +57,6 @@ pub struct FragmentTable {
     pub supplies: Option<Expression>,
 }
 
-impl FragmentTable {
-    /// The elements one register holds.
-    pub fn per_register(&self) -> usize {
-        self.registers.first().map_or(0, Vec::len)
-    }
-}
-
 fn expression(text: &str) -> Expression {
     Parser::new(text, &[])
         .and_then(|mut parser| parser.expression())
@@ -451,7 +444,7 @@ mod tests {
     fn the_register_count_is_the_tables() {
         let count = |layout: &str, role: &str, dtype: DType| {
             fragment_table(layout, role, dtype)
-                .map(|table| (table.registers.len(), table.per_register()))
+                .map(|table| (table.registers.len(), table.registers[0].len()))
         };
         use DType::*;
         assert_eq!(count("m16n8k16", "a", F16).unwrap(), (4, 2));

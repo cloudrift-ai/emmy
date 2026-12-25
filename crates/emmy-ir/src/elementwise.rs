@@ -9,7 +9,7 @@ use std::fmt;
 use crate::expr::Expression;
 use crate::{Name, Result, closed_set};
 
-/// How `fold_affine` reads an operation: as a term of a sum.
+/// How the affine form (`normalize::canonical::affine_terms`) reads an operation: as a term of a sum.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum AffineRole {
     /// `a + b`: both operands with the scale.
@@ -22,15 +22,6 @@ pub enum AffineRole {
     Scale,
     /// `a / b` with a literal divisor: the dividend scaled by its reciprocal.
     Quotient,
-}
-
-impl AffineRole {
-    pub fn arity(self) -> usize {
-        match self {
-            AffineRole::Negation => 1,
-            _ => 2,
-        }
-    }
 }
 
 /// How an operation computes on host floats, for constant folding; `None` where it has no host form here (it stays
@@ -66,7 +57,7 @@ pub struct OperationInfo {
     /// The operation chooses one of its operands (the max/min family) rather than accumulate a magnitude, so an
     /// accumulation over it may stay in the input dtype.
     pub selecting: bool,
-    /// How `fold_affine` reads it, when it is a term of a sum.
+    /// How the affine form reads it, when it is a term of a sum.
     pub affine: Option<AffineRole>,
     /// Its value on `f32` operands, as NumPy computes it for `np.float32` scalars (a NaN operand gives NaN, which
     /// no fold takes).
@@ -385,7 +376,7 @@ impl ElementwiseOp {
         self.info().is_some_and(|info| info.copies)
     }
 
-    /// How `fold_affine` reads the operation, when it is a term of a sum.
+    /// How the affine form reads the operation, when it is a term of a sum.
     pub fn affine(&self) -> Option<AffineRole> {
         self.info().and_then(|info| info.affine)
     }

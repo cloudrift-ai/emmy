@@ -19,7 +19,7 @@ use crate::{Error, Name, Result};
 // --- placement -----------------------------------------------------------------------------------------------
 
 /// `rewrite` under an alias map, made hygienic: the rename stops at a nested scope that re-binds an aliased name.
-pub fn rename_free(stmt: &Arc<Statement>, alias: &HashMap<Name, Name>) -> Arc<Statement> {
+fn rename_free(stmt: &Arc<Statement>, alias: &HashMap<Name, Name>) -> Arc<Statement> {
     if alias.is_empty() {
         return stmt.clone();
     }
@@ -82,9 +82,9 @@ pub fn rename_free(stmt: &Arc<Statement>, alias: &HashMap<Name, Name>) -> Arc<St
     refilled(stmt, &renamed, inner)
 }
 
-pub(crate) type Marks = BTreeSet<(Name, u64)>;
+type Marks = BTreeSet<(Name, u64)>;
 /// What tells two values apart for placement: the number applied to its coordinates, under the versions it read.
-pub(crate) type PlaceKey = (Option<Number>, Vec<Param>, Marks);
+type PlaceKey = (Option<Number>, Vec<Param>, Marks);
 
 /// The state of one placement walk.
 struct Placer<'a> {
@@ -111,6 +111,7 @@ struct Placer<'a> {
     /// Every name the body spells, and the ones made here ([`Placer::reductions_out`]).
     spelled: HashSet<Name>,
 }
+
 /// The statements a scope keeps, each pure value with the key it is available under.
 type Kept = Vec<(Arc<Statement>, Option<PlaceKey>)>;
 type Walked = (Kept, Vec<(usize, Arc<Statement>)>, Marks);
@@ -610,17 +611,16 @@ pub fn place_values_numbered(body: &Body, numbering: &Numbering) -> Result<Body>
     Ok(body.rebuilt(kept.into_iter().map(|(stmt, _)| stmt).collect()))
 }
 
-/// Whether `stmt`, or one under it, updates `name`: a copy taken ahead of it does not see the update.
-/// Whether `l` is proved to take a trip under `ctx`: over its whole axis it does, and over a range where the end is past
-/// the start wherever the coordinates around it are.
+/// Whether `l` is proved to take a trip under `ctx`: over its whole axis it does, and over a range where the end is
+/// past the start wherever the coordinates around it are.
 pub(super) fn takes_a_trip(l: &Loop, ctx: &SimplifyCtx) -> bool {
     let Range { start, end } = l.walk();
     l.range.is_none() || before(&start, &end, ctx)
 }
 
 /// Whether `start < end` wherever the coordinates are. A bound that is the largest or the smallest of sides is taken
-/// side by side, and each difference is taken as one sum, so its two ends are read together: `maximum(0, i - 3) < i + 1`
-/// holds.
+/// side by side, and each difference is taken as one sum, so its two ends are read together: `maximum(0, i - 3) < i +
+/// 1` holds.
 fn before(start: &Expression, end: &Expression, ctx: &SimplifyCtx) -> bool {
     match (start.operation(), end.operation()) {
         (Some((Operation::Maximum, sides)), _) => sides.iter().all(|side| before(side, end, ctx)),
@@ -635,6 +635,7 @@ fn before(start: &Expression, end: &Expression, ctx: &SimplifyCtx) -> bool {
     }
 }
 
+/// Whether `stmt`, or one under it, updates `name`: a copy taken ahead of it does not see the update.
 fn updates(stmt: &Statement, name: Name) -> bool {
     let under = |body: &Body| body.stmts().iter().any(|inner| updates(inner, name));
     matches!(stmt, Statement::Accum(a) if a.name == name)

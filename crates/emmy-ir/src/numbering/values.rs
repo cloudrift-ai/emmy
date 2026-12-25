@@ -54,11 +54,6 @@ impl Numbering {
     pub fn ordinal(&self, here: &StmtRef) -> usize {
         self.index[here]
     }
-
-    /// The number applied to its coordinate expressions as spelled.
-    pub fn instance(&self, ordinal: usize) -> Option<&(Number, Vec<Param>)> {
-        self.numbers[ordinal].as_ref()
-    }
 }
 
 /// What a value is: its number, and the coordinate expressions the number is applied to.
@@ -507,7 +502,7 @@ impl Context<'_> {
         self.abstract_under(e, None, params, ops)
     }
 
-    /// [`Context::abstract_`], with the node at `kept` keyed by its parts: the term [`Context::term_apart`] found.
+    /// [`Context::abstract_`], with the node at `kept` keyed by its parts: the choice [`Context::added`] leaves.
     fn abstract_under(
         &mut self,
         e: &Expression,
@@ -661,8 +656,8 @@ impl Context<'_> {
         Key::tuple([Key::tag(Tag::Free), Key::Str(*name)])
     }
 
-    /// The loops around this place that carry the accumulator `name` from one trip to the next, the outermost first: each
-    /// one that updates it, in from the one that starts it. The value `name` holds here is the one of their step.
+    /// The loops around this place that carry the accumulator `name` from one trip to the next, the outermost first:
+    /// each one that updates it, in from the one that starts it. The value `name` holds here is the one of their step.
     fn carrying(&self, name: &Name) -> Vec<Name> {
         let mut carrying = Vec::new();
         for block in self.path.iter().rev() {
@@ -684,8 +679,8 @@ impl Context<'_> {
         carrying
     }
 
-    /// What a read of `name`, which holds `value`, takes. Inside the loops that carry an accumulator that is the sum up to
-    /// their step, and behind them the whole of it.
+    /// What a read of `name`, which holds `value`, takes. Inside the loops that carry an accumulator that is the sum up
+    /// to their step, and behind them the whole of it.
     fn running(&mut self, name: &Name, value: Value) -> Value {
         if !self.steps.contains_key(name) {
             return value;
@@ -1435,7 +1430,7 @@ fn bare(depth: usize) -> Param {
 }
 
 /// The place of an integer that stands inside a subroutine a body calls: no node of the body, so nothing writes it.
-pub const INSIDE_A_CALL: usize = 0;
+const INSIDE_A_CALL: usize = 0;
 
 /// What marks a parameter as the integer a coordinate expression adds, beside the integer and the place it is
 /// written at ([`numbered`]).
@@ -1459,20 +1454,15 @@ fn set_apart_of(param: &Param) -> Option<(&Key, i64)> {
     }
 }
 
-/// The integer a parameter of [`numbered`] stands for and the place it is written at, in the order the
-/// body's statements are numbered; `None` for a parameter that is a coordinate form. A place is told by its node,
-/// and the integer here says nothing of it.
-pub fn offset_of(param: &Param) -> Option<(i64, i64)> {
-    let (told, site) = set_apart_of(param)?;
-    Some(match told {
-        Key::Literal(Num::Int(offset)) => (*offset, site),
-        _ => (0, site),
-    })
+/// Which of the numbering's sites a parameter of [`numbered`] that is an integer set apart is, in the order the
+/// body's statements are numbered; `None` for a parameter that is a coordinate form.
+pub(super) fn offset_of(param: &Param) -> Option<i64> {
+    Some(set_apart_of(param)?.1)
 }
 
-/// [`value_numbers`], and where `apart`, with the integer every affine coordinate expression adds and every static extent
-/// a parameter of its own: the copies of one step, which read at successive offsets and mask at successive bounds,
-/// number alike and differ in those parameters.
+/// [`value_numbers`], and where `apart`, with the integer every affine coordinate expression adds and every static
+/// extent a parameter of its own: the copies of one step, which read at successive offsets and mask at successive
+/// bounds, number alike and differ in those parameters.
 pub(super) fn numbered(
     body: &Body,
     resource_key: &dyn Fn(&Name) -> Key,
@@ -1492,8 +1482,8 @@ pub(super) fn numbered_at(
 ) -> Numbering {
     // What a state holds is what its update computes, which may read another state so: the body is numbered again under
     // what the states were found to be, twice for each of them, as many times as it takes to tell two bodies of that
-    // many states apart. An update that goes on from what the others left needs fewer: once a round tells no more states
-    // apart than the one before it, no later one does.
+    // many states apart. An update that goes on from what the others left needs fewer: once a round tells no more
+    // states apart than the one before it, no later one does.
     let mut steps = states_of(body);
     let (mut round, mut apart_before) = (0, 1);
     loop {

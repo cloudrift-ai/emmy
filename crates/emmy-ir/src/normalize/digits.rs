@@ -40,7 +40,7 @@ struct Walked {
 
 /// `body`, the statements of a nest, with `f` applied to each expression of it, and the result simplified under the
 /// ranges `ctx`.
-fn rewritten(
+fn with_expressions_simplified(
     body: &Body,
     ctx: &SimplifyCtx,
     f: &dyn Fn(&Expression) -> Expression,
@@ -84,7 +84,7 @@ pub(super) fn read_together(body: &Body, a: Name, b: Name, extent: i64) -> bool 
 
 /// `e` with the coordinates `a` and `b` read as the one coordinate `flat`, which is `extent * a + b`: a sum that
 /// takes them so reads `flat`, and any other read of one of them its quotient or what that leaves.
-pub(super) fn as_one(e: &Expression, a: Name, b: Name, flat: Name, extent: i64) -> Expression {
+fn as_one(e: &Expression, a: Name, b: Name, flat: Name, extent: i64) -> Expression {
     let reads = |e: &Expression| e.reads(a) || e.reads(b);
     if !reads(e) {
         return e.clone();
@@ -117,6 +117,38 @@ pub(super) fn as_one(e: &Expression, a: Name, b: Name, flat: Name, extent: i64) 
         }
         None => e.map_children(&mut |child| as_one(child, a, b, flat, extent)),
     }
+}
+
+/// `body` with the coordinates of `outer` and `inner` read as the one coordinate they are together ([`as_one`]), and
+/// that coordinate; `None` where one of them has no static extent. `ctx` are the ranges around the two.
+fn joined(
+    body: &Body,
+    outer: &Axis,
+    inner: &Axis,
+    ctx: &SimplifyCtx,
+) -> Result<Option<(Body, Arc<Axis>)>> {
+    let (a, b) = (outer.name, inner.name);
+    let (Some(taken), Some(by)) = (outer.extent.as_static(), inner.extent.as_static()) else {
+        return Ok(None);
+    };
+    let flat = Name::new(&format!("{a}_{b}"));
+    let axis = Axis::new(&flat, Dim::static_(taken * by), None);
+    let ctx = extend_simplify_ctx(ctx, &axis);
+    let read = with_expressions_simplified(body, &ctx, &|e| as_one(e, a, b, flat, by))?;
+    Ok(Some((read, axis)))
+}
+
+/// [`joined`] where the two are read only together: `None` too where a read takes the one coordinate apart again.
+pub(super) fn joined_whole(
+    body: &Body,
+    outer: &Axis,
+    inner: &Axis,
+    ctx: &SimplifyCtx,
+) -> Result<Option<(Body, Arc<Axis>)>> {
+    let whole = |(read, axis): &(Body, Arc<Axis>)| {
+        divisors(read, axis.name, &extend_simplify_ctx(ctx, axis)).is_empty()
+    };
+    Ok(joined(body, outer, inner, ctx)?.filter(whole))
 }
 
 /// The numbers `e` divides the coordinate `name` by, or takes its remainder by, into `out`: the divisor of each
@@ -183,6 +215,26 @@ pub(super) fn digits_of(extent: i64, divisors: &BTreeSet<i64>, short: bool) -> V
     digits
 }
 
+/// The coordinate `name` in digits of the extents `digits`, the most significant first: what each digit is called and
+/// the number it is taken by, and the sum of them the coordinate is.
+pub(super) fn spelled(name: Name, digits: &[i64]) -> (Vec<(Name, i64)>, Expression) {
+    let mut weight: i64 = digits.iter().product();
+    let names = digits.iter().enumerate().map(|(place, extent)| {
+        weight /= extent;
+        (Name::new(&format!("{name}_d{place}")), weight)
+    });
+    let names: Vec<(Name, i64)> = names.collect();
+    let terms = names.iter().map(|(digit, weight)| {
+        Expression::binary(
+            Operation::Multiply,
+            Expression::int(*weight),
+            Expression::var(digit),
+        )
+    });
+    let sum = terms.reduce(|sum, term| Expression::binary(Operation::Add, sum, term));
+    (names, sum.unwrap_or(Expression::int(0)))
+}
+
 /// The nest `outer` heads with each of its coordinates in its digits; `None` where it stands so already.
 fn in_digits(outer: &Loop, ctx: &SimplifyCtx) -> Result<Option<Arc<Statement>>> {
     let (chain, given) = free_chain(outer);
@@ -211,30 +263,25 @@ fn in_digits(outer: &Loop, ctx: &SimplifyCtx) -> Result<Option<Arc<Statement>>> 
     'joined: loop {
         for outer in 0..loops.len() {
             for inner in (0..loops.len()).filter(|inner| *inner != outer) {
-                let (a, b) = (loops[outer].held.axis.name, loops[inner].held.axis.name);
-                let extent = loops[inner].extent;
-                if !read_together(&terminal, a, b, extent) {
+                let (high, low) = (&loops[outer], &loops[inner]);
+                let (a, b) = (&high.held.axis, &low.held.axis);
+                if !read_together(&terminal, a.name, b.name, low.extent) {
                     continue;
                 }
-                let flat = Name::new(&format!("{a}_{b}"));
-                let whole = loops[outer].extent * extent;
-                let axis = Axis::new(&flat, Dim::static_(whole), None);
+                let Some((read, axis)) = joined(&terminal, a, b, &under(&loops))? else {
+                    continue;
+                };
+                let extent = high.extent * low.extent;
                 let held = Loop {
-                    axis: axis.clone(),
-                    ..loops[outer].held.clone()
+                    axis,
+                    ..high.held.clone()
                 };
-                let mut joined = members[outer].clone();
-                joined.extend(members[inner].iter().copied());
-                loops[outer] = Walked {
-                    held,
-                    extent: whole,
-                };
-                members[outer] = joined;
+                terminal = read;
+                loops[outer] = Walked { held, extent };
                 loops.remove(inner);
+                let digits = members[inner].clone();
+                members[outer].extend(digits);
                 members.remove(inner);
-                terminal = rewritten(&terminal, &under(&loops), &|e| {
-                    as_one(e, a, b, flat, extent)
-                })?;
                 continue 'joined;
             }
         }
@@ -260,36 +307,22 @@ fn in_digits(outer: &Loop, ctx: &SimplifyCtx) -> Result<Option<Arc<Statement>>> 
             continue;
         }
         let name = walked.held.axis.name;
-        let mut weight = walked.extent;
-        let mut sum: Option<Expression> = None;
-        for (place, extent) in digits.iter().enumerate() {
-            let digit = Name::new(&format!("{name}_d{place}"));
-            weight /= extent;
-            let term = Expression::binary(
-                Operation::Multiply,
-                Expression::int(weight),
-                Expression::var(&digit),
-            );
-            sum = Some(match sum {
-                Some(sum) => Expression::binary(Operation::Add, sum, term),
-                None => term,
-            });
+        let (names, sum) = spelled(name, digits);
+        for ((digit, _), extent) in names.into_iter().zip(digits) {
+            let (axis, extent) = (Axis::new(&digit, Dim::static_(*extent), None), *extent);
             let held = Loop {
-                axis: Axis::new(&digit, Dim::static_(*extent), None),
+                axis,
                 ..walked.held.clone()
             };
-            let extent = *extent;
             nest.push(Walked { held, extent });
         }
-        at.extend(sum.map(|sum| (name, sum)));
+        at.insert(name, sum);
     }
-    let body = rewritten(&terminal, &under(&nest), &|e| e.substitute(&at))?;
-    let made = nest.iter().rev().fold(body, |body, walked| {
-        Body::new(vec![Arc::new(Statement::Loop(Loop {
-            body,
-            ..walked.held.clone()
-        }))])
-    });
+    let body = with_expressions_simplified(&terminal, &under(&nest), &|e| e.substitute(&at))?;
+    let made = nest
+        .iter()
+        .rev()
+        .fold(body, |body, walked| walked.held.around(body));
     Ok(Some(made.stmts()[0].clone()))
 }
 
@@ -305,8 +338,7 @@ fn folded_together(outer: &Loop, ctx: &SimplifyCtx) -> Result<Option<Arc<Stateme
     };
     let whole = |l: &Loop| l.range.is_none() && l.step.is_none() && !l.unroll && !l.unrolled;
     let (a, b) = (outer.axis.name, inner.axis.name);
-    let extents = (outer.axis.extent.as_static(), inner.axis.extent.as_static());
-    let (Some(taken), Some(extent)) = extents else {
+    let Some(extent) = inner.axis.extent.as_static() else {
         return Ok(None);
     };
     let both = |stmt: &Arc<Statement>| match &**stmt {
@@ -325,17 +357,13 @@ fn folded_together(outer: &Loop, ctx: &SimplifyCtx) -> Result<Option<Arc<Stateme
     {
         return Ok(None);
     }
-    let flat = Name::new(&format!("{a}_{b}"));
-    let axis = Axis::new(&flat, Dim::static_(taken * extent), None);
-    let under = extend_simplify_ctx(ctx, &axis);
-    let read = rewritten(&inner.body, &under, &|e| as_one(e, a, b, flat, extent))?;
-    if !divisors(&read, flat, &under).is_empty() {
+    let Some((read, axis)) = joined_whole(&inner.body, &outer.axis, &inner.axis, ctx)? else {
         return Ok(None);
-    }
+    };
     let body = read.map(&mut |stmt| {
         Some(vec![match &**stmt {
             Statement::Accum(accum) => Arc::new(Statement::Accum(crate::statement::Accum {
-                axes: [flat].into(),
+                axes: [axis.name].into(),
                 ..accum.clone()
             })),
             _ => stmt.clone(),

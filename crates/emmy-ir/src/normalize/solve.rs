@@ -21,7 +21,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use super::digits::{digits_of, divisors_in};
+use super::digits::{digits_of, divisors_in, spelled};
 use super::outline::summed;
 use crate::Name;
 use crate::axis::SYMBOLIC_AXIS_HI;
@@ -38,12 +38,6 @@ impl Ratio {
     }
 
     fn new(over: i128, under: i128) -> Ratio {
-        fn common(a: i128, b: i128) -> i128 {
-            match b {
-                0 => a.abs(),
-                _ => common(b, a % b),
-            }
-        }
         let by = common(over, under).max(1) * under.signum();
         Ratio(over / by, under / by)
     }
@@ -161,14 +155,6 @@ fn side(rows: &[Row], given: &[&SimplifyCtx]) -> Option<(i128, i128, u128)> {
     Some((read.lo, step, ((read.hi - read.lo) / step + 1) as u128))
 }
 
-/// What the relationships between the arguments come to: how many values each parameter takes, what each argument
-/// is of the parameters, and what each place passes for each parameter.
-struct Related {
-    sides: Vec<u128>,
-    stands: Vec<Expression>,
-    passed: Vec<Vec<Expression>>,
-}
-
 /// The sets of columns a search for the smallest box walks: the columns in the order it takes them, how many values
 /// each takes, whether a set computes every argument, and whether it computes a column already.
 struct Search<'a> {
@@ -228,7 +214,7 @@ fn related(
     given: &[&SimplifyCtx],
     named: &dyn Fn(usize) -> Name,
     tested: &dyn Fn(usize) -> bool,
-) -> Option<Related> {
+) -> Option<Solved> {
     let places = given.len();
     let (binary, kept) = (Expression::binary, |param: usize| {
         Expression::var(&named(param))
@@ -454,8 +440,8 @@ fn related(
     // Of two columns of as many values, the one that takes nothing it reads the other way round stands first: a
     // parameter that is a coordinate walks the way the coordinate does, and what reads it backwards says so.
     let back = |column: &usize| {
-        let rows = columns[*column].rows.iter();
-        { rows }.any(|row| row.terms.values().any(|by| *by < 0))
+        let mut rows = columns[*column].rows.iter();
+        rows.any(|row| row.terms.values().any(|by| *by < 0))
     };
     let mut order: Vec<usize> = Vec::new();
     let mut by_side: Vec<usize> = (0..columns.len()).collect();
@@ -579,7 +565,7 @@ fn related(
             .collect();
         Some(stands(&own, hole, true)?.substitute(&named))
     };
-    Some(Related {
+    Some(Solved {
         sides: picked.iter().map(|column| sides[*column].2).collect(),
         stands: (0..held.len()).map(stands).collect::<Option<_>>()?,
         passed: (0..places).map(|place| passed(&picked, place)).collect(),
@@ -759,13 +745,9 @@ fn in_its_digits(
         if digits.len() == 1 {
             continue;
         }
-        let (mut weight, mut sum) = (digits.iter().product::<i64>(), int(0));
-        for (place, side) in digits.iter().enumerate() {
-            weight /= side;
-            let digit = Name::new(&format!("{name}_d{place}"));
+        let (names, sum) = spelled(name, &digits);
+        for ((digit, weight), side) in names.into_iter().zip(&digits) {
             ctx = ctx.extend(&digit, Interval::new(0, i128::from(*side) - 1), None);
-            let term = binary(Operation::Multiply, int(weight), Expression::var(&digit));
-            sum = binary(Operation::Add, sum, term);
             let over = binary(Operation::Divide, Expression::var(&name), int(weight));
             back.insert(digit, binary(Operation::Remainder, over, int(*side)));
         }
@@ -833,6 +815,7 @@ fn in_digits(
     }
 }
 
+/// The greatest common divisor.
 fn common(a: i128, b: i128) -> i128 {
     match b {
         0 => a.abs(),

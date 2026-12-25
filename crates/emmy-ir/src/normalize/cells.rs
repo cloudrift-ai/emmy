@@ -14,14 +14,12 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::digits::{as_one, divisors, read_together};
-use super::extend_simplify_ctx;
-use super::outline::substituted;
-use crate::axis::{Axis, Dim};
+use super::calls::object;
+use super::digits::{joined_whole, read_together};
 use crate::body::{Body, Seed, Subroutine};
 use crate::elementwise::Operation;
 use crate::expr::{Expression, SimplifyCtx};
-use crate::field::Axes;
+use crate::field::{Axes, Exprs};
 use crate::numbering::{Key, role};
 use crate::statement::*;
 use crate::{Name, Result};
@@ -30,39 +28,37 @@ use crate::{Name, Result};
 /// the step first.
 type Kept = Vec<usize>;
 
-fn object(sub: &Arc<Subroutine>) -> usize {
-    Arc::as_ptr(sub) as usize
-}
-
-/// `body` with each statement `over` gives another for that other, at any depth; `body` itself where it gives none.
+/// `body` with each statement `over` gives another for that other, at any depth.
 fn rewritten(body: &Body, over: &dyn Fn(&Statement) -> Option<Statement>) -> Body {
-    let mut found = false;
-    let made = body.map_stmts(&mut |stmt| {
-        Some(match over(stmt) {
-            Some(other) => {
-                found = true;
-                Arc::new(other)
-            }
-            None => stmt.clone(),
-        })
-    });
-    if found { made } else { body.clone() }
+    body.map_stmts(&mut |stmt| Some(over(stmt).map_or_else(|| stmt.clone(), Arc::new)))
 }
 
-/// `body` with every recurrence it reaches over the cells its reads leave ([`kept_of`]), and every call of one
-/// passing those.
-pub(crate) fn cells_by_their_reads(body: &Body) -> Result<Body> {
+/// What a read of a recurrence passes over its new cells, from what it passed over the ones it had.
+type Passed = Box<dyn Fn(&[Expression]) -> Exprs>;
+
+/// A recurrence over other cells and what a read of it then passes, where it takes others.
+type Other = Option<(Arc<Subroutine>, Passed)>;
+
+/// The step or the seed of a recurrence over other cells, with those, where it can stand over them.
+type Part = Option<(Body, Axes)>;
+
+/// `body` with every recurrence it reaches what `over` makes of it and its step, and every call of one passing what
+/// `over` says; `body` itself where it holds a value of a step. A recurrence whose seed stands over other cells than
+/// its own is left as it is.
+fn over_other_cells(
+    body: &Body,
+    over: &dyn Fn(&Subroutine, &Body) -> Result<Other>,
+) -> Result<Body> {
     if holds_a_value_of_a_step(body)? {
         return Ok(body.clone());
     }
-    // Each recurrence that changed, by the object it is now, with the parameters it kept.
-    let mut moved: HashMap<usize, Kept> = HashMap::new();
-    let passing = |body: &Body, moved: &HashMap<usize, Kept>| {
+    // Each recurrence that changed, by the object it is now.
+    let mut moved: HashMap<usize, Passed> = HashMap::new();
+    let passing = |body: &Body, moved: &HashMap<usize, Passed>| {
         rewritten(body, &|stmt| match stmt {
-            Statement::Call(call) => moved.get(&object(&call.target.0)).map(|kept| {
-                let args = kept.iter().map(|at| call.args[*at].clone());
+            Statement::Call(call) => moved.get(&object(&call.target.0)).map(|passed| {
                 Statement::Call(Call {
-                    args: args.collect(),
+                    args: passed(&call.args),
                     ..call.clone()
                 })
             }),
@@ -71,54 +67,72 @@ pub(crate) fn cells_by_their_reads(body: &Body) -> Result<Body> {
     };
     let made = body.map_reached(&mut |target: Arc<Subroutine>| -> Result<Arc<Subroutine>> {
         let own = passing(&target.body, &moved);
-        let cells = target.axes.len().saturating_sub(1);
-        let seed = target.seed.as_ref().filter(|seed| match seed {
-            Seed::Value(seed) => seed.axes.len() == cells,
-            Seed::Number(_) => true,
+        let fits = target.seed.as_ref().is_some_and(|seed| {
+            (seed.value()).is_none_or(|seed| seed.axes.len() + 1 == target.axes.len())
         });
-        let given: Kept = (0..target.axes.len()).collect();
-        let kept = match seed {
-            Some(_) => kept_of(&target, &own)?,
-            None => given.clone(),
-        };
-        if kept == given {
-            return target.with_parts(target.axes.clone(), own, target.seed.clone());
+        if fits && let Some((made, passed)) = over(&target, &own)? {
+            moved.insert(object(&made), passed);
+            return Ok(made);
         }
-        // A cell that goes is the one value it has, wherever the step or the seed reads it.
-        let gone = |axes: &Axes, by: usize| -> HashMap<Name, Expression> {
-            let stay = |at: &usize| kept.contains(&(at + by));
-            let left = (0..axes.len()).filter(|at| !stay(at));
-            left.map(|at| (axes[at].name, Expression::int(0))).collect()
-        };
-        let own = substituted(&own, &gone(&target.axes, 0));
-        let own = rewritten(&own, &|stmt| match stmt {
-            Statement::Recur(read) => Some(Statement::Recur(Recur {
-                args: kept.iter().map(|at| read.args[*at].clone()).collect(),
-                ..read.clone()
-            })),
-            _ => None,
-        });
-        let seed = match &target.seed {
-            Some(Seed::Value(seed)) => {
-                let axes: Vec<_> = kept[1..]
-                    .iter()
-                    .map(|at| seed.axes[at - 1].clone())
-                    .collect();
-                let body = substituted(&seed.body, &gone(&seed.axes, 1));
-                Some(Seed::Value(seed.with_parts(
-                    axes.into(),
-                    body,
-                    seed.seed.clone(),
-                )?))
-            }
-            other => other.clone(),
-        };
-        let axes: Vec<_> = kept.iter().map(|at| target.axes[*at].clone()).collect();
-        let made = target.with_parts(axes.into(), own, seed)?;
-        moved.insert(object(&made), kept);
-        Ok(made)
+        target.with_parts(target.axes.clone(), own, target.seed.clone())
     })?;
     Ok(passing(&made, &moved))
+}
+
+/// The recurrence `sub`, whose step is `step`, with each read of it a step back passing what `passed` makes of what
+/// it passed, and its step and its seed what `part` makes of each: a body, the axes it stands over, and how many
+/// parameters of the recurrence stand ahead of the first of those. `None` where `part` makes nothing of one.
+fn with_cells(
+    sub: &Subroutine,
+    step: &Body,
+    passed: Passed,
+    part: &dyn Fn(&Body, &Axes, usize) -> Result<Part>,
+) -> Result<Other> {
+    let step = rewritten(step, &|stmt| match stmt {
+        Statement::Recur(read) => Some(Statement::Recur(Recur {
+            args: passed(&read.args),
+            ..read.clone()
+        })),
+        _ => None,
+    });
+    let Some((step, axes)) = part(&step, &sub.axes, 0)? else {
+        return Ok(None);
+    };
+    let seed = match &sub.seed {
+        Some(Seed::Value(seed)) => {
+            let Some((body, axes)) = part(&seed.body, &seed.axes, 1)? else {
+                return Ok(None);
+            };
+            Some(Seed::Value(seed.with_parts(
+                axes,
+                body,
+                seed.seed.clone(),
+            )?))
+        }
+        other => other.clone(),
+    };
+    let made = Subroutine::new(sub.name, axes, step, sub.result, seed)?;
+    Ok(Some((made, passed)))
+}
+
+/// `body` with every recurrence it reaches over the cells its reads leave ([`kept_of`]).
+pub(crate) fn cells_by_their_reads(body: &Body) -> Result<Body> {
+    over_other_cells(body, &|sub, step| {
+        let kept = kept_of(sub, step)?;
+        if kept.iter().copied().eq(0..sub.axes.len()) {
+            return Ok(None);
+        }
+        // A cell that goes is the one value it has, wherever the step or the seed reads it.
+        let part = |body: &Body, axes: &Axes, ahead: usize| {
+            let gone = (0..axes.len()).filter(|at| !kept.contains(&(at + ahead)));
+            let gone = gone.map(|at| (axes[at].name, Expression::int(0))).collect();
+            let axes = kept[ahead..].iter().map(|at| axes[at - ahead].clone());
+            Ok(Some((body.substitute(&gone), axes.collect())))
+        };
+        let own = kept.clone();
+        let passed: Passed = Box::new(move |args| own.iter().map(|at| args[*at].clone()).collect());
+        with_cells(sub, step, passed, &part)
+    })
 }
 
 /// Whether `body` holds a value of a step anywhere: a subroutine that reads a recurrence it does not hold, or a call
@@ -147,120 +161,53 @@ fn holds_a_value_of_a_step(body: &Body) -> Result<bool> {
 /// step back at the two as they stand, which is at the one. A call passes `4 * a + b` for whatever it passed for the
 /// two. Cells some read takes apart stay two.
 pub(crate) fn cells_read_together(body: &Body) -> Result<Body> {
-    if holds_a_value_of_a_step(body)? {
-        return Ok(body.clone());
-    }
-    // Each recurrence that changed, by the object it is now: the places of the two cells, and how many values the
-    // second takes.
-    let mut joined: HashMap<usize, (usize, usize, i64)> = HashMap::new();
-    let one = |args: &[Expression], (high, low, by): (usize, usize, i64)| -> Vec<Expression> {
-        let flat = Expression::binary(
-            Operation::Add,
-            Expression::binary(Operation::Multiply, Expression::int(by), args[high].clone()),
-            args[low].clone(),
-        );
-        let kept = (0..args.len()).filter(|at| *at != low);
-        kept.map(|at| {
-            if at == high {
-                flat.clone()
-            } else {
-                args[at].clone()
-            }
-        })
-        .collect()
-    };
-    let passing = |body: &Body, joined: &HashMap<usize, (usize, usize, i64)>| {
-        rewritten(body, &|stmt| match stmt {
-            Statement::Call(call) => joined.get(&object(&call.target.0)).map(|cells| {
-                Statement::Call(Call {
-                    args: one(&call.args, *cells).into(),
-                    ..call.clone()
-                })
-            }),
-            _ => None,
-        })
-    };
-    // `body` over `axes` with the cells at `high` and `low` read as one, or `None` where a read takes them apart.
-    let together =
-        |body: &Body, axes: &Axes, high: usize, low: usize| -> Result<Option<(Body, Axes)>> {
-            let (a, b) = (axes[high].name, axes[low].name);
-            let extents = (axes[high].extent.as_static(), axes[low].extent.as_static());
-            let (Some(taken), Some(by)) = extents else {
-                return Ok(None);
+    let made = over_other_cells(body, &|sub, step| {
+        let cells = 1..sub.axes.len();
+        let pairs = (cells.clone()).flat_map(|high| cells.clone().map(move |low| (high, low)));
+        for (high, low) in pairs.filter(|(high, low)| high != low) {
+            let (outer, inner) = (sub.axes[high].name, sub.axes[low].name);
+            let Some(by) = sub.axes[low].extent.as_static() else {
+                continue;
             };
-            let flat = Name::new(&format!("{a}_{b}"));
-            let axis = Axis::new(&flat, Dim::static_(taken * by), None);
-            let mut apart = false;
-            let read = body.map_stmts(&mut |stmt| {
-                Some(match &**stmt {
-                    Statement::Recur(read) => {
-                        let stands = |at: usize, name: Name| {
-                            read.args.get(at).and_then(|e| e.as_var()) == Some(&name)
-                        };
-                        apart |= !(stands(high, a) && stands(low, b));
-                        let mut args = read.args.to_vec();
-                        args[high] = Expression::var(&flat);
-                        args.remove(low);
-                        Arc::new(Statement::Recur(Recur {
-                            args: args.into(),
-                            ..read.clone()
-                        }))
-                    }
-                    _ => Statement::map_expressions(stmt, &mut |e| as_one(e, a, b, flat, by)),
-                })
+            let as_they_stand = |stmt: &Arc<Statement>| match &**stmt {
+                Statement::Recur(read) => [(high, outer), (low, inner)]
+                    .iter()
+                    .all(|(at, name)| read.args.get(*at).and_then(|e| e.as_var()) == Some(name)),
+                _ => true,
+            };
+            if !read_together(step, outer, inner, by)
+                || !step.iter_stmts().iter().all(as_they_stand)
+            {
+                continue;
+            }
+            let part = |body: &Body, axes: &Axes, ahead: usize| {
+                let (high, low) = (high - ahead, low - ahead);
+                let one = joined_whole(body, &axes[high], &axes[low], &SimplifyCtx::empty())?;
+                Ok(one.map(|(read, one)| {
+                    let mut axes = axes.to_vec();
+                    axes[high] = one;
+                    axes.remove(low);
+                    (read, axes.into())
+                }))
+            };
+            let passed: Passed = Box::new(move |args| {
+                let mut args = args.to_vec();
+                let taken = Expression::binary(
+                    Operation::Multiply,
+                    Expression::int(by),
+                    args[high].clone(),
+                );
+                args[high] = Expression::binary(Operation::Add, taken, args[low].clone());
+                args.remove(low);
+                args.into()
             });
-            let ctx = extend_simplify_ctx(&SimplifyCtx::empty(), &axis);
-            if apart || !divisors(&read, flat, &ctx).is_empty() {
-                return Ok(None);
+            if let Some(found) = with_cells(sub, step, passed, &part)? {
+                return Ok(Some(found));
             }
-            let mut made: Vec<_> = axes.iter().cloned().collect();
-            made[high] = axis;
-            made.remove(low);
-            Ok(Some((read, made.into())))
-        };
-    let made = body.map_reached(&mut |target: Arc<Subroutine>| -> Result<Arc<Subroutine>> {
-        let own = passing(&target.body, &joined);
-        let kept = target.with_parts(target.axes.clone(), own.clone(), target.seed.clone())?;
-        if !target.is_recurrence() {
-            return Ok(kept);
         }
-        let cells = 1..target.axes.len();
-        for (high, low) in cells
-            .clone()
-            .flat_map(|high| cells.clone().map(move |low| (high, low)))
-        {
-            let (a, b) = (target.axes[high].name, target.axes[low].name);
-            let Some(by) = target.axes[low].extent.as_static().filter(|_| high != low) else {
-                continue;
-            };
-            if !read_together(&own, a, b, by) {
-                continue;
-            }
-            let Some((step, axes)) = together(&own, &target.axes, high, low)? else {
-                continue;
-            };
-            let seed = match &target.seed {
-                Some(Seed::Value(seed)) if seed.axes.len() + 1 == target.axes.len() => {
-                    match together(&seed.body, &seed.axes, high - 1, low - 1)? {
-                        Some((body, axes)) => Some(Seed::Value(seed.with_parts(
-                            axes,
-                            body,
-                            seed.seed.clone(),
-                        )?)),
-                        None => continue,
-                    }
-                }
-                Some(Seed::Value(_)) => continue,
-                other => other.clone(),
-            };
-            let made = target.with_parts(axes, step, seed)?;
-            joined.insert(object(&made), (high, low, by));
-            return Ok(made);
-        }
-        Ok(kept)
+        Ok(None)
     })?;
-    let made = passing(&made, &joined);
-    match joined.is_empty() {
+    match made.ptr_eq(body) {
         true => Ok(made),
         // A recurrence over three cells read together is two cells after one pass.
         false => cells_read_together(&made),

@@ -25,14 +25,6 @@ impl Roles {
     }
 }
 
-impl std::ops::BitOr for Roles {
-    type Output = Roles;
-
-    fn bitor(self, other: Roles) -> Roles {
-        self.or(other)
-    }
-}
-
 pub const DEFINES: Roles = Roles(1 << 0);
 pub const READS: Roles = Roles(1 << 1);
 pub const UPDATES: Roles = Roles(1 << 2);
@@ -57,7 +49,6 @@ pub const NAMES: Roles = DEFINES.or(READS).or(UPDATES).or(LOCAL);
 pub const DEFINING: Roles = DEFINES.or(UPDATES);
 pub const READING: Roles = READS.or(UPDATES);
 pub const BUFFERS: Roles = BUFFER_READ.or(BUFFER_WRITE);
-pub const CARRIED: Roles = STMTS.or(TERM);
 
 /// What a statement type is as a whole, as a set of flags.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -120,10 +111,8 @@ macro_rules! with_statement_types {
                 }
                 /// The one scalar definition: `name = value`, a pure value of the `Value` class over SSA names and
                 /// literals, one operation of the table: the normal form gives every nested operation node a definition
-                /// of its own, and a sum in affine form is one node. `dtype` overrides the promotion of the operands when set: the
-                /// `demote_to_write_dtype` Kernel IR pass stamps it on an `Assign` whose result only feeds dtype-narrower
-                /// consumers, so a softmax or RMSNorm epilogue feeding an f16 store computes in f16 end to
-                /// end without spurious promotions.
+                /// of its own, and a sum in affine form is one node. `dtype` overrides the promotion of the operands when
+                /// set. The `120_explicit_conversions` pass sets it on every definition of a lowered body.
                 shared Assign {PURE} {
                     name: Name [DEFINES],
                     value: Expression [EXPRESSION | READS] : Value,
@@ -422,7 +411,7 @@ macro_rules! with_statement_types {
                 /// `nbytes` ∈ {4, 8, 16} (the cp.async copy sizes). 16-byte copies use the `.cg` (cache-global, bypass-L1)
                 /// qualifier — the streaming form CUTLASS / cuBLAS use, requiring 16-byte-aligned smem + global addresses — and
                 /// 4/8-byte copies use `.ca`. `smem_index` / `src_index` address the *start* of the contiguous chunk;
-                /// `_stage_expand` picks the widest legal `nbytes` so e.g. an fp16 tile stages 8 halves per `cp.async`.
+                /// `cp_async_fill` picks the widest legal `nbytes` so e.g. an fp16 tile stages 8 halves per `cp.async`.
                 ///
                 /// The shared address is 32-bit and the global one 64-bit; indices flatten against the buffer's declared shape
                 /// (same as `Load` / `Write`).

@@ -366,10 +366,6 @@ impl Body {
         let _ = self.0.sorted.set(());
     }
 
-    pub fn from_statements(stmts: impl IntoIterator<Item = Statement>) -> Body {
-        Body::new(stmts.into_iter().map(Arc::new).collect())
-    }
-
     pub fn empty() -> Body {
         static EMPTY: OnceLock<Body> = OnceLock::new();
         EMPTY.get_or_init(|| Body::new(Vec::new())).clone()
@@ -453,6 +449,12 @@ impl Body {
     /// `f` applied to each statement; this body itself when every statement comes back as it was.
     pub fn map_each(&self, f: &mut dyn FnMut(&Arc<Statement>) -> Arc<Statement>) -> Body {
         infallible(self.try_map_each(&mut |stmt| Ok::<_, std::convert::Infallible>(f(stmt))))
+    }
+
+    /// This body with each free name of `at` the expression it maps to, at any depth, all at once: a name may take the
+    /// name another had.
+    pub fn substitute(&self, at: &HashMap<Name, Expression>) -> Body {
+        self.map_each(&mut |stmt| Statement::substitute(stmt, at))
     }
 
     /// `f` on each statement of this body, none descended into; an error ends the walk.
@@ -1990,14 +1992,14 @@ mod tests {
             "a NaN literal keys like its copy"
         );
         let coefficient = |c: f64| {
-            Body::from_statements([Statement::Assign(Assign {
+            Body::new(vec![Arc::new(Statement::Assign(Assign {
                 name: "v".into(),
                 value: Expression::apply(
                     Operation::Multiply,
                     vec![Expression::float(c), Expression::var("x")],
                 ),
                 dtype: None,
-            })])
+            }))])
         };
         assert_eq!(
             coefficient(0.0),

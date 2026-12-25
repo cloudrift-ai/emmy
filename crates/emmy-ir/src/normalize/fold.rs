@@ -26,7 +26,7 @@ use crate::types::{given_types, literal_binding, type_under, value_types};
 /// A value a kernel loads or computes is taken to be finite, so an infinity added to it is that infinity, and nothing
 /// over it is nothing. An infinity the body spells is no such value: it keeps its exact arithmetic, so a name it may
 /// reach is never taken to be finite.
-pub(crate) struct Infinities(HashMap<Name, [bool; 2]>);
+struct Infinities(HashMap<Name, [bool; 2]>);
 
 impl Infinities {
     pub(crate) fn of(body: &Body) -> Infinities {
@@ -96,8 +96,8 @@ impl Infinities {
         }
     }
 
-    /// The literal `value` is whatever it reads: a sum that adds an infinity is that infinity where no term may hold the
-    /// other, and no times a value, or nothing over it, is nothing.
+    /// The literal `value` is whatever it reads: a sum that adds an infinity is that infinity where no term may hold
+    /// the other, and no times a value, or nothing over it, is nothing.
     pub(crate) fn literal(&self, value: &Expression) -> Option<Expression> {
         let (op, args) = value.operation()?;
         if !affine_node(op, args, ExprClass::Value) {
@@ -138,8 +138,8 @@ fn either(one: [bool; 2], other: [bool; 2]) -> [bool; 2] {
 /// number rounded is itself: `0.0 + x`, `1.0 * x`, `max(-inf, x)`, `max(x, x)`, the floor of an integer. The type must
 /// stay what it is. A float literal makes an operation over integers a float one, and a typed constant gives it its
 /// width, so an operation another type comes of stays as written. So does one over a value whose type nothing says (a
-/// load ahead of the join). A value that is a literal whatever it reads ([`Infinities::literal`]) is that literal, at the
-/// type it computes at.
+/// load ahead of the join). A value that is a literal whatever it reads ([`Infinities::literal`]) is that literal, at
+/// the type it computes at.
 pub fn fold_neutral_operands(body: &Body) -> Body {
     // The names bound to a constant: one with a type of its own is not spelled into its readers.
     let mut constants: HashMap<Name, f64> = HashMap::new();
@@ -195,10 +195,10 @@ pub fn fold_neutral_operands(body: &Body) -> Body {
 }
 
 /// `body` with every value and every total saying its type, where its operands give it one, and every whole-number
-/// branch of a choice at the choice's type. The first step of the operations: a rule that gives a statement other operands then
-/// leaves its type what it was, and one that writes a statement says the type. A copy says a type only where it
-/// converts, so placement reads through any other. A value of integer literals alone says none: a literal is a number
-/// its reader gives a type, whatever 32 bits hold.
+/// branch of a choice at the choice's type. The first step of the operations: a rule that gives a statement other
+/// operands then leaves its type what it was, and one that writes a statement says the type. A copy says a type only
+/// where it converts, so placement reads through any other. A value of integer literals alone says none: a literal is a
+/// number its reader gives a type, whatever 32 bits hold.
 pub(crate) fn state_types(body: &Body) -> Body {
     let types = value_types(body);
     let mut bare: HashSet<Name> = HashSet::new();
@@ -222,8 +222,8 @@ pub(crate) fn state_types(body: &Body) -> Body {
     let mut taken = calls::names(body);
     spliced(body, &mut |stmt| match &**stmt {
         // A sum of f16 values said to be wider computes at f32, and an operation inside it at its own type. Its f16
-        // operands are converted ahead of it and an f16 operation inside it is a value of its own, so no spelling of the
-        // sum computes a part of it at another type.
+        // operands are converted ahead of it and an f16 operation inside it is a value of its own, so no spelling of
+        // the sum computes a part of it at another type.
         Statement::Assign(a)
             if a.dtype.is_some_and(|dtype| dtype != DType::F16)
                 && type_under(&a.value, &types) == Some(DType::F16)
@@ -414,8 +414,8 @@ fn literal_of(value: &Expression, read: bool) -> Option<Expression> {
 }
 
 /// The totals of the loop `stmt` that fold nothing but the neutral element of their operation, from that element, each
-/// bound to the element: a sum of zeros is zero, however many of them the loop walks. An operation a kernel seeds with a
-/// stand-in for its neutral element (a maximum, from `-1e30`) folds to the stand-in there, and is left as it is.
+/// bound to the element: a sum of zeros is zero, however many of them the loop walks. An operation a kernel seeds with
+/// a stand-in for its neutral element (a maximum, from `-1e30`) folds to the stand-in there, and is left as it is.
 fn neutral_totals(stmt: &Arc<Statement>) -> Vec<(Name, Arc<Statement>)> {
     let Statement::Loop(l) = &**stmt else {
         return Vec::new();
@@ -442,9 +442,9 @@ fn neutral_totals(stmt: &Arc<Statement>) -> Vec<(Name, Arc<Statement>)> {
 
 /// Every `Let` of a float literal at the default precision, or of an integer literal with no declared width, spelled
 /// into the expressions that read it, in its scope and the scopes under it: a constant is a literal, not a binding.
-/// The `Let` stays until nothing reads it. A whole number or a boolean of another type is one to a conversion to a float
-/// alone. What the literals make a literal is one to the readers behind it, so a chain
-/// of any length settles at once.
+/// The `Let` stays until nothing reads it. A whole number or a boolean of another type is one to a conversion to a
+/// float alone. What the literals make a literal is one to the readers behind it, so a chain of any length settles at
+/// once.
 pub fn inline_literals(body: &Body) -> Body {
     type Held = HashMap<Name, Expression>;
     fn scope(body: &Body, env: &Held, whole: &Held) -> Body {
@@ -596,7 +596,7 @@ pub(crate) fn read_counts(body: &Body, exposed: &HashSet<Name>) -> HashMap<Name,
     counts
 }
 
-pub(crate) fn is_droppable_pure(stmt: &Statement) -> bool {
+fn is_droppable_pure(stmt: &Statement) -> bool {
     match stmt {
         Statement::Load(_) => stmt.is_pure(),
         // A call reads its subroutine's value and a `Recur` the recurrence's: neither does anything else.

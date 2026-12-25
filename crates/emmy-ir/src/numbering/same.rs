@@ -10,14 +10,9 @@
 //! - [`Skeleton`] is that with the integers left out: bodies of one skeleton are one computation at several places.
 //! - [`Identity`] is what a kernel is: what its normal form computes, each buffer told by its type and its use and
 //!   not by its name ([`crate::identity`]). Evidence joins on it, and a kernel is named after it.
-//!
-//! [`same_computation`] takes the cheapest of them that answers, and the normal form where none does. A body of
-//! another's skeleton lies some way from it, which is no equality: [`mapping`] gives the way.
 
 use super::Number;
-use crate::Result;
 use crate::body::Body;
-use crate::normalize::normalize_body;
 
 /// What a body computes once its integers are left out: equal for one computation at two places.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -59,36 +54,10 @@ impl Body {
     }
 }
 
-/// Whether `one` and `other` compute one thing. Each step answers the same question at a greater cost, and a later
-/// one is taken only where the ones before it did not say yes: the bodies as they are written, what each computes
-/// as it stands, and what their normal forms compute. Only the last says no.
-pub fn same_computation(one: &Body, other: &Body) -> Result<bool> {
-    if one == other || one.told() == other.told() {
-        return Ok(true);
-    }
-    let (one, other) = (normalize_body(one)?, normalize_body(other)?);
-    Ok(one == other || one.told() == other.told())
-}
-
-/// How far `other` lies from `one`, where the two are one computation at two places: what each integer of `one`,
-/// in the order their skeleton fixes, moves by. `None` where they are no such two. It reads the bodies as they
-/// stand: a caller that wants what their normal forms say passes those.
-pub fn mapping(one: &Body, other: &Body) -> Option<Vec<i64>> {
-    let (from, to) = (one.apart(), other.apart());
-    let alike = from.number == to.number && from.integers.len() == to.integers.len();
-    alike.then(|| {
-        let pairs = from.integers.iter().zip(&to.integers);
-        pairs
-            .map(|(here, there)| there.value - here.value)
-            .collect()
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeSet, HashMap};
 
-    use super::{mapping, same_computation};
     use crate::normalize::testing::body;
 
     fn product(at: i64, extent: i64, names: [&str; 3]) -> crate::body::Body {
@@ -118,7 +87,6 @@ mod tests {
   out[i] = c",
         );
         assert_eq!(one.told(), turned.told());
-        assert!(same_computation(&one, &turned).unwrap());
     }
 
     #[test]
@@ -148,41 +116,19 @@ mod tests {
         );
         assert_eq!(one.skeleton(), other.skeleton());
         assert_ne!(one.told(), other.told());
-        assert!(!same_computation(&one, &other).unwrap());
-        let moves = mapping(&one, &other).unwrap();
-        let moved: BTreeSet<i64> = moves.iter().copied().collect();
+        let (from, to) = (one.told().integers, other.told().integers);
+        let moved: BTreeSet<i64> = from
+            .iter()
+            .zip(&to)
+            .map(|(here, there)| there - here)
+            .collect();
         assert_eq!(
             moved,
             BTreeSet::from([-2, 0, 4]),
             "the extent, the row of Y, the rows of X and out"
         );
-        let back = mapping(&other, &one).unwrap();
-        assert!(
-            moves
-                .iter()
-                .zip(&back)
-                .all(|(there, here)| there + here == 0)
-        );
         let another = body("for i in 0..8:\n  a = load X[i]\n  out[i] = a");
-        assert_eq!(mapping(&one, &another), None);
-    }
-
-    #[test]
-    fn only_the_normal_form_tells_two_spellings_that_differ_as_they_stand() {
-        // A product by one, a loop of one trip and a nest written in two pieces compute what the plain nest does. No
-        // number of the bodies as they stand says so, and the normal form does.
-        let plain = body("for i in 0..8:\n  f32 a = load X[i]\n  out[i] = a");
-        for spelled in [
-            "for i in 0..8:\n  f32 a = load X[i]\n  b = a * 1.0\n  out[i] = b",
-            "for i in 0..8:\n  for j in 0..1:\n    f32 a = load X[i]\n    out[i] = a",
-            "for i in 0..4:\n  f32 a = load X[i]\n  out[i] = a\nfor j in 0..4:\n  f32 c = load X[j + 4]\n  out[j + 4] = c",
-        ] {
-            let spelled = body(spelled);
-            assert_ne!(plain.told(), spelled.told());
-            assert!(same_computation(&plain, &spelled).unwrap());
-        }
-        let other = body("for i in 0..8:\n  f32 a = load X[i]\n  b = a * 2.0\n  out[i] = b");
-        assert!(!same_computation(&plain, &other).unwrap());
+        assert_ne!(one.skeleton(), another.skeleton());
     }
 
     #[test]

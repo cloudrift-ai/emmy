@@ -26,7 +26,6 @@ pub type Stmts = Arc<[Arc<Statement>]>;
 pub type Branches = Arc<[SelectBranch]>;
 pub type FragmentArgs = Arc<[FragmentArg]>;
 pub type Ints = Arc<[i64]>;
-pub type Floats = Arc<[Float]>;
 
 /// A float with the equality a Python float has (`0.0 == -0.0`), hashable.
 #[derive(Clone, Copy, Debug)]

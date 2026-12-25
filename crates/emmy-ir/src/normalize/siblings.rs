@@ -284,8 +284,8 @@ pub(super) fn reductions_apart(stmt: &Arc<Statement>) -> Result<Vec<Arc<Statemen
 }
 
 /// The statements of each reduction a loop over `body` folds, the ones that read one another while they run as one, and
-/// what the body stores as one with the reductions it reads and the ones that store or load it back, the last; none where they
-/// are one or a loop or a test inside the body folds a state.
+/// what the body stores as one with the reductions it reads and the ones that store or load it back, the last; none
+/// where they are one or a loop or a test inside the body folds a state.
 fn reductions(body: &Body) -> Result<Vec<Body>> {
     let states = body.escaping_states();
     let folds = |stmt: &Statement| {
@@ -375,6 +375,7 @@ fn reductions(body: &Body) -> Result<Vec<Body>> {
     };
     parts.into_iter().map(of).collect()
 }
+
 /// Per statement of `body`, how many loops of `walk` the longest chain of dependences that ends in it has.
 fn places(
     body: &Body,
@@ -485,10 +486,8 @@ fn past(first: &Loop, extent: i64, count: i64) -> Arc<Statement> {
         Expression::int(extent),
     );
     let sigma = HashMap::from([(first.axis.name, on)]);
-    let on = |stmt: &Arc<Statement>| Statement::substitute(stmt, &sigma);
-    let body = Body::new(first.body.stmts().iter().map(on).collect());
     Arc::new(Statement::Loop(Loop {
-        body,
+        body: first.body.substitute(&sigma),
         ..sized(first, count)
     }))
 }
@@ -547,6 +546,10 @@ fn loops_named_apart(stmts: &[Arc<Statement>]) -> Vec<Arc<Statement>> {
     out
 }
 
+fn names(held: &[Name]) -> BTreeSet<Name> {
+    held.iter().copied().collect()
+}
+
 /// What a nest computes once its expressions are simplified ([`Told`]).
 fn read(nest: &Arc<Statement>) -> Result<Told> {
     let simplified = simplify_body(&Body::new(vec![nest.clone()]))?;
@@ -573,7 +576,6 @@ fn gone_on(stmts: &[Arc<Statement>], first: usize, next: usize) -> Result<Option
         Body::new(vec![stmts[first].clone()]),
         Body::new(vec![stmts[next].clone()]),
     );
-    let names = |held: &[Name]| held.iter().copied().collect::<BTreeSet<Name>>();
     let touches = |body: &Body| (names(&body.buffers().0), names(&body.buffers().1));
     let ((loads, stores), (others, stored)) = (touches(&own), touches(&its));
     if !storing(a) || !storing(b) || loads != others || stores != stored {
@@ -625,6 +627,7 @@ pub(super) fn nests_that_go_on(body: &Body) -> Result<Body> {
         return Ok(body.rebuilt(stmts));
     }
 }
+
 // --- nests over the same loops -----------------------------------------------------------------------------
 
 /// One sibling nest: its free loops from the outermost, and what they hold with every statement in the innermost.
@@ -657,14 +660,11 @@ impl Nest {
             || (own.iter().copied().eq(0..own.len()) && back.iter().all(|at| own.contains(at)))
     }
 
-    /// What the nest computes, alone and with every statement in its innermost loop: which of two nests leads is told by this, never by where they stand in the body.
+    /// What the nest computes, alone and with every statement in its innermost loop: which of two nests leads is told
+    /// by this, never by where they stand in the body.
     fn key(&self) -> Result<Number> {
-        let alone = (self.chain.iter().rev()).fold(self.terminal.clone(), |body, held| {
-            Body::new(vec![Arc::new(Statement::Loop(Loop {
-                body,
-                ..held.clone()
-            }))])
-        });
+        let alone =
+            (self.chain.iter().rev()).fold(self.terminal.clone(), |body, held| held.around(body));
         let alone = canonicalize_expressions(&alone, &[], true)?;
         Ok(digest(&alone, None, Chains::Flat).0)
     }
@@ -756,12 +756,7 @@ fn in_digits_of(one: &Nest, other: &Nest) -> Option<Nest> {
                     Expression::var(&cut[1].axis.name),
                 );
                 let sigma: HashMap<Name, Expression> = [(name, read)].into();
-                let stmts = one.terminal.stmts().iter();
-                let terminal = Body::new(
-                    stmts
-                        .map(|stmt| Statement::substitute(stmt, &sigma))
-                        .collect(),
-                );
+                let terminal = one.terminal.substitute(&sigma);
                 let mut chain = one.chain.clone();
                 chain.splice(whole..=whole, cut);
                 return Some(Nest { chain, terminal });
@@ -774,7 +769,8 @@ fn in_digits_of(one: &Nest, other: &Nest) -> Option<Nest> {
 /// The loops of `one` and of `other` that are one loop, each pair by its places in the two chains. Two loops are one
 /// where the nests touch one buffer at one position by them, by the same expression: first where one stores what the
 /// other loads, then where both load or both store. The loops left pair by their extent, in the order each nest has
-/// them: its storage order, which no order the nest was given in decides ([`super::axes::free_loops_in_storage_order`]).
+/// them: its storage order, which no order the nest was given in decides
+/// ([`super::axes::free_loops_in_storage_order`]).
 fn paired(one: &Nest, other: &Nest) -> Vec<(usize, usize)> {
     let mut pairs: Vec<(usize, usize)> = Vec::new();
     let (ours, theirs) = (one.touches(), other.touches());
@@ -897,7 +893,6 @@ fn stored_by_then(storer: &Nest, loader: &Nest, pairs: &[(usize, usize)], ahead:
 /// subroutine a buffer the other stores, and each loads what the other stores only once it is stored
 /// ([`stored_by_then`]).
 fn in_step(one: &Nest, other: &Nest, pairs: &[(usize, usize)]) -> bool {
-    let names = |held: &[Name]| held.iter().copied().collect::<BTreeSet<Name>>();
     let (stores, stored) = (
         names(&one.terminal.buffers().1),
         names(&other.terminal.buffers().1),
@@ -931,15 +926,9 @@ fn over_shared(
     first: bool,
     early: bool,
 ) -> Arc<Statement> {
-    let nested = |body: Body, held: &Loop| {
-        Body::new(vec![Arc::new(Statement::Loop(Loop {
-            body,
-            ..held.clone()
-        }))])
-    };
     let inside = |nest: &Nest, shared: &dyn Fn(usize) -> bool, terminal: Body| {
         let own = (0..nest.chain.len()).rev().filter(|at| !shared(*at));
-        own.fold(terminal, |body, at| nested(body, &nest.chain[at]))
+        own.fold(terminal, |body, at| nest.chain[at].around(body))
     };
     let sigma: HashMap<Name, Expression> = (pairs.iter())
         .map(|(u, v)| {
@@ -949,8 +938,7 @@ fn over_shared(
             )
         })
         .collect();
-    let read = |stmt: &Arc<Statement>| Statement::substitute(stmt, &sigma);
-    let theirs = Body::new(other.terminal.stmts().iter().map(read).collect());
+    let theirs = other.terminal.substitute(&sigma);
     let ours = inside(
         one,
         &|at| pairs.iter().any(|(u, _)| *u == at),
@@ -978,7 +966,7 @@ fn over_shared(
     let shared = (0..one.chain.len())
         .rev()
         .filter(|at| pairs.iter().any(|(u, _)| u == at));
-    let nest = shared.fold(both, |body, at| nested(body, &one.chain[at]));
+    let nest = shared.fold(both, |body, at| one.chain[at].around(body));
     nest.stmts()[0].clone()
 }
 
