@@ -454,8 +454,8 @@ fn related(
     // Of two columns of as many values, the one that takes nothing it reads the other way round stands first: a
     // parameter that is a coordinate walks the way the coordinate does, and what reads it backwards says so.
     let back = |column: &usize| {
-        let rows = columns[*column].rows.iter();
-        { rows }.any(|row| row.terms.values().any(|by| *by < 0))
+        let mut rows = columns[*column].rows.iter();
+        rows.any(|row| row.terms.values().any(|by| *by < 0))
     };
     let mut order: Vec<usize> = Vec::new();
     let mut by_side: Vec<usize> = (0..columns.len()).collect();

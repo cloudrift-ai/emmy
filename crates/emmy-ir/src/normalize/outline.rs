@@ -161,8 +161,8 @@ impl Site {
     /// Whether the value is another at every trip of the loop `name`: it reads the loop, which does not repeat it.
     pub(super) fn moves_with(&self, name: Name) -> bool {
         let reads = |held: &Parameter| held.value().free_vars().contains(&name);
-        let passed = self.parameters.iter().chain(&self.places);
-        !self.repeated.contains(&name) && { passed }.any(reads)
+        let mut passed = self.parameters.iter().chain(&self.places);
+        !self.repeated.contains(&name) && passed.any(reads)
     }
 
     /// The value as one no loop repeats on its own: its readers are repeated with it, and the repeated work is theirs.
@@ -493,8 +493,8 @@ fn cone_of(body: &Body, name: Name, around: &[Arc<Axis>], step: bool) -> Result<
         .iter()
         .any(|read| !bound.contains(read) && body.defined().contains(read));
     // So is an accumulation the cone holds and does not start, beside the value, in a branch or in a loop that does not
-    // seed: the value stands in the loop that folds it and reads it as far as that loop has run, which is no value of the
-    // coordinates alone.
+    // seed: the value stands in the loop that folds it and reads it as far as that loop has run, which is no value of
+    // the coordinates alone.
     let carried = cone.stmts().iter().any(|stmt| {
         let mut ahead = updates_ahead(stmt).into_iter();
         matches!(**stmt, Statement::Accum(_)) || ahead.any(|name| !starts(&cone, name))
@@ -676,10 +676,10 @@ impl Abstraction<'_> {
     }
 
     /// `stmt` with each place it loads a buffer at the outside alone marked: an integer at a node of its own, told
-    /// by the load and the entry it stands at. A place is no argument yet. It stands among the integers of the cone, so a row read at 7 and a row read at
-    /// a coordinate are one value at two places, and a value that reads two buffers at one row is the value at any
-    /// two rows. Which places are arguments, and what they are of each other, is said for all the values of the way
-    /// at once ([`at_their_places`], [`solve`]).
+    /// by the load and the entry it stands at. A place is no argument yet. It stands among the integers of the cone, so
+    /// a row read at 7 and a row read at a coordinate are one value at two places, and a value that reads two buffers
+    /// at one row is the value at any two rows. Which places are arguments, and what they are of each other, is said
+    /// for all the values of the way at once ([`at_their_places`], [`solve`]).
     fn places(&mut self, stmt: &Arc<Statement>) -> Arc<Statement> {
         let Statement::Load(load) = &**stmt else {
             return stmt.clone();

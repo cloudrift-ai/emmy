@@ -284,8 +284,8 @@ pub(super) fn reductions_apart(stmt: &Arc<Statement>) -> Result<Vec<Arc<Statemen
 }
 
 /// The statements of each reduction a loop over `body` folds, the ones that read one another while they run as one, and
-/// what the body stores as one with the reductions it reads and the ones that store or load it back, the last; none where they
-/// are one or a loop or a test inside the body folds a state.
+/// what the body stores as one with the reductions it reads and the ones that store or load it back, the last; none
+/// where they are one or a loop or a test inside the body folds a state.
 fn reductions(body: &Body) -> Result<Vec<Body>> {
     let states = body.escaping_states();
     let folds = |stmt: &Statement| {
@@ -375,6 +375,7 @@ fn reductions(body: &Body) -> Result<Vec<Body>> {
     };
     parts.into_iter().map(of).collect()
 }
+
 /// Per statement of `body`, how many loops of `walk` the longest chain of dependences that ends in it has.
 fn places(
     body: &Body,
@@ -625,6 +626,7 @@ pub(super) fn nests_that_go_on(body: &Body) -> Result<Body> {
         return Ok(body.rebuilt(stmts));
     }
 }
+
 // --- nests over the same loops -----------------------------------------------------------------------------
 
 /// One sibling nest: its free loops from the outermost, and what they hold with every statement in the innermost.
@@ -657,7 +659,8 @@ impl Nest {
             || (own.iter().copied().eq(0..own.len()) && back.iter().all(|at| own.contains(at)))
     }
 
-    /// What the nest computes, alone and with every statement in its innermost loop: which of two nests leads is told by this, never by where they stand in the body.
+    /// What the nest computes, alone and with every statement in its innermost loop: which of two nests leads is told
+    /// by this, never by where they stand in the body.
     fn key(&self) -> Result<Number> {
         let alone = (self.chain.iter().rev()).fold(self.terminal.clone(), |body, held| {
             Body::new(vec![Arc::new(Statement::Loop(Loop {
@@ -774,7 +777,8 @@ fn in_digits_of(one: &Nest, other: &Nest) -> Option<Nest> {
 /// The loops of `one` and of `other` that are one loop, each pair by its places in the two chains. Two loops are one
 /// where the nests touch one buffer at one position by them, by the same expression: first where one stores what the
 /// other loads, then where both load or both store. The loops left pair by their extent, in the order each nest has
-/// them: its storage order, which no order the nest was given in decides ([`super::axes::free_loops_in_storage_order`]).
+/// them: its storage order, which no order the nest was given in decides
+/// ([`super::axes::free_loops_in_storage_order`]).
 fn paired(one: &Nest, other: &Nest) -> Vec<(usize, usize)> {
     let mut pairs: Vec<(usize, usize)> = Vec::new();
     let (ours, theirs) = (one.touches(), other.touches());

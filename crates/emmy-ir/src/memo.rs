@@ -1,10 +1,11 @@
 //! The memos: what a process remembers across bodies. Six caches, the normal forms, the forms of the operations (by
 //! the body given and by that body under sequential names), the written-out forms and
 //! the optimized forms (a `Forms` each, beside the function that takes the form) and the identities
-//! (`identity::identities`), each bounded by the statements its entries hold between them and keyed by a body's exact form (`body::MemoKey`), never its text. The caches are `quick_cache`'s:
-//! sharded, locked per shard and never across a computation (a second asker of a key waits for the first's value
-//! instead of computing it again), evicting by its one policy (S3-FIFO: a probation queue ahead of the main one and a
-//! ghost list of what left, so an entry met once does not push out one met many times).
+//! (`identity::identities`), each bounded by the statements its entries hold between them and keyed by a body's exact
+//! form (`body::MemoKey`), never its text. The caches are `quick_cache`'s: sharded, locked per shard and never across a
+//! computation (a second asker of a key waits for the first's value instead of computing it again), evicting by its one
+//! policy (S3-FIFO: a probation queue ahead of the main one and a ghost list of what left, so an entry met once does
+//! not push out one met many times).
 
 use std::hash::Hash;
 use std::sync::OnceLock;

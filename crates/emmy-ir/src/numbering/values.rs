@@ -656,8 +656,8 @@ impl Context<'_> {
         Key::tuple([Key::tag(Tag::Free), Key::Str(*name)])
     }
 
-    /// The loops around this place that carry the accumulator `name` from one trip to the next, the outermost first: each
-    /// one that updates it, in from the one that starts it. The value `name` holds here is the one of their step.
+    /// The loops around this place that carry the accumulator `name` from one trip to the next, the outermost first:
+    /// each one that updates it, in from the one that starts it. The value `name` holds here is the one of their step.
     fn carrying(&self, name: &Name) -> Vec<Name> {
         let mut carrying = Vec::new();
         for block in self.path.iter().rev() {
@@ -679,8 +679,8 @@ impl Context<'_> {
         carrying
     }
 
-    /// What a read of `name`, which holds `value`, takes. Inside the loops that carry an accumulator that is the sum up to
-    /// their step, and behind them the whole of it.
+    /// What a read of `name`, which holds `value`, takes. Inside the loops that carry an accumulator that is the sum up
+    /// to their step, and behind them the whole of it.
     fn running(&mut self, name: &Name, value: Value) -> Value {
         if !self.steps.contains_key(name) {
             return value;
@@ -1460,9 +1460,9 @@ pub(super) fn offset_of(param: &Param) -> Option<i64> {
     Some(set_apart_of(param)?.1)
 }
 
-/// [`value_numbers`], and where `apart`, with the integer every affine coordinate expression adds and every static extent
-/// a parameter of its own: the copies of one step, which read at successive offsets and mask at successive bounds,
-/// number alike and differ in those parameters.
+/// [`value_numbers`], and where `apart`, with the integer every affine coordinate expression adds and every static
+/// extent a parameter of its own: the copies of one step, which read at successive offsets and mask at successive
+/// bounds, number alike and differ in those parameters.
 pub(super) fn numbered(
     body: &Body,
     resource_key: &dyn Fn(&Name) -> Key,
@@ -1482,8 +1482,8 @@ pub(super) fn numbered_at(
 ) -> Numbering {
     // What a state holds is what its update computes, which may read another state so: the body is numbered again under
     // what the states were found to be, twice for each of them, as many times as it takes to tell two bodies of that
-    // many states apart. An update that goes on from what the others left needs fewer: once a round tells no more states
-    // apart than the one before it, no later one does.
+    // many states apart. An update that goes on from what the others left needs fewer: once a round tells no more
+    // states apart than the one before it, no later one does.
     let mut steps = states_of(body);
     let (mut round, mut apart_before) = (0, 1);
     loop {

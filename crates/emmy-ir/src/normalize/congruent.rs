@@ -13,9 +13,9 @@ use crate::statement::Statement;
 /// that stays. That is the first member, or else the first its loop folds beside it that cannot go: a member of another
 /// loop may not be there for the first one's readers. Congruent states hold one value at every step, so a read is
 /// another member's wherever its value is the same version. An accumulator read in its own scope reads the old value
-/// ahead of its update and the new one behind it, which another member's update may not match; such a member stays until
-/// placement, numbering the group alike, has merged those reads into the first member's, and its reads after the loop
-/// then read the first member's final value.
+/// ahead of its update and the new one behind it, which another member's update may not match; such a member stays
+/// until placement, numbering the group alike, has merged those reads into the first member's, and its reads after the
+/// loop then read the first member's final value.
 pub fn merge_congruent_states(body: &Body, groups: &[Vec<Name>]) -> Body {
     let mut alias: HashMap<Name, Name> = HashMap::new();
     for group in groups {

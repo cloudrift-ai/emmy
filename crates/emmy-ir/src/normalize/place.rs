@@ -111,6 +111,7 @@ struct Placer<'a> {
     /// Every name the body spells, and the ones made here ([`Placer::reductions_out`]).
     spelled: HashSet<Name>,
 }
+
 /// The statements a scope keeps, each pure value with the key it is available under.
 type Kept = Vec<(Arc<Statement>, Option<PlaceKey>)>;
 type Walked = (Kept, Vec<(usize, Arc<Statement>)>, Marks);
@@ -610,16 +611,16 @@ pub fn place_values_numbered(body: &Body, numbering: &Numbering) -> Result<Body>
     Ok(body.rebuilt(kept.into_iter().map(|(stmt, _)| stmt).collect()))
 }
 
-/// Whether `l` is proved to take a trip under `ctx`: over its whole axis it does, and over a range where the end is past
-/// the start wherever the coordinates around it are.
+/// Whether `l` is proved to take a trip under `ctx`: over its whole axis it does, and over a range where the end is
+/// past the start wherever the coordinates around it are.
 pub(super) fn takes_a_trip(l: &Loop, ctx: &SimplifyCtx) -> bool {
     let Range { start, end } = l.walk();
     l.range.is_none() || before(&start, &end, ctx)
 }
 
 /// Whether `start < end` wherever the coordinates are. A bound that is the largest or the smallest of sides is taken
-/// side by side, and each difference is taken as one sum, so its two ends are read together: `maximum(0, i - 3) < i + 1`
-/// holds.
+/// side by side, and each difference is taken as one sum, so its two ends are read together: `maximum(0, i - 3) < i +
+/// 1` holds.
 fn before(start: &Expression, end: &Expression, ctx: &SimplifyCtx) -> bool {
     match (start.operation(), end.operation()) {
         (Some((Operation::Maximum, sides)), _) => sides.iter().all(|side| before(side, end, ctx)),

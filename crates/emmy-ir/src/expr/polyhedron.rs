@@ -9,9 +9,10 @@
 //! name is no constraint, since a loaded value may be a float, and `y <= k && k < y + 1` holds at `k = y + 0.5`.
 //!
 //! Each side of a comparison is an [`Affine`] sum. The polyhedron is built up a constraint at a time, as the affine
-//! form of a value sum is built a term at a time (`normalize::canonical::affine_terms`). Every constraint goes in scaled to its smallest integer coefficients, and
-//! is held once: one the polyhedron already says adds nothing, a tighter bound takes the place of the looser, a bound
-//! that meets the opposite one makes the equality they are, and a contradiction leaves no point.
+//! form of a value sum is built a term at a time (`normalize::canonical::affine_terms`). Every constraint goes in
+//! scaled to its smallest integer coefficients, and is held once: one the polyhedron already says adds nothing, a
+//! tighter bound takes the place of the looser, a bound that meets the opposite one makes the equality they are, and a
+//! contradiction leaves no point.
 //!
 //! It answers exactly or not at all. A constraint is scaled only where that is exact (`2 * i <= 4` is `i <= 2`,
 //! `2 * i <= 5` stays), [`IntegerPolyhedron::implies`] reads equalities that pin a coordinate and bounds on the same

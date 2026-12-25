@@ -96,8 +96,8 @@ impl Holes {
     }
 }
 
-/// What each integer of `body` is read for, by its place: an entry of an index, a test, or the extent of a loop, by what
-/// the loop walks. A loop that stores is left out: it runs over the cells, as many at every step.
+/// What each integer of `body` is read for, by its place: an entry of an index, a test, or the extent of a loop, by
+/// what the loop walks. A loop that stores is left out: it runs over the cells, as many at every step.
 fn uses(body: &Body) -> HashMap<usize, String> {
     fn within(e: &Expression, of: &str, out: &mut HashMap<usize, String>) {
         out.insert(Arc::as_ptr(&e.0) as usize, of.to_string());
@@ -317,10 +317,10 @@ pub fn prove(bodies: &[Body]) -> std::result::Result<Proved, String> {
 }
 
 impl Proved {
-    /// `body` as one step taken alone, where `beside`, the step `by` from it (`1` or `-1`), is another body as it stands:
-    /// the first of a walk that sums over one row holds no loop, and what a test says of the last row folds, so no
-    /// integer of the two is paired. An integer is told by what it is read for ([`uses`]), and moves to the nearest on
-    /// that side of it that `beside` holds for the same. One that `beside` holds as it is stays, or moves too in the
+    /// `body` as one step taken alone, where `beside`, the step `by` from it (`1` or `-1`), is another body as it
+    /// stands: the first of a walk that sums over one row holds no loop, and what a test says of the last row folds, so
+    /// no integer of the two is paired. An integer is told by what it is read for ([`uses`]), and moves to the nearest
+    /// on that side of it that `beside` holds for the same. One that `beside` holds as it is stays, or moves too in the
     /// second reading. Whether either reading is the step is for the caller to ask of it at the place of `beside`.
     pub fn alone(body: &Body, beside: &Body, by: i64) -> Vec<Proved> {
         let step = unshared(body);

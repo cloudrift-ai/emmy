@@ -358,7 +358,7 @@ fn apart_by(states: &[usize], stood: &[Body]) -> Vec<Vec<usize>> {
     fn round<K: PartialEq>(count: usize, kind: &mut dyn FnMut(usize) -> K) -> Option<usize> {
         (1..=count / 4).find(|round| (*round..3 * round).all(|at| kind(at) == kind(at + round)))
     }
-    let as_it_stands = |at: usize| {
+    let mut as_it_stands = |at: usize| {
         let read = stood[at]
             .buffers()
             .0
@@ -371,7 +371,7 @@ fn apart_by(states: &[usize], stood: &[Body]) -> Vec<Vec<usize>> {
         (read, stood[at].statement_count())
     };
     let mut skeleton = |at: usize| -> Skeleton { stood[at].skeleton() };
-    let found = match round(stood.len(), &mut { as_it_stands }) {
+    let found = match round(stood.len(), &mut as_it_stands) {
         Some(1) => round(stood.len(), &mut skeleton),
         found => found,
     };
@@ -710,30 +710,18 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
             // state before at the cell it stores alone, the steps are one function applied again to a cell: written
             // out, they are the operations they are, whether the chain was given as subroutines or stands among
             // the statements.
-            {
-                let step = plains[anchor].iter_stmts();
-                fn back(stmt: &Arc<Statement>) -> Option<&Arc<[Expression]>> {
-                    match &**stmt {
-                        Statement::Load(load) if load.input == Name::from(BACK) => {
-                            Some(&load.index)
-                        }
-                        _ => None,
-                    }
-                }
-                let stored = step.iter().find_map(|stmt| match &**stmt {
-                    Statement::Write(write) if write.output == Name::from(RETURN) => {
-                        Some(&write.index)
-                    }
-                    _ => None,
-                });
-                let own = step
-                    .iter()
-                    .filter_map(back)
-                    .all(|cell| Some(cell) == stored);
-                let again = proved.moving().is_empty() && own;
-                if !step.iter().any(computes) || again {
-                    continue;
-                }
+            let stmts = plains[anchor].iter_stmts();
+            let own = stmts.iter().find_map(|stmt| match &**stmt {
+                Statement::Write(write) if write.output == Name::from(RETURN) => Some(&write.index),
+                _ => None,
+            });
+            let at_its_own = stmts.iter().all(|stmt| match &**stmt {
+                Statement::Load(load) if load.input == Name::from(BACK) => Some(&load.index) == own,
+                _ => true,
+            });
+            let again = proved.moving().is_empty() && at_its_own;
+            if !stmts.iter().any(computes) || again {
+                continue;
             }
             // The steps beside the proved ones that are that step at their places are steps of the walk too.
             let (mut lo, mut hi) = (anchor, anchor + proved.steps);
@@ -754,8 +742,9 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
             let (flat, cells, result) = stored(&plains[anchor])?;
             let cells: Option<Vec<Arc<Axis>>> = cells.into_iter().collect();
             let defined = |name: &Name| {
-                let stmts = flat.iter_stmts().into_iter();
-                { stmts }.find(|stmt| stmt.defines().contains(name))
+                flat.iter_stmts()
+                    .into_iter()
+                    .find(|stmt| stmt.defines().contains(name))
             };
             let is_state = |held: &Expression| {
                 let read = held.as_var().and_then(defined);
@@ -838,19 +827,19 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
                     }
                     _ => false,
                 };
-                let value = read(before);
-                let value = { value.into_iter() }.find(|value| is_it(stored_of(before, *value)));
+                let value = read(before)
+                    .into_iter()
+                    .find(|value| is_it(stored_of(before, *value)));
                 let mut from: Option<Arc<Subroutine>> = value.map(|value| subs[value].clone());
                 if from.is_none()
                     && let Ok(beside) = &beside
                 {
                     let held = loaded(beside);
-                    let own = first
+                    let buffer = first
                         .buffers
                         .iter()
-                        .filter(|buffer| !held.contains_key(*buffer));
-                    let buffer =
-                        { own }.find(|buffer| is_it(stored_from(before, **buffer, beside)));
+                        .filter(|buffer| !held.contains_key(*buffer))
+                        .find(|buffer| is_it(stored_from(before, **buffer, beside)));
                     if let Some(buffer) = buffer {
                         // The type the first state reads the buffer at is the seed's.
                         let dtype = loaded(&first.body).get(buffer).copied().flatten();
@@ -945,9 +934,9 @@ fn rolled(body: &Body, subs: &[Arc<Subroutine>], run: &Run) -> Result<Option<Bod
             return Some(made.clone());
         }
         let at = bindings.iter().position(|binding| {
-            let given = own.buffers.iter().zip(target.buffers.iter());
-            own.buffers.len() == target.buffers.len() && { given }
-                .all(|(held, given)| binding.get(held) == Some(given))
+            let mut given = own.buffers.iter().zip(target.buffers.iter());
+            own.buffers.len() == target.buffers.len()
+                && given.all(|(held, given)| binding.get(held) == Some(given))
         })?;
         if bound[at].is_none() {
             let over: Option<Vec<Name>> = (made.buffers.iter())
