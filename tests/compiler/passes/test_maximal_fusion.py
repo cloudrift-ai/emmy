@@ -146,11 +146,13 @@ def _chain_beside_a_sibling(stages: dict[str, LoopOp], widths: dict[str, int] | 
     graph.add_node(broadcast, ["root"], Tensor("broadcast", (8, 32)), node_id="broadcast")
     upstream = "broadcast"
     for tag, op in stages.items():
-        # Keep the affine recurrence's exponentially distinct bindings inside the input.
-        def bound_load(stmt):
+        # Each stage reads inside the state before it.
+        extent = (widths or {}).get(upstream, 8)
+
+        def bound_load(stmt, extent=extent):
             if not isinstance(stmt, Load):
                 return stmt
-            index = (stmt.index[0] % Literal(8, "int"),)
+            index = (stmt.index[0] % Literal(extent, "int"),)
             return stmt.replace(index=(*index, Literal(0, "int")) if stmt.input == "b0" else index)
 
         rebound = replace(op, body=op.body.map(bound_load)).rename_buffers({"b0": "broadcast"})
@@ -193,7 +195,7 @@ def test_a_recurrence_chain_rolls_and_the_rest_of_the_region_merges():
 
     (merged,) = (node.op for node in fused.nodes.values() if isinstance(node.op, LoopOp))
     (rolled,) = recurrences(merged.body)
-    assert rolled.axes[0].extent.as_static() == 11, "eleven states carried from the first, which reads the broadcast"
+    assert rolled.axes[0].extent.as_static() == 10, "every state between the first and the one the kernel stores"
     assert rolled.seed.buffers == ("b0",), "the first state is a value of the kernel: the recurrence starts from it"
     assert set(merged.outputs) == {"easy", last}, "the sibling and the last state the graph exports"
     after = backend.run(backend.compile(fused), input_data=inputs)[0].outputs
@@ -203,8 +205,9 @@ def test_a_recurrence_chain_rolls_and_the_rest_of_the_region_merges():
 
 def test_a_chain_the_roll_does_not_find_is_an_error_not_a_smaller_region():
     """Every stage of this chain scales by a number of its own, so no two are states of one recurrence
-    and nothing rolls; the region the chain multiplies in raises where it is written out, at the bound.
-    Nothing catches it — the kernel set is never a fall-through."""
+    and nothing rolls. Each state is three times as wide as the next, so every read falls inside it and the first is
+    read at two to the fifteenth affine maps; the region the chain multiplies in raises where it is written out, at
+    the bound. Nothing catches it — the kernel set is never a fall-through."""
     from emmy.compiler.ir.loop import UnfusableStmt
 
     stages: dict[str, LoopOp] = {}
@@ -213,7 +216,7 @@ def test_a_chain_the_roll_does_not_find_is_an_error_not_a_smaller_region():
         stages[f"s{k}"] = LoopOp(
             body=parse_body(
                 f"""
-                for i in 0..{8 + k}:
+                for i in 0..{8 * 3 ** (15 - k)}:
                     x{k} = load {src}[2 * i + 1]
                     y{k} = load {src}[3 * i + 2]
                     z{k} = multiply({k + 2}.5, y{k})
@@ -222,7 +225,7 @@ def test_a_chain_the_roll_does_not_find_is_an_error_not_a_smaller_region():
                 """
             )
         )
-    graph, _ = _chain_beside_a_sibling(stages, widths={f"s{k}": 8 + k for k in range(16)})
+    graph, _ = _chain_beside_a_sibling(stages, widths={f"s{k}": 8 * 3 ** (15 - k) for k in range(16)})
     with pytest.raises(UnfusableStmt, match="a recurrence the roll did not find"):
         Pipeline.build(["loop/fusion"]).run(graph)
 
@@ -410,16 +413,19 @@ def test_two_stores_fused_whole_sweep_side_by_side_under_the_value_they_share() 
         assert len({write.output for write in loop.body.iter_of_type(Write)}) < 2, "one store's sweep holds the other's"
 
 
-@pytest.mark.parametrize("code", [_BESIDE_A_RUNNING_SUM, _BESIDE_A_RECURRENCE])
-def test_a_running_sum_or_a_recurrence_fuses_with_its_producer_and_its_readers(code: str) -> None:
+@pytest.mark.parametrize("code, walks", [(_BESIDE_A_RUNNING_SUM, 1), (_BESIDE_A_RECURRENCE, 2)])
+def test_a_running_sum_or_a_recurrence_fuses_with_its_producer_and_its_readers(code: str, walks: int) -> None:
     """A running sum and a rolled recurrence are values that read themselves, and a kernel holds one as it holds
-    any value: the loop that feeds it, the loop that reads it and the loop beside them are one kernel with it."""
+    any value: the loop that feeds it, the loop that reads it and the loop beside them are one kernel with it. The
+    chain of the second kernel is two walks: the row sums the softmax and the first step take one after the other,
+    and from there the column and the row sums by turns."""
     from emmy.compiler.ir.loop.assembly import recurrences
 
     fused, outputs = _fused_beside_eager(code)
     (kernel,) = (node.op for node in fused.nodes.values() if isinstance(node.op, LoopOp))
-    (held,) = recurrences(kernel.body)
-    assert set(held.buffers) < set(fused.inputs) and set(kernel.outputs) == set(fused.outputs)
+    held = recurrences(kernel.body)
+    assert len(held) == walks and all(set(walk.buffers) < set(fused.inputs) for walk in held)
+    assert set(kernel.outputs) == set(fused.outputs)
     for got, want in outputs:
         np.testing.assert_allclose(got.reshape(want.shape), want, rtol=1e-4, atol=1e-5)
 
