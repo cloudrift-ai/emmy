@@ -179,9 +179,14 @@ pub(crate) fn selects_read_through(body: &Body) -> Body {
         let stmts = body.stmts().iter().map(read).collect();
         body.rebuilt(stmts)
     }
-    // A statement says a type of its own where it says another than its operands give it.
+    let plain = says_no_type(body);
+    scope(body, &Scope::default(), &plain)
+}
+
+/// Whether a statement of `body` says no type but the one its operands give it: one that says another converts.
+pub(crate) fn says_no_type(body: &Body) -> impl Fn(&Arc<Statement>) -> bool + '_ {
     let given = OnceCell::new();
-    let plain = |stmt: &Arc<Statement>| match stmt.dtype() {
+    move |stmt| match stmt.dtype() {
         None => true,
         said => {
             given
@@ -189,8 +194,7 @@ pub(crate) fn selects_read_through(body: &Body) -> Body {
                 .get(&Arc::as_ptr(stmt))
                 == said
         }
-    };
-    scope(body, &Scope::default(), &plain)
+    }
 }
 
 /// `body` with each statement `by` gives others for those others.

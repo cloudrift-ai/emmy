@@ -15,12 +15,12 @@ Y[] = v3
 # form
 in0 = load Z[]
 for a0 in 0..4:
-  acc0 <- add(acc0, in0)
+  acc0 <- add(acc0, in0) over a0
 for a1 in 0..4:
   for a2 in 0..4:
     in1 = load X[a1, a2]
     v0 = acc0 + in1
-    acc2 <- add(acc2, v0)
-  acc1 <- add(acc1, acc2)
+    acc2 <- add(acc2, v0) over a2
+  acc1 <- add(acc1, acc2) over a1
 v1 = exp(acc1)
 Y[] = v1

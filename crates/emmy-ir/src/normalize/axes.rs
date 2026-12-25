@@ -1,5 +1,5 @@
 //! The axis steps: a free loop of extent one is inlined, a canonical extent-one reduction is its single update, and the
-//! free loops of a nest take row-major output storage order.
+//! free loops of a nest take row-major output storage order. A fold names the loop it stands in.
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
@@ -170,6 +170,36 @@ pub fn drop_size_one_reduce_axes(body: &Body) -> Body {
             }
         }
         Some(out)
+    })
+}
+
+// --- the loop a fold names ------------------------------------------------------------------------------------
+
+/// `body` with each fold that names no loop naming the loop it stands in, which is the one it folds over: `acc <-
+/// add(acc, x)` in the loop `k` is the fold `over k`. An update of a state an `init` starts keeps its axes as they are:
+/// one in the trip that starts the state is a step on what that trip holds, and folds over nothing.
+pub(crate) fn folds_that_name_their_loop(body: &Body) -> Body {
+    let mut started: HashSet<Name> = HashSet::new();
+    body.walk(&mut |here| {
+        if let Statement::Init(init) = &**here.stmt() {
+            started.insert(init.name);
+        }
+    });
+    // The loops inside a loop come first, so what names none is the loop's own.
+    body.map_stmts(&mut |stmt| {
+        let Statement::Loop(l) = &**stmt else {
+            return Some(stmt.clone());
+        };
+        let named = l.body.map_stmts(&mut |inner| match &**inner {
+            Statement::Accum(a) if a.axes.is_empty() && !started.contains(&a.name) => {
+                Some(Arc::new(Statement::Accum(Accum {
+                    axes: [l.axis.name].into(),
+                    ..a.clone()
+                })))
+            }
+            _ => Some(inner.clone()),
+        });
+        Some(with_bodies(stmt, vec![named]))
     })
 }
 

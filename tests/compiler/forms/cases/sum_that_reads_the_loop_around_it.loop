@@ -9,5 +9,5 @@ for a in 0..4:
 for a0 in 0..4:
   for a1 in 0..8:
     in0 = load X[a0, a1]
-    acc0 <- add(acc0, in0)
+    acc0 <- add(acc0, in0) over a1
   out[a0] = acc0

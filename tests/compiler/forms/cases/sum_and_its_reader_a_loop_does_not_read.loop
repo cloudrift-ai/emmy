@@ -10,7 +10,7 @@ for a in 0..4:
 # form
 for a0 in 0..8:
   in0 = load X[a0]
-  acc0 <- add(acc0, in0)
+  acc0 <- add(acc0, in0) over a0
 v0 = exp(acc0)
 for a1 in 0..4:
   out[a1] = v0
