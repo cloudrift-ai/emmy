@@ -35,6 +35,15 @@ def test_several_own_axes_on_both_sides_still_orient_a_pair() -> None:
     assert view is not None and (view.left_axes, view.right_axes) == ({"m1", "m2"}, {"n1", "n2"})
 
 
+def test_the_operand_whose_row_is_the_earlier_loop_is_a_past_ten_loops() -> None:
+    """Where both operands read ``k`` last, A is the one whose row is the earlier loop, and loops are numbered: ``a8``
+    is ahead of ``a10``, so two products that share the row ``a8`` both read it on their A side."""
+    q, state = parse_body("a = load q[a8, k]\nb = load state[a10, k]")
+    for pair in ((q, state), (state, q)):
+        view = contraction("k", pair[0], (pair[1], "acc")).as_contraction()
+        assert (view.left, view.right) == ("a8", "a10")
+
+
 def test_two_channels_over_one_a_are_one_contraction() -> None:
     a = slab("a", "x", "m", "k")
     fused = contraction(Axis("k", 16), a, (slab("g", "Wg", "k", "n"), "acc_g"), (slab("u", "Wu", "k", "n"), "acc_u"))

@@ -284,17 +284,32 @@ fn a_operand(operands: &[Fold], lift: &Lambda) -> Result<Option<usize>> {
     }
     // Both slabs read k last: A is the one whose own row is named first.
     let (a, b) = (operands[pair[0]].free_axes(), operands[pair[1]].free_axes());
-    let row = |e: &usize| -> String {
+    let row = |e: &usize| {
         operands[*e]
             .free_axes()
             .iter()
             .filter(|name| a.contains(*name) != b.contains(*name))
-            .map(|name| name.trim_start_matches('_').to_string())
+            .map(|name| loop_order(name))
             .min()
             .unwrap_or_default()
     };
     candidates.sort_by_key(row);
     Ok(candidates.first().copied())
+}
+
+/// Where the loop `name` stands among a kernel's loops, which are numbered from the outside in: `a8` ahead of `a10`.
+/// The compiler's own names sort without their leading underscore.
+fn loop_order(name: &str) -> (String, usize, String) {
+    let name = name.trim_start_matches('_');
+    let (letters, rest) = name.split_at(
+        name.find(|c: char| c.is_ascii_digit())
+            .unwrap_or(name.len()),
+    );
+    let digits = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    let number = rest[..digits].parse().unwrap_or_default();
+    (letters.to_string(), number, rest[digits..].to_string())
 }
 
 /// A bilinear term with its A operand FIRST: the canonical orientation. A term whose lift is not all binary

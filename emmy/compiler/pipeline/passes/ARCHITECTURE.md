@@ -183,10 +183,9 @@ that only loads copies global memory; a recurrence and its seed are seams only a
 says; a pointwise value the kernel only stores is the value of an output,
 which a cut would store and copy; and one the kernel only copies to its outputs is the kernel itself: every store
 writes it at the coordinates it is computed at, or at the one coordinate they are the digits of, and converts it at
-most by storing it. That last cut is no decision,
-and a stored decision whose piece is its parent would price itself without end, which the tune DB refuses to store.
-Where the kernel does more with the value (f32 sums that one statement rounds and another reads) the piece is another
-kernel and the seam stays offered.
+most by storing it. That last cut is no decision, and a stored decision whose piece is its parent would price itself
+without end, which the tune DB refuses to store. Where the kernel does more with the value (f32 sums that one statement
+rounds and another reads) the piece is another kernel and the seam stays offered.
 
 A seam is spelled by its subroutine's name, `PLACE@s_<12 hex>`: the first digits of the subroutine's number, which is
 the number of what its storing kernel stores and of its seed, each buffer spelled by its place in the subroutine's list
