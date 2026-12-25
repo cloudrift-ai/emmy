@@ -1051,8 +1051,15 @@ fn over_shared(
     let both = both.topological_order(&waits).ok()?;
     let shared = (0..one.chain.len())
         .rev()
-        .filter(|at| pairs.iter().any(|(u, _)| u == at));
-    let nest = shared.fold(both, |body, at| one.chain[at].around(body));
+        .filter_map(|at| pairs.iter().find(|(u, _)| *u == at));
+    let nest = shared.fold(both, |body, (u, v)| {
+        // A window is the shared loop's whichever of the two nests brings it.
+        let mut held = one.chain[*u].clone();
+        if held.axis.window.is_none() {
+            Arc::make_mut(&mut held.axis).window = other.chain[*v].axis.window.clone();
+        }
+        held.around(body)
+    });
     Some(nest.stmts()[0].clone())
 }
 
@@ -1276,6 +1283,28 @@ for i in 0..4:
             let steps = steps.unwrap_or_else(|| panic!("no loop of the steps in\n{written}"));
             let within = (steps.len() - steps.trim_start().len()) / 2;
             assert_eq!(within, shared, "{written}");
+        }
+    }
+
+    /// A split's part walks a window of the steps, and the loop it shares with another nest still says so, whichever
+    /// of the two brings the window.
+    #[test]
+    fn a_loop_two_nests_share_keeps_the_window_of_either() {
+        let window = " window(parent=p in 0..8, partition=true)";
+        for (first, second) in [(window, ""), ("", window)] {
+            let given = body(&format!(
+                "for i in 0..4{first}:
+  x = load X[i]
+  y = exp(x)
+  one[i] = y
+for i in 0..4{second}:
+  x = load X[i]
+  y = sin(x)
+  two[i] = y"
+            ));
+            let formed = text(&crate::normalize::operations(&given).unwrap());
+            assert_eq!(formed.matches("for ").count(), 1, "{formed}");
+            assert!(formed.contains("partition=true"), "{formed}");
         }
     }
 
