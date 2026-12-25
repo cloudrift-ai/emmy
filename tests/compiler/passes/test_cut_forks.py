@@ -780,17 +780,18 @@ def test_a_moved_seam_is_re_spelled_by_the_pieces_it_minted() -> None:
     assert not report.dropped_routes and not report.rekeyed and not report.demoted
 
 
-@pytest.mark.parametrize("position", [0, 1])
+@pytest.mark.parametrize("position", range(4))
 def test_a_moved_keep_is_re_spelled_by_the_kernel_it_left(position: int) -> None:
     """A decision that keeps a value mints no piece to find it by: it leaves one kernel, the parent that keeps the
     value. The restamp tries each value the fresh parent can keep in the place of the key it no longer offers, takes
-    the one whose kernel is the stored one, and keeps that kernel and its measured row. The kernel here can keep two
-    values of one content, so the stored kernel alone says which."""
+    the one whose kernel is the stored one, and keeps that kernel and its measured row. The kernel here can keep a
+    value of each state's step and each state's product, and the two of either kind are one content, so the stored
+    kernel alone says which."""
     graph = _traced(_TWO_KEPT)
     seams = _keeps(_walk(graph.copy()).op)
     names = [seam.target.name for seam in seams]
     keeps = [seam.spelling for seam in seams if names.count(seam.target.name) > 1]
-    assert len(keeps) == 2
+    assert len(keeps) == 4 and len(set(names)) == 2
     document, route = _routed(inventory_document(graph, (12, 0)), {keeps[position]: "keep"})
     moved = replace(document, routing=[replace(route, arm={_STALE: "keep"})])
     fresh, report = restamp(moved)
