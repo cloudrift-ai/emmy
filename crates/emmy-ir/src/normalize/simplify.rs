@@ -96,9 +96,24 @@ pub(crate) fn simplify_stmt(stmt: &Arc<Statement>, ctx: &SimplifyCtx) -> Result<
             }
             let inner = inner_ctx(ctx, &stmt);
             let bodies: Result<Vec<Body>> = nested.iter().map(|b| simplify_in(b, &inner)).collect();
-            Ok(with_bodies(&stmt, bodies?))
+            let stmt = with_bodies(&stmt, bodies?);
+            // A range that simplifies to the whole axis says nothing: the loop states none, as its text reads.
+            match &*stmt {
+                Statement::Loop(l) if l.range.as_ref().is_some_and(|range| whole(range, l)) => {
+                    Ok(Arc::new(Statement::Loop(Loop {
+                        range: None,
+                        ..l.clone()
+                    })))
+                }
+                _ => Ok(stmt),
+            }
         }
     }
+}
+
+/// Whether `range` is every trip of the axis of `l`: from nought to its extent.
+fn whole(range: &(Expression, Expression), l: &Loop) -> bool {
+    range.0.int_literal() == Some(0) && range.1 == l.axis.extent.expression
 }
 
 pub(crate) fn simplify_in(body: &Body, ctx: &SimplifyCtx) -> Result<Body> {
