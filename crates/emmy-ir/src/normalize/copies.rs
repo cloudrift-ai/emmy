@@ -236,7 +236,7 @@ fn one_value(one: &Statement, other: &Statement, read: &Read) -> bool {
         _ => Vec::new(),
     };
     let bound: BTreeSet<Name> = (read_at(one).iter().chain(&read_at(other)))
-        .flat_map(|at| at.free_vars().iter().copied().collect::<Vec<_>>())
+        .flat_map(|at| at.free_vars())
         .collect();
     let Some(cells) = (bound.iter())
         .map(|name| Some(Axis::new(name, Dim::static_(*read.trips.get(name)?), None)))
