@@ -159,6 +159,11 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   is one with a seed (see Carried state). Its name is its content's (`s_<12 hex>`).
 - **Storing kernel** — The kernel that stores a subroutine's value: its body under loops over its parameters, with one
   store of its result at those parameters. A subroutine's normal form and name are read off it.
+- **Box** — The cells a subroutine's parameters range over: one extent for each parameter. Body normalization gives a
+  subroutine the smallest box that holds every cell a call of it reads, so a box may hold cells no call is at.
+- **Skeleton** — What a block of Loop IR computes once its integers are left out: the integer each coordinate
+  expression adds, and the static extent of each loop. Two blocks of one skeleton are one computation at two places,
+  and their integers say how far apart: what the rule for subroutines and the roll of a recurrence both compare.
 - **Statement type** — The type a Loop IR statement belongs to: `Loop`, `Load`, `Accum`, … They are declared in one
   list in the `emmy-ir` crate, each shared or of the Kernel IR; each is a Rust struct and a Python class of the same
   name. A statement is one instance of its type in a body.
