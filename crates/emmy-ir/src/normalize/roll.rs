@@ -197,6 +197,34 @@ sub s{step}(i in 0..4) -> v:
         assert_eq!(walk(&given), (2, "0.5".to_string()));
     }
 
+    /// A step that takes the state through a value of its own beside the state is told from the third state on. The
+    /// two ahead of it are steps too, one after the other: the walk starts from what the first of them loads.
+    #[test]
+    fn every_state_ahead_of_the_proved_steps_is_asked_for_what_it_starts_from() {
+        let mut given = String::new();
+        for step in 0..4 {
+            let read = |at: &str| match step {
+                0 => format!("load S[{at}]"),
+                _ => format!("call s{}[S, X]({at})", step - 1),
+            };
+            given += &format!(
+                "sub d{step}(i in 0..4) -> v:
+  a = {}
+  x = load X[{step}, i]
+  v = a * x
+sub s{step}(i in 0..4) -> v:
+  a = {}
+  d = call d{step}[S, X](i)
+  v = a + d
+",
+                read("3 - i"),
+                read("i"),
+            );
+        }
+        given += "for i in 0..4:\n  s = call s3[S, X](i)\n  t = exp(s)\n  out[i] = t";
+        assert_eq!(walk(&given).0, 4);
+    }
+
     /// A row sum and a column sum by turns: three rounds are enough to tell that the steps are two states long, and
     /// what reads the last state is no step of the walk.
     #[test]

@@ -839,12 +839,17 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
             // reaches, a buffer it loads and the step after it does not, or nothing, which is the neutral value of the
             // operation that takes the state: `y` where a step is `state + y`. The walk then starts from that, and
             // the state is a step of it. A step that computes nothing at that place is none: the state is what
-            // it starts from.
-            let place = lo as i64 - 1 - anchor as i64;
-            let there = proved.at(&By::Step(place), 0..1).ok();
-            let fits = there.as_ref().and_then(|there| form(there).ok());
-            let fits = fits.filter(|there| there.iter_stmts().iter().any(computes));
-            if let (Some(there), Some(fits)) = (there, fits.map(|there| Some(there.told()))) {
+            // it starts from. A value the walk starts from is a state like the one before, and is asked the same.
+            let mut before = Some(before);
+            while let Some(state) = before.take() {
+                let place = -1 - ahead as i64;
+                let there = proved.at(&By::Step(place), 0..1).ok();
+                let fits = there.as_ref().and_then(|there| form(there).ok());
+                let fits = fits.filter(|there| there.iter_stmts().iter().any(computes));
+                let (Some(there), Some(fits)) = (there, fits.map(|there| Some(there.told())))
+                else {
+                    break;
+                };
                 let told = |stored: Result<Body>| {
                     let stored = stored.and_then(written_in);
                     stored
@@ -852,17 +857,16 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
                         .ok()
                         .map(|stored| stored.told())
                 };
-                let first = &subs[before];
+                let first = &subs[state];
                 // Only a step that reads what the one after it reads, in as many statements, is written in to be asked.
-                let beside = stored_of(run_states[0], before);
+                let beside = stored_of(run_states[0], state);
                 let is_it = |stood: Result<Body>| match (&stood, &beside) {
                     (Ok(one), Ok(next)) => alike_as_read(one, next) && told(stood) == fits,
                     _ => false,
                 };
-                let value = may_start(before).into_iter().find(|value| {
+                let value = may_start(state).into_iter().find(|value| {
                     let beside = beside.as_ref();
-                    beside
-                        .is_ok_and(|beside| is_it(stored_from(before, Some(*value), None, beside)))
+                    beside.is_ok_and(|beside| is_it(stored_from(state, Some(*value), None, beside)))
                 });
                 let mut from: Option<Arc<Subroutine>> = value.map(|value| subs[value].clone());
                 if from.is_none()
@@ -873,7 +877,7 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
                         .buffers
                         .iter()
                         .filter(|buffer| !held.contains_key(*buffer))
-                        .find(|buffer| is_it(stored_from(before, None, Some(**buffer), beside)));
+                        .find(|buffer| is_it(stored_from(state, None, Some(**buffer), beside)));
                     if let Some(buffer) = buffer {
                         // The type the first state reads the buffer at is the seed's.
                         let dtype = loaded(&first.body).get(buffer).copied().flatten();
@@ -883,7 +887,7 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
                     }
                 }
                 if from.is_none()
-                    && let (Some((op, _)), Some(start)) = (taken, start.as_ref())
+                    && let (Some((op, _)), Some(start)) = (taken, told(Ok(nest(first, RETURN))))
                     && let Some(neutral) = op.info().neutral
                 {
                     let alone = there.map_stmts(&mut |stmt| {
@@ -898,7 +902,7 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
                             _ => stmt.clone(),
                         })
                     });
-                    if form(&alone).is_ok_and(|alone| alone.told() == start.told()) {
+                    if form(&alone).is_ok_and(|alone| alone.told() == start) {
                         let dtype = Some(returned_type(first).unwrap_or(DType::F32));
                         from = Some(seed_of(first.name, &first.axes, |name| {
                             Arc::new(Statement::Let(Let {
@@ -912,7 +916,8 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
                 if let Some(from) = from {
                     seed = from;
                     ahead += 1;
-                    run_states.insert(0, before);
+                    run_states.insert(0, state);
+                    before = value;
                 }
             }
             let walk = Walk {
