@@ -1036,10 +1036,11 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   coordinate the stores carry last is the innermost, and a loop the stores do not place stands outside those. Loops the
   stores do not tell apart stand by what each is to the nest: the number of the nest with that loop singled out, first
   with no buffer named, then the loop's extent, then with the buffers named. So the order the nest was given in decides
-  nothing. What stands between two free loops and computes values alone is no part of the order. A nest that reads its
-  own store back along a loop keeps its order: that loop is the steps of a state the nest carries, and they run in
-  order. A cross-CTA partition coordinate occupies the workspace's leading index, so the same rule keeps it outside the
-  axes it partitions without a naming convention.
+  nothing. What stands between two free loops and computes values alone is no part of the order. A loop along which a
+  nest reads its own store back is the steps of a state the nest carries: they run in order, outside the other loops.
+  A nest with two such loops, or that reads the state at the step it stores, keeps its order. A cross-CTA partition
+  coordinate occupies the workspace's leading index, so the same rule keeps it outside the axes it partitions without
+  a naming convention.
 - `nests_that_go_on` — two sibling nests are one over both ranges where the second is the first at the trips past its
   own, by the comparison of two steps: a kernel written in pieces has the form of the one written whole.
 - `nests_over_shared_loops` — sibling nests that store share the loops that are one loop of both. The shared loops
