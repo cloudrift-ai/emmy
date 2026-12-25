@@ -1,7 +1,7 @@
 # A reduction over a loop with no trip at the outer value (`k8` in `0..i6`, `i6 = 0`) gives a parameter an empty range,
 # and the subroutine solver divides a coefficient by a multiple of 0 (`mapping::pair`, line 186). Generator seed
 # 31029472, shrunk; since #1668. One cause with the next case. For the subroutine rule.
-# body xfail: panics: attempt to divide by zero in the subroutine solver, dividing a coefficient
+# body
 for i6 in 0..1:
   for i7 in 0..2:
     for k8 in 0..i6 of 1:

@@ -798,10 +798,10 @@ fn paired(one: &Nest, other: &Nest) -> Vec<(usize, usize)> {
             }
         }
     }
-    for v in 0..other.chain.len() {
+    for (v, theirs) in other.chain.iter().enumerate() {
         let open = |u: &usize| {
             !pairs.iter().any(|(a, b)| a == u || *b == v)
-                && one.chain[*u].axis.extent == other.chain[v].axis.extent
+                && one.chain[*u].axis.extent == theirs.axis.extent
         };
         if let Some(u) = (0..one.chain.len()).find(open) {
             pairs.push((u, v));

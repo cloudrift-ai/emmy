@@ -1,7 +1,7 @@
 # A sum under a choice, read at the next coordinate of the loop around it, becomes a subroutine whose range starts at
 # `maximum(0, p0 - 1)`, though its parameter's box keeps `p0 - 1` at 0 or more: formed again the `maximum` drops.
 # Generator seed 30503709, shrunk. For the subroutine rule.
-# body xfail: a subroutine's range keeps a maximum(0, …) its parameter's box makes needless; formed again it drops
+# body
 for i1 in 0..2:
   for k2 in 0..2 - i1 of 2:
     for k4 in 0..2:

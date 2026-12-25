@@ -2,7 +2,7 @@
 # two is taken both ways first decides the comparison of the two ways: outer first, main's order, the round never
 # settles; inner first it settles and the next case does not. Generator seed 46247912, shrunk. For the form's open
 # questions: no rule yet says which way a nest of such reductions takes. Its twin is the next case.
-# body xfail: refuses: the merge, simplification and placement did not settle in 256 rounds
+# body
 for i1 in 0..1:
   for k2 in 0..2:
     for k20 in 0..2:

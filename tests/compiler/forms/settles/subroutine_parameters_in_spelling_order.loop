@@ -1,7 +1,7 @@
 # A load at `(k6 + i2) / 2` becomes a subroutine whose two parameters stand in the order its first spelling gives;
 # formed again they swap. Generator seed 8801365, shrunk; #1609 left it (item 3 of the plan: `(2 * a + b + 1) / 2` and
 # `a + (b + 1) / 2` are one value). For the subroutine rule.
-# body xfail: a subroutine's two parameters stand in the order a spelling gives; formed again they swap
+# body
 for i1 in 0..2:
   for i2 in 0..2:
     for k6 in i2 + 1..3:
