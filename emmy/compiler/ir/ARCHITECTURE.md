@@ -1049,15 +1049,17 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
 - `nests_over_shared_loops` — sibling nests that store share the loops that are one loop of both. The shared loops
   stand outermost, and each nest keeps its other loops inside.
   - **Which loops are one** is read off the buffers the nests touch: two loops where both nests touch one buffer at one
-    position by the same expression of them, first where one stores what the other loads. The loops left pair by extent,
-    in storage order. Where one nest reads by one loop the cells the other reads by two of its own (`X[h]` beside
+    position by the same expression of them, first where one stores what the other loads. The states of a recurrence are
+    such a buffer, so a loop over the rows of a state is no loop over its columns. The loops left pair by extent, in
+    storage order. Where one nest reads by one loop the cells the other reads by two of its own (`X[h]` beside
     `X[3 * a + b]`), the loop is cut into those two.
   - **What is legal.** Each loads what the other stores only once it is stored. The shared loops say when that is, from
     the outermost: the cell of an earlier trip is stored, the cell of a later one is not, and the cell of the same trip
     is where the statement that stores it stands ahead. Each nest may wait on the other inside a trip, so the
     statements of the shared scope are ordered one by one: each behind those of its own nest it stood behind, and
-    behind the one of the other nest that stores what it loads. Where two would each stand behind the other, the nests
-    stay two. The two may store one buffer, each cells of its own: the seed of a state and its steps.
+    behind the one of the other nest that stores what it loads. Where two would each stand behind the other, the loops
+    inside are shared first: a state's steps and a value of a step, under the heads both have, then stand in one loop of
+    the steps. Where that orders them no better, the nests stay two. The two may store one buffer, each cells of its own: the seed of a state and its steps.
   - **The steps of a state** run in order. A loop along which a nest reads its own store only at the cell it stores
     stands at any depth, so the heads of a state stand outside its steps. A nest that calls a subroutine on its own
     store says no such loop. The other loops of the nest keep their order among themselves. Two nests that cannot

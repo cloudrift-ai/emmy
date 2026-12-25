@@ -710,6 +710,20 @@ impl Nest {
         out
     }
 
+    /// [`Nest::touches`], and each call of a recurrence as a load of a buffer of its states.
+    fn reads_states(&self) -> Vec<(Name, bool, Vec<Expression>)> {
+        let mut out = self.touches();
+        for stmt in self.terminal.iter_stmts() {
+            if let Statement::Call(call) = &*stmt
+                && call.target.is_recurrence()
+            {
+                let states = format!("{} {:?}", call.target.name, call.target.buffers);
+                out.push((Name::new(&states), false, call.args.to_vec()));
+            }
+        }
+        out
+    }
+
     /// Which loop of the chain `e` reads, where it reads one alone.
     fn loop_of(&self, e: &Expression) -> Option<usize> {
         let read = e.free_vars();
@@ -787,12 +801,13 @@ fn in_digits_of(one: &Nest, other: &Nest) -> Option<Nest> {
 
 /// The loops of `one` and of `other` that are one loop, each pair by its places in the two chains. Two loops are one
 /// where the nests touch one buffer at one position by them, by the same expression: first where one stores what the
-/// other loads, then where both load or both store. The loops left pair by their extent, in the order each nest has
+/// other loads, then where both load or both store. The states of a recurrence are such a buffer: a kernel that runs
+/// the steps stores them in one, and a loop over the rows of a state is no loop over its columns. The loops left pair by their extent, in the order each nest has
 /// them: its storage order, which no order the nest was given in decides
 /// ([`super::axes::free_loops_in_storage_order`]).
 fn paired(one: &Nest, other: &Nest) -> Vec<(usize, usize)> {
     let mut pairs: Vec<(usize, usize)> = Vec::new();
-    let (ours, theirs) = (one.touches(), other.touches());
+    let (ours, theirs) = (one.reads_states(), other.reads_states());
     for across in [true, false] {
         for (buffer, stores, index) in &ours {
             let met = theirs.iter().filter(|(its, stored, at)| {
@@ -981,7 +996,8 @@ fn in_step(one: &Nest, other: &Nest, pairs: &[(usize, usize)]) -> bool {
 /// before its stores the loads of one cell are one value.
 ///
 /// A statement that loads a cell the other nest stores in the same trip stands behind the one that stores it, whichever
-/// nest stands ahead. `None` where two statements would each stand behind the other: the nests stay two.
+/// nest stands ahead. `None` where two statements would each stand behind the other, whatever loops they share inside:
+/// the nests stay two.
 fn over_shared(
     one: &Nest,
     other: &Nest,
@@ -1061,7 +1077,12 @@ fn over_shared(
             .map(|(nest, at)| nests[*nest].stmts()[*at].clone())
             .collect(),
     );
-    let both = both.topological_order(&waits).ok()?;
+    // Two that wait on each other here may stand in one order once they share a loop inside: the steps of a state and a
+    // value of a step the kernel stores, under the heads both have.
+    let both = match both.topological_order(&waits) {
+        Ok(ordered) => ordered,
+        Err(_) => scope_in_store_order(&nests_over_shared_loops(&both).ok()?)?,
+    };
     let shared = (0..one.chain.len())
         .rev()
         .filter_map(|at| pairs.iter().find(|(u, _)| *u == at));
@@ -1223,6 +1244,81 @@ mod tests {
             at("  S[a0 + 1, a1] =") < at("= load S[a0 + 1, a1]"),
             "{form}"
         );
+    }
+
+    /// The steps and the value of a step under the heads both have, with the last state stored under the heads too. The
+    /// two wait on each other in the heads' scope, and stand in one order once they share the steps inside it.
+    #[test]
+    fn nests_that_wait_on_each_other_under_shared_heads_share_the_steps_inside() {
+        let step = "for t in 0..3:
+  for h in 0..2:
+    for i in 0..4:
+      b = load B[t, h, i]
+      for m in 0..5:
+        k = load K[t, h, m]
+        c <- add(c, k) over m
+      back = load S[t, h, i]
+      p = b * c
+      s = p + back
+      S[t + 1, h, i] = s";
+        let kernel = "for g in 0..2:
+  for u in 0..3:
+    for j in 0..5:
+      for n in 0..4:
+        a = load A[u, j, n]
+        old = load S[u, g, n]
+        q = a * old
+        v <- add(v, q) over n
+      K[u, g, j] = v
+  for l in 0..4:
+    last = load S[3, g, l]
+    O[g, l] = last";
+        let form = formed(step, kernel);
+        assert_eq!(form, formed(kernel, step));
+        assert_eq!(form.matches("in 0..3:").count(), 1, "{form}");
+        let at = |part: &str| form.find(part).unwrap_or_else(|| panic!("{part}\n{form}"));
+        assert!(at("  K[") < at("= load K["), "{form}");
+    }
+
+    /// Two nests that read the states of one recurrence, one at the row of its loop and one at the column: the loop over
+    /// the columns is the one they share.
+    #[test]
+    fn the_rows_of_a_state_are_no_loop_over_its_columns() {
+        let form = formed(
+            "sub S(t in 0..3, i in 0..8, j in 0..8) -> v seed 0.0:
+  x = load X[t, i, j]
+  y = load Y[t, i]
+  back = recur(t - 1, i, j)
+  p = back * y
+  v = p + x
+for j in 0..8:
+  for t in 0..3:
+    for m in 0..8:
+      s = call S[X, Y](t, m, j)
+      q = load Q[t, m]
+      p = s * q
+      o <- add(o, p) over m
+    out[t, j] = o",
+            "for i in 0..8:
+  for j in 0..8:
+    s = call S[X, Y](2, i, j)
+    last[i, j] = s",
+        );
+        let shared = form.lines().find(|line| line.starts_with("for ")).unwrap();
+        let axis = shared.split_whitespace().nth(1).unwrap();
+        assert!(form.contains(&format!(", {axis}] =")), "{form}");
+        assert_eq!(
+            form.lines().filter(|line| line.starts_with("for ")).count(),
+            1,
+            "{form}"
+        );
+        let stores = |output: &str| {
+            form.lines()
+                .find(|line| line.trim().starts_with(output))
+                .unwrap()
+                .to_string()
+        };
+        assert!(stores("last[").contains(&format!(", {axis}]")), "{form}");
     }
 
     #[test]
