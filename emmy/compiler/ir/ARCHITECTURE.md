@@ -492,7 +492,7 @@ a layout, and a layout follows the kernel that reads the value. The seed is hand
 order, and every reader finds a cell by what the step does with it, never by its place. The steps of every recurrence
 are one nest of their own, the step outermost and the cells inside it, and every call of it reads the state there, a
 call at the step's own coordinates too. So the steps never stand inside a loop over cells they mix. The nests are
-given in no order (`storing_nests`): the normal form places each behind what it reads (`merge_sibling_nests`, below),
+given in no order (`storing_nests`): the normal form places each behind what it reads (`stores_ahead_of_loads`, below)
 and gives the steps of a state the loop its readers share. A read of the cell its scope has just stored is the value
 stored there. The seed comes back beside the body. A kernel that runs the steps itself stores the seed in the state's
 own buffer, in a slot ahead of the first step (`seeded`, over the nests as `storing_nests` hands them out): a step
@@ -509,10 +509,9 @@ end (`axis::Range`), each an integer of the coordinates around the loop and the 
 under, and the range says how many trips the loop takes. A condition on a coordinate is a select in a body or a range on
 a loop. A select decides what a cell computes and every trip evaluates it. A range says which trips there are. Three
 writers state ranges: the cross-CTA split (each block of the stream), the roll (a loop that grows with the step) and the
-attention decomposition (the keys a row folds). The normal form gives a range one spelling (`canonical_ranges`), and a
-reduction whose select folds nothing outside a bound the range that bound leaves (`guards_as_ranges`). A range that
-leaves its axis one value reads that value as a number, and a guard that leaves no trip leaves a loop that folds
-nothing. The `Fold` term
+attention decomposition (the keys a row folds). The normal form simplifies a range under the loops around it, and gives
+a reduction that folds nothing outside a bound on its axis the range that bound leaves (`guards_as_ranges`). A range that
+leaves its axis one value reads that value as a number. The `Fold` term
 keeps the range of the axis it binds as a stored part, the lift and `Fold.lower` carry it, and the Loop IR runner and
 the CPU code generator walk it. The classic schedule and the kernel lowering read the kernel through `TileOp.scheduled`,
 in which every term keeps its range and a kernel tier reads it (`ir/tile/ARCHITECTURE.md`). A loop may also state a
@@ -825,160 +824,120 @@ transform that no normalization step calls, and `ir/` to no pipeline import.
 validation. A `KernelOp` takes `optimize_body`, the optimizing steps of the normal form without its canonical order
 and names: no identity reads a kernel body, and its listing keeps the order and the names its passes wrote.
 
-**The normal form is two layers.** The first is the written-out form: a chain of values that are one step taken again
-and again rolled into one recurrence (the roll, below), the copies of one computation that meet in a select or a sum
-made that computation (the merge of copies, below), every call but a recurrence's expanded (`expand_calls`), then the
-normal form of the operations: every exact simplification, every value once at the shallowest scope that can hold it,
-sibling reduce loops over one range merged, the nests of the stores over the loops they share, the canonical order and
-names. Every value says its type at the head of the operations, every step keeps or says the type of what it writes, and
-the types the operands give are dropped as the last step of all, so no step reads a type another dropped. A whole number
-a choice picks at another type is converted ahead of the choice, so the branch is at the choice's type. A sum or a scale
-of f16 values said to be wider computes at f32: its f16 operands are converted ahead of it, and an f16 operation inside
-it is a value of its own, so no spelling of the sum computes a part of it at f16. The second is
-the rule for what is a subroutine, which reads the first and makes each value that is repeated work a subroutine. Where
-those values hold a chain it is rolled, where they hold copies these are merged, and the rule reads the kernel again.
-`normalize_body` is both; `written_out` is the first alone. The form is read off the computation alone: the subroutines
-a body was given are written out before the rule reads it, so they decide nothing, and one kernel has one form whatever
-it was joined from. Written out and formed again, a kernel is the kernel it was: the rule names values and never
-respells one, so the rule finds the same ones again. What a value is read under is read only once equal values are one,
-so a value two readers share and the same value written once per reader are one kernel.
+**The normal form is two layers.** The first is the written-out form: a chain of subroutines that are one step taken
+again and again rolled into one recurrence (the roll, below), every call but a recurrence's expanded (`expand_calls`),
+then the normal form of the operations: every exact simplification, every value once at the shallowest scope that can
+hold it, sibling reduce loops over one range merged, the nests of the stores over the loops they share, the canonical
+order and names. Every value says its type at the head of the operations, every step keeps or says the type of what it
+writes, and the types the operands give are dropped as the last step of all, so no step reads a type another dropped. A
+whole number a choice picks at another type is converted ahead of the choice, so the branch is at the choice's type. A
+sum or a scale of f16 values said to be wider computes at f32: its f16 operands are converted ahead of it, and an f16
+operation inside it is a value of its own, so no spelling of the sum computes a part of it at f16.
+
+The second layer is the rule for what is a subroutine, which reads the first and makes each value that is repeated work
+a subroutine. It goes in rounds. A round names the repeated work, takes the first of these steps that has something to
+do, writes the body out again and starts over:
+- a chain among the values the rule named is rolled;
+- copies among those values are folded (below);
+- a chain among the statements, whose states no subroutine names, is rolled;
+- the kernel's own loops are written in their digits (`loops_in_their_digits`, below).
+
+When none has, the body with its subroutines is the normal form. `normalize_body` is both layers; `written_out` is the
+first alone. The form is read off the computation: the subroutines a body was given are written out before the rule
+reads it, so they decide nothing, and one kernel has one form whatever it was joined from. The rule names values and
+never respells one, so a kernel written out and formed again is the kernel it was.
 
 So one computation has one form however its source spells it. `tests/compiler/passes/test_one_form_per_computation.py`
-holds 21 spellings of a causal convolution with a carried history to one kernel, at two to nine tokens, and
+asks it of the ways to write a causal convolution with a carried history and a causal attention, and
 `tests/compiler/forms/test_answers.py` runs small random kernels as given and in their normal form and asks for one
 answer: the same values, an infinity the same infinity, no read further than the given kernel's loops reach, and a form
-that is its own normal form. Two kinds of kernel may be formed again into another form: a total read while it runs and at its end, whose
-end a subroutine computes and the next round turns on its own, and a subroutine whose parameters two orders read alike.
-Two things are left as they are written. One chain of operations over other buffers stays written once for each, since
-one name for both would be a call of code no loop repeats. The factor of a scaled sum stays where its source put it, on
-each term or on the sum.
+that is its own normal form. The rule is not met everywhere: a guard the range step leaves alone (`guards_as_ranges`,
+below) and the range it says are two forms of one kernel. Two things are left as they are written. An operation over
+other buffers stays written once for each, since one name for both would be a call of code no loop repeats. The factor
+of a scaled sum stays where its source put it, on each term or on the sum.
 
 **The roll: a chain of values that are one step is one recurrence.** A Python loop leaves the tracer unrolled: the
 value step `j` computes reads the value step `j - 1` computed. Joined, each is a subroutine that calls the one before,
 and written out the chain doubles at every link a step reads at more than one cell. So the roll is the first step of
-the written-out form, and reads the body as it is given. The roll and the merge of copies right after it are the two
-places where what the join gives is read. A body may also be given with its repeated work named nowhere. So the normal
-form rolls the chains among the values the rule for what is a subroutine names as well, and then those among the
-statements of the kernel written out (`roll_statements`), until none is left: a chain is one recurrence whether or not
-the join named its values. The written-out form alone does not: the lift takes it of kernels whose states it has put in
-buffers, and they gain no recurrence by it.
-- **The values** are the subroutines the body reaches and the values it stores, each over its cells. The states of a
-  chain are values alike but for their integers, each reaching the one before, one after another or every second one
-  (a row step, then a column step). Of two readings that take as much of the body, the one of more steps is taken.
-- **A step** is what lies between two states: what the later one reaches and the earlier one does not. It is written
-  out with its reads of the state before left as loads of one buffer, so how the step was cut into subroutines
-  decides nothing. The first step starts from a value of the body, from a buffer it loads, or from the state another
-  recurrence of the body holds at one step, which is the seed: the zeros the loop was seeded with, a fill, a
-  softmax, an input, where another walk stood. A walk that starts from another's state is a recurrence whichever of
-  the two rolls first, and both orders leave one text. The two are matched by their cells of more than one value: a
-  cell of one value, which either may stand over and the other not, takes no part.
-- **The proof** is the step proof (`numbering::prove`): the steps number alike with the integers of their coordinate
-  expressions and static extents apart, and every such integer moves by one amount a step. Steps that read other
-  buffers are other computations, the layers of a model each with its weights, and are no chain. A chain that is
-  not one step advanced is left alone: a recurrence rolled wrongly is a wrong answer.
-- **An edge step.** The proof pairs steps by their integers, and a step at the edge of a walk holds another text:
-  the first row of a forward substitution sums over one row, and holds no loop. The state the proved steps start
-  from is a step of its own where it is their body at its place, the two one kernel there. So is a state after the
-  last of them. A test at the edge of a
-  range has one spelling for that: a bound that leaves one point is the equality it is (`7 <= i` under a loop of
-  eight is `7 == i`), so the last row is the others' step by the proof.
-- **The order.** The chains stand in the order of what they take of the body, then of their content, and a chain is
-  asked for its reading in that order, the chains its steps hold too. A chain read every second state is another
-  reading of the same chain, and no recurrence it holds. A walk among the statements that starts from a state of
-  another is read after that one.
-- **The start.** A first state that is the step from the neutral value of the operation that takes the state before
-  is a step too, and the walk starts from that value: a running sum whose first state is its first row is the running
-  sum from zero. A seed that only passes on another value, at the cells of the recurrence in some order, is that value,
-  and the recurrence stands over its cells in that order. A seed that reads the value at another place stays a
-  subroutine of its own.
-- **A window that moves** takes in a row and lets one go at each step. Its states are windows of the rows one after
-  another (`windows_of_one`, ahead of the roll), so it is a read at `step + row` and carries nothing.
-- **What it leaves.** A chain no cell reads twice derives no state again when it is written out. It waits for the kernel
-  written out, where a chain of additions is the terms of one sum. What is a chain of steps there still is rolled, so a
-  walk is one recurrence at any number of steps and whichever of its states are read. Among the statements two steps
-  must be alike, so a walk of two stored rows, the first computed from a buffer, stays the two operations it is. A chain
-  whose steps read every place where the step before reads it walks over nothing: one function applied again and again
-  to a cell is the operations it is (`x * x * x`).
-- **A recurrence inside a step** rolls first, and the chain whose steps hold it waits for it. It is then closed over
-  the outer step: the step is a cell of it, after its own, and its seed the value the outer step starts it from.
-- **Cells of one value** are no cells of a recurrence, whoever wrote it: a state over a size-one dimension is stored
-  at `0` there, and a recurrence the lowering wrote over such a dimension loses the parameter, its argument in every
-  read and the cell of its seed (`drop_single_cells`).
-- **The cells stand in the order of their content** (`order_cells`), as the parameters of a made subroutine do.
-  Whoever writes a recurrence writes its cells in the order of its buffer's dimensions, which is the model's, so one
-  recurrence written with its cells in two orders was two kernels. A cell's role is the number of the step's value
-  with that cell one coordinate and one other standing for every other cell; a read of the recurrence a step back is
-  numbered by its step and that cell's argument alone. Cells the step does not tell apart stand by their roles in
-  the seed, and then as written. The order is read off the step written out. No reader takes a cell by its place:
-  the storing kernel lays a state out as the kernel walks it, and the passes that keep a state find the batch, the
-  row and the column by what the step does with each cell.
+the written-out form, and reads the body as it is given. A body may also be given with its repeated work named nowhere,
+so the second layer rolls the chains among the values the rule names, then those among the statements. The written-out
+form alone does not: the lift takes it of kernels whose states it has put in buffers, and they gain no recurrence by it.
+- **The states** of a chain are subroutines over cells alike, each reaching the one before. They are of one kind: each
+  is one computation as it stands, its integers left out and its calls of values over cells like its own read as loads
+  of one buffer. So the products and the sums of `x = a * x + b` are two chains, and the one of more steps is rolled.
+  Where two values of one step are of one kind the chain takes both, and its steps come round again every few: each
+  place in the round is then a chain of its own.
+- **A step** is what lies between two states: the kernel that stores the later one, its reads of the earlier one loads
+  of one buffer. What the earlier state reaches too stands outside the step.
+- **The proof** (`numbering::prove`): steps are one walk where they are one computation once their integers are left out
+  and every integer moves by one amount from each step to the next. The length of a loop is such an integer, so a walk
+  whose loop grows by a trip a step is one recurrence, its loop over a range of the step. Steps that read other buffers
+  are other computations, the layers of a model each with its weights, and are no chain. The steps are compared with
+  their calls left as calls, since the numbering sees through a call. Only those of the run that is taken are written
+  in, and the walk is proved again of them as written. A chain that is not one step advanced is left alone: a
+  recurrence rolled wrongly is a wrong answer.
+- **An edge step** holds another text, since the normal form simplified it at its own integers: a loop of one trip is
+  its body, a test one value passes is an equality. So a state beside the proved steps is a step too where the proved
+  step, put at its place and in normal form, is that state in normal form.
+- **The start.** The state a run starts from is a step too where the proved step at the place before is that state,
+  with what the walk starts from where the step reads the state before: a value over cells alike that it calls, a
+  buffer it loads, or the neutral value of the operation that takes the state. So a running sum whose first state is
+  its first row is the running sum from zero. Otherwise that state is the seed. It may be the state another recurrence
+  holds at one step.
+- **What is no walk.** A step that computes nothing, only choosing among values or copying one. One function applied
+  again and again to a cell (`x * x * x`), where no integer moves and a step reads the state before at its own cell
+  alone. And, among the statements, partial products or sums of one associative operation that nothing else reads: they
+  are the terms of one operation.
+- **The order.** The run inside the step of another is taken first, and of two that stand alike the one of more steps.
+  A recurrence inside a step has the outer step as a cell, after its own, and its seed is the value the outer step
+  starts it from.
+- **Among the statements** a state is a value no subroutine names. Each value is read with the other values of its type
+  and loops as loads, and the ones that are then one computation are made subroutines in a row, which the roll takes as
+  any chain (`chain_among_the_statements`).
+- **The cells of a recurrence** are what its reads leave of the parameters it was written with. A cell of one value is
+  no parameter. Two cells the step and the seed read only together, as `4 * a + b` with `b` over four values, are one.
+  The cells stand in the order of what each is to the step, then to the seed, so the order of the model's dimensions
+  decides nothing. A body that holds a value of a step keeps the cells it was given. No reader takes a cell by its
+  place: the storing kernel lays a state out as the kernel walks it, and the passes that keep a state find the batch,
+  the row and the column by what the step does with each cell.
 
-**Copies: a value every step or every tap computes is written once.** An unrolled loop leaves more than its states.
-What each step outputs is stacked, so its copies meet in a select over the step, and a convolution is a sum with one
-term a tap, so its copies meet in the sum. Both are the family the roll's proof is for, bodies with every integer
-moved by one amount from each to the next, and both take that proof: the branches of a select become one branch
-(`merge_select_branches`, below), the terms of a sum one reduction (`merge_terms`, below).
-- **Read as the join gives it** (`merge_given_copies`), right after the roll, in the root and in every subroutine it
-  reaches. Written out, the copies of a short loop need not look alike: the step is a number in each, and each folds
-  its tests in its own way. A causal convolution reads three values of its history at the first step and two at the
-  next. Ahead of the writing out, a value two copies reach is read as a buffer at the cell each names, so the step is
-  an index of it and no test has folded. What one copy alone reaches is written out for the comparison.
-- **A copy at an end is held to its reads too.** At the first step or past the last one, the body at that place may
-  fold to what the copy there folds to, and still not be it. Past the end of a masked reduction the mask leaves a
-  zero, as an empty term is a zero, while the reduction unfolded goes on to read a row its buffer does not have. So a
-  copy whose tests folded joins only where every read of the one body at its place lies in the part of the buffer
-  from its start to the last cell the copies read (`is_copy`).
-- **Copies stacked one at a time are one family.** A sum that is a term of another sum gives it its terms, a select
-  that is a branch of another its branches, where one call reads it. A value several calls read stays the value it
-  is: written out at each, a chain of sums doubles at every link.
-- **And again once the body is written out** (`merge_copies`), where the copies meet only then, whoever wrote them.
-- **Who reads a copy is asked of the kernel.** A merge takes out of the kernel the copies one statement alone reads.
-  Another subroutine may call the same value, or load what this one loads. Written out, every reader is in sight. As
-  the join gives it, a value another body may read counts as read there too. The operations taken after the rule made
-  its subroutines merge no copies, since each body would be asked alone. The values the rule names are read for copies
-  in the kernel that calls them, as they are read for chains.
-- **It follows from the computation.** What two copies share is told by its content, and a body read back holds the
-  merged form, so it stays as it is. A chunk of two steps and one of three have one set of subroutines. A test that
-  every step passes, or none, still folds, so their texts may differ in that.
+**Copies: a short loop the trace unrolled is one loop again** (`copies_folded`). Once the rule has named its repeated
+work, the copies are loads of one buffer or calls of one subroutine whose arguments each move by one whole number from
+a copy to the next.
+- Calls that one sum alone reads, a step apart from the first to the last, are one reduction over the steps: four taps
+  of a convolution are a sum over the taps. Copies a product reads stay calls.
+- A select whose tests name every value of one coordinate once, each branch the load or the call a step on, is that load
+  or call at the coordinate.
 
 **A subroutine is a value that is repeated work.** A `Subroutine` is a read-only value with explicit coordinate
 parameters and captured input buffers; a symbolic dim an index names is no coordinate, so the definition reads it free,
 as it reads a buffer. Repeated work is:
 - a recurrence, with its seed, which stay what they are;
-- a value that goes into more than one of the computations made of it, the kernel's own nest or a subroutine each. How
-  many statements read it is not asked: what one computation holds, it computes once. A copy passes its readers on to
-  what it copies. A conversion that loses nothing is a copy. One that rounds to a narrower
-  type computes: a square rounded to `bf16` is the rounded square to every reader, a sum rounded to `f16` the
-  rounded sum, and that is the seam's value;
-- a value a loop repeats that placement cannot move out of that loop. It reads a coordinate bound further in, and that
-  loop's own not at all, or only as a quotient or a remainder that takes fewer values than the loop has trips (a key
-  head read at half the query head). The terms a value reads one coordinate through count together: a row read as
-  its quotient by one load and as its remainder by another is read at every row, and repeats nothing. Its reader
-  does move with that loop: where the reader is repeated with it, the repeated work is the reader's.
+- a value that stands at two places of one computation, or goes into two of the computations made of the kernel: its own
+  nest is one, and each subroutine is one. How many statements read a value is not asked: what one computation holds, it
+  computes once. A copy passes its readers on to what it copies. A conversion that loses nothing is a copy. One that
+  rounds to a narrower type computes: a square rounded to `bf16` is the rounded square to every reader, a sum rounded to
+  `f16` the rounded sum, and that is the seam's value;
+- a value a loop repeats that placement cannot move out of that loop. The value does not read the loop and reads one
+  further in, or it takes fewer values than the loops it reads have trips: a key head read at half the query head, or
+  one number that is the sum of two coordinates. Where every reader of the value is repeated with it, the repeated work
+  is the reader's. A value that loads a buffer the kernel stores is repeated by no loop.
 
-Values are one computation where they number alike with their coordinates left out, and such a group is one question: it
-is repeated work where one of its values goes into two computations, two go into one, or a loop repeats one. It is not
-where each value goes into a computation of its own. Over other buffers it is one computation still: a reduction over
-two weights is two readings of one, and is a subroutine called twice. The state of a recurrence is no buffer a caller
-passes, so a reduction a step folds over the state before it and one the kernel folds over the state are two. A number
-leaves out the tests a value takes, which the outline does not: the values it makes one subroutine are repeated work
-between them on the same terms, so three reads of a padded row, each under its own test and each read once, are no
-subroutine. A load, a constant and a copy compute nothing and are never a subroutine. A loop of one trip repeats
-nothing. The groups are made subroutines in the order their first values stand, which puts what a value reads ahead of
-it, so a subroutine calls the ones its value reads.
+A load, a constant and a copy compute nothing and are never a subroutine. A value that others compute on their way goes
+into their subroutine, unless it is repeated work of its own: then it is made one first, and they call it.
 
-**The rule reads a kernel as one body.** A kernel written out calls its recurrences alone. Each stands in the body
-the rule reads as the nest that stores it: its step under loops over its parameters with one store of its result,
-and so its seed. A read of a recurrence is a load of what its nest stores, whether its own step reads it a step
-back or another place calls it. A value a step computes and the rest of the kernel reads is then one value read
-twice, and one subroutine.
+**Each computation is read on its own, then what two of them share.** The kernel's own nest is one computation, and so
+is each subroutine it reaches. In the step of a recurrence the cells are loops around every value, which repeat a value
+that does not read them; the parameters of any other subroutine are places its calls name, and repeat nothing. Once
+each has been read, a value two of them hold, each at a place of its own, is one subroutine both call
+(`values_of_two_called`). For that a step is read as the others spell it, its reads of the state a step back calls of
+the recurrence.
 
 **A value of a step** is a subroutine that reads a recurrence a step back (`Recur`) and has no seed
 (`Subroutine.open`). The recurrence's step calls it with no recurrence named, and a call from outside the step names
-the recurrence (`Call.recur`, spelled `call v[...](...) recur S[...]`). Read back from the one body, a subroutine a
-step reaches that reads the step's state is such a value. Written out it reads the recurrence as its caller does:
-in the step its reads are the step's own, and where its call names the recurrence they are calls of it. The chunked
-gated delta rule holds one: the value each chunk computes beside its state, which the state's step and the output
+the recurrence (`Call.recur`, spelled `call v[...](...) recur S[...]`). Written out it reads the recurrence as its
+caller does: in the step its reads are the step's own, and where its call names the recurrence they are calls of it. The
+chunked gated delta rule holds one: the value each chunk computes beside its state, which the state's step and the output
 both read. No cut takes a value of a step, so the cut reads the kernel with each computed where it is read
 (`steps_written_out`), and so does the storing kernel of a recurrence (`stored_in_place`). A kernel may keep one
 instead (`kept_kernel` in the cut's module; the passes `ARCHITECTURE.md` says which values a kernel keeps): the value is
@@ -993,75 +952,34 @@ term was lifted from (`Fold.lower`).
 reads, down to the loads and to the calls of other subroutines. A value is a subroutine only where it is a value of
 its coordinates: not under a condition, not an accumulator another statement reads while it runs or a later loop goes
 on folding, not a value that reads such an accumulator as far as its loop has run, and not one that reads a
-recurrence a step back by `Recur`: the rule reads such a read as a load of the recurrence's nest, and makes the value
-of a step there. Its parameters are what it reads of the coordinates bound outside it:
-- **Digits, not coordinates.** What a value reads is its arguments: the whole expressions of the outside coordinates it
-  holds. A division in them is the quotient `q` and the remainder `r` the solver makes of every division (below), and
-  the coordinate the sum it divides reads is `by * q + r` less the rest of the sum, wherever it is read (`h / 3` beside
-  `h` is the head's group and its place in the group); what is left of another division is then a division of `q` or of
-  `r`, cut the same way. The two stand for the coordinate only where what the arguments then read of them is every
-  value of each: they cut it into whole digits, or the arguments read the remainder no more (a row read as `m / 4` and
-  `m / 8` is a value over `m / 4`, with `q / 2` in the body). A cut into digits that are not whole leaves the
-  coordinate read as it is: a box over them would hold cells no loop walks. So does a division that still reads the
-  two together, as one by a divisor that does not nest does: an open case, since the decided form of a loop read so
-  cuts it by the smaller divisor. An argument is then a sum of multiples of digits and an offset. A parameter is one
-  digit, or the digits every argument reads only together: a flat index of rows and columns is one parameter until
-  something reads its row.
-- **An expression with no affine form** (a clamp) is a digit of its own where it reads a coordinate nothing else reads,
-  over the values it takes (`Expression::exact_range`, below). So a projection read at a padded token is the projection
-  over the tokens. Where every coordinate it reads is read beside it too, it is computed in the body: a padded row
-  beside the row shifted.
-- **An argument has one spelling.** It is the sum of its terms in one order before anything is asked of it, so
-  `a + 2 * b` and `2 * b + a` at two reads are one argument.
-- **A parameter runs the way it is read.** Its first read that is no test goes up with it. A test says nothing of the
-  direction: `3 <= x` is the difference `3 - x` against zero.
-- **The offset is the call's.** Each parameter is moved so that the first argument that reads it has no offset. A test
-  moves with what it compares, so the keys of one step and of the next are one subroutine. A test of a loaded value
-  is no argument. The step a parameter goes by is the call's too: the two columns `2 * j` and `2 * j + 1` of a pair
-  are the columns, read in one way.
-- **One way of reading is one subroutine.** The computation, its arguments over the parameters, and nothing else tell
-  two values apart, and all of it is read off one value alone: no order of the values, no size and no count of cells
-  decides it.
-- **A value at a place of another is a call of it.** A value at row `7` beside the value at any row is a call of it, and
-  so is a value over a row that is another value at a row of two coordinates that move together, and a copy the
-  simplifier folded (a window at token `0`, its test an equality and its branches swapped). Values of one type, over
-  loops of the same extents, are asked. Where one is the other is read off their
-  accesses alone (`normalize/mapping.rs`): each access of the value called goes with an access of the buffer of the
-  other its buffer goes with (itself, where both read it; else the one first read in the same order), and an entry
-  set equal to the other's is an equation over the integers, solved for the parameters of the value called. A
-  parameter of one digit is sought as that digit, so a block read as `8 * b` keeps its step and is told from the row
-  beside it. The finest parameter of an argument has nothing below it to be told from and is sought whole: the row
-  sum at `2 * j + 1` is a call of the row sum at `2 * j`, over the rows the two read between them. An entry is a sum
-  of names, and one rule makes it so on both values: every sum an entry
-  divides by a constant gets a quotient `q` and a remainder `r` of its own, with the one equation `sum == c * q + r`,
-  so a flat index `m` read beside its row `m / 8` is `8 * q + r` beside `q`. The pair is written once (`pair`), with
-  the value the remainders start from, and a value's own parameters and the box read the same one. It reads an
-  equation the other way too: in `8 * b + i == m` with `i` below 8, `b` and `i` are the quotient and the remainder of
-  `m`, the remainder from the least value of `i`. Two entries that
-  hold a choice say what their values say, each of the one against the same of the other, where that contradicts
-  nothing (a window clamps the row it reads); any other part that is no sum gives no equation. A value that reads a
-  loop of the values is no value of a parameter. The answer is proved: the kernels that store the two over the other's
-  parameters have one normal form (`Site::call`). Nothing invents a parameter, so two copies at constants with no value
-  at any row beside them are no call of each other. The value called is the one that takes the most of the others as
-  calls. A parameter that stands for a whole axis of symbolic extent is given no place.
-- **The box is what the calls read.** A parameter spans the values the calls read between them, from the least to the
-  greatest, in the largest step that meets them all (`16 * k` alone is a value over `k`). Where every call passes it as
-  a multiple of `by` and a remainder within one `by`, for a multiple `by` its digits go by, it is its quotient and its
-  remainder by `by`, a side of the box each: the first three rows of every 64 are the blocks and three rows. The
-  remainders start right after the widest gap the calls leave between them on the circle of `by`, so three rows across
-  the end of every block (`64 * b + 63`, `64 * b + 64`, `64 * b + 65`) are the blocks and three rows; of gaps of one
-  width the start that is the least remainder is taken. Remainders that take every value within one `by` are one run
-  with the multiples again. A box may hold cells no call is at: rows on both sides of a block's first row (`64 * b`,
-  `64 * b + 1`, `64 * b + 63`) are nine blocks of three rows that hold the row before the first block and two past
-  the last. A cut, and a kernel that keeps a value, stores a subroutine over its whole box and clamps a load that can
-  leave its buffer there (the passes `ARCHITECTURE.md`). Values over other buffers are one subroutine only where each
-  stands over the same box: a subroutine stands over one box whatever it is bound to, and the smaller of two would be
-  stored over the larger's. The box counts its steps from the least, as the loops of the kernel that stores the subroutine do:
-  the body has the least and the step, and a call takes them off.
+recurrence a step back outside that recurrence's step.
+- **One computation at several places.** Two values are one computation where they number alike once their integers are
+  left out, the comparison the roll makes of two steps. Each expression a value reads of the coordinates outside it is
+  an argument, whole, with one spelling as a sum. Every place it loads a buffer at is an argument too, and so is an
+  integer that is not the same at every value. So a row read at `7` and the row at any coordinate are one subroutine
+  called at two places, and rows 1 and 2 of a buffer are too.
+- **A value the normal form simplified at one integer.** At token 2 a window's test is an equality and a sum with zero
+  is its other term, so no reading of the two as they stand tells the window at any token. A value that reads every
+  coordinate another reads but one is asked for at the integers that coordinate takes: the other put there is it where
+  the normal form tells the two alike.
+- **The parameters are the smallest box** (`normalize/solve.rs`). What each value passes for each argument is a table,
+  a row a value and a column an argument, each value's coordinates read in their digits, so an entry is a sum and holds
+  no quotient. The parameters are chosen among the arguments and their digits. Every argument has to be one expression
+  of them, the same at every value, which over the whole box stays among the cells the values read. Of the sets that
+  do, the one whose box holds the fewest cells is taken, then the one of fewer parameters. So rows at `i + 8` and
+  `i + 16` beside the row `i` are the row and a number, and a flat index of rows and columns is one parameter until
+  something reads its row. A box may hold cells no call is at. A cut, and a kernel that keeps a value, stores a
+  subroutine over its whole box and clamps a load that can leave its buffer there (the passes `ARCHITECTURE.md`).
+- **Either way round.** Where a value stays what it is with the arguments of two loads of one buffer changed over, as
+  the two operands of a product do, each place is read the way that leaves the fewest parameters.
+- **Values over other buffers** are calls of one subroutine, each bound to its buffers, where they stand over one box.
+  They are repeated work between them only where the value folds: a reduction over two weights is two readings of one,
+  an operation on two other buffers is another operation. Where one of them is repeated work of its own, the others
+  call its subroutine.
 - **The order of the parameters is their roles'.** An argument's role is the number of the value with that argument
   singled out and every buffer left unnamed. The order the kernel states them in follows where its statements stand,
-  which differs between two sites. Roles are compared by what they hold, never by a hash. Arguments of one role stand
-  in the order the kernel states them. The parameters stand in the order the arguments read them.
+  which differs between two places. Roles are compared by what they hold, never by a hash. Arguments of one role stand
+  by what each stands over, the smaller extent first. The parameters stand in the order the arguments read them.
 - **The body is the normal form of one scope.** Every parameter is bound around the whole body, so the body is the
   normal form of the one scope that binds them all. It is read off the subroutine's storing kernel, where placement
   holds a value in the loop of the last parameter it reads; taken as it stands there, which values stood together
@@ -1085,13 +1003,12 @@ arguments are simplified first, so an index through a few reshapes does not doub
 sharing is the normal form's: placement keeps one of every equal value, the merge of sibling nests gives the stores one
 set of loops, and the merge of sibling reduce loops makes independent reductions that walk one range one loop. A loop
 that stores while it folds is the nest of its store, and no part of that merge: a reduction beside the store that the
-store does not read leaves it. Two projections against one operand are
-then one reduction with two accumulators, which is the loop the Tile lift forms one fold from. So the lift reads a
-kernel written out, and so do the roll's proof of a step, the host runner and the structural features. A `LoopOp` read
-so is a `WrittenOut`: the same kernel, whose body is formed written out, so a reader that rewrites it gets a kernel
-written out back. No graph node and no stored file holds one. A statement keeps the place it has among the others: a
-call that stands after a store reads the buffer as the store left it. A call of a recurrence stays (its steps are a
-loop), and the calls its body and its seed hold are expanded.
+store does not read leaves it. Two projections against one operand are then one reduction with two accumulators, which
+is the loop the Tile lift forms one fold from. So the lift reads a kernel written out, and so do the host runner and the
+structural features. A `LoopOp` read so is a `WrittenOut`: the same kernel, whose body is formed written out, so a
+reader that rewrites it gets a kernel written out back. No graph node and no stored file holds one. A statement keeps
+the place it has among the others: a call that stands after a store reads the buffer as the store left it. A call of a
+recurrence stays (its steps are a loop), and the calls its body and its seed hold are expanded.
 
 **Identity.** A Tile kernel is lifted from the written-out body, so its term holds no call but a recurrence's, and its
 identity, the key of measured evidence, is the lowering of that term: the rule moves no Tile kernel's identity. A
@@ -1114,24 +1031,32 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   computes values: a reduction inside it stays the reduction it is, over its own axes. This includes
   decode-softmax values that fusion hoists into the enclosing scope; copy-alias elimination then removes the identity
   update before total reduction lifting.
-- `storage_order` — the free loops of one nest by their row-major position in its boundary writes, so output
-  storage geometry rather than axis spelling decides the nest. When the writes cannot totally order the chain (no
-  store carries a pair of axes together, or two stores order a pair differently, as a value stored in two layouts
-  does), what the body does with each axis decides, and then the nest of the least identity. Both are read off the
-  body's identity digest, never off its text: the text names values and orders statements as the round before left
-  them, so a key read off it could order two loops of one extent one way in one round and the other way in the
-  next. Role expressions use a fixed coordinate order, independent of the current nest, for the same reason. A nest
-  that stands beside other statements (a scalar the kernel loads ahead of it) is ordered as one that stands alone.
-  The nest is its free loops one inside the other through what placement holds between them, a value of the outer
-  loop alone or a reduction: where those stand follows the order of the loops, so a nest that arrives with them
-  between its loops is the nest that arrives with every statement in its innermost loop. The rule then reads one
-  order, whichever way a stored body wrote the loops.
-  One loop is placed ahead of all this: a loop the nest reads its own store back along, where it stores a buffer at
-  the axis and loads that buffer at another position of it. That loop is the steps of a state the nest carries, and
-  it stands outside the loops the nest does not read back along: the one order sure to run each step after the step
-  it reads. The storing kernel of a recurrence is in normal form as it is, and no pass reorders it afterwards.
-  A cross-CTA partition coordinate occupies the workspace's leading index, so the same rule keeps it outside the axes
-  it partitions without a naming convention.
+- `free_loops_in_storage_order` — the free loops of one nest stand in row-major output storage order: the loop of the
+  coordinate the stores carry last is the innermost, and a loop the stores do not place stands outside those. Loops the
+  stores do not tell apart stand by what each is to the nest: the number of the nest with that loop singled out, first
+  with no buffer named, then the loop's extent, then with the buffers named. So the order the nest was given in decides
+  nothing. What stands between two free loops and computes values alone is no part of the order. A nest that reads its
+  own store back along a loop keeps its order: that loop is the steps of a state the nest carries, and they run in
+  order. A cross-CTA partition coordinate occupies the workspace's leading index, so the same rule keeps it outside the
+  axes it partitions without a naming convention.
+- `nests_that_go_on` — two sibling nests are one over both ranges where the second is the first at the trips past its
+  own, by the comparison of two steps: a kernel written in pieces has the form of the one written whole.
+- `nests_over_shared_loops` — sibling nests that store share the loops that are one loop of both. The shared loops
+  stand outermost, and each nest keeps its other loops inside.
+  - **Which loops are one** is read off the buffers the nests touch: two loops where both nests touch one buffer at one
+    position by the same expression of them, first where one stores what the other loads. The loops left pair by extent,
+    in storage order. Where one nest reads by one loop the cells the other reads by two of its own (`X[h]` beside
+    `X[3 * a + b]`), the loop is cut into those two.
+  - **What is legal.** The two store no buffer in common, and each loads what the other stores only once it is stored.
+    The shared loops say when that is, from the outermost: the cell of an earlier trip is stored, the cell of a later
+    one is not, and the cell of the same trip is where the nest that stores stands ahead.
+  - **The steps of a state** run in order. A nest that reads its own store back along a loop shares its outermost loops
+    in its own order, every loop it reads back along among them.
+  - **The order.** Of two nests the one that computes the lesser thing by the numbering's order leads, and the shared
+    loops stand in its order. So where a nest stands in the body decides nothing.
+- **A kernel stores each cell once, and a load of a buffer the kernel stores reads what the kernel stores there.** So a
+  body is a set of definitions, and the order of its text says nothing: a statement stands behind the ones of its scope
+  that store what it loads (`stores_ahead_of_loads`), ahead of every step that reads the order.
 
 - `simplify_body` and `inline_literals` — an operation whose operands are all literals folds to the value it computes
   at the type it computes at (a sum of integers wraps at 64 bits, a true division reads its operands at f32), the
@@ -1145,7 +1070,12 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   product by it is `1.0 * v`. A reduction that folds nothing but the neutral value of its operation is that value, where
   the loop that folds it starts it, and zero over a value is zero: both are read as literals in the same pass, so a
   chain of them settles at any length.
-- `fold_trivial_selects` — a `Select` whose branches all bind one value is a copy of it.
+- A select is one list of branches, read in order: the first whose test holds is the value. `selects_read_through` puts
+  the branches of a choice another branch binds in that branch's place, each under both tests, and spells out in a test
+  the integers of coordinates it names. The simplification writes the list back (`decided`). It reads a test where the
+  tests ahead of it failed: a branch whose test never holds there is gone, one whose test always holds ends the list,
+  and neighbours that bind one value are one branch. A select left with one value is that value
+  (`fold_trivial_selects`).
 - `fold_literal_wheres` — a `where` whose test is a literal, in place or by a `Let`, is the operand it takes, as a
   ternary of a literal test is its branch: `where(false, -inf, x)` is `x`. A mask leaves one where a test above it
   decides every cell, the lower triangle of a decay masked through its exponential.
@@ -1157,18 +1087,12 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   operands give the value already says nothing, and a kernel that states it was another kernel than one that does not.
   A literal's binding always states its own. A kernel body keeps every type stated, since its readers look there.
 - **The values a kernel computes are finite** (`Infinities`). A sum of one and an infinity the kernel spells is that
-  infinity, so a mask of minus infinity added to the scores and the scores filled with it are one kernel. The infinity
-  is the literal: one a buffer holds is a load like any other. A value that goes on from an infinity is not taken to
-  be finite, and two infinities of opposite signs are no number. An infinity times a sum stays one product: multiplied
-  out, its terms could be infinities of opposite signs. The cost is that a score that overflows may give another wrong
-  answer than the source does, and that a NaN may be hidden.
+  infinity. The infinity is the literal: one a buffer holds is a load like any other. A value that goes on from an
+  infinity is not taken to be finite, and two infinities of opposite signs are no number. An infinity times a sum stays
+  one product: multiplied out, its terms could be infinities of opposite signs. The cost is that a score that overflows
+  may give another wrong answer than the source does, and that a NaN may be hidden.
 - `signs_outwards` — the sign of a factor is the sign of its product, and the sign of what a sum folds the sign of the
   sum, out to the sum of terms that takes it in. Rounding is symmetric, so both are exact but for the sign of a zero.
-- `masks_as_selects` — a `where` by a test of coordinates is a select by that test, since a value reads values and not
-  coordinates. A choice of two plain values by a test of values is a `where` (`plain_selects_as_wheres`).
-- `operations_into_choices` — an operation on a choice is the choice of what it gives, where every branch but at most
-  one gives a literal or a value that is there already: `exp(i < j ? -inf : x)` is `i < j ? 0 : exp(x)`. No branch is
-  computed twice by it. A sum and a scale stay outside, but for a sum with an infinite branch, which is that branch.
 - `drop_unread_values` — a pure statement whose values nothing reads is dropped, and a loop or branch left with
   no statement goes with it: the work reached no output. The one-key softmax weight leaves its whole score behind
   this way, the dot product that fed it and the loop that summed it included: a dropped value leaves its operands
@@ -1210,30 +1134,22 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   opposite (`x - m` beside `m - x`), and the parts of a sum that overlap. A kernel's scopes are its schedule and it
   states its types, so in a Kernel IR body (`optimize_body`) a sum joins its reader in its own scope alone, and only
   where exactly one statement reads it; no part becomes a value there, since a new value would state no type.
-- `canonical_ranges` — every range a loop states takes one spelling: its bounds simplified under the loops around
-  it, no range where it is the whole axis, and the extent the least end the analysis proves, of the range or of its
-  sums, below what the extent states or past it: a body moved to other coordinates (a step of a walk, a value at the
-  place of another) keeps the extent it was given. One rule both ways, so no round grows what the last one shrank.
-- `guards_as_ranges` — a reduction that folds nothing where a bound on its axis fails runs over the range the bound
-  leaves. The causal softmax that fills its scores past the row is the one whose loops stop at the row. A test that
-  takes one trip off the end (`i + 1 == k`, where `k` goes no further) is the bound it is. The bound may be any
-  integer of coordinates that does not read the axis, so a row spelled `i % 64` and a row that is a parameter of a
-  subroutine leave one range. What nothing is follows from the operation: zero for a sum, minus infinity for a
-  maximum. A test that is no bound on the axis stays, and so does every test of a reduction that folds another value
-  there. A range may be empty, and the reduction is then its neutral value.
-- `canonical_directions` — the trips of a reduction are taken in no order, so it walks its range the way every read by
-  its axis goes up in: `x[7 - k]` over `0..8` is `x[k]`. Where some reads go up and some down either way (a
-  convolution as it is defined), or a test alone reads the axis, it takes the one of the two bodies that stands first
-  in the canonical order, an outer one first with those inside it read both ways. Each reduction goes its own way,
-  whichever others its loop folds. A reduction over a range a guard bounds whose reads all go down turns over its
-  axis, so the range stands mirrored in it; one over another range turns over the range; either then walks the places
-  it reads where they stay inside its axis; one whose reads go both ways
-  starts its range at 0. One whose reads all go up stands where its reads are places too, wherever a round left it;
-  where they stand apart from the axis by more than one sum, it stays where one is at its place, else starts at 0,
-  unless a guard bounds its start. The order asks what role each buffer has
-  in the body, and a role is read with each undecided reduction both ways at once (`both_ways`), so it waits on no
-  direction. A total that is read or stored while its loop runs is every total on the way: that loop keeps its way,
-  and `guards_as_ranges` leaves it all its trips.
+- `guards_as_ranges` — a reduction that folds its neutral value wherever a bound on its axis fails runs over the trips
+  the bound leaves: a sum of a row masked to its first columns is a sum over a range of the columns. It is one reduction
+  alone in its loop, read after its last trip, whose choice has two branches, the neutral value last, under a test that
+  is bounds on the loop's own axis and nothing else. Any other guard stays the choice it is. What nothing is follows
+  from the operation: zero for a sum, minus infinity for a maximum. A range may be empty, and the reduction is then its
+  neutral value.
+- `loops_in_their_digits` — a loop read through a quotient or a remainder by a number is cut into the loops of its
+  digits, and every index that read it is affine in them: a loop of 8 read at `h / 4` and at `h % 4` is a loop of 2
+  around a loop of 4. Loops read only together as one coordinate, `3 * a + b` with `b` over three values, are one loop
+  first, so how the nest was given decides nothing. The divisors are taken from the least. Each that is a multiple of
+  the one before and divides the extent is a digit boundary, and one that is not keeps its quotient. A loop that folds
+  is not cut, though two loops one reduction folds over that are read only together are one loop. A nest that reads its
+  own store back keeps its loops. The cut takes a division out of every trip and adds no work, so it is a canonical form.
+  It is the last step of the second layer: the rule reads a quotient of a coordinate as its digit wherever it stands, and
+  waits for no loop to be cut. So an identity is read off the normal form written out, where the loops stand in their
+  digits.
 - A condition takes the spelling of its integer polyhedron (GLOSSARY), as a sum takes its affine form:
   `canonicalize_expressions` collects the comparisons of loop coordinates a condition joins with `&&` a constraint at a
   time and spells them back. Two bounds on one sum are the tighter, two that meet are the equality they are (`i < s + 3
@@ -1259,66 +1175,6 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   the tests around it. The spelling is a Loop IR body's, where it is part of the identity. A kernel body keeps the tests
   its passes wrote, as it keeps its loops: no identity reads it, and a test spelled another way is other code under a
   schedule that was measured.
-- `simplify_under_demand` — a value is simplified under the tests it is read under. A select reads its first branch's
-  value only where that branch's test holds, and what the value is computed from is read only there too. What holds
-  there is the integer polyhedron of the tests over coordinates beside the tests that are no constraint; readers share
-  what their polyhedra both say, wherever they stand: a value an outer loop computes is read under what the scopes below
-  say of the coordinates around it, and the range of a loop under what the readers of every value it folds say. A
-  comparison inside the value is true where the polyhedron implies it and false where it refutes it, however either is
-  spelled. A pure value takes the simpler spelling at once. An index is read under the ranges of the loops it runs in,
-  so a read turned and the same read unturned are spelled alike. A load reads memory on every trip, so its index drops a
-  guard (`p ? i : 0`, what a scatter's lowering writes so a read no branch takes stays inside its buffer) only where the
-  unguarded index is proved inside the buffer. A body states no shape of a buffer but what its indices say: the guarded
-  index reads inside it at every point, and so does every index between two it takes, each proved by a point where the
-  read runs. A guard of the place the whole value is read at stays, where the reads beside this one keep it. A step
-  reads a recurrence on the same terms, and a loop walks a new range only where every read of memory inside it stays
-  between two its given walk makes, so a normal form reads no cell its source does not. A read of memory runs whoever
-  reads its value, so the whole numbers its index or a loop's range reads are not read under that value's tests. A
-  masked step and its unmasked twin are one body after this step, so they have one schedule space.
-- `flatten_selects` — a select says each thing it tests once. A select that picks another select holds that select's
-  branches, each under its own test, whoever else reads the inner one; a branch that reads, where it holds, the cell the branch
-  after it reads binds that branch's value (where the test's polyhedron pins the row to `s + 2`, a read of row
-  `s + 2` is a read of row `i`); two branches side by side that bind one value, the second under no test, are one, and
-  so are two with a third between them that the first keeps a part from.
-  A scatter of a row into a matrix is lowered as a test on the row inside a test on the columns, each with its own
-  copy of what stays: it becomes one select, the new cells under both tests, else the cell as it was. A select is
-  read in order, so a branch takes the points its test holds for that no branch before it took. A branch no point
-  reaches is dropped, and the last branch left is under no test where no point is left past it. What is left is
-  tracked exactly, as the values each coordinate still holds, through every test that bounds that coordinate alone;
-  any other test takes no value away. An integer of coordinates a test compares (a chunk's number, `t // 64`) is
-  tracked as a coordinate is, so a select drops the branches it would drop as a subroutine over that integer.
-- `merge_select_branches` — the branches of a select that are one body at a stride are that body at the coordinate. A
-  Python loop over chunks traces unrolled: one copy of the chunk's work per chunk, each a branch of a select that tests
-  the chunk. The branches stand side by side and take successive ranges of one width of one coordinate, each from a
-  multiple of the width: successive values (`1 == c`, `2 == c`), or the chunks of a concatenation (`t < 8`, `t < 16`),
-  in whatever order they are written. A coordinate's place in its range is then its remainder by the width, never the
-  remainder of a negative value, which generated code truncates where the normal form floors it. Each branch is cut out
-  as a body of its own, with the coordinate at the values the branch takes, and `numbering::prove` decides which of them
-  are one body with every integer moving by one amount from each to the next. Those become one branch: the first one's
-  body with its integers at the coordinate (the quotient of the coordinate by the width, where the ranges are wider than
-  one value), written once however many chunks there are. The one body is computed at every point, as each copy was.
-  Where its branch does not take every value of the coordinate, it reads at the other values where the first copy read
-  (`1 <= c ? c - 1 : 0` chunks on from the first), so a read no branch takes stays inside its buffer, as the guard a
-  scatter's lowering writes keeps it. A copy another statement reads stays in the body whatever the select does, so
-  copies merge only where the select alone reads two of them: the merge then takes more out of the body than it adds. A
-  branch that is another body, reads another buffer or calls another subroutine stays a branch. The first chunk of a
-  loop that carries a state reads the zero the state starts from, folded in, so no stride pairs it with the others; it
-  joins them where their body at its place, with the seed written in, is one kernel with it (`placed`). An edge branch
-  the source writes apart joins the branch beside it on the same terms (`is_copy`): the last steps of a causal
-  convolution, which read none of the history, are the body that reads either. A branch that is a choice itself gives
-  the select its own branches, and the branches that take one range under tests of something else are one branch that
-  holds a select. The merge has one cost. A value of the chunk that stood outside the loop over the coordinate reads the
-  coordinate's quotient once merged, and placement cannot hoist what reads it: where the chunk is the quotient of the
-  row, a sum each chunk computed once is computed at every row of the chunk.
-- `merge_terms` — the terms of a sum that are one body at a stride are one reduction over their place: four taps of a
-  convolution are a sum over the taps. The terms are taken in the order of their integers, so the order they were
-  added in decides nothing. A term whose tests folded at an end of the window is no copy by the proof. It joins where
-  it is what the reduction beside it computes one trip past its end or ahead of its start, and so does a reduction of
-  that body from there on. A term twice is `2 * x` and no loop. A term that reads the recurrence whose step holds the
-  sum stays a term, since the steps are in order and the trips of a reduction are not. So does a term another
-  statement reads: it is computed whatever the sum does. A reduction adds 32-bit floats, so a sum of integers or of
-  64-bit floats keeps its terms, and a 16-bit sum still rounds once. The reduction adds in another order, as every
-  schedule of one does.
 - the seed reading — a read of a recurrence at a cell no earlier step defined is a call of its seed. It runs on the
   recurrence's storing kernel when the recurrence's subroutine is made canonical. A step that keeps the state as it
   stands wherever its test fails, and whose test pins one coordinate of the cell to the step, defines one row a step;
@@ -1327,46 +1183,6 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   so they are no part of its state and the step is affine in what is. Which copy of the value a kernel reads is where
   its bytes come from, and that is a lowering's to say: a kernel that keeps its state in shared memory serves such a
   read from the state it holds (`lowering/materialize/010_materialize`).
-- `merge_sibling_nests` — the nests of a kernel share the loops that are one coordinate. A nest is what one store
-  computes, read alone: the free loops around the store, in storage order, and every statement it needs. The nests are
-  taken in the order of what they compute. So the loops of a kernel follow from what its stores compute, never from how
-  it was joined: fusion puts the bodies of a region side by side, a cut writes each piece as its stores alone, and
-  neither matches a loop.
-  - **Which coordinates are one** is read off the buffers the nests touch. Two coordinates correspond where one nest
-    stores and the other loads a buffer at one position by the same expression of them; then where both load or both
-    store it so. The order an expression is written in says nothing, at any depth, since the loops the last round chose
-    wrote it. What is left goes by extent, once the digits are cut: each nest in turn gives each coordinate the first
-    free one of equal extent of the nest joined so far, a digit to a digit and a loop some nest walks whole to such a
-    loop, since a chunk of 2 tokens would meet a digit where a chunk of 3 does not.
-  - **What is legal is asked first.** A buffer one nest stores and another touches is touched at the merged coordinate at
-    every access, else the two coordinates are never one, whatever else speaks for them. An index that reads a loaded
-    value (`b[k + i]`) is met only by one that reads the same value, computed ahead of both nests.
-  - **Digits.** A coordinate one nest reads by a quotient and another by its parts (`h / 3` beside `3 * g + j`) is
-    compared by its digits, cut by every divisor any nest reads it by. Digits every nest reads together are one loop.
-  - **The order.** The coordinate the most nests have stands outermost, so a batch every nest shares spreads the whole
-    kernel. Ties go to the steps of a state, then to what the buffers match, then to storage order. Ahead of the count
-    stand the orders the nests ask for: a nest wants the steps of its state outside the cells it mixes, and nests that
-    read each other's stores want the steps they share outside every loop one of them lacks. These are orders between
-    loops, so one loop may be a cell to one nest and the steps of another. Two coordinates that would close a circle
-    of them are never one.
-  - **The steps of a state** run in order. A state is a buffer a nest reads back itself, or through a nest that reads
-    it (a step that reads a value the kernel keeps, which reads the state). Its steps are the coordinate every such
-    read takes at an earlier value, shown by ranges, branch by branch of a clamp like `1 <= t ? t - 1 : 0`, or at a
-    number: a state of two steps reads its one earlier step at 0. A load of an earlier step is legal in the step loop
-    at any cell. A cell the step reads at another value of itself is one it mixes. The step loop is never cut into
-    digits.
-  - **Where a nest stands.** **A kernel stores each cell once, and a load of a buffer the kernel stores reads what the
-    kernel stores there.** So a body is a set of definitions, and the order of its text says nothing: a nest stands
-    behind every nest that stores what it loads, and a load of an earlier step anywhere in the step loop the two share.
-    A recurrence's call loads what its body and its seed load, up to the step it names. Nests that share their outer
-    loop stand in one, as far as none waits on another through a statement outside it; the loop most of them are in is
-    formed first.
-  - **What breaks the contract is an error** that names the buffer, never a body left as it stands: two stores of one
-    buffer whose indices are not provably apart (a state's seed and its steps are apart, in slots of their own), and a
-    value that reads the cell it is stored in, in whatever order the loops run.
-
-  The merge runs between two runs of the other steps, since a merged loop makes equal values one and a placed value can
-  free a loop, until neither changes the body.
 - `merge_sibling_reduce_loops` — the reduce loops of one scope that walk alike (one extent, one range, one step, and
   both start their sums or both go on with them) are one loop wherever none waits on another. A scope is read one walk
   at a time, in an order of the walks that compares their shapes first and their sizes last: two walks of one shape
@@ -1432,20 +1248,15 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   refuses it.
 - The driver repeats whole rounds until one leaves the body alone, and refuses a body that does not settle: every
   fixed point of the module runs to its end (`until_final`), the bound of 256 rounds there for a step that undoes
-  another's work alone.
-  Inside a round, the steps that feed each other run to their own fixed point where they sit: a value placed outside
-  its loop can expose a sibling merge, two reads placement made one can leave a predicate constant, and a merge
-  exposes values to place, so the merge, the expression simplification and placement run until the first two leave
-  a placed body alone. The split feeds the steps ahead of it — a definition it
+  another's work alone. Inside a round, the steps that feed each other run to their own fixed point where they sit: a
+  value placed outside its loop can expose a sibling merge, two reads placement made one can leave a predicate constant,
+  and a merge exposes values to place, so the merge, the expression simplification and placement run until the first two
+  leave a placed body alone. The split into one operation a definition feeds the steps ahead of it — a definition it
   makes can be placed, and a region it joins can leave a value unread — so a split that changed the body starts the
-  round again. The order and the unread-value drop end a round: the drop reads by name, and a cut can splice one cone
-  twice under the same names, so a value only its namesake's readers kept alive is unread only once the order has
-  given every binding its own name. The order permutes and names, and a value's operand order reads the ranks it
-  gives, so one round can change what the next orders; the crate's `ARCHITECTURE.md` says why the rounds settle. A
-  test holds the forms to the same rule: the normal form of every kernel the repository goldens' programs lower to, and
-  of every kernel the realization corpus stores, is one normalization leaves alone
-  (`tests/compiler/forms/test_normal_form_is_final.py`), so a stored kernel never reads back as
-  another.
+  round again. The order permutes and names, and no step ahead of it reads it, so it is taken of the body the rounds
+  leave. A test holds the forms to the same rule: the normal form of every kernel the repository goldens' programs lower
+  to, and of every kernel the realization corpus stores, is one normalization leaves alone
+  (`tests/compiler/forms/test_normal_form_is_final.py`), so a stored kernel never reads back as another.
 - Legal motion and merging expose availability; equality alone never moves a value across a scope or an effect. This
   is scoped placement, not general partial redundancy elimination: separately executed sibling scopes and equality
   through mutable loop-carried state may remain, and loads are invalidated by writes to any element of their buffer.
@@ -1504,32 +1315,35 @@ placement computes once.
 
 A body is also read from outside, by what it stores (`numbering/block.rs`). `block_number` is one number of a body's
 stores, each by what it computes and the coordinate expressions it is stored at, with the buffers spelled as the caller
-says: by name where two bodies are to read the same buffers, by place where the buffers are parameters. A subroutine's
-number is that of the body that stores its result at its parameters. `Apart` is the same reading with the integer of
-every affine coordinate expression taken apart: an index `a + 64` is the form `a`, shared as a parameter is, and the
-integer 64, a parameter of its own at every place one is written; a loop's static extent is a parameter of the loop. An
-offset inside a reduction then never reaches a number, and the integers are listed beside the number in an order the
-number fixes. No kernel identity reads this mode. `numbering::prove` reads it for the copies of an unrolled step: they
-have one number once those integers are left out, every integer moves by one amount per step, and the first copy with
-its integers moved to step `j` is copy `j`, integer by integer. Two bodies that read other
-buffers, or hold another number of statements, are told apart as they stand, before anything is numbered: most bodies
-that are no step say so that way. `Proved::at` is the step at a step number, or at the step a coordinate expression
-reads: the axis of the loop that walks, or the quotient of a coordinate less the step the walk starts from. There a
-reduction that grows with the step walks a range of it. A digit of a coordinate (`i % 8`, `i / 8`) is a term the
-integer added to it is taken apart from, as a choice between coordinates is, so a copy that reads at `i % 8` and one
-at `i % 8 + 8` have one number. An integer a value is divided by, or multiplied by, moves to no zero: a copy whose
-divisor would be zero at some step is no step of the others.
+says: by name where two bodies are to read the same buffers, by place where the buffers are parameters, by nothing where
+any buffer will do. A subroutine's number is that of the body that stores its result at its parameters. `role` is what
+one coordinate is to a body: the number with that coordinate one and another standing for every other. `Apart` is the
+reading with the integer of every affine coordinate expression taken apart: an index `a + 64` is the form `a`, shared as
+a parameter is, and the integer 64, a parameter of its own at every place one is written; a loop's static extent is a
+parameter of the loop. An offset inside a reduction then never reaches a number, and the integers are listed beside the
+number in an order the number fixes. A digit of a coordinate (`i % 8`, `i / 8`) is a term the integer added to it is
+taken apart from, as a choice between coordinates is, so a copy that reads at `i % 8` and one at `i % 8 + 8` have one
+number. No kernel identity reads this mode.
+
+Bodies of one number with their integers left out are one computation at several places, and what each integer is at each
+of them is one table (`numbering/advance.rs`). Both finders of repeated work read it. The roll reads it along a chain of
+steps (`prove`): they are one step where every integer moves by one amount from each to the next, and the step at any
+place is the first with each integer at its place (`Proved::at`). That place is a step number, or a coordinate
+expression that reads one, such as the axis of the loop that walks, and there a reduction that grows with the step walks
+a range of it. The rule for what is a subroutine reads it over the values of a body: an integer that is not the same at
+every value is an argument, and each value passes its own. Two steps that read other buffers, or hold another number of
+statements, are told apart as they stand, before anything is numbered.
 
 ### Structural identity — `emmy-ir`'s `identity.rs`
 
-`Body.identity()` takes the executable normal form (`normalize_body`) and keys what it stores (`numbering::digest`):
+`Body.identity()` takes the normal form of the operations and keys what it stores (`numbering::digest`):
 each store by the number of what it computes and the coordinate expressions it is stored at, the stores sorted, and a
 body that stores nothing by every value it computes. A read of a buffer the body has stored to names what was stored, so
 the order of effects is in the numbers of the stores, and neither spelling nor where a statement stands reaches the key.
 A kernel is keyed as every other body is compared (`numbering::block_number`): a subroutine, a step of a recurrence and
 a carried state are the same reading with the buffers spelled another way. Clear external argument names remain on
-executable bodies; the key is digest material. One normal form serves both, so a body keys the same whether it was held
-bare or constructed as a Loop op.
+executable bodies; the key is digest material. A Loop op's identity reads its normal form written out, so its loops
+stand in their digits there; the operations' normal form alone cuts no loop.
 
 - External buffers and carried states are keyed by use, never by spelling: colored by type
   (`identity_key(with_io=True)`) and by everything downstream of them, refined until the cells stop splitting. Those
@@ -1561,7 +1375,7 @@ track integer ranges from axis extents (`axis.extend_simplify_ctx` pushes
 each loop axis into the ctx). `SimplifyCtx.bounds` additionally tracks a
 *symbolic* exclusive upper bound per var (`i < seq_len`) so a modulo by a
 non-literal divisor folds — `i % seq_len → i` when `i`'s loop extent is
-`seq_len` (`_mod_below_divisor`). This collapses the delinearized seq
+`seq_len` (`mod_below_divisor`). This collapses the delinearized seq
 coordinate `((i*stride + feat) / stride) % seq_len` that compose-indexmaps
 emits back to `i`, the symbolic-shape counterpart of what the quasi-affine sum
 does for a literal divisor (a static `seq_len` already constant-folds it).
