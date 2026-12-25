@@ -379,7 +379,7 @@ fn at_their_places(group: Vec<Member>) -> Vec<Vec<Site>> {
 
 /// `body` with each name of `at` the expression it maps to, at any depth, all at once: a parameter may take the name
 /// another had.
-fn substituted(body: &Body, at: &HashMap<Name, Expression>) -> Body {
+pub(super) fn substituted(body: &Body, at: &HashMap<Name, Expression>) -> Body {
     body.rebuilt(
         body.stmts()
             .iter()

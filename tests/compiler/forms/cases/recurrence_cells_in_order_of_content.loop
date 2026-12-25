@@ -1,6 +1,6 @@
 # A recurrence like the delta rule: each step reads the whole state a step back, from a seed buffer before the first.
-# Its cells stand in the order the seed holds them, whichever of them a step folds over: the same order from either
-# spelling. The names of the recurrence and of its seed decide nothing.
+# Its cells stand in the order of their content: the one each step folds over is the first. The names of the
+# recurrence and of its seed decide nothing.
 # body
 sub zero(q in 0..8, r in 0..8) -> c:
   c = load start[q, r]
@@ -34,18 +34,18 @@ for a0 in 0..4:
       v0 = call other[W, U, start](a0, a1, a2)
       out[a1, a2] = v0
 # form
-sub s_5a910c167691(p0 in 0..8, p1 in 0..8) -> in0:
-  in0 = load start[p0, p1]
-sub s_b0b029caffd4(p0 in 0..4, p1 in 0..8, p2 in 0..8) -> v2 seed s_5a910c167691[start]:
+sub s_9ee15259f7d0(p0 in 0..8, p1 in 0..8) -> in0:
+  in0 = load start[p1, p0]
+sub s_370316207630(p0 in 0..4, p1 in 0..8, p2 in 0..8) -> v2 seed s_9ee15259f7d0[start]:
   for a0 in 0..8:
-    in0 = load W[p0, a0, p2]
-    v0 = recur(p0 - 1, p1, a0)
+    in0 = load W[p0, a0, p1]
+    v0 = recur(p0 - 1, a0, p2)
     v1 = in0 * v0
     acc0 <- add(acc0, v1) over a0
-  in1 = load U[p0, p1, p2]
+  in1 = load U[p0, p2, p1]
   v2 = acc0 + in1
 for a0 in 0..4:
   for a1 in 0..8:
     for a2 in 0..8:
-      v0 = call s_b0b029caffd4[W, U, start](a0, a1, a2)
+      v0 = call s_370316207630[W, U, start](a0, a2, a1)
       out[a1, a2] = v0

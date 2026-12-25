@@ -32,15 +32,15 @@ for a in 0..4:
     p = call s2[W, U](a, b)
     out[a, b] = p
 # form
-sub s_651d61e0de24(p0 in 0..3, p1 in 0..4, p2 in 0..4) -> v2 seed 0.0:
+sub s_51829b910fc2(p0 in 0..3, p1 in 0..4, p2 in 0..4) -> v2 seed 0.0:
   for a0 in 0..4:
-    in0 = load W[p0, a0, p2]
-    v0 = recur(p0 - 1, p1, a0)
+    in0 = load W[p0, a0, p1]
+    v0 = recur(p0 - 1, a0, p2)
     v1 = in0 * v0
     acc0 <- add(acc0, v1) over a0
-  in1 = load U[p0, p1, p2]
+  in1 = load U[p0, p2, p1]
   v2 = acc0 + in1
 for a0 in 0..4:
   for a1 in 0..4:
-    v0 = call s_651d61e0de24[W, U](2, a0, a1)
+    v0 = call s_51829b910fc2[W, U](2, a1, a0)
     out[a0, a1] = v0
