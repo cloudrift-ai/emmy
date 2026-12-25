@@ -147,9 +147,9 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   **kernel written out**: a chain of values that are one step taken again and again rolled into one recurrence (the
   **roll**), every subroutine call but a recurrence's expanded, then the normal form of the operations, so two
   spellings of one program are one body. A reader that needs every operation takes that layer. Its second is the rule
-  for what is a subroutine, read off the written-out kernel as one body, each recurrence in place: only a value that
-  is repeated work. So one kernel has one form. Normalization answers to no knob, pin or evidence; a transform that
-  something decides is a pass, not a normalization step.
+  for what is a subroutine: only a value that is repeated work. The kernel's own nest and each subroutine are read on
+  their own, then what two of them share. So one kernel has one form. Normalization answers to no knob, pin or
+  evidence; a transform that something decides is a pass, not a normalization step.
 - **Body optimization** — The steps of body normalization that remove work: the exact simplifications, every value
   computed once at the shallowest scope that holds its operands, unread values dropped. A Kernel IR body takes these
   alone at construction (`optimize_body`) and keeps the loops, the order and the names its passes wrote, since no

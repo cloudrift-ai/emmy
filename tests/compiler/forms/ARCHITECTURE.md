@@ -30,8 +30,8 @@ binds, where a value stands, and what the reader of an accumulator reads. The ru
   a later cut to remove, never a reason not to share.
 - One computation has one form, however it is written.
 - Indices are affine where they can be: a loop read by a quotient or a remainder is cut into the loops of its digits.
-- A value is a subroutine only where it is repeated work. Its parameters are the expressions it reads, over what its
-  calls read between them.
+- A value is a subroutine only where it is repeated work. Its parameters are chosen among the expressions it reads and
+  their digits: the set whose box holds the fewest cells.
 - No size, cost or count decides a form, and no rule is for one shape.
 
 A form nobody decided is not a case: it goes on the list of open questions of the work that meets it. A valid body
@@ -103,10 +103,13 @@ every kernel the repository goldens' programs lower to has one final form), `tes
 out computes at the types the compiler stamps), `test_order.py` (the order does not follow the process's hash seed)
 and `test_scoped_cse.py` (no corpus kernel computes a value twice in one scope).
 
+`crates/emmy-ir/tests/index_form.rs` reads the form of every case and holds its indices to one shape: a store writes at a
+sum, a load reads at a sum or at one choice between two, and the test lists the exceptions.
+
 The crate keeps the tests no case can hold (`cargo test -p emmy-ir`): a Kernel IR body, which takes the optimizing
 steps alone; one step's own result where the form does not show it; a table of spellings of one test or literal; an
-error; the memo; an identity. A test there
-that takes the normal form of a whole Loop IR body and compares texts is a case here instead.
+error; the memo; an identity. A test there that takes the normal form of a whole Loop IR body and compares texts is a
+case here instead.
 `tests/compiler/passes/test_maximal_fusion.py` guards the fusion invariant, and `test_one_form_per_computation.py`
 holds spellings of one computation in PyTorch to one kernel and to the right answer; neither starts from Loop IR.
 

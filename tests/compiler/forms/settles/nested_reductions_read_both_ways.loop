@@ -1,7 +1,7 @@
-# Reductions read both ways, one inside another whose range reads the outer axis (`k22` in `0..k20 + 1`). Which of the
-# two is taken both ways first decides the comparison of the two ways: outer first, main's order, the round never
-# settles; inner first it settles and the next case does not. Generator seed 46247912, shrunk. For the form's open
-# questions: no rule yet says which way a nest of such reductions takes. Its twin is the next case.
+# Reductions read both ways, one inside another whose range reads the outer axis (`k22` in `0..k20 + 1`). The form
+# compared the two ways of each, and which of the two was taken both ways first decided the comparison: outer first,
+# main's order, the round never settled; inner first it settled and the next case did not. Generator seed 46247912,
+# shrunk.
 # body
 for i1 in 0..1:
   for k2 in 0..2:

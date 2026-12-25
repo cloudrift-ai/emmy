@@ -90,18 +90,18 @@ Body normalization (the `normalize` module of the `emmy-ir` crate, behind the en
 exports) is the canonical form every Loop IR body takes at construction. It is two layers. The first is the written-out
 form: every call but a recurrence's expanded, then the normal form of the operations. The second is the rule for what is
 a subroutine: it reads the first layer, and makes each value that is repeated work a subroutine. `normalize_body` is
-both. Two steps at the head of the first layer read the body as the join gives it, the roll of a chain of steps and the
-merge of copies that meet in a select or a sum: written out, the copies of a short loop have folded apart. A reader that
-needs every operation (the Tile lift, the host runner, the proof of a recurrence's step) takes `written_out`, the first
-layer alone. That is no switch on the normal form: no caller passes a flag, no step is turned off and no step is written
-twice. The reader takes the form one layer earlier. Beside the two the package exports `expand_calls`, the one way a
+both. One step at the head of the first layer reads the body as the join gives it, the roll of a chain of steps. A reader
+that needs every operation (the Tile lift, the host runner) takes `written_out`, the first layer alone. That is no
+switch on the normal form: no caller passes a flag, no step is turned off and no step is written twice. The reader takes
+the form one layer earlier. Beside the two the package exports `expand_calls`, the one way a
 subroutine call is expanded, and `reductions_outlined`, the kernel the cut reads: every reduction a subroutine, made the
 way the normal form makes one. Making a subroutine is two layers as well: the making, and its canonical parameters and
 name. Fusion's join takes the first alone (`stored_subroutine`), since what it joins is written out at once. The roll is
 the first step of the written-out form: a chain of values that are one step is one recurrence. The normal form also
-rolls a chain among the values the rule names and among the statements, and merges the copies among those values, so
-both are found whether or not the body named them. The cut reads a kernel with the values of its steps computed where
-they are read (`steps_written_out`). Normalization runs the same on every body, so it answers to no knob, pin or
+rolls a chain among the values the rule names and among the statements, and folds the copies among those values that one
+sum or one select reads, so both are found whether or not the body named them. Its last step writes the kernel's loops in
+the digits their reads say. The cut reads a kernel with the values of its steps computed where they are read
+(`steps_written_out`). Normalization runs the same on every body, so it answers to no knob, pin or
 evidence, and nothing under `ir/` imports the pipeline that holds them. A Kernel IR body takes its optimizing steps
 alone (`optimize_body`: the exact simplifications and every value computed once): no identity reads a kernel body, so it
 keeps the order and the names its passes wrote. The same rule holds for those steps: no knob, pin or evidence.

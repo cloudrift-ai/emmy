@@ -1,7 +1,6 @@
-# A sum holds a coordinate with its half and its parity (`a0`, `(a0 + 1) / 2`, `(a0 + 1) % 2`). The simplification moves
-# between those bases when the direction step turns the loop, so the turn of the turn is the body in another spelling,
-# and the two ways of the loop stand first in turn. Generator seed 46364092, shrunk. For the form's open questions: it
-# needs a canonical form for a quotient and a remainder of one value in one sum.
+# A sum holds a coordinate with its half and its parity (`a0`, `(a0 + 1) / 2`, `(a0 + 1) % 2`). The simplification moved
+# between those bases when the direction step turned the loop, so the turn of the turn was the body in another spelling,
+# and the two ways of the loop stood first in turn. Generator seed 46364092, shrunk.
 # body
 for i1 in 0..2:
   for k2 in 0..i1 + 1 of 2:
