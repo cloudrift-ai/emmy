@@ -1,6 +1,6 @@
 # A padded read, repeated by an outer loop: its two indices are expressions of the column, and its test reads the
-# column itself. A test is no parameter, so the value is over the row and the column, and its test reads the parameter
-# of the column.
+# column itself. The loop of the columns is cut where the test turns, and each part reads one buffer at an affine
+# place: a load, which computes nothing and is no subroutine.
 # body
 for c in 0..2:
   for i in 0..4:
@@ -14,16 +14,15 @@ for c in 0..2:
       v = m * s
       out[c, i, j] = v
 # form
-sub s_fb76365747b7(p0 in 0..8, p1 in 0..4) -> v0:
-  in0 = load H[p1, p0 < 3 ? p0 + 1 : 0]
-  in1 = load X[p1, p0 < 3 ? 0 : p0 - 3]
-  v0 = select:
-    in0 when p0 < 3
-    in1 when true
 for a0 in 0..2:
   for a1 in 0..4:
-    for a2 in 0..8:
-      v0 = call s_fb76365747b7[H, X](a2, a1)
+    for a2 in 0..3 of 8:
       in0 = load M[a0, a2]
-      v1 = in0 * v0
-      out[a0, a1, a2] = v1
+      in1 = load H[a1, a2 + 1]
+      v0 = in0 * in1
+      out[a0, a1, a2] = v0
+    for a3 in 3..8:
+      in2 = load M[a0, a3]
+      in3 = load X[a1, a3 - 3]
+      v1 = in2 * in3
+      out[a0, a1, a3] = v1

@@ -1,5 +1,6 @@
-# One of two reductions of a loop reads a buffer the body stores, so it stays inside the loop of the store. The other
-# reads none, and leaves for the scope that binds what it reads.
+# Two reductions of a loop, one of which reads a buffer the body stores, at the row before and at row 0 for the
+# first row. The loop of the rows is cut where that read turns, and the two parts hold one value at two places: a
+# subroutine both call, which holds both reductions. Each call stands inside the loop of the store.
 # body
 for t in 0..8:
   for i in 0..2:
@@ -13,15 +14,19 @@ for t in 0..8:
     v = p + q
     s[t, i] = v
 # form
-for a0 in 0..8:
-  for a1 in 0..2:
-    in0 = load x[a0, a1]
-    acc0 <- add(acc0, in0) over a1
+sub s_b7359c21cfa5(p0 in 0..8, p1 in 0..2, p2 in 0..7) -> v1:
+  for a0 in 0..2:
+    in0 = load w[p1, a0]
+    in1 = load s[p2, a0]
+    v0 = in0 * in1
+    in2 = load x[p0, a0]
+    acc0 <- add(acc0, v0) over a0
+    acc1 <- add(acc1, in2) over a0
+  v1 = acc0 + acc1
+for a0 in 0..2:
+  v0 = call s_b7359c21cfa5[w, s, x](0, a0, 0)
+  s[0, a0] = v0
+for a1 in 1..8:
   for a2 in 0..2:
-    for a3 in 0..2:
-      in1 = load s[0 == a0 ? 0 : a0 - 1, a3]
-      in2 = load w[a2, a3]
-      v0 = in1 * in2
-      acc1 <- add(acc1, v0) over a3
-    v1 = acc0 + acc1
-    s[a0, a2] = v1
+    v1 = call s_b7359c21cfa5[w, s, x](a1, a2, a1 - 1)
+    s[a1, a2] = v1
