@@ -126,6 +126,17 @@ impl Site {
         self.name
     }
 
+    /// Whether the value calls `target` itself, on its way.
+    pub(super) fn calls(&self, target: &Arc<Subroutine>) -> bool {
+        let mut found = false;
+        self.cone.walk(&mut |here| {
+            if let Statement::Call(call) = &**here.stmt() {
+                found |= Arc::ptr_eq(&call.target.0, target);
+            }
+        });
+        found
+    }
+
     /// The buffers the value loads itself.
     pub(super) fn loads(&self) -> Vec<Name> {
         let stmts = self.cone.iter_stmts();
@@ -1455,7 +1466,7 @@ pub(super) fn outline_value(
 
 /// `body` with `call` where the value `name` was defined: in place of its definition, or ahead of the loop that
 /// folded it, which loses that accumulation.
-fn called(body: &Body, name: Name, call: Arc<Statement>) -> Body {
+pub(super) fn called(body: &Body, name: Name, call: Arc<Statement>) -> Body {
     let mut loops = Vec::new();
     let Search::At(at) = locate(body, name, &mut loops) else {
         return body.clone();

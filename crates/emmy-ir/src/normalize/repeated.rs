@@ -18,14 +18,19 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use super::outline::{Site, Sites, by_value, outline_matched, outline_value, stands_over};
+use super::calls::read_through;
+use super::outline::{
+    Site, Sites, by_value, called, one_subroutine, outline_matched, outline_value, stands_over,
+};
 use super::roll::roll_walks;
+use super::subroutines::nest;
 use super::{canonical_subroutine, folded, with_bodies, without_accum};
 use crate::axis::Axis;
 use crate::body::{Body, Subroutine};
 use crate::dtype::DType;
 use crate::expr::Expression;
-use crate::statement::{Assign, Load, Statement};
+use crate::field::SubroutineRef;
+use crate::statement::{Assign, Call, Load, Statement};
 use crate::{Name, Result};
 
 /// `body`, a kernel written out, with every value that is repeated work a call of a subroutine; `body` itself where
@@ -737,7 +742,104 @@ fn placed(body: &Body) -> Result<Body> {
             Ok(found)
         })
     }
-    reached(&within(body, &[], &[], false)?, &mut HashMap::new())
+    let ruled = reached(&within(body, &[], &[], false)?, &mut HashMap::new())?;
+    values_of_steps_called(&ruled)
+}
+
+/// The buffer a value of a step is stored to while a kernel's values are read against it: no body holds it.
+const READ: &str = "_read";
+
+/// `body`, a kernel whose subroutines the rule has read, with each value of it that is a value of a recurrence's
+/// step a call of that value, naming the recurrence. The step reads the state a step back by `Recur`, and a kernel
+/// reads the same state by a call of the recurrence a step back: one read in two spellings. So a value of the step
+/// is read as a kernel spells it ([`read_through`]), stored over its own parameters, and a value of the kernel that
+/// is that value at a place of its own ([`by_value`]) calls it: the kernel does once what the step does.
+fn values_of_steps_called(body: &Body) -> Result<Body> {
+    // The values of its step each recurrence the kernel reaches calls, each once.
+    let mut values: Vec<(Arc<Subroutine>, Arc<Subroutine>)> = Vec::new();
+    body.map_reached(&mut |target: Arc<Subroutine>| -> Result<Arc<Subroutine>> {
+        if target.is_recurrence() {
+            target.body.walk(&mut |here| {
+                if let Statement::Call(call) = &**here.stmt()
+                    && call.recur.is_none()
+                    && call.target.is_open()
+                    && !(values.iter()).any(|(_, value)| Arc::ptr_eq(value, &call.target.0))
+                {
+                    values.push((target.clone(), call.target.0.clone()));
+                }
+            });
+        }
+        Ok(target)
+    })?;
+    let mut out = body.clone();
+    for (recurrence, value) in &values {
+        let named = SubroutineRef(recurrence.clone());
+        // The value as a kernel reads it, under a name no kernel holds, stored at each of its parameters.
+        let result = Name::from("_value_of_a_step");
+        let renamed: HashMap<Name, Name> = [(value.result, result)].into();
+        let read = read_through(&value.body, &named);
+        let read = Body::new(
+            (read.stmts().iter())
+                .map(|stmt| Statement::rename(stmt, &renamed))
+                .collect(),
+        );
+        let outside = Subroutine::new(value.name, value.axes.clone(), read, result, None)?;
+        let stored = nest(&outside, READ);
+        let Some(general) = Sites::of(&stored, &[]).at(result)? else {
+            continue;
+        };
+        loop {
+            let (reading, types) = (Readers::of(&out), said(&out));
+            let (_, _, keyed) = kinds(&out, &[], &reading, &types);
+            let sites = Sites::of(&out, &[]);
+            let mut found = None;
+            for name in keyed.into_iter().flatten() {
+                let Some(site) = sites.at(name)? else {
+                    continue;
+                };
+                if !site.calls(recurrence) {
+                    continue;
+                }
+                // One way, one set of buffers, and the value of the step stands first: the kernel's value is it at
+                // a place of its own, over no parameter the value of the step has not.
+                let groups = by_value(vec![general.clone(), site], false)?;
+                let [group] = &groups[..] else {
+                    continue;
+                };
+                let [set] = &group[..] else {
+                    continue;
+                };
+                let [first, second] = &set[..] else {
+                    continue;
+                };
+                if first.name() != result {
+                    continue;
+                }
+                let (target, passes) = one_subroutine(&[first, second])?;
+                let args: Option<Vec<Expression>> = (value.axes.iter())
+                    .map(|axis| {
+                        let is = |held: &Expression| held.as_var() == Some(&axis.name);
+                        Some(passes[1][passes[0].iter().position(is)?].clone())
+                    })
+                    .collect();
+                if let Some(args) = args.filter(|_| target.axes.len() == value.axes.len()) {
+                    found = Some((name, args));
+                    break;
+                }
+            }
+            let Some((name, args)) = found else {
+                break;
+            };
+            let call = Arc::new(Statement::Call(Call {
+                name,
+                target: SubroutineRef(value.clone()),
+                args: args.into(),
+                recur: Some(named.clone()),
+            }));
+            out = called(&out, name, call).pruned(&[])?;
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

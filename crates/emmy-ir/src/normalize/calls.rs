@@ -443,7 +443,7 @@ pub(super) fn opened(
 
 /// `body`, the body of a value of a step, read from outside the step of `recurrence`: each read of the recurrence a
 /// call of it, and each value of a step it calls called naming the recurrence.
-fn read_through(body: &Body, recurrence: &SubroutineRef) -> Body {
+pub(super) fn read_through(body: &Body, recurrence: &SubroutineRef) -> Body {
     body.map_stmts(&mut |stmt| {
         Some(match &**stmt {
             Statement::Recur(recur) => Arc::new(Statement::Call(Call {
