@@ -963,8 +963,8 @@ def test_a_step_that_reads_its_state_steps_back_matches_on_the_gpu(back: int, wo
 
 def _reads_column_0(columns: int = 6, back: int = 1) -> tuple[Graph, dict[str, np.ndarray], np.ndarray]:
     """A recurrence whose steps read column 0 of its state ``back`` steps back, whatever column they store, and its
-    steps by hand. The normal form puts the loop over the columns around the steps, since column 0 is an earlier
-    round of each; the lift moves it inside them where the read is one step back."""
+    steps by hand. The normal form keeps the loop over the columns inside the steps; where it stands around them, column
+    0 is an earlier round of each, and the lift moves it inside them where the read is one step back."""
     text = f"""\
 sub start(b in 0..2, i in 0..6, j in 0..{columns}) -> v0:
   v0 = load x[b, i, j]
@@ -1000,9 +1000,9 @@ for b in 0..2:
 
 @pytest.fixture(params=["ahead", "inside"])
 def fill(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
-    """Where the column-0 program's storing kernel stores the seed: in a loop of its own ahead of the loop over the
-    columns, as the join leaves it, or inside that loop beside the steps, as a join that pairs the two nests by the
-    state's buffer gives. Both are one kernel to the lift."""
+    """Where the column-0 program's storing kernel has the loop over the columns: in each nest its own, inside the
+    steps, as the normal form gives it, or one around the seed, the steps and the reader, whose rounds then read what
+    an earlier round of it stored. Both are one kernel to the lift."""
     if request.param == "inside":
         fromloop = import_module("emmy.compiler.pipeline.passes.tile._fromloop")
         seeded = fromloop.seeded
@@ -1010,12 +1010,17 @@ def fill(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str
         def inside(nests: Body, seeds: dict) -> tuple[Body, dict]:
             body, extents = seeded(nests, seeds)
             (batch,) = body
-            if len(batch.body) == 1:
-                return body, extents  # the join gave the seed inside the loop over the columns already
-            rows, columns = batch.body
-            (cells,) = rows.body
-            seed = rows.replace(body=Body(tuple(stmt.substitute({cells.axis.name: Var(columns.axis.name)}) for stmt in cells.body)))
-            return Body((batch.replace(body=Body((columns.replace(body=Body((seed, *columns.body))),))),)), extents
+            seed, steps, last = batch.body
+            (rows,) = steps.body
+            (columns,) = rows.body
+
+            def of_one_column(nest: Loop) -> Loop:
+                """``nest``, the rows around the columns, at the column the loop around it is at."""
+                (cells,) = nest.body
+                return nest.replace(body=Body(tuple(stmt.substitute({cells.axis.name: Var(columns.axis.name)}) for stmt in cells.body)))
+
+            nest = columns.replace(body=Body((of_one_column(seed), steps.replace(body=Body((of_one_column(rows),))), of_one_column(last))))
+            return Body((batch.replace(body=Body((nest,))),)), extents
 
         monkeypatch.setattr(fromloop, "seeded", inside)
     return request.param
@@ -1062,9 +1067,9 @@ def test_a_state_whose_steps_read_another_column_matches_on_the_gpu(work: str, s
 
 
 def test_a_loop_whose_rounds_run_in_order_is_no_placement_axis(fill: str) -> None:
-    """A step that reads column 0 two steps back keeps the loop over the columns around the steps. With the seed
-    inside that loop, the loop is the only statement under the batch: it stays a loop of the kernel, which runs its
-    rounds in order, and is no axis of the grid, whose blocks run at once."""
+    """A step that reads column 0 two steps back keeps the loop over the columns around the steps where it stands there.
+    With the seed inside that loop, the loop is the only statement under the batch: it stays a loop of the kernel,
+    which runs its rounds in order, and is no axis of the grid, whose blocks run at once."""
     graph, given, state = _reads_column_0(back=2)
     (tile,) = (node.op for node in _lifted(graph).nodes.values() if isinstance(node.op, TileOp))
     assert [axis.extent for axis in tile.place.free] == [2]
