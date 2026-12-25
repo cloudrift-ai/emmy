@@ -124,10 +124,13 @@ impl SequentialScope {
             // binding of a name this scope owns (motion can put two lexical bindings in one scope) is a value of its
             // own, and a first binding that reads an outer name of its spelling reads the outer value. One rename reads
             // the role of each name, so a definition spelled like another's sequential name is no clash.
-            let names = self.names(&self.inherited_axes);
+            let defines = stmt.defines();
+            let ahead: Vec<Option<Name>> = (defines.iter())
+                .map(|name| self.ssa.get(name).copied())
+                .collect();
             let mut defined: HashMap<Name, Name> = HashMap::new();
             let updates = stmt.updates();
-            for name in stmt.defines() {
+            for name in defines.iter().copied() {
                 // Storage updated in place keeps the name it has in scope: its field reads and defines it. Where
                 // binders keep their names, so does storage no statement in scope declares (one element of a
                 // fragment family a loop indexes): an update binds nothing.
@@ -152,7 +155,13 @@ impl SequentialScope {
                 } else {
                     None
                 };
-                definition.or_else(|| names.get(&name).copied())
+                definition
+                    .or_else(|| self.inherited_axes.get(&name).copied())
+                    .or_else(|| self.sources.get(&name).copied())
+                    .or_else(|| match defines.iter().position(|own| *own == name) {
+                        Some(at) => ahead[at],
+                        None => self.ssa.get(&name).copied(),
+                    })
             });
             return renamed;
         }
