@@ -546,6 +546,10 @@ fn loops_named_apart(stmts: &[Arc<Statement>]) -> Vec<Arc<Statement>> {
     out
 }
 
+fn names(held: &[Name]) -> BTreeSet<Name> {
+    held.iter().copied().collect()
+}
+
 /// What a nest computes once its expressions are simplified ([`Told`]).
 fn read(nest: &Arc<Statement>) -> Result<Told> {
     let simplified = simplify_body(&Body::new(vec![nest.clone()]))?;
@@ -572,7 +576,6 @@ fn gone_on(stmts: &[Arc<Statement>], first: usize, next: usize) -> Result<Option
         Body::new(vec![stmts[first].clone()]),
         Body::new(vec![stmts[next].clone()]),
     );
-    let names = |held: &[Name]| held.iter().copied().collect::<BTreeSet<Name>>();
     let touches = |body: &Body| (names(&body.buffers().0), names(&body.buffers().1));
     let ((loads, stores), (others, stored)) = (touches(&own), touches(&its));
     if !storing(a) || !storing(b) || loads != others || stores != stored {
@@ -890,7 +893,6 @@ fn stored_by_then(storer: &Nest, loader: &Nest, pairs: &[(usize, usize)], ahead:
 /// subroutine a buffer the other stores, and each loads what the other stores only once it is stored
 /// ([`stored_by_then`]).
 fn in_step(one: &Nest, other: &Nest, pairs: &[(usize, usize)]) -> bool {
-    let names = |held: &[Name]| held.iter().copied().collect::<BTreeSet<Name>>();
     let (stores, stored) = (
         names(&one.terminal.buffers().1),
         names(&other.terminal.buffers().1),

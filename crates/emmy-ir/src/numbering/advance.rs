@@ -10,7 +10,7 @@
 //! - *The rule for what is a subroutine* reads it over the values of a body ([`Holes::apart`]): an integer that is
 //!   not the same at every value is a parameter, and each value passes its own.
 //!
-//! The first block with an expression at each such integer is written by one function ([`moved`]).
+//! The first block with an expression at each such integer is written by one function ([`at_its_nodes`]).
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -221,20 +221,29 @@ pub fn places(body: &Body) -> HashSet<usize> {
     out
 }
 
-/// `body`, whose expression nodes are each its own ([`unshared`]), with each node `add` names more by what it gives:
-/// the block at another place of the integer that node adds. A sum that moves holds its own integers, as a choice
-/// between coordinates it reads does, and each moves too.
-pub fn moved(body: &Body, add: &dyn Fn(usize) -> Option<Expression>) -> Body {
-    fn within(e: &Expression, add: &dyn Fn(usize) -> Option<Expression>) -> Expression {
-        let inner = e.map_children(&mut |child| within(child, add));
-        match add(Arc::as_ptr(&e.0) as usize) {
+/// `body`, whose expression nodes are each its own ([`unshared`]), with each node `stands` names what it gives in its
+/// place, and each node `add` names more by what it gives: the block at another place of the integer that node adds. A
+/// sum that moves holds its own integers, as a choice between coordinates it reads does, and each moves too.
+pub fn at_its_nodes(
+    body: &Body,
+    stands: &dyn Fn(usize) -> Option<Expression>,
+    add: &dyn Fn(usize) -> Option<Expression>,
+) -> Body {
+    type At<'a> = &'a dyn Fn(usize) -> Option<Expression>;
+    fn within(e: &Expression, stands: At, add: At) -> Expression {
+        let node = Arc::as_ptr(&e.0) as usize;
+        if let Some(held) = stands(node) {
+            return held;
+        }
+        let inner = e.map_children(&mut |child| within(child, stands, add));
+        match add(node) {
             Some(more) => Expression::binary(Operation::Add, inner, more),
             None => inner,
         }
     }
     body.map(&mut |stmt| {
         Some(vec![Statement::map_expressions(stmt, &mut |e| {
-            within(e, add)
+            within(e, stands, add)
         })])
     })
 }
@@ -426,11 +435,11 @@ impl Proved {
             .iter()
             .map(|(place, base, delta)| (*place, (*base, *delta)))
             .collect();
-        let at_its_place = moved(&self.step, &|place| {
+        let at_its_place = at_its_nodes(&self.step, &|_| None, &|place| {
             places.get(&place).map(|(_, delta)| add(*delta))
         });
         let mut refused = None;
-        // The loops stand as they stood: `moved` writes expressions alone, so an axis is still told by its place.
+        // The loops stand as they stood: `at_its_nodes` writes expressions alone, so an axis is still told by its place.
         let body = at_its_place.map(&mut |stmt| {
             let Statement::Loop(l) = &**stmt else {
                 return Some(vec![stmt.clone()]);

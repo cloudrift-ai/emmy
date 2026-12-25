@@ -29,7 +29,9 @@ use crate::body::{Body, Subroutine};
 use crate::elementwise::Operation;
 use crate::expr::{Affine, Expr, ExprClass, Expression, SimplifyCtx, affine_form};
 use crate::field::{Axes, Exprs, Rewriter};
-use crate::numbering::{Apart, Holes, Key, Number, Told, Value, places, role, unshared};
+use crate::numbering::{
+    Apart, Holes, Key, Number, Told, Value, at_its_nodes, places, role, unshared,
+};
 use crate::order::updates_ahead;
 use crate::statement::{Call, Load, Roles, Select, SelectBranch, Statement};
 use crate::{Error, Name, Result};
@@ -262,33 +264,6 @@ impl Site {
         };
         Ok((way, read))
     }
-}
-
-/// `cone`, whose expression nodes are each its own, with each node `stands` names what it gives in its place, and
-/// each node `add` names more by what it gives: a place of the cone as the argument it is, and an integer of it at
-/// another place.
-fn at_its_nodes(
-    cone: &Body,
-    stands: &dyn Fn(usize) -> Option<Expression>,
-    add: &dyn Fn(usize) -> Option<Expression>,
-) -> Body {
-    type At<'a> = &'a dyn Fn(usize) -> Option<Expression>;
-    fn within(e: &Expression, stands: At, add: At) -> Expression {
-        let node = Arc::as_ptr(&e.0) as usize;
-        if let Some(held) = stands(node) {
-            return held;
-        }
-        let inner = e.map_children(&mut |child| within(child, stands, add));
-        match add(node) {
-            Some(more) => Expression::binary(Operation::Add, inner, more),
-            None => inner,
-        }
-    }
-    cone.map(&mut |stmt| {
-        Some(vec![Statement::map_expressions(stmt, &mut |e| {
-            within(e, stands, add)
-        })])
-    })
 }
 
 /// `index` in the one spelling of a sum ([`terms`]).

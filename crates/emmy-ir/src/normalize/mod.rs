@@ -10,6 +10,7 @@
 //! calls the body was given. A reader that needs every operation takes the first layer.
 
 use std::collections::HashSet;
+use std::hash::Hash;
 use std::sync::Arc;
 
 use crate::axis::{Axis, SYMBOLIC_AXIS_HI};
@@ -371,6 +372,22 @@ pub(crate) fn without_accum(stmt: &Arc<Statement>, name: Name) -> Option<Arc<Sta
         })
         .collect();
     (!running && updates < 2).then(|| with_bodies(stmt, bodies))
+}
+
+/// Everything reached from `from` through what `next` gives of each: `from` itself only where it is reached again.
+fn reached_from<K: Copy + Eq + Hash, I: IntoIterator<Item = K>>(
+    from: K,
+    next: impl Fn(K) -> I,
+) -> HashSet<K> {
+    let (mut found, mut open) = (HashSet::new(), vec![from]);
+    while let Some(at) = open.pop() {
+        for held in next(at) {
+            if found.insert(held) {
+                open.push(held);
+            }
+        }
+    }
+    found
 }
 
 fn assign(name: &Name, value: Expression, dtype: Option<DType>) -> Arc<Statement> {

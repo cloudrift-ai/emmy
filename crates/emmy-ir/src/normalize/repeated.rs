@@ -20,13 +20,13 @@ use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use super::calls::read_through;
+use super::calls::{object, read_through};
 use super::outline::{
     Alone, Site, Sites, by_value, called, one_subroutine, outline_matched, outline_value,
     stands_over,
 };
 use super::roll::roll_walks;
-use super::{canonical_subroutine, folded, with_bodies, without_accum};
+use super::{canonical_subroutine, folded, reached_from, with_bodies, without_accum};
 use crate::axis::Axis;
 use crate::body::{Body, Subroutine};
 use crate::dtype::DType;
@@ -290,23 +290,25 @@ pub(crate) fn chain_among_the_statements(body: &Body) -> Result<Option<Body>> {
             _ => None,
         })
         .collect();
-    // The values of `among` each of `names` reads, with `body` cut at `among`.
-    let read = |names: &[Name], among: &[Name]| -> Result<HashMap<Name, Vec<Name>>> {
+    /// Which values of a set each value reads.
+    type Reads = HashMap<Name, Vec<Name>>;
+    // Each of `names` as a site of `body` cut at the values `among`, and which of those it reads.
+    let read = |names: &[Name], among: &[Name]| -> Result<(Vec<Site>, Reads)> {
         let members: HashSet<Name> = among.iter().chain(&states).copied().collect();
         let cut = cut_at_its_kind(body, &members, &types, &mut Vec::new(), &HashSet::new());
         let sites_of = Sites::of(&cut, &[]);
-        let mut reads = HashMap::new();
+        let mut sites = Vec::with_capacity(names.len());
         for name in names {
-            if let Some(site) = sites_of.at(*name)? {
-                let loads = site.loads();
-                let held = among.iter().copied();
-                reads.insert(
-                    *name,
-                    held.filter(|other| loads.contains(&back(*other))).collect(),
-                );
-            }
+            sites.extend(sites_of.at(*name)?);
         }
-        Ok(reads)
+        let reads = sites.iter().map(|site| {
+            let loads = site.loads();
+            let held = among.iter().copied();
+            let held = held.filter(|other| loads.contains(&back(*other)));
+            (site.name(), held.collect())
+        });
+        let reads = reads.collect();
+        Ok((sites, reads))
     };
     // What the statement of each value reads, and what it is but for the names: its kind of statement and its
     // operation.
@@ -322,19 +324,12 @@ pub(crate) fn chain_among_the_statements(body: &Body) -> Result<Option<Body>> {
         }
     }
     for names in keyed.iter().filter(|names| names.len() > 1) {
-        let members: HashSet<Name> = names.iter().copied().collect();
         // A chain takes one step again: two values of the kind that are one statement but for their names, one
         // reading the other through the values between them. A kind that holds no such two is not read again.
-        let reached = |from: Name| -> HashSet<Name> {
-            let (mut found, mut open) = (HashSet::new(), vec![from]);
-            while let Some(at) = open.pop() {
-                for held in read_by.get(&at).into_iter().flat_map(|held| &held.0) {
-                    if found.insert(*held) {
-                        open.push(*held);
-                    }
-                }
-            }
-            found
+        let reached = |from: Name| {
+            reached_from(from, |at| {
+                (read_by.get(&at).into_iter()).flat_map(|held| held.0.iter().copied())
+            })
         };
         let shape = |name: &Name| read_by.get(name).map(|held| held.1);
         let again = names.iter().any(|name| {
@@ -348,38 +343,13 @@ pub(crate) fn chain_among_the_statements(body: &Body) -> Result<Option<Body>> {
         if !again {
             continue;
         }
-        let at: HashSet<Name> = members.union(&states).copied().collect();
-        let cut = cut_at_its_kind(body, &at, &types, &mut Vec::new(), &HashSet::new());
-        let sites_of = Sites::of(&cut, &[]);
-        let mut sites = Vec::with_capacity(names.len());
-        for name in names {
-            sites.extend(sites_of.at(*name)?);
-        }
-        let reads: HashMap<Name, Vec<Name>> = (sites.iter())
-            .map(|site| {
-                let loads = site.loads();
-                let held = names.iter().copied();
-                (
-                    site.name(),
-                    held.filter(|other| loads.contains(&back(*other))).collect(),
-                )
-            })
-            .collect();
+        let (sites, reads) = read(names, names)?;
         if reads.values().all(Vec::is_empty) {
             continue;
         }
         // The values of the kind a value reaches through the ones it reads.
-        let reaches = |name: Name| -> HashSet<Name> {
-            let (mut found, mut open) = (HashSet::new(), vec![name]);
-            while let Some(at) = open.pop() {
-                for held in reads.get(&at).into_iter().flatten() {
-                    if found.insert(*held) {
-                        open.push(*held);
-                    }
-                }
-            }
-            found
-        };
+        let reaches =
+            |name: Name| reached_from(name, |at| reads.get(&at).into_iter().flatten().copied());
         let read_by_none = |name: &Name| !reads.values().any(|held| held.contains(name));
         let mut groups: Vec<Vec<Name>> = (by_value(sites, true)?.iter())
             .map(|group| group.iter().flatten().map(Site::name).collect())
@@ -393,7 +363,7 @@ pub(crate) fn chain_among_the_statements(body: &Body) -> Result<Option<Body>> {
             {
                 continue;
             }
-            let between = read(group, group)?;
+            let (_, between) = read(group, group)?;
             let before = |name: &Name| match between.get(name).map(|held| &held[..]) {
                 Some([one]) => Some(*one),
                 _ => None,
@@ -875,7 +845,7 @@ pub(crate) fn repeated_work(body: &Body) -> Result<Body> {
     type Read = HashMap<usize, (Arc<Subroutine>, Arc<Subroutine>)>;
     fn reached(body: &Body, read: &mut Read) -> Result<Body> {
         body.map_reached(&mut |target| {
-            let key = Arc::as_ptr(&target) as usize;
+            let key = object(&target);
             if let Some((_, found)) = read.get(&key) {
                 return Ok(found.clone());
             }
@@ -890,7 +860,7 @@ pub(crate) fn repeated_work(body: &Body) -> Result<Body> {
                     canonical_subroutine(&made)?
                 }
             };
-            read.insert(Arc::as_ptr(&found) as usize, (found.clone(), found.clone()));
+            read.insert(object(&found), (found.clone(), found.clone()));
             read.insert(key, (target, found.clone()));
             Ok(found)
         })
@@ -1126,8 +1096,7 @@ fn values_of_two_called(body: &Body) -> Result<Body> {
 /// it is and not by a call of it, so the value one starts from stays the subroutine it is.
 fn calls_read_through(body: &Body) -> Result<Body> {
     fn through(body: &Body) -> Body {
-        let mut found = false;
-        let read = body.map_stmts(&mut |stmt| {
+        body.map_stmts(&mut |stmt| {
             let passed = match &**stmt {
                 Statement::Call(call) => {
                     let target = &call.target.0;
@@ -1150,7 +1119,6 @@ fn calls_read_through(body: &Body) -> Result<Body> {
             let Some((call, on)) = passed else {
                 return Some(stmt.clone());
             };
-            found = true;
             let names = call.target.axes.iter().map(|axis| axis.name);
             let at: HashMap<Name, Expression> = names.zip(call.args.iter().cloned()).collect();
             Some(Arc::new(Statement::Call(Call {
@@ -1159,8 +1127,7 @@ fn calls_read_through(body: &Body) -> Result<Body> {
                 args: on.args.iter().map(|arg| arg.substitute(&at)).collect(),
                 recur: call.recur.clone().or(on.recur.clone()),
             })))
-        });
-        if found { read } else { body.clone() }
+        })
     }
     let made = body.map_reached(&mut |target: Arc<Subroutine>| -> Result<Arc<Subroutine>> {
         let read = through(&target.body);

@@ -40,7 +40,7 @@ struct Walked {
 
 /// `body`, the statements of a nest, with `f` applied to each expression of it, and the result simplified under the
 /// ranges `ctx`.
-fn rewritten(
+fn with_expressions_simplified(
     body: &Body,
     ctx: &SimplifyCtx,
     f: &dyn Fn(&Expression) -> Expression,
@@ -183,6 +183,26 @@ pub(super) fn digits_of(extent: i64, divisors: &BTreeSet<i64>, short: bool) -> V
     digits
 }
 
+/// The coordinate `name` in digits of the extents `digits`, the most significant first: what each digit is called and
+/// the number it is taken by, and the sum of them the coordinate is.
+pub(super) fn spelled(name: Name, digits: &[i64]) -> (Vec<(Name, i64)>, Expression) {
+    let mut weight: i64 = digits.iter().product();
+    let names = digits.iter().enumerate().map(|(place, extent)| {
+        weight /= extent;
+        (Name::new(&format!("{name}_d{place}")), weight)
+    });
+    let names: Vec<(Name, i64)> = names.collect();
+    let terms = names.iter().map(|(digit, weight)| {
+        Expression::binary(
+            Operation::Multiply,
+            Expression::int(*weight),
+            Expression::var(digit),
+        )
+    });
+    let sum = terms.reduce(|sum, term| Expression::binary(Operation::Add, sum, term));
+    (names, sum.unwrap_or(Expression::int(0)))
+}
+
 /// The nest `outer` heads with each of its coordinates in its digits; `None` where it stands so already.
 fn in_digits(outer: &Loop, ctx: &SimplifyCtx) -> Result<Option<Arc<Statement>>> {
     let (chain, given) = free_chain(outer);
@@ -232,7 +252,7 @@ fn in_digits(outer: &Loop, ctx: &SimplifyCtx) -> Result<Option<Arc<Statement>>> 
                 members[outer] = joined;
                 loops.remove(inner);
                 members.remove(inner);
-                terminal = rewritten(&terminal, &under(&loops), &|e| {
+                terminal = with_expressions_simplified(&terminal, &under(&loops), &|e| {
                     as_one(e, a, b, flat, extent)
                 })?;
                 continue 'joined;
@@ -260,30 +280,18 @@ fn in_digits(outer: &Loop, ctx: &SimplifyCtx) -> Result<Option<Arc<Statement>>> 
             continue;
         }
         let name = walked.held.axis.name;
-        let mut weight = walked.extent;
-        let mut sum: Option<Expression> = None;
-        for (place, extent) in digits.iter().enumerate() {
-            let digit = Name::new(&format!("{name}_d{place}"));
-            weight /= extent;
-            let term = Expression::binary(
-                Operation::Multiply,
-                Expression::int(weight),
-                Expression::var(&digit),
-            );
-            sum = Some(match sum {
-                Some(sum) => Expression::binary(Operation::Add, sum, term),
-                None => term,
-            });
+        let (names, sum) = spelled(name, digits);
+        for ((digit, _), extent) in names.into_iter().zip(digits) {
+            let (axis, extent) = (Axis::new(&digit, Dim::static_(*extent), None), *extent);
             let held = Loop {
-                axis: Axis::new(&digit, Dim::static_(*extent), None),
+                axis,
                 ..walked.held.clone()
             };
-            let extent = *extent;
             nest.push(Walked { held, extent });
         }
-        at.extend(sum.map(|sum| (name, sum)));
+        at.insert(name, sum);
     }
-    let body = rewritten(&terminal, &under(&nest), &|e| e.substitute(&at))?;
+    let body = with_expressions_simplified(&terminal, &under(&nest), &|e| e.substitute(&at))?;
     let made = nest
         .iter()
         .rev()
@@ -326,7 +334,8 @@ fn folded_together(outer: &Loop, ctx: &SimplifyCtx) -> Result<Option<Arc<Stateme
     let flat = Name::new(&format!("{a}_{b}"));
     let axis = Axis::new(&flat, Dim::static_(taken * extent), None);
     let under = extend_simplify_ctx(ctx, &axis);
-    let read = rewritten(&inner.body, &under, &|e| as_one(e, a, b, flat, extent))?;
+    let read =
+        with_expressions_simplified(&inner.body, &under, &|e| as_one(e, a, b, flat, extent))?;
     if !divisors(&read, flat, &under).is_empty() {
         return Ok(None);
     }

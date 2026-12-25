@@ -22,10 +22,10 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use super::calls::{WRITTEN_OUT_RATIO, source_statements};
+use super::calls::{WRITTEN_OUT_RATIO, object, source_statements};
 use super::roll::stored;
 use super::subroutines::{RETURN, nest, storing_nest};
-use super::{expand_calls, extend_simplify_ctx, inner_ctx, operations};
+use super::{expand_calls, extend_simplify_ctx, inner_ctx, operations, reached_from};
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, Seed, Subroutine};
 use crate::dtype::DType;
@@ -119,7 +119,7 @@ fn down(
     state: Option<Name>,
     made: &mut HashMap<usize, Arc<Subroutine>>,
 ) -> Result<Arc<Subroutine>> {
-    let key = Arc::as_ptr(sub) as usize;
+    let key = object(sub);
     if let Some(found) = made.get(&key) {
         return Ok(found.clone());
     }
@@ -178,8 +178,7 @@ fn loaded(body: &Body) -> HashMap<Name, Option<DType>> {
                 out.entry(load.input).or_insert(load.dtype);
             }
             Statement::Call(call)
-                if !call.target.is_recurrence()
-                    && seen.insert(Arc::as_ptr(&call.target.0) as usize) =>
+                if !call.target.is_recurrence() && seen.insert(object(&call.target.0)) =>
             {
                 visit(&call.target.body, seen, out);
             }
@@ -358,7 +357,7 @@ fn written_size(body: &Body, counted: &mut HashMap<usize, usize>) -> usize {
             && !call.target.is_recurrence()
             && !call.target.is_open()
         {
-            let key = Arc::as_ptr(&call.target.0) as usize;
+            let key = object(&call.target.0);
             let held = match counted.get(&key) {
                 Some(held) => *held,
                 None => {
@@ -411,15 +410,7 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
         })
         .collect();
     let reaches: Vec<HashSet<usize>> = (0..subs.len())
-        .map(|at| {
-            let (mut found, mut open) = (HashSet::new(), called[at].clone());
-            while let Some(at) = open.pop() {
-                if found.insert(at) {
-                    open.extend(called[at].iter().copied());
-                }
-            }
-            found
-        })
+        .map(|at| reached_from(at, |at| called[at].iter().copied()))
         .collect();
     // A state stands over cells like those of the state before it, and neither is a recurrence or a value of a step.
     let plain = |at: usize| subs[at].seed.is_none() && subs[at].open.is_none();
@@ -896,7 +887,7 @@ fn rolled(body: &Body, subs: &[Arc<Subroutine>], run: &Run) -> Result<Option<Bod
     let mut walks: HashMap<usize, Arc<Subroutine>> = HashMap::new();
     for sub in subs.iter().filter(|sub| steps.contains_key(&sub.name)) {
         match walk_of(steps[&sub.name], sub) {
-            Some(walk) => walks.insert(Arc::as_ptr(sub) as usize, walk),
+            Some(walk) => walks.insert(object(sub), walk),
             None => return Ok(None),
         };
     }
@@ -909,7 +900,7 @@ fn rolled(body: &Body, subs: &[Arc<Subroutine>], run: &Run) -> Result<Option<Bod
     }
     impl Calls<'_> {
         fn walk(&self, state: &Arc<Subroutine>) -> Option<(&Arc<Subroutine>, i64)> {
-            let walk = self.walks.get(&(Arc::as_ptr(state) as usize))?;
+            let walk = self.walks.get(&object(state))?;
             Some((walk, self.steps[&state.name] as i64))
         }
 
@@ -937,7 +928,7 @@ fn rolled(body: &Body, subs: &[Arc<Subroutine>], run: &Run) -> Result<Option<Bod
         }
 
         fn sub(&mut self, target: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
-            let key = Arc::as_ptr(target) as usize;
+            let key = object(target);
             if let Some(found) = self.made.get(&key) {
                 return Ok(found.clone());
             }

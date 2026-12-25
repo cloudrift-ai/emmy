@@ -14,6 +14,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use super::calls::object;
 use super::digits::{as_one, divisors, read_together};
 use super::extend_simplify_ctx;
 use crate::axis::{Axis, Dim};
@@ -29,23 +30,9 @@ use crate::{Name, Result};
 /// the step first.
 type Kept = Vec<usize>;
 
-fn object(sub: &Arc<Subroutine>) -> usize {
-    Arc::as_ptr(sub) as usize
-}
-
-/// `body` with each statement `over` gives another for that other, at any depth; `body` itself where it gives none.
+/// `body` with each statement `over` gives another for that other, at any depth.
 fn rewritten(body: &Body, over: &dyn Fn(&Statement) -> Option<Statement>) -> Body {
-    let mut found = false;
-    let made = body.map_stmts(&mut |stmt| {
-        Some(match over(stmt) {
-            Some(other) => {
-                found = true;
-                Arc::new(other)
-            }
-            None => stmt.clone(),
-        })
-    });
-    if found { made } else { body.clone() }
+    body.map_stmts(&mut |stmt| Some(over(stmt).map_or_else(|| stmt.clone(), Arc::new)))
 }
 
 /// `body` with every recurrence it reaches over the cells its reads leave ([`kept_of`]), and every call of one
