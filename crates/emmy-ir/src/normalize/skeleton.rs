@@ -518,15 +518,17 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
             |target: &Arc<Subroutine>| place(target).filter(|at| reaches[before].contains(at));
         cut_from(&subs[at], Some(&subs[before]), None, &apart)
     };
-    // The kernel that stores the first state `at` of a chain as a step from the buffer `state`: its loads of that
-    // buffer are its reads of the state, and it holds outside what the step beside it, `beside`, holds outside.
-    let stored_from = |at: usize, state: Name, beside: &Body| -> Result<Body> {
-        let held = loaded(beside);
-        let apart = |target: &Arc<Subroutine>| {
-            place(target).filter(|place| held.contains_key(&outside(*place)))
+    // The kernel that stores the first state `at` of a chain as a step from the value `from`, or from the buffer
+    // `state`, whose loads are then its reads of the state: it holds outside what the step beside it, `beside`, holds
+    // outside.
+    let stored_from =
+        |at: usize, from: Option<usize>, state: Option<Name>, beside: &Body| -> Result<Body> {
+            let held = loaded(beside);
+            let apart = |target: &Arc<Subroutine>| {
+                place(target).filter(|place| held.contains_key(&outside(*place)))
+            };
+            cut_from(&subs[at], from.map(|from| &subs[from]), state, &apart)
         };
-        cut_from(&subs[at], None, Some(state), &apart)
-    };
     // A step with its calls written in and nothing else done to it: what a recurrence is built from. The normal form
     // simplifies what it can at one integer (a loop of one trip is its body, a test one value passes is an equality),
     // so a step at the edge of a walk, in normal form, is another text than the steps beside it. Written in alone,
@@ -639,7 +641,7 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
                 continue;
             }
             let from = may_start(first).into_iter().find(|value| {
-                let own = stored_of(first, *value);
+                let own = stored_from(first, Some(*value), None, &step);
                 own.is_ok_and(|own| {
                     let formed = |stood| written_in(stood).and_then(|held| form(&held));
                     alike_as_read(&own, &step)
@@ -857,9 +859,11 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
                     (Ok(one), Ok(next)) => alike_as_read(one, next) && told(stood) == fits,
                     _ => false,
                 };
-                let value = may_start(before)
-                    .into_iter()
-                    .find(|value| is_it(stored_of(before, *value)));
+                let value = may_start(before).into_iter().find(|value| {
+                    let beside = beside.as_ref();
+                    beside
+                        .is_ok_and(|beside| is_it(stored_from(before, Some(*value), None, beside)))
+                });
                 let mut from: Option<Arc<Subroutine>> = value.map(|value| subs[value].clone());
                 if from.is_none()
                     && let Ok(beside) = &beside
@@ -869,7 +873,7 @@ fn rolled_once(body: &Body, walks: bool) -> Result<Option<Body>> {
                         .buffers
                         .iter()
                         .filter(|buffer| !held.contains_key(*buffer))
-                        .find(|buffer| is_it(stored_from(before, **buffer, beside)));
+                        .find(|buffer| is_it(stored_from(before, None, Some(**buffer), beside)));
                     if let Some(buffer) = buffer {
                         // The type the first state reads the buffer at is the seed's.
                         let dtype = loaded(&first.body).get(buffer).copied().flatten();

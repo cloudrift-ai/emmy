@@ -1092,7 +1092,9 @@ fn values_of_two_called(body: &Body) -> Result<Body> {
                 })
             })?;
         }
-        out = calls_read_through(&out)?;
+        // A subroutine is told by its object, and a value made of a recurrence calls the canonical one: one a rebuilt
+        // subroutine left as it was would be another.
+        out = canonical_calls(&calls_read_through(&out)?)?;
     }
 }
 
