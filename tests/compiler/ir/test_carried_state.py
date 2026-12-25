@@ -465,7 +465,7 @@ def test_a_state_stored_off_its_cell_is_no_recurrence() -> None:
         """
     )
     seed = Subroutine("seed", (Axis("i", 4),), Body((Load(("seed",), "s0", (Var("i"),)),)), "seed")
-    with pytest.raises(NotSupported, match="'s' is not stored one value per cell"):
+    with pytest.raises(NotSupported, match="the value stored to 's' is no subroutine over its cells"):
         recurrence(body, "s", seed)
 
 

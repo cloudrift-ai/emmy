@@ -667,8 +667,11 @@ def seeded(nests: Body, seeds: dict[str, Subroutine]) -> tuple[Body, dict[str, t
         fill: tuple[Statement, ...] = (read, Write(name, (Literal(-1, "int"), *at), (f"{name}__seed",)))
         for axis in reversed(cells[name]):
             fill = (Loop(axis, fill),)
-        # The normal form names the fill's statements its own way; the state's name keeps them apart from the body's.
-        stmts += [stmt.rename(lambda each, name=name: f"{each}__{name}") for stmt in written_out(Body(fill))]
+        # The normal form names the fill's statements its own way; the state's name keeps what the fill defines and
+        # the loops it binds apart from the body's. What it reads of the outside, a symbolic size, keeps its name.
+        written = written_out(Body(fill))
+        own = {*written.defined, *(stmt.axis.name for stmt in written.iter() if isinstance(stmt, Loop))}
+        stmts += [stmt.rename(lambda each, name=name, own=own: f"{each}__{name}" if each in own else each) for stmt in written]
     stmts += nests
 
     def slot(stmt: Statement) -> Statement:
