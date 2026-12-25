@@ -199,6 +199,7 @@ fn operations_uncached(body: &Body) -> Result<Body> {
     // digests read a subroutine by what its canonical body computes.
     // A recurrence stands over the cells its reads leave, ahead of the canonical form of what the body calls.
     let body = &cells::cells_by_their_reads(&sums_at_one_type(body))?;
+    let body = &cells::cells_read_together(body)?;
     let body = &canonical_calls(body)?;
     // Motion can put two lexical bindings of one name in one scope; the order keeps their lexical reading and the
     // sequential names tell them apart.

@@ -66,7 +66,7 @@ fn rewritten(
 
 /// Whether some expression of `body` reads `a` and `b` together as one coordinate: a sum that takes `a` at the
 /// extent of `b` times what it takes `b` at.
-fn read_together(body: &Body, a: Name, b: Name, extent: i64) -> bool {
+pub(super) fn read_together(body: &Body, a: Name, b: Name, extent: i64) -> bool {
     fn within(e: &Expression, a: Name, b: Name, extent: i64) -> bool {
         let both =
             affine_form(e, &|name| name == a || name == b).is_some_and(|(_, coeffs)| {
@@ -84,7 +84,7 @@ fn read_together(body: &Body, a: Name, b: Name, extent: i64) -> bool {
 
 /// `e` with the coordinates `a` and `b` read as the one coordinate `flat`, which is `extent * a + b`: a sum that
 /// takes them so reads `flat`, and any other read of one of them its quotient or what that leaves.
-fn as_one(e: &Expression, a: Name, b: Name, flat: Name, extent: i64) -> Expression {
+pub(super) fn as_one(e: &Expression, a: Name, b: Name, flat: Name, extent: i64) -> Expression {
     let reads = |e: &Expression| e.reads(a) || e.reads(b);
     if !reads(e) {
         return e.clone();
@@ -152,7 +152,7 @@ pub(super) fn divisors_in(e: &Expression, name: Name, ctx: &SimplifyCtx, out: &m
 }
 
 /// The numbers the statements of `body` divide the coordinate `name` by, or take its remainder by.
-fn divisors(body: &Body, name: Name, ctx: &SimplifyCtx) -> BTreeSet<i64> {
+pub(super) fn divisors(body: &Body, name: Name, ctx: &SimplifyCtx) -> BTreeSet<i64> {
     let mut out = BTreeSet::new();
     for stmt in body.iter_stmts() {
         for e in stmt.own_expressions() {
@@ -293,8 +293,64 @@ fn in_digits(outer: &Loop, ctx: &SimplifyCtx) -> Result<Option<Arc<Statement>>> 
     Ok(Some(made.stmts()[0].clone()))
 }
 
-/// `body` with every nest of free loops over the digits of its coordinates ([`in_digits`]). `ctx` are the ranges of
-/// the coordinates around it.
+/// `outer`, a loop that folds over itself and the one loop it holds, as one loop where the two are read only
+/// together as one coordinate: every reduction of the inner loop folds over both, and no read of either is left
+/// that is not the one coordinate. `None` where they are not.
+fn folded_together(outer: &Loop, ctx: &SimplifyCtx) -> Result<Option<Arc<Statement>>> {
+    let [only] = outer.body.stmts() else {
+        return Ok(None);
+    };
+    let Statement::Loop(inner) = &**only else {
+        return Ok(None);
+    };
+    let whole = |l: &Loop| l.range.is_none() && l.step.is_none() && !l.unroll && !l.unrolled;
+    let (a, b) = (outer.axis.name, inner.axis.name);
+    let extents = (outer.axis.extent.as_static(), inner.axis.extent.as_static());
+    let (Some(taken), Some(extent)) = extents else {
+        return Ok(None);
+    };
+    let both = |stmt: &Arc<Statement>| match &**stmt {
+        Statement::Accum(accum) => {
+            accum.axes.len() == 2 && [a, b].iter().all(|axis| accum.axes.contains(axis))
+        }
+        _ => true,
+    };
+    let folds = inner.body.accums().len();
+    if !whole(outer)
+        || !whole(inner)
+        || inner.seed
+        || folds == 0
+        || !inner.body.iter_stmts().iter().all(both)
+        || !read_together(&inner.body, a, b, extent)
+    {
+        return Ok(None);
+    }
+    let flat = Name::new(&format!("{a}_{b}"));
+    let axis = Axis::new(&flat, Dim::static_(taken * extent), None);
+    let under = extend_simplify_ctx(ctx, &axis);
+    let read = rewritten(&inner.body, &under, &|e| as_one(e, a, b, flat, extent))?;
+    if !divisors(&read, flat, &under).is_empty() {
+        return Ok(None);
+    }
+    let body = read.map(&mut |stmt| {
+        Some(vec![match &**stmt {
+            Statement::Accum(accum) => Arc::new(Statement::Accum(crate::statement::Accum {
+                axes: [flat].into(),
+                ..accum.clone()
+            })),
+            _ => stmt.clone(),
+        }])
+    });
+    Ok(Some(Arc::new(Statement::Loop(Loop {
+        axis,
+        body,
+        ..outer.clone()
+    }))))
+}
+
+/// `body` with every nest of free loops over the digits of its coordinates ([`in_digits`]), and every two loops a
+/// reduction folds over that are read only together one loop ([`folded_together`]). `ctx` are the ranges of the
+/// coordinates around it.
 pub fn loops_in_their_digits(body: &Body, ctx: &SimplifyCtx) -> Result<Body> {
     let stmts: Result<Vec<Arc<Statement>>> = (body.stmts().iter())
         .map(|stmt| {
@@ -304,6 +360,9 @@ pub fn loops_in_their_digits(body: &Body, ctx: &SimplifyCtx) -> Result<Body> {
             if free(l)
                 && let Some(made) = in_digits(l, ctx)?
             {
+                return Ok(made);
+            }
+            if let Some(made) = folded_together(l, ctx)? {
                 return Ok(made);
             }
             let inner = loops_in_their_digits(&l.body, &extend_simplify_ctx(ctx, &l.axis))?;
