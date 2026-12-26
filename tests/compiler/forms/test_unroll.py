@@ -141,8 +141,10 @@ LAWS = {
     "a maximum of no trip": (_reduced("maximum", "0..0 of 4"), _reduced("maximum", "0..4", "-inf")),
     "a literal bound by a let": ("let f32 v = 0.5\nfor i in 0..2:\n  out[i] = v", "for i in 0..2:\n  v = 0.5\n  out[i] = v"),
     "a range to a remainder": (
-        "for a in 0..6:\n  for j in 0..a % 3 + 1 of 3:\n    x = load X[a / 3, a % 3, j]\n    s <- add(s, x) over j\n  out[a / 3, a % 3] = s",
-        "for h in 0..2:\n  for i in 0..3:\n    for j in 0..i + 1 of 3:\n      x = load X[h, i, j]\n      s <- add(s, x) over j\n    out[h, i] = s",
+        "for a in 0..6:\n  for j in 0..a % 3 + 1 of 3:\n    x = load X[a / 3, a % 3, j]\n    s <- add(s, x) over j\n"
+        "  out[a / 3, a % 3] = s",
+        "for h in 0..2:\n  for i in 0..3:\n    for j in 0..i + 1 of 3:\n      x = load X[h, i, j]\n      s <- add(s, x) over j\n"
+        "    out[h, i] = s",
     ),
     "an operation on literals": (_value("exp(0.0) * x + rsqrt(4.0) + cos(0) + sin(0) + silu(0)"), _value("x + 1.5")),
     "a quotient of literals": (_value("x * (1.0 / 4.0)"), _value("0.25 * x")),
