@@ -1,11 +1,9 @@
 name: Proofs
 
-# Any base branch: the proof units open their pull requests into a feature branch.
+# Any base branch, and every pull request: a workflow that a path filter skips reports no check, and a required check
+# that is never reported blocks the merge for good. The job itself skips the build where the proofs did not change.
 on:
   pull_request:
-    paths:
-      - "proofs/**"
-      - ".github/workflows/proofs.yml"
 
 concurrency:
   group: proofs-${{ github.ref }}
@@ -15,17 +13,29 @@ permissions:
   contents: read
 
 jobs:
-  # Not a required check, and a `sorry` is a warning: a proof may be open while the others land.
+  # `make proofs` fails on a `sorry` and on a new axiom under the two theorems.
   proofs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
+      # The merge commit and its parents: the first parent is the base branch.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      # A diff that cannot be read counts as a change.
+      - name: Look for a change to the proofs
+        id: diff
+        run: |
+          git diff --quiet HEAD^1 HEAD -- proofs Makefile .github/workflows/proofs.yml \
+            || echo "changed=true" >> "$GITHUB_OUTPUT"
 
       - name: Install elan
+        if: steps.diff.outputs.changed == 'true'
         run: |
           curl -sSfL https://elan.lean-lang.org/elan-init.sh | sh -s -- -y --default-toolchain none
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
       - name: Build the proofs
+        if: steps.diff.outputs.changed == 'true'
         run: make proofs
