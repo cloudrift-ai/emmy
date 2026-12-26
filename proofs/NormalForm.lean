@@ -1,2 +1,2 @@
+import NormalForm.Axioms
 import NormalForm.Examples
-import NormalForm.Main

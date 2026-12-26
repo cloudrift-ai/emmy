@@ -559,9 +559,18 @@ table. Write the kernel out from Python in a format both sides read. Hold the te
 normalizer", skipping where Lean is not installed. Done when: the test runs over every seed and a sample of its
 respellings.
 
-**L7. Closing the proof.** Once L2 to L5 have landed: check that no `sorry` is left and that the two theorems depend on
-no axiom beyond Lean's own. Make the CI job fail on a `sorry` and block a merge. Add the step to `AGENTS.md`, Lean to
-its prerequisites, `make proofs` to its make targets, the link in the README index, and the proofs `ARCHITECTURE.md`.
+**L7. Closing the proof.** Done. A clean build has no `sorry` and no warning, and both theorems rest on `propext`,
+`Classical.choice` and `Quot.sound` alone. `make proofs` now fails on an open proof, and the CI job runs it. Two checks
+hold that: `Axioms.lean` pins the statement and the axioms of the two theorems, and the build takes any warning for a
+failure, which catches a `sorry` in a lemma no theorem rests on. Each was seen to fail on a `sorry` and on a new axiom.
+The step is in `AGENTS.md` as number 23, word for word, with Lean in the prerequisites and `make proofs` in the make
+targets. The README index links the proofs `ARCHITECTURE.md`, which now states the proved opset, what a kernel in scope
+must meet, how the build fails, and what a change to normalization does there. `mem_extend_iff` is gone. Left open:
+
+- The `proofs` check does not block a merge until the repository's owner marks it as required. It can be required: the
+  job now reports on every pull request, and builds only where the proofs changed.
+- The head of `Statements.lean` still says a `sorry` may stand in the four proof files. That file is not this unit's.
+- The proofs `ARCHITECTURE.md` does not name the test of L6, which had not landed.
 
 ### Rules for every unit
 
