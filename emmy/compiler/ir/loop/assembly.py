@@ -40,6 +40,7 @@ from emmy.compiler.ir.stmt import (
     Write,
     canonical_subroutine,
     expand_calls,
+    loops_in_their_digits,
     steps_written_out,
     stored_subroutine,
     written_out,
@@ -843,11 +844,13 @@ def stored_value(body: Body, output: str) -> tuple[Subroutine, tuple[Expression,
     """The value ``body`` stores to ``output`` as a subroutine over the cells of ``output``, and what its parameters
     after the cell are where the kernel ends: the loops around a store its index does not name store over the cell
     every trip, so a reader reads the last one (the state a recurrence that keeps its last state alone ends with)."""
+    # The loop is read in its digits: a nest is one loop in the normal form, and a store that names one digit of it
+    # stores over the cell at every value of the others, as it does over a loop its index does not name.
+    body = loops_in_their_digits(body)
     write, scope = stored_at(body, output)
     around = {axis.name for axis in scope.enclosing}
-    # An entry names one loop, the loops whose digits spell its coordinate (``64 * a0 + a2``), or a digit of a loop
-    # other entries name the rest of (``a0 / 8`` beside ``a0 % 8``): which those are, and that no cell is left out or
-    # stored twice, is ``stored_subroutine``'s to say.
+    # An entry names one loop, or the loops whose digits spell its coordinate (``64 * a0 + a2``): which sums are
+    # digits, and that no cell is left out or stored twice, is ``stored_subroutine``'s to say.
     named = {name for entry in write.index for name in entry.free_vars()}
     if not around.issuperset(named):
         raise NotSupported(f"{output!r} is not stored one value per cell: its index is {write.index}")
