@@ -28,12 +28,10 @@ sub s_ed584dd35a39(p0 in 0..8, p1 in 0..8, p2 in 0..2) -> acc0:
     v0 = in0 * in1
     acc0 <- add(acc0, v0) over a0
 for a0 in 0..2:
-  for a1 in 0..4:
-    for a2 in 0..8:
-      v0 = call s_ed584dd35a39[V, K](4 * a0 + a1, a2, 0)
-      acc1 <- maximum(acc1, v0) over a2
-    acc0 <- maximum(acc0, acc1) over a1
+  for a1 in 0..32:
+    v0 = call s_ed584dd35a39[V, K](a1 / 8 + 4 * a0, a1 % 8, 0)
+    acc0 <- maximum(acc0, v0) over a1
   top[a0] = acc0
-for a3 in 0..64:
-  v1 = call s_ed584dd35a39[V, K](a3 % 8, a3 / 8, 1)
-  whole[a3 / 8, a3 % 8] = v1
+for a2 in 0..64:
+  v1 = call s_ed584dd35a39[V, K](a2 % 8, a2 / 8, 1)
+  whole[a2 / 8, a2 % 8] = v1

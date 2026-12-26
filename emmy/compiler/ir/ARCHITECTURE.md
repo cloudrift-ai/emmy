@@ -1195,8 +1195,11 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   together as one coordinate, `3 * a + b` with `b` over three values, are joined first and in the order the read says,
   so that index reads the loop itself; then every loop left is joined with the one inside it. Whether names are read
   together as one number is asked of the solver: the sum is one argument at one place, and they are one number where
-  it gives them one parameter. Two loops one reduction folds over are one loop. A nest that reads its own store back
-  keeps its loops.
+  it gives them one parameter. A nest that reads its own store back keeps its loops. The loops one reduction folds
+  over, nested to any depth, are joined in the same way, and a value computed between two of them goes in with the
+  inner one. An inner loop with a total of its own is one of them where the outer loop folds that total by the same
+  operation at the same type and nothing else reads it: a sum of sums is one sum. Where a statement of the nest reads
+  the running total, or stores, the trips keep their order.
   It is the last step of the second layer: the rule reads a quotient of a coordinate as its digit wherever it stands, and
   waits for no loop to be cut. So an identity is read off the normal form written out, where the loops stand in their
   digits.

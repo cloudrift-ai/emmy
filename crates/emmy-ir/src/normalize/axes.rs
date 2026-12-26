@@ -497,13 +497,25 @@ pub(super) fn free(l: &Loop) -> bool {
 pub(super) fn free_chain(outer: &Loop) -> (Vec<Loop>, Body) {
     let stores = |stmt: &Arc<Statement>| !Body::new(vec![stmt.clone()]).writes().is_empty();
     let moves = |stmt: &Arc<Statement>| !matches!(&**stmt, Statement::Loop(l) if !l.seed);
+    chain_into(outer, &stores, &free, &moves)
+}
+
+/// The loops of the nest `outer` heads, the outermost first, and the nest with every statement in its innermost loop.
+/// A loop goes on into the one statement of its body that `leads` holds of, where that is a loop `enters` holds of
+/// and `moves` holds of each statement beside it: those go in with it.
+pub(super) fn chain_into(
+    outer: &Loop,
+    leads: &dyn Fn(&Arc<Statement>) -> bool,
+    enters: &dyn Fn(&Loop) -> bool,
+    moves: &dyn Fn(&Arc<Statement>) -> bool,
+) -> (Vec<Loop>, Body) {
     let (mut chain, mut sunk) = (vec![outer.clone()], Vec::new());
     loop {
         let here = &chain[chain.len() - 1].body;
-        let (storing, beside): (Vec<_>, Vec<_>) = here.stmts().iter().cloned().partition(stores);
-        let inner = match storing.as_slice() {
+        let (leading, beside): (Vec<_>, Vec<_>) = here.stmts().iter().cloned().partition(leads);
+        let inner = match leading.as_slice() {
             [only] => match &**only {
-                Statement::Loop(inner) if free(inner) && beside.iter().all(moves) => {
+                Statement::Loop(inner) if enters(inner) && beside.iter().all(moves) => {
                     Some(inner.clone())
                 }
                 _ => None,

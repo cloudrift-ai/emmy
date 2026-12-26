@@ -17,7 +17,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use super::axes::{free, free_chain};
+use super::axes::{chain_into, free, free_chain};
 use super::{extend_simplify_ctx, with_bodies};
 use crate::axis::{Axis, Dim};
 use crate::body::Body;
@@ -25,7 +25,7 @@ use crate::elementwise::Operation;
 use crate::expr::{Affine, Digits, Expression, Interval, SimplifyCtx, affine_form};
 use crate::solver::digits::{cut, divisors_in};
 use crate::solver::solve;
-use crate::statement::{Loop, Statement};
+use crate::statement::{Accum, Loop, Statement};
 use crate::{Name, Result};
 
 /// One coordinate a nest walks: its loop, and its extent.
@@ -204,40 +204,41 @@ pub(super) fn divisors(body: &Body, name: Name, ctx: &SimplifyCtx) -> BTreeSet<i
     out
 }
 
-/// The nest `outer` heads as one loop; `None` where it is one already, or stays as it is.
-fn as_one_loop(outer: &Loop, ctx: &SimplifyCtx) -> Result<Option<Arc<Statement>>> {
-    let (chain, given) = free_chain(outer);
-    let walked: Option<Vec<Walked>> = (chain.iter())
+/// The coordinates the loops of `chain` walk; `None` where one has no static extent.
+fn walked(chain: &[Loop]) -> Option<Vec<Walked>> {
+    (chain.iter())
         .map(|held| {
             let (held, extent) = (held.clone(), held.axis.extent.as_static()?);
             Some(Walked { held, extent })
         })
-        .collect();
-    let Some(mut loops) = walked else {
-        return Ok(None);
-    };
-    // A nest that reads its own store back along a loop runs that loop's rounds in order, and is left as it is.
-    if chain.iter().any(|held| given.reads_back(&held.axis.name)) {
-        return Ok(None);
-    }
+        .collect()
+}
+
+/// `loops`, the loops of one nest from the outermost, joined, and `terminal`, what the innermost holds, reading what
+/// they are joined to. Loops read together are joined first, in the order their reads say; then every loop left with
+/// the one inside it. Where the trips of the nest keep their order (`in_order`), a loop is joined with the one inside
+/// it alone.
+fn walked_together(
+    mut loops: Vec<Walked>,
+    mut terminal: Body,
+    in_order: bool,
+    ctx: &SimplifyCtx,
+) -> Result<(Vec<Walked>, Body)> {
     let under = |loops: &[Walked]| {
         (loops.iter()).fold(ctx.clone(), |ctx, walked| {
             extend_simplify_ctx(&ctx, &walked.held.axis)
         })
     };
-    let mut terminal = given.clone();
-    // Loops read together are joined first, in the order their reads say; then every loop left with the one inside
-    // it.
     let mut rest = false;
     'joined: loop {
         for outer in 0..loops.len() {
             for inner in (0..loops.len()).filter(|inner| *inner != outer) {
                 let (high, low) = (&loops[outer], &loops[inner]);
                 let (a, b) = (&high.held.axis, &low.held.axis);
-                let adjacent = rest && inner == outer + 1;
-                if !adjacent
-                    && !read_together(&terminal, (a.name, high.extent), (b.name, low.extent))
-                {
+                let next = inner == outer + 1;
+                let together =
+                    || read_together(&terminal, (a.name, high.extent), (b.name, low.extent));
+                if !(rest && next) && ((in_order && !next) || !together()) {
                     continue;
                 }
                 let Some((read, axis)) = joined(&terminal, a, b, &under(&loops))? else {
@@ -258,8 +259,21 @@ fn as_one_loop(outer: &Loop, ctx: &SimplifyCtx) -> Result<Option<Arc<Statement>>
             rest = true;
             continue 'joined;
         }
-        break;
+        return Ok((loops, terminal));
     }
+}
+
+/// The nest `outer` heads as one loop; `None` where it is one already, or stays as it is.
+fn as_one_loop(outer: &Loop, ctx: &SimplifyCtx) -> Result<Option<Arc<Statement>>> {
+    let (chain, given) = free_chain(outer);
+    let Some(loops) = walked(&chain) else {
+        return Ok(None);
+    };
+    // A nest that reads its own store back along a loop runs that loop's rounds in order, and is left as it is.
+    if chain.iter().any(|held| given.reads_back(&held.axis.name)) {
+        return Ok(None);
+    }
+    let (loops, terminal) = walked_together(loops, given, false, ctx)?;
     if loops.len() == chain.len() {
         return Ok(None);
     }
@@ -267,41 +281,184 @@ fn as_one_loop(outer: &Loop, ctx: &SimplifyCtx) -> Result<Option<Arc<Statement>>
     Ok(Some(made.stmts()[0].clone()))
 }
 
-/// `outer`, a loop that folds over itself and the one loop it holds, as one loop: every reduction of the inner loop
-/// folds over both. `None` where they are not so.
-fn folded_together(outer: &Loop, ctx: &SimplifyCtx) -> Result<Option<Arc<Statement>>> {
-    let [only] = outer.body.stmts() else {
-        return Ok(None);
+/// The reductions `body` goes on with: every one it folds outside the loops that start their own.
+fn gone_on_with(body: &Body) -> Vec<Accum> {
+    let of = |stmt: &Arc<Statement>| match &**stmt {
+        Statement::Accum(accum) => vec![accum.clone()],
+        Statement::Loop(l) if l.seed => Vec::new(),
+        _ => stmt.nested().iter().flat_map(gone_on_with).collect(),
     };
-    let Statement::Loop(inner) = &**only else {
-        return Ok(None);
-    };
-    let whole = |l: &Loop| l.range.is_none() && l.step.is_none() && !l.unroll && !l.unrolled;
-    let (a, b) = (outer.axis.name, inner.axis.name);
-    let both = |stmt: &Arc<Statement>| match &**stmt {
-        Statement::Accum(accum) => {
-            accum.axes.len() == 2 && [a, b].iter().all(|axis| accum.axes.contains(axis))
+    body.stmts().iter().flat_map(of).collect()
+}
+
+/// How many statements of `body` other than the fold of `name` read it.
+fn reads_beside_its_fold(body: &Body, name: Name) -> usize {
+    let reads = |stmt: &Arc<Statement>| match &**stmt {
+        Statement::Accum(accum) if accum.name == name => accum.value.reads(name),
+        _ => {
+            let own = stmt.nested().is_empty() && stmt.deps().contains(&name);
+            own || stmt.own_expressions().iter().any(|e| e.reads(name))
         }
+    };
+    body.iter_stmts().iter().filter(|stmt| reads(stmt)).count()
+}
+
+/// Whether `l` walks its whole axis, of a static extent.
+fn whole(l: &Loop) -> bool {
+    let plain = l.range.is_none() && l.step.is_none() && !l.unroll && !l.unrolled;
+    plain && l.axis.extent.as_static().is_some()
+}
+
+/// Whether `stmt` computes values alone: it stores nothing, and starts or goes on with no reduction of a loop around.
+fn value(stmt: &Arc<Statement>) -> bool {
+    let alone = Body::new(vec![stmt.clone()]);
+    let starts = matches!(&**stmt, Statement::Init(_));
+    !starts && alone.writes().is_empty() && gone_on_with(&alone).is_empty()
+}
+
+/// `outer`, a loop that folds the totals of a loop it holds, with that loop folding its trips into the same
+/// reductions: a sum of sums is one sum over both loops, and so for every operation that takes its operands in any
+/// order. `None` where a total of the inner loop is folded another way, or is read by anything else, and where the two
+/// loops are not joined then ([`folded_together`]): one of them walks a part of its axis, or something other than
+/// values stands beside the inner one.
+fn totals_folded_at_once(outer: &Loop) -> Option<Loop> {
+    let stmts = outer.body.stmts();
+    (0..stmts.len()).find_map(|at| {
+        let Statement::Loop(inner) = &*stmts[at] else {
+            return None;
+        };
+        let totals = gone_on_with(&inner.body);
+        if !inner.seed || !whole(inner) || totals.is_empty() {
+            return None;
+        }
+        let mut folds: BTreeMap<Name, Accum> = BTreeMap::new();
+        for total in &totals {
+            let fold = stmts.iter().find_map(|stmt| match &**stmt {
+                Statement::Accum(fold) if fold.value.as_var() == Some(&total.name) => Some(fold),
+                _ => None,
+            })?;
+            let updates = gone_on_with(&outer.body);
+            let one = (updates.iter())
+                .filter(|held| held.name == fold.name)
+                .count()
+                == 1
+                && reads_beside_its_fold(&outer.body, total.name) == 1
+                && reads_beside_its_fold(&outer.body, fold.name) == 0
+                && (&fold.op, fold.dtype) == (&total.op, total.dtype)
+                && fold.op.commutative()
+                && fold.op.associative()
+                && (fold.base, total.base) == (None, None)
+                && fold.axes.contains(&outer.axis.name)
+                && total.axes.contains(&inner.axis.name);
+            if !one || folds.insert(total.name, fold.clone()).is_some() {
+                return None;
+            }
+        }
+        let body = inner.body.map(&mut |stmt| {
+            Some(vec![match &**stmt {
+                Statement::Accum(total) if folds.contains_key(&total.name) => {
+                    let fold = &folds[&total.name];
+                    Arc::new(Statement::Accum(Accum {
+                        name: fold.name,
+                        axes: fold.axes.iter().chain(total.axes.iter()).copied().collect(),
+                        ..total.clone()
+                    }))
+                }
+                _ => stmt.clone(),
+            }])
+        });
+        let folded = |stmt: &Arc<Statement>| match &**stmt {
+            Statement::Accum(held) => folds.values().any(|fold| fold.name == held.name),
+            _ => false,
+        };
+        let beside = || (0..stmts.len()).filter(|place| *place != at && !folded(&stmts[*place]));
+        if !beside().all(|place| value(&stmts[place])) {
+            return None;
+        }
+        let at_once = Statement::Loop(Loop {
+            seed: false,
+            body,
+            ..inner.clone()
+        });
+        let mut kept: Vec<Arc<Statement>> = beside().map(|place| stmts[place].clone()).collect();
+        kept.push(Arc::new(at_once));
+        Some(Loop {
+            body: Body::new(kept),
+            ..outer.clone()
+        })
+    })
+}
+
+/// The nest `outer` heads with every total that a loop of it folds folded at once ([`totals_folded_at_once`]), from
+/// the outermost loop inwards: the loops that fold one reduction are read together, so all of them are known ahead of
+/// the join.
+fn every_total_at_once(outer: &Loop) -> Loop {
+    let made = totals_folded_at_once(outer).unwrap_or_else(|| outer.clone());
+    let stmts = made.body.stmts().iter().map(|stmt| match &**stmt {
+        Statement::Loop(inner) if !inner.seed => {
+            Arc::new(Statement::Loop(every_total_at_once(inner)))
+        }
+        _ => stmt.clone(),
+    });
+    Loop {
+        body: Body::new(stmts.collect()),
+        ..made.clone()
+    }
+}
+
+/// The nest `outer` heads, whose loops fold the same reductions, as one loop: every reduction folds over that one.
+/// `None` where it is one loop already, or stays as it is. A loop goes on into the one loop of its body that goes on
+/// with its reductions, and a value computed beside that loop goes in with it.
+fn folded_together(outer: &Loop, ctx: &SimplifyCtx) -> Result<Option<Arc<Statement>>> {
+    let goes_on = |stmt: &Arc<Statement>| matches!(&**stmt, Statement::Loop(l) if !l.seed);
+    let (chain, given) = chain_into(outer, &goes_on, &whole, &value);
+    let folds = gone_on_with(&given);
+    let names: Vec<Name> = chain.iter().map(|held| held.axis.name).collect();
+    let over = |accum: &Accum| {
+        names
+            .iter()
+            .filter(|name| accum.axes.contains(name))
+            .count()
+    };
+    let every = |stmt: &Arc<Statement>| match &**stmt {
+        Statement::Accum(accum) if folds.contains(accum) => over(accum) == names.len(),
+        Statement::Accum(accum) => over(accum) == 0,
         _ => true,
     };
-    let folds = inner.body.accums().len();
-    if !whole(outer)
-        || !whole(inner)
-        || inner.seed
-        || folds == 0
-        || !inner.body.iter_stmts().iter().all(both)
+    if chain.len() < 2
+        || !whole(outer)
+        || folds.is_empty()
+        || !given.iter_stmts().iter().all(|stmt| every(stmt))
     {
         return Ok(None);
     }
-    let Some((read, axis)) = joined(&inner.body, &outer.axis, &inner.axis, ctx)? else {
+    let Some(loops) = walked(&chain) else {
         return Ok(None);
     };
+    // The trips keep their order where something is read or stored from one to the next, and no value moves then.
+    let in_order = !given.writes().is_empty()
+        || (folds.iter()).any(|fold| {
+            let any = fold.op.commutative() && fold.op.associative() && fold.base.is_none();
+            let updates = folds.iter().filter(|held| held.name == fold.name).count();
+            !any || updates > 1 || reads_beside_its_fold(&given, fold.name) > 0
+        });
+    if in_order && given.len() > chain[chain.len() - 1].body.len() {
+        return Ok(None);
+    }
+    let (loops, read) = walked_together(loops, given, in_order, ctx)?;
+    let [one] = &loops[..] else {
+        return Ok(None);
+    };
+    let axis = one.held.axis.clone();
     let body = read.map(&mut |stmt| {
         Some(vec![match &**stmt {
-            Statement::Accum(accum) => Arc::new(Statement::Accum(crate::statement::Accum {
-                axes: [axis.name].into(),
-                ..accum.clone()
-            })),
+            Statement::Accum(accum) if over(accum) > 0 => {
+                let others = accum.axes.iter().filter(|name| !names.contains(name));
+                Arc::new(Statement::Accum(Accum {
+                    axes: others.copied().chain([axis.name]).collect(),
+                    ..accum.clone()
+                }))
+            }
             _ => stmt.clone(),
         }])
     });
@@ -312,8 +469,9 @@ fn folded_together(outer: &Loop, ctx: &SimplifyCtx) -> Result<Option<Arc<Stateme
     }))))
 }
 
-/// `body` with every nest of free loops one loop ([`as_one_loop`]), and every two loops a reduction folds over one
-/// loop ([`folded_together`]). `ctx` are the ranges of the coordinates around it.
+/// `body` with every nest of free loops one loop ([`as_one_loop`]), and the loops one reduction folds over one loop
+/// ([`folded_together`]), the loop of a total another one folds among them
+/// ([`every_total_at_once`]). `ctx` are the ranges of the coordinates around it.
 pub fn nests_as_one_loop(body: &Body, ctx: &SimplifyCtx) -> Result<Body> {
     let stmts: Result<Vec<Arc<Statement>>> = (body.stmts().iter())
         .map(|stmt| {
@@ -325,8 +483,10 @@ pub fn nests_as_one_loop(body: &Body, ctx: &SimplifyCtx) -> Result<Body> {
             {
                 return Ok(made);
             }
-            if let Some(made) = folded_together(l, ctx)? {
-                return Ok(made);
+            for nest in [&every_total_at_once(l), l] {
+                if let Some(made) = folded_together(nest, ctx)? {
+                    return Ok(made);
+                }
             }
             let inner = nests_as_one_loop(&l.body, &extend_simplify_ctx(ctx, &l.axis))?;
             Ok(match inner.ptr_eq(&l.body) {

@@ -116,7 +116,7 @@ def test_a_quotient_in_a_test_floors_at_a_number(kernel: str) -> None:
     assert want.keys() == got.keys() and all(value == got[cell] for cell, value in want.items()), f"{want}, {got}\n\n{optimized}"
 
 
-@pytest.mark.parametrize("kernel", _kernels("started_and_continued"))
+@pytest.mark.parametrize("kernel", _kernels("started_and_continued", "loops_of_one_reduction"))
 def test_a_loop_starts_its_sums_or_goes_on_with_them(kernel: str) -> None:
     checked(kernel)
 

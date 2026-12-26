@@ -72,7 +72,6 @@ RESPELLERS |= {
 #: The respellers a gap was met through. They run in :func:`test_wide` alone.
 MEETS_A_GAP = {
     "cut_a_loop_into_digits",
-    "cut_a_reduction_into_digits",
     "join_two_nested_loops",
     "split_a_loop_in_two",
     "give_the_stores_of_a_loop_two_loops",
@@ -80,8 +79,6 @@ MEETS_A_GAP = {
     "peel_first_trips",
     "split_a_reduction",
     "fold_several_trips_at_once",
-    "fold_an_inner_loop_first",
-    "fold_an_inner_loop_at_once",
     "fold_a_total_over_one_trip",
     "swap_the_loops_of_a_reduction",
 }
