@@ -1,6 +1,7 @@
 import Mathlib.Algebra.BigOperators.Group.Finset.Basic
 import NormalForm.Box
 import NormalForm.Normal
+import NormalForm.Rules
 import NormalForm.Share
 
 /-!
@@ -24,6 +25,7 @@ of the same name in the file of its step:
 | `Edges.lean` | a box has one set of edges | this file |
 | `Cut.lean` | a set of points has one cut into boxes | `Edges` |
 | `Merge.lean` | sharing loops has one result | this file |
+| `Facts.lean` | facts about joining and sharing | `Edges` |
 
 - A proof uses a lemma of an earlier step as the theorem in the file of that step.
 - A proof file adds what helper lemmas it needs, and changes no statement. A lemma that cannot be proved as it stands is
@@ -235,6 +237,65 @@ def relation_two_results : Prop :=
     ∀ a b c, alike a b → alike b c → ¬ alike a c →
       NothingLeftToShare alike [[a, b], [c]] ∧ NothingLeftToShare alike [[a], [b, c]] ∧
         ¬ ∃ g ∈ [[a], [b, c]], a ∈ g ∧ b ∈ g
+
+/-! ### Facts about joining and sharing
+
+These stand apart too, and from each other. Each backs a rule of the normalizer, and none decides it. -/
+
+/-- **A box has one set of edges, whatever the corner.** Two boxes with the same points have the same sides, up to their
+order and the end each edge is walked from. Neither has to be in canonical spelling. -/
+def box_sides : Prop :=
+  ∀ (m : ℕ) (b c : Box m), b.Proper → c.Proper → b.SamePoints c →
+    (b.sides.map Box.forwards).Perm (c.sides.map Box.forwards)
+
+/-- The corner of a box in canonical spelling is the least of its points. -/
+def box_corner : Prop :=
+  ∀ (m : ℕ) (b : Box m), b.Proper → b.Canonical → b.corner ∈ b.points ∧ ∀ p ∈ b.points, b.corner ≤ p
+
+/-- **Stores that take as many trips as a box has points fill it.** Each trip passes a point of the box and stores the
+cell `f` of it. No cell is stored twice, and there are as many trips as points. Then each point is passed by exactly one
+trip, no two points have one cell, and the cells stored with their values are those of the box, each once.
+
+The trips are those of all the stores together. So `f` and `g` are the same functions for every store: this is assumed,
+not proved. So is that nothing loads one of the cells between the stores, which the statement does not speak of. -/
+def stores_fill : Prop :=
+  ∀ (T P C V : Type) (trips : List T) (box : List P) (pass : T → P) (f : P → C) (g : P → V),
+    (∀ t ∈ trips, pass t ∈ box) → (trips.map fun t => f (pass t)).Nodup → trips.length = box.length →
+      (∀ p ∈ box, ∃! t, t ∈ trips ∧ pass t = p) ∧ (box.map f).Nodup ∧
+        (trips.map fun t => (f (pass t), g (pass t))).Perm (box.map fun p => (f p, g p))
+
+/-- **A rule that ignores a change of the columns cannot tell a group from its image,** where that change maps the set of
+points to itself. -/
+def ignores_image : Prop :=
+  ∀ (m : ℕ) (rule : Joining m) (σ : Equiv.Perm (Fin m)) (S : Set (Point m)), rule.Ignores σ → reorder σ S = S →
+    ∀ g, g ∈ rule S ↔ reorder σ g ∈ rule S
+
+/-- **No rule that ignores the order of the columns joins one of the two sides of the bend and not the other.** Where the
+groups are of points of the bend, share no point and are boxes, it joins neither side. What is left to join is the pair
+`(1, 0)`, `(0, 1)`, which the swap maps to itself. -/
+def bend_sides : Prop :=
+  ∀ rule : Joining 2, rule.Ignores (Equiv.swap 0 1) →
+    (({point 0 0, point 1 0} ∈ rule bend ↔ {point 0 0, point 0 1} ∈ rule bend) ∧
+      ((∀ g ∈ rule bend, g ⊆ bend) → (∀ g ∈ rule bend, ∀ h ∈ rule bend, ∀ p ∈ g, p ∈ h → g = h) →
+        (∀ g ∈ rule bend, ∃ b : Box 2, b.Proper ∧ g = {p | p ∈ b.points}) →
+          ∀ g ∈ rule bend, g.Subsingleton ∨ g = {point 1 0, point 0 1}))
+
+/-- That pair can be joined: it is a box with the edge `(1, -1)`, and some rule that ignores the order of the columns
+joins it and nothing else. So such a rule need not leave the bend as it is. -/
+def bend_diagonal : Prop :=
+  (∃ b : Box 2, b.Proper ∧ {point 1 0, point 0 1} = {p | p ∈ b.points}) ∧
+    ∃ rule : Joining 2, rule.Ignores (Equiv.swap 0 1) ∧ rule bend = {{point 1 0, point 0 1}}
+
+/-- Sharing no loop is legal, and where sharing `d + 1` loops is legal, so is sharing `d`. -/
+def legal_outward : Prop :=
+  ∀ dependences : List (Trip × Trip), LegalToShare dependences 0 ∧
+    ∀ d, LegalToShare dependences (d + 1) → LegalToShare dependences d
+
+/-- **The legal depths are `0..=D` for one `D`,** and trying one loop after another, up to the first that is not legal,
+finds it. `loops` is how many loops both nests have. -/
+def legal_depths : Prop :=
+  ∀ (dependences : List (Trip × Trip)) (loops : ℕ), shareFrom dependences 0 loops ≤ loops ∧
+    ∀ d ≤ loops, LegalToShare dependences d ↔ d ≤ shareFrom dependences 0 loops
 
 /-! ### The two theorems -/
 
