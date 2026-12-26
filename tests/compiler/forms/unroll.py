@@ -218,11 +218,13 @@ def _opaque(operation: str, operands: tuple[Term, ...]) -> Term:
 
 
 def _exact_reciprocal(term: Term) -> bool:
-    """Whether ``term`` is a number whose reciprocal an ``f32`` holds exactly: a power of two it can hold."""
+    """Whether ``term`` is a number whose reciprocal an ``f32`` holds exactly: ``2 ** k`` or its negative, for a whole
+    ``k`` from -126 to 126. The test is on whole numbers: a logarithm rounds, and takes ``2 ** 53 - 1`` for a power."""
     if term.atoms or isinstance(term.constant, float) or term.constant == 0:
         return False
     size = abs(term.constant)
-    return (size.numerator == 1 or size.denominator == 1) and math.log2(size).is_integer() and abs(math.log2(size)) <= 126
+    whole = size.numerator if size.denominator == 1 else size.denominator if size.numerator == 1 else 0
+    return whole > 0 and whole & (whole - 1) == 0 and whole.bit_length() <= 127
 
 
 #: The operations of a value, by name.
