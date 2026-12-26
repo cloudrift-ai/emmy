@@ -16,7 +16,7 @@ attribute [-instance] List.LE' List.instLinearOrder
 /-- Two normal kernels over the same buffers with one table are one kernel: their nests are the same (step 5). -/
 theorem normal_unique {F G : NormalKernel} (hF : IsNormal F) (hG : IsNormal G) (inputs : F.inputs = G.inputs)
     (outputs : F.outputs = G.outputs) (table : F.table = G.table) : F = G := by
-  have nests := nests_unique F G hF hG outputs table
+  have nests := nests_unique F G hF hG table
   cases F
   cases G
   simp_all
@@ -33,11 +33,12 @@ theorem uniqueness : Statement.uniqueness := by
     rintro rfl
     exact ⟨hF.inputs.symm.trans hG.inputs, hF.outputs.symm.trans hG.outputs, hF.table.symm.trans hG.table⟩
 
-/-- Every kernel in scope has a normal form: the nests of step 5 over the buffers of the kernel. -/
+/-- Every well-formed kernel has a normal form, the nests of step 5 over its buffers, and no other. -/
 theorem existence : Statement.existence := by
-  intro K wellFormed inScope
-  obtain ⟨nests, normal, table⟩ := nests_exist K wellFormed inScope
-  exact ⟨⟨K.inputs, K.outputs, nests⟩, normal, rfl, rfl, table⟩
+  intro K wellFormed
+  obtain ⟨nests, normal, table⟩ := nests_exist K wellFormed
+  have form : NormalOf K ⟨K.inputs, K.outputs, nests⟩ := ⟨normal, rfl, rfl, table⟩
+  exact ⟨_, form, fun F hF => (uniqueness K K F _ hF form).1 ⟨rfl, rfl, rfl⟩⟩
 
 /-- Two well-formed kernels over the same output buffers have one table exactly when the terms of every output cell are
 equal by the laws. -/
@@ -52,8 +53,8 @@ theorem table_iff {K L : Kernel} (hK : K.WellFormed) (hL : L.WellFormed) (output
   let spelled (e : Cell × Term) : Cell × Tree := (e.1, spell e.2)
   have tableK : table K = inOrder k := by simp [table, Option.mem_def.1 runK]
   have tableL : table L = inOrder l := by simp [table, Option.mem_def.1 runL]
-  have permK : (inOrder k).Perm (k.map spelled) := sortBy_perm _ _
-  have permL : (inOrder l).Perm (l.map spelled) := sortBy_perm _ _
+  have permK : (inOrder k).Perm (k.map spelled) := Terms.sortBy_perm _ _
+  have permL : (inOrder l).Perm (l.map spelled) := Terms.sortBy_perm _ _
   rw [tableK, tableL]
   constructor
   · intro equal

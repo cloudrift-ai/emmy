@@ -77,58 +77,48 @@ def quotients_unique : Prop :=
   ∀ (N : ℕ) (f : ℕ → ℤ), 1 ≤ N →
     ∃! a : ℤ × List ℤ, a.2.length = N - 1 ∧ ∀ x < N, f x = a.1 + quotients a.2 x
 
-/-- The points an expression is read at, under loops of the given extents: those of a box, and those a reduction adds.
-Every loop takes a trip at every point around it, and all the trips of its extent at one. -/
-inductive Reached : List ℕ → List (List ℕ) → Prop
-  | none : Reached [] [[]]
-  | loop {extents points} (extent : ℕ) (count : List ℕ → ℕ) : Reached extents points →
-      (∀ p ∈ points, 1 ≤ count p ∧ count p ≤ extent) → (∃ p ∈ points, count p = extent) →
-      Reached (extents ++ [extent]) (extend points count)
-
-/-- The points of a box are reached. -/
-def box_reached : Prop := ∀ sizes : List ℕ, 0 ∉ sizes → Reached sizes (box sizes)
-
-/-- An index of several loops has one spelling: two that agree at every point are one. -/
+/-- Two indices that agree at every trip are one. -/
 def index_unique : Prop :=
-  ∀ (extents : List ℕ) (points : List (List ℕ)) (a b : Affine), Reached extents points → a.Fits extents →
-    b.Fits extents → (∀ p ∈ points, a.at_ p = b.at_ p) → a = b
+  ∀ (trips : ℕ) (a b : Affine), 0 < trips → a.Fits trips → b.Fits trips → (∀ x < trips, a.at_ x = b.at_ x) → a = b
 
-/-- An integer that is a sum of parts, each of one loop, has a spelling. -/
+/-- Every integer that reads one trip has a spelling. -/
 def index_exists : Prop :=
-  ∀ (extents : List ℕ) (points : List (List ℕ)) (f : List ℕ → ℤ), Reached extents points → Separates points f →
-    ∃ a : Affine, a.Fits extents ∧ ∀ p ∈ points, a.at_ p = f p
+  ∀ (trips : ℕ) (f : ℕ → ℤ), 0 < trips → ∃ a : Affine, a.Fits trips ∧ ∀ x < trips, a.at_ x = f x
+
+/-- A spelling is an index of the opset: with any index `i` for its trip, it is one that gives the same integer. So the
+place of an operand, which reads its position `ahead(t) + k`, is an index of the loops around it. -/
+def index_in_opset : Prop :=
+  ∀ (a : Affine) (i : Index) (at_ : List (Name × ℤ)) (x : ℕ), i.eval at_ = some (x : ℤ) →
+    (a.index i).eval at_ = some (a.at_ x)
 
 /-! ### Steps 3 and 4. The reductions and their ranges are fixed
 
-A tree holds the groups, their order and how many operands each has. So a reduction is read off the tree of every point,
-its range is the integer `count`, and what is left is one expression for many trees. -/
+A tree holds the groups, their order and how many operands each has. So the operands of a group over all the trips are
+one list, how many are ahead of each trip is a function of that trip, and what is left is one expression for the trees
+of that list. -/
 
-/-- Two expressions that give the same tree at every point are one, the extents and the ranges of their reductions
-included. -/
+/-- Two expressions that give the same tree at every trip are one, the ranges of their reductions included. -/
 def value_unique : Prop :=
-  ∀ (v w : Value) (extents : List ℕ) (points : List (List ℕ)), Reached extents points → v.Fits extents points →
-    w.Fits extents points → (∀ p ∈ points, v.at_ p = w.at_ p) → v = w
+  ∀ (v w : Value) (trips : ℕ), 0 < trips → v.Fits trips → w.Fits trips → (∀ t < trips, v.at_ t = w.at_ t) → v = w
 
-/-- Trees in the one spelling that split have an expression. -/
+/-- Trees of one kind in the one spelling have an expression. -/
 def value_exists : Prop :=
-  ∀ (extents : List ℕ) (points : List (List ℕ)) (family : List ℕ → Tree), Reached extents points →
-    Splits points family → (∀ p ∈ points, Spelled (family p)) →
-    ∃ v : Value, v.Fits extents points ∧ ∀ p ∈ points, v.at_ p = family p
+  ∀ (trips : ℕ) (family : ℕ → Tree), 0 < trips → (∀ t < trips, Spelled (family t)) →
+    (∀ t < trips, (family t).kind = (family 0).kind) → ∃ v : Value, v.Fits trips ∧ ∀ t < trips, v.at_ t = family t
 
 /-- An expression gives trees of one kind. So the cells of a nest are one computation. -/
 def kind_fixed : Prop :=
-  ∀ (v : Value) (extents : List ℕ) (points : List (List ℕ)), Reached extents points → v.Fits extents points →
-    ∀ p ∈ points, ∀ q ∈ points, (v.at_ p).kind = (v.at_ q).kind
+  ∀ (v : Value) (trips : ℕ), v.Fits trips → ∀ s < trips, ∀ t < trips, (v.at_ s).kind = (v.at_ t).kind
 
 /-! ### Step 5. The nests are fixed -/
 
-/-- Two normal kernels over the same output buffers with one table have the same nests. -/
+/-- Two normal kernels with one table have the same nests. -/
 def nests_unique : Prop :=
-  ∀ F G : NormalKernel, IsNormal F → IsNormal G → F.outputs = G.outputs → F.table = G.table → F.nests = G.nests
+  ∀ F G : NormalKernel, IsNormal F → IsNormal G → F.table = G.table → F.nests = G.nests
 
-/-- The table of a kernel in scope is that of the nests of a normal kernel. -/
+/-- The table of a well-formed kernel is that of the nests of a normal kernel. -/
 def nests_exist : Prop :=
-  ∀ K : Kernel, K.WellFormed → InScope K → ∃ nests : List Nest,
+  ∀ K : Kernel, K.WellFormed → ∃ nests : List Nest,
     IsNormal ⟨K.inputs, K.outputs, nests⟩ ∧ NormalKernel.table ⟨K.inputs, K.outputs, nests⟩ = table K
 
 /-! ### The two theorems -/
@@ -138,8 +128,8 @@ both, a kernel has one normal form at most. -/
 def uniqueness : Prop :=
   ∀ (K L : Kernel) (F G : NormalKernel), NormalOf K F → NormalOf L G → (Equivalent K L ↔ F = G)
 
-/-- **Existence.** Every kernel in scope has a normal form. -/
-def existence : Prop := ∀ K : Kernel, K.WellFormed → InScope K → ∃ F : NormalKernel, NormalOf K F
+/-- **Existence.** Every well-formed kernel has exactly one normal form. -/
+def existence : Prop := ∀ K : Kernel, K.WellFormed → ∃! F : NormalKernel, NormalOf K F
 
 /-! ### The laws and the normal form -/
 
