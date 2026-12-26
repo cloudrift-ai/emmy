@@ -1,3 +1,4 @@
+import Mathlib.Algebra.BigOperators.Group.Finset.Basic
 import NormalForm.Box
 import NormalForm.Normal
 
@@ -69,48 +70,76 @@ def spelled_fixed : Prop := ∀ t : Tree, t.isSum → Spelled t → spell (term 
 /-- Two terms are equal by the laws exactly where their spellings are one tree. -/
 def spell_iff : Prop := ∀ s t : Term, Equal s t ↔ spell s = spell t
 
-/-! ### Step 2. An index has one spelling
+/-! ### Step 2. An integer has one spelling
 
 This is the main lemma. -/
 
-/-- Every function from `0..N` to the integers is a constant plus multiples of `x`, `x / 2`, up to `x / (N - 1)`, for
-exactly one list of integers. -/
-def quotients_unique : Prop :=
-  ∀ (N : ℕ) (f : ℕ → ℤ), 1 ≤ N →
-    ∃! a : ℤ × List ℤ, a.2.length = N - 1 ∧ ∀ x < N, f x = a.1 + quotients a.2 x
+/-- The point `x` with trip `v` in loop `i`, and every loop inside that one at its first trip. -/
+def cut (x : List ℕ) (i v : ℕ) : List ℕ := x.take i ++ v :: List.replicate (x.length - i - 1) 0
 
-/-- Two indices that agree at every trip are one. -/
-def index_unique : Prop :=
-  ∀ (trips : ℕ) (a b : Affine), 0 < trips → a.Fits trips → b.Fits trips → (∀ x < trips, a.at_ x = b.at_ x) → a = b
+/-- What the points of `n` loops are, one inside the other, where every loop takes a trip whenever it runs. With a point
+they hold the first point of every trip before it. -/
+structure Full (n : ℕ) (points : List (List ℕ)) : Prop where
+  pos : 0 < n
+  some : points ≠ []
+  nodup : points.Nodup
+  length : ∀ x ∈ points, x.length = n
+  cut : ∀ x ∈ points, ∀ i < n, ∀ v ≤ x.getD i 0, cut x i v ∈ points
 
-/-- Every integer that reads one trip has a spelling. -/
-def index_exists : Prop :=
-  ∀ (trips : ℕ) (f : ℕ → ℤ), 0 < trips → ∃ a : Affine, a.Fits trips ∧ ∀ x < trips, a.at_ x = f x
+/-- The points of a nest are such, and so are those of a reduction in it. -/
+def full_line : Prop := ∀ trips : ℕ, 0 < trips → Full 1 (line trips)
 
-/-- A spelling is an index of the opset: with any index `i` for its trip, it is one that gives the same integer. So the
-place of an operand, which reads its position `ahead(t) + k`, is an index of the loops around it. -/
+def full_within : Prop :=
+  ∀ (n : ℕ) (points : List (List ℕ)) (count : List ℕ → ℕ), Full n points → (∀ x ∈ points, 0 < count x) →
+    Full (n + 1) (within points count)
+
+/-- Two sums of parts that agree at every point are one. -/
+def affine_unique : Prop :=
+  ∀ (n : ℕ) (points : List (List ℕ)) (a b : Affine), Full n points → a.Fits points → b.Fits points →
+    (∀ x ∈ points, a.at_ x = b.at_ x) → a = b
+
+/-- An integer that is a sum of one function of each trip has a short spelling, whatever these functions are. -/
+def affine_exists : Prop :=
+  ∀ (n : ℕ) (points : List (List ℕ)) (g : ℕ → ℕ → ℤ), Full n points →
+    ∃ a : Affine, a.Fits points ∧ ∀ x ∈ points, a.at_ x = ∑ i ∈ Finset.range n, g i (x.getD i 0)
+
+/-- Every function of the points has exactly one spelling, short or long. -/
+def integer_unique : Prop :=
+  ∀ (n : ℕ) (points : List (List ℕ)) (f : List ℕ → ℤ), Full n points →
+    ∃! i : Integer, i.Fits points ∧ ∀ x ∈ points, i.at_ points x = f x
+
+/-- A short spelling is an index of the opset: with an index for each trip, it is one that gives the same integer. -/
 def index_in_opset : Prop :=
-  ∀ (a : Affine) (i : Index) (at_ : List (Name × ℤ)) (x : ℕ), i.eval at_ = some (x : ℤ) →
-    (a.index i).eval at_ = some (a.at_ x)
+  ∀ (points : List (List ℕ)) (a : Affine) (trips : List Index) (at_ : List (Name × ℤ)) (x : List ℕ), a.Fits points →
+    (∀ i, (trips.getD i (.lit 0)).eval at_ = some (x.getD i 0 : ℤ)) → (a.index trips).eval at_ = some (a.at_ x)
+
+/-- So is a long one, since the position it reads is one: `ahead` operands stand ahead of those of the point `x`, and
+`ahead` is a sum of parts that reads the position of `x`. -/
+def position_in_opset : Prop :=
+  ∀ (n : ℕ) (points : List (List ℕ)) (count : List ℕ → ℕ), Full n points → ∃ ahead : Affine,
+    ahead.Fits (line points.length) ∧ ∀ x ∈ points, ∀ k < count x,
+      ((within points count).idxOf (x ++ [k]) : ℤ) = ahead.at_ [points.idxOf x] + k
 
 /-! ### Steps 3 and 4. The reductions and their ranges are fixed
 
-A tree holds the groups, their order and how many operands each has. So the operands of a group over all the trips are
-one list, how many are ahead of each trip is a function of that trip, and what is left is one expression for the trees
-of that list. -/
+A tree holds the groups, their order and how many operands each has. So how many trips a reduction takes is a function of
+the point, and what is left is one expression for the operands at the points inside it. -/
 
-/-- Two expressions that give the same tree at every trip are one, the ranges of their reductions included. -/
+/-- Two expressions that give the same tree at every point are one, the ranges of their reductions included. -/
 def value_unique : Prop :=
-  ∀ (v w : Value) (trips : ℕ), 0 < trips → v.Fits trips → w.Fits trips → (∀ t < trips, v.at_ t = w.at_ t) → v = w
+  ∀ (v w : Value) (n : ℕ) (points : List (List ℕ)), Full n points → v.Fits points → w.Fits points →
+    (∀ x ∈ points, v.at_ points x = w.at_ points x) → v = w
 
 /-- Trees of one kind in the one spelling have an expression. -/
 def value_exists : Prop :=
-  ∀ (trips : ℕ) (family : ℕ → Tree), 0 < trips → (∀ t < trips, Spelled (family t)) →
-    (∀ t < trips, (family t).kind = (family 0).kind) → ∃ v : Value, v.Fits trips ∧ ∀ t < trips, v.at_ t = family t
+  ∀ (n : ℕ) (points : List (List ℕ)) (family : List ℕ → Tree), Full n points → (∀ x ∈ points, Spelled (family x)) →
+    (∀ x ∈ points, ∀ y ∈ points, (family x).kind = (family y).kind) →
+    ∃ v : Value, v.Fits points ∧ ∀ x ∈ points, v.at_ points x = family x
 
 /-- An expression gives trees of one kind. So the cells of a nest are one computation. -/
 def kind_fixed : Prop :=
-  ∀ (v : Value) (trips : ℕ), v.Fits trips → ∀ s < trips, ∀ t < trips, (v.at_ s).kind = (v.at_ t).kind
+  ∀ (v : Value) (points : List (List ℕ)), v.Fits points →
+    ∀ x ∈ points, ∀ y ∈ points, (v.at_ points x).kind = (v.at_ points y).kind
 
 /-! ### Step 5. The nests are fixed -/
 

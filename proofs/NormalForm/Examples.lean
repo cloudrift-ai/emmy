@@ -8,11 +8,12 @@ Every `#guard` here runs when the project builds. Each example is a kernel, its 
 kernel that computes the same thing and so has the same normal form.
 
 Above each kernel stands its Loop IR. Below, loops and values are numbers, by their place in the text: `a n` is the
-coordinate of loop `n`, and `v n` is value `n`. Buffers are numbered as the kernel lists them. In a normal form an index
-is `index c [b₁, b₂, …]`: the constant `c`, and the multiples of the trip `t` and of its quotients `t / 2`, `t / 3`.
+coordinate of loop `n`, and `v n` is value `n`. Buffers are numbered as the kernel lists them. In a normal form `trip n`
+is the trip of the loop with `n` loops around it, so `trip 0` is that of the nest, and `trip n d` is that trip over `d`.
 
 Above a normal form stands its loop. A nest is one loop, over the cells in the order of their places. `t % 4` there is
-`t - 4 * (t / 4)`, which is how an index spells it.
+`t - 4 * (t / 4)`, which is how an integer spells it. An operation that takes one operand of a kind is written without
+its loop, which takes one trip: that loop still counts among those around an integer.
 -/
 
 namespace NormalForm.Examples
@@ -32,13 +33,31 @@ instance : Mul (Expr Name) := ⟨.mul⟩
 /-- An input cell as a tree. -/
 def cell (b : Buffer) (place : List ℤ) : Tree := .cell b place
 
-def index (constant : ℤ) (multiples : List ℤ) : Affine := ⟨constant, multiples⟩
+/-- The trip of the loop with `n` loops around it, over `divisor`. -/
+def trip (n : ℕ) (divisor : ℕ := 1) : Integer := .short ⟨0, [⟨n, divisor, 1⟩]⟩
 
-/-- An operand that is no reduction, in an expression read at `trips` trips: one is ahead for every trip before. -/
-def one (trips : ℕ) (v : Value) : Affine × Value := (index 0 (1 :: List.replicate (trips - 1) 0), v)
+instance (n : ℕ) : OfNat Integer n := ⟨.short ⟨n, []⟩⟩
+instance : HMul ℤ Integer Integer where
+  hMul
+    | m, .short a => .short ⟨m * a.constant, a.parts.map fun p => { p with multiple := m * p.multiple }⟩
+    | _, long => long
+instance : Add Integer where
+  add
+    | .short a, .short b => .short ⟨a.constant + b.constant, a.parts ++ b.parts⟩
+    | long, _ => long
+instance : Sub Integer := ⟨fun i j => i + (-1 : ℤ) * j⟩
+
+/-- An integer with no short spelling: a constant, and whole multiples of `x / d` for the position `x` of the trips around
+it, each as `(d, multiple)`. -/
+def long (constant : ℤ) (multiples : List (ℕ × ℤ)) : Integer := .long ⟨constant, multiples.map fun (d, m) => ⟨0, d, m⟩⟩
+
+/-- An operand that is alone of its kind: a reduction of one trip. -/
+def one (v : Value) : Integer × Value := (1, v)
 
 /-- The sum that is `v` taken once, as every operand but those of a sum is. -/
-def once (trips : ℕ) (v : Value) : Value := .apply (.sum [1] 0) [one trips v]
+def once (v : Value) : Value := .apply (.sum [1] 0) [one v]
+
+def literal (q : ℚ) : Value := .apply (.sum [] q) []
 
 /-! ### The matrix product -/
 
@@ -82,18 +101,17 @@ def matrixProductUnrolled : Kernel where
   .apply .product [[(cell 0 [i, k]).once], [(cell 1 [k]).once]]])
 #guard Equivalent matrixProduct matrixProductUnrolled
 
-/-- The sums of the 2 cells have 6 products, and product `n` is `A[n / 3, n % 3] * B[n % 3]`.
+/--
 ```
 for t in 0..2:
-  out[t] = sum over k in 0..3 of A[(3 * t + k) / 3, (3 * t + k) % 3] * B[(3 * t + k) % 3]
+  out[t] = sum over k in 0..3 of A[t, k] * B[k]
 ```
 -/
 def matrixProductNormal : NormalKernel where
   inputs := matrixProduct.inputs
   outputs := matrixProduct.outputs
-  nests := [⟨2, 2, [index 0 [1]], .apply (.sum [1] 0) [(index 0 [3, 0], .apply .product [
-    one 6 (once 6 (.cell 0 [index 0 [0, 0, 1, 0, 0], index 0 [1, 0, -3, 0, 0]])),
-    one 6 (once 6 (.cell 1 [index 0 [1, 0, -3, 0, 0]]))])]⟩]
+  nests := [⟨2, 2, [trip 0], .apply (.sum [1] 0) [(3, .apply .product [
+    one (once (.cell 0 [trip 0, trip 1])), one (once (.cell 1 [trip 1]))])]⟩]
 
 #guard NormalOf matrixProduct matrixProductNormal ∧ NormalOf matrixProductUnrolled matrixProductNormal
 
@@ -153,22 +171,20 @@ def copy : Kernel where
 def splitHeadsNormal : NormalKernel where
   inputs := splitHeads.inputs
   outputs := splitHeads.outputs
-  nests := [⟨1, 8, [index 0 [0, 0, 0, 1, 0, 0, 0], index 0 [1, 0, 0, -4, 0, 0, 0]],
-    once 8 (.cell 0 [index 0 [1, 0, 0, 0, 0, 0, 0]])⟩]
+  nests := [⟨1, 8, [trip 0 4, trip 0 - (4 : ℤ) * trip 0 4], once (.cell 0 [trip 0])⟩]
 
 /-- `for t in 0..8: out[t] = X[t]` -/
 def copyNormal : NormalKernel where
   inputs := copy.inputs
   outputs := copy.outputs
-  nests := [⟨1, 8, [index 0 [1, 0, 0, 0, 0, 0, 0]], once 8 (.cell 0 [index 0 [1, 0, 0, 0, 0, 0, 0]])⟩]
+  nests := [⟨1, 8, [trip 0], once (.cell 0 [trip 0])⟩]
 
 #guard NormalOf splitHeads splitHeadsNormal ∧ NormalOf splitHeadsFlat splitHeadsNormal
 #guard NormalOf copy copyNormal ∧ NormalOf copyInDigits copyNormal
 
 -- one nest for the two rows is the only one: two nests of one computation are not normal
 #guard ¬ IsNormal { splitHeadsNormal with nests := [
-  ⟨1, 4, [index 0 [0, 0, 0], index 0 [1, 0, 0]], once 4 (.cell 0 [index 0 [1, 0, 0]])⟩,
-  ⟨1, 4, [index 1 [0, 0, 0], index 0 [1, 0, 0]], once 4 (.cell 0 [index 4 [1, 0, 0]])⟩] }
+  ⟨1, 4, [0, trip 0], once (.cell 0 [trip 0])⟩, ⟨1, 4, [1, trip 0], once (.cell 0 [trip 0 + 4])⟩] }
 
 /--
 ```
@@ -186,8 +202,7 @@ def mergeHeads : Kernel where
 def mergeHeadsNormal : NormalKernel where
   inputs := mergeHeads.inputs
   outputs := mergeHeads.outputs
-  nests := [⟨1, 8, [index 0 [1, 0, 0, 0, 0, 0, 0]],
-    once 8 (.cell 0 [index 0 [0, 0, 0, 1, 0, 0, 0], index 0 [1, 0, 0, -4, 0, 0, 0]])⟩]
+  nests := [⟨1, 8, [trip 0], once (.cell 0 [trip 0 4, trip 0 - (4 : ℤ) * trip 0 4])⟩]
 
 #guard mergeHeads.WellFormed ∧ NormalOf mergeHeads mergeHeadsNormal
 
@@ -232,20 +247,17 @@ def maskedRowsApart (first : Expr Name → Expr Name) : Kernel where
 #guard Equivalent maskedRows (maskedRowsApart (.max (.lit maximumStart)))
 #guard ¬ Equivalent maskedRows (maskedRowsApart id)
 
-/-- The rows have 1, 2 and 3 operands `S`, so 0, 1 and 3 are ahead of a row, and 6 are at the end:
-`ahead(t) = t + t / 2 + 2 * (t / 3)`. The places of the 6 operands are `[0, 0]`, `[1, 0]`, `[1, 1]`, `[2, 0]`, `[2, 1]` and `[2, 2]`, each a function of its
-position.
+/-- The rows have 1, 2 and 3 operands `S`, so the range is `t + 1`.
 ```
 for t in 0..3:
-  out[t] = maximum(-1e30, maximum over k in 0..ahead(t + 1) - ahead(t) of S[row(ahead(t) + k), column(ahead(t) + k)])
+  out[t] = maximum(-1e30, maximum over k in 0..t + 1 of S[t, k])
 ```
 -/
 def maskedRowsNormal : NormalKernel where
   inputs := maskedRows.inputs
   outputs := maskedRows.outputs
-  nests := [⟨1, 3, [index 0 [1, 0]], once 3 (.apply .maximum [
-    one 3 (.apply (.sum [] maximumStart) []),
-    (index 0 [1, 1, 2], once 6 (.cell 0 [index 0 [1, -1, 0, 0, -1], index 0 [0, 1, -1, 0, 1]]))])⟩]
+  nests := [⟨1, 3, [trip 0], once (.apply .maximum [
+    one (literal maximumStart), (trip 0 + 1, once (.cell 0 [trip 0, trip 2]))])⟩]
 
 #guard NormalOf maskedRows maskedRowsNormal
 
@@ -268,7 +280,7 @@ def ofTwo (f : Expr Name → Expr Name → Expr Name) : Kernel where
 
 A set of cells that is no box, and integers that read two coordinates together. Each has its form like any other. The
 form of the first two is also written as a kernel of the opset, since every integer in it is an index
-(`Statement.index_in_opset`). -/
+(`Statement.index_in_opset`). The last ones have an integer with no short spelling. -/
 
 /-- `out[i, j] = X[i, j]` in the cells `[0, 0]`, `[1, 0]` and `[1, 1]`, which fill no box, and `out[0, 1] = 0`. -/
 def lowerTriangle : Kernel where
@@ -292,8 +304,8 @@ def lowerTriangleNormal : NormalKernel where
   inputs := lowerTriangle.inputs
   outputs := lowerTriangle.outputs
   nests := [
-    ⟨1, 1, [index 0 [], index 1 []], .apply (.sum [] 0) []⟩,
-    ⟨1, 3, [index 0 [1, -1], index 0 [0, 1]], once 3 (.cell 0 [index 0 [1, -1], index 0 [0, 1]])⟩]
+    ⟨1, 1, [0, 1], literal 0⟩,
+    ⟨1, 3, [trip 0 - trip 0 2, trip 0 2], once (.cell 0 [trip 0 - trip 0 2, trip 0 2])⟩]
 
 /-- That form as a kernel of the opset. -/
 def lowerTriangleRolled : Kernel where
@@ -321,44 +333,106 @@ def maskedCorner (place : Index → Index) : Kernel where
         write 1 [a 0, a 1] (v 1)]]]
 
 /-- The normal form of `maskedCorner` with `S[k / 2]`. A maximum holds an operand once, so a cell has `(i + j) / 2 + 1`
-operands, which reads `i` and `j` together. The four cells have 1, 1, 1 and 2, so `ahead(t) = t + t / 4`. The operands of all
-the cells are at 0, 0, 0, 0 and 1, so operand `n` is `S[n / 4]`.
+operands, which reads `i` and `j` together. The four cells have 1, 1, 1 and 2, so the range is `t / 3 + 1`.
 ```
 for t in 0..4:
-  out[t / 2, t % 2] = maximum(-1e30, maximum over k in 0..ahead(t + 1) - ahead(t) of S[(ahead(t) + k) / 4])
+  out[t / 2, t % 2] = maximum(-1e30, maximum over k in 0..t / 3 + 1 of S[k])
 ```
 -/
 def maskedCornerNormal : NormalKernel where
   inputs := [(0, [3])]
   outputs := [(1, [2, 2])]
-  nests := [⟨1, 4, [index 0 [0, 1, 0], index 0 [1, -2, 0]], once 4 (.apply .maximum [
-    one 4 (.apply (.sum [] maximumStart) []),
-    (index 0 [1, 0, 0, 1], once 5 (.cell 0 [index 0 [0, 0, 0, 1]]))])⟩]
+  nests := [⟨1, 4, [trip 0 2, trip 0 - (2 : ℤ) * trip 0 2], once (.apply .maximum [
+    one (literal maximumStart), (trip 0 3 + 1, once (.cell 0 [trip 2]))])⟩]
 
 /-- That form as a kernel of the opset. -/
-def maskedCornerRolled : Kernel :=
-  let ahead (t : Index) : Index := t + .div t 4
-  { inputs := [(0, [3])]
-    outputs := [(1, [2, 2])]
-    body := [
-      loop 0 4 none [
-        loop 1 2 (some (ahead (a 0 + 1) - ahead (a 0))) [
-          load 0 0 [.div (ahead (a 0) + a 1) 4],
-          accum 1 .maximum (v 0) [1]],
-        write 1 [.div (a 0) 2, .mod (a 0) 2] (v 1)]] }
+def maskedCornerRolled : Kernel where
+  inputs := [(0, [3])]
+  outputs := [(1, [2, 2])]
+  body := [
+    loop 0 4 none [
+      loop 1 2 (some (.div (a 0) 3 + 1)) [load 0 0 [a 1], accum 1 .maximum (v 0) [1]],
+      write 1 [.div (a 0) 2, .mod (a 0) 2] (v 1)]]
 
 #guard (maskedCorner (.div · 2)).WellFormed ∧ maskedCornerRolled.WellFormed
 #guard NormalOf (maskedCorner (.div · 2)) maskedCornerNormal ∧ NormalOf maskedCornerRolled maskedCornerNormal
 #guard (maskedCorner id).WellFormed ∧ NormalOf (maskedCorner id) (rebuild (maskedCorner id))
 
 /-- `out[i] = X[i] + X[3]` for two rows. The operands in the order of their places are at 0 and 3 in row 0, and at 1 and 3
-in row 1. That integer is no sum of a part for the row and one for the operand. -/
+in row 1. From the first operand to the second that is 3 more in row 0 and 2 more in row 1, so it is no sum of a part for
+the row and one for the operand. -/
 def rowAndLast : Kernel where
   inputs := [(0, [4])]
   outputs := [(1, [2])]
   body := [loop 0 2 none [load 0 0 [a 0], load 1 0 [3], write 1 [a 0] (v 0 + v 1)]]
 
-/-- `out[i] = sum over k in 0..3 and j in 0..i + 1 of A[k, j]`, or of `A[j, k]`. -/
+/-- The operands of the two rows, one after the other, are at 0, 3, 1 and 3.
+```
+for t in 0..2:
+  out[t] = sum over k in 0..2 of X[3 * x - 5 * (x / 2) - x / 3], where x = 2 * t + k
+```
+-/
+def rowAndLastNormal : NormalKernel where
+  inputs := rowAndLast.inputs
+  outputs := rowAndLast.outputs
+  nests := [⟨1, 2, [trip 0], .apply (.sum [1] 0) [(2, .cell 0 [long 0 [(1, 3), (2, -5), (3, -1)]])]⟩]
+
+/-- `out[i] = sum over j in 0..2 of A[j, (i + j) / 2]` -/
+def sharedQuotient : Kernel where
+  inputs := [(0, [2, 2])]
+  outputs := [(1, [2])]
+  body := [
+    loop 0 2 none [
+      loop 1 2 none [load 0 0 [a 1, .div (a 0 + a 1) 2], accum 1 .add (v 0) [1]],
+      write 1 [a 0] (v 1)]]
+
+/-- The quotient reads the two trips together. Over the four operands it is 0, 0, 0 and 1, so it is `x / 3` at position
+`x`. The other coordinate of the same cell stays short.
+```
+for t in 0..2:
+  out[t] = sum over k in 0..2 of A[k, (2 * t + k) / 3]
+```
+-/
+def sharedQuotientNormal : NormalKernel where
+  inputs := sharedQuotient.inputs
+  outputs := sharedQuotient.outputs
+  nests := [⟨1, 2, [trip 0], .apply (.sum [1] 0) [(2, .cell 0 [trip 1, long 0 [(3, 1)]])]⟩]
+
+/-- `out[i] = sum over j in 0..2 of (maximum over k in 0..(i + j) / 2 + 1 of A[j, k])`, where a range has no short
+spelling. -/
+def sharedRange : Kernel where
+  inputs := [(0, [2, 2])]
+  outputs := [(1, [2])]
+  body := [
+    loop 0 2 none [
+      loop 1 2 none [
+        loop 2 2 (some (.div (a 0 + a 1) 2 + 1)) [load 0 0 [a 1, a 2], accum 1 .maximum (v 0) [2]],
+        accum 2 .add (v 1) [1]],
+      write 1 [a 0] (v 2)]]
+
+/--
+```
+for t in 0..2:
+  out[t] = sum over j in 0..2 of maximum(-1e30, maximum over k in 0..(2 * t + j) / 3 + 1 of A[j, k])
+```
+-/
+def sharedRangeNormal : NormalKernel where
+  inputs := sharedRange.inputs
+  outputs := sharedRange.outputs
+  nests := [⟨1, 2, [trip 0], .apply (.sum [1] 0) [(2, .apply .maximum [
+    one (literal maximumStart), (long 1 [(3, 1)], once (.cell 0 [trip 1, trip 2]))])]⟩]
+
+#guard rowAndLast.WellFormed ∧ NormalOf rowAndLast rowAndLastNormal
+#guard sharedQuotient.WellFormed ∧ NormalOf sharedQuotient sharedQuotientNormal
+#guard sharedRange.WellFormed ∧ NormalOf sharedRange sharedRangeNormal
+
+-- the long spelling of an integer that has a short one is not normal: `k` is no `x - 2 * (x / 2)`
+#guard ¬ IsNormal { sharedQuotientNormal with nests := [⟨1, 2, [trip 0], .apply (.sum [1] 0) [
+  (2, .cell 0 [long 0 [(1, 1), (2, -2)], long 0 [(3, 1)]])]⟩] }
+
+/-- `out[i] = sum over k in 0..3 and j in 0..i + 1 of A[k, j]`, or of `A[j, k]`. A reduction is one loop over its
+operands in the order of their places. So row `i` takes `3 * i + 3` trips, `A[j, k]` is `A[x / 3, x % 3]` at each, and
+`A[k, j]` is `A[x / (i + 1), x % (i + 1)]`, which has no short spelling. -/
 def maskInside (swap : Bool) : Kernel where
   inputs := [(0, [3, 3])]
   outputs := [(1, [3])]
@@ -377,7 +451,6 @@ def twiceInOneRow : Kernel where
   outputs := [(1, [2])]
   body := [loop 0 2 none [load 0 0 [0], load 1 0 [a 0], write 1 [a 0] (v 0 + v 1)]]
 
-#guard rowAndLast.WellFormed ∧ NormalOf rowAndLast (rebuild rowAndLast)
 #guard (maskInside false).WellFormed ∧ NormalOf (maskInside false) (rebuild (maskInside false))
 #guard (maskInside true).WellFormed ∧ NormalOf (maskInside true) (rebuild (maskInside true))
 #guard twiceInOneRow.WellFormed ∧ NormalOf twiceInOneRow (rebuild twiceInOneRow) ∧
@@ -425,14 +498,14 @@ for t in 0..3:
 for t in 0..6:
   out[row(t), column(t)] = S[row(t), column(t)]
 ```
-`row` and `column` are those of `maskedRowsNormal`. -/
+A nest is one loop, so its cells in a triangle are no `[i, j]`: `row(t) = t - t / 2 - t / 5` and
+`column(t) = t / 2 - t / 3 + t / 5`. -/
 def causalMaskNormal : NormalKernel where
   inputs := causalMask.inputs
   outputs := causalMask.outputs
   nests :=
-    let place := [index 0 [1, -1, 0, 0, -1], index 0 [0, 1, -1, 0, 1]]
-    [⟨1, 3, [index 0 [0, 1], index 1 [1, -1]], .apply (.sum [] maximumStart) []⟩,
-      ⟨1, 6, place, once 6 (.cell 0 place)⟩]
+    let place := [trip 0 - trip 0 2 - trip 0 5, trip 0 2 - trip 0 3 + trip 0 5]
+    [⟨1, 3, [trip 0 2, 1 + trip 0 - trip 0 2], literal maximumStart⟩, ⟨1, 6, place, once (.cell 0 place)⟩]
 
 #guard causalMask.WellFormed ∧ causalMaskStrict.WellFormed
 #guard NormalOf causalMask causalMaskNormal ∧ NormalOf causalMaskStrict causalMaskNormal
@@ -450,7 +523,7 @@ def window : Kernel where
 `X[2] + 2 * X[3]`. So the two edges are one computation, and the rows between them are another.
 ```
 for t in 0..2:
-  out[1 + t] = sum over k in 0..3 of X[(3 * t + k) - 2 * ((3 * t + k) / 3)]
+  out[1 + t] = sum over k in 0..3 of X[t + k]
 for t in 0..2:
   out[3 * t] = X[1 + t] + 2 * X[3 * t]
 ```
@@ -459,9 +532,9 @@ def windowNormal : NormalKernel where
   inputs := window.inputs
   outputs := window.outputs
   nests := [
-    ⟨1, 2, [index 1 [1]], .apply (.sum [1] 0) [(index 0 [3, 0], .cell 0 [index 0 [1, 0, -2, 0, 0]])]⟩,
-    ⟨1, 2, [index 0 [3]], .apply (.sum [1, 2] 0) [
-      one 2 (.cell 0 [index 1 [1]]), one 2 (.cell 0 [index 0 [3]])]⟩]
+    ⟨1, 2, [1 + trip 0], .apply (.sum [1] 0) [(3, .cell 0 [trip 0 + trip 1])]⟩,
+    ⟨1, 2, [(3 : ℤ) * trip 0], .apply (.sum [1, 2] 0) [
+      one (.cell 0 [1 + trip 0]), one (.cell 0 [(3 : ℤ) * trip 0])]⟩]
 
 #guard window.WellFormed ∧ NormalOf window windowNormal
 
@@ -520,30 +593,31 @@ def foldMasked (op : Reduction) (last : Index) (fill : ℚ) (f : Expr Name → E
         accum 2 op (f (v 1)) [1]],
       write 1 [a 0] (v 2)]]
 
-/-- `out[i] = op over j in 0..count of f(X[j])` -/
-def foldShort (op : Reduction) (count : Index) (f : Expr Name → Expr Name) : Kernel where
-  inputs := [(0, [3])]
-  outputs := [(1, [3])]
+/-- `out[i] = op over j in 0..count of f(X[j])` for `n` rows -/
+def foldShort (op : Reduction) (count : Index) (f : Expr Name → Expr Name) (n : ℕ := 3) : Kernel where
+  inputs := [(0, [n])]
+  outputs := [(1, [n])]
   body := [
-    loop 0 3 none [
-      loop 1 3 (some count) [load 0 0 [a 1], accum 1 op (f (v 0)) [1]],
+    loop 0 n none [
+      loop 1 n (some count) [load 0 0 [a 1], accum 1 op (f (v 0)) [1]],
       write 1 [a 0] (v 1)]]
 
-/-- The sums of `X[0]`, of `X[0]` and `X[1]`, and of all three, with `ahead` and `column` of `maskedRowsNormal`.
+/-- The sums of `X[0]`, of `X[0]` and `X[1]`, and so on. The size stands in how many trips the nest takes and nowhere
+else.
 ```
-for t in 0..3:
-  out[t] = sum over k in 0..ahead(t + 1) - ahead(t) of X[column(ahead(t) + k)]
+for t in 0..n:
+  out[t] = sum over k in 0..t + 1 of X[k]
 ```
 -/
-def prefixSumsNormal : NormalKernel where
-  inputs := [(0, [3])]
-  outputs := [(1, [3])]
-  nests := [⟨1, 3, [index 0 [1, 0]],
-    .apply (.sum [1] 0) [(index 0 [1, 1, 2], .cell 0 [index 0 [0, 1, -1, 0, 1]])]⟩]
+def prefixSumsNormal (n : ℕ) : NormalKernel where
+  inputs := [(0, [n])]
+  outputs := [(1, [n])]
+  nests := [⟨1, n, [trip 0], .apply (.sum [1] 0) [(trip 0 + 1, .cell 0 [trip 1])]⟩]
 
+#guard [2, 3, 8].all fun n => NormalOf (foldShort .add (a 0 + 1) id n) (prefixSumsNormal n)
 -- a sum masked by zero is the sum over the shorter range, since adding zero changes nothing
 #guard (foldMasked .add (a 0) 0 id).WellFormed ∧ (foldShort .add (a 0 + 1) id).WellFormed
-#guard NormalOf (foldMasked .add (a 0) 0 id) prefixSumsNormal ∧ NormalOf (foldShort .add (a 0 + 1) id) prefixSumsNormal
+#guard NormalOf (foldMasked .add (a 0) 0 id) (prefixSumsNormal 3)
 -- the same with a range that a clamp keeps in its axis; with no clamp, the last row would leave it
 #guard (foldShort .add (.min (a 0 + 2) 3) id).WellFormed ∧ ¬ (foldShort .add (a 0 + 2) id).WellFormed
 #guard Equivalent (foldMasked .add (a 0 + 1) 0 id) (foldShort .add (.min (a 0 + 2) 3) id)
@@ -562,30 +636,30 @@ def maskedExp : Kernel := foldMasked .add (a 0) maximumStart (.call .exp)
 
 /-! ### A whole attention
 
-4 query heads over 2 key heads, a sequence of 3, heads of 2 and a hidden size of 8, with the literal `2/5` for the
-scale. Its normal form is long, so it is computed. -/
+4 query heads over 2 key heads, a sequence of `n`, heads of 2 and a hidden size of 8, with the literal `2/5` for the
+scale. -/
 
 /-- One loop over the query heads, with the key head read as `h / 2`.
 ```
 for h in 0..4:
-  for i in 0..3:
-    for j in 0..i + 1 of 3:
+  for i in 0..n:
+    for j in 0..i + 1 of n:
       for p in 0..2:
         s0 <- add(s0, Q[h, i, p] * K[h / 2, j, p]) over p
       m <- maximum(m, 2/5 * s0) over j
-    for j in 0..i + 1 of 3:
+    for j in 0..i + 1 of n:
       s1 as s0
       t <- add(t, exp(2/5 * s1 - m)) over j
     for d in 0..2:
-      for j in 0..i + 1 of 3:
+      for j in 0..i + 1 of n:
         s2 as s0
         y <- add(y, exp(2/5 * s2 - m) / t * V[h / 2, j, d]) over j
       O[i, 2 * h + d] = y
 ```
 -/
-def attention : Kernel where
-  inputs := [(0, [4, 3, 2]), (1, [2, 3, 2]), (2, [2, 3, 2])]
-  outputs := [(3, [3, 8])]
+def attention (n : ℕ) : Kernel where
+  inputs := [(0, [4, n, 2]), (1, [2, n, 2]), (2, [2, n, 2])]
+  outputs := [(3, [n, 8])]
   body :=
     let score (j p q k m s : Name) : Stmt :=
       loop p 2 none [
@@ -594,17 +668,17 @@ def attention : Kernel where
         assign m (v q * v k),
         accum s .add (v m) [p]]
     [loop 0 4 none [
-      loop 1 3 none [
-        loop 2 3 (some (a 1 + 1)) [
+      loop 1 n none [
+        loop 2 n (some (a 1 + 1)) [
           score 2 3 0 1 2 3,
           assign 4 (.lit (2/5) * v 3),
           accum 5 .maximum (v 4) [2]],
-        loop 4 3 (some (a 1 + 1)) [
+        loop 4 n (some (a 1 + 1)) [
           score 4 5 6 7 8 9,
           assign 10 (.call .exp (.lit (2/5) * v 9 - v 5)),
           accum 11 .add (v 10) [4]],
         loop 6 2 none [
-          loop 7 3 (some (a 1 + 1)) [
+          loop 7 n (some (a 1 + 1)) [
             score 7 8 12 13 14 15,
             assign 16 (.div (.call .exp (.lit (2/5) * v 15 - v 5)) (v 11)),
             load 17 2 [.div (a 0) 2, a 7, a 6],
@@ -613,14 +687,14 @@ def attention : Kernel where
           write 3 [a 1, (2 : ℤ) * a 0 + a 6] (v 19)]]]]
 
 /-- The same attention with other loops: over the row, the key heads, and the two query heads of each. -/
-def attentionInDigits : Kernel where
-  inputs := attention.inputs
-  outputs := attention.outputs
+def attentionInDigits (n : ℕ) : Kernel where
+  inputs := (attention n).inputs
+  outputs := (attention n).outputs
   body := [
-    loop 0 3 none [
+    loop 0 n none [
       loop 1 2 none [
         loop 2 2 none [
-          loop 3 3 (some (a 0 + 1)) [
+          loop 3 n (some (a 0 + 1)) [
             loop 4 2 none [
               load 0 0 [(2 : ℤ) * a 1 + a 2, a 0, a 4],
               load 1 1 [a 1, a 3, a 4],
@@ -628,7 +702,7 @@ def attentionInDigits : Kernel where
               accum 3 .add (v 2) [4]],
             assign 4 (.lit (2/5) * v 3),
             accum 5 .maximum (v 4) [3]],
-          loop 5 3 (some (a 0 + 1)) [
+          loop 5 n (some (a 0 + 1)) [
             loop 6 2 none [
               load 6 0 [(2 : ℤ) * a 1 + a 2, a 0, a 6],
               load 7 1 [a 1, a 5, a 6],
@@ -638,7 +712,7 @@ def attentionInDigits : Kernel where
             assign 11 (.call .exp (v 10)),
             accum 12 .add (v 11) [5]],
           loop 7 2 none [
-            loop 8 3 (some (a 0 + 1)) [
+            loop 8 n (some (a 0 + 1)) [
               load 13 2 [a 1, a 8, a 7],
               loop 9 2 none [
                 load 14 0 [(2 : ℤ) * a 1 + a 2, a 0, a 9],
@@ -652,9 +726,39 @@ def attentionInDigits : Kernel where
               accum 22 .add (v 21) [8]],
             write 3 [a 0, (4 : ℤ) * a 1 + (2 : ℤ) * a 2 + a 7] (v 22)]]]]]
 
-#guard attention.WellFormed ∧ attentionInDigits.WellFormed
-#guard Equivalent attention attentionInDigits
-#guard NormalOf attention (rebuild attention)
+/-- One nest, whatever the size. Cell `[i, c]` is at trip `t = 8 * i + c`, so the row is `t / 8`. The query head is
+`c / 2 = t / 2 - 4 * (t / 8)`, the key head is `c / 4 = t / 4 - 2 * (t / 8)`, and the place in the head is `t % 2`.
+```
+for t in 0..8 * n:
+  O[t / 8, t % 8] = sum over j in 0..t / 8 + 1 of V[key head, j, t % 2] * (weight(j) / (sum over l in 0..t / 8 + 1 of weight(l)))
+
+score(q, j) = q * (sum over p in 0..2 of Q[query head, t / 8, p] * K[key head, j, p])
+weight(j) = exp(score(2/5, j) - maximum(-1e30, maximum over l in 0..t / 8 + 1 of score(2/5, l)))
+```
+-/
+def attentionNormal (n : ℕ) : NormalKernel where
+  inputs := (attention n).inputs
+  outputs := (attention n).outputs
+  nests :=
+    let row := trip 0 8
+    let queryHead := trip 0 2 - (4 : ℤ) * trip 0 8
+    let keyHead := trip 0 4 - (2 : ℤ) * trip 0 8
+    -- `j` is the trip of the key, and `p` counts the loops around the one over the head
+    let score (j : Integer) (p : ℕ) : Integer × Value := (2, .apply .product [
+      one (once (.cell 0 [queryHead, row, trip p])), one (once (.cell 1 [keyHead, j, trip p]))])
+    let weight (j : Integer) (p : ℕ) : Value := .apply (.call .exp) [one (.apply (.sum [2/5, -1] 0) [
+      score j p,
+      one (.apply .maximum [
+        one (literal maximumStart), (row + 1, .apply (.sum [2/5] 0) [score (trip (p + 1)) (p + 2)])])])]
+    [⟨3, 8 * n, [row, trip 0 - (8 : ℤ) * trip 0 8], .apply (.sum [1] 0) [(row + 1, .apply .product [
+      one (once (.cell 2 [keyHead, trip 1, trip 0 - (2 : ℤ) * trip 0 2])),
+      one (once (.apply .divide [
+        one (once (weight (trip 1) 7)), one (.apply (.sum [1] 0) [(row + 1, weight (trip 5) 7)])]))])]⟩]
+
+#guard (attention 3).WellFormed ∧ (attentionInDigits 3).WellFormed
+#guard Equivalent (attention 3) (attentionInDigits 3)
+#guard NormalOf (attention 2) (attentionNormal 2)
+#guard NormalOf (attention 3) (attentionNormal 3)
 
 /-! ### What the form keeps apart
 
