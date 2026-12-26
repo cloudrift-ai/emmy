@@ -372,7 +372,9 @@ def test_a_kept_value_is_stored_over_its_box_inside_its_buffers() -> None:
     graph.add_node(LoopOp(body=parse_body(_THREE_OF_SIX)), list(shapes), Tensor("out", (3, 4)), node_id="out")
     graph.inputs, graph.outputs = list(shapes), ["out"]
     walk = _walk(graph)
-    (seam,) = _keeps(walk.op)
+    # The sum of the three is a value of the step too: the columns repeat it in the kernel's one loop, so it is a
+    # subroutine of its own, over the step alone.
+    (seam,) = (seam for seam in _keeps(walk.op) if len(seam.target.axes) == 2)
     assert [axis.extent.as_static() for axis in seam.target.axes] == [3, 6]
     loop, (tensor,) = kept_kernel(walk.op, {seam.target: "kept"})
     assert {6 * c + row for c in range(3) for row in (0, 1, 5)} <= _rows_loaded(loop.body, "W") <= set(range(18))

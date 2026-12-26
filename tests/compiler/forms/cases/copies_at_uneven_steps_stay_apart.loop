@@ -1,0 +1,39 @@
+# A sum reads three copies of one reduction, at rows 0, 1 and 5 of a block: no one step takes the first to the second
+# and the second to the third. They are no run, whichever of them is asked first, and no two of them are folded
+# with the third left beside the loop: the sum reads three calls.
+# body
+for c in 0..3:
+  for i in 0..4:
+    for k in 0..4:
+      x = load X[c, k]
+      w0 = load W[6 * c, k]
+      p0 = x * w0
+      a0 <- add(a0, p0) over k
+      w1 = load W[6 * c + 1, k]
+      p1 = x * w1
+      a1 <- add(a1, p1) over k
+      w5 = load W[6 * c + 5, k]
+      p5 = x * w5
+      a5 <- add(a5, p5) over k
+    q = load Q[c, i]
+    t = a0 + a1
+    u = t + a5
+    o = u * q
+    out[c, i] = o
+# form
+sub s_63d59eff29e1(p0 in 0..3, p1 in 0..6) -> acc0:
+  for a0 in 0..4:
+    in0 = load W[6 * p0 + p1, a0]
+    in1 = load X[p0, a0]
+    v0 = in0 * in1
+    acc0 <- add(acc0, v0) over a0
+sub s_b764270b67fd(p0 in 0..3) -> v3:
+  v0 = call s_63d59eff29e1[W, X](p0, 0)
+  v1 = call s_63d59eff29e1[W, X](p0, 1)
+  v2 = call s_63d59eff29e1[W, X](p0, 5)
+  v3 = v0 + v1 + v2
+for a0 in 0..12:
+  v0 = call s_b764270b67fd[W, X](a0 / 4)
+  in0 = load Q[a0 / 4, a0 % 4]
+  v1 = in0 * v0
+  out[a0 / 4, a0 % 4] = v1

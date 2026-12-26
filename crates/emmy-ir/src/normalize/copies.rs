@@ -308,12 +308,18 @@ fn fold(
         let calls: Vec<(usize, &Call)> = operands.iter().filter_map(called).collect();
         for (_, first) in &calls {
             // The copies of this subroutine, each with how far it stands from the first, in the order of the steps.
+            // The solver places a pair the way its arguments rise, so a copy behind the first is asked the other
+            // way round, and stands as far back as the first stands ahead of it.
+            let ahead = |one: &Call, other: &Call| {
+                let pair = [(&one.args[..], 0), (&other.args[..], 1)];
+                Placed::of(&pair, &read.ranges).map(|placed| placed.by)
+            };
             let apart = |call: &Call| match std::ptr::eq(call, *first) {
                 true => Some(vec![0; first.args.len()]),
-                false => {
-                    let pair = [(&first.args[..], 0), (&call.args[..], 1)];
-                    Placed::of(&pair, &read.ranges).map(|placed| placed.by)
-                }
+                false => ahead(first, call).or_else(|| {
+                    let back = ahead(call, first)?;
+                    Some(back.iter().map(|by| -by).collect())
+                }),
             };
             let mut run: Vec<(Vec<i64>, usize)> = (calls.iter())
                 .filter(|(_, call)| call.target == first.target)
