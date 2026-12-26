@@ -547,6 +547,8 @@ itself.
 - **L3**, step 2: done. The four lemmas of `Index.lean` are proved as stated. The proof is shorter than the idea in
   step 2: the last quotient `x / (N - 1)` is zero at every trip but the last, where it is one. So the last trip fixes
   the last multiple, the others are fixed without it, and no divisors are needed.
+- L2: done. The four theorems of step 1 hold as stated, with no `sorry` and no new axiom. A sum is compared by its
+  coefficients, a product by its scale and factors, and a maximum by its largest literal and its other operands.
 
 **L6. The tie to the unroll.** Build `Check.lean` into a program that reads a kernel of the opset and prints its
 table. Write the kernel out from Python in a format both sides read. Hold the test of "How it is tied to the
