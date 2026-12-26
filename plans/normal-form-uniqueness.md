@@ -544,6 +544,9 @@ file builds with no `sorry` and no new axiom. A lemma that cannot be proved as s
 the kernel, or the set of places, that stops it, and proposes the changed statement. It does not edit `Statements.lean`
 itself.
 
+L4 is done: all five lemmas of `Roll.lean` are proved as stated. They rest on `index_unique`, `index_exists` and
+`box_reached` of step 2 and on `spell_spelled` of step 1.
+
 **L6. The tie to the unroll.** Build `Check.lean` into a program that reads a kernel of the opset and prints its
 table. Write the kernel out from Python in a format both sides read. Hold the test of "How it is tied to the
 normalizer", skipping where Lean is not installed. Done when: the test runs over every seed and a sample of its
