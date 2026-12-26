@@ -57,12 +57,14 @@ Each entry names a call. They read these two helpers:
 ```python
 from tests.compiler.forms.test_one_table_one_form import *
 
+
 def respelled(name, seed, number, ahead=None):  # a seed against one respelling of it
     kernel = SEEDS[seed]
     if ahead:
         kernel = RESPELLERS[ahead](kernel, Random(0))
     other = RESPELLERS[name](kernel, Random(number))
     print(apart(kernel, other), alone(other, table(kernel)), sep="\n\n")
+
 
 def pair(one, other=None):  # the kernels of an entry, as text
     one = parse_body(one)
