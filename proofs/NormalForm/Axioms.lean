@@ -1,4 +1,4 @@
-import NormalForm.Edges
+import NormalForm.Cut
 import NormalForm.Main
 import NormalForm.Merge
 
@@ -16,6 +16,11 @@ example : Statement.existence := existence
 example : Statement.uniqueness_by_laws := uniqueness_by_laws
 example : Statement.box_unique := box_unique
 example : Statement.box_exists := box_exists
+example : Statement.cut_unique := cut_unique
+example : Statement.cut_partition := cut_partition
+example : Statement.cut_pieces := cut_pieces
+example : Statement.cut_box := cut_box
+example : Statement.cut_corners := cut_corners
 
 /-- info: 'NormalForm.uniqueness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
@@ -36,6 +41,26 @@ example : Statement.box_exists := box_exists
 /-- info: 'NormalForm.box_exists' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms box_exists
+
+/-- info: 'NormalForm.cut_unique' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms cut_unique
+
+/-- info: 'NormalForm.cut_partition' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms cut_partition
+
+/-- info: 'NormalForm.cut_pieces' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms cut_pieces
+
+/-- info: 'NormalForm.cut_box' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms cut_box
+
+/-- info: 'NormalForm.cut_corners' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms cut_corners
 
 /-! ### Sharing loops -/
 

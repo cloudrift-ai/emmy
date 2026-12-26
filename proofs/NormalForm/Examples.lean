@@ -1,4 +1,4 @@
-import NormalForm.Edges
+import NormalForm.Cut
 import NormalForm.Merge
 import NormalForm.Rebuild
 
@@ -731,6 +731,48 @@ theorem three_no_box (b : Box 2) : ¬ b.Spells three := by
   have hc : ∀ p ∈ three, c - p ∈ three := fun p hp => (h _).1 (hc p ((h p).2 hp))
   have first : c ∈ three := by simpa using hc 0 (by decide)
   exact (by decide : ∀ c ∈ three, ¬ ∀ p ∈ three, c - p ∈ three) c first hc
+
+/-! ### Sets of points cut into boxes
+
+`IsCut` is decided here in full: each box is compared with every other one that fits at its corner. A set has one cut
+(`Statement.cut_unique`), so each list below is the cut of its set and no other list is. -/
+
+-- A box is left whole.
+#guard IsCut twoDiagonals.toFinset [alongDiagonal]
+
+/-- The cells `(c, c)` for `c` in `0..8`, and the cell `(3, 4)`. -/
+def diagonalAndCell : List (Point 2) := ![3, 4] :: (List.range 8).map fun c : ℕ => ![(c : ℤ), c]
+
+#guard IsCut diagonalAndCell.toFinset [⟨![0, 0], [(![1, 1], 8)]⟩, ⟨![3, 4], []⟩]
+
+-- The order the points are listed in says nothing.
+#guard IsCut diagonalAndCell.reverse.toFinset [⟨![0, 0], [(![1, 1], 8)]⟩, ⟨![3, 4], []⟩]
+
+-- The points `0, 1, 5` of length 1. The box of `0` and `5` has as many points as that of `0` and `1`, and a greater edge.
+#guard IsCut ([![0], ![1], ![5]] : List (Point 1)).toFinset [⟨![0], [(![1], 2)]⟩, ⟨![5], []⟩]
+#guard ¬ IsCut ([![0], ![1], ![5]] : List (Point 1)).toFinset [⟨![0], [(![5], 2)]⟩, ⟨![1], []⟩]
+
+/-- The cells `(0, r)` for `r` in `0..8` and `(1, r)` for `r` in `4..12`. The two rows are one box, on a slant. -/
+def shiftedRows : List (Point 2) :=
+  (List.range 8).flatMap fun r : ℕ => [![0, (r : ℤ)], ![1, (r : ℤ) + 4]]
+
+#guard IsCut shiftedRows.toFinset [⟨![0, 0], [(![0, 1], 8), (![1, 4], 2)]⟩]
+
+/-- Five cells in the shape of an L. -/
+def corner : List (Point 2) := [![0, 0], ![0, 1], ![0, 2], ![1, 0], ![2, 0]]
+
+#guard IsCut corner.toFinset [⟨![0, 0], [(![0, 1], 3)]⟩, ⟨![1, 0], [(![1, 0], 2)]⟩]
+
+-- The column first is a box as large, and its edge is greater.
+#guard ¬ IsCut corner.toFinset [⟨![0, 0], [(![1, 0], 3)]⟩, ⟨![0, 1], [(![0, 1], 2)]⟩]
+
+/-- The cells `(i, j)` for `i` in `0..4` and `j` in `0..i + 1`. -/
+def triangle : List (Point 2) :=
+  (List.range 4).flatMap fun i : ℕ => (List.range (i + 1)).map fun j : ℕ => ![(i : ℤ), j]
+
+-- The rule cuts a triangle into pieces that are not its rows.
+#guard IsCut triangle.toFinset
+  [⟨![0, 0], [(![1, 0], 3), (![1, 1], 2)]⟩, ⟨![2, 2], [(![1, -2], 2)]⟩, ⟨![3, 2], [(![0, 1], 2)]⟩]
 
 /-! ### Nests that share their loops
 

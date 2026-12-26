@@ -21,6 +21,7 @@ of the same name in the file of its step:
 | `Roll.lean` | 3 to 5 | `Terms`, `Index` |
 | `Main.lean` | the theorems | `Roll` |
 | `Edges.lean` | a box has one set of edges | this file |
+| `Cut.lean` | a set of points has one cut into boxes | `Edges` |
 | `Merge.lean` | sharing loops has one result | this file |
 
 - A proof uses a lemma of an earlier step as the theorem in the file of that step.
@@ -139,6 +140,32 @@ another order. -/
 def box_exists : Prop :=
   ∀ (m : ℕ) (b : Box m), b.Proper →
     ∃ c : Box m, c.Proper ∧ c.Canonical ∧ b.SamePoints c ∧ c.sides.Perm (b.sides.map Box.forwards)
+
+/-! ### A set of points has one cut into boxes
+
+`IsCut` is the rule. These stand apart as well. -/
+
+/-- **One cut.** Every finite set of points has exactly one. -/
+def cut_unique : Prop := ∀ (m : ℕ) (S : Finset (Point m)), ∃! boxes : List (Box m), IsCut S boxes
+
+/-- The boxes of a cut share no point, and their points together are the set. -/
+def cut_partition : Prop :=
+  ∀ (m : ℕ) (S : Finset (Point m)) (boxes : List (Box m)), IsCut S boxes →
+    boxes.Pairwise (fun b c => Disjoint b.cells c.cells) ∧ ∀ p, p ∈ S ↔ ∃ b ∈ boxes, p ∈ b.points
+
+/-- Every piece is a box in canonical spelling, so its points have no other (`box_unique`). -/
+def cut_pieces : Prop :=
+  ∀ (m : ℕ) (S : Finset (Point m)) (boxes : List (Box m)), IsCut S boxes → ∀ b ∈ boxes, b.Proper ∧ b.Canonical
+
+/-- **A box stays whole.** The cut of the points of a box is one box, the canonical spelling of that box. -/
+def cut_box : Prop :=
+  ∀ (m : ℕ) (b : Box m), b.Proper →
+    ∃ c : Box m, c.Proper ∧ c.Canonical ∧ b.SamePoints c ∧ ∀ boxes, IsCut b.cells boxes ↔ boxes = [c]
+
+/-- The corners of a cut are in strictly rising order. -/
+def cut_corners : Prop :=
+  ∀ (m : ℕ) (S : Finset (Point m)) (boxes : List (Box m)), IsCut S boxes →
+    boxes.Pairwise fun b c => b.corner < c.corner
 
 /-! ### Sharing every loop has one result
 
