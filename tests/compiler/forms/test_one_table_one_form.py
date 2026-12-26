@@ -35,7 +35,7 @@ import pytest
 
 from emmy.compiler.ir.stmt import Body, parse_body
 from tests.compiler.forms.enumerate import kernels
-from tests.compiler.forms.gaps import law_of, smallest, told_apart_by
+from tests.compiler.forms.gaps import Refused, formed, law_of, loses_a_start, smallest, told_apart_by
 from tests.compiler.forms.respell import expressions, loops, reductions
 from tests.compiler.forms.unroll import OutsideOpset, form, table
 
@@ -59,6 +59,7 @@ RESPELLERS["move_a_factor_into_a_sum"] = _move_a_factor_into_a_sum
 #: The respellers a gap was met through. They run in :func:`test_wide` alone.
 MEETS_A_GAP = {
     "cut_a_loop_into_digits",
+    "cut_a_reduction_into_digits",
     "join_two_nested_loops",
     "split_a_loop_in_two",
     "give_the_stores_of_a_loop_two_loops",
@@ -114,39 +115,38 @@ class Failure:
 
 def _form(kernel: Body) -> str:
     try:
-        return form(kernel)
-    except BaseException as error:  # a panic of the extension is no Exception
-        return f"{type(error).__name__}: {error}"
+        return formed(kernel)
+    except Refused as error:
+        return str(error)
 
 
 def alone(kernel: Body, want: dict) -> Failure | None:
     """What fails of a kernel by itself: its form has its table, ``want``, and is final."""
     try:
-        text = form(kernel)
-    except (KeyboardInterrupt, SystemExit):
-        raise
-    except BaseException as error:  # a panic of the extension is no Exception
-        return Failure("no form", f"{type(error).__name__}: {str(error)[:60]}", str(kernel))
+        text = formed(kernel)
+    except Refused as error:
+        return Failure("no form", str(error), str(kernel))
     normal = parse_body(text)
-    if form(normal) != text:
-        return Failure("final", None, str(kernel))
+    if (again := formed(normal)) != text:
+        # The form of the form has a form of its own, and that is the first one.
+        return Failure("final", "two forms in turn" if formed(parse_body(again)) == text else None, str(kernel))
     try:
         if table(normal) == want:
             return None
-    except OutsideOpset as error:
-        return Failure("right answer", "a recurrence" if " = call " in text else str(error).rpartition(": ")[2], str(kernel))
+    except OutsideOpset:
+        cause = "a recurrence" if " = call " in text else "a lost start" if loses_a_start(normal) else None
+        return Failure("right answer", cause, str(kernel))
     return Failure("right answer", law_of(kernel, normal), str(kernel))
 
 
 def apart(given: Body, other: Body) -> Failure | None:
     """What fails of two kernels of one table: they have one form."""
-    forms = form(given), form(other)
-    if forms[0] == forms[1]:
-        return None
     try:
-        gaps = told_apart_by(*forms)
-    except OutsideOpset:
-        gaps = None
+        gaps = () if formed(given) == formed(other) else told_apart_by(given, other)
+    except Refused as error:  # one of the two, or one of them with a gap set aside
+        return Failure("no form", str(error), error.kernel)
+    if gaps == ():
+        return None
     return Failure("one form", gaps and " and ".join(gaps), str(given), str(other))
 
 
@@ -288,22 +288,20 @@ def _of_a_table(met: tuple[list[str], list[Failure]]) -> list[Failure]:
     return [*failures, *(failure for other in others if (failure := apart(first, other)))]
 
 
-def _told(failures: list[Failure], pool, where: Callable[[Failure], str]) -> str:
-    """The failures by cause, the most frequent first: how often, where, and the smallest example."""
+def _told(failures: list[Failure], pool) -> str:
+    """The failures by cause, the most frequent first: how often, where, and the smallest example of each respeller."""
     causes: dict[tuple[str, str | None], list[Failure]] = defaultdict(list)
-    for failure in failures:
+    for failure in sorted(failures, key=lambda failure: len(failure.given + failure.other)):
         causes[failure.check, failure.cause].append(failure)
-    ordered = sorted(causes.values(), key=len, reverse=True)
-    # The shortest failures of each cause, made smaller; every one of a new cause is worth a look.
-    shortest = [sorted(met, key=lambda failure: len(failure.given + failure.other))[: 3 if met[0].cause else 12] for met in ordered]
-    if ordered and failures[0].chain:
-        shrunk = iter(pool.map(_shrunk, [failure for met in shortest for failure in met], chunksize=1))
-        shortest = [sorted((next(shrunk) for _ in met), key=lambda failure: len(failure.given + failure.other)) for met in shortest]
     lines = []
-    for met, examples in zip(ordered, shortest, strict=True):
-        spread = ", ".join(f"{place} {count}" for place, count in Counter(map(where, met)).most_common())
-        lines.append(f"=== {len(met)} x {met[0].check}: {met[0].cause or 'a new cause'}\n    {spread}")
-        lines += map(str, examples[: 1 if met[0].cause else 12])
+    for (check, cause), met in sorted(causes.items(), key=lambda item: -len(item[1])):
+        places = [(failure.chain[-1:], failure.seed) for failure in met]
+        lines.append(f"=== {len(met)} x {check}: {cause or 'a new cause'}")
+        lines += [f"  {name} {count}" for index in (0, 1) for name, count in Counter(place[index] for place in places).most_common() if name]
+        # Of a new cause every failure is worth a look, up to a number a person reads.
+        examples = list({failure.chain[-1:]: failure for failure in reversed(met)}.values()) if cause else met[:12]
+        examples = pool.map(_shrunk, examples, chunksize=1) if met[0].chain else examples
+        lines += [str(failure) for failure in sorted(examples, key=lambda failure: len(failure.given + failure.other))]
     return "\n\n".join(lines)
 
 
@@ -313,7 +311,7 @@ def test_wide(source: str) -> None:
     """Every respeller and a large size, over many processes. It prints how often each gap was met (``-s`` shows it), and
     fails where a failure has no known cause."""
     began = monotonic()
-    with get_context("fork").Pool(WIDE["workers"], maxtasksperchild=20) as pool:
+    with get_context("fork").Pool(WIDE["workers"], maxtasksperchild=4) as pool:
         if source == "chains":
             jobs = [(seed, number) for number in range(WIDE["chains"]) for seed in SEEDS]
             steps, failures = Counter(), []
@@ -321,13 +319,12 @@ def test_wide(source: str) -> None:
                 steps += taken
                 failures += failed
             covered = f"{len(jobs)} chains, {steps.total()} steps\n{', '.join(f'{name} {count}' for name, count in steps.most_common())}"
-            told = _told(failures, pool, lambda failure: f"{failure.chain[-1]}/{failure.seed}")
         else:
             texts = batched(map(str, kernels(WIDE["size"])), 200)
             tables = _by_table(kernel for read in pool.imap(_read_all, texts) for kernel in read)
             failures = [failure for failed in pool.imap_unordered(_of_a_table, tables, chunksize=20) for failure in failed]
             shared = sum(len(met) > 1 for met, _ in tables)
             covered = f"size {WIDE['size']}: {len(tables)} tables, {shared} with more than one form"
-            told = _told(failures, pool, lambda failure: f"{len(failure.given.splitlines())} lines")
+        told = _told(failures, pool)
     print(f"\n{covered}\nin {monotonic() - began:.0f} s\n\n{told}")
     assert all(failure.cause for failure in failures), "a failure has no known cause"
