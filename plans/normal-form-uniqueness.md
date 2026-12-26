@@ -422,17 +422,74 @@ Left open: the normal form of this branch writes a nest as one loop with quotien
 `weighted_sum` and `attention` have a range like `0..a0 % 3 + 1`. The opset and `table` now read that. For the same
 reason fusion refuses every traced layer on this branch, so no seed was compared with a fused kernel.
 
-**T3a. Respellers of loops.** Each keeps the table. Cut a loop into the loops of its digits, and the reverse. Swap two
-loops that fold nothing. Split a nest into two nests over the halves of one loop. Give two nests one shared loop, and
-the reverse.
+**T3a. Respellers of loops.** Done: `respell/loops.py` holds eleven, and `test_respell_loops.py` holds each to the
+table of every seed it applies to, alone and in chains of six.
 
-**T3b. Respellers of reductions.** Unroll a reduction, wholly or its first trips. Split a reduction's loop into two
-loops whose totals are summed. Move a literal factor between a reduction and its term. Put two reductions of one loop
-into two loops, and the reverse. Cut a reduction's loop into its digits.
+| Respeller | Applies to |
+| --- | --- |
+| `cut_a_loop_into_digits` | every seed |
+| `join_two_nested_loops`, `swap_two_nested_loops` | every seed but `rmsnorm` |
+| `split_a_loop_in_two`, at any trip | every seed |
+| `give_the_stores_of_a_loop_two_loops` | `rope` |
+| `give_two_loops_one_loop`, two stores or two reductions | `gated_mlp` |
+| `run_a_loop_backwards` | every seed |
+| `run_a_reduction_backwards` | the seven seeds with a reduction |
+| `add_a_loop_of_one_trip` | every seed |
+| `compute_a_value_in_the_loop_that_reads_it` | `attention`, `masked_softmax`, `rmsnorm` |
+| `compute_a_value_ahead_of_its_loop` | `rope` |
 
-**T3c. Respellers of expressions and statements.** Change the order and nesting of a sum and of a product. Name a part
-of an expression, and write a named value into its readers. Compute a value twice. Move a literal scale into a sum and
-out. Move a statement where nothing waits on it. Rename.
+The last five were not in the first list of this plan. A loop is cut, joined, swapped or split only where it folds
+nothing: the loops of a reduction are T3b's. Left open, for T5:
+
+- No seed has two nests side by side that store. `give_two_loops_one_loop` meets them only in a chain, behind
+  `split_a_loop_in_two` or `give_the_stores_of_a_loop_two_loops`. On a seed it joins two reductions, as T3b also does.
+- Six rewrites were seen to give a second form: cut, join, split, two loops for two stores, and both that run
+  backwards. The smallest pair of each is in the PR.
+
+**T3b. Respellers of reductions.** Done: `respell/reductions.py` holds eighteen, and `test_respell_reductions.py` holds
+each to the table of every seed it applies to, for two or three seed numbers. A name says what it does:
+
+- The trips: `unroll_a_reduction`, `peel_first_trips`, `split_a_reduction`, `walk_a_reduction_backwards`,
+  `start_a_reduction_at_another_trip`, `fold_several_trips_at_once`, `fold_a_total_over_one_trip`.
+- The loops: `cut_a_reduction_into_digits` and `join_the_digits_of_a_reduction`, `swap_the_loops_of_a_reduction`,
+  `fold_an_inner_loop_first` and `fold_an_inner_loop_at_once`.
+- Two reductions: `put_two_reductions_in_two_loops` and `put_two_reductions_in_one_loop`,
+  `fold_the_parts_of_a_term_apart` and `fold_two_totals_as_one`.
+- A literal: `move_a_factor_into_a_sum` and `move_a_factor_out_of_a_sum`.
+
+Left open:
+
+- Eight of them apply to no seed as it stands, since no seed has what they undo, such as a sum of `x + y`. They apply to
+  a seed that another respeller went over first. The test names the steps ahead, and a chain of T5 has to be long enough
+  to meet them.
+- Under the causal mask a reduction is peeled, split and walked backwards, but not unrolled whole, cut into digits, folded
+  several trips at once or started at another trip. The opset has no spelling for those.
+- A reduction in a loop that also stores is left alone.
+- An unrolled `maximum` of four or more has a recurrence in its normal form, which is outside the opset. So `table`
+  refuses that form, and T5 cannot hold it to the right answer by its table.
+- The normalizer gives a wrong answer where a loop of one trip starts a reduction that an inner loop goes on with. The
+  kernel is in the PR of this unit, with the pairs that get two forms.
+
+**T3c. Respellers of expressions and statements.** Done: `respell/expressions.py` holds thirty respellers, each about
+one law. `test_respell_expressions.py` holds each to the table of every seed it applies to, over five seed numbers (one
+for the MLP, whose table takes seconds), and the first spelling of each to `checked`. Every one applies to a seed.
+
+- Order and nesting: swap two operands, nest an operation the other way.
+- Scales and signs: move either between a sum and its terms or inside a product, write a difference as a sum, write a
+  sign as a scale by `-1.0`.
+- Numbers: `2 * x` and `2.0 * x`, a number computed from two, a value as like terms.
+- Names: name a part, bind a number by a `let`, write a name into its readers, give a value a second name, compute a
+  value or a reduction twice.
+- Places: move a statement in its block, out of a loop, into a loop.
+- Renaming: values, loop coordinates, buffers.
+- Added to the plan's list: `x + 0.0`, `1.0 * x`, `maximum(x, -inf)`, a value nothing reads, and four for an index:
+  swapped operands, `i + 1 - 1`, `i % 4` by its quotient, `i / 4` as `(2 * i + 1) / 8`.
+
+A rewrite of a value reads through one name, since a seed computes one operation a statement. `rename_buffers` is not in
+`RESPELLERS`: it keeps the table up to the names, so it returns the names too, and forms are then compared by
+`Body.identity`. Left open, for T5: single rewrites already give second forms. They are the nesting of a product or a
+`maximum`, a scale or a sign in a product, a whole number without a point, and the order of two stores to one buffer.
+The smallest pairs are in the unit's PR.
 
 Done when, for each of T3a to T3c: every respeller applies to at least one seed, and a test holds
 `table(respelled) == table(given)` for every seed it applies to.
@@ -465,19 +522,31 @@ three checks. For the enumeration, group by table and hold the same. Print a fai
 kernels, one table, two forms. Then run it wide and write the list of gaps: one entry a cause, each with its smallest
 pair. Done when: the list is written, and the test in the suite holds the seeds and respellers that pass.
 
-**L1. The Lean project, definitions, stated lemmas.** Make the project in `proofs/`, with Lean and Mathlib pinned.
-Write the opset, the meaning and the normal kernels from this file. State every lemma of steps 1 to 5 and both
-theorems, each with `sorry` for its proof. Add `make proofs` and the `proofs` CI job, which does not block a merge
-yet. Done when: the project builds, the only `sorry`s are the stated lemmas, and `table` gives the right answer on the
-matrix product, the split of heads and the masked rows of this file.
+**L1. The Lean project, definitions, stated lemmas.** Done: `proofs/` builds with `make proofs` and in the `proofs` CI
+job. A normal kernel is a type of its own, `NormalKernel`: a list of nests, each a box of one output buffer with one
+expression. `IsNormal` and `NormalOf` can still be run. `Statements.lean` holds thirteen lemmas and the two theorems, each
+a named proposition. The proof of each is the theorem of the same name in `Terms`, `Index`, `Roll` or `Main`, and those
+are the only `sorry`s. The build checks tables and normal forms on the matrix product, splitting and merging heads, the
+masked rows and a whole attention. By a script that is not kept, all twelve seeds have a normal form, and 1,165 random
+normal kernels were rebuilt from their tables alone. Left open:
+
+- The four things asked of a kernel in scope are not enough. `out[i] = X[i] + X[3]` over two rows meets them and has no
+  normal form, and neither has the sum of `A[k, j]` over `k` in `0..3` and `j` in `0..i + 1`. So `InScope` reads the
+  table: every integer in it, taken over the cells and the like operands in their order, is a sum of parts that each
+  read one loop.
+- "Like operands of one product are equal" is not asked: they are one group, as in a sum or a `maximum`. "At least one
+  trip" is part of being well formed.
+- For L6: a term differs from that of `unroll.py` by the law left out, and where `unroll.py` computes an operation on
+  literals as an `f32`. Lean computes one only where the result is rational: `exp(0)` is `1`, and `exp(1)` stays.
 
 **L2 to L5. The proofs.** Each fills in the proofs of its file and takes every other lemma as stated. Done when: its
 file builds with no `sorry` and no new axiom. A lemma that cannot be proved as stated is a finding: the unit reports
 the kernel, or the set of places, that stops it, and proposes the changed statement. It does not edit `Statements.lean`
 itself.
 
-L5 is done: `Main.lean` proves both theorems. `uniqueness` rests on `nests_unique` alone and `existence` on `nests_exist`
-alone, both of step 5. No lemma was missing or too weak for them.
+- **L3**, step 2: done. The four lemmas of `Index.lean` are proved as stated. The proof is shorter than the idea in
+  step 2: the last quotient `x / (N - 1)` is zero at every trip but the last, where it is one. So the last trip fixes
+  the last multiple, the others are fixed without it, and no divisors are needed.
 
 **L6. The tie to the unroll.** Build `Check.lean` into a program that reads a kernel of the opset and prints its
 table. Write the kernel out from Python in a format both sides read. Hold the test of "How it is tied to the
