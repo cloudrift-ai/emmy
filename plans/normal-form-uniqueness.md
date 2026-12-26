@@ -27,15 +27,20 @@ Every value is `f32`. Every index is an integer. Every size is a number.
 | Statement | Text | In scope as |
 | --- | --- | --- |
 | `Loop` | `for i in 0..8:` | A loop over a whole axis |
-| `Loop` with a range | `for j in 0..i + 1 of 8:` | A reduce loop from zero to a sum of outer coordinates |
+| `Loop` with a range | `for j in 0..i + 1 of 8:` | A reduce loop from zero to an index expression of outer coordinates |
 | `Load` | `x = load X[i, k]` | A read of an input buffer |
 | `Assign` | `v = a * b` | One value expression |
 | `Accum` | `s <- add(s, v) over k` | A reduction by `add` or `maximum`, read after its loop |
 | `Write` | `out[i] = v` | A store of one value to an output buffer |
+| `Let` | `let f32 c = 0.0` | A literal, bound to a name |
 
 A buffer is an input or an output, never both. Every output cell is written once. Every load is inside its buffer.
 
-Out of scope: `Select`, `Cond`, `Call`, `Recur`, `Init`, `Let`, a loop with a step, and every Kernel IR statement.
+Out of scope: `Select`, `Cond`, `Call`, `Recur`, `Init`, any other `Let`, a loop with a step, and every Kernel IR
+statement.
+
+The opset holds what the normal form writes, not only what a trace gives: a constant becomes a `Let`, and `7 - i`
+becomes `-i + 7`.
 
 ### Expressions
 
@@ -48,7 +53,7 @@ Out of scope: `Ternary`, `Cast`, `Builtin`, `FlatIndex`.
 | Operation | Example | Limit |
 | --- | --- | --- |
 | `+`, `-` | `i + k`, `i - 1` | Loop coordinates and integer literals |
-| `*` | `4 * h + p` | By an integer literal |
+| `*` | `4 * h + p`, `-i + 7` | By an integer literal, which may be negative |
 | `/` | `i / 4` | By a positive integer literal; it floors |
 | `%` | `i % 4` | By a positive integer literal |
 
