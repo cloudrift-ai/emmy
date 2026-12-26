@@ -516,10 +516,27 @@ table with another:
 - No kernel holds a `Let`, a subtraction, a division or a buffer of two dimensions. The seeds hold the last three.
 - `maximum(x, x)` is in many kernels. The normalizer makes it `x`, which is no law of the table, so T5 meets it first.
 
-**T5. The test, and the list of gaps.** For each seed, apply chains of respellers picked by a seed number, and hold the
-three checks. For the enumeration, group by table and hold the same. Print a failure as its smallest pair: two
-kernels, one table, two forms. Then run it wide and write the list of gaps: one entry a cause, each with its smallest
-pair. Done when: the list is written, and the test in the suite holds the seeds and respellers that pass.
+**T5. The test, and the list of gaps.** Done: `test_one_table_one_form.py` holds the three checks,
+`tests/compiler/forms/gaps.py` explains a failure, the forms `ARCHITECTURE.md` has a section on both, and
+`plans/normal-form-gaps.md` is the list of gaps. `gaps.py` was not in the table of files above: it names the known gaps
+that tell two forms apart and finds the smallest kernel a failure shows on.
+
+- The suite walks six chains of six steps from each of the twelve seeds, through the respellers no gap was met through,
+  and reads the enumeration up to size 5. It takes under half a minute.
+- The wide run is the same file with `FORMS_WIDE` set. It took 1,800 chains and 17,997 steps in 13 minutes, and the
+  enumeration at size 7 in 30, on a shared CPU box. In the last run of each every failure had a known cause.
+- A step is held to the form of the step ahead of it, not to the seed's. So one gap does not hide the next one, and every
+  failure is one respeller.
+
+Left open:
+
+- 24 of the 59 respellers meet a gap and stay out of the suite. They are named in the test, and in the list under the gap
+  they show.
+- A second form is set aside by writing what the gap is about in one way on both sides. Two gaps that always come
+  together are named as one, or as the pair.
+- Two respellers make another kernel in a corner, and are not fixed. `move_a_factor_into_a_sum` takes the `1` of
+  `1 * (2.0 * s - m)` for a scale of `s` alone and drops the rest. `split_a_value_into_like_terms` writes `x` as
+  `2.0 * x - x`, which is no number where `x` is the maximum of no trips. The test skips those rewrites.
 
 **L1. The Lean project, definitions, stated lemmas.** Done: `proofs/` builds with `make proofs` and in the `proofs` CI
 job. A normal kernel is a type of its own, `NormalKernel`: a list of nests, each a box of one output buffer with one
