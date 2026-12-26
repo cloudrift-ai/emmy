@@ -554,10 +554,29 @@ Lean's own axioms (`propext`, `Classical.choice`, `Quot.sound`). No statement an
 - **L5**: `Main.lean` proves both theorems. `uniqueness` rests on `nests_unique` alone and `existence` on `nests_exist`
   alone. No lemma was missing or too weak.
 
-**L6. The tie to the unroll.** Build `Check.lean` into a program that reads a kernel of the opset and prints its
-table. Write the kernel out from Python in a format both sides read. Hold the test of "How it is tied to the
-normalizer", skipping where Lean is not installed. Done when: the test runs over every seed and a sample of its
-respellings.
+**L6. The tie to the unroll.** Done: `Check.lean` builds into the program `check`, which reads a kernel as JSON and
+prints its `table`, a record a cell. `lean_kernel.py` writes a Loop IR body for it and spells the terms of both sides one
+way, by no law. `test_lean_agrees.py` holds the two tables to each other on all twelve seeds and on three chains of six
+respellers of each (one for the MLP). They agree. Where a term holds a `maximum` of one operand, the program also prints
+the term with that maximum taken as its operand, and that one is compared: the law left out, and no other. Beyond the
+test, each respeller alone on each seed and 136 chains showed no difference either.
+
+The two tables differ in one more place, which no seed and no respelling holds: an operation on literals with a value
+that is no rational number. `out[i] = exp(1.0) * x` is `2850325/1048576 * x` in `unroll.py`, the `f32` of it, and
+`exp(1) * x` in Lean. Lean is the side that is true of real numbers: in `unroll.py`, `exp(-1000.0) * x` is `0`.
+
+What `table` reads and the Lean opset cannot hold. The writer refuses the first three by name:
+
+- `-inf`, which the respeller `take_the_maximum_with_minus_infinity` writes.
+- A loop that takes no trip. `peel_first_trips` writes one under the causal mask: row 0 has nothing left to sum.
+- A reduction that two statements go on with.
+- An output buffer with a cell nothing stores. The program says it is not well formed.
+
+Every seed is inside the Lean opset. Loop IR states no buffer sizes, so the writer takes a buffer to end at the last cell
+the kernel reads or stores. Left open:
+
+- `make proofs` does not build the program, and neither does CI, so the test skips until someone runs `lake build check`
+  in `proofs/`. The first build compiles the part of Mathlib the definitions import, about 1,700 files.
 
 **L7. Closing the proof.** Once L2 to L5 have landed: check that no `sorry` is left and that the two theorems depend on
 no axiom beyond Lean's own. Make the CI job fail on a `sorry` and block a merge. Add the step to `AGENTS.md`, Lean to
