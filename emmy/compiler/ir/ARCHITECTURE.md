@@ -966,7 +966,7 @@ recurrence a step back outside that recurrence's step.
   is its other term, so no reading of the two as they stand tells the window at any token. A value that reads every
   coordinate another reads but one is asked for at the integers that coordinate takes: the other put there is it where
   the normal form tells the two alike.
-- **The parameters are the smallest box** (`normalize/solve.rs`). What each value passes for each argument is a table,
+- **The parameters are the smallest box** (the `solver` module). What each value passes for each argument is a table,
   a row a value and a column an argument, each value's coordinates read in their digits, so an entry is a sum and holds
   no quotient. The parameters are chosen among the arguments and their digits, each digit also less the number a value
   adds to it. Every argument has to be one expression of them, the same at every value, which over the whole box stays

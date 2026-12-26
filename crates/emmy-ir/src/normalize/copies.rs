@@ -23,7 +23,6 @@ use std::sync::Arc;
 
 use super::definitions::fresh;
 use super::fold::read_counts;
-use super::solve::{kept_name, solve};
 use super::subroutines::{RETURN, storing_nest};
 use super::{calls, extend_simplify_ctx, with_bodies, written_out};
 use crate::Name;
@@ -32,6 +31,7 @@ use crate::body::Body;
 use crate::elementwise::{ElementwiseOp, Operation};
 use crate::expr::{Affine, Expression, IntegerPolyhedron, SimplifyCtx};
 use crate::field::{Exprs, Names};
+use crate::solver::{kept_name, solve};
 use crate::statement::*;
 
 /// `body`, a kernel with its repeated work named, with every run of copies a sum reads one reduction over their

@@ -2,7 +2,7 @@
 //!
 //! A value's cone reads the outside through its arguments, and each argument is a parameter as it stands: nothing is
 //! read into digits and no offset is moved. What the parameters of the subroutine are is solved from the table of
-//! what the values of one way hold at each ([`super::solve`]).
+//! what the values of one way hold at each ([`crate::solver`]).
 
 use std::collections::HashMap;
 use std::sync::Arc;

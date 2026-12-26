@@ -431,7 +431,6 @@ mod selects;
 mod siblings;
 mod simplify;
 mod skeleton;
-mod solve;
 pub(crate) mod subroutines;
 
 pub use axes::*;
@@ -440,13 +439,13 @@ pub use canonical::*;
 pub use congruent::*;
 pub use definitions::*;
 pub use fold::*;
+pub(crate) use outline::summed;
 pub use outline::{stored_subroutine, value_subroutine};
 pub use place::*;
 pub use repeated::reductions_outlined;
 use repeated::repeated_work;
 use roll::roll_chains;
 pub use simplify::*;
-pub(crate) use solve::clear_solutions;
 pub(crate) use subroutines::canonical_calls;
 pub use subroutines::{canonical_contents, canonical_subroutine, with_content, with_contents};
 

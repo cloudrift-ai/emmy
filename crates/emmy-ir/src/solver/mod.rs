@@ -1,5 +1,10 @@
 //! The parameters of one computation that stands at several places: the smallest box every place is a cell of.
 //!
+//! The solver stands apart from the normal form: it reads expressions and ranges and no body. Every step that asks
+//! whether several things are one computation at several places gives it their table and reads its answer, the rule
+//! for what is a subroutine and the steps that share loops, go on from one nest to the next and fold copies alike. It
+//! spells a sum the way the normal form does ([`crate::normalize::summed`]), the one thing it takes from there.
+//!
 //! Each place passes an integer expression of its own coordinates for each argument of the computation as it was
 //! read: a table, a row a place and a column an argument. A place reads its coordinates in their digits
 //! ([`in_their_digits`]): one it reads through a quotient or a remainder by a number is the sum of its digits there, so
@@ -24,12 +29,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::convert::Infallible;
 use std::sync::OnceLock;
 
-use super::digits::in_their_digits;
-use super::outline::summed;
+use self::digits::in_their_digits;
 use crate::Name;
 use crate::elementwise::Operation;
 use crate::expr::{Expression, Interval, QuasiAffine, SimplifyCtx, Term};
 use crate::memo::Memo;
+use crate::normalize::summed;
+
+pub(crate) mod digits;
 
 /// A ratio of two integers, in lowest terms, the divisor above zero.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,7 +137,7 @@ fn whole(a: &[Vec<Ratio>], b: &[Ratio], unknowns: usize) -> Option<Vec<i128>> {
 /// What the table of one computation at several places comes to: how many values each parameter takes, the sides
 /// of the box; what each hole is of the parameters; and what each place passes for each parameter.
 #[derive(Debug, Clone)]
-pub(super) struct Solved {
+pub(crate) struct Solved {
     pub sides: Vec<u128>,
     pub stands: Vec<Expression>,
     pub passed: Vec<Vec<Expression>>,
@@ -633,7 +640,7 @@ fn related(
 }
 
 /// The name of the `position`th parameter of a solved table.
-pub(super) fn kept_name(position: usize) -> Name {
+pub(crate) fn kept_name(position: usize) -> Name {
     // The search for a box names them again for every set of columns, and interning takes a global lock.
     static NAMES: OnceLock<Vec<Name>> = OnceLock::new();
     let named = |position: usize| Name::new(&format!("_k{position}"));
@@ -659,7 +666,7 @@ pub(crate) fn clear_solutions() {
 /// The parameters of the computation whose places hold `table[place][hole]`, each place under its ranges `given`.
 /// `tested` says which holes the computation reads only as the bound of a test, and at no place of a buffer. `None`
 /// where a place reads something of no known range.
-pub(super) fn solve(
+pub(crate) fn solve(
     table: &[Vec<Expression>],
     given: &[&SimplifyCtx],
     tested: &dyn Fn(usize) -> bool,

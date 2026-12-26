@@ -22,7 +22,6 @@ use super::arguments::{Parameter, made_of, parameter};
 use super::canonical::{
     AffineTerms, affine_sum, known_types, rename_ssa_sequential, unranked, value_canonical,
 };
-use super::solve::{kept_name, solve};
 use super::subroutines::{RETURN, storing_nest};
 use super::{
     affine_terms, canonical_subroutine, extend_simplify_ctx, folded, inner_ctx, operations,
@@ -41,6 +40,7 @@ use crate::numbering::{
     unshared,
 };
 use crate::order::updates_ahead;
+use crate::solver::{kept_name, solve};
 use crate::statement::{Call, Load, Roles, Select, SelectBranch, Statement};
 use crate::{Error, Name, Result};
 

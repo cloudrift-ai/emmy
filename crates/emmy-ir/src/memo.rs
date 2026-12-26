@@ -52,7 +52,7 @@ pub fn clear_all() {
         forms.memo().clear();
     }
     crate::identity::identities().clear();
-    crate::normalize::clear_solutions();
+    crate::solver::clear_solutions();
     crate::expr::exact_ranges().clear();
 }
 

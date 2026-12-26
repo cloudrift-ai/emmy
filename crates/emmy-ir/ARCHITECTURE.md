@@ -216,7 +216,7 @@ and whether the two may run in step (`in_step`).
 one subroutine (`by_value`), and asks each group whether it is repeated work. A value is read as a `Site` of
 `normalize/outline.rs`: its cone, every expression the cone reads of the outside an argument, and every place it loads
 a buffer at. The values alike once their integers are left out are one group, and the table of what each passes goes to
-`normalize/solve.rs`, which gives the parameters: the set of arguments and digits with the smallest box. The digits
+the `solver` module, which gives the parameters: the set of arguments and digits with the smallest box. The digits
 are the ones a loop is cut into (`normalize/digits.rs`). A group is made once, as the reading gave it, and nothing is
 matched again when the subroutine is built (`outline_matched`). Which groups are made first is read off which values
 compute which on their way (`ahead_of_their_readers`), and the body is read again after them. `values_of_two_called`

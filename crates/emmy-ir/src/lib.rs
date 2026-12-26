@@ -18,6 +18,7 @@ pub mod normalize;
 pub mod numbering;
 pub mod order;
 pub mod protocol;
+mod solver;
 pub mod statement;
 pub mod text;
 pub mod types;
