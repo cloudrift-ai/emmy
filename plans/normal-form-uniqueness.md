@@ -446,11 +446,22 @@ three checks. For the enumeration, group by table and hold the same. Print a fai
 kernels, one table, two forms. Then run it wide and write the list of gaps: one entry a cause, each with its smallest
 pair. Done when: the list is written, and the test in the suite holds the seeds and respellers that pass.
 
-**L1. The Lean project, definitions, stated lemmas.** Make the project in `proofs/`, with Lean and Mathlib pinned.
-Write the opset, the meaning and the normal kernels from this file. State every lemma of steps 1 to 5 and both
-theorems, each with `sorry` for its proof. Add `make proofs` and the `proofs` CI job, which does not block a merge
-yet. Done when: the project builds, the only `sorry`s are the stated lemmas, and `table` gives the right answer on the
-matrix product, the split of heads and the masked rows of this file.
+**L1. The Lean project, definitions, stated lemmas.** Done: `proofs/` builds with `make proofs` and in the `proofs` CI
+job. A normal kernel is a type of its own, `NormalKernel`: a list of nests, each a box of one output buffer with one
+expression. `IsNormal` and `NormalOf` can still be run. `Statements.lean` holds thirteen lemmas and the two theorems, each
+a named proposition. The proof of each is the theorem of the same name in `Terms`, `Index`, `Roll` or `Main`, and those
+are the only `sorry`s. The build checks tables and normal forms on the matrix product, splitting and merging heads, the
+masked rows and a whole attention. By a script that is not kept, all twelve seeds have a normal form, and 1,165 random
+normal kernels were rebuilt from their tables alone. Left open:
+
+- The four things asked of a kernel in scope are not enough. `out[i] = X[i] + X[3]` over two rows meets them and has no
+  normal form, and neither has the sum of `A[k, j]` over `k` in `0..3` and `j` in `0..i + 1`. So `InScope` reads the
+  table: every integer in it, taken over the cells and the like operands in their order, is a sum of parts that each
+  read one loop.
+- "Like operands of one product are equal" is not asked: they are one group, as in a sum or a `maximum`. "At least one
+  trip" is part of being well formed.
+- For L6: a term differs from that of `unroll.py` by the law left out, and where `unroll.py` computes an operation on
+  literals as an `f32`. Lean computes one only where the result is rational: `exp(0)` is `1`, and `exp(1)` stays.
 
 **L2 to L5. The proofs.** Each fills in the proofs of its file and takes every other lemma as stated. Done when: its
 file builds with no `sorry` and no new axiom. A lemma that cannot be proved as stated is a finding: the unit reports

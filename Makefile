@@ -1,4 +1,4 @@
-.PHONY: help setup setup-agent clean bench bench-force bench-kernels bench-kernels-tune test-compose test-durations test-corpus-regen lint format git-sha-guard pypi-dist \
+.PHONY: help setup setup-agent clean bench bench-force bench-kernels bench-kernels-tune test-compose test-durations test-corpus-regen proofs lint format git-sha-guard pypi-dist \
 	serve-models serve-config serve-config-guard serve-goldens serve-warm serve-image serve-verify serve-push native-image
 
 help:
@@ -25,6 +25,7 @@ help:
 	@echo "                    (docker/emmy-native)"
 	@echo "  test-durations - Re-measure tests/durations_cpu.json (the order of the tests on CI)"
 	@echo "  test-corpus-regen - Restamp the realization corpus after a lowering / codec change (COMPLETE=1 adds entries)"
+	@echo "  proofs         - Build the Lean proofs (proofs/, requires elan)"
 	@echo "  clean          - Remove virtual environment and generated files"
 	@echo "  test-compose   - Test docker-compose generation with sample config"
 
@@ -105,6 +106,10 @@ test-corpus-regen: setup
 # workflow commits the result to main. xdist uses all available cores for the CPU suite.
 test-durations: setup
 	EMMY_GOLDEN_FILE= ./venv/bin/pytest tests/ -q -p no:randomly -n auto --dist=loadgroup --write-durations
+
+# Mathlib comes compiled from its cache; building it from source takes hours.
+proofs:
+	cd proofs && lake exe cache get && lake build
 
 # The name the docs reference; the stock (no tune DB) lane is the default.
 bench-kernels: bench-kernels-clean

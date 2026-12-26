@@ -1,0 +1,31 @@
+name: Proofs
+
+# Any base branch: the proof units open their pull requests into a feature branch.
+on:
+  pull_request:
+    paths:
+      - "proofs/**"
+      - ".github/workflows/proofs.yml"
+
+concurrency:
+  group: proofs-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # Not a required check, and a `sorry` is a warning: a proof may be open while the others land.
+  proofs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install elan
+        run: |
+          curl -sSfL https://elan.lean-lang.org/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Build the proofs
+        run: make proofs
