@@ -411,12 +411,7 @@ def _by(laws: frozenset[str], term: Term, seen: dict[Term, Term]) -> Term:
     for atom, coefficient in term.atoms.items():
         if isinstance(atom, Applied):
             operands = [_by(laws, operand, seen) for operand in atom.operands]
-            if atom.operation == "divide" and "quotient by a number" in laws and not operands[1].atoms and operands[1].constant:
-                value = unroll._sum([(1 / operands[1].constant, operands[0])])
-            elif atom.operation == "divide" and "quotient by a number" in laws and operands[0] == unroll._number(0):
-                value = operands[0]
-            elif atom.operation in ("multiply", "maximum"):
-                operands = dict.fromkeys(operands) if "maximum(x, x)" in laws and atom.operation == "maximum" else operands
+            if atom.operation in ("multiply", "maximum"):
                 value = reduce(unroll._OPERATIONS[atom.operation], operands)
             else:
                 value = unroll._OPERATIONS[atom.operation](*operands)
@@ -436,7 +431,7 @@ def _rounded(value: unroll.Exact) -> unroll.Exact:
 
 #: What a normal form does to a table that no law of it says. ``start`` is no law: the number a maximum starts from is
 #: kept as an operand.
-LAWS = ("quotient by a number", "maximum(x, x)", "decimals")
+LAWS = ("decimals",)
 
 
 def law_of(given: Body, normal: Body) -> str | None:

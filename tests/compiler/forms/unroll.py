@@ -9,12 +9,15 @@ cell (:class:`Cell`) or an operation applied to terms (:class:`Applied`). Two te
 
 - a sum has no order and merges like atoms, and a literal scale goes into it;
 - ``multiply`` and ``maximum`` have no order, no nesting and a neutral value, ``1`` and ``-inf``;
+- ``maximum`` holds an operand once: the maximum of a value and itself is the value;
 - a reduction is its operation over its trips;
 - an operation on literals is its value;
-- a quotient or a remainder in an index is computed.
+- a quotient by a number whose reciprocal is exact, a power of two, is the product by it;
+- a quotient or a remainder in an index is computed;
+- a value a kernel computes is finite, so zero over a value is zero and a sum that adds an infinity is that infinity.
 
-So a product over a sum is not multiplied out, a quotient is no product by a reciprocal, and ``maximum(x, x)`` is not
-``x``.
+So a product over a sum is not multiplied out, and a quotient by any other number or by a value is no product by a
+reciprocal.
 """
 
 from __future__ import annotations
@@ -155,6 +158,9 @@ def _sum(parts: Iterable[tuple[Exact, Term]]) -> Term:
         constant += scale * term.constant
     if math.isnan(constant):
         raise ArithmeticError("NaN")
+    if math.isinf(constant):
+        # A value a kernel computes is finite, so an infinity it adds is the sum.
+        return Term(frozendict(), constant)
     return Term(frozendict({atom: coefficient for atom, coefficient in atoms.items() if coefficient}), constant)
 
 
@@ -173,8 +179,9 @@ def _product(one: Term, other: Term) -> Term:
 
 
 def _maximum(one: Term, other: Term) -> Term:
-    """The largest of the literals stands as one operand, and ``-inf`` as none."""
-    operands = [*_operands("maximum", one), *_operands("maximum", other)]
+    """The largest of the literals stands as one operand, and ``-inf`` as none. An operand stands once: the maximum of a
+    value and itself is the value."""
+    operands = [*dict.fromkeys([*_operands("maximum", one), *_operands("maximum", other)])]
     literal = max((term.constant for term in operands if not term.atoms), default=-math.inf)
     operands = [term for term in operands if term.atoms]
     if literal != -math.inf or not operands:
@@ -196,13 +203,26 @@ def _applied(operation: str, operands: Iterable[Term]) -> Term:
 
 def _opaque(operation: str, operands: tuple[Term, ...]) -> Term:
     """An operation nothing is known of but its operands. On literals it is its value: a quotient is exact, any other
-    the ``f32`` it computes."""
+    the ``f32`` it computes. Two quotients are known: one by a number whose reciprocal is exact, a power of two, is the
+    product by it, and zero over a value is zero, since a value a kernel computes is finite."""
+    if operation == "divide" and operands[0].atoms and _exact_reciprocal(operands[1]):
+        return _sum([(1 / operands[1].constant, operands[0])])
+    if operation == "divide" and operands[0] == _number(0) and operands[1].atoms:
+        return operands[0]
     if any(term.atoms for term in operands):
         return Term(frozendict({Applied(operation, operands): Fraction(1)}))
     if operation == "divide":
         return _number(operands[0].constant / operands[1].constant)
     with np.errstate(all="ignore"):
         return _number(float(ElementwiseImpl(operation)(*(np.float32(float(term.constant)) for term in operands))))
+
+
+def _exact_reciprocal(term: Term) -> bool:
+    """Whether ``term`` is a number whose reciprocal an ``f32`` holds exactly: a power of two it can hold."""
+    if term.atoms or isinstance(term.constant, float) or term.constant == 0:
+        return False
+    size = abs(term.constant)
+    return (size.numerator == 1 or size.denominator == 1) and math.log2(size).is_integer() and abs(math.log2(size)) <= 126
 
 
 #: The operations of a value, by name.

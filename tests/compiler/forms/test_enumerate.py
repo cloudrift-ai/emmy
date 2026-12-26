@@ -14,7 +14,7 @@ from tests.compiler.forms.enumerate import kernels
 from tests.compiler.forms.unroll import table
 
 #: By size: the kernels up to it, the tables they have, and the tables two or more of them share.
-COUNTS = {1: (0, 0, 0), 2: (1, 1, 0), 3: (13, 9, 3), 4: (154, 80, 32), 5: (2270, 949, 448)}
+COUNTS = {1: (0, 0, 0), 2: (1, 1, 0), 3: (13, 8, 4), 4: (154, 63, 30), 5: (2270, 670, 354)}
 
 
 @pytest.mark.parametrize("size", COUNTS)

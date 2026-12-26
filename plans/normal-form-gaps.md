@@ -72,8 +72,9 @@ The list below is as it was found. These entries were closed on the prototype br
 | 1.8 | A reduction split in parts, or written out, is not joined | closed, but for the shapes named below |
 | 1.1 | A loop split in parts is not joined | closed, but for two blocks each at a row of its own (`O[h] = K[0]`, `O[h + 2] = K[1]`), and two trips of which one index rises and another falls |
 | 1.2 | Two equal halves are joined only where they were spelled alike | closed: each part is compared by the form it has alone |
+| 3.1 to 3.4 | Laws the table does not have | closed by decision: all four are laws of the test's table now. `maximum(x, x)` is `x` and a quotient by a number whose reciprocal is exact is the product by it, both exact; zero over a value is zero and a sum that adds an infinity is that infinity, both under the assumption the design states, that a value a kernel computes is finite |
 
-Still open: 1.4, 1.14 to 1.16, 2.2, 3.2 to 3.4, 5.1 and 5.2. Of 1.8 these stay in parts:
+Still open: 1.4, 1.14 to 1.16, 2.2, 5.1 and 5.2. Of 1.8 these stay in parts:
 
 - A maximum with every trip written out: its loop would start from a number the kernel does not hold (2.2).
 - A sum of one value over several trips, which stays a loop while written out it is that many times the value.
@@ -97,11 +98,7 @@ Decided by the user on 2026-12-26. None of these is built yet.
 | 2.2 | The start of a maximum: `-1e30` as the kernels start it, or `-inf` | `-inf`. A maximum over one trip is that trip, and a loop and its trips written out are one form. Every kernel that takes a maximum changes its start, in the code generators too |
 | 1.4 | The order of the digits of a joined loop | From the store: the last dimension of the stored buffer runs fastest. This also covers a loop that walks its trips in the order of other digits |
 | 1.1 | Two trips of which one index rises and another falls | Take the solver change that joins them, though it changes which chains of two steps roll. Every stored form that moves is listed |
-| 3.3, 3.4 | `0 / y` is `0`, and `x + -inf` is `-inf` | Both stay, as laws on the table, under the assumption the design states: computed values are finite |
 | | A loop some loads read forwards and some backwards | Pick the direction by the role of the buffers, never by a name |
-
-Two more rules go on the law table with no question, since both are exact: `maximum(x, x)` is `x` (3.1), and a
-quotient by a number whose reciprocal is exact is the product by it (3.2).
 
 ## How to see one
 
