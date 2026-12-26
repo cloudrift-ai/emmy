@@ -4,17 +4,21 @@ import NormalForm.Meaning
 /-!
 # Normal kernels
 
-A normal kernel is a type of its own, not a body of the opset. It is a list of nests. A nest stores one box of cells of
-an output buffer, with one expression for all of them:
+A normal kernel is a type of its own, not a body of the opset. It is a list of nests. A nest stores the cells of an
+output buffer that are one computation, in the order of their places. It is one loop, and its trip `t` is the position
+of a cell in that list, so any set of cells is a nest.
+
+A reduction is rolled the same way. The operands it takes at all the trips around it are one list, the operands of trip
+0 first, and an operand reads nothing but its position in that list. The sum of each row of a matrix is
 
 ```
-for h in 0..2:
-  for p in 0..4:
-    out[h, p] = sum over k in 0..3 of A[h, k] * X[4 * h + p]
+for t in 0..2:
+  out[t] = sum over k in 0..3 of A[(3 * t + k) / 3, (3 * t + k) - 3 * ((3 * t + k) / 3)]
 ```
 
-The loops of a nest are the dimensions of its box and have no names: a *point* lists the trip of every loop around an
-expression, the outermost first. Reading the expression at a point gives the term of that cell (`Value.at_`).
+where `3 * t` operands are ahead of those of row `t`. So every integer of a normal kernel is a function of one number,
+and such a function has one spelling (`Affine`). Reading the expression of a nest at trip `t` gives the term of that cell
+(`Value.at_`).
 
 `IsNormal` states the conditions. `NormalOf` ties a normal kernel to a kernel of the opset: it has the same table.
 -/
@@ -23,63 +27,59 @@ namespace NormalForm
 
 /-! ### An index in its one spelling -/
 
-/-- An integer as a function of a point: a constant, and for every loop whole multiples of the trip `x` and of its
-quotients. The list `[b₁, b₂, b₃]` of a loop is `b₁ * x + b₂ * (x / 2) + b₃ * (x / 3)`. -/
+/-- An integer as a function of one trip `x`: a constant, and whole multiples of `x` and of its quotients. The multiples
+`[b₁, b₂, b₃]` are `b₁ * x + b₂ * (x / 2) + b₃ * (x / 3)`. -/
 structure Affine where
   constant : ℤ
-  parts : List (List ℤ)
+  multiples : List ℤ
   deriving DecidableEq, Repr
 
-/-- What the multiples of one loop give at trip `x`. -/
+/-- What the multiples give at trip `x`. -/
 def quotients (b : List ℤ) (x : ℕ) : ℤ := (b.mapIdx fun i c => c * ((x / (i + 1) : ℕ) : ℤ)).sum
 
-def Affine.at_ (a : Affine) (point : List ℕ) : ℤ := a.constant + (List.zipWith quotients a.parts point).sum
+def Affine.at_ (a : Affine) (x : ℕ) : ℤ := a.constant + quotients a.multiples x
 
-/-- An index under loops of the given numbers of trips has a multiple for each quotient that is not always zero: up to
-`x / (N - 1)` for a loop of `N` trips. -/
-def Affine.Fits (extents : List ℕ) (a : Affine) : Prop := a.parts.map List.length = extents.map (· - 1)
+/-- An index read at `trips` trips has a multiple for each quotient that is not always zero: up to `x / (trips - 1)`. -/
+def Affine.Fits (trips : ℕ) (a : Affine) : Prop := a.multiples.length = trips - 1
+
+/-- The same integer as an index of the opset, with `i` for the trip. -/
+def Affine.index (a : Affine) (i : Index) : Index :=
+  a.multiples.zipIdx.foldl (fun sum (c, n) => .add sum (.mul c (.div i (n + 1)))) (.lit a.constant)
 
 /-! ### The expression of a nest -/
 
-/-- One expression for every cell of a nest: a `Tree` whose integers are functions of the point, and whose groups are
-reductions. A group is one operand that also reads the trip of its own loop, the innermost. Its `count` says how many
-trips the loop takes at a point, and its `extent` is the most it takes at any. A group of extent 1 is a plain operand. -/
+/-- One expression for every trip around it: a `Tree` whose integers are functions of the trip, and whose groups are
+reductions. A group is `(ahead, body)`. `ahead` says how many operands of the group stand ahead of those of trip `t`, over
+all the trips before it, and `body` is the operand at each position of the whole list. So at trip `t` the group is a loop
+`for k in 0..ahead(t + 1) - ahead(t)` over `body` at `ahead(t) + k`. -/
 inductive Value
   | cell (buffer : Buffer) (place : List Affine)
-  | apply (head : Head) (groups : List (ℕ × Affine × Value))
+  | apply (head : Head) (groups : List (Affine × Value))
   deriving Repr
 
-/-- The term an expression gives at a point. Every reduction is written out. -/
-def Value.at_ (point : List ℕ) : Value → Tree
-  | cell b place => .cell b (place.map (·.at_ point))
-  | apply h groups => .apply h (ofGroups groups)
+/-- The term an expression gives at a trip. Every reduction is written out. -/
+def Value.at_ : Value → (t : ℕ) → Tree
+  | cell b place, t => .cell b (place.map (·.at_ t))
+  | apply h groups, t => .apply h (ofGroups groups t)
 where
-  ofGroups : List (ℕ × Affine × Value) → List (List Tree)
-    | [] => []
-    | (_, count, body) :: rest =>
-        (List.range (count.at_ point).toNat).map (fun k => body.at_ (point ++ [k])) :: ofGroups rest
+  ofGroups : List (Affine × Value) → ℕ → List (List Tree)
+    | [], _ => []
+    | (ahead, body) :: rest, t =>
+        (List.range ((ahead.at_ (t + 1)).toNat - (ahead.at_ t).toNat)).map (fun k => body.at_ ((ahead.at_ t).toNat + k)) ::
+          ofGroups rest t
 
-/-- The points with one more loop inside, of `count` trips. -/
-def extend (points : List (List ℕ)) (count : List ℕ → ℕ) : List (List ℕ) :=
-  points.flatMap fun p => (List.range (count p)).map fun k => p ++ [k]
-
-/-- Every point of a box. -/
-def box : List ℕ → List (List ℕ)
-  | [] => [[]]
-  | n :: rest => (List.range n).flatMap fun k => (box rest).map (k :: ·)
-
-/-- A nest: `buffer[corner + point] = value` for every point of the box of the given sizes. -/
+/-- A nest: `for t in 0..trips: buffer[place at t] = value at t`. -/
 structure Nest where
   buffer : Buffer
-  corner : List ℕ
-  sizes : List ℕ
+  trips : ℕ
+  place : List Affine
   value : Value
   deriving Repr
 
-def cellOf (b : Buffer) (corner point : List ℕ) : Cell := ⟨b, List.zipWith (fun c p => ((c + p : ℕ) : ℤ)) corner point⟩
+/-- What a nest stores at trip `t`. -/
+def Nest.entry (n : Nest) (t : ℕ) : Cell × Tree := (⟨n.buffer, n.place.map (·.at_ t)⟩, n.value.at_ t)
 
-def Nest.entries (n : Nest) : List (Cell × Tree) :=
-  (box n.sizes).map fun p => (cellOf n.buffer n.corner p, n.value.at_ p)
+def Nest.entries (n : Nest) : List (Cell × Tree) := (List.range n.trips).map n.entry
 
 structure NormalKernel where
   inputs : List (Buffer × List ℕ)
@@ -146,20 +146,18 @@ where
     | [] => True
     | t :: rest => Spelled t ∧ ofGroup rest
 
-/-- The indices of an expression and its reductions, under loops of the given extents that run over `points`. -/
-def Value.Fits : Value → (extents : List ℕ) → (points : List (List ℕ)) → Prop
-  -- every index has its one spelling
-  | cell _ place, extents, _ => ∀ a ∈ place, a.Fits extents
-  | apply _ groups, extents, points => ofGroups groups extents points
+/-- Every index of an expression that is read at `trips` trips has its one spelling, and every reduction is rolled. -/
+def Value.Fits : Value → (trips : ℕ) → Prop
+  | cell _ place, trips => ∀ a ∈ place, a.Fits trips
+  | apply _ groups, trips => ofGroups groups trips
 where
-  ofGroups : List (ℕ × Affine × Value) → List ℕ → List (List ℕ) → Prop
-    | [], _, _ => True
-    | (extent, count, body) :: rest, extents, points =>
-        -- every range end has its one spelling
-        count.Fits extents ∧
-        -- a reduction takes a trip at every point, and its extent is the most trips it takes
-        (∀ p ∈ points, 1 ≤ count.at_ p ∧ count.at_ p ≤ extent) ∧ (∃ p ∈ points, count.at_ p = extent) ∧
-        body.Fits (extents ++ [extent]) (extend points fun p => (count.at_ p).toNat) ∧ ofGroups rest extents points
+  ofGroups : List (Affine × Value) → ℕ → Prop
+    | [], _ => True
+    | (ahead, body) :: rest, trips =>
+        -- `ahead` is read at the end of the last trip too. No operand is ahead of the first trip, and every trip has one
+        ahead.Fits (trips + 1) ∧ ahead.at_ 0 = 0 ∧ (∀ t < trips, ahead.at_ t < ahead.at_ (t + 1)) ∧
+        -- the operand is read once for each position in the list of all of them
+        body.Fits (ahead.at_ trips).toNat ∧ ofGroups rest trips
 
 /-! Both conditions can be run. -/
 
@@ -181,44 +179,41 @@ end
 
 instance (t : Tree) : Decidable (Spelled t) := decSpelled t
 
-instance (extents : List ℕ) (a : Affine) : Decidable (a.Fits extents) := inferInstanceAs (Decidable (_ = _))
+instance (trips : ℕ) (a : Affine) : Decidable (a.Fits trips) := inferInstanceAs (Decidable (_ = _))
 
 mutual
 
-private def decFits : (v : Value) → (extents : List ℕ) → (points : List (List ℕ)) → Decidable (v.Fits extents points)
-  | .cell _ place, extents, _ => inferInstanceAs (Decidable (∀ a ∈ place, a.Fits extents))
-  | .apply _ groups, extents, points => decFitsGroups groups extents points
+private def decFits : (v : Value) → (trips : ℕ) → Decidable (v.Fits trips)
+  | .cell _ place, trips => inferInstanceAs (Decidable (∀ a ∈ place, a.Fits trips))
+  | .apply _ groups, trips => decFitsGroups groups trips
 
-private def decFitsGroups : (l : List (ℕ × Affine × Value)) → (extents : List ℕ) → (points : List (List ℕ)) →
-    Decidable (Value.Fits.ofGroups l extents points)
-  | [], _, _ => isTrue trivial
-  | (_, _, body) :: rest, extents, points =>
+private def decFitsGroups : (l : List (Affine × Value)) → (trips : ℕ) → Decidable (Value.Fits.ofGroups l trips)
+  | [], _ => isTrue trivial
+  | (_, body) :: rest, trips =>
       @instDecidableAnd _ _ inferInstance (@instDecidableAnd _ _ inferInstance (@instDecidableAnd _ _ inferInstance
-        (@instDecidableAnd _ _ (decFits body _ _) (decFitsGroups rest extents points))))
+        (@instDecidableAnd _ _ (decFits body _) (decFitsGroups rest trips))))
 
 end
 
-instance (v : Value) (extents : List ℕ) (points : List (List ℕ)) : Decidable (v.Fits extents points) :=
-  decFits v extents points
+instance (v : Value) (trips : ℕ) : Decidable (v.Fits trips) := decFits v trips
 
-/-- The kind of the cells of a nest. -/
-def Nest.kind (n : Nest) : List ℤ := (n.value.at_ (n.sizes.map fun _ => 0)).kind
+/-- Which computation a cell of a table is: its buffer, and the kind of its term. -/
+def computationOf (e : Cell × Tree) : List ℤ := e.1.buffer :: e.2.kind
 
 /-- A kernel is normal. -/
 @[mk_iff]
 structure IsNormal (F : NormalKernel) : Prop where
-  /-- **1.** The loops of a nest are the dimensions of its output buffer. The nests store every output cell, once. Two
-  nests of one buffer are two computations, and the nests stand in the order of their first cells. -/
-  loops : ∀ n ∈ F.nests, n.corner.length = n.sizes.length ∧ 0 ∉ n.sizes
+  /-- **1.** The nests store every output cell, once. There is one nest for each computation, in the order of these. -/
   cells : ((F.nests.flatMap Nest.entries).map Prod.fst).Perm
     (F.outputs.flatMap fun (b, sizes) => (placesOf sizes).map (Cell.mk b))
-  apart : F.nests.Pairwise fun n m => n.buffer = m.buffer → n.kind ≠ m.kind
-  order : F.nests.Pairwise fun n m => n.buffer :: n.corner < m.buffer :: m.corner
-  /-- **2 and 3.** At every cell the value is a sum in the one spelling of its term. So its operands stand in their one
-  order, and like operands are one reduction, whose trips are the operands in the order of their places. -/
-  spelled : ∀ n ∈ F.nests, ∀ p ∈ box n.sizes, (n.value.at_ p).isSum ∧ Spelled (n.value.at_ p)
+  apart : F.nests.Pairwise fun n m => computationOf (n.entry 0) < computationOf (m.entry 0)
+  /-- **2.** A nest takes a trip, and its trips are its cells in the order of their places. -/
+  trips : ∀ n ∈ F.nests, 0 < n.trips ∧ n.entries.Pairwise fun d e => d.1.place < e.1.place
+  /-- **3.** At every trip the value is a sum in the one spelling of its term. So its operands stand in their one order,
+  and like operands are one reduction, whose trips are the operands in the order of their places. -/
+  spelled : ∀ n ∈ F.nests, ∀ t < n.trips, (n.value.at_ t).isSum ∧ Spelled (n.value.at_ t)
   /-- **4.** Every index and every range end has its one spelling. -/
-  indices : ∀ n ∈ F.nests, n.value.Fits n.sizes (box n.sizes)
+  indices : ∀ n ∈ F.nests, (∀ a ∈ n.place, a.Fits n.trips) ∧ n.value.Fits n.trips
 
 instance (F : NormalKernel) : Decidable (IsNormal F) := decidable_of_iff _ (isNormal_iff F).symm
 
@@ -231,31 +226,5 @@ structure NormalOf (K : Kernel) (F : NormalKernel) : Prop where
   table : F.table = table K
 
 instance (K : Kernel) (F : NormalKernel) : Decidable (NormalOf K F) := decidable_of_iff _ (normalOf_iff K F).symm
-
-/-! ### What the form asks of a kernel -/
-
-/-- An integer that is a sum of parts, each of which reads the trip of one loop. -/
-def Separates (points : List (List ℕ)) (f : List ℕ → ℤ) : Prop :=
-  ∃ (c : ℤ) (part : ℕ → ℕ → ℤ), ∀ p ∈ points, f p = c + (p.mapIdx part).sum
-
-/-- One term for each point, all of one kind, and every integer in them separates: each index, and how many operands
-each group has. An operand of a group reads its position in the group as one more loop. -/
-inductive Splits : List (List ℕ) → (List ℕ → Tree) → Prop
-  | cell {points family} (b) (place : List (List ℕ → ℤ)) :
-      (∀ f ∈ place, Separates points f) → (∀ p ∈ points, family p = .cell b (place.map (· p))) → Splits points family
-  | apply {points family} (h) (groups : List ((List ℕ → ℕ) × (List ℕ → Tree))) :
-      (∀ g ∈ groups, Separates points fun p => g.1 p) →
-      (∀ g ∈ groups, Splits (extend points g.1) g.2) →
-      (∀ p ∈ points, family p = .apply h (groups.map fun g => (List.range (g.1 p)).map fun k => g.2 (p ++ [k]))) →
-      Splits points family
-
-/-- The kernels that have a normal form. The cells of an output buffer that are one computation fill a box of that
-buffer, and every integer of theirs separates. The condition reads the table alone, so of two equivalent kernels both
-are in scope or neither. -/
-def InScope (K : Kernel) : Prop :=
-  ∀ e ∈ table K, ∃ (corner sizes : List ℕ) (family : List ℕ → Tree),
-    corner.length = sizes.length ∧ Splits (box sizes) family ∧
-    ((table K).filter fun d => d.1.buffer = e.1.buffer ∧ d.2.kind = e.2.kind).Perm
-      ((box sizes).map fun p => (cellOf e.1.buffer corner p, family p))
 
 end NormalForm
