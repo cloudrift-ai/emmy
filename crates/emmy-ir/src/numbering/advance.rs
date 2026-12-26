@@ -20,7 +20,8 @@ use crate::Name;
 use crate::axis::{Axis, Dim};
 use crate::body::Body;
 use crate::elementwise::Operation;
-use crate::expr::Expression;
+use crate::expr::{Expression, SimplifyCtx};
+use crate::solver::Placed;
 use crate::statement::{Loop, Statement};
 
 /// The integers of blocks of one skeleton: where each is written in the first block, and what it is at each block.
@@ -63,17 +64,73 @@ impl Holes {
             .collect()
     }
 
-    /// The roll's reading of one more block, `its` integers: why it is no next step of the blocks so far, where it
-    /// is none. Every integer moves by one amount from each block to the next, and the second block says the amount.
-    fn off_stride(&self, its: &[i64]) -> Option<String> {
-        let index = self.values.first().map_or(1, Vec::len);
-        self.values.iter().zip(its).find_map(|(held, value)| {
-            let delta = match held.get(1) {
-                Some(second) => second - held[0],
-                None => value - held[0],
-            };
-            let expected = held[0] + delta * index as i64;
-            (*value != expected).then(|| {
+    /// How far each integer moves from each block to the next over the first `steps` blocks, where those are one
+    /// walk. The blocks are the places of one computation in a row, each a row of its integers, and the solver says
+    /// what every integer is at any place ([`Placed`]): `None` where it is no one amount a step for some integer.
+    fn stride(&self, steps: usize) -> Option<Vec<i64>> {
+        // The integers that move at all, each column of them once.
+        let mut columns: Vec<&[i64]> = Vec::new();
+        let mut known: HashMap<&[i64], usize> = HashMap::new();
+        let of: Vec<Option<usize>> = (self.values.iter())
+            .map(|held| {
+                let held = &held[..steps];
+                let moves = held.iter().any(|value| *value != held[0]);
+                moves.then(|| {
+                    *known.entry(held).or_insert_with(|| {
+                        columns.push(held);
+                        columns.len() - 1
+                    })
+                })
+            })
+            .collect();
+        if columns.is_empty() {
+            return Some(vec![0; self.values.len()]);
+        }
+        let rows: Vec<Vec<Expression>> = (0..steps)
+            .map(|step| {
+                columns
+                    .iter()
+                    .map(|held| Expression::int(held[step]))
+                    .collect()
+            })
+            .collect();
+        let rows: Vec<(&[Expression], i64)> = (rows.iter().enumerate())
+            .map(|(step, row)| (&row[..], step as i64))
+            .collect();
+        let placed = Placed::of(&rows, &SimplifyCtx::empty())?;
+        Some(
+            of.iter()
+                .map(|at| at.map_or(0, |at| placed.by[at]))
+                .collect(),
+        )
+    }
+
+    /// How many of the blocks, from the first, are one walk, and how far each integer moves a step over those: any
+    /// two blocks of one skeleton are a walk of two steps, and a walk holds for every stretch of it from the first.
+    fn walked(&self) -> (usize, Vec<i64>) {
+        let all = self.values.first().map_or(1, Vec::len);
+        if let Some(by) = self.stride(all) {
+            return (all, by);
+        }
+        let Some(mut by) = self.stride(2.min(all)) else {
+            return (1, vec![0; self.values.len()]);
+        };
+        let (mut holds, mut fails) = (2.min(all), all);
+        while fails - holds > 1 {
+            let half = (holds + fails) / 2;
+            match self.stride(half) {
+                Some(found) => (holds, by) = (half, found),
+                None => fails = half,
+            }
+        }
+        (holds, by)
+    }
+
+    /// Why the block `index` is no next step of the walk before it, each of whose integers moves `by` a step.
+    fn off_stride(&self, index: usize, by: &[i64]) -> Option<String> {
+        self.values.iter().zip(by).find_map(|(held, delta)| {
+            let (value, expected) = (held[index], held[0] + delta * index as i64);
+            (value != expected).then(|| {
                 format!(
                     "an integer of step {index} is {value}, where {} moving {delta} a step gives {expected}",
                     held[0]
@@ -83,15 +140,10 @@ impl Holes {
     }
 
     /// The roll's reading of the blocks: each integer that moves, where it is written, its value at the first block
-    /// and its move per step.
-    fn strides(&self) -> Vec<(usize, i64, i64)> {
-        let moves = (self.places.iter().zip(&self.values)).map(|(place, held)| {
-            (
-                *place,
-                held[0],
-                held.get(1).map_or(0, |next| next - held[0]),
-            )
-        });
+    /// and its move per step, `by`.
+    fn strides(&self, by: &[i64]) -> Vec<(usize, i64, i64)> {
+        let moves = (self.places.iter().zip(&self.values).zip(by))
+            .map(|((place, held), delta)| (*place, held[0], *delta));
         moves.filter(|(.., delta)| *delta != 0).collect()
     }
 }
@@ -297,18 +349,10 @@ pub fn prove(bodies: &[Body]) -> std::result::Result<Proved, String> {
     let first = Apart::of(&step, &spelled_key);
     let mut holes = Holes::of(&first);
     let mut steps = 1;
+    // The bodies of the first one's skeleton are one computation at places in a row.
     for (index, body) in bodies.iter().enumerate().skip(1) {
         let other = body.apart();
-        let one = other.number == first.number && other.integers.len() == first.integers.len();
-        let why = match one {
-            true => holes.off_stride(&other.values()),
-            false => Some(another(index)),
-        };
-        if let Some(why) = why {
-            stopped = Some(why);
-            break;
-        }
-        if !holes.take(other) {
+        if other.number != first.number || !holes.take(other) {
             stopped = Some(another(index));
             break;
         }
@@ -317,9 +361,20 @@ pub fn prove(bodies: &[Body]) -> std::result::Result<Proved, String> {
     if steps < 2 {
         return Err(stopped.unwrap_or_default());
     }
+    // How far they are one walk is the solver's to say.
+    let (walked, by) = holes.walked();
+    if walked < steps {
+        stopped = holes
+            .off_stride(walked, &by)
+            .or_else(|| Some(another(walked)));
+        steps = walked;
+    }
+    if steps < 2 {
+        return Err(stopped.unwrap_or_default());
+    }
     Ok(Proved {
         step,
-        moves: holes.strides(),
+        moves: holes.strides(&by),
         steps,
         stopped,
     })

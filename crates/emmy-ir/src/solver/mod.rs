@@ -37,6 +37,9 @@ use crate::memo::Memo;
 use crate::normalize::summed;
 
 pub(crate) mod digits;
+mod placed;
+
+pub(crate) use placed::Placed;
 
 /// A ratio of two integers, in lowest terms, the divisor above zero.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
