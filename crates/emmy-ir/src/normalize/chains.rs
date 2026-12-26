@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::definitions::running_states;
+use super::drop_unread_values;
 use crate::body::Body;
 use crate::dtype::DType;
 use crate::elementwise::Operation;
@@ -227,10 +228,31 @@ pub(crate) fn chains_in_one_order(body: &Body) -> Result<Body> {
         return Ok(body.clone());
     }
     // The order of two operands: the loops around each, then what each computes with no buffer named, then with the
-    // buffers named, as the order of the statements reads them.
-    let role = roles(body, None);
-    let by_role = value_numbers(body, &role_key(&role), Chains::Flat);
-    let spelled = value_numbers(body, &spelled_key, Chains::Flat);
+    // buffers named. A buffer is told by its role in the kernel, and the role is read of the kernel with every chain
+    // one operation over its operands: read of the nest a chain was given in, the order followed that nest, and one
+    // product had two forms in turn.
+    let flat = body.map_stmts(&mut |stmt| {
+        let held = match &**stmt {
+            Statement::Assign(a) => chains.iter().find(|(name, ..)| *name == a.name),
+            _ => None,
+        };
+        let Some((_, op, _, held, _)) = held else {
+            return Some(stmt.clone());
+        };
+        let Statement::Assign(a) = &**stmt else {
+            return Some(stmt.clone());
+        };
+        let Some(value) = (held.values.iter().cloned())
+            .reduce(|chain, operand| Expression::apply(*op, vec![chain, operand]))
+        else {
+            return Some(stmt.clone());
+        };
+        Some(Arc::new(Statement::Assign(Assign { value, ..a.clone() })))
+    });
+    let flat = drop_unread_values(&flat);
+    let role = roles(&flat, None);
+    let unnamed = value_numbers(&flat, &role_key(&role), Chains::Flat);
+    let spelled = value_numbers(&flat, &spelled_key, Chains::Flat);
     let mut depth: HashMap<Name, usize> = HashMap::new();
     fn depths(body: &Body, at: usize, out: &mut HashMap<Name, usize>) {
         for stmt in body.stmts() {
@@ -247,7 +269,7 @@ pub(crate) fn chains_in_one_order(body: &Body) -> Result<Body> {
         (
             name.is_none(),
             name.and_then(|name| depth.get(name)).copied().unwrap_or(0),
-            name.and_then(|name| by_role.values.get(name)).cloned(),
+            name.and_then(|name| unnamed.values.get(name)).cloned(),
             name.and_then(|name| spelled.values.get(name)).cloned(),
             operand.text(),
         )

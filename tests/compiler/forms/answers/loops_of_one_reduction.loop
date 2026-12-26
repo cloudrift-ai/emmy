@@ -44,3 +44,14 @@ for i in 0..2:
     O[4 * i + j] = z
     s <- add(s, z) over i, j
 P[0] = s
+# kernel: A product of four loads at the digits of one loop. Its operands stand by what each computes alone: by the role of its buffer in the kernel, which follows the nest the product was given in, it had two forms in turn.
+for a0 in 0..32:
+  f32 y2 = load Y2[a0 / 4 % 2]
+  f32 y0 = load Y0[a0 / 2 % 2]
+  a = y2 * y0
+  f32 y1 = load Y1[a0 / 8]
+  b = y1 * a
+  f32 x = load X[a0]
+  c = x * b
+  s <- add(s, c) over a0
+O[0] = s

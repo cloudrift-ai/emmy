@@ -354,21 +354,34 @@ pub(crate) fn loops_walked_forwards(body: &Body) -> Body {
     })
 }
 
-/// Whether `part` reads `axis`, a coordinate of `extent` values, from another trip on and round again:
-/// `(axis + 3) % extent`. Every trip is read once so, whichever comes first.
+/// Whether `part` reads `axis`, a coordinate of `extent` values, in another order of the same values:
+/// `(axis + 3) % extent` starts at another trip and comes round, `(extent - 1 - axis + 3) % extent` does so backwards.
+/// It is the coordinate taken a number of times that shares no factor with the extent, and a number added, round the
+/// extent: every value is read once so, whichever comes first.
 fn from_another_trip(part: &Expression, axis: Name, extent: i64) -> bool {
     let Some((Operation::Remainder, [inner, by])) = part.operation() else {
         return false;
     };
+    fn shared(one: i64, other: i64) -> i64 {
+        if other == 0 {
+            one.abs()
+        } else {
+            shared(other, one % other)
+        }
+    }
     by.int_literal() == Some(extent)
         && affine_form(inner, &|name| name == axis).is_some_and(|(start, taken)| {
-            taken.get(&axis) == Some(&1) && start.int_literal().is_some_and(|start| start > 0)
+            let (Some(times), Some(start)) = (taken.get(&axis), start.int_literal()) else {
+                return false;
+            };
+            let (times, start) = (times.rem_euclid(extent), start.rem_euclid(extent));
+            shared(times, extent) == 1 && (times, start) != (1, 0)
         })
 }
 
 /// `body` with every loop whose trips can be taken in any order started at its first trip: where everything that
-/// reads the coordinate reads it from one other trip on and round again, `X[(k + 1) % n]`, the loop reads the
-/// coordinate itself. The trips are the same ones in another order, and the order says nothing of such a loop.
+/// reads the coordinate reads it in one other order of its values, `X[(k + 1) % n]`, the loop reads the coordinate
+/// itself. The trips are the same ones in another order, and the order says nothing of such a loop.
 pub(crate) fn loops_from_their_first_trip(body: &Body) -> Body {
     body.map_stmts(&mut |stmt| {
         let Statement::Loop(l) = &**stmt else {

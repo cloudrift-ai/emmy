@@ -1047,8 +1047,9 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   loads read one way and some the other stays as it is: which load would say is no fact of the computation, and by
   the buffers' names it gave one kernel two identities.
 - `loops_from_their_first_trip` — such a loop starts at its first trip. Where everything that reads the coordinate
-  reads it from one other trip on and round again, `X[(k + 1) % n]`, the loop reads the coordinate itself: the trips
-  are the same ones in another order.
+  reads it in one other order of its values, the loop reads the coordinate itself. Such an order is the coordinate
+  taken a number of times that shares no factor with the extent, and a number added, round the extent:
+  `X[(k + 1) % n]` starts at another trip, and `X[(n - k) % n]` does so backwards.
 - `drop_size_one_reduce_axes` — a reduction over one trip is its single monoid update, whatever else its loop holds that
   computes values: a reduction inside it stays the reduction it is, over its own axes. This includes
   decode-softmax values that fusion hoists into the enclosing scope; copy-alias elimination then removes the identity
@@ -1133,7 +1134,9 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   `a * (b * c)` are one computation up to the rounding of a product, as two associations of a sum are. The form reads
   such a chain as its operands, whoever named a part of it and whoever else reads that part, and writes them from the
   left in one order: the operands a loop further out holds first, then by what each computes, with no buffer named and
-  then with the buffers named. The numbers of a product are one number ahead of it (`0.5 * x * (2.0 * w)` is
+  then with the buffers named. A buffer is told by its role in the kernel, read of the kernel with every chain one
+  operation over its operands: read of the nest a chain was given in, the order followed that nest, and one product
+  had two forms in turn. The numbers of a product are one number ahead of it (`0.5 * x * (2.0 * w)` is
   `x * w`), and a maximum holds a value once. A part stays a value where the chain cannot read through it: it computes
   at another type, or it reads a reduction as far as its loop has run. A product is read so at `f32` alone, since a
   narrower one computes its squares at another type. The price: where an intermediate product leaves the type's
