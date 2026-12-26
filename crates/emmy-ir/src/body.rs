@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use crate::dtype::DType;
 use crate::expr::{Expression, IndexForm, Lit, Num};
 use crate::field::{Axes, AxisRef, Exprs, Names, Visitor};
-use crate::hash::WordSet;
+use crate::hash::{WordMap, WordSet};
 use crate::numbering::{
     Apart, Key, Number, Site, expression_key, spelled_key, subroutine_apart, subroutine_number,
 };
@@ -83,7 +83,7 @@ impl Hash for StmtRef {
 
 pub struct BodyData {
     stmts: Vec<Arc<Statement>>,
-    hash: u64,
+    hash: OnceLock<u64>,
     side_effects: bool,
     defined_states: OnceLock<Vec<Name>>,
     local_defs: OnceLock<HashSet<Name>>,
@@ -92,6 +92,8 @@ pub struct BodyData {
     axis_names: OnceLock<HashSet<Name>>,
     ssa_uses: OnceLock<HashSet<Name>>,
     defined: OnceLock<Vec<Name>>,
+    defining: OnceLock<WordMap<Name, Vec<usize>>>,
+    reads: OnceLock<Vec<OnceLock<Vec<Name>>>>,
     free: OnceLock<Vec<Name>>,
     buffers: OnceLock<(Vec<Name>, Vec<Name>)>,
     by_type: Mutex<HashMap<Vec<StatementType>, Vec<StmtRef>>>,
@@ -207,13 +209,11 @@ impl PartialEq for Body {
         if Arc::ptr_eq(&self.0, &other.0) {
             return true;
         }
-        self.0.hash == other.0.hash
-            && self.len() == other.len()
-            && self
-                .stmts()
-                .iter()
-                .zip(other.stmts())
-                .all(|(a, b)| Arc::ptr_eq(a, b) || a == b)
+        let both = || self.stmts().iter().zip(other.stmts());
+        self.len() == other.len()
+            && (both().all(|(a, b)| Arc::ptr_eq(a, b))
+                || self.content_hash() == other.content_hash()
+                    && both().all(|(a, b)| Arc::ptr_eq(a, b) || a == b))
     }
 }
 
@@ -221,7 +221,7 @@ impl Eq for Body {}
 
 impl Hash for Body {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.0.hash.hash(state);
+        self.content_hash().hash(state);
     }
 }
 
@@ -233,15 +233,10 @@ impl Default for Body {
 
 impl Body {
     pub fn new(stmts: Vec<Arc<Statement>>) -> Body {
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        stmts.len().hash(&mut hasher);
-        for stmt in &stmts {
-            stmt.hash(&mut hasher);
-        }
         let side_effects = stmts.iter().any(|stmt| stmt.has_side_effects());
         Body(Arc::new(BodyData {
             stmts,
-            hash: hasher.finish(),
+            hash: OnceLock::new(),
             side_effects,
             defined_states: OnceLock::new(),
             local_defs: OnceLock::new(),
@@ -250,6 +245,8 @@ impl Body {
             axis_names: OnceLock::new(),
             ssa_uses: OnceLock::new(),
             defined: OnceLock::new(),
+            defining: OnceLock::new(),
+            reads: OnceLock::new(),
             free: OnceLock::new(),
             buffers: OnceLock::new(),
             by_type: Mutex::new(HashMap::new()),
@@ -323,7 +320,7 @@ impl Body {
     pub fn exact_hash(&self) -> u64 {
         *self.0.exact.get_or_init(|| {
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            self.0.hash.hash(&mut hasher);
+            self.content_hash().hash(&mut hasher);
             self.exact_material().hash(&mut hasher);
             hasher.finish()
         })
@@ -388,8 +385,16 @@ impl Body {
         self.0.stmts.is_empty()
     }
 
+    /// The hash of the statements, taken the first time it is asked for: most bodies are built to be read once.
     pub fn content_hash(&self) -> u64 {
-        self.0.hash
+        *self.0.hash.get_or_init(|| {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            self.len().hash(&mut hasher);
+            for stmt in self.stmts() {
+                stmt.hash(&mut hasher);
+            }
+            hasher.finish()
+        })
     }
 
     pub fn at(&self, index: usize) -> StmtRef {
@@ -684,6 +689,20 @@ impl Body {
             .get_or_init(|| unique(self.stmts().iter().flat_map(|stmt| exposed_defines(stmt))))
     }
 
+    /// The places of the statements of this scope that define `name`, at any depth of each, in order.
+    pub(crate) fn defining(&self, name: &Name) -> &[usize] {
+        let defining = self.0.defining.get_or_init(|| {
+            let mut places: WordMap<Name, Vec<usize>> = WordMap::default();
+            for (place, stmt) in self.stmts().iter().enumerate() {
+                for name in exposed_defines(stmt) {
+                    places.entry(name).or_default().push(place);
+                }
+            }
+            places
+        });
+        defining.get(name).map_or(&[], Vec::as_slice)
+    }
+
     /// Every name this body reads from the scope around it — SSA reads and index coordinates — less what it defines
     /// or binds, each once, in first-read order. A name the body defines anywhere is not free, wherever it is read.
     pub fn free(&self) -> &[Name] {
@@ -731,6 +750,37 @@ impl Body {
     /// writes.
     pub fn cone(&self, roots: &[Name]) -> Result<Body> {
         self.cut(&mut roots.iter().copied().collect(), &mut Vec::new(), false)
+    }
+
+    /// [`Body::cone`] of the statements ahead of the place `end`. What the scope says of its statements is read once
+    /// for every value of it: the others are left out before the cone is cut.
+    pub(crate) fn cone_ahead(&self, end: usize, roots: &[Name]) -> Result<Body> {
+        let reads =
+            (self.0.reads).get_or_init(|| self.stmts().iter().map(|_| OnceLock::new()).collect());
+        let (mut open, mut asked) = (roots.to_vec(), WordSet::default());
+        let mut places: Vec<usize> = Vec::new();
+        while let Some(name) = open.pop() {
+            if !asked.insert(name) {
+                continue;
+            }
+            for &place in self
+                .defining(&name)
+                .iter()
+                .take_while(|place| **place < end)
+            {
+                let stmt = &self.stmts()[place];
+                open.extend(reads[place].get_or_init(|| {
+                    let ahead = Some(stmt).filter(|stmt| !stmt.nested().is_empty());
+                    let ahead = ahead.into_iter().flat_map(|stmt| updates_ahead(stmt));
+                    free_names(stmt).into_iter().chain(ahead).collect()
+                }));
+                places.push(place);
+            }
+        }
+        places.sort_unstable();
+        places.dedup();
+        let stmts = places.into_iter().map(|place| self.stmts()[place].clone());
+        Body::new(stmts.collect()).cone(roots)
     }
 
     /// [`Body::pruned`] to what `needed` holds, which gains what the kept statements read; `stores` says a statement

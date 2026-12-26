@@ -52,10 +52,21 @@ enum Search {
     At(usize),
 }
 
+/// The loops around a statement, outermost first, each with its place in the scope that holds it.
+type Loops = Vec<(usize, Arc<Statement>)>;
+
+/// Which places of a scope a search for the definition of a name looks at, in order.
+type Among<'a> = &'a dyn Fn(&Body, &Name) -> Vec<usize>;
+
+/// Every place of a scope.
+const EVERY: Among = &|scope, _| (0..scope.len()).collect();
+
 /// The statement of `scope`, or of a loop in it, that defines `name`; `loops` gains the loops around it, outermost
-/// first, each with its place in the scope that holds it.
-fn locate(scope: &Body, name: Name, loops: &mut Vec<(usize, Arc<Statement>)>) -> Search {
-    for (index, stmt) in scope.stmts().iter().enumerate() {
+/// first, each with its place in the scope that holds it. `among` gives the places of a scope to look at: every one,
+/// or the ones its index says ([`Body::defining`]) where many values of one body are looked for.
+fn locate(scope: &Body, name: Name, among: Among, loops: &mut Loops) -> Search {
+    for index in among(scope, &name) {
+        let stmt = &scope.stmts()[index];
         match &**stmt {
             Statement::Loop(l) => {
                 if folded(l, name).is_some() {
@@ -68,7 +79,7 @@ fn locate(scope: &Body, name: Name, loops: &mut Vec<(usize, Arc<Statement>)>) ->
                     };
                 }
                 loops.push((index, stmt.clone()));
-                match locate(&l.body, name, loops) {
+                match locate(&l.body, name, among, loops) {
                     Search::Absent => loops.pop(),
                     found => return found,
                 };
@@ -313,18 +324,47 @@ impl Site {
 /// One value among those read one way: the value, and what it is with its integers apart whatever buffers it reads.
 type Member = (Site, Apart);
 
+/// What each value of `group` is with its integers apart and the buffers it reads named, where another cone among them
+/// reads the same buffers: `None` where none does, and the value is one with the values of its own cone alone.
+fn with_buffers_named(group: &[Member]) -> Result<Vec<Option<Apart>>> {
+    let cone = |site: &Site| Arc::as_ptr(&site.read) as usize;
+    let mut over: BTreeMap<BTreeSet<Name>, BTreeSet<usize>> = BTreeMap::new();
+    let mut read: HashMap<usize, BTreeSet<Name>> = HashMap::new();
+    for (site, _) in group {
+        let buffers = || site.cone.buffers().0.iter().copied().collect();
+        let buffers = read.entry(cone(site)).or_insert_with(buffers);
+        if let Some(cones) = over.get_mut(buffers) {
+            cones.insert(cone(site));
+        } else {
+            over.insert(buffers.clone(), [cone(site)].into());
+        }
+    }
+    let named = |(site, _): &Member| {
+        let another = over[&read[&cone(site)]].len() > 1;
+        let named = another.then(|| Ok(site.apart(false)?.read.clone()));
+        named.transpose()
+    };
+    group.iter().map(named).collect()
+}
+
 /// The integers of the values of one way, `group`, those of values over the same buffers in one order, `named` what
-/// each value is with its integers apart and the buffers it reads named. With the buffers
-/// left unnamed the two factors of `K[i] * V[j]` are alike, and which of their places stands first is no part of the
-/// value. With the buffers named each has its own, so the values that read the same ones are matched by those.
-fn in_one_order(group: &mut [Member], named: &[Apart]) {
+/// each is with the buffers named ([`with_buffers_named`]). With the buffers left unnamed the two factors of
+/// `K[i] * V[j]` are alike, and which of their places stands first is no part of the value. With the buffers named
+/// each has its own, so the values that read the same ones are matched by those.
+fn in_one_order(group: &mut [Member], named: &[Option<Apart>]) {
     for index in 1..group.len() {
-        let own = &named[index];
-        let Some(at) = (0..index).find(|at| named[*at].number == own.number) else {
+        let Some(own) = &named[index] else {
+            continue;
+        };
+        let told = (0..index).find_map(|at| {
+            let named = named[at].as_ref()?;
+            (named.number == own.number).then_some((at, named))
+        });
+        let Some((at, named)) = told else {
             continue;
         };
         let (ahead, rest) = group.split_at_mut(index);
-        let ((_, first), named) = (&ahead[at], &named[at]);
+        let (_, first) = &ahead[at];
         let (_, read) = &mut rest[0];
         let mut left: Vec<usize> = (0..named.integers.len()).collect();
         let mut taken = |place: usize| -> Option<crate::numbering::Site> {
@@ -378,22 +418,17 @@ pub(super) fn by_value(sites: Vec<Site>, others: bool) -> Result<Vec<Vec<Vec<Sit
 /// here, and what the places are of each other is the solved table's to say ([`solve`]). The parameters are those
 /// of the whole way, so the values over other buffers are one content.
 fn at_their_places(mut group: Vec<Member>) -> Result<Vec<Vec<Site>>> {
-    // The buffers tell no two values apart that are one cone.
-    let one = (group.iter()).all(|(site, _)| Arc::ptr_eq(&site.read, &group[0].0.read));
+    let named = with_buffers_named(&group)?;
+    in_one_order(&mut group, &named);
     let mut by_buffers: Vec<Vec<usize>> = Vec::new();
-    if one {
-        by_buffers.push((0..group.len()).collect());
-    } else {
-        let named = group.iter().map(|(site, _)| site.apart(false));
-        let named = named.map(|named| Ok(named?.read.clone()));
-        let named: Vec<Apart> = named.collect::<Result<_>>()?;
-        in_one_order(&mut group, &named);
-        for (index, own) in named.iter().enumerate() {
-            let alike = |members: &&mut Vec<usize>| named[members[0]].number == own.number;
-            match by_buffers.iter_mut().find(alike) {
-                Some(members) => members.push(index),
-                None => by_buffers.push(vec![index]),
-            }
+    for index in 0..group.len() {
+        let alike = |members: &&mut Vec<usize>| match (&named[members[0]], &named[index]) {
+            (Some(one), Some(other)) => one.number == other.number,
+            _ => Arc::ptr_eq(&group[members[0]].0.read, &group[index].0.read),
+        };
+        match by_buffers.iter_mut().find(alike) {
+            Some(members) => members.push(index),
+            None => by_buffers.push(vec![index]),
         }
     }
     let mut holes = Holes::of(&group[0].1);
@@ -473,7 +508,8 @@ type Cone = (Body, Vec<Arc<Statement>>);
 /// [`outline_value`]).
 fn cone_of(body: &Body, name: Name, around: &[Arc<Axis>], step: bool) -> Result<Option<Cone>> {
     let mut loops = Vec::new();
-    let Search::At(at) = locate(body, name, &mut loops) else {
+    let indexed: Among = &|scope, name| scope.defining(name).to_vec();
+    let Search::At(at) = locate(body, name, indexed, &mut loops) else {
         return Ok(None);
     };
     let mut scopes = vec![body.clone()];
@@ -486,7 +522,7 @@ fn cone_of(body: &Body, name: Name, around: &[Arc<Axis>], step: bool) -> Result<
     let mut parts = Vec::with_capacity(scopes.len());
     for (depth, scope) in scopes.iter().enumerate().rev() {
         let end = loops.get(depth).map_or(at + 1, |(index, _)| *index);
-        let part = scope.slice(0, end).cone(&needed)?;
+        let part = scope.cone_ahead(end, &needed)?;
         needed.extend(part.free().iter().copied());
         parts.push(part);
     }
@@ -523,9 +559,11 @@ fn cone_of(body: &Body, name: Name, around: &[Arc<Axis>], step: bool) -> Result<
     });
     // And so is an accumulation a later loop goes on folding: the value after its first loop is part of one
     // accumulation, which the kernel holds whole.
-    let continued = scopes[loops.len()].stmts()[at + 1..]
-        .iter()
-        .any(|stmt| matches!(&**stmt, Statement::Loop(later) if folded(later, name).is_some()));
+    let scope = &scopes[loops.len()];
+    let later = scope.defining(&name).iter().filter(|place| **place > at);
+    let mut later = later.map(|place| &*scope.stmts()[*place]);
+    let continued =
+        later.any(|stmt| matches!(stmt, Statement::Loop(later) if folded(later, name).is_some()));
     // A value of a step may read the state a step back: it is then a value of that step, which the step calls.
     if running || (recurs && !step) || unfinished || carried || continued {
         return Ok(None);
@@ -1166,13 +1204,35 @@ struct ScopeRoles {
 }
 
 impl ScopeRoles {
-    /// What each argument of the value `name`, computed by `cone` over the expressions `passed`, is to it: what
-    /// [`role`] says of each. `None` where a statement of the cone is not read alone.
-    fn of(&mut self, cone: &Body, name: Name, passed: &[Passed]) -> Option<Vec<Option<Value>>> {
+    /// What each argument `asked` of the value `name` is to it: what [`role`] says of each. The value is computed by
+    /// `cone` over `count` arguments, and each one asked for is told by its place among them and the expression it is.
+    fn of(
+        &mut self,
+        cone: &Body,
+        name: Name,
+        count: usize,
+        asked: &[(usize, &Expression)],
+    ) -> Result<Vec<Option<Value>>> {
+        if let Some(roles) = self.shared(cone, name, count, asked) {
+            return Ok(roles);
+        }
+        let stated: Vec<Name> = (0..count).map(argument).collect();
+        let alone = |place| role(cone, Some(name), &stated, place, &[], &|_| Key::None);
+        asked.iter().map(|(place, _)| alone(*place)).collect()
+    }
+
+    /// [`ScopeRoles::of`] by the statements of the scope; `None` where one of the cone is not read alone.
+    fn shared(
+        &mut self,
+        cone: &Body,
+        name: Name,
+        count: usize,
+        asked: &[(usize, &Expression)],
+    ) -> Option<Vec<Option<Value>>> {
         if !read_alone(cone) {
             return None;
         }
-        let stated: Vec<Name> = (0..passed.len()).map(argument).collect();
+        let stated: Vec<Name> = (0..count).map(argument).collect();
         let mut types = known_types(cone, &stated);
         let [own, rest] = SINGLED.map(Name::from);
         types.extend([(own, DType::I32), (rest, DType::I32)]);
@@ -1206,9 +1266,9 @@ impl ScopeRoles {
             self.alike.extend(alike);
         }
         let alike = &self.alike;
-        let mut roles = Vec::with_capacity(passed.len());
-        for (at, of) in passed.iter().enumerate() {
-            let held = self.singled.entry(of.value.clone()).or_default();
+        let mut roles = Vec::with_capacity(asked.len());
+        for (at, of) in asked.iter().copied() {
+            let held = self.singled.entry(of.clone()).or_default();
             // The statements computed from the argument, in the order they stand.
             let mut from: HashSet<Name> = [stated[at]].into();
             let mut new = Vec::new();
@@ -1377,10 +1437,10 @@ impl<'a> Sites<'a> {
             return Ok(vec![None; passed.len()]);
         }
         let mut roles = self.roles.borrow_mut();
-        let alone = roles.entry(scope).or_default().of(cone, name, passed);
-        let stated: Vec<Name> = (0..passed.len()).map(argument).collect();
-        let one = |place| role(cone, Some(name), &stated, place, &[], &|_| Key::None);
-        alone.map_or_else(|| (0..passed.len()).map(one).collect(), Ok)
+        let asked: Vec<(usize, &Expression)> = (passed.iter().enumerate())
+            .map(|(place, held)| (place, &held.value))
+            .collect();
+        (roles.entry(scope).or_default()).of(cone, name, passed.len(), &asked)
     }
 
     /// The value `name` as a site; `None` where it is no subroutine ([`outline_value`]).
@@ -1752,22 +1812,23 @@ fn parameters_of(
             None => alike.push((held, vec![place])),
         }
     }
+    let mut one: HashMap<Name, Expression> = HashMap::new();
+    for (_, places) in &alike {
+        let first = Expression::var(&stated[places[0]]);
+        one.extend((places[1..].iter()).map(|place| (stated[*place], first.clone())));
+    }
+    let cone = cone.substitute(&one);
+    let own: Vec<Expression> = stated.iter().map(|name| Expression::var(name)).collect();
+    let asked: Vec<(usize, &Expression)> = (alike.iter())
+        .map(|(_, places)| (places[0], &own[places[0]]))
+        .filter(|(place, _)| !over(*place).is_empty())
+        .collect();
+    let read = ScopeRoles::default().of(&cone, first.result, count, &asked)?;
     let mut roles: Vec<Option<Option<Value>>> = vec![None; count];
     for (_, places) in &alike {
-        let read = match over(places[0]).is_empty() {
-            true => None,
-            false => {
-                let one = places[1..].iter();
-                let one = one.map(|place| (stated[*place], Expression::var(&stated[places[0]])));
-                let cone = cone.substitute(&one.collect());
-                let read = role(&cone, Some(first.result), &stated, places[0], &[], &|_| {
-                    Key::None
-                });
-                read.ok().flatten()
-            }
-        };
+        let read = asked.iter().zip(&read).find(|(at, _)| at.0 == places[0]);
         for place in places {
-            roles[*place] = Some(read.clone());
+            roles[*place] = Some(read.and_then(|(_, role)| role.clone()));
         }
     }
     let mut places: Vec<usize> = (0..count).collect();
@@ -1946,7 +2007,7 @@ pub(super) fn outline_matched(
     for sites in groups {
         let held = |site: &&Site| {
             matches!(
-                locate(&rewritten, site.name, &mut Vec::new()),
+                locate(&rewritten, site.name, EVERY, &mut Vec::new()),
                 Search::At(_)
             )
         };
@@ -2137,7 +2198,7 @@ fn digits_of_one_cell(entry: &Expression, around: &[Arc<Axis>]) -> Option<(i64, 
 /// folded it, which loses that accumulation.
 pub(super) fn called(body: &Body, name: Name, call: Arc<Statement>) -> Body {
     let mut loops = Vec::new();
-    let Search::At(at) = locate(body, name, &mut loops) else {
+    let Search::At(at) = locate(body, name, EVERY, &mut loops) else {
         return body.clone();
     };
     let mut scopes = vec![body.clone()];

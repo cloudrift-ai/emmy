@@ -21,7 +21,7 @@ use crate::types::value_types;
 #[derive(Default, Debug)]
 pub struct Numbering {
     /// Statement (by its position) → ordinal.
-    pub index: HashMap<StmtRef, usize>,
+    index: WordMap<StmtRef, usize>,
     pub refs: Vec<StmtRef>,
     /// Leaf statement → (number, parameters).
     pub numbers: Vec<Option<Value>>,
