@@ -138,8 +138,8 @@ def test_no_parameter_reads_the_axis_of_a_loop_of_its_subroutine(kernel: str) ->
     checked(kernel)
 
 
-@pytest.mark.parametrize("kernel", _kernels("loop_given_in_parts"))
-def test_the_parts_of_a_loop_give_one_answer(kernel: str) -> None:
+@pytest.mark.parametrize("kernel", _kernels("loop_given_in_parts", "sum_given_in_parts"))
+def test_the_parts_of_a_loop_or_a_sum_give_one_answer(kernel: str) -> None:
     _final(kernel)
 
 

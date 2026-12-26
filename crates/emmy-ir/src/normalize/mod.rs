@@ -168,10 +168,11 @@ fn optimize_uncached(body: &Body) -> Result<Body> {
 fn normalize_uncached(body: &Body) -> Result<Body> {
     let mut ruled = body.clone();
     let written = until_final(written_out(body)?, "the roll of repeated work", |written| {
-        // A sum written out over the cells of a buffer is a loop over them, ahead of the rule: it names no load.
-        let loads = copies::loads_folded(written);
-        if !loads.ptr_eq(written) {
-            return written_out(&loads).map(Some);
+        // The parts of a sum that are one reduction are it ahead of the rule, which would put a sum a loop repeats in a
+        // subroutine, where no term is read.
+        let whole = sums::sums_in_parts(written)?;
+        if !whole.ptr_eq(written) {
+            return written_out(&whole).map(Some);
         }
         ruled = repeated_work(written)?;
         let rolled = roll_chains(&ruled)?;
@@ -274,8 +275,8 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
         stmts = drop_size_one_free_axes(&state_types(&stmts));
         stmts = drop_size_one_reduce_axes(&stmts);
         stmts = folds_that_name_their_loop(&stmts);
-        stmts = axes::loops_walked_forwards(&stmts);
-        stmts = axes::loops_from_their_first_trip(&stmts);
+        stmts = axes::loops_walked_forwards(&stmts)?;
+        stmts = axes::loops_from_their_first_trip(&stmts)?;
         stmts = free_loops_in_storage_order(&stmts)?;
         stmts = siblings::nests_that_go_on(&stmts)?;
         stmts = siblings::nests_over_shared_loops(&stmts)?;
@@ -452,6 +453,7 @@ mod siblings;
 mod simplify;
 mod skeleton;
 pub(crate) mod subroutines;
+mod sums;
 
 pub use axes::*;
 pub use calls::{expand_calls, expand_step_values};

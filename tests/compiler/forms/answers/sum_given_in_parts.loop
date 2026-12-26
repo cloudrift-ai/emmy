@@ -1,0 +1,138 @@
+# Sums that are one reduction in parts, or look like it. The join of the parts was wrong on the first three.
+# kernel: sums under a digit of the loop around
+# The loop that adds the two sums reads `a0 / 4` of the loop around it, and holds a loop of its own that was named `a0`.
+for a0 in 0..8:
+  for k0 in 0..3:
+    f32 x0 = load X[a0 / 4, 0, k0]
+    f32 w0 = load W[k0]
+    p0 = x0 * w0
+    s0 <- add(s0, p0) over k0
+  for k1 in 0..3:
+    f32 x1 = load X[a0 / 4, 1, k1]
+    f32 w1 = load W[k1]
+    p1 = x1 * w1
+    s1 <- add(s1, p1) over k1
+  s = s0 + s1
+  f32 q = load Q[a0]
+  e = s * q
+  O[a0] = e
+# kernel: a part that reads the values of the other
+# The joined loop computes the maximum and the total its first trip reads again. Under the names of the first ones, the
+# statements waited on each other and the kernel was refused.
+for k34 in 0..4:
+  for h83 in 0..3:
+    for a89 in 0..h83 + 1 of 3:
+      for d64 in 0..2:
+        f32 q0 = load Q[k34, h83, d64]
+        f32 k0 = load K[k34 / 2, a89, d64]
+        m0 = q0 * k0
+        s0 <- add(s0, m0) over d64
+      z0 = 0.40824830532073975 * s0
+      m <- maximum(m, z0) over a89
+    for k75 in 0..h83 + 1 of 3:
+      for c61 in 0..2:
+        f32 q1 = load Q[k34, h83, c61]
+        f32 k1 = load K[k34 / 2, k75, c61]
+        m1 = q1 * k1
+        s1 <- add(s1, m1) over c61
+      z1 = 0.40824830532073975 * s1
+      c1 = z1 - m
+      e1 = exp(c1)
+      t <- add(t, e1) over k75
+    for p18 in 0..2:
+      for f93_1 in 0..2:
+        f32 q2_1 = load Q[k34, h83, f93_1]
+        f32 k2_1 = load K[k34 / 2, 0, f93_1]
+        m2_1 = q2_1 * k2_1
+        s2_1 <- add(s2_1, m2_1) over f93_1
+      z2_1 = 0.40824830532073975 * s2_1
+      c2_1 = z2_1 - m
+      e2_1 = exp(c2_1)
+      w_1 = e2_1 / t
+      f32 v_1 = load V[k34 / 2, 0, p18]
+      r_1 = w_1 * v_1
+      for p5_1 in 0..h83 of 2:
+        for f93_2 in 0..2:
+          f32 q2_2 = load Q[k34, h83, f93_2]
+          f32 k2_2 = load K[k34 / 2, p5_1 + 1, f93_2]
+          m2_2 = q2_2 * k2_2
+          s2_2 <- add(s2_2, m2_2) over f93_2
+        z2_2 = 0.40824830532073975 * s2_2
+        c2_2 = z2_2 - m
+        e2_2 = exp(c2_2)
+        w_2 = e2_2 / t
+        f32 v_2 = load V[k34 / 2, p5_1 + 1, p18]
+        r_2 = w_2 * v_2
+        y_2 <- add(y_2, r_2) over p5_1
+      y = r_1 + y_2
+      O[h83, 2 * k34 + p18] = y
+# kernel: one sum twice
+# One of the two is written out, so they are not one value yet: they were taken for the trips of a loop over nothing.
+for k in 0..3:
+  f32 x = load X[k]
+  f32 w = load W[k]
+  p = x * w
+  s <- add(s, p) over k
+f32 x0 = load X[0]
+f32 w0 = load W[0]
+p0 = x0 * w0
+f32 x1 = load X[1]
+f32 w1 = load W[1]
+p1 = x1 * w1
+f32 x2 = load X[2]
+f32 w2 = load W[2]
+p2 = x2 * w2
+t = p0 + p1 + p2
+v = 0.5 * s + 0.5 * t
+O[0] = v
+# kernel: a hole between the parts
+for ia in 0..4:
+  f32 xa = load X[ia + 0]
+  f32 wa = load W[ia + 0]
+  pa = xa * wa
+  sa <- add(sa, pa) over ia
+for ib in 0..2:
+  f32 xb = load X[ib + 5]
+  f32 wb = load W[ib + 5]
+  pb = xb * wb
+  sb <- add(sb, pb) over ib
+s = sa + sb
+O[0] = s
+# kernel: parts that overlap
+for ia in 0..4:
+  f32 xa = load X[ia + 0]
+  f32 wa = load W[ia + 0]
+  pa = xa * wa
+  sa <- add(sa, pa) over ia
+for ib in 0..2:
+  f32 xb = load X[ib + 3]
+  f32 wb = load W[ib + 3]
+  pb = xb * wb
+  sb <- add(sb, pb) over ib
+s = sa + sb
+O[0] = s
+# kernel: a total something else reads
+for ia in 0..3:
+  f32 xa = load X[ia + 0]
+  f32 wa = load W[ia + 0]
+  pa = xa * wa
+  sa <- add(sa, pa) over ia
+for ib in 0..3:
+  f32 xb = load X[ib + 3]
+  f32 wb = load W[ib + 3]
+  pb = xb * wb
+  sb <- add(sb, pb) over ib
+s = sa + sb
+O[0] = s
+O[1] = sa
+# kernel: a maximum in three parts
+f32 a = load X[0]
+for i in 0..5:
+  f32 x = load X[i + 1]
+  m <- maximum(m, x) over i
+for j in 0..2:
+  f32 y = load X[j + 6]
+  n <- maximum(n, y) over j
+b = maximum(a, n)
+c = maximum(b, m)
+O[0] = c

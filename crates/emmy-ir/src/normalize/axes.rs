@@ -6,7 +6,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::calls;
-use super::{assign, with_bodies};
+use super::siblings::reductions_apart;
+use super::{assign, distinct_names, with_bodies};
 use crate::body::{Body, free_ssa};
 use crate::elementwise::Operation;
 use crate::expr::{Expression, affine_form};
@@ -308,16 +309,45 @@ fn walks_backwards(l: &Loop) -> bool {
     !signs.is_empty() && signs.iter().all(|forwards| !forwards)
 }
 
+/// `body` with each loop what `turn` makes of it. A loop of several reductions that stays as it is is asked again as a
+/// loop for each: which loop held a reduction says nothing, so the order one takes its trips in says nothing of
+/// another's, and the loops that walk alike then are one loop again.
+fn each_reduction_turned(
+    body: &Body,
+    turn: &dyn Fn(&Arc<Statement>) -> Arc<Statement>,
+) -> Result<Body> {
+    let mut parted = false;
+    let turned = body.try_map(&mut |stmt| {
+        let whole = turn(stmt);
+        let sums =
+            matches!(&**stmt, Statement::Loop(l) if l.is_reduce() && l.body.writes().is_empty());
+        if !sums || !whole.same(stmt) {
+            return Ok(Some(vec![whole]));
+        }
+        let apart = reductions_apart(stmt)?;
+        let each: Vec<Arc<Statement>> = apart.iter().map(turn).collect();
+        if apart.len() < 2 || each.iter().zip(&apart).all(|(made, held)| made.same(held)) {
+            return Ok(Some(vec![stmt.clone()]));
+        }
+        parted = true;
+        Ok::<_, crate::Error>(Some(each))
+    })?;
+    Ok(match parted {
+        true => distinct_names(&turned),
+        false => turned,
+    })
+}
+
 /// `body` with every loop whose trips can be taken in any order walked forwards: a loop whose stores read its
 /// coordinate taken away, `O[n - 1 - i]`, is read at the trip from the other end, so the store reads the coordinate
 /// itself. Which trip comes first says nothing of such a loop, so the form takes one.
-pub(crate) fn loops_walked_forwards(body: &Body) -> Body {
-    body.map_stmts(&mut |stmt| {
+pub(crate) fn loops_walked_forwards(body: &Body) -> Result<Body> {
+    each_reduction_turned(body, &|stmt| {
         let Statement::Loop(l) = &**stmt else {
-            return Some(stmt.clone());
+            return stmt.clone();
         };
         if !trips_in_any_order(l) || !walks_backwards(l) {
-            return Some(stmt.clone());
+            return stmt.clone();
         }
         // The first trip and the last change places: the two add up to the same number at every trip.
         let walk = l.walk();
@@ -341,7 +371,7 @@ pub(crate) fn loops_walked_forwards(body: &Body) -> Body {
             .values()
             .any(|held| held.iter().any(|a| a.axes != held[0].axes))
         {
-            return Some(stmt.clone());
+            return stmt.clone();
         }
         let turned = turned.map_stmts(&mut |held| match &**held {
             Statement::Accum(a) => Some(Arc::new(Statement::Accum(Accum {
@@ -350,7 +380,7 @@ pub(crate) fn loops_walked_forwards(body: &Body) -> Body {
             }))),
             _ => Some(held.clone()),
         });
-        Some(with_bodies(stmt, vec![turned]))
+        with_bodies(stmt, vec![turned])
     })
 }
 
@@ -382,14 +412,14 @@ fn from_another_trip(part: &Expression, axis: Name, extent: i64) -> bool {
 /// `body` with every loop whose trips can be taken in any order started at its first trip: where everything that
 /// reads the coordinate reads it in one other order of its values, `X[(k + 1) % n]`, the loop reads the coordinate
 /// itself. The trips are the same ones in another order, and the order says nothing of such a loop.
-pub(crate) fn loops_from_their_first_trip(body: &Body) -> Body {
-    body.map_stmts(&mut |stmt| {
+pub(crate) fn loops_from_their_first_trip(body: &Body) -> Result<Body> {
+    each_reduction_turned(body, &|stmt| {
         let Statement::Loop(l) = &**stmt else {
-            return Some(stmt.clone());
+            return stmt.clone();
         };
         let (axis, extent) = (l.axis.name, l.axis.extent.as_static());
         let Some(extent) = extent.filter(|_| l.range.is_none() && trips_in_any_order(l)) else {
-            return Some(stmt.clone());
+            return stmt.clone();
         };
         let mut found: Option<Expression> = None;
         for held in l.body.iter_stmts() {
@@ -403,7 +433,7 @@ pub(crate) fn loops_from_their_first_trip(body: &Body) -> Body {
             });
         }
         let Some(found) = found else {
-            return Some(stmt.clone());
+            return stmt.clone();
         };
         // Every read of the coordinate is that one: with it set aside, nothing reads the coordinate.
         let mut taken = calls::names(&l.body);
@@ -420,11 +450,11 @@ pub(crate) fn loops_from_their_first_trip(body: &Body) -> Body {
             })])
         });
         if reads {
-            return Some(stmt.clone());
+            return stmt.clone();
         }
         let back = HashMap::from([(aside, Expression::var(&axis))]);
         let turned = turned.map_each(&mut |held| Statement::substitute(held, &back));
-        Some(with_bodies(stmt, vec![turned]))
+        with_bodies(stmt, vec![turned])
     })
 }
 

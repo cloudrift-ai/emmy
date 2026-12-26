@@ -8,9 +8,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::axes::{free, free_chain};
-use super::digits::{divisors, number_itself, with_expressions_simplified};
+use super::definitions::fresh;
+use super::digits::{divisors, nests_as_one_loop, number_itself, with_expressions_simplified};
 use super::{
-    canonicalize_expressions, distinct_names, extend_simplify_ctx, inner_ctx, operations,
+    calls, canonicalize_expressions, distinct_names, extend_simplify_ctx, inner_ctx, operations,
     rename_ssa_sequential, with_bodies,
 };
 use crate::axis::{Axis, Dim, SYMBOLIC_AXIS_HI};
@@ -717,8 +718,48 @@ fn trips(l: &Loop, from: i64, count: i64) -> Body {
 /// `body`, which stands in the loops `around`, in the normal form its operations have there: what two parts are
 /// compared by. What stands beside a part, and shares its loops or its values, is no part of it, so it says nothing of
 /// how the part is spelled. A part holds fewer stores than the body it is of, so a form asks for smaller ones alone.
-fn formed(body: &Body, around: &[Loop]) -> Result<Body> {
+pub(super) fn formed(body: &Body, around: &[Loop]) -> Result<Body> {
     operations(&(around.iter().rev()).fold(body.clone(), |body, held| held.around(body)))
+}
+
+/// `stmt`, which computes values again that stand beside it, with a name of its own for each value and each loop it
+/// holds, and those names.
+pub(super) fn named_apart(
+    stmt: &Arc<Statement>,
+    taken: &mut HashSet<Name>,
+) -> (Arc<Statement>, HashMap<Name, Name>) {
+    let held = Body::new(vec![stmt.clone()]);
+    let bound = held.defined().iter().chain(held.axis_names());
+    let bound: BTreeSet<Name> = bound.copied().collect();
+    let names: HashMap<Name, Name> = (bound.into_iter())
+        .map(|name| (name, fresh(&name, taken)))
+        .collect();
+    (Statement::rename(stmt, &names), names)
+}
+
+/// The loop the first of `bodies` are the trips of, one after the other: its axis, its body and how many they are, two
+/// at least. `None` where the first two are no walk, by the proof the roll of a recurrence takes ([`prove`]).
+pub(super) fn one_walk(bodies: &[Body]) -> Option<(Arc<Axis>, Body, usize)> {
+    let proved = prove(bodies).ok()?;
+    let steps = proved.steps as i64;
+    let taken: HashSet<Name> = (bodies[0].defined().iter())
+        .chain(bodies[0].free())
+        .chain(bodies[0].axis_names().iter())
+        .copied()
+        .collect();
+    let walk = (0..)
+        .map(|count| Name::new(&format!("trip_{count}")))
+        .find(|name| !taken.contains(name))?;
+    let step = (proved.at(&By::Walk(Expression::var(&walk)), 0..steps)).ok()?;
+    let axis = Axis::new(&walk, Dim::static_(steps), None);
+    (!scales_by(&step, walk)).then_some((axis, step, proved.steps))
+}
+
+/// What `body` computes in the loops `around` ([`Body::told`]), in its normal form there with each nest one loop: how a
+/// part walks its trips, in one loop or in the digits of one, is no part of what it computes.
+pub(super) fn compared(body: &Body, around: &[Loop]) -> Result<Told> {
+    let formed = formed(body, around)?;
+    Ok(nests_as_one_loop(&formed, &SimplifyCtx::empty())?.told())
 }
 
 /// The scope with some of its parts, by their places, made the one loop given; `None` where no order of its statements
@@ -761,7 +802,7 @@ fn one_loop(parts: &[Part], around: &[Loop], possible: Possible) -> Result<Optio
             Some((l, own)) => trips(l, 0, *own),
             None => parts[at].body.clone(),
         };
-        let told = formed(&own, around)?.told();
+        let told = compared(&own, around)?;
         Ok(is[at].get_or_init(|| told))
     };
     let loops = parts.iter().enumerate();
@@ -791,7 +832,7 @@ fn one_loop(parts: &[Part], around: &[Loop], possible: Possible) -> Result<Optio
             if open.is_empty() {
                 continue;
             }
-            let past = formed(&next, around)?.told();
+            let past = compared(&next, around)?;
             for other in open {
                 if *told(other)? != past {
                     continue;
@@ -831,27 +872,11 @@ fn one_loop(parts: &[Part], around: &[Loop], possible: Possible) -> Result<Optio
             let bodies: Result<Vec<Body>> = (run.iter())
                 .map(|at| formed(&parts[*at].body, &[]))
                 .collect();
-            let Ok(proved) = prove(&bodies?) else {
+            let Some((axis, step, steps)) = one_walk(&bodies?) else {
                 continue;
             };
-            let steps = proved.steps as i64;
-            let taken: HashSet<Name> = (parts[first].body.defined().iter())
-                .chain(parts[first].body.free())
-                .chain(parts[first].body.axis_names().iter())
-                .copied()
-                .collect();
-            let walk = (0..)
-                .map(|count| Name::new(&format!("trip_{count}")))
-                .find(|name| !taken.contains(name))
-                .expect("a counter has a free name");
-            let Ok(step) = proved.at(&By::Walk(Expression::var(&walk)), 0..steps) else {
-                continue;
-            };
-            if scales_by(&step, walk) {
-                continue;
-            }
-            let whole = Loop::over(Axis::new(&walk, Dim::static_(steps), None), step);
-            if let Some(joined) = possible(&run[..proved.steps], &whole) {
+            let whole = Loop::over(axis, step);
+            if let Some(joined) = possible(&run[..steps], &whole) {
                 return Ok(Some(joined));
             }
         }
@@ -917,6 +942,11 @@ fn joined_under(
     parts.sort_by(|a, b| a.cell.cmp(&b.cell));
     let possible = |of: &[usize], whole: &Arc<Statement>| -> Option<Body> {
         let first = of.iter().map(|part| parts[*part].at).min()?;
+        let mut taken = calls::names(scope);
+        above.iter().for_each(|stmt| {
+            taken.extend(calls::names(&Body::new(vec![stmt.clone()])));
+        });
+        let (whole, _) = named_apart(whole, &mut taken);
         let mut held = Vec::with_capacity(scope.len() + 1);
         for (at, stmt) in scope.stmts().iter().enumerate() {
             if at == first {

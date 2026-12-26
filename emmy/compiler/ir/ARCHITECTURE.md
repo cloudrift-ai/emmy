@@ -902,16 +902,24 @@ form alone does not: the lift takes it of kernels whose states it has put in buf
   place: the storing kernel lays a state out as the kernel walks it, and the passes that keep a state find the batch,
   the row and the column by what the step does with each cell.
 
+**The parts of a sum are one reduction** (`sums_in_parts`). The terms of one sum that are one computation at places in a
+row are one reduction over all of them, whatever parts they were given in: two reductions added, a reduction and the
+trips beside it, or every trip written out. It is to a sum what `nests_that_go_on` is to a buffer, and asks the same
+comparison: a term is read with all it computes, as the kernel that stores it alone. It reads the kernel written out,
+ahead of the rule for what is a subroutine, which would put a sum that a loop repeats in a subroutine.
+- A reduction goes on where its next trips, or the one ahead of its first, are another term. Trips are a walk by the
+  proof the roll of a recurrence takes, all the terms of one computation or none, in the order of their integers.
+- Terms taken another number of times are parts of no one reduction, and a term something else reads stays. One value
+  several times is no walk, and neither are sums of another number of terms each.
+- A maximum and a minimum go on the same way. Values no reduction folded yet stay as written: a loop would start them
+  from a number the kernel does not hold.
+
 **Copies: a short loop the trace unrolled is one loop again** (`copies_folded`). Once the rule has named its repeated
 work, the copies are loads of one buffer or calls of one subroutine whose arguments each move by one whole number from
 a copy to the next.
 - Calls that one sum alone reads, a step apart from the first to the last, are one reduction over the steps: four taps
-  of a convolution are a sum over the taps. Copies a product reads stay calls. The sum is read as its terms, each taken
-  some number of times, and the copies taken alike are one run: `0.5 * a + 0.5 * b` is half the sum of the two.
-- Loads of one buffer the kernel does not store are copies the same way (`loads_folded`): a sum written out over the
-  cells of a buffer is the loop that adds them up. They are read of the kernel written out, ahead of the rule, which
-  names no load and would put the sum in a subroutine, where no copy is read. A sum of calls inside a subroutine is
-  not read yet, so a sum of products written out under a loop that repeats it stays written out.
+  of a convolution are a sum over the taps. Copies a product reads stay calls.
+  Two taps can be one value only once it is named, as where one of them reads past the history.
 - A select whose tests name every value of one coordinate once, each branch the load or the call a step on, is that load
   or call at the coordinate. One branch of calls may be spelled another way: it is the call at its place where
   the two are one kernel written out. The first trip of an unrolled loop reads what its state starts from, which is the
@@ -1045,7 +1053,8 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   (`O[n - 1 - i]`), the loop is read from the other end: the first trip and the last change places, over a range too.
   A loop that stores nothing at its coordinate goes by its loads, where every one reads it taken away. A loop some
   loads read one way and some the other stays as it is: which load would say is no fact of the computation, and by
-  the buffers' names it gave one kernel two identities.
+  the buffers' names it gave one kernel two identities. A loop of several reductions that stays so is asked
+  again as a loop for each: the direction one is read in says nothing of another's.
 - `loops_from_their_first_trip` — such a loop starts at its first trip. Where everything that reads the coordinate
   reads it in one other order of its values, the loop reads the coordinate itself. Such an order is the coordinate
   taken a number of times that shares no factor with the extent, and a number added, round the extent:

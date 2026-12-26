@@ -1,0 +1,90 @@
+# One sum in parts, under two loops of which one repeats it: whole, two reductions added, the first trip and the first
+# two beside the reduction of the rest, and every trip written out. The terms of one sum that are one computation at
+# places in a row are one reduction over all of them. It is read ahead of the rule for what is a subroutine, which
+# would put the sum the outer loop repeats in a subroutine, where no term is read.
+# body
+for d in 0..2:
+  for m in 0..2:
+    for ia in 0..6:
+      f32 xa = load X[ia]
+      f32 wa = load W[m, ia]
+      pa = xa * wa
+      sa <- add(sa, pa) over ia
+    O[d, m] = sa
+# body
+for d in 0..2:
+  for m in 0..2:
+    for ia in 0..4:
+      f32 xa = load X[ia]
+      f32 wa = load W[m, ia]
+      pa = xa * wa
+      sa <- add(sa, pa) over ia
+    for ib in 0..2:
+      f32 xb = load X[ib + 4]
+      f32 wb = load W[m, ib + 4]
+      pb = xb * wb
+      sb <- add(sb, pb) over ib
+    s = sa + sb
+    O[d, m] = s
+# body
+for d in 0..2:
+  for m in 0..2:
+    f32 x0 = load X[0]
+    f32 w0 = load W[m, 0]
+    p0 = x0 * w0
+    for ia in 0..5:
+      f32 xa = load X[ia + 1]
+      f32 wa = load W[m, ia + 1]
+      pa = xa * wa
+      sa <- add(sa, pa) over ia
+    s = p0 + sa
+    O[d, m] = s
+# body
+for d in 0..2:
+  for m in 0..2:
+    f32 x0 = load X[0]
+    f32 w0 = load W[m, 0]
+    p0 = x0 * w0
+    f32 x1 = load X[1]
+    f32 w1 = load W[m, 1]
+    p1 = x1 * w1
+    for ia in 0..4:
+      f32 xa = load X[ia + 2]
+      f32 wa = load W[m, ia + 2]
+      pa = xa * wa
+      sa <- add(sa, pa) over ia
+    s = p0 + p1 + sa
+    O[d, m] = s
+# body
+for d in 0..2:
+  for m in 0..2:
+    f32 x0 = load X[0]
+    f32 w0 = load W[m, 0]
+    p0 = x0 * w0
+    f32 x1 = load X[1]
+    f32 w1 = load W[m, 1]
+    p1 = x1 * w1
+    f32 x2 = load X[2]
+    f32 w2 = load W[m, 2]
+    p2 = x2 * w2
+    f32 x3 = load X[3]
+    f32 w3 = load W[m, 3]
+    p3 = x3 * w3
+    f32 x4 = load X[4]
+    f32 w4 = load W[m, 4]
+    p4 = x4 * w4
+    f32 x5 = load X[5]
+    f32 w5 = load W[m, 5]
+    p5 = x5 * w5
+    s = p0 + p1 + p2 + p3 + p4 + p5
+    O[d, m] = s
+# form
+sub s_ba0ccbd691d4(p0 in 0..2) -> acc0:
+  for a0 in 0..6:
+    f32 in0 = load X[a0]
+    f32 in1 = load W[p0, a0]
+    v0 = in0 * in1
+    acc0 <- add(acc0, v0) over a0
+for a0 in 0..4:
+  v0 = call s_ba0ccbd691d4[X, W](a0 % 2)
+  O[a0 / 2, a0 % 2] = v0

@@ -73,10 +73,6 @@ RESPELLERS |= {
 MEETS_A_GAP = {
     "cut_a_loop_into_digits",
     "join_two_nested_loops",
-    "unroll_a_reduction",
-    "peel_first_trips",
-    "split_a_reduction",
-    "fold_several_trips_at_once",
     "fold_a_total_over_one_trip",
     "swap_the_loops_of_a_reduction",
 }
