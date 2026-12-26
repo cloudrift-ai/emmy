@@ -505,9 +505,14 @@ fn related(
         }
         at
     }
+    let adds: Vec<usize> = (0..places).map(added).collect();
     let moves = |column: usize| -> Vec<usize> {
+        // The number a column adds is no number of its own where it adds the same at every place: every set holds
+        // the number one, so that joins the column to no other.
+        let unit = &units[column];
+        let own = adds.iter().any(|dim| unit[*dim] != unit[adds[0]]);
         let mut read_at: Vec<usize> = (0..width)
-            .filter(|dim| !units[column][*dim].is_zero())
+            .filter(|dim| !unit[*dim].is_zero() && (own || !adds.contains(dim)))
             .collect();
         // What is more than a name reads names of its own: a clamp of a coordinate goes with the coordinate, which
         // it may be one expression of.
@@ -1002,6 +1007,24 @@ mod tests {
         let found = solve(&[place], &[&ctx], &|_| false).unwrap();
         assert_eq!(found.sides, vec![4; 64]);
         assert_eq!(found.stands[64].text(), "_k0 + _k1");
+    }
+
+    /// A coordinate read backwards adds a number, the same at every place, and every set of parameters holds the
+    /// number one: so it joins that coordinate to no other. 24 coordinates read both ways are 24 parameters, found
+    /// one by one; joined by the numbers they add they were one group, every set of 24 columns.
+    #[test]
+    fn a_coordinate_read_backwards_joins_no_other() {
+        let names: Vec<String> = (0..24).map(|at| format!("x{at}")).collect();
+        let ranges: Vec<(&str, i128)> = names.iter().map(|name| (name.as_str(), 4)).collect();
+        let ctx = under(&ranges);
+        let both = |name: &String| [name.clone(), format!("0 - {name}")];
+        let place: Vec<Expression> = (names.iter().flat_map(both))
+            .map(|read| parse(&read).unwrap())
+            .collect();
+        let found = solve(&[place], &[&ctx], &|_| false).unwrap();
+        assert_eq!(found.sides, vec![4; 24]);
+        assert_eq!(found.stands[0].text(), "_k0");
+        assert_eq!(found.stands[1].text(), "-_k0");
     }
 
     /// What the places of a value read, solved: the box of the parameters, what the value reads at each hole computed
