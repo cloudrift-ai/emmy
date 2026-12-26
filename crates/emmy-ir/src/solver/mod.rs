@@ -38,6 +38,8 @@ use crate::normalize::summed;
 
 pub(crate) mod digits;
 pub(crate) mod dump;
+#[cfg(test)]
+mod exact;
 mod placed;
 
 pub(crate) use placed::Placed;
@@ -245,7 +247,7 @@ fn related(held: &[Vec<Row>], columns: &[Column], given: &[&SimplifyCtx]) -> Opt
     // What each place reads, term by term. A column is a row of numbers: for each place how far it takes each thing
     // the place reads, and the number it adds there.
     let mut read: Vec<BTreeMap<Term, Expression>> = vec![BTreeMap::new(); places];
-    for rows in held.iter().chain(columns.iter().map(|column| &column.rows)) {
+    for rows in held {
         for (row, read) in rows.iter().zip(read.iter_mut()) {
             for term in row.terms.keys() {
                 read.entry(term.clone())
@@ -420,48 +422,7 @@ fn related(held: &[Vec<Row>], columns: &[Column], given: &[&SimplifyCtx]) -> Opt
                     None => read = read.replacing(thing, of),
                 }
             }
-            // A parameter that is a sum of coordinates says what one of them is, less the others: where the
-            // argument reads them only together, the others go out of it.
-            for (param, column) in picked.iter().enumerate() {
-                let row = &columns[*column].rows[place];
-                let names = row.terms.iter().map(|(term, by)| match term {
-                    Term::Name(name) => Some((*name, *by)),
-                    _ => None,
-                });
-                let Some(names) = names.collect::<Option<Vec<(Name, i64)>>>() else {
-                    continue;
-                };
-                let known = names.iter().any(|(name, _)| bare.contains_key(name));
-                let Some(at) = names.iter().position(|(_, by)| by.abs() == 1) else {
-                    continue;
-                };
-                if names.len() < 2 || known {
-                    continue;
-                }
-                let (least, step, _) = sides[*column];
-                let moved = binary(
-                    Operation::Multiply,
-                    Expression::int(step as i64),
-                    kept(param),
-                );
-                let value = binary(
-                    Operation::Add,
-                    Expression::int((least - i128::from(row.constant)) as i64),
-                    moved,
-                );
-                let others = names.iter().enumerate().filter(|(other, _)| *other != at);
-                let rest = others.fold(value, |sum, (_, (name, by))| {
-                    let taken = binary(
-                        Operation::Multiply,
-                        Expression::int(*by),
-                        Expression::var(name),
-                    );
-                    binary(Operation::Subtract, sum, taken)
-                });
-                let (name, by) = names[at];
-                bare.insert(name, binary(Operation::Multiply, Expression::int(by), rest));
-            }
-            let read = summed(&read.substitute(&bare), &under);
+            let read = read.substitute(&bare);
             let read = read.simplify(&under).unwrap_or(read);
             let of_them = |name: &Name| (0..picked.len()).any(|param| kept_name(param) == *name);
             if !read.free_vars().iter().all(of_them) || tried.contains(&read.text()) {
@@ -871,8 +832,7 @@ fn solved(table: &[Vec<Expression>], given: &[&SimplifyCtx]) -> Option<Solved> {
         .collect();
     for (hole, held) in held.iter().enumerate() {
         let digits = in_digits(hole, held.clone(), &moves);
-        // The digits, each run of them side by side as one number, each digit less the number a place adds to it,
-        // that number alone, and the hole as it stands.
+        // The digits, each run of them side by side as one number, and the hole as it stands.
         let mut runs: Vec<Vec<Row>> = Vec::new();
         for first in 0..digits.len() {
             for last in first..digits.len() {
@@ -888,42 +848,23 @@ fn solved(table: &[Vec<Expression>], given: &[&SimplifyCtx]) -> Option<Solved> {
                 runs.push((0..held.len()).map(at).collect::<Option<_>>()?);
             }
         }
-        for (_, rows) in &digits {
-            let less = |row: &Row| Row {
-                constant: 0,
-                ..row.clone()
-            };
-            let less: Vec<Row> = rows.iter().map(less).collect();
-            if !runs.contains(&less) {
-                runs.push(less);
-            }
-        }
-        // And the number a place adds to a digit, alone: which place it is, where no other argument holds that.
-        for (_, rows) in &digits {
-            let added = |row: &Row| Row {
-                constant: row.constant,
-                ..Row::default()
-            };
-            let added: Vec<Row> = rows.iter().map(added).collect();
-            if !runs.contains(&added) {
-                runs.push(added);
-            }
-        }
-        // And each loop one place reads only inside a clamp, a quotient or a choice: its own loop all the same.
-        if let [only] = &held[..] {
-            let inside = only
-                .terms
-                .keys()
-                .filter(|term| !matches!(term, Term::Name(_)));
-            let names: BTreeSet<Name> = inside
-                .flat_map(|term| term.expression().free_vars())
-                .filter(|name| given[0].ranges.contains_key(name))
-                .collect();
-            for name in names {
-                let mut alone = Row::default();
-                alone.terms.insert(Term::Name(name), 1);
-                if !runs.contains(&vec![alone.clone()]) {
-                    runs.push(vec![alone]);
+        // Of each digit, and of the hole as it stands: it less the number a place adds to it, and that number
+        // alone, which place it is, where no other argument holds that.
+        let less = |row: &Row| Row {
+            constant: 0,
+            ..row.clone()
+        };
+        let added = |row: &Row| Row {
+            constant: row.constant,
+            ..Row::default()
+        };
+        for rows in digits.iter().map(|(_, rows)| rows).chain([held]) {
+            for part in [
+                rows.iter().map(less).collect(),
+                rows.iter().map(added).collect(),
+            ] {
+                if !runs.contains(&part) {
+                    runs.push(part);
                 }
             }
         }
@@ -994,8 +935,9 @@ fn solved(table: &[Vec<Expression>], given: &[&SimplifyCtx]) -> Option<Solved> {
 /// digit is the things a place reads that are one thing to every hole: `moves` says how far each hole takes a thing,
 /// and two things all the holes take alike are read together. So two holes that share a block hold it as one digit
 /// each, whatever the rows beside it are, and a sum of two coordinates another hole reads apart is two digits. The
-/// hole is cut only where every place holds the same digits. The number a place adds goes to the digits from the
-/// one taken farthest, as many whole times as each is taken, and what is left is a digit of its own.
+/// hole is cut only where one place holds every digit, and a digit another place does not hold is nought there: the
+/// row `2 * a` is the block `2 * a + b` at `b` nought. The number a place adds goes to the digits from the one taken
+/// farthest, as many whole times as each is taken, and what is left is a digit of its own.
 fn in_digits(
     hole: usize,
     held: Vec<Row>,
@@ -1011,11 +953,13 @@ fn in_digits(
             digits
         })
         .collect();
-    let alike = (digits.iter()).all(|other| other.keys().eq(digits[0].keys()));
-    if !alike {
+    // The hole is cut where one place holds every digit any place holds: the others are that place with some digit
+    // at nought.
+    let all: BTreeSet<&Vec<i64>> = digits.iter().flat_map(BTreeMap::keys).collect();
+    if !digits.iter().any(|held| held.len() == all.len()) {
         return vec![(1, held)];
     }
-    let mut order: Vec<Vec<i64>> = digits[0].keys().cloned().collect();
+    let mut order: Vec<Vec<i64>> = all.into_iter().cloned().collect();
     order.sort_by_key(|digit| (std::cmp::Reverse(digit[hole].abs()), digit.clone()));
     let mut left: Vec<i64> = held.iter().map(|row| row.constant).collect();
     let mut cut: Vec<(i64, Vec<Row>)> = Vec::with_capacity(order.len() + 1);
@@ -1026,7 +970,7 @@ fn in_digits(
             *left -= whole * by.abs();
             Row {
                 constant: whole * by.signum(),
-                ..digits[digit].clone()
+                ..digits.get(digit).cloned().unwrap_or_default()
             }
         });
         cut.push((by, rows.collect()));
@@ -1230,6 +1174,17 @@ mod tests {
                 "_",
                 &["_", "_"],
             ),
+            // A place that is one row of another: the block `2 * a + b` and its row at `b` nought. The digit the row
+            // does not write is nought there, and the cells of both are the six of the block.
+            (
+                &[
+                    (&[("a", 3)], "2 * a | a"),
+                    (&[("a", 3), ("b", 2)], "2 * a + b | a"),
+                ],
+                &[2, 3],
+                "_k0 + 2 * _k1 | _k1",
+                &["0 | a", "b | a"],
+            ),
         ];
         for (places, sides, stands, passed) in rows {
             let ranges: Vec<SimplifyCtx> = places.iter().map(|(ranges, _)| under(ranges)).collect();
@@ -1242,8 +1197,19 @@ mod tests {
                 })
                 .collect();
             let given: Vec<&str> = places.iter().map(|(_, holes)| *holes).collect();
-            let found = solve(&table, &ranges.iter().collect::<Vec<_>>()).unwrap();
+            let under: Vec<&SimplifyCtx> = ranges.iter().collect();
+            let found = solve(&table, &under).unwrap();
             assert_eq!(found.sides, *sides, "{given:?}");
+            // And the answer is held to the cells the places read, each listed: what a place passes gives what it
+            // reads, and where the cells are an exact box the parameters are its edges.
+            let held = exact::held(&table, &under, &found);
+            let held = held.unwrap_or_else(|fault| panic!("{given:?}: {fault}"));
+            let held = held.unwrap_or_else(|| panic!("{given:?}: its cells are not listed"));
+            assert!(held.cells as u128 <= held.solved, "{given:?}: {held:?}");
+            assert!(
+                held.exact.is_none() || held.cells as u128 == held.solved,
+                "{given:?}: {held:?}"
+            );
             let same = |held: &[Expression], said: &str| {
                 let held: Vec<String> = held.iter().map(Expression::text).collect();
                 assert!(
