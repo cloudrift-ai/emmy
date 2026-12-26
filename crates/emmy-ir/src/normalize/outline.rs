@@ -41,6 +41,7 @@ use crate::numbering::{
     unshared,
 };
 use crate::order::updates_ahead;
+use crate::solver::digits::in_their_digits;
 use crate::solver::{kept_name, solve};
 use crate::statement::{Call, Load, Roles, Select, SelectBranch, Statement};
 use crate::{Error, Name, Result};
@@ -2110,7 +2111,10 @@ pub fn value_subroutine(
 /// a body's own stores, this way.
 ///
 /// An entry that is the digits of loops around the store, `64 * a0 + a2` with `a2` over 64 values, names one cell
-/// a trip all the same: its parameter is the flat coordinate, and the value reads each loop as its digit of it.
+/// a trip all the same: its parameter is the flat coordinate, and the value reads each loop as its digit of it. The
+/// other way round, entries that are the digits of one loop, `a0 / 8` and `a0 % 8`, name one cell a trip too: each is
+/// a parameter, and the value reads the loop as their sum. A loop that stands in two entries as it is, a store on a
+/// diagonal, stores no value at the cells beside it, and is none.
 pub fn stored_subroutine(body: &Body, output: Name) -> Result<Option<(Arc<Subroutine>, Exprs)>> {
     fn stores(
         scope: &Body,
@@ -2143,13 +2147,67 @@ pub fn stored_subroutine(body: &Body, output: Name) -> Result<Option<(Arc<Subrou
     let Some((target, at)) = value_subroutine(body, *value, &[])? else {
         return Ok(None);
     };
+    // The index is read in its digits, as the solver reads a place: a loop it reads through a quotient or a
+    // remainder is the sum of its digits, and each digit is a loop of its own to the index and to the value.
+    let ranges = (around.iter()).fold(SimplifyCtx::empty(), |ctx, axis| {
+        extend_simplify_ctx(&ctx, axis)
+    });
+    let index = in_their_digits(&write.index, &ranges, false);
+    let mut fresh = target.axes.len();
+    let (mut parameters, mut at_digits) = (Vec::new(), Vec::new());
+    let mut whole: HashMap<Name, Expression> = HashMap::new();
+    for (parameter, held) in target.axes.iter().zip(at.iter()) {
+        let Some(cut) = held.as_var().and_then(|name| index.cut.get(name)) else {
+            parameters.push(parameter.clone());
+            at_digits.push(held.clone());
+            continue;
+        };
+        let mut sum = Expression::int(0);
+        for digit in cut.iter() {
+            fresh += 1;
+            let own = Axis::new(&argument(fresh - 1), Dim::static_(digit.extent), None);
+            let taken = Expression::binary(
+                Operation::Multiply,
+                Expression::int(digit.by),
+                Expression::var(&own.name),
+            );
+            sum = Expression::binary(Operation::Add, sum, taken);
+            parameters.push(own);
+            at_digits.push(Expression::var(&digit.name));
+        }
+        whole.insert(parameter.name, sum);
+    }
+    let target = match whole.is_empty() {
+        true => target,
+        false => Subroutine::new(
+            target.name,
+            parameters.into(),
+            target.body.substitute(&whole),
+            target.result,
+            None,
+        )?,
+    };
+    let (at, back) = (at_digits, index.back());
+    let digit_loops = |axis: &Arc<Axis>| match index.cut.get(&axis.name) {
+        Some(cut) => (cut.iter())
+            .map(|digit| Axis::new(&digit.name, Dim::static_(digit.extent), None))
+            .collect(),
+        None => vec![axis.clone()],
+    };
+    let around: &Vec<Arc<Axis>> = &around.iter().flat_map(digit_loops).collect();
+    // One value a cell: no loop, and no digit of one, stands in two entries.
+    let mut named: HashSet<Name> = HashSet::new();
+    if !(index.held.iter())
+        .all(|entry| entry.free_vars().into_iter().all(|name| named.insert(name)))
+    {
+        return Ok(None);
+    }
     let read: Vec<Option<Name>> = at.iter().map(|held| held.as_var().copied()).collect();
     let mut taken: Vec<bool> = vec![false; read.len()];
-    let mut fresh = target.axes.len();
     let mut axes: Vec<Arc<Axis>> = Vec::with_capacity(write.index.len());
     // The loops an entry reads as the digits of one coordinate, each as its digit of the entry's parameter.
     let mut digits: HashMap<Name, Expression> = HashMap::new();
-    for entry in write.index.iter() {
+    for entry in index.held.iter() {
         if entry.as_var().is_none() && entry.int_literal().is_none() {
             let Some((extent, loops)) = digits_of_one_cell(entry, around) else {
                 return Ok(None);
@@ -2210,7 +2268,7 @@ pub fn stored_subroutine(body: &Body, output: Name) -> Result<Option<(Arc<Subrou
     for (position, held) in taken.iter().enumerate() {
         if !held {
             axes.push(target.axes[position].clone());
-            others.push(at[position].clone());
+            others.push(at[position].substitute(&back));
         }
     }
     let stored = Subroutine::new(
@@ -2409,6 +2467,42 @@ mod tests {
         // The kernel keeps no loop over the reduce axis: the sum left with its one reader.
         let kernel = kept.split("\nfor ").last().unwrap();
         assert!(!kernel.contains(" <- add("), "{kept}");
+    }
+
+    /// The cells and the other parameters of what `given` stores to `t`, by how many values each takes, where that is
+    /// a subroutine over its cells.
+    fn stored_over(given: &str) -> Option<Vec<i64>> {
+        let (target, _) = super::stored_subroutine(&body(given), Name::from("t")).unwrap()?;
+        let extents = target
+            .axes
+            .iter()
+            .map(|axis| axis.extent.as_static().unwrap());
+        Some(extents.collect())
+    }
+
+    /// A kernel that is one loop stores at the digits of that loop: each digit is a cell coordinate, whatever digits
+    /// the value reads the loop in, and a digit the index does not name is a parameter after the cells.
+    #[test]
+    fn a_store_at_the_digits_of_one_loop_is_one_value_a_cell() {
+        let stored = |index: &str, read: &str| {
+            let given =
+                format!("for a in 0..32:\n  x = load X[{read}]\n  y = exp(x)\n  t[{index}] = y");
+            stored_over(&given)
+        };
+        assert_eq!(stored("a / 8, a % 8", "a / 8, a % 8"), Some(vec![4, 8]));
+        assert_eq!(stored("a / 8, a % 8", "a"), Some(vec![4, 8]));
+        assert_eq!(stored("a / 8, a % 8", "a / 4, a % 4"), Some(vec![4, 8]));
+        assert_eq!(stored("a / 16, a / 4 % 4, a % 4", "a"), Some(vec![2, 4, 4]));
+        assert_eq!(stored("a / 8", "a"), Some(vec![4, 8]));
+    }
+
+    /// A loop that stands in two entries as it is stores on a diagonal, and the cells beside it hold no value.
+    #[test]
+    fn a_store_on_a_diagonal_is_no_value_a_cell() {
+        let given = "for i in 0..4:\n  x = load X[i]\n  t[i, i] = x";
+        assert_eq!(stored_over(given), None);
+        let digits = "for a in 0..32:\n  x = load X[a]\n  t[a / 8, a / 8] = x";
+        assert_eq!(stored_over(digits), None);
     }
 
     /// Arguments made of many digits keep each apart: the column's group of 128 and the guarded group a weight is read
