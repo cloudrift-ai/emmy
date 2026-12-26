@@ -23,13 +23,14 @@ use std::sync::Arc;
 
 use super::definitions::fresh;
 use super::fold::read_counts;
+use super::solve::{kept_name, solve};
 use super::subroutines::{RETURN, storing_nest};
-use super::{calls, with_bodies, written_out};
+use super::{calls, extend_simplify_ctx, with_bodies, written_out};
 use crate::Name;
 use crate::axis::{Axis, Dim};
 use crate::body::Body;
 use crate::elementwise::{ElementwiseOp, Operation};
-use crate::expr::{Expression, IntegerPolyhedron, QuasiAffine, SimplifyCtx};
+use crate::expr::{Affine, Expression, IntegerPolyhedron, SimplifyCtx};
 use crate::field::{Exprs, Names};
 use crate::statement::*;
 
@@ -59,6 +60,10 @@ pub(crate) fn copies_folded(body: &Body) -> Body {
                 _ => None,
             })
             .collect(),
+        ranges: (body.iter_stmts().iter()).fold(SimplifyCtx::empty(), |ctx, stmt| match &**stmt {
+            Statement::Loop(l) => extend_simplify_ctx(&ctx, &l.axis),
+            _ => ctx,
+        }),
     };
     let mut taken = calls::names(body);
     let mut found = false;
@@ -67,11 +72,12 @@ pub(crate) fn copies_folded(body: &Body) -> Body {
 }
 
 /// What the copies of a kernel are read with: how many statements read each value, the load, the call or the number
-/// that defines one, and how many trips each loop takes from zero.
+/// that defines one, how many trips each loop takes from zero, and the ranges of the loops.
 struct Read {
     counts: HashMap<Name, usize>,
     defined: HashMap<Name, Arc<Statement>>,
     trips: HashMap<Name, i64>,
+    ranges: SimplifyCtx,
 }
 
 fn scope(body: &Body, read: &Read, taken: &mut HashSet<Name>, found: &mut bool) -> Body {
@@ -86,7 +92,7 @@ fn scope(body: &Body, read: &Read, taken: &mut HashSet<Name>, found: &mut bool) 
             }
         });
     }
-    while let Some(next) = fold(&stmts, &read.counts, taken).or_else(|| pick(&stmts, read)) {
+    while let Some(next) = fold(&stmts, read, taken).or_else(|| pick(&stmts, read)) {
         (stmts, *found) = (next, true);
     }
     body.rebuilt(stmts)
@@ -189,20 +195,13 @@ fn at_the_coordinate(select: &Select, read: &Read) -> Option<Statement> {
             (base, alike)
         })
         .find(|(_, alike)| alike.len() + 1 >= copies.len() && alike.len() >= 2)?;
-    // What each argument moves by where the coordinate moves by one.
-    let first = &alike[0].1;
-    let stand: Vec<Vec<i64>> = (alike.iter())
-        .map(|(_, copy)| apart(first, copy))
-        .collect::<Option<_>>()?;
-    let stood: Vec<i64> = alike.iter().map(|(at, _)| places[*at]).collect();
-    let by = stride(&stand, &stood)?;
+    // What each argument is at any value of the coordinate.
+    let rows: Vec<(&[Expression], i64)> = (alike.iter())
+        .map(|(at, copy)| (&copy[..], places[*at]))
+        .collect();
+    let placed = Placed::of(&rows, &read.ranges).filter(Placed::moves)?;
     let copy_at = |name: Name, coordinate: Expression| -> Option<Statement> {
-        let past = Expression::binary(
-            Operation::Subtract,
-            coordinate,
-            Expression::int(places[alike[0].0]),
-        );
-        let general = moved_on(first, &by, &past);
+        let general = placed.at(&coordinate);
         Some(match copies[base] {
             Statement::Load(load) => Statement::Load(Load {
                 names: Names::from([name]),
@@ -257,33 +256,95 @@ fn one_value(one: &Statement, other: &Statement, read: &Read) -> bool {
     kernel(one).is_some_and(|one| kernel(other).is_some_and(|other| one == other))
 }
 
-/// The arguments `args` with each moved on by its number of `by` as often as `past` says.
-fn moved_on(args: &[Expression], by: &[i64], past: &Expression) -> Exprs {
-    let moved = args.iter().zip(by).map(|(arg, by)| match by {
-        0 => arg.clone(),
-        _ => {
-            let moved = Expression::binary(Operation::Multiply, Expression::int(*by), past.clone());
-            Expression::binary(Operation::Add, arg.clone(), moved)
-        }
-    });
-    moved.collect()
+/// Copies of one load or one call as the solver reads them: what each argument is at any place.
+///
+/// The copies are the places of one computation, each a row of the arguments it passes, with the place it stands at
+/// as one argument more. The solver ([`solve`]) says the parameters and what every argument is of them. Where the
+/// place is a parameter of its own and each copy passes every other parameter alike, the arguments at any place are
+/// what the solver says they are with the place put there.
+struct Placed {
+    /// What each argument is of the parameters.
+    stands: Vec<Expression>,
+    /// What each parameter is, but the place: what every copy passes for it.
+    passed: HashMap<Name, Expression>,
+    /// The parameter the place is, and what the place is past it.
+    place: (Name, i64),
+    /// How far each argument moves from one place to the next.
+    by: Vec<i64>,
+    /// How many values the place takes from the first to the last.
+    side: u128,
 }
 
-/// How far the arguments `later` stand from the arguments `first`, each a whole number, or `None`.
-fn apart(first: &[Expression], later: &[Expression]) -> Option<Vec<i64>> {
-    if first.len() != later.len() {
-        return None;
-    }
-    let ctx = SimplifyCtx::empty();
-    let pairs = first.iter().zip(later.iter());
-    pairs
-        .map(|(one, other)| {
-            let other = QuasiAffine::with_others(other, &ctx)?;
-            other
-                .plus(&QuasiAffine::with_others(one, &ctx)?, -1)?
-                .number()
+impl Placed {
+    /// The copies `rows`, each its arguments and the place it stands at, under the ranges `ctx`. `None` where the
+    /// solver has no answer, where the place is no parameter taken once, or where two copies pass another parameter
+    /// two ways.
+    fn of(rows: &[(&[Expression], i64)], ctx: &SimplifyCtx) -> Option<Placed> {
+        let width = rows.first()?.0.len();
+        if rows.iter().any(|(args, _)| args.len() != width) {
+            return None;
+        }
+        let table: Vec<Vec<Expression>> = (rows.iter())
+            .map(|(args, place)| {
+                let place = Expression::int(*place);
+                args.iter().cloned().chain([place]).collect()
+            })
+            .collect();
+        let given: Vec<&SimplifyCtx> = rows.iter().map(|_| ctx).collect();
+        let solved = solve(&table, &given, &|_| false)?;
+        let stood = Affine::of(&solved.stands[width], &|_| true)?;
+        let [(place, 1)] = stood
+            .terms
+            .iter()
+            .map(|(name, by)| (*name, *by))
+            .collect::<Vec<_>>()[..]
+        else {
+            return None;
+        };
+        let (mut passed, mut side) = (HashMap::new(), None);
+        for at in 0..solved.sides.len() {
+            let name = kept_name(at);
+            if name == place {
+                side = Some(solved.sides[at]);
+                continue;
+            }
+            let first = &solved.passed[0][at];
+            if solved.passed.iter().any(|copy| copy[at] != *first) {
+                return None;
+            }
+            passed.insert(name, first.clone());
+        }
+        let by: Option<Vec<i64>> = (solved.stands[..width].iter())
+            .map(|held| match held.reads(place) {
+                true => Affine::of(held, &|_| true)?.terms.get(&place).copied(),
+                false => Some(0),
+            })
+            .collect();
+        Some(Placed {
+            stands: solved.stands[..width].to_vec(),
+            passed,
+            place: (place, stood.constant),
+            by: by?,
+            side: side?,
         })
-        .collect()
+    }
+
+    /// Whether some argument moves from one place to the next.
+    fn moves(&self) -> bool {
+        self.by.iter().any(|by| *by != 0)
+    }
+
+    /// The arguments at the place `place`.
+    fn at(&self, place: &Expression) -> Exprs {
+        let (name, past) = self.place;
+        let on = Expression::binary(Operation::Subtract, place.clone(), Expression::int(past));
+        let mut held = self.passed.clone();
+        held.insert(name, on);
+        self.stands
+            .iter()
+            .map(|stands| stands.substitute(&held))
+            .collect()
+    }
 }
 
 /// `stmts`, the statements of one scope, with the first run of copies it holds added up by a loop, or `None` where
@@ -293,9 +354,10 @@ fn apart(first: &[Expression], later: &[Expression]) -> Option<Vec<i64>> {
 /// where it read the calls.
 fn fold(
     stmts: &[Arc<Statement>],
-    counts: &HashMap<Name, usize>,
+    read: &Read,
     taken: &mut HashSet<Name>,
 ) -> Option<Vec<Arc<Statement>>> {
+    let counts = &read.counts;
     let called = |operand: &Expression| {
         let name = operand.as_var()?;
         let at = stmts.iter().position(|stmt| stmt.defines() == [*name])?;
@@ -317,23 +379,30 @@ fn fold(
         let calls: Vec<(usize, &Call)> = operands.iter().filter_map(called).collect();
         for (_, first) in &calls {
             // The copies of this subroutine, each with how far it stands from the first, in the order of the steps.
+            let apart = |call: &Call| match std::ptr::eq(call, *first) {
+                true => Some(vec![0; first.args.len()]),
+                false => {
+                    let pair = [(&first.args[..], 0), (&call.args[..], 1)];
+                    Placed::of(&pair, &read.ranges).map(|placed| placed.by)
+                }
+            };
             let mut run: Vec<(Vec<i64>, usize)> = (calls.iter())
                 .filter(|(_, call)| call.target == first.target)
-                .filter_map(|(place, call)| Some((apart(&first.args, &call.args)?, *place)))
+                .filter_map(|(place, call)| Some((apart(call)?, *place)))
                 .collect();
             run.sort();
             // The copies in the order of how far each stands from the first: one place on from each to the next.
-            let stand: Vec<Vec<i64>> = (run.iter())
-                .map(|(stands, _)| {
-                    stands
-                        .iter()
-                        .zip(&run[0].0)
-                        .map(|(at, from)| at - from)
-                        .collect()
-                })
+            let args = |place: usize| match &*stmts[place] {
+                Statement::Call(call) => Some(&call.args[..]),
+                _ => None,
+            };
+            let rows: Option<Vec<(&[Expression], i64)>> = (run.iter().enumerate())
+                .map(|(at, (_, place))| Some((args(*place)?, at as i64)))
                 .collect();
-            let places: Vec<i64> = (0..run.len() as i64).collect();
-            let Some(step) = stride(&stand, &places) else {
+            let placed = rows.and_then(|rows| Placed::of(&rows, &read.ranges));
+            let Some(placed) =
+                placed.filter(|placed| placed.moves() && placed.side == run.len() as u128)
+            else {
                 continue;
             };
             let Statement::Call(base) = &*stmts[run[0].1] else {
@@ -343,7 +412,7 @@ fn fold(
             let (copy, total) = (fresh(&base.name, taken), fresh(&reader.name, taken));
             let call = Statement::Call(Call {
                 name: copy,
-                args: moved_on(&base.args, &step, &Expression::var(&axis)),
+                args: placed.at(&Expression::var(&axis)),
                 ..base.clone()
             });
             let folded = Statement::Accum(Accum {
@@ -391,23 +460,4 @@ fn fold(
         }
     }
     None
-}
-
-/// What each argument of a copy moves by from one place to the next: the copies `stand` so far from the first, each
-/// argument by a whole number, and are at `places`, and each stands that amount for every place it is past the
-/// first. `None` where one does not, where two are at one place, or where no argument moves.
-fn stride(stand: &[Vec<i64>], places: &[i64]) -> Option<Vec<i64>> {
-    let mut by: Option<Vec<i64>> = None;
-    for (stands, place) in stand.iter().zip(places).skip(1) {
-        let past = place - places[0];
-        if past == 0 || stands.iter().any(|stands| stands % past != 0) {
-            return None;
-        }
-        let here: Vec<i64> = stands.iter().map(|stands| stands / past).collect();
-        if by.as_ref().is_some_and(|by| *by != here) {
-            return None;
-        }
-        by = Some(here);
-    }
-    by.filter(|by| by.iter().any(|by| *by != 0))
 }
