@@ -12,10 +12,10 @@ use super::simplify::simplify_body;
 use super::{
     canonicalize_expressions, distinct_names, extend_simplify_ctx, inner_ctx, with_bodies,
 };
-use crate::axis::{Axis, Dim};
+use crate::axis::{Axis, Dim, SYMBOLIC_AXIS_HI};
 use crate::body::{Body, free_names, ordered_sibling_defs};
 use crate::elementwise::Operation;
-use crate::expr::{Affine, Digits, Expr, Expression, Num, SimplifyCtx};
+use crate::expr::{Affine, Digits, Expr, Expression, Interval, Num, SimplifyCtx};
 use crate::field::Exprs;
 use crate::numbering::{Chains, Key, Number, descriptor, digest, expression_key, walked};
 use crate::order::{ordering_constraints, ring_of, scope_in_store_order};
@@ -817,6 +817,23 @@ impl Nest {
         })
     }
 
+    /// The ranges `read` is read under: those of every loop the nest holds, in its chain and inside its statements.
+    /// A name none of them binds is a loop around the nest, and ends at no known number.
+    fn reach(&self, read: &[Expression]) -> SimplifyCtx {
+        let held = self.terminal.iter_stmts();
+        let inside = held.iter().filter_map(|stmt| match &**stmt {
+            Statement::Loop(l) => Some(&l.axis),
+            _ => None,
+        });
+        let ctx = inside.fold(self.ranges(), |ctx, axis| extend_simplify_ctx(&ctx, axis));
+        let named: BTreeSet<Name> = read.iter().flat_map(|e| e.free_vars()).collect();
+        (named.iter())
+            .filter(|name| !ctx.ranges.contains_key(*name))
+            .fold(ctx.clone(), |ctx, name| {
+                ctx.extend(name, Interval::new(0, SYMBOLIC_AXIS_HI), None)
+            })
+    }
+
     /// `e` as one number in digits of the nest's loops, the most significant first: a loop, a quotient or a remainder
     /// of one by a number, or several of them side by side. `None` where it is no such number, or reads something
     /// that is no loop of the nest.
@@ -1066,14 +1083,17 @@ fn unheld(index: &Expression) -> Option<&Expression> {
 /// in the loops `pairs` share: each pair a loop of the storer and the loop of the loader that is one with it, from
 /// the outermost. `ahead` says the storer stands ahead of the loader inside those loops.
 ///
-/// A kernel stores each cell once, and a load of a buffer it stores reads what it stores there. A store and a load
-/// of one buffer are read position by position. Where a position holds no loop of either nest and the two stand a
-/// whole number apart, they are two cells and one never waits on the other. Otherwise the shared loops say, from the
-/// outermost: where the load reads the cell a trip of that loop stored a whole number of trips before, the cell is
-/// stored, since such a loop runs its trips in order (`Body::reads_back`); where it reads the cell of a later trip, or
-/// of no one trip, it is not; and where it reads the cell of the same trip, the next loop says. A cell of the same
-/// trip of every shared loop is stored by then only where the storer stands ahead. A load at a coordinate held at its
-/// last value is read as one at the coordinate, which no trip loads later than ([`unheld`]).
+/// A kernel stores each cell once, and a load of a buffer it stores reads what it stores there. A position neither
+/// nest reads by a loop is the same at every trip: where the two stand a whole number apart there, they are two
+/// cells and one never waits on the other. What the two hold at the other positions is the table of one computation
+/// at two places, the store and the load, and the solver ([`solve`]) says its parameters and what each passes for
+/// each. Where they pass values that never meet for some parameter, they are two cells again. Otherwise the shared
+/// loops say, from the outermost, by the parameters the storer passes that loop for: where the loader passes the same
+/// less a whole number of trips, the cell is stored that many trips before, since such a loop runs its trips in order
+/// (`Body::reads_back`); where it reads the cell of a later trip, or of no one trip, it is not; and where it reads the
+/// cell of the same trip, the next loop says. A cell of the same trip of every shared loop is stored by then only
+/// where the storer stands ahead. A load at a coordinate held at its last value is read as one at the coordinate,
+/// which no trip loads later than ([`unheld`]).
 fn stored_by_then(storer: &Nest, loader: &Nest, pairs: &[(usize, usize)], ahead: bool) -> bool {
     let sigma: HashMap<Name, Expression> = (pairs.iter())
         .map(|(u, v)| {
@@ -1085,6 +1105,12 @@ fn stored_by_then(storer: &Nest, loader: &Nest, pairs: &[(usize, usize)], ahead:
         let read = e.free_vars();
         (nest.chain.iter()).any(|held| read.contains(&held.axis.name))
     };
+    // How far `held` stands past `read`, the loader's loops read as the storer's, where that is a whole number.
+    let past = |held: &Expression, read: &Expression| {
+        Affine::difference(held, &read.substitute(&sigma), &|_| true)
+            .filter(|gap| gap.terms.is_empty())
+            .map(|gap| gap.constant)
+    };
     let stored = storer
         .touches()
         .into_iter()
@@ -1095,34 +1121,53 @@ fn stored_by_then(storer: &Nest, loader: &Nest, pairs: &[(usize, usize)], ahead:
             if at.len() != index.len() {
                 return false;
             }
-            // How far the store's position stands past the load's, where that is a whole number.
-            let past = |position: usize| {
-                let read = unheld(&at[position])
-                    .unwrap_or(&at[position])
-                    .substitute(&sigma);
-                Affine::difference(&index[position], &read, &|_| true)
-                    .filter(|gap| gap.terms.is_empty())
-                    .map(|gap| gap.constant)
-            };
-            let apart = (0..index.len()).any(|position| {
-                !of(storer, &index[position])
-                    && !of(loader, &at[position])
-                    && past(position).is_some_and(|gap| gap != 0)
-            });
+            let at: Vec<Expression> = (at.iter())
+                .map(|at| unheld(at).unwrap_or(at).clone())
+                .collect();
+            let fixed =
+                |position: &usize| !of(storer, &index[*position]) && !of(loader, &at[*position]);
+            let apart = (0..index.len())
+                .filter(fixed)
+                .any(|position| past(&index[position], &at[position]).is_some_and(|gap| gap != 0));
             if apart {
+                continue;
+            }
+            // The store and the load as two places of one computation, at the positions a loop reads.
+            let read: Vec<usize> = (0..index.len()).filter(|at| !fixed(at)).collect();
+            let rows = [
+                read.iter().map(|at| index[*at].clone()).collect::<Vec<_>>(),
+                read.iter().map(|position| at[*position].clone()).collect(),
+            ];
+            let given = [storer.reach(&rows[0]), loader.reach(&rows[1])];
+            let passed: Vec<(Expression, Expression)> = match read.is_empty() {
+                true => Vec::new(),
+                false => {
+                    let [ours, theirs] = rows;
+                    let ranges = [&given[0], &given[1]];
+                    let Some(solved) = solve(&[ours, theirs], &ranges, &|_| false) else {
+                        return false;
+                    };
+                    let [ours, theirs] = [&solved.passed[0], &solved.passed[1]];
+                    ours.iter().cloned().zip(theirs.iter().cloned()).collect()
+                }
+            };
+            let never_meet = |(held, with): &(Expression, Expression)| match (
+                held.range(&given[0]),
+                with.range(&given[1]),
+            ) {
+                (Some(held), Some(with)) => held.hi < with.lo || with.hi < held.lo,
+                _ => false,
+            };
+            if passed.iter().any(never_meet) {
                 continue;
             }
             // The trips of each shared loop between the store of the cell and its load, from the outermost.
             let mut trips = pairs.iter().map(|(u, _)| -> Option<i64> {
                 let axis = storer.chain[*u].axis.name;
-                let reads = |position: &usize| index[*position].free_vars().contains(&axis);
                 let mut before = None;
-                for position in (0..index.len()).filter(reads) {
-                    let by = Affine::of(&index[position], &|_| true)?
-                        .terms
-                        .get(&axis)
-                        .copied()?;
-                    let gap = past(position)?;
+                for (held, with) in passed.iter().filter(|(held, _)| held.reads(axis)) {
+                    let by = Affine::of(held, &|_| true)?.terms.get(&axis).copied()?;
+                    let gap = past(held, with)?;
                     let trips = (by != 0 && gap % by == 0).then_some(gap / by)?;
                     if before.is_some_and(|held| held != trips) {
                         return None;
