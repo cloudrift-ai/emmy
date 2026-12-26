@@ -572,6 +572,13 @@ must meet, how the build fails, and what a change to normalization does there. `
 - The head of `Statements.lean` still says a `sorry` may stand in the four proof files. That file is not this unit's.
 - The proofs `ARCHITECTURE.md` does not name the test of L6, which had not landed.
 
+**L8. The laws and the normal form in one theorem.** Done. `uniqueness_by_laws` says that the output cells of two
+well-formed kernels over the same buffers hold terms that are equal by the laws, cell by cell, exactly when their normal
+forms are the same. It speaks of `Kernel.run` and `Equal`, not of `spell` or `table`. It follows from `spell_iff` and
+`uniqueness`, through one lemma in `Main.lean`: the cells are equal by the laws exactly when the tables are the same.
+No definition and no earlier statement changed. `Axioms.lean` pins it like the other two, and the head of
+`Statements.lean` no longer says a `sorry` may stand.
+
 ### Rules for every unit
 
 - One unit, one branch from `feature/normal-form-proof`, one draft PR into it. That branch is cut from

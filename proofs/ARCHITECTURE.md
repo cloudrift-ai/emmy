@@ -1,8 +1,10 @@
 # The proof that one computation has one normal form
 
-A Lean 4 project, apart from the Python package and the Rust crates. It proves two theorems about the kernels of a
+A Lean 4 project, apart from the Python package and the Rust crates. It proves three theorems about the kernels of a
 small opset, the one a dense transformer layer needs:
 
+- **Uniqueness by the laws.** The output cells of two well-formed kernels over the same buffers hold terms that are
+  equal by the laws, cell by cell, exactly when their normal forms are the same. This is the one to read first.
 - **Uniqueness.** Two kernels compute the same thing exactly when their normal forms are the same.
 - **Existence.** Every kernel in scope has a normal form.
 
@@ -43,7 +45,8 @@ causal mask has one operand, and it has to be the same computation as the rows b
 
 ## What a kernel must meet to be in scope
 
-Existence asks two things of a kernel. Uniqueness asks nothing more than the two normal forms.
+Existence asks two things of a kernel. Uniqueness asks nothing more than the two normal forms, and uniqueness
+by the laws asks that both kernels are well formed.
 
 - **It is well formed** (`WellFormed`). It runs: every name is read where it holds a value, every load and store is
   inside its buffer, and every loop takes a trip. It stores every output cell once, and no buffer is both an input and
@@ -60,7 +63,8 @@ nothing else:
 1. `Opset`: what a kernel is, how it runs on symbols, and what makes one well formed.
 2. `Meaning`: the laws, the one spelling of a term, and the `table` of a kernel.
 3. `Normal`: what a normal kernel is (`IsNormal`), and which kernels have one (`InScope`).
-4. The two theorems, at the end of `Statements`.
+4. The three theorems, at the end of `Statements`. Read `uniqueness_by_laws` first: it joins the laws (`Equal`) and the
+   normal form in one statement, on the terms the kernels store, before any spelling.
 
 `Examples` shows the definitions at work: the matrix product, splitting and merging heads, masked rows and a whole
 attention. Its checks run in every build. `Rebuild` computes the normal form of a kernel for them, and no theorem rests
@@ -70,7 +74,7 @@ on it.
 
 `Statements` states every lemma as a proposition and proves none. The theorem of the same name is in the file of its
 step: `Terms` (a term has one spelling), `Index` (an index has one spelling), `Roll` (reductions, ranges and nests),
-and `Main` (the two theorems). A proof changes no statement: a lemma that cannot be proved as it stands is a finding
+and `Main` (the theorems). A proof changes no statement: a lemma that cannot be proved as it stands is a finding
 about the definitions.
 
 ## Building, and what fails the build
@@ -85,7 +89,7 @@ Never build Mathlib from source: where `lake build` starts to compile it, the fe
 
 A build that passes means every proof is complete. Two checks hold that:
 
-- `Axioms` holds the two theorems to their statements and to the three axioms of Lean's own logic (`propext`,
+- `Axioms` holds the three theorems to their statements and to the three axioms of Lean's own logic (`propext`,
   `Classical.choice`, `Quot.sound`). A `sorry` anywhere under a theorem, or a new axiom, is an error.
 - The target builds with `--wfail`, so a warning fails it. Lean only warns of a `sorry`, and this catches one in a
   lemma that no theorem rests on. A plain `lake build` does not: use it while a proof is open.
