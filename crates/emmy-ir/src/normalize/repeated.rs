@@ -693,20 +693,23 @@ pub(super) fn at_their_integers(
                         // integers those digits do not tell apart are one telling.
                         let read = alone[&general].as_ref();
                         let read = read.map(|value| value.digits_read(*coordinate, last));
-                        let mut there = |at: i64| {
+                        let as_read = |at: i64| -> i64 {
                             let digits = read.iter().flatten();
-                            let at = digits.map(|(by, extent)| at / by % extent * by).sum();
-                            tell(general, Some((*coordinate, at)))
+                            digits.map(|(by, extent)| at / by % extent * by).sum()
                         };
+                        let mut there = |at: i64| tell(general, Some((*coordinate, as_read(at))));
                         found = match allowed {
-                            Some(integers) => {
-                                let mut integers = integers.into_iter();
-                                loop {
-                                    match integers.next() {
-                                        Some(at) if there(at)?.as_ref() != Some(&theirs) => {}
-                                        at => break at,
-                                    }
-                                }
+                            // The integers the loads allow, one for each telling, are read in stretches as those
+                            // of a range are.
+                            Some(mut integers) => {
+                                let mut told = HashSet::new();
+                                integers.retain(|at| told.insert(as_read(*at)));
+                                let (last, mut there) =
+                                    (integers.len() as i64 - 1, |place: i64| {
+                                        there(integers[place as usize])
+                                    });
+                                let place = told_at(0, last, &theirs, &mut there)?;
+                                place.map(|place| integers[place as usize])
                             }
                             None => told_at(first, last, &theirs, &mut there)?,
                         };
