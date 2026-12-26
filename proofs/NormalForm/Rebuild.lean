@@ -15,7 +15,8 @@ open Statement (Full)
 
 /-! ### Whether a kernel is normal -/
 
-instance (points : List (List ℕ)) (a : Affine) : Decidable (a.Fits points) := inferInstanceAs (Decidable (_ ∧ _))
+instance decideAffine (points : List (List ℕ)) (a : Affine) : Decidable (a.Fits points) :=
+  inferInstanceAs (Decidable (_ ∧ _))
 
 private def decInteger {n : ℕ} {points : List (List ℕ)} (full : Full n points) : (i : Integer) → Decidable (i.Fits points)
   | .short a => inferInstanceAs (Decidable (a.Fits points))

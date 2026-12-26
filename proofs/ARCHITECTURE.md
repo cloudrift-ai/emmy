@@ -155,6 +155,35 @@ returns an exact box has returned the only one, so nothing about the search need
 cells span is not that, since a lattice has many bases. The theorem says nothing about points that fill no box. The
 kernels and their normal form do not use it.
 
+## A set of points has one cut into boxes
+
+Points that fill no box can be cut into several (`IsCut`). Take the least point left. Of the boxes that have it as their
+corner and lie in the points left, take the one with the most points; of those the one with the fewest edges, then the
+one with the least list of edges, then the one with the greatest list of extents. Remove its points, and go on until none
+is left. A point alone is a box with no edge, so there is always one to take. The rule reads a set, so it cannot depend
+on how the points were listed or which loops wrote them. It is proved that every finite set has exactly one cut
+(`cut_unique`), that its boxes share no point and together are the set (`cut_partition`), that each is in canonical
+spelling, so its points have one set of edges (`cut_pieces`), that a box is left whole (`cut_box`), and that the corners
+rise from one box to the next (`cut_corners`). Nothing says that the cut is a good one. It does not look for the fewest
+boxes, and it cuts a triangle into pieces that are not its rows (`Examples`).
+
+## Sharing every loop has one result
+
+A last theorem stands apart as well (`merge_one_result`). Two stores can stand under one loop, `for i: { A; B }`, or
+each under a loop of its own. The normal form above shares no loop. This theorem is for a form that shares every loop it
+can. A step of sharing takes two loops that stand in the same body and are the same loop, and makes them one that holds
+what both hold. Where every loop carries a key, and two loops are the same loop when their keys are equal, merging until
+nothing is left to merge has one result, whatever is merged first, up to the order of the statements in each body. No
+nest is lost, gained or changed on the way (`merge_nests`), so splitting a shared loop gives back nests that were there.
+The nests alone fix the result (`shared_unique`), where no loop is empty: an empty loop is in no nest. Loops with one
+key at different depths, or in different bodies, stay apart. This asks two things of the normalizer. The loops of a nest
+stand in one order before any loop is shared. And "the same loop" is an equivalence, read off each loop by itself. A
+relation between two nests, such as a buffer that both read, is not enough (`relation_two_results`): where the first
+nest is alike the second and the second alike the third, but not the first alike the third, the second can share with
+either, and there are two results. The limit is a nest that reads what another stores, which the proved opset does not
+have. Such a read can forbid a sharing or force one, and then the largest sharing need not be the only one. The theorem
+says nothing about it.
+
 ## What a person reviews
 
 Lean checks every proof, but not that the definitions say what we mean. A person reads four things, in this order, and
@@ -166,20 +195,22 @@ nothing else:
 4. The three theorems, at the end of `Statements`. Read `uniqueness_by_laws` first: it joins the laws (`Equal`) and the
    normal form in one statement, on the terms the kernels store, before any spelling.
 
-The theorem about a box is read on its own: `Box` says what a box is, and `box_unique` and `box_exists` in `Statements`
-say the rest.
+The theorems about boxes are read on their own: `Box` says what a box is and what the cut of a set is, and the two
+sections about boxes in `Statements` say the rest. So is the one about sharing: `Share` says what a body with shared
+loops is and what a step of sharing is, and the statements from `merge_nests` to `relation_two_results` say the rest.
 
 `Examples` shows the definitions at work: the matrix product, splitting and merging heads, masked rows, irregular
-kernels, choices and clamps, and a whole attention. Its checks run in every build. `Rebuild` computes the normal form of
-a kernel for them, and decides whether a kernel is normal. That no short spelling exists is decided by solving for one,
-which finds it wherever there is one (`short_iff`). No theorem rests on `Rebuild`.
+kernels, choices and clamps, a whole attention, and sets of points cut into boxes. Its checks run in every build.
+`Rebuild` computes the normal form of a kernel for them, and decides whether a kernel is normal. That no short spelling
+exists is decided by solving for one, which finds it wherever there is one (`short_iff`). No theorem rests on `Rebuild`.
 
 ## How the proofs are laid out
 
 `Statements` states every lemma as a proposition and proves none. The theorem of the same name is in the file of its
 step: `Terms` (a term has one spelling), `Index` (an integer has one spelling), `Roll` (reductions, ranges and nests),
-`Main` (the theorems), and `Edges` (a box has one set of edges). A proof changes no statement: a
-lemma that cannot be proved as it stands is a finding about the definitions.
+`Main` (the theorems), `Edges` (a box has one set of edges), `Cut` (a set of points has one cut into boxes), and `Merge`
+(sharing has one result). A proof changes no statement: a lemma that cannot be proved as it stands is a finding about
+the definitions.
 
 ## Building, and what fails the build
 
@@ -193,9 +224,9 @@ Never build Mathlib from source: where `lake build` starts to compile it, the fe
 
 A build that passes means every proof is complete. Two checks hold that:
 
-- `Axioms` holds the three theorems, and the two about a box, to their statements and to the three axioms of
-  Lean's own logic (`propext`, `Classical.choice`, `Quot.sound`). A `sorry` anywhere under a theorem, or a new axiom,
-  is an error.
+- `Axioms` holds the three theorems, those about boxes, and those about sharing, to their statements and to the three
+  axioms of Lean's own logic (`propext`, `Classical.choice`, `Quot.sound`). A `sorry` anywhere under a theorem, or a new
+  axiom, is an error.
 - The target builds with `--wfail`, so a warning fails it. Lean only warns of a `sorry`, and this catches one in a
   lemma that no theorem rests on. A plain `lake build` does not: use it while a proof is open.
 
