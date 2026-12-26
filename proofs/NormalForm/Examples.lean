@@ -1,8 +1,8 @@
 import NormalForm.Cut
 import NormalForm.Facts
 import NormalForm.Merge
+import NormalForm.OnRange
 import NormalForm.Rebuild
-import NormalForm.Straight
 
 /-!
 # Kernels the definitions are checked on
@@ -1046,5 +1046,44 @@ example : (∀ n < 6, (x.min 5).eval n = x.eval n) ∧ (x.min 5).eval 6 ≠ x.ev
 
 -- The stored values grow with the threshold: a clamp at 100 stores 102.
 #guard ((x - 100).max 0).form.values.length = 102
+
+/-! ### Integer functions on a fixed range
+
+The same expressions in a loop `0..n`. `formOn` computes their form there. -/
+
+-- On `0..8`.
+#guard formOn x.eval 8 = ⟨0, 1, [0, 1]⟩
+#guard formOn (x / (2 : ℕ+)).eval 8 = ⟨0, 2, [0, 0, 1, 1]⟩
+#guard formOn ((x - 3).max 0).eval 8 = ⟨3, 1, [0, 0, 0, 0, 1]⟩
+
+-- `x % 4` passes 4 once in `0..8`. There it is `x` ahead of 4 and `x - 4` from 4 on: 6 values. Its form with no size fits
+-- as well, and stores 8. From 11 places on it is the shortest.
+#guard formOn (x % (4 : ℕ+)).eval 8 = ⟨4, 1, [0, 1, 2, 3, 0, 1]⟩ ∧ (x % (4 : ℕ+)).form.Fits (x % (4 : ℕ+)).eval 8
+#guard formOn (x % (4 : ℕ+)).eval 10 = ⟨2, 3, [0, 1, 2, 3, 0, 1, 2, 3]⟩
+#guard formOn (x % (4 : ℕ+)).eval 11 = (x % (4 : ℕ+)).form
+
+-- The clamp never bites on `0..6`, so there `min(x, 5)` has the form of `x`. On `0..8` it has its own.
+#guard formOn (x.min 5).eval 6 = formOn x.eval 6
+#guard formOn (x.min 5).eval 8 ≠ formOn x.eval 8 ∧ formOn (x.min 5).eval 8 = (x.min 5).form
+example : FormOn (x.min 5).eval 6 ⟨0, 1, [0, 1]⟩ := (range_clamp 5 6).2 (by decide)
+
+-- `max(x - 3, 0)` stores 5 values with no size. The range `0..4` is too short for them, and there it is 0.
+#guard ((x - 3).max 0).form.values.length = 5 ∧ formOn ((x - 3).max 0).eval 4 = .constant 0
+
+/-- `x % 2 == 0 ? x : 9 - 2 * x`, with the values `0, 7, 2, 3, 4, -1` -/
+def twoLines : Formula := .choose (is (x % (2 : ℕ+)) 0) x (9 - (2 : ℤ) * x)
+
+-- On `0..5` two forms with 4 values fit, and none with fewer. The normal form is the one with the least period.
+#guard (⟨0, 2, [0, 7, 2, 3]⟩ : Form).Fits twoLines.eval 5 ∧ (⟨2, 1, [0, 7, 2, 3]⟩ : Form).Fits twoLines.eval 5
+#guard formOn twoLines.eval 5 = ⟨2, 1, [0, 7, 2, 3]⟩
+-- The next value tells them apart. So a form with 4 values can settle as late as at 6 places, and 8 are always enough.
+#guard formOn twoLines.eval 6 = twoLines.form ∧ twoLines.form = ⟨0, 2, [0, 7, 2, 3]⟩
+example : FormOn twoLines.eval 1000 twoLines.form := range_settles _ _ (form_computed twoLines) _ (by decide)
+
+-- A range of one place has the constant.
+#guard formOn (x + 7).eval 1 = .constant 7
+
+-- `x <= 5` holds all over `0..6`, and not all over `0..7`.
+#guard formOn (asInteger (Test.le x 5).eval) 6 = .constant 1 ∧ formOn (asInteger (Test.le x 5).eval) 7 ≠ .constant 1
 
 end NormalForm.Examples
