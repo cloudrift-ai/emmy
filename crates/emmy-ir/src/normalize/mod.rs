@@ -168,6 +168,11 @@ fn optimize_uncached(body: &Body) -> Result<Body> {
 fn normalize_uncached(body: &Body) -> Result<Body> {
     let mut ruled = body.clone();
     let written = until_final(written_out(body)?, "the roll of repeated work", |written| {
+        // A sum written out over the cells of a buffer is a loop over them, ahead of the rule: it names no load.
+        let loads = copies::loads_folded(written);
+        if !loads.ptr_eq(written) {
+            return written_out(&loads).map(Some);
+        }
         ruled = repeated_work(written)?;
         let rolled = roll_chains(&ruled)?;
         if !rolled.ptr_eq(&ruled) {

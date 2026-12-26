@@ -21,15 +21,16 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
+use super::canonical::{AffineTerms, affine_node, affine_sum, affine_terms};
 use super::definitions::fresh;
 use super::fold::read_counts;
 use super::subroutines::{RETURN, storing_nest};
-use super::{calls, extend_simplify_ctx, with_bodies, written_out};
+use super::{calls, extend_simplify_ctx, unranked, with_bodies, written_out};
 use crate::Name;
 use crate::axis::{Axis, Dim};
 use crate::body::Body;
 use crate::elementwise::{ElementwiseOp, Operation};
-use crate::expr::{Expression, IntegerPolyhedron, SimplifyCtx};
+use crate::expr::{ExprClass, Expression, IntegerPolyhedron, SimplifyCtx};
 use crate::field::Names;
 use crate::solver::Placed;
 use crate::statement::*;
@@ -37,7 +38,20 @@ use crate::statement::*;
 /// `body`, a kernel with its repeated work named, with every run of copies a sum reads one reduction over their
 /// steps ([`fold`]); `body` itself where it holds none.
 pub(crate) fn copies_folded(body: &Body) -> Body {
+    folded_of(body, true)
+}
+
+/// `body`, a kernel written out, with every run of loads a sum reads one reduction over their steps: a sum written
+/// out over the cells of a buffer is the loop that adds them up. It is read ahead of the rule for what is a
+/// subroutine, which names no load and would put the sum in a subroutine, where no copy is read.
+pub(crate) fn loads_folded(body: &Body) -> Body {
+    folded_of(body, false)
+}
+
+/// [`copies_folded`] of `body`, of its `calls` too or of its loads alone.
+fn folded_of(body: &Body, calls: bool) -> Body {
     let read = Read {
+        calls,
         counts: read_counts(body, &HashSet::new()),
         defined: (body.iter_stmts().into_iter())
             .filter(|stmt| {
@@ -64,6 +78,7 @@ pub(crate) fn copies_folded(body: &Body) -> Body {
             Statement::Loop(l) => extend_simplify_ctx(&ctx, &l.axis),
             _ => ctx,
         }),
+        stored: body.buffers().1.iter().copied().collect(),
     };
     let mut taken = calls::names(body);
     let mut found = false;
@@ -72,12 +87,82 @@ pub(crate) fn copies_folded(body: &Body) -> Body {
 }
 
 /// What the copies of a kernel are read with: how many statements read each value, the load, the call or the number
-/// that defines one, how many trips each loop takes from zero, and the ranges of the loops.
+/// that defines one, how many trips each loop takes from zero, the ranges of the loops, and the buffers the kernel
+/// stores.
 struct Read {
     counts: HashMap<Name, usize>,
     defined: HashMap<Name, Arc<Statement>>,
     trips: HashMap<Name, i64>,
     ranges: SimplifyCtx,
+    stored: HashSet<Name>,
+    /// Whether a call is a copy, as a load is.
+    calls: bool,
+}
+
+/// A copy a sum reads: a call of a subroutine, or a load of a buffer the kernel does not store. A load computes
+/// nothing, so no rule names it, and a sum written out over the cells of a buffer holds its loads as they are.
+#[derive(Clone, Copy)]
+enum Copied<'a> {
+    Call(&'a Call),
+    Load(&'a Load),
+}
+
+impl<'a> Copied<'a> {
+    fn of(stmt: &'a Statement, read: &Read) -> Option<Copied<'a>> {
+        match stmt {
+            Statement::Call(call) if read.calls && call.recur.is_none() => Some(Copied::Call(call)),
+            Statement::Load(load)
+                if load.names.len() == 1
+                    && load.carried == Name::from("")
+                    && !read.stored.contains(&load.input) =>
+            {
+                Some(Copied::Load(load))
+            }
+            _ => None,
+        }
+    }
+
+    /// Where the copy is taken: the arguments of a call, the index of a load.
+    fn at(self) -> &'a [Expression] {
+        match self {
+            Copied::Call(call) => &call.args[..],
+            Copied::Load(load) => &load.index[..],
+        }
+    }
+
+    /// Whether `other` is a copy of the same thing: one subroutine, or one buffer at one type.
+    fn of_one(self, other: Copied) -> bool {
+        match (self, other) {
+            (Copied::Call(one), Copied::Call(other)) => one.target == other.target,
+            (Copied::Load(one), Copied::Load(other)) => {
+                one.input == other.input && one.dtype == other.dtype
+            }
+            _ => false,
+        }
+    }
+
+    fn name(self) -> Name {
+        match self {
+            Copied::Call(call) => call.name,
+            Copied::Load(load) => load.names[0],
+        }
+    }
+
+    /// The copy named `name`, taken at `at`.
+    fn taken(self, name: Name, at: Vec<Expression>) -> Statement {
+        match self {
+            Copied::Call(call) => Statement::Call(Call {
+                name,
+                args: at.into(),
+                ..call.clone()
+            }),
+            Copied::Load(load) => Statement::Load(Load {
+                names: Arc::from([name]),
+                index: at.into(),
+                ..load.clone()
+            }),
+        }
+    }
 }
 
 fn scope(body: &Body, read: &Read, taken: &mut HashSet<Name>, found: &mut bool) -> Body {
@@ -92,7 +177,8 @@ fn scope(body: &Body, read: &Read, taken: &mut HashSet<Name>, found: &mut bool) 
             }
         });
     }
-    while let Some(next) = fold(&stmts, read, taken).or_else(|| pick(&stmts, read)) {
+    let picked = |stmts: &[Arc<Statement>]| read.calls.then(|| pick(stmts, read)).flatten();
+    while let Some(next) = fold(&stmts, read, taken).or_else(|| picked(&stmts)) {
         (stmts, *found) = (next, true);
     }
     body.rebuilt(stmts)
@@ -277,8 +363,8 @@ fn one_value(one: &Statement, other: &Statement, read: &Read) -> bool {
 }
 
 /// `stmts`, the statements of one scope, with the first run of copies it holds added up by a loop, or `None` where
-/// it holds none. A run is two calls or more of one subroutine that one sum reads, each once, as terms, and that
-/// stand a step apart: the arguments of each are those of the one before and the same whole numbers. The loop runs
+/// it holds none. A run is two calls or more of one subroutine, or two loads or more of one buffer the kernel does not
+/// store, that one sum reads, each once, as terms, and that stand a step apart: the arguments of each are those of the one before and the same whole numbers. The loop runs
 /// over the steps from the first, calls the subroutine at each and adds up what it gives; the sum reads that total
 /// where it read the calls.
 fn fold(
@@ -290,47 +376,46 @@ fn fold(
     let called = |operand: &Expression| {
         let name = operand.as_var()?;
         let at = stmts.iter().position(|stmt| stmt.defines() == [*name])?;
-        match &*stmts[at] {
-            Statement::Call(call) if call.recur.is_none() && counts.get(name) == Some(&1) => {
-                Some((at, call))
-            }
-            _ => None,
-        }
+        let copy = Copied::of(&stmts[at], read)?;
+        (counts.get(name) == Some(&1)).then_some((at, copy))
     };
     for (at, stmt) in stmts.iter().enumerate() {
         let Statement::Assign(reader) = &**stmt else {
             continue;
         };
-        let Some((op @ Operation::Add, [_, _])) = reader.value.operation() else {
+        // The sum is read as its terms, each taken some number of times: copies taken alike are one run.
+        let op = Operation::Add;
+        let sums = (reader.value.operation())
+            .is_some_and(|(op, args)| affine_node(op, args, ExprClass::Value));
+        if !sums {
             continue;
-        };
-        let operands = reader.value.chain(op);
-        let calls: Vec<(usize, &Call)> = operands.iter().filter_map(called).collect();
-        for (_, first) in &calls {
+        }
+        let form = affine_terms(&reader.value, ExprClass::Value);
+        let calls: Vec<(usize, Copied, f64)> = (form.terms.iter())
+            .filter_map(|(by, term)| called(term).map(|(at, copy)| (at, copy, *by)))
+            .collect();
+        for (from, first, taken_by) in &calls {
             // The copies of this subroutine, each with how far it stands from the first, in the order of the steps.
             // The solver places a pair the way its arguments rise, so a copy behind the first is asked the other
             // way round, and stands as far back as the first stands ahead of it.
-            let ahead = |one: &Call, other: &Call| {
-                let pair = [(&one.args[..], 0), (&other.args[..], 1)];
+            let ahead = |one: Copied, other: Copied| {
+                let pair = [(one.at(), 0), (other.at(), 1)];
                 Placed::of(&pair, &read.ranges).map(|placed| placed.by)
             };
-            let apart = |call: &Call| match std::ptr::eq(call, *first) {
-                true => Some(vec![0; first.args.len()]),
-                false => ahead(first, call).or_else(|| {
-                    let back = ahead(call, first)?;
+            let apart = |place: usize, call: Copied| match place == *from {
+                true => Some(vec![0; first.at().len()]),
+                false => ahead(*first, call).or_else(|| {
+                    let back = ahead(call, *first)?;
                     Some(back.iter().map(|by| -by).collect())
                 }),
             };
             let mut run: Vec<(Vec<i64>, usize)> = (calls.iter())
-                .filter(|(_, call)| call.target == first.target)
-                .filter_map(|(place, call)| Some((apart(call)?, *place)))
+                .filter(|(_, call, by)| call.of_one(*first) && by == taken_by)
+                .filter_map(|(place, call, _)| Some((apart(*place, *call)?, *place)))
                 .collect();
             run.sort();
             // The copies in the order of how far each stands from the first: one place on from each to the next.
-            let args = |place: usize| match &*stmts[place] {
-                Statement::Call(call) => Some(&call.args[..]),
-                _ => None,
-            };
+            let args = |place: usize| Copied::of(&stmts[place], read).map(Copied::at);
             let rows: Option<Vec<(&[Expression], i64)>> = (run.iter().enumerate())
                 .map(|(at, (_, place))| Some((args(*place)?, at as i64)))
                 .collect();
@@ -340,16 +425,12 @@ fn fold(
             else {
                 continue;
             };
-            let Statement::Call(base) = &*stmts[run[0].1] else {
+            let Some(base) = Copied::of(&stmts[run[0].1], read) else {
                 continue;
             };
             let axis = fresh(&reader.name, taken);
-            let (copy, total) = (fresh(&base.name, taken), fresh(&reader.name, taken));
-            let call = Statement::Call(Call {
-                name: copy,
-                args: placed.at(&Expression::var(&axis)),
-                ..base.clone()
-            });
+            let (copy, total) = (fresh(&base.name(), taken), fresh(&reader.name, taken));
+            let call = base.taken(copy, placed.at(&Expression::var(&axis)).to_vec());
             let folded = Statement::Accum(Accum {
                 name: total,
                 value: Expression::var(&copy),
@@ -371,14 +452,15 @@ fn fold(
                 .iter()
                 .flat_map(|(_, place)| stmts[*place].defines())
                 .collect();
-            let kept = operands
-                .iter()
-                .filter(|o| !o.as_var().is_some_and(|name| gone.contains(name)));
-            let rest: Vec<Expression> = kept.cloned().chain([Expression::var(&total)]).collect();
-            let value = match rest.len() {
-                1 => rest[0].clone(),
-                _ => Expression::apply(op, rest),
+            let kept = (form.terms.iter())
+                .filter(|(_, term)| !term.as_var().is_some_and(|name| gone.contains(name)));
+            let rest = kept.cloned().chain([(*taken_by, Expression::var(&total))]);
+            let rest = AffineTerms {
+                terms: rest.collect(),
+                offset: form.offset,
+                float: form.float,
             };
+            let value = affine_sum(rest, &|_| unranked());
             let reads = Statement::Assign(Assign {
                 value,
                 ..reader.clone()
