@@ -207,6 +207,19 @@ theorem mem_turn {d p v : Point m} {n : ℕ} {s} :
   constructor <;> rintro ⟨a, ha, h⟩ <;> refine ⟨n - 1 - a, by omega, ?_⟩ <;> convert h using 1 <;>
     rw [Nat.cast_sub (by omega), Nat.cast_sub (by omega)] <;> push_cast <;> module
 
+/-- A box is the same from its far corner: a point `p` has the point `c - p` across the middle. -/
+theorem across (d : Point m) : ∀ s : List (Point m × ℕ), ∃ c, ∀ p, Mem p d s → Mem (c - p) d s
+  | [] => ⟨d + d, fun p h => mem_nil.2 (by rw [mem_nil.1 h, add_sub_cancel_right])⟩
+  | (v, n) :: s => by
+    obtain ⟨c, hc⟩ := across d s
+    refine ⟨c + ((n : ℤ) - 1) • v, fun p h => ?_⟩
+    obtain ⟨a, ha, h⟩ := mem_cons.1 h
+    refine mem_cons.2 ⟨n - 1 - a, by omega, ?_⟩
+    convert hc _ h using 1
+    rw [Nat.cast_sub (by omega), Nat.cast_sub (by omega)]
+    push_cast
+    module
+
 /-- Every edge walked from the end that puts it above zero, with the corner that goes with that. -/
 theorem mem_forwards : ∀ (d : Point m) (s : List (Point m × ℕ)), ∃ e, ∀ p, Mem p d s ↔ Mem p e (s.map Box.forwards)
   | d, [] => ⟨d, fun _ => Iff.rfl⟩

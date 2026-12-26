@@ -151,6 +151,42 @@ either, and there are two results. The limit is a nest that reads what another s
 have. Such a read can forbid a sharing or force one, and then the largest sharing need not be the only one. The theorem
 says nothing about it.
 
+## Facts about joining and sharing
+
+Four facts stand apart from the kernels and from each other. Each backs a rule of the normalizer, and none decides one.
+
+**A box has one set of edges, whatever the corner** (`box_sides`). Two boxes with the same points have the same edges
+and extents, up to the order and the end each edge is walked from. It takes `box_exists` and `box_unique` and drops the
+canonical spelling from the condition. The edges still have to be independent and every extent 2 or more. A search that
+returns an exact box in any spelling has therefore found the only edges. In the canonical spelling the corner is the
+least of the points (`box_corner`).
+
+**Stores that take as many trips as a box has points fill it** (`stores_fill`). This is for joining several stores of a
+buffer into one nest over a box. Every trip passes a point of the box and stores the cell `f` of it, no cell is stored
+twice, and the stores take as many trips in all as the box has points. Then every point is passed by exactly one trip,
+and the cells with their values are those of the box, each once. The theorem assumes, and does not prove, that `f` and
+`g`, which give the cell and the value, are the same functions for every store. Nor does it say that the join is allowed:
+that nothing loads one of these cells between the stores is for the rule to check. For calls the count alone is not
+enough, since two calls may pass the same point. Two places that both pass the rows `0..4` make 8 calls, as many as
+there are rows in `0..8`, and leave half of them out (`Examples`).
+
+**A rule that ignores the order of the columns cannot choose between two groups that a swap exchanges**
+(`ignores_image`). This is a limit on rules that join points. Where reordering the columns maps a set of points to
+itself, the rule joins a group of them exactly when it joins the image of that group. Take the points `(0, 0)`, `(1, 0)`
+and `(0, 1)`. The rule joins the first two exactly when it joins the first and the last (`bend_sides`). Where the groups
+are of these points, share no point and are boxes, it joins neither. It can still join `(1, 0)` and `(0, 1)`, a box with
+the edge `(1, -1)`, since the swap maps that pair to itself (`bend_diagonal`). So the rule leaves all three apart only
+where something else forbids that pair.
+
+**The depths at which two nests may share their loops are `0..=D` for one `D`** (`legal_depths`). A dependence is a trip
+of the first nest that stores a cell and a trip of the second that loads it. Sharing the `d` outermost loops is legal
+when every such store stays ahead of its load. Where `d + 1` loops may be shared, so may `d` (`legal_outward`), so trying
+one loop after another and stopping at the first that is not legal finds `D`. The model assumes that both nests have the
+loops in question, that the shared loops correspond trip to trip, and that the first nest is ahead in the shared body. It
+does not extend to three nests. Where the first stores `S[i]`, the second loads `S[3 - i]` and the third does not touch
+`S`, the third may share with either, but the first two may not share. Then `relation_two_results` gives two results
+(`Examples`).
+
 ## What a person reviews
 
 Lean checks every proof, but not that the definitions say what we mean. A person reads four things, in this order, and
@@ -164,7 +200,9 @@ nothing else:
 
 The theorem about a box is read on its own: `Box` says what a box is, and `box_unique` and `box_exists` in `Statements`
 say the rest. So is the one about sharing: `Share` says what a body with shared loops is and what a step of sharing is,
-and the statements from `merge_nests` to `relation_two_results` say the rest.
+and the statements from `merge_nests` to `relation_two_results` say the rest. For the facts about joining and sharing,
+`Rules` says what a rule that joins points is and when sharing is legal, and the statements from `box_sides` to
+`legal_depths` say the rest.
 
 `Examples` shows the definitions at work: the matrix product, splitting and merging heads, masked rows, irregular
 kernels, choices and clamps, and a whole attention. Its checks run in every build. `Rebuild` computes the normal form of
@@ -174,8 +212,9 @@ a kernel for them, and no theorem rests on it.
 
 `Statements` states every lemma as a proposition and proves none. The theorem of the same name is in the file of its
 step: `Terms` (a term has one spelling), `Index` (an index has one spelling), `Roll` (reductions, ranges and nests),
-`Main` (the theorems), `Edges` (a box has one set of edges), and `Merge` (sharing has one result). A proof changes no
-statement: a lemma that cannot be proved as it stands is a finding about the definitions.
+`Main` (the theorems), `Edges` (a box has one set of edges), `Merge` (sharing has one result), and `Facts` (the facts
+about joining and sharing). A proof changes no statement: a lemma that cannot be proved as it stands is a finding about
+the definitions.
 
 ## Building, and what fails the build
 
@@ -189,9 +228,9 @@ Never build Mathlib from source: where `lake build` starts to compile it, the fe
 
 A build that passes means every proof is complete. Two checks hold that:
 
-- `Axioms` holds the three theorems, the two about a box, and those about sharing, to their statements and to the three
-  axioms of Lean's own logic (`propext`, `Classical.choice`, `Quot.sound`). A `sorry` anywhere under a theorem, or a new
-  axiom, is an error.
+- `Axioms` holds the three theorems, the two about a box, those about sharing, and the facts about joining and sharing,
+  to their statements and to the three axioms of Lean's own logic (`propext`, `Classical.choice`, `Quot.sound`). A `sorry`
+  anywhere under a theorem, or a new axiom, is an error.
 - The target builds with `--wfail`, so a warning fails it. Lean only warns of a `sorry`, and this catches one in a
   lemma that no theorem rests on. A plain `lake build` does not: use it while a proof is open.
 

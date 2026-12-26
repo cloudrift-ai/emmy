@@ -1,4 +1,5 @@
 import NormalForm.Edges
+import NormalForm.Facts
 import NormalForm.Main
 import NormalForm.Merge
 
@@ -74,5 +75,48 @@ example : Statement.relation_two_results := relation_two_results
 /-- info: 'NormalForm.relation_two_results' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms relation_two_results
+
+/-! ### Facts about joining and sharing -/
+
+example : Statement.box_sides := box_sides
+example : Statement.box_corner := box_corner
+example : Statement.stores_fill := stores_fill
+example : Statement.ignores_image := ignores_image
+example : Statement.bend_sides := bend_sides
+example : Statement.bend_diagonal := bend_diagonal
+example : Statement.legal_outward := legal_outward
+example : Statement.legal_depths := legal_depths
+
+/-- info: 'NormalForm.box_sides' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms box_sides
+
+/-- info: 'NormalForm.box_corner' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms box_corner
+
+/-- info: 'NormalForm.stores_fill' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms stores_fill
+
+/-- info: 'NormalForm.ignores_image' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms ignores_image
+
+/-- info: 'NormalForm.bend_sides' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms bend_sides
+
+/-- info: 'NormalForm.bend_diagonal' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms bend_diagonal
+
+/-- info: 'NormalForm.legal_outward' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms legal_outward
+
+/-- info: 'NormalForm.legal_depths' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms legal_depths
 
 end NormalForm
