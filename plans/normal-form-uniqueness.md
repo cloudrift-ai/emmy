@@ -422,9 +422,29 @@ Left open: the normal form of this branch writes a nest as one loop with quotien
 `weighted_sum` and `attention` have a range like `0..a0 % 3 + 1`. The opset and `table` now read that. For the same
 reason fusion refuses every traced layer on this branch, so no seed was compared with a fused kernel.
 
-**T3a. Respellers of loops.** Each keeps the table. Cut a loop into the loops of its digits, and the reverse. Swap two
-loops that fold nothing. Split a nest into two nests over the halves of one loop. Give two nests one shared loop, and
-the reverse.
+**T3a. Respellers of loops.** Done: `respell/loops.py` holds eleven, and `test_respell_loops.py` holds each to the
+table of every seed it applies to, alone and in chains of six.
+
+| Respeller | Applies to |
+| --- | --- |
+| `cut_a_loop_into_digits` | every seed |
+| `join_two_nested_loops`, `swap_two_nested_loops` | every seed but `rmsnorm` |
+| `split_a_loop_in_two`, at any trip | every seed |
+| `give_the_stores_of_a_loop_two_loops` | `rope` |
+| `give_two_loops_one_loop`, two stores or two reductions | `gated_mlp` |
+| `run_a_loop_backwards` | every seed |
+| `run_a_reduction_backwards` | the seven seeds with a reduction |
+| `add_a_loop_of_one_trip` | every seed |
+| `compute_a_value_in_the_loop_that_reads_it` | `attention`, `masked_softmax`, `rmsnorm` |
+| `compute_a_value_ahead_of_its_loop` | `rope` |
+
+The last five were not in the first list of this plan. A loop is cut, joined, swapped or split only where it folds
+nothing: the loops of a reduction are T3b's. Left open, for T5:
+
+- No seed has two nests side by side that store. `give_two_loops_one_loop` meets them only in a chain, behind
+  `split_a_loop_in_two` or `give_the_stores_of_a_loop_two_loops`. On a seed it joins two reductions, as T3b also does.
+- Six rewrites were seen to give a second form: cut, join, split, two loops for two stores, and both that run
+  backwards. The smallest pair of each is in the PR.
 
 **T3b. Respellers of reductions.** Unroll a reduction, wholly or its first trips. Split a reduction's loop into two
 loops whose totals are summed. Move a literal factor between a reduction and its term. Put two reductions of one loop
