@@ -12,34 +12,34 @@ form of the form is itself (**final**).
 
 One entry a cause. The sections are kinds of gap; inside a section the entries stand by how much of a transformer
 layer they touch: by the seeds, then by the steps. "Chains" counts steps of respelling chains from the twelve parts of
-a layer, 17,997 steps in all. "Small" counts pairs of forms of one table in the enumeration at size 6, which has
-13,759 tables, or kernels where it says so. A pair that takes two gaps to explain counts for both.
+a layer, 17,997 steps in all. "Small" counts pairs of forms of one table in the enumeration at size 7, which has
+244,634 tables, or kernels where it says so. A pair that takes two gaps to explain counts for both.
 
 | | Cause | Check | Chains | Small | Seeds |
 | --- | --- | --- | --- | --- | --- |
-| 1.1 | A loop split in parts is not joined | one form | 591 | 1,451 | all 12 |
+| 1.1 | A loop split in parts is not joined | one form | 591 | 22,777 | all 12 |
 | 1.2 | Two equal halves are joined only where they were spelled alike | one form | in 1.1 | in 1.1 | `rope` |
-| 1.3 | A loop walked backwards stays backwards | one form | 486 | 198 | all 12 |
+| 1.3 | A loop walked backwards stays backwards | one form | 486 | 2,713 | all 12 |
 | 1.4 | The digits of a loop have two orders | one form | 412 | none | all 12 |
-| 1.5 | Two stores keep the order they were given in | one form | 130 | none | all 12 |
-| 1.6 | The nesting of a product or a maximum is kept | one form | 306 | 3,078 | 9 |
-| 1.7 | `2` and `2.0` are two numbers | one form | 18 | 4,804 | 8 |
-| 1.8 | A reduction split in parts, or written out, is not joined | one form | 591 | 2,301 | 7 |
-| 1.9 | A reduction walked backwards stays backwards | one form | 531 | 46 | 7 |
-| 1.10 | A reduction that starts at another trip stays so | one form | 278 | 9 | 7 |
-| 1.11 | Nested loops of one reduction are not joined | one form | 153 | 66 | 6 |
-| 1.12 | A factor stands inside or behind a sum | one form | 87 | 43 | 6 |
-| 1.13 | A sum of `x + y`, or two sums | one form | 3 | 7 | `gated_mlp`, `masked_softmax` |
+| 1.5 | Two stores keep the order they were given in | one form | 130 | 1 | all 12 |
+| 1.6 | The nesting of a product or a maximum is kept | one form | 306 | 95,125 | 9 |
+| 1.7 | `2` and `2.0` are two numbers | one form | 18 | 105,151 | 8 |
+| 1.8 | A reduction split in parts, or written out, is not joined | one form | 591 | 46,667 | 7 |
+| 1.9 | A reduction walked backwards stays backwards | one form | 531 | 763 | 7 |
+| 1.10 | A reduction that starts at another trip stays so | one form | 278 | 244 | 7 |
+| 1.11 | Nested loops of one reduction are not joined | one form | 153 | 1,029 | 6 |
+| 1.12 | A factor stands inside or behind a sum | one form | 87 | 996 | 6 |
+| 1.13 | A sum of `x + y`, or two sums | one form | 3 | 116 | `gated_mlp`, `masked_softmax` |
 | 1.14 | One loop with two stores, or a loop for each | one form | 2 | none | `rope` |
-| 1.15 | A factor inside a sum that a product reads | one form | none | 18 | none |
-| 1.16 | The terms of a row are paired with those of the next in two ways | one form | none | 3 | none |
+| 1.15 | A factor inside a sum that a product reads | one form | none | 1,351 | none |
+| 1.16 | The terms of a row are paired with those of the next in two ways | one form | none | 26 | none |
 | 2.1 | **Wrong numbers:** a reduction loses its start | right answer | 12 | none | `attention_scores`, `gated_mlp`, `linear`, `rmsnorm` |
 | 2.2 | The start of a maximum is kept as a value | right answer, one form | 135 | none | 7 |
-| 3.1 | `maximum(x, x)` is made `x` | right answer | none | 11,095 kernels | none |
+| 3.1 | `maximum(x, x)` is made `x` | right answer | none | 284,753 kernels | none |
 | 3.2 | A quotient by a number is computed | right answer | none | none | none |
 | 3.3 | `0 / y` is made `0` | right answer | none | none | none |
 | 3.4 | `x + -inf` is made `-inf` | right answer | none | none | none |
-| 4.1 | A product or a maximum of four operands or more becomes a recurrence | right answer | none | 44 kernels | none |
+| 4.1 | A product or a maximum of four operands or more becomes a recurrence | right answer | none | 2,924 kernels | none |
 | 5.1 | A kernel is refused | there is no form | none | none | `attention`, `gated_mlp`, made smaller |
 | 5.2 | A form goes back and forth between two forms | final | 1 | none | `masked_softmax` |
 
@@ -171,8 +171,8 @@ p = x * w                   p = 0.5 * x * (2.0 * w)         v0 = in0 * in1      
 ```
 
 A nesting also decides whether an operand meets itself: `maximum(maximum(x, x), y)` is `maximum(x, y)`, and
-`maximum(maximum(x, y), x)` keeps all three. And it decides whether 4.1 happens: 86 of the small pairs have a
-recurrence on one side only.
+`maximum(maximum(x, y), x)` keeps all three. In 17 more small pairs that repeat is a gap of its own. And it decides
+whether 4.1 happens: 3,407 of the small pairs have a recurrence on one side only.
 
 Through `move_a_scale_in_a_product` (199), `nest_an_operation_the_other_way` (102), `multiply_by_one` (2),
 `take_the_maximum_with_minus_infinity` (2), `unroll_a_reduction` (1).
@@ -330,7 +330,7 @@ O[0] = p                    p = 2.0 * t                     O[0] = v1           
                             O[0] = p                                                      O[0] = v2
 ```
 
-Only the enumeration met it, and always with another gap beside it. `pair` of the two.
+Only the enumeration met it. `pair` of the two.
 
 ### 1.16 The terms of a row are paired with those of the next in two ways
 
@@ -397,7 +397,7 @@ but for 3.3 at `y = 0` and 3.4 at `x = inf`. The numbers agree, and `main` does 
 
 | | Kernel | Form | Met |
 | --- | --- | --- | --- |
-| 3.1 | `maximum(x, x)` | `x` | 11,095 kernels of the enumeration |
+| 3.1 | `maximum(x, x)` | `x` | 284,753 kernels of the enumeration |
 | 3.2 | `x / 4.0`, `x / 1.0` | `0.25 * x`, `x` | by hand |
 | 3.3 | `(x - x) / y` | `0.0` | by hand |
 | 3.4 | `x + -inf` | `-inf` | by hand |
@@ -527,6 +527,7 @@ On a shared CPU box, with the test's own wide run. In the last run of each, ever
 | --- | --- | --- | --- |
 | Chains | `FORMS_WIDE="chains=150 steps=10 workers=11"` | 1,800 chains, 17,997 steps, all 59 respellers | 7 min, and 6 more to make the examples small |
 | Enumeration | `FORMS_WIDE="size=6 workers=11"` | 40,613 kernels, 13,759 tables, 6,187 of them with more than one form | 1 min |
+| Enumeration | `FORMS_WIDE="size=7 workers=7"` | 886,805 kernels, 244,634 tables, 122,215 of them with more than one form | 30 min |
 
 The seeds of the chains are the ones of the suite, five of them at smaller sizes. A chain ends early where a kernel
 grows over 4,000 characters.

@@ -223,6 +223,15 @@ def _flat(e: Expression, names: dict[str, str]) -> Expression:
     return _joined(e.operation.name, rest)
 
 
+def _without_a_repeat(e: Expression, names: dict[str, str]) -> Expression:
+    """``maximum(maximum(x, y), y)`` is ``maximum(x, y)``."""
+    if not _is(e, "maximum"):
+        return e
+    operands = _operands(e, "maximum")
+    once = list({_told(operand, names): operand for operand in operands}.values())
+    return e if len(once) == len(operands) else _joined("maximum", once)
+
+
 def _sum_in_order(e: Expression, names: dict[str, str]) -> Expression:
     return _joined("add", sorted(_operands(e, "add"), key=lambda term: _told(term, names))) if _is(e, "add") else e
 
@@ -325,6 +334,7 @@ GAPS: dict[str, Callable[[Body], Body]] = {
     "number": _each_operation(_with_a_point),
     "start": _each_operation(_without_a_start),
     "nesting": _each_operation(_flat),
+    "repeat in a maximum": _each_operation(_without_a_repeat),
     "scale in a product": _each_operation(_scale_ahead_of_a_product),
     "scale of a sum": _scale_behind_a_sum,
     "loop": _as_trips(storing=True, folding=False),
