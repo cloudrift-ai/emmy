@@ -551,6 +551,8 @@ itself.
   coefficients, a product by its scale and factors, and a maximum by its largest literal and its other operands.
 L4 is done: all five lemmas of `Roll.lean` are proved as stated. They rest on `index_unique`, `index_exists` and
 `box_reached` of step 2 and on `spell_spelled` of step 1.
+L5 is done: `Main.lean` proves both theorems. `uniqueness` rests on `nests_unique` alone and `existence` on `nests_exist`
+alone, both of step 5. No lemma was missing or too weak for them.
 
 **L6. The tie to the unroll.** Build `Check.lean` into a program that reads a kernel of the opset and prints its
 table. Write the kernel out from Python in a format both sides read. Hold the test of "How it is tied to the
