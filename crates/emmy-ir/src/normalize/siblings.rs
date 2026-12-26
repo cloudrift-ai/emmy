@@ -894,7 +894,7 @@ impl Nest {
                 continue;
             };
             let ends = |piece: &Piece| [piece.by, piece.by * piece.extent];
-            let asked: BTreeSet<i64> = (named.flat_map(|piece| ends(piece)))
+            let asked: BTreeSet<i64> = (named.flat_map(ends))
                 .filter(|end| 1 < *end && *end < extent)
                 .collect();
             let stays = walked.axis.window.is_some() || self.terminal.reads_back(&name);
@@ -988,6 +988,9 @@ fn refined(a: &[Piece], b: &[Piece]) -> Vec<(Piece, Piece)> {
         .collect()
 }
 
+/// Two nests over the loops that are one loop of both, and each pair of those by its places in the two chains.
+type Shared = (Nest, Nest, Vec<(usize, usize)>);
+
 /// `one` and `other` over the loops that are one loop of both, each nest in the digits those loops are of its own,
 /// and each pair by its places in the two chains.
 ///
@@ -1000,7 +1003,7 @@ fn refined(a: &[Piece], b: &[Piece]) -> Vec<(Piece, Piece)> {
 /// read as a loop of the other, and two loops over the same cells in another order are found alike. The loops left
 /// pair by their extent, in the order each nest has them: its storage order, which no order the nest was given in
 /// decides ([`super::axes::free_loops_in_storage_order`]), each loop in the digits its own reads say.
-fn sharing(one: &Nest, other: &Nest) -> Option<(Nest, Nest, Vec<(usize, usize)>)> {
+fn sharing(one: &Nest, other: &Nest) -> Option<Shared> {
     let mut found: Vec<(Piece, Piece)> = Vec::new();
     let (ours, theirs) = (one.reads_states(), other.reads_states());
     let given = [one.ranges(), other.ranges()];
