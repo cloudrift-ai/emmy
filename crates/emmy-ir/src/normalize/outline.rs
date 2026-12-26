@@ -795,6 +795,7 @@ type Cell = (Vec<Option<Num>>, Vec<Vec<Expression>>);
 /// nest is asked at the cells its digits leave and not at each of its own. `None` where a digit takes more values
 /// than are tried one by one.
 fn integers_read(asked: &[Cell], at: Name, (first, last): (i64, i64)) -> Option<Vec<i64>> {
+    const FEW: i64 = 1 << 10;
     const MOST: i64 = 1 << 23;
     // A digit by what it is taken by and the values it takes.
     type Digit = (Name, i64, (i64, i64));
@@ -846,8 +847,9 @@ fn integers_read(asked: &[Cell], at: Name, (first, last): (i64, i64)) -> Option<
             loads += 1;
         }
     }
-    let read = in_their_digits(&held, &ctx, true);
-    let digits: Vec<Digit> = match read.cut.get(&at) {
+    // A coordinate of few values is tried whole, which costs less than reading its digits.
+    let read = (last - first >= FEW).then(|| in_their_digits(&held, &ctx, true));
+    let digits: Vec<Digit> = match read.as_ref().and_then(|read| read.cut.get(&at)) {
         Some(cut) => (cut.iter())
             .map(|digit| (digit.name, digit.by, (0, digit.extent - 1)))
             .collect(),
@@ -856,13 +858,14 @@ fn integers_read(asked: &[Cell], at: Name, (first, last): (i64, i64)) -> Option<
     if (digits.iter()).any(|(.., (first, last))| last - first >= MOST) {
         return None;
     }
+    let held = read.map_or(held, |read| read.held);
     // The digits are set from the last of them, so an entry waits for the first one it reads.
     let after = |entry: &Expression| {
         let names = entry.free_vars();
         let first = digits.iter().position(|(name, ..)| names.contains(name));
         first.unwrap_or(digits.len())
     };
-    let entries: Vec<Entry> = (read.held.iter().zip(of))
+    let entries: Vec<Entry> = (held.iter().zip(of))
         .filter_map(|(entry, (load, cell))| Some((load, after(entry), entry.clone(), (*cell)?)))
         .collect();
     let mut out = Vec::new();
