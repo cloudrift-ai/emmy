@@ -280,7 +280,8 @@ def ofTwo (f : Expr Name → Expr Name → Expr Name) : Kernel where
 
 A set of cells that is no box, and integers that read two coordinates together. Each has its form like any other. The
 form of the first two is also written as a kernel of the opset, since every integer in it is an index
-(`Statement.index_in_opset`). The last ones have an integer with no short spelling. -/
+(`Statement.index_in_opset`). `rowAndLast`, `sharedQuotient`, `sharedRange` and `maskInside false` have an integer with no
+short spelling. -/
 
 /-- `out[i, j] = X[i, j]` in the cells `[0, 0]`, `[1, 0]` and `[1, 1]`, which fill no box, and `out[0, 1] = 0`. -/
 def lowerTriangle : Kernel where
@@ -426,13 +427,14 @@ def sharedRangeNormal : NormalKernel where
 #guard sharedQuotient.WellFormed ∧ NormalOf sharedQuotient sharedQuotientNormal
 #guard sharedRange.WellFormed ∧ NormalOf sharedRange sharedRangeNormal
 
--- the long spelling of an integer that has a short one is not normal: `k` is no `x - 2 * (x / 2)`
+-- the long spelling of an integer that has a short one is not normal: `k` is not to be written
+-- `x - 2 * (x / 2)` for the position `x = 2 * t + k`
 #guard ¬ IsNormal { sharedQuotientNormal with nests := [⟨1, 2, [trip 0], .apply (.sum [1] 0) [
   (2, .cell 0 [long 0 [(1, 1), (2, -2)], long 0 [(3, 1)]])]⟩] }
 
 /-- `out[i] = sum over k in 0..3 and j in 0..i + 1 of A[k, j]`, or of `A[j, k]`. A reduction is one loop over its
-operands in the order of their places. So row `i` takes `3 * i + 3` trips, `A[j, k]` is `A[x / 3, x % 3]` at each, and
-`A[k, j]` is `A[x / (i + 1), x % (i + 1)]`, which has no short spelling. -/
+operands in the order of their places. So row `i` takes `3 * i + 3` trips. At trip `r` of them `A[j, k]` is
+`A[r / 3, r % 3]`, and `A[k, j]` is `A[r / (i + 1), r % (i + 1)]`, which has no short spelling. -/
 def maskInside (swap : Bool) : Kernel where
   inputs := [(0, [3, 3])]
   outputs := [(1, [3])]
@@ -602,8 +604,8 @@ def foldShort (op : Reduction) (count : Index) (f : Expr Name → Expr Name) (n 
       loop 1 n (some count) [load 0 0 [a 1], accum 1 op (f (v 0)) [1]],
       write 1 [a 0] (v 1)]]
 
-/-- The sums of `X[0]`, of `X[0]` and `X[1]`, and so on. The size stands in how many trips the nest takes and nowhere
-else.
+/-- The sums of `X[0]`, of `X[0]` and `X[1]`, and so on. The size stands in the buffers and in how many trips the
+nest takes, and in no integer.
 ```
 for t in 0..n:
   out[t] = sum over k in 0..t + 1 of X[k]

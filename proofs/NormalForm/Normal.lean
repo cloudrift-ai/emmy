@@ -8,8 +8,8 @@ A normal kernel is a type of its own, not a body of the opset. It is a list of n
 output buffer that are one computation, in the order of their places. It is one loop, and its trip is the position of a
 cell in that list, so any set of cells is a nest.
 
-A reduction is a loop inside it, over the operands in the order of their places. What stands in it reads the trips around
-it: that of the nest, and that of every reduction it stands in. Row `i` of a causal sum has `i + 1` operands:
+A reduction is a loop inside it, over the operands in the order of their integers. What stands in it reads the trips
+around it: that of the nest, and that of every reduction it stands in. Row `i` of a causal sum has `i + 1` operands:
 
 ```
 for t in 0..3:
@@ -113,7 +113,7 @@ structure Nest where
   deriving Repr
 
 /-- What a nest stores at trip `t`. -/
-def Nest.entry (n : Nest) (t : ℕ) : Cell × Tree := 
+def Nest.entry (n : Nest) (t : ℕ) : Cell × Tree :=
   (⟨n.buffer, n.place.map (·.at_ (line n.trips) [t])⟩, n.value.at_ (line n.trips) [t])
 
 def Nest.entries (n : Nest) : List (Cell × Tree) := (List.range n.trips).map n.entry
@@ -227,7 +227,7 @@ structure IsNormal (F : NormalKernel) : Prop where
   /-- **2.** A nest takes a trip, and its trips are its cells in the order of their places. -/
   trips : ∀ n ∈ F.nests, 0 < n.trips ∧ n.entries.Pairwise fun d e => d.1.place < e.1.place
   /-- **3.** At every trip the value is a sum in the one spelling of its term. So its operands stand in their one order,
-  and like operands are one reduction, whose trips are the operands in the order of their places. -/
+  and like operands are one reduction, whose trips are the operands in the order of their integers. -/
   spelled : ∀ n ∈ F.nests, ∀ t < n.trips, (n.entry t).2.isSum ∧ Spelled (n.entry t).2
   /-- **4.** Every integer has its one spelling: short where there is a short one, and long otherwise. -/
   indices : ∀ n ∈ F.nests, (∀ i ∈ n.place, i.Fits (line n.trips)) ∧ n.value.Fits (line n.trips)

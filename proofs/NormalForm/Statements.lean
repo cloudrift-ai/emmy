@@ -113,8 +113,9 @@ def index_in_opset : Prop :=
   ∀ (points : List (List ℕ)) (a : Affine) (trips : List Index) (at_ : List (Name × ℤ)) (x : List ℕ), a.Fits points →
     (∀ i, (trips.getD i (.lit 0)).eval at_ = some (x.getD i 0 : ℤ)) → (a.index trips).eval at_ = some (a.at_ x)
 
-/-- So is a long one, since the position it reads is one: `ahead` operands stand ahead of those of the point `x`, and
-`ahead` is a sum of parts that reads the position of `x`. -/
+/-- The position a long spelling reads, for a loop inside others: `ahead` operands stand ahead of those of the point `x`,
+and `ahead` is a sum of parts that reads the position of `x`. The position in a nest is its trip. So by `index_in_opset`,
+loop by loop from the nest inward, the position is an index of the opset, and a long spelling is too. -/
 def position_in_opset : Prop :=
   ∀ (n : ℕ) (points : List (List ℕ)) (count : List ℕ → ℕ), Full n points → ∃ ahead : Affine,
     ahead.Fits (line points.length) ∧ ∀ x ∈ points, ∀ k < count x,

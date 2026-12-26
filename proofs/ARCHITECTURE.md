@@ -75,13 +75,14 @@ reduction it stands in.
 - **A nest** stores the cells of an output buffer that are one computation: their terms differ only in their integers. It
   is one loop over these cells in the order of their places, and its trip `t` is the position of a cell in that list. The
   cells need not fill a box. A normal kernel is a list of nests, one for each computation, in the order of these.
-- **A reduction** holds the like operands of an operation, in the order of their places. It is a loop
+- **A reduction** holds the like operands of an operation, in the order of their integers. It is a loop
   `for k in 0..count`, where `count` is an integer that reads the trips around the reduction. Its operand reads these
   trips and its own trip `k`. Row `i` of a causal sum has `i + 1` operands, so it is `sum over k in 0..t + 1 of X[k]`.
 - **An integer** has one spelling, a short one or a long one:
   - *Short.* A constant plus whole multiples of `x / d`, where `x` is one of the trips around the integer and `d` is 1 or
-    more. Each part reads one trip. Every integer that is a sum of one function of each trip is exactly one such sum,
-    whatever these functions are (`affine_exists`, `affine_unique`).
+    more. There is one part at most for each trip and `d`, no multiple is zero, and `d` is no more than the last trip.
+    Every integer that is a sum of one function of each trip is exactly one such sum, whatever these functions are
+    (`affine_exists`, `affine_unique`).
   - *Long.* Where the integer is no such sum, it reads one number: the position of the trips around it in the list of all
     of them, the first trip of every loop first. A function of one number always is such a sum.
 - **A sum** holds an operand once, and how often it takes it is the coefficient: `X[0] + X[0]` is `2 * X[0]`. Like
@@ -104,20 +105,22 @@ written, so the form stays unique. These are long:
 - An integer that reads two trips together: `(t + k) / 2` in `sum over k in 0..2 of A[k, (t + k) / 2]`.
 - An integer whose steps along a reduction differ from row to row. `X[i] + X[3]` reads 0 and 3 in row 0, and 1 and 3 in
   row 1.
-- The coordinates of a reduction over two loops, where the range of the inner one changes from row to row. A reduction is
-  one loop over its operands in order, so the sum of `A[k, j]` over `k in 0..3` and `j in 0..i + 1` reads `A` at
-  `[x / (i + 1), x % (i + 1)]`. The sum of `A[j, k]` over the same loops is short: `[x / 3, x % 3]`.
+- A coordinate that divides by a number that changes from row to row. A reduction is one loop over its operands in order,
+  so in row `i` the sum of `A[k, j]` over `k in 0..3` and `j in 0..i + 1` reads `A[r / (i + 1), r % (i + 1)]` at its own
+  trip `r`. The sum of `A[j, k]` over the same loops is short, since it reads `A[r / 3, r % 3]`.
 
 A long integer has up to one part for each operand of the reduction over all the trips around it, so it grows with the
 buffers.
 
 **A short integer can have many parts too.** A nest is one loop over its cells. Where these fill a triangle, as those a
-causal mask keeps, their row and column are irregular functions of `t`, and each has a part wherever the pattern breaks.
+causal mask keeps, their row and column are irregular functions of `t`, and each can take a part for many divisors.
 Where they fill a box, the row and the column are one or two parts. Nothing in a causal attention is irregular: `Examples`
-writes its form once with the length of the sequence as a parameter, which stands in the number of trips of the nest and
-nowhere else, and checks it at two lengths.
+writes its form once with the length of the sequence as a parameter, and checks it at two lengths. The length stands in the
+sizes of the buffers and in the number of trips of the nest, and in no integer.
 
-Every integer of the form is an index of the opset, the long ones included (`index_in_opset`, `position_in_opset`). The
+Every integer of the form is an index of the opset. A short one is, given an index for each trip (`index_in_opset`). For a
+long one the position has to be an index: the position in a reduction is a short integer of the position around it, plus
+the reduction's own trip (`position_in_opset`), so it is one, loop by loop from the nest inward. The
 form as a whole is a type of its own, since the opset has no loop that multiplies, and none that takes a maximum without
 `-1e30`.
 
