@@ -18,10 +18,6 @@ attribute [-instance] List.LE' List.instLinearOrder
 
 /-! ### Points -/
 
-theorem mem_extend_iff {points : List (List ℕ)} {count : List ℕ → ℕ} {q : List ℕ} :
-    q ∈ extend points count ↔ ∃ p ∈ points, ∃ k < count p, p ++ [k] = q := by
-  simp [extend]
-
 /-- Only the counts at the points matter. -/
 theorem extend_congr {points : List (List ℕ)} {c d : List ℕ → ℕ} (h : ∀ p ∈ points, c p = d p) :
     extend points c = extend points d := by
@@ -35,7 +31,7 @@ theorem Reached.exists_point {extents : List ℕ} {points : List (List ℕ)} (r 
   | none => exact ⟨[], by simp⟩
   | loop extent count _ bounds full =>
     obtain ⟨p, hp, _⟩ := full
-    exact ⟨p ++ [0], mem_extend_iff.2 ⟨p, hp, 0, (bounds p hp).1, rfl⟩⟩
+    exact ⟨p ++ [0], mem_extend.2 ⟨p, hp, 0, (bounds p hp).1, rfl⟩⟩
 
 /-- A reduction of an expression that fits adds one loop to the points. -/
 theorem Reached.inside {extents : List ℕ} {points : List (List ℕ)} {extent : ℕ} {count : Affine}
@@ -104,7 +100,7 @@ theorem groups_unique : ∀ (l m : List (ℕ × Affine × Value)) (extents : Lis
       omega
     have body : v = w := by
       refine value_unique v w _ _ (Reached.inside r bounds full) fv fw fun q hq => ?_
-      obtain ⟨p, hp, k, hk, rfl⟩ := mem_extend_iff.1 hq
+      obtain ⟨p, hp, k, hk, rfl⟩ := mem_extend.1 hq
       exact List.map_inj_left.1 (h p hp).1 k (List.mem_range.2 hk)
     rw [body, groups_unique l m extents points r hl hm fun p hp => (h p hp).2]
 
@@ -134,7 +130,7 @@ theorem groups_kind : ∀ (l : List (ℕ × Affine × Value)) (extents : List �
       obtain ⟨t, ht⟩ : ∃ t, (c.at_ p).toNat = t + 1 := ⟨(c.at_ p).toNat - 1, by have := bounds p hp; omega⟩
       simp [ht, List.range_succ_eq_map, Tree.kind.ofFirst]
     have inside : ∀ p ∈ points, p ++ [0] ∈ extend points fun p => (c.at_ p).toNat := fun p hp =>
-      mem_extend_iff.2 ⟨p, hp, 0, by have := bounds p hp; omega, rfl⟩
+      mem_extend.2 ⟨p, hp, 0, by have := bounds p hp; omega, rfl⟩
     simp only [Value.at_.ofGroups, Tree.kind.ofGroups, first p hp, first q hq,
       kind_fixed v _ _ (Reached.inside r bounds full) fv _ (inside p hp) _ (inside q hq),
       groups_kind l extents points r hl p hp q hq]
@@ -200,7 +196,7 @@ theorem groups_exist {extents : List ℕ} {points : List (List ℕ)} (r : Reache
     obtain ⟨v, fv, trees⟩ := bodies.1 _ inside
     refine ⟨(g.1 m, c, v) :: l, ⟨fc, bounds, ⟨m, hm, count m hm⟩, same ▸ fv, fits⟩, fun p hp => ?_⟩
     simp only [Value.at_.ofGroups, count p hp, Int.toNat_natCast, eq p hp, List.map_cons, List.cons.injEq, and_true]
-    exact List.map_congr_left fun k hk => trees _ (mem_extend_iff.2 ⟨p, hp, k, List.mem_range.1 hk, rfl⟩)
+    exact List.map_congr_left fun k hk => trees _ (mem_extend.2 ⟨p, hp, k, List.mem_range.1 hk, rfl⟩)
 
 theorem value_exists : Statement.value_exists := by
   intro extents points family r splits spelled
@@ -217,7 +213,7 @@ theorem value_exists : Statement.value_exists := by
       omega
     obtain ⟨l, fits, eq'⟩ := groups_exist r groups separates trips fun g hg inner r' =>
       bodies g hg inner r' fun q hq => by
-        obtain ⟨p, hp, k, hk, rfl⟩ := mem_extend_iff.1 hq
+        obtain ⟨p, hp, k, hk, rfl⟩ := mem_extend.1 hq
         have := spelled p hp
         rw [eq p hp] at this
         exact spelled_ofGroups this.2 _ (List.mem_map_of_mem hg) _ (List.mem_map_of_mem (List.mem_range.2 hk))
