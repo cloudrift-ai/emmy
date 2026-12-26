@@ -1,0 +1,11 @@
+# A linear layer: a sequence of 3, 24 numbers in and 12 out, which is the projection to 2 key heads of 6. The weight is
+# stored a row for each number in, as the compiler folds it.
+# body
+for i in 0..3:
+  for o in 0..12:
+    for k in 0..24:
+      f32 x = load X[i, k]
+      f32 w = load W[k, o]
+      p = x * w
+      s <- add(s, p) over k
+    O[i, o] = s
