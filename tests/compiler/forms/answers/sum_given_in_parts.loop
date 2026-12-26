@@ -136,3 +136,10 @@ for j in 0..2:
 b = maximum(a, n)
 c = maximum(b, m)
 O[0] = c
+# kernel: a loop of one trip that goes on with a sum
+# The loop was taken away with its update made the value of the total, so the sum was its last term.
+for j in 0..4:
+  for i in 0..1 seed=false:
+    f32 x = load X[j, i]
+    s <- add(s, x) over j, i
+O[0] = s

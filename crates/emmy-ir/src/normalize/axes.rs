@@ -157,6 +157,18 @@ pub fn drop_size_one_reduce_axes(body: &Body) -> Body {
                 _ => None,
             })
             .collect();
+        // A loop that goes on with a reduction of the loops around it folds its one trip into that.
+        if !l.seed {
+            let ends = accums
+                .iter()
+                .any(|a| a.axes.iter().all(|axis| *axis == l.axis.name));
+            return Some(match ends {
+                true => vec![stmt.clone()],
+                false => (held.iter())
+                    .map(|stmt| at_trip(stmt, &l.axis.name, &only))
+                    .collect(),
+            });
+        }
         let names: HashSet<&Name> = accums.iter().map(|a| &a.name).collect();
         if names.len() != accums.len() || !l.body.stmts().iter().all(|m| computes(m)) {
             return Some(vec![stmt.clone()]);
