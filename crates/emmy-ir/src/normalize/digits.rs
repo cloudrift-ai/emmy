@@ -425,10 +425,7 @@ fn folded_together(outer: &Loop, ctx: &SimplifyCtx) -> Result<Option<Arc<Stateme
         Statement::Accum(accum) => over(accum) == 0,
         _ => true,
     };
-    if chain.len() < 2
-        || !whole(outer)
-        || folds.is_empty()
-        || !given.iter_stmts().iter().all(|stmt| every(stmt))
+    if chain.len() < 2 || !whole(outer) || folds.is_empty() || !given.iter_stmts().iter().all(every)
     {
         return Ok(None);
     }
