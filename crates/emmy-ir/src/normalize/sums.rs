@@ -18,18 +18,20 @@ use super::axes::{loops_from_their_first_trip, loops_walked_forwards};
 use super::canonical::{AffineTerms, affine_node, affine_sum, affine_terms};
 use super::digits::nests_as_one_loop;
 use super::fold::read_counts;
-use super::siblings::{compared, formed, named_apart, one_walk};
+use super::siblings::{compared, formed, named_apart, one_walk, reductions_apart};
 use super::{
-    assign, calls, folded, inner_ctx, rename_ssa_sequential, topological_sort, unranked,
-    with_bodies,
+    assign, calls, distinct_names, folded, inner_ctx, rename_ssa_sequential, topological_sort,
+    unranked, with_bodies,
 };
 use crate::axis::{Axis, Dim};
 use crate::body::Body;
+use crate::dtype::DType;
 use crate::elementwise::{ElementwiseOp, Operation};
 use crate::expr::{ExprClass, Expression, SimplifyCtx};
 use crate::field::Names;
 use crate::numbering::{Apart, Told, role_key, roles};
 use crate::statement::*;
+use crate::types::{type_under, value_types};
 use crate::{Name, Result};
 
 /// `body`, a kernel written out, with the parts of every sum that are one reduction made it; `body` itself where it
@@ -565,4 +567,101 @@ fn one_reduction(
         )));
     }
     Ok(None)
+}
+
+/// `body` with each sum of one value over the trips of a loop that many times the value: a loop of 3 trips that adds `x`
+/// is `3.0 * x`, as `x + x + x` is. The loop is left one trip, which the steps behind this one take away. A loop that ends at a coordinate takes no number of trips, and stays.
+pub(super) fn one_value_over_a_loop(body: &Body) -> Result<Body> {
+    let types = OnceCell::new();
+    let mut parted = false;
+    let made = body.try_map(&mut |stmt| {
+        let trips = match &**stmt {
+            Statement::Loop(l) if l.body.writes().is_empty() => number_of_trips(l),
+            _ => None,
+        };
+        let Some(trips) = trips else {
+            return Ok(Some(vec![stmt.clone()]));
+        };
+        // Beside other reductions a sum leaves the loop alone.
+        let apart = reductions_apart(stmt)?;
+        let types = types.get_or_init(|| value_types(body));
+        let made: Vec<Option<Arc<Statement>>> = (apart.iter())
+            .map(|part| one_value_taken(part, trips, types))
+            .collect();
+        if made.iter().all(Option::is_none) {
+            return Ok(Some(vec![stmt.clone()]));
+        }
+        parted |= apart.len() > 1;
+        let made = made.into_iter().zip(apart);
+        Ok::<_, crate::Error>(Some(
+            made.map(|(made, part)| made.unwrap_or(part)).collect(),
+        ))
+    })?;
+    Ok(match parted {
+        true => distinct_names(&made),
+        false => made,
+    })
+}
+
+/// How many trips `l` takes, where it states a number of them, two at least, that a value can be taken exactly.
+fn number_of_trips(l: &Loop) -> Option<i64> {
+    let trips = match &l.range {
+        None => l.axis.extent.as_static()?,
+        Some((start, end)) => end.int_literal()? - start.int_literal()?,
+    };
+    let plain = l.step.is_none() && !l.unroll && !l.unrolled && l.axis.window.is_none();
+    (plain && trips > 1 && f64::from(trips as f32) as i64 == trips).then_some(trips)
+}
+
+/// `stmt`, a loop of `trips` trips, as a loop of one trip that takes what each of its sums adds `trips` times. `None`
+/// where something in it reads the coordinate, or where it folds anything but sums at `f32` that nothing reads while
+/// they run.
+fn one_value_taken(
+    stmt: &Arc<Statement>,
+    trips: i64,
+    types: &HashMap<Name, DType>,
+) -> Option<Arc<Statement>> {
+    let Statement::Loop(l) = &**stmt else {
+        return None;
+    };
+    let axis = l.axis.name;
+    let stmts = l.body.iter_stmts();
+    let folds = |stmt: &Arc<Statement>| match &**stmt {
+        Statement::Accum(a) if a.axes.contains(&axis) => Some(a.clone()),
+        _ => None,
+    };
+    let totals: Vec<Accum> = stmts.iter().filter_map(folds).collect();
+    let sums = totals.iter().all(|a| {
+        let reads = |stmt: &&Arc<Statement>| {
+            stmt.nested().is_empty()
+                && (stmt.deps().contains(&a.name) || stmt.defines().contains(&a.name))
+        };
+        a.op.known() == Some(Operation::Add)
+            && a.base.is_none()
+            && !a.value.reads(a.name)
+            && stmts.iter().filter(reads).count() == 1
+            && types.get(&a.name) == Some(&DType::F32)
+            && type_under(&a.value, types) == Some(DType::F32)
+    });
+    // A fold that names no loop goes on from trip to trip of this one.
+    let named =
+        (stmts.iter()).all(|stmt| !matches!(&**stmt, Statement::Accum(a) if a.axes.is_empty()));
+    let moves = (stmts.iter()).any(|stmt| stmt.own_expressions().iter().any(|e| e.reads(axis)));
+    if totals.is_empty() || !sums || !named || moves {
+        return None;
+    }
+    let body = l.body.map(&mut |stmt| {
+        let Some(total) = folds(stmt) else {
+            return Some(vec![stmt.clone()]);
+        };
+        let times = Expression::float(trips as f64);
+        let value = Expression::binary(Operation::Multiply, times, total.value.clone());
+        Some(vec![Arc::new(Statement::Accum(Accum { value, ..total }))])
+    });
+    Some(Arc::new(Statement::Loop(Loop {
+        axis: Axis::new(&axis, Dim::static_(1), None),
+        range: None,
+        body,
+        ..l.clone()
+    })))
 }

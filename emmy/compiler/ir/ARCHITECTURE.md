@@ -1047,6 +1047,10 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   A loop that starts its reductions starts the ones a loop inside it goes on with, so with the loop of one trip gone
   the first loop inside that folds such a reduction starts it. Where one loop would start one reduction and go on with
   another, the loop of one trip stays.
+- `one_value_over_a_loop` — a sum of one value over the trips of a loop is that many times the value, as the sum
+  written out is: a loop of 3 trips that adds `x` is `3.0 * x`. It holds at `f32`, where the loop states a number of
+  trips and nothing reads the total while it runs. Beside other reductions only that sum leaves the loop. A loop that
+  ends at a coordinate, and a maximum, stay.
 - `loops_walked_forwards` — a loop whose trips wait on no other is walked forwards. Its trips are a set where no trip
   reads what another stored and what it folds over its axis is folded by an operation that takes its operands in any
   order, read by nothing while it runs. Where every store that reads the coordinate reads it taken away

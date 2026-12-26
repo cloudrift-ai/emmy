@@ -70,6 +70,7 @@ The list below is as it was found. These entries were closed on the prototype br
 | 1.10 | A reduction that starts at another trip stays so | closed for any order of the same trips round the extent |
 | 1.11 | Nested loops of one reduction are not joined | closed, but where the outer loop folds a second, other total |
 | 1.8 | A reduction split in parts, or written out, is not joined | closed, but for the shapes named below |
+| 1.8 | A sum of one value over several trips is a loop | closed at `f32`: it is that many times the value, where the loop states a number of trips |
 | 1.1 | A loop split in parts is not joined | closed, but for two blocks each at a row of its own (`O[h] = K[0]`, `O[h + 2] = K[1]`) |
 | 1.2 | Two equal halves are joined only where they were spelled alike | closed: each part is compared by the form it has alone |
 | | A loop some loads read forwards and some backwards | closed by decision: the buffer of the least role in the kernel reads the coordinate forwards, the role read with every load of the loop forwards; names say only between buffers the kernel cannot tell apart |
@@ -79,7 +80,8 @@ The list below is as it was found. These entries were closed on the prototype br
 Still open: 1.14 to 1.16, 2.2, 5.1 and 5.2. Of 1.8 these stay in parts:
 
 - A maximum with every trip written out: its loop would start from a number the kernel does not hold (2.2).
-- A sum of one value over several trips, which stays a loop while written out it is that many times the value.
+- A sum of one value over trips a coordinate counts (`0..i + 1`), or at another type than `f32`, which stays a loop. So
+  does one loop over trips of which a part repeats (`X[k % 4]` over 12).
 - A part that starts at another trip and comes round (`X[(7 * k + 2) % 8]` over some of the trips).
 - A part so short that its coordinate was read as its one value: `for j in 0..i` under `i < 2` reads `X[1]`.
 - Three parts or more that no two of are one loop: `X[3 * k + 2]` over two trips beside `X[3 * k]` and `X[3 * k + 1]` over
@@ -90,11 +92,10 @@ convolution are such. A loop read by a quotient by 4 and one by 3, which no digi
 
 ## Decided
 
-Decided by the user on 2026-12-26. What is built has moved to the table above.
+Decided by the user on 2026-12-26. The row left here is not built yet; what is built has moved to the table above.
 
 | | Question | Decision |
 | --- | --- | --- |
-| 1.8 | A sum of one value over several trips: a loop, or that many times the value | That many times the value: a loop of 3 trips that adds `x` is `3.0 * x`, as `x + x + x` already is |
 | 2.2 | The start of a maximum: `-1e30` as the kernels start it, or `-inf` | `-inf`. A maximum over one trip is that trip, and a loop and its trips written out are one form. Every kernel that takes a maximum changes its start, in the code generators too |
 
 ## How to see one

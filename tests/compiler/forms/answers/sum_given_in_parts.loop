@@ -1,4 +1,5 @@
-# Sums that are one reduction in parts, or look like it. The join of the parts was wrong on the first three.
+# Sums that are one reduction in parts, or look like it, and sums of one value. The join of the parts was wrong on the
+# first three.
 # kernel: sums under a digit of the loop around
 # The loop that adds the two sums reads `a0 / 4` of the loop around it, and holds a loop of its own that was named `a0`.
 for a0 in 0..8:
@@ -143,3 +144,29 @@ for j in 0..4:
     f32 x = load X[j, i]
     s <- add(s, x) over j, i
 O[0] = s
+# kernel: one value over the inner of two loops
+for j in 0..4:
+  f32 x = load X[j]
+  for i in 0..3 seed=false:
+    s <- add(s, x) over j, i
+O[0] = s
+# kernel: one value over the outer of two loops
+for i in 0..3:
+  for j in 0..4 seed=false:
+    f32 x = load X[j]
+    s <- add(s, x) over i, j
+O[0] = s
+# kernel: a sum of one value read while it runs
+for i in 0..3:
+  f32 x = load X[0]
+  s <- add(s, x) over i
+  y = s * x
+  t <- add(t, y) over i
+O[0] = s
+O[1] = t
+# kernel: one value as often as the row says
+for i in 0..4:
+  f32 x = load X[i]
+  for j in 0..i + 1 of 4:
+    s <- add(s, x) over j
+  O[i] = s

@@ -1,0 +1,39 @@
+# One value added at every trip of a loop is that many times the value, as the sum written out is: a loop of 3 trips
+# that adds `x` is `3.0 * x`. The loop may state its trips as a range, and hold another reduction, which keeps it.
+# body
+for h in 0..4:
+  f32 x = load X[h]
+  s = x + x + x
+  O[h] = s
+  for k in 0..3:
+    f32 y = load Y[h, k]
+    t <- add(t, y) over k
+  P[h] = t
+# body
+for h in 0..4:
+  f32 x = load X[h]
+  for k in 0..3:
+    f32 y = load Y[h, k]
+    s <- add(s, x) over k
+    t <- add(t, y) over k
+  O[h] = s
+  P[h] = t
+# body
+for h in 0..4:
+  for j in 2..5 of 6:
+    f32 x = load X[h]
+    s <- add(s, x) over j
+  for k in 0..3:
+    f32 y = load Y[h, k]
+    t <- add(t, y) over k
+  O[h] = s
+  P[h] = t
+# form
+for a0 in 0..4:
+  for a1 in 0..3:
+    f32 in0 = load Y[a0, a1]
+    acc0 <- add(acc0, in0) over a1
+  f32 in1 = load X[a0]
+  v0 = 3.0 * in1
+  O[a0] = v0
+  P[a0] = acc0

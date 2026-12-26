@@ -272,7 +272,8 @@ pub fn prepare_body(body: &Body) -> Result<Body> {
 fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
     let mut stmts = topological_sort(body)?;
     if canonical_loops {
-        stmts = drop_size_one_free_axes(&state_types(&stmts));
+        stmts = sums::one_value_over_a_loop(&state_types(&stmts))?;
+        stmts = drop_size_one_free_axes(&stmts);
         stmts = drop_size_one_reduce_axes(&stmts);
         stmts = folds_that_name_their_loop(&stmts);
         stmts = axes::loops_walked_forwards(&stmts)?;
