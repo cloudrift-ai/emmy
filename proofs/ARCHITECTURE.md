@@ -69,19 +69,21 @@ computation takes a literal `-inf` and laws for it, which is not decided.
 ## The normal form
 
 A kernel's meaning is its table: each output cell with its term, an expression of the input cells. The normal form is
-that table rolled into loops. A loop is a short way to write a list of integer places. A set of places has one list in
-sorted order, and the place at position `x` of that list is a function of the one number `x`. So the loop that writes
-the set is fixed once such a function has one spelling, and it has.
+that table rolled into loops. What stands in a loop reads the trips around it: the trip of the nest, and the trip of every
+reduction it stands in.
 
-- **An index** is a constant plus whole multiples of `x`, `x / 2`, `x / 3` and so on, for the one trip `x` it reads. Every
-  integer function of `x` is exactly one such sum.
 - **A nest** stores the cells of an output buffer that are one computation: their terms differ only in their integers. It
-  is one loop over these cells in the order of their places, and each coordinate of the store is an index of its trip.
-  The cells need not fill a box. A normal kernel is a list of nests, one for each computation, in the order of these.
-- **A reduction** holds the like operands of an operation, in the order of their places. The operands it takes at all the
-  trips `t` around it are one list, the operands of trip 0 first. `ahead(t)` is how many of them stand ahead of trip `t`.
-  So the reduction is a loop `for k in 0..ahead(t + 1) - ahead(t)`, and its operand reads one number, its position
-  `ahead(t) + k`. A reduction inside that operand is rolled the same way over those positions.
+  is one loop over these cells in the order of their places, and its trip `t` is the position of a cell in that list. The
+  cells need not fill a box. A normal kernel is a list of nests, one for each computation, in the order of these.
+- **A reduction** holds the like operands of an operation, in the order of their places. It is a loop
+  `for k in 0..count`, where `count` is an integer that reads the trips around the reduction. Its operand reads these
+  trips and its own trip `k`. Row `i` of a causal sum has `i + 1` operands, so it is `sum over k in 0..t + 1 of X[k]`.
+- **An integer** has one spelling, a short one or a long one:
+  - *Short.* A constant plus whole multiples of `x / d`, where `x` is one of the trips around the integer and `d` is 1 or
+    more. Each part reads one trip. Every integer that is a sum of one function of each trip is exactly one such sum,
+    whatever these functions are (`affine_exists`, `affine_unique`).
+  - *Long.* Where the integer is no such sum, it reads one number: the position of the trips around it in the list of all
+    of them, the first trip of every loop first. A function of one number always is such a sum.
 - **A sum** holds an operand once, and how often it takes it is the coefficient: `X[0] + X[0]` is `2 * X[0]`. Like
   operands with two coefficients are two reductions. A product holds a factor as often as it takes it.
 - **A maximum** has two operands or more, all different. A maximum of one operand is that operand.
@@ -92,16 +94,32 @@ A split of 8 values into 2 heads of 4 is `for t in 0..8: out[t / 4, t % 4] = X[t
 
 ```
 for t in 0..2:
-  out[t] = sum over k in 0..3 of A[(3 * t + k) / 3, (3 * t + k) % 3] * B[(3 * t + k) % 3]
+  out[t] = sum over k in 0..3 of A[t, k] * B[k]
 ```
 
-Every index of the form is an index of the opset, also where it reads `ahead(t) + k` (`index_in_opset`). The form as a
-whole is a type of its own, since the opset has no loop that multiplies, and none that takes a maximum without
-`-1e30`.
+**When an integer is long.** Only where it has no short spelling (`Integer.Fits`), and only that integer: the others of
+the same nest stay short. Whether a short spelling exists is a property of the operands and not of how the kernel was
+written, so the form stays unique. These are long:
 
-**The form is unique, not short.** An index over a list of `n` places has `n` integers, one for each place, and most are
-zero only where the places are regular. The claim is that the loop form exists and is the only one, not that it is the
-one to run or to read.
+- An integer that reads two trips together: `(t + k) / 2` in `sum over k in 0..2 of A[k, (t + k) / 2]`.
+- An integer whose steps along a reduction differ from row to row. `X[i] + X[3]` reads 0 and 3 in row 0, and 1 and 3 in
+  row 1.
+- The coordinates of a reduction over two loops, where the range of the inner one changes from row to row. A reduction is
+  one loop over its operands in order, so the sum of `A[k, j]` over `k in 0..3` and `j in 0..i + 1` reads `A` at
+  `[x / (i + 1), x % (i + 1)]`. The sum of `A[j, k]` over the same loops is short: `[x / 3, x % 3]`.
+
+A long integer has up to one part for each operand of the reduction over all the trips around it, so it grows with the
+buffers.
+
+**A short integer can have many parts too.** A nest is one loop over its cells. Where these fill a triangle, as those a
+causal mask keeps, their row and column are irregular functions of `t`, and each has a part wherever the pattern breaks.
+Where they fill a box, the row and the column are one or two parts. Nothing in a causal attention is irregular: `Examples`
+writes its form once with the length of the sequence as a parameter, which stands in the number of trips of the nest and
+nowhere else, and checks it at two lengths.
+
+Every integer of the form is an index of the opset, the long ones included (`index_in_opset`, `position_in_opset`). The
+form as a whole is a type of its own, since the opset has no loop that multiplies, and none that takes a maximum without
+`-1e30`.
 
 ## Which kernels have one
 
@@ -114,8 +132,8 @@ An irregular kernel has its form like any other:
 - `X[i, j]` stored in the cells `[0, 0]`, `[1, 0]` and `[1, 1]`, which fill no box, is
   `for t in 0..3: out[t - t / 2, t / 2] = X[t - t / 2, t / 2]`.
 - A maximum of `S[k / 2]` over `k in 0..i + j + 1` in the cells `[i, j]` of a 2 by 2 buffer has `(i + j) / 2 + 1`
-  different operands, a count that reads `i` and `j` together. Over the four cells in order `ahead(t)` is `t + t / 4`,
-  and the operand at position `x` is `S[x / 4]`.
+  different operands, a count that reads `i` and `j` together. Over the four cells in order it is `t / 3 + 1`, and the
+  operand at trip `k` is `S[k]`.
 
 Two cells are one computation only where their terms have the same operations, coefficients and literals. A sum written
 out as `X[0] + X[i]` is `2 * X[0]` in row 0 and a sum of two operands in row 1, so the rows are two nests. The first row
@@ -150,12 +168,13 @@ say the rest.
 
 `Examples` shows the definitions at work: the matrix product, splitting and merging heads, masked rows, irregular
 kernels, choices and clamps, and a whole attention. Its checks run in every build. `Rebuild` computes the normal form of
-a kernel for them, and no theorem rests on it.
+a kernel for them, and decides whether a kernel is normal. That no short spelling exists is decided by solving for one,
+which finds it wherever there is one (`short_iff`). No theorem rests on `Rebuild`.
 
 ## How the proofs are laid out
 
 `Statements` states every lemma as a proposition and proves none. The theorem of the same name is in the file of its
-step: `Terms` (a term has one spelling), `Index` (an index has one spelling), `Roll` (reductions, ranges and nests),
+step: `Terms` (a term has one spelling), `Index` (an integer has one spelling), `Roll` (reductions, ranges and nests),
 `Main` (the theorems), and `Edges` (a box has one set of edges). A proof changes no statement: a
 lemma that cannot be proved as it stands is a finding about the definitions.
 

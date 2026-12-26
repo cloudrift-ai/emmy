@@ -11,7 +11,7 @@ normal form. It is the construction the existence proof makes.
 
 namespace NormalForm
 
-open Statement (Full full_line full_within)
+open Statement (Full)
 
 /-! ### Whether a kernel is normal -/
 
@@ -43,7 +43,7 @@ private def decGroups : (l : List (Integer × Value)) → {n : ℕ} → {points 
   | (count, body) :: rest, n, points, full =>
       have := decInteger full count
       if h : count.Fits points ∧ ∀ x ∈ points, 0 < count.at_ points x then
-        have := decFits body (NormalForm.full_within n points _ full (trips_pos h.2))
+        have := decFits body (full_within n points _ full (trips_pos h.2))
         have := decGroups rest full
         decidable_of_iff (body.Fits (within points (count.trips points)) ∧ Value.Fits.ofGroups rest points)
           ⟨fun r => ⟨h.1, h.2, r⟩, fun r => r.2.2⟩
@@ -53,8 +53,8 @@ end
 
 instance (n : Nest) : Decidable n.Sound :=
   if h : 0 < n.trips ∧ n.entries.Pairwise fun d e => d.1.place < e.1.place then
-    have := decPlace (NormalForm.full_line n.trips h.1) n.place
-    have := decFits n.value (NormalForm.full_line n.trips h.1)
+    have := decPlace (full_line n.trips h.1) n.place
+    have := decFits n.value (full_line n.trips h.1)
     decidable_of_iff ((∀ i ∈ n.place, i.Fits (line n.trips)) ∧ n.value.Fits (line n.trips)) ⟨fun r => ⟨h, r⟩, And.right⟩
   else isFalse fun r => h r.1
 
