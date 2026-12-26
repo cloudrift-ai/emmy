@@ -87,6 +87,22 @@ convolution are such. A loop whose one reduction, or whose stores, some loads re
 written, and so does a loop that walks its trips in the order of other digits (`X[2 * (h % 12) + h / 12]`). The rule of
 3.3 was tried without and put back: a crate test holds a chain of quotients from zero to the number it folds to.
 
+## Decided
+
+Decided by the user on 2026-12-26. None of these is built yet.
+
+| | Question | Decision |
+| --- | --- | --- |
+| 1.8 | A sum of one value over several trips: a loop, or that many times the value | That many times the value: a loop of 3 trips that adds `x` is `3.0 * x`, as `x + x + x` already is |
+| 2.2 | The start of a maximum: `-1e30` as the kernels start it, or `-inf` | `-inf`. A maximum over one trip is that trip, and a loop and its trips written out are one form. Every kernel that takes a maximum changes its start, in the code generators too |
+| 1.4 | The order of the digits of a joined loop | From the store: the last dimension of the stored buffer runs fastest. This also covers a loop that walks its trips in the order of other digits |
+| 1.1 | Two trips of which one index rises and another falls | Take the solver change that joins them, though it changes which chains of two steps roll. Every stored form that moves is listed |
+| 3.3, 3.4 | `0 / y` is `0`, and `x + -inf` is `-inf` | Both stay, as laws on the table, under the assumption the design states: computed values are finite |
+| | A loop some loads read forwards and some backwards | Pick the direction by the role of the buffers, never by a name |
+
+Two more rules go on the law table with no question, since both are exact: `maximum(x, x)` is `x` (3.1), and a
+quotient by a number whose reciprocal is exact is the product by it (3.2).
+
 ## How to see one
 
 Each entry names a call. They read these two helpers:
