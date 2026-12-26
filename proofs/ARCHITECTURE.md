@@ -6,7 +6,7 @@ small opset, the one a dense transformer layer needs:
 - **Uniqueness by the laws.** The output cells of two well-formed kernels over the same buffers hold terms that are
   equal by the laws, cell by cell, exactly when their normal forms are the same. This is the one to read first.
 - **Uniqueness.** Two kernels compute the same thing exactly when their normal forms are the same.
-- **Existence.** Every kernel in scope has a normal form.
+- **Existence.** Every well-formed kernel has exactly one normal form.
 
 The proof is about a model, not about the code. Its normal form is its own, chosen to be the easiest one to prove
 unique, and is not the form `emmy-ir` writes. What it shares with the normalizer is the opset and the laws that make
@@ -51,35 +51,60 @@ product by zero and no difference with itself, and a sum could no longer be its 
 
 ## The normal form
 
-- A kernel's meaning is its table: each output cell with its term, an expression of the input cells.
-- A normal kernel is a list of nests. A nest stores one box of cells of an output buffer, and its loops are the
-  dimensions of that box. Two nests of one buffer hold two computations.
-- A maximum has two operands or more, all different. A maximum of one operand is that operand.
-- A nest has one expression. At every cell it gives the one spelling of that cell's term. Like operands, which differ
-  only in their integers, are one reduction, and its trips are the operands in the order of their places.
-- An index or a range end is a constant plus whole multiples of `x`, `x / 2`, `x / 3` and so on, for the trip `x` of
-  each loop around it. Every integer function of `x` is exactly one such sum.
+A kernel's meaning is its table: each output cell with its term, an expression of the input cells. The normal form is
+that table rolled into loops. A loop is a short way to write a list of integer places. A set of places has one list in
+sorted order, and the place at position `x` of that list is a function of the one number `x`. So the loop that writes
+the set is fixed once such a function has one spelling, and it has.
 
-## What a kernel must meet to be in scope
+- **An index** is a constant plus whole multiples of `x`, `x / 2`, `x / 3` and so on, for the one trip `x` it reads. Every
+  integer function of `x` is exactly one such sum.
+- **A nest** stores the cells of an output buffer that are one computation: their terms differ only in their integers. It
+  is one loop over these cells in the order of their places, and each coordinate of the store is an index of its trip.
+  The cells need not fill a box. A normal kernel is a list of nests, one for each computation, in the order of these.
+- **A reduction** holds the like operands of an operation, in the order of their places. The operands it takes at all the
+  trips `t` around it are one list, the operands of trip 0 first. `ahead(t)` is how many of them stand ahead of trip `t`.
+  So the reduction is a loop `for k in 0..ahead(t + 1) - ahead(t)`, and its operand reads one number, its position
+  `ahead(t) + k`. A reduction inside that operand is rolled the same way over those positions.
+- **A sum** holds an operand once, and how often it takes it is the coefficient: `X[0] + X[0]` is `2 * X[0]`. Like
+  operands with two coefficients are two reductions. A product holds a factor as often as it takes it.
+- **A maximum** has two operands or more, all different. A maximum of one operand is that operand.
 
-Existence asks two things of a kernel. Uniqueness asks nothing more than the two normal forms, and uniqueness
-by the laws asks that both kernels are well formed.
+A split of 8 values into 2 heads of 4 is `for t in 0..8: out[t / 4, t % 4] = X[t]`, where `t % 4` is spelled
+`t - 4 * (t / 4)`. So a kernel's own loops over heads and positions are one loop in its form. The product of a matrix of
+2 rows and 3 columns with a vector is
 
-- **It is well formed** (`WellFormed`). It runs: every name is read where it holds a value, every load and store is
-  inside its buffer, and every loop takes a trip. It stores every output cell once, and no buffer is both an input and
-  an output.
-- **It fits the normal form** (`InScope`). The cells of an output buffer that are one computation fill a box, and every
-  integer is a sum of parts that each read one loop. The condition reads the table alone, so of two kernels that
-  compute the same thing both are in scope or neither.
+```
+for t in 0..2:
+  out[t] = sum over k in 0..3 of A[(3 * t + k) / 3, (3 * t + k) % 3] * B[(3 * t + k) % 3]
+```
 
-The first row under a causal mask is the same computation as the rows below it: a maximum over its one trip still has
-two operands, the trip and `-1e30`. So the rows are one nest, and a maximum with the range `0..i + j + 1` over the
-cells `[i, j]` is in scope like a sum.
+Every index of the form is an index of the opset, also where it reads `ahead(t) + k` (`index_in_opset`). The form as a
+whole is a type of its own, since the opset has no loop that multiplies, and none that takes a maximum without
+`-1e30`.
 
-A maximum holds equal operands once, so the count that has to separate is that of its different operands. Over
-`k in 0..i + j + 1` a maximum of `S[k / 2]` has `(i + j) / 2 + 1` of them, which reads `i` and `j` together, and the
-kernel is out of scope. A maximum written out with no start, `maximum(x, y)`, is `x` at a cell where the two are equal,
-and that cell is another computation than one where they differ.
+**The form is unique, not short.** An index over a list of `n` places has `n` integers, one for each place, and most are
+zero only where the places are regular. The claim is that the loop form exists and is the only one, not that it is the
+one to run or to read.
+
+## Which kernels have one
+
+Every well-formed one (`WellFormed`): the condition is that the kernel runs, and nothing about its form. Every name is
+read where it holds a value, every load and store is inside its buffer, and every loop takes a trip. It stores every
+output cell once, and no buffer is both an input and an output.
+
+An irregular kernel has its form like any other:
+
+- `X[i, j]` stored in the cells `[0, 0]`, `[1, 0]` and `[1, 1]`, which fill no box, is
+  `for t in 0..3: out[t - t / 2, t / 2] = X[t - t / 2, t / 2]`.
+- A maximum of `S[k / 2]` over `k in 0..i + j + 1` in the cells `[i, j]` of a 2 by 2 buffer has `(i + j) / 2 + 1`
+  different operands, a count that reads `i` and `j` together. Over the four cells in order `ahead(t)` is `t + t / 4`,
+  and the operand at position `x` is `S[x / 4]`.
+
+Two cells are one computation only where their terms have the same operations, coefficients and literals. A sum written
+out as `X[0] + X[i]` is `2 * X[0]` in row 0 and a sum of two operands in row 1, so the rows are two nests. The first row
+under a causal mask is the same computation as the rows below it, since a maximum over its one trip still has two
+operands, the trip and `-1e30`. Written out with no start, `maximum(x, y)` is `x` at a cell where the two are equal, and
+that cell is another computation than one where they differ.
 
 ## What a person reviews
 
@@ -88,13 +113,13 @@ nothing else:
 
 1. `Opset`: what a kernel is, how it runs on symbols, and what makes one well formed.
 2. `Meaning`: the laws, the one spelling of a term, and the `table` of a kernel.
-3. `Normal`: what a normal kernel is (`IsNormal`), and which kernels have one (`InScope`).
+3. `Normal`: what a normal kernel is (`IsNormal`), and when it is the form of a kernel (`NormalOf`).
 4. The three theorems, at the end of `Statements`. Read `uniqueness_by_laws` first: it joins the laws (`Equal`) and the
    normal form in one statement, on the terms the kernels store, before any spelling.
 
-`Examples` shows the definitions at work: the matrix product, splitting and merging heads, masked rows and a whole
-attention. Its checks run in every build. `Rebuild` computes the normal form of a kernel for them, and no theorem rests
-on it.
+`Examples` shows the definitions at work: the matrix product, splitting and merging heads, masked rows, irregular
+kernels and a whole attention. Its checks run in every build. `Rebuild` computes the normal form of a kernel for them,
+and no theorem rests on it.
 
 ## How the proofs are laid out
 
