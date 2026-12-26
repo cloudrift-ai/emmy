@@ -448,6 +448,96 @@ After the cleanup the solver differs from the tip before this work by the groupi
 and the one skip of the range check. The tests stand as before it: 80 of the form, settle and answer nodes fail, the
 same 80, and the same four crate tests.
 
+### Second audit, 2026-12-26
+
+Asked by the user after the simplifier's decision, the consolidation and the repeated-work decision. Read against the
+code at `b16e4a2c7`.
+
+Shaped by a symptom, not by what is right:
+
+- **An argument is cut into digits only where one place holds every digit.** The condition was added because one
+  table took 2 s without it. It gives up 21 of the 37 smaller boxes the plain rule found.
+- **The simplifier runs just ahead of the join of a loop in parts.** At the head of the normal form it broke four
+  tests, since typing comes first, so it stands between two steps. The steps ahead of it read expressions it has not
+  read.
+- **A loop of reductions is asked as a loop for each in three steps now**: the walk forwards, one value over a
+  loop, and a guard as a range. Each was added when a kernel showed two forms. One place that takes reductions apart
+  for every step would stand in for the three.
+- Kept from the first audit: the range check skipped for one place, the grouping fix, "fills" as a count, the first
+  two places that fill a box, a value of coordinates alone kept out, the five branches for reductions.
+
+Left double by the consolidation:
+
+- **A choice in the simplifier** asks the decision, and three older readers still run beside it: the opposite of a
+  guard, the ranges a test leaves, and "at the one value that takes a side". Not shown to be needed still.
+- **The branches of a select** ask the decision, and still narrow the ranges by each test for the spelling of the
+  next.
+- **The polyhedron** asks the decision whether a point is left, and still marks itself empty as constraints are
+  told.
+- **A comparison** is read by ranges first and by the decision after, with a skip for a plain inequality.
+
+Held by no test of its own:
+
+- The repeated-work decision: the decision's own rows and reviewed kernel 83.
+- A guard as a range beside another reduction: kernel 83 alone.
+- A place that is one row of another: a row of the solver's test, no form case.
+- The box check over every table, and the comparison of decisions old and new, ran by a print patched in by hand
+  each time. In the suite the box check holds the 15 decided tables.
+
+Limits of the decision that are stated nowhere a caller reads:
+
+- A size that is a name is any whole number, a negative one too. The start of a range that follows a coordinate is
+  its least value, so the points are more than the kernel has.
+- Its search has no bound. Seven tests with divisors of 4,096 over ranges of 196,608 took under a millisecond each;
+  the worst seen is 0.1 s, on a generated test of seven quotients.
+- A number that outgrows the arithmetic leaves the test undecided, with no word.
+- The names it and the callers make up (`_again_`, `_store`) are not checked against the kernel's own.
+
+### Acted on, 2026-12-26
+
+The user: "Add the tests", then "Do A,B,C": the tests, the doubled readers, and one step for the reductions. Not
+committed.
+
+**The tests.**
+
+- Four form cases: `place_that_is_one_row_of_another` (two orders of the places),
+  `choice_that_always_takes_its_coordinate` (the choice and the plain index),
+  `guard_beside_another_reduction` (the guarded sum beside another and alone), and `value_two_trips_pass_alike`
+  (repeated at some outer value, the user's decision). Each spelling gives the one form, and each form is final.
+- The box check is a test of the crate: every table the solver answers while the bodies of the form cases take their
+  normal form is held to its cells. No answer may be wrong, and the tables that miss the exact box are a list to
+  strike off: one today, `c / 2`, `c / 3` of `divisors_that_do_not_nest`. The solver notes its answers on the thread
+  of the test alone. It takes 30 s in a debug build, where the crate's tests took 15 s.
+- My first kernel for the fourth case, `X[a, c / 2, c / 3]`, was no case: its subroutine came over 2 by 3 by 4 where
+  the cells are 16, and the new test said so.
+
+**The doubled readers.** One of four went.
+
+- "At the one value that takes a side" in a choice is removed. No form moved.
+- The narrowing of ranges in the branches of a select stays. Without it `values_moved_on_are_one_sequence` keeps
+  `2 == (p0 < 2 ? p0 + 1 : 0)` where it has `1 == p0`. The two are equal at every `p0`: the narrowing is what gives
+  the short spelling, and the decision says a test is constant, not which spelling of it is the form.
+- The other two were no doubles, and the audit said too much of them. The opposite of a guard is a spelling, and the
+  ranges a test leaves are what the sides of a choice are simplified under. The polyhedron marking itself empty is
+  part of how it keeps one bound for each sum.
+
+**One step for the reductions.** Tried two ways.
+
+- Every loop's reductions apart at the head of each round, joined again at its end: 18 nodes fail. The join leaves
+  each load the reductions shared written twice, since the round's own step that reads a value once has run by then.
+  Mending it means running that step twice a round. Dropped.
+- One helper, `each_reduction_made`, that asks each reduction of a loop alone, in place of the three copies in the
+  walk of a loop, one value over a loop, and a guard as a range. No form moved. The next step that reads one loop
+  calls it, and need not find the pattern again.
+
+Measured at the end: 79 nodes of the form, settle and answer tests fail and 1,406 pass, 11 more than before for the
+new cases; the crate tests fail at the same four; the Python tests of expressions and the polyhedron pass.
+
+**Found on the way, not decided.** A loop over a numbered range inside a wider axis keeps its axis: `0..3 of 8`,
+which a guard `b < 3` leaves of a loop of 8, is not the loop `0..3`, and `2..5 of 8` is not a loop of 3 read at
+`b + 2`. So the sum of the first three columns has two forms, by how it was written. The new case holds the one the
+guard gives, in both its spellings.
+
 ## The exact-box check
 
 Built 2026-12-26, in the solver's tests. It lists the cells the places of a table read, by going through every value

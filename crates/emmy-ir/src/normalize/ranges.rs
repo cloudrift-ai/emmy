@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use super::canonical::distinct_names;
 use super::selects::says_no_type;
-use super::siblings::reductions_apart;
+use super::siblings::each_reduction_made;
 use super::{inner_ctx, with_bodies};
 use crate::axis::Range;
 use crate::body::Body;
@@ -87,48 +87,32 @@ fn under(body: &Body, ctx: &SimplifyCtx, met: &mut Met) -> Result<Body> {
                 }
                 None
             }
-            Statement::Loop(l) => trips_left(l, &inner, met)?,
+            // Each reduction of a loop is asked alone: one a guard bounds runs over its own range whether it stood
+            // alone or beside another.
+            Statement::Loop(_) => each_reduction_made(&stmt, &mut |part| {
+                Ok(match &**part {
+                    Statement::Loop(l) => {
+                        trips_left(l, &inner, met)?.map(|left| Arc::new(Statement::Loop(left)))
+                    }
+                    _ => None,
+                })
+            })?,
             _ => None,
         };
-        if let Some(ranged) = ranged {
-            (stmt, found) = (Arc::new(Statement::Loop(ranged)), true);
-        } else if let Some(each) = each_reduction_ranged(&stmt, &inner, met)? {
-            (found, met.apart) = (true, true);
-            out.extend(each);
-            continue;
+        match ranged {
+            Some((each, several)) => {
+                found = true;
+                met.apart |= several;
+                out.extend(each);
+            }
+            None => out.push(stmt),
         }
-        out.push(stmt);
     }
     Ok(if found {
         body.rebuilt(out)
     } else {
         body.clone()
     })
-}
-
-/// `stmt`, a loop of several reductions, as a loop for each, where a guard bounds one of them: that one over the trips
-/// its guard leaves ([`trips_left`]), the others as they were. `None` where it is no such loop, or no guard bounds
-/// one.
-fn each_reduction_ranged(
-    stmt: &Arc<Statement>,
-    ctx: &SimplifyCtx,
-    met: &Met,
-) -> Result<Option<Vec<Arc<Statement>>>> {
-    if !matches!(&**stmt, Statement::Loop(l) if l.is_reduce() && l.body.writes().is_empty()) {
-        return Ok(None);
-    }
-    let apart = reductions_apart(stmt)?;
-    let mut ranged = false;
-    let mut each = Vec::with_capacity(apart.len());
-    for part in &apart {
-        let left = match &**part {
-            Statement::Loop(l) => trips_left(l, ctx, met)?,
-            _ => None,
-        };
-        ranged |= left.is_some();
-        each.push(left.map_or_else(|| part.clone(), |left| Arc::new(Statement::Loop(left))));
-    }
-    Ok((ranged && apart.len() > 1).then_some(each))
 }
 
 /// `l`, a loop of one reduction, over the trips its guard leaves, under the ranges `ctx` of its body; `None` where

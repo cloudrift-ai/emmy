@@ -1633,12 +1633,6 @@ impl Expression {
                 if a == b {
                     return Ok(a);
                 }
-                // At the one value that takes a side, the other side may be what that one is.
-                for (one, at, other) in [(&a, &left, &b), (&b, &pins, &a)] {
-                    if !at.is_empty() && one.substitute(at).simplify_as(ctx, class)? == *other {
-                        return Ok(one.clone());
-                    }
-                }
                 if [(&cond, if_true), (&a, if_true), (&b, if_false)]
                     .iter()
                     .all(|(new, old)| Arc::ptr_eq(&new.0, &old.0))

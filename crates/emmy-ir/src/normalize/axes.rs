@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::calls;
-use super::siblings::reductions_apart;
+use super::siblings::each_reduction_made;
 use super::{assign, canonicalize_expressions, distinct_names, with_bodies};
 use crate::axis::Axis;
 use crate::body::{Body, free_ssa};
@@ -456,13 +456,17 @@ pub(super) fn each_reduction_turned(
         if !sums || !whole.same(stmt) {
             return Ok(Some(vec![whole]));
         }
-        let apart = reductions_apart(stmt)?;
-        let each: Vec<Arc<Statement>> = apart.iter().map(turn).collect();
-        if apart.len() < 2 || each.iter().zip(&apart).all(|(made, held)| made.same(held)) {
-            return Ok(Some(vec![stmt.clone()]));
-        }
-        parted = true;
-        Ok::<_, crate::Error>(Some(each))
+        let made = each_reduction_made(stmt, &mut |part| {
+            let turned = turn(part);
+            Ok((!turned.same(part)).then_some(turned))
+        })?;
+        Ok::<_, crate::Error>(Some(match made {
+            Some((each, several)) => {
+                parted |= several;
+                each
+            }
+            None => vec![stmt.clone()],
+        }))
     })?;
     Ok(match parted {
         true => distinct_names(&turned),
