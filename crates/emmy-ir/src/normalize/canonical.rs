@@ -1067,6 +1067,73 @@ pub fn canonicalize_expressions(body: &Body, axes: &[Name], conditions: bool) ->
     Ok(canonical_under(body, axes, &by_binding, conditions))
 }
 
+/// `body` with every whole number that stands beside a float value written as a float: `2 * x` of a float `x` is
+/// `2.0 * x`. A literal gives an operation no type where another operand has one, so the two are one computation, and
+/// the form spells it one way. Beside whole operands alone the two differ (`0.5 * code` is a float and `2 * code` is
+/// not), and a number stays as it was written. So does one the operand's type may round.
+pub(crate) fn whole_numbers_with_a_point(body: &Body) -> Body {
+    let types = value_types(body);
+    body.map_stmts(&mut |stmt| {
+        let pointed = match &**stmt {
+            Statement::Assign(a) => {
+                let value = with_a_point(&a.value, &types);
+                (value != a.value).then(|| {
+                    Arc::new(Statement::Assign(Assign {
+                        value,
+                        ..a.clone()
+                    }))
+                })
+            }
+            Statement::Accum(a) => {
+                let value = with_a_point(&a.value, &types);
+                (value != a.value).then(|| {
+                    Arc::new(Statement::Accum(Accum {
+                        value,
+                        ..a.clone()
+                    }))
+                })
+            }
+            _ => None,
+        };
+        Some(pointed.unwrap_or_else(|| stmt.clone()))
+    })
+}
+
+/// [`whole_numbers_with_a_point`] of one value.
+fn with_a_point(value: &Expression, types: &HashMap<Name, DType>) -> Expression {
+    let value = value.map_children(&mut |child| with_a_point(child, types));
+    let Some((op, args)) = value.operation() else {
+        return value;
+    };
+    let sums = matches!(
+        op,
+        Operation::Add
+            | Operation::Subtract
+            | Operation::Multiply
+            | Operation::Maximum
+            | Operation::Minimum
+    );
+    let float = (args.iter())
+        .filter(|operand| operand.as_literal().is_none())
+        .find_map(|operand| type_under(operand, types).filter(|dtype| dtype.is_float()));
+    let (true, Some(float)) = (sums, float) else {
+        return value;
+    };
+    let whole = |operand: &Expression| {
+        operand
+            .as_literal()
+            .filter(|lit| lit.dtype == LitType::Int && float.holds(lit.value.as_f64()))
+            .map(|lit| Expression::float(lit.value.as_f64()))
+    };
+    if !args.iter().any(|operand| whole(operand).is_some()) {
+        return value;
+    }
+    let args = (args.iter())
+        .map(|operand| whole(operand).unwrap_or_else(|| operand.clone()))
+        .collect();
+    Expression::apply(op, args)
+}
+
 /// The rank of a name as [`canonicalize_expressions`] orders it.
 fn by_binding(name: &Name, bound: Option<usize>) -> Key {
     match bound {

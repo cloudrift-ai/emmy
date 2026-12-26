@@ -14,8 +14,8 @@ for i in 0..4:
 # form
 for a0 in 0..16:
   f32 in0 = load X[a0 / 4, a0 % 4]
-  v0 = 2 * in0
+  v0 = 2.0 * in0
   f32 in1 = load Y[a0 / 4, a0 % 4]
-  v1 = in1 + 1
+  v1 = in1 + 1.0
   P[a0 / 4, a0 % 4] = v0
   Q[a0 / 4, a0 % 4] = v1

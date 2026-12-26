@@ -178,20 +178,6 @@ def _places(stmt: Statement) -> list[str]:
     return sorted(re.sub(r"\b[a-z]\w*", lambda name: f"<{axes.index(name[0])}>" if name[0] in axes else name[0], store) for store in stores)
 
 
-def _with_a_point(e: Expression, names: dict[str, str]) -> Expression:
-    """``2 * x`` is ``2.0 * x``, and so is ``x + x``, which the normal form writes as ``2 * x``."""
-    if isinstance(e, Literal) and e.dtype == "int":
-        return Literal(float(e.value))
-    if not _is(e, "add"):
-        return e
-    like: dict[str, tuple[float, Expression | None]] = {}
-    terms = _terms(e)
-    for number, part in terms:
-        told = "" if part is None else _told(part, names)
-        like[told] = like.get(told, (0, part))[0] + number, part
-    return e if len(like) == len(terms) else _joined("add", (_scaled(number, part) for number, part in like.values()))
-
-
 def _scaled(number: float, part: Expression | None) -> Expression:
     if part is None:
         return Literal(float(number))
@@ -331,7 +317,6 @@ def _as_trips(storing: bool, folding: bool) -> Callable[[Body], Body]:
 #: The known gaps, each with the function that takes out what it is about. The loops come last: a pair is told apart by
 #: its loops only where no gap of its values says it.
 GAPS: dict[str, Callable[[Body], Body]] = {
-    "number": _each_operation(_with_a_point),
     "start": _each_operation(_without_a_start),
     "nesting": _each_operation(_flat),
     "repeat in a maximum": _each_operation(_without_a_repeat),

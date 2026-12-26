@@ -13,7 +13,7 @@ for a in 0..2:
 # form
 for a0 in 0..6:
   f32 in0 = load X[a0]
-  v0 = 2 * in0
-  v1 = in0 + 1
+  v0 = 2.0 * in0
+  v1 = in0 + 1.0
   T[a0] = v0
   U[a0 / 3, a0 % 3] = v1

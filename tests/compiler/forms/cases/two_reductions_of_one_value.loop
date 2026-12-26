@@ -14,5 +14,5 @@ for a0 in 0..4:
   for a1 in 0..4:
     in0 = load X[a0, a1]
     acc0 <- add(acc0, in0) over a1
-  v0 = 2 * acc0
+  v0 = 2.0 * acc0
   Y[a0] = v0

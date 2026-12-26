@@ -13,9 +13,9 @@ for i in 0..8:
 # form
 for a0 in 0..8:
   f32 in0 = load Y[a0]
-  v0 = in0 + 1
+  v0 = in0 + 1.0
   for a1 in 0..4:
     f32 in1 = load X[a0, a1]
-    v1 = 2 * in1
+    v1 = 2.0 * in1
     P[a0, a1] = v1
   Q[a0] = v0

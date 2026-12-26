@@ -14,7 +14,7 @@ for j in 0..8:
 # form
 for a0 in 0..64:
   f32 in0 = load X[a0 / 8, a0 % 8]
-  v0 = 2 * in0
-  v1 = in0 + 1
+  v0 = 2.0 * in0
+  v1 = in0 + 1.0
   P[a0 / 8, a0 % 8] = v0
   Q[a0 % 8, a0 / 8] = v1

@@ -93,7 +93,6 @@ MEETS_A_GAP = {
     "move_a_factor_out_of_a_sum",
     "nest_an_operation_the_other_way",
     "move_a_scale_in_a_product",
-    "write_a_whole_number_with_or_without_a_point",
     "move_a_statement",
 }
 
