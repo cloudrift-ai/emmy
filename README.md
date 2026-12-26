@@ -410,8 +410,6 @@ require CloudRift organization access.
   [ARCHITECTURE.md](crates/emmy-ptx/ARCHITECTURE.md))
 - [crates/emmy-server/](crates/emmy-server/) — Native HTTP adapter: text and image processing
   (see [ARCHITECTURE.md](crates/emmy-server/ARCHITECTURE.md))
-- [proofs/](proofs/) — The Lean proof that one computation has one normal form, for the kernels of a small opset (see
-  [ARCHITECTURE.md](proofs/ARCHITECTURE.md))
 - [docs/](docs/) — Docusaurus user-docs site (getting started, benchmarking, custom configurations, deployment)
 - [tests/](tests/) — pytest tests (see [ARCHITECTURE.md](tests/ARCHITECTURE.md))
   - [compiler/passes/](tests/compiler/passes/) — compiler pass tests (see

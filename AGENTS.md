@@ -42,9 +42,6 @@ relevant `ARCHITECTURE.md` before answering.
 - LLVM's `opt` and `llc` with the AMDGPU target on `PATH` (optional): the PTX compiler's tests assemble each
   kernel's LLVM IR for an AMD card with them, and skip that where they are missing. `rustup component add llvm-tools`
   installs both; ROCm's own are the reference.
-- Lean, through [elan](https://github.com/leanprover/elan) (optional): it checks the proofs under `proofs/`, and only a
-  PR that touches them needs it. `make setup` does not install it. `make proofs` fetches Mathlib already compiled,
-  several gigabytes the first time.
 - `make setup` to create the virtual environment, install dependencies and build both Rust extensions; it runs again
   on its own after a change to `pyproject.toml` or to any Rust source
 - Docker and Docker Compose for local deployments
@@ -347,7 +344,6 @@ Quick test models / scripts (for local iteration):
   each xdist worker takes; the **Nightly refresh** workflow commits updates directly to `main`
 - `make lint` — run `ruff check`, `ruff format --check`, and check test-duration formatting
 - `make format` — auto-format code, fix lint violations, and sort test durations without re-measuring
-- `make proofs` — build the Lean proofs; fails on an unfinished proof or a new axiom (needs Lean, see Prerequisites)
 - `make bench` — run benchmarks (`emmy bench recipes/*`)
 - `make bench-kernels` — run per-kernel perf comparison vs PyTorch (`tests/perf/`, requires CUDA)
 - `make wheel` — build the wheel into `dist/` (stages the bundled recipes first; see the Release section of
@@ -472,34 +468,26 @@ Then run the gates, in this order, after every edit above is in:
     proxy goes red, refits both priors (README, "Fit the priors") and commits the weights: no nightly job refits them.
     A recipe golden bears on neither: its rows reach the priors once promoted into the card's hardware golden, which is
     a hardware golden change. Never lower the tolerance.
-23. **Keep the proofs in sync.** `proofs/` holds the Lean proof that the kernels of its opset have one normal form: two
-    of them are equal by its laws exactly when their forms are equal. Its opset and its laws are a second statement of
-    what normalization may treat as one computation. A PR that gives normalization a law, takes one away, or changes a
-    statement or an operation of that opset changes them in the same PR and runs `make proofs`: every proof builds, with
-    no `sorry`. Where a proof no longer goes through, say in the PR body what stops it, and either fix the change or
-    make the proved opset smaller in the proofs `ARCHITECTURE.md`. Never weaken a definition to make a proof pass, and
-    never leave a `sorry`. The proof's normal form is its own: a change to how normalization spells a form changes
-    nothing there.
-24. **Run the full suite**: `make test` — fix any failures. If a realization case comes back stale, `make
+23. **Run the full suite**: `make test` — fix any failures. If a realization case comes back stale, `make
     test-corpus-regen` applies the fix; if a repository golden stops being the fresh lowering, `emmy golden restamp`
     applies that one (the `refresh-golden` skill). If golden rows go red, name the change that did it in the PR body —
     do **not** re-record them to make it green, which enshrines the regression as the new reference.
-25. **Let the nightly workflow refresh CPU test durations.** Missing duration rows do not fail `make test`.
+24. **Let the nightly workflow refresh CPU test durations.** Missing duration rows do not fail `make test`.
     The nightly run re-measures the whole CPU suite and commits `tests/durations_cpu.json` directly to `main` when it
     changes. It records tests of 5 s or more; a recorded entry holds while new measurements stay within 50% of it.
-26. **Run the linter**: `make lint` — if it fails, run `make format` and re-check
-27. **Write the PR body** in an untracked temporary file outside the repository, using
+25. **Run the linter**: `make lint` — if it fails, run `make format` and re-check
+26. **Write the PR body** in an untracked temporary file outside the repository, using
     `.github/PULL_REQUEST_TEMPLATE.md` as a guide. Never replace the tracked template with a PR's content. The title
     is a functional description readable with no context. The abstract is one short plain-English paragraph — no
     bullets, no code references. One optional artifact may follow it — a small table, a diagram, a few lines of
     output — when it carries the claim better than the paragraph. Then a horizontal rule, then everything else —
     decisions, measurements, what broke, what got slower, what was removed — under headings that fit the story.
     `Abstract` is the only fixed heading.
-28. **Revise the PR body at least twice before posting.** Write it, then reread it as a reviewer with no
+27. **Revise the PR body at least twice before posting.** Write it, then reread it as a reviewer with no
     context, check it against the template and against the design philosophy below, cut, and repeat. A first
     draft is always too long: it lists what was done instead of saying what the change is, and it keeps
     sentences that no reviewer would miss. Stop when nothing else can come out without losing the point.
-29. **Mark the PR ready for review.** This is the last step. A draft PR that has not been through finalization
+28. **Mark the PR ready for review.** This is the last step. A draft PR that has not been through finalization
     is not ready, whatever else is green.
 
 # Behavioral Guidelines:

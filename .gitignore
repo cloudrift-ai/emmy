@@ -93,6 +93,3 @@ docs/.vercel
 # Native runtime build output
 /target/
 *.json.lock
-
-# Lean build output and fetched packages (make proofs)
-proofs/.lake/
