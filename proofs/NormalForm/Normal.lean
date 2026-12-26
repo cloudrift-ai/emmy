@@ -695,9 +695,9 @@ instance (K : Kernel) : Decidable (IsNormal K) :=
 
 /-! ### Regular kernels
 
-The six conditions do not fix a kernel alone: `Examples` holds pairs of normal kernels with one table. In each pair two
-operands of one operation are copies of one computation, or a loop has too few trips to say what reads it. A kernel
-with none of that is *regular*. Every part of a layer in the plan's scope is meant to be, from a sequence of three. -/
+The six conditions alone do not fix a kernel: `Examples` holds pairs of normal kernels with one table. In each pair, two
+parts that are copies of one computation change places, or a loop has too few rows to say what reads it. A kernel with
+none of that is *regular*. `Examples` holds a whole attention that is. -/
 
 /-- The integers of a value at a trip of each loop. -/
 def Value.intsAt (v : Value) (p : List ℤ) : List ℤ :=
@@ -716,15 +716,14 @@ where
     | [], _ => true
     | t :: rest, ints => t.fullAt (ints.take t.ints.length) && go rest (ints.drop t.ints.length)
 
-/-- The trips of the loops around a store at which every reduction it reads takes two trips or more. -/
-def Nest.fullPoints (n : Nest) : List (List ℤ) :=
-  (points n.around).filter fun p => n.value.tree.fullAt (n.value.intsAt p)
+/-- Whether every reduction a store reads takes two trips or more at a trip of the loops around the store. -/
+def Nest.fullAt (n : Nest) (p : List ℤ) : Bool := n.value.tree.fullAt (n.value.intsAt p)
 
 /-- Whether a reduction of the kernel has a range. -/
 def Written.ranged (w : Written) : Bool :=
   w.definitions.any fun d => d.over.any fun l => l.trips.steps.any (· ≠ 0)
 
-/-- No two parts of the kernel that could change places are copies of one computation, and the rows say what every
+/-- No two parts of the kernel that could change places are copies of one computation, and enough rows show what every
 integer reads. -/
 @[mk_iff]
 structure RegularWritten (w : Written) : Prop where
@@ -733,9 +732,11 @@ structure RegularWritten (w : Written) : Prop where
     h.kindOf u.tree ≠ h.kindOf v.tree ∨ (h = .product ∧ u = v)
   /-- Two stores of one buffer hold values of two kinds, in a kernel with no range. -/
   stores : w.nests.Pairwise fun n m => n.buffer = m.buffer → n.value.tree.kind ≠ m.value.tree.kind ∧ w.ranged = false
-  /-- Somewhere in a nest, two neighbouring trips of each loop have every reduction at two trips or more. -/
-  full : ∀ n ∈ w.nests, ∃ p ∈ n.fullPoints, ∀ j ∈ List.range p.length,
-    p.modify j (· + 1) ∈ n.fullPoints ∨ p.modify j (· - 1) ∈ n.fullPoints
+  /-- Every reduction takes two trips or more in every row, or in every row but the first of one loop, of three trips or
+  more. The causal mask is the second case. -/
+  rows : ∀ n ∈ w.nests, (∀ p ∈ points n.around, n.fullAt p) ∨
+    ∃ j ∈ List.range n.around.length, (∃ l ∈ n.around[j]?, 3 ≤ l.extent) ∧
+      ∀ p ∈ points n.around, p.getD j 0 ≠ 0 → n.fullAt p
 
 instance (w : Written) : Decidable (RegularWritten w) := decidable_of_iff _ (regularWritten_iff w).symm
 

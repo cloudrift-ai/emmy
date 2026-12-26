@@ -4,8 +4,8 @@ import NormalForm.Normal
 # Kernels the definitions are checked on
 
 Every `#guard` here runs when the project builds. The first three kernels are the plan's worked examples, each beside
-a kernel with the same table that is not normal. The rest are pairs of normal kernels with one table: what the six
-conditions do not decide.
+a kernel with the same table that is not normal. Then comes a whole attention, and last are pairs of normal kernels with
+one table: what the six conditions do not decide.
 
 Above each kernel stands its Loop IR. Below, loops and values are numbers, by their place in the text: `a n` is the
 coordinate of loop `n`, and `v n` is value `n`. Buffers are numbered as the kernel lists them.
@@ -171,62 +171,106 @@ def maskedRowsApart : Kernel where
 #guard IsNormal maskedRows ∧ Regular maskedRows
 #guard ¬ IsNormal maskedRowsApart
 
-/-! ### Attention over masked rows
+/-! ### A whole attention
 
-One head of a sequence of 3, with scores given: the softmax under the causal mask, and the weighted sum of the values.
-It holds what the plan's scope needs beside the examples above: a loop of two reductions, a chain of reductions over one
-range, and a first row where everything but one value cancels. -/
+The seed kernel of the plan's test: 4 query heads over 2 key heads, a sequence of 3, heads of 6 and a hidden size of 24,
+with the literal `2/5` for its scale. It holds what a layer needs beside the examples above: reductions in reductions, a
+chain of reductions over one range, grouped keys, and a first row where every score cancels. -/
 
-/--
+/-- The attention as the seed writes it, with one loop over the query heads and the key head read as `h / 2`.
 ```
-for i in 0..3:
-  for k in 0..i + 1 of 3:
-    x = load S[i, k]
-    m <- maximum(m, x) over k
-  for k in 0..i + 1 of 3:
-    x = load S[i, k]
-    d = x - m
-    e = exp(d)
-    t <- add(t, e) over k
-  for p in 0..2:
-    for k in 0..i + 1 of 3:
-      x = load S[i, k]
-      y = load V[k, p]
-      d = x - m
-      e = exp(d)
-      w = e / t
-      q = y * w
-      s <- add(s, q) over k
-    out[i, p] = s
+for h in 0..4:
+  for i in 0..3:
+    for j in 0..i + 1 of 3:
+      for p in 0..6:
+        s0 <- add(s0, Q[h, i, p] * K[h / 2, j, p]) over p
+      m <- maximum(m, 2/5 * s0) over j
+    for j in 0..i + 1 of 3:
+      s1 as s0
+      t <- add(t, exp(2/5 * s1 - m)) over j
+    for d in 0..6:
+      for j in 0..i + 1 of 3:
+        s2 as s0
+        y <- add(y, exp(2/5 * s2 - m) / t * V[h / 2, j, d]) over j
+      O[i, 6 * h + d] = y
 ```
 -/
+def attentionSeed : Kernel where
+  inputs := [(0, [4, 3, 6]), (1, [2, 3, 6]), (2, [2, 3, 6])]
+  outputs := [(3, [3, 24])]
+  body :=
+    let score (j p q k m s : Name) : Stmt :=
+      loop p 6 none [
+        load q 0 [a 0, a 1, a p],
+        load k 1 [.div (a 0) 2, a j, a p],
+        assign m (v q * v k),
+        accum s .add (v m) [p]]
+    [loop 0 4 none [
+      loop 1 3 none [
+        loop 2 3 (some (a 1 + 1)) [
+          score 2 3 0 1 2 3,
+          assign 4 (.lit (2/5) * v 3),
+          accum 5 .maximum (v 4) [2]],
+        loop 4 3 (some (a 1 + 1)) [
+          score 4 5 6 7 8 9,
+          assign 10 (.call .exp (.lit (2/5) * v 9 - v 5)),
+          accum 11 .add (v 10) [4]],
+        loop 6 6 none [
+          loop 7 3 (some (a 1 + 1)) [
+            score 7 8 12 13 14 15,
+            assign 16 (.div (.call .exp (.lit (2/5) * v 15 - v 5)) (v 11)),
+            load 17 2 [.div (a 0) 2, a 7, a 6],
+            assign 18 (v 16 * v 17),
+            accum 19 .add (v 18) [7]],
+          write 3 [a 1, (6 : ℤ) * a 0 + a 6] (v 19)]]]]
+
+/-- The same attention, normal: the loop over the query heads is two loops, over the key heads and over the two query
+heads of each, and the row is the outermost, as the output stores it. -/
 def attention : Kernel where
-  inputs := [(0, [3, 3]), (1, [3, 2])]
-  outputs := [(2, [3, 2])]
+  inputs := attentionSeed.inputs
+  outputs := attentionSeed.outputs
   body := [
     loop 0 3 none [
-      loop 1 3 (some (a 0 + 1)) [
-        load 0 0 [a 0, a 1],
-        accum 1 .maximum (v 0) [1]],
-      loop 2 3 (some (a 0 + 1)) [
-        load 2 0 [a 0, a 2],
-        assign 3 (v 2 - v 1),
-        assign 4 (.call .exp (v 3)),
-        accum 5 .add (v 4) [2]],
-      loop 3 2 none [
-        loop 4 3 (some (a 0 + 1)) [
-          load 6 0 [a 0, a 4],
-          load 7 1 [a 4, a 3],
-          assign 8 (v 6 - v 1),
-          assign 9 (.call .exp (v 8)),
-          assign 10 (.div (v 9) (v 5)),
-          assign 11 (v 7 * v 10),
-          accum 12 .add (v 11) [4]],
-        write 2 [a 0, a 3] (v 12)]]]
+      loop 1 2 none [
+        loop 2 2 none [
+          loop 3 3 (some (a 0 + 1)) [
+            loop 4 6 none [
+              load 0 0 [(2 : ℤ) * a 1 + a 2, a 0, a 4],
+              load 1 1 [a 1, a 3, a 4],
+              assign 2 (v 0 * v 1),
+              accum 3 .add (v 2) [4]],
+            assign 4 (.lit (2/5) * v 3),
+            accum 5 .maximum (v 4) [3]],
+          loop 5 3 (some (a 0 + 1)) [
+            loop 6 6 none [
+              load 6 0 [(2 : ℤ) * a 1 + a 2, a 0, a 6],
+              load 7 1 [a 1, a 5, a 6],
+              assign 8 (v 6 * v 7),
+              accum 9 .add (v 8) [6]],
+            assign 10 (.lit (2/5) * v 9 - v 5),
+            assign 11 (.call .exp (v 10)),
+            accum 12 .add (v 11) [5]],
+          loop 7 6 none [
+            loop 8 3 (some (a 0 + 1)) [
+              load 13 2 [a 1, a 8, a 7],
+              loop 9 6 none [
+                load 14 0 [(2 : ℤ) * a 1 + a 2, a 0, a 9],
+                load 15 1 [a 1, a 8, a 9],
+                assign 16 (v 14 * v 15),
+                accum 17 .add (v 16) [9]],
+              assign 18 (.lit (2/5) * v 17 - v 5),
+              assign 19 (.call .exp (v 18)),
+              assign 20 (.div (v 19) (v 12)),
+              assign 21 (v 13 * v 20),
+              accum 22 .add (v 21) [8]],
+            write 3 [a 0, (12 : ℤ) * a 1 + (6 : ℤ) * a 2 + a 7] (v 22)]]]]]
 
-#guard attention.WellFormed
+#guard attentionSeed.WellFormed ∧ attention.WellFormed
+#guard Equivalent attention attentionSeed
 #guard IsNormal attention ∧ Regular attention
-#guard (table attention).take 2 = [(⟨2, [0, 0]⟩, cell 1 [0, 0]), (⟨2, [0, 1]⟩, cell 1 [0, 1])]
+#guard ¬ IsNormal attentionSeed
+-- the first token attends to itself alone
+#guard (table attention)[0]? = some (⟨3, [0, 0]⟩, cell 2 [0, 0, 0])
 
 /-! ### What the six conditions do not decide
 
