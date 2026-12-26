@@ -1077,21 +1077,12 @@ pub(crate) fn whole_numbers_with_a_point(body: &Body) -> Body {
         let pointed = match &**stmt {
             Statement::Assign(a) => {
                 let value = with_a_point(&a.value, &types);
-                (value != a.value).then(|| {
-                    Arc::new(Statement::Assign(Assign {
-                        value,
-                        ..a.clone()
-                    }))
-                })
+                (value != a.value)
+                    .then(|| Arc::new(Statement::Assign(Assign { value, ..a.clone() })))
             }
             Statement::Accum(a) => {
                 let value = with_a_point(&a.value, &types);
-                (value != a.value).then(|| {
-                    Arc::new(Statement::Accum(Accum {
-                        value,
-                        ..a.clone()
-                    }))
-                })
+                (value != a.value).then(|| Arc::new(Statement::Accum(Accum { value, ..a.clone() })))
             }
             _ => None,
         };

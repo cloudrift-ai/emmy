@@ -210,7 +210,9 @@ fn signs_in(
                 let total = Expression::var(&sum);
                 let total = match by == -1.0 {
                     true => minus(total),
-                    false => Expression::apply(Operation::Multiply, vec![Expression::float(by), total]),
+                    false => {
+                        Expression::apply(Operation::Multiply, vec![Expression::float(by), total])
+                    }
                 };
                 behind.push(assign(name, total, accum.dtype));
             }

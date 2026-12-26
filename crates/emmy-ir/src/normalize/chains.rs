@@ -139,7 +139,12 @@ impl Read {
 
     /// The operands of `value` in the order it holds them, where it is written from the left with no number in it:
     /// each node one operand beside the chain so far, the first node two operands.
-    fn from_the_left(&self, value: &Expression, op: Operation, dtype: DType) -> Option<Vec<Expression>> {
+    fn chain_from_the_left(
+        &self,
+        value: &Expression,
+        op: Operation,
+        dtype: DType,
+    ) -> Option<Vec<Expression>> {
         let held = match value.as_var() {
             Some(name) => self.through(name, op, dtype)?,
             None => value,
@@ -150,13 +155,16 @@ impl Read {
         if found != op {
             return None;
         }
-        let (on, last) = match (self.goes_on(left, op, dtype), self.goes_on(right, op, dtype)) {
+        let (on, last) = match (
+            self.goes_on(left, op, dtype),
+            self.goes_on(right, op, dtype),
+        ) {
             (false, false) => return Some(vec![left.clone(), right.clone()]),
             (true, false) => (left, right),
             (false, true) => (right, left),
             (true, true) => return None,
         };
-        let mut chain = self.from_the_left(on, op, dtype)?;
+        let mut chain = self.chain_from_the_left(on, op, dtype)?;
         chain.push(last.clone());
         Some(chain)
     }
@@ -193,7 +201,11 @@ pub(crate) fn chains_in_one_order(body: &Body) -> Result<Body> {
         {
             continue;
         }
-        if a.value.free_vars().iter().any(|name| read.running.contains(name)) {
+        if a.value
+            .free_vars()
+            .iter()
+            .any(|name| read.running.contains(name))
+        {
             continue;
         }
         let mut held = Operands {
@@ -207,7 +219,8 @@ pub(crate) fn chains_in_one_order(body: &Body) -> Result<Body> {
     // Two operands, or one number ahead of them, stand in order as they are.
     let plain = |(_, op, _, held, ahead): &(Name, Operation, DType, Operands, bool)| {
         let repeats = *op != Operation::Multiply
-            && (held.values.iter().enumerate()).any(|(at, value)| held.values[..at].contains(value));
+            && (held.values.iter().enumerate())
+                .any(|(at, value)| held.values[..at].contains(value));
         held.values.len() < 3 && (held.numbers == 0 || (held.numbers == 1 && *ahead)) && !repeats
     };
     if chains.iter().all(plain) {
@@ -254,7 +267,7 @@ pub(crate) fn chains_in_one_order(body: &Body) -> Result<Body> {
         };
         let scaled = held.numbers > 0 && held.scale != 1.0;
         let written = match (held.numbers, a.value.operation()) {
-            (0, _) => read.from_the_left(&a.value, op, dtype),
+            (0, _) => read.chain_from_the_left(&a.value, op, dtype),
             // The one number stands ahead of the whole product.
             (1, Some((_, [left, right]))) => {
                 let product = match (number(left), number(right)) {
@@ -263,8 +276,9 @@ pub(crate) fn chains_in_one_order(body: &Body) -> Result<Body> {
                     _ => None,
                 };
                 product.and_then(|product| match ordered.len() {
-                    1 => (*product == first && !read.goes_on(product, op, dtype)).then(|| ordered.clone()),
-                    _ => read.from_the_left(product, op, dtype),
+                    1 => (*product == first && !read.goes_on(product, op, dtype))
+                        .then(|| ordered.clone()),
+                    _ => read.chain_from_the_left(product, op, dtype),
                 })
             }
             _ => None,
@@ -281,7 +295,10 @@ pub(crate) fn chains_in_one_order(body: &Body) -> Result<Body> {
             Expression::apply(op, vec![chain, operand])
         });
         let value = match scaled {
-            true => Expression::apply(Operation::Multiply, vec![Expression::float(held.scale), chain]),
+            true => Expression::apply(
+                Operation::Multiply,
+                vec![Expression::float(held.scale), chain],
+            ),
             false => chain,
         };
         if value != a.value {

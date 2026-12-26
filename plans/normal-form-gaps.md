@@ -50,6 +50,26 @@ given and in its normal form. In all of the others the two agree.
 for two: it forms the kernel of 5.1, and its form of the kernel of 5.2 is final. So 5.1 and 5.2 are new in the
 prototype.
 
+## Closed since
+
+The list below is as it was found. These entries were closed on the prototype branch after it, each with a case under
+`cases/` or `answers/`, and the test no longer sets them aside.
+
+| | Entry | State |
+| --- | --- | --- |
+| 2.1 | A reduction loses its start | closed: the first loop inside that folds the reduction starts it |
+| 1.7 | `2` and `2.0` are two numbers | closed: a whole number beside a float value is written with a point |
+| 1.6 | The nesting of a product or a maximum is kept | closed: operands from the left in one order, one number ahead |
+| 4.1 | A product of four operands or more becomes a recurrence | closed with 1.6 |
+| 3.1 | `maximum(x, x)` is made `x` | now on any nesting: a maximum holds a value once |
+| 1.5 | Two stores keep the order they were given in | closed: two stores of one buffer wait on no other |
+| 1.3 | A loop walked backwards stays backwards | closed, but for a loop some loads read one way and some the other |
+| 1.9 | A reduction walked backwards stays backwards | closed, with the same exception |
+| 1.12 | A factor stands inside or behind a sum | closed at `f32`: the number stands behind the sum |
+
+Still open: 1.1, 1.2, 1.4, 1.8, 1.10, 1.11, 1.13 to 1.16, 2.2, 3.2 to 3.4, 5.1 and 5.2. The rule of 3.3 was tried
+without and put back: a crate test holds a chain of quotients from zero to the number it folds to.
+
 ## How to see one
 
 Each entry names a call. They read these two helpers:

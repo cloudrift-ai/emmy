@@ -853,9 +853,8 @@ asks it of the ways to write a causal convolution with a carried history and a c
 `tests/compiler/forms/test_answers.py` runs small random kernels as given and in their normal form and asks for one
 answer: the same values, an infinity the same infinity, no read further than the given kernel's loops reach, and a form
 that is its own normal form. The rule is not met everywhere: a guard the range step leaves alone (`guards_as_ranges`,
-below) and the range it says are two forms of one kernel. Two things are left as they are written. An operation over
-other buffers stays written once for each, since one name for both would be a call of code no loop repeats. The factor
-of a scaled sum stays where its source put it, on each term or on the sum.
+below) and the range it says are two forms of one kernel. One thing is left as it is written. An operation over other
+buffers stays written once for each, since one name for both would be a call of code no loop repeats.
 
 **The roll: a chain of values that are one step is one recurrence.** A Python loop leaves the tracer unrolled: the
 value step `j` computes reads the value step `j - 1` computed. Joined, each is a subroutine that calls the one before,
@@ -1032,6 +1031,16 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
 - `topological_sort` — stable Kahn reorder so SSA defs precede their uses
   within each body (fixes splicer-produced use-before-def).
 - `drop_size_one_free_axes` — a free loop that takes one trip is what it does there. One over `i..i + 1` takes one too.
+  A loop that starts its reductions starts the ones a loop inside it goes on with, so with the loop of one trip gone
+  the first loop inside that folds such a reduction starts it. Where one loop would start one reduction and go on with
+  another, the loop of one trip stays.
+- `loops_walked_forwards` — a loop whose trips wait on no other is walked forwards. Its trips are a set where no trip
+  reads what another stored and what it folds over its axis is folded by an operation that takes its operands in any
+  order, read by nothing while it runs. Where every store that reads the coordinate reads it taken away
+  (`O[n - 1 - i]`), the loop is read from the other end: the first trip and the last change places, over a range too.
+  A loop that stores nothing at its coordinate goes by its loads, where every one reads it taken away. A loop some
+  loads read one way and some the other stays as it is: which load would say is no fact of the computation, and by
+  the buffers' names it gave one kernel two identities.
 - `drop_size_one_reduce_axes` — a reduction over one trip is its single monoid update, whatever else its loop holds that
   computes values: a reduction inside it stays the reduction it is, over its own axes. This includes
   decode-softmax values that fusion hoists into the enclosing scope; copy-alias elimination then removes the identity
@@ -1069,7 +1078,9 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
     loops stand in its order. So where a nest stands in the body decides nothing.
 - **A kernel stores each cell once, and a load of a buffer the kernel stores reads what the kernel stores there.** So a
   body is a set of definitions, and the order of its text says nothing: a statement stands behind the ones of its scope
-  that store what it loads (`stores_ahead_of_loads`), ahead of every step that reads the order.
+  that store what it loads (`stores_ahead_of_loads`), ahead of every step that reads the order. Two stores of one
+  buffer write other cells, so in the canonical order neither waits on the other, and to the numbering the stores of a
+  buffer are a set: a store's number reads no store ahead of it, and a load reads all of them.
 
 - `simplify_body` and `inline_literals` — an operation whose operands are all literals folds to the value it computes
   at the type it computes at (a sum of integers wraps at 64 bits, a true division reads its operands at f32), the
@@ -1106,6 +1117,20 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   may give another wrong answer than the source does, and that a NaN may be hidden.
 - `signs_outwards` — the sign of a factor is the sign of its product, and the sign of what a sum folds the sign of the
   sum, out to the sum of terms that takes it in. Rounding is symmetric, so both are exact but for the sign of a zero.
+  A number that what a sum folds is taken by stands behind the sum the same way, where both are `f32`: the sum of
+  `2.0 * x` is twice the sum of `x`, up to the rounding of the product.
+- `chains_in_one_order` — a product, a maximum or a minimum of several values is written one way. `(a * b) * c` and
+  `a * (b * c)` are one computation up to the rounding of a product, as two associations of a sum are. The form reads
+  such a chain as its operands, whoever named a part of it and whoever else reads that part, and writes them from the
+  left in one order: the operands a loop further out holds first, then by what each computes, with no buffer named and
+  then with the buffers named. The numbers of a product are one number ahead of it (`0.5 * x * (2.0 * w)` is
+  `x * w`), and a maximum holds a value once. A part stays a value where the chain cannot read through it: it computes
+  at another type, or it reads a reduction as far as its loop has run. A product is read so at `f32` alone, since a
+  narrower one computes its squares at another type. The price: where an intermediate product leaves the type's
+  range, two nestings differ by more than rounding.
+- `whole_numbers_with_a_point` — a whole number beside a float value is written as a float: `2 * x` of a float `x` is
+  `2.0 * x`. A literal gives an operation no type where another operand has one, so the two are one computation.
+  Beside whole operands alone they differ (`0.5 * code` is a float), and a number stays as it was written.
 - `drop_unread_values` — a pure statement whose values nothing reads is dropped, and a loop or branch left with
   no statement goes with it: the work reached no output. The one-key softmax weight leaves its whole score behind
   this way, the dot product that fed it and the loop that summed it included: a dropped value leaves its operands

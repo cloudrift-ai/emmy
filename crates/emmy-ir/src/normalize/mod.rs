@@ -417,11 +417,11 @@ fn assign(name: &Name, value: Expression, dtype: Option<DType>) -> Arc<Statement
 mod arguments;
 mod axes;
 mod calls;
-mod chains;
 pub mod canonical;
 #[cfg(test)]
 mod cases;
 mod cells;
+mod chains;
 mod congruent;
 mod copies;
 mod definitions;

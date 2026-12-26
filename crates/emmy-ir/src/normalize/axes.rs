@@ -250,7 +250,8 @@ fn trips_in_any_order(l: &Loop) -> bool {
     let mut plain = true;
     l.body.walk(&mut |here| match &**here.stmt() {
         Statement::Accum(a) => {
-            let commutes = (a.op.known()).is_some_and(|op| op.info().commutative && op.info().associative);
+            let commutes =
+                (a.op.known()).is_some_and(|op| op.info().commutative && op.info().associative);
             plain &= commutes && a.base.is_none();
             if a.axes.contains(&axis) {
                 folded.insert(a.name);
@@ -322,9 +323,12 @@ pub(crate) fn loops_walked_forwards(body: &Body) -> Body {
         let walk = l.walk();
         let ends = Expression::binary(Operation::Add, walk.start.clone(), walk.end.clone());
         let last = Expression::binary(Operation::Subtract, ends, Expression::int(1));
-        let from_the_end = Expression::binary(Operation::Subtract, last, Expression::var(&l.axis.name));
+        let from_the_end =
+            Expression::binary(Operation::Subtract, last, Expression::var(&l.axis.name));
         let sigma = HashMap::from([(l.axis.name, from_the_end)]);
-        let turned = l.body.map_each(&mut |held| Statement::substitute(held, &sigma));
+        let turned = l
+            .body
+            .map_each(&mut |held| Statement::substitute(held, &sigma));
         // A fold names the loops it folds over, and those are the loops they were.
         let mut folds: HashMap<Name, Vec<&Accum>> = HashMap::new();
         let given = l.body.iter_stmts();
@@ -333,7 +337,10 @@ pub(crate) fn loops_walked_forwards(body: &Body) -> Body {
                 folds.entry(a.name).or_default().push(a);
             }
         }
-        if folds.values().any(|held| held.iter().any(|a| a.axes != held[0].axes)) {
+        if folds
+            .values()
+            .any(|held| held.iter().any(|a| a.axes != held[0].axes))
+        {
             return Some(stmt.clone());
         }
         let turned = turned.map_stmts(&mut |held| match &**held {

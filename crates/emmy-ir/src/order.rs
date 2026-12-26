@@ -274,7 +274,7 @@ pub fn ordering_constraints_within(
             }
             for name in writes {
                 if let Some(&writer) = last_write.get(name)
-                    && !(once && !reads.contains(name))
+                    && (!once || reads.contains(name))
                 {
                     incoming[index].insert(writer);
                 }
