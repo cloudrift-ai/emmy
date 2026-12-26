@@ -82,6 +82,26 @@ def test_masked_rows() -> None:
     }
 
 
+#: Attention scores over two heads, masked, through a softmax.
+MASKED_SOFTMAX = """
+for h in 0..2:
+  for i in 0..3:
+    for j in 0..i + 1 of 3:
+      f32 x = load S[h, i, j]
+      m <- maximum(m, x) over j
+    for k in 0..i + 1 of 3:
+      f32 y = load S[h, i, k]
+      e = exp(y - m)
+      t <- add(t, e) over k
+    for q in 0..i + 1 of 3:
+      f32 z = load S[h, i, q]
+      f32 v = load V[h, q]
+      w = exp(z - m) / t * v
+      s <- add(s, w) over q
+    out[h, i] = s
+"""
+
+
 # --- the laws --------------------------------------------------------------------------------------------------------
 
 LAWS = {
@@ -119,11 +139,18 @@ LAWS = {
     "a maximum of one trip": (_reduced("maximum", "0..1"), "for i in 0..3:\n  x = load X[i, 0]\n  out[i] = x"),
     "a sum of no trip": (_reduced("add", "0..0 of 4"), _reduced("add", "0..4", "x - x")),
     "a maximum of no trip": (_reduced("maximum", "0..0 of 4"), _reduced("maximum", "0..4", "-inf")),
+    "a literal bound by a let": ("let f32 v = 0.5\nfor i in 0..2:\n  out[i] = v", "for i in 0..2:\n  v = 0.5\n  out[i] = v"),
+    "a range to a remainder": (
+        "for a in 0..6:\n  for j in 0..a % 3 + 1 of 3:\n    x = load X[a / 3, a % 3, j]\n    s <- add(s, x) over j\n  out[a / 3, a % 3] = s",
+        "for h in 0..2:\n  for i in 0..3:\n    for j in 0..i + 1 of 3:\n      x = load X[h, i, j]\n      s <- add(s, x) over j\n    out[h, i] = s",
+    ),
     "an operation on literals": (_value("exp(0.0) * x + rsqrt(4.0) + cos(0) + sin(0) + silu(0)"), _value("x + 1.5")),
     "a quotient of literals": (_value("x * (1.0 / 4.0)"), _value("0.25 * x")),
     "a quotient of literals is exact": (_value("3 * (x * (1.0 / 3.0))"), _value("x")),
     "a quotient in an index": (_loaded("i / 4"), _loaded("(2 * i + 1) / 8")),
     "a quotient floors": (_loaded("(i - 4) / 4 + 1"), _loaded("i / 4")),
+    "a coordinate taken away in an index": (_loaded("7 - i"), _loaded("-i + 7")),
+    "a coordinate taken away twice": (_loaded("14 - 2 * i"), _loaded("-2 * i + 14")),
     "a remainder in an index": (_loaded("i % 4"), _loaded("i - 4 * (i / 4)")),
     "the order of the nests, and names": (
         "for i in 0..2:\n  x = load X[i]\n  O[i] = x\nfor i in 0..2:\n  y = load Y[i]\n  P[i] = y",
@@ -213,7 +240,8 @@ def test_a_buffer_named_as_an_operation_is_no_operation() -> None:
 OUTSIDE = {
     "a choice": ("for i in 0..2:\n  x = load X[i]\n  v = select:\n    x when i < 1\n    x when true\n  out[i] = v", "Select"),
     "a test": ("for i in 0..2:\n  x = load X[i]\n  if i < 1:\n    out[i] = x", "Cond"),
-    "a let": ("let f32 v = 1.0\nout[0] = v", "Let"),
+    "a let of no literal": ("for i in 0..2:\n  let f32 v = 4 * i\n  out[i] = v", "let f32 v"),
+    "a let of another type": ("let f16 v = 1.0\nout[0] = v", "f32"),
     "a seed": ("init f32 s = 0.0\nout[0] = s", "Init"),
     "a subroutine": ("sub f(i in 0..2) -> x:\n  x = load X[i]\nfor i in 0..2:\n  v = call f[X](i)\n  out[i] = v", "Call"),
     "a kernel statement": ("Sync", "Sync"),
@@ -237,7 +265,7 @@ OUTSIDE = {
     "a reduction read while it runs": (_reduced("add", "0..3").replace("  out[i] =", "    out[i, k] ="), "out[i, k] = s"),
     "a reduction no loop starts": (_reduced("add", "0..3 seed=false").replace("\n  out[i] = s", ""), "s <- add"),
     "a range from a coordinate": (_reduced("add", "i..3 of 3"), "for k"),
-    "a range to a quotient": (_reduced("add", "0..i / 2 + 1 of 3"), "i / 2"),
+    "a range to a value": (_reduced("add", "0..n + 1 of 3").replace("  for", "  n = load N[i]\n  for"), "n is no index"),
     "a range past its axis": (_reduced("add", "0..i + 2 of 3"), "for k"),
     "a range over a store": ("for i in 0..3:\n  for k in 0..i + 1 of 3:\n    x = load X[k]\n    out[i, k] = x", "for k"),
     "a buffer loaded and stored": ("for i in 0..2:\n  x = load X[i]\n  X[i + 2] = x", "X[i + 2] = x"),
@@ -263,7 +291,11 @@ def test_a_kernel_outside_the_opset_is_refused_by_name(why: str) -> None:
 # --- the normal form written out -------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("text", [MATRIX_PRODUCT, SPLIT_HEADS, MASKED_ROWS])
+REVERSED = _loaded("7 - i")
+CONSTANT = "for i in 0..2:\n  f32 x = load X[i]\n  v = x - x\n  out[i] = v"
+
+
+@pytest.mark.parametrize("text", [MATRIX_PRODUCT, SPLIT_HEADS, MASKED_ROWS, MASKED_SOFTMAX, REVERSED, CONSTANT])
 def test_the_form_of_a_kernel_has_its_table_and_is_final(text: str) -> None:
     given = parse_body(text)
     formed = parse_body(form(given))

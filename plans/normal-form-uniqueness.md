@@ -388,11 +388,9 @@ outside the opset to its refusal. `table` runs a body on symbols with the walk o
 are exact fractions, and a decimal literal is the double it is read as. A quotient of literals is exact; any other
 operation on literals is the `f32` it computes. `-inf` may stand in a maximum or be added; scaling a value by it is
 refused. `form` is `written_out(normalize_body(body))`: `written_out` alone leaves out the last step of the normal form,
-which writes the loops of a nest. Left open, for whoever owns the plan:
+which writes the loops of a nest. `table` reads every normal form T1 met, a masked softmax over several heads among
+them. Left open, for whoever owns the plan:
 
-- The normal form leaves the opset in three ways, and `table` refuses it there: a constant is a `let`, `7 - i` in an
-  index is `-i + 7` (a `negative`), and under the prototype's joined loops a range ends at a remainder
-  (`0..i % 3 + 1`). The check `table(form(K)) == table(K)` needs a decision on each.
 - The prototype joins the loops of a nest and reads quotients (`out[i / 4, i % 4] = X[i]`). Condition 4 of "normal"
   says the opposite: the fewest loops that keep every index free of quotients.
 - The normal form follows a law only where it knows the type: a load that says no `f32` keeps `maximum(-inf, x)`. So
