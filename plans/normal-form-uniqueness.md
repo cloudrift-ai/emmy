@@ -387,11 +387,22 @@ them.
 
 ### What each unit does
 
-**T1. The unroll.** Run a body on symbols, as the interpreter in `kernels.py` runs one on numbers. A load gives its
-cell, an `Accum` combines its trips, a `Write` sets its cell. Spell each term by the laws of this file: the rows of the
-law table, no more. Refuse anything outside the opset. Done when: each row of the law table has a test of two
-spellings with one table, each thing that is not a law has a test of two tables, and a body outside the opset is
-refused.
+**T1. The unroll.** Done: `unroll.py` holds `table`, `Term`, `OutsideOpset` and `form`, and `test_unroll.py` holds each
+row of the law table to two spellings with one table, each thing that is not a law to two tables, and each kind of body
+outside the opset to its refusal. `table` runs a body on symbols with the walk of `Run` in `kernels.py`. Coefficients
+are exact fractions, and a decimal literal is the double it is read as. A quotient of literals is exact; any other
+operation on literals is the `f32` it computes. `-inf` may stand in a maximum or be added; scaling a value by it is
+refused. `form` is `written_out(normalize_body(body))`: `written_out` alone leaves out the last step of the normal form,
+which writes the loops of a nest. Left open, for whoever owns the plan:
+
+- The normal form leaves the opset in three ways, and `table` refuses it there: a constant is a `let`, `7 - i` in an
+  index is `-i + 7` (a `negative`), and under the prototype's joined loops a range ends at a remainder
+  (`0..i % 3 + 1`). The check `table(form(K)) == table(K)` needs a decision on each.
+- The prototype joins the loops of a nest and reads quotients (`out[i / 4, i % 4] = X[i]`). Condition 4 of "normal"
+  says the opposite: the fewest loops that keep every index free of quotients.
+- The normal form follows a law only where it knows the type: a load that says no `f32` keeps `maximum(-inf, x)`. So
+  the kernels of the test should state `f32` on every load.
+- The disagreements with the law table that T1 met are listed, each with a small kernel, in its PR.
 
 **T2. The seed kernels.** Write each part of the layer as one Loop IR kernel at tiny sizes: linear layer, residual,
 RMSNorm, gated MLP, splitting and merging heads, grouped keys, RoPE, attention scores, masked softmax, weighted sum of
