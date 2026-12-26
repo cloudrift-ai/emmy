@@ -18,7 +18,7 @@ use crate::body::{Body, free_names, ordered_sibling_defs};
 use crate::elementwise::Operation;
 use crate::expr::{Affine, Digits, Expr, Expression, Num, SimplifyCtx};
 use crate::field::Exprs;
-use crate::numbering::{Chains, Key, Number, Told, descriptor, digest, expression_key, walked};
+use crate::numbering::{Chains, Key, Number, descriptor, digest, expression_key, walked};
 use crate::order::{ordering_constraints, ring_of, scope_in_store_order};
 use crate::statement::*;
 use crate::{Error, Name, Result};
@@ -482,20 +482,6 @@ fn sized(l: &Loop, extent: i64) -> Loop {
     }
 }
 
-/// The nest `first` at the `count` trips past its own `extent`: its body with the coordinate that far on.
-fn past(first: &Loop, extent: i64, count: i64) -> Arc<Statement> {
-    let on = Expression::binary(
-        Operation::Add,
-        Expression::var(&first.axis.name),
-        Expression::int(extent),
-    );
-    let sigma = HashMap::from([(first.axis.name, on)]);
-    Arc::new(Statement::Loop(Loop {
-        body: first.body.substitute(&sigma),
-        ..sized(first, count)
-    }))
-}
-
 /// `stmts` with `joined` where `stmts[early]` stood and `stmts[late]` gone, each statement behind what defines what it
 /// reads and what stores what it loads: where the joined statement can stand at all. `None` where it can stand
 /// nowhere: a statement between the two waits on one of them and the other on it. Two of a `ring`
@@ -559,14 +545,37 @@ fn names(held: &[Name]) -> BTreeSet<Name> {
     held.iter().copied().collect()
 }
 
-/// What a nest computes once its expressions are simplified ([`Told`]).
-fn read(nest: &Arc<Statement>) -> Result<Told> {
+/// A nest with its expressions simplified and in their one spelling: what its skeleton and its integers are read of.
+fn spelled_out(nest: &Arc<Statement>) -> Result<Body> {
     let simplified = simplify_body(&Body::new(vec![nest.clone()]))?;
-    Ok(canonicalize_expressions(&simplified, &[], true)?.told())
+    canonicalize_expressions(&simplified, &[], true)
 }
 
-/// The one nest `stmts[first]` and `stmts[next]` are where the second goes on where the first ends: the first nest
-/// written at the trips past its own is the second, skeleton and integers.
+/// The integer expressions `body` holds and its loops, each by the node it is: an integer the numbering takes apart
+/// names the expression that adds it, or the axis of the loop whose extent it is ([`crate::numbering::Site`]).
+fn nodes(body: &Body) -> (HashMap<usize, Expression>, HashMap<usize, Loop>) {
+    fn under(e: &Expression, held: &mut HashMap<usize, Expression>) {
+        held.insert(Arc::as_ptr(&e.0) as usize, e.clone());
+        e.children().iter().for_each(|child| under(child, held));
+    }
+    let (mut held, mut loops) = (HashMap::new(), HashMap::new());
+    for stmt in body.iter_stmts() {
+        (stmt.own_expressions().iter()).for_each(|e| under(e, &mut held));
+        if let Statement::Loop(l) = &*stmt {
+            loops.insert(Arc::as_ptr(&l.axis) as usize, l.clone());
+        }
+    }
+    (held, loops)
+}
+
+/// The one nest `stmts[first]` and `stmts[next]` are where the second goes on where the first ends.
+///
+/// Two nests of one skeleton are one computation at two places, and their integers, in the order the skeleton fixes,
+/// say where ([`Body::told`]). The expressions that add those integers are the table of that computation, a row a
+/// nest, and the solver ([`solve`]) says its parameters and what each nest passes for each. The second goes on where
+/// the first ends where the two fill the box side by side: every parameter takes the same values at both but one,
+/// which the first passes as its outer loop and the second takes over the values past the first's. Every other loop
+/// of the two has one extent.
 fn gone_on(stmts: &[Arc<Statement>], first: usize, next: usize) -> Result<Option<Arc<Statement>>> {
     let (Statement::Loop(a), Statement::Loop(b)) = (&*stmts[first], &*stmts[next]) else {
         return Ok(None);
@@ -590,16 +599,68 @@ fn gone_on(stmts: &[Arc<Statement>], first: usize, next: usize) -> Result<Option
     if !storing(a) || !storing(b) || loads != others || stores != stored {
         return Ok(None);
     }
-    if own.statement_count() != its.statement_count() {
-        return Ok(None);
-    }
     // The pair runs in the order of its cells once it is one nest: where it stood the other way round, neither
     // reads what the pair stores.
     if next < first && !loads.is_disjoint(&stores) {
         return Ok(None);
     }
-    Ok((read(&past(a, trips, more))? == read(&stmts[next])?)
-        .then(|| Arc::new(Statement::Loop(sized(a, trips + more)))))
+    let (own, its) = (spelled_out(&stmts[first])?, spelled_out(&stmts[next])?);
+    let (ours, theirs) = (&own.apart().integers, &its.apart().integers);
+    if own.skeleton() != its.skeleton() || ours.len() != theirs.len() {
+        return Ok(None);
+    }
+    let ((held, loops), (other, their)) = (nodes(&own), nodes(&its));
+    let (mut table, mut outer) = ([Vec::new(), Vec::new()], None);
+    for (here, there) in ours.iter().zip(theirs) {
+        match (loops.get(&here.place), their.get(&there.place)) {
+            // The loops of the two have one extent each, but the outer ones.
+            (Some(_), Some(_)) if here.value == there.value => continue,
+            (Some(l), Some(m)) if l.axis.name == a.axis.name && m.axis.name == b.axis.name => {
+                outer = Some((l.axis.name, m.axis.name));
+                continue;
+            }
+            (None, None) => {}
+            _ => return Ok(None),
+        }
+        match (held.get(&here.place), other.get(&there.place)) {
+            (Some(e), Some(f)) => {
+                table[0].push(e.clone());
+                table[1].push(f.clone());
+            }
+            // An integer of a subroutine either calls is no place of the nest.
+            (None, None) if here.value == there.value => {}
+            _ => return Ok(None),
+        }
+    }
+    let ranges = |loops: &HashMap<usize, Loop>| {
+        (loops.values()).fold(SimplifyCtx::empty(), |ctx, held| {
+            extend_simplify_ctx(&ctx, &held.axis)
+        })
+    };
+    let given = [ranges(&loops), ranges(&their)];
+    let [ours, theirs] = table;
+    let Some(solved) = solve(&[ours, theirs], &[&given[0], &given[1]], &|_| false) else {
+        return Ok(None);
+    };
+    let (along, past) = outer.unwrap_or((a.axis.name, b.axis.name));
+    let alone = |e: &Expression, name: Name| {
+        Affine::of(e, &|_| true).is_some_and(|sum| sum.terms == [(name, 1)].into())
+    };
+    let mut moved = 0;
+    for (e, f) in solved.passed[0].iter().zip(&solved.passed[1]) {
+        let (Some(here), Some(there)) = (e.range(&given[0]), f.range(&given[1])) else {
+            return Ok(None);
+        };
+        if here == there && !e.reads(along) && !f.reads(past) {
+            continue;
+        }
+        let side_by_side = there.lo == here.hi + 1 && there.hi - there.lo + 1 == i128::from(more);
+        if !alone(e, along) || !alone(f, past) || !side_by_side {
+            return Ok(None);
+        }
+        moved += 1;
+    }
+    Ok((moved == 1).then(|| Arc::new(Statement::Loop(sized(a, trips + more)))))
 }
 
 /// `body` with each nest that goes on where a sibling of it ends made one nest with it, over both ranges: two nests
