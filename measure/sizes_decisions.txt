@@ -1,0 +1,139 @@
+
+===== tests: 401
+
+fills, several places, follows a coordinate: 17, 75 sizes
+  yes; so at every size: 9
+  no; so at every size: 8
+
+fills, several places, follows more than one coordinate: 1, 1 sizes
+  yes; so at every size: 1
+
+repeats, follows a coordinate: 118, 855 sizes
+  no; so at every size: 49
+  yes; the true count says the other at a size of 2 or more below it: 42
+  yes; so at every size: 17
+  yes; the true count says the other at sizes 0 or 1 alone: 8
+  yes; the true count says the other at the bound: 7
+  no; the true count says the other at the bound: 1
+  no; the true count says the other at sizes 0 or 1 alone: 1
+
+repeats, follows a coordinate, at each value of a parameter: 44, 219 sizes
+  no; so at every size: 33
+  no; the true count says the other at some size: 4
+  yes; the true count says the other at some size: 3
+  yes; so at every size: 2
+  no; the true count says the other at every size: 2
+
+repeats, follows more than one coordinate: 2, 2 sizes
+  yes; so at every size: 1
+  no; so at every size: 1
+
+repeats, follows more than one coordinate, at each value of a parameter: 4, 20 sizes
+  yes; so at every size: 2
+  no; so at every size: 1
+  no; the true count says the other at some size: 1
+
+table, one place, follows a coordinate: 183, 1091 sizes
+  holds: 183
+
+table, one place, follows more than one coordinate: 11, 11 sizes
+  holds: 11
+
+table, several places, follows a coordinate: 20, 90 sizes
+  holds: 20
+
+table, several places, follows more than one coordinate: 1, 1 sizes
+  holds: 1
+
+left out: {}
+
+===== made: 22310
+
+fills, several places, follows a coordinate: 51, 230 sizes
+  yes; so at every size: 28
+  no; so at every size: 19
+  yes; the true count says the other at a size of 2 or more below it: 3
+  yes; the true count says the other at the bound: 1
+  yes; the true count says the other at sizes 0 or 1 alone: 1
+
+fills, several places, follows a name: 543, 3575 sizes
+  yes; so at every size: 170
+  no; the true count says the other at sizes 0 or 1 alone: 110
+  yes with no count; so at every size: 72
+  no; the true count says the other at a size of 2 or more below it: 53
+  yes with no count; the true count says the other at the bound: 46
+  no; so at every size: 42
+  yes; the true count says the other at a size of 2 or more below it: 37
+  yes with no count; the true count says the other at a size of 2 or more below it: 35
+  yes; the true count says the other at sizes 0 or 1 alone: 13
+  no; the true count says the other at the bound: 12
+  yes with no count; the true count says the other at sizes 0 or 1 alone: 7
+  yes; the true count says the other at the bound: 5
+
+fills, several places, follows more than one coordinate: 4, 4 sizes
+  no; so at every size: 2
+  yes; so at every size: 2
+
+repeats, follows a coordinate: 306, 2585 sizes
+  yes; the true count says the other at a size of 2 or more below it: 117
+  no; so at every size: 111
+  yes; so at every size: 58
+  yes; the true count says the other at the bound: 20
+  yes; the true count says the other at sizes 0 or 1 alone: 15
+  no; the true count says the other at a size of 2 or more below it: 2
+  no; the true count says the other at the bound: 1
+  no; the true count says the other at sizes 0 or 1 alone: 1
+
+repeats, follows a coordinate, at each value of a parameter: 146, 648 sizes
+  no; so at every size: 115
+  yes; so at every size: 10
+  no; the true count says the other at some size: 9
+  yes; the true count says the other at some size: 8
+  no; the true count says the other at every size: 4
+
+repeats, follows a name: 5934, 33724 sizes
+  no; so at every size: 2894
+  yes; the true count says the other at sizes 0 or 1 alone: 2628
+  yes; the true count says the other at a size of 2 or more below it: 299
+  yes; the true count says the other at the bound: 135
+  no; the true count says the other at a size of 2 or more below it: 61
+  no; the true count says the other at sizes 0 or 1 alone: 47
+  no; the true count says the other at the bound: 33
+  yes; so at every size: 3
+
+repeats, follows a name, at each value of a parameter: 207, 3228 sizes
+  no; so at every size: 134
+  no; the true count says the other at some size: 39
+  no; the true count says the other at every size: 15
+  yes; the true count says the other at some size: 12
+  yes; so at every size: 7
+
+repeats, follows more than one coordinate: 14, 14 sizes
+  no; so at every size: 7
+  yes; so at every size: 7
+
+repeats, follows more than one coordinate, at each value of a parameter: 21, 102 sizes
+  yes; so at every size: 10
+  no; so at every size: 6
+  no; the true count says the other at some size: 5
+
+table, one place, follows a coordinate: 508, 3260 sizes
+  holds: 508
+
+table, one place, follows a name: 11936, 71472 sizes
+  holds: 11936
+
+table, one place, follows more than one coordinate: 61, 61 sizes
+  holds: 61
+
+table, several places, follows a coordinate: 53, 244 sizes
+  holds: 53
+
+table, several places, follows a name: 2068, 11177 sizes
+  holds: 1847
+  holds; one box at the bound, and not below: 221
+
+table, several places, follows more than one coordinate: 4, 4 sizes
+  holds: 4
+
+left out: {'table: a range with no end': 191, 'table: too many points': 51, 'repeats: too many points': 24, 'table: too long to list': 99, 'repeats: too long to list': 28, 'repeats: a range with no end': 39, 'fills: too long to list': 4, 'table: the solver has no answer': 5, 'fills: a range with no end': 13}

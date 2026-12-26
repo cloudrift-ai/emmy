@@ -1,0 +1,48 @@
+
+written: 11 kernels, 88 sizes
+  agrees: 11 kernels, 88 sizes
+
+given: 1045 kernels, 1044 sizes
+  agrees: 1005 kernels, 1005 sizes
+  invalid: 19 kernels, 19 sizes
+  no number: 12 kernels, 12 sizes
+  differs: 6 kernels, 6 sizes
+  long: 2 kernels, 2 sizes
+  refused: 1 kernels, 0 sizes
+
+bounded: 3193 kernels, 23958 sizes
+  agrees: 3180 kernels, 17920 sizes
+  unstored below the bound: 42 kernels, 143 sizes
+  unstored at size 0: 40 kernels, 40 sizes
+  no number, the kernel as given too: 29 kernels, 117 sizes
+  not run at every size: 20 kernels, 4867 sizes
+  invalid, the kernel as given too: 13 kernels, 752 sizes
+  differs, the kernel as given too: 11 kernels, 53 sizes
+  long, the kernel as given too: 7 kernels, 53 sizes
+  no number at the bound too: 2 kernels, 8 sizes
+  invalid below the bound: 2 kernels, 2 sizes
+  form fails at size 0: 2 kernels, 2 sizes
+  no number below the bound: 1 kernels, 1 sizes
+  refused: 1 kernels, 0 sizes
+
+extent: 3105 kernels, 23107 sizes
+  agrees: 3073 kernels, 16966 sizes
+  reads at size 0: 138 kernels, 138 sizes
+  unstored below the bound: 36 kernels, 114 sizes
+  unstored at size 0: 34 kernels, 34 sizes
+  no number, the kernel as given too: 26 kernels, 111 sizes
+  not run at every size: 19 kernels, 4869 sizes
+  stopped: time: 14 kernels, 0 sizes
+  invalid, the kernel as given too: 13 kernels, 752 sizes
+  differs, the kernel as given too: 11 kernels, 53 sizes
+  long, the kernel as given too: 7 kernels, 51 sizes
+  no number at the bound too: 3 kernels, 12 sizes
+  stopped: memory: 3 kernels, 0 sizes
+  no number below the bound: 2 kernels, 3 sizes
+  invalid below the bound: 2 kernels, 2 sizes
+  form fails at size 0: 2 kernels, 2 sizes
+  refused: 2 kernels, 0 sizes
+
+given, a range that follows: 111 kernels, 111 sizes
+  agrees: 109 kernels, 109 sizes
+  no number: 2 kernels, 2 sizes

@@ -1,0 +1,468 @@
+########## given: differs
+===== forms: binding_that_reads_an_outer_name_of_its_spelling/1 body 
+{'all': {'numbers': ['value', "('O', (1,))", -0.8285, 0.8285], 'infinities': ['value', "('O', (1,))", -0.8285, 0.8285]}}
+y = load A[]
+for i in 0..4:
+  y = -y
+  O[i] = y 
+-- form
+sub s_7978a5c58915() -> v0:
+  in0 = load A[]
+  v0 = -in0
+v0 = call s_7978a5c58915[A]()
+for a0 in 0..4:
+  O[a0] = v0
+===== forms: load_shadowed_by_a_load_of_another_buffer/1 body 
+{'all': {'numbers': ['value', "('outer', (0,))", -0.997, 0.38749999999999996], 'infinities': ['value', "('outer', (0,))", -0.997, 0.38749999999999996]}}
+value = load x[0]
+for i in 0..4:
+  value = load y[0]
+  inner[i] = value
+outer[0] = value 
+-- form
+in0 = load x[0]
+in1 = load y[0]
+for a0 in 0..4:
+  inner[a0] = in1
+outer[0] = in0
+===== forms: one_step_product_from_a_sum_updated_later/1 body 
+{'all': {'numbers': ['value', "('S', (0,))", 0.33899999999999997, 0.0], 'infinities': ['value', "('S', (0,))", 0.33899999999999997, 0.0]}}
+for i in 0..8:
+  for k in 0..1:
+    x = load X[i, k]
+    y = load Y[i, k]
+    s <- multiply(t, x) over k
+    t <- add(t, y) over k
+  S[i] = s
+  T[i] = t 
+-- form
+let f32 v0 = 0.0
+for a0 in 0..8:
+  in0 = load Y[a0, 0]
+  T[a0] = in0
+  S[a0] = v0
+===== forms: quotient_in_a_value_whose_coordinate_cancels/3 body 
+{'all': {'numbers': ['value', "('O', (0, 0))", 1.5, 1.0], 'infinities': ['value', "('O', (0, 0))", 1.5, 1.0]}}
+for i in 0..5:
+  for j in 0..5:
+    f32 v = (i / 8 + 3) / 2 + i
+    O[i, j] = v 
+-- form
+for a0 in 0..25:
+  v0 = a0 / 5
+  v1 = v0 + 1.0
+  O[a0 / 5, a0 % 5] = v1
+===== forms: two_bindings_of_one_name/1 body 
+{'all': {'numbers': ['value', "('P', (0,))", 0.9185000000000001, -1.5349533557891846], 'infinities': ['value', "('P', (0,))", 0.9185000000000001, -1.5349533557891846]}}
+for i in 0..4:
+  x = load X[i]
+  y = exp(x)
+  y = -y
+  for j in 0..8:
+    y = load Z[i, j]
+    w = sqrt(y)
+    O[i, j] = w
+  P[i] = y 
+-- form
+sub s_4ec3e9c09055(p0 in 0..4) -> v1:
+  in0 = load X[p0]
+  v0 = exp(in0)
+  v1 = -v0
+sub s_a4238d5a21ee(p0 in 0..4, p1 in 0..8) -> v0:
+  in0 = load Z[p0, p1]
+  v0 = sqrt(in0)
+for a0 in 0..4:
+  v0 = call s_4ec3e9c09055[X](a0)
+  for a1 in 0..8:
+    v1 = call s_a4238d5a21ee[Z](a0, a1)
+    O[a0, a1] = v1
+  P[a0] = v0
+===== settles: sum_under_a_rebound_coordinate body 
+{'all': {'numbers': ['cells', "('out', (0,))", None, 0.5925076452599388], 'infinities': ['cells', "('out', (0,))", None, -0.0]}}
+for k in 0..4:
+  outer = load x[k]
+  for k in 0..4:
+    inner = load x[k]
+    total <- add(total, inner) over k
+  value = outer / total
+  out[k] = value 
+-- form
+sub s_7e98b25d93bb(p0 in 0..4) -> v0:
+  for a0 in 0..4:
+    in0 = load x[a0]
+    acc0 <- add(acc0, in0) over a0
+  in1 = load x[p0]
+  v0 = in1 / acc0
+for a0 in 0..4:
+  v0 = call s_7e98b25d93bb[x](a0)
+  out[a0] = v0
+########## bounded: differs, the kernel as given too
+===== forms: binding_that_reads_an_outer_name_of_its_spelling/1, loop 1 bounded of 4 body 
+{'2': {'numbers': ['value', "('O', (1,))", -0.8285, 0.8285], 'infinities': ['value', "('O', (1,))", -0.8285, 0.8285]}, '3': {'numbers': ['value', "('O', (1,))", -0.8285, 0.8285], 'infinities': ['value', "('O', (1,))", -0.8285, 0.8285]}, '4': {'numbers': ['value', "('O', (1,))", -0.8285, 0.8285], 'infinities': ['value', "('O', (1,))", -0.8285, 0.8285]}}
+y = load A[]
+for i in 0..size of 4:
+  y = -y
+  O[i] = y 
+-- form
+sub s_7978a5c58915() -> v0:
+  in0 = load A[]
+  v0 = -in0
+v0 = call s_7978a5c58915[A]()
+for a0 in 0..size of 4:
+  O[a0] = v0
+===== forms: load_shadowed_by_a_load_of_another_buffer/1, loop 1 bounded of 4 body 
+{'1': {'numbers': ['value', "('outer', (0,))", -0.997, 0.38749999999999996], 'infinities': ['value', "('outer', (0,))", -0.997, 0.38749999999999996]}, '2': {'numbers': ['value', "('outer', (0,))", -0.997, 0.38749999999999996], 'infinities': ['value', "('outer', (0,))", -0.997, 0.38749999999999996]}, '3': {'numbers': ['value', "('outer', (0,))", -0.997, 0.38749999999999996], 'infinities': ['value', "('outer', (0,))", -0.997, 0.38749999999999996]}, '4': {'numbers': ['value', "('outer', (0,))", -0.997, 0.38749999999999996], 'infinities': ['value', "('outer', (0,))", -0.997, 0.38749999999999996]}}
+value = load x[0]
+for i in 0..size of 4:
+  value = load y[0]
+  inner[i] = value
+outer[0] = value 
+-- form
+in0 = load x[0]
+for a0 in 0..size of 4:
+  in1 = load y[0]
+  inner[a0] = in1
+outer[0] = in0
+===== forms: one_step_product_from_a_sum_updated_later/1, loop 1 bounded of 8 body 
+{'1': {'numbers': ['value', "('S', (0,))", 0.33899999999999997, 0.0], 'infinities': ['value', "('S', (0,))", 0.33899999999999997, 0.0]}, '2': {'numbers': ['value', "('S', (0,))", 0.33899999999999997, 0.0], 'infinities': ['value', "('S', (0,))", 0.33899999999999997, 0.0]}, '3': {'numbers': ['value', "('S', (0,))", 0.33899999999999997, 0.0], 'infinities': ['value', "('S', (0,))", 0.33899999999999997, 0.0]}, '7': {'numbers': ['value', "('S', (0,))", 0.33899999999999997, 0.0], 'infinities': ['value', "('S', (0,))", 0.33899999999999997, 0.0]}, '8': {'numbers': ['value', "('S', (0,))", 0.33899999999999997, 0.0], 'infinities': ['value', "('S', (0,))", 0.33899999999999997, 0.0]}, '4': {'numbers': ['value', "('S', (0,))", 0.33899999999999997, 0.0], 'infinities': ['value', "('S', (0,))", 0.33899999999999997, 0.0]}, '5': {'numbers': ['value', "('S', (0,))", 0.33899999999999997, 0.0], 'infinities': ['value', "('S', (0,))", 0.33899999999999997, 0.0]}, '6': {'numbers': ['value', "('S', (0,))", 0.33899999999999997, 0.0], 'infinities': ['value', "('S', (0,))", 0.33899999999999997, 0.0]}}
+for i in 0..size of 8:
+  for k in 0..1:
+    x = load X[i, k]
+    y = load Y[i, k]
+    s <- multiply(t, x) over k
+    t <- add(t, y) over k
+  S[i] = s
+  T[i] = t 
+-- form
+let f32 v0 = 0.0
+for a0 in 0..size of 8:
+  in0 = load Y[a0, 0]
+  T[a0] = in0
+  S[a0] = v0
+===== forms: quotient_in_a_value_whose_coordinate_cancels/3, loop 1 bounded of 5 body 
+{'1': {'numbers': ['value', "('O', (0, 0))", 1.5, 1.0], 'infinities': ['value', "('O', (0, 0))", 1.5, 1.0]}, '2': {'numbers': ['value', "('O', (0, 0))", 1.5, 1.0], 'infinities': ['value', "('O', (0, 0))", 1.5, 1.0]}, '3': {'numbers': ['value', "('O', (0, 0))", 1.5, 1.0], 'infinities': ['value', "('O', (0, 0))", 1.5, 1.0]}, '4': {'numbers': ['value', "('O', (0, 0))", 1.5, 1.0], 'infinities': ['value', "('O', (0, 0))", 1.5, 1.0]}, '5': {'numbers': ['value', "('O', (0, 0))", 1.5, 1.0], 'infinities': ['value', "('O', (0, 0))", 1.5, 1.0]}}
+for i in 0..size of 5:
+  for j in 0..5:
+    f32 v = (i / 8 + 3) / 2 + i
+    O[i, j] = v 
+-- form
+for a0 in 0..size of 5:
+  f32 v0 = a0 + 1
+  for a1 in 0..5:
+    O[a0, a1] = v0
+===== forms: quotient_in_a_value_whose_coordinate_cancels/3, loop 2 bounded of 5 body 
+{'1': {'numbers': ['value', "('O', (0, 0))", 1.5, 1.0], 'infinities': ['value', "('O', (0, 0))", 1.5, 1.0]}, '2': {'numbers': ['value', "('O', (0, 0))", 1.5, 1.0], 'infinities': ['value', "('O', (0, 0))", 1.5, 1.0]}, '3': {'numbers': ['value', "('O', (0, 0))", 1.5, 1.0], 'infinities': ['value', "('O', (0, 0))", 1.5, 1.0]}, '4': {'numbers': ['value', "('O', (0, 0))", 1.5, 1.0], 'infinities': ['value', "('O', (0, 0))", 1.5, 1.0]}, '5': {'numbers': ['value', "('O', (0, 0))", 1.5, 1.0], 'infinities': ['value', "('O', (0, 0))", 1.5, 1.0]}}
+for i in 0..5:
+  for j in 0..size of 5:
+    f32 v = (i / 8 + 3) / 2 + i
+    O[i, j] = v 
+-- form
+for a0 in 0..5:
+  f32 v0 = a0 + 1
+  for a1 in 0..size of 5:
+    O[a0, a1] = v0
+===== forms: quotient_in_a_value_whose_coordinate_cancels/3, loops of 5 bounded of 5 body 
+{'1': {'numbers': ['value', "('O', (0, 0))", 1.5, 1.0], 'infinities': ['value', "('O', (0, 0))", 1.5, 1.0]}, '2': {'numbers': ['value', "('O', (0, 0))", 1.5, 1.0], 'infinities': ['value', "('O', (0, 0))", 1.5, 1.0]}, '3': {'numbers': ['value', "('O', (0, 0))", 1.5, 1.0], 'infinities': ['value', "('O', (0, 0))", 1.5, 1.0]}, '4': {'numbers': ['value', "('O', (0, 0))", 1.5, 1.0], 'infinities': ['value', "('O', (0, 0))", 1.5, 1.0]}, '5': {'numbers': ['value', "('O', (0, 0))", 1.5, 1.0], 'infinities': ['value', "('O', (0, 0))", 1.5, 1.0]}}
+for i in 0..size of 5:
+  for j in 0..size of 5:
+    f32 v = (i / 8 + 3) / 2 + i
+    O[i, j] = v 
+-- form
+for a0 in 0..size of 5:
+  f32 v0 = a0 + 1
+  for a1 in 0..size of 5:
+    O[a0, a1] = v0
+===== forms: two_bindings_of_one_name/1, loop 1 bounded of 4 body 
+{'1': {'numbers': ['value', "('P', (0,))", 0.9185000000000001, -1.5349533557891846], 'infinities': ['value', "('P', (0,))", 0.9185000000000001, -1.5349533557891846]}, '2': {'numbers': ['value', "('P', (0,))", 0.9185000000000001, -1.5349533557891846], 'infinities': ['value', "('P', (0,))", 0.9185000000000001, -1.5349533557891846]}, '3': {'numbers': ['value', "('P', (0,))", 0.9185000000000001, -1.5349533557891846], 'infinities': ['value', "('P', (0,))", 0.9185000000000001, -1.5349533557891846]}, '4': {'numbers': ['value', "('P', (0,))", 0.9185000000000001, -1.5349533557891846], 'infinities': ['value', "('P', (0,))", 0.9185000000000001, -1.5349533557891846]}}
+for i in 0..size of 4:
+  x = load X[i]
+  y = exp(x)
+  y = -y
+  for j in 0..8:
+    y = load Z[i, j]
+    w = sqrt(y)
+    O[i, j] = w
+  P[i] = y 
+-- form
+sub s_4ec3e9c09055(p0 in 0..4) -> v1:
+  in0 = load X[p0]
+  v0 = exp(in0)
+  v1 = -v0
+sub s_a4238d5a21ee(p0 in 0..4, p1 in 0..8) -> v0:
+  in0 = load Z[p0, p1]
+  v0 = sqrt(in0)
+for a0 in 0..size of 4:
+  v0 = call s_4ec3e9c09055[X](a0)
+  for a1 in 0..8:
+    v1 = call s_a4238d5a21ee[Z](a0, a1)
+    O[a0, a1] = v1
+  P[a0] = v0
+===== forms: two_bindings_of_one_name/1, loop 2 bounded of 8 body 
+{'1': {'numbers': ['value', "('P', (0,))", 0.04849999999999999, -1.5349533557891846], 'infinities': ['value', "('P', (0,))", 0.04849999999999999, -1.5349533557891846]}, '2': {'numbers': ['value', "('P', (0,))", 0.9535, -1.5349533557891846], 'infinities': ['value', "('P', (0,))", 0.9535, -1.5349533557891846]}, '3': {'numbers': ['value', "('P', (0,))", -0.18700000000000006, -1.5349533557891846], 'infinities': ['value', "('P', (0,))", -0.18700000000000006, -1.5349533557891846]}, '7': {'numbers': ['value', "('P', (0,))", -0.25049999999999994, -1.5349533557891846], 'infinities': ['value', "('P', (0,))", -0.25049999999999994, -1.5349533557891846]}, '8': {'numbers': ['value', "('P', (0,))", 0.9185000000000001, -1.5349533557891846], 'infinities': ['value', "('P', (0,))", 0.9185000000000001, -1.5349533557891846]}, '4': {'numbers': ['value', "('P', (0,))", -0.601, -1.5349533557891846], 'infinities': ['value', "('P', (0,))", -0.601, -1.5349533557891846]}, '5': {'numbers': ['value', "('P', (0,))", 0.4624999999999999, -1.5349533557891846], 'infinities': ['value', "('P', (0,))", 0.4624999999999999, -1.5349533557891846]}, '6': {'numbers': ['value', "('P', (0,))", 0.9115, -1.5349533557891846], 'infinities': ['value', "('P', (0,))", 0.9115, -1.5349533557891846]}}
+for i in 0..4:
+  x = load X[i]
+  y = exp(x)
+  y = -y
+  for j in 0..size of 8:
+    y = load Z[i, j]
+    w = sqrt(y)
+    O[i, j] = w
+  P[i] = y 
+-- form
+sub s_4ec3e9c09055(p0 in 0..4) -> v1:
+  in0 = load X[p0]
+  v0 = exp(in0)
+  v1 = -v0
+sub s_a4238d5a21ee(p0 in 0..4, p1 in 0..8) -> v0:
+  in0 = load Z[p0, p1]
+  v0 = sqrt(in0)
+for a0 in 0..4:
+  v0 = call s_4ec3e9c09055[X](a0)
+  for a1 in 0..size of 8:
+    v1 = call s_a4238d5a21ee[Z](a0, a1)
+    O[a0, a1] = v1
+  P[a0] = v0
+===== settles: sum_under_a_rebound_coordinate, loop 1 bounded of 4 body 
+{'1': {'numbers': ['cells', "('out', (0,))", None, 0.5925076452599388], 'infinities': ['cells', "('out', (0,))", None, -0.0]}, '2': {'numbers': ['cells', "('out', (0,))", None, 0.5925076452599388], 'infinities': ['cells', "('out', (0,))", None, -0.0]}, '3': {'numbers': ['cells', "('out', (0,))", None, 0.5925076452599388], 'infinities': ['cells', "('out', (0,))", None, -0.0]}, '4': {'numbers': ['cells', "('out', (0,))", None, 0.5925076452599388], 'infinities': ['cells', "('out', (0,))", None, -0.0]}}
+for k in 0..size of 4:
+  outer = load x[k]
+  for k in 0..4:
+    inner = load x[k]
+    total <- add(total, inner) over k
+  value = outer / total
+  out[k] = value 
+-- form
+sub s_7e98b25d93bb(p0 in 0..4) -> v0:
+  for a0 in 0..4:
+    in0 = load x[a0]
+    acc0 <- add(acc0, in0) over a0
+  in1 = load x[p0]
+  v0 = in1 / acc0
+for a0 in 0..size of 4:
+  v0 = call s_7e98b25d93bb[x](a0)
+  out[a0] = v0
+===== settles: sum_under_a_rebound_coordinate, loops of 4 bounded of 4 body 
+{'2': {'numbers': ['cells', "('out', (0,))", None, 0.6012412723041118], 'infinities': ['cells', "('out', (0,))", None, 0.6012412723041118]}, '3': {'numbers': ['cells', "('out', (0,))", None, -1.785714285714285], 'infinities': ['cells', "('out', (0,))", None, -1.785714285714285]}, '4': {'numbers': ['cells', "('out', (0,))", None, 0.5925076452599388], 'infinities': ['cells', "('out', (0,))", None, -0.0]}}
+for k in 0..size of 4:
+  outer = load x[k]
+  for k in 0..size of 4:
+    inner = load x[k]
+    total <- add(total, inner) over k
+  value = outer / total
+  out[k] = value 
+-- form
+sub s_d2a531fff049(p0 in 0..4) -> v0:
+  for a0 in 0..size of 4:
+    in0 = load x[a0]
+    acc0 <- add(acc0, in0) over a0
+  in1 = load x[p0]
+  v0 = in1 / acc0
+for a0 in 0..size of 4:
+  v0 = call s_d2a531fff049[x](a0)
+  out[a0] = v0
+===== settles: sum_under_a_rebound_coordinate, loop 2 bounded of 4 body 
+{'1': {'numbers': ['cells', "('out', (1,))", None, 0.6632258064516127], 'infinities': ['cells', "('out', (1,))", None, 0.6632258064516127]}, '2': {'numbers': ['cells', "('out', (0,))", None, 0.6012412723041118], 'infinities': ['cells', "('out', (0,))", None, 0.6012412723041118]}, '3': {'numbers': ['cells', "('out', (0,))", None, -1.785714285714285], 'infinities': ['cells', "('out', (0,))", None, -1.785714285714285]}, '4': {'numbers': ['cells', "('out', (0,))", None, 0.5925076452599388], 'infinities': ['cells', "('out', (0,))", None, -0.0]}}
+for k in 0..4:
+  outer = load x[k]
+  for k in 0..size of 4:
+    inner = load x[k]
+    total <- add(total, inner) over k
+  value = outer / total
+  out[k] = value 
+-- form
+sub s_d2a531fff049(p0 in 0..4) -> v0:
+  for a0 in 0..size of 4:
+    in0 = load x[a0]
+    acc0 <- add(acc0, in0) over a0
+  in1 = load x[p0]
+  v0 = in1 / acc0
+for a0 in 0..4:
+  v0 = call s_d2a531fff049[x](a0)
+  out[a0] = v0
+########## extent: differs, the kernel as given too
+===== forms: binding_that_reads_an_outer_name_of_its_spelling/1, loop 1 extent of 4 body 
+{'2': {'numbers': ['value', "('O', (1,))", -0.8285, 0.8285], 'infinities': ['value', "('O', (1,))", -0.8285, 0.8285]}, '3': {'numbers': ['value', "('O', (1,))", -0.8285, 0.8285], 'infinities': ['value', "('O', (1,))", -0.8285, 0.8285]}, '4': {'numbers': ['value', "('O', (1,))", -0.8285, 0.8285], 'infinities': ['value', "('O', (1,))", -0.8285, 0.8285]}}
+y = load A[]
+for i in 0..size:
+  y = -y
+  O[i] = y 
+-- form
+sub s_7978a5c58915() -> v0:
+  in0 = load A[]
+  v0 = -in0
+v0 = call s_7978a5c58915[A]()
+for a0 in 0..size:
+  O[a0] = v0
+===== forms: load_shadowed_by_a_load_of_another_buffer/1, loop 1 extent of 4 body 
+{'0': {'reads': 'y dimension 0: 0..=0, the kernel 0..=-1'}, '1': {'numbers': ['value', "('outer', (0,))", -0.997, 0.38749999999999996], 'infinities': ['value', "('outer', (0,))", -0.997, 0.38749999999999996]}, '2': {'numbers': ['value', "('outer', (0,))", -0.997, 0.38749999999999996], 'infinities': ['value', "('outer', (0,))", -0.997, 0.38749999999999996]}, '3': {'numbers': ['value', "('outer', (0,))", -0.997, 0.38749999999999996], 'infinities': ['value', "('outer', (0,))", -0.997, 0.38749999999999996]}, '4': {'numbers': ['value', "('outer', (0,))", -0.997, 0.38749999999999996], 'infinities': ['value', "('outer', (0,))", -0.997, 0.38749999999999996]}}
+value = load x[0]
+for i in 0..size:
+  value = load y[0]
+  inner[i] = value
+outer[0] = value 
+-- form
+in0 = load x[0]
+in1 = load y[0]
+for a0 in 0..size:
+  inner[a0] = in1
+outer[0] = in0
+===== forms: one_step_product_from_a_sum_updated_later/1, loop 1 extent of 8 body 
+{'1': {'numbers': ['value', "('S', (0,))", 0.33899999999999997, 0.0], 'infinities': ['value', "('S', (0,))", 0.33899999999999997, 0.0]}, '2': {'numbers': ['value', "('S', (0,))", 0.33899999999999997, 0.0], 'infinities': ['value', "('S', (0,))", 0.33899999999999997, 0.0]}, '3': {'numbers': ['value', "('S', (0,))", 0.33899999999999997, 0.0], 'infinities': ['value', "('S', (0,))", 0.33899999999999997, 0.0]}, '7': {'numbers': ['value', "('S', (0,))", 0.33899999999999997, 0.0], 'infinities': ['value', "('S', (0,))", 0.33899999999999997, 0.0]}, '8': {'numbers': ['value', "('S', (0,))", 0.33899999999999997, 0.0], 'infinities': ['value', "('S', (0,))", 0.33899999999999997, 0.0]}, '4': {'numbers': ['value', "('S', (0,))", 0.33899999999999997, 0.0], 'infinities': ['value', "('S', (0,))", 0.33899999999999997, 0.0]}, '5': {'numbers': ['value', "('S', (0,))", 0.33899999999999997, 0.0], 'infinities': ['value', "('S', (0,))", 0.33899999999999997, 0.0]}, '6': {'numbers': ['value', "('S', (0,))", 0.33899999999999997, 0.0], 'infinities': ['value', "('S', (0,))", 0.33899999999999997, 0.0]}}
+for i in 0..size:
+  for k in 0..1:
+    x = load X[i, k]
+    y = load Y[i, k]
+    s <- multiply(t, x) over k
+    t <- add(t, y) over k
+  S[i] = s
+  T[i] = t 
+-- form
+let f32 v0 = 0.0
+for a0 in 0..size:
+  in0 = load Y[a0, 0]
+  T[a0] = in0
+  S[a0] = v0
+===== forms: quotient_in_a_value_whose_coordinate_cancels/3, loop 1 extent of 5 body 
+{'1': {'numbers': ['value', "('O', (0, 0))", 1.5, 1.0], 'infinities': ['value', "('O', (0, 0))", 1.5, 1.0]}, '2': {'numbers': ['value', "('O', (0, 0))", 1.5, 1.0], 'infinities': ['value', "('O', (0, 0))", 1.5, 1.0]}, '3': {'numbers': ['value', "('O', (0, 0))", 1.5, 1.0], 'infinities': ['value', "('O', (0, 0))", 1.5, 1.0]}, '4': {'numbers': ['value', "('O', (0, 0))", 1.5, 1.0], 'infinities': ['value', "('O', (0, 0))", 1.5, 1.0]}, '5': {'numbers': ['value', "('O', (0, 0))", 1.5, 1.0], 'infinities': ['value', "('O', (0, 0))", 1.5, 1.0]}}
+for i in 0..size:
+  for j in 0..5:
+    f32 v = (i / 8 + 3) / 2 + i
+    O[i, j] = v 
+-- form
+for a0 in 0..size:
+  v0 = a0 + 8
+  v1 = v0 / 16
+  v2 = v1 + a0 + 1.0
+  for a1 in 0..5:
+    O[a0, a1] = v2
+===== forms: quotient_in_a_value_whose_coordinate_cancels/3, loop 2 extent of 5 body 
+{'1': {'numbers': ['value', "('O', (0, 0))", 1.5, 1.0], 'infinities': ['value', "('O', (0, 0))", 1.5, 1.0]}, '2': {'numbers': ['value', "('O', (0, 0))", 1.5, 1.0], 'infinities': ['value', "('O', (0, 0))", 1.5, 1.0]}, '3': {'numbers': ['value', "('O', (0, 0))", 1.5, 1.0], 'infinities': ['value', "('O', (0, 0))", 1.5, 1.0]}, '4': {'numbers': ['value', "('O', (0, 0))", 1.5, 1.0], 'infinities': ['value', "('O', (0, 0))", 1.5, 1.0]}, '5': {'numbers': ['value', "('O', (0, 0))", 1.5, 1.0], 'infinities': ['value', "('O', (0, 0))", 1.5, 1.0]}}
+for i in 0..5:
+  for j in 0..size:
+    f32 v = (i / 8 + 3) / 2 + i
+    O[i, j] = v 
+-- form
+for a0 in 0..5:
+  f32 v0 = a0 + 1
+  for a1 in 0..size:
+    O[a0, a1] = v0
+===== forms: quotient_in_a_value_whose_coordinate_cancels/3, loops of 5 extent of 5 body 
+{'1': {'numbers': ['value', "('O', (0, 0))", 1.5, 1.0], 'infinities': ['value', "('O', (0, 0))", 1.5, 1.0]}, '2': {'numbers': ['value', "('O', (0, 0))", 1.5, 1.0], 'infinities': ['value', "('O', (0, 0))", 1.5, 1.0]}, '3': {'numbers': ['value', "('O', (0, 0))", 1.5, 1.0], 'infinities': ['value', "('O', (0, 0))", 1.5, 1.0]}, '4': {'numbers': ['value', "('O', (0, 0))", 1.5, 1.0], 'infinities': ['value', "('O', (0, 0))", 1.5, 1.0]}, '5': {'numbers': ['value', "('O', (0, 0))", 1.5, 1.0], 'infinities': ['value', "('O', (0, 0))", 1.5, 1.0]}}
+for i in 0..size:
+  for j in 0..size:
+    f32 v = (i / 8 + 3) / 2 + i
+    O[i, j] = v 
+-- form
+for a0 in 0..size:
+  v0 = a0 + 8
+  v1 = v0 / 16
+  v2 = v1 + a0 + 1.0
+  for a1 in 0..size:
+    O[a0, a1] = v2
+===== forms: two_bindings_of_one_name/1, loop 1 extent of 4 body 
+{'1': {'numbers': ['value', "('P', (0,))", 0.9185000000000001, -1.5349533557891846], 'infinities': ['value', "('P', (0,))", 0.9185000000000001, -1.5349533557891846]}, '2': {'numbers': ['value', "('P', (0,))", 0.9185000000000001, -1.5349533557891846], 'infinities': ['value', "('P', (0,))", 0.9185000000000001, -1.5349533557891846]}, '3': {'numbers': ['value', "('P', (0,))", 0.9185000000000001, -1.5349533557891846], 'infinities': ['value', "('P', (0,))", 0.9185000000000001, -1.5349533557891846]}, '4': {'numbers': ['value', "('P', (0,))", 0.9185000000000001, -1.5349533557891846], 'infinities': ['value', "('P', (0,))", 0.9185000000000001, -1.5349533557891846]}}
+for i in 0..size:
+  x = load X[i]
+  y = exp(x)
+  y = -y
+  for j in 0..8:
+    y = load Z[i, j]
+    w = sqrt(y)
+    O[i, j] = w
+  P[i] = y 
+-- form
+sub s_816007ab8209(p0 in 0..size) -> v1:
+  in0 = load X[p0]
+  v0 = exp(in0)
+  v1 = -v0
+sub s_eb092b972a57(p0 in 0..size, p1 in 0..8) -> v0:
+  in0 = load Z[p0, p1]
+  v0 = sqrt(in0)
+for a0 in 0..size:
+  v0 = call s_816007ab8209[X](a0)
+  for a1 in 0..8:
+    v1 = call s_eb092b972a57[Z](a0, a1)
+    O[a0, a1] = v1
+  P[a0] = v0
+===== forms: two_bindings_of_one_name/1, loop 2 extent of 8 body 
+{'1': {'numbers': ['value', "('P', (0,))", 0.04849999999999999, -1.5349533557891846], 'infinities': ['value', "('P', (0,))", 0.04849999999999999, -1.5349533557891846]}, '2': {'numbers': ['value', "('P', (0,))", 0.9535, -1.5349533557891846], 'infinities': ['value', "('P', (0,))", 0.9535, -1.5349533557891846]}, '3': {'numbers': ['value', "('P', (0,))", -0.18700000000000006, -1.5349533557891846], 'infinities': ['value', "('P', (0,))", -0.18700000000000006, -1.5349533557891846]}, '7': {'numbers': ['value', "('P', (0,))", -0.25049999999999994, -1.5349533557891846], 'infinities': ['value', "('P', (0,))", -0.25049999999999994, -1.5349533557891846]}, '8': {'numbers': ['value', "('P', (0,))", 0.9185000000000001, -1.5349533557891846], 'infinities': ['value', "('P', (0,))", 0.9185000000000001, -1.5349533557891846]}, '4': {'numbers': ['value', "('P', (0,))", -0.601, -1.5349533557891846], 'infinities': ['value', "('P', (0,))", -0.601, -1.5349533557891846]}, '5': {'numbers': ['value', "('P', (0,))", 0.4624999999999999, -1.5349533557891846], 'infinities': ['value', "('P', (0,))", 0.4624999999999999, -1.5349533557891846]}, '6': {'numbers': ['value', "('P', (0,))", 0.9115, -1.5349533557891846], 'infinities': ['value', "('P', (0,))", 0.9115, -1.5349533557891846]}}
+for i in 0..4:
+  x = load X[i]
+  y = exp(x)
+  y = -y
+  for j in 0..size:
+    y = load Z[i, j]
+    w = sqrt(y)
+    O[i, j] = w
+  P[i] = y 
+-- form
+sub s_4ec3e9c09055(p0 in 0..4) -> v1:
+  in0 = load X[p0]
+  v0 = exp(in0)
+  v1 = -v0
+sub s_39d622c7c3e2(p0 in 0..4, p1 in 0..size) -> v0:
+  in0 = load Z[p0, p1]
+  v0 = sqrt(in0)
+for a0 in 0..4:
+  v0 = call s_4ec3e9c09055[X](a0)
+  for a1 in 0..size:
+    v1 = call s_39d622c7c3e2[Z](a0, a1)
+    O[a0, a1] = v1
+  P[a0] = v0
+===== settles: sum_under_a_rebound_coordinate, loop 2 extent of 4 body 
+{'1': {'numbers': ['cells', "('out', (1,))", None, 0.6632258064516127], 'infinities': ['cells', "('out', (1,))", None, 0.6632258064516127]}, '2': {'numbers': ['cells', "('out', (0,))", None, 0.6012412723041118], 'infinities': ['cells', "('out', (0,))", None, 0.6012412723041118]}, '3': {'numbers': ['cells', "('out', (0,))", None, -1.785714285714285], 'infinities': ['cells', "('out', (0,))", None, -1.785714285714285]}, '4': {'numbers': ['cells', "('out', (0,))", None, 0.5925076452599388], 'infinities': ['cells', "('out', (0,))", None, -0.0]}}
+for k in 0..4:
+  outer = load x[k]
+  for k in 0..size:
+    inner = load x[k]
+    total <- add(total, inner) over k
+  value = outer / total
+  out[k] = value 
+-- form
+sub s_354545116b86(p0 in 0..4) -> v0:
+  for a0 in 0..size:
+    in0 = load x[a0]
+    acc0 <- add(acc0, in0) over a0
+  in1 = load x[p0]
+  v0 = in1 / acc0
+for a0 in 0..4:
+  v0 = call s_354545116b86[x](a0)
+  out[a0] = v0
+===== settles: sum_under_a_rebound_coordinate, loop 1 extent of 4 body 
+{'1': {'numbers': ['cells', "('out', (0,))", None, 0.5925076452599388], 'infinities': ['cells', "('out', (0,))", None, -0.0]}, '2': {'numbers': ['cells', "('out', (0,))", None, 0.5925076452599388], 'infinities': ['cells', "('out', (0,))", None, -0.0]}, '3': {'numbers': ['cells', "('out', (0,))", None, 0.5925076452599388], 'infinities': ['cells', "('out', (0,))", None, -0.0]}, '4': {'numbers': ['cells', "('out', (0,))", None, 0.5925076452599388], 'infinities': ['cells', "('out', (0,))", None, -0.0]}}
+for k in 0..size:
+  outer = load x[k]
+  for k in 0..4:
+    inner = load x[k]
+    total <- add(total, inner) over k
+  value = outer / total
+  out[k] = value 
+-- form
+sub s_2177b4565b95(p0 in 0..size) -> v0:
+  for a0 in 0..4:
+    in0 = load x[a0]
+    acc0 <- add(acc0, in0) over a0
+  in1 = load x[p0]
+  v0 = in1 / acc0
+for a0 in 0..size:
+  v0 = call s_2177b4565b95[x](a0)
+  out[a0] = v0
+===== settles: sum_under_a_rebound_coordinate, loops of 4 extent of 4 body 
+{'2': {'numbers': ['cells', "('out', (0,))", None, 0.6012412723041118], 'infinities': ['cells', "('out', (0,))", None, 0.6012412723041118]}, '3': {'numbers': ['cells', "('out', (0,))", None, -1.785714285714285], 'infinities': ['cells', "('out', (0,))", None, -1.785714285714285]}, '4': {'numbers': ['cells', "('out', (0,))", None, 0.5925076452599388], 'infinities': ['cells', "('out', (0,))", None, -0.0]}}
+for k in 0..size:
+  outer = load x[k]
+  for k in 0..size:
+    inner = load x[k]
+    total <- add(total, inner) over k
+  value = outer / total
+  out[k] = value 
+-- form
+sub s_2e743836644e(p0 in 0..size) -> v0:
+  for a0 in 0..size:
+    in0 = load x[a0]
+    acc0 <- add(acc0, in0) over a0
+  in1 = load x[p0]
+  v0 = in1 / acc0
+for a0 in 0..size:
+  v0 = call s_2e743836644e[x](a0)
+  out[a0] = v0

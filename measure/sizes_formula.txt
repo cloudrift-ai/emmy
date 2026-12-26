@@ -1,0 +1,62 @@
+
+fills, bounded: 284
+  the rule is right at every size; formula right (the rule says no): 104
+  the rule is right at every size; formula wrong (the rule says yes): 85
+  the rule is right at every size; formula right (the rule says yes): 36
+  the right answer turns with the size, the rule is right at the bound (the rule says yes): 30
+  the right answer turns with the size, the rule is right at the bound (the rule says no): 29
+
+fills, bounded: both counts a polynomial in the size: 284
+  yes: 143
+  too few sizes to tell: 131
+  no: 10
+
+fills, extent: 258
+  the rule is right at every size; formula wrong (the rule says yes, with no count): 46
+  the rule is right at every size; formula wrong (the rule says yes): 43
+  the rule is right at every size; formula right (the rule says no): 42
+  the rule is wrong at every size; formula right (the rule says yes, with no count): 39
+  the rule is right at every size; formula right (the rule says yes, with no count): 26
+  the rule is right at every size; formula right (the rule says yes): 18
+  the right answer turns with the size (the rule says no): 18
+  the rule is wrong at every size; formula wrong (the rule says no): 7
+  the right answer turns with the size (the rule says yes, with no count): 7
+  the rule is wrong at every size; formula right (the rule says yes): 5
+  the rule is wrong at every size; formula right (the rule says no): 5
+  the right answer turns with the size (the rule says yes): 2
+
+fills, extent: both counts a polynomial in the size: 258
+  too few sizes to tell: 133
+  yes: 112
+  no: 13
+
+repeats, bounded: 2994
+  the rule is right at every size; formula right (the rule says yes): 1307
+  the rule is right at every size; formula right (the rule says no): 1128
+  the rule is right at every size; formula wrong (the rule says no): 381
+  the right answer turns with the size, the rule is right at the bound (the rule says yes): 137
+  the right answer turns with the size, the rule is right at the bound (the rule says no): 21
+  the rule is wrong at every size; formula wrong (the rule says yes): 7
+  the rule is wrong at every size; formula right (the rule says yes): 5
+  the rule is wrong at every size; formula right (the rule says no): 4
+  the right answer turns with the size, the rule is wrong at the bound (the rule says yes): 4
+
+repeats, bounded: both counts a polynomial in the size: 2994
+  too few sizes to tell: 1674
+  yes: 1255
+  no: 65
+
+repeats, extent: 2902
+  the rule is right at every size; formula right (the rule says yes): 1242
+  the rule is right at every size; formula right (the rule says no): 1215
+  the rule is right at every size; formula wrong (the rule says no): 188
+  the right answer turns with the size (the rule says yes): 102
+  the rule is wrong at every size; formula right (the rule says yes): 65
+  the rule is wrong at every size; formula wrong (the rule says yes): 39
+  the rule is wrong at every size; formula right (the rule says no): 26
+  the right answer turns with the size (the rule says no): 25
+
+repeats, extent: both counts a polynomial in the size: 2902
+  too few sizes to tell: 1664
+  yes: 1202
+  no: 36

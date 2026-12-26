@@ -12,14 +12,18 @@ import math
 import multiprocessing
 import multiprocessing.connection
 import os
+import sys
 import time
 import traceback
 
+from sized import SIZE, WRITTEN, at_size, given, made, ranged
+
 from emmy.compiler.ir.stmt import Load, Write, parse_body
-from sized import SIZE, at_size, given, made, ranged
 from tests.compiler.forms import test_forms
 from tests.compiler.forms.kernels import _FLOATS, STARTED, Run, _place, cell
 from tests.compiler.helpers import afresh
+
+SECONDS = 15  # how long the runs of one kernel go on
 
 
 class TooLong(Exception):
@@ -32,6 +36,7 @@ class Sized(Run):
 
     def __init__(self, kernel, infinite, steps, stores):
         self.infinite, self.left, self.stores = infinite, steps, stores
+        self.loaded = set()  # the cells it did not find stored
         super().__init__(kernel)
 
     def _body(self, kernel, at, types, walk):
@@ -44,7 +49,9 @@ class Sized(Run):
                 place = _place(stmt.index, at)
                 if held := next((held for held in (self.stored, self.stores) if (stmt.input, place) in held), None):
                     at[stmt.names[0]] = held[stmt.input, place]
-                elif self.infinite and (stmt.dtype is None or stmt.dtype.name in _FLOATS) and cell(stmt.input, place) % 10 < 3:
+                    continue
+                self.loaded.add((stmt.input, place))
+                if self.infinite and (stmt.dtype is None or stmt.dtype.name in _FLOATS) and cell(stmt.input, place) % 10 < 3:
                     at[stmt.names[0]] = math.inf if cell(stmt.input, place) % 2 else -math.inf
 
 
@@ -61,6 +68,13 @@ def run(text, infinite, steps):
             return held
         stores = held.stored
     raise ValueError("its stores wait on each other")
+
+
+def unstored(text, held):
+    """The first cell a kernel loads of a buffer it stores and does not store: it is then no whole kernel, since a load
+    of a buffer the kernel stores reads what it stores there."""
+    buffers = {stmt.output for stmt in parse_body(text).iter() if isinstance(stmt, Write)}
+    return next((str(at) for at in sorted(held.loaded) if at[0] in buffers and at not in held.stored), None)
 
 
 def differs(want, got):
@@ -114,7 +128,11 @@ def held(job):
     except Exception as error:  # noqa: BLE001 - what the normal form refuses is a finding of its own
         out["refused"] = f"{type(error).__name__}: {str(error)[:300]}"
         return out
-    for size in range(bound + 1) if how else [None]:
+    # The ends first: of a kernel too long to run at every size, these are.
+    for size in sorted({0, 1, 2, 3, bound - 1, bound} & {*range(bound + 1)}) + [*range(4, bound - 1)] if how else [None]:
+        if time.time() - start > SECONDS:
+            out["cut short"] = bound + 1 - len(out["sizes"])
+            break
         spelled = [text, form] if size is None else [at_size(text, size), at_size(form, size)]
         found = {}
         try:
@@ -126,7 +144,13 @@ def held(job):
                 except Exception as error:  # noqa: BLE001 - no valid kernel at this size
                     found["invalid"] = f"{type(error).__name__}: {str(error)[:200]}"
                     break
+                if lacks := unstored(spelled[0], want):
+                    found["unstored"] = lacks
                 got = run(spelled[1], infinite, steps * 4)
+                if level == "kernels":
+                    # Fusion stores no buffer another of the kernels reads.
+                    kept = {buffer for buffer, _ in got.stored}
+                    want.stored = {at: value for at, value in want.stored.items() if at[0] in kept}
                 fault = differs(want, got)
                 if fault:
                     found["infinities" if infinite else "numbers"] = fault
@@ -142,10 +166,13 @@ def held(job):
     return out
 
 
-def jobs(steps, every):
+def jobs(steps, every, levels):
     seen = set()
+    if "written" in levels:
+        for name, bound, text in WRITTEN:
+            yield "written", name, "body", "loop as written", bound, text, steps
     for source, name, level, text in list(given())[::every]:
-        if (level, text) in seen:
+        if level not in levels or (level, text) in seen:
             continue
         seen.add((level, text))
         assert SIZE not in text
@@ -162,14 +189,26 @@ def worker(pipe):
         pipe.send(held(job))
 
 
-def every(todo, count, seconds):
+def takes(process):
+    """The megabytes of its own a process holds, on Linux."""
+    try:
+        size, resident, shared, *_ = map(int, open(f"/proc/{process.pid}/statm").read().split())
+    except OSError:
+        return 0
+    return (resident - shared) * 4096 >> 20
+
+
+def every(todo, count, seconds, megabytes):
     """What `held` gives of each job, by `count` processes; one that takes longer than `seconds` is stopped and told."""
-    context, todo = multiprocessing.get_context("spawn"), iter(todo)
+    # A process forked on Linux shares what is imported; kernel fusion, which starts threads, does not run in one.
+    way = "fork" if sys.platform == "linux" and all(job[2] == "body" for job in todo) else "spawn"
+    context, todo = multiprocessing.get_context(way), iter(todo)
 
     def started():
         own, its = context.Pipe()
         process = context.Process(target=worker, args=(its,), daemon=True)
         process.start()
+        its.close()
         return own, process
 
     busy = {}  # the pipe of a process: the process, its job and when it took it
@@ -177,22 +216,31 @@ def every(todo, count, seconds):
         if job := next(todo, None):
             own.send(job)
             busy[own] = process, job, time.time()
+
+    def ended(job, why):
+        source, name, level, how, bound, text, _ = job
+        return {"label": f"{source}: {name}, {how} of {bound}", "set": source, "name": name, "level": level, "how": how,
+                "bound": bound, "text": text, "ranged": ranged(text), "sizes": {}, "stopped": why}  # fmt: skip
+
     while busy:
-        for own in multiprocessing.connection.wait(list(busy), timeout=1):
+        for own in multiprocessing.connection.wait(list(busy), timeout=0.3):
             process, job, _ = busy.pop(own)
-            yield own.recv()
+            try:
+                yield own.recv()
+            except EOFError:
+                yield ended(job, "memory")
+                own, process = started()
             if job := next(todo, None):
                 own.send(job)
                 busy[own] = process, job, time.time()
             else:
                 own.send(None)
         for own, (process, job, since) in list(busy.items()):
-            if time.time() - since > seconds:
+            why = "time" if time.time() - since > seconds else "memory" if takes(process) > megabytes else None
+            if why:
                 process.kill()
                 del busy[own]
-                source, name, level, how, bound, text, _ = job
-                yield {"label": f"{source}: {name}, {how} of {bound}", "set": source, "name": name, "level": level, "how": how,
-                       "bound": bound, "text": text, "sizes": {}, "stopped": seconds}  # fmt: skip
+                yield ended(job, why)
                 if job := next(todo, None):
                     own, process = started()
                     own.send(job)
@@ -205,12 +253,20 @@ if __name__ == "__main__":
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--every", type=int, default=1, help="take one of so many of the given kernels")
     parser.add_argument("--steps", type=int, default=200_000, help="the most statements one run of a kernel takes")
-    parser.add_argument("--seconds", type=int, default=60, help="the longest one kernel takes, its form and all its runs")
+    parser.add_argument("--seconds", type=int, default=30, help="the longest one kernel takes, its form and all its runs")
+    parser.add_argument("--megabytes", type=int, default=1200, help="the memory one process may take, on Linux")
+    parser.add_argument(
+        "--levels",
+        nargs="+",
+        default=["body", "kernels", "written"],
+        help="kernels the normal form reads, sets of them fusion joins, and `WRITTEN`",
+    )
     args = parser.parse_args()
-    todo = list(jobs(args.steps, args.every))
+    os.environ |= {"OPENBLAS_NUM_THREADS": "1", "RAYON_NUM_THREADS": "1", "EMMY_WORKERS": "1"}
+    todo = list(jobs(args.steps, args.every, args.levels))
     start = time.time()
     with open(args.out, "w") as out:
-        for at, found in enumerate(every(todo, args.jobs, args.seconds), 1):
+        for at, found in enumerate(every(todo, args.jobs, args.seconds, args.megabytes), 1):
             out.write(json.dumps(found) + "\n")
             out.flush()
             if at % 500 == 0:
