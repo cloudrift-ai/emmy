@@ -223,28 +223,6 @@ def _scale_ahead_of_a_product(e: Expression, names: dict[str, str]) -> Expressio
     return e if math.prod(scales) == 1 else Literal(float(math.prod(scales))) * (operands[0] * operands[1])
 
 
-def _scale_behind_a_sum(body: Body) -> Body:
-    """A sum over ``2 * x`` is twice the sum over ``x``."""
-    body = _written_in(body)
-    names = _names(body)
-
-    def move(block: Body) -> Iterator[Statement]:
-        for stmt in block:
-            behind = []
-            if isinstance(stmt, Loop):
-                stmt = stmt.replace(body=tuple(move(stmt.body)))
-                for total in _totals(stmt) if stmt.seed else ():
-                    scale, value = _without_scale(total.value, names) if total.op.name == "add" else (1, total.value)
-                    if scale != 1:
-                        plain = total.replace(name=f"{total.name}_plain", value=value)
-                        stmt = _each((stmt,), lambda inner, total=total, plain=plain: plain if inner == total else inner)[0]
-                        behind.append(Assign(total.name, Literal(float(scale)) * Var(plain.name)))
-            yield stmt
-            yield from behind
-
-    return Body(move(body))
-
-
 def _totals(loop: Loop) -> list[Accum]:
     """The reductions ``loop`` folds."""
     return [stmt for stmt in loop.body.iter() if isinstance(stmt, Accum) and loop.axis.name in stmt.axes]
@@ -310,7 +288,6 @@ def _as_trips(storing: bool, folding: bool) -> Callable[[Body], Body]:
 GAPS: dict[str, Callable[[Body], Body]] = {
     "start": _each_operation(_without_a_start),
     "scale in a product": _each_operation(_scale_ahead_of_a_product),
-    "scale of a sum": _scale_behind_a_sum,
     "loop": _as_trips(storing=True, folding=False),
     "reduction": _as_trips(storing=False, folding=True),
 }

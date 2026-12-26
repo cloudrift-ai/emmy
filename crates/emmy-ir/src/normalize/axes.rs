@@ -237,12 +237,12 @@ pub fn drop_size_one_reduce_axes(body: &Body) -> Body {
 
 // --- the direction of a loop ------------------------------------------------------------------------------------
 
-/// Whether the trips of `l` can be taken in any order: it walks its whole axis, no trip reads what another stored,
+/// Whether the trips of `l` can be taken in any order: it walks its range a trip at a time, no trip reads what another stored,
 /// and what it folds over the axis is folded by an operation that takes its operands in any order, read by nothing
 /// while it runs.
 fn trips_in_any_order(l: &Loop) -> bool {
     let axis = l.axis.name;
-    let whole = !l.unroll && !l.unrolled && l.range.is_none() && l.step.is_none();
+    let whole = !l.unroll && !l.unrolled && l.step.is_none();
     if !whole || l.body.reads_back(&axis) {
         return false;
     }
@@ -325,6 +325,24 @@ pub(crate) fn loops_walked_forwards(body: &Body) -> Body {
         let from_the_end = Expression::binary(Operation::Subtract, last, Expression::var(&l.axis.name));
         let sigma = HashMap::from([(l.axis.name, from_the_end)]);
         let turned = l.body.map_each(&mut |held| Statement::substitute(held, &sigma));
+        // A fold names the loops it folds over, and those are the loops they were.
+        let mut folds: HashMap<Name, Vec<&Accum>> = HashMap::new();
+        let given = l.body.iter_stmts();
+        for held in &given {
+            if let Statement::Accum(a) = &**held {
+                folds.entry(a.name).or_default().push(a);
+            }
+        }
+        if folds.values().any(|held| held.iter().any(|a| a.axes != held[0].axes)) {
+            return Some(stmt.clone());
+        }
+        let turned = turned.map_stmts(&mut |held| match &**held {
+            Statement::Accum(a) => Some(Arc::new(Statement::Accum(Accum {
+                axes: folds[&a.name][0].axes.clone(),
+                ..a.clone()
+            }))),
+            _ => Some(held.clone()),
+        });
         Some(with_bodies(stmt, vec![turned]))
     })
 }

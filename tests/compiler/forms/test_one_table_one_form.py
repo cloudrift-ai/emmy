@@ -76,7 +76,6 @@ MEETS_A_GAP = {
     "join_two_nested_loops",
     "split_a_loop_in_two",
     "give_the_stores_of_a_loop_two_loops",
-    "walk_a_reduction_backwards",
     "unroll_a_reduction",
     "peel_first_trips",
     "split_a_reduction",
@@ -87,8 +86,6 @@ MEETS_A_GAP = {
     "fold_a_total_over_one_trip",
     "swap_the_loops_of_a_reduction",
     "fold_the_parts_of_a_term_apart",
-    "move_a_factor_into_a_sum",
-    "move_a_factor_out_of_a_sum",
 }
 
 
