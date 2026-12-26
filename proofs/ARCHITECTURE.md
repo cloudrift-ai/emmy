@@ -220,6 +220,51 @@ does not extend to three nests. Where the first stores `S[i]`, the second loads 
 `S`, the third may share with either, but the first two may not share. Then `relation_two_results` gives two results
 (`Examples`).
 
+## An integer expression of one loop variable has one normal form
+
+This stands apart from the kernels too (`Formula`). An integer of the normal form above is spelled on a fixed range: the
+spelling of a clamp has a part for each step past its threshold, and it changes with the size of the loop. Here no size
+is given. It is for a normalizer that has to decide whether two indices are one, or whether a test always holds: it can
+compare a bounded number of values, with no prover and no size put in for the real one. It is also a target for a
+simplifier: two expressions it should bring together are those with one form here.
+
+**The expressions.** A number, the loop variable, a sum, a difference, a multiple by a number, a quotient and a remainder
+by a positive number, the least and the greatest of two, and a choice `test ? a : b`. A test is `a <= b` or is made of
+tests by `not`, `and` and `or`. An index of the opset that reads one loop is such an expression (`index_is_formula`). The
+converse fails, since an index has no choice in it.
+
+**The shape** (`formula_straight`). From some threshold on, an expression is a straight line on each residue class of some
+period. `x / 2` has period 2 and threshold 0, and `max(x - 3, 0)` has period 1 and threshold 3. `x % 2 == 0 ? x : 0` has
+period 2 and two slopes, 1 on the even numbers and 0 on the odd. A test is the same all along each class from some
+threshold on (`test_repeats`). Both numbers are computed from the expression. Only a comparison moves the threshold: the
+difference of its two sides is a line on each class, and a line changes its sign once at most.
+
+**Equality by values** (`formula_by_values`). Two lines that agree at two points agree. So two expressions are equal at
+every `x` when they are equal below the greater threshold plus two common periods. A test holds at every `x` when it holds
+below its threshold plus one period (`test_by_values`). On a range `0..n` the same number of values is enough, however
+large `n` is. `Examples` decides equalities this way in every build.
+
+**The normal form** (`FormOf`) is the least period, the least threshold, and the values below that threshold plus two
+periods. Every expression has exactly one (`form_exists`), and two expressions are equal at every `x` exactly when their
+forms are the same (`form_unique`). The form gives back every value (`form_says`). It stores values and not a slope for
+each class, since these are the values that decide equality, and one list is simpler than two.
+
+- *The two numbers are more than least.* The function is straight from a threshold with a period exactly when the
+  threshold is at or past that of the form, and the period is a multiple of that of the form (`form_shapes`). So the least
+  threshold is the same for every period.
+- *The form is computed* (`form_computed`), by trying every smaller period and threshold. This shows that it can be, and is
+  no advice on how.
+- *It holds no size.* On a range `0..n` two expressions are equal exactly when their forms give the same values below `n`.
+  Where `n` is at least the greater threshold of the forms plus two common periods, they are equal there exactly when the
+  forms are the same (`form_on_range`). On a shorter range two different forms can agree, as `min(x, 5)` and `x` do on
+  `0..6`.
+- *It is bounded by the expression* (`form_bounds`). The period divides the product of all the divisors. The threshold is
+  at most the computed one, and it is zero where nothing is compared.
+
+**The limits.** There is one variable: nothing is said of a sum or a test over two loops. The stored values grow with the
+threshold and the period: `max(x - 4096, 0)` stores 4,098 values. And the form is no expression. How to write it back as
+one is not decided here.
+
 ## What a person reviews
 
 Lean checks every proof, but not that the definitions say what we mean. A person reads four things, in this order, and
@@ -236,9 +281,12 @@ sections about boxes in `Statements` say the rest. So is the one about sharing: 
 loops is and what a step of sharing is, and the statements from `merge_nests` to `relation_two_results` say the rest.
 For the facts about joining and sharing, `Rules` says what a rule that joins points is and when sharing is legal, and
 the statements from `box_sides` to `legal_depths` say the rest.
+For the expressions of one loop variable, `Formula` says what an expression, its shape and its form are, and the
+statements from `index_is_formula` to `form_clamp` say the rest.
 
 `Examples` shows the definitions at work: the matrix product, splitting and merging heads, masked rows, irregular
-kernels, choices and clamps, a whole attention, and sets of points cut into boxes. Its checks run in every build.
+kernels, choices and clamps, a whole attention, sets of points cut into boxes, and expressions of one loop variable. Its
+checks run in every build.
 `Rebuild` computes the normal form of a kernel for them, and decides whether a kernel is normal. That no short spelling
 exists is decided by solving for one, which finds it wherever there is one (`short_iff`). No theorem rests on `Rebuild`.
 
@@ -247,8 +295,9 @@ exists is decided by solving for one, which finds it wherever there is one (`sho
 `Statements` states every lemma as a proposition and proves none. The theorem of the same name is in the file of its
 step: `Terms` (a term has one spelling), `Index` (an integer has one spelling), `Roll` (reductions, ranges and nests),
 `Main` (the theorems), `Edges` (a box has one set of edges), `Cut` (a set of points has one cut into boxes), `Merge`
-(sharing has one result), and `Facts` (the facts about joining and sharing). A proof changes no statement: a lemma that
-cannot be proved as it stands is a finding about the definitions.
+(sharing has one result), `Facts` (the facts about joining and sharing), and `Straight` (an expression of one loop
+variable has one normal form). A proof changes no statement: a lemma that cannot be proved as it stands is a finding
+about the definitions.
 
 ## Building, and what fails the build
 
@@ -262,9 +311,9 @@ Never build Mathlib from source: where `lake build` starts to compile it, the fe
 
 A build that passes means every proof is complete. Two checks hold that:
 
-- `Axioms` holds the three theorems, those about boxes, those about sharing, and the facts about joining and sharing,
-  to their statements and to the three axioms of Lean's own logic (`propext`, `Classical.choice`, `Quot.sound`). A `sorry`
-  anywhere under a theorem, or a new axiom, is an error.
+- `Axioms` holds the three theorems, those about boxes, those about sharing, the facts about joining and sharing, and
+  those about expressions of one loop variable, to their statements and to the three axioms of Lean's own logic
+  (`propext`, `Classical.choice`, `Quot.sound`). A `sorry` anywhere under a theorem, or a new axiom, is an error.
 - The target builds with `--wfail`, so a warning fails it. Lean only warns of a `sorry`, and this catches one in a
   lemma that no theorem rests on. A plain `lake build` does not: use it while a proof is open.
 

@@ -2,6 +2,7 @@ import NormalForm.Cut
 import NormalForm.Facts
 import NormalForm.Main
 import NormalForm.Merge
+import NormalForm.Straight
 
 /-!
 # What the theorems rest on
@@ -143,5 +144,98 @@ example : Statement.legal_depths := legal_depths
 /-- info: 'NormalForm.legal_depths' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms legal_depths
+
+/-! ### Integer expressions of one loop variable -/
+
+example : Statement.index_is_formula := index_is_formula
+example : Statement.formula_straight := formula_straight
+example : Statement.test_repeats := test_repeats
+example : Statement.agree_everywhere := agree_everywhere
+example : Statement.formula_by_values := formula_by_values
+example : Statement.test_by_values := test_by_values
+example : Statement.form_exists := form_exists
+example : Statement.form_unique := form_unique
+example : Statement.form_computed := form_computed
+example : Statement.form_shapes := form_shapes
+example : Statement.form_says := form_says
+example : Statement.form_on_range := form_on_range
+example : Statement.form_bounds := form_bounds
+example : Statement.form_lit := form_lit
+example : Statement.form_var := form_var
+example : Statement.form_div := form_div
+example : Statement.form_mod := form_mod
+example : Statement.form_clamp := form_clamp
+
+/-- info: 'NormalForm.index_is_formula' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms index_is_formula
+
+/-- info: 'NormalForm.formula_straight' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms formula_straight
+
+/-- info: 'NormalForm.test_repeats' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms test_repeats
+
+/-- info: 'NormalForm.agree_everywhere' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms agree_everywhere
+
+/-- info: 'NormalForm.formula_by_values' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms formula_by_values
+
+/-- info: 'NormalForm.test_by_values' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms test_by_values
+
+/-- info: 'NormalForm.form_exists' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms form_exists
+
+/-- info: 'NormalForm.form_unique' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms form_unique
+
+/-- info: 'NormalForm.form_computed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms form_computed
+
+/-- info: 'NormalForm.form_shapes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms form_shapes
+
+/-- info: 'NormalForm.form_says' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms form_says
+
+/-- info: 'NormalForm.form_on_range' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms form_on_range
+
+/-- info: 'NormalForm.form_bounds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms form_bounds
+
+/-- info: 'NormalForm.form_lit' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms form_lit
+
+/-- info: 'NormalForm.form_var' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms form_var
+
+/-- info: 'NormalForm.form_div' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms form_div
+
+/-- info: 'NormalForm.form_mod' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms form_mod
+
+/-- info: 'NormalForm.form_clamp' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms form_clamp
 
 end NormalForm

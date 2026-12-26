@@ -1,5 +1,6 @@
 import Mathlib.Algebra.BigOperators.Group.Finset.Basic
 import NormalForm.Box
+import NormalForm.Formula
 import NormalForm.Normal
 import NormalForm.Rules
 import NormalForm.Share
@@ -26,6 +27,7 @@ of the same name in the file of its step:
 | `Cut.lean` | a set of points has one cut into boxes | `Edges` |
 | `Merge.lean` | sharing loops has one result | this file |
 | `Facts.lean` | facts about joining and sharing | `Edges` |
+| `Straight.lean` | an integer expression of one loop variable has one normal form | this file |
 
 - A proof uses a lemma of an earlier step as the theorem in the file of that step.
 - A proof file adds what helper lemmas it needs, and changes no statement. A lemma that cannot be proved as it stands is
@@ -296,6 +298,88 @@ finds it. `loops` is how many loops both nests have. -/
 def legal_depths : Prop :=
   ∀ (dependences : List (Trip × Trip)) (loops : ℕ), shareFrom dependences 0 loops ≤ loops ∧
     ∀ d ≤ loops, LegalToShare dependences d ↔ d ≤ shareFrom dependences 0 loops
+
+/-! ### An integer expression of one loop variable has one normal form
+
+These stand apart as well. A `Formula` is an expression of one loop variable, and no size of the loop is given. -/
+
+/-- An index that reads no loop but `a`, and divides by no zero, is an expression of that loop's variable. So all of this
+holds of such an index. The converse fails: an index has no choice in it. -/
+def index_is_formula : Prop :=
+  ∀ (a : Name) (i : Index), (i.eval [(a, 0)]).isSome → ∃ e : Formula, ∀ x : ℕ, i.eval [(a, x)] = some (e.eval x)
+
+/-- **The shape.** From a threshold on, every expression is a straight line on each residue class of a period. Both
+numbers are computed from the expression. -/
+def formula_straight : Prop := ∀ e : Formula, Straight e.eval e.shape.past e.shape.period
+
+/-- From a threshold on, every test is the same all along each residue class of a period. -/
+def test_repeats : Prop := ∀ t : Test, Repeats t.eval t.shape.past t.shape.period
+
+/-- **A bounded number of values decides equality.** Two functions of this shape that agree at each `x` below the greater
+threshold and two common periods agree everywhere. -/
+def agree_everywhere : Prop :=
+  ∀ (f g : ℕ → ℤ) (s t : Shape), Straight f s.past s.period → Straight g t.past t.period →
+    (∀ x < s.enough t, f x = g x) → ∀ x, f x = g x
+
+/-- So two expressions are equal exactly when their first values are. On a range `0..n` the first values are enough as
+well, where the range is longer than that. -/
+def formula_by_values : Prop :=
+  ∀ a b : Formula, (a.Same b ↔ ∀ x < a.shape.enough b.shape, a.eval x = b.eval x) ∧
+    ∀ n, (∀ x < n, a.eval x = b.eval x) ↔ ∀ x < min n (a.shape.enough b.shape), a.eval x = b.eval x
+
+/-- A test needs the values below the threshold and one period. -/
+def test_by_values : Prop :=
+  ∀ (t : Test) (holds : Bool), ((∀ x, t.eval x = holds) ↔ ∀ x < t.shape.past + t.shape.period, t.eval x = holds) ∧
+    ∀ n, (∀ x < n, t.eval x = holds) ↔ ∀ x < min n (t.shape.past + t.shape.period), t.eval x = holds
+
+/-- **Every expression has exactly one normal form.** -/
+def form_exists : Prop := ∀ e : Formula, ∃! F : Form, FormOf e.eval F
+
+/-- **Two expressions are equal exactly when their normal forms are the same.** -/
+def form_unique : Prop :=
+  ∀ (a b : Formula) (F G : Form), FormOf a.eval F → FormOf b.eval G → (a.Same b ↔ F = G)
+
+/-- `Formula.form` computes it. -/
+def form_computed : Prop := ∀ e : Formula, FormOf e.eval e.form
+
+/-- **What the two numbers of a form are.** A function is straight from `past` with `period` exactly when `past` is at or
+beyond the threshold of its form and `period` is a multiple of the period of its form. So every period that works from
+some threshold works from the least one. -/
+def form_shapes : Prop :=
+  ∀ (f : ℕ → ℤ) (F : Form), FormOf f F →
+    ∀ past period, Straight f past period ↔ 0 < period ∧ F.past ≤ past ∧ F.period ∣ period
+
+/-- A form gives the value of its function at every `x`. -/
+def form_says : Prop := ∀ (f : ℕ → ℤ) (F : Form), FormOf f F → ∀ x, F.at_ x = f x
+
+/-- **On a range.** Two expressions are equal on `0..n` exactly when their forms give the same values below `n`. Where `n`
+is at least the greater threshold and two common periods, that is when the forms are the same. The forms are those of the
+expressions with no size, so they are the same for every `n`. On a shorter range two different forms can agree. -/
+def form_on_range : Prop :=
+  ∀ (a b : Formula) (F G : Form), FormOf a.eval F → FormOf b.eval G → ∀ n,
+    ((∀ x < n, a.eval x = b.eval x) ↔ ∀ x < n, F.at_ x = G.at_ x) ∧
+      (Shape.enough ⟨F.past, F.period⟩ ⟨G.past, G.period⟩ ≤ n → ((∀ x < n, a.eval x = b.eval x) ↔ F = G))
+
+/-- What bounds the period and the threshold: the period divides the product of the divisors, the threshold is at most
+the one computed from the expression, and it is zero where the expression compares nothing. -/
+def form_bounds : Prop :=
+  ∀ (e : Formula) (F : Form), FormOf e.eval F →
+    F.period ∣ e.divisors ∧ F.past ≤ e.shape.past ∧ (e.compares = false → F.past = 0)
+
+/-- The normal form of a number, of the variable, of a quotient and a remainder of the variable, and of a clamp. -/
+def form_lit : Prop := ∀ c : ℤ, FormOf (Formula.lit c).eval ⟨0, 1, [c, c]⟩
+
+def form_var : Prop := FormOf Formula.var.eval ⟨0, 1, [0, 1]⟩
+
+def form_div : Prop :=
+  ∀ d : ℕ+, FormOf (Formula.var.div d).eval ⟨0, d, (List.range (2 * d)).map fun x : ℕ => (x : ℤ) / (d : ℕ)⟩
+
+def form_mod : Prop :=
+  ∀ d : ℕ+, FormOf (Formula.var.mod d).eval ⟨0, d, (List.range (2 * d)).map fun x : ℕ => (x : ℤ) % (d : ℕ)⟩
+
+/-- `max(x - c, 0)` stores a zero for each step ahead of its threshold: `c + 2` values. -/
+def form_clamp : Prop :=
+  ∀ c : ℕ, FormOf (((Formula.var.sub (.lit c)).max (.lit 0))).eval ⟨c, 1, List.replicate (c + 1) 0 ++ [1]⟩
 
 /-! ### The two theorems -/
 
