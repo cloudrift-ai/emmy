@@ -32,7 +32,7 @@ binds, where a value stands, and what the reader of an accumulator reads. The ru
 - Fusion is maximal and the form the smallest: nests share every loop they may share. Work that sharing repeats is for
   a later cut to remove, never a reason not to share.
 - One computation has one form, however it is written.
-- Indices are affine where they can be: a loop read by a quotient or a remainder is cut into the loops of its digits.
+- A nest of free loops is one loop: a read of one of its loops alone is a quotient or a remainder of it.
 - A value is a subroutine only where it is repeated work. Its parameters are chosen among the expressions it reads and
   their digits: the set whose box holds the fewest cells.
 - No size, cost or count decides a form, and no rule is for one shape.

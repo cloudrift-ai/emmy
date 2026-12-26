@@ -1357,8 +1357,8 @@ body that stores nothing by every value it computes. A read of a buffer the body
 the order of effects is in the numbers of the stores, and neither spelling nor where a statement stands reaches the key.
 A kernel is keyed as every other body is compared (`numbering::block_number`): a subroutine, a step of a recurrence and
 a carried state are the same reading with the buffers spelled another way. Clear external argument names remain on
-executable bodies; the key is digest material. A Loop op's identity reads its normal form written out, so its loops
-stand in their digits there; the operations' normal form alone cuts no loop.
+executable bodies; the key is digest material. A Loop op's identity reads its normal form written out, so each nest of
+its loops is one loop there; the operations' normal form alone joins no loop.
 
 - External buffers and carried states are keyed by use, never by spelling: colored by type
   (`identity_key(with_io=True)`) and by everything downstream of them, refined until the cells stop splitting. Those

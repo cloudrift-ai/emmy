@@ -99,8 +99,8 @@ way the normal form makes one. Making a subroutine is two layers as well: the ma
 name. Fusion's join takes the first alone (`stored_subroutine`), since what it joins is written out at once. The roll is
 the first step of the written-out form: a chain of values that are one step is one recurrence. The normal form also
 rolls a chain among the values the rule names and among the statements, and folds the copies among those values that one
-sum or one select reads, so both are found whether or not the body named them. Its last step writes the kernel's loops in
-the digits their reads say. The cut reads a kernel with the values of its steps computed where they are read
+sum or one select reads, so both are found whether or not the body named them. Its last step writes each nest of the
+kernel's loops as one loop. The cut reads a kernel with the values of its steps computed where they are read
 (`steps_written_out`). Normalization runs the same on every body, so it answers to no knob, pin or
 evidence, and nothing under `ir/` imports the pipeline that holds them. A Kernel IR body takes its optimizing steps
 alone (`optimize_body`: the exact simplifications and every value computed once): no identity reads a kernel body, so it
