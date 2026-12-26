@@ -27,7 +27,9 @@ use super::{
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, MemoKey, Subroutine};
 use crate::elementwise::Operation;
-use crate::expr::{Affine, Digit, Digits, Expr, ExprClass, Expression, SimplifyCtx, affine_form};
+use crate::expr::{
+    Affine, Digit, Digits, Expr, ExprClass, Expression, SimplifyCtx, affine_form, presburger,
+};
 use crate::field::{Axes, Exprs, Rewriter};
 use crate::numbering::{Apart, Holes, Key, Number, Value, at_its_nodes, places, role, unshared};
 use crate::order::updates_ahead;
@@ -950,28 +952,48 @@ impl<'a> Sites<'a> {
                 settled &= !stored.contains(&load.input);
             }
         });
-        // The loops around a value, as far in as the innermost it reads, repeat it where the box of its parameters
-        // holds fewer cells than they have trips: it reads one of them not at all, or through a quotient, a choice or a
-        // sum that takes fewer values, and is computed again where those come round. The box is the solved table's of
-        // this one value. One that reads no loop is moved out of them all by placement.
+        // The loops around a value, as far in as the innermost it reads, repeat it where two of their trips pass it
+        // the same arguments: it reads one of them not at all, or through a quotient, a choice or a sum that is one
+        // number at both, and is computed again there. That is a test of whole-number sums, asked of the trips and of
+        // the trips again ([`presburger::somewhere`]). No cells and no trips are counted, so a range that follows
+        // another coordinate, a guard and a size that is a name are read as they are, and the answer is of the value
+        // alone, whatever box its table is solved to. One that reads no loop is moved out of them all by placement.
         let repeats = || -> Option<bool> {
             let held = passed.iter().chain(&placed);
             let table: Vec<Expression> = held.map(|held| held.value.clone()).collect();
             let read = |name: &Name| table.iter().any(|held| held.free_vars().contains(name));
             let walked = &walked[..=walked.iter().rposition(read)?];
-            let reads = |passes: &Expression| {
-                let read = passes.free_vars();
-                read.iter().any(|name| walked.contains(name))
+            let again = |name: &Name| Name::new(&format!("_again_{name}"));
+            let to: HashMap<Name, Expression> = (walked.iter())
+                .map(|name| (*name, Expression::var(&again(name))))
+                .collect();
+            let mut both = ctx.clone();
+            for name in walked {
+                both.ranges.insert(again(name), *ctx.ranges.get(name)?);
+                if let Some(bound) = ctx.bounds.get(name) {
+                    both.bounds.insert(again(name), bound.substitute(&to));
+                }
+            }
+            let joined = |by: Operation, tests: Vec<Expression>| {
+                let both = |one, other| Expression::binary(by, one, other);
+                tests.into_iter().reduce(both)
             };
-            let found = solve(&[table], &[&ctx])?;
-            let moving = found.passed[0].iter().zip(&found.sides);
-            let mut moving = moving.filter(|(passes, _)| reads(passes));
-            let cells = moving.try_fold(1u128, |cells, (_, side)| cells.checked_mul(*side))?;
-            let trips = walked.iter().try_fold(1u128, |trips, name| {
-                let range = ctx.ranges.get(name)?;
-                trips.checked_mul(u128::try_from(range.hi - range.lo + 1).ok()?)
-            })?;
-            Some(cells < trips)
+            let moved = |name: &Name| {
+                let (one, other) = (Expression::var(name), Expression::var(&again(name)));
+                Expression::binary(Operation::NotEqual, one, other)
+            };
+            let apart = joined(Operation::LogicalOr, walked.iter().map(moved).collect())?;
+            let moving = table
+                .iter()
+                .filter(|held| held.free_vars().iter().any(|name| walked.contains(name)));
+            let alike = moving.map(|held| {
+                Expression::binary(Operation::Equal, held.clone(), held.substitute(&to))
+            });
+            let test = joined(
+                Operation::LogicalAnd,
+                std::iter::once(apart).chain(alike).collect(),
+            )?;
+            presburger::somewhere(&test, &both)
         };
         let repeated = settled && repeats().unwrap_or(false);
         let cell: Vec<Passed> = (index.iter())

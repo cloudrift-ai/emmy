@@ -507,22 +507,23 @@ type Asked = (
     Vec<(Name, Option<super::Interval>, Option<Expression>)>,
 );
 
+/// What is told of a test: whether it holds at some point, where that is known, and whether it holds at every one.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Told {
+    somewhere: Option<bool>,
+    everywhere: bool,
+}
+
 /// The tests decided in this process, each with the tests that fail beside it and what the ranges say of the names
 /// they read.
-pub(crate) fn decisions() -> &'static Memo<Asked, Option<bool>> {
-    static DECISIONS: OnceLock<Memo<Asked, Option<bool>>> = OnceLock::new();
+pub(crate) fn decisions() -> &'static Memo<Asked, Told> {
+    static DECISIONS: OnceLock<Memo<Asked, Told>> = OnceLock::new();
     DECISIONS.get_or_init(|| Memo::weighted(2_000_000, |key, _| 1 + key.1.len() as u64))
 }
 
-/// Whether `test` holds at every point `ctx` allows (`Some(true)`) or at none (`Some(false)`). `None` where it holds
-/// at some and fails at others, and where what it reads of whole-number sums does not tell.
-pub fn decided(test: &Expression, ctx: &SimplifyCtx) -> Option<bool> {
-    decided_where(test, &[], ctx)
-}
-
-/// [`decided`] at the points where every test of `failed` fails: a branch of a choice is read where the tests
-/// ahead of it failed. `Some(false)` where there is no such point.
-pub fn decided_where(test: &Expression, failed: &[Expression], ctx: &SimplifyCtx) -> Option<bool> {
+/// What is told of `test` at the points `ctx` allows where every test of `failed` fails. Nothing where a number
+/// outgrows the arithmetic.
+fn told(test: &Expression, failed: &[Expression], ctx: &SimplifyCtx) -> Told {
     let tests: Vec<Expression> = std::iter::once(test).chain(failed).cloned().collect();
     let names: Vec<Name> = tests.iter().flat_map(Expression::free_vars).collect();
     let key = (tests, ctx.of(&names));
@@ -540,7 +541,6 @@ pub fn decided_where(test: &Expression, failed: &[Expression], ctx: &SimplifyCtx
             for ahead in failed {
                 given.push(read.test(ahead, false, &mut whole)?.not()?);
             }
-            let mut whole = true;
             let over = read.test(test, true, &mut whole)?;
             let under = match whole {
                 true => over.clone(),
@@ -548,15 +548,53 @@ pub fn decided_where(test: &Expression, failed: &[Expression], ctx: &SimplifyCtx
             };
             given.extend(read.held.iter().cloned());
             let (held, mut fresh) = (Formula::All(given), read.unknowns);
-            if !satisfiable(Formula::All(vec![held.clone(), over]), &mut fresh)? {
-                return Some(false);
+            let mut any =
+                |test: Formula| satisfiable(Formula::All(vec![held.clone(), test]), &mut fresh);
+            if !any(over)? {
+                return Some(Told {
+                    somewhere: Some(false),
+                    everywhere: false,
+                });
             }
-            let fails = Formula::All(vec![held, under.not()?]);
-            (!satisfiable(fails, &mut fresh)?).then_some(true)
+            // What is read holds wherever the test does: a point of it is a point of the test only where all of the
+            // test was read, or what was left out is read as failing.
+            let somewhere = (whole || any(under.clone())?).then_some(true);
+            let everywhere = !any(under.not()?)?;
+            Some(Told {
+                somewhere,
+                everywhere,
+            })
         })();
-        Ok::<_, std::convert::Infallible>(told)
+        Ok::<_, std::convert::Infallible>(told.unwrap_or_default())
     });
     found.unwrap_or_else(|never| match never {})
+}
+
+/// Whether `test` holds at every point `ctx` allows (`Some(true)`) or at none (`Some(false)`). `None` where it holds
+/// at some and fails at others, and where what it reads of whole-number sums does not tell.
+pub fn decided(test: &Expression, ctx: &SimplifyCtx) -> Option<bool> {
+    decided_where(test, &[], ctx)
+}
+
+/// [`decided`] at the points where every test of `failed` fails: a branch of a choice is read where the tests
+/// ahead of it failed. `Some(false)` where there is no such point.
+pub fn decided_where(test: &Expression, failed: &[Expression], ctx: &SimplifyCtx) -> Option<bool> {
+    match told(test, failed, ctx) {
+        Told {
+            somewhere: Some(false),
+            ..
+        } => Some(false),
+        Told {
+            everywhere: true, ..
+        } => Some(true),
+        _ => None,
+    }
+}
+
+/// Whether `test` holds at some point `ctx` allows: `Some(false)` where it holds at none, `Some(true)` where a point
+/// is known, and `None` where what it reads of whole-number sums does not tell.
+pub fn somewhere(test: &Expression, ctx: &SimplifyCtx) -> Option<bool> {
+    told(test, &[], ctx).somewhere
 }
 
 /// Whether no whole numbers make every sum of `nought` nought and every sum of `least` at least nought: the points
@@ -628,6 +666,19 @@ mod tests {
         ];
         for (test, told) in rows {
             assert_eq!(decided(&parse(test).unwrap(), &ctx), *told, "{test}");
+        }
+        // A test holds somewhere where a point of it is known, whatever a part that is no test of sums comes to.
+        let rows: &[(&str, Option<bool>)] = &[
+            ("c < 2", Some(true)),
+            ("c < 2 && c >= 2", Some(false)),
+            ("i != j && i / 2 == j / 2", Some(true)),
+            ("i != j && 2 * i == 2 * j", Some(false)),
+            ("c < 2 && x < y", None),
+            ("c < 2 || x < y", Some(true)),
+            ("t != i && t == i + 1", Some(false)),
+        ];
+        for (test, told) in rows {
+            assert_eq!(somewhere(&parse(test).unwrap(), &ctx), *told, "{test}");
         }
         // A branch is read where the tests ahead of it failed.
         let rows: &[(&str, &[&str], Option<bool>)] = &[

@@ -532,6 +532,40 @@ between two nests. Whether it is transitive in practice is not checked. Two more
 one body merge, and the order of the stores inside one loop has to be free. A nest that reads what another stores is
 not covered.
 
+## Repeated work as a question, not a count
+
+Proposed 2026-12-26 as the next problem, and the user: "Ok, proceed". Built, not committed.
+
+A value was repeated work where the box of its parameters had fewer cells than its loops take trips. The count read
+a range that follows another coordinate by its hull, a guard too wide and a named size at 2^30, and it depended on the
+box the solver picked. Now: a value is repeated work where two different trips of the loops around it, as far in as
+the innermost it reads, pass it the same arguments. That is a test of whole-number sums over the trips and the trips
+again, and the decision says whether it holds somewhere (`presburger::somewhere`). No solver is asked.
+
+- Of the decisions the form, settle and answer tests take, 86 differ, all the same way: repeated now, and not by the
+  count. None goes the other way. `c / 2`, `c / 3` over 6 trips is repeated: trips 0 and 1 read one cell. So is
+  `a1 - a0 - a2 + 4`, `a2` under `a1 in 0..a0 + 1`, at the trips (0, 0) and (1, 1). 17 of the 86 hold the generator's
+  choice.
+- Two forms move of the 1,457 test kernels, both reviewed kernels. Few move because every store is a subroutine
+  already; the decision matters for a value that is not stored.
+- One node more failed at first, 80 for 79: reviewed kernel 83, "a reduction that reads through a guard", whose
+  form was not final. Traced on the user's word, and mended. The cause was not the decision. The kernel written out
+  had two forms: a sum under a guard that shared its loop with another sum kept its guard, and the same sum in a loop
+  of its own ran over the range the guard leaves. The form put the two sums in two subroutines, so read again from
+  its own text the guard was a range, and the rule read another kernel. Now a loop of several reductions is asked as
+  a loop for each where a guard bounds one of them, as the steps that walk a loop forwards and take one value out
+  of it already ask (`reductions_apart`); those that walk alike are one loop again. Kernel 83 is final, and 79 nodes
+  fail, the same as before the decision changed. One more form moved for it, in `read_under_demand`: a maximum under
+  `p0 + 1 == a1` beside a minimum runs over `p0 + 1..2` in a loop of its own.
+- The crate tests fail at the same four. The run time is about 5 percent more, within what the machine varies.
+
+**Decided by the user, 2026-12-26: "At some outer value. Keep what is built: repeated if two trips agree
+anywhere."** "Somewhere" also means at some value of the loops outside.
+`1 == p ? a : 0` over two trips of `a` passes one number at both where `p` is not 1, and two where it is. It is called
+repeated: at some `p` the work is done twice. The other reading, repeated only where two trips agree at every outer
+value, is a question with two quantifiers, which the decision does not answer as it stands. A size that is a name is
+read the same way: repeated where some size has two such trips.
+
 ## The decisions at every size below the bound
 
 Reported 2026-12-26 by the session that runs the Lean proof, at the owner's request. Information, not decisions.
@@ -570,6 +604,38 @@ in no table, only its least value.
 
 Two of these the decision of whole-number sums may now read exactly, and neither is tried: a range that follows
 another coordinate, which it holds as a constraint and not by its hull, and a guarded argument's values.
+
+## A normal form of one coordinate, and a decision of the owner
+
+Reported 2026-12-26 by the session that runs the Lean proof. Checked here: the two pull requests exist. Not checked:
+the proofs.
+
+The owner asked that session whether a standard theory could stand in for the decision written by hand in
+`expr/presburger.rs`, and decided to put the theory in place first and build the algorithm after. Proved so far, for
+an expression of one loop variable: numbers, the variable, sums, multiples, quotients and remainders by a positive
+number, a least, a greatest, and choices by tests.
+
+- **With no size** (PR #1745, a draft). Past a threshold such an expression is a straight line on each residue class
+  of a period, both computed from the expression. So two expressions are equal at every value exactly when they agree
+  below a bound of threshold and periods, and a test holds everywhere exactly when it does below its own: decided by
+  evaluating at a bounded number of points, with no prover. Every expression has one normal form, and two are equal
+  exactly when their forms are. Its build checks `2 * ((1 <= x ? x : 0) / 2) + x % 2` is `x`, and
+  `1 == x % 2 || 1 != x` holds at every `x`: the two the simplifier here missed. The form as computed is no
+  algorithm to copy: a clamp at 4,096 stores 4,098 values. The test by values is practical as it stands.
+- **On a range** (PR #1746, a draft). The form of a function on `0..n` is the one that fits it there with the fewest
+  stored values, then the least period: exactly one, and two functions agree on the range exactly when their forms
+  are one. A clamp that never bites on the range has the form of its operand, and a choice whose test holds all over
+  it the form of its first side: properties of the form, not rewrite rules.
+- **Decided by the owner, 2026-12-26: "Digits come first. Keep the rule; quotients and remainders of a box come from
+  the box lemma."** On a loop that wraps exactly twice, fewest stored values reads `x % 4` on `0..8` as `x` ahead of
+  4 and `x - 4` from 4 on. So where the cells of a nest fill a box, the box lemma fixes its edges, and a quotient and
+  a remainder that are those edges come from the box. The form on a range is for what is left: a clamp, a choice, an
+  irregular index.
+
+Limits: one variable. An expression of two coordinates (`(i + j) / 2`, `minimum(i, j)`) and a test over several
+joined by `||` still need a decision procedure, which is what `expr/presburger.rs` is. Where the two meet is not
+settled: the decision here says whether a test is constant and whether two sums are equal, over any number of
+coordinates, and gives no form.
 
 ## Answers from the Lean session
 
