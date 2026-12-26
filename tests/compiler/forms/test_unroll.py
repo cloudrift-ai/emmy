@@ -12,7 +12,7 @@ import pytest
 
 from emmy.compiler.ir.elementwise import ElementwiseImpl
 from emmy.compiler.ir.stmt import normalize_body, parse_body
-from tests.compiler.forms.kernels import STARTED, Run, cell
+from tests.compiler.forms.kernels import Run, cell
 from tests.compiler.forms.unroll import Applied, Cell, OutsideOpset, Term, form, table
 
 
@@ -76,9 +76,9 @@ def test_a_split_of_heads() -> None:
 
 def test_masked_rows() -> None:
     assert _spelled(MASKED_ROWS) == {
-        "out[0]": "s[0,0]",
-        "out[1]": "maximum(s[1,0], s[1,1])",
-        "out[2]": "maximum(s[2,0], s[2,1], s[2,2])",
+        "out[0]": "maximum(-1e+30, s[0,0])",
+        "out[1]": "maximum(-1e+30, s[1,0], s[1,1])",
+        "out[2]": "maximum(-1e+30, s[2,0], s[2,1], s[2,2])",
     }
 
 
@@ -127,18 +127,23 @@ LAWS = {
         _reduced("add", "0..3"),
         "for i in 0..3:\n  a = load X[i, 0]\n  b = load X[i, 1]\n  c = load X[i, 2]\n  v = c + a + b\n  out[i] = v",
     ),
-    "a maximum over its trips": (
+    # A loop starts a maximum from -1e30, which is one of its operands.
+    "a maximum over its trips and what it starts from": (
         _reduced("maximum", "0..3"),
-        "for i in 0..3:\n  a = load X[i, 0]\n  b = load X[i, 1]\n  c = load X[i, 2]\n  v = maximum(c, maximum(a, b))\n  out[i] = v",
+        "for i in 0..3:\n  a = load X[i, 0]\n  b = load X[i, 1]\n  c = load X[i, 2]\n"
+        "  v = maximum(c, maximum(maximum(a, -1e30), b))\n  out[i] = v",
     ),
     "a sum over two loops": (
         "for j in 0..2:\n  for k in 0..3 seed=false:\n    x = load X[3 * j + k]\n    s <- add(s, x) over j, k\nout[0] = s",
         "for k in 0..6:\n  x = load X[k]\n  s <- add(s, x) over k\nout[0] = s",
     ),
     "a sum of one trip": (_reduced("add", "0..1"), "for i in 0..3:\n  x = load X[i, 0]\n  out[i] = x"),
-    "a maximum of one trip": (_reduced("maximum", "0..1"), "for i in 0..3:\n  x = load X[i, 0]\n  out[i] = x"),
+    "a maximum of one trip": (
+        _reduced("maximum", "0..1"),
+        "for i in 0..3:\n  x = load X[i, 0]\n  v = maximum(-1e30, x)\n  out[i] = v",
+    ),
     "a sum of no trip": (_reduced("add", "0..0 of 4"), _reduced("add", "0..4", "x - x")),
-    "a maximum of no trip": (_reduced("maximum", "0..0 of 4"), _reduced("maximum", "0..4", "-inf")),
+    "a maximum of no trip": (_reduced("maximum", "0..0 of 4"), _reduced("maximum", "0..4", "-1e30")),
     "a literal bound by a let": ("let f32 v = 0.5\nfor i in 0..2:\n  out[i] = v", "for i in 0..2:\n  v = 0.5\n  out[i] = v"),
     "a range to a remainder": (
         "for a in 0..6:\n  for j in 0..a % 3 + 1 of 3:\n    x = load X[a / 3, a % 3, j]\n    s <- add(s, x) over j\n"
@@ -177,6 +182,11 @@ def test_a_law_gives_one_table(law: str) -> None:
 # --- what is no law --------------------------------------------------------------------------------------------------
 
 NO_LAWS = {
+    "a maximum over a loop and of its trips alone": (
+        _reduced("maximum", "0..3"),
+        "for i in 0..3:\n  a = load X[i, 0]\n  b = load X[i, 1]\n  c = load X[i, 2]\n  v = maximum(c, maximum(a, b))\n  out[i] = v",
+    ),
+    "a maximum of one trip and the trip": (_reduced("maximum", "0..1"), "for i in 0..3:\n  x = load X[i, 0]\n  out[i] = x"),
     "a product over a sum": (_value("(x + y) * z"), _value("x * z + y * z")),
     "a product over a reduction": (
         _reduced("add", "0..3", "x * x"),
@@ -225,11 +235,10 @@ def _computed(term: Term) -> float:
 @pytest.mark.parametrize("name", [*LAWS, *NO_LAWS])
 @pytest.mark.filterwarnings("ignore:invalid value:RuntimeWarning")
 def test_a_table_holds_the_numbers_the_kernel_computes(name: str) -> None:
-    """Over numbers the kernel stores what its table says. The interpreter starts a maximum from a number that stands
-    for ``-inf``, which is what the table holds."""
+    """Over numbers the kernel stores what its table says, the number a maximum starts from too."""
     for text in {**LAWS, **NO_LAWS}[name]:
         given = parse_body(text)
-        stored = {place: -math.inf if value <= -STARTED else value for place, value in Run(given).stored.items()}
+        stored = Run(given).stored
         said = {place: _computed(term) for place, term in table(given).items()}
         assert said == pytest.approx(stored, rel=1e-4, abs=1e-4, nan_ok=True)
 

@@ -14,7 +14,7 @@ from tests.compiler.forms.enumerate import kernels
 from tests.compiler.forms.unroll import table
 
 #: By size: the kernels up to it, the tables they have, and the tables two or more of them share.
-COUNTS = {1: (0, 0, 0), 2: (1, 1, 0), 3: (13, 8, 4), 4: (154, 63, 30), 5: (2270, 670, 354)}
+COUNTS = {1: (0, 0, 0), 2: (1, 1, 0), 3: (13, 8, 4), 4: (154, 65, 30), 5: (2270, 693, 372)}
 
 
 @pytest.mark.parametrize("size", COUNTS)
@@ -33,8 +33,8 @@ MET = {
         "f32 v0 = load X[0]\nf32 v1 = load X[1]\nout[0] = v0\nout[1] = v1",
     ),
     "a reduction and its trips": (
-        "for i in 0..2:\n  f32 v0 = load X[i]\n  v1 <- maximum(v1, v0) over i\nout[0] = v1",
-        "f32 v0 = load X[0]\nf32 v1 = load X[1]\nv2 = maximum(v0, v1)\nout[0] = v2",
+        "for i in 0..2:\n  f32 v0 = load X[i]\n  v1 <- add(v1, v0) over i\nout[0] = v1",
+        "f32 v0 = load X[0]\nf32 v1 = load X[1]\nv2 = v0 + v1\nout[0] = v2",
     ),
     "a walk forwards and backwards": (
         "for i in 0..3:\n  f32 v0 = load X[i]\n  v1 <- add(v1, v0) over i\nout[0] = v1",

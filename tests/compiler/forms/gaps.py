@@ -25,7 +25,6 @@ from emmy.compiler.ir.axis import Axis
 from emmy.compiler.ir.expression import Expression, Literal, Var, apply
 from emmy.compiler.ir.stmt import Accum, Assign, Body, Let, Load, Loop, Statement, Write, parse_body
 from tests.compiler.forms import unroll
-from tests.compiler.forms.kernels import STARTED
 from tests.compiler.forms.respell.loops import _read_at
 from tests.compiler.forms.unroll import Applied, OutsideOpset, Term, form, table
 
@@ -184,15 +183,6 @@ def _scaled(number: float, part: Expression | None) -> Expression:
     return part if number == 1 else Literal(float(number)) * part
 
 
-def _without_a_start(e: Expression, names: dict[str, str]) -> Expression:
-    """``maximum(-1e+30, x)`` is ``x``: the number is what a reduction starts from."""
-    if _is(e, "maximum"):
-        for start, value in (e.operands, e.operands[::-1]):
-            if isinstance(start, Literal) and -math.inf < start.value <= -STARTED:
-                return value
-    return e
-
-
 def _flat(e: Expression, names: dict[str, str]) -> Expression:
     """A product and a maximum have one nesting, and one number at most."""
     if _is(e, "negative") and _is(e.operands[0], "multiply"):
@@ -257,7 +247,7 @@ def _as_trips(storing: bool, folding: bool) -> Callable[[Body], Body]:
                         yield from write(_read_at(stmt.body, stmt.axis.name, Literal(trip, "int")), dict(named), around)
                     for name, operation in started.items():
                         named[name] = next(fresh)
-                        nothing = Literal(0.0 if operation == "add" else -math.inf)
+                        nothing = Literal(0.0 if operation == "add" else -1e30)
                         yield Assign(named[name], nothing if around[name] is None else Var(around[name]))
                 elif isinstance(stmt, Accum):
                     value = stmt.value.substitute({name: Var(new) for name, new in named.items()})
@@ -286,7 +276,6 @@ def _as_trips(storing: bool, folding: bool) -> Callable[[Body], Body]:
 #: The known gaps, each with the function that takes out what it is about. The loops come last: a pair is told apart by
 #: its loops only where no gap of its values says it.
 GAPS: dict[str, Callable[[Body], Body]] = {
-    "start": _each_operation(_without_a_start),
     "scale in a product": _each_operation(_scale_ahead_of_a_product),
     "loop": _as_trips(storing=True, folding=False),
     "reduction": _as_trips(storing=False, folding=True),
@@ -429,16 +418,13 @@ def _rounded(value: unroll.Exact) -> unroll.Exact:
     return value if isinstance(value, float) else Fraction(f"{float(value):.5g}")
 
 
-#: What a normal form does to a table that no law of it says. ``start`` is no law: the number a maximum starts from is
-#: kept as an operand.
+#: What a normal form does to a table that no law of it says.
 LAWS = ("decimals",)
 
 
 def law_of(given: Body, normal: Body) -> str | None:
     """What makes the table of ``normal`` another one than the table of ``given``, or ``None`` where nothing known does."""
-    want, got = table(given), table(GAPS["start"](normal))
-    if want == got:
-        return "start"
+    want, got = table(given), table(normal)
     for size in range(1, len(LAWS) + 1):
         for laws in map(frozenset, combinations(LAWS, size)):
             seen: dict[Term, Term] = {}

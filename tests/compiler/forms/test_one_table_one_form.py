@@ -71,7 +71,6 @@ RESPELLERS |= {
 
 #: The respellers a gap was met through. They run in :func:`test_wide` alone.
 MEETS_A_GAP = {
-    "fold_a_total_over_one_trip",
 }
 
 

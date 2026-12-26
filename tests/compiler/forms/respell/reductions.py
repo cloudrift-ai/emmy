@@ -370,10 +370,12 @@ def fold_several_trips_at_once(site: Site) -> Block | None:
 
 @_respeller
 def fold_a_total_over_one_trip(site: Site) -> Block:
-    """A total is folded once more, by a loop of one trip, in a sum or in a maximum."""
+    """A total is folded once more, by a loop of one trip: in a sum, which starts from zero, or where the total is a
+    maximum in a maximum, which starts from the number the total started from."""
     name = site.shuffled()[0]
     once, axis = site.fresh(name), site.fresh(site.axis)
-    fold = Accum(name=name, value=Var(once), op=ElementwiseImpl(site.rng.choice(["add", "maximum"])), axes=(axis,))
+    folds = {stmt.op.name for stmt in site.loop.body.iter() if isinstance(stmt, Accum) and stmt.name == name}
+    fold = Accum(name=name, value=Var(once), op=ElementwiseImpl(site.rng.choice(sorted({"add"} | (folds & {"maximum"})))), axes=(axis,))
     return site.replaced(site.loop.rename({name: once}), _loop(axis, _whole(1), 1, (fold,)))
 
 

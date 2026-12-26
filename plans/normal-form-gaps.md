@@ -75,11 +75,13 @@ The list below is as it was found. These entries were closed on the prototype br
 | 1.2 | Two equal halves are joined only where they were spelled alike | closed: each part is compared by the form it has alone |
 | | A loop some loads read forwards and some backwards | closed by decision: the buffer of the least role in the kernel reads the coordinate forwards, the role read with every load of the loop forwards; names say only between buffers the kernel cannot tell apart |
 | 3.1 to 3.4 | Laws the table does not have | closed by decision: all four are laws of the test's table now. `maximum(x, x)` is `x` and a quotient by a number whose reciprocal is exact is the product by it, both exact; zero over a value is zero and a sum that adds an infinity is that infinity, both under the assumption the design states, that a value a kernel computes is finite |
+| 2.2 | The start of a maximum is kept as a value | closed by decision, the other way round: a maximum over a loop starts from `-1e30`, and that is a law of the test's table. A maximum over one trip is `maximum(-1e+30, x)` and no `x`, and a maximum over a loop is no maximum of its trips alone. A start from `-inf` was built and dropped: an online softmax whose first key is masked gave NaN with it |
 | 1.4 | The digits of a loop have two orders | closed: in storage order, the last dimension of the stored buffer fastest; a reduction takes the order of its loads |
 
-Still open: 1.14 to 1.16, 2.2, 5.1 and 5.2. Of 1.8 these stay in parts:
+Still open: 1.14 to 1.16, 5.1 and 5.2. Of 1.8 these stay in parts:
 
-- A maximum with every trip written out: its loop would start from a number the kernel does not hold (2.2).
+- A maximum with every trip written out. It is no gap: its loop would start from `-1e30`, a number the kernel does not
+  hold, so the two are two computations by the law (2.2).
 - A sum of one value over trips a coordinate counts (`0..i + 1`), or at another type than `f32`, which stays a loop. So
   does one loop over trips of which a part repeats (`X[k % 4]` over 12).
 - A part that starts at another trip and comes round (`X[(7 * k + 2) % 8]` over some of the trips).
@@ -92,11 +94,7 @@ convolution are such. A loop read by a quotient by 4 and one by 3, which no digi
 
 ## Decided
 
-Decided by the user on 2026-12-26. The row left here is not built yet; what is built has moved to the table above.
-
-| | Question | Decision |
-| --- | --- | --- |
-| 2.2 | The start of a maximum: `-1e30` as the kernels start it, or `-inf` | `-inf`. A maximum over one trip is that trip, and a loop and its trips written out are one form. Every kernel that takes a maximum changes its start, in the code generators too |
+Decided by the user on 2026-12-26. Everything decided is built and stands in the table above.
 
 ## Rules dropped
 

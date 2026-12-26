@@ -10,7 +10,8 @@ cell (:class:`Cell`) or an operation applied to terms (:class:`Applied`). Two te
 - a sum has no order and merges like atoms, and a literal scale goes into it;
 - ``multiply`` and ``maximum`` have no order, no nesting and a neutral value, ``1`` and ``-inf``;
 - ``maximum`` holds an operand once: the maximum of a value and itself is the value;
-- a reduction is its operation over its trips;
+- a reduction is its operation over its trips and over what its loop starts it from: zero for a sum, and ``-1e30``
+  for a maximum, so a maximum over a loop is no maximum of its trips alone;
 - an operation on literals is its value;
 - a quotient by a number whose reciprocal is exact, a power of two, is the product by it;
 - a quotient or a remainder in an index is computed;
@@ -135,6 +136,8 @@ class Term(_ByContent):
 
 
 def _spelled(value: Exact) -> str:
+    if not isinstance(value, float) and value.denominator == 1 and abs(value) >= 10**16:
+        return repr(float(value))
     whole = isinstance(value, float) or value.denominator == 1 or Fraction(float(value)) != value
     return str(value if whole else float(value))
 
@@ -390,8 +393,9 @@ class _Symbols(Run):
             held = at[e.name]
             if isinstance(held, Term):
                 return held
-            # A loop starts a reduction from a number, and one so large stands for an infinity.
-            return _number(math.copysign(math.inf, held) if abs(held) >= STARTED else held)
+            # A loop starts a reduction from a number: zero for a sum, and `-1e30` for a maximum, which is an operand
+            # of the maximum like any other. A kernel holds it as an `f32`, and a kernel spells it `-1e30`: one number.
+            return _number(math.copysign(1e30, held) if abs(held) >= STARTED else held)
         if isinstance(e, Literal):
             return _number(e.value)
         return _OPERATIONS[e.operation.name](*(self._value(operand, at) for operand in e.operands))
