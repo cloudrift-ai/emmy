@@ -444,9 +444,27 @@ out. Move a statement where nothing waits on it. Rename.
 Done when, for each of T3a to T3c: every respeller applies to at least one seed, and a test holds
 `table(respelled) == table(given)` for every seed it applies to.
 
-**T4. The enumeration.** List every kernel of the opset up to a size: so many loops, extents 2 and 3, so many
-statements, one or two buffers. Each kernel is in scope: every output cell written once, every load inside its buffer.
-Done when: the count for each small size is pinned in a test, and no two kernels listed are the same text.
+**T4. The enumeration.** Done: `enumerate.py` holds `kernels(size)`, and its docstring says exactly what a size lists.
+The size of a kernel is the number of its statements, plus the number of its indices and ranges that hold an
+operation. A size holds every kernel built from loops over 2 and 3 trips, at most two deep, two inputs and one output
+of one dimension, a small set of indices, five operations of a value, and both reductions. Two kernels that differ
+only by names, by the order of statements or by the order of operands are listed once. Most of the kernels share a
+table with another:
+
+| Size | Kernels | Tables | Tables two or more kernels share | Kernels that share one |
+| --- | --- | --- | --- | --- |
+| 3 | 13 | 9 | 3 | 7 |
+| 4 | 154 | 80 | 32 | 106 |
+| 5 | 2,270 | 949 | 448 | 1,769 |
+| 6 | 40,613 | 13,759 | 7,135 | 33,989 |
+
+`test_enumerate.py` pins the sizes up to 5, in a few seconds. Size 6 takes under a minute to list and to read, and is
+for a run on another machine. Left open:
+
+- A row's reduction over `X[3 * i + j]` starts at size 6. Two reductions in one loop meet the same two in two loops
+  at size 7.
+- No kernel holds a `Let`, a subtraction, a division or a buffer of two dimensions. The seeds hold the last three.
+- `maximum(x, x)` is in many kernels. The normalizer makes it `x`, which is no law of the table, so T5 meets it first.
 
 **T5. The test, and the list of gaps.** For each seed, apply chains of respellers picked by a seed number, and hold the
 three checks. For the enumeration, group by table and hold the same. Print a failure as its smallest pair: two
