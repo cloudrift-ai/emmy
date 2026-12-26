@@ -1,14 +1,14 @@
-import NormalForm.Normal
+import NormalForm.Rebuild
 
 /-!
 # Kernels the definitions are checked on
 
-Every `#guard` here runs when the project builds. The first three kernels are the plan's worked examples, each beside
-a kernel with the same table that is not normal. Then comes a whole attention, and last are pairs of normal kernels with
-one table: what the six conditions do not decide.
+Every `#guard` here runs when the project builds. Each example is a kernel, its table, its normal form, and another
+kernel that computes the same thing and so has the same normal form.
 
 Above each kernel stands its Loop IR. Below, loops and values are numbers, by their place in the text: `a n` is the
-coordinate of loop `n`, and `v n` is value `n`. Buffers are numbered as the kernel lists them.
+coordinate of loop `n`, and `v n` is value `n`. Buffers are numbered as the kernel lists them. In a normal form an index
+is `index c [b, …]`: the constant `c`, and for each loop around it the multiples of its trip and of its quotients.
 -/
 
 namespace NormalForm.Examples
@@ -27,6 +27,14 @@ instance : Mul (Expr Name) := ⟨.mul⟩
 
 /-- An input cell as a tree. -/
 def cell (b : Buffer) (place : List ℤ) : Tree := .cell b place
+
+def index (constant : ℤ) (parts : List (List ℤ)) : Affine := ⟨constant, parts⟩
+
+/-- An operand that is no reduction, under `loops` loops: its extent and its count are 1. -/
+def one (extents : List ℕ) (v : Value) : ℕ × Affine × Value := (1, ⟨1, extents.map fun n => List.replicate (n - 1) 0⟩, v)
+
+/-- The sum that is `v` taken once, as every operand but those of a sum is. -/
+def once (extents : List ℕ) (v : Value) : Value := .apply (.sum [1] 0) [one extents v]
 
 /-! ### The matrix product -/
 
@@ -66,12 +74,19 @@ def matrixProductUnrolled : Kernel where
       write 2 [a 0] (v 9)]]
 
 #guard matrixProduct.WellFormed ∧ matrixProductUnrolled.WellFormed
-#guard table matrixProduct =
-  [0, 1].map fun i => (⟨2, [i]⟩, .apply (.sum [1, 1, 1] 0) ([0, 1, 2].map fun k =>
-    .apply .product [cell 0 [i, k], cell 1 [k]]))
+#guard table matrixProduct = [0, 1].map fun i => (⟨2, [i]⟩, .apply (.sum [1] 0) [[0, 1, 2].map fun k =>
+  .apply .product [[(cell 0 [i, k]).once], [(cell 1 [k]).once]]])
 #guard Equivalent matrixProduct matrixProductUnrolled
-#guard IsNormal matrixProduct ∧ Regular matrixProduct
-#guard ¬ IsNormal matrixProductUnrolled
+
+/-- `for i in 0..2: out[i] = sum over k in 0..3 of A[i, k] * B[k]` -/
+def matrixProductNormal : NormalKernel where
+  inputs := matrixProduct.inputs
+  outputs := matrixProduct.outputs
+  nests := [⟨2, [0], [2], .apply (.sum [1] 0) [(3, index 3 [[0]], .apply .product [
+    one [2, 3] (once [2, 3, 1] (.cell 0 [index 0 [[1], [0, 0], [], []], index 0 [[0], [1, 0], [], []]])),
+    one [2, 3] (once [2, 3, 1] (.cell 1 [index 0 [[0], [1, 0], [], []]]))])]⟩]
+
+#guard NormalOf matrixProduct matrixProductNormal ∧ NormalOf matrixProductUnrolled matrixProductNormal
 
 /-! ### The split of heads -/
 
@@ -104,7 +119,7 @@ def splitHeadsFlat : Kernel where
   outputs := splitHeads.outputs
   body := [loop 0 8 none [load 0 0 [a 0], write 1 [.div (a 0) 4, .mod (a 0) 4] (v 0)]]
 
-/-- `out[4 * h + p] = X[4 * h + p]`: a plain copy in two loops, which is one loop of 8. -/
+/-- `out[4 * h + p] = X[4 * h + p]`: a plain copy in two loops. -/
 def copyInDigits : Kernel where
   inputs := [(0, [8])]
   outputs := [(1, [8])]
@@ -121,12 +136,50 @@ def copy : Kernel where
   body := [loop 0 8 none [load 0 0 [a 0], write 1 [a 0] (v 0)]]
 
 #guard splitHeads.WellFormed ∧ splitHeadsFlat.WellFormed ∧ copyInDigits.WellFormed ∧ copy.WellFormed
-#guard table splitHeads =
-  [(0, 0), (0, 1), (0, 2), (0, 3), (1, 0), (1, 1), (1, 2), (1, 3)].map fun (h, p) => (⟨1, [h, p]⟩, cell 0 [4 * h + p])
+#guard table splitHeads = [(0, 0), (0, 1), (0, 2), (0, 3), (1, 0), (1, 1), (1, 2), (1, 3)].map fun (h, p) =>
+  (⟨1, [h, p]⟩, (cell 0 [4 * h + p]).once)
 #guard Equivalent splitHeads splitHeadsFlat ∧ Equivalent copy copyInDigits
-#guard IsNormal splitHeads ∧ Regular splitHeads ∧ IsNormal copy ∧ Regular copy
-#guard ¬ IsNormal splitHeadsFlat
-#guard ¬ IsNormal copyInDigits
+
+/-- `for h in 0..2: for p in 0..4: out[h, p] = X[4 * h + p]` -/
+def splitHeadsNormal : NormalKernel where
+  inputs := splitHeads.inputs
+  outputs := splitHeads.outputs
+  nests := [⟨1, [0, 0], [2, 4], once [2, 4] (.cell 0 [index 0 [[4], [1, 0, 0], []]])⟩]
+
+/-- `for i in 0..8: out[i] = X[i]` -/
+def copyNormal : NormalKernel where
+  inputs := copy.inputs
+  outputs := copy.outputs
+  nests := [⟨1, [0], [8], once [8] (.cell 0 [index 0 [[1, 0, 0, 0, 0, 0, 0], []]])⟩]
+
+#guard NormalOf splitHeads splitHeadsNormal ∧ NormalOf splitHeadsFlat splitHeadsNormal
+#guard NormalOf copy copyNormal ∧ NormalOf copyInDigits copyNormal
+
+-- one nest for the two rows is the only one: two nests of one computation are not normal
+#guard ¬ IsNormal { splitHeadsNormal with nests := [
+  ⟨1, [0, 0], [1, 4], once [1, 4] (.cell 0 [index 0 [[], [1, 0, 0], []]])⟩,
+  ⟨1, [1, 0], [1, 4], once [1, 4] (.cell 0 [index 4 [[], [1, 0, 0], []]])⟩] }
+
+/--
+```
+for i in 0..8:
+  x = load X[i / 4, i % 4]
+  out[i] = x
+```
+-/
+def mergeHeads : Kernel where
+  inputs := [(0, [2, 4])]
+  outputs := [(1, [8])]
+  body := [loop 0 8 none [load 0 0 [.div (a 0) 4, .mod (a 0) 4], write 1 [a 0] (v 0)]]
+
+/-- `for i in 0..8: out[i] = X[i / 4, i - 4 * (i / 4)]` -/
+def mergeHeadsNormal : NormalKernel where
+  inputs := mergeHeads.inputs
+  outputs := mergeHeads.outputs
+  nests := [⟨1, [0], [8], once [8] (.cell 0 [
+    index 0 [[0, 0, 0, 1, 0, 0, 0], []], index 0 [[1, 0, 0, -4, 0, 0, 0], []]])⟩]
+
+#guard mergeHeads.WellFormed ∧ NormalOf mergeHeads mergeHeadsNormal
 
 /-! ### The masked rows -/
 
@@ -149,7 +202,7 @@ def maskedRows : Kernel where
         accum 1 .maximum (v 0) [1]],
       write 1 [a 0] (v 1)]]
 
-/-- Row 0 apart, as the copy `out[0] = S[0, 0]` it looks like, ahead of rows 1 and 2 in a loop. -/
+/-- Row 0 as the copy `out[0] = S[0, 0]`, ahead of rows 1 and 2 in a loop. -/
 def maskedRowsApart : Kernel where
   inputs := maskedRows.inputs
   outputs := maskedRows.outputs
@@ -163,21 +216,26 @@ def maskedRowsApart : Kernel where
       write 1 [a 0 + 1] (v 2)]]
 
 #guard maskedRows.WellFormed ∧ maskedRowsApart.WellFormed
-#guard table maskedRows = [
-  (⟨1, [0]⟩, cell 0 [0, 0]),
-  (⟨1, [1]⟩, .apply .maximum [cell 0 [1, 0], cell 0 [1, 1]]),
-  (⟨1, [2]⟩, .apply .maximum [cell 0 [2, 0], cell 0 [2, 1], cell 0 [2, 2]])]
-#guard Equivalent maskedRows maskedRowsApart
-#guard IsNormal maskedRows ∧ Regular maskedRows
-#guard ¬ IsNormal maskedRowsApart
+#guard table maskedRows = [0, 1, 2].map fun i => (⟨1, [(i : ℕ)]⟩,
+  (Tree.apply .maximum [(List.range (i + 1)).map fun k => (cell 0 [i, k]).once]).once)
+-- the law the proof leaves out: the maximum of `S[0, 0]` alone is not `S[0, 0]`
+#guard ¬ Equivalent maskedRows maskedRowsApart
+
+/-- `for i in 0..3: out[i] = maximum over k in 0..i + 1 of S[i, k]` -/
+def maskedRowsNormal : NormalKernel where
+  inputs := maskedRows.inputs
+  outputs := maskedRows.outputs
+  nests := [⟨1, [0], [3], once [3] (.apply .maximum [(3, index 1 [[1, 0], []],
+    once [3, 1, 3] (.cell 0 [index 0 [[1, 0], [], [0, 0], []], index 0 [[0, 0], [], [1, 0], []]]))])⟩]
+
+#guard NormalOf maskedRows maskedRowsNormal
 
 /-! ### A whole attention
 
-The seed kernel of the plan's test: 4 query heads over 2 key heads, a sequence of 3, heads of 6 and a hidden size of 24,
-with the literal `2/5` for its scale. It holds what a layer needs beside the examples above: reductions in reductions, a
-chain of reductions over one range, grouped keys, and a first row where every score cancels. -/
+4 query heads over 2 key heads, a sequence of 3, heads of 6 and a hidden size of 24, with the literal `2/5` for the
+scale. Its normal form is long, so it is computed. -/
 
-/-- The attention as the seed writes it, with one loop over the query heads and the key head read as `h / 2`.
+/-- One loop over the query heads, with the key head read as `h / 2`.
 ```
 for h in 0..4:
   for i in 0..3:
@@ -195,7 +253,7 @@ for h in 0..4:
       O[i, 6 * h + d] = y
 ```
 -/
-def attentionSeed : Kernel where
+def attention : Kernel where
   inputs := [(0, [4, 3, 6]), (1, [2, 3, 6]), (2, [2, 3, 6])]
   outputs := [(3, [3, 24])]
   body :=
@@ -224,11 +282,10 @@ def attentionSeed : Kernel where
             accum 19 .add (v 18) [7]],
           write 3 [a 1, (6 : ℤ) * a 0 + a 6] (v 19)]]]]
 
-/-- The same attention, normal: the loop over the query heads is two loops, over the key heads and over the two query
-heads of each, and the row is the outermost, as the output stores it. -/
-def attention : Kernel where
-  inputs := attentionSeed.inputs
-  outputs := attentionSeed.outputs
+/-- The same attention with other loops: over the row, the key heads, and the two query heads of each. -/
+def attentionInDigits : Kernel where
+  inputs := attention.inputs
+  outputs := attention.outputs
   body := [
     loop 0 3 none [
       loop 1 2 none [
@@ -265,143 +322,34 @@ def attention : Kernel where
               accum 22 .add (v 21) [8]],
             write 3 [a 0, (12 : ℤ) * a 1 + (6 : ℤ) * a 2 + a 7] (v 22)]]]]]
 
-#guard attentionSeed.WellFormed ∧ attention.WellFormed
-#guard Equivalent attention attentionSeed
-#guard IsNormal attention ∧ Regular attention
-#guard ¬ IsNormal attentionSeed
--- the first token attends to itself alone
-#guard (table attention)[0]? = some (⟨3, [0, 0]⟩, cell 2 [0, 0, 0])
+#guard attention.WellFormed ∧ attentionInDigits.WellFormed
+#guard Equivalent attention attentionInDigits
+#guard NormalOf attention (rebuild attention)
 
-/-! ### What the six conditions do not decide
+/-! ### What the form keeps apart
 
-Each pair below is two normal kernels with one table. So the uniqueness theorem asks for `Regular` kernels as well. -/
+Nothing but the laws makes two kernels compute the same thing. A product is not multiplied out, a maximum keeps an operand
+it has twice, and a quotient is no product. -/
 
-/-- `s` over a loop of `m` around one of `n`, at `X[c * j + d * k]`. -/
-def sumOver (m n : ℕ) (c d : ℤ) : Kernel where
-  inputs := [(0, [14])]
-  outputs := [(1, [])]
-  body := [
-    loop 0 m none [
-      loop 1 n none [
-        load 0 0 [if d = 1 then c * a 0 + a 1 else c * a 0 + d * a 1],
-        accum 1 .add (v 0) [0, 1]]],
-    write 1 [] (v 1)]
+/-- `out[0] = f(X[0], X[1], X[2])` -/
+def ofThree (f : Expr Name → Expr Name → Expr Name → Expr Name) : Kernel where
+  inputs := [(0, [3])]
+  outputs := [(1, [1])]
+  body := [load 0 0 [0], load 1 0 [1], load 2 0 [2], write 1 [0] (f (v 0) (v 1) (v 2))]
 
-/-! **Step 2 needs the places in a row.** The places `0, 2, 3, …, 11, 13` are a box of 4 by 3 and a box of 2 by 6, at
-the index `3 * j + 2 * k`. Neither has fewer loops. In both, the inner loop passes the next trip of the outer one, so
-neither walks its places upwards, and condition 4 as stated here takes neither. The sum stays twelve operands. -/
+#guard ¬ Equivalent (ofThree fun x y z => (x + y) * z) (ofThree fun x y z => x * z + y * z)
+#guard ¬ Equivalent (ofThree fun x _ _ => .max x x) (ofThree fun x _ _ => x)
+#guard ¬ Equivalent (ofThree fun x y _ => .div x y) (ofThree fun x y _ => x * .div (.lit 1) y)
+#guard Equivalent (ofThree fun x y z => .lit 2 * (x - y * .lit 3) + z) (ofThree fun x y z => z + x + x - .lit 6 * y)
+#guard Equivalent (ofThree fun x y z => .lit 2 * x * (z * y)) (ofThree fun x y z => (y * x) * (z + z))
 
-#guard Equivalent (sumOver 4 3 3 2) (sumOver 2 6 3 2)
-#guard ¬ IsNormal (sumOver 4 3 3 2) ∧ ¬ IsNormal (sumOver 2 6 3 2)
-
-/-- `out[i] = X[i] + X[3]` over two rows. -/
+/-- `out[i] = X[i] + X[3]` for two rows. The operands in the order of their places are at 0 and 3 in row 0, and at 1 and 3
+in row 1. That integer is no sum of a part for the row and one for the operand, so the kernel is out of scope. -/
 def rowAndLast : Kernel where
   inputs := [(0, [4])]
   outputs := [(1, [2])]
-  body := [
-    load 0 0 [3],
-    loop 0 2 none [load 1 0 [a 0], assign 2 (v 1 + v 0), write 1 [a 0] (v 2)]]
+  body := [loop 0 2 none [load 0 0 [a 0], load 1 0 [3], write 1 [a 0] (v 0 + v 1)]]
 
-/-- `out[i] = X[3 * i] + X[3 - 2 * i]` over two rows: row 1 reads the same two cells the other way round. -/
-def rowAndLastCrossed : Kernel where
-  inputs := rowAndLast.inputs
-  outputs := rowAndLast.outputs
-  body := [
-    loop 0 2 none [
-      load 0 0 [(3 : ℤ) * a 0],
-      load 1 0 [(-2 : ℤ) * a 0 + 3],
-      assign 2 (v 0 + v 1),
-      write 1 [a 0] (v 2)]]
-
-#guard rowAndLast.WellFormed ∧ rowAndLastCrossed.WellFormed
-#guard Equivalent rowAndLast rowAndLastCrossed
-#guard IsNormal rowAndLast ∧ IsNormal rowAndLastCrossed
-#guard ¬ Regular rowAndLast ∧ ¬ Regular rowAndLastCrossed
-
-/--
-```
-for i in 0..2:
-  x = load S[i, 0]
-  for k in 0..i + 1 of 2:
-    y = load S[i, k]
-    m <- maximum(m, y) over k
-  d = x - m
-  out[i] = exp(d)
-```
-In row 0 the maximum is `x` itself, so the row is `exp(0)`, whatever it reads. Only row 1 says what is read.
--/
-def maskOfTwoRows : Kernel where
-  inputs := [(0, [2, 2])]
-  outputs := [(1, [2])]
-  body := [
-    loop 0 2 none [
-      load 0 0 [a 0, 0],
-      loop 1 2 (some (a 0 + 1)) [
-        load 1 0 [a 0, a 1],
-        accum 2 .maximum (v 1) [1]],
-      assign 3 (v 0 - v 2),
-      assign 4 (.call .exp (v 3)),
-      write 1 [a 0] (v 4)]]
-
-/-- The same with `S[1, 0]` and `S[1, k]` in both rows. -/
-def maskOfTwoRowsStill : Kernel where
-  inputs := maskOfTwoRows.inputs
-  outputs := maskOfTwoRows.outputs
-  body := [
-    load 0 0 [1, 0],
-    loop 0 2 none [
-      loop 1 2 (some (a 0 + 1)) [
-        load 1 0 [1, a 1],
-        accum 2 .maximum (v 1) [1]],
-      assign 3 (v 0 - v 2),
-      assign 4 (.call .exp (v 3)),
-      write 1 [a 0] (v 4)]]
-
-#guard maskOfTwoRows.WellFormed ∧ maskOfTwoRowsStill.WellFormed
-#guard Equivalent maskOfTwoRows maskOfTwoRowsStill
-#guard IsNormal maskOfTwoRows ∧ IsNormal maskOfTwoRowsStill
-#guard ¬ Regular maskOfTwoRows ∧ ¬ Regular maskOfTwoRowsStill
-
-/-- Cells 0 to 2 copy `V`, and cells 3 to 5 are three masked rows of it.
-```
-for i in 0..3:
-  x = load V[i]
-  for k in 0..i + 1 of 3:
-    y = load V[i + k + 3]
-    m <- maximum(m, y) over k
-  out[i] = x
-  out[i + 3] = m
-```
--/
-def copyThenMask : Kernel where
-  inputs := [(0, [8])]
-  outputs := [(1, [6])]
-  body := [
-    loop 0 3 none [
-      load 0 0 [a 0],
-      loop 1 3 (some (a 0 + 1)) [
-        load 1 0 [a 0 + a 1 + 3],
-        accum 2 .maximum (v 1) [1]],
-      write 1 [a 0] (v 0),
-      write 1 [a 0 + 3] (v 2)]]
-
-/-- The first masked row is a copy as well, so the copy can take it: cells 0 to 3, then two masked rows. -/
-def copyThenMaskMoved : Kernel where
-  inputs := copyThenMask.inputs
-  outputs := copyThenMask.outputs
-  body := [
-    loop 0 2 none [
-      loop 1 3 (some (a 0 + 2)) [
-        load 0 0 [a 0 + a 1 + 4],
-        accum 1 .maximum (v 0) [1]],
-      write 1 [a 0 + 4] (v 1)],
-    loop 2 4 none [
-      load 2 0 [a 2],
-      write 1 [a 2] (v 2)]]
-
-#guard copyThenMask.WellFormed ∧ copyThenMaskMoved.WellFormed
-#guard Equivalent copyThenMask copyThenMaskMoved
-#guard IsNormal copyThenMask ∧ IsNormal copyThenMaskMoved
-#guard ¬ Regular copyThenMask ∧ ¬ Regular copyThenMaskMoved
+#guard rowAndLast.WellFormed ∧ ¬ NormalOf rowAndLast (rebuild rowAndLast)
 
 end NormalForm.Examples

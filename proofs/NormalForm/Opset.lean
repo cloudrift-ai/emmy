@@ -34,7 +34,7 @@ inductive Index
   | axis (a : Name)
   | add (i j : Index)
   | sub (i j : Index)
-  /-- The product by an integer literal. -/
+  /-- The product by an integer literal, which may be negative. -/
   | mul (n : ℤ) (i : Index)
   /-- The quotient by a positive literal, rounded down. -/
   | div (i : Index) (n : ℕ)
@@ -56,6 +56,8 @@ inductive Expr (α : Type)
   | neg (x : Expr α)
   | mul (x y : Expr α)
   | max (x y : Expr α)
+  /-- The maximum of one operand. Only a reduction gives it, at its first trip: a statement holds none (`subst`). -/
+  | maxOne (x : Expr α)
   | div (x y : Expr α)
   | call (f : Function) (x : Expr α)
   deriving DecidableEq, Repr
@@ -70,7 +72,8 @@ inductive Reduction
   | add | maximum
   deriving DecidableEq, Repr
 
-/-- The six statements: a loop over a whole axis and a loop with a range are the two cases of `loop`. -/
+/-- The statements. A loop over a whole axis and a loop with a range are the two cases of `loop`, and a `Let` of a literal
+is the `assign` of one. -/
 inductive Stmt
   /-- `for a in 0..extent:`, or `for a in 0..range of extent:` -/
   | loop (axis : Name) (extent : ℕ) (range : Option Index) (body : List Stmt)
@@ -103,7 +106,7 @@ def Index.eval (at_ : List (Name × ℤ)) : Index → Option ℤ
   | div i n => do if n = 0 then none else return (← i.eval at_) / (n : ℤ)
   | mod i n => do if n = 0 then none else return (← i.eval at_) % (n : ℤ)
 
-/-- The expression with each leaf replaced by what `f` gives for it. -/
+/-- The expression of a statement with each leaf replaced by what `f` gives for it. -/
 def Expr.subst {α β : Type} (f : α → Option (Expr β)) : Expr α → Option (Expr β)
   | lit q => some (lit q)
   | leaf a => f a
@@ -112,6 +115,7 @@ def Expr.subst {α β : Type} (f : α → Option (Expr β)) : Expr α → Option
   | neg x => return neg (← x.subst f)
   | mul x y => return mul (← x.subst f) (← y.subst f)
   | max x y => return max (← x.subst f) (← y.subst f)
+  | maxOne _ => none
   | div x y => return div (← x.subst f) (← y.subst f)
   | call g x => return call g (← x.subst f)
 
@@ -136,16 +140,21 @@ def cellAt (buffers : List (Buffer × List ℕ)) (at_ : List (Name × ℤ)) (b :
   let place ← index.mapM (Index.eval at_)
   if inside (← buffers.lookup b) place then some ⟨b, place⟩ else none
 
+/-- The first trip of a reduction. A sum of one operand is that operand, and a maximum of one operand stays a maximum. -/
+def Reduction.start : Reduction → Term → Term
+  | add => id
+  | maximum => Expr.maxOne
+
 /-- One more trip of a reduction. -/
 def Reduction.apply : Reduction → Term → Term → Term
   | add => Expr.add
   | maximum => Expr.max
 
-/-- A reduction takes one more operand. The first trip gives it its first value. -/
+/-- A reduction takes one more operand. -/
 def accumulate (held : List Held) (v : Name) (op : Reduction) (over : List Name) (t : Term) : List Held :=
   if held.any (·.name = v) then
     held.map fun h => if h.name = v then { h with term := op.apply h.term t } else h
-  else ⟨v, t, over⟩ :: held
+  else ⟨v, op.start t, over⟩ :: held
 
 mutual
 
@@ -190,13 +199,6 @@ def Kernel.run (K : Kernel) : Option (List (Cell × Term)) := (runAll K [] [] K.
 
 /-! ### Well-formed kernels -/
 
-/-- An index that is a sum of coordinates: it holds no quotient and no remainder. -/
-def Index.isSum : Index → Bool
-  | lit _ | axis _ => true
-  | add i j | sub i j => i.isSum && j.isSum
-  | mul _ i => i.isSum
-  | div _ _ | mod _ _ => false
-
 mutual
 
 /-- The names of the loops of a statement, itself included, in the order of the text. -/
@@ -240,9 +242,9 @@ end
 
 mutual
 
-/-- A range is of a reduction and ends at a sum: a loop with a range holds no store. -/
+/-- A range is of a reduction: a loop with a range holds no store. -/
 def Stmt.rangesFold : Stmt → Bool
-  | .loop _ _ range body => range.all (fun e => e.isSum && !storesAny body) && rangesFoldAll body
+  | .loop _ _ range body => (range.isNone || !storesAny body) && rangesFoldAll body
   | _ => true
 
 def rangesFoldAll : List Stmt → Bool
@@ -268,7 +270,7 @@ structure Kernel.WellFormed (K : Kernel) : Prop where
   axes : (axesAll K.body).Nodup
   /-- Every value has its own name, so it is defined by one statement. -/
   values : (valuesAll K.body).Nodup
-  /-- A range is of a reduction and ends at a sum. -/
+  /-- A range is of a reduction. -/
   ranges : rangesFoldAll K.body = true
   /-- The kernel runs: names are read where they hold a value, loads and stores are inside their buffers, every loop
   takes a trip, and a reduction folds the innermost loops around it. Every output cell is stored, and stored once. -/

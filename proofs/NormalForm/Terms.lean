@@ -8,10 +8,12 @@ The proofs of step 1 of `Statements`.
 
 namespace NormalForm
 
-theorem spell_iff : Statement.spell_iff := sorry
+theorem spell_spelled : Statement.spell_spelled := sorry
 
 theorem spell_says : Statement.spell_says := sorry
 
-theorem tree_of_code : Statement.tree_of_code := sorry
+theorem spelled_fixed : Statement.spelled_fixed := sorry
+
+theorem spell_iff : Statement.spell_iff := sorry
 
 end NormalForm
