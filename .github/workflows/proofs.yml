@@ -13,7 +13,7 @@ permissions:
   contents: read
 
 jobs:
-  # `make proofs` fails on a `sorry` and on a new axiom under the two theorems.
+  # `make proofs` fails on a `sorry` and on a new axiom under a theorem.
   proofs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
