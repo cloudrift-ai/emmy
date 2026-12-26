@@ -134,6 +134,18 @@ returns an exact box has returned the only one, so nothing about the search need
 cells span is not that, since a lattice has many bases. The theorem says nothing about points that fill no box. The
 kernels and their normal form do not use it.
 
+## A set of points has one cut into boxes
+
+Points that fill no box can be cut into several (`IsCut`). Take the least point left. Of the boxes that have it as their
+corner and lie in the points left, take the one with the most points; of those the one with the fewest edges, then the
+one with the least list of edges, then the one with the greatest list of extents. Remove its points, and go on until none
+is left. A point alone is a box with no edge, so there is always one to take. The rule reads a set, so it cannot depend
+on how the points were listed or which loops wrote them. It is proved that every finite set has exactly one cut
+(`cut_unique`), that its boxes share no point and together are the set (`cut_partition`), that each is in canonical
+spelling, so its points have one set of edges (`cut_pieces`), that a box is left whole (`cut_box`), and that the corners
+rise from one box to the next (`cut_corners`). Nothing says that the cut is a good one. It does not look for the fewest
+boxes, and it cuts a triangle into pieces that are not its rows (`Examples`).
+
 ## What a person reviews
 
 Lean checks every proof, but not that the definitions say what we mean. A person reads four things, in this order, and
@@ -145,19 +157,19 @@ nothing else:
 4. The three theorems, at the end of `Statements`. Read `uniqueness_by_laws` first: it joins the laws (`Equal`) and the
    normal form in one statement, on the terms the kernels store, before any spelling.
 
-The theorem about a box is read on its own: `Box` says what a box is, and `box_unique` and `box_exists` in `Statements`
-say the rest.
+The theorems about boxes are read on their own: `Box` says what a box is and what the cut of a set is, and the two
+sections about boxes in `Statements` say the rest.
 
 `Examples` shows the definitions at work: the matrix product, splitting and merging heads, masked rows, irregular
-kernels, choices and clamps, and a whole attention. Its checks run in every build. `Rebuild` computes the normal form of
+kernels, choices and clamps, a whole attention, and sets of points cut into boxes. Its checks run in every build. `Rebuild` computes the normal form of
 a kernel for them, and no theorem rests on it.
 
 ## How the proofs are laid out
 
 `Statements` states every lemma as a proposition and proves none. The theorem of the same name is in the file of its
 step: `Terms` (a term has one spelling), `Index` (an index has one spelling), `Roll` (reductions, ranges and nests),
-`Main` (the theorems), and `Edges` (a box has one set of edges). A proof changes no statement: a
-lemma that cannot be proved as it stands is a finding about the definitions.
+`Main` (the theorems), `Edges` (a box has one set of edges), and `Cut` (a set of points has one cut into boxes). A proof
+changes no statement: a lemma that cannot be proved as it stands is a finding about the definitions.
 
 ## Building, and what fails the build
 
@@ -171,7 +183,7 @@ Never build Mathlib from source: where `lake build` starts to compile it, the fe
 
 A build that passes means every proof is complete. Two checks hold that:
 
-- `Axioms` holds the three theorems, and the two about a box, to their statements and to the three axioms of
+- `Axioms` holds the three theorems, and those about boxes, to their statements and to the three axioms of
   Lean's own logic (`propext`, `Classical.choice`, `Quot.sound`). A `sorry` anywhere under a theorem, or a new axiom,
   is an error.
 - The target builds with `--wfail`, so a warning fails it. Lean only warns of a `sorry`, and this catches one in a
