@@ -35,15 +35,15 @@ The laws (`Equal`) are these:
 - Zero over a value is zero.
 - An operation on literals is its value, where that is rational.
 
-A product of sums is not multiplied out. Running the kernel adds that an index is computed, and that a reduction is its
-operation over its trips and over what it starts from. A sum starts from zero, which adds nothing, so a sum of one trip is
-that trip. A maximum starts from `-1e30`, which is an operand like any other (`maximumStart`, the `f64` nearest to that
-number). So a maximum over one trip of `x` is `maximum(-1e30, x)` and not `x`, and a maximum over a loop is not the
-maximum of its trips alone. A maximum over no trip would be `-1e30`, but every loop here takes a trip.
+A product of sums is not multiplied out. Running the kernel adds that an index is computed, and that a reduction is
+its operation over its trips and over what it starts from. A sum starts from zero, which adds nothing, so a sum of one
+trip is that trip. A maximum starts from `-1e30`, which is an operand like any other (`maximumStart`, the `f64`
+nearest to that number). So a maximum over one trip of `x` is `maximum(-1e30, x)` and not `x`, and a maximum over a
+loop is not the maximum of its trips alone. A maximum over no trip would be `-1e30`, but every loop here takes a trip.
 
-`0 / y` is `0` because a value a kernel computes is taken to be finite. The law asks nothing of `y`. A condition that `y`
-is not the literal zero would say no more: `x - x` is not that literal but equals it, so the laws would give `0 / 0`
-the value `0` all the same. A kernel that divides zero by zero computes no number.
+`0 / y` is `0` because a value a kernel computes is taken to be finite. The law asks nothing of `y`. A condition that
+`y` is not the literal zero would say no more: `x - x` is not that literal but equals it, so the laws would give `0 /
+0` the value `0` all the same. A kernel that divides zero by zero computes no number.
 
 **One law of the normalizer is outside the proved opset:** a sum that adds an infinity is that infinity. No literal here
 is an infinity, so there is nothing for it to say. An infinity in the opset would be a second kind of number, with no
@@ -72,9 +72,9 @@ by the laws asks that both kernels are well formed.
   integer is a sum of parts that each read one loop. The condition reads the table alone, so of two kernels that
   compute the same thing both are in scope or neither.
 
-The first row under a causal mask is the same computation as the rows below it: a maximum over its one trip still has two
-operands, the trip and `-1e30`. So the rows are one nest, and a maximum with the range `0..i + j + 1` over the cells
-`[i, j]` is in scope like a sum.
+The first row under a causal mask is the same computation as the rows below it: a maximum over its one trip still has
+two operands, the trip and `-1e30`. So the rows are one nest, and a maximum with the range `0..i + j + 1` over the
+cells `[i, j]` is in scope like a sum.
 
 A maximum holds equal operands once, so the count that has to separate is that of its different operands. Over
 `k in 0..i + j + 1` a maximum of `S[k / 2]` has `(i + j) / 2 + 1` of them, which reads `i` and `j` together, and the
