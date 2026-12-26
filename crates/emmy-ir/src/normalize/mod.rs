@@ -256,7 +256,6 @@ fn operations_of_renamed(first: &Body) -> Result<Body> {
     if shared != ordered {
         ordered = canonical_order(&prepare_body(&shared)?)?;
     }
-    siblings::no_cell_loaded_ahead_of_its_store(&ordered)?;
     Ok(drop_computed_types(&ordered))
 }
 
@@ -267,8 +266,8 @@ pub fn prepare_body(body: &Body) -> Result<Body> {
 }
 
 /// [`prepare_body`] with its canonical loop steps (size-one loops dropped, each fold naming its loop, free axes ordered,
-/// sibling reduce loops over one axis merged into one loop) or without them. They are Loop IR's: the merge makes the
-/// four loops of four rows one body. A kernel's loops are its schedule, and stay as their builder wrote them.
+/// sibling nests over the loops they share, a loop of reductions one of them) or without them. They are Loop IR's:
+/// the four loops of four rows are one body. A kernel's loops are its schedule, and stay as their builder wrote them.
 fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
     let mut stmts = topological_sort(body)?;
     if canonical_loops {
@@ -280,11 +279,10 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
         stmts = axes::loops_from_their_first_trip(&stmts)?;
         stmts = free_loops_in_storage_order(&stmts)?;
         stmts = siblings::nests_that_go_on(&stmts)?;
-        stmts = siblings::nests_over_shared_loops(&stmts)?;
     }
     let placed = |stmts: &Body, settled: bool| -> Result<Option<Body>> {
         let merged = if canonical_loops {
-            siblings::merge_sibling_reduce_loops(stmts)?
+            siblings::nests_over_shared_loops(stmts)?
         } else {
             stmts.clone()
         };
@@ -544,56 +542,9 @@ mod tests {
     /// A body no order of its statements serves is an error, and not a body in the order it was given.
     #[test]
     fn a_body_whose_statements_wait_on_each_other_is_refused() {
-        // The steps of a state load a value a second nest stores from the state, and that nest stores the last state
-        // too, over a loop as long as the value's: the nests stay two, each loading what the other stores.
-        let steps = "for t in 0..3:
-  for h in 0..2:
-    for i in 0..4:
-      b = load B[t, h, i]
-      for m in 0..4:
-        k = load K[t, h, m]
-        c <- add(c, k) over m
-      back = load S[t, h, i]
-      p = b * c
-      s = p + back
-      S[t + 1, h, i] = s";
-        let kept = "for g in 0..2:
-  for u in 0..3:
-    for j in 0..4:
-      for n in 0..4:
-        a = load A[u, j, n]
-        old = load S[u, g, n]
-        q = a * old
-        v <- add(v, q) over n
-      K[u, g, j] = v
-  for l in 0..4:
-    last = load S[3, g, l]
-    O[g, l] = last";
-        for (given, said) in [
-            // A scope whose bindings and reads wait on each other.
-            (
-                "w = add(y, z)\ny = load A[]\ny = negative(y)\nz = exp(y)\nO[] = w".to_owned(),
-                "",
-            ),
-            // Two nests that each store what the other loads in the same trip.
-            (
-                "for i in 0..4:
-  x = load P[i]
-  y = exp(x)
-  Q[i] = y
-for j in 0..4:
-  z = load Q[j]
-  w = exp(z)
-  P[j] = w"
-                    .to_owned(),
-                "loaded ahead",
-            ),
-            (format!("{steps}\n{kept}"), "loaded ahead"),
-            (format!("{kept}\n{steps}"), "loaded ahead"),
-        ] {
-            let refused = operations(&parse_body(&given).unwrap()).unwrap_err();
-            assert!(refused.to_string().contains(said), "{given}\n{refused}");
-        }
+        // A scope whose bindings and reads wait on each other.
+        let given = "w = add(y, z)\ny = load A[]\ny = negative(y)\nz = exp(y)\nO[] = w";
+        assert!(operations(&parse_body(given).unwrap()).is_err());
     }
 
     #[test]

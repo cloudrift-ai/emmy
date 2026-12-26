@@ -3,7 +3,6 @@
 //! A verdict `over other buffers` is asked with a buffer going with another.
 
 use super::outline::{Site, Sites, by_value, one_subroutine, stands_over, summed};
-use super::repeated::{Asked, at_their_integers};
 use crate::Name;
 use crate::body::Body;
 use crate::expr::{Expression, SimplifyCtx};
@@ -110,7 +109,7 @@ fn over_one_box(ways: Vec<Vec<Vec<Site>>>) -> Result<Vec<Vec<Site>>, crate::Erro
 }
 
 /// Whether the comparison says of `body` what `verdict` says: the values it names are read as the rule reads the
-/// values of one kind ([`at_their_integers`], then [`by_value`]), a buffer going with another where the verdict
+/// values of one kind ([`by_value`]), a buffer going with another where the verdict
 /// asks so. The values that are calls of one subroutine are those of one way over the same buffers, or of one way
 /// over one box where a buffer goes with another ([`over_one_box`]).
 fn checked(body: &Body, verdict: &Verdict) -> Result<(), String> {
@@ -121,7 +120,6 @@ fn checked(body: &Body, verdict: &Verdict) -> Result<(), String> {
         let site = reading.at(*name).map_err(said)?;
         sites.push(site.ok_or(format!("{name} is no value"))?);
     }
-    at_their_integers(body, &[], &mut sites, &mut Asked::new()).map_err(said)?;
     let ways = by_value(sites, verdict.others).map_err(said)?;
     let groups: Vec<Vec<Site>> = match verdict.others {
         true => over_one_box(ways).map_err(said)?,

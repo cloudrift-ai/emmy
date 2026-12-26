@@ -18,7 +18,6 @@ use crate::expr::{Expression, SimplifyCtx};
 pub(super) struct Parameter {
     value: Expression,
     axis: Option<Dim>,
-    tested: bool,
 }
 
 impl Parameter {
@@ -27,7 +26,6 @@ impl Parameter {
         Parameter {
             value: Expression::int(value),
             axis: None,
-            tested: false,
         }
     }
 
@@ -36,25 +34,9 @@ impl Parameter {
         &self.value
     }
 
-    /// Whether the value reads it only as the bound of a test, and at no place of a buffer.
-    pub(super) fn tested(&self) -> bool {
-        self.tested
-    }
-
     /// The axis it stands over and the coordinate it is, where it is one read as it is.
     pub(super) fn axis(&self) -> Option<(&Dim, &Expression)> {
         self.axis.as_ref().map(|extent| (extent, &self.value))
-    }
-
-    /// The parameter where each coordinate `at` names stands at what it says, under the ranges `ctx`.
-    pub(super) fn at(&self, at: &HashMap<Name, Expression>, ctx: &SimplifyCtx) -> Parameter {
-        let value = self.value.substitute(at);
-        let value = value.simplify(ctx).unwrap_or(value);
-        Parameter {
-            axis: self.axis.clone().filter(|_| value.as_var().is_some()),
-            value,
-            tested: self.tested,
-        }
     }
 }
 
@@ -84,7 +66,6 @@ pub(super) fn made_of(
         parameters.push(Parameter {
             value: held.value.clone(),
             axis,
-            tested: held.tested,
         });
     }
     let arguments = (0..passed.len()).map(|place| Expression::var(&parameter(place)));

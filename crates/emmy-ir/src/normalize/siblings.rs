@@ -1,81 +1,35 @@
-//! Sibling loops. The reduce loops of one scope that walk one range are one loop wherever none waits on another: which
-//! loop of the source held a reduction says nothing, and one that could stand ahead of the others of its loop does.
-//! Stores that are one loop in parts are that loop ([`nests_that_go_on`]), and sibling nests share the
-//! loops that are one loop of both ([`nests_over_shared_loops`]).
+//! Sibling loops. Stores that are one computation at the cells of one box are one nest over it
+//! ([`nests_that_go_on`]), and sibling nests share the loops that are one loop of both ([`nests_over_shared_loops`]),
+//! a loop of reductions alone a nest like any other. What is one computation at several places, and which loops are
+//! one, is the solver's to say. A Kernel IR body joins the loops a thread walks alike ([`join_loops_of_one_walk`]).
 
-use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::axes::{free, free_chain};
 use super::definitions::fresh;
 use super::digits::{divisors, nests_as_one_loop, number_itself, with_expressions_simplified};
+use super::outline::{Site, Sites, by_value, over_one_box};
 use super::{
-    calls, canonicalize_expressions, distinct_names, extend_simplify_ctx, inner_ctx, operations,
+    calls, canonicalize_expressions, extend_simplify_ctx, operations, reached_from,
     rename_ssa_sequential, with_bodies,
 };
 use crate::axis::{Axis, Dim, SYMBOLIC_AXIS_HI};
-use crate::body::{Body, StmtRef, free_names, ordered_sibling_defs};
+use crate::body::{Body, free_names, ordered_sibling_defs};
 use crate::elementwise::Operation;
-use crate::expr::{Affine, Expr, Expression, Interval, Num, QuasiAffine, SimplifyCtx};
+use crate::expr::{Affine, Expression, Interval, SimplifyCtx};
 use crate::field::Exprs;
 use crate::numbering::{
     By, Chains, Key, Number, Told, descriptor, digest, expression_key, prove, walked,
 };
-use crate::order::{ordering_constraints, ring_of, scope_in_store_order};
+use crate::order::{ordering_constraints, scope_in_store_order};
 use crate::solver::digits::{cut, in_their_digits};
 use crate::solver::solve;
 use crate::statement::*;
-use crate::{Error, Name, Result};
-
-/// `body` with the sibling reduce loops that are one loop merged, in every scope, parents before children.
-///
-/// A scope is read one walk at a time, a walk being how a loop walks its axis ([`walk_of`]), in the order of that key.
-/// The loops of one walk stand at their place on the longest chain of dependences among them, through any statement,
-/// and the loops at one place are one loop ([`merged_at`]): none waits on another of its place, and what each waits on
-/// stands at an earlier one. A merged loop is one loop to the walks after it.
-pub fn merge_sibling_reduce_loops(body: &Body) -> Result<Body> {
-    if !repeats_a_walk(body) {
-        return Ok(body.clone());
-    }
-    // Two copies of one computation bind the same names for values of their own: told apart, a name two statements
-    // share is a dependence.
-    merged_under(&distinct_names(body), &mut Vec::new())
-}
-
-/// How the loop of reductions alone `stmt` walks its axis, as the numbering keys a loop ([`walked`]): its extent and
-/// what it windows, whether it starts what it folds (one loop cannot start one sum and go on with another), its range
-/// and its step, an axis of `around` by how deep it stands. One that stores while it folds is the nest of its store,
-/// and the nests say where it stands: a reduction it holds that the store does not read leaves it first.
-fn walk_of(stmt: &Statement, around: &[Name]) -> Option<Key> {
-    let Statement::Loop(l) = stmt else {
-        return None;
-    };
-    let spell = |e: &Expression| {
-        expression_key(e, &mut |e| {
-            let at = around.iter().rposition(|axis| e.as_var() == Some(axis))?;
-            Some(Key::Int(at as i64))
-        })
-    };
-    (l.is_reduce() && l.body.writes().is_empty())
-        .then(|| walked(l, descriptor(&l.axis, stmt), &spell))
-}
-
-/// Which loops of a scope count as walks, each by how it walks: [`walk_of`] for the normal form,
-/// [`walk_of_kernel_loop`] for a Kernel IR body.
-type WalkOf = fn(&Statement, &[Name]) -> Option<Key>;
-
-/// The loops of one walk at one place, by their positions in the scope, in the groups that become one loop each:
-/// [`all_together`] for the normal form, [`loading_a_cell_in_common`] for a Kernel IR body.
-type Together = fn(&[Arc<Statement>], Vec<usize>) -> Vec<Vec<usize>>;
+use crate::{Name, Result};
 
 /// A cell a loop loads: the buffer and the index.
 type Cell = (Name, Exprs);
-
-/// Every loop of a walk at one place is one loop.
-fn all_together(_: &[Arc<Statement>], members: Vec<usize>) -> Vec<Vec<usize>> {
-    vec![members]
-}
 
 /// The loops of a walk at one place that load a cell another of them loads in the same round, with that one: there the
 /// join loads it once. The step is the removal of a load two walks of one range repeat, so loops that load nothing in
@@ -158,13 +112,7 @@ pub fn join_loops_of_one_walk(body: &Body) -> Result<Body> {
         walks.sort();
         let mut merged = body.clone();
         for walk in walks {
-            merged = merged_at(
-                &merged,
-                &walk,
-                around,
-                walk_of_kernel_loop,
-                loading_a_cell_in_common,
-            )?;
+            merged = merged_at(&merged, &walk, around)?;
         }
         merged.try_map_each(&mut |stmt| {
             let nested = stmt.nested();
@@ -180,102 +128,6 @@ pub fn join_loops_of_one_walk(body: &Body) -> Result<Body> {
         })
     }
     joined(body, &mut Vec::new())
-}
-
-/// Whether `stmt` is a loop that stores while it folds.
-fn folds_and_stores(stmt: &Statement) -> bool {
-    matches!(stmt, Statement::Loop(l) if l.is_reduce() && l.body.has_side_effects())
-}
-
-/// Whether two reduce loops of one scope of `body` walk alike, or one may hold a reduction beside a store.
-fn repeats_a_walk(body: &Body) -> bool {
-    let mut seen = HashSet::new();
-    body.stmts().iter().any(|stmt| {
-        folds_and_stores(stmt)
-            || walk_of(stmt, &[]).is_some_and(|walk| !seen.insert(walk))
-            || stmt.nested().iter().any(repeats_a_walk)
-    })
-}
-
-fn merged_under(given: &Body, around: &mut Vec<Name>) -> Result<Body> {
-    let mut apart = Vec::with_capacity(given.len());
-    for stmt in given.stmts() {
-        match folds_and_stores(stmt) {
-            true => apart.extend(reductions_apart(stmt)?),
-            false => apart.push(stmt.clone()),
-        }
-    }
-    let body = &match apart.len() == given.len() {
-        true => given.clone(),
-        false => distinct_names(&given.rebuilt(apart)),
-    };
-    let mut counts: HashMap<Key, usize> = HashMap::new();
-    for walk in body.stmts().iter().filter_map(|stmt| walk_of(stmt, around)) {
-        *counts.entry(walk).or_default() += 1;
-    }
-    let mut walks: Vec<Key> = counts
-        .into_iter()
-        .filter_map(|(walk, count)| (count > 1).then_some(walk))
-        .collect();
-    walks.sort();
-    let mut merged = body.clone();
-    for walk in walks {
-        let apart = parted(&merged, &walk, around)?;
-        merged = merged_at(&apart, &walk, around, walk_of, all_together)?;
-    }
-    merged.try_map_each(&mut |stmt| {
-        let nested = stmt.nested();
-        if nested.is_empty() {
-            return Ok(stmt.clone());
-        }
-        let depth = around.len();
-        around.extend(stmt.binds_axes());
-        let bodies: Result<Vec<Body>> = nested
-            .iter()
-            .map(|child| merged_under(child, around))
-            .collect();
-        around.truncate(depth);
-        Ok(with_bodies(stmt, bodies?))
-    })
-}
-
-/// `body` with each loop of `walk` whose reductions stand at places of their own a loop for each. A reduction stands
-/// where what it reads lets it, whichever loop holds it: beside one that waits, it would not meet its equal in an
-/// earlier loop.
-fn parted(body: &Body, walk: &Key, around: &[Name]) -> Result<Body> {
-    let mut out: Vec<Arc<Statement>> = Vec::new();
-    // Per loop that holds several reductions, where the loops of them stand.
-    let mut strands: Vec<std::ops::Range<usize>> = Vec::new();
-    for stmt in body.stmts() {
-        let from = out.len();
-        match walk_of(stmt, around).as_ref() == Some(walk) {
-            true => out.extend(reductions_apart(stmt)?),
-            false => out.push(stmt.clone()),
-        }
-        if out.len() - from > 1 {
-            strands.push(from..out.len());
-        }
-    }
-    if strands.is_empty() {
-        return Ok(body.clone());
-    }
-    let parts = distinct_names(&body.rebuilt(out));
-    let place = places(
-        &parts,
-        walk,
-        around,
-        &ordering_constraints(&parts, true),
-        walk_of,
-    )?;
-    let moves = |held: std::ops::Range<usize>| {
-        place[held.clone()]
-            .iter()
-            .any(|at| *at != place[held.start])
-    };
-    Ok(match strands.into_iter().any(moves) {
-        true => parts,
-        false => body.clone(),
-    })
 }
 
 /// `stmt`, a loop with each reduction it folds in a loop of its own, and what it stores last, with what that reads.
@@ -391,33 +243,26 @@ fn places(
     walk: &Key,
     around: &[Name],
     before: &[HashSet<usize>],
-    walk_of: WalkOf,
 ) -> Result<Vec<usize>> {
     let stmts = body.stmts();
     let mut place = vec![0; stmts.len()];
     for index in body.topological_permutation::<()>(before, None)? {
         let waits = before[index].iter().map(|source| place[*source]).max();
-        let own = walk_of(&stmts[index], around).as_ref() == Some(walk);
+        let own = walk_of_kernel_loop(&stmts[index], around).as_ref() == Some(walk);
         place[index] = waits.unwrap_or(0) + usize::from(own);
     }
     Ok(place)
 }
 
-/// `body` with its loops of `walk` that stand at one place ([`places`]) merged, each group `together` makes of them
-/// one loop.
-fn merged_at(
-    body: &Body,
-    walk: &Key,
-    around: &[Name],
-    walk_of: WalkOf,
-    together: Together,
-) -> Result<Body> {
+/// `body` with its loops of `walk` that stand at one place ([`places`]) merged, each group of them that loads a cell
+/// in common ([`loading_a_cell_in_common`]) one loop.
+fn merged_at(body: &Body, walk: &Key, around: &[Name]) -> Result<Body> {
     let stmts = body.stmts();
     let before = ordering_constraints(body, true);
     let mut places_of: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    let found = places(body, walk, around, &before, walk_of)?;
+    let found = places(body, walk, around, &before)?;
     for (index, place) in found.into_iter().enumerate() {
-        if walk_of(&stmts[index], around).as_ref() == Some(walk) {
+        if walk_of_kernel_loop(&stmts[index], around).as_ref() == Some(walk) {
             places_of.entry(place).or_default().push(index);
         }
     }
@@ -426,7 +271,7 @@ fn merged_at(
     let mut out = stmts.to_vec();
     for members in places_of
         .into_values()
-        .flat_map(|members| together(stmts, members))
+        .flat_map(|members| loading_a_cell_in_common(stmts, members))
     {
         let Statement::Loop(first) = &*stmts[members[0]] else {
             continue;
@@ -475,36 +320,19 @@ fn merged_at(
 
 // --- nests that go on where another ends ------------------------------------------------------------------
 
-/// `l` over `extent` trips.
-fn sized(l: &Loop, extent: i64) -> Loop {
-    Loop {
-        axis: Arc::new(Axis {
-            name: l.axis.name,
-            extent: Dim::static_(extent),
-            window: l.axis.window.clone(),
-        }),
-        ..l.clone()
-    }
-}
-
 /// `stmts` with `joined` where `stmts[early]` stood and `stmts[late]` gone, each statement behind what defines what it
 /// reads and what stores what it loads: where the joined statement can stand at all. `None` where it can stand
-/// nowhere: a statement between the two waits on one of them and the other on it. Two of a `ring`
-/// ([`crate::order::ring_of`]) join all the same: its statements stand in no order until all of them are one.
+/// nowhere: a statement between the two waits on one of them and the other on it.
 fn joined_at(
     stmts: &[Arc<Statement>],
     early: usize,
     late: usize,
     joined: Arc<Statement>,
-    ring: bool,
 ) -> Option<Vec<Arc<Statement>>> {
     let mut held = stmts.to_vec();
     held[early] = joined;
     held.remove(late);
-    match scope_in_store_order(&Body::new(held.clone())) {
-        Some(ordered) => Some(ordered.stmts().to_vec()),
-        None => ring.then_some(held),
-    }
+    Some(scope_in_store_order(&Body::new(held))?.stmts().to_vec())
 }
 
 /// `stmts` with the loops of each named apart from the loops of the ones ahead of it: two nests a body was given
@@ -548,171 +376,6 @@ fn loops_named_apart(stmts: &[Arc<Statement>]) -> Vec<Arc<Statement>> {
 
 fn names(held: &[Name]) -> BTreeSet<Name> {
     held.iter().copied().collect()
-}
-
-/// A part of a scope that stores: one store of it, or a whole nest, with what it stores computed inside it.
-struct Part {
-    /// The statement of the scope that holds the part, and which stores of that statement are the part's, in order.
-    at: usize,
-    stores: BTreeSet<usize>,
-    /// What the part computes: values of its own, and the statement with no other store.
-    body: Body,
-    /// Whether the part is a whole nest that reads its own store back: the steps of a state, which run in order.
-    steps: bool,
-    /// The number each entry of the index of a single store adds ([`cell`]), the part's loops read from zero.
-    cell: Option<Vec<i64>>,
-    /// The loops of the part that can go on ([`loops_apart`]).
-    loops: Vec<(Loop, i64)>,
-}
-
-/// `stmt` with those of its stores alone that `kept` says, told by their order in it, and what they and the totals it
-/// folds for others read.
-fn with_stores(stmt: &Arc<Statement>, kept: &dyn Fn(usize) -> bool) -> Result<Vec<Arc<Statement>>> {
-    let mut met = 0;
-    let cut = Body::new(vec![stmt.clone()]).map_stmts(&mut |inner| {
-        let stores = matches!(**inner, Statement::Write(_));
-        met += usize::from(stores);
-        (!stores || kept(met - 1)).then(|| inner.clone())
-    });
-    let totals: Vec<Name> = (stmt.nested().iter())
-        .flat_map(|held| held.escaping_states())
-        .collect();
-    Ok(cut.pruned(&totals)?.stmts().to_vec())
-}
-
-impl Part {
-    /// The parts of `scope`: each store of it, and a nest whole where a store of it reads its own buffer back. `above`
-    /// holds the statements around the scope: a value read from there is computed in the part too. A part that reads a
-    /// total a loop around it still folds is none.
-    fn of(scope: &Body, above: &[Arc<Statement>]) -> Result<Vec<Part>> {
-        let computes = |stmt: &&Arc<Statement>| !stmt.has_side_effects();
-        let ahead: Vec<Arc<Statement>> = (above.iter())
-            .chain(scope.stmts().iter().filter(computes))
-            .cloned()
-            .collect();
-        let folds = |stmt: &Arc<Statement>| match &**stmt {
-            Statement::Accum(_) => true,
-            Statement::Loop(l) => !l.seed,
-            _ => false,
-        };
-        let part = |at: usize, stores: BTreeSet<usize>| -> Result<Part> {
-            let held = with_stores(&scope.stmts()[at], &|store| stores.contains(&store))?;
-            let body = Body::new(ahead.iter().cloned().chain(held).collect()).pruned(&[])?;
-            let (loaded, stored) = body.buffers();
-            let steps = stored.iter().any(|buffer| loaded.contains(buffer));
-            let mut loops = loops_apart(&body);
-            if steps {
-                loops.truncate(1);
-            }
-            let from_zero = loops.first().map_or(&body, |(l, _)| &l.body);
-            let cell = (!steps).then(|| cell(from_zero)).flatten();
-            Ok(Part {
-                at,
-                stores,
-                body,
-                steps,
-                cell,
-                loops,
-            })
-        };
-        let mut out = Vec::new();
-        for (at, stmt) in scope.stmts().iter().enumerate() {
-            let count = Body::new(vec![stmt.clone()]).writes().len();
-            let each: Vec<Part> = (0..count)
-                .map(|store| part(at, BTreeSet::from([store])))
-                .collect::<Result<_>>()?;
-            if each.iter().any(|part| part.steps) {
-                out.push(part(at, (0..count).collect())?);
-            }
-            out.extend(each.into_iter().filter(|part| !part.steps));
-        }
-        out.retain(|part| !part.body.stmts().iter().any(folds));
-        Ok(out)
-    }
-}
-
-/// The free loops of `part` from the outermost, each as the nest with that loop around all the part computes, and its
-/// trips: they can stand in any order, so the part may go on along any of them. Each is from zero, and tells the cells
-/// the part stores apart. None where the part is no loop.
-fn loops_apart(part: &Body) -> Vec<(Loop, i64)> {
-    let Some((held, ahead)) = part.stmts().split_last() else {
-        return Vec::new();
-    };
-    let Statement::Loop(l) = &**held else {
-        return Vec::new();
-    };
-    let whole = (Some(0), l.axis.extent.as_static());
-    let (Some(from), Some(to)) =
-        (l.range.as_ref()).map_or(whole, |(from, to)| (from.int_literal(), to.int_literal()))
-    else {
-        return Vec::new();
-    };
-    let inside = ahead.iter().chain(l.body.stmts()).cloned().collect();
-    let l = Loop {
-        range: None,
-        body: moved(&Body::new(inside), l.axis.name, from),
-        ..sized(l, to - from)
-    };
-    if !free(&l) {
-        return Vec::new();
-    }
-    let (chain, terminal) = free_chain(&l);
-    let stands = |at: usize| {
-        let held = &chain[at];
-        let along = |write: &StmtRef| {
-            matches!(&**write.stmt(), Statement::Write(write)
-                if write.index.iter().any(|e| e.reads(held.axis.name)))
-        };
-        let apart = held.axis.window.is_none() && terminal.writes().iter().all(along);
-        let trips = held.axis.extent.as_static().filter(|_| apart)?;
-        let rest = (0..chain.len()).rev().filter(|other| *other != at);
-        let body = rest.fold(terminal.clone(), |body, other| chain[other].around(body));
-        let body = match at {
-            0 => l.body.clone(),
-            _ => body,
-        };
-        Some((
-            Loop {
-                body,
-                ..held.clone()
-            },
-            trips,
-        ))
-    };
-    (0..chain.len()).filter_map(stands).collect()
-}
-
-/// The number each entry of the index of the one store of `body` adds; `None` where it holds several, or an entry is no
-/// sum.
-fn cell(body: &Body) -> Option<Vec<i64>> {
-    let stores = body.writes();
-    let [only] = stores.as_slice() else {
-        return None;
-    };
-    let Statement::Write(write) = &**only.stmt() else {
-        return None;
-    };
-    let added = |e: &Expression| Some(QuasiAffine::as_written(e)?.constant);
-    write.index.iter().map(added).collect()
-}
-
-/// `body` with the coordinate `axis` read `by` further on.
-fn moved(body: &Body, axis: Name, by: i64) -> Body {
-    if by == 0 {
-        return body.clone();
-    }
-    let on = Expression::binary(Operation::Add, Expression::var(&axis), Expression::int(by));
-    body.substitute(&HashMap::from([(axis, on)]))
-}
-
-/// The trips `from..from + count` of the loop `l`, one of them with no loop around it.
-fn trips(l: &Loop, from: i64, count: i64) -> Body {
-    match count {
-        1 => l
-            .body
-            .substitute(&HashMap::from([(l.axis.name, Expression::int(from))])),
-        _ => sized(l, count).around(moved(&l.body, l.axis.name, from)),
-    }
 }
 
 /// `body`, which stands in the loops `around`, in the normal form its operations have there: what two parts are
@@ -762,122 +425,188 @@ pub(super) fn compared(body: &Body, around: &[Loop]) -> Result<Told> {
     Ok(nests_as_one_loop(&formed, &SimplifyCtx::empty())?.told())
 }
 
-/// The scope with some of its parts, by their places, made the one loop given; `None` where no order of its statements
-/// lets the loop stand for them.
-type Possible<'a> = &'a dyn Fn(&[usize], &Arc<Statement>) -> Option<Body>;
+/// The buffer a store reads its cell from while the stores of a kernel are compared ([`stores_over_one_box`]).
+fn cells_of(output: Name) -> Name {
+    Name::new(&format!("_cells_{output}"))
+}
 
-/// Two or more of `parts` that are one loop, by their places, and that loop.
-///
-/// A part goes on where another ends where one of them is a loop, and a loop of it taken as much longer is the two: its
-/// trips past its own, or the one ahead of its first, compute what the other part does as they stand
-/// ([`Body::told`]), each in the form it takes alone. Parts that are no loop each a trip of one are a walk by the
-/// proof the roll of a recurrence takes ([`prove`]), where they store cells side by side along one entry of the index,
-/// the last such entry first. `possible` puts the loop in the place of the parts.
-fn one_loop(parts: &[Part], around: &[Loop], possible: Possible) -> Result<Option<Body>> {
-    let is: Vec<OnceCell<Told>> = vec![OnceCell::new(); parts.len()];
-    let told = |at: usize| -> Result<&Told> {
-        if let Some(told) = is[at].get() {
-            return Ok(told);
-        }
-        let own = match parts[at].loops.first() {
-            Some((l, own)) => trips(l, 0, *own),
-            None => parts[at].body.clone(),
-        };
-        let told = compared(&own, around)?;
-        Ok(is[at].get_or_init(|| told))
-    };
-    let loops = parts.iter().enumerate();
-    for (at, part, l, own) in
-        loops.flat_map(|(at, part)| part.loops.iter().map(move |(l, own)| (at, part, l, own)))
-    {
-        let lengths = (parts.iter()).flat_map(|part| part.loops.iter().map(|(_, count)| *count));
-        let lengths: BTreeSet<i64> = lengths.chain([1]).collect();
-        // The steps of a state go on only behind the ones they read.
-        let behind = lengths.iter().rev().map(|more| (*own, *more));
-        let ahead = (!part.steps).then_some((-1, 1));
-        for (from, more) in behind.chain(ahead) {
-            let next = trips(l, from, more);
-            let stored = cell(&next);
-            // The parts that store where those trips do: only they are compared.
-            let open = (0..parts.len()).filter(|other| {
-                let other = &parts[*other];
-                other.body.buffers().1 == next.buffers().1
-                    && other.steps == part.steps
-                    && (other.at != part.at || other.stores.is_disjoint(&part.stores))
-                    && match other.steps {
-                        true => other.at > part.at,
-                        false => other.cell == stored,
-                    }
-            });
-            let open: Vec<usize> = open.collect();
-            if open.is_empty() {
-                continue;
+/// One store of a kernel that stands under free loops alone: which store of the kernel it is, in the order they
+/// stand, how many trips the loops around it take between them, and the value that reads its cell.
+struct Stored {
+    ordinal: usize,
+    write: Write,
+    trips: i64,
+    name: Name,
+}
+
+/// `scope` with a value ahead of each store that is the stored value and a load of the store's cell: read as a value,
+/// a store is then what it computes at the cell it stores. `trips` are those of the loops around the scope, `None`
+/// under a statement that is no free loop over a whole axis.
+fn stores_as_values(
+    scope: &Body,
+    trips: Option<i64>,
+    taken: &mut HashSet<Name>,
+    found: &mut Vec<Stored>,
+    met: &mut usize,
+) -> Body {
+    let mut out = Vec::with_capacity(scope.len());
+    for stmt in scope.stmts() {
+        match &**stmt {
+            Statement::Write(write) => {
+                *met += 1;
+                if let (Some(trips), [value]) = (trips, &write.values[..]) {
+                    let cell = fresh(&write.output, taken);
+                    let name = fresh(value, taken);
+                    out.push(Load::of(
+                        cell,
+                        cells_of(write.output),
+                        write.index.clone(),
+                        None,
+                    ));
+                    let both = Expression::binary(
+                        Operation::Add,
+                        Expression::var(&cell),
+                        Expression::var(value),
+                    );
+                    out.push(super::assign(&name, both, None));
+                    found.push(Stored {
+                        ordinal: *met - 1,
+                        write: write.clone(),
+                        trips,
+                        name,
+                    });
+                }
+                out.push(stmt.clone());
             }
-            let past = compared(&next, around)?;
-            for other in open {
-                if *told(other)? != past {
-                    continue;
-                }
-                let body = moved(&l.body, l.axis.name, from.min(0));
-                let whole = Arc::new(Statement::Loop(Loop {
-                    body,
-                    ..sized(l, own + more)
-                }));
-                if let Some(joined) = possible(&[at, other], &whole) {
-                    return Ok(Some(joined));
-                }
+            _ if stmt.nested().is_empty() => out.push(stmt.clone()),
+            _ => {
+                let inside = match &**stmt {
+                    Statement::Loop(l) if free(l) && l.axis.window.is_none() => {
+                        let own = l.axis.extent.as_static();
+                        trips.and_then(|trips| trips.checked_mul(own?))
+                    }
+                    _ => None,
+                };
+                let nested = stmt.nested();
+                let bodies = nested.iter();
+                let bodies = bodies.map(|held| stores_as_values(held, inside, taken, found, met));
+                out.push(with_bodies(stmt, bodies.collect()));
             }
         }
     }
-    let entries = parts.iter().flat_map(|part| part.cell.iter().map(Vec::len));
-    for entry in (0..entries.max().unwrap_or(0)).rev() {
-        for first in 0..parts.len() {
-            let mut run = vec![first];
-            while let Some(mut cell) = parts[run[run.len() - 1]].cell.clone()
-                && entry < cell.len()
-            {
-                cell[entry] += 1;
-                let next = (0..parts.len()).find(|at| {
-                    parts[*at].cell.as_ref() == Some(&cell)
-                        && parts[*at].body.buffers().1 == parts[first].body.buffers().1
-                });
-                let Some(next) = next else {
-                    break;
+    scope.rebuilt(out)
+}
+
+/// The stores `sites` as one nest over the box of their parameters, where they fill it: each is the one computation at
+/// cells of its own, the solver says the box all of them stand in ([`over_one_box`]), and the cells of the box are as
+/// many as the trips their loops take between them. A kernel stores each cell once, so every cell of the box is then
+/// stored by one of them.
+fn one_nest(sites: &[&Site], stored: &HashMap<Name, &Stored>) -> Option<Arc<Statement>> {
+    let (cone, result, axes) = over_one_box(sites).ok()?;
+    let cells = (axes.iter()).try_fold(1i64, |cells, axis| {
+        cells.checked_mul(axis.extent.as_static()?)
+    })?;
+    let trips: i64 = sites.iter().map(|site| stored[&site.name()].trips).sum();
+    if cells != trips {
+        return None;
+    }
+    // The value that reads the cell is the store again: its load says the cell, and what it adds is stored there.
+    let write = &stored[&sites[0].name()].write;
+    let cell = cone.stmts().iter().find_map(|stmt| match &**stmt {
+        Statement::Load(load) if load.input == cells_of(write.output) => Some(load),
+        _ => None,
+    })?;
+    let both = cone.stmts().iter().find_map(|stmt| match &**stmt {
+        Statement::Assign(assign) if assign.name == result => assign.value.operation(),
+        _ => None,
+    })?;
+    let (Operation::Add, [one, other]) = both else {
+        return None;
+    };
+    let value = [one, other].into_iter().filter_map(|held| held.as_var());
+    let value = *value.clone().find(|name| !cell.names.contains(name))?;
+    let mut held: Vec<Arc<Statement>> = (cone.stmts().iter())
+        .filter(|stmt| match &***stmt {
+            Statement::Load(load) => !std::ptr::eq(load, cell),
+            Statement::Assign(assign) => assign.name != result,
+            _ => true,
+        })
+        .cloned()
+        .collect();
+    held.push(Arc::new(Statement::Write(Write {
+        index: cell.index.clone(),
+        values: Arc::from([value]),
+        ..write.clone()
+    })));
+    let nest = (axes.into_iter().rev()).fold(Body::new(held), |body, axis| {
+        Body::new(vec![Loop::over(axis, body)])
+    });
+    Some(nest.stmts()[0].clone())
+}
+
+/// `body` with some stores of one buffer made the one nest they are, or `None` where it holds none such.
+///
+/// Every store is read as the rule for what is a subroutine reads a value ([`Sites`]): what it computes, over the
+/// expressions it reads of the loops around it, the entries of its cell among them. The stores that are one
+/// computation once their integers are left out ([`by_value`]) are places of it, and the solver says the box they
+/// stand in. Those of a set that fill their box are one nest over it: all of the set, or else two of it. A store whose
+/// value loads its own buffer is the step of a state, and is none of them.
+fn stores_over_one_box(body: &Body) -> Result<Option<Body>> {
+    let (mut taken, mut found, mut met) = (calls::names(body), Vec::new(), 0);
+    let read = stores_as_values(body, Some(1), &mut taken, &mut found, &mut met);
+    let stored: HashMap<Name, &Stored> = found.iter().map(|held| (held.name, held)).collect();
+    let sites_of = Sites::of(&read, &[]);
+    let mut by_buffer: BTreeMap<Name, Vec<Site>> = BTreeMap::new();
+    for held in &found {
+        if let Some(site) = sites_of.at(held.name)?
+            && !site.loads().contains(&held.write.output)
+        {
+            by_buffer.entry(held.write.output).or_default().push(site);
+        }
+    }
+    for sites in by_buffer.into_values().filter(|sites| sites.len() > 1) {
+        for set in by_value(sites, false)?.into_iter().flatten() {
+            let all: Vec<&Site> = set.iter().collect();
+            let pairs =
+                (0..set.len()).flat_map(|one| (one + 1..set.len()).map(move |other| (one, other)));
+            let pairs = pairs.map(|(one, other)| vec![&set[one], &set[other]]);
+            for some in [all].into_iter().chain(pairs).filter(|some| some.len() > 1) {
+                let Some(nest) = one_nest(&some, &stored) else {
+                    continue;
                 };
-                run.push(next);
-            }
-            if run.len() < 2 {
-                continue;
-            }
-            // The walk stands inside the loops around the scope, so the parts are read without them.
-            let bodies: Result<Vec<Body>> = (run.iter())
-                .map(|at| formed(&parts[*at].body, &[]))
-                .collect();
-            let Some((axis, step, steps)) = one_walk(&bodies?) else {
-                continue;
-            };
-            let whole = Loop::over(axis, step);
-            if let Some(joined) = possible(&run[..steps], &whole) {
-                return Ok(Some(joined));
+                let gone: HashSet<usize> = (some.iter())
+                    .map(|site| stored[&site.name()].ordinal)
+                    .collect();
+                let mut met = 0;
+                let rest = body.map_stmts(&mut |stmt| {
+                    let stores = matches!(**stmt, Statement::Write(_));
+                    met += usize::from(stores);
+                    (!stores || !gone.contains(&(met - 1))).then(|| stmt.clone())
+                });
+                let (nest, _) = named_apart(&nest, &mut calls::names(body));
+                let mut stmts = rest.pruned(&[])?.stmts().to_vec();
+                stmts.push(nest);
+                if let Some(joined) = scope_in_store_order(&Body::new(stmts)) {
+                    return Ok(Some(joined));
+                }
             }
         }
     }
     Ok(None)
 }
 
-/// `body` with the parts of it that go on from one another one loop: the stores of a buffer that are one computation
-/// at places in a row are one loop over all of them, whatever parts they were given in, two loops, a loop and its
-/// trips, or every trip written out. What a part computes is read with it, wherever in the scopes around it the value
-/// stands, so the parts of one loop with two stores are read alike. It decides nothing but that: a kernel written in
-/// pieces has the form of the one written whole.
+/// `body` with the stores of a buffer that are one computation at the cells of one box one nest over it, whatever
+/// parts they were given in: two loops, a loop and its trips, every trip written out, or blocks each at rows of its
+/// own ([`stores_over_one_box`]). It decides nothing but that: a kernel written in pieces has the form of the one
+/// written whole.
 pub(super) fn nests_that_go_on(body: &Body) -> Result<Body> {
     if body.writes().len() == body.buffers().1.len() {
         return Ok(body.clone());
     }
-    // A part is read with copies of the values it computes, so every value and every loop has a name of its own.
+    // A store is read with copies of the values it computes, so every value and every loop has a name of its own.
     let given = rename_ssa_sequential(body);
     let mut out = given.clone();
-    while let Some(joined) = joined_under(&out, &mut Vec::new(), &mut Vec::new())? {
+    while let Some(joined) = stores_over_one_box(&out)? {
         out = rename_ssa_sequential(&joined);
     }
     Ok(match out.ptr_eq(&given) {
@@ -886,119 +615,54 @@ pub(super) fn nests_that_go_on(body: &Body) -> Result<Body> {
     })
 }
 
-/// `scope`, under the loops `around` and the values `above` of their bodies, with the parts of one loop made it, in
-/// the first scope that holds such; `None` where none does.
-fn joined_under(
-    scope: &Body,
-    above: &mut Vec<Arc<Statement>>,
-    around: &mut Vec<Loop>,
-) -> Result<Option<Body>> {
-    // One store of each buffer goes on from no other.
-    let stores = scope.writes();
-    if stores.len() == scope.buffers().1.len() {
-        return Ok(None);
-    }
-    for (at, stmt) in scope.stmts().iter().enumerate() {
-        let Statement::Loop(l) = &**stmt else {
-            continue;
-        };
-        if l.body.writes().is_empty() {
-            continue;
-        }
-        let depth = above.len();
-        let computes = scope.stmts().iter().filter(|stmt| !stmt.has_side_effects());
-        above.extend(computes.cloned());
-        around.push(l.clone());
-        let inner = joined_under(&l.body, above, around)?;
-        above.truncate(depth);
-        around.pop();
-        if let Some(inner) = inner {
-            let mut stmts = scope.stmts().to_vec();
-            stmts[at] = with_bodies(stmt, vec![inner]);
-            return Ok(Some(Body::new(stmts)));
-        }
-    }
-    let mut parts = Part::of(scope, above)?;
-    // The cells say which part is read first, and no place in the text.
-    parts.sort_by(|a, b| a.cell.cmp(&b.cell));
-    let possible = |of: &[usize], whole: &Arc<Statement>| -> Option<Body> {
-        let first = of.iter().map(|part| parts[*part].at).min()?;
-        let mut taken = calls::names(scope);
-        above.iter().for_each(|stmt| {
-            taken.extend(calls::names(&Body::new(vec![stmt.clone()])));
-        });
-        let (whole, _) = named_apart(whole, &mut taken);
-        let mut held = Vec::with_capacity(scope.len() + 1);
-        for (at, stmt) in scope.stmts().iter().enumerate() {
-            if at == first {
-                held.push(whole.clone());
-            }
-            let gone: BTreeSet<usize> = (of.iter().map(|part| &parts[*part]))
-                .filter(|part| part.at == at)
-                .flat_map(|part| part.stores.iter().copied())
-                .collect();
-            match gone.is_empty() {
-                true => held.push(stmt.clone()),
-                false => held.extend(with_stores(stmt, &|store| !gone.contains(&store)).ok()?),
-            }
-        }
-        scope_in_store_order(&Body::new(held))
-    };
-    one_loop(&parts, around, &possible)
-}
-
 // --- nests over the same loops -----------------------------------------------------------------------------
 
 /// One sibling nest: its free loops from the outermost, and what they hold with every statement in the innermost.
 struct Nest {
     chain: Vec<Loop>,
     terminal: Body,
+    /// Whether it is a loop of reductions alone, which stays the one loop it is.
+    folds: bool,
 }
 
 impl Nest {
-    /// The nest `stmt` heads: a free loop that stores.
+    /// The nest `stmt` heads: a free loop that stores, and reads none of its own stores back, or a loop of reductions
+    /// alone, a nest of that one loop. A nest that reads its own stores back runs its trips in an order of its own,
+    /// and shares no loop.
     fn of(stmt: &Arc<Statement>) -> Option<Nest> {
         let Statement::Loop(l) = &**stmt else {
             return None;
         };
-        if !free(l) || l.body.writes().is_empty() {
+        let (loaded, stored) = l.body.buffers();
+        if l.is_reduce() && stored.is_empty() {
+            let (chain, terminal) = (vec![l.clone()], l.body.clone());
+            return Some(Nest {
+                chain,
+                terminal,
+                folds: true,
+            });
+        }
+        let reads_back = stored.iter().any(|buffer| loaded.contains(buffer));
+        if !free(l) || stored.is_empty() || reads_back || l.body.calls_on_own_stores() {
             return None;
         }
         let (chain, terminal) = free_chain(l);
-        Some(Nest { chain, terminal })
-    }
-
-    /// Whether each cell the nest reads of a buffer it stores itself is one the same trip of the loop `at` stores: the
-    /// loop then runs its trips in any order, and stands at any depth. A loop over the cells of a state whose step
-    /// reads the cell it stores is one, and neither the loop over the steps is nor one whose step reads other cells.
-    /// Which cells a subroutine reads the nest does not say.
-    fn stands_anywhere(&self, at: usize) -> bool {
-        if self.terminal.calls_on_own_stores() {
-            return false;
-        }
-        let axis = &self.chain[at].axis.name;
-        let touches = self.touches();
-        let stored = touches.iter().filter(|(_, stores, _)| *stores);
-        stored.clone().all(|(buffer, _, index)| {
-            let own: Vec<usize> = (0..index.len())
-                .filter(|position| index[*position].reads(*axis))
-                .collect();
-            let read = touches
-                .iter()
-                .filter(|(held, stores, _)| held == buffer && !stores);
-            read.clone().all(|(.., load)| {
-                !own.is_empty() && own.iter().all(|at| load.get(*at) == Some(&index[*at]))
-            })
+        Some(Nest {
+            chain,
+            terminal,
+            folds: false,
         })
     }
 
-    /// Whether the nest may share the loops `own` of its chain, given from the outermost of the shared nest: the
-    /// others stand inside them, and the loops whose trips read what other trips store ([`Nest::stands_anywhere`])
-    /// keep their order among themselves.
-    fn shares(&self, own: &[usize]) -> bool {
-        let rest = (0..self.chain.len()).filter(|at| !own.contains(at));
-        let order = own.iter().copied().chain(rest);
-        order.filter(|at| !self.stands_anywhere(*at)).is_sorted()
+    /// Whether the two, each a loop of reductions alone, walk alike: one loop cannot start one sum and go on with
+    /// another.
+    fn folds_with(&self, other: &Nest) -> bool {
+        let (l, m) = (&self.chain[0], &other.chain[0]);
+        l.axis.extent == m.axis.extent
+            && l.axis.window == m.axis.window
+            && (l.seed, l.unroll, l.unrolled) == (m.seed, m.unroll, m.unrolled)
+            && l.range == m.range
+            && l.step == m.step
     }
 
     /// What the nest computes, alone and with every statement in its innermost loop: which of two nests leads is told
@@ -1018,20 +682,6 @@ impl Nest {
                 Statement::Load(load) => out.push((load.input, false, load.index.to_vec())),
                 Statement::Write(write) => out.push((write.output, true, write.index.to_vec())),
                 _ => {}
-            }
-        }
-        out
-    }
-
-    /// [`Nest::touches`], and each call of a recurrence as a load of a buffer of its states.
-    fn reads_states(&self) -> Vec<(Name, bool, Vec<Expression>)> {
-        let mut out = self.touches();
-        for stmt in self.terminal.iter_stmts() {
-            if let Statement::Call(call) = &*stmt
-                && call.target.is_recurrence()
-            {
-                let states = format!("{} {:?}", call.target.name, call.target.buffers);
-                out.push((Name::new(&states), false, call.args.to_vec()));
             }
         }
         out
@@ -1144,7 +794,8 @@ impl Nest {
             let asked: BTreeSet<i64> = (named.flat_map(ends))
                 .filter(|end| 1 < *end && *end < extent)
                 .collect();
-            let stays = walked.axis.window.is_some() || self.terminal.reads_back(&name);
+            let stays =
+                self.folds || walked.axis.window.is_some() || self.terminal.reads_back(&name);
             if stays {
                 if !asked.is_empty() {
                     return None;
@@ -1185,14 +836,30 @@ impl Nest {
         }
         if sigma.is_empty() {
             let (chain, terminal) = (self.chain.clone(), self.terminal.clone());
-            return Some((Nest { chain, terminal }, stands));
+            let folds = self.folds;
+            return Some((
+                Nest {
+                    chain,
+                    terminal,
+                    folds,
+                },
+                stands,
+            ));
         }
         let ctx = (chain.iter()).fold(SimplifyCtx::empty(), |ctx, held| {
             extend_simplify_ctx(&ctx, &held.axis)
         });
         let terminal =
             with_expressions_simplified(&self.terminal, &ctx, &|e| e.substitute(&sigma)).ok()?;
-        Some((Nest { chain, terminal }, stands))
+        let folds = self.folds;
+        Some((
+            Nest {
+                chain,
+                terminal,
+                folds,
+            },
+            stands,
+        ))
     }
 }
 
@@ -1242,8 +909,7 @@ type Shared = (Nest, Nest, Vec<(usize, usize)>);
 /// and each pair by its places in the two chains.
 ///
 /// Two loops are one where the nests touch one buffer at one position by them: first where one stores what the other
-/// loads, then where both load or both store. The states of a recurrence are such a buffer: a kernel that runs the
-/// steps stores them in one, and a loop over the rows of a state is no loop over its columns. What the two hold at
+/// loads, then where both load or both store. What the two hold at
 /// the positions of such a buffer is the table of one computation at two places, and the solver ([`solve`]) says
 /// its parameters and what each nest passes for each. A parameter both pass as a number in digits of their own loops
 /// is a loop of both, digit by digit ([`refined`]): a loop of one read as two of the other, a quotient of one loop
@@ -1252,7 +918,7 @@ type Shared = (Nest, Nest, Vec<(usize, usize)>);
 /// decides ([`super::axes::free_loops_in_storage_order`]), each loop in the digits its own reads say.
 fn sharing(one: &Nest, other: &Nest) -> Option<Shared> {
     let mut found: Vec<(Piece, Piece)> = Vec::new();
-    let (ours, theirs) = (one.reads_states(), other.reads_states());
+    let (ours, theirs) = (one.touches(), other.touches());
     let given = [one.ranges(), other.ranges()];
     let reads = |nest: &Nest, e: &Expression| {
         let read = e.free_vars();
@@ -1278,7 +944,7 @@ fn sharing(one: &Nest, other: &Nest) -> Option<Shared> {
                 if held.is_empty() {
                     continue;
                 }
-                let Some(solved) = solve(&[held, its], &[&given[0], &given[1]], &|_| false) else {
+                let Some(solved) = solve(&[held, its], &[&given[0], &given[1]]) else {
                     continue;
                 };
                 for (e, f) in solved.passed[0].iter().zip(&solved.passed[1]) {
@@ -1316,19 +982,6 @@ fn sharing(one: &Nest, other: &Nest) -> Option<Shared> {
     Some((one, other, pairs))
 }
 
-/// The index `index` holds at its last value: `i`, of `i < 3 ? i : 2`. Where it is held, `i` is past that value, so
-/// what is loaded there is stored no later than what `i` itself names.
-fn unheld(index: &Expression) -> Option<&Expression> {
-    let Expr::Ternary(test, free, last) = &**index else {
-        return None;
-    };
-    let (Operation::Less, [tested, past]) = test.operation()? else {
-        return None;
-    };
-    free.as_var()?;
-    (tested == free && last.int_literal()? == past.int_literal()? - 1).then_some(free)
-}
-
 /// Whether every cell `loader` loads of a buffer `storer` stores is stored by the time it is loaded, the two nests
 /// in the loops `pairs` share: each pair a loop of the storer and the loop of the loader that is one with it, from
 /// the outermost. `ahead` says the storer stands ahead of the loader inside those loops.
@@ -1342,8 +995,7 @@ fn unheld(index: &Expression) -> Option<&Expression> {
 /// less a whole number of trips, the cell is stored that many trips before, since such a loop runs its trips in order
 /// (`Body::reads_back`); where it reads the cell of a later trip, or of no one trip, it is not; and where it reads the
 /// cell of the same trip, the next loop says. A cell of the same trip of every shared loop is stored by then only
-/// where the storer stands ahead. A load at a coordinate held at its last value is read as one at the coordinate,
-/// which no trip loads later than ([`unheld`]).
+/// where the storer stands ahead.
 fn stored_by_then(storer: &Nest, loader: &Nest, pairs: &[(usize, usize)], ahead: bool) -> bool {
     let sigma: HashMap<Name, Expression> = (pairs.iter())
         .map(|(u, v)| {
@@ -1371,9 +1023,6 @@ fn stored_by_then(storer: &Nest, loader: &Nest, pairs: &[(usize, usize)], ahead:
             if at.len() != index.len() {
                 return false;
             }
-            let at: Vec<Expression> = (at.iter())
-                .map(|at| unheld(at).unwrap_or(at).clone())
-                .collect();
             let fixed =
                 |position: &usize| !of(storer, &index[*position]) && !of(loader, &at[*position]);
             let apart = (0..index.len())
@@ -1394,7 +1043,7 @@ fn stored_by_then(storer: &Nest, loader: &Nest, pairs: &[(usize, usize)], ahead:
                 false => {
                     let [ours, theirs] = rows;
                     let ranges = [&given[0], &given[1]];
-                    let Some(solved) = solve(&[ours, theirs], &ranges, &|_| false) else {
+                    let Some(solved) = solve(&[ours, theirs], &ranges) else {
                         return false;
                     };
                     let [ours, theirs] = [&solved.passed[0], &solved.passed[1]];
@@ -1494,20 +1143,15 @@ fn in_step(one: &Nest, other: &Nest, pairs: &[(usize, usize)]) -> bool {
 }
 
 /// `one` and `other` as one nest over the loops `pairs` share, in the order `one` has them: each keeps its other
-/// loops inside, around what it holds, and `one` stands ahead of `other` inside where `first`. Where `early`, the
-/// one behind loads no cell the one ahead stores in the same trip: its loads of a buffer the one ahead stores stand
-/// ahead of those stores, as a load of a cell an earlier trip stored may, and where every load of a buffer stands
-/// before its stores the loads of one cell are one value.
+/// loops inside, around what it holds, and `one` stands ahead of `other` inside where `first`.
 ///
 /// A statement that loads a cell the other nest stores in the same trip stands behind the one that stores it, whichever
-/// nest stands ahead. `None` where two statements would each stand behind the other, whatever loops they share inside:
-/// the nests stay two.
+/// nest stands ahead. `None` where two statements would each stand behind the other: the nests stay two.
 fn over_shared(
     one: &Nest,
     other: &Nest,
     pairs: &[(usize, usize)],
     first: bool,
-    early: bool,
 ) -> Option<Arc<Statement>> {
     let inside = |nest: &Nest, shared: &dyn Fn(usize) -> bool, terminal: Body| {
         let own = (0..nest.chain.len()).rev().filter(|at| !shared(*at));
@@ -1521,7 +1165,20 @@ fn over_shared(
             )
         })
         .collect();
-    let theirs = other.terminal.substitute(&sigma);
+    let theirs = match one.folds {
+        // What a reduction folds over is a name, and takes the shared loop's.
+        true => {
+            let names: HashMap<Name, Name> = (pairs.iter())
+                .flat_map(|(u, v)| {
+                    let (ours, theirs) = (one.chain[*u].axis.name, other.chain[*v].axis.name);
+                    [(theirs, ours), (ours, theirs)]
+                })
+                .collect();
+            let renamed = &mut |stmt: &Arc<Statement>| Statement::rename(stmt, &names);
+            other.terminal.map_each(renamed)
+        }
+        false => other.terminal.substitute(&sigma),
+    };
     let ours = inside(
         one,
         &|at| pairs.iter().any(|(u, _)| *u == at),
@@ -1533,27 +1190,16 @@ fn over_shared(
     let alone = |stmt: &Arc<Statement>| Nest {
         chain: one.chain.clone(),
         terminal: Body::new(vec![stmt.clone()]),
+        folds: one.folds,
     };
     let (ahead, behind) = match first {
         true => (ours, theirs),
         false => (theirs, ours),
     };
-    let stored = &ahead.buffers().1;
-    let bound: HashSet<Name> = (ahead.defined().iter())
-        .chain(behind.defined())
-        .copied()
-        .collect();
-    let moves = |stmt: &&Arc<Statement>| {
-        matches!(&***stmt, Statement::Load(load) if early
-            && stored.contains(&load.input)
-            && !load.index.iter().any(|at| at.free_vars().iter().any(|name| bound.contains(name))))
-    };
     // The statements of the scope, each by its nest and its place there.
     let nests = [&ahead, &behind];
     let place = |nest: usize| (0..nests[nest].len()).map(move |at| (nest, at));
-    let (loads, rest): (Vec<_>, Vec<_>) =
-        place(1).partition(|(_, at)| moves(&&behind.stmts()[*at]));
-    let order: Vec<(usize, usize)> = loads.into_iter().chain(place(0)).chain(rest).collect();
+    let order: Vec<(usize, usize)> = place(0).chain(place(1)).collect();
     let stands: HashMap<(usize, usize), usize> = order
         .iter()
         .enumerate()
@@ -1581,12 +1227,7 @@ fn over_shared(
             .map(|(nest, at)| nests[*nest].stmts()[*at].clone())
             .collect(),
     );
-    // Two that wait on each other here may stand in one order once they share a loop inside: the steps of a state and a
-    // value of a step the kernel stores, under the heads both have.
-    let both = match both.topological_order(&waits) {
-        Ok(ordered) => ordered,
-        Err(_) => scope_in_store_order(&nests_over_shared_loops(&both).ok()?)?,
-    };
+    let both = both.topological_order(&waits).ok()?;
     let shared = (0..one.chain.len())
         .rev()
         .filter_map(|at| pairs.iter().find(|(u, _)| *u == at));
@@ -1601,36 +1242,55 @@ fn over_shared(
     Some(nest.stmts()[0].clone())
 }
 
-/// `body` with its sibling nests over the loops they share: a loop of one nest is a loop of another where the two
-/// touch one buffer at one position by it, and otherwise by its extent ([`paired`]). The shared loops stand outermost
+/// `body` with its sibling nests over the loops they share, in every scope: a loop of one nest is a loop of another
+/// where the two touch one buffer at one position by it, and otherwise by its extent ([`sharing`]). A loop of
+/// reductions alone is a nest of its one loop, and shares it with another such that walks alike
+/// ([`Nest::folds_with`]). The shared loops stand outermost
 /// and each nest keeps its other loops inside. A nest joins the one ahead of it only where it may run in step with it
-/// ([`in_step`]), and the nests inside a shared loop share theirs the same way. Two that cannot share every loop they
-/// pair share those that stand anywhere ([`Nest::stands_anywhere`]). Of two nests the one that computes
+/// ([`in_step`]), and the nests inside a shared loop share theirs the same way. Of two nests the one that computes
 /// the lesser thing leads ([`Nest::key`]): the shared loops stand in its order, and its loops pair first.
 pub(super) fn nests_over_shared_loops(body: &Body) -> Result<Body> {
     let mut stmts: Vec<Arc<Statement>> = loops_named_apart(body.stmts());
     let merged = |stmts: &[Arc<Statement>]| -> Result<Option<Vec<Arc<Statement>>>> {
         // The nests in the order of what they compute: which two are tried first is no fact of where they stand.
-        // Where nests wait on one another in a ring, the steps of a state and the values of a step the kernel stores,
-        // they are one nest before any other joins them.
-        let ring = ring_of(&Body::new(stmts.to_vec()));
-        let found =
-            (stmts.iter().enumerate()).filter(|(at, _)| ring.is_empty() || ring.contains(at));
-        let found: Vec<(usize, Nest)> = found
+        let found: Vec<(usize, Nest)> = (stmts.iter().enumerate())
             .filter_map(|(at, stmt)| Some((at, Nest::of(stmt)?)))
             .collect();
         if found.len() < 2 {
             return Ok(None);
         }
+        // The loops of reductions stand behind them, as they stood: what one waits on, through any statement of the
+        // scope, is no loop with it.
         let mut nests = Vec::with_capacity(found.len());
         for (at, nest) in found {
-            nests.push((nest.key()?, at, nest));
+            let key = match nest.folds {
+                true => None,
+                false => Some(nest.key()?),
+            };
+            nests.push(((nest.folds, key), at, nest));
         }
         nests.sort_by(|(a, ..), (b, ..)| a.cmp(b));
+        let before = ordering_constraints(&Body::new(stmts.to_vec()), true);
+        let folds = nests.iter().filter(|(_, _, nest)| nest.folds);
+        let waits: HashMap<usize, HashSet<usize>> = folds
+            .map(|(_, at, _)| (*at, reached_from(*at, |on| before[on].iter().copied())))
+            .collect();
         for (place, (_, at, lead)) in nests.iter().enumerate() {
             for (_, other, follow) in &nests[place + 1..] {
                 let held = |name: &Name| lead.terminal.defined().contains(name);
-                if follow.terminal.defined().iter().any(held) {
+                if follow.terminal.defined().iter().any(held) || lead.folds != follow.folds {
+                    continue;
+                }
+                // Of two loops of reductions the one that stood first is the loop of both.
+                let (at, other, lead, follow) = match lead.folds && other < at {
+                    true => (other, at, follow, lead),
+                    false => (at, other, lead, follow),
+                };
+                if lead.folds
+                    && (!lead.folds_with(follow)
+                        || waits[at].contains(other)
+                        || waits[other].contains(at))
+                {
                     continue;
                 }
                 // The loops that are one loop of both, and each nest in the digits those are of its own loops.
@@ -1646,43 +1306,18 @@ pub(super) fn nests_over_shared_loops(body: &Body) -> Result<Body> {
                 };
                 // The shared loops stand in the order the lead has them.
                 all.sort();
-                let as_stood = |pairs: &[(usize, usize)]| -> Vec<(usize, usize)> {
-                    match leads {
-                        true => pairs.to_vec(),
-                        false => pairs.iter().map(|(u, v)| (*v, *u)).collect(),
-                    }
+                let stood: Vec<(usize, usize)> = match leads {
+                    true => all.clone(),
+                    false => all.iter().map(|(u, v)| (*v, *u)).collect(),
                 };
-                // Where the two cannot share every loop they pair, they share the ones that stand anywhere and that
-                // each load waits on alone: the rows of a state whose step reads other columns.
-                let some = all.iter().copied().filter(|(u, v)| {
-                    lead.stands_anywhere(*u)
-                        && follow.stands_anywhere(*v)
-                        && in_step(one, behind, &as_stood(&[(*u, *v)]))
-                });
-                let some: Vec<(usize, usize)> = some.collect();
-                for pairs in [all, some] {
-                    let stood = as_stood(&pairs);
-                    let (ours, theirs): (Vec<usize>, Vec<usize>) = pairs.iter().copied().unzip();
-                    if pairs.is_empty()
-                        || !lead.shares(&ours)
-                        || !follow.shares(&theirs)
-                        || !in_step(one, behind, &stood)
-                    {
-                        continue;
-                    }
-                    let early = stored_by_then(one, behind, &stood, false);
-                    let Some(nest) = over_shared(lead, follow, &pairs, leads, early) else {
-                        continue;
-                    };
-                    if let Some(joined) = joined_at(
-                        stmts,
-                        *at.min(other),
-                        *at.max(other),
-                        nest,
-                        !ring.is_empty(),
-                    ) {
-                        return Ok(Some(joined));
-                    }
+                if all.is_empty() || !in_step(one, behind, &stood) {
+                    continue;
+                }
+                let Some(nest) = over_shared(lead, follow, &all, leads) else {
+                    continue;
+                };
+                if let Some(joined) = joined_at(stmts, *at.min(other), *at.max(other), nest) {
+                    return Ok(Some(joined));
                 }
             }
         }
@@ -1691,196 +1326,17 @@ pub(super) fn nests_over_shared_loops(body: &Body) -> Result<Body> {
     while let Some(joined) = merged(&stmts)? {
         stmts = joined;
     }
-    let inner = |stmt: &Arc<Statement>| match &**stmt {
-        Statement::Loop(l) if !l.body.writes().is_empty() => {
-            let inner = nests_over_shared_loops(&l.body)?;
-            Ok(match inner.ptr_eq(&l.body) {
-                true => stmt.clone(),
-                false => with_bodies(stmt, vec![inner]),
-            })
-        }
-        _ => Ok(stmt.clone()),
+    let inner = |stmt: &Arc<Statement>| -> Result<Arc<Statement>> {
+        let nested = stmt.nested();
+        let bodies: Vec<Body> = (nested.iter())
+            .map(nests_over_shared_loops)
+            .collect::<Result<_>>()?;
+        let same = bodies.iter().zip(nested.iter());
+        Ok(match same.clone().all(|(made, held)| made.ptr_eq(held)) {
+            true => stmt.clone(),
+            false => with_bodies(stmt, bodies),
+        })
     };
     let stmts: Result<Vec<Arc<Statement>>> = stmts.iter().map(inner).collect();
     Ok(body.rebuilt(stmts?))
-}
-
-/// One place where a statement touches a buffer itself: the buffer, the index, and the loops of the statement
-/// around the place, each with the first and the last value it takes.
-struct Touch {
-    buffer: Name,
-    index: Exprs,
-    own: Vec<(Name, i64, i64)>,
-}
-
-/// The first and the last value the loop `name` takes, where `ctx` says them: it runs at least once, and no other
-/// loop bounds it.
-fn ends(ctx: &SimplifyCtx, name: &Name) -> Option<(i64, i64)> {
-    let range = ctx.ranges.get(name).filter(|range| range.lo <= range.hi)?;
-    let bound = ctx.bounds.get(name);
-    let ends = (i64::try_from(range.lo).ok()?, i64::try_from(range.hi).ok()?);
-    bound
-        .is_none_or(|bound| bound.free_vars().is_empty())
-        .then_some(ends)
-}
-
-/// The loads and the stores of `stmt`, which stands under the ranges `ctx`, each under the loops of `stmt` around it.
-/// Under a loop whose trips the ranges do not say, and inside any other statement that holds statements, nothing
-/// is read: whether a place there is reached is not known.
-fn touched(
-    stmt: &Statement,
-    ctx: &SimplifyCtx,
-    own: &mut Vec<(Name, i64, i64)>,
-    loads: &mut Vec<Touch>,
-    stores: &mut Vec<Touch>,
-) {
-    let touch = |buffer: Name, index: &Exprs, own: &[(Name, i64, i64)]| Touch {
-        buffer,
-        index: index.clone(),
-        own: own.to_vec(),
-    };
-    match stmt {
-        Statement::Load(load) => loads.push(touch(load.input, &load.index, own)),
-        Statement::Write(write) => stores.push(touch(write.output, &write.index, own)),
-        Statement::Loop(held) => {
-            let inner = inner_ctx(ctx, stmt);
-            let name = held.axis.name;
-            let Some((first, last)) = ends(&inner, &name) else {
-                return;
-            };
-            own.push((name, first, last));
-            for inside in held.body.stmts() {
-                touched(inside, &inner, own, loads, stores);
-            }
-            own.pop();
-        }
-        _ => {}
-    }
-}
-
-/// Whether `load` and `store` are shown to reach one cell in one trip of the loops around both, whose ranges `ctx`
-/// holds. With every loop at its first value, or every loop at its last, one of the two stands at a cell; the other
-/// takes that cell where each entry of its index is that number, or one of its own loops a whole number of times
-/// that comes to it inside the loop's range, no loop in two entries.
-fn reach_one_cell(load: &Touch, store: &Touch, ctx: &SimplifyCtx) -> bool {
-    let owned = |touch: &Touch, name: &Name| touch.own.iter().any(|(held, ..)| held == name);
-    let mut around: Vec<Name> = Vec::new();
-    for (touch, entry) in [load, store]
-        .into_iter()
-        .flat_map(|touch| touch.index.iter().map(move |entry| (touch, entry)))
-    {
-        around.extend(
-            entry
-                .free_vars()
-                .into_iter()
-                .filter(|name| !owned(touch, name)),
-        );
-    }
-    let stated = |name: &Name| ends(ctx, name).map(|(first, last)| (*name, first, last));
-    let Some(around) = around.iter().map(stated).collect::<Option<Vec<_>>>() else {
-        return false;
-    };
-    let at = |loops: &[(Name, i64, i64)], last: bool| -> HashMap<Name, Num> {
-        let held = loops
-            .iter()
-            .map(|(name, first, end)| (*name, Num::Int(if last { *end } else { *first })));
-        held.collect()
-    };
-    // Whether `touch` takes the cell `cell` with the loops around at `outside`.
-    let takes = |touch: &Touch, cell: &[i64], outside: &HashMap<Name, Num>| {
-        let given: HashMap<Name, Expression> = (outside.iter())
-            .filter_map(|(name, held)| match held {
-                Num::Int(held) => Some((*name, Expression::int(*held))),
-                _ => None,
-            })
-            .collect();
-        let mut used: HashSet<Name> = HashSet::new();
-        touch.index.iter().zip(cell).all(|(entry, wanted)| {
-            let entry = entry.substitute(&given);
-            let Some(sum) = Affine::of(&entry, &|name| owned(touch, &name)) else {
-                return false;
-            };
-            let mut terms = sum.terms.iter();
-            match (terms.next(), terms.next()) {
-                (None, _) => sum.constant == *wanted,
-                (Some((name, by)), None) => {
-                    let past = wanted - sum.constant;
-                    let inside = |(held, first, last): &(Name, i64, i64)| {
-                        held == name && (*first..=*last).contains(&(past / by))
-                    };
-                    past % by == 0 && touch.own.iter().any(inside) && used.insert(*name)
-                }
-                _ => false,
-            }
-        })
-    };
-    [false, true].into_iter().any(|last| {
-        let outside = at(&around, last);
-        [(load, store), (store, load)]
-            .into_iter()
-            .any(|(fixed, other)| {
-                [false, true].into_iter().any(|end| {
-                    let mut there = outside.clone();
-                    there.extend(at(&fixed.own, end));
-                    let cell: Option<Vec<i64>> = (fixed.index.iter())
-                        .map(|entry| match entry.eval(&there) {
-                            Ok(Num::Int(held)) => Some(held),
-                            _ => None,
-                        })
-                        .collect();
-                    cell.is_some_and(|cell| {
-                        fixed.index.len() == other.index.len() && takes(other, &cell, &outside)
-                    })
-                })
-            })
-    })
-}
-
-/// An error where a statement of a scope of `body` loads a cell that a statement behind it in the scope stores in the
-/// same trip of the loops around the two, and the one behind is not computed from the one ahead: the kernel would
-/// read the cell before it holds its value. A load of a cell the kernel stores reads what the kernel stores there, so
-/// the form puts a store ahead of the loads of its buffer, and leaves a scope whose statements wait on each other as
-/// it was given ([`crate::order::stores_ahead_of_loads`]). Such a scope is right where a statement stores a cell from
-/// what a load ahead of it read there, which writes the cell in place; two nests that each load what the other
-/// stores, and that no step made one, are in no right order.
-pub(super) fn no_cell_loaded_ahead_of_its_store(body: &Body) -> Result<()> {
-    fn within(scope: &Body, ctx: &SimplifyCtx) -> Result<()> {
-        let mut touches = Vec::with_capacity(scope.len());
-        for stmt in scope.stmts() {
-            let (mut loads, mut stores) = (Vec::new(), Vec::new());
-            touched(stmt, ctx, &mut Vec::new(), &mut loads, &mut stores);
-            touches.push((loads, stores));
-        }
-        let waits = ordering_constraints(scope, false);
-        // Whether the statement at `behind` is computed from the one at `ahead`.
-        let from = |behind: usize, ahead: usize| {
-            let (mut seen, mut next) = (HashSet::from([behind]), vec![behind]);
-            while let Some(at) = next.pop() {
-                next.extend(waits[at].iter().copied().filter(|on| seen.insert(*on)));
-            }
-            seen.contains(&ahead)
-        };
-        for (ahead, (loads, _)) in touches.iter().enumerate() {
-            for (behind, (_, stores)) in touches.iter().enumerate().skip(ahead + 1) {
-                let read = (loads.iter())
-                    .flat_map(|load| stores.iter().map(move |store| (load, store)))
-                    .filter(|(load, store)| load.buffer == store.buffer);
-                for (load, store) in read {
-                    if !from(behind, ahead) && reach_one_cell(load, store, ctx) {
-                        return Err(Error::Value(format!(
-                            "a cell of {} is loaded ahead of the statement that stores it",
-                            load.buffer
-                        )));
-                    }
-                }
-            }
-        }
-        for stmt in scope.stmts() {
-            if let Statement::Loop(held) = &**stmt {
-                within(&held.body, &inner_ctx(ctx, stmt))?;
-            }
-        }
-        Ok(())
-    }
-    within(body, &SimplifyCtx::empty())
 }

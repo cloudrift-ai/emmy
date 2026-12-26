@@ -9,9 +9,7 @@ replays every case file under `cases/`. It reads no golden, needs no GPU, and ru
 
 Two values are calls of one subroutine where they are one block once their integers are left out (`by_value` in
 `normalize/outline.rs` of the `emmy-ir` crate). Each value is read with every expression of the coordinates around it an
-argument, and an integer that is not the same at each value is one more. A value that is another at one integer of a
-coordinate is put there first (`at_their_integers` in `normalize/repeated.rs`), since the normal form has simplified it
-there. What multiplies a coordinate a value folds over, a loop's extent and a constant of a value are no arguments. The
+argument, and an integer that is not the same at each value is one more. What multiplies a coordinate a value folds over, a loop's extent and a constant of a value are no arguments. The
 parameters are the ones the rule gives the subroutine: of the arguments and their digits, those of the smallest box
 every argument is computed from (the `solver` module). A verdict is asked with each buffer going with itself. One that
 says `over other buffers` is asked as the rule groups its values: a buffer goes with another, and values over other

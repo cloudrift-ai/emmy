@@ -81,7 +81,7 @@ pub(super) fn one_number(sum: &Affine, extent: &dyn Fn(Name) -> Option<i64>) -> 
         ctx = ctx.extend(name, Interval::new(0, i128::from(extent) - 1), None);
         cells = cells.checked_mul(u128::try_from(extent).ok()?)?;
     }
-    let solved = solve(&[vec![sum.expression()]], &[&ctx], &|_| false)?;
+    let solved = solve(&[vec![sum.expression()]], &[&ctx])?;
     let ([side], [passed]) = (&solved.sides[..], &solved.passed[0][..]) else {
         return None;
     };

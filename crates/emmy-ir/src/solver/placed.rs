@@ -45,7 +45,7 @@ impl Placed {
             })
             .collect();
         let given: Vec<&SimplifyCtx> = rows.iter().map(|_| ctx).collect();
-        let solved = solve(&table, &given, &|_| false)?;
+        let solved = solve(&table, &given)?;
         let stood = Affine::of(&solved.stands[0], &|_| true)?;
         let [(place, 1)] = stood
             .terms
@@ -97,24 +97,5 @@ impl Placed {
         (self.stands.iter())
             .map(|stands| stands.substitute(&held))
             .collect()
-    }
-
-    /// The arguments at the integer `place`, where each is an integer there.
-    pub(crate) fn integers_at(&self, place: i64) -> Option<Vec<i64>> {
-        let held = self.at(&Expression::int(place));
-        let integer = |held: &Expression| {
-            let held = held.simplify(&SimplifyCtx::empty()).ok()?;
-            held.literal_value()?.int()
-        };
-        held.iter().map(integer).collect()
-    }
-
-    /// The place at which the arguments are the integers `row`: `None` where they are those at no place, or where
-    /// no argument moves and every place holds them.
-    pub(crate) fn place_of(&self, row: &[i64]) -> Option<i64> {
-        let moving = self.by.iter().position(|by| *by != 0)?;
-        let apart = row.get(moving)? - self.integers_at(0)?[moving];
-        let place = (apart % self.by[moving] == 0).then(|| apart / self.by[moving])?;
-        (self.integers_at(place)? == row).then_some(place)
     }
 }

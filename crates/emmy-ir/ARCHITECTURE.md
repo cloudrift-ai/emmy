@@ -205,12 +205,13 @@ for each statement the body has is refused: a chain of subroutines each read at 
 holds. The bound is one nest's, since the nests beside it are work of their own. Placement and the merges of sibling
 loops then share what two expanded bodies have in common.
 
-**Sibling loops** (`normalize/siblings.rs`). The merge of reduce loops takes those of a scope one walk at a time
-(extent, range and step), parts a loop whose reductions stand at places of their own (`reductions_apart`; a total
-two statements update is one reduction, with what each update reads, and a loop or a test inside the loop that folds
-a total keeps the loop whole, since what a statement folds counts at any depth) and makes the loops at one place of
-their chain of dependences one loop. Nests that store share their loops pair by pair: which loops are one (`paired`),
-and whether the two may run in step (`in_step`).
+**Sibling loops** (`normalize/siblings.rs`). Two steps, and what is one computation at several places is the
+`solver` module's to say in both. The stores of a buffer are read as the rule reads values (`Sites`, `by_value`), each
+with the entries of its cell among what it reads: those that are one computation and fill the box the solver gives are
+one nest over it (`nests_that_go_on`), whatever parts the loop was given in. Sibling nests share their loops pair by
+pair (`nests_over_shared_loops`): which loops are one (`sharing`), and whether the two may run in step (`in_step`). A
+loop of reductions alone is a nest of its one loop, and shares it with another that walks alike and that it does not
+wait on, so there is no merge of reduce loops beside this. A nest that reads its own stores back shares no loop.
 
 **The rule** (`normalize/repeated.rs`) puts the values of one computation in groups, each the values that are
 one subroutine (`by_value`), and asks each group whether it is repeated work. A value is read as a `Site` of
@@ -218,9 +219,8 @@ one subroutine (`by_value`), and asks each group whether it is repeated work. A 
 a buffer at. The values alike once their integers are left out are one group, and the table of what each passes goes to
 the `solver` module, which gives the parameters: the set of arguments and digits with the smallest box. The digits
 are the ones a loop is cut into (`normalize/digits.rs`). A group is made once, as the reading gave it, and nothing is
-matched again when the subroutine is built (`outline_matched`). Which groups are made first is read off which values
-compute which on their way (`ahead_of_their_readers`), and the body is read again after them. `values_of_two_called`
-runs the same comparison over the values of every computation the kernel reaches.
+matched again when the subroutine is built (`outline_matched`). The groups are made in the order of the value that
+reads the others first, and the body is read again after a round that made one.
 
 Beside the rule stands the kernel the cut reads, with every reduction a call as its reader takes it
 (`reductions_outlined`), and the first layer of the making, `value_subroutine`, the value over the bare coordinates it
@@ -247,8 +247,8 @@ CUDA compiler schedules. The merge is the step that shows the difference: four r
 IR and four loops in a kernel. One join of loops is an optimizing step (`join_loops_of_one_walk`): loops of one walk
 where neither waits on the other and both load a cell are one loop, which loads the cell once. It is the removal of a
 load two walks of one range repeat, so loops that load nothing in common stay apart; whether they should run as one
-loop is a schedule question. It shares the merge's placement (`places`, `merged_at`), and differs in which loops count
-as a walk and which of one place become one. Motion can put two bindings of
+loop is a schedule question. It places the loops of one walk by their chain of dependences (`places`, `merged_at`).
+Motion can put two bindings of
 one name in one scope, so the optimizing steps start from `distinct_names`: the first binder of a spelling keeps it, a
 later one takes it with a number, sibling loops over one axis keep the one name, and storage a statement updates in
 place keeps its name whether or not a statement in scope declares it.

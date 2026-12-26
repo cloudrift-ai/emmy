@@ -98,6 +98,81 @@ Decided by the user on 2026-12-26. The row left here is not built yet; what is b
 | --- | --- | --- |
 | 2.2 | The start of a maximum: `-1e30` as the kernels start it, or `-inf` | `-inf`. A maximum over one trip is that trip, and a loop and its trips written out are one form. Every kernel that takes a maximum changes its start, in the code generators too |
 
+## Rules dropped
+
+Decided by the user on 2026-12-26: "Drop all rules and conditions in sibling loops and making subroutines. Keep the
+bare-minimum solver-based solution." Done in the working tree of the prototype branch, not yet reviewed. A session does
+not put one of these back without the user's word.
+
+| Area | Dropped | What it leaves |
+| --- | --- | --- |
+| The rule | A value at one integer of a coordinate is a call of the value at any, with every condition on where it is asked | Two values are one subroutine only where they are one block with their integers left out |
+| The rule | A value two computations hold is one subroutine both call | Each computation is read on its own |
+| The rule | The reader condition on a value a loop repeats, and which group is made ahead of its readers | Every value a loop repeats is repeated work; the value that reads the others is made first |
+| The making | A site read with two operands changed over to leave fewer parameters; the cell by cell answer ahead of the solver | The table goes to the solver as the site states it |
+| Shared loops | A nest that reads its own stores back, calls of a recurrence read as loads of its states, nests in a ring, a coordinate held at its last value, the loads moved ahead, the second try over fewer loops | Two nests share the loops the solver pairs, where the solver says each cell is stored by the time it is loaded |
+| A loop in parts | The steps of a state as a part, and the test for a walk that scales a coordinate | A part is one store that reads none of its buffer back |
+| The order | The error for a cell loaded ahead of the statement that stores it | Such a kernel is formed as it was given |
+
+Kept: values over other buffers as calls of one subroutine (the gate and up weights), the two stores of one buffer
+whose cells never meet, and the roll of a chain among the statements.
+
+Then, the same day, the user chose to cut deeper: "Rewrite the reduce-loop merge and the loop-in-parts join onto the
+solver." Both are rewritten in the same working tree.
+
+- **A loop in parts.** Every store of a buffer is read as the rule reads a value, the entries of its cell among what it
+  reads. The stores that are one computation go to the solver as one table, and those that fill the box it gives are
+  one nest over it. There is no search along a loop, and no comparison of a loop's next trips. It also joins two blocks
+  each at a row of its own, the exception 1.1 was left with.
+- **Reduce loops.** There is no merge of reduce loops any more. A loop of reductions alone is a nest of one loop in the
+  step that shares loops between sibling nests, and shares its loop with another that walks alike and that it does not
+  wait on. A loop is no longer parted into its reductions to meet an equal one in another loop.
+
+With both, 27 of the 312 form cases newly fail against the tip before the cut, and the 3 comparison cases. The form of
+one reviewed kernel (83) is not final. No answer test stores other numbers. The form tests run in 24 s, 37 s before.
+The cases: `half_of_a_row_beside_the_row`, `one_content_over_other_buffers`, `padded_product_read_twice`,
+`ring_of_a_state_and_three_values`, `seed_at_another_place`, `state_and_reader_of_each_step`,
+`state_and_reader_of_step_before`, `state_and_the_value_its_step_reads`, `step_and_value_that_wait_on_each_other`,
+`step_and_value_that_wait_under_shared_loops`, `step_that_reads_its_state_through_a_call`,
+`step_that_would_read_one_row_twice`, `steps_around_the_loop_they_read_backwards`,
+`steps_inside_the_loops_of_their_cells`, `subroutine_settled_on_a_second_pass`,
+`sum_in_a_step_and_sum_with_its_state`, `sum_of_sums_of_a_row`, `sum_read_beside_its_gate`, `two_columns_of_a_pair`,
+`two_readers_of_a_recurrence_at_its_rows_and_columns`, `two_rows_of_a_block_swapped`, `two_states_read_each_other`,
+`value_of_a_step_read_beside_it`, `value_read_at_a_quotient`, `walk_from_one_of_two_values`,
+`walk_of_two_states_a_step`; and of the comparison cases `select_written_the_other_way_round`,
+`sum_of_calls_at_a_number_and_at_a_coordinate`, `window_at_one_token`. `step_that_would_read_one_row_twice` fails
+because its two stores at rows 0 and 2 are now one nest, which is the join 1.1 asked for: its stored form is the old
+one.
+
+Then the user chose to keep cutting the making of subroutines. Dropped in the same working tree:
+
+- **A choice read by its test bound.** A choice of two under a test of integers was read as the bound the test is, an
+  argument of its own the solver computed wherever the box took it. The flag for it is gone from the solver, the
+  arguments and the making. It costs `two_taps_of_a_window_as_one_sum` and `two_taps_of_two_outputs`.
+- **Three caches.** What an argument is to the values of a scope, the one spelling of a sum for a scope, and the box of
+  a value by what it passes were each kept for the scope. Each is asked of the value now. No form moved and the form
+  tests take the same time.
+- **What a loop repeats.** One comparison: the loops around a value, as far in as the innermost it reads, repeat it
+  where the box of its parameters holds fewer cells than they have trips. The cases for a loop it does not read, for a
+  quotient, and for the cells of a step are gone as cases. It costs
+  `recurrence_reading_a_row_an_earlier_step_defined`.
+
+Tried and put back, since each gave two forms of one computation: the order of a subroutine's parameters by what each
+is to the value (8 cases, `product_whose_two_loads_are_stated_either_way` among them), and the match of values over
+the same buffers by those buffers (the same case). Left alone: the making of a stored value, whose reading of a cell
+in its digits the roll and fusion need now that a nest is one loop. Measured and left in: the finder of a chain among
+the statements, which costs 3 cases to drop (`walk_among_the_statements_of_a_kernel`, `walk_from_a_step_of_another`,
+`walk_from_the_neutral_value`).
+
+After this round 30 of the 312 form cases newly fail against the tip before the cut, and 5 comparison cases
+(`operands_in_another_order` and `window_over_another_history` beside the three above). No answer test stores other
+numbers. The making of subroutines is 1,732 lines, 2,842 before the cut.
+
+The cut was rebased onto seven commits that landed beside it. One of them joins two trips of which one index rises
+and the other falls, by the proof of a walk. The join of a loop in parts asks the solver's table now and not that
+proof, and the table does not relate a column that falls to one that rises, so `two_trips_that_rise_and_fall` fails
+too: 31 cases against the tip the cut stands on. The fix is the solver's, and is not built.
+
 ## How to see one
 
 Each entry names a call. They read these two helpers:

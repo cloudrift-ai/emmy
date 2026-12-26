@@ -1133,16 +1133,6 @@ fn by_binding(name: &Name, bound: Option<usize>) -> Key {
     }
 }
 
-/// [`canonicalize_expressions`] of some statements of a body, with its conditions, where `types` are the types of the
-/// body's values ([`known_types`]).
-pub(crate) fn canonicalize_typed(
-    stmts: &Body,
-    axes: &[Name],
-    types: &HashMap<Name, DType>,
-) -> Body {
-    typed_under(stmts, axes, &by_binding, true, types)
-}
-
 /// The names the stores of `body` outside every loop are indexed by.
 fn stored_at(body: &Body) -> Vec<Name> {
     let mut names = Vec::new();
