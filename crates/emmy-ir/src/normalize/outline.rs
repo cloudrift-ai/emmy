@@ -22,6 +22,7 @@ use super::arguments::{Parameter, made_of, parameter};
 use super::canonical::{
     AffineTerms, affine_sum, known_types, rename_ssa_sequential, unranked, value_canonical,
 };
+use super::digits::number_itself;
 use super::subroutines::{RETURN, storing_nest};
 use super::{
     affine_terms, canonical_subroutine, extend_simplify_ctx, folded, inner_ctx, operations,
@@ -2226,7 +2227,7 @@ pub fn stored_subroutine(body: &Body, output: Name) -> Result<Option<(Arc<Subrou
 }
 
 /// `entry`, an entry of a store's index, as the digits of loops `around` the store, with the extent of the one
-/// coordinate they spell: the entry is that coordinate in its digits ([`Digits::of`]), as `64 * a0 + a2` with `a2`
+/// coordinate they spell: the entry is that coordinate in its digits ([`number_itself`]), as `64 * a0 + a2` with `a2`
 /// over 64 values. `None` for any other entry.
 fn digits_of_one_cell(entry: &Expression, around: &[Arc<Axis>]) -> Option<(i64, Digits)> {
     let extent = |name: Name| {
@@ -2234,7 +2235,7 @@ fn digits_of_one_cell(entry: &Expression, around: &[Arc<Axis>]) -> Option<(i64, 
         axis.extent.as_static().filter(|_| axis.window.is_none())
     };
     let sum = Affine::of(entry, &|name| extent(name).is_some())?;
-    let digits = Digits::of(&sum, &extent).filter(|digits| digits.len() > 1)?;
+    let digits = number_itself(&sum, &extent).filter(|digits| digits.len() > 1)?;
     Some((digits.extent()?, digits))
 }
 
@@ -2434,7 +2435,7 @@ mod tests {
         // steps are taken of the kernel written out, with no subroutine made of it.
         let mut plain = written_out(&given).unwrap();
         loop {
-            let joined = digits::loops_in_their_digits(&plain, &SimplifyCtx::empty()).unwrap();
+            let joined = digits::nests_as_one_loop(&plain, &SimplifyCtx::empty()).unwrap();
             let next = match joined == plain {
                 true => regions::by_region(&plain).unwrap(),
                 false => joined,

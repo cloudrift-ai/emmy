@@ -46,7 +46,7 @@ pub(crate) fn divisors_in(e: &Expression, name: Name, ctx: &SimplifyCtx, out: &m
 /// The extents of the digits a coordinate of `extent` values read by `divisors` is cut into, the most significant
 /// first: one extent where no divisor cuts it. With `short` a divisor that does not divide the extent cuts it too,
 /// and the last block is short: a loop runs whole blocks, and what a value reads of a coordinate need not.
-pub(crate) fn digits_of(extent: i64, divisors: &BTreeSet<i64>, short: bool) -> Vec<i64> {
+fn digits_of(extent: i64, divisors: &BTreeSet<i64>, short: bool) -> Vec<i64> {
     let mut kept: Vec<i64> = Vec::new();
     for by in divisors {
         let nests = kept.last().is_none_or(|last| by % last == 0);
@@ -64,19 +64,13 @@ pub(crate) fn digits_of(extent: i64, divisors: &BTreeSet<i64>, short: bool) -> V
     digits
 }
 
-/// The coordinate `name` in digits of the extents `extents`, the most significant first, each named after it: the
-/// coordinate is their sum.
-pub(crate) fn spelled(name: Name, extents: &[i64]) -> Option<Digits> {
-    let named = |(place, extent): (usize, &i64)| (Name::new(&format!("{name}_d{place}")), *extent);
-    Digits::spelled(extents.iter().enumerate().map(named))
-}
-
 /// The coordinate `name` of `extent` values in the digits the divisors `by` cut it into ([`digits_of`]), each named
-/// after it ([`spelled`]); `None` where they leave it whole.
+/// after it: the coordinate is their sum. `None` where they leave it whole.
 pub(crate) fn cut(name: Name, extent: i64, by: &BTreeSet<i64>, short: bool) -> Option<Digits> {
     let extents = digits_of(extent, by, short);
+    let named = |(place, extent): (usize, &i64)| (Name::new(&format!("{name}_d{place}")), *extent);
     (extents.len() > 1)
-        .then(|| spelled(name, &extents))
+        .then(|| Digits::spelled(extents.iter().enumerate().map(named)))
         .flatten()
 }
 

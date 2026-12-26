@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::axes::{free, free_chain};
-use super::digits::{divisors, with_expressions_simplified};
+use super::digits::{divisors, number_itself, with_expressions_simplified};
 use super::simplify::simplify_body;
 use super::{
     canonicalize_expressions, distinct_names, extend_simplify_ctx, inner_ctx, with_bodies,
@@ -15,7 +15,7 @@ use super::{
 use crate::axis::{Axis, Dim, SYMBOLIC_AXIS_HI};
 use crate::body::{Body, free_names, ordered_sibling_defs};
 use crate::elementwise::Operation;
-use crate::expr::{Affine, Digits, Expr, Expression, Interval, Num, SimplifyCtx};
+use crate::expr::{Affine, Expr, Expression, Interval, Num, SimplifyCtx};
 use crate::field::Exprs;
 use crate::numbering::{Chains, Key, Number, descriptor, digest, expression_key, walked};
 use crate::order::{ordering_constraints, ring_of, scope_in_store_order};
@@ -859,7 +859,7 @@ impl Nest {
             }
         }
         let sum = Affine::of(&read.held[0], &|_| true)?;
-        let digits = Digits::of(&sum, &|name| pieces.get(&name).map(|piece| piece.extent))?;
+        let digits = number_itself(&sum, &|name| pieces.get(&name).map(|piece| piece.extent))?;
         (digits.iter().rev())
             .map(|digit| pieces.get(&digit.name).copied())
             .collect()

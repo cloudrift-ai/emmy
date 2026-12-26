@@ -841,7 +841,7 @@ do, writes the body out again and starts over:
 - a chain among the values the rule named is rolled;
 - copies among those values are folded (below);
 - a chain among the statements, whose states no subroutine names, is rolled;
-- the kernel's own loops are written in their digits (`loops_in_their_digits`, below).
+- each nest of the kernel's own loops is written as one loop (`nests_as_one_loop`, below).
 
 When none has, the body with its subroutines is the normal form. `normalize_body` is both layers; `written_out` is the
 first alone. The form is read off the computation: the subroutines a body was given are written out before the rule
@@ -1155,13 +1155,13 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   is bounds on the loop's own axis and nothing else. Any other guard stays the choice it is. What nothing is follows
   from the operation: zero for a sum, minus infinity for a maximum. A range may be empty, and the reduction is then its
   neutral value.
-- `loops_in_their_digits` — a loop read through a quotient or a remainder by a number is cut into the loops of its
-  digits, and every index that read it is affine in them: a loop of 8 read at `h / 4` and at `h % 4` is a loop of 2
-  around a loop of 4. Loops read only together as one coordinate, `3 * a + b` with `b` over three values, are one loop
-  first, so how the nest was given decides nothing. The divisors are taken from the least. Each that is a multiple of
-  the one before and divides the extent is a digit boundary, and one that is not keeps its quotient. A loop that folds
-  is not cut, though two loops one reduction folds over that are read only together are one loop. A nest that reads its
-  own store back keeps its loops. The cut takes a division out of every trip and adds no work, so it is a canonical form.
+- `nests_as_one_loop` — a nest of free loops is one loop, and a read of one of its loops alone is a quotient or a
+  remainder of it: a loop of 2 around a loop of 4 is a loop of 8, read at `h / 4` and at `h % 4`. Loops an index reads
+  together as one coordinate, `3 * a + b` with `b` over three values, are joined first and in the order the read says,
+  so that index reads the loop itself; then every loop left is joined with the one inside it. Whether names are read
+  together as one number is asked of the solver: the sum is one argument at one place, and they are one number where
+  it gives them one parameter. Two loops one reduction folds over are one loop. A nest that reads its own store back
+  keeps its loops.
   It is the last step of the second layer: the rule reads a quotient of a coordinate as its digit wherever it stands, and
   waits for no loop to be cut. So an identity is read off the normal form written out, where the loops stand in their
   digits.

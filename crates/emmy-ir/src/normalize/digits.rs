@@ -1,25 +1,20 @@
-//! The digits of a loop: a coordinate read through a quotient or a remainder by a number is cut into the loops of
-//! its digits, and every index that read it is affine in them.
+//! The loops of a nest as one loop: a nest of free loops walks one coordinate, and a read of one of its loops alone is
+//! a quotient or a remainder of that coordinate.
 //!
-//! A loop of 8 read at `h / 4` and at `h % 4` is a loop of 2 around a loop of 4: the quotient is the outer
-//! coordinate, the remainder the inner one, and the loop itself is `4 * a0 + a1`. Loops that are read together as
-//! one coordinate, `3 * a + b` with `b` over three values, are one loop, so the digits a nest has are read off the
-//! flat coordinate alone and not off how the nest was given: loops read only together stay one loop, and a nest cut
-//! one way is cut the way its reads say.
+//! A loop of 2 around a loop of 4 is a loop of 8: the outer coordinate is `h / 4` and the inner one `h % 4`. Loops
+//! that an index reads together as one coordinate, `3 * a + b` with `b` over three values, are joined first and in
+//! the order the read says, so that index reads the loop itself; then every loop left is joined with the one inside
+//! it.
 //!
-//! The divisors a coordinate is read by are taken from the least. Each that is a multiple of the one before it, and
-//! divides the extent, is a digit boundary: `h / 4` and `h / 2` of a loop of 8 give three digits of 2. One that does
-//! not nest in those keeps its quotient, which is then a quotient of the digits: `h / 3` beside `h / 2`.
+//! Whether names are read together as one number is asked of the solver ([`one_number`]): the sum that reads them is
+//! one argument at one place, and they are one number where the solver gives them one parameter.
 //!
-//! The cut takes a division out of every trip and adds no work, so it decides nothing: it is a canonical form like
-//! the fold of a constant. It is the last step of the normal form, taken once the rule for what is a subroutine has
-//! settled: the rule reads a quotient of a coordinate as its digit wherever it stands ([`crate::solver`]), so it
-//! waits for no loop to be cut, and this step writes the kernel's own loops as the rule read them.
-//!
-//! The coordinates a value reads are cut by the same rule where a subroutine is made of it ([`crate::solver`]): what
-//! the value passes for a parameter is then a sum of digits, and no quotient of a coordinate.
+//! The join is the last step of the normal form, taken once the rule for what is a subroutine has settled: the rule
+//! reads a quotient of a coordinate as its digit wherever it stands ([`crate::solver`]), so it waits for no loop to
+//! be joined, and this step writes the kernel's own loops.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use super::axes::{free, free_chain};
@@ -27,15 +22,11 @@ use super::{extend_simplify_ctx, with_bodies};
 use crate::axis::{Axis, Dim};
 use crate::body::Body;
 use crate::elementwise::Operation;
-use crate::expr::{Affine, Expression, Interval, SimplifyCtx, affine_form};
-use crate::solver::digits::{digits_of, divisors_in, spelled};
+use crate::expr::{Affine, Digits, Expression, Interval, SimplifyCtx, affine_form};
+use crate::solver::digits::divisors_in;
 use crate::solver::solve;
 use crate::statement::{Loop, Statement};
 use crate::{Name, Result};
-
-/// PROTOTYPE: the opposite form. The loops of a nest are one loop, and a read of one of them alone is a quotient or a
-/// remainder of it; no loop is cut into its digits.
-const FLAT: bool = true;
 
 /// One coordinate a nest walks: its loop, and its extent.
 #[derive(Clone)]
@@ -73,33 +64,53 @@ pub(super) fn with_expressions_simplified(
 /// A coordinate of a nest: its name, and how many values it takes.
 pub(super) type Walk = (Name, i64);
 
-/// The number a sum that takes each name by `terms` takes `inner` by, where it reads `outer` and `inner` together as
-/// one coordinate. What the sum takes the two by is one argument at one place, and the solver ([`solve`]) says its
-/// box: the two are one coordinate where they are one parameter that takes every cell of both once, and the place
-/// passes `outer` for it by the extent of `inner` times what it passes `inner` by.
-fn together(terms: &BTreeMap<Name, i64>, outer: Walk, inner: Walk) -> Option<i64> {
-    let (high, low) = (*terms.get(&outer.0)?, *terms.get(&inner.0)?);
-    if terms.len() != 2 {
-        return None;
+/// The names `sum` reads as the digits of one number, the least significant first; `None` where they are none.
+/// `extent` says how many values a name takes. The sum is one argument at one place, and the solver ([`solve`]) says
+/// its box: the names are one number where they are one parameter that takes every cell of them once, and what the
+/// place passes for it is the number they spell ([`Digits::spelled`]) in the order it takes them, forward or back.
+pub(super) fn one_number(sum: &Affine, extent: &dyn Fn(Name) -> Option<i64>) -> Option<Digits> {
+    let (mut ctx, mut cells) = (SimplifyCtx::empty(), 1u128);
+    for name in sum.terms.keys() {
+        let extent = extent(*name).filter(|extent| *extent >= 1)?;
+        ctx = ctx.extend(name, Interval::new(0, i128::from(extent) - 1), None);
+        cells = cells.checked_mul(u128::try_from(extent).ok()?)?;
     }
-    let read = Affine {
-        terms: [(outer.0, high), (inner.0, low)].into(),
-        constant: 0,
-    };
-    let range = |extent: i64| Interval::new(0, i128::from(extent) - 1);
-    let ctx = SimplifyCtx::empty()
-        .extend(&outer.0, range(outer.1), None)
-        .extend(&inner.0, range(inner.1), None);
-    let solved = solve(&[vec![read.expression()]], &[&ctx], &|_| false)?;
+    let solved = solve(&[vec![sum.expression()]], &[&ctx], &|_| false)?;
     let ([side], [passed]) = (&solved.sides[..], &solved.passed[0][..]) else {
         return None;
     };
-    let cells = u128::try_from(outer.1)
-        .ok()?
-        .checked_mul(u128::try_from(inner.1).ok()?)?;
     let passed = Affine::of(passed, &|_| true)?;
-    let (above, below) = (*passed.terms.get(&outer.0)?, *passed.terms.get(&inner.0)?);
-    (*side == cells && Some(above) == below.checked_mul(inner.1)).then_some(low)
+    let mut named: Vec<(Name, i64)> = (passed.terms.keys())
+        .map(|name| Some((*name, extent(*name)?)))
+        .collect::<Option<_>>()?;
+    named.sort_by_key(|(name, _)| Reverse(passed.terms[name].unsigned_abs()));
+    let digits = Digits::spelled(named)?;
+    let least = passed.terms[&digits.first()?.name];
+    let spelled = (digits.iter())
+        .all(|digit| digit.by.checked_mul(least) == passed.terms.get(&digit.name).copied());
+    (*side == cells && spelled).then_some(digits)
+}
+
+/// [`one_number`] where the sum is the number itself, which adds no number and takes its least digit once.
+pub(super) fn number_itself(sum: &Affine, extent: &dyn Fn(Name) -> Option<i64>) -> Option<Digits> {
+    one_number(sum, extent).filter(|digits| digits.sum() == *sum)
+}
+
+/// The number a sum that takes each name by `terms` takes `inner` by, where it reads `outer` and `inner` together as
+/// one coordinate: they are the two digits of one number ([`one_number`]), `outer` over `inner`.
+fn together(terms: &BTreeMap<Name, i64>, outer: Walk, inner: Walk) -> Option<i64> {
+    let extent = |name: Name| {
+        let held = [outer, inner].into_iter().find(|held| held.0 == name);
+        held.map(|held| held.1)
+    };
+    let sum = Affine {
+        terms: terms.clone(),
+        constant: 0,
+    };
+    match one_number(&sum, &extent)?[..] {
+        [low, high] if low.name == inner.0 && high.name == outer.0 => terms.get(&low.name).copied(),
+        _ => None,
+    }
 }
 
 /// Whether some expression of `body` reads `outer` and `inner` together as one coordinate ([`together`]).
@@ -193,8 +204,8 @@ pub(super) fn divisors(body: &Body, name: Name, ctx: &SimplifyCtx) -> BTreeSet<i
     out
 }
 
-/// The nest `outer` heads with each of its coordinates in its digits; `None` where it stands so already.
-fn in_digits(outer: &Loop, ctx: &SimplifyCtx) -> Result<Option<Arc<Statement>>> {
+/// The nest `outer` heads as one loop; `None` where it is one already, or stays as it is.
+fn as_one_loop(outer: &Loop, ctx: &SimplifyCtx) -> Result<Option<Arc<Statement>>> {
     let (chain, given) = free_chain(outer);
     let walked: Option<Vec<Walked>> = (chain.iter())
         .map(|held| {
@@ -214,19 +225,16 @@ fn in_digits(outer: &Loop, ctx: &SimplifyCtx) -> Result<Option<Arc<Statement>>> 
             extend_simplify_ctx(&ctx, &walked.held.axis)
         })
     };
-    // The digits each coordinate was given in, the most significant first: those of the loops read together as it.
-    let mut members: Vec<Vec<i64>> = loops.iter().map(|walked| vec![walked.extent]).collect();
     let mut terminal = given.clone();
-    let (mut rest, mut one) = (false, false);
-    // Loops read together as one coordinate are one loop.
+    // Loops read together are joined first, in the order their reads say; then every loop left with the one inside
+    // it.
+    let mut rest = false;
     'joined: loop {
         for outer in 0..loops.len() {
             for inner in (0..loops.len()).filter(|inner| *inner != outer) {
                 let (high, low) = (&loops[outer], &loops[inner]);
                 let (a, b) = (&high.held.axis, &low.held.axis);
-                // PROTOTYPE: loops read together are joined first, in the order their reads say; then every loop
-                // left with the one inside it.
-                let adjacent = FLAT && rest && inner == outer + 1;
+                let adjacent = rest && inner == outer + 1;
                 if !adjacent
                     && !read_together(&terminal, (a.name, high.extent), (b.name, low.extent))
                 {
@@ -243,71 +251,24 @@ fn in_digits(outer: &Loop, ctx: &SimplifyCtx) -> Result<Option<Arc<Statement>>> 
                 terminal = read;
                 loops[outer] = Walked { held, extent };
                 loops.remove(inner);
-                let digits = members[inner].clone();
-                members[outer].extend(digits);
-                members.remove(inner);
-                one = true;
                 continue 'joined;
             }
         }
-        if FLAT && !rest {
+        if !rest {
             rest = true;
             continue 'joined;
         }
         break;
     }
-    if FLAT {
-        if !one {
-            return Ok(None);
-        }
-        let made = (loops.iter().rev()).fold(terminal, |body, walked| walked.held.around(body));
-        return Ok(Some(made.stmts()[0].clone()));
-    }
-    // Each coordinate is cut into the digits its reads say. A nest that stands in those digits as it was given is
-    // left as it is: the loops it was given as are its digits.
-    let ranges = under(&loops);
-    let digits: Vec<Vec<i64>> = (loops.iter())
-        .map(|walked| {
-            let by = divisors(&terminal, walked.held.axis.name, &ranges);
-            digits_of(walked.extent, &by, false)
-        })
-        .collect();
-    if digits == members {
+    if loops.len() == chain.len() {
         return Ok(None);
     }
-    let mut nest: Vec<Walked> = Vec::with_capacity(loops.len());
-    let mut at: HashMap<Name, Expression> = HashMap::new();
-    for (walked, digits) in loops.iter().zip(&digits) {
-        if digits.len() == 1 {
-            nest.push(walked.clone());
-            continue;
-        }
-        let name = walked.held.axis.name;
-        let Some(cut) = spelled(name, digits) else {
-            return Ok(None);
-        };
-        for digit in cut.iter().rev() {
-            let axis = Axis::new(&digit.name, Dim::static_(digit.extent), None);
-            let held = Loop {
-                axis,
-                ..walked.held.clone()
-            };
-            let extent = digit.extent;
-            nest.push(Walked { held, extent });
-        }
-        at.insert(name, cut.sum().expression());
-    }
-    let body = with_expressions_simplified(&terminal, &under(&nest), &|e| e.substitute(&at))?;
-    let made = nest
-        .iter()
-        .rev()
-        .fold(body, |body, walked| walked.held.around(body));
+    let made = (loops.iter().rev()).fold(terminal, |body, walked| walked.held.around(body));
     Ok(Some(made.stmts()[0].clone()))
 }
 
-/// `outer`, a loop that folds over itself and the one loop it holds, as one loop where the two are read only
-/// together as one coordinate: every reduction of the inner loop folds over both, and no read of either is left
-/// that is not the one coordinate. `None` where they are not.
+/// `outer`, a loop that folds over itself and the one loop it holds, as one loop: every reduction of the inner loop
+/// folds over both. `None` where they are not so.
 fn folded_together(outer: &Loop, ctx: &SimplifyCtx) -> Result<Option<Arc<Statement>>> {
     let [only] = outer.body.stmts() else {
         return Ok(None);
@@ -317,10 +278,6 @@ fn folded_together(outer: &Loop, ctx: &SimplifyCtx) -> Result<Option<Arc<Stateme
     };
     let whole = |l: &Loop| l.range.is_none() && l.step.is_none() && !l.unroll && !l.unrolled;
     let (a, b) = (outer.axis.name, inner.axis.name);
-    let extents = [outer, inner].map(|held| held.axis.extent.as_static());
-    let [Some(taken), Some(extent)] = extents else {
-        return Ok(None);
-    };
     let both = |stmt: &Arc<Statement>| match &**stmt {
         Statement::Accum(accum) => {
             accum.axes.len() == 2 && [a, b].iter().all(|axis| accum.axes.contains(axis))
@@ -333,15 +290,10 @@ fn folded_together(outer: &Loop, ctx: &SimplifyCtx) -> Result<Option<Arc<Stateme
         || inner.seed
         || folds == 0
         || !inner.body.iter_stmts().iter().all(both)
-        || (!FLAT && !read_together(&inner.body, (a, taken), (b, extent)))
     {
         return Ok(None);
     }
-    let made = match FLAT {
-        true => joined(&inner.body, &outer.axis, &inner.axis, ctx)?,
-        false => joined_whole(&inner.body, &outer.axis, &inner.axis, ctx)?,
-    };
-    let Some((read, axis)) = made else {
+    let Some((read, axis)) = joined(&inner.body, &outer.axis, &inner.axis, ctx)? else {
         return Ok(None);
     };
     let body = read.map(&mut |stmt| {
@@ -360,24 +312,23 @@ fn folded_together(outer: &Loop, ctx: &SimplifyCtx) -> Result<Option<Arc<Stateme
     }))))
 }
 
-/// `body` with every nest of free loops over the digits of its coordinates ([`in_digits`]), and every two loops a
-/// reduction folds over that are read only together one loop ([`folded_together`]). `ctx` are the ranges of the
-/// coordinates around it.
-pub fn loops_in_their_digits(body: &Body, ctx: &SimplifyCtx) -> Result<Body> {
+/// `body` with every nest of free loops one loop ([`as_one_loop`]), and every two loops a reduction folds over one
+/// loop ([`folded_together`]). `ctx` are the ranges of the coordinates around it.
+pub fn nests_as_one_loop(body: &Body, ctx: &SimplifyCtx) -> Result<Body> {
     let stmts: Result<Vec<Arc<Statement>>> = (body.stmts().iter())
         .map(|stmt| {
             let Statement::Loop(l) = &**stmt else {
                 return Ok(stmt.clone());
             };
             if free(l)
-                && let Some(made) = in_digits(l, ctx)?
+                && let Some(made) = as_one_loop(l, ctx)?
             {
                 return Ok(made);
             }
             if let Some(made) = folded_together(l, ctx)? {
                 return Ok(made);
             }
-            let inner = loops_in_their_digits(&l.body, &extend_simplify_ctx(ctx, &l.axis))?;
+            let inner = nests_as_one_loop(&l.body, &extend_simplify_ctx(ctx, &l.axis))?;
             Ok(match inner.ptr_eq(&l.body) {
                 true => stmt.clone(),
                 false => with_bodies(stmt, vec![inner]),
@@ -385,4 +336,58 @@ pub fn loops_in_their_digits(body: &Body, ctx: &SimplifyCtx) -> Result<Body> {
         })
         .collect();
     Ok(body.rebuilt(stmts?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const EXTENTS: [(&str, i64); 3] = [("a", 2), ("b", 4), ("c", 8)];
+
+    fn extent(name: Name) -> Option<i64> {
+        let held = EXTENTS.iter().find(|(held, _)| Name::from(*held) == name);
+        held.map(|(_, extent)| *extent)
+    }
+
+    fn sum(text: &str) -> Affine {
+        Affine::of(&crate::expr::parse(text).unwrap(), &|_| true).unwrap()
+    }
+
+    #[test]
+    fn a_sum_with_no_gap_and_no_overlap_is_one_number_in_its_digits() {
+        let digits = number_itself(&sum("32 * a + 8 * b + c"), &extent).unwrap();
+        let names: Vec<Name> = digits.iter().map(|digit| digit.name).collect();
+        assert_eq!(names, ["c", "b", "a"].map(Name::from));
+        assert_eq!(digits.extent(), Some(64));
+        // A gap, an overlap and a name of no extent are no number; one a number is added to, or taken some whole
+        // times, is not the number itself.
+        for other in [
+            "64 * a + 8 * b + c",
+            "16 * a + 8 * b + c",
+            "32 * a + 8 * b + d",
+        ] {
+            assert!(one_number(&sum(other), &extent).is_none(), "{other}");
+        }
+        for other in ["32 * a + 8 * b + c + 1", "64 * a + 16 * b + 2 * c"] {
+            assert!(one_number(&sum(other), &extent).is_some(), "{other}");
+            assert!(number_itself(&sum(other), &extent).is_none(), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_number_taken_some_whole_times_back_is_read_in_the_same_digits() {
+        let digits = one_number(&sum("0 - 12 * a - 3 * b"), &extent).unwrap();
+        let names: Vec<Name> = digits.iter().map(|digit| digit.name).collect();
+        assert_eq!(names, ["b", "a"].map(Name::from));
+    }
+
+    /// The two loops are one coordinate in the order the sum takes them, whatever it takes the number by.
+    #[test]
+    fn two_loops_are_read_together_in_the_order_the_sum_says() {
+        let terms = |text: &str| sum(text).terms;
+        let (a, b) = ((Name::from("a"), 2), (Name::from("b"), 4));
+        assert_eq!(together(&terms("12 * a + 3 * b"), a, b), Some(3));
+        assert_eq!(together(&terms("12 * a + 3 * b"), b, a), None);
+        assert_eq!(together(&terms("3 * a + 2 * b"), a, b), None);
+    }
 }
