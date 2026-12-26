@@ -174,6 +174,13 @@ fn normalize_uncached(body: &Body) -> Result<Body> {
         if !whole.ptr_eq(written) {
             return written_out(&whole).map(Some);
         }
+        // The kernel's own loops are written out, each nest as one loop, ahead of the rule: it reads a quotient of
+        // a coordinate as its digit wherever it stands, so it finds the same subroutines in the nests and in the one
+        // loop, and reads the kernel once, as it will stand.
+        let one = digits::nests_as_one_loop(written, &SimplifyCtx::empty())?;
+        if one != *written {
+            return written_out(&one).map(Some);
+        }
         ruled = repeated_work(written)?;
         let rolled = roll_chains(&ruled)?;
         if !rolled.ptr_eq(&ruled) {
@@ -185,13 +192,6 @@ fn normalize_uncached(body: &Body) -> Result<Body> {
         }
         if let Some(rolled) = repeated::chain_among_the_statements(written)? {
             return written_out(&rolled).map(Some);
-        }
-        // The kernel's own loops are written out last, each nest as one loop. The rule has read a quotient of a
-        // coordinate as its digit wherever it stood, so no subroutine waits for this, and a kernel whose loops it
-        // rewrites is read again as it is then.
-        let one = digits::nests_as_one_loop(written, &SimplifyCtx::empty())?;
-        if one != *written {
-            return written_out(&one).map(Some);
         }
         // PROTOTYPE: and last, a loop is cut where a choice in an index of its body turns. What its values hold has
         // been rolled by now, so a walk or the copies of a sum are cut by the loop they leave.

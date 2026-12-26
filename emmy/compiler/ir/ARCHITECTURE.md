@@ -836,12 +836,12 @@ sum or a scale of f16 values said to be wider computes at f32: its f16 operands 
 operation inside it is a value of its own, so no spelling of the sum computes a part of it at f16.
 
 The second layer is the rule for what is a subroutine, which reads the first and makes each value that is repeated work
-a subroutine. It goes in rounds. A round names the repeated work, takes the first of these steps that has something to
-do, writes the body out again and starts over:
+a subroutine. It goes in rounds. A round first writes each nest of the kernel's own loops as one loop
+(`nests_as_one_loop`, below), so the rule reads the kernel as it will stand. Then it names the repeated work, takes the
+first of these steps that has something to do, writes the body out again and starts over:
 - a chain among the values the rule named is rolled;
 - copies among those values are folded (below);
-- a chain among the statements, whose states no subroutine names, is rolled;
-- each nest of the kernel's own loops is written as one loop (`nests_as_one_loop`, below).
+- a chain among the statements, whose states no subroutine names, is rolled.
 
 When none has, the body with its subroutines is the normal form. `normalize_body` is both layers; `written_out` is the
 first alone. The form is read off the computation: the subroutines a body was given are written out before the rule
@@ -1219,9 +1219,9 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   inner one. An inner loop with a total of its own is one of them where the outer loop folds that total by the same
   operation at the same type and nothing else reads it: a sum of sums is one sum. Where a statement of the nest reads
   the running total, or stores, the trips keep their order.
-  It is the last step of the second layer: the rule reads a quotient of a coordinate as its digit wherever it stands, and
-  waits for no loop to be cut. So an identity is read off the normal form written out, where the loops stand in their
-  digits.
+  It runs ahead of the rule in each round of the second layer: the rule reads a quotient of a coordinate as its digit
+  wherever it stands, so it finds the same subroutines in the nests and in the one loop, and reads the kernel once. So
+  an identity is read off the normal form written out, where the loops stand in their digits.
 - `loops_in_their_digits` — that one loop read as the nest its reads name: a loop read through a quotient or a
   remainder by a number is the loops of its digits, the most significant outermost, and every read of it is a sum of
   them. It is a reading and no step of the normal form. A reader that places a kernel by its loops takes it: the
