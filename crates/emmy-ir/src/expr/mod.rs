@@ -14,6 +14,7 @@ use std::sync::{Arc, OnceLock};
 
 use crate::closed_set;
 use crate::elementwise::{ElementwiseOp, Operation};
+use crate::solver::digits::in_their_digits;
 use crate::{Error, Name, Result};
 
 // --- numbers --------------------------------------------------------------------------------------
@@ -1157,8 +1158,18 @@ impl Expression {
 
     /// [`Expression::exact_range`], asked of nothing kept.
     fn exact_range_of_cases(&self, ctx: &SimplifyCtx) -> Option<Interval> {
-        if !ctx.independent(&self.free_vars()) {
+        let names = self.free_vars();
+        if !ctx.independent(&names) {
             return None;
+        }
+        // A coordinate read through a quotient or a remainder by a number is read in its digits first, each a name
+        // that takes its own range whatever the others are: a test of a digit is settled on a half of the digit's
+        // range, where a test of `x % 80` is settled only inside one block of 80 of the coordinate's.
+        if names.iter().all(|name| ctx.takes_its_range(name)) {
+            let read = in_their_digits(std::slice::from_ref(self), ctx, false);
+            if !read.cut.is_empty() {
+                return read.held[0].exact_range(&read.ctx);
+            }
         }
         let simplified = self.simplify(ctx).ok()?;
         if let Some((comparison, name)) = simplified.undecided_comparison(ctx) {
