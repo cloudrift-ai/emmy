@@ -134,6 +134,18 @@ returns an exact box has returned the only one, so nothing about the search need
 cells span is not that, since a lattice has many bases. The theorem says nothing about points that fill no box. The
 kernels and their normal form do not use it.
 
+## A set of points has one cut into boxes
+
+Points that fill no box can be cut into several (`IsCut`). Take the least point left. Of the boxes that have it as their
+corner and lie in the points left, take the one with the most points; of those the one with the fewest edges, then the
+one with the least list of edges, then the one with the greatest list of extents. Remove its points, and go on until none
+is left. A point alone is a box with no edge, so there is always one to take. The rule reads a set, so it cannot depend
+on how the points were listed or which loops wrote them. It is proved that every finite set has exactly one cut
+(`cut_unique`), that its boxes share no point and together are the set (`cut_partition`), that each is in canonical
+spelling, so its points have one set of edges (`cut_pieces`), that a box is left whole (`cut_box`), and that the corners
+rise from one box to the next (`cut_corners`). Nothing says that the cut is a good one. It does not look for the fewest
+boxes, and it cuts a triangle into pieces that are not its rows (`Examples`).
+
 ## Sharing every loop has one result
 
 A last theorem stands apart as well (`merge_one_result`). Two stores can stand under one loop, `for i: { A; B }`, or
@@ -198,23 +210,23 @@ nothing else:
 4. The three theorems, at the end of `Statements`. Read `uniqueness_by_laws` first: it joins the laws (`Equal`) and the
    normal form in one statement, on the terms the kernels store, before any spelling.
 
-The theorem about a box is read on its own: `Box` says what a box is, and `box_unique` and `box_exists` in `Statements`
-say the rest. So is the one about sharing: `Share` says what a body with shared loops is and what a step of sharing is,
-and the statements from `merge_nests` to `relation_two_results` say the rest. For the facts about joining and sharing,
-`Rules` says what a rule that joins points is and when sharing is legal, and the statements from `box_sides` to
-`legal_depths` say the rest.
+The theorems about boxes are read on their own: `Box` says what a box is and what the cut of a set is, and the two
+sections about boxes in `Statements` say the rest. So is the one about sharing: `Share` says what a body with shared
+loops is and what a step of sharing is, and the statements from `merge_nests` to `relation_two_results` say the rest.
+For the facts about joining and sharing, `Rules` says what a rule that joins points is and when sharing is legal, and
+the statements from `box_sides` to `legal_depths` say the rest.
 
 `Examples` shows the definitions at work: the matrix product, splitting and merging heads, masked rows, irregular
-kernels, choices and clamps, and a whole attention. Its checks run in every build. `Rebuild` computes the normal form of
-a kernel for them, and no theorem rests on it.
+kernels, choices and clamps, a whole attention, and sets of points cut into boxes. Its checks run in every build.
+`Rebuild` computes the normal form of a kernel for them, and no theorem rests on it.
 
 ## How the proofs are laid out
 
 `Statements` states every lemma as a proposition and proves none. The theorem of the same name is in the file of its
 step: `Terms` (a term has one spelling), `Index` (an index has one spelling), `Roll` (reductions, ranges and nests),
-`Main` (the theorems), `Edges` (a box has one set of edges), `Merge` (sharing has one result), and `Facts` (the facts
-about joining and sharing). A proof changes no statement: a lemma that cannot be proved as it stands is a finding about
-the definitions.
+`Main` (the theorems), `Edges` (a box has one set of edges), `Cut` (a set of points has one cut into boxes), `Merge`
+(sharing has one result), and `Facts` (the facts about joining and sharing). A proof changes no statement: a lemma that
+cannot be proved as it stands is a finding about the definitions.
 
 ## Building, and what fails the build
 
@@ -228,7 +240,7 @@ Never build Mathlib from source: where `lake build` starts to compile it, the fe
 
 A build that passes means every proof is complete. Two checks hold that:
 
-- `Axioms` holds the three theorems, the two about a box, those about sharing, and the facts about joining and sharing,
+- `Axioms` holds the three theorems, those about boxes, those about sharing, and the facts about joining and sharing,
   to their statements and to the three axioms of Lean's own logic (`propext`, `Classical.choice`, `Quot.sound`). A `sorry`
   anywhere under a theorem, or a new axiom, is an error.
 - The target builds with `--wfail`, so a warning fails it. Lean only warns of a `sorry`, and this catches one in a

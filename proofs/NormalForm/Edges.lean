@@ -266,8 +266,6 @@ No theorem rests on this part. -/
 /-- The box is a spelling of these points. -/
 def Box.Spells (b : Box m) (cells : List (Point m)) : Prop := b.Proper ∧ ∀ p, p ∈ b.points ↔ p ∈ cells
 
-instance : DecidableEq (Point m) := inferInstanceAs (DecidableEq (Fin m → ℤ))
-
 instance : DecidableLT (Point m) := fun x y =>
   inferInstanceAs (Decidable (∃ i : Fin m, (∀ j : Fin m, j < i → ofLex x j = ofLex y j) ∧ ofLex x i < ofLex y i))
 
