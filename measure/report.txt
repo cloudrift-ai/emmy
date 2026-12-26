@@ -1,0 +1,97 @@
+180683 solves, 3678 distinct tables
+not listed: Counter({'too many points': 2})
+not cut: Counter({'cells': 9}) caps 4096 20000000000
+{'forms': 1071, 'settles': 229, 'answers': 2505}
+
+Tables by class
+| | all | one place | several places | forms | settles | answers |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| boxes: bigger, digits | 19 | 12 | 7 | 0 | 0 | 19 |
+| boxes: bigger, no sums | 328 | 299 | 29 | 10 | 2 | 316 |
+| boxes: bigger, sums | 454 | 154 | 300 | 64 | 29 | 361 |
+| boxes: filled, digits | 59 | 51 | 8 | 28 | 0 | 31 |
+| boxes: filled, no sums | 493 | 488 | 5 | 88 | 48 | 357 |
+| boxes: no answer | 3 | 3 | 0 | 0 | 0 | 3 |
+| not listed or cut | 11 | 11 | 0 | 11 | 0 | 0 |
+| one box: bigger | 32 | 25 | 7 | 1 | 0 | 31 |
+| one box: digits | 15 | 15 | 0 | 0 | 0 | 15 |
+| one box: no sums | 15 | 15 | 0 | 5 | 3 | 7 |
+| one box: same | 2243 | 1771 | 472 | 859 | 142 | 1360 |
+| one cell | 6 | 6 | 0 | 5 | 5 | 5 |
+
+Tables of several places by who asks
+| | subroutine | repeats | loops shared | stored by then | one number | copies |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| boxes: bigger, digits | 1 | 0 | 6 | 0 | 0 | 0 |
+| boxes: bigger, no sums | 13 | 0 | 16 | 0 | 0 | 0 |
+| boxes: bigger, sums | 102 | 0 | 195 | 0 | 0 | 3 |
+| boxes: filled, digits | 4 | 0 | 4 | 0 | 0 | 0 |
+| boxes: filled, no sums | 5 | 0 | 0 | 0 | 0 | 0 |
+| one box: bigger | 1 | 0 | 6 | 0 | 0 | 0 |
+| one box: same | 97 | 0 | 330 | 48 | 0 | 10 |
+
+Tables of one place by who asks
+| | subroutine | repeats | loops shared | stored by then | one number | copies |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| boxes: bigger, digits | 1 | 11 | 0 | 0 | 0 | 0 |
+| boxes: bigger, no sums | 147 | 289 | 0 | 0 | 0 | 0 |
+| boxes: bigger, sums | 21 | 151 | 0 | 0 | 1 | 0 |
+| boxes: filled, digits | 3 | 17 | 0 | 0 | 32 | 0 |
+| boxes: filled, no sums | 215 | 447 | 0 | 0 | 0 | 0 |
+| boxes: no answer | 1 | 2 | 0 | 0 | 0 | 0 |
+| not listed or cut | 3 | 11 | 0 | 0 | 0 | 0 |
+| one box: bigger | 4 | 24 | 0 | 0 | 0 | 0 |
+| one box: digits | 3 | 13 | 0 | 0 | 0 | 0 |
+| one box: no sums | 2 | 14 | 0 | 0 | 0 | 0 |
+| one box: same | 483 | 1465 | 0 | 0 | 192 | 1 |
+| one cell | 1 | 1 | 0 | 0 | 4 | 0 |
+
+places that share a cell: 455 of 828
+every place reads all the cells: 90
+
+Places the rule makes subroutines of: 165 tables
+
+The cut beside the rule today
+| | all | forms | settles | answers |
+| --- | ---: | ---: | ---: | ---: |
+| boxes, a place in more than one: today none | 44 | 6 | 2 | 36 |
+| boxes, a place in more than one: today one subroutine | 21 | 4 | 3 | 14 |
+| boxes, a place in more than one: today some of them | 13 | 7 | 0 | 6 |
+| boxes, each place in one: today none | 15 | 7 | 0 | 8 |
+| boxes, each place in one: today one subroutine | 1 | 1 | 0 | 0 |
+| boxes, each place in one: today some of them | 6 | 5 | 0 | 1 |
+| one box: today none | 1 | 0 | 0 | 1 |
+| one box: today one subroutine | 64 | 37 | 0 | 27 |
+  boxes, a place in more than one: today none, the form cases: half_of_a_row_beside_the_row, test_that_sometimes_holds, value_at_a_row_in_two_digits, window_over_another_history
+  boxes, a place in more than one: today one subroutine, the form cases: flat_index_of_no_whole_rows, padded_row_beside_the_row_shifted, two_rows_of_a_block_swapped, two_rows_read_alike_far_on
+  boxes, a place in more than one: today some of them, the form cases: sum_beside_one_that_reads_the_state, totals_read_ahead_of_their_updates, two_taps_of_two_outputs, two_taps_with_one_test, value_read_through_a_clamp, window_at_one_token, window_over_another_history
+  boxes, each place in one: today none, the form cases: call_past_the_rows_read, one_buffer_read_backwards, value_at_two_rows_is_a_place, window_at_one_token
+  boxes, each place in one: today one subroutine, the form cases: box_of_three_rows
+  boxes, each place in one: today some of them, the form cases: box_of_three_rows_across_blocks, copies_at_uneven_steps_stay_apart, part_of_another_group, two_taps_with_one_test, window_over_another_history
+  one box: today one subroutine, the form cases: call_inside_a_subroutine, half_of_a_row_beside_the_row, one_subroutine_for_two_columns, padded_product_read_twice, padded_row_beside_the_row_shifted, part_of_a_parameter, product_whose_two_loads_are_stated_either_way, ring_of_a_state_and_three_values, rows_at_a_multiple_and_its_offsets, rows_of_one_number_beside_the_next, state_and_the_value_its_step_reads, sum_rounded_to_a_narrower_type, two_columns_of_a_pair, two_halves_of_a_row, two_rows_read_alike_far_on, value_at_a_row_of_a_flat_index, value_at_one_row, value_at_rows_of_one_number, value_at_the_row_after_the_last, value_at_two_literal_rows, value_at_two_places_inside_a_subroutine, value_of_one_row_at_one_row, value_read_at_a_quotient, value_read_backwards, value_under_other_loops, walk_from_the_neutral_value, walk_of_two_states_a_step, window_over_another_history
+
+A value the rule makes a subroutine at its one place: 796 tables, cut in boxes: 367 {'forms': (215, 23), 'settles': (49, 13), 'answers': (565, 331)}
+
+No one box, all: 1356; boxes: [(2, 777), (3, 232), (4, 231), (5, 48), (6, 43), (7, 8), (8, 7), (9, 6), (11, 3), (14, 1)]
+  a place that is one box by itself is split: 179
+  another cut with the arguments listed the other way round: 428
+  a cell left alone: 319
+
+No one box, several places: 349; boxes: [(2, 223), (3, 75), (4, 27), (5, 4), (6, 7), (7, 4), (8, 5), (9, 1), (11, 2), (14, 1)]
+  a place that is one box by itself is split: 179
+  another cut with the arguments listed the other way round: 113
+  a cell left alone: 70
+
+No one box, the rule's: 100; boxes: [(2, 55), (3, 15), (4, 11), (5, 3), (6, 7), (7, 4), (8, 2), (9, 1), (11, 2)]
+  a place that is one box by itself is split: 39
+  another cut with the arguments listed the other way round: 36
+  a cell left alone: 14
+
+One place cut in boxes: 1007 {'forms': 137, 'settles': 67, 'answers': 803}
+   Counter({'a quotient, clamp or choice': 826, 'a quotient, clamp or choice, a loop to the trip of another': 91, 'sums, a loop to the trip of another': 53, 'sums': 37})
+
+Digits, the parameters of a sum depend on each other: 96, 47 of one argument
+  one argument, one place: [((1, 'filled'), 1), ((2, 'filled'), 9), ((3, 'filled'), 20), ((4, 'filled'), 11)]
+  one argument, several places: [((2, 'filled'), 1), ((3, 'filled'), 1), ((4, 'filled'), 2), ((8, 'filled'), 2)]
+  several, one place: [((1, 'bigger'), 3), ((1, 'filled'), 14), ((2, 'bigger'), 4), ((2, 'filled'), 2), ((3, 'bigger'), 5), ((3, 'filled'), 1), ((4, 'bigger'), 3), ((4, 'filled'), 8)]
+  several, several places: [((2, 'bigger'), 3), ((3, 'bigger'), 3), ((4, 'filled'), 2), ((8, 'bigger'), 1)]

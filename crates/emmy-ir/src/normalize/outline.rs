@@ -1050,6 +1050,7 @@ fn parameters_of(
     let unsolved =
         || Error::Value("the parameters of a subroutine take no range a kernel has".into());
     let found = solve(&table, &ranges).ok_or_else(unsolved)?;
+    crate::solver::dump::keep();
     let (stands, passed) = (found.stands, found.passed);
     let sides: Vec<i64> = (found.sides.iter())
         .map(|side| i64::try_from(*side).map_err(|_| unsolved()))
@@ -1299,13 +1300,28 @@ pub(super) fn outline_matched(
             .iter()
             .filter(|site| alone(site))
             .map(|site| vec![*site]);
-        let mut taken = None;
+        let (mut taken, mut asked) = (None, None);
         for some in [sites.clone()].into_iter().chain(pairs).chain(singles) {
-            if let Some((target, passed)) = filled(&some)? {
+            let made = filled(&some)?;
+            asked.get_or_insert_with(crate::solver::dump::kept);
+            if let Some((target, passed)) = made {
                 taken = Some((some, target, passed));
                 break;
             }
         }
+        let (stood, sides) = match &taken {
+            None => (Vec::new(), Vec::new()),
+            Some((some, target, _)) => (
+                (some.iter())
+                    .filter_map(|site| sites.iter().position(|held| held.name == site.name))
+                    .collect(),
+                (target.axes.iter())
+                    .map(|axis| axis.extent.as_static())
+                    .collect(),
+            ),
+        };
+        let ask = asked.unwrap_or_default();
+        crate::solver::dump::grouped(ask, sites.len(), &stood, &sides);
         let Some((sites, target, passed)) = taken else {
             continue;
         };

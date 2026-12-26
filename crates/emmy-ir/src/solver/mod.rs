@@ -37,6 +37,7 @@ use crate::memo::Memo;
 use crate::normalize::summed;
 
 pub(crate) mod digits;
+pub(crate) mod dump;
 mod placed;
 
 pub(crate) use placed::Placed;
@@ -728,6 +729,7 @@ pub(crate) fn clear_solutions() {
 
 /// The parameters of the computation whose places hold `table[place][hole]`, each place under its ranges `given`.
 /// `None` where a place reads something of no known range.
+#[track_caller]
 pub(crate) fn solve(table: &[Vec<Expression>], given: &[&SimplifyCtx]) -> Option<Solved> {
     // The answer is a function of what the places read and not of what their coordinates are called: each
     // coordinate, and each that bounds one, takes the name of where it is first read, and the table is solved once
@@ -795,7 +797,9 @@ pub(crate) fn solve(table: &[Vec<Expression>], given: &[&SimplifyCtx]) -> Option
         key.push('|');
     }
     let found = solutions().get_or_try_insert(&key, || Ok::<_, Infallible>(unkept(&table, &given)));
-    let found = found.unwrap_or_else(|never| match never {})?;
+    let found = found.unwrap_or_else(|never| match never {});
+    dump::asked(&table, &given, found.as_ref(), std::panic::Location::caller());
+    let found = found?;
     let passed = found.passed.iter();
     Some(Solved {
         passed: passed

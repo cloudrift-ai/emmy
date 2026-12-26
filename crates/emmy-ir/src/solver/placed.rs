@@ -32,6 +32,7 @@ impl Placed {
     /// The copies `rows`, each its arguments and the place it stands at, under the ranges `ctx`. `None` where the
     /// solver has no answer, where the place is no parameter taken once, or where two copies pass another parameter
     /// two ways.
+    #[track_caller]
     pub(crate) fn of(rows: &[(&[Expression], i64)], ctx: &SimplifyCtx) -> Option<Placed> {
         let width = rows.first()?.0.len();
         if rows.iter().any(|(args, _)| args.len() != width) {
