@@ -53,7 +53,7 @@ installation and cache setup.
 The native-runtime job runs Rustfmt, Clippy with warnings denied, and locked Cargo tests on a GitHub-hosted runner.
 These checks require no GPU. Native GPU parity and failure recovery run through `make test-native` on supplied hardware.
 
-**Proofs** runs `make proofs`, which fails on an unfinished proof and on a new axiom under the two theorems (see the
+**Proofs** runs `make proofs`, which fails on an unfinished proof and on a new axiom under a theorem (see the
 proofs [ARCHITECTURE.md](../proofs/ARCHITECTURE.md)). The job runs on every pull request, whatever its base, and builds
 only where the proofs, the `Makefile` or the workflow changed; otherwise it passes in seconds. A path filter on the
 workflow would report no check at all on the other pull requests, and a required check that is never reported blocks a
