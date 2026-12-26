@@ -1,3 +1,4 @@
+import NormalForm.Box
 import NormalForm.Normal
 
 /-!
@@ -142,5 +143,20 @@ def uniqueness_by_laws : Prop :=
   ∀ (K L : Kernel) (F G : NormalKernel), K.WellFormed → L.WellFormed → K.inputs = L.inputs → K.outputs = L.outputs →
     NormalOf K F → NormalOf L G →
     ((∀ k ∈ K.run, ∀ l ∈ L.run, ∀ c x y, (c, x) ∈ k → (c, y) ∈ l → Equal x y) ↔ F = G)
+
+/-! ### A box has one set of edges
+
+This stands apart from the theorems above. -/
+
+/-- **A box of points has one set of edges.** Two boxes in canonical spelling with the same points are one box: the same
+corner, the same edges and the same extents. -/
+def box_unique : Prop :=
+  ∀ (m : ℕ) (b c : Box m), b.Proper → c.Proper → b.Canonical → c.Canonical → b.SamePoints c → b = c
+
+/-- Every box has a canonical spelling. Its sides are those of the box, some of them walked from the other end, in
+another order. -/
+def box_exists : Prop :=
+  ∀ (m : ℕ) (b : Box m), b.Proper →
+    ∃ c : Box m, c.Proper ∧ c.Canonical ∧ b.SamePoints c ∧ c.sides.Perm (b.sides.map Box.forwards)
 
 end NormalForm.Statement
