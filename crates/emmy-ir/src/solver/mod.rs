@@ -828,8 +828,7 @@ fn solved(table: &[Vec<Expression>], given: &[&SimplifyCtx]) -> Option<Solved> {
         .collect();
     for (hole, held) in held.iter().enumerate() {
         let digits = in_digits(hole, held.clone(), &moves);
-        // The digits, each run of them side by side as one number, each digit less the number a place adds to it,
-        // that number alone, and the hole as it stands.
+        // The digits, each run of them side by side as one number, and the hole as it stands.
         let mut runs: Vec<Vec<Row>> = Vec::new();
         for first in 0..digits.len() {
             for last in first..digits.len() {
@@ -845,25 +844,24 @@ fn solved(table: &[Vec<Expression>], given: &[&SimplifyCtx]) -> Option<Solved> {
                 runs.push((0..held.len()).map(at).collect::<Option<_>>()?);
             }
         }
-        for (_, rows) in &digits {
-            let less = |row: &Row| Row {
-                constant: 0,
-                ..row.clone()
-            };
-            let less: Vec<Row> = rows.iter().map(less).collect();
-            if !runs.contains(&less) {
-                runs.push(less);
-            }
-        }
-        // And the number a place adds to a digit, alone: which place it is, where no other argument holds that.
-        for (_, rows) in &digits {
-            let added = |row: &Row| Row {
-                constant: row.constant,
-                ..Row::default()
-            };
-            let added: Vec<Row> = rows.iter().map(added).collect();
-            if !runs.contains(&added) {
-                runs.push(added);
+        // Of each digit, and of the hole as it stands: it less the number a place adds to it, and that number
+        // alone, which place it is, where no other argument holds that.
+        let less = |row: &Row| Row {
+            constant: 0,
+            ..row.clone()
+        };
+        let added = |row: &Row| Row {
+            constant: row.constant,
+            ..Row::default()
+        };
+        for rows in digits.iter().map(|(_, rows)| rows).chain([held]) {
+            for part in [
+                rows.iter().map(less).collect(),
+                rows.iter().map(added).collect(),
+            ] {
+                if !runs.contains(&part) {
+                    runs.push(part);
+                }
             }
         }
         if !runs.contains(held) {
@@ -933,8 +931,9 @@ fn solved(table: &[Vec<Expression>], given: &[&SimplifyCtx]) -> Option<Solved> {
 /// digit is the things a place reads that are one thing to every hole: `moves` says how far each hole takes a thing,
 /// and two things all the holes take alike are read together. So two holes that share a block hold it as one digit
 /// each, whatever the rows beside it are, and a sum of two coordinates another hole reads apart is two digits. The
-/// hole is cut only where every place holds the same digits. The number a place adds goes to the digits from the
-/// one taken farthest, as many whole times as each is taken, and what is left is a digit of its own.
+/// hole is cut only where one place holds every digit, and a digit another place does not hold is nought there: the
+/// row `2 * a` is the block `2 * a + b` at `b` nought. The number a place adds goes to the digits from the one taken
+/// farthest, as many whole times as each is taken, and what is left is a digit of its own.
 fn in_digits(
     hole: usize,
     held: Vec<Row>,
@@ -950,11 +949,13 @@ fn in_digits(
             digits
         })
         .collect();
-    let alike = (digits.iter()).all(|other| other.keys().eq(digits[0].keys()));
-    if !alike {
+    // The hole is cut where one place holds every digit any place holds: the others are that place with some digit
+    // at nought.
+    let all: BTreeSet<&Vec<i64>> = digits.iter().flat_map(BTreeMap::keys).collect();
+    if !digits.iter().any(|held| held.len() == all.len()) {
         return vec![(1, held)];
     }
-    let mut order: Vec<Vec<i64>> = digits[0].keys().cloned().collect();
+    let mut order: Vec<Vec<i64>> = all.into_iter().cloned().collect();
     order.sort_by_key(|digit| (std::cmp::Reverse(digit[hole].abs()), digit.clone()));
     let mut left: Vec<i64> = held.iter().map(|row| row.constant).collect();
     let mut cut: Vec<(i64, Vec<Row>)> = Vec::with_capacity(order.len() + 1);
@@ -965,7 +966,7 @@ fn in_digits(
             *left -= whole * by.abs();
             Row {
                 constant: whole * by.signum(),
-                ..digits[digit].clone()
+                ..digits.get(digit).cloned().unwrap_or_default()
             }
         });
         cut.push((by, rows.collect()));
@@ -1168,6 +1169,17 @@ mod tests {
                 &[3, 4, 24],
                 "_",
                 &["_", "_"],
+            ),
+            // A place that is one row of another: the block `2 * a + b` and its row at `b` nought. The digit the row
+            // does not write is nought there, and the cells of both are the six of the block.
+            (
+                &[
+                    (&[("a", 3)], "2 * a | a"),
+                    (&[("a", 3), ("b", 2)], "2 * a + b | a"),
+                ],
+                &[2, 3],
+                "_k0 + 2 * _k1 | _k1",
+                &["0 | a", "b | a"],
             ),
         ];
         for (places, sides, stands, passed) in rows {

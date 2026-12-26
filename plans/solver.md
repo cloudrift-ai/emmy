@@ -212,6 +212,54 @@ On the tables of the form cases the solver misses no box that sums could find: o
 cells read, a reduced integer basis fills none. What is left is of two kinds: places that fill no box, which are
 boxes of their own now, and what does not reach the table as sums, problems 5 and 6.
 
+### Problem 9: a place that is one row of another
+
+Found 2026-12-26 by the exact-box check, run over the form, settle and answer tests as pytest runs them. Seven tables
+of several places have cells that are an exact box and a bigger solver's box. Three kinds: this one (one table, from
+generated kernel 24); a coordinate spelled the long way, `2 * ((1 <= c ? c : 0) / 2) + c % 2` for `c`, which the
+simplifier does not fold, so two arguments that are one are two parameters, 36 cells for 6 (three tables); and a
+choice that is `c` read as a range of 4 values where it takes 3 (three tables).
+
+The kernel, cut down to the table:
+
+```
+for a in 0..3:
+  for b in 0..2:
+    x = load X[2 * a + b]
+    y = load Y[a]
+    v = x * y
+    O[a, b] = v
+  x2 = load X[2 * a]
+  y2 = load Y[a]
+  w = x2 * y2
+  P[a] = w
+```
+
+The table is `2 * a + b | a` at the first place and `2 * a | a` at the second. The cells are 6, an exact box with
+edges (1, 0) by 2 and (2, 1) by 3: the parameters `a` and `b`, the second place at `b = 0`. The solver takes the two
+arguments as parameters, 3 by 6, 18 cells. The rule then finds the places fill no box, and writes two subroutines,
+`X[2 * p0] * Y[p0]` and `X[2 * p0 + p1] * Y[p0]`. Every cell of the second place is a cell of the first.
+
+Why: `b` is a digit of the first argument at one place and is not written at the other, so it is no candidate
+column. A digit a place does not write is the number nought there.
+
+**Built 2026-12-26, on the user's "Build and measure", not committed.** An argument is cut into digits where one
+place holds every digit any place holds, and a digit another place does not hold is nought there. Before, it was cut
+only where every place held the same digits. The whole argument less its number, and that number alone, stay
+candidates beside those of the digits.
+
+- The kernel above comes out as one subroutine over `a` and `b`, called at `(a0, a1)` and at `(a0, 0)`.
+- The table is a row of the solver's test: sides 2 by 3, and the box check holds it to the 6 cells.
+- Of the 3,607 tables the form, settle and answer tests ask, 16 get a smaller box and none a bigger one. One of
+  the seven misses of several places is the exact box now; six are left, all of the simplifier.
+- No form moved in the 1,457 test kernels. The tests fail at the same 80 nodes and the same four crate tests.
+- The tests take 35.0 s for 33.4 s.
+
+Two versions were tried first and dropped. Digits from every place, with no condition, gave 37 smaller boxes, but
+one table of two places with nothing in common took 2 s to solve for 0.1 s, since each coordinate of either place
+became a digit of its own. And without the whole argument less its number as a candidate, four tables got a bigger
+box.
+
 ### The form cases that still fail, sorted
 
 After every box, the hole and the state kept in a buffer, 33 form cases fail. By what is wrong:
@@ -329,6 +377,96 @@ loop, from generated kernels:
 The first is the loop of 6 (Open 2): the cells it reads are a box of 4, smaller than the loop itself. The third is a
 choice between two numbers read as a range of four values where it takes two. In all four the edge is a difference
 of two arguments, or a step that is not 1, which is no candidate column today.
+
+## A second measurement, and loops shared between nests
+
+Reported 2026-12-26 by the session that runs the Lean proof, at the owner's request. Information, not decisions.
+Checked here: the branch and the pull requests exist. Not checked here: its numbers and its proofs.
+
+**The measurement.** Branch `claude/nf-cut-measure-1002b3`, cut from `0aab54bfa`, so it is without the cleanup. It
+dumps every table the solver is asked and compares the solver's box with the cells read. It covers the form, settle
+and answer tests as pytest runs them, kernel fusion included: 3,678 tables, where the check above saw 1,528 from the
+normal form of each kernel alone.
+
+| The cells read are | All | One place | Several places |
+| --- | --- | --- | --- |
+| One box, and the solver's box is that box | 2,243 | 1,771 | 472 |
+| One box, the solver's is bigger | 32 | 25 | 7 |
+| One box, the solver has other parameters | 30 | 30 | 0 |
+| No one box, the solver's box has as many cells | 552 | 539 | 13 |
+| No one box, the solver's box is bigger | 801 | 465 | 336 |
+| No one box, the solver has no answer | 3 | 3 | 0 |
+
+- It agrees with the check above where they overlap: `c / 2`, `c / 3` is in both. It finds more of the same kind, 32
+  against 4, and 7 of them are tables of several places, which the check above did not meet. Those 7 are the ones to
+  read first.
+- The 30 with other parameters are boxes of as many cells along other edges, where an argument is a remainder or a
+  quotient: `c % 8`, `(c + 4) % 8`, `c / 8` as loops of 8 and 3, where the cells are also 4 by 2 by 3. The check above
+  passes these: it compares edges only where every argument is a sum of the parameters. Whether the loop's own trips
+  or the cells' box is wanted there is the owner's.
+- Where several places fill one box and are one subroutine today, 64 tables, the cells' box is the solver's box.
+- Evidence for Open 3: in `box_of_three_rows_across_blocks` rows 1 and 63 are one subroutine and row 0 is its own.
+  The three are alike as cells. The pair comes from the order they are met in.
+- Two places read a common cell in 455 of the 828 tables of several places. A count of calls is not the union there.
+
+**A rule that was tried and dropped** (PR #1742, open): cut the cells into boxes, largest box at the least cell first.
+It splits whole loops, it depends on the order of the arguments, and it cuts a loop where a clamp turns. What that
+session takes from it: the unit is the place, not the cell. A rule for places that fill no one box should join whole
+places, never split one, and not read the order of the columns.
+
+**Loops shared between nests** (PR #1743, merged). Merging loops of one key that stand in one body has one result,
+whatever the order of merging, and a merge loses no nest. That holds where "the same loop" is an equivalence read off
+each loop. Where it is a relation between two nests that is not transitive, two results exist, and that is proved
+too. The solver is asked today which loops two sibling nests share at the positions of a buffer both touch: a relation
+between two nests. Whether it is transitive in practice is not checked. Two more conditions: only loops directly in
+one body merge, and the order of the stores inside one loop has to be free. A nest that reads what another stores is
+not covered.
+
+## Answers from the Lean session
+
+Asked 2026-12-26 at the owner's request, six questions. What is proved in Lean, what is only argued, what is refuted.
+Nothing here is decided.
+
+1. **The box lemma.** Proved for the corner that is least with the first entry most significant. One set of edges up
+   to sign, whatever the corner, follows from it in two lines. The check's convention, an edge and its negative as
+   one, is that invariant. Its corner must break ties by the other entries, which it does.
+2. **Stores that fill a box by count.** Argued, the pigeonhole argument: as many trips as cells and each cell stored
+   once give every cell stored once. It needs one function from parameters to cell for all the stores, the value
+   stored one function of the parameters too, "each cell once" over all the stores together, and no load of those
+   cells between the stores.
+3. **Calls that fill a box.** The count is refuted: two places that both pass rows 0 to 3 of a box of 8 rows are 8
+   calls for 8 cells, and half the box is never passed. The exact condition is the union. Where each place passes a
+   range for each parameter it needs no listing: inclusion and exclusion over the places, or the box cut at every
+   place's end points.
+4. **One place whose arguments are no sums.** The arguments themselves are one form for every spelling, and may hold
+   cells no call reads. The exact box of the cells is one form, proved, where the cells are a box. The loops as
+   written are not one form. `c % 8`, `(c + 4) % 8`, `c / 8` is also a box in the space of the arguments, edges
+   (1, 1, 0) by 4, (4, -4, 0) by 2 and (0, 0, 1) by 3; "8 by 3" is a box in the space of the loop. Which space to
+   stand in is a decision. "Fewer distinct cells than trips" is the same for every spelling only when both counts are
+   read off the meaning; read so, `c / 2`, `c / 3` is repeated work.
+5. **Places that fill no one box.** No rule can always join something, ignore the order of the columns and have one
+   result: the cells (0, 0), (1, 0), (0, 1) show it. Corrected by that session later: such a rule joins neither pair
+   that holds (0, 0), and may still join the third pair, (1, 0) and (0, 1), which is a box along (1, -1) and which the
+   swap of columns maps to itself. In general, where a permutation of the columns maps the cells to themselves, a
+   group is joined exactly when its image is. Joining only where all the places fill one box has one result
+   and never chooses. The largest set that fills a box has one result only because it refuses on ties. The least edge
+   first reads the order of the columns, or has ties. All of them take the places as given, and a place can depend
+   on the spelling.
+6. **Sharing loops.** A loop of one nest that is like two loops of another is the proved case of two results. It is
+   mended by comparing only loops at one depth, which makes the result follow the storage order. Among loops at one
+   depth the relation is still not transitive, and merging to a fixed point reaches its closure, where every loop of a
+   class has one extent and the trips agree along every path. Pairing leftover loops by extent is an equivalence only
+   if the count runs over all the loops of the nest, and only at one depth. For a nest that reads what another
+   stores, the largest sharing is not one result; the smallest example is three loops of 4, `S[i] = X[i]`,
+   `T[i] = load S[3 - i]`, `U[i] = Y[i]`, where the third may join either. Sharing from the outermost inwards, up to
+   the first loop where a load would come ahead of its store, has one result for two nests; for three it needs a
+   fixed order of the nests.
+
+Four of these are proved in Lean since (PR #1744, a draft): the corollary of 1, edges up to sign whatever the corner;
+the pigeonhole of 2, which needs nothing more, while one function for every store and no load between the stores stay
+assumptions of the join; the limit of 5 as corrected; and for 6, that the depths two nests may share are a prefix, so
+stopping at the first loop that is not legal finds them. Still only argued: the covering test for calls of 3, and the
+closure of 6.
 
 ## Open
 
