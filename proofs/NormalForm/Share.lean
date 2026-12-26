@@ -9,8 +9,8 @@ file says what a body with shared loops is, which nests it holds, and what it is
 says that merging until nothing is left to merge has one result, and `Merge` proves it. Nothing in the kernels or in
 their normal form reads this file.
 
-What a loop is and what a store is stay open. A loop is its key, of any type `κ`: two loops are the same loop where their
-keys are equal. A store is of any type `α`.
+What a loop is and what a store is stay open. A loop is its key, of any type `κ`: two loops are the same loop where
+their keys are equal. A store is of any type `α`.
 -/
 
 namespace NormalForm

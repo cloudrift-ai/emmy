@@ -3,10 +3,10 @@ import NormalForm.Statements
 /-!
 # Sharing every loop has one result
 
-A step of sharing keeps two things: the nests, and which loops there are, each named by its key and the keys of the loops
-around it (`paths`). In a body where every loop is shared these fix it up to order: the first statement of one is found in
-the other, and what is inside it and what is after it have the same nests and the same loops again. Where no loop is
-empty, the nests alone say which loops there are.
+A step of sharing keeps two things: the nests, and which loops there are, each named by its key and the keys of the
+loops around it (`paths`). In a body where every loop is shared these fix it up to order: the first statement of one is
+found in the other, and what is inside it and what is after it have the same nests and the same loops again. Where no
+loop is empty, the nests alone say which loops there are.
 -/
 
 namespace NormalForm
