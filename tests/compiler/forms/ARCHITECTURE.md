@@ -15,7 +15,8 @@ and kernel fusion (the `loop/fusion` pass). It holds six sets of case files and 
 
 None reads a golden or needs a GPU, and each set runs in seconds. The last three are replayed by
 `crates/emmy-ir/tests/cases.rs` (`cargo test -p emmy-ir --test cases`), which needs no Python. Most of this file is
-about `cases/`; the other sets have a section each below.
+about `cases/`; the other sets have a section each below. One more test holds no case: it asks that kernels which compute
+the same thing have one form ("One table, one form").
 
 ## The forms
 
@@ -133,6 +134,51 @@ loaded`, or `with no range`. A row is one claim:
 A row that simplifies an expression is also run: the expression and what it became are evaluated at every value of the
 names they read, and an `exact` range is held to the values the expression takes. So such a row is held to its text and
 to its values.
+
+## One table, one form
+
+The sets above hold forms somebody decided. `test_one_table_one_form.py` asks for no decision: kernels that compute the
+same thing must have the same normal form, whatever it is. What a kernel computes is its **table**: for each output
+cell, one expression of the input cells. For kernels of a small opset, the statements of one layer of a dense
+transformer, it holds three checks:
+
+| Check | Statement |
+|---|---|
+| right answer | the normal form has the table of the kernel |
+| one form | two kernels with one table have one normal form |
+| final | the normal form of the normal form is itself |
+
+Its pieces:
+
+- `unroll.py` runs a kernel on symbols. It gives the table and says which statements the opset has. Two tables are equal
+  by a fixed list of laws, such as "a sum has no order". `form` is the normal form, written out.
+- `layer/` holds the parts of a transformer layer at tiny sizes, one `.loop` file each: the seeds.
+- `respell/` holds the **respellers**. Each writes a kernel in another way that keeps its table: it runs a loop
+  backwards, or names a part of a value. A seed number picks the place.
+- `enumerate.py` lists every kernel of the opset up to a size. The test groups them by table.
+- `gaps.py` explains a failure. It names what makes two forms of one table differ, or a form have another table, and
+  finds the smallest kernel that fails in the same way.
+
+A chain of respellers goes from a seed step by step, and each step is held to the form of the step ahead of it. So a
+failure names one respeller. It prints the two kernels, the table, the two forms and the chain.
+
+The claim does not hold yet. Where it fails is a finding, not an expected failure, so nothing here carries a mark:
+
+- A respeller that meets a gap is named in `MEETS_A_GAP`, and the suite's chains leave it out. **A change that closes a
+  gap takes its respellers off that set.** Never add one to make a red node green.
+- The suite reads the enumeration up to size 5, and fails on a second form that no known gap explains, on a form that is
+  not final, and on another table that nothing known explains. A gap that is closed is taken out of `GAPS`.
+
+`test_wide` runs every respeller and larger sizes, over many processes. It prints each gap with how often it was met,
+through which respellers, on which seeds, and its smallest examples, and it fails on a cause that is not known yet. It
+is skipped unless `FORMS_WIDE` is set, and it belongs on a machine with many cores, never in the edit loop:
+
+```bash
+FORMS_WIDE="chains=50 steps=10 workers=11" pytest tests/compiler/forms/test_one_table_one_form.py -k "wide and chains" -s
+```
+
+`chains` is how many chains each seed gets and `steps` how long each is. For the enumeration, `-k "wide and enumeration"`
+reads `size` instead. A worker of the chains takes up to 0.5 GB.
 
 ## What stays in code
 
