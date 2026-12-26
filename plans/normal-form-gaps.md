@@ -66,9 +66,17 @@ The list below is as it was found. These entries were closed on the prototype br
 | 1.3 | A loop walked backwards stays backwards | closed, but for a loop some loads read one way and some the other |
 | 1.9 | A reduction walked backwards stays backwards | closed, with the same exception |
 | 1.12 | A factor stands inside or behind a sum | closed at `f32`: the number stands behind the sum |
+| 1.13 | A sum of `x + y`, or two sums | closed at `f32`: a sum for each term, but for a term that is another total |
+| 1.10 | A reduction that starts at another trip stays so | closed for any order of the same trips round the extent |
+| 1.11 | Nested loops of one reduction are not joined | closed, but where the outer loop folds a second, other total |
+| 1.8 | A reduction written out is not joined | in part: a sum over the cells of a buffer is its loop |
 
-Still open: 1.1, 1.2, 1.4, 1.8, 1.10, 1.11, 1.13 to 1.16, 2.2, 3.2 to 3.4, 5.1 and 5.2. The rule of 3.3 was tried
-without and put back: a crate test holds a chain of quotients from zero to the number it folds to.
+Still open: 1.1, 1.2, 1.4, 1.14 to 1.16, 2.2, 3.2 to 3.4, 5.1 and 5.2, and of 1.8 three things: a sum of products
+written out under a loop that repeats it, a reduction split in parts, and a sum of one value over several trips, which
+stays a loop while written out it is that many times the value. A loop some loads read one way and some the other
+stays as written, and so does a loop that walks its trips in the order of other digits (`X[2 * (h % 12) + h / 12]`).
+The rule of 3.3 was tried without and put back: a crate test holds a chain of quotients from zero to the number it
+folds to.
 
 ## How to see one
 
