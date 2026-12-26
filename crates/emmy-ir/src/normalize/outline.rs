@@ -684,6 +684,13 @@ impl Alone {
         (first, last): (i64, i64),
         points: &[HashMap<Name, Num>],
     ) -> Option<Vec<i64>> {
+        // A value at an integer is simplified there, and computes with nothing more than it does at every integer:
+        // no function, reduction or subroutine the other has more of.
+        let with = self.computed_with();
+        let more = |(held, times): (&Key, &usize)| with.get(held).is_none_or(|ours| ours < times);
+        if other.computed_with().iter().any(more) {
+            return Some(Vec::new());
+        }
         let loads = |value: &Alone| -> HashMap<Name, Place> {
             let mut loads = HashMap::new();
             places_loaded(&value.cone, &mut Vec::new(), &mut loads);
