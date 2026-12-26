@@ -8,6 +8,7 @@ use std::sync::Arc;
 use super::calls;
 use super::{assign, with_bodies};
 use crate::body::{Body, free_ssa};
+use crate::elementwise::Operation;
 use crate::expr::{Expression, affine_form};
 use crate::numbering::{Key, role, spelled_key};
 use crate::statement::*;
@@ -231,6 +232,100 @@ pub fn drop_size_one_reduce_axes(body: &Body) -> Body {
             }
         }
         Some(out)
+    })
+}
+
+// --- the direction of a loop ------------------------------------------------------------------------------------
+
+/// Whether the trips of `l` can be taken in any order: it walks its whole axis, no trip reads what another stored,
+/// and what it folds over the axis is folded by an operation that takes its operands in any order, read by nothing
+/// while it runs.
+fn trips_in_any_order(l: &Loop) -> bool {
+    let axis = l.axis.name;
+    let whole = !l.unroll && !l.unrolled && l.range.is_none() && l.step.is_none();
+    if !whole || l.body.reads_back(&axis) {
+        return false;
+    }
+    let mut folded: HashSet<Name> = HashSet::new();
+    let mut plain = true;
+    l.body.walk(&mut |here| match &**here.stmt() {
+        Statement::Accum(a) => {
+            let commutes = (a.op.known()).is_some_and(|op| op.info().commutative && op.info().associative);
+            plain &= commutes && a.base.is_none();
+            if a.axes.contains(&axis) {
+                folded.insert(a.name);
+            }
+        }
+        Statement::Loop(_)
+        | Statement::Load(_)
+        | Statement::Assign(_)
+        | Statement::Let(_)
+        | Statement::Write(_) => {}
+        _ => plain = false,
+    });
+    if !plain {
+        return false;
+    }
+    // What the loop folds over its own axis is read behind the loop alone: in it, a read sees the trips so far.
+    let mut read = false;
+    l.body.walk(&mut |here| {
+        let stmt = here.stmt();
+        read |= !matches!(&**stmt, Statement::Accum(_) | Statement::Loop(_))
+            && stmt.deps().iter().any(|name| folded.contains(name));
+    });
+    !read
+}
+
+/// The sign `index` reads `axis` by, where it is a sum that takes the axis some whole times: `None` where it does not
+/// read it so.
+fn sign_of(index: &Expression, axis: &Name) -> Option<bool> {
+    if !index.reads(*axis) {
+        return None;
+    }
+    let (_, taken) = affine_form(index, &|name| name == *axis)?;
+    taken.get(axis).map(|times| *times > 0)
+}
+
+/// Whether the loop `l` walks backwards: every store that reads its coordinate reads it taken away. With no store
+/// that reads it, its loads say, where every one that reads it reads it taken away. A loop some read one way and some
+/// the other stays as it is: which of the two reads would say is no fact of the computation.
+fn walks_backwards(l: &Loop) -> bool {
+    let axis = &l.axis.name;
+    let (mut stores, mut loads): (Vec<bool>, Vec<bool>) = (Vec::new(), Vec::new());
+    let mut stored = false;
+    l.body.walk(&mut |here| match &**here.stmt() {
+        Statement::Write(w) => {
+            stored |= w.index.iter().any(|index| index.reads(*axis));
+            stores.extend(w.index.iter().filter_map(|index| sign_of(index, axis)));
+        }
+        Statement::Load(load) => {
+            loads.extend(load.index.iter().filter_map(|index| sign_of(index, axis)));
+        }
+        _ => {}
+    });
+    let signs = if stored { stores } else { loads };
+    !signs.is_empty() && signs.iter().all(|forwards| !forwards)
+}
+
+/// `body` with every loop whose trips can be taken in any order walked forwards: a loop whose stores read its
+/// coordinate taken away, `O[n - 1 - i]`, is read at the trip from the other end, so the store reads the coordinate
+/// itself. Which trip comes first says nothing of such a loop, so the form takes one.
+pub(crate) fn loops_walked_forwards(body: &Body) -> Body {
+    body.map_stmts(&mut |stmt| {
+        let Statement::Loop(l) = &**stmt else {
+            return Some(stmt.clone());
+        };
+        if !trips_in_any_order(l) || !walks_backwards(l) {
+            return Some(stmt.clone());
+        }
+        // The first trip and the last change places: the two add up to the same number at every trip.
+        let walk = l.walk();
+        let ends = Expression::binary(Operation::Add, walk.start.clone(), walk.end.clone());
+        let last = Expression::binary(Operation::Subtract, ends, Expression::int(1));
+        let from_the_end = Expression::binary(Operation::Subtract, last, Expression::var(&l.axis.name));
+        let sigma = HashMap::from([(l.axis.name, from_the_end)]);
+        let turned = l.body.map_each(&mut |held| Statement::substitute(held, &sigma));
+        Some(with_bodies(stmt, vec![turned]))
     })
 }
 
