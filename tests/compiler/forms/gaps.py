@@ -209,15 +209,6 @@ def _flat(e: Expression, names: dict[str, str]) -> Expression:
     return _joined(e.operation.name, rest)
 
 
-def _without_a_repeat(e: Expression, names: dict[str, str]) -> Expression:
-    """``maximum(maximum(x, y), y)`` is ``maximum(x, y)``."""
-    if not _is(e, "maximum"):
-        return e
-    operands = _operands(e, "maximum")
-    once = list({_told(operand, names): operand for operand in operands}.values())
-    return e if len(once) == len(operands) else _joined("maximum", once)
-
-
 def _sum_in_order(e: Expression, names: dict[str, str]) -> Expression:
     return _joined("add", sorted(_operands(e, "add"), key=lambda term: _told(term, names))) if _is(e, "add") else e
 
@@ -318,8 +309,6 @@ def _as_trips(storing: bool, folding: bool) -> Callable[[Body], Body]:
 #: its loops only where no gap of its values says it.
 GAPS: dict[str, Callable[[Body], Body]] = {
     "start": _each_operation(_without_a_start),
-    "nesting": _each_operation(_flat),
-    "repeat in a maximum": _each_operation(_without_a_repeat),
     "scale in a product": _each_operation(_scale_ahead_of_a_product),
     "scale of a sum": _scale_behind_a_sum,
     "loop": _as_trips(storing=True, folding=False),
@@ -337,10 +326,9 @@ def _set_aside(given: str, gaps: tuple[str, ...]) -> frozenset[str]:
     if len(values) < len(gaps):
         # Both kinds of loops at once: a range has a number of trips only once the loops around it are trips.
         (body,) = map(_as_trips(storing="loop" in gaps, folding="reduction" in gaps), kernels)
-        body = _each_operation(_sum_in_order)(GAPS["nesting"](body))
+        body = _each_operation(_sum_in_order)(_each_operation(_flat)(body))
         stores = [stmt for stmt in body if isinstance(stmt, Write)]
         kernels = [Body(stmt for stmt in body if stmt is kept or stmt not in stores).pruned(()) for kept in stores or [None]]
-        values = list(dict.fromkeys([*values, "nesting"]))
     forms = set()
     for kernel in kernels:
         # Each time takes out what the time before put in: the normal form writes ``x + x`` as ``2 * x``.
@@ -398,8 +386,6 @@ def _stored(text: str) -> list[object]:
 def _way(gap: str, one: str, other: str) -> str:
     """``gap`` with how the two forms differ by it. Of two nestings, one may be a recurrence. Two loops take other trips,
     or the same ones: under other loops, for other values, backwards or in another order."""
-    if gap == "nesting" and (" = call " in one) != (" = call " in other):
-        return "nesting as a recurrence"
     if gap not in ("loop", "reduction"):
         return gap
     folding, bodies = gap == "reduction", (parse_body(one), parse_body(other))

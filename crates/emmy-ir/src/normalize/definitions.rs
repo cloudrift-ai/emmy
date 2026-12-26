@@ -48,7 +48,7 @@ fn definitions(body: &Body, exposed: &HashSet<Name>, across: bool) -> Body {
 
 /// The states of `body` that are read while they run. Such a state has another value at each read, and what reads
 /// it is spelled into no other place.
-fn running_states(body: &Body) -> HashSet<Name> {
+pub(super) fn running_states(body: &Body) -> HashSet<Name> {
     let mut running: HashSet<Name> = HashSet::new();
     body.walk(&mut |here| {
         if let Statement::Loop(l) = &**here.stmt() {

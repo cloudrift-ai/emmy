@@ -29,7 +29,7 @@ for a0 in 0..64:
   in0 = load O[a0]
   v3 = in0 * v2
   v4 = v1 - in0
-  v5 = in0 + v0
-  v6 = v3 * v5
-  v7 = v4 * v6
+  v5 = v3 * v4
+  v6 = in0 + v0
+  v7 = v5 * v6
   out[a0] = v7

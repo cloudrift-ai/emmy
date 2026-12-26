@@ -290,7 +290,9 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
         let simplified =
             canonicalize_expressions(&drop_unread_values(&simplified), &[], canonical_loops)?;
         let simplified = match canonical_loops {
-            true => canonical::whole_numbers_with_a_point(&simplified),
+            true => {
+                chains::chains_in_one_order(&canonical::whole_numbers_with_a_point(&simplified))?
+            }
             false => simplified,
         };
         if settled && simplified == *stmts {
@@ -414,6 +416,7 @@ fn assign(name: &Name, value: Expression, dtype: Option<DType>) -> Arc<Statement
 mod arguments;
 mod axes;
 mod calls;
+mod chains;
 pub mod canonical;
 #[cfg(test)]
 mod cases;
