@@ -49,5 +49,5 @@ for a0 in 0..5:
     v0 = call s_5b7a1c573b61[Y, X, Z](a1, a0)
     Y_out[a1, a0] = v0
   for a2 in 0..5:
-    v1 = call s_cb7cbcc38518[X, Z](a2, a0)
-    X_out[a2, a0] = v1
+    v1 = call s_cb7cbcc38518[X, Z](a0, a2)
+    X_out[a0, a2] = v1

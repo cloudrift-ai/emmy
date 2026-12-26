@@ -121,6 +121,11 @@ pub(super) struct Site {
     /// The values it computes on its way. Its cone is the first's of its way once the way is known, so they are
     /// kept as they were read.
     computes: Arc<[Name]>,
+    /// The cell a store writes the value at, entry by entry, where the site is a store ([`Sites::stored`]): what the
+    /// place passes for each. The cone reads none of them. Once the values of a way are known they are its last
+    /// arguments, from `cell_at` on ([`at_their_places`]).
+    cell: Vec<Parameter>,
+    cell_at: Option<usize>,
     /// The value with its integers apart, its buffers left unnamed or not ([`Site::way`]): what the cone, the result
     /// and the marks say, read once for every value that holds them.
     read: Arc<[OnceLock<Option<ReadApart>>; 2]>,
@@ -370,9 +375,16 @@ fn at_their_places(mut group: Vec<Member>) -> Result<Vec<Vec<Site>>> {
     };
     let marked = |hole: usize| (0..group.len()).any(|index| place(index, hole));
     let apart = holes.apart(&marked);
+    // The cell each store writes at is an argument of its own, entry by entry, that the cone does not read.
+    let cells = group[0].0.cell.len();
+    if group.iter().any(|(site, _)| site.cell.len() != cells) {
+        return Err(Error::Value(
+            "two stores of one way write at cells of another count of entries".into(),
+        ));
+    }
     let placed = |members: &Vec<usize>| -> Vec<Site> {
         let (general, read) = &group[members[0]];
-        if apart.is_empty() {
+        if apart.is_empty() && cells == 0 {
             return members.iter().map(|at| group[*at].0.clone()).collect();
         }
         let from = general.arguments.len();
@@ -380,22 +392,10 @@ fn at_their_places(mut group: Vec<Member>) -> Result<Vec<Vec<Site>>> {
         let stated = |at: usize| Expression::var(&argument(from + at));
         let (places, integers): (Vec<_>, Vec<_>) =
             (apart.iter().enumerate()).partition(|(_, (hole, _))| place(members[0], *hole));
-        // A place that is a whole entry is the argument; one that is what an entry adds to the cone's own
-        // coordinates is added to the entry.
-        let mut entries: HashSet<usize> = HashSet::new();
-        general.cone.walk(&mut |here| {
-            if let Statement::Load(load) = &**here.stmt() {
-                let whole = load
-                    .index
-                    .iter()
-                    .filter(|held| held.int_literal().is_some());
-                entries.extend(whole.map(|held| Arc::as_ptr(&held.0) as usize));
-            }
-        });
-        let (places, added): (Vec<_>, Vec<_>) = (places.into_iter())
-            .map(|(at, (hole, _))| (read.integers[*hole].place, stated(at)))
-            .partition(|(node, _)| entries.contains(node));
-        let places: HashMap<usize, Expression> = places.into_iter().collect();
+        // A place is added where it stands: to the nought of a whole entry, or to what an entry reads of the cone's
+        // own coordinates.
+        let added =
+            (places.into_iter()).map(|(at, (hole, _))| (read.integers[*hole].place, stated(at)));
         let more: HashMap<usize, Expression> = (integers.into_iter())
             .map(|(at, (hole, held))| {
                 let first = Expression::int(held[members[0]]);
@@ -404,11 +404,10 @@ fn at_their_places(mut group: Vec<Member>) -> Result<Vec<Vec<Site>>> {
             })
             .chain(added)
             .collect();
-        let cone = at_its_nodes(&general.cone, &|node| places.get(&node).cloned(), &|node| {
-            more.get(&node).cloned()
-        });
+        let cone = at_its_nodes(&general.cone, &|node| more.get(&node).cloned());
         let mut arguments = general.arguments.clone();
-        arguments.extend((0..apart.len()).map(|at| Expression::var(&parameter(from + at))));
+        let more = apart.len() + cells;
+        arguments.extend((0..more).map(|at| Expression::var(&parameter(from + at))));
         let at_its_place = |index: &usize| {
             let (site, read) = &group[*index];
             let mut parameters = site.parameters.clone();
@@ -416,6 +415,8 @@ fn at_their_places(mut group: Vec<Member>) -> Result<Vec<Vec<Site>>> {
             parameters.extend((apart.iter()).map(|(hole, _)| passes(hole)));
             let mut ranked = site.ranked.clone();
             ranked.extend((apart.iter()).map(|(hole, _)| marked(*hole)));
+            parameters.extend(site.cell.iter().cloned());
+            ranked.extend(vec![true; cells]);
             Site {
                 name: site.name,
                 cone: cone.clone(),
@@ -428,6 +429,8 @@ fn at_their_places(mut group: Vec<Member>) -> Result<Vec<Vec<Site>>> {
                 marks: HashMap::new(),
                 ranked,
                 computes: site.computes.clone(),
+                cell: site.cell.clone(),
+                cell_at: (cells > 0).then_some(from + apart.len()),
                 read: Arc::default(),
             }
         };
@@ -875,6 +878,26 @@ impl<'a> Sites<'a> {
 
     /// The value `name` as a site; `None` where it is no subroutine ([`outline_value`]).
     pub(super) fn at(&self, name: Name) -> Result<Option<Site>> {
+        self.site(name, &[])
+    }
+
+    /// A store of the value `name` at the cell `index`, as a site called `label`: the value, and what the place
+    /// passes for each entry of the cell. Two stores are then one computation at two places where their values are,
+    /// and the table of what each passes holds the cells beside what the values read.
+    pub(super) fn stored(
+        &self,
+        name: Name,
+        index: &[Expression],
+        label: Name,
+    ) -> Result<Option<Site>> {
+        Ok(self.site(name, index)?.map(|site| Site {
+            name: label,
+            ..site
+        }))
+    }
+
+    /// [`Sites::at`], stored at the cell `index` where that is one.
+    fn site(&self, name: Name, index: &[Expression]) -> Result<Option<Site>> {
         let opened = opened(self.body, name, self.around, true, self.step)?;
         let Some((cone, passed, placed, axes, ctx, nest)) = opened else {
             return Ok(None);
@@ -951,6 +974,15 @@ impl<'a> Sites<'a> {
             Some(cells < trips)
         };
         let repeated = settled && repeats().unwrap_or(false);
+        let cell: Vec<Passed> = (index.iter())
+            .map(|entry| Passed {
+                value: summed(entry, &ctx),
+                at: None,
+            })
+            .collect();
+        let Some((_, cell)) = made_of(&cell, &axes, &ctx) else {
+            return Ok(None);
+        };
         Ok(Some(Site {
             name,
             cone: shared.cone.clone(),
@@ -963,6 +995,8 @@ impl<'a> Sites<'a> {
             marks: shared.marks.clone(),
             ranked: vec![true; passed.len()],
             computes: cone.defined().iter().copied().collect(),
+            cell,
+            cell_at: None,
             read: shared.read.clone(),
         }))
     }
@@ -1196,15 +1230,22 @@ pub(super) fn stands_over(sites: &[&Site]) -> Result<(Vec<Dim>, HashMap<Name, Ex
 }
 
 /// The values `sites`, which are read one way, as one value over the box of their parameters: the first's cone with
-/// each argument what it is of the parameters, the name the cone gives the value, and the parameters, each a
-/// coordinate over what it stands over.
-pub(super) fn over_one_box(sites: &[&Site]) -> Result<(Body, Name, Vec<Arc<Axis>>)> {
+/// each argument what it is of the parameters, the name the cone gives the value, the parameters, each a coordinate
+/// over what it stands over, and the cell the value is stored at where the sites are stores.
+#[allow(clippy::type_complexity)]
+pub(super) fn over_one_box(
+    sites: &[&Site],
+) -> Result<(Body, Name, Vec<Arc<Axis>>, Vec<Expression>)> {
     let first = sites[0];
     let (extents, stands, _) = parameters_of(sites)?;
     let axes = (extents.iter().enumerate())
         .map(|(position, extent)| Axis::new(&kept_name(position), extent.clone(), None))
         .collect();
-    Ok((first.at(&stands), first.result, axes))
+    let cell = first.cell_at.into_iter().flat_map(|from| {
+        let entries = &first.arguments[from..from + first.cell.len()];
+        entries.iter().map(|entry| entry.substitute(&stands))
+    });
+    Ok((first.at(&stands), first.result, axes, cell.collect()))
 }
 
 /// The values `sites`, which are read one way, as calls of one subroutine: the subroutine, canonical, and what each

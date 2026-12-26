@@ -37,6 +37,8 @@ use crate::memo::Memo;
 use crate::normalize::summed;
 
 pub(crate) mod digits;
+#[cfg(test)]
+mod exact;
 mod placed;
 
 pub(crate) use placed::Placed;
@@ -244,7 +246,7 @@ fn related(held: &[Vec<Row>], columns: &[Column], given: &[&SimplifyCtx]) -> Opt
     // What each place reads, term by term. A column is a row of numbers: for each place how far it takes each thing
     // the place reads, and the number it adds there.
     let mut read: Vec<BTreeMap<Term, Expression>> = vec![BTreeMap::new(); places];
-    for rows in held.iter().chain(columns.iter().map(|column| &column.rows)) {
+    for rows in held {
         for (row, read) in rows.iter().zip(read.iter_mut()) {
             for term in row.terms.keys() {
                 read.entry(term.clone())
@@ -419,48 +421,7 @@ fn related(held: &[Vec<Row>], columns: &[Column], given: &[&SimplifyCtx]) -> Opt
                     None => read = read.replacing(thing, of),
                 }
             }
-            // A parameter that is a sum of coordinates says what one of them is, less the others: where the
-            // argument reads them only together, the others go out of it.
-            for (param, column) in picked.iter().enumerate() {
-                let row = &columns[*column].rows[place];
-                let names = row.terms.iter().map(|(term, by)| match term {
-                    Term::Name(name) => Some((*name, *by)),
-                    _ => None,
-                });
-                let Some(names) = names.collect::<Option<Vec<(Name, i64)>>>() else {
-                    continue;
-                };
-                let known = names.iter().any(|(name, _)| bare.contains_key(name));
-                let Some(at) = names.iter().position(|(_, by)| by.abs() == 1) else {
-                    continue;
-                };
-                if names.len() < 2 || known {
-                    continue;
-                }
-                let (least, step, _) = sides[*column];
-                let moved = binary(
-                    Operation::Multiply,
-                    Expression::int(step as i64),
-                    kept(param),
-                );
-                let value = binary(
-                    Operation::Add,
-                    Expression::int((least - i128::from(row.constant)) as i64),
-                    moved,
-                );
-                let others = names.iter().enumerate().filter(|(other, _)| *other != at);
-                let rest = others.fold(value, |sum, (_, (name, by))| {
-                    let taken = binary(
-                        Operation::Multiply,
-                        Expression::int(*by),
-                        Expression::var(name),
-                    );
-                    binary(Operation::Subtract, sum, taken)
-                });
-                let (name, by) = names[at];
-                bare.insert(name, binary(Operation::Multiply, Expression::int(by), rest));
-            }
-            let read = summed(&read.substitute(&bare), &under);
+            let read = read.substitute(&bare);
             let read = read.simplify(&under).unwrap_or(read);
             let of_them = |name: &Name| (0..picked.len()).any(|param| kept_name(param) == *name);
             if !read.free_vars().iter().all(of_them) || tried.contains(&read.text()) {
@@ -905,24 +866,6 @@ fn solved(table: &[Vec<Expression>], given: &[&SimplifyCtx]) -> Option<Solved> {
                 runs.push(added);
             }
         }
-        // And each loop one place reads only inside a clamp, a quotient or a choice: its own loop all the same.
-        if let [only] = &held[..] {
-            let inside = only
-                .terms
-                .keys()
-                .filter(|term| !matches!(term, Term::Name(_)));
-            let names: BTreeSet<Name> = inside
-                .flat_map(|term| term.expression().free_vars())
-                .filter(|name| given[0].ranges.contains_key(name))
-                .collect();
-            for name in names {
-                let mut alone = Row::default();
-                alone.terms.insert(Term::Name(name), 1);
-                if !runs.contains(&vec![alone.clone()]) {
-                    runs.push(vec![alone]);
-                }
-            }
-        }
         if !runs.contains(held) {
             runs.push(held.clone());
         }
@@ -1238,8 +1181,19 @@ mod tests {
                 })
                 .collect();
             let given: Vec<&str> = places.iter().map(|(_, holes)| *holes).collect();
-            let found = solve(&table, &ranges.iter().collect::<Vec<_>>()).unwrap();
+            let under: Vec<&SimplifyCtx> = ranges.iter().collect();
+            let found = solve(&table, &under).unwrap();
             assert_eq!(found.sides, *sides, "{given:?}");
+            // And the answer is held to the cells the places read, each listed: what a place passes gives what it
+            // reads, and where the cells are an exact box the parameters are its edges.
+            let held = exact::held(&table, &under, &found);
+            let held = held.unwrap_or_else(|fault| panic!("{given:?}: {fault}"));
+            let held = held.unwrap_or_else(|| panic!("{given:?}: its cells are not listed"));
+            assert!(held.cells as u128 <= held.solved, "{given:?}: {held:?}");
+            assert!(
+                held.exact.is_none() || held.cells as u128 == held.solved,
+                "{given:?}: {held:?}"
+            );
             let same = |held: &[Expression], said: &str| {
                 let held: Vec<String> = held.iter().map(Expression::text).collect();
                 assert!(

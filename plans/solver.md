@@ -197,6 +197,17 @@ for the pick among candidate columns. Each problem below is a kernel that was ru
    restamped: the form cases that fail go from 51 to 33. Left with two forms: `ring_of_a_state_and_three_values`,
    `step_and_value_that_wait_under_shared_loops` and `two_taps_of_a_window_as_one_sum`.
 
+8. **A state and a value that wait on each other under a loop both have. Fails: two forms, and no order.** A state
+   `S[t + 1, g, i] = S[t, g, i] + K[t, g, i]` and a value `K[u, h, n] = exp(S[u, h, n])`, each reading what the other
+   stores, with the last state stored beside the value under `h`: `O[h, l] = S[3, h, l]`. Without that last store the
+   two are one nest today, the value ahead of the step in each trip. With it the value's nest holds two stores under
+   `h`, so its loops that can stand in any order end at `h`, and the solver pairs `g` with `h` alone. Inside that
+   shared loop the steps and the value still wait on each other, no order of the two stands, and the join is given
+   up: the nests stay two, in the order they were written, which no run can follow. The cases
+   `step_and_value_that_wait_under_shared_loops` and `ring_of_a_state_and_three_values`. A mend, not built: where the
+   parts inside a shared loop wait on each other, the same question is asked of them one level down, which pairs `t`
+   with `u`, before an order is asked for. It is the second pass the cut took out, and it asks the solver nothing new.
+
 On the tables of the form cases the solver misses no box that sums could find: of the 29 whose box is bigger than the
 cells read, a reduced integer basis fills none. What is left is of two kinds: places that fill no box, which are
 boxes of their own now, and what does not reach the table as sums, problems 5 and 6.
@@ -212,6 +223,112 @@ After every box, the hole and the state kept in a buffer, 33 form cases fail. By
 - **1 has a form that is not final**: `fold_an_inner_loop_goes_on_with`.
 
 A case counts as the same kernel as its stored form where the two are one text once every subroutine is written out.
+
+## A box has one set of edges
+
+Proved in Lean and merged (#1740, `proofs/NormalForm/Box.lean` and `Edges.lean`; the statements `box_unique` and
+`box_exists` in `Statements.lean`). Passed on by the session that runs the proof, at the user's request. I read the
+two statements and did not run the proof.
+
+A box is a corner, edges that are linearly independent, and an extent of at least 2 for each: the points that are the
+corner and whole multiples of the edges, each below its extent. Two boxes with the same points, each written with
+every edge forwards and the edges in rising order, are one box. So the points fix the edges and the extents; only the
+order and the direction of the edges are free.
+
+What it gives this plan:
+
+- **The answer for an exact box checks itself.** Where the cells read are as many as the product of the extents, every
+  cell is the corner and whole multiples of the parameters, and the parameters are independent, it is the only such
+  box. Nothing about the search has to hold for that, so the groups and the search can change freely (step 5), and a
+  wrong answer fails the check instead of being a second form.
+- **It says why an integer basis is not the answer.** A lattice has many bases and a box has one set of edges, most
+  often not the shortest basis. For a value read a step apart the short basis is the two rows, 72 cells, and the edges
+  are the row and "which place", 16.
+- **Four cells in a row are a loop of 4**, and no 2 by 2 box in digits, since those two edges are not independent.
+- **It does not say which places go together** where they do not all fill one box. "The first two that fill one"
+  reads the order of the places, and what a place is follows the spelling: a loop is one place and the same loop
+  written out is eight. One form needs a rule that reads the cells alone. See "Open".
+- It does not bear on a state kept in a buffer, nor on a box taken bigger than its cells on purpose.
+
+A check that follows: at small sizes, list the cells a computation reads from the table the forms tests build
+(`tests/compiler/forms/unroll.py`), find the exact box by trying, and hold the solver's answer to it.
+
+## Workarounds in what was built
+
+Asked by the user on 2026-12-26 whether hacks went into the solver. They did. The user then: "Do the cleanup and then
+box check." Each removal was measured the same way: the form of every one of the 1,457 test kernels against the form
+before it, and the form, settle and answer tests.
+
+Removed, with no form moved:
+
+- **A loop read only inside a clamp as a candidate, at one place.** No kernel needed it.
+- **A clamp of a sum of loops**, written with one loop as the parameter less the others. No kernel needed it.
+- **A store read through a made-up buffer.** A store is a site of its own now: the value it writes, and the cell it
+  writes it at as arguments the value does not read. The join of a loop in parts asks the solver for the box of those
+  sites and writes the nest from the answer. The loops of the nest stand in the order of the cell they store, since
+  the points of a box fix its edges and not their order. Two cases changed loop order for it and are restamped:
+  `stores_written_in_two_orders` and `walk_from_a_step_of_another`. Both are the store order now.
+- **A place that is part of an entry told from a whole one by whether the entry is a number.** Every place is added
+  where it stands, to the nought of a whole entry or to what the entry reads of its own coordinates.
+
+Kept:
+
+- **The range check skipped where the parameters are the loops of one place.** Two generated kernels of the answer
+  tests (282 and 296 of the test of sums, quotients and remainders) are refused without it: "the parameters of a
+  subroutine take no range a kernel has". In its place, still: a clamp read as its pieces and its bound (problem 5).
+- **The grouping fix.** The groups are a device for speed and were mended, not removed (step 5).
+- **Filling a box is a count.** For a nest of stores it is exact: a kernel stores each cell once, and the check below
+  holds that what a place passes lies inside the box. For calls of a subroutine it is not: calls that meet at one cell
+  could hide a hole elsewhere. Of places that fill no box together, the first two that fill one are taken, in the
+  order they stand, which may give two forms (Open 3).
+- **A value of the coordinates alone** is kept out of the one-place rule, because its subroutine came to a copy of a
+  parameter and was refused.
+- **A loop of reductions in the step that shares loops** takes five branches of its own, and the solver adds nothing
+  for it: such loops pair by extent.
+
+After the cleanup the solver differs from the tip before this work by the grouping fix, the "which place" candidate
+and the one skip of the range check. The tests stand as before it: 80 of the form, settle and answer nodes fail, the
+same 80, and the same four crate tests.
+
+## The exact-box check
+
+Built 2026-12-26, in the solver's tests. It lists the cells the places of a table read, by going through every value
+of every coordinate, and finds by search every set of edges they are an exact box by. The solver's answer is held to
+that:
+
+- At every cell, what a place passes lies inside the box, and each argument computed from it is what the place reads.
+  This is the check that would have caught `X[8 * p0]` for `X[8 * p0 + a0]` had it been in the solver.
+- Where the cells are an exact box, the solver's box has as many cells, and where every argument is a sum of whole
+  multiples of the parameters, the parameters are the edges.
+- The search confirms that no set of cells is an exact box by two sets of edges.
+
+It runs on every decided table of the solver's test and all of them hold. Run once over every table the solver solves
+for the 1,457 test kernels, 1,528 tables:
+
+| | Tables |
+| --- | --- |
+| The cells are an exact box, and the solver's box is that box | 1,047 |
+| The cells are no exact box, and the solver's box has as many cells | 194 |
+| The cells are no exact box, and the solver's box is bigger (76 of one place, 51 of several) | 127 |
+| The cells are an exact box, and the solver's box is bigger | 4 |
+| Not listed: a coordinate whose range follows another, or more than 16,384 cells | 156 |
+
+No answer reads another cell than its place does, and none passes a parameter outside its box. No set of cells had
+two sets of edges.
+
+The four where an exact box exists and the solver misses it are all one place whose arguments are no sums of its
+loop, from generated kernels:
+
+| The place reads | Loop | Cells | Exact box | Solver's box |
+| --- | --- | --- | --- | --- |
+| `c / 2`, `c / 3` | 6 | 4 | edges (1, 0) and (1, 1), 2 by 2 | 3 by 2 |
+| `maximum(1, c)`, `c / 2` | 3 | 2 | edge (1, 1), 2 | 2 by 3 |
+| `c`, `0 == d ? 0 : 3` | 2 by 2 | 4 | edges (1, 0) and (0, 3), 2 by 2 | 2 by 4 |
+| `(c + 1) / 2`, `2 - c` | 2 | 2 | edge (-1, 1), 2 | 2 by 2 |
+
+The first is the loop of 6 (Open 2): the cells it reads are a box of 4, smaller than the loop itself. The third is a
+choice between two numbers read as a range of four values where it takes two. In all four the edge is a difference
+of two arguments, or a step that is not 1, which is no candidate column today.
 
 ## Open
 
@@ -280,6 +397,8 @@ These are the user's to decide.
      - Not run: the lowering, the realization corpus, the goldens. Two folds over one loop that shared it, each stored,
        are two subroutines now, each with its loop and its load; a reader that writes the kernel out shares them again.
 2. **The loop of 6: the one loop with two quotients, or a nest with one.** And which split where two hold.
+3. **Which places go together where they do not all fill one box.** Today the first two that fill a box, in the order
+   they stand. A rule that reads the cells alone is needed for one form.
 
 ## Steps
 

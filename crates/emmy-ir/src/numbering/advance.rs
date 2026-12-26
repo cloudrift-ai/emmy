@@ -279,29 +279,21 @@ pub fn places(body: &Body) -> HashSet<usize> {
     out
 }
 
-/// `body`, whose expression nodes are each its own ([`unshared`]), with each node `stands` names what it gives in its
-/// place, and each node `add` names more by what it gives: the block at another place of the integer that node adds. A
-/// sum that moves holds its own integers, as a choice between coordinates it reads does, and each moves too.
-pub fn at_its_nodes(
-    body: &Body,
-    stands: &dyn Fn(usize) -> Option<Expression>,
-    add: &dyn Fn(usize) -> Option<Expression>,
-) -> Body {
+/// `body`, whose expression nodes are each its own ([`unshared`]), with each node `add` names more by what it gives:
+/// the block at another place of the integer that node adds. A sum that moves holds its own integers, as a choice
+/// between coordinates it reads does, and each moves too.
+pub fn at_its_nodes(body: &Body, add: &dyn Fn(usize) -> Option<Expression>) -> Body {
     type At<'a> = &'a dyn Fn(usize) -> Option<Expression>;
-    fn within(e: &Expression, stands: At, add: At) -> Expression {
-        let node = Arc::as_ptr(&e.0) as usize;
-        if let Some(held) = stands(node) {
-            return held;
-        }
-        let inner = e.map_children(&mut |child| within(child, stands, add));
-        match add(node) {
+    fn within(e: &Expression, add: At) -> Expression {
+        let inner = e.map_children(&mut |child| within(child, add));
+        match add(Arc::as_ptr(&e.0) as usize) {
             Some(more) => Expression::binary(Operation::Add, inner, more),
             None => inner,
         }
     }
     body.map(&mut |stmt| {
         Some(vec![Statement::map_expressions(stmt, &mut |e| {
-            within(e, stands, add)
+            within(e, add)
         })])
     })
 }
@@ -517,7 +509,7 @@ impl Proved {
             .iter()
             .map(|(place, base, delta)| (*place, (*base, *delta)))
             .collect();
-        let at_its_place = at_its_nodes(&self.step, &|_| None, &|place| {
+        let at_its_place = at_its_nodes(&self.step, &|place| {
             places.get(&place).map(|(_, delta)| add(*delta))
         });
         if let By::Walk(step) = by

@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use super::axes::{free, free_chain};
+use super::axes::{free, free_chain, free_loops_in_storage_order};
 use super::definitions::fresh;
 use super::digits::{divisors, nests_as_one_loop, number_itself, with_expressions_simplified};
 use super::outline::{Site, Sites, by_value, over_one_box};
@@ -16,7 +16,6 @@ use super::{
 };
 use crate::axis::{Axis, Dim, SYMBOLIC_AXIS_HI};
 use crate::body::{Body, free_names, ordered_sibling_defs};
-use crate::elementwise::Operation;
 use crate::expr::{Affine, Expression, Interval, SimplifyCtx};
 use crate::field::Exprs;
 use crate::numbering::{
@@ -425,76 +424,42 @@ pub(super) fn compared(body: &Body, around: &[Loop]) -> Result<Told> {
     Ok(nests_as_one_loop(&formed, &SimplifyCtx::empty())?.told())
 }
 
-/// The buffer a store reads its cell from while the stores of a kernel are compared ([`stores_over_one_box`]).
-fn cells_of(output: Name) -> Name {
-    Name::new(&format!("_cells_{output}"))
-}
-
 /// One store of a kernel that stands under free loops alone: which store of the kernel it is, in the order they
-/// stand, how many trips the loops around it take between them, and the value that reads its cell.
+/// stand, how many trips the loops around it take between them, and what it is called as a site.
 struct Stored {
     ordinal: usize,
     write: Write,
     trips: i64,
-    name: Name,
+    label: Name,
 }
 
-/// `scope` with a value ahead of each store that is the stored value and a load of the store's cell: read as a value,
-/// a store is then what it computes at the cell it stores. `trips` are those of the loops around the scope, `None`
-/// under a statement that is no free loop over a whole axis.
-fn stores_as_values(
-    scope: &Body,
-    trips: Option<i64>,
-    taken: &mut HashSet<Name>,
-    found: &mut Vec<Stored>,
-    met: &mut usize,
-) -> Body {
-    let mut out = Vec::with_capacity(scope.len());
+/// The stores of `scope` that write one value each, with the trips of the loops around them: `trips` are those of the
+/// loops around the scope, `None` under a statement that is no free loop over a whole axis.
+fn stores(scope: &Body, trips: Option<i64>, found: &mut Vec<Stored>, met: &mut usize) {
     for stmt in scope.stmts() {
-        match &**stmt {
-            Statement::Write(write) => {
-                *met += 1;
-                if let (Some(trips), [value]) = (trips, &write.values[..]) {
-                    let cell = fresh(&write.output, taken);
-                    let name = fresh(value, taken);
-                    out.push(Load::of(
-                        cell,
-                        cells_of(write.output),
-                        write.index.clone(),
-                        None,
-                    ));
-                    let both = Expression::binary(
-                        Operation::Add,
-                        Expression::var(&cell),
-                        Expression::var(value),
-                    );
-                    out.push(super::assign(&name, both, None));
-                    found.push(Stored {
-                        ordinal: *met - 1,
-                        write: write.clone(),
-                        trips,
-                        name,
-                    });
-                }
-                out.push(stmt.clone());
+        if let Statement::Write(write) = &**stmt {
+            *met += 1;
+            if let (Some(trips), [_]) = (trips, &write.values[..]) {
+                found.push(Stored {
+                    ordinal: *met - 1,
+                    write: write.clone(),
+                    trips,
+                    label: Name::new(&format!("_store{}", *met - 1)),
+                });
             }
-            _ if stmt.nested().is_empty() => out.push(stmt.clone()),
-            _ => {
-                let inside = match &**stmt {
-                    Statement::Loop(l) if free(l) && l.axis.window.is_none() => {
-                        let own = l.axis.extent.as_static();
-                        trips.and_then(|trips| trips.checked_mul(own?))
-                    }
-                    _ => None,
-                };
-                let nested = stmt.nested();
-                let bodies = nested.iter();
-                let bodies = bodies.map(|held| stores_as_values(held, inside, taken, found, met));
-                out.push(with_bodies(stmt, bodies.collect()));
+            continue;
+        }
+        let inside = match &**stmt {
+            Statement::Loop(l) if free(l) && l.axis.window.is_none() => {
+                let own = l.axis.extent.as_static();
+                trips.and_then(|trips| trips.checked_mul(own?))
             }
+            _ => None,
+        };
+        for held in stmt.nested() {
+            stores(&held, inside, found, met);
         }
     }
-    scope.rebuilt(out)
 }
 
 /// The stores `sites` as one nest over the box of their parameters, where they fill it: each is the one computation at
@@ -502,7 +467,7 @@ fn stores_as_values(
 /// many as the trips their loops take between them. A kernel stores each cell once, so every cell of the box is then
 /// stored by one of them.
 fn one_nest(sites: &[&Site], stored: &HashMap<Name, &Stored>) -> Option<Arc<Statement>> {
-    let (cone, result, axes) = over_one_box(sites).ok()?;
+    let (cone, result, axes, cell) = over_one_box(sites).ok()?;
     let cells = (axes.iter()).try_fold(1i64, |cells, axis| {
         cells.checked_mul(axis.extent.as_static()?)
     })?;
@@ -510,32 +475,11 @@ fn one_nest(sites: &[&Site], stored: &HashMap<Name, &Stored>) -> Option<Arc<Stat
     if cells != trips {
         return None;
     }
-    // The value that reads the cell is the store again: its load says the cell, and what it adds is stored there.
     let write = &stored[&sites[0].name()].write;
-    let cell = cone.stmts().iter().find_map(|stmt| match &**stmt {
-        Statement::Load(load) if load.input == cells_of(write.output) => Some(load),
-        _ => None,
-    })?;
-    let both = cone.stmts().iter().find_map(|stmt| match &**stmt {
-        Statement::Assign(assign) if assign.name == result => assign.value.operation(),
-        _ => None,
-    })?;
-    let (Operation::Add, [one, other]) = both else {
-        return None;
-    };
-    let value = [one, other].into_iter().filter_map(|held| held.as_var());
-    let value = *value.clone().find(|name| !cell.names.contains(name))?;
-    let mut held: Vec<Arc<Statement>> = (cone.stmts().iter())
-        .filter(|stmt| match &***stmt {
-            Statement::Load(load) => !std::ptr::eq(load, cell),
-            Statement::Assign(assign) => assign.name != result,
-            _ => true,
-        })
-        .cloned()
-        .collect();
+    let mut held = cone.stmts().to_vec();
     held.push(Arc::new(Statement::Write(Write {
-        index: cell.index.clone(),
-        values: Arc::from([value]),
+        index: cell.into(),
+        values: Arc::from([result]),
         ..write.clone()
     })));
     let nest = (axes.into_iter().rev()).fold(Body::new(held), |body, axis| {
@@ -546,22 +490,23 @@ fn one_nest(sites: &[&Site], stored: &HashMap<Name, &Stored>) -> Option<Arc<Stat
 
 /// `body` with some stores of one buffer made the one nest they are, or `None` where it holds none such.
 ///
-/// Every store is read as the rule for what is a subroutine reads a value ([`Sites`]): what it computes, over the
-/// expressions it reads of the loops around it, the entries of its cell among them. The stores that are one
-/// computation once their integers are left out ([`by_value`]) are places of it, and the solver says the box they
-/// stand in. Those of a set that fill their box are one nest over it: all of the set, or else two of it. A store whose
-/// value loads its own buffer is the step of a state, and is none of them.
+/// Every store is read as a site ([`Sites::stored`]): the value it writes, as the rule for what is a subroutine reads
+/// a value, and the cell it writes it at. The stores that are one computation once their integers are left out
+/// ([`by_value`]) are places of it, and the solver says the box they stand in. Those of a set that fill their box are
+/// one nest over it: all of the set, or else two of it. A store whose value loads its own buffer is the step of a
+/// state, and is none of them.
 fn stores_over_one_box(body: &Body) -> Result<Option<Body>> {
-    let (mut taken, mut found, mut met) = (calls::names(body), Vec::new(), 0);
-    let read = stores_as_values(body, Some(1), &mut taken, &mut found, &mut met);
-    let stored: HashMap<Name, &Stored> = found.iter().map(|held| (held.name, held)).collect();
-    let sites_of = Sites::of(&read, &[]);
+    let (mut found, mut met) = (Vec::new(), 0);
+    stores(body, Some(1), &mut found, &mut met);
+    let stored: HashMap<Name, &Stored> = found.iter().map(|held| (held.label, held)).collect();
+    let sites_of = Sites::of(body, &[]);
     let mut by_buffer: BTreeMap<Name, Vec<Site>> = BTreeMap::new();
     for held in &found {
-        if let Some(site) = sites_of.at(held.name)?
-            && !site.loads().contains(&held.write.output)
+        let write = &held.write;
+        if let Some(site) = sites_of.stored(write.values[0], &write.index, held.label)?
+            && !site.loads().contains(&write.output)
         {
-            by_buffer.entry(held.write.output).or_default().push(site);
+            by_buffer.entry(write.output).or_default().push(site);
         }
     }
     for sites in by_buffer.into_values().filter(|sites| sites.len() > 1) {
@@ -584,8 +529,11 @@ fn stores_over_one_box(body: &Body) -> Result<Option<Body>> {
                     (!stores || !gone.contains(&(met - 1))).then(|| stmt.clone())
                 });
                 let (nest, _) = named_apart(&nest, &mut calls::names(body));
+                // The points of a box fix its edges and not their order: the loops stand in the order of the cell
+                // they store, whatever order the parameters were found in.
+                let nest = free_loops_in_storage_order(&Body::new(vec![nest]))?;
                 let mut stmts = rest.pruned(&[])?.stmts().to_vec();
-                stmts.push(nest);
+                stmts.extend(nest.stmts().iter().cloned());
                 if let Some(joined) = scope_in_store_order(&Body::new(stmts)) {
                     return Ok(Some(joined));
                 }
