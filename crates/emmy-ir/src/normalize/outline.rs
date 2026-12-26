@@ -2270,9 +2270,10 @@ pub(super) fn called(body: &Body, name: Name, call: Arc<Statement>) -> Body {
 mod tests {
     use super::{Sites, by_value, outline_value, turned, value_subroutine};
     use crate::Name;
+    use crate::expr::SimplifyCtx;
     use crate::identity::canonicalize_identity;
     use crate::normalize::testing::*;
-    use crate::normalize::{normalize_body, written_out};
+    use crate::normalize::{digits, normalize_body, regions, written_out};
     use crate::statement::Statement;
 
     /// `given` with `name` outlined, as text, beside `given` written out; the outlined body written out again is
@@ -2429,12 +2430,21 @@ mod tests {
       O[i, h, g] = t",
         );
         let normal = normalize_body(&given).unwrap();
-        // The normal form cuts the loop of `i` where the guard turns, which the kernel written out does not.
-        let cut = crate::normalize::regions::by_region(&written_out(&given).unwrap()).unwrap();
-        assert_eq!(
-            text(&written_out(&normal).unwrap()),
-            text(&written_out(&cut).unwrap())
-        );
+        // The normal form writes the kernel's loops its own way, which the kernel written out does not: the same two
+        // steps are taken of the kernel written out, with no subroutine made of it.
+        let mut plain = written_out(&given).unwrap();
+        loop {
+            let joined = digits::loops_in_their_digits(&plain, &SimplifyCtx::empty()).unwrap();
+            let next = match joined == plain {
+                true => regions::by_region(&plain).unwrap(),
+                false => joined,
+            };
+            if next == plain {
+                break;
+            }
+            plain = written_out(&next).unwrap();
+        }
+        assert_eq!(text(&written_out(&normal).unwrap()), text(&plain));
     }
 
     #[test]
