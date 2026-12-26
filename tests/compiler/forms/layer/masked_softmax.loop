@@ -1,0 +1,19 @@
+# The softmax under the causal mask: row `i` takes its maximum and its total over the keys `0..i + 1`. Every cell of a row
+# is stored, those past the mask too; the weighted sum reads only the cells the mask keeps. 4 heads, a sequence of 3.
+# body
+for h in 0..4:
+  for i in 0..3:
+    for j in 0..i + 1 of 3:
+      f32 a = load S[h, i, j]
+      m <- maximum(m, a) over j
+    for k in 0..i + 1 of 3:
+      f32 b = load S[h, i, k]
+      c = b - m
+      d = exp(c)
+      t <- add(t, d) over k
+    for l in 0..3:
+      f32 e = load S[h, i, l]
+      f = e - m
+      g = exp(f)
+      w = g / t
+      O[h, i, l] = w

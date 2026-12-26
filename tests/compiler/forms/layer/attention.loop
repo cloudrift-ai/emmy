@@ -1,0 +1,39 @@
+# One whole attention as one kernel: scores, the softmax under the causal mask, the weighted sum of the values, and the
+# heads merged into a row. The score is computed in each of the three loops over the keys, since nothing holds it between
+# them. 4 query heads over 2 key heads, a sequence of 3, a head of 6, a hidden size of 24.
+# body
+for h in 0..4:
+  for i in 0..3:
+    for j in 0..i + 1 of 3:
+      for p in 0..6:
+        f32 q0 = load Q[h, i, p]
+        f32 k0 = load K[h / 2, j, p]
+        m0 = q0 * k0
+        s0 <- add(s0, m0) over p
+      z0 = 0.40824830532073975 * s0
+      m <- maximum(m, z0) over j
+    for j1 in 0..i + 1 of 3:
+      for p1 in 0..6:
+        f32 q1 = load Q[h, i, p1]
+        f32 k1 = load K[h / 2, j1, p1]
+        m1 = q1 * k1
+        s1 <- add(s1, m1) over p1
+      z1 = 0.40824830532073975 * s1
+      c1 = z1 - m
+      e1 = exp(c1)
+      t <- add(t, e1) over j1
+    for d in 0..6:
+      for j2 in 0..i + 1 of 3:
+        for p2 in 0..6:
+          f32 q2 = load Q[h, i, p2]
+          f32 k2 = load K[h / 2, j2, p2]
+          m2 = q2 * k2
+          s2 <- add(s2, m2) over p2
+        z2 = 0.40824830532073975 * s2
+        c2 = z2 - m
+        e2 = exp(c2)
+        w = e2 / t
+        f32 v = load V[h / 2, j2, d]
+        r = w * v
+        y <- add(y, r) over j2
+      O[i, 6 * h + d] = y

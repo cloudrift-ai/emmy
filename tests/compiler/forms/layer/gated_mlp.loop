@@ -1,0 +1,22 @@
+# The gated MLP: two linear layers of one input, the first through `silu`, multiplied, and a third linear layer of the
+# product. A sequence of 3, a hidden size of 24, 5 numbers between.
+# body
+for i in 0..3:
+  for d in 0..24:
+    for m in 0..5:
+      for k in 0..24:
+        f32 x = load X[i, k]
+        f32 a = load G[k, m]
+        p = x * a
+        g <- add(g, p) over k
+      for l in 0..24:
+        f32 y = load X[i, l]
+        f32 b = load U[l, m]
+        q = y * b
+        u <- add(u, q) over l
+      h = silu(g)
+      c = u * h
+      f32 w = load D[m, d]
+      r = c * w
+      s <- add(s, r) over m
+    O[i, d] = s
