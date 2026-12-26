@@ -610,6 +610,21 @@ fn gone_on(stmts: &[Arc<Statement>], first: usize, next: usize) -> Result<Option
     if own.skeleton() != its.skeleton() || ours.len() != theirs.len() {
         return Ok(None);
     }
+    // The second goes on only where the first, written at the trips past its own, is the second, skeleton and
+    // integers. That is read in one pass over the nest, and the solver is asked of such a pair alone: its search
+    // for the box of two large nests that are no such pair does not end.
+    let on = Expression::binary(
+        Operation::Add,
+        Expression::var(&a.axis.name),
+        Expression::int(trips),
+    );
+    let past: Arc<Statement> = Arc::new(Statement::Loop(Loop {
+        body: a.body.substitute(&HashMap::from([(a.axis.name, on)])),
+        ..sized(a, more)
+    }));
+    if spelled_out(&past)?.told() != its.told() {
+        return Ok(None);
+    }
     let ((held, loops), (other, their)) = (nodes(&own), nodes(&its));
     let (mut table, mut outer) = ([Vec::new(), Vec::new()], None);
     for (here, there) in ours.iter().zip(theirs) {
