@@ -240,7 +240,9 @@ def _scale_ahead_of_a_product(e: Expression, names: dict[str, str]) -> Expressio
     """``(2 * x + 2 * y) * z`` is ``2 * ((x + y) * z)``."""
     if not _is(e, "multiply") or any(isinstance(operand, Literal) for operand in e.operands):
         return e
-    scales, operands = zip(*(_without_scale(operand, names) if _is(operand, "add", "subtract") else (1, operand) for operand in e.operands), strict=True)
+    scales, operands = zip(
+        *(_without_scale(operand, names) if _is(operand, "add", "subtract") else (1, operand) for operand in e.operands), strict=True
+    )
     return e if math.prod(scales) == 1 else Literal(float(math.prod(scales))) * (operands[0] * operands[1])
 
 
@@ -312,7 +314,11 @@ def _as_trips(storing: bool, folding: bool) -> Callable[[Body], Body]:
                 elif isinstance(stmt, Write):
                     yield stmt.replace(values=(named[stmt.values[0]],))
                 else:
-                    value = {"value": stmt.value.substitute({n: Var(new) for n, new in named.items()})} if isinstance(stmt, (Assign, Let)) else {}
+                    value = (
+                        {"value": stmt.value.substitute({n: Var(new) for n, new in named.items()})}
+                        if isinstance(stmt, (Assign, Let))
+                        else {}
+                    )
                     (name,) = stmt.defines()
                     named[name] = next(fresh)
                     yield stmt.rename({name: named[name]}).replace(**value)
@@ -376,17 +382,25 @@ def told_apart_by(one: Body, other: Body) -> tuple[str, ...] | None:
 
     if one_form(()):
         return ("stores",)
-    gaps = tuple(GAPS)
-    if not one_form(gaps):
-        return None
     # The loops that store are the last to blame where they are the same ones, and the first where they are not.
     stored = _stored(forms[0]) == _stored(forms[1])
-    for gap in sorted(reversed(GAPS), key=lambda gap: gap != ("loop" if stored else "reduction")):
+    *values, storing, folding = GAPS
+    ways = (*values, folding, storing) if stored else (*values, storing, folding)
+    gaps = next(((gap,) for gap in ways if one_form((gap,))), tuple(GAPS))
+    if not one_form(gaps):
+        return None
+    for gap in reversed(ways if len(gaps) > 1 else ()):
         if one_form(fewer := tuple(kept for kept in gaps if kept != gap)):
             gaps = fewer
     if stored:
-        # The loops that store were written out for the sake of the reductions in them.
-        gaps = tuple(dict.fromkeys("reduction" if gap == "loop" else gap for gap in gaps))
+        # The loops that store were written out for the sake of the reductions in them. With no reduction, each trip has
+        # the same operands in both, and an index takes them from one trip to the next another way.
+        rolled = (
+            "reduction"
+            if any(isinstance(loop, Loop) and _totals(loop) for text in forms for loop in parse_body(text).iter())
+            else "pairing"
+        )
+        gaps = tuple(dict.fromkeys(rolled if gap == "loop" else gap for gap in gaps))
     return tuple(_way(gap, *forms) for gap in gaps)
 
 
@@ -407,7 +421,10 @@ def _way(gap: str, one: str, other: str) -> str:
     walks = [_walks(body, folding) for body in bodies]
     if {*walks[0]} != {*walks[1]}:
         return f"{gap} in parts"
-    loops = [sorted(str(stmt.axis.extent) for stmt in body.iter() if isinstance(stmt, Loop) and bool(_totals(stmt)) == folding) for body in bodies]
+    loops = [
+        sorted(str(stmt.axis.extent) for stmt in body.iter() if isinstance(stmt, Loop) and bool(_totals(stmt)) == folding)
+        for body in bodies
+    ]
     if len(walks[0]) != len(walks[1]) and not folding:
         return "loop for each store"
     if loops[0] != loops[1]:
@@ -415,7 +432,9 @@ def _way(gap: str, one: str, other: str) -> str:
     places = [[_index(stmt) for stmt in body.iter() if isinstance(stmt, (Load, Write))] for body in bodies]
     if folding and {*places[0]} == {*places[1]}:
         return "reduction of each part"
-    turned = [[re.search(r"- ?(?:\d+ \* )?\(?a\d", place) is None for place in read] for read in places]
+    turned = [[re.search(r"- ?(?:\d+ \* )?\(?a\d", place) is not None for place in read] for read in places]
+    if len(turned[0]) != len(turned[1]):
+        turned = [[sum(read)] for read in turned]
     return f"{gap} backwards" if turned[0] != turned[1] else f"{gap} in another order"
 
 
@@ -517,7 +536,10 @@ def _smaller(body: Body) -> Iterator[Body]:
             yield stmt, lambda stmts, at=at: Body((*block[:at], *stmts, *block[at + 1 :]))
             if isinstance(stmt, Loop):
                 for inner, put in at_each(stmt.body):
-                    yield inner, lambda stmts, at=at, stmt=stmt, put=put: Body((*block[:at], stmt.replace(body=put(stmts)), *block[at + 1 :]))
+                    yield (
+                        inner,
+                        lambda stmts, at=at, stmt=stmt, put=put: Body((*block[:at], stmt.replace(body=put(stmts)), *block[at + 1 :])),
+                    )
 
     stores = sum(isinstance(stmt, Write) for stmt in body.iter())
     for stmt, put in at_each(body):

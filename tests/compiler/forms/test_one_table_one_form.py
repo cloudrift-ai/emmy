@@ -37,7 +37,7 @@ from emmy.compiler.ir.stmt import Body, parse_body
 from tests.compiler.forms.enumerate import kernels
 from tests.compiler.forms.gaps import Refused, formed, law_of, loses_a_start, smallest, told_apart_by
 from tests.compiler.forms.respell import expressions, loops, reductions
-from tests.compiler.forms.unroll import OutsideOpset, form, table
+from tests.compiler.forms.unroll import Applied, OutsideOpset, Term, form, table
 
 SEEDS = {path.stem: parse_body(path.read_text().split("# body\n")[1]) for path in sorted((Path(__file__).parent / "layer").glob("*.loop"))}
 
@@ -106,11 +106,21 @@ class Failure:
         parts = [f"{self.check}: {self.cause or 'a new cause'}", f"given\n{given}"]
         if other:
             parts.append(f"other\n{other}")
-        parts.append("table\n" + "\n".join(f"{buffer}{[*place]} = {str(term)[:200]}" for (buffer, place), term in [*table(given).items()][:6]))
+        parts.append("table\n" + "\n".join(f"{buffer}{[*place]} = {_short(term)}" for (buffer, place), term in [*table(given).items()][:6]))
         parts += [f"form of {name}\n{_form(kernel)}" for name, kernel in (("given", given), ("other", other)) if kernel]
         if self.chain:
             parts.append(f"chain from {self.seed}: {', '.join(self.chain)}")
         return "\n\n".join(parts)
+
+
+def _short(term: Term) -> str:
+    """``term`` as text. Its operations share their operands, so a text of all of it may have no end."""
+
+    @cache
+    def size(term: Term) -> int:
+        return 1 + sum(size(operand) for atom in term.atoms if isinstance(atom, Applied) for operand in atom.operands)
+
+    return str(term) if size(term) < 60 else f"a term of {size(term)} operations"
 
 
 def _form(kernel: Body) -> str:
@@ -206,7 +216,8 @@ def test_a_seed_has_one_form(seed: str) -> None:
 def test_a_small_kernel_has_one_form() -> None:
     """Every kernel up to size 5: its form is final and has its table, and the kernels of a table have one form, but for
     what a known gap explains."""
-    new = [failure for failures in map(_of_a_table, _by_table(map(_read, kernels(5)))) for failure in failures if failure.cause is None]
+    met = [failure for failures in map(_of_a_table, _by_table(map(_read, kernels(5)))) for failure in failures]
+    new = [failure for failure in met if failure.cause is None or failure.check in ("no form", "final")]
     assert not new, f"{len(new)} failures\n\n{new[0]}"
 
 
@@ -288,21 +299,26 @@ def _of_a_table(met: tuple[list[str], list[Failure]]) -> list[Failure]:
     return [*failures, *(failure for other in others if (failure := apart(first, other)))]
 
 
-def _told(failures: list[Failure], pool) -> str:
-    """The failures by cause, the most frequent first: how often, where, and the smallest example of each respeller."""
+def _tell(failures: list[Failure], pool) -> None:
+    """Print the failures by cause, the most frequent first: how often, where, and the smallest example of each respeller."""
     causes: dict[tuple[str, str | None], list[Failure]] = defaultdict(list)
     for failure in sorted(failures, key=lambda failure: len(failure.given + failure.other)):
         causes[failure.check, failure.cause].append(failure)
-    lines = []
-    for (check, cause), met in sorted(causes.items(), key=lambda item: -len(item[1])):
-        places = [(failure.chain[-1:], failure.seed) for failure in met]
-        lines.append(f"=== {len(met)} x {check}: {cause or 'a new cause'}")
-        lines += [f"  {name} {count}" for index in (0, 1) for name, count in Counter(place[index] for place in places).most_common() if name]
+    causes = dict(sorted(causes.items(), key=lambda item: -len(item[1])))
+    for (check, cause), met in causes.items():
+        print(f"{len(met)} x {check}: {cause or 'a new cause'}", flush=True)
+    for (check, cause), met in causes.items():
+        print(f"\n=== {len(met)} x {check}: {cause or 'a new cause'}")
+        for places in (
+            Counter(name for failure in met for name in failure.chain[-1:]),
+            Counter(failure.seed for failure in met if failure.seed),
+        ):
+            print(", ".join(f"{name} {count}" for name, count in places.most_common()))
         # Of a new cause every failure is worth a look, up to a number a person reads.
         examples = list({failure.chain[-1:]: failure for failure in reversed(met)}.values()) if cause else met[:12]
         examples = pool.map(_shrunk, examples, chunksize=1) if met[0].chain else examples
-        lines += [str(failure) for failure in sorted(examples, key=lambda failure: len(failure.given + failure.other))]
-    return "\n\n".join(lines)
+        for failure in sorted(examples, key=lambda failure: len(failure.given + failure.other)):
+            print(f"\n{failure}", flush=True)
 
 
 @pytest.mark.skipif("FORMS_WIDE" not in os.environ, reason="runs on another machine, where FORMS_WIDE asks for it")
@@ -325,6 +341,6 @@ def test_wide(source: str) -> None:
             failures = [failure for failed in pool.imap_unordered(_of_a_table, tables, chunksize=20) for failure in failed]
             shared = sum(len(met) > 1 for met, _ in tables)
             covered = f"size {WIDE['size']}: {len(tables)} tables, {shared} with more than one form"
-        told = _told(failures, pool)
-    print(f"\n{covered}\nin {monotonic() - began:.0f} s\n\n{told}")
+        print(f"\n{covered}\nin {monotonic() - began:.0f} s\n", flush=True)
+        _tell(failures, pool)
     assert all(failure.cause for failure in failures), "a failure has no known cause"
