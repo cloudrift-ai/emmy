@@ -9,27 +9,54 @@ use std::collections::{BTreeSet, HashMap};
 
 use super::Solved;
 use crate::Name;
+use crate::elementwise::Operation;
 use crate::expr::{Expression, Num, SimplifyCtx};
 
 pub(super) type Point = Vec<i128>;
 /// An edge of a box, and how many cells stand along it.
 pub(super) type Edge = (Point, usize);
 
+/// `read` with each least and each greatest in it, which the host does not evaluate, a name that `at` holds the
+/// value of; `None` where one comes to no whole number.
+fn without_bounds(read: &Expression, at: &mut HashMap<Name, Num>) -> Option<Expression> {
+    if let Some((by @ (Operation::Minimum | Operation::Maximum), [one, other])) = read.operation() {
+        let mut held = |side: &Expression| match without_bounds(side, at)?.eval(at) {
+            Ok(Num::Int(value)) => Some(value),
+            _ => None,
+        };
+        let (one, other) = (held(one)?, held(other)?);
+        let name = Name::new(&format!("_bound{}", at.len()));
+        let value = match by {
+            Operation::Minimum => one.min(other),
+            _ => one.max(other),
+        };
+        at.insert(name, Num::Int(value));
+        return Some(Expression::var(&name));
+    }
+    let mut whole = true;
+    let inner = read.map_children(&mut |child| {
+        let held = without_bounds(child, at);
+        whole &= held.is_some();
+        held.unwrap_or_else(|| child.clone())
+    });
+    whole.then_some(inner)
+}
+
 /// What `read` comes to at the values `at` of what it reads; `None` where it comes to no whole number.
 fn value(read: &Expression, at: &HashMap<Name, i128>) -> Option<i128> {
-    let numbers: HashMap<Name, Num> = (at.iter())
+    let mut numbers: HashMap<Name, Num> = (at.iter())
         .map(|(name, value)| (*name, Num::Int(*value as i64)))
         .collect();
+    let read = without_bounds(read, &mut numbers)?;
     if let Ok(Num::Int(value)) = read.eval(&numbers) {
         return Some(value as i128);
     }
-    // What the host does not evaluate, a least or a greatest, folds once its operands are written as numbers.
-    let written: HashMap<Name, Expression> = (at.iter())
-        .map(|(name, value)| (*name, Expression::int(*value as i64)))
+    // What the host does not evaluate beside that, a number taken from nought, folds once the numbers are written.
+    let written: HashMap<Name, Expression> = (numbers.iter())
+        .filter_map(|(name, value)| Some((*name, Expression::int(value.int()?))))
         .collect();
     let folded = read.substitute(&written).simplify(&SimplifyCtx::empty());
-    let folded = folded.ok()?;
-    Some(folded.as_literal()?.value.int()? as i128)
+    Some(folded.ok()?.as_literal()?.value.int()? as i128)
 }
 
 /// The most cells of one place the check goes through.
@@ -209,13 +236,13 @@ pub(super) fn held(
                     found.sides
                 ));
             }
-            match stands(&passed) {
-                Some(stood) if stood == read => {}
-                stood => {
-                    return Err(format!(
-                        "place {place} reads {read:?}, and the parameters {passed:?} give {stood:?}"
-                    ));
-                }
+            let Some(stood) = stands(&passed) else {
+                return Ok(None);
+            };
+            if stood != read {
+                return Err(format!(
+                    "place {place} reads {read:?}, and the parameters {passed:?} give {stood:?}"
+                ));
             }
             cells.insert(read.clone());
             passes.push((passed, read));

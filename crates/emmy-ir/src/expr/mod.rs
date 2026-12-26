@@ -1514,6 +1514,22 @@ impl Expression {
                     if b_wins {
                         return Ok(b.clone());
                     }
+                    // And one that is never past the other, whatever their ranges.
+                    let (low, high) = match op {
+                        Operation::Minimum => (a, b),
+                        _ => (b, a),
+                    };
+                    let never_past = |one: &Expression, other: &Expression| {
+                        let test =
+                            Expression::binary(Operation::LessEqual, one.clone(), other.clone());
+                        presburger::decided(&test, ctx) == Some(true)
+                    };
+                    if never_past(low, high) {
+                        return Ok(a.clone());
+                    }
+                    if never_past(high, low) {
+                        return Ok(b.clone());
+                    }
                 }
                 // An operation an index may hold (`maximum(1, 2)`, integer arithmetic) over integer literals is the
                 // integer the host computes — an index admits no float — except a quotient, whose inexact case is the
@@ -1594,6 +1610,16 @@ impl Expression {
                             _ => {}
                         }
                     }
+                }
+                // A choice that is one of its sides wherever the other is taken is that side.
+                let same = Expression::binary(Operation::Equal, if_true.clone(), if_false.clone());
+                let fails = Expression::binary(Operation::LogicalOr, cond.clone(), same.clone());
+                if presburger::decided(&fails, ctx) == Some(true) {
+                    return if_true.simplify_as(ctx, class);
+                }
+                let holds = Expression::new(Expr::Ternary(cond.clone(), same, Expression::int(1)));
+                if presburger::decided(&holds, ctx) == Some(true) {
+                    return if_false.simplify_as(ctx, class);
                 }
                 let reached = (ctx.assuming(&cond, true), ctx.assuming(&cond, false));
                 let (here, there) = match reached {
@@ -1736,6 +1762,7 @@ pub mod affine;
 pub mod digits;
 pub mod parse;
 pub mod polyhedron;
+pub mod presburger;
 pub mod quasi_affine;
 pub mod simplify;
 

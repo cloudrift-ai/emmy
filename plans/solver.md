@@ -260,6 +260,93 @@ one table of two places with nothing in common took 2 s to solve for 0.1 s, sinc
 became a digit of its own. And without the whole argument less its number as a candidate, four tables got a bigger
 box.
 
+### Problem 10: a choice that always gives its coordinate
+
+Found 2026-12-26, after problem 9, by the box check over the form, settle and answer tests. The check was mended
+first: it could not evaluate a least or a greatest around a quotient, and reported 89 such tables as wrong answers.
+It evaluates them now, and a table it cannot evaluate is not checked. Of 3,610 tables then: the cells are an exact box
+and the solver finds it in 2,147; 39 miss the exact box; 1,151 have cells that are no exact box; 273 are not checked.
+No answer reads a cell its place does not read.
+
+27 of the 39 hold one expression, written by the generator of the answer tests: `1 == c % 2 || 1 != c ? c : 0`. The
+test always holds, since `c` is 1 only where `c % 2` is 1, so the choice is `c`. The simplifier does not fold it.
+
+```
+for c in 0..4:
+  for d in 0..4:
+    x = load X[c, d]
+    y = load Y[1 == c % 2 || 1 != c ? c : 0]
+    v = x * y
+    O[c, d] = v
+```
+
+The cells are the 16 of `X[c, d]`, a box of 4 by 4. Because the test reads `c % 2`, the solver cuts `c` into its two
+digits, and the subroutine has three parameters, 4 by 2 by 2: `X[2 * p1 + p2, p0]` and
+`Y[1 == p2 || 1 != 2 * p1 + p2 ? 2 * p1 + p2 : 0]`. With `Y[c]` written the same kernel has two parameters, 4 by 4. One
+computation, two forms.
+
+The fault is not the solver's: it is given an argument that reads a remainder, and the remainder is a digit.
+
+The user, 2026-12-26: "Don't we have a general simplifier for presburger?" Not one by elimination. Two things stand
+in the crate. The integer polyhedron holds a conjunction of affine comparisons, and reads no `||`, no `!=` and no
+remainder. The exact range of a select (`Expression::exact_range`) is the general one: it splits the ranges of the
+coordinates until every comparison is decided, with quotients and remainders read in digits. Probed here: it already
+says the choice less `c` ranges over nought alone, so it proves the choice is `c`. What is missing is the use of it:
+it answers a range, and the simplifier folds a select only where plain ranges decide its test. A test is not asked
+for its exact range (`1 == c % 2 || 1 != c` comes back as 0 to 1). So the mend is no new rule: where plain ranges do
+not decide the test of a select, ask the exact range of the test. Not built.
+
+**Built 2026-12-26, on the user's "Investigate and implement a general fix. We should have one simplifier and it
+should be complete." Not committed.** The case analysis was neither: it gives no answer on `c < 2 || c >= 2`, and
+`(i < j ? i : j) <= i` over two coordinates of 65,536 took it 9.4 s. So the tests have a decision of their own,
+`presburger::decided`, in `expr/presburger.rs`:
+
+- A test is read as constraints, each a sum of unknowns that is nought or at least nought. A coordinate is an
+  unknown in its range and under its bound. A quotient by a number is an unknown held between two bounds, one for
+  each sum and divisor however often it is written. A least, a greatest and a choice are an unknown held to a side
+  by a case.
+- The Omega test says whether whole numbers satisfy a conjunction: an equality gives one unknown, with the
+  remainder trick where none is taken once; an unknown is left out exactly where its bounds allow, and otherwise by
+  the dark shadow, then the real one, then the cases just above each lower bound. Cases of `||` are searched.
+- A test holds everywhere where its failing is satisfied nowhere, and nowhere where it is satisfied nowhere. It
+  answers nothing of a name with no range, a product of two coordinates, or a quotient by a coordinate.
+
+The simplifier asks it in three places: of a comparison, an `&&` or an `||` the ranges left undecided; of a choice,
+whether it is one of its sides wherever the other is taken; and of a least or a greatest, whether one side is never
+past the other. An inequality of plain sums of coordinates that each take their range is not asked: the ranges are
+all there is to it.
+
+The long spelling of a coordinate reached the solver unfolded because the join of a loop in parts ran ahead of the
+simplifier. The join reads a simplified body now. Simplifying at the head of the normal form broke four tests,
+since typing has to come first.
+
+Measured:
+
+- The decision's own test, 23 tests with their answers, takes 0.01 s. The one that took 9.4 s is among them.
+- Of the 39 tables where the solver missed the exact box, 6 are left, none the simplifier's: three of
+  `c / 2`, `c / 3` and its like, two of two least values, one of a choice between two numbers.
+- Five forms move of the 1,457 test kernels. Three are better: a least folded to the side that is never past the
+  other, a choice that never holds dropped with the subroutine it was, and `sum_of_a_choice_that_never_holds` now
+  the number nought. One is a spelling of `two_taps_of_a_window_as_one_sum`, a case that had two forms already and
+  still has. One is another form of the same thing: in `read_under_demand` a choice that never holds under a
+  maximum was `-1e30`, and is a loop of `maximum(acc, -inf)` now. Two rules disagree there, and which runs first
+  decided it: the fold of a reduction over a choice that never holds gives the seed, and the fold of a total over a
+  neutral literal leaves a maximum as it is.
+- The form, settle and answer tests fail at the same 80 nodes, the crate tests at the same four, and the Python
+  expression tests pass. The tests take as long as before, within the noise of the machine.
+- Two things made it fast enough: each quotient one unknown, and the dark shadow tried before the real one. The
+  worst test of the generator, seven quotients of one coordinate, went from 2.8 s to 0.1 s.
+
+What is not one yet. The integer polyhedron still decides what a conjunction of guards implies with its own, partial
+rules. The exact range still splits cases for the range of a select. The solver's own check that an answer holds
+still reads the range of a difference. Each could ask the one decision. And the decision says whether a test is
+constant, not which of two spellings of a choice that is not constant is the form: that is the question of the
+normal form of choices, not of the simplifier.
+
+The other 12 of the 39: a coordinate spelled the long way, `2 * ((1 <= c ? c : 0) / 2) + c % 2`, which is also the
+simplifier's (6); `c / 2`, `c / 3` and its like, where the edge is a difference of two arguments (3); two least
+values, one twice the other, read as two parameters (2); and a choice between two numbers read as a range (1).
+
 ### The form cases that still fail, sorted
 
 After every box, the hole and the state kept in a buffer, 33 form cases fail. By what is wrong:

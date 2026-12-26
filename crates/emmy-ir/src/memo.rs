@@ -54,6 +54,7 @@ pub fn clear_all() {
     crate::identity::identities().clear();
     crate::solver::clear_solutions();
     crate::expr::exact_ranges().clear();
+    crate::expr::presburger::decisions().clear();
 }
 
 /// One form of the bodies met in this process, by their exact form; an entry weighs the statements of both.

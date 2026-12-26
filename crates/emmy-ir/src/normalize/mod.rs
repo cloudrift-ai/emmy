@@ -278,7 +278,9 @@ fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
         stmts = axes::loops_walked_forwards(&stmts)?;
         stmts = axes::loops_from_their_first_trip(&stmts)?;
         stmts = free_loops_in_storage_order(&stmts)?;
-        stmts = siblings::nests_that_go_on(&stmts)?;
+        // The join asks what two nests read, and an index written the long way is another index to it: it reads
+        // expressions the simplifier has read.
+        stmts = siblings::nests_that_go_on(&simplify_body(&stmts)?)?;
     }
     let placed = |stmts: &Body, settled: bool| -> Result<Option<Body>> {
         let merged = if canonical_loops {

@@ -43,7 +43,12 @@ and `identity.rs`. Every file imports what it uses by name; no child module take
   hull of its branches, each under the side of its test it is read on (`SimplifyCtx::assuming`), so a clamp stays
   under its bound and the simplifier decides a test of a clamp in the kernel written out as it does once the clamp
   is a subroutine's parameter. The hull is sound and can be loose, which the simplifier may read and a workspace's
-  extent may not: `exact_range` takes a select case by case. A literal keeps Python's number
+  extent may not: `exact_range` takes a select case by case. A test of whole-number sums that the ranges do not
+  decide one comparison at a time is decided all the same (`presburger::decided`): comparisons joined by `&&` and
+  `||`, over sums of coordinates, quotients and remainders by a number, leasts, greatests and choices. It is read as
+  constraints and the Omega test says whether whole numbers satisfy them, at a cost the ranges do not grow. So the
+  simplifier folds a test that always holds, a choice that is one of its sides wherever the other is taken, and a
+  least or a greatest one side of which is never past the other. A literal keeps Python's number
   model (`Num`: int, float or bool, equal by value) because a stored kernel's text spells it that way, and is typed by a
   `LitType`. Integer rewrites are checked: a product that would overflow declines the rewrite rather than fold wrong.
   The two kinds of scalar arithmetic the IR has are the two expression classes (`ExprClass`), each a predicate over the

@@ -312,7 +312,43 @@ pub(super) fn simplify_binary(
         }
         _ => {}
     }
+    // A test the ranges do not decide one comparison at a time is decided all the same, where it is one of
+    // whole-number sums ([`presburger::decided`]). The ranges are all there is to an inequality of plain sums of
+    // coordinates that each take their own range: its sides reach their ends, and it holds at some and fails at others.
+    let ordered = op.is_comparison() && !matches!(op, Operation::Equal | Operation::NotEqual);
+    let settled = ordered && {
+        let names: Vec<Name> = [&left, &right]
+            .iter()
+            .flat_map(|side| side.free_vars())
+            .collect();
+        let ranged = |name: &Name| ctx.ranges.contains_key(name) && ctx.takes_its_range(name);
+        plain_sum(&left) && plain_sum(&right) && names.iter().all(ranged) && ctx.independent(&names)
+    };
+    if !settled
+        && (op.is_comparison() || matches!(op, Operation::LogicalAnd | Operation::LogicalOr))
+    {
+        let test = Expression::binary(op, left.clone(), right.clone());
+        if let Some(told) = super::presburger::decided(&test, ctx) {
+            return Ok(Expression::int(i64::from(told)));
+        }
+    }
     Ok(rebuilt(this, op, left, right, orig_left, orig_right))
+}
+
+/// Whether `e` is a sum of whole multiples of names and a number, with nothing else in it.
+fn plain_sum(e: &Expression) -> bool {
+    match e.operation() {
+        Some((Operation::Add | Operation::Subtract, [one, other])) => {
+            plain_sum(one) && plain_sum(other)
+        }
+        Some((Operation::Negative, [one])) => plain_sum(one),
+        Some((Operation::Multiply, [one, other])) => {
+            (one.int_literal().is_some() && plain_sum(other))
+                || (other.int_literal().is_some() && plain_sum(one))
+        }
+        Some(_) => false,
+        None => e.as_var().is_some() || e.int_literal().is_some(),
+    }
 }
 
 /// `this` over its simplified operands: itself when neither changed.
