@@ -544,6 +544,10 @@ file builds with no `sorry` and no new axiom. A lemma that cannot be proved as s
 the kernel, or the set of places, that stops it, and proposes the changed statement. It does not edit `Statements.lean`
 itself.
 
+- **L3**, step 2: done. The four lemmas of `Index.lean` are proved as stated. The proof is shorter than the idea in
+  step 2: the last quotient `x / (N - 1)` is zero at every trip but the last, where it is one. So the last trip fixes
+  the last multiple, the others are fixed without it, and no divisors are needed.
+
 **L6. The tie to the unroll.** Build `Check.lean` into a program that reads a kernel of the opset and prints its
 table. Write the kernel out from Python in a format both sides read. Hold the test of "How it is tied to the
 normalizer", skipping where Lean is not installed. Done when: the test runs over every seed and a sample of its
