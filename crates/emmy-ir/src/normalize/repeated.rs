@@ -32,9 +32,10 @@ use super::{canonical_subroutine, folded, reached_from, with_bodies, without_acc
 use crate::axis::Axis;
 use crate::body::{Body, Subroutine};
 use crate::dtype::DType;
-use crate::expr::{Expression, Num};
+use crate::expr::{Expression, Num, SimplifyCtx};
 use crate::field::SubroutineRef;
 use crate::numbering::Told;
+use crate::solver::Placed;
 use crate::statement::{Assign, Call, Load, Recur, Statement};
 use crate::{Name, Result};
 
@@ -717,23 +718,18 @@ pub(super) fn at_their_integers(
 
 /// The integer of `first..=last` at which `tell` gives `theirs`, or `None`.
 ///
-/// The tellings are read in stretches. Where three integers in a row give one skeleton and every integer of it moves
-/// by one amount from each to the next, the telling is the first of them moved on, for as far as that holds, which
-/// is found by halving; and `theirs` is in the stretch where it is that telling at an integer the amounts give, which
-/// is then asked for. So a value over a long loop is asked for at a few integers of each stretch and not at each
-/// one. An integer inside a stretch whose telling is another than the stretch says is not met.
+/// The tellings are read in stretches. Three integers in a row that give one skeleton are places of one computation,
+/// each a row of its integers, and the solver says what every integer is at any place ([`Placed`]). The telling at an
+/// integer is then what the solver says, for as far as that holds, which is found by halving; and `theirs` is in the
+/// stretch where it is that telling at the place the solver gives, which is then asked for. So a value over a long
+/// loop is asked for at a few integers of each stretch and not at each one. An integer inside a stretch whose telling
+/// is another than the stretch says is not met.
 fn told_at(
     first: i64,
     last: i64,
     theirs: &Told,
     tell: &mut dyn FnMut(i64) -> Result<Option<Told>>,
 ) -> Result<Option<i64>> {
-    let moved = |from: &Told, by: &[i64], steps: i64| Told {
-        skeleton: from.skeleton.clone(),
-        integers: (from.integers.iter().zip(by))
-            .map(|(held, by)| held + steps * by)
-            .collect(),
-    };
     let mut at = first;
     while at <= last {
         let Some(here) = tell(at)? else {
@@ -743,24 +739,35 @@ fn told_at(
         if here == *theirs {
             return Ok(Some(at));
         }
-        // What every integer moves by from one to the next, where the two after this one say one amount.
-        let mut by = None;
+        let mut walk = None;
         if at + 2 <= last
             && let (Some(next), Some(third)) = (tell(at + 1)?, tell(at + 2)?)
             && next.skeleton == here.skeleton
-            && next.integers.len() == here.integers.len()
+            && third.skeleton == here.skeleton
         {
-            let step: Vec<i64> = (next.integers.iter().zip(&here.integers))
-                .map(|(next, here)| next - here)
-                .collect();
-            by = (third == moved(&here, &step, 2)).then_some(step);
+            let integers = |told: &Told| -> Vec<Expression> {
+                told.integers.iter().copied().map(Expression::int).collect()
+            };
+            let rows = [integers(&here), integers(&next), integers(&third)];
+            let rows: Vec<(&[Expression], i64)> =
+                rows.iter().map(|row| &row[..]).zip(at..).collect();
+            walk = Placed::of(&rows, &SimplifyCtx::empty());
         }
-        let Some(by) = by else {
+        let Some(walk) = walk else {
             at += 1;
             continue;
         };
-        let mut holds =
-            |to: i64| Ok::<_, crate::Error>(tell(to)? == Some(moved(&here, &by, to - at)));
+        let stands = |to: i64| {
+            let integers = walk.integers_at(to)?;
+            let skeleton = here.skeleton.clone();
+            Some(Told { skeleton, integers })
+        };
+        let mut holds = |to: i64| -> Result<bool> {
+            let Some(told) = stands(to) else {
+                return Ok(false);
+            };
+            Ok(tell(to)? == Some(told))
+        };
         let mut end = at + 2;
         if holds(last)? {
             end = last;
@@ -774,18 +781,12 @@ fn told_at(
                 }
             }
         }
-        let alike =
-            theirs.skeleton == here.skeleton && theirs.integers.len() == here.integers.len();
-        if alike && let Some(moving) = by.iter().position(|by| *by != 0) {
-            let apart = theirs.integers[moving] - here.integers[moving];
-            let steps = apart / by[moving];
-            if apart % by[moving] == 0
-                && (1..=end - at).contains(&steps)
-                && moved(&here, &by, steps) == *theirs
-                && tell(at + steps)?.as_ref() == Some(theirs)
-            {
-                return Ok(Some(at + steps));
-            }
+        if theirs.skeleton == here.skeleton
+            && let Some(to) = walk.place_of(&theirs.integers)
+            && (at + 1..=end).contains(&to)
+            && tell(to)?.as_ref() == Some(theirs)
+        {
+            return Ok(Some(to));
         }
         at = end + 1;
     }
@@ -1254,9 +1255,80 @@ fn of_its_step(sub: &Arc<Subroutine>, step: &Arc<Subroutine>) -> Result<Option<A
 
 #[cfg(test)]
 mod tests {
-    use super::{Statement, reductions_outlined};
+    use super::{Statement, reductions_outlined, told_at};
     use crate::normalize::normalize_body;
     use crate::normalize::testing::*;
+    use crate::numbering::{Skeleton, Told};
+
+    /// The skeletons of two computations.
+    fn skeletons() -> [Skeleton; 2] {
+        let of = |text: &str| body(text).skeleton();
+        [
+            of("for i in 0..4:\n  x = load X[i]\n  out[i] = x"),
+            of("for i in 0..4:\n  x = load X[i]\n  y = exp(x)\n  out[i] = y"),
+        ]
+    }
+
+    /// The integer of `0..=last` at which `tellings` gives `theirs`, and the integers that were asked for, each once.
+    fn asked(last: i64, theirs: &Told, tellings: &dyn Fn(i64) -> Told) -> (Option<i64>, Vec<i64>) {
+        let mut asks = Vec::new();
+        let mut tell = |at: i64| {
+            if !asks.contains(&at) {
+                asks.push(at);
+            }
+            Ok(Some(tellings(at)))
+        };
+        let found = told_at(0, last, theirs, &mut tell).unwrap();
+        (found, asks)
+    }
+
+    #[test]
+    fn a_telling_in_a_stretch_is_asked_for_at_the_place_the_solver_gives() {
+        // One integer stays, one moves back by one and one moves on by eight: the first three tellings say so, the
+        // last that it holds to the end, and the place of the telling sought is asked for alone.
+        let [skeleton, _] = skeletons();
+        let at = |at: i64| Told {
+            skeleton: skeleton.clone(),
+            integers: vec![4, 40 - at, 8 * at],
+        };
+        assert_eq!(
+            asked(1000, &at(617), &at),
+            (Some(617), vec![0, 1, 2, 1000, 617])
+        );
+        // A telling the stretch holds at no place is at no integer: one off the amounts, and one past the end.
+        let off = Told {
+            integers: vec![4, 40 - 617, 8 * 617 + 3],
+            ..at(0)
+        };
+        assert_eq!(asked(1000, &off, &at), (None, vec![0, 1, 2, 1000]));
+        assert_eq!(asked(1000, &at(1001), &at), (None, vec![0, 1, 2, 1000]));
+    }
+
+    #[test]
+    fn a_stretch_ends_where_the_tellings_go_another_way() {
+        // Up to 99 the value is one computation that moves by two, and past it another that moves by three: the end
+        // of the first stretch is found by halving, and the telling sought in the second.
+        let [one, other] = skeletons();
+        let at = |at: i64| match at < 100 {
+            true => Told {
+                skeleton: one.clone(),
+                integers: vec![2 * at],
+            },
+            false => Told {
+                skeleton: other.clone(),
+                integers: vec![3 * at, 7],
+            },
+        };
+        let (found, asks) = asked(1000, &at(730), &at);
+        assert_eq!(found, Some(730));
+        assert!(asks.len() < 20, "{asks:?}");
+        // The telling of the first stretch moved on to 730 is no telling of the value.
+        let moved = Told {
+            skeleton: one.clone(),
+            integers: vec![2 * 730],
+        };
+        assert_eq!(asked(1000, &moved, &at).0, None);
+    }
 
     #[test]
     fn the_cut_reads_every_reduction_as_its_reader_takes_it() {
