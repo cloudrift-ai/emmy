@@ -107,9 +107,10 @@ test-corpus-regen: setup
 test-durations: setup
 	EMMY_GOLDEN_FILE= ./venv/bin/pytest tests/ -q -p no:randomly -n auto --dist=loadgroup --write-durations
 
-# Mathlib comes compiled from its cache; building it from source takes hours.
+# Mathlib comes compiled from its cache; building it from source takes hours. A `sorry` is a warning to Lean, so a
+# warning fails the build.
 proofs:
-	cd proofs && lake exe cache get && lake build
+	cd proofs && lake exe cache get && lake build --wfail
 
 # The name the docs reference; the stock (no tune DB) lane is the default.
 bench-kernels: bench-kernels-clean
