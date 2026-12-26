@@ -18,12 +18,17 @@ form.
 A kernel is a Loop IR body over buffers of fixed sizes, with one float type and nothing but these:
 
 - **Statements.** A loop over a whole axis, a reduce loop with a range from zero to an index of the loops around it, a
-  load, an assignment, a reduction by `add` or `maximum`, a store, and a `Let` of a literal.
-- **In an index.** Loop coordinates and integer literals, `+`, `-`, `*` by a literal, and `/` and `%` by a positive
-  literal.
+  load, an assignment, a choice, a reduction by `add` or `maximum`, a store, and a `Let` of a literal.
+- **In an index.** Loop coordinates and integer literals, `+`, `-`, `*` by a literal, `/` and `%` by a positive
+  literal, and the minimum and the maximum of two indices, which clamp one: `X[max(i - 1, 0)]`.
 - **In a value.** `add`, `subtract`, `negative`, `multiply` and `maximum`, whose laws the proof knows, `divide`, of
   which it knows two, and the opaque `exp`, `rsqrt`, `silu`, `sin` and `cos`, of which it knows only the operands. A
   literal is a rational number: no infinity.
+
+A choice is `v = i <= j ? x : y`, where `i` and `j` are two indices. So its test reads loop coordinates and literals,
+never a buffer. The one comparison is enough: `i < j` is `i + 1 <= j`, and `i = j` is a choice in the arm of another. A
+choice is a statement of its own, and another value reads it by its name. Both arms are values the kernel has at hand,
+so a load that only one arm uses runs at every trip, and its place needs a clamp where it would leave the buffer.
 
 The laws (`Equal`) are these:
 
@@ -49,22 +54,37 @@ loop is not the maximum of its trips alone. A maximum over no trip would be `-1e
 is an infinity, so there is nothing for it to say. An infinity in the opset would be a second kind of number, with no
 product by zero and no difference with itself, and a sum could no longer be its coefficients.
 
+**A choice and a clamp need no law and no change to the form.** Both read loop coordinates alone, so running the kernel
+decides them at each trip: a clamp is its integer, and a choice is the arm it takes. A term has no choice in it, and the
+form is built from the terms. Where the terms of the two arms are different computations, the cells that take one arm and
+those that take the other stand in different nests. A causal mask is two nests, the triangle it keeps and the one it
+masks. A clamped range is one more way to say how many operands a trip has.
+
+**A mask by `-1e30` under `exp` is not a shorter range.** The sum over `j` of `j <= i ? X[j] : 0`, masked by zero, is
+the sum over the shorter range `0..i + 1`, since adding zero changes nothing. A maximum masked by `-1e30` is the
+maximum over the shorter range, since it starts from `-1e30`. But a sum of `exp` of a score masked by `-1e30` is not
+the sum over the shorter range. The masked operands are `exp(-1e30)`, and no law says what that is. To make the two one
+computation takes a literal `-inf` and laws for it, which is not decided.
+
 ## The normal form
 
 A kernel's meaning is its table: each output cell with its term, an expression of the input cells. The normal form is
-that table rolled into loops. A loop is a short way to write a list of integer places. A set of places has one list in
-sorted order, and the place at position `x` of that list is a function of the one number `x`. So the loop that writes
-the set is fixed once such a function has one spelling, and it has.
+that table rolled into loops. What stands in a loop reads the trips around it: the trip of the nest, and the trip of every
+reduction it stands in.
 
-- **An index** is a constant plus whole multiples of `x`, `x / 2`, `x / 3` and so on, for the one trip `x` it reads. Every
-  integer function of `x` is exactly one such sum.
 - **A nest** stores the cells of an output buffer that are one computation: their terms differ only in their integers. It
-  is one loop over these cells in the order of their places, and each coordinate of the store is an index of its trip.
-  The cells need not fill a box. A normal kernel is a list of nests, one for each computation, in the order of these.
-- **A reduction** holds the like operands of an operation, in the order of their places. The operands it takes at all the
-  trips `t` around it are one list, the operands of trip 0 first. `ahead(t)` is how many of them stand ahead of trip `t`.
-  So the reduction is a loop `for k in 0..ahead(t + 1) - ahead(t)`, and its operand reads one number, its position
-  `ahead(t) + k`. A reduction inside that operand is rolled the same way over those positions.
+  is one loop over these cells in the order of their places, and its trip `t` is the position of a cell in that list. The
+  cells need not fill a box. A normal kernel is a list of nests, one for each computation, in the order of these.
+- **A reduction** holds the like operands of an operation, in the order of their integers. It is a loop
+  `for k in 0..count`, where `count` is an integer that reads the trips around the reduction. Its operand reads these
+  trips and its own trip `k`. Row `i` of a causal sum has `i + 1` operands, so it is `sum over k in 0..t + 1 of X[k]`.
+- **An integer** has one spelling, a short one or a long one:
+  - *Short.* A constant plus whole multiples of `x / d`, where `x` is one of the trips around the integer and `d` is 1 or
+    more. There is one part at most for each trip and `d`, no multiple is zero, and `d` is no more than the last trip.
+    Every integer that is a sum of one function of each trip is exactly one such sum, whatever these functions are
+    (`affine_exists`, `affine_unique`).
+  - *Long.* Where the integer is no such sum, it reads one number: the position of the trips around it in the list of all
+    of them, the first trip of every loop first. A function of one number always is such a sum.
 - **A sum** holds an operand once, and how often it takes it is the coefficient: `X[0] + X[0]` is `2 * X[0]`. Like
   operands with two coefficients are two reductions. A product holds a factor as often as it takes it.
 - **A maximum** has two operands or more, all different. A maximum of one operand is that operand.
@@ -75,36 +95,130 @@ A split of 8 values into 2 heads of 4 is `for t in 0..8: out[t / 4, t % 4] = X[t
 
 ```
 for t in 0..2:
-  out[t] = sum over k in 0..3 of A[(3 * t + k) / 3, (3 * t + k) % 3] * B[(3 * t + k) % 3]
+  out[t] = sum over k in 0..3 of A[t, k] * B[k]
 ```
 
-Every index of the form is an index of the opset, also where it reads `ahead(t) + k` (`index_in_opset`). The form as a
-whole is a type of its own, since the opset has no loop that multiplies, and none that takes a maximum without
-`-1e30`.
+**When an integer is long.** Only where it has no short spelling (`Integer.Fits`), and only that integer: the others of
+the same nest stay short. Whether a short spelling exists is a property of the operands and not of how the kernel was
+written, so the form stays unique. These are long:
 
-**The form is unique, not short.** An index over a list of `n` places has `n` integers, one for each place, and most are
-zero only where the places are regular. The claim is that the loop form exists and is the only one, not that it is the
-one to run or to read.
+- An integer that reads two trips together: `(t + k) / 2` in `sum over k in 0..2 of A[k, (t + k) / 2]`.
+- An integer whose steps along a reduction differ from row to row. `X[i] + X[3]` reads 0 and 3 in row 0, and 1 and 3 in
+  row 1.
+- A coordinate that divides by a number that changes from row to row. A reduction is one loop over its operands in order,
+  so in row `i` the sum of `A[k, j]` over `k in 0..3` and `j in 0..i + 1` reads `A[r / (i + 1), r % (i + 1)]` at its own
+  trip `r`. The sum of `A[j, k]` over the same loops is short, since it reads `A[r / 3, r % 3]`.
+
+A long integer has up to one part for each operand of the reduction over all the trips around it, so it grows with the
+buffers.
+
+**A short integer can have many parts too.** A nest is one loop over its cells. Where these fill a triangle, as those a
+causal mask keeps, their row and column are irregular functions of `t`, and each can take a part for many divisors.
+Where they fill a box, the row and the column are one or two parts. Nothing in a causal attention is irregular: `Examples`
+writes its form once with the length of the sequence as a parameter, and checks it at two lengths. The length stands in the
+sizes of the buffers and in the number of trips of the nest, and in no integer.
+
+Every integer of the form is an index of the opset. A short one is, given an index for each trip (`index_in_opset`). For a
+long one the position has to be an index: the position in a reduction is a short integer of the position around it, plus
+the reduction's own trip (`position_in_opset`), so it is one, loop by loop from the nest inward. The
+form as a whole is a type of its own, since the opset has no loop that multiplies, and none that takes a maximum without
+`-1e30`.
 
 ## Which kernels have one
 
 Every well-formed one (`WellFormed`): the condition is that the kernel runs, and nothing about its form. Every name is
-read where it holds a value, every load and store is inside its buffer, and every loop takes a trip. It stores every
-output cell once, and no buffer is both an input and an output.
+read where it holds a value, also in the arm a choice does not take, every load and store is inside its buffer, and
+every loop takes a trip. It stores every output cell once, and no buffer is both an input and an output.
 
 An irregular kernel has its form like any other:
 
 - `X[i, j]` stored in the cells `[0, 0]`, `[1, 0]` and `[1, 1]`, which fill no box, is
   `for t in 0..3: out[t - t / 2, t / 2] = X[t - t / 2, t / 2]`.
 - A maximum of `S[k / 2]` over `k in 0..i + j + 1` in the cells `[i, j]` of a 2 by 2 buffer has `(i + j) / 2 + 1`
-  different operands, a count that reads `i` and `j` together. Over the four cells in order `ahead(t)` is `t + t / 4`,
-  and the operand at position `x` is `S[x / 4]`.
+  different operands, a count that reads `i` and `j` together. Over the four cells in order it is `t / 3 + 1`, and the
+  operand at trip `k` is `S[k]`.
 
 Two cells are one computation only where their terms have the same operations, coefficients and literals. A sum written
 out as `X[0] + X[i]` is `2 * X[0]` in row 0 and a sum of two operands in row 1, so the rows are two nests. The first row
 under a causal mask is the same computation as the rows below it, since a maximum over its one trip still has two
 operands, the trip and `-1e30`. Written out with no start, `maximum(x, y)` is `x` at a cell where the two are equal, and
 that cell is another computation than one where they differ.
+
+## A box of points has one set of edges
+
+One more theorem stands apart from the kernels (`box_unique`). A box is the points `d + a₁ * v₁ + … + aᵣ * vᵣ` with
+every `aᵢ` in `0..nᵢ`, where the edges `vᵢ` are tuples of integers, linearly independent, and every extent `nᵢ` is 2 or
+more. The theorem says that the points fix the edges and the extents, up to the order of the edges and the end each one
+is walked from. With every edge above zero in the lexicographic order and the edges in rising order, they fix the corner
+as well, and every box can be written so (`box_exists`). This is for a search for the loop variables of a nest: one that
+returns an exact box has returned the only one, so nothing about the search needs a proof. A basis of the lattice the
+cells span is not that, since a lattice has many bases. The theorem says nothing about points that fill no box. The
+kernels and their normal form do not use it.
+
+## A set of points has one cut into boxes
+
+Points that fill no box can be cut into several (`IsCut`). Take the least point left. Of the boxes that have it as their
+corner and lie in the points left, take the one with the most points; of those the one with the fewest edges, then the
+one with the least list of edges, then the one with the greatest list of extents. Remove its points, and go on until none
+is left. A point alone is a box with no edge, so there is always one to take. The rule reads a set, so it cannot depend
+on how the points were listed or which loops wrote them. It is proved that every finite set has exactly one cut
+(`cut_unique`), that its boxes share no point and together are the set (`cut_partition`), that each is in canonical
+spelling, so its points have one set of edges (`cut_pieces`), that a box is left whole (`cut_box`), and that the corners
+rise from one box to the next (`cut_corners`). Nothing says that the cut is a good one. It does not look for the fewest
+boxes, and it cuts a triangle into pieces that are not its rows (`Examples`).
+
+## Sharing every loop has one result
+
+A last theorem stands apart as well (`merge_one_result`). Two stores can stand under one loop, `for i: { A; B }`, or
+each under a loop of its own. The normal form above shares no loop. This theorem is for a form that shares every loop it
+can. A step of sharing takes two loops that stand in the same body and are the same loop, and makes them one that holds
+what both hold. Where every loop carries a key, and two loops are the same loop when their keys are equal, merging until
+nothing is left to merge has one result, whatever is merged first, up to the order of the statements in each body. No
+nest is lost, gained or changed on the way (`merge_nests`), so splitting a shared loop gives back nests that were there.
+The nests alone fix the result (`shared_unique`), where no loop is empty: an empty loop is in no nest. Loops with one
+key at different depths, or in different bodies, stay apart. This asks two things of the normalizer. The loops of a nest
+stand in one order before any loop is shared. And "the same loop" is an equivalence, read off each loop by itself. A
+relation between two nests, such as a buffer that both read, is not enough (`relation_two_results`): where the first
+nest is alike the second and the second alike the third, but not the first alike the third, the second can share with
+either, and there are two results. The limit is a nest that reads what another stores, which the proved opset does not
+have. Such a read can forbid a sharing or force one, and then the largest sharing need not be the only one. The theorem
+says nothing about it.
+
+## Facts about joining and sharing
+
+Four facts stand apart from the kernels and from each other. Each backs a rule of the normalizer, and none decides one.
+
+**A box has one set of edges, whatever the corner** (`box_sides`). Two boxes with the same points have the same edges
+and extents, up to the order and the end each edge is walked from. It takes `box_exists` and `box_unique` and drops the
+canonical spelling from the condition. The edges still have to be independent and every extent 2 or more. A search that
+returns an exact box in any spelling has therefore found the only edges. In the canonical spelling the corner is the
+least of the points (`box_corner`).
+
+**Stores that take as many trips as a box has points fill it** (`stores_fill`). This is for joining several stores of a
+buffer into one nest over a box. Every trip passes a point of the box and stores the cell `f` of it, no cell is stored
+twice, and the stores take as many trips in all as the box has points. Then every point is passed by exactly one trip,
+and the cells with their values are those of the box, each once. The theorem assumes, and does not prove, that `f` and
+`g`, which give the cell and the value, are the same functions for every store. Nor does it say that the join is allowed:
+that nothing loads one of these cells between the stores is for the rule to check. For calls the count alone is not
+enough, since two calls may pass the same point. Two places that both pass the rows `0..4` make 8 calls, as many as
+there are rows in `0..8`, and leave half of them out (`Examples`).
+
+**A rule that ignores the order of the columns cannot choose between two groups that a swap exchanges**
+(`ignores_image`). This is a limit on rules that join points. Where reordering the columns maps a set of points to
+itself, the rule joins a group of them exactly when it joins the image of that group. Take the points `(0, 0)`, `(1, 0)`
+and `(0, 1)`. The rule joins the first two exactly when it joins the first and the last (`bend_sides`). Where the groups
+are of these points, share no point and are boxes, it joins neither. It can still join `(1, 0)` and `(0, 1)`, a box with
+the edge `(1, -1)`, since the swap maps that pair to itself (`bend_diagonal`). So the rule leaves all three apart only
+where something else forbids that pair.
+
+**The depths at which two nests may share their loops are `0..=D` for one `D`** (`legal_depths`). A dependence is a trip
+of the first nest that stores a cell and a trip of the second that loads it. Sharing the `d` outermost loops is legal
+when every such store stays ahead of its load. Where `d + 1` loops may be shared, so may `d` (`legal_outward`), so trying
+one loop after another and stopping at the first that is not legal finds `D`. The model assumes that both nests have the
+loops in question, that the shared loops correspond trip to trip, and that the first nest is ahead in the shared body. It
+does not extend to three nests. Where the first stores `S[i]`, the second loads `S[3 - i]` and the third does not touch
+`S`, the third may share with either, but the first two may not share. Then `relation_two_results` gives two results
+(`Examples`).
 
 ## What a person reviews
 
@@ -117,16 +231,24 @@ nothing else:
 4. The three theorems, at the end of `Statements`. Read `uniqueness_by_laws` first: it joins the laws (`Equal`) and the
    normal form in one statement, on the terms the kernels store, before any spelling.
 
+The theorems about boxes are read on their own: `Box` says what a box is and what the cut of a set is, and the two
+sections about boxes in `Statements` say the rest. So is the one about sharing: `Share` says what a body with shared
+loops is and what a step of sharing is, and the statements from `merge_nests` to `relation_two_results` say the rest.
+For the facts about joining and sharing, `Rules` says what a rule that joins points is and when sharing is legal, and
+the statements from `box_sides` to `legal_depths` say the rest.
+
 `Examples` shows the definitions at work: the matrix product, splitting and merging heads, masked rows, irregular
-kernels and a whole attention. Its checks run in every build. `Rebuild` computes the normal form of a kernel for them,
-and no theorem rests on it.
+kernels, choices and clamps, a whole attention, and sets of points cut into boxes. Its checks run in every build.
+`Rebuild` computes the normal form of a kernel for them, and decides whether a kernel is normal. That no short spelling
+exists is decided by solving for one, which finds it wherever there is one (`short_iff`). No theorem rests on `Rebuild`.
 
 ## How the proofs are laid out
 
 `Statements` states every lemma as a proposition and proves none. The theorem of the same name is in the file of its
-step: `Terms` (a term has one spelling), `Index` (an index has one spelling), `Roll` (reductions, ranges and nests),
-and `Main` (the theorems). A proof changes no statement: a lemma that cannot be proved as it stands is a finding
-about the definitions.
+step: `Terms` (a term has one spelling), `Index` (an integer has one spelling), `Roll` (reductions, ranges and nests),
+`Main` (the theorems), `Edges` (a box has one set of edges), `Cut` (a set of points has one cut into boxes), `Merge`
+(sharing has one result), and `Facts` (the facts about joining and sharing). A proof changes no statement: a lemma that
+cannot be proved as it stands is a finding about the definitions.
 
 ## Building, and what fails the build
 
@@ -140,8 +262,9 @@ Never build Mathlib from source: where `lake build` starts to compile it, the fe
 
 A build that passes means every proof is complete. Two checks hold that:
 
-- `Axioms` holds the three theorems to their statements and to the three axioms of Lean's own logic (`propext`,
-  `Classical.choice`, `Quot.sound`). A `sorry` anywhere under a theorem, or a new axiom, is an error.
+- `Axioms` holds the three theorems, those about boxes, those about sharing, and the facts about joining and sharing,
+  to their statements and to the three axioms of Lean's own logic (`propext`, `Classical.choice`, `Quot.sound`). A `sorry`
+  anywhere under a theorem, or a new axiom, is an error.
 - The target builds with `--wfail`, so a warning fails it. Lean only warns of a `sorry`, and this catches one in a
   lemma that no theorem rests on. A plain `lake build` does not: use it while a proof is open.
 

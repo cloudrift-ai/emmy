@@ -40,6 +40,9 @@ inductive Index
   | div (i : Index) (n : ℕ)
   /-- The remainder by a positive literal. -/
   | mod (i : Index) (n : ℕ)
+  /-- The smaller of two indices, and the larger: a clamp. -/
+  | min (i j : Index)
+  | max (i j : Index)
   deriving DecidableEq, Repr
 
 /-- The opaque operations, each of one operand. -/
@@ -79,6 +82,8 @@ inductive Stmt
   | load (value : Name) (buffer : Buffer) (index : List Index)
   /-- `v = e` -/
   | assign (value : Name) (e : Expr Name)
+  /-- `v = i <= j ? x : y`. The test reads loops and literals, never a buffer. -/
+  | choose (value : Name) (i j : Index) (x y : Expr Name)
   /-- `v <- op(v, e) over a, b`, the loops it folds from the outermost -/
   | accum (value : Name) (op : Reduction) (e : Expr Name) (over : List Name)
   /-- `B[index] = e` -/
@@ -103,6 +108,8 @@ def Index.eval (at_ : List (Name × ℤ)) : Index → Option ℤ
   | mul n i => return n * (← i.eval at_)
   | div i n => do if n = 0 then none else return (← i.eval at_) / (n : ℤ)
   | mod i n => do if n = 0 then none else return (← i.eval at_) % (n : ℤ)
+  | min i j => return Min.min (← i.eval at_) (← j.eval at_)
+  | max i j => return Max.max (← i.eval at_) (← j.eval at_)
 
 /-- The expression of a statement with each leaf replaced by what `f` gives for it. -/
 def Expr.subst {α β : Type} (f : α → Option (Expr β)) : Expr α → Option (Expr β)
@@ -177,6 +184,11 @@ def Stmt.run (K : Kernel) (at_ : List (Name × ℤ)) (held : List Held) : Stmt �
       let cell ← cellAt K.inputs at_ b index
       some (⟨v, .leaf cell, []⟩ :: held, [])
   | .assign v e => do some (⟨v, ← e.subst (read at_ held), []⟩ :: held, [])
+  | .choose v i j x y => do
+      -- every name of both arms holds a value, and what is held is the arm taken
+      let (first, second) := (← i.eval at_, ← j.eval at_)
+      let (x, y) := (← x.subst (read at_ held), ← y.subst (read at_ held))
+      some (⟨v, if first ≤ second then x else y, []⟩ :: held, [])
   | .accum v op e over => do
       -- the loops it folds are the innermost ones around it
       if over = [] ∨ (at_.map Prod.fst).take over.length ≠ over.reverse then none else
@@ -219,7 +231,7 @@ mutual
 /-- The names of the values a statement defines, those inside it included, in the order of the text. -/
 def Stmt.values : Stmt → List Name
   | .loop _ _ _ body => valuesAll body
-  | .load v _ _ | .assign v _ | .accum v _ _ _ => [v]
+  | .load v _ _ | .assign v _ | .choose v _ _ _ _ | .accum v _ _ _ => [v]
   | .write _ _ _ => []
 
 def valuesAll : List Stmt → List Name
