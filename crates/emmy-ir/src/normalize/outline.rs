@@ -585,6 +585,49 @@ pub(super) struct Alone {
     axes: BTreeMap<Name, Arc<Axis>>,
     /// What it computes with ([`computed_with`]), read once for every value it is asked against.
     with: OnceCell<BTreeMap<Key, usize>>,
+    /// What it reads of a coordinate that takes the integers to a last one ([`Alone::read_of`]), read once too.
+    read: RefCell<HashMap<(Name, i64), Rc<ReadOf>>>,
+}
+
+/// What a value reads of one coordinate, with the coordinate in its digits ([`in_their_digits`]).
+struct ReadOf {
+    /// The digits, the least significant first: the name of each, what it is taken by, how many values it takes,
+    /// and whether a statement of the value reads it. None where nothing cuts the coordinate.
+    cut: Vec<(Name, i64, i64, bool)>,
+    /// Each expression of the value that reads the coordinate, by how it stands, as its digits spell it.
+    held: HashMap<Expression, Expression>,
+}
+
+impl ReadOf {
+    /// The expressions `held` read of the coordinate `at`, which takes the integers from zero to `last`; `whole`
+    /// where something reads the coordinate through no expression, and it is cut by nothing.
+    fn of(held: Vec<Expression>, whole: bool, at: Name, last: i64) -> ReadOf {
+        let mut ctx = SimplifyCtx::empty();
+        ctx.ranges.insert(at, Interval::new(0, last.into()));
+        let read = in_their_digits(&held, &ctx, true);
+        let names: HashSet<Name> = (read.held.iter())
+            .flat_map(|held| held.free_vars())
+            .collect();
+        match read.cut.get(&at).filter(|_| !whole) {
+            Some(cut) => ReadOf {
+                cut: (cut.iter())
+                    .map(|digit| {
+                        (
+                            digit.name,
+                            digit.by,
+                            digit.extent,
+                            names.contains(&digit.name),
+                        )
+                    })
+                    .collect(),
+                held: held.into_iter().zip(read.held).collect(),
+            },
+            None => ReadOf {
+                cut: Vec::new(),
+                held: HashMap::new(),
+            },
+        }
+    }
 }
 
 impl Alone {
@@ -615,6 +658,7 @@ impl Alone {
             cone,
             axes,
             with: OnceCell::new(),
+            read: RefCell::new(HashMap::new()),
         }))
     }
 
@@ -641,10 +685,12 @@ impl Alone {
         self.with.get_or_init(|| computed_with(&self.cone))
     }
 
-    /// The digits of the coordinate `at`, which takes the integers to `last`, that a statement of this value reads,
-    /// each by what it is taken by and how many values it takes ([`in_their_digits`]): the value at an integer is
-    /// the value at those digits of it, whatever the others are. A coordinate nothing cuts is one digit.
-    pub(super) fn digits_read(&self, at: Name, last: i64) -> Vec<(i64, i64)> {
+    /// What this value reads of the coordinate `at`, which takes the integers from zero to `last`: the digits every
+    /// expression of it that reads the coordinate cuts it into, and each of those expressions in them.
+    fn read_of(&self, at: Name, last: i64) -> Rc<ReadOf> {
+        if let Some(found) = self.read.borrow().get(&(at, last)) {
+            return found.clone();
+        }
         let reads = |held: &&Expression| held.free_vars().contains(&at);
         let (mut held, mut whole) = (Vec::new(), false);
         for stmt in self.cone.iter_stmts() {
@@ -653,18 +699,22 @@ impl Alone {
             held.extend(own.iter().filter(reads).cloned());
             whole |= held.len() == before && stmt.deps().contains(&at);
         }
-        let mut ctx = SimplifyCtx::empty();
-        ctx.ranges.insert(at, Interval::new(0, last.into()));
-        let read = in_their_digits(&held, &ctx, true);
-        let names: BTreeSet<Name> = (read.held.iter())
-            .flat_map(|held| held.free_vars())
-            .collect();
-        match read.cut.get(&at).filter(|_| !whole) {
-            Some(cut) => (cut.iter())
-                .filter(|digit| names.contains(&digit.name))
-                .map(|digit| (digit.by, digit.extent))
+        let found = Rc::new(ReadOf::of(held, whole, at, last));
+        self.read.borrow_mut().insert((at, last), found.clone());
+        found
+    }
+
+    /// The digits of the coordinate `at`, which takes the integers to `last`, that a statement of this value reads,
+    /// each by what it is taken by and how many values it takes ([`Alone::read_of`]): the value at an integer is
+    /// the value at those digits of it, whatever the others are. A coordinate nothing cuts is one digit.
+    pub(super) fn digits_read(&self, at: Name, last: i64) -> Vec<(i64, i64)> {
+        let read = self.read_of(at, last);
+        match read.cut.is_empty() {
+            true => vec![(1, i64::MAX)],
+            false => (read.cut.iter())
+                .filter(|(.., read)| *read)
+                .map(|(_, by, extent, _)| (*by, *extent))
                 .collect(),
-            None => vec![(1, i64::MAX)],
         }
     }
 
@@ -774,34 +824,36 @@ impl Alone {
                 if still.into_iter().any(is) {
                     continue;
                 }
-                let from_here = |entries: &Exprs| {
-                    entries
-                        .iter()
-                        .map(|entry| entry.substitute(&held))
-                        .collect()
-                };
-                asked.push((cell, moving.into_iter().map(from_here).collect()));
+                asked.push((cell, moving, held.clone()));
             }
         }
         if asked.is_empty() {
             return None;
         }
         // Where every integer is allowed the loads say nothing.
-        integers_read(&asked, at, (first, last)).filter(|held| (held.len() as i64) <= last - first)
+        let read = self.read_of(at, last);
+        integers_read(&asked, at, (first, last), &read)
+            .filter(|held| (held.len() as i64) <= last - first)
     }
 }
 
-/// A cell a load reads, each entry of it a number where it is known, with the loads that may read it: each by its
-/// index, which reads one coordinate.
-type Cell = (Vec<Option<Num>>, Vec<Vec<Expression>>);
+/// A cell a load reads, each entry of it a number where it is known, with the loads that may read it, each by its
+/// index, which reads one coordinate, and the point they read it from: a number for each other coordinate.
+type Cell<'a> = (Vec<Option<Num>>, Vec<&'a Exprs>, HashMap<Name, Expression>);
 
 /// The integers of `first..=last` the coordinate `at` takes at which every cell of `asked` is read by one of its
 /// loads: each entry of the load is the entry of the cell beside it there, and one that is not known says nothing.
-/// The entries are read with the coordinate in its digits ([`in_their_digits`]), and a digit is tried at each value
+/// The entries are read with the coordinate in its digits, as `read` holds them, and a digit is tried at each value
 /// it takes while every cell has a load left that the digits set do not rule out. So a coordinate that is a whole
-/// nest is asked at the cells its digits leave and not at each of its own. `None` where a digit takes more values
-/// than are tried one by one.
-fn integers_read(asked: &[Cell], at: Name, (first, last): (i64, i64)) -> Option<Vec<i64>> {
+/// nest is asked at the cells its digits leave and not at each of its own. A digit no statement of the value reads
+/// is set at zero: the integers it tells apart are one to the value, and the least of them stands for all. `None`
+/// where a digit takes more values than are tried one by one.
+fn integers_read(
+    asked: &[Cell],
+    at: Name,
+    (first, last): (i64, i64),
+    read: &ReadOf,
+) -> Option<Vec<i64>> {
     const FEW: i64 = 1 << 10;
     const MOST: i64 = 1 << 23;
     // A digit by what it is taken by and the values it takes.
@@ -839,33 +891,37 @@ fn integers_read(asked: &[Cell], at: Name, (first, last): (i64, i64)) -> Option<
             tried(set, entries, asked, &gone, value + digit * by, there, out);
         }
     }
-    // A loop that starts past zero has the digits of the one that starts there, and fewer of the integers.
-    let mut ctx = SimplifyCtx::empty();
-    ctx.ranges
-        .insert(at, Interval::new(first.min(0).into(), last.into()));
-    // Every entry of every load, with the load it is of and the entry of the cell beside it; the loads are counted
-    // through the cells.
-    let (mut held, mut of, mut cells, mut loads) = (Vec::new(), Vec::new(), Vec::new(), 0);
-    for (cell, reading) in asked {
-        cells.push(loads..loads + reading.len());
-        for entries in reading {
-            held.extend(entries.iter().cloned());
-            of.extend(cell.iter().map(|cell| (loads, cell)));
-            loads += 1;
-        }
-    }
-    // A coordinate of few values is tried whole, which costs less than reading its digits.
-    let read = (last - first >= FEW).then(|| in_their_digits(&held, &ctx, true));
-    let digits: Vec<Digit> = match read.as_ref().and_then(|read| read.cut.get(&at)) {
-        Some(cut) => (cut.iter())
-            .map(|digit| (digit.name, digit.by, (0, digit.extent - 1)))
+    // A coordinate of few values is tried whole, which costs less than its digits; so is one nothing cuts. A loop
+    // that starts past zero has the digits of the one that starts there, and fewer of the integers: every digit of
+    // it is tried, since the least integer of a digit that is set at zero may be one the loop does not take.
+    let whole = last - first < FEW || read.cut.is_empty() || first < 0;
+    let digits: Vec<Digit> = match whole {
+        true => vec![(at, 1, (first, last))],
+        false => (read.cut.iter())
+            .map(|(name, by, extent, read)| match *read || first > 0 {
+                true => (*name, *by, (0, extent - 1)),
+                false => (*name, *by, (0, 0)),
+            })
             .collect(),
-        None => vec![(at, 1, (first, last))],
     };
     if (digits.iter()).any(|(.., (first, last))| last - first >= MOST) {
         return None;
     }
-    let held = read.map_or(held, |read| read.held);
+    // Every entry of every load, from the point of its cell, with the load it is of and the entry of the cell beside
+    // it; the loads are counted through the cells.
+    let (mut held, mut of, mut cells, mut loads) = (Vec::new(), Vec::new(), Vec::new(), 0);
+    for (cell, reading, point) in asked {
+        cells.push(loads..loads + reading.len());
+        for entries in reading {
+            let spelled = |entry: &Expression| match whole {
+                true => entry.substitute(point),
+                false => read.held.get(entry).unwrap_or(entry).substitute(point),
+            };
+            held.extend(entries.iter().map(spelled));
+            of.extend(cell.iter().map(|cell| (loads, cell)));
+            loads += 1;
+        }
+    }
     // The digits are set from the last of them, so an entry waits for the first one it reads.
     let after = |entry: &Expression| {
         let names = entry.free_vars();
@@ -2630,37 +2686,65 @@ mod tests {
     }
 
     /// The integers at which the loads of a value read the cells asked of them are solved over the digits of the
-    /// coordinate: one where every digit is set, each value of a digit no entry reads, the short block at the end of
-    /// a range no divisor divides, the integers a loop that starts past zero takes, and none where an entry is
-    /// another number. A cell two loads may read is read at the integers of either, and two cells at those of both.
+    /// coordinate. Over 4,096 values read by 512 and by 64: one integer where every digit is set; each value of a
+    /// digit the value reads and no load does; the least integer for a digit nothing reads, and for the short block at
+    /// the end of a range; every integer of a loop that starts past zero; none where an entry is another number. A
+    /// coordinate of few values is tried whole: a cell two loads may read is read at the integers of either, and two
+    /// cells at those of both.
     #[test]
     fn the_integers_loads_read_their_cells_at_are_those_the_digits_leave() {
-        use crate::expr::{Num, parse};
-        let cell = |entries: &[&[&str]], cell: &[i64]| -> super::Cell {
-            let index = |load: &&[&str]| load.iter().map(|entry| parse(entry).unwrap()).collect();
-            let cell = cell.iter().map(|at| Some(Num::Int(*at))).collect();
-            (cell, entries.iter().map(index).collect())
+        use super::{Cell, ReadOf, integers_read};
+        use crate::expr::{Expression, Num, parse};
+        use crate::field::Exprs;
+        let a = Name::from("a");
+        let exprs =
+            |read: &[&str]| -> Exprs { read.iter().map(|held| parse(held).unwrap()).collect() };
+        // The integers of `range` at which each cell is read by one of its loads, in a value that also reads `more`.
+        let read = |asked: &[(&[&[&str]], &[i64])], range: (i64, i64), more: &[&str]| -> Vec<i64> {
+            let loads: Vec<Vec<Exprs>> = (asked.iter())
+                .map(|(loads, _)| loads.iter().map(|load| exprs(load)).collect())
+                .collect();
+            let held: Vec<Expression> = (loads.iter().flatten())
+                .flat_map(|load| load.iter().cloned())
+                .chain(exprs(more).iter().cloned())
+                .collect();
+            let cells: Vec<Cell> = (asked.iter().zip(&loads))
+                .map(|((_, cell), loads)| {
+                    let cell = cell.iter().map(|at| Some(Num::Int(*at))).collect();
+                    (cell, loads.iter().collect(), Default::default())
+                })
+                .collect();
+            integers_read(&cells, a, range, &ReadOf::of(held, false, a, range.1)).unwrap()
         };
-        let read = |asked: &[super::Cell], range: (i64, i64)| {
-            super::integers_read(asked, Name::from("a"), range).unwrap()
+        let one = |load: &[&str], cell: &[i64], range: (i64, i64), more: &[&str]| {
+            read(&[(&[load], cell)], range, more)
         };
-        let one =
-            |entries: &[&str], at: &[i64], last: i64| read(&[cell(&[entries], at)], (0, last));
+        let all = (0, 4095);
         assert_eq!(
-            one(&["a / 32", "a / 8 % 4", "a % 8"], &[1, 2, 3], 255),
-            [51]
+            one(&["a / 512", "a / 64 % 8", "a % 64"], &[1, 2, 3], all, &[]),
+            [643]
         );
-        assert_eq!(one(&["a / 32", "a % 8"], &[1, 3], 255), [35, 43, 51, 59]);
-        assert_eq!(one(&["a / 8"], &[12], 99), [96, 97, 98, 99]);
-        assert_eq!(one(&["a / 32", "5"], &[1, 4], 255), [0i64; 0]);
-        assert_eq!(one(&["a + 2"], &[7], 1 << 20), [5]);
+        let rows: Vec<i64> = (0..8).map(|row| 515 + 64 * row).collect();
         assert_eq!(
-            read(&[cell(&[&["a / 32"]], &[1])], (60, 255)),
-            [60, 61, 62, 63]
+            one(&["a / 512", "a % 64"], &[1, 3], all, &["a / 64 % 8"]),
+            rows
         );
-        let either = cell(&[&["a / 32", "a % 32"], &["a % 32", "a / 32"]], &[1, 2]);
-        assert_eq!(read(std::slice::from_ref(&either), (0, 255)), [34, 65]);
-        assert_eq!(read(&[either, cell(&[&["a % 2"]], &[1])], (0, 255)), [65]);
+        assert_eq!(one(&["a / 512"], &[1], all, &[]), [512]);
+        assert_eq!(one(&["a / 512"], &[9], (0, 4999), &[]), [4608]);
+        let past: Vec<i64> = (600..1024).collect();
+        assert_eq!(one(&["a / 512"], &[1], (600, 4095), &[]), past);
+        assert_eq!(one(&["a / 512", "5"], &[1, 4], all, &[]), [0i64; 0]);
+        assert_eq!(one(&["a + 2"], &[7], (0, 1 << 20), &[]), [5]);
+        assert_eq!(
+            one(&["a / 32", "a % 8"], &[1, 3], (0, 255), &[]),
+            [35, 43, 51, 59]
+        );
+        let either: &[&[&str]] = &[&["a / 32", "a % 32"], &["a % 32", "a / 32"]];
+        assert_eq!(read(&[(either, &[1, 2])], (0, 255), &[]), [34, 65]);
+        assert_eq!(
+            read(&[(either, &[1, 2]), (&[&["a % 2"]], &[1])], (0, 255), &[]),
+            [65]
+        );
     }
 
     /// Arguments made of many digits keep each apart: the column's group of 128 and the guarded group a weight is read
