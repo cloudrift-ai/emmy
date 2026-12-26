@@ -438,6 +438,7 @@ pub use calls::{expand_calls, expand_step_values};
 pub use canonical::*;
 pub use congruent::*;
 pub use definitions::*;
+pub use digits::loops_in_their_digits;
 pub use fold::*;
 pub(crate) use outline::summed;
 pub use outline::{stored_subroutine, value_subroutine};

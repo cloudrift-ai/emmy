@@ -101,8 +101,10 @@ the first step of the written-out form: a chain of values that are one step is o
 rolls a chain among the values the rule names and among the statements, and folds the copies among those values that one
 sum or one select reads, so both are found whether or not the body named them. Its last step writes each nest of the
 kernel's loops as one loop. The cut reads a kernel with the values of its steps computed where they are read
-(`steps_written_out`). Normalization runs the same on every body, so it answers to no knob, pin or
-evidence, and nothing under `ir/` imports the pipeline that holds them. A Kernel IR body takes its optimizing steps
+(`steps_written_out`). A reader that places a kernel by its loops, the Tile lift, reads that one loop as the nest its
+reads name (`loops_in_their_digits`), a reading and no part of the normal form. Normalization runs the same on every
+body, so it answers to no knob, pin or evidence, and nothing under `ir/` imports the pipeline that holds them.
+A Kernel IR body takes its optimizing steps
 alone (`optimize_body`: the exact simplifications and every value computed once): no identity reads a kernel body, so it
 keeps the order and the names its passes wrote. The same rule holds for those steps: no knob, pin or evidence.
 

@@ -23,7 +23,7 @@ use crate::axis::{Axis, Dim};
 use crate::body::Body;
 use crate::elementwise::Operation;
 use crate::expr::{Affine, Digits, Expression, Interval, SimplifyCtx, affine_form};
-use crate::solver::digits::divisors_in;
+use crate::solver::digits::{cut, divisors_in};
 use crate::solver::solve;
 use crate::statement::{Loop, Statement};
 use crate::{Name, Result};
@@ -338,6 +338,54 @@ pub fn nests_as_one_loop(body: &Body, ctx: &SimplifyCtx) -> Result<Body> {
     Ok(body.rebuilt(stmts?))
 }
 
+/// `body` with every free loop over the digits its reads say, the most significant outermost: a loop read through a
+/// quotient or a remainder by a number is the loops of its digits, and every read of it is a sum of them. A loop of
+/// 8 read at `h / 4` and at `h % 4` is a loop of 2 around a loop of 4.
+///
+/// The normal form writes a nest of free loops as one loop ([`nests_as_one_loop`]). This is that loop as the nest its
+/// reads name, for a reader that reasons in loops: the Tile lift places a kernel by the loops of its grid, and says
+/// which block owns a cell by the loop a call names. It is a reading and no part of the normal form: the kernel
+/// computes the same cells. A loop whose statements read their own store back along it runs its rounds in order, and
+/// stays as it is.
+pub fn loops_in_their_digits(body: &Body) -> Result<Body> {
+    fn within(body: &Body, ctx: &SimplifyCtx) -> Result<Body> {
+        let stmts: Result<Vec<Arc<Statement>>> = (body.stmts().iter())
+            .map(|stmt| {
+                let Statement::Loop(l) = &**stmt else {
+                    return Ok(stmt.clone());
+                };
+                let (name, inside) = (l.axis.name, extend_simplify_ctx(ctx, &l.axis));
+                let whole = free(l) && l.axis.window.is_none() && !l.body.reads_back(&name);
+                let digits = (l.axis.extent.as_static().filter(|_| whole))
+                    .and_then(|extent| cut(name, extent, &divisors(&l.body, name, &inside), false));
+                let Some(digits) = digits else {
+                    let inner = within(&l.body, &inside)?;
+                    return Ok(match inner.ptr_eq(&l.body) {
+                        true => stmt.clone(),
+                        false => with_bodies(stmt, vec![inner]),
+                    });
+                };
+                let loops: Vec<Loop> = (digits.iter().rev())
+                    .map(|digit| Loop {
+                        axis: Axis::new(&digit.name, Dim::static_(digit.extent), None),
+                        ..l.clone()
+                    })
+                    .collect();
+                let under = (loops.iter()).fold(ctx.clone(), |ctx, held| {
+                    extend_simplify_ctx(&ctx, &held.axis)
+                });
+                let at = [(name, digits.sum().expression())].into();
+                let read = with_expressions_simplified(&l.body, &under, &|e| e.substitute(&at))?;
+                let made = (loops.iter().rev())
+                    .fold(within(&read, &under)?, |body, held| held.around(body));
+                Ok(made.stmts()[0].clone())
+            })
+            .collect();
+        Ok(body.rebuilt(stmts?))
+    }
+    within(body, &SimplifyCtx::empty())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -389,5 +437,44 @@ mod tests {
         assert_eq!(together(&terms("12 * a + 3 * b"), a, b), Some(3));
         assert_eq!(together(&terms("12 * a + 3 * b"), b, a), None);
         assert_eq!(together(&terms("3 * a + 2 * b"), a, b), None);
+    }
+    /// The reader's form of a kernel written as one loop: the nest its reads name.
+    fn read_in_digits(given: &str) -> String {
+        use crate::normalize::testing::{body, text};
+        text(&loops_in_their_digits(&body(given)).unwrap())
+    }
+
+    #[test]
+    fn a_loop_read_by_quotients_is_the_nest_of_its_digits() {
+        let given = "for a in 0..256:
+  x = load q[a / 128, a / 8 % 16, a % 8]
+  y = load k[a / 128, a / 32 % 4, a % 8]
+  v = x * y
+  stack[a / 128, a / 32 % 4, a / 8 % 4, a % 8] = v";
+        let read = "for a_d0 in 0..2:
+  for a_d1 in 0..4:
+    for a_d2 in 0..4:
+      for a_d3 in 0..8:
+        x = load q[a_d0, 4 * a_d1 + a_d2, a_d3]
+        y = load k[a_d0, a_d1, a_d3]
+        v = x * y
+        stack[a_d0, a_d1, a_d2, a_d3] = v";
+        assert_eq!(read_in_digits(given), read);
+        // The nest stands in its digits, and is read as it is.
+        assert_eq!(read_in_digits(read), read);
+    }
+
+    #[test]
+    fn a_loop_read_whole_and_a_loop_that_folds_stay_one_loop() {
+        let whole = "for a in 0..32:
+  x = load X[a]
+  out[a] = x";
+        assert_eq!(read_in_digits(whole), whole);
+        let folds = "for i in 0..4:
+  for k in 0..32:
+    x = load X[i, k / 8, k % 8]
+    s <- add(s, x) over k
+  out[i] = s";
+        assert_eq!(read_in_digits(folds), folds);
     }
 }

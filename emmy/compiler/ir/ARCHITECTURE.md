@@ -1165,6 +1165,12 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   It is the last step of the second layer: the rule reads a quotient of a coordinate as its digit wherever it stands, and
   waits for no loop to be cut. So an identity is read off the normal form written out, where the loops stand in their
   digits.
+- `loops_in_their_digits` — that one loop read as the nest its reads name: a loop read through a quotient or a
+  remainder by a number is the loops of its digits, the most significant outermost, and every read of it is a sum of
+  them. It is a reading and no step of the normal form. A reader that places a kernel by its loops takes it: the
+  kernel written out, as the Tile lift, the reference and the CPU backend take it, stands in those loops, the join
+  reads a kernel of a region in them to say which cells its store covers, and the seams of a lifted kernel are read
+  off the normal form in them.
 - A condition takes the spelling of its integer polyhedron (GLOSSARY), as a sum takes its affine form:
   `canonicalize_expressions` collects the comparisons of loop coordinates a condition joins with `&&` a constraint at a
   time and spells them back. Two bounds on one sum are the tighter, two that meet are the equality they are (`i < s + 3

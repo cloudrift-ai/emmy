@@ -1119,6 +1119,17 @@ pub fn in_store_order<'py>(
     PyBody::wrap(body.py(), &ordered)
 }
 
+/// A kernel with every free loop over the digits its reads say, as a reader that reasons in loops takes it
+/// (`emmy_ir::normalize::loops_in_their_digits`). The body itself when that is what it is.
+#[pyfunction]
+pub fn loops_in_their_digits<'py>(body: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBody>> {
+    let read = emmy_ir::normalize::loops_in_their_digits(&PyBody::from_iterable(body)?).py()?;
+    match body.cast::<PyBody>() {
+        Ok(given) if given.get().body.ptr_eq(&read) => Ok(given.clone()),
+        _ => PyBody::wrap(body.py(), &read),
+    }
+}
+
 /// A kernel in normal form with the values of its steps computed where they are read, its other subroutines kept
 /// (`emmy_ir::normalize::steps_written_out`). The body itself when that is what it is.
 #[pyfunction]
@@ -1282,6 +1293,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(stored_subroutine, m)?)?;
     m.add_function(wrap_pyfunction!(written_out, m)?)?;
     m.add_function(wrap_pyfunction!(steps_written_out, m)?)?;
+    m.add_function(wrap_pyfunction!(loops_in_their_digits, m)?)?;
     m.add_function(wrap_pyfunction!(in_store_order, m)?)?;
     m.add_function(wrap_pyfunction!(simplify_body, m)?)?;
     m.add_function(wrap_pyfunction!(normalize_lambda_body, m)?)?;

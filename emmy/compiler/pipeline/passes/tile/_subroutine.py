@@ -55,6 +55,7 @@ from emmy.compiler.ir.stmt import (
     canonical_subroutine,
     dtype_promote,
     expand_calls,
+    loops_in_their_digits,
     reductions_outlined,
     steps_written_out,
     written_out,
@@ -209,11 +210,18 @@ def _regions(body: Body) -> tuple[tuple[str, ...], ...]:
     return tuple(tuple(names) for names, _ in groups)
 
 
+def _kernel(tile: TileOp) -> Body:
+    """``tile``'s kernel in normal form with its loops in their digits (``loops_in_their_digits``). The normal form
+    writes a nest as one loop; the lift placed the kernel by the loops of that nest, and a seam, the loop a value of a
+    step is stored in and the block that owns a kept cell are read off the same loops."""
+    return loops_in_their_digits(tile.loop.body)
+
+
 def outlined(tile: TileOp) -> Body:
     """The body of ``tile``'s kernel a cut rewrites: every seam a call of its subroutine. The subroutines are the
     kernel's own, and each reduction it reads once, which the kernel keeps written out, is made one here, as its
     reader takes it (``reductions_outlined``)."""
-    return _outlined_body(tile.loop.body)
+    return _outlined_body(_kernel(tile))
 
 
 def _outlined_body(body: Body) -> Body:
@@ -361,12 +369,12 @@ def _value_seams(tile: TileOp) -> list[Seam]:
     ahead.extend(target.seed for target in carried if not read_whole(target.seed) and target.seed not in ahead)
     # Read as the lift reads the kernel, where every call of a recurrence stands in the kernel's own statements. The
     # outlined kernel holds the same recurrences in the same order, each over the subroutines it keeps.
-    written = steps_written_out(tile.loop.body)
+    written = steps_written_out(_kernel(tile))
     own = own_steps(written)
     ahead.extend(target for read, target in zip(recurrences(written), carried, strict=True) if read not in own)
     keeping: dict[Subroutine, None] = {}
     if tile.own_buffers:
-        raw = tile.loop.body
+        raw = _kernel(tile)
         steps = recurrences(raw)
         stepped = [stmt.target for stmt in raw.iter() if isinstance(stmt, Call) and stmt.recur is not None]
         reading = [target for target in definitions(raw) if target not in steps and target.seed is None and recurrences(target.body)]
@@ -417,7 +425,7 @@ def kept_kernel(tile: TileOp, kept: dict[Subroutine, str]) -> tuple[LoopOp, tupl
 def _keeping(tile: TileOp, kept: dict[Subroutine, str]) -> tuple[Body, tuple[Tensor, ...]]:
     """:func:`kept_kernel`'s body before it is written out: every other subroutine of the kernel stays called, the
     same subroutine where it reads no kept value, so a cut of the same decision finds it."""
-    body = tile.loop.body
+    body = _kernel(tile)
     orders = walk_orders(body, tuple(kept))
     known: dict = {}
     tensors = []
@@ -443,7 +451,7 @@ def _can_keep(tile: TileOp, target: Subroutine, known: dict) -> bool:
     """Whether ``tile``'s kernel can keep the value ``target`` (:func:`kernel_seams`), read off its body: a type says what
     the buffer holds, a value of a step has one loop of the kernel to be stored in (``stepped_at``), and one block owns
     each cell of the buffer with every reader of it (:func:`_owned`)."""
-    body = tile.loop.body
+    body = _kernel(tile)
     states = {stmt.recur for stmt in body.iter() if isinstance(stmt, Call) and stmt.target is target and stmt.recur is not None}
     state = value_dtype(next(iter(states)), tile.inputs, known) if len(states) == 1 else None
     if workspace_dtype(target, tile.inputs, known, state) is None:
@@ -459,7 +467,7 @@ def _owned(tile: TileOp, target: Subroutine) -> bool:
     the readers."""
     if (grid := _grid(tile)) is None:
         return False
-    reading = [args for called, args in _rooted_calls(tile.loop.body) if called is target]
+    reading = [args for called, args in _rooted_calls(_kernel(tile)) if called is target]
     for loop in grid:
         places = {frozenset(at for at, arg in enumerate(args) if arg == loop) for args in reading}
         if any(loop in _read(args) for args in reading) and (len(places) != 1 or len(next(iter(places))) != 1):
@@ -474,9 +482,9 @@ def _grid(tile: TileOp) -> set[str] | None:
     same place (``3 - i`` reads ``i``; a flat ``4 * t + i`` reads both). Where a place reads more than the axis, every
     loop it reads counts: a loop too many only asks more of the readers. ``None`` where a grid axis is read by no
     store."""
-    loops = {loop.axis.name for loop in tile.loop.body.iter_of_type(Loop)}
+    loops = {loop.axis.name for loop in _kernel(tile).iter_of_type(Loop)}
     stores: dict[str, set] = {}
-    for write in tile.loop.body.iter_of_type(Write):
+    for write in _kernel(tile).iter_of_type(Write):
         stores.setdefault(write.output, set()).add(write.index)
     axes = {axis.name for axis in tile.place.free if axis.extent != 1}
     reached: set[str] = set()
