@@ -657,7 +657,7 @@ impl Alone {
         (first, last): (i64, i64),
         points: &[HashMap<Name, Num>],
     ) -> Option<Vec<i64>> {
-        const MOST: i64 = 1 << 16;
+        const MOST: i64 = 1 << 23;
         let loads = |value: &Alone| -> HashMap<Name, Place> {
             let mut loads = HashMap::new();
             places_loaded(&value.cone, &mut Vec::new(), &mut loads);
