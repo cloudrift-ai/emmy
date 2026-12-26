@@ -1,0 +1,17 @@
+name = "normal-form"
+defaultTargets = ["NormalForm"]
+# These files are plain Lean files, and Mathlib is written as modules.
+allowNonModules = true
+
+[[require]]
+name = "mathlib"
+scope = "leanprover-community"
+rev = "v4.37.1"
+
+[[lean_lib]]
+name = "NormalForm"
+
+# Reads a kernel and prints its table: `lake build check`, then `.lake/build/bin/check < kernel.json`.
+[[lean_exe]]
+name = "check"
+root = "NormalForm.Check"
