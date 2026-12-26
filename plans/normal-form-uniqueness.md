@@ -433,9 +433,29 @@ nothing: the loops of a reduction are T3b's. Left open, for T5:
 - Six rewrites were seen to give a second form: cut, join, split, two loops for two stores, and both that run
   backwards. The smallest pair of each is in the PR.
 
-**T3b. Respellers of reductions.** Unroll a reduction, wholly or its first trips. Split a reduction's loop into two
-loops whose totals are summed. Move a literal factor between a reduction and its term. Put two reductions of one loop
-into two loops, and the reverse. Cut a reduction's loop into its digits.
+**T3b. Respellers of reductions.** Done: `respell/reductions.py` holds eighteen, and `test_respell_reductions.py` holds
+each to the table of every seed it applies to, for two or three seed numbers. A name says what it does:
+
+- The trips: `unroll_a_reduction`, `peel_first_trips`, `split_a_reduction`, `walk_a_reduction_backwards`,
+  `start_a_reduction_at_another_trip`, `fold_several_trips_at_once`, `fold_a_total_over_one_trip`.
+- The loops: `cut_a_reduction_into_digits` and `join_the_digits_of_a_reduction`, `swap_the_loops_of_a_reduction`,
+  `fold_an_inner_loop_first` and `fold_an_inner_loop_at_once`.
+- Two reductions: `put_two_reductions_in_two_loops` and `put_two_reductions_in_one_loop`,
+  `fold_the_parts_of_a_term_apart` and `fold_two_totals_as_one`.
+- A literal: `move_a_factor_into_a_sum` and `move_a_factor_out_of_a_sum`.
+
+Left open:
+
+- Eight of them apply to no seed as it stands, since no seed has what they undo, such as a sum of `x + y`. They apply to
+  a seed that another respeller went over first. The test names the steps ahead, and a chain of T5 has to be long enough
+  to meet them.
+- Under the causal mask a reduction is peeled, split and walked backwards, but not unrolled whole, cut into digits, folded
+  several trips at once or started at another trip. The opset has no spelling for those.
+- A reduction in a loop that also stores is left alone.
+- An unrolled `maximum` of four or more has a recurrence in its normal form, which is outside the opset. So `table`
+  refuses that form, and T5 cannot hold it to the right answer by its table.
+- The normalizer gives a wrong answer where a loop of one trip starts a reduction that an inner loop goes on with. The
+  kernel is in the PR of this unit, with the pairs that get two forms.
 
 **T3c. Respellers of expressions and statements.** Done: `respell/expressions.py` holds thirty respellers, each about
 one law. `test_respell_expressions.py` holds each to the table of every seed it applies to, over five seed numbers (one
