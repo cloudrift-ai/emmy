@@ -567,6 +567,8 @@ its prerequisites, `make proofs` to its make targets, the link in the README ind
 
 - One unit, one branch from `feature/normal-form-proof`, one draft PR into it. That branch is cut from
   `prototype/subroutine-three-steps`, so the normalizer under test is the prototype's.
+- `prototype/subroutine-three-steps` is rebased by its owner. Work goes onto it only when the user asks, and then by
+  replaying the new commits on its tip and fast-forwarding it. It is never merged into, and this branch is not moved.
 - A unit edits only the files it owns. Its PR also rewrites the unit's own paragraph under "What each unit does": what
   is done, and what it left open.
 - Run only the unit's own tests while working. Runs longer than two minutes go to a remote box, not the laptop.
