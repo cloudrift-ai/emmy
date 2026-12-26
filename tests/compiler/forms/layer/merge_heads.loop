@@ -1,0 +1,7 @@
+# Merging heads: 4 heads of 6 are one row of 24 numbers again, each read at its head and its place in the head. A
+# sequence of 3.
+# body
+for i in 0..3:
+  for d in 0..24:
+    f32 y = load Y[d / 6, i, d % 6]
+    O[i, d] = y

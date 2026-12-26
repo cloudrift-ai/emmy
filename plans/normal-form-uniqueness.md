@@ -388,12 +388,26 @@ law table, no more. Refuse anything outside the opset. Done when: each row of th
 spellings with one table, each thing that is not a law has a test of two tables, and a body outside the opset is
 refused.
 
-**T2. The seed kernels.** Write each part of the layer as one Loop IR kernel at tiny sizes: linear layer, residual,
-RMSNorm, gated MLP, splitting and merging heads, grouped keys, RoPE, attention scores, masked softmax, weighted sum of
-values, and one whole attention. Sizes are all different where the model allows, and no extent is 1: for example a
-sequence of 3, 4 query heads over 2 key heads, a head of 6, a hidden size of 24. Follow the structure a traced layer of
-`Qwen/Qwen3-0.6B` lowers to, and say in the PR where a seed differs from the trace. Done when: every seed parses, uses
-only the opset, and passes the existing value check (`checked` in `kernels.py`).
+**T2. The seed kernels.** Done: `layer/` holds twelve seeds, one part of the layer each. `linear`, `residual`,
+`rmsnorm`, `gated_mlp`, `split_heads`, `merge_heads`, `grouped_keys`, `rope`, `attention_scores`, `masked_softmax`,
+`weighted_sum` and `attention`, which is the scores, the mask, the softmax, the weighted sum and the merge as one
+kernel. A sequence of 3, 4 query heads over 2 key heads, a head of 6, a hidden size of 24, 5 numbers inside the MLP and
+a norm over 8. `test_layer_seeds.py` holds each seed to the opset, and to one answer with its normal form (`checked`).
+All twelve pass both. They follow the Loop IR of one layer of Qwen3 and of Llama, traced at these sizes and read one
+operation at a time. Where a seed differs from the trace:
+
+- RoPE has two stores, one for each half of a head, where the trace swaps the halves with a `Select` and a choice in
+  the index. So it has no `/` or `%`. The seed computes the `sin` and `cos` that the trace is given as inputs.
+- `silu` is one operation, where the trace has `x / (exp(-x) + 1)`.
+- The mean of RMSNorm is a multiply by a literal, where the trace divides by the width.
+- The trace has an axis of 1 for the batch, constants bound by `Let`, and casts between `f16` and `f32`.
+- The causal mask is a range in the trace too: no `Select` and no infinity. The softmax also stores the cells past the
+  mask, as the trace does.
+
+Left open: the normal form of this branch writes a nest as one loop with quotients. So the forms of `masked_softmax`,
+`weighted_sum` and `attention` have a range like `0..a0 % 3 + 1`, which is outside the opset, and `table(form(K))` is
+not defined for them. No form with a quotient in a store meets condition 4 of "What 'normal' means" either. For the same
+reason fusion refuses every traced layer on this branch, so no seed was compared with a fused kernel.
 
 **T3a. Respellers of loops.** Each keeps the table. Cut a loop into the loops of its digits, and the reverse. Swap two
 loops that fold nothing. Split a nest into two nests over the halves of one loop. Give two nests one shared loop, and
