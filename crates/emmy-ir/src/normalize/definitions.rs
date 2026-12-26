@@ -66,13 +66,17 @@ pub(super) fn running_states(body: &Body) -> HashSet<Name> {
 /// Rounding is symmetric, so both are exact but for the sign of a zero, which a reduction takes from its seed already.
 /// A sign moves outwards until a sum of terms takes it in, whoever else reads what it is taken off. A number that
 /// what a sum folds is taken by stands behind the sum as the sign does, where both are `f32`: the sum of `2.0 * x` is
-/// twice the sum of `x`, up to the rounding of the product.
+/// twice the sum of `x`, up to the rounding of the product. And a sum that folds a sum of terms is a sum for each
+/// term, the sums added behind the loop: the terms of a reduction are of one kind, so the reduction of `q + q * k` and
+/// the two reductions of `q` and of `q * k` are one form.
 pub(crate) fn signs_outwards(body: &Body) -> Body {
     let mut taken = calls::names(body);
     let running = running_states(body);
     let mut types: Option<HashMap<Name, DType>> = None;
     let mut signed: HashMap<Name, Expression> = HashMap::new();
     let mut scales: HashMap<Name, (f64, Expression)> = HashMap::new();
+    let mut kinds: HashMap<Name, Vec<(f64, Expression)>> = HashMap::new();
+    let states: HashSet<Name> = body.defined_states().iter().copied().collect();
     for stmt in body.iter_stmts() {
         if let Statement::Assign(a) = &*stmt
             && let Some(value) = negated(&a.value)
@@ -94,11 +98,49 @@ pub(crate) fn signs_outwards(body: &Body) -> Body {
         {
             scales.insert(a.name, (by, value));
         }
+        if let Statement::Assign(a) = &*stmt
+            && let Some(terms) = terms_added(&a.value)
+            // A term that is the total of another reduction stays in its sum: the loops of a total are one nest.
+            && (a.value.free_vars().iter()).all(|name| !states.contains(name))
+            && let types = types.get_or_insert_with(|| value_types(body))
+            && computed_at(a, types) == Some(Some(DType::F32))
+            && (terms.iter()).all(|(_, term)| type_under(term, types) == Some(DType::F32))
+        {
+            kinds.insert(a.name, terms);
+        }
     }
-    match signed.is_empty() && scales.is_empty() {
-        true => body.clone(),
-        false => signs_in(body, &signed, &scales, &running, &[], &mut taken),
+    if signed.is_empty() && scales.is_empty() && kinds.is_empty() {
+        return body.clone();
     }
+    let read = Outwards {
+        signed,
+        scales,
+        kinds,
+        running,
+    };
+    signs_in(body, &read, &[], &mut taken)
+}
+
+/// What [`signs_outwards`] read of a body: what each negated value is the negation of, what each value a number
+/// takes is taken by, the terms of each sum of several, and the states read while they run.
+struct Outwards {
+    signed: HashMap<Name, Expression>,
+    scales: HashMap<Name, (f64, Expression)>,
+    kinds: HashMap<Name, Vec<(f64, Expression)>>,
+    running: HashSet<Name>,
+}
+
+/// The terms `value` adds up, where it is a sum of two or more and adds no number.
+fn terms_added(value: &Expression) -> Option<Vec<(f64, Expression)>> {
+    let (op, args) = value.operation()?;
+    if !affine_node(op, args, ExprClass::Value) {
+        return None;
+    }
+    let form = affine_terms(value, ExprClass::Value);
+    let sums = form.terms.len() > 1
+        && form.offset == 0.0
+        && (form.terms.iter()).all(|(by, _)| by.is_finite() && *by != 0.0);
+    sums.then_some(form.terms)
 }
 
 /// The number `value` takes one value by, and that value, where it is no sign: `2.0 * x`.
@@ -137,14 +179,8 @@ fn negated(value: &Expression) -> Option<Expression> {
 
 /// [`signs_outwards`] of one scope under loops over `around`: `signed` is what each negated value is the negation of,
 /// and `running` the states read while they run.
-fn signs_in(
-    body: &Body,
-    signed: &HashMap<Name, Expression>,
-    scales: &HashMap<Name, (f64, Expression)>,
-    running: &HashSet<Name>,
-    around: &[Name],
-    taken: &mut HashSet<Name>,
-) -> Body {
+fn signs_in(body: &Body, read: &Outwards, around: &[Name], taken: &mut HashSet<Name>) -> Body {
+    let (signed, scales, running) = (&read.signed, &read.scales, &read.running);
     let minus = |value: Expression| Expression::apply(Operation::Negative, vec![value]);
     let mut out: Vec<Arc<Statement>> = Vec::with_capacity(body.len());
     for stmt in body.stmts() {
@@ -177,16 +213,6 @@ fn signs_in(
                 let Some(accum) = folded(l, *name) else {
                     continue;
                 };
-                let read = accum.value.as_var();
-                let sign = read.and_then(|name| signed.get(name));
-                let scale = read.and_then(|name| scales.get(name));
-                let (by, value) = match (sign, scale) {
-                    (Some(value), _) => (-1.0, value),
-                    (None, Some((by, value))) if accum.dtype.is_none_or(|d| d == DType::F32) => {
-                        (*by, value)
-                    }
-                    _ => continue,
-                };
                 if accum.op.known() != Some(Operation::Add)
                     || accum.base.is_some()
                     || !l.seed
@@ -195,23 +221,50 @@ fn signs_in(
                 {
                     continue;
                 }
-                let sum = fresh(name, taken);
-                let renamed = stmt.nested()[0].map_stmts(&mut |inner| match &**inner {
+                let folds = accum.value.as_var();
+                let float = accum.dtype.is_none_or(|dtype| dtype == DType::F32);
+                // One update alone is taken apart: a second one folds another value into the same total.
+                let updates = stmt.nested()[0].iter_stmts();
+                let updates = updates.iter().filter(
+                    |held| matches!(&***held, Statement::Accum(held) if held.name == *name),
+                );
+                let once = updates.count() == 1;
+                let terms: Vec<(f64, Expression)> = match (
+                    folds.and_then(|name| signed.get(name)),
+                    folds.and_then(|name| scales.get(name)),
+                    folds.and_then(|name| read.kinds.get(name)),
+                ) {
+                    (Some(value), _, _) => vec![(-1.0, value.clone())],
+                    (None, Some((by, value)), _) if float => vec![(*by, value.clone())],
+                    (None, None, Some(terms)) if float && once => terms.clone(),
+                    _ => continue,
+                };
+                let sums: Vec<Name> = terms.iter().map(|_| fresh(name, taken)).collect();
+                let renamed = stmt.nested()[0].map(&mut |inner| match &**inner {
                     Statement::Accum(held) if held.name == *name => {
-                        Some(Arc::new(Statement::Accum(Accum {
-                            name: sum,
-                            value: value.clone(),
-                            ..held.clone()
-                        })))
+                        let apart = sums.iter().zip(&terms).map(|(sum, (_, value))| {
+                            Arc::new(Statement::Accum(Accum {
+                                name: *sum,
+                                value: value.clone(),
+                                ..held.clone()
+                            }))
+                        });
+                        Some(apart.collect())
                     }
-                    _ => Some(inner.clone()),
+                    _ => Some(vec![inner.clone()]),
                 });
                 stmt = with_bodies(&stmt, vec![renamed]);
-                let total = Expression::var(&sum);
-                let total = match by == -1.0 {
-                    true => minus(total),
-                    false => {
-                        Expression::apply(Operation::Multiply, vec![Expression::float(by), total])
+                let total = match (&terms[..], &sums[..]) {
+                    ([(by, _)], [sum]) if *by == -1.0 => minus(Expression::var(sum)),
+                    _ => {
+                        let taken = terms.iter().zip(&sums);
+                        let terms = taken.map(|((by, _), sum)| (*by, Expression::var(sum)));
+                        let form = AffineTerms {
+                            terms: terms.collect(),
+                            offset: 0.0,
+                            float: true,
+                        };
+                        affine_sum(form, &|_| unranked())
                     }
                 };
                 behind.push(assign(name, total, accum.dtype));
@@ -221,7 +274,7 @@ fn signs_in(
         if !nested.is_empty() {
             let bodies = nested
                 .iter()
-                .map(|child| signs_in(child, signed, scales, running, &within, taken));
+                .map(|child| signs_in(child, read, &within, taken));
             let bodies = bodies.collect();
             stmt = with_bodies(&stmt, bodies);
         }
