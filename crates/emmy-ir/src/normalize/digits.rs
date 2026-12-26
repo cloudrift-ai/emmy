@@ -1,10 +1,10 @@
 //! The loops of a nest as one loop: a nest of free loops walks one coordinate, and a read of one of its loops alone is
 //! a quotient or a remainder of that coordinate.
 //!
-//! A loop of 2 around a loop of 4 is a loop of 8: the outer coordinate is `h / 4` and the inner one `h % 4`. Loops
-//! that an index reads together as one coordinate, `3 * a + b` with `b` over three values, are joined first and in
-//! the order the read says, so that index reads the loop itself; then every loop left is joined with the one inside
-//! it.
+//! A loop of 2 around a loop of 4 is a loop of 8: the outer coordinate is `h / 4` and the inner one `h % 4`. Which of
+//! two is the outer one the storage says: the last coordinate of the stored buffer runs fastest ([`storage_order`]).
+//! Loops it says nothing of are joined first where an index reads them together as one coordinate, `3 * a + b` with
+//! `b` over three values, in the order the read says; then every loop left is joined with the one inside it.
 //!
 //! Whether names are read together as one number is asked of the solver ([`one_number`]): the sum that reads them is
 //! one argument at one place, and they are one number where the solver gives them one parameter.
@@ -13,11 +13,15 @@
 //! reads a quotient of a coordinate as its digit wherever it stands ([`crate::solver`]), so it waits for no loop to
 //! be joined, and this step writes the kernel's own loops.
 
+use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use super::axes::{chain_into, free, free_chain};
+use super::axes::{
+    chain_into, each_reduction_turned, free, free_chain, loops_from_their_first_trip,
+    loops_walked_forwards, storage_indexes, storage_order, trips_in_any_order,
+};
 use super::{extend_simplify_ctx, with_bodies};
 use crate::axis::{Axis, Dim};
 use crate::body::Body;
@@ -28,11 +32,13 @@ use crate::solver::solve;
 use crate::statement::{Accum, Loop, Statement};
 use crate::{Name, Result};
 
-/// One coordinate a nest walks: its loop, and its extent.
-#[derive(Clone)]
+/// One coordinate a nest walks, its extent, whether the storage says where it stands ([`storage_order`]), and the
+/// loops of the nest it was joined of, the outermost first.
 struct Walked {
-    held: Loop,
+    axis: Arc<Axis>,
     extent: i64,
+    placed: bool,
+    of: Vec<usize>,
 }
 
 /// `body`, the statements of a nest, with `f` applied to each expression of it, and the result simplified under the
@@ -125,6 +131,21 @@ pub(super) fn read_together(body: &Body, outer: Walk, inner: Walk) -> bool {
         .any(|stmt| (stmt.own_expressions().iter()).any(|e| within(e, outer, inner)))
 }
 
+/// Whether every expression of `body` that reads `outer` or `inner` reads the two together ([`together`]).
+fn read_only_together(body: &Body, outer: Walk, inner: Walk) -> bool {
+    fn within(e: &Expression, outer: Walk, inner: Walk) -> bool {
+        if !e.reads(outer.0) && !e.reads(inner.0) {
+            return true;
+        }
+        match affine_form(e, &|name| name == outer.0 || name == inner.0) {
+            Some((_, terms)) => together(&terms, outer, inner).is_some(),
+            None => e.children().iter().all(|child| within(child, outer, inner)),
+        }
+    }
+    (body.iter_stmts().iter())
+        .all(|stmt| (stmt.own_expressions().iter()).all(|e| within(e, outer, inner)))
+}
+
 /// `e` with the coordinates `outer` and `inner` read as the one coordinate `flat`, which is `outer` by the extent of
 /// `inner` and `inner`: a sum that takes them so reads `flat`, and any other read of one of them its quotient or
 /// what that leaves.
@@ -204,81 +225,291 @@ pub(super) fn divisors(body: &Body, name: Name, ctx: &SimplifyCtx) -> BTreeSet<i
     out
 }
 
-/// The coordinates the loops of `chain` walk; `None` where one has no static extent.
-fn walked(chain: &[Loop]) -> Option<Vec<Walked>> {
-    (chain.iter())
-        .map(|held| {
-            let (held, extent) = (held.clone(), held.axis.extent.as_static()?);
-            Some(Walked { held, extent })
-        })
-        .collect()
+/// Whether the loops of a nest are taken in the order they stand, or in any.
+#[derive(Clone, Copy, PartialEq)]
+enum Trips {
+    InOrder,
+    InAnyOrder,
 }
 
-/// `loops`, the loops of one nest from the outermost, joined, and `terminal`, what the innermost holds, reading what
-/// they are joined to. Loops read together are joined first, in the order their reads say; then every loop left with
-/// the one inside it. Where the trips of the nest keep their order (`in_order`), a loop is joined with the one inside
-/// it alone.
-fn walked_together(
-    mut loops: Vec<Walked>,
-    mut terminal: Body,
-    in_order: bool,
+/// `e` with each sum in it that is affine in its names written as that sum: `3 * (4 * a + b) - 11 * a` is `a + 3 * b`.
+fn sums_flat(e: &Expression) -> Expression {
+    match Affine::of(e, &|_| true) {
+        Some(sum) => sum.expression(),
+        None => e.map_children(&mut sums_flat),
+    }
+}
+
+/// `body` with the coordinate `name` read at `at`, under the ranges `ctx`.
+fn read_at(body: &Body, name: Name, at: &Expression, ctx: &SimplifyCtx) -> Result<Body> {
+    let at = [(name, at.clone())].into();
+    with_expressions_simplified(body, ctx, &|e| match e.reads(name) {
+        true => {
+            let read = e.substitute(&at);
+            sums_flat(&read.simplify(ctx).unwrap_or(read))
+        }
+        false => e.clone(),
+    })
+}
+
+/// The loops of `chain` with each one that `terminal`, what the innermost holds, reads through a quotient or a
+/// remainder by a number the loops of its digits, and `terminal` reading those. A loop divided by two numbers neither of
+/// which divides the other has no digits that serve both, and stays whole.
+fn chain_in_digits(
+    chain: Vec<Loop>,
+    terminal: Body,
     ctx: &SimplifyCtx,
-) -> Result<(Vec<Walked>, Body)> {
-    let under = |loops: &[Walked]| {
-        (loops.iter()).fold(ctx.clone(), |ctx, walked| {
-            extend_simplify_ctx(&ctx, &walked.held.axis)
+) -> Result<(Vec<Loop>, Body)> {
+    let mut under = (chain.iter()).fold(ctx.clone(), |ctx, held| {
+        extend_simplify_ctx(&ctx, &held.axis)
+    });
+    let (mut loops, mut terminal) = (Vec::with_capacity(chain.len()), terminal);
+    for held in chain {
+        let name = held.axis.name;
+        let whole = whole(&held) && held.axis.window.is_none();
+        let by = divisors(&terminal, name, &under);
+        let digits = (held.axis.extent.as_static().filter(|_| whole))
+            .and_then(|extent| cut(name, extent, &by, false))
+            .filter(|digits| (by.iter()).all(|by| digits.iter().any(|digit| digit.by == *by)));
+        let Some(digits) = digits else {
+            loops.push(held);
+            continue;
+        };
+        let first = loops.len();
+        for digit in digits.iter().rev() {
+            let axis = Axis::new(&digit.name, Dim::static_(digit.extent), None);
+            under = extend_simplify_ctx(&under, &axis);
+            // A loop that folds goes on inside with what its first digit starts.
+            let seed = held.seed && (loops.len() == first || free(&held));
+            loops.push(Loop {
+                axis,
+                seed,
+                ..held.clone()
+            });
+        }
+        terminal = read_at(&terminal, name, &digits.sum().expression(), &under)?;
+        let named: Vec<Name> = digits.iter().map(|digit| digit.name).collect();
+        terminal = folding_over(&terminal, &[name], &named);
+    }
+    Ok((loops, terminal))
+}
+
+/// `body` with every fold over one of the loops `given` over the loops `made` in their place.
+fn folding_over(body: &Body, given: &[Name], made: &[Name]) -> Body {
+    body.map(&mut |stmt| {
+        Some(vec![match &**stmt {
+            Statement::Accum(accum) if given.iter().any(|name| accum.axes.contains(name)) => {
+                let others = accum.axes.iter().filter(|name| !given.contains(name));
+                Arc::new(Statement::Accum(Accum {
+                    axes: others.chain(made).copied().collect(),
+                    ..accum.clone()
+                }))
+            }
+            _ => stmt.clone(),
+        }])
+    })
+}
+
+/// The nest of the loops `chain` around `terminal`.
+fn nest_of(chain: &[Loop], terminal: Body) -> Body {
+    (chain.iter().rev()).fold(terminal, |body, held| held.around(body))
+}
+
+/// The coordinates of one nest, and what its innermost loop holds.
+struct Nest {
+    walked: Vec<Walked>,
+    terminal: Body,
+}
+
+impl Nest {
+    /// The nest of the loops `chain` around `terminal`; `None` where one has no static extent.
+    fn of(chain: &[Loop], terminal: Body) -> Option<Nest> {
+        let walked = (chain.iter().enumerate()).map(|(at, held)| {
+            Some(Walked {
+                axis: held.axis.clone(),
+                extent: held.axis.extent.as_static()?,
+                placed: true,
+                of: vec![at],
+            })
+        });
+        Some(Nest {
+            walked: walked.collect::<Option<_>>()?,
+            terminal,
         })
+    }
+
+    fn under(&self, ctx: &SimplifyCtx) -> SimplifyCtx {
+        (self.walked.iter()).fold(ctx.clone(), |ctx, held| {
+            extend_simplify_ctx(&ctx, &held.axis)
+        })
+    }
+
+    /// The first two coordinates, by their places, that `may` be joined and `reads` holds of.
+    fn pair(
+        &self,
+        may: &dyn Fn(usize, usize) -> bool,
+        reads: &dyn Fn(&Body, Walk, Walk) -> bool,
+    ) -> Option<(usize, usize)> {
+        let count = self.walked.len();
+        let pairs = (0..count).flat_map(|outer| (0..count).map(move |inner| (outer, inner)));
+        let walk = |at: usize| (self.walked[at].axis.name, self.walked[at].extent);
+        (pairs.filter(|(outer, inner)| outer != inner && may(*outer, *inner)))
+            .find(|(outer, inner)| reads(&self.terminal, walk(*outer), walk(*inner)))
+    }
+
+    /// The nest with the coordinates at `outer` and `inner` joined ([`joined`]).
+    fn join(&mut self, (outer, inner): (usize, usize), ctx: &SimplifyCtx) -> Result<()> {
+        let (high, low) = (&self.walked[outer], &self.walked[inner]);
+        let one = joined(&self.terminal, &high.axis, &low.axis, &self.under(ctx))?;
+        let (read, axis) = one.expect("a coordinate of a static extent");
+        let given = [high.axis.name, low.axis.name];
+        self.terminal = folding_over(&read, &given, &[axis.name]);
+        self.walked[outer] = Walked {
+            axis,
+            extent: high.extent * low.extent,
+            placed: high.placed && low.placed,
+            of: [&high.of[..], &low.of[..]].concat(),
+        };
+        self.walked.remove(inner);
+        Ok(())
+    }
+
+    /// The nest with every two coordinates nothing reads apart joined.
+    fn join_what_is_one(&mut self, ctx: &SimplifyCtx) -> Result<()> {
+        while let Some(pair) = self.pair(&|_, _| true, &read_only_together) {
+            self.join(pair, ctx)?;
+        }
+        Ok(())
+    }
+}
+
+/// Whether what `terminal` stores, or what it loads where it stores nothing, reads the coordinate of `held` in its
+/// digits: a whole number of times each.
+fn read_in_digits(held: &Loop, terminal: &Body, ctx: &SimplifyCtx) -> Result<bool> {
+    let (digits, read) = chain_in_digits(vec![held.clone()], terminal.clone(), ctx)?;
+    let digit = |name: Name| digits.iter().any(|held| held.axis.name == name);
+    let indexes = storage_indexes(&read);
+    Ok((indexes.iter().flatten()).all(|part| affine_form(part, &digit).is_some()))
+}
+
+/// `terminal`, what the loop `held` holds, with the trips of that loop from the last to the first, where storage reads
+/// its coordinate in digits only so ([`read_in_digits`]): `(71 - h) / 24` is a digit of the trip counted from the end.
+fn read_from_the_end(held: &Loop, terminal: &Body, ctx: &SimplifyCtx) -> Result<Option<Body>> {
+    let (name, extent) = (held.axis.name, held.axis.extent.as_static());
+    let Some(extent) = extent.filter(|_| held.axis.window.is_none()) else {
+        return Ok(None);
     };
-    let mut rest = false;
-    'joined: loop {
-        for outer in 0..loops.len() {
-            for inner in (0..loops.len()).filter(|inner| *inner != outer) {
-                let (high, low) = (&loops[outer], &loops[inner]);
-                let (a, b) = (&high.held.axis, &low.held.axis);
-                let next = inner == outer + 1;
-                let together =
-                    || read_together(&terminal, (a.name, high.extent), (b.name, low.extent));
-                if !(rest && next) && ((in_order && !next) || !together()) {
-                    continue;
-                }
-                let Some((read, axis)) = joined(&terminal, a, b, &under(&loops))? else {
-                    continue;
-                };
-                let extent = high.extent * low.extent;
-                let held = Loop {
-                    axis,
-                    ..high.held.clone()
-                };
-                terminal = read;
-                loops[outer] = Walked { held, extent };
-                loops.remove(inner);
-                continue 'joined;
+    if read_in_digits(held, terminal, ctx)? {
+        return Ok(None);
+    }
+    let last = Expression::int(extent - 1);
+    let from_the_end = Expression::binary(Operation::Subtract, last, Expression::var(&name));
+    let turned = read_at(
+        terminal,
+        name,
+        &from_the_end,
+        &extend_simplify_ctx(ctx, &held.axis),
+    )?;
+    Ok(read_in_digits(held, &turned, ctx)?.then_some(turned))
+}
+
+/// The nest of the loops `chain`, all of static extents, around `terminal` as one loop: its coordinate, and what it
+/// holds. `split` reads the loops of a nest and what the innermost holds. `None` where the nest is that one loop.
+///
+/// Where the trips stand in any order, loops nothing reads apart are one, and the loops are read in their digits
+/// ([`chain_in_digits`]), each walked forwards from its first trip. The digits stand in storage order
+/// ([`storage_order`]). So a loop that walks the digits of its store in another order is written as the one that walks
+/// its cells in a row. Digits the storage does not place are joined first where an index reads them together, in the
+/// order the read says; every other is joined with the one inside it.
+fn one_loop(
+    chain: Vec<Loop>,
+    terminal: Body,
+    split: &dyn Fn(&Loop) -> (Vec<Loop>, Body),
+    trips: Trips,
+    ctx: &SimplifyCtx,
+) -> Result<Option<(Arc<Axis>, Body)>> {
+    let mut moved = chain.len() > 1;
+    let Some(mut nest) = Nest::of(&chain, terminal) else {
+        return Ok(None);
+    };
+    if trips == Trips::InAnyOrder {
+        let walks = |e: &Expression| chain.iter().any(|held| e.reads(held.axis.name));
+        nest.terminal =
+            with_expressions_simplified(&nest.terminal, &nest.under(ctx), &|e| match walks(e) {
+                true => sums_flat(e),
+                false => e.clone(),
+            })?;
+        nest.join_what_is_one(ctx)?;
+        let mut loops: Vec<Loop> = (nest.walked.iter().zip(&chain))
+            .map(|(walked, held)| Loop {
+                axis: walked.axis.clone(),
+                ..held.clone()
+            })
+            .collect();
+        let under = nest.under(ctx);
+        for held in &loops {
+            if let Some(turned) = read_from_the_end(held, &nest.terminal, &under)? {
+                (nest.terminal, moved) = (turned, true);
             }
         }
-        if !rest {
-            rest = true;
-            continue 'joined;
+        let given = loops.len();
+        (loops, nest.terminal) = chain_in_digits(loops, nest.terminal, ctx)?;
+        if loops.len() > given {
+            let digits = nest_of(&loops, nest.terminal.clone());
+            let turned = loops_from_their_first_trip(&loops_walked_forwards(&digits)?)?;
+            if let [only] = turned.stmts()
+                && let Statement::Loop(outer) = &**only
+                && turned != digits
+            {
+                let (chain, read) = split(outer);
+                if chain.len() == loops.len() {
+                    (loops, nest.terminal, moved) = (chain, read, true);
+                }
+            }
         }
-        return Ok((loops, terminal));
+        let Some(digits) = Nest::of(&loops, nest.terminal) else {
+            return Ok(None);
+        };
+        nest = digits;
+        nest.join_what_is_one(ctx)?;
+        let axes: Vec<Arc<Axis>> = nest.walked.iter().map(|held| held.axis.clone()).collect();
+        let mut given: Vec<Option<Walked>> = nest.walked.into_iter().map(Some).collect();
+        nest.walked = (storage_order(&nest.terminal, &axes)?.into_iter())
+            .filter_map(|(at, placed)| {
+                Some(Walked {
+                    placed,
+                    ..given[at].take()?
+                })
+            })
+            .collect();
     }
+    while nest.walked.len() > 1 {
+        let anywhere = |at: usize| !nest.walked[at].placed;
+        let may =
+            |outer: usize, inner: usize| inner == outer + 1 || anywhere(outer) && anywhere(inner);
+        let pair = nest.pair(&may, &read_together).unwrap_or((0, 1));
+        nest.join(pair, ctx)?;
+    }
+    let one = &nest.walked[0];
+    Ok((moved || !one.of.is_sorted()).then(|| (one.axis.clone(), nest.terminal)))
 }
 
 /// The nest `outer` heads as one loop; `None` where it is one already, or stays as it is.
 fn as_one_loop(outer: &Loop, ctx: &SimplifyCtx) -> Result<Option<Arc<Statement>>> {
     let (chain, given) = free_chain(outer);
-    let Some(loops) = walked(&chain) else {
-        return Ok(None);
-    };
     // A nest that reads its own store back along a loop runs that loop's rounds in order, and is left as it is.
-    if chain.iter().any(|held| given.reads_back(&held.axis.name)) {
+    let stays = |held: &Loop| !whole(held) || given.reads_back(&held.axis.name);
+    if chain.iter().any(stays) {
         return Ok(None);
     }
-    let (loops, terminal) = walked_together(loops, given, false, ctx)?;
-    if loops.len() == chain.len() {
-        return Ok(None);
-    }
-    let made = (loops.iter().rev()).fold(terminal, |body, walked| walked.held.around(body));
-    Ok(Some(made.stmts()[0].clone()))
+    let one = one_loop(chain, given, &free_chain, Trips::InAnyOrder, ctx)?;
+    Ok(one.map(|(axis, body)| {
+        Arc::new(Statement::Loop(Loop {
+            axis,
+            body,
+            ..outer.clone()
+        }))
+    }))
 }
 
 /// The reductions `body` goes on with: every one it folds outside the loops that start their own.
@@ -410,8 +641,7 @@ fn every_total_at_once(outer: &Loop) -> Loop {
 /// `None` where it is one loop already, or stays as it is. A loop goes on into the one loop of its body that goes on
 /// with its reductions, and a value computed beside that loop goes in with it.
 fn folded_together(outer: &Loop, ctx: &SimplifyCtx) -> Result<Option<Arc<Statement>>> {
-    let goes_on = |stmt: &Arc<Statement>| matches!(&**stmt, Statement::Loop(l) if !l.seed);
-    let (chain, given) = chain_into(outer, &goes_on, &whole, &value);
+    let (chain, given) = fold_chain(outer);
     let folds = gone_on_with(&given);
     let names: Vec<Name> = chain.iter().map(|held| held.axis.name).collect();
     let over = |accum: &Accum| {
@@ -429,9 +659,6 @@ fn folded_together(outer: &Loop, ctx: &SimplifyCtx) -> Result<Option<Arc<Stateme
     {
         return Ok(None);
     }
-    let Some(loops) = walked(&chain) else {
-        return Ok(None);
-    };
     // The trips keep their order where something is read or stored from one to the next, and no value moves then.
     let in_order = !given.writes().is_empty()
         || (folds.iter()).any(|fold| {
@@ -442,34 +669,76 @@ fn folded_together(outer: &Loop, ctx: &SimplifyCtx) -> Result<Option<Arc<Stateme
     if in_order && given.len() > chain[chain.len() - 1].body.len() {
         return Ok(None);
     }
-    let (loops, read) = walked_together(loops, given, in_order, ctx)?;
-    let [one] = &loops[..] else {
-        return Ok(None);
+    let trips = match in_order {
+        true => Trips::InOrder,
+        false => Trips::InAnyOrder,
     };
-    let axis = one.held.axis.clone();
-    let body = read.map(&mut |stmt| {
-        Some(vec![match &**stmt {
-            Statement::Accum(accum) if over(accum) > 0 => {
-                let others = accum.axes.iter().filter(|name| !names.contains(name));
-                Arc::new(Statement::Accum(Accum {
-                    axes: others.copied().chain([axis.name]).collect(),
-                    ..accum.clone()
-                }))
-            }
-            _ => stmt.clone(),
-        }])
-    });
-    Ok(Some(Arc::new(Statement::Loop(Loop {
+    Ok(folded_as_one(outer, chain, given, trips, ctx)?
+        .map(Statement::Loop)
+        .map(Arc::new))
+}
+
+/// The loops of the nest `outer` heads that go on with its reductions, and what the innermost holds.
+fn fold_chain(outer: &Loop) -> (Vec<Loop>, Body) {
+    let goes_on = |stmt: &Arc<Statement>| matches!(&**stmt, Statement::Loop(l) if !l.seed);
+    chain_into(outer, &goes_on, &whole, &value)
+}
+
+/// `outer`, which heads the loops `chain` around `given`, as one loop its reductions fold over ([`one_loop`]).
+fn folded_as_one(
+    outer: &Loop,
+    chain: Vec<Loop>,
+    given: Body,
+    trips: Trips,
+    ctx: &SimplifyCtx,
+) -> Result<Option<Loop>> {
+    let made = one_loop(chain, given, &fold_chain, trips, ctx)?;
+    Ok(made.map(|(axis, body)| Loop {
         axis,
         body,
         ..outer.clone()
-    }))))
+    }))
+}
+
+/// `body` with every loop that folds one reduction walking the digits of what it reads in one order
+/// ([`one_loop`]). A loop of several is asked as a loop for each ([`each_reduction_turned`]).
+fn folds_in_storage_order(body: &Body) -> Result<Body> {
+    let failed = RefCell::new(None);
+    let turned = each_reduction_turned(body, &|stmt| {
+        let Statement::Loop(l) = &**stmt else {
+            return stmt.clone();
+        };
+        let one = gone_on_with(&l.body).len() == 1 && l.body.writes().is_empty();
+        if !one || !l.is_reduce() || !whole(l) || !trips_in_any_order(l) {
+            return stmt.clone();
+        }
+        let (chain, given) = (vec![l.clone()], l.body.clone());
+        let ctx = SimplifyCtx::empty();
+        match folded_as_one(l, chain, given, Trips::InAnyOrder, &ctx) {
+            Ok(Some(made)) => Arc::new(Statement::Loop(made)),
+            Ok(None) => stmt.clone(),
+            Err(error) => {
+                failed.replace(Some(error));
+                stmt.clone()
+            }
+        }
+    })?;
+    match failed.into_inner() {
+        Some(error) => Err(error),
+        None => Ok(turned),
+    }
 }
 
 /// `body` with every nest of free loops one loop ([`as_one_loop`]), and the loops one reduction folds over one loop
 /// ([`folded_together`]), the loop of a total another one folds among them
-/// ([`every_total_at_once`]). `ctx` are the ranges of the coordinates around it.
+/// ([`every_total_at_once`]). Each walks the digits of what it stores in storage order, and one that stores nothing
+/// those of what it loads ([`one_loop`]). `ctx` are the ranges of the coordinates around it.
 pub fn nests_as_one_loop(body: &Body, ctx: &SimplifyCtx) -> Result<Body> {
+    folds_in_storage_order(&joined_nests(body, ctx)?)
+}
+
+/// `body` with the loops of each nest joined.
+fn joined_nests(body: &Body, ctx: &SimplifyCtx) -> Result<Body> {
     let stmts: Result<Vec<Arc<Statement>>> = (body.stmts().iter())
         .map(|stmt| {
             let Statement::Loop(l) = &**stmt else {
@@ -485,7 +754,7 @@ pub fn nests_as_one_loop(body: &Body, ctx: &SimplifyCtx) -> Result<Body> {
                     return Ok(made);
                 }
             }
-            let inner = nests_as_one_loop(&l.body, &extend_simplify_ctx(ctx, &l.axis))?;
+            let inner = joined_nests(&l.body, &extend_simplify_ctx(ctx, &l.axis))?;
             Ok(match inner.ptr_eq(&l.body) {
                 true => stmt.clone(),
                 false => with_bodies(stmt, vec![inner]),

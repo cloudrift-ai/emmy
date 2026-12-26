@@ -1,13 +1,13 @@
 //! The axis steps: a free loop of extent one is inlined, a canonical extent-one reduction is its single update, and the
 //! free loops of a nest take row-major output storage order. A fold names the loop it stands in.
 
-use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::calls;
 use super::siblings::reductions_apart;
 use super::{assign, canonicalize_expressions, distinct_names, with_bodies};
+use crate::axis::Axis;
 use crate::body::{Body, free_ssa};
 use crate::elementwise::Operation;
 use crate::expr::{Expression, affine_form};
@@ -241,7 +241,7 @@ pub fn drop_size_one_reduce_axes(body: &Body) -> Body {
 /// Whether the trips of `l` can be taken in any order: it walks its range a trip at a time, no trip reads what another stored,
 /// and what it folds over the axis is folded by an operation that takes its operands in any order, read by nothing
 /// while it runs.
-fn trips_in_any_order(l: &Loop) -> bool {
+pub(super) fn trips_in_any_order(l: &Loop) -> bool {
     let axis = l.axis.name;
     let whole = !l.unroll && !l.unrolled && l.step.is_none();
     if !whole || l.body.reads_back(&axis) {
@@ -432,7 +432,7 @@ fn read_from_its_other_end(body: &Body, l: &Loop) -> bool {
 /// `body` with each loop what `turn` makes of it. A loop of several reductions that stays as it is is asked again as a
 /// loop for each: which loop held a reduction says nothing, so the order one takes its trips in says nothing of
 /// another's, and the loops that walk alike then are one loop again.
-fn each_reduction_turned(
+pub(super) fn each_reduction_turned(
     body: &Body,
     turn: &dyn Fn(&Arc<Statement>) -> Arc<Statement>,
 ) -> Result<Body> {
@@ -586,33 +586,31 @@ pub(crate) fn folds_that_name_their_loop(body: &Body) -> Body {
 
 // --- the free-loop order ----------------------------------------------------------------------------------
 
-/// How far from the right the stores of `stmts` carry `axis`: the depth of its loop in row-major storage order. `None`
-/// where they do not agree on it or carry it at a stride.
-fn output_storage_depth(stmts: &Body, axis: &Name) -> Option<usize> {
-    let mut depths: Vec<usize> = Vec::new();
-    for write in stmts.writes() {
-        let Statement::Write(w) = &**write.stmt() else {
-            continue;
-        };
-        let mut positions = Vec::new();
-        for (position, expression) in w.index.iter().enumerate() {
-            if !expression.reads(*axis) {
-                continue;
-            }
-            if let Some((_, coeffs)) = affine_form(expression, &|name| name == **axis)
-                && coeffs.get(axis).copied().unwrap_or(0) != 1
-            {
-                return None;
-            }
-            positions.push(position);
-        }
-        if let Some(last) = positions.last() {
-            depths.push(w.index.len() - last - 1);
-        }
-    }
-    match depths.first() {
-        Some(first) if depths.iter().all(|d| d == first) => Some(*first),
+/// Where an index carries `axis`: how far from the right the last coordinate that reads it is, and the number that
+/// takes it by there. The lesser of two such is the one that runs faster in row-major order.
+fn storage_place(index: &[Expression], axis: Name) -> Option<(usize, u64)> {
+    let last = index.iter().rposition(|part| part.reads(axis))?;
+    let taken = affine_form(&index[last], &|name| name == axis)
+        .and_then(|(_, taken)| taken.get(&axis).copied());
+    Some((index.len() - last - 1, taken.unwrap_or(1).unsigned_abs()))
+}
+
+/// The indexes of the stores of `stmts`, or of the loads of a body that stores nothing.
+pub(super) fn storage_indexes(stmts: &Body) -> Vec<Vec<Expression>> {
+    let index = |stmt: &Arc<Statement>, stored: bool| match &**stmt {
+        Statement::Write(write) if stored => Some(write.index.to_vec()),
+        Statement::Load(load) if !stored => Some(load.index.to_vec()),
         _ => None,
+    };
+    let stmts = stmts.iter_stmts();
+    let of = |stored| -> Vec<Vec<Expression>> {
+        (stmts.iter())
+            .filter_map(|stmt| index(stmt, stored))
+            .collect()
+    };
+    match of(true) {
+        stores if stores.is_empty() => of(false),
+        stores => stores,
     }
 }
 
@@ -670,46 +668,104 @@ pub(super) fn chain_into(
     }
 }
 
-/// The free loops `chain` of one nest in order, the outermost first, by their places in the chain: read off `terminal`,
-/// the nest with every statement in its innermost loop. A loop stands by the depth the stores carry its coordinate at,
-/// the last coordinate innermost, and one they do not place stands outside those. Loops the stores do not tell apart
-/// stand by what each is to the nest ([`role`]), every loop that has its place a coordinate of its own: by its number
-/// with no buffer named, by its extent, then by its number with the buffers named. Two that tie in all three are the
-/// nest's to swap. The order the nest was given in is read nowhere else.
-fn storage_order(terminal: &Body, chain: &[Loop]) -> Result<Vec<usize>> {
-    let names: Vec<Name> = chain.iter().map(|held| held.axis.name).collect();
-    let depths: Vec<Option<Reverse<usize>>> = (names.iter())
-        .map(|name| output_storage_depth(terminal, name).map(Reverse))
+/// The loops over `axes` of one nest in order, the outermost first, by their places in `axes`, and whether storage says
+/// where each stands: read off `terminal`, the nest with every statement in its innermost loop. Of two loops one store
+/// carries, the one of the last coordinate runs faster, and of two that one coordinate reads, `4 * a + b`, the one it
+/// takes by the lesser number ([`storage_place`]). One no store carries stands outside those. A nest that stores nothing
+/// folds a reduction, and its loads say it. Two that one store carries one way and another the other way have no order
+/// by storage, and storage does not say where they stand.
+///
+/// Loops it does not tell apart stand by what each is to the nest ([`role`]), every loop that has its place a coordinate
+/// of its own: by its number with no buffer named, by its extent, then by its number with the buffers named. Two that
+/// tie in all three are the nest's to swap. The order the nest was given in is read nowhere else.
+pub(super) fn storage_order(terminal: &Body, axes: &[Arc<Axis>]) -> Result<Vec<(usize, bool)>> {
+    let names: Vec<Name> = axes.iter().map(|axis| axis.name).collect();
+    let places: Vec<Vec<Option<(usize, u64)>>> = (storage_indexes(terminal).iter())
+        .map(|index| {
+            names
+                .iter()
+                .map(|name| storage_place(index, *name))
+                .collect()
+        })
         .collect();
-    let mut order: Vec<usize> = (0..chain.len()).collect();
-    order.sort_by_key(|at| depths[*at]);
-    let alone = |at: &&usize| {
-        depths
-            .iter()
-            .filter(|depth| **depth == depths[**at])
-            .count()
-            == 1
+    let carried = |at: usize| places.iter().any(|place| place[at].is_some());
+    let says = |outer: usize, inner: usize| match (carried(outer), carried(inner)) {
+        (true, true) => {
+            (places.iter()).any(|place| place[inner].is_some() && place[outer] > place[inner])
+        }
+        (out, held) => !out && held,
     };
-    let mut kept: Vec<Name> = order.iter().filter(alone).map(|at| names[*at]).collect();
-    let mut out = Vec::with_capacity(order.len());
-    for group in order.chunk_by(|one, other| depths[*one] == depths[*other]) {
-        let mut left = group.to_vec();
-        while left.len() > 1 {
-            let mut keys = Vec::with_capacity(left.len());
-            for at in &left {
-                let extent = &chain[*at].axis.extent;
+    let outside = |outer: usize, inner: usize| says(outer, inner) && !says(inner, outer);
+    let all = 0..axes.len();
+    let placed =
+        |at: usize| carried(at) && !all.clone().any(|other| says(at, other) && says(other, at));
+    // What a fold adds is a value like any other to the question what a loop is to the nest.
+    let folds: Vec<Name> = match terminal.writes().is_empty() {
+        true => (terminal.stmts().iter())
+            .filter_map(|stmt| match &**stmt {
+                Statement::Accum(fold) => Some(fold.name),
+                _ => None,
+            })
+            .collect(),
+        false => Vec::new(),
+    };
+    let asked = match folds.is_empty() {
+        true => terminal.clone(),
+        false => Body::new(
+            (terminal.stmts().iter())
+                .map(|stmt| match &**stmt {
+                    Statement::Accum(fold) => {
+                        super::assign(&fold.name, fold.value.clone(), fold.dtype)
+                    }
+                    _ => stmt.clone(),
+                })
+                .collect(),
+        ),
+    };
+    let what = |at: usize, kept: &[Name], input: &dyn Fn(&Name) -> Key| {
+        let of = |gives| role(&asked, gives, &names, at, kept, input);
+        match folds.is_empty() {
+            true => Ok(vec![of(None)?]),
+            false => folds
+                .iter()
+                .map(|fold| of(Some(*fold)))
+                .collect::<Result<Vec<_>>>(),
+        }
+    };
+    let ordered = |at: &usize| {
+        let mut others = all.clone().filter(|other| other != at);
+        others.all(|other| outside(*at, other) || outside(other, *at))
+    };
+    let mut kept: Vec<Name> = all.clone().filter(ordered).map(|at| names[at]).collect();
+    let (mut left, mut out) = (
+        all.clone().collect::<Vec<_>>(),
+        Vec::with_capacity(axes.len()),
+    );
+    while !left.is_empty() {
+        let mut first: Vec<usize> = (left.iter().copied())
+            .filter(|at| !left.iter().any(|other| outside(*other, *at)))
+            .collect();
+        // Three stores can say three loops stand each outside the next.
+        if first.is_empty() {
+            first = left.clone();
+        }
+        let mut next = first[0];
+        if first.len() > 1 {
+            let mut keys = Vec::with_capacity(first.len());
+            for at in &first {
+                let extent = &axes[*at].extent;
                 keys.push((
-                    role(terminal, None, &names, *at, &kept, &|_| Key::None)?,
+                    what(*at, &kept, &|_| Key::None)?,
                     (extent.as_static(), extent.expression.text()),
-                    role(terminal, None, &names, *at, &kept, &spelled_key)?,
+                    what(*at, &kept, &spelled_key)?,
                 ));
             }
-            let first = (0..left.len()).min_by_key(|at| &keys[*at]);
-            let first = left.remove(first.expect("a group holds a loop"));
-            kept.push(names[first]);
-            out.push(first);
+            let least = (0..first.len()).min_by_key(|at| &keys[*at]);
+            next = first[least.expect("a loop is left")];
         }
-        out.extend(left);
+        left.retain(|at| *at != next);
+        kept.push(names[next]);
+        out.push((next, placed(next)));
     }
     Ok(out)
 }
@@ -764,7 +820,9 @@ fn in_storage_order(body: &Body, settled: usize) -> Result<Body> {
                 _ => false,
             };
             if in_any_order {
-                let mut order = storage_order(&terminal, &chain)?;
+                let axes: Vec<Arc<Axis>> = chain.iter().map(|held| held.axis.clone()).collect();
+                let order = storage_order(&terminal, &axes)?;
+                let mut order: Vec<usize> = order.into_iter().map(|(at, _)| at).collect();
                 order.sort_by_key(|at| !steps.contains(at));
                 if !order.iter().copied().eq(0..chain.len()) {
                     let nest = (order.iter().rev())

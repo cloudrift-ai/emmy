@@ -74,8 +74,9 @@ The list below is as it was found. These entries were closed on the prototype br
 | 1.2 | Two equal halves are joined only where they were spelled alike | closed: each part is compared by the form it has alone |
 | | A loop some loads read forwards and some backwards | closed by decision: the buffer of the least role in the kernel reads the coordinate forwards, the role read with every load of the loop forwards; names say only between buffers the kernel cannot tell apart |
 | 3.1 to 3.4 | Laws the table does not have | closed by decision: all four are laws of the test's table now. `maximum(x, x)` is `x` and a quotient by a number whose reciprocal is exact is the product by it, both exact; zero over a value is zero and a sum that adds an infinity is that infinity, both under the assumption the design states, that a value a kernel computes is finite |
+| 1.4 | The digits of a loop have two orders | closed: in storage order, the last dimension of the stored buffer fastest; a reduction takes the order of its loads |
 
-Still open: 1.4, 1.14 to 1.16, 2.2, 5.1 and 5.2. Of 1.8 these stay in parts:
+Still open: 1.14 to 1.16, 2.2, 5.1 and 5.2. Of 1.8 these stay in parts:
 
 - A maximum with every trip written out: its loop would start from a number the kernel does not hold (2.2).
 - A sum of one value over several trips, which stays a loop while written out it is that many times the value.
@@ -85,19 +86,16 @@ Still open: 1.4, 1.14 to 1.16, 2.2, 5.1 and 5.2. Of 1.8 these stay in parts:
   three.
 
 Two sums of one length a step apart are one sum over both loops, with a hole between them or an overlap: the taps of a
-convolution are such. A loop whose one reduction, or whose stores, some loads read one way and some the other stays as
-written, and so does a loop that walks its trips in the order of other digits (`X[2 * (h % 12) + h / 12]`). The rule of
-3.3 was tried without and put back: a crate test holds a chain of quotients from zero to the number it folds to.
+convolution are such. A loop read by a quotient by 4 and one by 3, which no digits serve both, stays as written.
 
 ## Decided
 
-Decided by the user on 2026-12-26. None of these is built yet.
+Decided by the user on 2026-12-26. What is built has moved to the table above.
 
 | | Question | Decision |
 | --- | --- | --- |
 | 1.8 | A sum of one value over several trips: a loop, or that many times the value | That many times the value: a loop of 3 trips that adds `x` is `3.0 * x`, as `x + x + x` already is |
 | 2.2 | The start of a maximum: `-1e30` as the kernels start it, or `-inf` | `-inf`. A maximum over one trip is that trip, and a loop and its trips written out are one form. Every kernel that takes a maximum changes its start, in the code generators too |
-| 1.4 | The order of the digits of a joined loop | From the store: the last dimension of the stored buffer runs fastest. This also covers a loop that walks its trips in the order of other digits |
 | 1.1 | Two trips of which one index rises and another falls | Take the solver change that joins them, though it changes which chains of two steps roll. Every stored form that moves is listed |
 
 ## How to see one

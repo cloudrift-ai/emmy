@@ -1068,14 +1068,14 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   decode-softmax values that fusion hoists into the enclosing scope; copy-alias elimination then removes the identity
   update before total reduction lifting.
 - `free_loops_in_storage_order` — the free loops of one nest stand in row-major output storage order: the loop of the
-  coordinate the stores carry last is the innermost, and a loop the stores do not place stands outside those. Loops the
-  stores do not tell apart stand by what each is to the nest: the number of the nest with that loop singled out, first
-  with no buffer named, then the loop's extent, then with the buffers named. So the order the nest was given in decides
-  nothing. What stands between two free loops and computes values alone is no part of the order. A loop along which a
-  nest reads its own store back is the steps of a state the nest carries: they run in order, outside the other loops.
-  A nest with two such loops, or that reads the state at the step it stores, keeps its order. A cross-CTA partition
-  coordinate occupies the workspace's leading index, so the same rule keeps it outside the axes it partitions without
-  a naming convention.
+  coordinate the stores carry last is the innermost, of two that one coordinate reads, `4 * a + b`, the one it takes
+  by the lesser number, and a loop no store carries stands outside those. Loops the stores do not tell apart stand by
+  what each is to the nest: the number of the nest with that loop singled out, first with no buffer named, then the
+  loop's extent, then with the buffers named. So the order the nest was given in decides nothing. What stands between
+  two free loops and computes values alone is no part of the order. A loop along which a nest reads its own store back
+  is the steps of a state the nest carries: they run in order, outside the other loops. A nest with two such loops, or
+  that reads the state at the step it stores, keeps its order. A cross-CTA partition coordinate occupies the
+  workspace's leading index, so the same rule keeps it outside the axes it partitions without a naming convention.
 - `nests_that_go_on` — the stores of one buffer that are one computation at places in a row are one loop over all of
   them, whatever parts they were given in: two loops, a loop and a trip beside it, one loop with a store for each part,
   or every trip written out. A part is one store with all it computes, wherever in the scopes around it a value stands,
@@ -1214,18 +1214,23 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   from the operation: zero for a sum, minus infinity for a maximum. A range may be empty, and the reduction is then its
   neutral value.
 - `nests_as_one_loop` — a nest of free loops is one loop, and a read of one of its loops alone is a quotient or a
-  remainder of it: a loop of 2 around a loop of 4 is a loop of 8, read at `h / 4` and at `h % 4`. Loops an index reads
-  together as one coordinate, `3 * a + b` with `b` over three values, are joined first and in the order the read says,
-  so that index reads the loop itself; then every loop left is joined with the one inside it. Whether names are read
-  together as one number is asked of the solver: the sum is one argument at one place, and they are one number where
-  it gives them one parameter. A nest that reads its own store back keeps its loops. The loops one reduction folds
-  over, nested to any depth, are joined in the same way, and a value computed between two of them goes in with the
-  inner one. An inner loop with a total of its own is one of them where the outer loop folds that total by the same
-  operation at the same type and nothing else reads it: a sum of sums is one sum. Where a statement of the nest reads
-  the running total, or stores, the trips keep their order.
-  It runs ahead of the rule in each round of the second layer: the rule reads a quotient of a coordinate as its digit
-  wherever it stands, so it finds the same subroutines in the nests and in the one loop, and reads the kernel once. So
-  an identity is read off the normal form written out, where the loops stand in their digits.
+  remainder of it: a loop of 2 around a loop of 4 is a loop of 8, read at `h / 4` and at `h % 4`. The digits of the
+  one loop stand in storage order: the last coordinate of the stored buffer runs fastest, and a reduction, which
+  stores nothing, takes the order of its loads. So the loops are read in their digits first, a loop that is one
+  already too: one that walks the digits of its store in another order, `O[h % 2, h / 2]`, is written as the one that
+  walks its cells in a row, and `X[2 * (h % 12) + h / 12]` in a sum is `X[h]`. Digits nothing reads apart are one
+  digit. Where two stores carry two digits each in its own order, storage has none for them: the two are joined first
+  where an index reads them together as one coordinate, `3 * a + b` with `b` over three values, in the order the read
+  says, and else stand by what each is to the nest, as free loops do. Whether names are read together as one number is
+  asked of the solver: the sum is one argument at one place, and they are one number where it gives them one
+  parameter. A nest that reads its own store back keeps its loops. The loops one reduction folds over, nested to any
+  depth, are joined in the same way, and a value computed between two of them goes in with the inner one. An inner
+  loop with a total of its own is one of them where the outer loop folds that total by the same operation at the same
+  type and nothing else reads it: a sum of sums is one sum. Where a statement of the nest reads the running total, or
+  stores, the trips keep their order. It runs ahead of the rule in each round of the second layer: the rule reads a
+  quotient of a coordinate as its digit wherever it stands, so it finds the same subroutines in the nests and in the
+  one loop, and reads the kernel once. So an identity is read off the normal form written out, where the loops stand
+  in their digits.
 - `loops_in_their_digits` — that one loop read as the nest its reads name: a loop read through a quotient or a
   remainder by a number is the loops of its digits, the most significant outermost, and every read of it is a sum of
   them. It is a reading and no step of the normal form. A reader that places a kernel by its loops takes it: the
