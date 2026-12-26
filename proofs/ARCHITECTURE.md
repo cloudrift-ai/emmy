@@ -18,12 +18,17 @@ form.
 A kernel is a Loop IR body over buffers of fixed sizes, with one float type and nothing but these:
 
 - **Statements.** A loop over a whole axis, a reduce loop with a range from zero to an index of the loops around it, a
-  load, an assignment, a reduction by `add` or `maximum`, a store, and a `Let` of a literal.
-- **In an index.** Loop coordinates and integer literals, `+`, `-`, `*` by a literal, and `/` and `%` by a positive
-  literal.
+  load, an assignment, a choice, a reduction by `add` or `maximum`, a store, and a `Let` of a literal.
+- **In an index.** Loop coordinates and integer literals, `+`, `-`, `*` by a literal, `/` and `%` by a positive
+  literal, and the minimum and the maximum of two indices, which clamp one: `X[max(i - 1, 0)]`.
 - **In a value.** `add`, `subtract`, `negative`, `multiply` and `maximum`, whose laws the proof knows, `divide`, of
   which it knows two, and the opaque `exp`, `rsqrt`, `silu`, `sin` and `cos`, of which it knows only the operands. A
   literal is a rational number: no infinity.
+
+A choice is `v = i <= j ? x : y`, where `i` and `j` are two indices. So its test reads loop coordinates and literals,
+never a buffer. The one comparison is enough: `i < j` is `i + 1 <= j`, and `i = j` is a choice in the arm of another. A
+choice is a statement of its own, and another value reads it by its name. Both arms are values the kernel has at hand,
+so a load that only one arm uses runs at every trip, and its place needs a clamp where it would leave the buffer.
 
 The laws (`Equal`) are these:
 
@@ -48,6 +53,18 @@ loop is not the maximum of its trips alone. A maximum over no trip would be `-1e
 **One law of the normalizer is outside the proved opset:** a sum that adds an infinity is that infinity. No literal here
 is an infinity, so there is nothing for it to say. An infinity in the opset would be a second kind of number, with no
 product by zero and no difference with itself, and a sum could no longer be its coefficients.
+
+**A choice and a clamp need no law and no change to the form.** Both read loop coordinates alone, so running the kernel
+decides them at each trip: a clamp is its integer, and a choice is the arm it takes. A term has no choice in it, and the
+form is built from the terms. Where the terms of the two arms are different computations, the cells that take one arm and
+those that take the other stand in different nests. A causal mask is two nests, the triangle it keeps and the one it
+masks. A clamped range is one more way to say how many operands a trip has.
+
+**A mask by `-1e30` under `exp` is not a shorter range.** A sum masked by zero, `sum over j in 0..n of (j <= i ? X[j] :
+0)`, is the sum over the shorter range `0..i + 1`, since adding zero changes nothing. A maximum masked by `-1e30` is
+the maximum over the shorter range, since it starts from `-1e30`. But a sum of `exp` of a score masked by `-1e30` is
+not the sum over the shorter range. The masked operands are `exp(-1e30)`, and no law says what that is. To make the two
+one computation takes a literal `-inf` and laws for it, which is not decided.
 
 ## The normal form
 
@@ -89,8 +106,8 @@ one to run or to read.
 ## Which kernels have one
 
 Every well-formed one (`WellFormed`): the condition is that the kernel runs, and nothing about its form. Every name is
-read where it holds a value, every load and store is inside its buffer, and every loop takes a trip. It stores every
-output cell once, and no buffer is both an input and an output.
+read where it holds a value, also in the arm a choice does not take, every load and store is inside its buffer, and
+every loop takes a trip. It stores every output cell once, and no buffer is both an input and an output.
 
 An irregular kernel has its form like any other:
 
@@ -118,8 +135,8 @@ nothing else:
    normal form in one statement, on the terms the kernels store, before any spelling.
 
 `Examples` shows the definitions at work: the matrix product, splitting and merging heads, masked rows, irregular
-kernels and a whole attention. Its checks run in every build. `Rebuild` computes the normal form of a kernel for them,
-and no theorem rests on it.
+kernels, choices and clamps, and a whole attention. Its checks run in every build. `Rebuild` computes the normal form of
+a kernel for them, and no theorem rests on it.
 
 ## How the proofs are laid out
 
