@@ -189,10 +189,9 @@ x / 2     0  0  1  1  2  2  3  3     =  x / 2
 3 - x     3  2  1  0 -1 -2 -3 -4     =  3 - x
 ```
 
-Proof idea. Look at how `f` changes from `x - 1` to `x`. The part `x / d` goes up by one exactly when `d` divides `x`.
-So the change at `x = 1` is `b1`, which fixes `b1`. The change at `x = 2` is `b1 + b2`, which fixes `b2`. The change at
-any `x` is the sum of `b` over the divisors of `x`, and all but `b` of `x` itself are already fixed. So every number of
-the list is forced in turn, and `c` is `f(0)`.
+Proof idea. Take the last part, `x / (N - 1)`. It is zero at every `x` but the last, where it is one. So the values
+of `f` before the last fix every other number of the list, by the same lemma for `N - 1`. Then the last value of `f`
+fixes the last number. `c` is `f(0)`.
 
 An index that reads several coordinates is a sum of parts that each read one. Each part is fixed up to its constant,
 and the constants are one number.
@@ -544,8 +543,16 @@ file builds with no `sorry` and no new axiom. A lemma that cannot be proved as s
 the kernel, or the set of places, that stops it, and proposes the changed statement. It does not edit `Statements.lean`
 itself.
 
-- L2: done. The four theorems of step 1 hold as stated, with no `sorry` and no new axiom. A sum is compared by its
-  coefficients, a product by its scale and factors, and a maximum by its largest literal and its other operands.
+All four are done and merged, and the whole project builds with no `sorry`. `uniqueness` and `existence` rest only on
+Lean's own axioms (`propext`, `Classical.choice`, `Quot.sound`). No statement and no definition had to change.
+
+- **L2**, step 1: the four theorems of `Terms.lean` hold as stated. A sum is compared by its coefficients, a product by
+  its scale and factors, and a maximum by its largest literal and its other operands.
+- **L3**, step 2: the four lemmas of `Index.lean` hold as stated, by a shorter argument than first planned (step 2).
+- **L4**, steps 3 to 5: the five lemmas of `Roll.lean` hold as stated. Its `mem_extend_iff` repeats `mem_extend` of
+  `Index.lean` and can go.
+- **L5**: `Main.lean` proves both theorems. `uniqueness` rests on `nests_unique` alone and `existence` on `nests_exist`
+  alone. No lemma was missing or too weak.
 
 **L6. The tie to the unroll.** Build `Check.lean` into a program that reads a kernel of the opset and prints its
 table. Write the kernel out from Python in a format both sides read. Hold the test of "How it is tied to the
