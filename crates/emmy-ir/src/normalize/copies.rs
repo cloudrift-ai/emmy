@@ -140,22 +140,42 @@ fn at_the_coordinate(select: &Select, read: &Read) -> Option<Statement> {
     if !last.select.is_truthy() {
         return None;
     }
-    // The value of the coordinate each branch holds at.
-    let mut places: Vec<(Name, i64)> = Vec::with_capacity(select.branches.len());
-    for branch in tested {
-        let (held, rest) = IntegerPolyhedron::of(&branch.select, &|_| true);
-        let [(name, value)] = &held.pinned()[..] else {
-            return None;
-        };
-        if !rest.is_empty() || held.constraints().len() != 1 || !value.terms.is_empty() {
-            return None;
+    // The value of the coordinate each branch holds at. A nest of loops is one loop, so the coordinate a test names
+    // may be a digit of that loop, `a0 / 32 % 4`: an expression the test says is a number, as a name is.
+    let pinned = |test: &Expression| -> Option<(Expression, i64)> {
+        let (held, rest) = IntegerPolyhedron::of(test, &|_| true);
+        if let [(name, value)] = &held.pinned()[..]
+            && rest.is_empty()
+            && held.constraints().len() == 1
+            && value.terms.is_empty()
+        {
+            return Some((Expression::var(name), value.constant));
         }
-        places.push((*name, value.constant));
-    }
-    let coordinate = places.first()?.0;
-    let trips = *read.trips.get(&coordinate)?;
+        match test.as_binary()? {
+            (Operation::Equal, at, digit) | (Operation::Equal, digit, at)
+                if at.int_literal().is_some() =>
+            {
+                Some((digit.clone(), at.int_literal()?))
+            }
+            _ => None,
+        }
+    };
+    let places: Vec<(Expression, i64)> = (tested.iter())
+        .map(|branch| pinned(&branch.select))
+        .collect::<Option<_>>()?;
+    let coordinate = places.first()?.0.clone();
+    // How many values it takes, from zero: the trips of a loop, or what a digit of one ranges over.
+    let trips = match coordinate.as_var() {
+        Some(name) => *read.trips.get(name)?,
+        None => {
+            let taken = coordinate
+                .exact_range(&read.ranges)
+                .filter(|taken| taken.lo == 0)?;
+            i64::try_from(taken.hi).ok()? + 1
+        }
+    };
     let mut places: Vec<i64> = (places.into_iter())
-        .map(|(name, at)| (name == coordinate && (0..trips).contains(&at)).then_some(at))
+        .map(|(named, at)| (named == coordinate && (0..trips).contains(&at)).then_some(at))
         .collect::<Option<_>>()?;
     let left: Vec<i64> = (0..trips).filter(|at| !places.contains(at)).collect();
     let [rest] = left[..] else {
@@ -222,7 +242,7 @@ fn at_the_coordinate(select: &Select, read: &Read) -> Option<Statement> {
             return None;
         }
     }
-    copy_at(select.name, Expression::var(&coordinate))
+    copy_at(select.name, coordinate)
 }
 
 /// Whether two statements that each define one value define the same one: the kernels that store them at the
