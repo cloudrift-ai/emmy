@@ -60,11 +60,11 @@ form is built from the terms. Where the terms of the two arms are different comp
 those that take the other stand in different nests. A causal mask is two nests, the triangle it keeps and the one it
 masks. A clamped range is one more way to say how many operands a trip has.
 
-**A mask by `-1e30` under `exp` is not a shorter range.** A sum masked by zero, `sum over j in 0..n of (j <= i ? X[j] :
-0)`, is the sum over the shorter range `0..i + 1`, since adding zero changes nothing. A maximum masked by `-1e30` is
-the maximum over the shorter range, since it starts from `-1e30`. But a sum of `exp` of a score masked by `-1e30` is
-not the sum over the shorter range. The masked operands are `exp(-1e30)`, and no law says what that is. To make the two
-one computation takes a literal `-inf` and laws for it, which is not decided.
+**A mask by `-1e30` under `exp` is not a shorter range.** The sum over `j` of `j <= i ? X[j] : 0`, masked by zero, is
+the sum over the shorter range `0..i + 1`, since adding zero changes nothing. A maximum masked by `-1e30` is the
+maximum over the shorter range, since it starts from `-1e30`. But a sum of `exp` of a score masked by `-1e30` is not
+the sum over the shorter range. The masked operands are `exp(-1e30)`, and no law says what that is. To make the two one
+computation takes a literal `-inf` and laws for it, which is not decided.
 
 ## The normal form
 
