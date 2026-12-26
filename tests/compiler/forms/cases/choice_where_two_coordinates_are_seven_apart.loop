@@ -21,12 +21,12 @@ for c in 0..2:
         y when true
       o[c, i, j] = v
 # form
-sub s_9a2ed5488b71(p0 in 0..8, p1 in 0..8) -> v0:
+sub s_20cdb1634290(p0 in 0..8, p1 in 0..8) -> v0:
   in0 = load Y[p0, p1]
   in1 = load X[p0, p1]
   v0 = select:
     in0 when p0 - 7 == p1
     in1 when true
 for a0 in 0..128:
-  v0 = call s_9a2ed5488b71[Y, X](a0 / 8 % 8, a0 % 8)
+  v0 = call s_20cdb1634290[Y, X](a0 / 8 % 8, a0 % 8)
   o[a0 / 64, a0 / 8 % 8, a0 % 8] = v0

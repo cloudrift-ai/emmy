@@ -16,25 +16,25 @@ for i in 0..4:
     v = s * t
     O[i, j] = v
 # form
-sub s_6694311acddc(p0 in 0..4, p1 in 0..6) -> acc0:
+sub s_ca2ebf08a036(p0 in 0..4, p1 in 0..6) -> acc0:
   for a0 in 0..16:
     in0 = load X[p0, p1, a0]
     acc0 <- add(acc0, in0) over a0
-sub s_30fb9bf83afd(p0 in 0..8, p1 in 0..6) -> acc0:
+sub s_9e931de0108f(p0 in 0..8, p1 in 0..6) -> acc0:
   for a0 in 0..16:
     in0 = load W[p0, p1, a0]
     acc0 <- add(acc0, in0) over a0
-sub s_08058f46d2fb(p0 in 0..4) -> acc0:
+sub s_633e885dda70(p0 in 0..4) -> acc0:
   for a0 in 0..6:
-    v0 = call s_6694311acddc[X](p0, a0)
+    v0 = call s_ca2ebf08a036[X](p0, a0)
     v1 = v0 * v0
     acc0 <- add(acc0, v1) over a0
 for a0 in 0..32:
   for a1 in 0..6:
-    v0 = call s_6694311acddc[X](a0 / 8, a1)
-    v1 = call s_30fb9bf83afd[W](a0 % 8, a1)
+    v0 = call s_ca2ebf08a036[X](a0 / 8, a1)
+    v1 = call s_9e931de0108f[W](a0 % 8, a1)
     v2 = v0 * v1
     acc0 <- add(acc0, v2) over a1
-  v3 = call s_08058f46d2fb[X](a0 / 8)
+  v3 = call s_633e885dda70[X](a0 / 8)
   v4 = acc0 * v3
   O[a0 / 8, a0 % 8] = v4

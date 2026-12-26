@@ -91,7 +91,6 @@ MEETS_A_GAP = {
     "fold_the_parts_of_a_term_apart",
     "move_a_factor_into_a_sum",
     "move_a_factor_out_of_a_sum",
-    "move_a_statement",
 }
 
 

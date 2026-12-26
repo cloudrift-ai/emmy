@@ -22,7 +22,7 @@ for n in 0..3:
     r <- add(r, f) over m
   out2[n] = r
 # form
-sub s_874b666a9289(p0 in 0..4, p1 in 0..8) -> acc0:
+sub s_f211a6665b03(p0 in 0..4, p1 in 0..8) -> acc0:
   for a0 in 0..8:
     in0 = load A[8 * p0 + p1, a0]
     in1 = load B[p0, a0]
@@ -30,11 +30,11 @@ sub s_874b666a9289(p0 in 0..4, p1 in 0..8) -> acc0:
     acc0 <- add(acc0, v0) over a0
 for a0 in 0..3:
   for a1 in 0..31:
-    v0 = call s_874b666a9289[A, B](a1 / 8, a1 % 8)
+    v0 = call s_f211a6665b03[A, B](a1 / 8, a1 % 8)
     in0 = load C[a0, a1]
     v1 = in0 * v0
     acc0 <- add(acc0, v1) over a1
   out2[a0] = acc0
 for a2 in 0..32:
-  v2 = call s_874b666a9289[A, B](a2 / 8, a2 % 8)
+  v2 = call s_f211a6665b03[A, B](a2 / 8, a2 % 8)
   out[a2 / 8, a2 % 8] = v2

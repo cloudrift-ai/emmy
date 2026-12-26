@@ -21,18 +21,18 @@ for c in 0..3:
     o = acc * q
     out[c, i] = o
 # form
-sub s_56f12905db8e(p0 in 0..3) -> acc0:
+sub s_08434d974e86(p0 in 0..3) -> acc0:
   for a0 in 0..4:
     in0 = load W[p0, a0]
     v0 = recur(p0 - 1, a0)
     v1 = in0 * v0
     acc0 <- add(acc0, v1) over a0
-sub s_f9a3b96104dd(p0 in 0..3, p1 in 0..4) -> v1 seed 0.0:
-  v0 = call s_56f12905db8e[W](p0)
+sub s_5ec2232c40d6(p0 in 0..3, p1 in 0..4) -> v1 seed 0.0:
+  v0 = call s_08434d974e86[W](p0)
   in0 = load X[p0, p1]
   v1 = in0 + v0
 for a0 in 0..12:
-  v0 = call s_56f12905db8e[W](a0 / 4) recur s_f9a3b96104dd[W, X]
+  v0 = call s_08434d974e86[W](a0 / 4) recur s_5ec2232c40d6[W, X]
   in0 = load Q[a0 / 4, a0 % 4]
   v1 = in0 * v0
   out[a0 / 4, a0 % 4] = v1

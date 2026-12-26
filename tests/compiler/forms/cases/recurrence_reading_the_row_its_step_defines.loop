@@ -22,9 +22,9 @@ for s in 0..5:
       v = call S[T](s, i, j)
       out[s, i, j] = v
 # form
-sub s_5a910c167691(p0 in 0..8, p1 in 0..8) -> in0:
+sub s_156ee962f3ad(p0 in 0..8, p1 in 0..8) -> in0:
   in0 = load T[p0, p1]
-sub s_890941b43878(p0 in 0..5, p1 in 0..8) -> v2:
+sub s_08c9f0257199(p0 in 0..5, p1 in 0..8) -> v2:
   for a0 in 0..p0 + 2 of 8:
     in0 = load T[p0 + 2, a0]
     v0 = recur(p0 - 1, a0, p1)
@@ -32,12 +32,12 @@ sub s_890941b43878(p0 in 0..5, p1 in 0..8) -> v2:
     acc0 <- add(acc0, v1) over a0
   in1 = load T[p0 + 2, p1]
   v2 = acc0 + in1
-sub s_20cc7f4bbdc8(p0 in 0..5, p1 in 0..8, p2 in 0..8) -> v2 seed s_5a910c167691[T]:
-  v0 = call s_890941b43878[T](p0, p2)
+sub s_81eeece51b3e(p0 in 0..5, p1 in 0..8, p2 in 0..8) -> v2 seed s_156ee962f3ad[T]:
+  v0 = call s_08c9f0257199[T](p0, p2)
   v1 = recur(p0 - 1, p1, p2)
   v2 = select:
     v0 when p0 + 2 == p1 && p2 < p0 + 2
     v1 when true
 for a0 in 0..320:
-  v0 = call s_20cc7f4bbdc8[T](a0 / 64, a0 / 8 % 8, a0 % 8)
+  v0 = call s_81eeece51b3e[T](a0 / 64, a0 / 8 % 8, a0 % 8)
   out[a0 / 64, a0 / 8 % 8, a0 % 8] = v0

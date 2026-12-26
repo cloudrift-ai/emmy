@@ -27,7 +27,7 @@ for m in 0..3:
   g = exp(f)
   low[m] = g
 # form
-sub s_0ee57f442e00(p0 in 0..4) -> v1:
+sub s_30b7a4758c5f(p0 in 0..4) -> v1:
   for a0 in 0..16:
     in0 = load X[p0, a0]
     acc0 <- add(acc0, in0) over a0
@@ -35,15 +35,15 @@ sub s_0ee57f442e00(p0 in 0..4) -> v1:
   in2 = load B[p0]
   v0 = acc0 + in1 + in2
   v1 = exp(v0)
-sub s_6fdf40ef0196(p0 in 0..8) -> acc0:
+sub s_0e894f8353fa(p0 in 0..8) -> acc0:
   for a0 in 0..16:
     in0 = load Y[p0, a0]
     acc0 <- add(acc0, in0) over a0
 for a0 in 0..3:
-  v0 = call s_0ee57f442e00[X, A, B](a0)
+  v0 = call s_30b7a4758c5f[X, A, B](a0)
   low[a0] = v0
 for a1 in 0..32:
-  v1 = call s_0ee57f442e00[X, A, B](a1 / 8)
-  v2 = call s_6fdf40ef0196[Y](a1 % 8)
+  v1 = call s_30b7a4758c5f[X, A, B](a1 / 8)
+  v2 = call s_0e894f8353fa[Y](a1 % 8)
   v3 = v1 * v2
   out[a1 / 8, a1 % 8] = v3

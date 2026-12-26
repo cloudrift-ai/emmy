@@ -14,14 +14,14 @@ for j in 0..4:
   q = z + 1
   Q[j] = q
 # form
-sub s_ebbdf827195f(p0 in 0..8) -> v0:
+sub s_b18542f5c444(p0 in 0..8) -> v0:
   f32 in0 = load X[p0]
   v0 = exp(in0)
 for a0 in 0..4:
   f32 in0 = load Z[a0]
   v0 = in0 + 1.0
   for a1 in 0..8:
-    v1 = call s_ebbdf827195f[X](a1)
+    v1 = call s_b18542f5c444[X](a1)
     f32 in1 = load Y[a1, a0]
     v2 = in1 * v1
     P[a1, a0] = v2

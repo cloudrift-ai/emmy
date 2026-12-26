@@ -23,7 +23,7 @@ for i in 0..4:
     v = s - t
     out[i, j] = v
 # form
-sub s_f2ca3674985e(p0 in 0..4, p1 in 0..11, p2 in 0..11) -> acc0:
+sub s_b274c5f91936(p0 in 0..4, p1 in 0..11, p2 in 0..11) -> acc0:
   for a0 in 0..8:
     in0 = load X[p1, a0]
     in1 = load Y[p2, a0]
@@ -31,8 +31,8 @@ sub s_f2ca3674985e(p0 in 0..4, p1 in 0..11, p2 in 0..11) -> acc0:
     in2 = load Z[p0, a0]
     v1 = in2 * v0
     acc0 <- add(acc0, v1) over a0
-v0 = call s_f2ca3674985e[X, Y, Z](0, 10, 10)
+v0 = call s_b274c5f91936[X, Y, Z](0, 10, 10)
 for a0 in 0..16:
-  v1 = call s_f2ca3674985e[X, Y, Z](a0 % 4, a0 / 4, a0 - 3 * (a0 / 4))
+  v1 = call s_b274c5f91936[X, Y, Z](a0 % 4, a0 / 4, a0 - 3 * (a0 / 4))
   v2 = v1 - v0
   out[a0 / 4, a0 % 4] = v2

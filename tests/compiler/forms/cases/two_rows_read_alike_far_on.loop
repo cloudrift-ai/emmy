@@ -23,17 +23,17 @@ for h in 0..16:
     w = exp(v)
     r[h, d] = w
 # form
-sub s_1463a01ab2ab(p0 in 0..256) -> acc0:
+sub s_8730dead6bd4(p0 in 0..256) -> acc0:
   for a0 in 0..8:
     in0 = load A[p0, a0]
     acc0 <- add(acc0, in0) over a0
-sub s_b5b02c49b2b2(p0 in 0..248, p1 in 0..256) -> v3:
-  v0 = call s_1463a01ab2ab[A](p0 + 4)
-  v1 = call s_1463a01ab2ab[A](p1)
+sub s_d83a4a7f8577(p0 in 0..248, p1 in 0..256) -> v3:
+  v0 = call s_8730dead6bd4[A](p0 + 4)
+  v1 = call s_8730dead6bd4[A](p1)
   v2 = v0 * v1
   v3 = exp(v2)
 for a0 in 0..64:
-  v0 = call s_b5b02c49b2b2[A](4 * (a0 / 4) + a0, 4 * (a0 / 4) + a0)
-  v1 = call s_b5b02c49b2b2[A](4 * (a0 / 4) + a0 + 124, 4 * (a0 / 4) + a0 + 132)
+  v0 = call s_d83a4a7f8577[A](4 * (a0 / 4) + a0, 4 * (a0 / 4) + a0)
+  v1 = call s_d83a4a7f8577[A](4 * (a0 / 4) + a0 + 124, 4 * (a0 / 4) + a0 + 132)
   q[a0 / 4, a0 % 4] = v0
   r[a0 / 4, a0 % 4] = v1

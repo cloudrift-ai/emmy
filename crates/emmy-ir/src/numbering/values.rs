@@ -153,6 +153,9 @@ struct Context<'a> {
     extents: WordMap<Name, Param>,
     /// What each buffer holds that the body has stored to: a read of it behind a store is another value than one ahead.
     stored: WordMap<Name, Number>,
+    /// The stores to each buffer so far, each by what it stores and where. A kernel stores a cell once, so they are a
+    /// set: which of two stores stands first says nothing.
+    stores: WordMap<Name, Vec<Key>>,
     /// The buffers the body stores to.
     written: WordSet<Name>,
     /// The barriers ahead of the statement: statements that name nothing, each told by what was stored ahead of it.
@@ -1269,18 +1272,22 @@ impl Context<'_> {
                         // It stores in every loop around it, whichever its index reads.
                         Key::tuple(self.loops.iter().map(|axis| self.axes[axis].clone())),
                         Key::Tuple(self.guards.clone()),
-                        self.held(&s.output),
+                        // The stores ahead of it are no part of a store: only the barriers it stands behind.
+                        (self.behind.clone()).map_or(Key::None, Key::Num),
                     ]);
                     let value = self.compose(Tag::Store, payload, ops, &params, &[]);
                     self.define(ordinal, &stmt, &[], value.clone());
-                    let held = self.stored.remove(&s.output).map_or(Key::None, Key::Num);
                     // What a later load of the buffer reads is what was stored, not where: an integer set apart
                     // is told by the place it is written at, which moves with the order of the statements.
                     let said = value.1.iter().map(|param| match offset_of(param) {
                         Some(_) => Key::None,
                         None => Key::Param(param.clone()),
                     });
-                    let now = hash_parts([held, Key::Num(value.0), Key::Tuple(said.collect())]);
+                    let this = hash_parts([Key::Num(value.0), Key::Tuple(said.collect())]);
+                    let held = self.stores.entry(s.output).or_default();
+                    held.push(Key::Num(this));
+                    held.sort();
+                    let now = hash_parts([Key::Tuple(held.clone())]);
                     self.stored.insert(s.output, now);
                 }
                 _ if !stmt.nested().is_empty() => {
@@ -1548,6 +1555,7 @@ pub(super) fn numbered_at(
             inside_calls,
             extents: WordMap::default(),
             stored: WordMap::default(),
+            stores: WordMap::default(),
             written: body.buffers().1.iter().copied().collect(),
             behind: None,
             guards: Vec::new(),

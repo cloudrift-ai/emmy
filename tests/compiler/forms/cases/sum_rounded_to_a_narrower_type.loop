@@ -24,7 +24,7 @@ for i in 0..4:
       u <- add(u, b) over e
     out[c, i] = u
 # form
-sub s_2532db048649(p0 in 0..4, p1 in 0..8) -> v1:
+sub s_7755e6584347(p0 in 0..4, p1 in 0..8) -> v1:
   for a0 in 0..16:
     in0 = load X[p0, a0]
     in1 = load W[p1, a0]
@@ -34,11 +34,11 @@ sub s_2532db048649(p0 in 0..4, p1 in 0..8) -> v1:
 for a0 in 0..4:
   for a1 in 0..3:
     for a2 in 0..8:
-      v0 = call s_2532db048649[X, W](a0, a2)
+      v0 = call s_7755e6584347[X, W](a0, a2)
       in0 = load M[a1, a2]
       v1 = in0 * v0
       acc0 <- add(acc0, v1) over a2
     out[a1, a0] = acc0
   for a3 in 0..8:
-    v2 = call s_2532db048649[X, W](a0, a3)
+    v2 = call s_7755e6584347[X, W](a0, a3)
     one[a0, a3] = v2

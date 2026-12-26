@@ -15,16 +15,16 @@ for t in 0..4:
     v = call walk[W, start](t, i)
     out[t, i] = v
 # form
-sub s_448d46a9bf9f(p0 in 0..8) -> in0:
+sub s_73a19c49b102(p0 in 0..8) -> in0:
   in0 = load start[p0]
-sub s_d488876cbd07(p0 in 0..8) -> acc0:
+sub s_cc2c6e26c914(p0 in 0..8) -> acc0:
   for a0 in 0..4:
     in0 = load W[p0, a0]
     acc0 <- add(acc0, in0) over a0
-sub s_f0086dccc6e5(p0 in 0..4, p1 in 0..8) -> v2 seed s_448d46a9bf9f[start]:
-  v0 = call s_d488876cbd07[W](p1)
+sub s_97decdb2428f(p0 in 0..4, p1 in 0..8) -> v2 seed s_73a19c49b102[start]:
+  v0 = call s_cc2c6e26c914[W](p1)
   v1 = recur(p0 - 1, p1)
   v2 = v0 * v1
 for a0 in 0..32:
-  v0 = call s_f0086dccc6e5[W, start](a0 / 8, a0 % 8)
+  v0 = call s_97decdb2428f[W, start](a0 / 8, a0 % 8)
   out[a0 / 8, a0 % 8] = v0

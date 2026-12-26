@@ -23,13 +23,13 @@ for i in 0..4:
   t = exp(s)
   out[i] = t
 # form
-sub s_a8a718f7fce0(p0 in 0..2, p1 in 0..4) -> v2 seed 0.5:
+sub s_1ddf79042b99(p0 in 0..2, p1 in 0..4) -> v2 seed 0.5:
   in0 = load G[p0]
   in1 = load X[p0, p1]
   v0 = recur(p0 - 1, p1)
   v1 = in0 * v0
   v2 = in1 + v1
 for a0 in 0..4:
-  v0 = call s_a8a718f7fce0[G, X](1, a0)
+  v0 = call s_1ddf79042b99[G, X](1, a0)
   v1 = exp(v0)
   out[a0] = v1

@@ -37,12 +37,12 @@ for i in 0..4:
     v = call three[S, W](i, j)
     out[i, j] = v
 # form
-sub s_c7ca768adc16(p0 in 0..4, p1 in 0..6) -> in0:
+sub s_31e55c5216a5(p0 in 0..4, p1 in 0..6) -> in0:
   f32 in0 = load S[p0, p1]
-sub s_240f6cc1e468(p0 in 0..3, p1 in 0..4, p2 in 0..6) -> v1 seed s_c7ca768adc16[S]:
+sub s_a8b2d6a9f228(p0 in 0..3, p1 in 0..4, p2 in 0..6) -> v1 seed s_31e55c5216a5[S]:
   f32 in0 = load W[p0, p1]
   v0 = recur(p0 - 1, p1, p2)
   v1 = in0 * v0
 for a0 in 0..24:
-  v0 = call s_240f6cc1e468[W, S](2, a0 / 6, a0 % 6)
+  v0 = call s_a8b2d6a9f228[W, S](2, a0 / 6, a0 % 6)
   out[a0 / 6, a0 % 6] = v0

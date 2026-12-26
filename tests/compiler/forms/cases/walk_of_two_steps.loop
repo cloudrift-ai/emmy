@@ -37,9 +37,9 @@ for r in 0..3:
     v = call m2[X](r, c)
     out[r, c] = v
 # form
-sub s_c480d75c5d1d(p0 in 0..3, p1 in 0..3) -> in0:
+sub s_c0052278a627(p0 in 0..3, p1 in 0..3) -> in0:
   f32 in0 = load X[p0, p1]
-sub s_afc9940d2674(p0 in 0..2, p1 in 0..3) -> v2:
+sub s_dc9b2b5d54d0(p0 in 0..2, p1 in 0..3) -> v2:
   for a0 in 0..p0 + 1 of 2:
     f32 in0 = load X[p0 + 1, a0]
     v0 = recur(p0 - 1, a0, p1)
@@ -47,12 +47,12 @@ sub s_afc9940d2674(p0 in 0..2, p1 in 0..3) -> v2:
     acc0 <- add(acc0, v1) over a0
   f32 in1 = load X[p0 + 1, p1]
   v2 = acc0 + in1
-sub s_53dc7bf1060c(p0 in 0..2, p1 in 0..3, p2 in 0..3) -> v2 seed s_c480d75c5d1d[X]:
-  v0 = call s_afc9940d2674[X](p0, p2)
+sub s_906c7248914c(p0 in 0..2, p1 in 0..3, p2 in 0..3) -> v2 seed s_c0052278a627[X]:
+  v0 = call s_dc9b2b5d54d0[X](p0, p2)
   v1 = recur(p0 - 1, p1, p2)
   v2 = select:
     v0 when p0 + 1 == p1 && p2 < p0 + 1
     v1 when true
 for a0 in 0..9:
-  v0 = call s_53dc7bf1060c[X](1, a0 / 3, a0 % 3)
+  v0 = call s_906c7248914c[X](1, a0 / 3, a0 % 3)
   out[a0 / 3, a0 % 3] = v0

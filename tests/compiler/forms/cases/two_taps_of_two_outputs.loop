@@ -23,7 +23,7 @@ for t in 0..12:
     one[t, c] = f
     two[t, c] = g
 # form
-sub s_fd67a623c716(p0 in 0..13, p1 in 0..16, p2 in 0..2) -> v1:
+sub s_64e61bab9155(p0 in 0..13, p1 in 0..16, p2 in 0..2) -> v1:
   in0 = load H[p1, p0 < 3 ? p0 + 1 : 0]
   in1 = load X[p1, p0 < 3 ? 0 : p0 - 3]
   in2 = load P[p1, p2]
@@ -32,7 +32,7 @@ sub s_fd67a623c716(p0 in 0..13, p1 in 0..16, p2 in 0..2) -> v1:
     in1 when true
   v1 = in2 * v0
 for a0 in 0..192:
-  v0 = call s_fd67a623c716[H, X, P](a0 / 16 + 1, a0 % 16, 1)
-  v1 = call s_fd67a623c716[H, X, P](a0 / 16, a0 % 16, 0)
+  v0 = call s_64e61bab9155[H, X, P](a0 / 16 + 1, a0 % 16, 1)
+  v1 = call s_64e61bab9155[H, X, P](a0 / 16, a0 % 16, 0)
   one[a0 / 16, a0 % 16] = v1
   two[a0 / 16, a0 % 16] = v0

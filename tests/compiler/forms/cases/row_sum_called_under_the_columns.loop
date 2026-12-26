@@ -21,7 +21,7 @@ for i in 0..4:
     r = call scaled[X, Y](i, j)
     out[i, j] = r
 # form
-sub s_88029929ee2e(p0 in 0..4) -> acc0:
+sub s_6e6c8db0d83d(p0 in 0..4) -> acc0:
   for a0 in 0..8:
     in0 = load X[p0, a0]
     acc0 <- add(acc0, in0) over a0
@@ -31,6 +31,6 @@ for a0 in 0..16:
     in1 = load Y[a0 % 4, a1]
     v0 = in0 * in1
     acc0 <- add(acc0, v0) over a1
-  v1 = call s_88029929ee2e[X](a0 / 4)
+  v1 = call s_6e6c8db0d83d[X](a0 / 4)
   v2 = acc0 * v1
   out[a0 / 4, a0 % 4] = v2

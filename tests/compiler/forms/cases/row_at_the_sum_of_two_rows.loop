@@ -16,7 +16,7 @@ for r in 0..3:
       t = s * w
       out[r, i, j] = t
 # form
-sub s_d07d6a60a380(p0 in 0..4, p1 in 0..4) -> acc0:
+sub s_0c9276203eb1(p0 in 0..4, p1 in 0..4) -> acc0:
   for a0 in 0..8:
     in0 = load X[p0, a0]
     in1 = load Y[p1, a0]
@@ -25,7 +25,7 @@ sub s_d07d6a60a380(p0 in 0..4, p1 in 0..4) -> acc0:
     v1 = in2 * v0
     acc0 <- add(acc0, v1) over a0
 for a0 in 0..48:
-  v0 = call s_d07d6a60a380[X, Y, Z](a0 / 4 % 4, a0 % 4)
+  v0 = call s_0c9276203eb1[X, Y, Z](a0 / 4 % 4, a0 % 4)
   in0 = load W[a0 / 16]
   v1 = in0 * v0
   out[a0 / 16, a0 / 4 % 4, a0 % 4] = v1

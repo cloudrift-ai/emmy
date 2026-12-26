@@ -13,12 +13,12 @@ for i in 0..8:
     r = s / t
     R[i, k] = r
 # form
-sub s_6fdf40ef0196(p0 in 0..8) -> acc0:
+sub s_0e894f8353fa(p0 in 0..8) -> acc0:
   for a0 in 0..16:
     f32 in0 = load S[p0, a0]
     acc0 <- add(acc0, in0) over a0
 for a0 in 0..128:
-  v0 = call s_6fdf40ef0196[S](a0 / 16)
+  v0 = call s_0e894f8353fa[S](a0 / 16)
   f32 in0 = load S[a0 / 16, a0 % 16]
   v1 = in0 / v0
   R[a0 / 16, a0 % 16] = v1

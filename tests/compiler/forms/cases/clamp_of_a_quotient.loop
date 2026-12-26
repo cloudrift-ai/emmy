@@ -19,7 +19,7 @@ for i in 0..24:
     r = c * g
     out[i, s] = r
 # form
-sub s_b0980c77d62c(p0 in 0..4, p1 in 0..8) -> v2:
+sub s_a4976188ac5f(p0 in 0..4, p1 in 0..8) -> v2:
   for a0 in 0..8:
     in0 = load Y[p0 < 2 ? p1 : 0, a0]
     in1 = load V[p0, a0, a0]
@@ -31,7 +31,7 @@ sub s_b0980c77d62c(p0 in 0..4, p1 in 0..8) -> v2:
     acc1 <- maximum(acc1, v0) over a0
   v2 = acc0 + acc1
 for a0 in 0..96:
-  v0 = call s_b0980c77d62c[Y, V, W, X](a0 % 4, a0 / 12)
+  v0 = call s_a4976188ac5f[Y, V, W, X](a0 % 4, a0 / 12)
   in0 = load G[a0 / 4]
   v1 = in0 * v0
   out[a0 / 4, a0 % 4] = v1

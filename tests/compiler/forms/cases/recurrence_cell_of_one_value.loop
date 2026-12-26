@@ -28,14 +28,14 @@ for a in 0..8:
       acc <- add(acc, r) over d
     out[0, a, c] = acc
 # form
-sub s_d514df6a0f89(p0 in 0..8, p1 in 0..2) -> v1 seed 0.0:
+sub s_3e433f12ae18(p0 in 0..8, p1 in 0..2) -> v1 seed 0.0:
   in0 = load g[0, p0, p1]
   v0 = recur(p0 - 1, p1)
   v1 = in0 + v0
 for a0 in 0..16:
-  v0 = call s_d514df6a0f89[g](a0 / 2, a0 % 2)
+  v0 = call s_3e433f12ae18[g](a0 / 2, a0 % 2)
   for a1 in 0..8:
-    v1 = call s_d514df6a0f89[g](a1, a0 % 2)
+    v1 = call s_3e433f12ae18[g](a1, a0 % 2)
     v2 = v0 * v1
     acc0 <- add(acc0, v2) over a1
   out[0, a0 / 2, a0 % 2] = acc0

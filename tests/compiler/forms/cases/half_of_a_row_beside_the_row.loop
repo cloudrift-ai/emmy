@@ -11,18 +11,18 @@ for h in 0..4:
     v = a * c
     out[h, d] = v
 # form
-sub s_190350794f3b(p0 in 0..32) -> acc0:
+sub s_06c4cc5396b7(p0 in 0..32) -> acc0:
   for a0 in 0..16:
     in0 = load A[p0, a0]
     acc0 <- add(acc0, in0) over a0
 for a0 in 0..4:
-  v0 = call s_190350794f3b[A](8 * a0 + 4)
-  for a1 in 0..4 of 8:
-    v1 = call s_190350794f3b[A](8 * a0 + a1)
-    v2 = call s_190350794f3b[A](8 * a0 + a1 + 4)
-    v3 = v1 * v2
-    out[a0, a1] = v3
-  for a2 in 4..8:
-    v4 = call s_190350794f3b[A](8 * a0 + a2)
-    v5 = v0 * v4
+  v0 = call s_06c4cc5396b7[A](8 * a0 + 4)
+  for a1 in 4..8:
+    v1 = call s_06c4cc5396b7[A](8 * a0 + a1)
+    v2 = v0 * v1
+    out[a0, a1] = v2
+  for a2 in 0..4 of 8:
+    v3 = call s_06c4cc5396b7[A](8 * a0 + a2)
+    v4 = call s_06c4cc5396b7[A](8 * a0 + a2 + 4)
+    v5 = v3 * v4
     out[a0, a2] = v5

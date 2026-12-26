@@ -19,11 +19,11 @@ for j in 0..4:
     z = x * e
     out[i, j] = z
 # form
-sub s_ba276e351300(p0 in 0..4) -> v0:
+sub s_dd34920f7e7a(p0 in 0..4) -> v0:
   in0 = load Y[p0]
   v0 = exp(in0)
 for a0 in 0..32:
-  v0 = call s_ba276e351300[Y](a0 % 4)
+  v0 = call s_dd34920f7e7a[Y](a0 % 4)
   in0 = load X[a0 / 4, a0 % 4]
   v1 = in0 * v0
   out[a0 / 4, a0 % 4] = v1

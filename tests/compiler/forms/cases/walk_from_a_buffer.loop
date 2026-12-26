@@ -37,9 +37,9 @@ for j in 0..4:
   o = call h4[H, W, X](j)
   Out[j] = o
 # form
-sub s_d76331f7a3a6(p0 in 0..4) -> in0:
+sub s_186dce9809dd(p0 in 0..4) -> in0:
   in0 = load H[p0]
-sub s_b9e1dc586972(p0 in 0..4, p1 in 0..4) -> v2 seed s_d76331f7a3a6[H]:
+sub s_a280d5d18511(p0 in 0..4, p1 in 0..4) -> v2 seed s_186dce9809dd[H]:
   for a0 in 0..4:
     in0 = load W[p0 + 1, p1, a0]
     v0 = recur(p0 - 1, a0)
@@ -48,5 +48,5 @@ sub s_b9e1dc586972(p0 in 0..4, p1 in 0..4) -> v2 seed s_d76331f7a3a6[H]:
   in1 = load X[p0 + 1, p1]
   v2 = acc0 + in1
 for a0 in 0..4:
-  v0 = call s_b9e1dc586972[W, X, H](3, a0)
+  v0 = call s_a280d5d18511[W, X, H](3, a0)
   Out[a0] = v0

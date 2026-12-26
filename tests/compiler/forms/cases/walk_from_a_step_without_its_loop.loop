@@ -55,9 +55,9 @@ for a in 0..5:
     p = call s4[A](a, b)
     out[a, b] = p
 # form
-sub s_90777efb340f(p0 in 0..5, p1 in 0..5) -> in0:
+sub s_fe60b6c31f3f(p0 in 0..5, p1 in 0..5) -> in0:
   f32 in0 = load A[p0, p1]
-sub s_9512faadf6da(p0 in 0..4, p1 in 0..5) -> v2:
+sub s_0dc0ef4131c1(p0 in 0..4, p1 in 0..5) -> v2:
   for a0 in 0..p0 + 1 of 4:
     f32 in0 = load A[p0 + 1, a0]
     v0 = recur(p0 - 1, a0, p1)
@@ -65,12 +65,12 @@ sub s_9512faadf6da(p0 in 0..4, p1 in 0..5) -> v2:
     acc0 <- add(acc0, v1) over a0
   f32 in1 = load A[p0 + 1, p1]
   v2 = acc0 + in1
-sub s_e4d573835e26(p0 in 0..4, p1 in 0..5, p2 in 0..5) -> v2 seed s_90777efb340f[A]:
-  v0 = call s_9512faadf6da[A](p0, p2)
+sub s_c75d887282e4(p0 in 0..4, p1 in 0..5, p2 in 0..5) -> v2 seed s_fe60b6c31f3f[A]:
+  v0 = call s_0dc0ef4131c1[A](p0, p2)
   v1 = recur(p0 - 1, p1, p2)
   v2 = select:
     v0 when p0 + 1 == p1 && p2 < p0 + 1
     v1 when true
 for a0 in 0..25:
-  v0 = call s_e4d573835e26[A](3, a0 / 5, a0 % 5)
+  v0 = call s_c75d887282e4[A](3, a0 / 5, a0 % 5)
   out[a0 / 5, a0 % 5] = v0

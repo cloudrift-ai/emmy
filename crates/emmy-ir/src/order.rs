@@ -168,7 +168,7 @@ pub fn ordering_constraints(body: &Body, effects: bool) -> Vec<HashSet<usize>> {
 /// of it in the scope reads the outer one, and stays ahead of those bindings (a lambda's body rebinding a parameter).
 /// Under the kernel's value types `types`, updates of one accumulator that commute ([`commuting_update`]), with
 /// nothing between them that reads it, do not wait on each other: the order of their combines changes no value but by
-/// the reassociation every reduction takes.
+/// the reassociation every reduction takes. Nor do two stores of one buffer then: such a kernel stores each cell once.
 pub fn ordering_constraints_within(
     body: &Body,
     effects: bool,
@@ -250,27 +250,39 @@ pub fn ordering_constraints_within(
     }
     if effects {
         let accesses: Vec<_> = stmts.iter().map(|stmt| resources(stmt)).collect();
+        // A kernel whose value types are given is a Loop IR kernel, which stores each cell once: two stores of one
+        // buffer write other cells, and neither waits on the other. What loads the buffer waits on every store
+        // ahead of it.
+        let once = types.is_some();
         let mut last_write: HashMap<Name, usize> = HashMap::new();
+        let mut writers: HashMap<Name, Vec<usize>> = HashMap::new();
         let mut readers: HashMap<Name, HashSet<usize>> = HashMap::new();
         // Each touch of an accumulator's state waits on the touch before it, or on what that run waited on.
         let mut last_state: HashMap<Name, (usize, Vec<usize>)> = HashMap::new();
         for (index, (reads, writes, state)) in accesses.iter().enumerate() {
             for name in reads {
-                if let Some(&writer) = last_write.get(name) {
-                    incoming[index].insert(writer);
+                match (once, writers.get(name), last_write.get(name)) {
+                    (true, Some(ahead), _) => incoming[index].extend(ahead.iter().copied()),
+                    (false, _, Some(&writer)) => {
+                        incoming[index].insert(writer);
+                    }
+                    _ => {}
                 }
                 if !writes.contains(name) {
                     readers.entry(*name).or_default().insert(index);
                 }
             }
             for name in writes {
-                if let Some(&writer) = last_write.get(name) {
+                if let Some(&writer) = last_write.get(name)
+                    && !(once && !reads.contains(name))
+                {
                     incoming[index].insert(writer);
                 }
                 if let Some(earlier) = readers.remove(name) {
                     incoming[index].extend(earlier);
                 }
                 last_write.insert(*name, index);
+                writers.entry(*name).or_default().push(index);
             }
             for name in state {
                 let before = match last_state.get(name) {

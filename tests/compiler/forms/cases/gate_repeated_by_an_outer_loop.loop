@@ -15,7 +15,7 @@ for c in 0..2:
       v = m * b
       out[c, i, j] = v
 # form
-sub s_7869a50cc14e(p0 in 0..4, p1 in 0..8) -> v2:
+sub s_9fc91b0817af(p0 in 0..4, p1 in 0..8) -> v2:
   for a0 in 0..16:
     in0 = load W[a0, p1]
     in1 = load X[p0, a0]
@@ -24,7 +24,7 @@ sub s_7869a50cc14e(p0 in 0..4, p1 in 0..8) -> v2:
   v1 = sigmoid(acc0)
   v2 = acc0 * v1
 for a0 in 0..64:
-  v0 = call s_7869a50cc14e[W, X](a0 / 8 % 4, a0 % 8)
+  v0 = call s_9fc91b0817af[W, X](a0 / 8 % 4, a0 % 8)
   in0 = load M[a0 / 32, a0 / 8 % 4]
   v1 = in0 * v0
   out[a0 / 32, a0 / 8 % 4, a0 % 8] = v1

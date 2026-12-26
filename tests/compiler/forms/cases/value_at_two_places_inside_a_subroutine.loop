@@ -36,28 +36,28 @@ for c in 0..8:
     o <- add(o, w) over t
   out[c] = o
 # form
-sub s_dedd38cf6aea(p0 in 0..7) -> acc0:
+sub s_34cba890b116(p0 in 0..7) -> acc0:
   for a0 in 0..16:
     f32 in0 = load Q[a0]
     f32 in1 = load K[p0, a0]
     v0 = in0 * in1
     acc0 <- add(acc0, v0) over a0
-sub s_56244e37a4ed(p0 in 0..7) -> v3:
+sub s_9b7c07f13db6(p0 in 0..7) -> v3:
   for a0 in 0..7:
-    v0 = call s_dedd38cf6aea[Q, K](a0)
+    v0 = call s_34cba890b116[Q, K](a0)
     acc0 <- maximum(acc0, v0) over a0
-  v1 = call s_dedd38cf6aea[Q, K](p0)
+  v1 = call s_34cba890b116[Q, K](p0)
   v2 = v1 - acc0
   v3 = exp(v2)
-sub s_bb64117274d0(p0 in 0..7) -> v2:
+sub s_896d04a2e2a4(p0 in 0..7) -> v2:
   for a0 in 0..7:
-    v0 = call s_56244e37a4ed[Q, K](a0)
+    v0 = call s_9b7c07f13db6[Q, K](a0)
     acc0 <- add(acc0, v0) over a0
-  v1 = call s_56244e37a4ed[Q, K](p0)
+  v1 = call s_9b7c07f13db6[Q, K](p0)
   v2 = v1 / acc0
 for a0 in 0..8:
   for a1 in 0..7:
-    v0 = call s_bb64117274d0[Q, K](a1)
+    v0 = call s_896d04a2e2a4[Q, K](a1)
     f32 in0 = load V[a1, a0]
     v1 = in0 * v0
     acc0 <- add(acc0, v1) over a1
