@@ -3,10 +3,9 @@
 ``test_one_table_one_form.py`` holds the normal form to the claim that one table has one form. Where it does not hold,
 three things here make the failure readable:
 
-- :func:`told_apart_by` names the known gaps that tell two forms of one table apart. Each gap has a function that takes
-  what the gap is about out of a kernel: it writes every number with a point, or every loop as its trips. Two forms are
-  told apart by a set of gaps where they are one form once those are taken out, and by no smaller set of them. A pair no
-  set of gaps explains is a new gap.
+- :func:`told_apart_by` names the known gaps that give two kernels of one table two forms. Each gap has a function that
+  takes what the gap is about out of a kernel: it writes every number with a point, or every loop as its trips. Two
+  kernels are told apart by the gaps it takes to give them one form. A pair no set of gaps explains is a new gap.
 - :func:`law_of` names what a form with another table did to it.
 - :func:`smallest` makes a kernel smaller for as long as it still fails in the same way.
 
@@ -33,6 +32,24 @@ from tests.compiler.forms.unroll import Applied, OutsideOpset, Term, form, table
 Block = tuple[Statement, ...]
 #: A rewrite of one operation, given what each name in it stands for.
 Rule = Callable[[Expression, dict[str, str]], Expression]
+
+
+class Refused(Exception):
+    """The normalizer gives a kernel no form: it raises or panics."""
+
+    def __init__(self, kernel: Body, error: BaseException):
+        super().__init__(f"{type(error).__name__}: {str(error)[:80]}")
+        self.kernel = str(kernel)
+
+
+def formed(kernel: Body) -> str:
+    """The form of ``kernel``, or :class:`Refused`."""
+    try:
+        return form(kernel)
+    except (KeyboardInterrupt, SystemExit):
+        raise
+    except BaseException as error:  # a panic of the extension is no Exception
+        raise Refused(kernel, error) from error
 
 
 # --- the values of a kernel ------------------------------------------------------------------------------------------
@@ -133,26 +150,52 @@ def _without_scale(e: Expression, names: dict[str, str]) -> tuple[float, Express
     scale = min(((_told(part, names), number) for number, part in terms if part is not None), default=("", 1))[1]
     if scale in (0, 1) or not math.isfinite(scale):
         return 1, e
-    parts = [(Literal(float(number / scale)), part) for number, part in terms]
-    return scale, _joined("add", (number if part is None else part if number.value == 1 else number * part for number, part in parts))
+    return scale, _joined("add", (_scaled(number / scale, part) for number, part in terms))
 
 
 # --- what each gap is about, taken out -------------------------------------------------------------------------------
 
 
 def _stores_in_order(body: Body) -> Body:
-    """The stores of a block stand last in it, in the order of their places."""
+    """The stores of a block stand last in it, in the order of their places. A loop that only stores is one of them."""
 
     def order(block: Body) -> Body:
         block = [stmt.replace(body=order(stmt.body)) if isinstance(stmt, Loop) else stmt for stmt in block]
-        stores = [stmt for stmt in block if isinstance(stmt, Write)]
-        return Body((*(stmt for stmt in block if stmt not in stores), *sorted(stores, key=lambda stmt: (stmt.output, str(stmt.index)))))
+        stores = [stmt for stmt in block if _places(stmt) and not (isinstance(stmt, Loop) and _totals(stmt))]
+        return Body((*(stmt for stmt in block if stmt not in stores), *sorted(stores, key=_places)))
 
     return order(body)
 
 
+def _index(stmt: Load | Write) -> str:
+    return ", ".join(map(str, stmt.index))
+
+
+def _places(stmt: Statement) -> list[str]:
+    """Where ``stmt`` stores, each of its loops named by its place among them."""
+    axes = [loop.axis.name for loop in Body((stmt,)).iter() if isinstance(loop, Loop) and not _totals(loop)]
+    stores = [f"{write.output} {_index(write)}" for write in Body((stmt,)).iter() if isinstance(write, Write)]
+    return sorted(re.sub(r"\b[a-z]\w*", lambda name: f"<{axes.index(name[0])}>" if name[0] in axes else name[0], store) for store in stores)
+
+
 def _with_a_point(e: Expression, names: dict[str, str]) -> Expression:
-    return Literal(float(e.value)) if isinstance(e, Literal) and e.dtype == "int" else e
+    """``2 * x`` is ``2.0 * x``, and so is ``x + x``, which the normal form writes as ``2 * x``."""
+    if isinstance(e, Literal) and e.dtype == "int":
+        return Literal(float(e.value))
+    if not _is(e, "add"):
+        return e
+    like: dict[str, tuple[float, Expression | None]] = {}
+    terms = _terms(e)
+    for number, part in terms:
+        told = "" if part is None else _told(part, names)
+        like[told] = like.get(told, (0, part))[0] + number, part
+    return e if len(like) == len(terms) else _joined("add", (_scaled(number, part) for number, part in like.values()))
+
+
+def _scaled(number: float, part: Expression | None) -> Expression:
+    if part is None:
+        return Literal(float(number))
+    return part if number == 1 else Literal(float(number)) * part
 
 
 def _without_a_start(e: Expression, names: dict[str, str]) -> Expression:
@@ -240,7 +283,7 @@ def _as_trips(storing: bool, folding: bool) -> Callable[[Body], Body]:
     reduction where ``folding``."""
 
     def rewrite(body: Body) -> Body:
-        fresh = (f"u{number}" for number in count())
+        fresh = (f"trip{number}" for number in count())
 
         def write(block: Iterable[Statement], named: dict[str, str], running: dict[str, str | None]) -> Iterator[Statement]:
             """The statements with their trips written out. ``named`` holds the new name of each value, and ``running``
@@ -309,48 +352,83 @@ def _set_aside(given: str, gaps: tuple[str, ...]) -> frozenset[str]:
         values = list(dict.fromkeys([*values, "nesting"]))
     forms = set()
     for kernel in kernels:
-        # The second time takes out what the normal form put in: ``x + x`` is ``2 * x``.
-        for _ in range(2):
-            kernel = _stores_in_order(parse_body(form(reduce(lambda body, gap: GAPS[gap](body), values, kernel))))
-        forms.add(form(kernel))
+        # Each time takes out what the time before put in: the normal form writes ``x + x`` as ``2 * x``.
+        for _ in range(4):
+            kernel = _stores_in_order(parse_body(formed(reduce(lambda body, gap: GAPS[gap](body), values, kernel))))
+        forms.add(formed(kernel))
     return frozenset(forms)
 
 
-def told_apart_by(one: str, other: str) -> tuple[str, ...] | None:
-    """The known gaps that tell two forms of one table apart, or ``None`` where they do not explain it. ``("stores",)``
-    says that only the order of the stores does."""
-    if _set_aside(one, ()) == _set_aside(other, ()):
+def loses_a_start(normal: Body) -> bool:
+    """Whether a loop goes on with a reduction that no loop around it starts."""
+    return any(isinstance(loop, Loop) and not loop.seed and any(len(total.axes) == 1 for total in _totals(loop)) for loop in normal.iter())
+
+
+def told_apart_by(one: Body, other: Body) -> tuple[str, ...] | None:
+    """The known gaps that give two kernels of one table two forms, or ``None`` where they do not explain it.
+    ``("stores",)`` says that only the order of the stores differs."""
+    given, forms = (str(one), str(other)), (formed(one), formed(other))
+    if any(loses_a_start(parse_body(text)) for text in forms):
+        return ("a lost start",)
+
+    def one_form(gaps: tuple[str, ...]) -> bool:
+        return _set_aside(given[0], gaps) == _set_aside(given[1], gaps)
+
+    if one_form(()):
         return ("stores",)
     gaps = tuple(GAPS)
-    if _set_aside(one, gaps) != _set_aside(other, gaps):
+    if not one_form(gaps):
         return None
-    for gap in reversed(GAPS):
-        fewer = tuple(kept for kept in gaps if kept != gap)
-        if _set_aside(one, fewer) == _set_aside(other, fewer):
+    # The loops that store are the last to blame where they are the same ones, and the first where they are not.
+    stored = _stored(forms[0]) == _stored(forms[1])
+    for gap in sorted(reversed(GAPS), key=lambda gap: gap != ("loop" if stored else "reduction")):
+        if one_form(fewer := tuple(kept for kept in gaps if kept != gap)):
             gaps = fewer
-    if {"loop", "reduction"} <= {*gaps} and _stored(one) == _stored(other):
-        # The loops around a range were written out for its sake alone.
-        gaps = tuple(gap for gap in gaps if gap != "loop")
-    return tuple(_way(gap, one, other) if gap in ("loop", "reduction") else gap for gap in gaps)
+    if stored:
+        # The loops that store were written out for the sake of the reductions in them.
+        gaps = tuple(dict.fromkeys("reduction" if gap == "loop" else gap for gap in gaps))
+    return tuple(_way(gap, *forms) for gap in gaps)
 
 
-def _stored(text: str) -> list[str]:
-    """The loops that fold nothing and the places of the stores."""
+def _stored(text: str) -> list[object]:
+    """The trips of the loops that fold nothing and the places of the stores."""
     body = parse_body(text)
-    loops = [f"{stmt.axis.name} {stmt.axis.extent}" for stmt in body.iter() if isinstance(stmt, Loop) and not _totals(stmt)]
-    return sorted(loops + [f"{stmt.output} {stmt.index}" for stmt in body.iter() if isinstance(stmt, Write)])
+    return [sorted(_walks(body, folding=False)), sorted(filter(None, map(_places, body)))]
 
 
 def _way(gap: str, one: str, other: str) -> str:
-    """How the loops of two forms differ: they are other loops, or the same ones walked backwards or in another order."""
-
-    def lines(text: str) -> list[str]:
-        return sorted(re.sub(r"\[[^\]]*\]|0\.\..* of|\b(?:in|v|acc|a)\d+\b", "", line) for line in text.splitlines())
-
-    if lines(one) != lines(other):
+    """``gap`` with how the two forms differ by it. Of two nestings, one may be a recurrence. Two loops take other trips,
+    or the same ones: under other loops, for other values, backwards or in another order."""
+    if gap == "nesting" and (" = call " in one) != (" = call " in other):
+        return "nesting as a recurrence"
+    if gap not in ("loop", "reduction"):
+        return gap
+    folding, bodies = gap == "reduction", (parse_body(one), parse_body(other))
+    walks = [_walks(body, folding) for body in bodies]
+    if {*walks[0]} != {*walks[1]}:
         return f"{gap} in parts"
-    turned = [len(re.findall(r"- ?(?:\d+ \* )?\(?a\d", text)) for text in (one, other)]
+    loops = [sorted(str(stmt.axis.extent) for stmt in body.iter() if isinstance(stmt, Loop) and bool(_totals(stmt)) == folding) for body in bodies]
+    if len(walks[0]) != len(walks[1]) and not folding:
+        return "loop for each store"
+    if loops[0] != loops[1]:
+        return f"{gap} in other loops"
+    places = [[_index(stmt) for stmt in body.iter() if isinstance(stmt, (Load, Write))] for body in bodies]
+    if folding and {*places[0]} == {*places[1]}:
+        return "reduction of each part"
+    turned = [[re.search(r"- ?(?:\d+ \* )?\(?a\d", place) is None for place in read] for read in places]
     return f"{gap} backwards" if turned[0] != turned[1] else f"{gap} in another order"
+
+
+def _walks(body: Body, folding: bool, trips: int = 1) -> list[tuple[int, bool]]:
+    """The trips of each innermost loop, those of the loops around it counted in, and whether a range ends it. Only the
+    loops that fold are read, or only those that do not."""
+    walks = []
+    for loop in body:
+        if isinstance(loop, Loop):
+            own = trips * (loop.axis.extent.as_static() if bool(_totals(loop)) == folding else 1)
+            inner = _walks(loop.body, folding, own)
+            walks += inner or ([(own, loop.range is not None)] if bool(_totals(loop)) == folding else [])
+    return walks
 
 
 # --- a form with another table ---------------------------------------------------------------------------------------
@@ -416,7 +494,7 @@ def smallest(given: Body, fails: Callable[[Body], bool]) -> Body:
         try:
             table(body)
             return fails(body)
-        except (OutsideOpset, KeyError):
+        except (OutsideOpset, KeyError, Refused):
             return False
 
     while found := next((body for body in _smaller(given) if _measure(body) < _measure(given) and still(body)), None):
