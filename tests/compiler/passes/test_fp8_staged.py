@@ -105,11 +105,10 @@ def test_fp8_b_slot_bytes_include_the_row_pad():
 
 
 def test_byte_staging_declines_what_it_cannot_fill():
-    """The stated refusals: a non-f8 dtype mismatch, an fp8 A under a 16-bit atom, a canonical
-    byte-B whose tile_n or N is not 16-divisible (the 16 B chunk / row-pad rule)."""
-    # f32-stored B under a 16-bit atom: not a byte slab, not the atom dtype — decline
-    node, inputs, mn, ka = _node(b_dtype=F32)
-    assert resolve_warp_stage(node, _tile(K16, "f4x1/k4", "w1x8", mn), Stage.parse("d2/smem-async"), 100 * 1024, inputs, k_axis=ka) is None
+    """The stated refusals: an fp8 A under a 16-bit atom, a canonical
+    byte-B whose tile_n or N is not 16-divisible (the 16 B chunk / row-pad rule). The f32-stored
+    operand under a 16-bit atom stages since the W32A16 form (see
+    ``test_f32_operand_under_16bit_atom_stages_converting_slab``)."""
     # fp8-stored A under a 16-bit atom: only B has the convert drain — decline
     node, inputs, mn, ka = _node(a_dtype=F8E4M3, b_dtype=F16)
     assert resolve_warp_stage(node, _tile(K16, "f4x1/k4", "w1x8", mn), Stage.parse("d2/smem-async"), 100 * 1024, inputs, k_axis=ka) is None
@@ -119,6 +118,20 @@ def test_byte_staging_declines_what_it_cannot_fill():
     # canonical byte-B whose gmem row stride N is 16-indivisible — decline
     node, inputs, mn, ka = _node(n=4104)
     assert resolve_warp_stage(node, _tile(K16, "f4x1/k4", "w1x8", mn), Stage.parse("d2/smem-async"), 100 * 1024, inputs, k_axis=ka) is None
+
+
+def test_f32_operand_under_16bit_atom_stages_converting_slab():
+    """The W32A16 staged form (the all-f32 sdpa score's operands under a bf16-cell carrier):
+    an f32 operand under a 16-bit atom stages an f32 slab — every staged transport resolves
+    (mixed and both-f32 shapes), the slot sizes at the 4-byte element, and the gather drain
+    converts per element (``ldmatrix`` has no f32 form)."""
+    for a_dtype, b_dtype in ((F32, F16), (F16, F32), (F32, F32)):
+        node, inputs, mn, ka = _node(a_dtype=a_dtype, b_dtype=b_dtype)
+        tile = _tile(K16, "f4x1/k4", "w1x8", mn)
+        for spec in ("d2/smem-async", "d2/smem-tma", "d2/smem-async/p2"):
+            st = resolve_warp_stage(node, tile, Stage.parse(spec), 600 * 1024, inputs, k_axis=ka)
+            assert st is not None, (a_dtype, b_dtype, spec)
+            assert st.bk_elems == tile.bk * 16
 
 
 def test_k32_atoms_resolve_staged_byte_slabs():
