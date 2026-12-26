@@ -350,6 +350,21 @@ def rowAndLast : Kernel where
   outputs := [(1, [2])]
   body := [loop 0 2 none [load 0 0 [a 0], load 1 0 [3], write 1 [a 0] (v 0 + v 1)]]
 
+/-- `out[i] = sum over k in 0..3 and j in 0..i + 1 of A[k, j]`. Operand `n` of row `i` is at `k = n / (i + 1)`, which reads
+the row and the operand together. With `A[j, k]` it would be at `j = n / 3`, and in scope. -/
+def maskInside (swap : Bool) : Kernel where
+  inputs := [(0, [3, 3])]
+  outputs := [(1, [3])]
+  body := [
+    loop 0 3 none [
+      loop 1 3 none [
+        loop 2 3 (some (a 0 + 1)) [
+          load 0 0 (if swap then [a 2, a 1] else [a 1, a 2]),
+          accum 1 .add (v 0) [1, 2]]],
+      write 1 [a 0] (v 1)]]
+
 #guard rowAndLast.WellFormed ∧ ¬ NormalOf rowAndLast (rebuild rowAndLast)
+#guard (maskInside false).WellFormed ∧ ¬ NormalOf (maskInside false) (rebuild (maskInside false))
+#guard NormalOf (maskInside true) (rebuild (maskInside true))
 
 end NormalForm.Examples
