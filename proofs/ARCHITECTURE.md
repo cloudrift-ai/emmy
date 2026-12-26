@@ -257,13 +257,62 @@ each class, since these are the values that decide equality, and one list is sim
 - *It holds no size.* On a range `0..n` two expressions are equal exactly when their forms give the same values below `n`.
   Where `n` is at least the greater threshold of the forms plus two common periods, they are equal there exactly when the
   forms are the same (`form_on_range`). On a shorter range two different forms can agree, as `min(x, 5)` and `x` do on
-  `0..6`.
+  `0..6`. The next section says which form is the one there.
 - *It is bounded by the expression* (`form_bounds`). The period divides the product of all the divisors. The threshold is
   at most the computed one, and it is zero where nothing is compared.
 
 **The limits.** There is one variable: nothing is said of a sum or a test over two loops. The stored values grow with the
 threshold and the period: `max(x - 4096, 0)` stores 4,098 values. And the form is no expression. How to write it back as
 one is not decided here.
+
+## An integer function on a fixed range has one normal form
+
+The form above holds no size, and a loop has one. On a short range two different forms can be one function: `min(x, 5)`
+and `x` agree on `0..6`. This section says which form is the one there (`FormOn`). It is for what a normalizer should
+write for an integer expression in a loop of a given extent. It is about any function on `0..n`, so about every
+expression too.
+
+**The definition.** A form *fits* a function on `0..n` when the values it stores are the function's, at places of the
+range alone, and it gives the function's value at every place of the range. The normal form on the range is the form that
+fits with the fewest stored values, and of those the one with the least period. A form stores two values or more, so none
+fits a range of one place. There the normal form is the constant. The empty range has none.
+
+- *Why inside the range:* a value stored past the range is not fixed by the function on it.
+- *Why the fewest values, and not the least period first:* the last two values are always a line. So period 1 with
+  threshold `n - 2` fits every function, and says nothing about it.
+- *Why a second rule:* there are ties. The values `0, 7, 2, 3, 4` have a form with threshold 0 and period 2 and one with
+  threshold 2 and period 1. Both store 4 values, and none stores fewer.
+
+**What is proved.**
+
+- *There is exactly one* on every range of one place or more (`range_exists`), and `formOn` computes it from the values
+  there (`range_computed`).
+- *It is a normal form.* Two functions are equal on the range exactly when their forms there are the same
+  (`range_unique`), and the form gives every value there (`range_says`).
+- *It settles.* From a range of twice as many places as the form with no size stores values, the two are one form
+  (`range_settles`). This is near the least number that works: `Examples` has a form of 4 values that settles at 6 places.
+- *It is never longer* than the form with no size, which fits as soon as its stored values lie in the range
+  (`range_shorter`).
+- *It grows with the range.* On a longer range it stores as many values or more (`range_grows`). With one more place it
+  stays exactly when it gives the value there (`range_next`).
+
+**A clamp that never bites is not part of the form.** `min(x, c)` has the form of `x` exactly on the ranges of 2 to
+`c + 1` places (`range_clamp`). More generally, a choice whose test holds all over the range has the form of its first
+arm there (`range_choice`). Both follow from `range_unique`: nothing but the values on the range counts.
+
+**A test** is the function that is 1 where it holds and 0 where it does not (`asInteger`), so all of this holds of it. Two
+tests are equal on a range exactly when their forms there are the same, and a test holds all over the range exactly when
+its form there is the constant 1 (`range_test`). A form of its own for tests, with one period of values and not two, is
+not defined.
+
+**Beside the integer of a kernel's normal form.** That one (`Integer`) is on a fixed range as well, and both are fixed by
+the values there. It writes a sum of quotients, which can grow with the range, and this one stores the first values and a
+period.
+
+**The limits.** There is one variable. `formOn` tries every number of stored values and every period: it is a
+definition, and no advice on how. And the fewest values are not always the form a person would write. `x % 4` on `0..8`
+has the form of `x < 4 ? x : x - 4`, which stores 6 values, and not its own with period 4, which stores 8. Its own is the
+shortest from 11 places on.
 
 ## What a person reviews
 
@@ -282,11 +331,12 @@ loops is and what a step of sharing is, and the statements from `merge_nests` to
 For the facts about joining and sharing, `Rules` says what a rule that joins points is and when sharing is legal, and
 the statements from `box_sides` to `legal_depths` say the rest.
 For the expressions of one loop variable, `Formula` says what an expression, its shape and its form are, and the
-statements from `index_is_formula` to `form_clamp` say the rest.
+statements from `index_is_formula` to `form_clamp` say the rest. For a function on a fixed range, `Range` says what fits
+and what the form is, and the statements from `range_exists` to `range_test` say the rest.
 
 `Examples` shows the definitions at work: the matrix product, splitting and merging heads, masked rows, irregular
-kernels, choices and clamps, a whole attention, sets of points cut into boxes, and expressions of one loop variable. Its
-checks run in every build.
+kernels, choices and clamps, a whole attention, sets of points cut into boxes, and expressions of one loop variable, with
+no size and on a fixed range. Its checks run in every build.
 `Rebuild` computes the normal form of a kernel for them, and decides whether a kernel is normal. That no short spelling
 exists is decided by solving for one, which finds it wherever there is one (`short_iff`). No theorem rests on `Rebuild`.
 
@@ -295,9 +345,9 @@ exists is decided by solving for one, which finds it wherever there is one (`sho
 `Statements` states every lemma as a proposition and proves none. The theorem of the same name is in the file of its
 step: `Terms` (a term has one spelling), `Index` (an integer has one spelling), `Roll` (reductions, ranges and nests),
 `Main` (the theorems), `Edges` (a box has one set of edges), `Cut` (a set of points has one cut into boxes), `Merge`
-(sharing has one result), `Facts` (the facts about joining and sharing), and `Straight` (an expression of one loop
-variable has one normal form). A proof changes no statement: a lemma that cannot be proved as it stands is a finding
-about the definitions.
+(sharing has one result), `Facts` (the facts about joining and sharing), `Straight` (an expression of one loop variable
+has one normal form), and `OnRange` (a function on a fixed range has one). A proof changes no statement: a lemma that
+cannot be proved as it stands is a finding about the definitions.
 
 ## Building, and what fails the build
 
@@ -312,8 +362,9 @@ Never build Mathlib from source: where `lake build` starts to compile it, the fe
 A build that passes means every proof is complete. Two checks hold that:
 
 - `Axioms` holds the three theorems, those about boxes, those about sharing, the facts about joining and sharing, and
-  those about expressions of one loop variable, to their statements and to the three axioms of Lean's own logic
-  (`propext`, `Classical.choice`, `Quot.sound`). A `sorry` anywhere under a theorem, or a new axiom, is an error.
+  those about expressions of one loop variable and functions on a range, to their statements and to the three axioms of
+  Lean's own logic (`propext`, `Classical.choice`, `Quot.sound`). A `sorry` anywhere under a theorem, or a new axiom, is
+  an error.
 - The target builds with `--wfail`, so a warning fails it. Lean only warns of a `sorry`, and this catches one in a
   lemma that no theorem rests on. A plain `lake build` does not: use it while a proof is open.
 

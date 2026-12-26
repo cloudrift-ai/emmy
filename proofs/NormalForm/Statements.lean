@@ -385,8 +385,8 @@ def form_clamp : Prop :=
 
 /-! ### An integer function on a fixed range has one normal form
 
-The range is `0..n`. All but `range_clamp` and `range_choice` are about any function of integers, so about every `Formula`
-too. The form with no size is the one of `FormOf`. -/
+The range is `0..n`. A statement about any function `f` holds of every `Formula`. The form with no size is the one of
+`FormOf`. -/
 
 /-- **Every function has exactly one normal form on every range** of one place or more, and none on the empty range. -/
 def range_exists : Prop := ∀ f : ℕ → ℤ, (∀ F, ¬ FormOn f 0 F) ∧ ∀ n > 0, ∃! F, FormOn f n F
