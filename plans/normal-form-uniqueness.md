@@ -437,9 +437,26 @@ nothing: the loops of a reduction are T3b's. Left open, for T5:
 loops whose totals are summed. Move a literal factor between a reduction and its term. Put two reductions of one loop
 into two loops, and the reverse. Cut a reduction's loop into its digits.
 
-**T3c. Respellers of expressions and statements.** Change the order and nesting of a sum and of a product. Name a part
-of an expression, and write a named value into its readers. Compute a value twice. Move a literal scale into a sum and
-out. Move a statement where nothing waits on it. Rename.
+**T3c. Respellers of expressions and statements.** Done: `respell/expressions.py` holds thirty respellers, each about
+one law. `test_respell_expressions.py` holds each to the table of every seed it applies to, over five seed numbers (one
+for the MLP, whose table takes seconds), and the first spelling of each to `checked`. Every one applies to a seed.
+
+- Order and nesting: swap two operands, nest an operation the other way.
+- Scales and signs: move either between a sum and its terms or inside a product, write a difference as a sum, write a
+  sign as a scale by `-1.0`.
+- Numbers: `2 * x` and `2.0 * x`, a number computed from two, a value as like terms.
+- Names: name a part, bind a number by a `let`, write a name into its readers, give a value a second name, compute a
+  value or a reduction twice.
+- Places: move a statement in its block, out of a loop, into a loop.
+- Renaming: values, loop coordinates, buffers.
+- Added to the plan's list: `x + 0.0`, `1.0 * x`, `maximum(x, -inf)`, a value nothing reads, and four for an index:
+  swapped operands, `i + 1 - 1`, `i % 4` by its quotient, `i / 4` as `(2 * i + 1) / 8`.
+
+A rewrite of a value reads through one name, since a seed computes one operation a statement. `rename_buffers` is not in
+`RESPELLERS`: it keeps the table up to the names, so it returns the names too, and forms are then compared by
+`Body.identity`. Left open, for T5: single rewrites already give second forms. They are the nesting of a product or a
+`maximum`, a scale or a sign in a product, a whole number without a point, and the order of two stores to one buffer.
+The smallest pairs are in the unit's PR.
 
 Done when, for each of T3a to T3c: every respeller applies to at least one seed, and a test holds
 `table(respelled) == table(given)` for every seed it applies to.
