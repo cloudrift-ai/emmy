@@ -1,5 +1,6 @@
 import NormalForm.Cut
 import NormalForm.Main
+import NormalForm.Merge
 
 /-!
 # What the theorems rest on
@@ -60,5 +61,43 @@ example : Statement.cut_corners := cut_corners
 /-- info: 'NormalForm.cut_corners' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms cut_corners
+
+/-! ### Sharing loops -/
+
+example : Statement.merge_nests := merge_nests
+example : Statement.merge_loops := merge_loops
+example : Statement.merge_done := merge_done
+example : Statement.merge_one_result := merge_one_result
+example : Statement.shared_unique := shared_unique
+example : Statement.shared_exists := shared_exists
+example : Statement.relation_two_results := relation_two_results
+
+/-- info: 'NormalForm.merge_nests' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms merge_nests
+
+/-- info: 'NormalForm.merge_loops' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms merge_loops
+
+/-- info: 'NormalForm.merge_done' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms merge_done
+
+/-- info: 'NormalForm.merge_one_result' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms merge_one_result
+
+/-- info: 'NormalForm.shared_unique' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms shared_unique
+
+/-- info: 'NormalForm.shared_exists' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms shared_exists
+
+/-- info: 'NormalForm.relation_two_results' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms relation_two_results
 
 end NormalForm
