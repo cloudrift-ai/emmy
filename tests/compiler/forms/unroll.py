@@ -31,7 +31,7 @@ from frozendict import frozendict
 
 from emmy.compiler.ir.elementwise import ElementwiseImpl
 from emmy.compiler.ir.expression import BinaryExpression, Expression, FunctionCallExpression, Literal, Var
-from emmy.compiler.ir.stmt import Accum, Assign, Body, Load, Loop, Statement, Write, normalize_body, written_out
+from emmy.compiler.ir.stmt import Accum, Assign, Body, Let, Load, Loop, Statement, Write, normalize_body, written_out
 from tests.compiler.forms.kernels import STARTED, Run
 
 
@@ -223,6 +223,7 @@ _PLAIN = {
     Loop: {"step": None, "unroll": False, "unrolled": False},
     Load: {"carried": ""},
     Assign: {},
+    Let: {},
     Accum: {"base": None},
     Write: {"atomic": False, "swizzle": "NONE"},
 }
@@ -232,23 +233,25 @@ def _is_whole(e: Expression) -> bool:
     return isinstance(e, Literal) and e.dtype == "int"
 
 
-def _check_index(stmt: Statement, e: Expression, coordinates: frozenset[str], *, divides: bool = True) -> None:
-    """``e`` is a sum of coordinates and integers, and of quotients and remainders of such where it ``divides``."""
+def _check_index(stmt: Statement, e: Expression, coordinates: frozenset[str]) -> None:
+    """``e`` is a sum of coordinates and integers, and of quotients and remainders of such."""
     if _is_whole(e) or (isinstance(e, Var) and e.name in coordinates):
         return
+    if isinstance(e, FunctionCallExpression) and e.name == "negative":
+        return _check_index(stmt, e.args[0], coordinates)
     if not isinstance(e, BinaryExpression):
         raise OutsideOpset(stmt, f"{e} is no index of its loops")
     allowed = {
         "+": True,
         "-": True,
         "*": _is_whole(e.left) or _is_whole(e.right),
-        "/": divides and _is_whole(e.right) and e.right.value > 0,
-        "%": divides and _is_whole(e.right) and e.right.value > 0,
+        "/": _is_whole(e.right) and e.right.value > 0,
+        "%": _is_whole(e.right) and e.right.value > 0,
     }
     if not allowed.get(e.op, False):
         raise OutsideOpset(stmt, f"{e} is no operation of an index here")
     for operand in (e.left, e.right):
-        _check_index(stmt, operand, coordinates, divides=divides)
+        _check_index(stmt, operand, coordinates)
 
 
 def _check_value(stmt: Statement, e: Expression, values: set[str]) -> None:
@@ -299,7 +302,9 @@ def _check(body: Body, coordinates: frozenset[str], folded: tuple[str, ...], val
             if len(stmt.values) != 1 or stmt.values[0] not in values:
                 raise OutsideOpset(stmt, "it stores no one value computed ahead of it")
         else:
-            if isinstance(stmt, Assign):
+            if isinstance(stmt, Let) and not isinstance(stmt.value, Literal):
+                raise OutsideOpset(stmt, "it binds no literal")
+            if isinstance(stmt, (Assign, Let)):
                 _check_value(stmt, stmt.value, values)
             if len(bound) != 1:
                 raise OutsideOpset(stmt, "it binds more than one value")
@@ -315,7 +320,7 @@ def _check_loop(loop: Loop, coordinates: frozenset[str], folded: tuple[str, ...]
         start, end = loop.range
         if not (_is_whole(start) and start.value == 0) or any(isinstance(stmt, Write) for stmt in loop.body.iter()):
             raise OutsideOpset(loop, "a range is of a reduction, from zero")
-        _check_index(loop, end, coordinates, divides=False)
+        _check_index(loop, end, coordinates)
     inner = (axis.name,) if loop.seed else (*folded, axis.name)
     return _check(loop.body, coordinates | {axis.name}, inner, set(values))
 
@@ -341,7 +346,7 @@ class _Symbols(Run):
             self._trips(stmt, at, types, None)
         elif isinstance(stmt, Load):
             at[stmt.names[0]] = Term(frozendict({Cell(stmt.input, self._place(stmt, at)): Fraction(1)}))
-        elif isinstance(stmt, Assign):
+        elif isinstance(stmt, (Assign, Let)):
             at[stmt.name] = self._value(stmt.value, at)
         elif isinstance(stmt, Accum):
             at[stmt.name] = _OPERATIONS[stmt.op.name](self._value(Var(stmt.name), at), self._value(stmt.value, at))
