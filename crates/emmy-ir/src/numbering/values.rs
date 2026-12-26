@@ -806,18 +806,18 @@ impl Context<'_> {
         }
         let mut mapped = Vec::with_capacity(ops.len());
         for (number, its) in ops {
-            let positions: Vec<Key> = (its.iter())
+            let positions: Box<[u32]> = (its.iter())
                 .map(|param| {
                     let place = *places.entry(param).or_insert_with(|| {
                         parent.push(param.clone());
                         parent.len() - 1
                     });
-                    Key::Int(place as i64)
+                    place as u32
                 })
                 .collect();
             mapped.push(Key::tuple([
                 Key::Num(number.clone()),
-                Key::Tuple(positions),
+                Key::Places(positions),
             ]));
         }
         // The first operand's parameters are the parent's where nothing stands ahead of them or adds to them.

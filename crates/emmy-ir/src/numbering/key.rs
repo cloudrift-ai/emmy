@@ -29,6 +29,9 @@ pub enum Key {
     Literal(Num),
     Num(Number),
     Tuple(Vec<Key>),
+    /// A tuple of places, one [`Key::Int`] each, held as the numbers they are: a value maps every parameter of what it
+    /// reads onto its own. It hashes, compares and orders as that tuple.
+    Places(Box<[u32]>),
     /// A parameter, shared rather than copied: it hashes, compares and orders as the key it holds.
     Param(Param),
 }
@@ -199,6 +202,13 @@ impl Key {
                     part.write(shape, out);
                 }
             }
+            Key::Places(places) => {
+                out.extend_from_slice(&(places.len() as u64).to_le_bytes());
+                for place in places {
+                    out.push(Key::Int(0).rank());
+                    out.extend_from_slice(&i64::from(*place).to_le_bytes());
+                }
+            }
         }
     }
 
@@ -220,7 +230,7 @@ impl Key {
             Key::Text(_) => 4,
             Key::Literal(_) => 5,
             Key::Num(_) => 6,
-            Key::Tuple(_) => 7,
+            Key::Tuple(_) | Key::Places(_) => 7,
             Key::Param(_) => unreachable!("a peeled key is never a parameter"),
         }
     }
@@ -291,10 +301,7 @@ impl Key {
                     }
                 }
                 (Key::Num(a), Key::Num(b)) => {
-                    let alike = match literals {
-                        true => a.0.exact == b.0.exact,
-                        false => a.shape() == b.shape(),
-                    };
+                    let alike = a.0.exact == b.0.exact || !literals && a.shape() == b.shape();
                     if !alike {
                         left.push(Ok((&a.0.key, &b.0.key)));
                     }
@@ -305,6 +312,9 @@ impl Key {
                     left.extend(a.iter().zip(b).rev().map(Ok));
                     Ordering::Equal
                 }
+                (Key::Places(a), Key::Places(b)) => a.cmp(b),
+                (Key::Places(a), Key::Tuple(b)) => placed_before(a, b),
+                (Key::Tuple(a), Key::Places(b)) => placed_before(b, a).reverse(),
                 (Key::Bool(a), Key::Bool(b)) => a.cmp(b),
                 (Key::Int(a), Key::Int(b)) => a.cmp(b),
                 (Key::Str(a), Key::Str(b)) => a.cmp(b),
@@ -317,6 +327,16 @@ impl Key {
         }
         Ordering::Equal
     }
+}
+
+/// How the tuple of places `a` orders against the tuple `b`.
+fn placed_before(a: &[u32], b: &[Key]) -> Ordering {
+    let each = a.iter().zip(b).map(|(place, other)| match other.peeled() {
+        Key::Int(other) => i64::from(*place).cmp(other),
+        other => Key::Int(0).rank().cmp(&other.rank()),
+    });
+    each.fold(Ordering::Equal, Ordering::then)
+        .then(a.len().cmp(&b.len()))
 }
 
 /// What tells one literal from another: its kind and its bits, so a signed zero keys apart from zero as its text
@@ -349,6 +369,10 @@ impl PartialEq for Key {
             (Key::Literal(a), Key::Literal(b)) => literal_bits(*a) == literal_bits(*b),
             (Key::Num(a), Key::Num(b)) => a == b,
             (Key::Tuple(a), Key::Tuple(b)) => a == b,
+            (Key::Places(a), Key::Places(b)) => a == b,
+            (Key::Places(a), Key::Tuple(b)) | (Key::Tuple(b), Key::Places(a)) => {
+                placed_before(a, b).is_eq()
+            }
             _ => false,
         }
     }
@@ -382,6 +406,11 @@ impl Hash for Key {
             Key::Text(v) => v.hash(state),
             Key::Num(v) => v.hash(state),
             Key::Tuple(v) => v.hash(state),
+            Key::Places(v) => {
+                state.write_usize(v.len());
+                v.iter()
+                    .for_each(|place| Key::Int((*place).into()).hash(state));
+            }
         }
     }
 }
@@ -507,6 +536,30 @@ mod tests {
             assert!(over(loaded("x", 512 * by, 0)) < over(loaded("x", 1024 * by, 0)));
         }
         assert_ne!(loaded("x", 512, 0), loaded("x", 1024, 0));
+    }
+
+    /// Places held as numbers are the tuple of them to a hash, to a comparison and to an order, against each other and
+    /// against a tuple.
+    #[test]
+    fn places_are_the_tuple_of_them() {
+        let lists: [&[u32]; 5] = [&[], &[0], &[0, 3], &[1], &[1, 0]];
+        let places = |held: &[u32]| Key::Places(held.into());
+        let tuple = |held: &[u32]| Key::tuple(held.iter().map(|place| Key::Int((*place).into())));
+        for one in lists {
+            assert_eq!(places(one).number(), tuple(one).number());
+            for other in lists {
+                let order = tuple(one).cmp(&tuple(other));
+                for (one, other) in [
+                    (places(one), places(other)),
+                    (places(one), tuple(other)),
+                    (tuple(one), places(other)),
+                ] {
+                    assert_eq!(one.cmp(&other), order);
+                    assert_eq!(one == other, order.is_eq());
+                }
+            }
+        }
+        assert!(places(&[7]) < Key::tuple([Key::str("a")]));
     }
 
     /// A chain of numbers as long as a body's values can read one another is dropped without a frame a link.
