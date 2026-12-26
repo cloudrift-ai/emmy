@@ -1,5 +1,6 @@
 import NormalForm.Box
 import NormalForm.Normal
+import NormalForm.Share
 
 /-!
 # What is proved
@@ -20,6 +21,7 @@ of the same name in the file of its step:
 | `Roll.lean` | 3 to 5 | `Terms`, `Index` |
 | `Main.lean` | the theorems | `Roll` |
 | `Edges.lean` | a box has one set of edges | this file |
+| `Merge.lean` | sharing loops has one result | this file |
 
 - A proof uses a lemma of an earlier step as the theorem in the file of that step.
 - A proof file adds what helper lemmas it needs, and changes no statement. A lemma that cannot be proved as it stands is
@@ -137,6 +139,45 @@ another order. -/
 def box_exists : Prop :=
   ∀ (m : ℕ) (b : Box m), b.Proper →
     ∃ c : Box m, c.Proper ∧ c.Canonical ∧ b.SamePoints c ∧ c.sides.Perm (b.sides.map Box.forwards)
+
+/-! ### Sharing every loop has one result
+
+This stands apart too. `Body` is a body with shared loops, over any type of keys and any type of stores. -/
+
+/-- A step of sharing keeps the nests: none is lost, none is new, and each has the loops it had in the order it had them.
+Read from right to left, splitting a shared loop gives back nests that were there. -/
+def merge_nests : Prop := ∀ (κ α : Type) (F G : Body κ α), F.Merge G → F.nests.Perm G.nests
+
+/-- Each step leaves one loop fewer, so merging ends, whatever is merged first. -/
+def merge_loops : Prop := ∀ (κ α : Type) (F G : Body κ α), F.Merge G → G.loops + 1 = F.loops
+
+/-- No step is left exactly where no two loops in the same body have one key. -/
+def merge_done : Prop := ∀ (κ α : Type) (F : Body κ α), F.Shared ↔ ¬ ∃ G, F.Merge G
+
+/-- **Any order of merging has one result.** From every body, merging reaches one in which every loop is shared, and any
+two that it reaches are one up to the order of the statements in each body. -/
+def merge_one_result : Prop :=
+  ∀ (κ α : Type) (F : Body κ α),
+    (∃ G, F.Merges G ∧ G.Shared) ∧ ∀ G H, F.Merges G → F.Merges H → G.Shared → H.Shared → G.Reordered H
+
+/-- **The nests fix the shared body.** Two bodies in which every loop is shared, and none is empty, have the same nests
+exactly when they are one up to the order of the statements in each body. A nest that is there twice counts twice. -/
+def shared_unique : Prop :=
+  ∀ (κ α : Type) (F G : Body κ α), F.Shared → G.Shared → F.NoEmptyLoop → G.NoEmptyLoop →
+    (F.nests.Perm G.nests ↔ F.Reordered G)
+
+/-- Every list of nests has such a body. -/
+def shared_exists : Prop :=
+  ∀ (κ α : Type) (nests : List (List κ × α)), ∃ F : Body κ α, F.Shared ∧ F.NoEmptyLoop ∧ F.nests.Perm nests
+
+/-- **A relation between two nests is not enough.** Let `a` be alike `b`, and `b` alike `c`, but not `a` alike `c`. Then
+`{a, b}, {c}` and `{a}, {b, c}` are two ways to share with nothing left to share, and only the first has `a` and `b`
+under one loop. So "the same loop" has to be an equivalence, as equal keys are. -/
+def relation_two_results : Prop :=
+  ∀ (ν : Type) (alike : ν → ν → Prop), (∀ a, alike a a) → (∀ a b, alike a b → alike b a) →
+    ∀ a b c, alike a b → alike b c → ¬ alike a c →
+      NothingLeftToShare alike [[a, b], [c]] ∧ NothingLeftToShare alike [[a], [b, c]] ∧
+        ¬ ∃ g ∈ [[a], [b, c]], a ∈ g ∧ b ∈ g
 
 /-! ### The two theorems -/
 
