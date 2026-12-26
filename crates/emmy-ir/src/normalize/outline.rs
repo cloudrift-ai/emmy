@@ -641,6 +641,33 @@ impl Alone {
         self.with.get_or_init(|| computed_with(&self.cone))
     }
 
+    /// The digits of the coordinate `at`, which takes the integers to `last`, that a statement of this value reads,
+    /// each by what it is taken by and how many values it takes ([`in_their_digits`]): the value at an integer is
+    /// the value at those digits of it, whatever the others are. A coordinate nothing cuts is one digit.
+    pub(super) fn digits_read(&self, at: Name, last: i64) -> Vec<(i64, i64)> {
+        let reads = |held: &&Expression| held.free_vars().contains(&at);
+        let (mut held, mut whole) = (Vec::new(), false);
+        for stmt in self.cone.iter_stmts() {
+            let own = stmt.own_expressions();
+            let before = held.len();
+            held.extend(own.iter().filter(reads).cloned());
+            whole |= held.len() == before && stmt.deps().contains(&at);
+        }
+        let mut ctx = SimplifyCtx::empty();
+        ctx.ranges.insert(at, Interval::new(0, last.into()));
+        let read = in_their_digits(&held, &ctx, true);
+        let names: BTreeSet<Name> = (read.held.iter())
+            .flat_map(|held| held.free_vars())
+            .collect();
+        match read.cut.get(&at).filter(|_| !whole) {
+            Some(cut) => (cut.iter())
+                .filter(|digit| names.contains(&digit.name))
+                .map(|digit| (digit.by, digit.extent))
+                .collect(),
+            None => vec![(1, i64::MAX)],
+        }
+    }
+
     /// The integers of `first..=last` at which the coordinate `at` may stand for this value to be `other` there, as
     /// far as their loads say; `None` where the loads say nothing, and every integer is to be asked of the normal
     /// form ([`Alone::told`]).
@@ -690,31 +717,27 @@ impl Alone {
         ours.retain(|name, _| theirs.remove(name).is_none());
         let mut theirs: Vec<(Name, Place)> = theirs.into_iter().collect();
         theirs.sort_by_key(|(name, _)| *name);
-        let mut allowed: Option<Vec<i64>> = None;
+        // What the loads ask of an integer: from each point and for each load of theirs, that a load of ours reads
+        // the cell it reads there.
+        let mut asked: Vec<Cell> = Vec::new();
         for point in points {
-            let mut there = point.clone();
             // The cells each load of ours reaches from the point, over its own loops and every integer.
-            let one = |(name, held): (&Name, &Num)| {
-                let held = i128::from(held.int()?);
-                Some((*name, Interval::new(held, held)))
-            };
+            let one = |(name, held): (&Name, &Num)| Some((*name, held.int()?));
+            let held: HashMap<Name, i64> = point.iter().filter_map(one).collect();
             let mut from = SimplifyCtx::empty();
-            from.ranges = point.iter().filter_map(one).collect();
+            from.ranges = (held.iter())
+                .map(|(name, held)| (*name, Interval::new((*held).into(), (*held).into())))
+                .collect();
             from.ranges
                 .insert(at, Interval::new(first.into(), last.into()));
+            let held: HashMap<Name, Expression> = (held.into_iter())
+                .map(|(name, held)| (name, Expression::int(held)))
+                .collect();
             let mut reached: HashMap<Name, Vec<Option<Interval>>> = HashMap::new();
             for (_, their) in &theirs {
                 let cell: Vec<Option<Num>> = (their.index.iter())
                     .map(|entry| entry.eval(point).ok())
                     .collect();
-                // Whether a load of ours with the coordinate at an integer may read that cell.
-                let mut is = |entries: &Exprs, integer: i64| {
-                    there.insert(at, Num::Int(integer));
-                    entries.iter().zip(&cell).all(|(entry, theirs)| {
-                        let ours = entry.eval(&there).ok();
-                        ours.is_none() || theirs.is_none() || ours == *theirs
-                    })
-                };
                 let mut reaches = |name: &Name, place: &Place| {
                     let reached = reached.entry(*name).or_insert_with(|| place.reached(&from));
                     reached.iter().zip(&cell).all(|(reached, theirs)| {
@@ -735,59 +758,69 @@ impl Alone {
                     |entries: &&Exprs| entries.iter().any(|entry| entry.free_vars().contains(&at));
                 let (moving, still): (Vec<&Exprs>, Vec<&Exprs>) = same.partition(moves);
                 // A load of ours that reads no such coordinate is theirs at every integer or at none.
-                if still.into_iter().any(|entries| is(entries, first)) {
+                let is = |entries: &Exprs| {
+                    entries.iter().zip(&cell).all(|(entry, theirs)| {
+                        let ours = entry.eval(point).ok();
+                        ours.is_none() || theirs.is_none() || ours == *theirs
+                    })
+                };
+                if still.into_iter().any(is) {
                     continue;
                 }
-                let stands = |integer: &i64| moving.iter().any(|entries| is(entries, *integer));
-                let held: Vec<i64> = match allowed {
-                    Some(held) => held.into_iter().filter(stands).collect(),
-                    None => {
-                        let read = |entries: &&Exprs| {
-                            integers_read(entries, &cell, at, (first, last), point)
-                        };
-                        let found = moving.iter().map(read).collect::<Option<Vec<_>>>()?;
-                        let found: BTreeSet<i64> = found.into_iter().flatten().collect();
-                        found.into_iter().filter(stands).collect()
-                    }
+                let from_here = |entries: &Exprs| {
+                    entries
+                        .iter()
+                        .map(|entry| entry.substitute(&held))
+                        .collect()
                 };
-                if held.is_empty() {
-                    return Some(held);
-                }
-                allowed = Some(held);
+                asked.push((cell, moving.into_iter().map(from_here).collect()));
             }
         }
+        if asked.is_empty() {
+            return None;
+        }
         // Where every integer is allowed the loads say nothing.
-        allowed.filter(|held| (held.len() as i64) <= last - first)
+        integers_read(&asked, at, (first, last)).filter(|held| (held.len() as i64) <= last - first)
     }
 }
 
-/// The integers of `first..=last` at which each of `entries`, read from `point` with the coordinate `at` there, may be
-/// the entry of `cell` beside it: an entry or a cell that is not known says nothing. The entries are read with the
-/// coordinate in its digits ([`in_their_digits`]), and a digit is tried at each value it takes under the ones that are
-/// set, so a coordinate that is a whole nest is asked at the cells its digits leave and not at each of its own.
-/// `None` where a digit takes more values than are tried one by one.
-fn integers_read(
-    entries: &[Expression],
-    cell: &[Option<Num>],
-    at: Name,
-    (first, last): (i64, i64),
-    point: &HashMap<Name, Num>,
-) -> Option<Vec<i64>> {
+/// A cell a load reads, each entry of it a number where it is known, with the loads that may read it: each by its
+/// index, which reads one coordinate.
+type Cell = (Vec<Option<Num>>, Vec<Vec<Expression>>);
+
+/// The integers of `first..=last` the coordinate `at` takes at which every cell of `asked` is read by one of its
+/// loads: each entry of the load is the entry of the cell beside it there, and one that is not known says nothing.
+/// The entries are read with the coordinate in its digits ([`in_their_digits`]), and a digit is tried at each value
+/// it takes while every cell has a load left that the digits set do not rule out. So a coordinate that is a whole
+/// nest is asked at the cells its digits leave and not at each of its own. `None` where a digit takes more values
+/// than are tried one by one.
+fn integers_read(asked: &[Cell], at: Name, (first, last): (i64, i64)) -> Option<Vec<i64>> {
     const MOST: i64 = 1 << 23;
-    // A digit by what it is taken by and the values it takes; an entry is asked once every digit it reads is set.
+    // A digit by what it is taken by and the values it takes.
     type Digit = (Name, i64, (i64, i64));
+    // An entry of a load: the load, the digits left to set when every one it reads is set, what it holds and the
+    // number it is asked to be.
+    type Entry = (usize, usize, Expression, Num);
     fn tried(
         digits: &[Digit],
-        asked: &[(usize, &Expression, &Num)],
+        entries: &[Entry],
+        asked: &[std::ops::Range<usize>],
+        gone: &[bool],
         value: i64,
         there: &mut HashMap<Name, Num>,
         out: &mut Vec<i64>,
     ) {
-        let set = asked.iter().filter(|(after, ..)| *after == digits.len());
-        let is = |(_, entry, cell): &(usize, &Expression, &Num)| {
-            entry.eval(there).ok().is_none_or(|ours| ours == **cell)
-        };
-        if !set.clone().all(is) {
+        let mut gone = gone.to_vec();
+        for (load, after, entry, cell) in entries {
+            let other = |ours: Num| ours != *cell;
+            if *after == digits.len() && !gone[*load] && entry.eval(there).is_ok_and(other) {
+                gone[*load] = true;
+            }
+        }
+        if asked
+            .iter()
+            .any(|loads| loads.clone().all(|load| gone[load]))
+        {
             return;
         }
         let Some(((name, by, (first, last)), set)) = digits.split_last() else {
@@ -795,23 +828,32 @@ fn integers_read(
         };
         for digit in *first..=*last {
             there.insert(*name, Num::Int(digit));
-            tried(set, asked, value + digit * by, there, out);
+            tried(set, entries, asked, &gone, value + digit * by, there, out);
         }
     }
+    // A loop that starts past zero has the digits of the one that starts there, and fewer of the integers.
     let mut ctx = SimplifyCtx::empty();
     ctx.ranges
-        .insert(at, Interval::new(first.into(), last.into()));
-    let read = in_their_digits(entries, &ctx, true);
+        .insert(at, Interval::new(first.min(0).into(), last.into()));
+    // Every entry of every load, with the load it is of and the entry of the cell beside it; the loads are counted
+    // through the cells.
+    let (mut held, mut of, mut cells, mut loads) = (Vec::new(), Vec::new(), Vec::new(), 0);
+    for (cell, reading) in asked {
+        cells.push(loads..loads + reading.len());
+        for entries in reading {
+            held.extend(entries.iter().cloned());
+            of.extend(cell.iter().map(|cell| (loads, cell)));
+            loads += 1;
+        }
+    }
+    let read = in_their_digits(&held, &ctx, true);
     let digits: Vec<Digit> = match read.cut.get(&at) {
         Some(cut) => (cut.iter())
             .map(|digit| (digit.name, digit.by, (0, digit.extent - 1)))
             .collect(),
         None => vec![(at, 1, (first, last))],
     };
-    if digits
-        .iter()
-        .any(|(.., (first, last))| last - first >= MOST)
-    {
+    if (digits.iter()).any(|(.., (first, last))| last - first >= MOST) {
         return None;
     }
     // The digits are set from the last of them, so an entry waits for the first one it reads.
@@ -820,11 +862,12 @@ fn integers_read(
         let first = digits.iter().position(|(name, ..)| names.contains(name));
         first.unwrap_or(digits.len())
     };
-    let asked: Vec<(usize, &Expression, &Num)> = (read.held.iter().zip(cell))
-        .filter_map(|(entry, cell)| Some((after(entry), entry, cell.as_ref()?)))
+    let entries: Vec<Entry> = (read.held.iter().zip(of))
+        .filter_map(|(entry, (load, cell))| Some((load, after(entry), entry.clone(), (*cell)?)))
         .collect();
     let mut out = Vec::new();
-    tried(&digits, &asked, 0, &mut point.clone(), &mut out);
+    let (gone, mut there) = (vec![false; loads], HashMap::new());
+    tried(&digits, &entries, &cells, &gone, 0, &mut there, &mut out);
     out.retain(|integer| (first..=last).contains(integer));
     Some(out)
 }
@@ -2576,26 +2619,38 @@ mod tests {
         assert_eq!(stored_over(digits), None);
     }
 
-    /// The integers at which a load reads a cell are solved over the digits of the coordinate: one where every digit
-    /// is set, each value of a digit no entry reads, the short block at the end of a range no divisor divides, and
-    /// none where an entry is another number.
+    /// The integers at which the loads of a value read the cells asked of them are solved over the digits of the
+    /// coordinate: one where every digit is set, each value of a digit no entry reads, the short block at the end of
+    /// a range no divisor divides, the integers a loop that starts past zero takes, and none where an entry is
+    /// another number. A cell two loads may read is read at the integers of either, and two cells at those of both.
     #[test]
-    fn the_integers_a_load_reads_a_cell_at_are_those_its_digits_leave() {
+    fn the_integers_loads_read_their_cells_at_are_those_the_digits_leave() {
         use crate::expr::{Num, parse};
-        let read = |entries: &[&str], cell: &[i64], last: i64| {
-            let entries: Vec<_> = entries.iter().map(|entry| parse(entry).unwrap()).collect();
-            let cell: Vec<_> = cell.iter().map(|at| Some(Num::Int(*at))).collect();
-            let at = (0, last);
-            super::integers_read(&entries, &cell, Name::from("a"), at, &Default::default()).unwrap()
+        let cell = |entries: &[&[&str]], cell: &[i64]| -> super::Cell {
+            let index = |load: &&[&str]| load.iter().map(|entry| parse(entry).unwrap()).collect();
+            let cell = cell.iter().map(|at| Some(Num::Int(*at))).collect();
+            (cell, entries.iter().map(index).collect())
         };
+        let read = |asked: &[super::Cell], range: (i64, i64)| {
+            super::integers_read(asked, Name::from("a"), range).unwrap()
+        };
+        let one =
+            |entries: &[&str], at: &[i64], last: i64| read(&[cell(&[entries], at)], (0, last));
         assert_eq!(
-            read(&["a / 32", "a / 8 % 4", "a % 8"], &[1, 2, 3], 255),
+            one(&["a / 32", "a / 8 % 4", "a % 8"], &[1, 2, 3], 255),
             [51]
         );
-        assert_eq!(read(&["a / 32", "a % 8"], &[1, 3], 255), [35, 43, 51, 59]);
-        assert_eq!(read(&["a / 8"], &[12], 99), [96, 97, 98, 99]);
-        assert_eq!(read(&["a / 32", "5"], &[1, 4], 255), [0i64; 0]);
-        assert_eq!(read(&["a + 2"], &[7], 1 << 20), [5]);
+        assert_eq!(one(&["a / 32", "a % 8"], &[1, 3], 255), [35, 43, 51, 59]);
+        assert_eq!(one(&["a / 8"], &[12], 99), [96, 97, 98, 99]);
+        assert_eq!(one(&["a / 32", "5"], &[1, 4], 255), [0i64; 0]);
+        assert_eq!(one(&["a + 2"], &[7], 1 << 20), [5]);
+        assert_eq!(
+            read(&[cell(&[&["a / 32"]], &[1])], (60, 255)),
+            [60, 61, 62, 63]
+        );
+        let either = cell(&[&["a / 32", "a % 32"], &["a % 32", "a / 32"]], &[1, 2]);
+        assert_eq!(read(std::slice::from_ref(&either), (0, 255)), [34, 65]);
+        assert_eq!(read(&[either, cell(&[&["a % 2"]], &[1])], (0, 255)), [65]);
     }
 
     /// Arguments made of many digits keep each apart: the column's group of 128 and the guarded group a weight is read

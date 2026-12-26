@@ -689,7 +689,15 @@ pub(super) fn at_their_integers(
                         let Some(theirs) = tell(other, None)? else {
                             break;
                         };
-                        let mut there = |at: i64| tell(general, Some((*coordinate, at)));
+                        // The value is told at the digits of the coordinate it reads, the others at zero: two
+                        // integers those digits do not tell apart are one telling.
+                        let read = alone[&general].as_ref();
+                        let read = read.map(|value| value.digits_read(*coordinate, last));
+                        let mut there = |at: i64| {
+                            let digits = read.iter().flatten();
+                            let at = digits.map(|(by, extent)| at / by % extent * by).sum();
+                            tell(general, Some((*coordinate, at)))
+                        };
                         found = match allowed {
                             Some(integers) => {
                                 let mut integers = integers.into_iter();
