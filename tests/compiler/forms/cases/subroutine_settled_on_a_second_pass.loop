@@ -32,19 +32,25 @@ sub s_f455a1a54811(p0 in 0..2) -> acc0:
   f32 in0 = load X[0]
   for a0 in p0..2:
     acc0 <- add(acc0, in0) over a0
-sub s_3109599059f1(p0 in 0..2, p1 in 0..3) -> acc0:
+sub s_7d5a3e3e0465(p0 in 0..3) -> acc0:
+  for a0 in -p0 + 2..2:
+    for a1 in a0 + 1..p0 + 1 of 3:
+      v0 = call s_f455a1a54811[X](a1 - 1)
+      acc1 <- add(acc1, v0) over a1
+    acc0 <- add(acc0, acc1) over a0
+sub s_87d1f47e16ea(p0 in 0..2, p1 in 0..3) -> v1:
   for a0 in p0 + 1..p1 + 1 of 3:
-    v0 = call s_f455a1a54811[X](a0 - 1)
-    acc0 <- add(acc0, v0) over a0
-let f32 v0 = 0.0
+    f32 in0 = load X[0]
+    for a1 in a0 - 1..2:
+      acc1 <- add(acc1, in0) over a1
+    acc0 <- add(acc0, acc1) over a0
+  let f32 v0 = 0.0
+  v1 = select:
+    v0 when p0 + p1 < 2
+    acc0 when true
 for a0 in 0..3:
-  for a1 in -a0 + 2..2:
-    v1 = call s_3109599059f1[X](a1, a0)
-    acc0 <- add(acc0, v1) over a1
-  for a2 in 0..2:
-    v2 = call s_3109599059f1[X](a2, a0)
-    v3 = select:
-      v0 when a0 + a2 < 2
-      v2 when true
-    B44[0, a0, a2] = v3
-  O51[0, a0] = acc0
+  v0 = call s_7d5a3e3e0465[X](a0)
+  for a1 in 0..2:
+    v1 = call s_87d1f47e16ea[X](a1, a0)
+    B44[0, a0, a1] = v1
+  O51[0, a0] = v0

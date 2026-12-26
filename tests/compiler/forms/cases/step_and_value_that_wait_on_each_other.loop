@@ -37,16 +37,23 @@ for t in 0..3:
     s = b + k
     S[t + 1, i] = s
 # form
+sub s_fbbbb9f54bb1(p0 in 0..3, p1 in 0..4) -> v0:
+  in0 = load A[p0, p1]
+  in1 = load S[p0, p1]
+  v0 = in0 * in1
+sub s_3e690c74cbaf(p0 in 0..3, p1 in 0..4) -> v0:
+  in0 = load B[p0, p1]
+  in1 = load K[p0, p1]
+  v0 = in0 + in1
+sub s_e71d8ab55480(p0 in 0..3, p1 in 0..4) -> v0:
+  in0 = load S[p0 + 1, p1]
+  in1 = load K[p0, p1]
+  v0 = in0 * in1
 for a0 in 0..3:
   for a1 in 0..4:
-    in0 = load S[a0, a1]
-    in1 = load A[a0, a1]
-    v0 = in0 * in1
-    in2 = load B[a0, a1]
+    v0 = call s_fbbbb9f54bb1[A, S](a0, a1)
     K[a0, a1] = v0
-    in3 = load K[a0, a1]
-    v1 = in2 + in3
+    v1 = call s_3e690c74cbaf[B, K](a0, a1)
     S[a0 + 1, a1] = v1
-    in4 = load S[a0 + 1, a1]
-    v2 = in3 * in4
+    v2 = call s_e71d8ab55480[S, K](a0, a1)
     O[a0, a1] = v2

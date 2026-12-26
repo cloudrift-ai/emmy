@@ -23,16 +23,24 @@ for t in 0..12:
     one[t, c] = f
     two[t, c] = g
 # form
-sub s_64e61bab9155(p0 in 0..13, p1 in 0..16, p2 in 0..2) -> v1:
-  in0 = load H[p1, p0 < 3 ? p0 + 1 : 0]
-  in1 = load X[p1, p0 < 3 ? 0 : p0 - 3]
-  in2 = load P[p1, p2]
+sub s_a16b843df59e(p0 in 0..16, p1 in 0..12) -> v1:
+  in0 = load P[p0, 1]
+  in1 = load H[p0, p1 < 2 ? p1 + 2 : 0]
+  in2 = load X[p0, p1 < 2 ? 0 : p1 - 2]
   v0 = select:
-    in0 when p0 < 3
-    in1 when true
-  v1 = in2 * v0
+    in1 when p1 < 2
+    in2 when true
+  v1 = in0 * v0
+sub s_160bb58dcf1b(p0 in 0..12, p1 in 0..16) -> v1:
+  in0 = load P[p1, 0]
+  in1 = load H[p1, p0 < 3 ? p0 + 1 : 0]
+  in2 = load X[p1, p0 < 3 ? 0 : p0 - 3]
+  v0 = select:
+    in1 when p0 < 3
+    in2 when true
+  v1 = in0 * v0
 for a0 in 0..192:
-  v0 = call s_64e61bab9155[H, X, P](a0 / 16 + 1, a0 % 16, 1)
-  v1 = call s_64e61bab9155[H, X, P](a0 / 16, a0 % 16, 0)
-  one[a0 / 16, a0 % 16] = v1
+  v0 = call s_a16b843df59e[P, H, X](a0 % 16, a0 / 16)
+  v1 = call s_160bb58dcf1b[P, H, X](a0 / 16, a0 % 16)
   two[a0 / 16, a0 % 16] = v0
+  one[a0 / 16, a0 % 16] = v1

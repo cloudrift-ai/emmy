@@ -20,15 +20,17 @@ for b in 0..4:
       v = e - sb
       out[b, c, i, j] = v
 # form
-sub s_1742c1830fbd(p0 in 0..4, p1 in 0..4, p2 in 0..8, p3 in 0..8) -> acc0:
+sub s_53a0047beadc(p0 in 0..2, p1 in 0..4, p2 in 0..4, p3 in 0..8, p4 in 0..8) -> acc0:
   for a0 in 0..16:
-    in0 = load X[8 * p1 + p2, p0 + 4, a0]
-    in1 = load X[8 * p1 + p3, p0, a0]
+    in0 = load X[8 * p2 + p3, 4 * p0 + p1, a0]
+    in1 = load X[8 * p2 + p4, p1 - 4 * p0 + 4, a0]
     v0 = in0 * in1
     acc0 <- add(acc0, v0) over a0
+sub s_413b23d27388(p0 in 0..4, p1 in 0..4, p2 in 0..8, p3 in 0..8) -> v3:
+  v0 = call s_53a0047beadc[X](0, p0, p1, p2, p3)
+  v1 = call s_53a0047beadc[X](1, p0, p1, p2, p3)
+  v2 = exp(v1)
+  v3 = v2 - v0
 for a0 in 0..1024:
-  v0 = call s_1742c1830fbd[X](a0 / 64 % 4, a0 / 256, a0 / 8 % 8, a0 % 8)
-  v1 = exp(v0)
-  v2 = call s_1742c1830fbd[X](a0 / 64 % 4, a0 / 256, a0 % 8, a0 / 8 % 8)
-  v3 = v1 - v2
-  out[a0 / 256, a0 / 64 % 4, a0 / 8 % 8, a0 % 8] = v3
+  v0 = call s_413b23d27388[X](a0 / 64 % 4, a0 / 256, a0 / 8 % 8, a0 % 8)
+  out[a0 / 256, a0 / 64 % 4, a0 / 8 % 8, a0 % 8] = v0

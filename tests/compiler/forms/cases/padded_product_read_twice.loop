@@ -39,37 +39,46 @@ for i in 0..4:
     p = call A[K](2, i, c)
     out[i, c] = p
 # form
-sub s_6e6c8db0d83d(p0 in 0..4) -> acc0:
+sub s_934a8568d7f1(p0 in 0..4, p1 in 0..8) -> v0:
   for a0 in 0..8:
     in0 = load K[p0, a0]
     acc0 <- add(acc0, in0) over a0
-sub s_6f64b5f3d259(p0 in 0..4, p1 in 0..8) -> v1:
-  v0 = call s_6e6c8db0d83d[K](p0)
-  in0 = load K[p0, p1]
-  v1 = in0 * v0
-sub s_e9722e330a94(p0 in 0..4, p1 in 0..8) -> v1:
-  v0 = call s_6f64b5f3d259[K](p0, p1)
-  v1 = exp(v0)
-sub s_ca60411b3c1f(p0 in 0..4, p1 in 0..4) -> acc0:
+  in1 = load K[p0, p1]
+  v0 = acc0 * in1
+sub s_5209758a1af7(p0 in 0..4, p1 in 0..4) -> acc0:
   for a0 in 0..8:
-    v0 = call s_e9722e330a94[K](p0, a0)
-    v1 = call s_6f64b5f3d259[K](p1, a0)
+    v0 = call s_934a8568d7f1[K](p0, a0)
+    v1 = exp(v0)
+    v2 = call s_934a8568d7f1[K](p1, a0)
+    v3 = v1 * v2
+    acc0 <- add(acc0, v3) over a0
+sub s_492f48496dc7(p0 in 0..3, p1 in 0..8) -> v1:
+  for a0 in 0..8:
+    in0 = load K[p0 + 1, a0]
+    acc0 <- add(acc0, in0) over a0
+  in1 = load K[p0 + 1, p1]
+  v0 = acc0 * in1
+  v1 = exp(v0)
+sub s_4c41a7f7bdab(p0 in 0..3, p1 in 0..4) -> acc0:
+  for a0 in 0..8:
+    v0 = call s_492f48496dc7[K](p0, a0)
+    v1 = call s_934a8568d7f1[K](p1, a0)
     v2 = v0 * v1
     acc0 <- add(acc0, v2) over a0
-sub s_515740f00b6c(p0 in 0..3, p1 in 0..4) -> v4:
+sub s_8262fcf72a62(p0 in 0..3, p1 in 0..4) -> v4:
   for a0 in 0..p0 + 1 of 3:
-    v0 = call s_ca60411b3c1f[K](p0 + 1, a0)
+    v0 = call s_4c41a7f7bdab[K](p0, a0)
     v1 = recur(p0 - 1, a0, p1)
     v2 = v0 * v1
     acc0 <- add(acc0, v2) over a0
-  v3 = call s_ca60411b3c1f[K](p0 + 1, p1)
+  v3 = call s_4c41a7f7bdab[K](p0, p1)
   v4 = acc0 + v3
-sub s_86ea4cdf45ee(p0 in 0..3, p1 in 0..4, p2 in 0..4) -> v2 seed s_ca60411b3c1f[K]:
-  v0 = call s_515740f00b6c[K](p0, p2)
+sub s_296301ac992d(p0 in 0..3, p1 in 0..4, p2 in 0..4) -> v2 seed s_5209758a1af7[K]:
+  v0 = call s_8262fcf72a62[K](p0, p2)
   v1 = recur(p0 - 1, p1, p2)
   v2 = select:
     v0 when p0 + 1 == p1
     v1 when true
 for a0 in 0..16:
-  v0 = call s_86ea4cdf45ee[K](2, a0 / 4, a0 % 4)
+  v0 = call s_296301ac992d[K](2, a0 / 4, a0 % 4)
   out[a0 / 4, a0 % 4] = v0

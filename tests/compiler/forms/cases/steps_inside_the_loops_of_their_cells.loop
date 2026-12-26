@@ -18,14 +18,18 @@ for i in 0..4:
     e = exp(w)
     out[i, j] = e
 # form
+sub s_0934f41e811d(p0 in 0..8, p1 in 0..4, p2 in 0..3) -> v0:
+  in0 = load A[p2, p1, p0]
+  in1 = load s[p2, p1, p0]
+  v0 = in0 * in1
+sub s_fdb8f2b03432(p0 in 0..4, p1 in 0..8) -> v0:
+  in0 = load s[3, p0, p1]
+  v0 = exp(in0)
 for a0 in 0..32:
   in0 = load X[a0 / 8, a0 % 8]
   s[0, a0 / 8, a0 % 8] = in0
   for a1 in 0..3:
-    in1 = load s[a1, a0 / 8, a0 % 8]
-    in2 = load A[a1, a0 / 8, a0 % 8]
-    v0 = in1 * in2
+    v0 = call s_0934f41e811d[A, s](a0 % 8, a0 / 8, a1)
     s[a1 + 1, a0 / 8, a0 % 8] = v0
-  in3 = load s[3, a0 / 8, a0 % 8]
-  v1 = exp(in3)
+  v1 = call s_fdb8f2b03432[s](a0 / 8, a0 % 8)
   out[a0 / 8, a0 % 8] = v1

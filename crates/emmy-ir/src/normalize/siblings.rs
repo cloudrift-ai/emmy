@@ -626,14 +626,12 @@ struct Nest {
 }
 
 impl Nest {
-    /// The nest `stmt` heads: a free loop that stores, and reads none of its own stores back, or a loop of reductions
-    /// alone, a nest of that one loop. A nest that reads its own stores back runs its trips in an order of its own,
-    /// and shares no loop.
+    /// The nest `stmt` heads: a free loop that stores, or a loop of reductions alone, a nest of that one loop.
     fn of(stmt: &Arc<Statement>) -> Option<Nest> {
         let Statement::Loop(l) = &**stmt else {
             return None;
         };
-        let (loaded, stored) = l.body.buffers();
+        let stored = &l.body.buffers().1;
         if l.is_reduce() && stored.is_empty() {
             let (chain, terminal) = (vec![l.clone()], l.body.clone());
             return Some(Nest {
@@ -642,8 +640,7 @@ impl Nest {
                 folds: true,
             });
         }
-        let reads_back = stored.iter().any(|buffer| loaded.contains(buffer));
-        if !free(l) || stored.is_empty() || reads_back || l.body.calls_on_own_stores() {
+        if !free(l) || stored.is_empty() || l.body.calls_on_own_stores() {
             return None;
         }
         let (chain, terminal) = free_chain(l);
@@ -652,6 +649,24 @@ impl Nest {
             terminal,
             folds: false,
         })
+    }
+
+    /// Whether the loop `at` carries a state of the nest: a load of a buffer the nest stores reads, along that loop,
+    /// the cell another trip stores, or one the solver cannot place. The nest's own store and its own load are two
+    /// places of one table, as the store of one nest and the load of another are ([`trips_between`]). Such a loop
+    /// runs its trips in order.
+    fn carries(&self, at: usize) -> bool {
+        let trips = trips_between(self, self, &[(at, at)]);
+        trips.is_none_or(|all| all.iter().any(|trips| trips[0] != Some(0)))
+    }
+
+    /// Whether the nest may share the loops `own` of its chain, given from the outermost of the shared nest: the
+    /// others stand inside them, and the loops that carry a state ([`Nest::carries`]) keep their order among
+    /// themselves.
+    fn shares(&self, own: &[usize]) -> bool {
+        let rest = (0..self.chain.len()).filter(|at| !own.contains(at));
+        let order = own.iter().copied().chain(rest);
+        order.filter(|at| self.carries(*at)).is_sorted()
     }
 
     /// Whether the two, each a loop of reductions alone, walk alike: one loop cannot start one sum and go on with
@@ -997,6 +1012,31 @@ fn sharing(one: &Nest, other: &Nest) -> Option<Shared> {
 /// cell of the same trip, the next loop says. A cell of the same trip of every shared loop is stored by then only
 /// where the storer stands ahead.
 fn stored_by_then(storer: &Nest, loader: &Nest, pairs: &[(usize, usize)], ahead: bool) -> bool {
+    let Some(all) = trips_between(storer, loader, pairs) else {
+        return false;
+    };
+    let by_then = |trips: &Vec<Option<i64>>| {
+        for held in trips {
+            match held {
+                Some(0) => {}
+                Some(before) => return *before > 0,
+                None => return false,
+            }
+        }
+        ahead
+    };
+    all.iter().all(by_then)
+}
+
+/// For each load of `loader` that may read a cell `storer` stores: the trips of each loop of `pairs`, from the
+/// outermost, between the store of the cell and its load, `None` for a loop along which that is no one whole number.
+/// `None` in all where the solver cannot say what the two pass.
+fn trips_between(
+    storer: &Nest,
+    loader: &Nest,
+    pairs: &[(usize, usize)],
+) -> Option<Vec<Vec<Option<i64>>>> {
+    let mut all = Vec::new();
     let sigma: HashMap<Name, Expression> = (pairs.iter())
         .map(|(u, v)| {
             let (theirs, ours) = (&loader.chain[*v].axis, &storer.chain[*u].axis);
@@ -1021,7 +1061,7 @@ fn stored_by_then(storer: &Nest, loader: &Nest, pairs: &[(usize, usize)], ahead:
         let loads = loader.touches().into_iter();
         for (_, _, at) in loads.filter(|(its, stores, _)| *its == buffer && !stores) {
             if at.len() != index.len() {
-                return false;
+                return None;
             }
             let fixed =
                 |position: &usize| !of(storer, &index[*position]) && !of(loader, &at[*position]);
@@ -1043,9 +1083,7 @@ fn stored_by_then(storer: &Nest, loader: &Nest, pairs: &[(usize, usize)], ahead:
                 false => {
                     let [ours, theirs] = rows;
                     let ranges = [&given[0], &given[1]];
-                    let Some(solved) = solve(&[ours, theirs], &ranges) else {
-                        return false;
-                    };
+                    let solved = solve(&[ours, theirs], &ranges)?;
                     let [ours, theirs] = [&solved.passed[0], &solved.passed[1]];
                     ours.iter().cloned().zip(theirs.iter().cloned()).collect()
                 }
@@ -1061,7 +1099,7 @@ fn stored_by_then(storer: &Nest, loader: &Nest, pairs: &[(usize, usize)], ahead:
                 continue;
             }
             // The trips of each shared loop between the store of the cell and its load, from the outermost.
-            let mut trips = pairs.iter().map(|(u, _)| -> Option<i64> {
+            let trips = pairs.iter().map(|(u, _)| -> Option<i64> {
                 let axis = storer.chain[*u].axis.name;
                 let mut before = None;
                 for (held, with) in passed.iter().filter(|(held, _)| held.reads(axis)) {
@@ -1075,20 +1113,10 @@ fn stored_by_then(storer: &Nest, loader: &Nest, pairs: &[(usize, usize)], ahead:
                 }
                 before
             });
-            let by_then = loop {
-                match trips.next() {
-                    Some(Some(0)) => {}
-                    Some(Some(before)) => break before > 0,
-                    Some(None) => break false,
-                    None => break ahead,
-                }
-            };
-            if !by_then {
-                return false;
-            }
+            all.push(trips.collect());
         }
     }
-    true
+    Some(all)
 }
 
 /// Whether `one` and `other` may run in the loops `pairs` share, each pair a loop of `one` and the loop of `other` that
@@ -1310,7 +1338,12 @@ pub(super) fn nests_over_shared_loops(body: &Body) -> Result<Body> {
                     true => all.clone(),
                     false => all.iter().map(|(u, v)| (*v, *u)).collect(),
                 };
-                if all.is_empty() || !in_step(one, behind, &stood) {
+                let (ours, theirs): (Vec<usize>, Vec<usize>) = all.iter().copied().unzip();
+                if all.is_empty()
+                    || !lead.shares(&ours)
+                    || !follow.shares(&theirs)
+                    || !in_step(one, behind, &stood)
+                {
                     continue;
                 }
                 let Some(nest) = over_shared(lead, follow, &all, leads) else {

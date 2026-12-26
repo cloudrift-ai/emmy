@@ -184,21 +184,34 @@ for the pick among candidate columns. Each problem below is a kernel that was ru
    cases, the answers or the settles moves for it, 1,452 in all: none of the cases that lost the rule for a value at
    an integer was of this kind.
 
+7. **A state kept in a buffer, and a reader of each step. Solved.** The case `state_and_reader_of_each_step`:
+   steps `s[t + 1, i] = s[t, i] + X[t, i]`, and a reader `out[t, i] = exp(s[t + 1, i])` written after the loop of
+   steps or inside it. The two spellings gave two forms, since the cut had made a nest that reads its own stores back
+   share no loop. Built: the nest's own store and its own load are two places of one table, as the store of one nest
+   and the load of another are. Here the store passes `(t + 1, i)` and the load `(t, i)`: along `t` the load reads the
+   cell stored one trip before, so `t` carries the state; along `i` it reads the cell of the same trip. A nest shares
+   loops where those that carry a state keep their order among themselves. Both spellings give the decided form now,
+   one nest over `t` and `i` that holds the step and the reader.
+   Measured: the cases with two forms for one computation go from 6 to 3, and no crate test moves. 18 of the cases
+   that only differed from their stored form give the stored kernel once their subroutines are written out, and are
+   restamped: the form cases that fail go from 51 to 33. Left with two forms: `ring_of_a_state_and_three_values`,
+   `step_and_value_that_wait_under_shared_loops` and `two_taps_of_a_window_as_one_sum`.
+
 On the tables of the form cases the solver misses no box that sums could find: of the 29 whose box is bigger than the
 cells read, a reduced integer basis fills none. What is left is of two kinds: places that fill no box, which are
 boxes of their own now, and what does not reach the table as sums, problems 5 and 6.
 
 ### The form cases that still fail, sorted
 
-After every box and the restamp, 51 form cases fail. By what is wrong, on the build with the hole:
+After every box, the hole and the state kept in a buffer, 33 form cases fail. By what is wrong:
 
-- **44 only differ from their stored form.** Each has one form, and it is final. The stored form holds an older
-  decision the solver does not make now: the parameters of a subroutine, a loop shared with the steps of a state, a
-  tap read by its test bound. Whether each is restamped or mended is to be said case by case.
-- **6 have two forms for one computation**: `ring_of_a_state_and_three_values`, `state_and_reader_of_each_step`,
-  `step_and_value_that_wait_on_each_other`, `step_and_value_that_wait_under_shared_loops`,
-  `two_states_read_each_other`, and `two_taps_of_a_window_as_one_sum`. Five are a state kept in a buffer.
+- **29 give another kernel than their stored form**, one form each, and final. The stored form holds an older
+  decision the solver does not make now. Whether each is restamped or mended is to be said case by case.
+- **3 have two forms for one computation**: `ring_of_a_state_and_three_values`,
+  `step_and_value_that_wait_under_shared_loops` and `two_taps_of_a_window_as_one_sum`.
 - **1 has a form that is not final**: `fold_an_inner_loop_goes_on_with`.
+
+A case counts as the same kernel as its stored form where the two are one text once every subroutine is written out.
 
 ## Open
 

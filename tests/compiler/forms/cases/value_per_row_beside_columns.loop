@@ -14,15 +14,17 @@ for j in 0..4:
   q = z + 1
   Q[j] = q
 # form
-sub s_b18542f5c444(p0 in 0..8) -> v0:
+sub s_c05dd47156c5(p0 in 0..4) -> v0:
+  f32 in0 = load Z[p0]
+  v0 = in0 + 1.0
+sub s_065ae92367a7(p0 in 0..8, p1 in 0..4) -> v1:
   f32 in0 = load X[p0]
   v0 = exp(in0)
+  f32 in1 = load Y[p0, p1]
+  v1 = in1 * v0
 for a0 in 0..4:
-  f32 in0 = load Z[a0]
-  v0 = in0 + 1.0
+  v0 = call s_c05dd47156c5[Z](a0)
   for a1 in 0..8:
-    v1 = call s_b18542f5c444[X](a1)
-    f32 in1 = load Y[a1, a0]
-    v2 = in1 * v1
-    P[a1, a0] = v2
+    v1 = call s_065ae92367a7[X, Y](a1, a0)
+    P[a1, a0] = v1
   Q[a0] = v0
