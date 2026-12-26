@@ -937,7 +937,7 @@ class TileOp(Op):
         identity, so a golden record derives the SAME key from its persisted program (both
         sides lower through the one spelling) and term re-spellings that lower alike share it."""
         body = self.loop_body
-        return None if body is None else body.identity(structural=structural, types=buffer_types(self) if typed else None)
+        return None if body is None else body.identity(structural=structural, types=buffer_types(self, body) if typed else None)
 
 
 __all__ = [

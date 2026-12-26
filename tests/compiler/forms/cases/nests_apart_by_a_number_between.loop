@@ -1,0 +1,19 @@
+# Two nests over the same loops, each storing a number to a buffer of its own, given under the same loop names and
+# with the second number defined between them. Where the nests stand in the body and what their loops are called says
+# nothing: they are one nest, and the first forming gives it. This case holds a form that was not final: the nests
+# were joined only once the number stood ahead of both.
+# body
+let i64 v0__0 = 255
+for a0 in 0..64:
+  for a1 in 0..9:
+    full_c0_bc[a0, a1] = v0__0
+let f32 v0__1 = 0.0
+for a0 in 0..64:
+  for a1 in 0..9:
+    zeros_scalar_bc[a0, a1] = v0__1
+# form
+let f32 v0 = 0.0
+let i64 v1 = 255
+for a0 in 0..576:
+  zeros_scalar_bc[a0 / 9, a0 % 9] = v0
+  full_c0_bc[a0 / 9, a0 % 9] = v1

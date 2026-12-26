@@ -1,0 +1,22 @@
+# A sum over two axes whose outer axis is the step's. The loop that holds the update updates the accumulator in the
+# step's scope, and a read given ahead of it stays the step before's.
+# body
+for i in 0..8:
+  for k in 0..4:
+    x = load X[i, k]
+    r = acc * x
+    R[i, k] = r
+    for j in 0..2 seed=false:
+      v = load V[i, k, j]
+      acc <- add(acc, v) over k, j
+  O[i] = acc
+# form
+for a0 in 0..8:
+  for a1 in 0..4:
+    in0 = load X[a0, a1]
+    v0 = acc0 * in0
+    for a2 in 0..2 seed=false:
+      in1 = load V[a0, a1, a2]
+      acc0 <- add(acc0, in1) over a1, a2
+    R[a0, a1] = v0
+  O[a0] = acc0

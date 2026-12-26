@@ -260,7 +260,7 @@ def _contraction_support(tile_op, site: NodeId, node: NodeSchedule, edges, geome
     nested = site in tile_op.nested_sites
     if (
         _wgmma_refusal(node.tile, None if nested else stage) is not None
-        or (nested and _wgmma_slab_refusal(fold, node.tile, tile_op.inputs) is not None)
+        or (nested and _wgmma_slab_refusal(fold, node.tile, tile_op.loaded) is not None)
         or _multi_fold_direct_refusal(fold, node.tile, stage) is not None
     ):
         return None

@@ -1,0 +1,15 @@
+# An integer times a float one is a float: the product stays, and its square is a square of floats.
+# body
+for a0 in 0..8:
+  u8 code = load x[a0]
+  v = multiply(code, 1.0)
+  w = multiply(v, v)
+  out[a0] = w
+# form
+sub s_d22c45ecb3bb(p0 in 0..8) -> v1:
+  u8 in0 = load x[p0]
+  v0 = 1.0 * in0
+  v1 = v0 * v0
+for a0 in 0..8:
+  v0 = call s_d22c45ecb3bb[x](a0)
+  out[a0] = v0

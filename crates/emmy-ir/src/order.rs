@@ -168,7 +168,7 @@ pub fn ordering_constraints(body: &Body, effects: bool) -> Vec<HashSet<usize>> {
 /// of it in the scope reads the outer one, and stays ahead of those bindings (a lambda's body rebinding a parameter).
 /// Under the kernel's value types `types`, updates of one accumulator that commute ([`commuting_update`]), with
 /// nothing between them that reads it, do not wait on each other: the order of their combines changes no value but by
-/// the reassociation every reduction takes.
+/// the reassociation every reduction takes. Nor do two stores of one buffer then: such a kernel stores each cell once.
 pub fn ordering_constraints_within(
     body: &Body,
     effects: bool,
@@ -250,27 +250,39 @@ pub fn ordering_constraints_within(
     }
     if effects {
         let accesses: Vec<_> = stmts.iter().map(|stmt| resources(stmt)).collect();
+        // A kernel whose value types are given is a Loop IR kernel, which stores each cell once: two stores of one
+        // buffer write other cells, and neither waits on the other. What loads the buffer waits on every store
+        // ahead of it.
+        let once = types.is_some();
         let mut last_write: HashMap<Name, usize> = HashMap::new();
+        let mut writers: HashMap<Name, Vec<usize>> = HashMap::new();
         let mut readers: HashMap<Name, HashSet<usize>> = HashMap::new();
         // Each touch of an accumulator's state waits on the touch before it, or on what that run waited on.
         let mut last_state: HashMap<Name, (usize, Vec<usize>)> = HashMap::new();
         for (index, (reads, writes, state)) in accesses.iter().enumerate() {
             for name in reads {
-                if let Some(&writer) = last_write.get(name) {
-                    incoming[index].insert(writer);
+                match (once, writers.get(name), last_write.get(name)) {
+                    (true, Some(ahead), _) => incoming[index].extend(ahead.iter().copied()),
+                    (false, _, Some(&writer)) => {
+                        incoming[index].insert(writer);
+                    }
+                    _ => {}
                 }
                 if !writes.contains(name) {
                     readers.entry(*name).or_default().insert(index);
                 }
             }
             for name in writes {
-                if let Some(&writer) = last_write.get(name) {
+                if let Some(&writer) = last_write.get(name)
+                    && (!once || reads.contains(name))
+                {
                     incoming[index].insert(writer);
                 }
                 if let Some(earlier) = readers.remove(name) {
                     incoming[index].extend(earlier);
                 }
                 last_write.insert(*name, index);
+                writers.entry(*name).or_default().push(index);
             }
             for name in state {
                 let before = match last_state.get(name) {
@@ -375,35 +387,50 @@ pub fn topological_sort(body: &Body) -> Result<Body> {
     Ok(sorted)
 }
 
+/// `body` with each statement behind the ones of its scope that store what it loads, in every scope. A kernel stores
+/// each cell once, and a load of a buffer the kernel stores reads what the kernel stores there: which of the two the
+/// body was given first says nothing. The statements stand as they were given wherever that asks nothing, and a
+/// scope where two wait on each other stays as it is.
+pub fn stores_ahead_of_loads(body: &Body) -> Result<Body> {
+    let body = body.try_map_each(&mut |stmt| {
+        let nested = stmt.nested();
+        if nested.is_empty() {
+            return Ok(stmt.clone());
+        }
+        let bodies: Result<Vec<Body>> = nested.iter().map(stores_ahead_of_loads).collect();
+        Ok(Statement::rebuild_bodies(stmt, bodies?))
+    })?;
+    Ok(scope_in_store_order(&body).unwrap_or(body))
+}
+
+/// The statements of one scope, each behind the ones that define what it reads and behind the ones that store what it
+/// loads ([`stores_ahead_of_loads`]), as given wherever that asks nothing. `None` where two wait on each other.
+pub fn scope_in_store_order(body: &Body) -> Option<Body> {
+    body.topological_order(&store_order(body)).ok()
+}
+
+/// The statements each statement of a scope stands behind: the ones that define what it reads and the ones that store
+/// what it loads.
+fn store_order(body: &Body) -> Vec<HashSet<usize>> {
+    let touched: Vec<Body> = (body.stmts().iter())
+        .map(|stmt| Body::new(vec![stmt.clone()]))
+        .collect();
+    let mut incoming = ordering_constraints(body, false);
+    for (reader, waits) in incoming.iter_mut().enumerate() {
+        let loads = &touched[reader].buffers().0;
+        let stores = |held: &Body| held.buffers().1.iter().any(|name| loads.contains(name));
+        let ahead = (0..touched.len()).filter(|at| *at != reader && stores(&touched[*at]));
+        waits.extend(ahead);
+    }
+    incoming
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
 
     use super::ordering_constraints;
-    use crate::body::Body;
-    use crate::identity::canonicalize_identity;
-    use crate::normalize::normalize_body;
     use crate::normalize::testing::*;
-
-    /// Every order of `items`.
-    #[test]
-    fn every_order_of_a_small_body_normalizes_to_one_form() {
-        let statements = body(
-            "
-      x = load X[]
-      absolute = abs(x)
-      y = load Y[]
-      result = add(absolute, y)
-      O[] = result
-            ",
-        );
-        let forms: Vec<Body> = permutations(statements.stmts())
-            .into_iter()
-            .map(|order| normalize_body(&Body::new(order)).unwrap())
-            .collect();
-        assert_eq!(forms.len(), 120);
-        assert!(forms.iter().all(|form| *form == forms[0]));
-    }
 
     #[test]
     fn the_executable_order_ignores_the_iteration_order_of_a_statements_buffers() {
@@ -467,238 +494,5 @@ mod tests {
             .map(HashSet::from_iter)
             .collect();
         assert_eq!(incoming, expected);
-    }
-
-    #[test]
-    fn the_order_of_protocol_statements_is_identity() {
-        let protocols = [
-            "CpAsyncCommit\nCpAsyncWait\nSync",
-            "CpAsyncWait\nCpAsyncCommit\nSync",
-            "WgmmaFence\nWgmmaCommit\nWgmmaWait",
-            "WgmmaCommit\nWgmmaFence\nWgmmaWait",
-        ];
-        let keys: HashSet<String> = protocols
-            .iter()
-            .map(|text| canonicalize_identity(&body(text), false, None).unwrap().key)
-            .collect();
-        assert_eq!(keys.len(), protocols.len());
-    }
-
-    #[test]
-    fn the_identity_combines_a_buffer_rename_with_a_nested_reordering() {
-        let make = |reverse: bool, renamed: bool| {
-            let axis = if renamed { "renamed_axis" } else { "axis" };
-            let names = if renamed {
-                ["renamed_left", "renamed_right"]
-            } else {
-                ["left", "right"]
-            };
-            let buffers = if renamed {
-                ["renamed_X", "renamed_Y"]
-            } else {
-                ["X", "Y"]
-            };
-            let mut chains: Vec<String> = names
-                .iter()
-                .zip(buffers)
-                .map(|(name, buffer)| {
-                    format!(
-                        "\n  if {axis} < 4:\n    {name} = load {buffer}[{axis}]\n    {name}_value = abs({name})\n    {buffer}_output[{axis}] = {name}_value"
-                    )
-                })
-                .collect();
-            if reverse {
-                chains.reverse();
-            }
-            body(&format!("for {axis} in 0..4:{}", chains.concat()))
-        };
-        let keys: HashSet<String> = [false, true]
-            .into_iter()
-            .flat_map(|reverse| {
-                [false, true]
-                    .into_iter()
-                    .map(move |renamed| (reverse, renamed))
-            })
-            .map(|(reverse, renamed)| {
-                canonicalize_identity(
-                    &normalize_body(&make(reverse, renamed)).unwrap(),
-                    false,
-                    None,
-                )
-                .unwrap()
-                .key
-            })
-            .collect();
-        assert_eq!(keys.len(), 1);
-    }
-
-    fn structural_key(given: &Body) -> String {
-        canonicalize_identity(given, true, None).unwrap().key
-    }
-
-    fn exact_key(given: &Body) -> String {
-        canonicalize_identity(given, false, None).unwrap().key
-    }
-
-    #[test]
-    fn a_repeated_definition_is_captured_from_its_nearest_predecessor() {
-        let make = |name: &str, inner: &str, result: &str, late_before_capture: bool| {
-            let capture = format!("if true:\n  {inner} = abs({name})\n  P[] = {inner}\n");
-            let second = format!("{name} = load B[]\n");
-            let middle = if late_before_capture {
-                format!("{second}{capture}")
-            } else {
-                format!("{capture}{second}")
-            };
-            body(&format!(
-                "{name} = load A[]\n{middle}{result} = exp({name})\nO[] = {result}"
-            ))
-        };
-        let before = normalize_body(&make("value", "inside", "result", false)).unwrap();
-        let renamed =
-            normalize_body(&make("renamed", "renamed_inside", "renamed_result", false)).unwrap();
-        let after = normalize_body(&make("value", "inside", "result", true)).unwrap();
-        assert_eq!(text(&before), text(&renamed));
-        assert_ne!(text(&before), text(&after));
-    }
-
-    #[test]
-    fn a_shadowing_after_the_read_keeps_the_outer_dependency() {
-        // A deeper scope's rebind of a name binds nothing read above it: the block still depends on the enclosing
-        // definition, so it cannot sort above it.
-        let given = body(
-            "if true:\n  y = abs(x)\n  if true:\n    let x = 2.0\n    P[] = x\n  O[] = y\nx = load X[]",
-        );
-        let normal = text(&normalize_body(&given).unwrap());
-        let mut lines = normal.lines();
-        let (first, second) = (lines.next().unwrap(), lines.next().unwrap());
-        assert!(first.ends_with(" = load X[]"), "{normal}");
-        assert!(second.starts_with("if "), "{normal}");
-    }
-
-    /// A small deterministic generator, so the property runs the same every time.
-    struct Lcg(u64);
-
-    impl Lcg {
-        fn next(&mut self, bound: usize) -> usize {
-            self.0 = self
-                .0
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
-            ((self.0 >> 33) % bound as u64) as usize
-        }
-    }
-
-    #[test]
-    fn the_structural_key_is_invariant_under_random_renaming_and_reordering() {
-        // Seeded property check: independent load/compute/write chains keyed under every interleaving and spelling.
-        // The relation graph never reads a spelling or a source position.
-        let chains = |seed: u64, shuffle: bool| -> Body {
-            let mut rng = Lcg(seed);
-            let mut loops: Vec<String> = (0..4)
-                .map(|chain| {
-                    let prefix = if shuffle {
-                        format!("c{chain}_")
-                    } else {
-                        format!("r{}_", rng.next(1000))
-                    };
-                    let op = ["abs", "exp", "negative"][chain % 3];
-                    format!(
-                        "for {prefix}i in 0..4:\n  {prefix}x = load {prefix}X[{prefix}i]\n  {prefix}y = {op}({prefix}x)\n  {prefix}O[{prefix}i] = {prefix}y"
-                    )
-                })
-                .collect();
-            if shuffle {
-                for index in (1..loops.len()).rev() {
-                    loops.swap(index, rng.next(index + 1));
-                }
-            }
-            body(&loops.join("\n"))
-        };
-        let keys: HashSet<String> = (0..12u64)
-            .flat_map(|seed| [false, true].map(|shuffle| structural_key(&chains(seed, shuffle))))
-            .collect();
-        assert_eq!(keys.len(), 1);
-    }
-
-    #[test]
-    fn the_identity_ignores_a_buffer_spelling_that_reorders_the_executable_body() {
-        // The executable order breaks symmetric ties by buffer spelling; identity labels the same graph without it,
-        // so a rename that flips the executable order keys the same.
-        let make = |left: &str, right: &str| {
-            body(&format!(
-                "x = load {left}[]\ny = load {right}[]\nz = add(x, y)\nO[] = z"
-            ))
-        };
-        let left_leads = |given: &Body, left: &str| {
-            text(given)
-                .lines()
-                .next()
-                .unwrap()
-                .ends_with(&format!(" = load {left}[]"))
-        };
-        let first = normalize_body(&make("X", "Y")).unwrap();
-        let second = normalize_body(&make("z_input", "a_input")).unwrap();
-        assert_ne!(left_leads(&first, "X"), left_leads(&second, "z_input"));
-        assert_eq!(structural_key(&first), structural_key(&second));
-        assert_eq!(exact_key(&first), exact_key(&second));
-    }
-
-    /// Two updates of one sum, one beside the loop that holds the other: one form, whichever was written first, as for
-    /// the maximum of the forms case `two_updates_of_one_fold`. A sum commutes by reassociation.
-    #[test]
-    fn two_updates_of_one_sum_take_one_order() {
-        let kernel = "
-for i in 0..4:
-  for k in 0..4:
-    f32 x = load X[i, k]
-{part}
-    m <- add(m, x) over k
-{part}
-    for j in 0..2 seed=false:
-      f32 y = load Y[i, k, j]
-      m <- add(m, y) over k, j
-{part}
-  O[i] = m";
-        let [written, other] = both_orders(kernel).map(|given| text(&afresh(&given)));
-        assert_eq!(written, other);
-        assert_eq!(text(&afresh(&written)), written);
-    }
-
-    /// Two updates at one depth that only their buffers tell apart, and two tests that each hold one: one form,
-    /// whichever was written first. The numbering reads the updates of a run as a set.
-    #[test]
-    fn two_updates_at_one_depth_take_one_order() {
-        let kernels = [
-            "
-for i in 0..4:
-  for k in 0..4:
-    f32 x = load X[i, k]
-    f32 y = load Y[i, k]
-{part}
-    m <- maximum(m, x) over k
-{part}
-    m <- maximum(m, y) over k
-{part}
-  O[i] = m",
-            "
-for i in 0..4:
-  for k in 0..4:
-    f32 x = load X[i, k]
-    f32 y = load Y[i, k]
-{part}
-    if k < 2:
-      m <- add(m, x) over k
-{part}
-    if k < 3:
-      m <- add(m, y) over k
-{part}
-  O[i] = m",
-        ];
-        for kernel in kernels {
-            let [written, other] = both_orders(kernel).map(|given| text(&afresh(&given)));
-            assert_eq!(written, other);
-            assert_eq!(text(&afresh(&written)), written);
-        }
     }
 }

@@ -45,7 +45,7 @@ class _ClassProperty:
         return self.fget(owner)
 
 
-def buffer_types(op: Op) -> dict[str, tuple[str, tuple[str, ...]]]:
+def buffer_types(op: Op, body) -> dict[str, tuple[str, tuple[str, ...]]]:
     """The dtype and hint-free shape of each of an op's buffers, by buffer name — the boundary
     facts the body digest canonicalizes away (buffer names normalize to ``b0, b1, …``) and the
     typed identity colors its buffers with, so the types bind to the ROLE each buffer plays rather
@@ -53,12 +53,18 @@ def buffer_types(op: Op) -> dict[str, tuple[str, tuple[str, ...]]]:
     (different atom eligibility), and so do a ``(128, 128)`` and a ``(4, 32, 128)`` output over one
     iteration space — the buffer's dim spelling decides store addressability
     (``ir.address.split_addressable``), and a golden measured on the flat kernel must not join a
-    kernel that cannot realize its row."""
+    kernel that cannot realize its row.
 
-    def sig(t) -> tuple:
-        return (str(t.dtype), tuple(str(d.as_static()) if d.is_static else "sym" for d in t.shape))
+    The dtype of a buffer ``body`` loads is the one its loads say: a kernel's body is where its types
+    are read, so an identity never holds a type the body computes with another. The op gives what no
+    load says: the dtype of a buffer the body only stores, every shape, and the dtype of a buffer
+    whose loads say none, which no kernel the fusion pass formed has."""
+    said = body.load_types
 
-    return {name: sig(t) for io in (op.inputs, op.outputs) for name, t in io.items()}
+    def sig(name: str, t) -> tuple:
+        return (str(said.get(name) or t.dtype), tuple(str(d.as_static()) if d.is_static else "sym" for d in t.shape))
+
+    return {name: sig(name, t) for io in (op.inputs, op.outputs) for name, t in io.items()}
 
 
 @dataclass(frozen=True)

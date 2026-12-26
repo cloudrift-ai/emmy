@@ -1,0 +1,15 @@
+# A reduce loop that reads the axis of the loop around it stays inside that loop.
+# body
+for a in 0..4:
+  for b in 0..8:
+    xab = load X[a, b]
+    acc <- add(acc, xab)
+  out[a] = acc
+# form
+sub s_6e6c8db0d83d(p0 in 0..4) -> acc0:
+  for a0 in 0..8:
+    in0 = load X[p0, a0]
+    acc0 <- add(acc0, in0) over a0
+for a0 in 0..4:
+  v0 = call s_6e6c8db0d83d[X](a0)
+  out[a0] = v0

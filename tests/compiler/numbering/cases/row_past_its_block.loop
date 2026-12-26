@@ -1,8 +1,8 @@
 # A product read at the row `8 * b + i` of two blocks, `i` in 0..16, and at its block `b`, beside the same product at
-# the rows `8 * c + j + 8`, the second block's, and the block `c`: one value, called at `i = j + 8`. The row in the
-# two blocks is no remainder of the flat row by 8, since it takes 16 values: read as one, the block would be `c + 1`
-# and the read of the block would say otherwise. From the decision that a value at one place is a call of the value
-# at any place.
+# the rows `8 * c + j + 8`, the second block's, and the block `c`: one value, over the block and the flat row. The row
+# in the two blocks is no remainder of the flat row by 8, since it takes 16 values: read as one, the block would be
+# `c + 1` and the read of the block would say otherwise. So each passes its block and its flat row whole. From the
+# decision that a value at one place is a call of the value at any place.
 # body
 for b in 0..4:
   for i in 0..16:
@@ -21,5 +21,5 @@ for c in 0..4:
       t <- add(t, q) over k
     out2[c, j] = t
 # same
-s(b, i)
-t(c, j + 8)
+s(b, 8 * b + i)
+t(c, 8 * c + j + 8)

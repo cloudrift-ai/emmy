@@ -328,7 +328,8 @@ def test_a_retired_cut_of_the_steps_is_not_built_again_by_the_policy() -> None:
 @requires_cuda
 @pytest.mark.xdist_group("cuda")
 def test_the_region_that_runs_the_steps_matches_eager_on_the_gpu() -> None:
-    _steps_on_the_gpu(_BESIDE, {"PLACE@store.1": "cut"})
+    # No tile over the sweep: the binder refuses some of those rows here, and a compile then picks another.
+    _steps_on_the_gpu(_BESIDE, {"PLACE@store.1": "cut", "TILE": ""})
 
 
 #: The delta rule beside the largest value of each block of four of a chunk's outputs, the heads and their values one
@@ -962,8 +963,8 @@ def test_a_step_that_reads_its_state_steps_back_matches_on_the_gpu(back: int, wo
 
 def _reads_column_0(columns: int = 6, back: int = 1) -> tuple[Graph, dict[str, np.ndarray], np.ndarray]:
     """A recurrence whose steps read column 0 of its state ``back`` steps back, whatever column they store, and its
-    steps by hand. The normal form puts the loop over the columns around the steps, since column 0 is an earlier
-    round of each; the lift moves it inside them where the read is one step back."""
+    steps by hand. The normal form keeps the loop over the columns inside the steps; where it stands around them, column
+    0 is an earlier round of each, and the lift moves it inside them where the read is one step back."""
     text = f"""\
 sub start(b in 0..2, i in 0..6, j in 0..{columns}) -> v0:
   v0 = load x[b, i, j]
@@ -999,9 +1000,9 @@ for b in 0..2:
 
 @pytest.fixture(params=["ahead", "inside"])
 def fill(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
-    """Where the column-0 program's storing kernel stores the seed: in a loop of its own ahead of the loop over the
-    columns, as the join leaves it, or inside that loop beside the steps, as a join that pairs the two nests by the
-    state's buffer gives. Both are one kernel to the lift."""
+    """Where the column-0 program's storing kernel has the loop over the columns: in each nest its own, inside the
+    steps, as the normal form gives it, or one around the seed, the steps and the reader, whose rounds then read what
+    an earlier round of it stored. Both are one kernel to the lift."""
     if request.param == "inside":
         fromloop = import_module("emmy.compiler.pipeline.passes.tile._fromloop")
         seeded = fromloop.seeded
@@ -1009,12 +1010,17 @@ def fill(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str
         def inside(nests: Body, seeds: dict) -> tuple[Body, dict]:
             body, extents = seeded(nests, seeds)
             (batch,) = body
-            if len(batch.body) == 1:
-                return body, extents  # the join gave the seed inside the loop over the columns already
-            rows, columns = batch.body
-            (cells,) = rows.body
-            seed = rows.replace(body=Body(tuple(stmt.substitute({cells.axis.name: Var(columns.axis.name)}) for stmt in cells.body)))
-            return Body((batch.replace(body=Body((columns.replace(body=Body((seed, *columns.body))),))),)), extents
+            seed, steps, last = batch.body
+            (rows,) = steps.body
+            (columns,) = rows.body
+
+            def of_one_column(nest: Loop) -> Loop:
+                """``nest``, the rows around the columns, at the column the loop around it is at."""
+                (cells,) = nest.body
+                return nest.replace(body=Body(tuple(stmt.substitute({cells.axis.name: Var(columns.axis.name)}) for stmt in cells.body)))
+
+            nest = columns.replace(body=Body((of_one_column(seed), steps.replace(body=Body((of_one_column(rows),))), of_one_column(last))))
+            return Body((batch.replace(body=Body((nest,))),)), extents
 
         monkeypatch.setattr(fromloop, "seeded", inside)
     return request.param
@@ -1061,9 +1067,9 @@ def test_a_state_whose_steps_read_another_column_matches_on_the_gpu(work: str, s
 
 
 def test_a_loop_whose_rounds_run_in_order_is_no_placement_axis(fill: str) -> None:
-    """A step that reads column 0 two steps back keeps the loop over the columns around the steps. With the seed
-    inside that loop, the loop is the only statement under the batch: it stays a loop of the kernel, which runs its
-    rounds in order, and is no axis of the grid, whose blocks run at once."""
+    """A step that reads column 0 two steps back keeps the loop over the columns around the steps where it stands there.
+    With the seed inside that loop, the loop is the only statement under the batch: it stays a loop of the kernel,
+    which runs its rounds in order, and is no axis of the grid, whose blocks run at once."""
     graph, given, state = _reads_column_0(back=2)
     (tile,) = (node.op for node in _lifted(graph).nodes.values() if isinstance(node.op, TileOp))
     assert [axis.extent for axis in tile.place.free] == [2]
@@ -1413,8 +1419,9 @@ def test_the_chunked_gated_delta_rule_of_a_real_model_rolls_and_matches_eager() 
     decays, chunks, rows = sorted(_recurrences(rolled.body), key=lambda target: len(target.axes))
     assert [target.axes[0].extent.as_static() for target in (decays, chunks, rows)] == [8, 3, 7]
     # The value a chunk computes beside its state (``v_new``) is one subroutine: the state's step calls it, and the
-    # output calls it naming the state.
-    (named,) = (stmt for stmt in rolled.body.iter_of_type(Call) if stmt.recur is not None)
+    # output of a chunk, a subroutine itself, calls it naming the state.
+    bodies = (rolled.body, *(target.body for target in definitions(rolled.body)))
+    (named,) = (stmt for body in bodies for stmt in body.iter_of_type(Call) if stmt.recur is not None)
     state = named.recur
     assert named.target.open and [axis.extent.as_static() for axis in state.axes] == [axis.extent.as_static() for axis in chunks.axes]
     assert [stmt.recur for stmt in state.body.iter_of_type(Call) if stmt.target is named.target] == [None]
@@ -1438,12 +1445,13 @@ def test_the_chunked_gated_delta_rule_of_a_real_model_rolls_and_matches_eager() 
     pieces, _ = launched(lifted)
     tiles = [node.op for node in pieces.nodes.values() if isinstance(node.op, TileOp)]
     walks = [tile for tile in tiles if one_step(tile) is not None]
-    serial = sorted(axis.extent.as_static() for tile in walks for axis in one_step(tile).place.serial)
+    walks.sort(key=lambda tile: one_step(tile).place.serial[0].extent.as_static())
+    serial = [axis.extent.as_static() for tile in walks for axis in one_step(tile).place.serial]
     # Cut out, the chunks' state stores every step it has, and nothing reads the one the last chunk leaves.
     assert serial == [3, 7], "the rows and the chunks can be launched once a step; the decays' sum is one ordered reduction"
     # A step holds what it reads of the kernel's other values in place, and each is a seam: whether it is stored
-    # once or computed again by every cell of every step is the cut's choice.
-    assert all(cuttable_seams(tile) for tile in walks)
+    # once or computed again by every cell of every step is the cut's choice. The rows read their own state alone.
+    assert [bool(cuttable_seams(tile)) for tile in walks] == [True, False]
     (placed,) = pieces.outputs
     np.testing.assert_allclose(_run(pieces, arrays)[placed].reshape(reference.shape), reference, rtol=1e-4, atol=1e-5)
 

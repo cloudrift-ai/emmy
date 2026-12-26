@@ -1,0 +1,31 @@
+# The product of one row of both buffers at any row, and the product of rows 3 and 4. Each place a value reads is an
+# argument of its own, and no one relationship ties the two rows at both values, so the second is a call of the first:
+# one subroutine over the two rows, called at a row twice and at rows 3 and 4. This case holds the decision that
+# a value at one place is a call of the value at any place.
+# body
+for i in 0..8:
+  for j in 0..8:
+    for k in 0..16:
+      a = load X[i, k]
+      b = load Y[i, k]
+      p = a * b
+      s <- add(s, p) over k
+      c = load X[3, k]
+      d = load Y[4, k]
+      q = c * d
+      t <- add(t, q) over k
+    v = s - t
+    out[i, j] = v
+# form
+sub s_3105d3d6d118(p0 in 0..8, p1 in 0..8) -> acc0:
+  for a0 in 0..16:
+    in0 = load X[p0, a0]
+    in1 = load Y[p1, a0]
+    v0 = in0 * in1
+    acc0 <- add(acc0, v0) over a0
+v0 = call s_3105d3d6d118[X, Y](3, 4)
+for a0 in 0..8:
+  v1 = call s_3105d3d6d118[X, Y](a0, a0)
+  v2 = v1 - v0
+  for a1 in 0..8:
+    out[a0, a1] = v2

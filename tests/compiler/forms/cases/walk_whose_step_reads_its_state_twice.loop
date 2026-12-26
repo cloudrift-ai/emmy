@@ -1,0 +1,54 @@
+# A step takes the state through a value of its own beside the state. Only the third state on tells so, and the two
+# ahead of it are steps too: the walk has four.
+# body
+sub d0(i in 0..4) -> v:
+  a = load S[3 - i]
+  x = load X[0, i]
+  v = a * x
+sub s0(i in 0..4) -> v:
+  a = load S[i]
+  d = call d0[S, X](i)
+  v = a + d
+sub d1(i in 0..4) -> v:
+  a = call s0[S, X](3 - i)
+  x = load X[1, i]
+  v = a * x
+sub s1(i in 0..4) -> v:
+  a = call s0[S, X](i)
+  d = call d1[S, X](i)
+  v = a + d
+sub d2(i in 0..4) -> v:
+  a = call s1[S, X](3 - i)
+  x = load X[2, i]
+  v = a * x
+sub s2(i in 0..4) -> v:
+  a = call s1[S, X](i)
+  d = call d2[S, X](i)
+  v = a + d
+sub d3(i in 0..4) -> v:
+  a = call s2[S, X](3 - i)
+  x = load X[3, i]
+  v = a * x
+sub s3(i in 0..4) -> v:
+  a = call s2[S, X](i)
+  d = call d3[S, X](i)
+  v = a + d
+for i in 0..4:
+  s = call s3[S, X](i)
+  t = exp(s)
+  out[i] = t
+# form
+sub s_186dce9809dd(p0 in 0..4) -> in0:
+  in0 = load S[p0]
+sub s_49c24549af16(p0 in 0..4, p1 in 0..4) -> v3 seed s_186dce9809dd[S]:
+  in0 = load X[p0, p1]
+  v0 = recur(p0 - 1, -p1 + 3)
+  v1 = in0 * v0
+  v2 = recur(p0 - 1, p1)
+  v3 = v1 + v2
+sub s_0a8991459d2a(p0 in 0..4) -> v1:
+  v0 = call s_49c24549af16[X, S](3, p0)
+  v1 = exp(v0)
+for a0 in 0..4:
+  v0 = call s_0a8991459d2a[X, S](a0)
+  out[a0] = v0

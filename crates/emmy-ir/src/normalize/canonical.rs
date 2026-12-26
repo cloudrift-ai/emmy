@@ -6,7 +6,6 @@ use std::sync::Arc;
 
 use super::definitions::fresh;
 use super::simplify::sides_turned;
-use super::ties;
 use super::{refilled, with_bodies};
 use crate::body::{Body, free_names, unique};
 use crate::dtype::DType;
@@ -23,7 +22,7 @@ use crate::{Name, Result};
 
 // --- sequential names -----------------------------------------------------------------------------------
 
-pub(crate) fn ssa_prefix(stmt: &Statement) -> &'static str {
+fn ssa_prefix(stmt: &Statement) -> &'static str {
     match stmt {
         Statement::Load(_) => "in",
         Statement::Accum(_) | Statement::Init(_) => "acc",
@@ -31,7 +30,7 @@ pub(crate) fn ssa_prefix(stmt: &Statement) -> &'static str {
     }
 }
 
-pub(crate) struct Counters {
+struct Counters {
     counts: HashMap<Name, usize>,
     reserved: HashSet<Name>,
     /// The spellings taken so far where binders keep their names ([`distinct_names`]); `None` names sequentially.
@@ -79,7 +78,7 @@ impl Counters {
 }
 
 /// Mutable state for one lexical scope of sequential renaming.
-pub(crate) struct SequentialScope {
+struct SequentialScope {
     ssa: HashMap<Name, Name>,
     sources: HashMap<Name, Name>,
     inherited_axes: HashMap<Name, Name>,
@@ -125,10 +124,13 @@ impl SequentialScope {
             // binding of a name this scope owns (motion can put two lexical bindings in one scope) is a value of its
             // own, and a first binding that reads an outer name of its spelling reads the outer value. One rename reads
             // the role of each name, so a definition spelled like another's sequential name is no clash.
-            let names = self.names(&self.inherited_axes);
+            let defines = stmt.defines();
+            let ahead: Vec<Option<Name>> = (defines.iter())
+                .map(|name| self.ssa.get(name).copied())
+                .collect();
             let mut defined: HashMap<Name, Name> = HashMap::new();
             let updates = stmt.updates();
-            for name in stmt.defines() {
+            for name in defines.iter().copied() {
                 // Storage updated in place keeps the name it has in scope: its field reads and defines it. Where
                 // binders keep their names, so does storage no statement in scope declares (one element of a
                 // fragment family a loop indexes): an update binds nothing.
@@ -153,7 +155,13 @@ impl SequentialScope {
                 } else {
                     None
                 };
-                definition.or_else(|| names.get(&name).copied())
+                definition
+                    .or_else(|| self.inherited_axes.get(&name).copied())
+                    .or_else(|| self.sources.get(&name).copied())
+                    .or_else(|| match defines.iter().position(|own| *own == name) {
+                        Some(at) => ahead[at],
+                        None => self.ssa.get(&name).copied(),
+                    })
             });
             return renamed;
         }
@@ -267,7 +275,7 @@ fn ordered(
     let priorities: Vec<Vec<Key>> = (0..body.len())
         .map(|index| {
             let here = body.at(index);
-            let category = Key::Int(ties::sibling_category(here.stmt()));
+            let category = Key::Bool(here.stmt().has_side_effects());
             let trees = numberings
                 .iter()
                 .map(|numbering| Key::Num(numbering.statement(&here)));
@@ -299,25 +307,23 @@ pub fn fragment_order(body: &Body, outer: &HashSet<Name>) -> Result<Body> {
     ordered(body, &[unnamed, named], outer, None)
 }
 
-pub fn canonical_order(body: &Body) -> Result<Body> {
-    let stmts = canonicalize_expressions(body, &[], true)?;
-    let role = roles(&stmts, None);
+pub(super) fn canonical_order(body: &Body) -> Result<Body> {
+    let role = roles(body, None);
     let by_role = role_key(&role);
-    let mut numberings = vec![value_numbers(&stmts, &by_role, Chains::Flat)];
+    let mut numberings = vec![value_numbers(body, &by_role, Chains::Flat)];
     // What tells two statements apart by the buffers alone, where those fill one role, is how the buffers are called.
     if role.values().collect::<HashSet<_>>().len() < role.len() {
-        numberings.push(value_numbers(&stmts, &spelled_key, Chains::Flat));
+        numberings.push(value_numbers(body, &spelled_key, Chains::Flat));
     }
-    let placed = ordered(
-        &stmts,
-        &numberings,
-        &HashSet::new(),
-        Some(&value_types(&stmts)),
-    )?;
+    let types = value_types(body);
+    let placed = ordered(body, &numberings, &HashSet::new(), Some(&types))?;
     let result = rename_ssa_sequential(&placed);
-    let operand = ties::operand_ranks(&placed, &result, &numberings[0]);
-    let operand_key = |name: &Name| operand.get(name).cloned().unwrap_or_else(ties::unranked);
-    let canonical = canonical_under(&result, &[], &|name, _| operand_key(name), true);
+    let defined = result.definitions();
+    let operand = |name: &Name| match defined.contains_key(name) {
+        true => Key::tuple([Key::Int(0)]),
+        false => unranked(),
+    };
+    let canonical = canonical_under(&result, &[], &|name, _| operand(name), true);
     canonical.mark_sorted();
     Ok(canonical)
 }
@@ -559,11 +565,7 @@ fn condition_canonical(
 
 /// The integers of coordinates the comparisons of the condition `e` compare that are no sum of coordinates, each
 /// once, with how deep the innermost coordinate it reads is bound: they join `out`.
-pub(crate) fn compared_integers(
-    e: &Expression,
-    coordinate: Coordinate,
-    out: &mut Vec<(Expression, usize)>,
-) {
+fn compared_integers(e: &Expression, coordinate: Coordinate, out: &mut Vec<(Expression, usize)>) {
     for conjunct in e.chain(Operation::LogicalAnd) {
         if let Some((op, [left, right])) = conjunct.operation()
             && op.is_comparison()
@@ -631,10 +633,10 @@ fn integer_depth(e: &Expression, coordinate: Coordinate) -> Option<usize> {
 }
 
 /// An integer a test compares under the name that stands for it, with how deep it is bound.
-pub(crate) type StandIn = (Name, Expression, usize);
+type StandIn = (Name, Expression, usize);
 
 /// Each of the integers `compared` under a name that is none of `taken`, the names in their order.
-pub(crate) fn stand_ins(compared: Vec<(Expression, usize)>, taken: Vec<Name>) -> Vec<StandIn> {
+fn stand_ins(compared: Vec<(Expression, usize)>, taken: Vec<Name>) -> Vec<StandIn> {
     let mut taken: HashSet<Name> = taken.into_iter().collect();
     let named = compared
         .into_iter()
@@ -647,13 +649,13 @@ pub(crate) fn stand_ins(compared: Vec<(Expression, usize)>, taken: Vec<Name>) ->
 }
 
 /// What each name of `stands` stands for.
-pub(crate) fn stood_for(stands: &[StandIn]) -> HashMap<Name, Expression> {
+fn stood_for(stands: &[StandIn]) -> HashMap<Name, Expression> {
     let stood = stands.iter().map(|(stand, held, _)| (*stand, held.clone()));
     stood.collect()
 }
 
 /// `e` with each compared integer of `stands` the name that stands for it.
-pub(crate) fn with_stand_ins(e: &Expression, stands: &[StandIn]) -> Expression {
+fn with_stand_ins(e: &Expression, stands: &[StandIn]) -> Expression {
     if stands.is_empty() {
         return e.clone();
     }
@@ -734,6 +736,11 @@ fn constraint_spelled(
     )
 }
 
+/// The key of a name no statement of the body defines: after every defined one.
+pub fn unranked() -> Key {
+    Key::tuple([Key::Int(3), Key::str("")])
+}
+
 /// The rank a value sub-expression sorts by: a name's operand rank, then literals, built-ins and nodes by their text.
 fn ranked(e: &Expression, rank: &dyn Fn(&Name) -> Key) -> Key {
     match &**e {
@@ -741,7 +748,7 @@ fn ranked(e: &Expression, rank: &dyn Fn(&Name) -> Key) -> Key {
         // them; a name the order did not rank (an axis) keeps its place, which the binding order decided.
         Expr::Var(name) => {
             let key = rank(name);
-            if key == ties::unranked() {
+            if key == unranked() {
                 Key::tuple([key, Key::None])
             } else {
                 Key::tuple([key, Key::Str(*name)])
@@ -1057,15 +1064,73 @@ pub fn canonical_values(body: &Body) -> Body {
 /// The names a store outside every loop is indexed by are coordinates nothing in the body binds, the parameters of a
 /// subroutine: a test over one is spelled as under the loop that binds it.
 pub fn canonicalize_expressions(body: &Body, axes: &[Name], conditions: bool) -> Result<Body> {
-    Ok(canonical_under(
-        body,
-        axes,
-        &|name, bound| match bound {
-            Some(index) => Key::tuple([Key::Int(0), Key::Int(index as i64)]),
-            None => Key::tuple([Key::Int(1), Key::Str(*name)]),
-        },
-        conditions,
-    ))
+    Ok(canonical_under(body, axes, &by_binding, conditions))
+}
+
+/// `body` with every whole number that stands beside a float value written as a float: `2 * x` of a float `x` is
+/// `2.0 * x`. A literal gives an operation no type where another operand has one, so the two are one computation, and
+/// the form spells it one way. Beside whole operands alone the two differ (`0.5 * code` is a float and `2 * code` is
+/// not), and a number stays as it was written. So does one the operand's type may round.
+pub(crate) fn whole_numbers_with_a_point(body: &Body) -> Body {
+    let types = value_types(body);
+    body.map_stmts(&mut |stmt| {
+        let pointed = match &**stmt {
+            Statement::Assign(a) => {
+                let value = with_a_point(&a.value, &types);
+                (value != a.value)
+                    .then(|| Arc::new(Statement::Assign(Assign { value, ..a.clone() })))
+            }
+            Statement::Accum(a) => {
+                let value = with_a_point(&a.value, &types);
+                (value != a.value).then(|| Arc::new(Statement::Accum(Accum { value, ..a.clone() })))
+            }
+            _ => None,
+        };
+        Some(pointed.unwrap_or_else(|| stmt.clone()))
+    })
+}
+
+/// [`whole_numbers_with_a_point`] of one value.
+fn with_a_point(value: &Expression, types: &HashMap<Name, DType>) -> Expression {
+    let value = value.map_children(&mut |child| with_a_point(child, types));
+    let Some((op, args)) = value.operation() else {
+        return value;
+    };
+    let sums = matches!(
+        op,
+        Operation::Add
+            | Operation::Subtract
+            | Operation::Multiply
+            | Operation::Maximum
+            | Operation::Minimum
+    );
+    let float = (args.iter())
+        .filter(|operand| operand.as_literal().is_none())
+        .find_map(|operand| type_under(operand, types).filter(|dtype| dtype.is_float()));
+    let (true, Some(float)) = (sums, float) else {
+        return value;
+    };
+    let whole = |operand: &Expression| {
+        operand
+            .as_literal()
+            .filter(|lit| lit.dtype == LitType::Int && float.holds(lit.value.as_f64()))
+            .map(|lit| Expression::float(lit.value.as_f64()))
+    };
+    if !args.iter().any(|operand| whole(operand).is_some()) {
+        return value;
+    }
+    let args = (args.iter())
+        .map(|operand| whole(operand).unwrap_or_else(|| operand.clone()))
+        .collect();
+    Expression::apply(op, args)
+}
+
+/// The rank of a name as [`canonicalize_expressions`] orders it.
+fn by_binding(name: &Name, bound: Option<usize>) -> Key {
+    match bound {
+        Some(index) => Key::tuple([Key::Int(0), Key::Int(index as i64)]),
+        None => Key::tuple([Key::Int(1), Key::Str(*name)]),
+    }
 }
 
 /// The names the stores of `body` outside every loop are indexed by.
@@ -1103,7 +1168,7 @@ fn canonical_under(
 
 /// The types of `body`'s values as far as the body says them: a coordinate of `axes` or of a loop is an integer, and
 /// a value the body reads from outside has a type the body does not know.
-fn known_types(body: &Body, axes: &[Name]) -> HashMap<Name, DType> {
+pub(crate) fn known_types(body: &Body, axes: &[Name]) -> HashMap<Name, DType> {
     let mut types = value_types(body);
     for name in body.free() {
         if !axes.contains(name) {
@@ -1152,8 +1217,7 @@ fn typed_under(
 mod tests {
     use super::*;
     use crate::normalize::testing::*;
-    use crate::normalize::{normalize_body, normalize_uncached, optimize_uncached};
-    use crate::statement::Load;
+    use crate::normalize::{normalize_body, normalize_uncached};
 
     /// The names of `given`'s statements in the fragment order, `outer` bound by its reader.
     fn fragment_names(given: &str, outer: &[&str]) -> Result<Vec<String>> {
@@ -1224,199 +1288,6 @@ mod tests {
         );
     }
 
-    /// Two lexical bindings of one name in one scope are two values: the reads between them read the one before,
-    /// and a binding in a deeper scope shadows neither.
-    #[test]
-    fn two_lexical_bindings_of_one_name_are_two_values() {
-        let normal = text(
-            &normalize_body(&body(
-                "for i in 0..4:
-  x = load X[i]
-  y = exp(x)
-  y = negative(y)
-  for j in 0..8:
-    y = load Z[i, j]
-    w = sqrt(y)
-    O[i, j] = w
-  P[i] = y",
-            ))
-            .unwrap(),
-        );
-        assert_eq!(
-            normal,
-            "for a0 in 0..4:
-  in0 = load X[a0]
-  v0 = exp(in0)
-  v1 = -v0
-  for a1 in 0..8:
-    in1 = load Z[a0, a1]
-    v2 = sqrt(in1)
-    O[a0, a1] = v2
-  P[a0] = v1"
-        );
-    }
-
-    /// A read ahead of every binding of a twice-bound name (a scope is order-free) binds the first binding and stays
-    /// ahead of the second, whatever else it waits on.
-    #[test]
-    fn an_order_free_read_of_a_rebound_name_binds_the_first_binding() {
-        let normal = text(
-            &normalize_body(&body(
-                "w = add(y, z)
-y = load A[]
-y = negative(y)
-z = load B[]
-O[] = w
-Q[] = y",
-            ))
-            .unwrap(),
-        );
-        assert_eq!(
-            normal,
-            "in0 = load A[]\nv0 = -in0\nin1 = load B[]\nv1 = in0 + in1\nQ[] = v0\nO[] = v1"
-        );
-    }
-
-    /// A statement that binds a name again beside one it binds for the first time (a multi-name load) gives each its
-    /// own sequential name.
-    #[test]
-    fn a_first_binding_beside_a_rebind_takes_a_sequential_name() {
-        let normal = text(
-            &normalize_body(&body(
-                "x = load A[0]\nP[] = x\nx, y = load B[0]\nz = add(x, y)\nO[] = z",
-            ))
-            .unwrap(),
-        );
-        assert_eq!(
-            normal,
-            "in0, in1 = load B[0]\nv0 = in0 + in1\nin2 = load A[0]\nO[] = v0\nP[] = in2"
-        );
-    }
-
-    /// A first binding that reads an outer name of its own spelling reads the outer value.
-    #[test]
-    fn a_first_binding_reading_an_outer_name_of_its_spelling_reads_the_outer_value() {
-        let normal = text(
-            &normalize_body(&body(
-                "y = load A[]\nfor i in 0..4:\n  y = negative(y)\n  O[i] = y",
-            ))
-            .unwrap(),
-        );
-        assert_eq!(
-            normal,
-            "in0 = load A[]\nv0 = -in0\nfor a0 in 0..4:\n  O[a0] = v0"
-        );
-    }
-
-    /// The bindings of one name keep their source order: a binding that reads forward still sits where it was
-    /// written, and the readers of a later binding read that binding.
-    #[test]
-    fn the_bindings_of_one_name_keep_their_source_order() {
-        let normal =
-            text(&normalize_body(&body("y = negative(y)\ny = load A[]\nO[] = y")).unwrap());
-        assert_eq!(normal, "in0 = load A[]\nO[] = in0");
-    }
-
-    /// A scope whose bindings and reads wait on each other is an error, not a body in source order.
-    #[test]
-    fn a_cycle_through_the_bindings_is_an_error() {
-        let cyclic = body("w = add(y, z)\ny = load A[]\ny = negative(y)\nz = exp(y)\nO[] = w");
-        assert!(normalize_body(&cyclic).is_err());
-    }
-
-    /// An accumulator is read where it stands: a read ahead of its update takes the step before and stays ahead of
-    /// the update, a read behind it the updated value — the online softmax's rescale reads the old maximum and the new
-    /// one in one step, and its sum's update reads what reads the sum, which is no cycle.
-    #[test]
-    fn an_accumulator_is_read_where_it_stands() {
-        let normal = text(
-            &normalize_body(&body(
-                "for i in 0..8:
-  for k in 0..4:
-    x = load X[i, k]
-    m_new = maximum(m, x)
-    scale = exp(m - m_new)
-    p = exp(x - m_new)
-    m <- maximum(m, x) over k
-    s_old = s * scale
-    s <- add(s_old, p) over k
-  O[i] = s",
-            ))
-            .unwrap(),
-        );
-        let lines: Vec<&str> = normal.lines().map(str::trim).collect();
-        let at = |needle: &str| {
-            lines
-                .iter()
-                .position(|l| l.contains(needle))
-                .unwrap_or_else(|| panic!("{needle}: {normal}"))
-        };
-        assert!(
-            at("v0 = maximum(acc1, in0)") < at("acc1 <- maximum(acc1, in0) over a1"),
-            "{normal}"
-        );
-        // The rescale reads the old maximum, whichever name the order gives it.
-        assert!(
-            at(" = acc1 - v0") < at("acc1 <- maximum(acc1, in0) over a1"),
-            "{normal}"
-        );
-        assert!(normal.contains("acc0 * "), "{normal}");
-    }
-
-    /// A one-step reduction is its update, and a read of its accumulator ahead of the update reads the seed: the
-    /// online softmax's first step rescales by `exp(-inf)` and starts its sum from zero.
-    #[test]
-    fn a_one_step_reduction_reads_its_seed_ahead_of_its_update() {
-        let normal = normalize_body(&body(
-            "for i in 0..8:
-  for k in 0..1:
-    x = load X[i, k]
-    m_new = maximum(m, x)
-    scale = exp(m - m_new)
-    p = exp(x - m_new)
-    m <- maximum(m, x) over k
-    s_old = s * scale
-    s <- add(s_old, p) over k
-  O[i] = s",
-        ))
-        .unwrap();
-        let normal = text(&normal);
-        assert!(
-            !normal.contains("acc") && !normal.contains("<-"),
-            "{normal}"
-        );
-    }
-
-    /// An accumulator updated under a condition is still read where it stands: the reads ahead of the update stay
-    /// ahead of it.
-    #[test]
-    fn an_accumulator_updated_under_a_condition_is_read_where_it_stands() {
-        let normal = text(
-            &normalize_body(&body(
-                "for i in 0..8:
-  for k in 0..4:
-    x = load X[i, k]
-    m_new = maximum(m, x)
-    scale = exp(m - m_new)
-    if k < 3:
-      m <- maximum(m, x) over k
-    s_old = s * scale
-    s <- add(s_old, m_new) over k
-  O[i] = s",
-            ))
-            .unwrap(),
-        );
-        let lines: Vec<&str> = normal.lines().map(str::trim).collect();
-        let at = |needle: &str| {
-            lines
-                .iter()
-                .position(|l| l.starts_with(needle))
-                .unwrap_or_else(|| panic!("{needle}: {normal}"))
-        };
-        assert!(at("v0 = maximum(acc0, in0)") < at("if "), "{normal}");
-        assert!(at("v1 = acc0 - v0") < at("if "), "{normal}");
-    }
-
     /// A state's cell loop under a condition stores the step's own update: the body has a reading.
     #[test]
     fn a_states_cell_loop_under_a_condition_orders_nothing_within_its_step() {
@@ -1433,522 +1304,6 @@ for r in 0..4:
   out[r] = last",
         ));
         assert!(normal.is_ok(), "{normal:?}");
-    }
-
-    /// A statement that rebinds one name and binds another spelled like the first's sequential name gives each its own
-    /// name: the definitions map through the statement's own names, the reads through the scope's.
-    #[test]
-    fn a_rebind_beside_a_name_spelled_like_a_sequential_one_takes_two_names() {
-        let normal = text(
-            &normalize_body(&body(
-                "x = load A[0]\nP[] = x\nx, in0 = load B[0]\nz = add(x, in0)\nO[] = z",
-            ))
-            .unwrap(),
-        );
-        assert_eq!(
-            normal,
-            "in0, in1 = load B[0]\nv0 = in0 + in1\nin2 = load A[0]\nO[] = v0\nP[] = in2"
-        );
-    }
-
-    /// A one-step reduction's accumulator read ahead of the update through a name field (a select branch) reads the
-    /// seed too, and a masked element (`-inf`) meets the seed a kernel starts from, not the neutral element: no `NaN`.
-    #[test]
-    fn a_one_step_reductions_seed_is_the_kernels_and_reaches_a_name_field() {
-        let normal = text(
-            &normalize_body(&body(
-                "for i in 0..8:
-  for k in 0..1:
-    x = load X[i, k]
-    m_new = maximum(m, x)
-    scale = exp(m - m_new)
-    y = select:
-      m when i < 4
-      x when true
-    m <- maximum(m, x) over k
-    s_old = s * scale
-    s <- add(s_old, y) over k
-  O[i] = s",
-            ))
-            .unwrap(),
-        );
-        assert!(
-            !normal.contains("inf") && !normal.contains("acc"),
-            "{normal}"
-        );
-        assert!(
-            normal.contains("e+30") || normal.contains("e30"),
-            "{normal}"
-        );
-    }
-
-    /// A one-step update with no base folds the seed its loop started from, as the loop did: a masked `-inf` meets
-    /// `-1e30`, and the written maximum is the loop's, read ahead and behind the update alike.
-    #[test]
-    fn a_one_step_update_folds_the_kernels_seed() {
-        let normal = text(
-            &normalize_body(&body(
-                "for i in 0..8:
-  for k in 0..1:
-    x = load X[i, k]
-    a = m * 2
-    m <- maximum(m, x) over k
-    b = m * 3
-    t = a + b
-    s <- add(s, t) over k
-  M[i] = m
-  S[i] = s",
-            ))
-            .unwrap(),
-        );
-        assert!(
-            normal.contains("maximum(") && !normal.contains("inf") && !normal.contains("<-"),
-            "{normal}"
-        );
-        assert!(
-            normal.contains("e+30") || normal.contains("e30"),
-            "{normal}"
-        );
-    }
-
-    /// A one-step accumulator whose base names a sibling accumulator updated later in the step reads that sibling's
-    /// seed, as the loop's first step did: the product with a zero-seeded sum's start is zero, not a free name.
-    #[test]
-    fn a_one_step_base_naming_a_later_sibling_reads_its_seed() {
-        let normal = text(
-            &normalize_body(&body(
-                "for i in 0..8:
-  for k in 0..1:
-    x = load X[i, k]
-    y = load Y[i, k]
-    s <- multiply(t, x) over k
-    t <- add(t, y) over k
-  S[i] = s
-  T[i] = t",
-            ))
-            .unwrap(),
-        );
-        assert!(
-            normal.contains("= 0.0") && !normal.contains("acc") && !normal.contains("<-"),
-            "{normal}"
-        );
-    }
-
-    /// A sum's zero and a product's one fold away: a one-step sum is its one addend.
-    #[test]
-    fn a_one_step_sums_seed_folds_away() {
-        let normal = text(
-            &normalize_body(&body(
-                "for i in 0..8:
-  for k in 0..1:
-    x = load X[i, k]
-    s <- add(s, x) over k
-  S[i] = s",
-            ))
-            .unwrap(),
-        );
-        assert_eq!(
-            normal, "for a0 in 0..8:\n  in0 = load X[a0, 0]\n  S[a0] = in0",
-            "{normal}"
-        );
-    }
-
-    /// The loop a sum is seeded by starts it, whichever loops around it the sum names among its axes.
-    #[test]
-    fn a_sum_that_names_a_loop_around_the_one_that_seeds_it_is_that_loops() {
-        let of = |axes: &str| {
-            let given = format!(
-                "for i in 0..4:
-  for k in 0..3:
-    for j in 0..2:
-      x = load X[i, j]
-      t <- add(t, x) over {axes}
-    O[i, k] = t"
-            );
-            text(&normalize_body(&body(&given)).unwrap())
-        };
-        assert_eq!(of("k, j"), of("j"));
-    }
-
-    /// The loop that seeds an accumulator produces it, whether or not the accumulator names its axes. A reader written
-    /// ahead of the loop follows it.
-    #[test]
-    fn a_reader_ahead_of_the_loop_that_seeds_what_it_reads_follows_it() {
-        for src in [
-            "for i in 0..8:
-  O[i] = m
-  for k in 0..4:
-    x = load X[i, k]
-    m <- maximum(m, x) over k",
-            "for i in 0..8:
-  O[i] = m
-  for k in 0..4:
-    x = load X[i, k]
-    m <- maximum(m, x)",
-        ] {
-            let normal = text(&normalize_body(&body(src)).unwrap());
-            let update = normal.find("<-").expect(&normal);
-            let write = normal.find("O[a0]").expect(&normal);
-            assert!(update < write, "{normal}");
-        }
-    }
-
-    /// The normal form of `src` keeps the read spelled `read` inside the step (behind the inner loop's head) and ahead
-    /// of the update spelled `update`: a read of the step before, neither hoisted out of the step nor moved behind the
-    /// update.
-    fn read_stays_ahead(src: &str, read: &str, update: &str) {
-        let normal = text(&normalize_body(&body(src)).unwrap());
-        let head = normal.find("for a1").expect(&normal);
-        let at = normal.find(read).expect(&normal);
-        let updated = normal.find(update).expect(&normal);
-        assert!(head < at && at < updated, "{normal}");
-    }
-
-    /// An accumulator folded by the enclosing loop and updated inside a map loop of the step (the P·V accumulation of
-    /// an attention step) is still an update site: a read of the step before stays ahead of the map loop, whether it
-    /// also reads the step's own values or the accumulator alone (which placement alone could hoist).
-    #[test]
-    fn an_update_inside_a_map_loop_of_the_step_is_read_where_it_stands() {
-        for (src, read) in [
-            (
-                "for i in 0..8:
-  for k in 0..4:
-    x = load X[i, k]
-    r = acc * x
-    R[i, k] = r
-    for d in 0..2 seed=false:
-      v = load V[k, d]
-      w = v * x
-      acc <- add(acc, w) over k
-  O[i] = acc",
-                "acc0 * in0",
-            ),
-            (
-                "for i in 0..8:
-  for k in 0..4:
-    x = load X[i, k]
-    r = acc * 2
-    R[i, k] = r
-    for d in 0..2 seed=false:
-      v = load V[k, d]
-      w = v * x
-      acc <- add(acc, w) over k
-  O[i] = acc",
-                "2 * acc0",
-            ),
-        ] {
-            read_stays_ahead(src, read, "<- add");
-        }
-    }
-
-    /// A fold over two axes whose outer axis is the step's: the block holding the inner loop updates the accumulator
-    /// in the step's scope, bare or under a condition, and a read ahead of it stays the step before's.
-    #[test]
-    fn a_fold_whose_outer_axis_is_the_steps_is_an_update_of_the_step() {
-        read_stays_ahead(
-            "for i in 0..8:
-  for k in 0..4:
-    x = load X[i, k]
-    r = acc * x
-    R[i, k] = r
-    for j in 0..2 seed=false:
-      v = load V[i, k, j]
-      acc <- add(acc, v) over k, j
-  O[i] = acc",
-            "acc0 * in0",
-            "<- add",
-        );
-        read_stays_ahead(
-            "for i in 0..8:
-  for k in 0..4:
-    x = load X[i, k]
-    r = m * 2
-    R[i, k] = r
-    if k < 2:
-      for j in 0..2 seed=false:
-        y = load Y[i, k, j]
-        m <- maximum(m, y) over k, j
-  O[i] = m",
-            "2 * acc0",
-            "<- maximum",
-        );
-    }
-
-    /// An update under a condition, alone or beside a second one, is read where it stands: a read of the accumulator
-    /// alone ahead of the condition stays in the step (placement reads the update site as the order does).
-    #[test]
-    fn an_update_under_a_condition_keeps_a_read_of_the_accumulator_alone_in_the_step() {
-        read_stays_ahead(
-            "for i in 0..8:
-  for k in 0..4:
-    x = load X[i, k]
-    r = m * 2
-    R[i, k] = r
-    if k < 2:
-      m <- maximum(m, x) over k
-  O[i] = m",
-            "2 * acc0",
-            "<- maximum",
-        );
-        read_stays_ahead(
-            "for i in 0..8:
-  for k in 0..4:
-    x = load X[i, k]
-    y = load Y[i, k]
-    r = m * 2
-    R[i, k] = r
-    if k < 2:
-      m <- maximum(m, x) over k
-      m <- maximum(m, y) over k
-  O[i] = m",
-            "2 * acc0",
-            "<- maximum",
-        );
-    }
-
-    /// A block holding a bare update and a two-axis fold of one name reads as an update whichever comes first (the two
-    /// updates keep their source order, as the sites of one name do): the read stays ahead in both spellings.
-    #[test]
-    fn a_blocks_site_kind_does_not_depend_on_the_order_inside_it() {
-        read_stays_ahead(
-            "for i in 0..8:
-  for k in 0..4:
-    x = load X[i, k]
-    r = m * 2
-    R[i, k] = r
-    if k < 2:
-      m <- maximum(m, x) over k
-      for j in 0..2 seed=false:
-        y = load Y[i, k, j]
-        m <- maximum(m, y) over k, j
-  O[i] = m",
-            "2 * acc0",
-            "<- maximum",
-        );
-        read_stays_ahead(
-            "for i in 0..8:
-  for k in 0..4:
-    x = load X[i, k]
-    r = m * 2
-    R[i, k] = r
-    if k < 2:
-      for j in 0..2 seed=false:
-        y = load Y[i, k, j]
-        m <- maximum(m, y) over k, j
-      m <- maximum(m, x) over k
-  O[i] = m",
-            "2 * acc0",
-            "<- maximum",
-        );
-    }
-
-    /// One affine form, in the coefficient domain of the field's class: an index folds integer literals alone and
-    /// keeps a quotient a term, a value folds any literal and a quotient by a power-of-two float literal into its
-    /// reciprocal.
-    #[test]
-    fn the_affine_form_takes_its_coefficient_domain_from_the_class() {
-        let normal = normalize_uncached(&body(
-            "for a0 in 0..8:
-  in0 = load x[a0 + a0 * 2 - 1, a0 / 2 + 1]
-  v = in0 / 2.0 + in0 + 0.5 * in0
-  out[a0] = v",
-        ))
-        .unwrap();
-        let listing = text(&normal);
-        assert!(
-            listing.contains("load x[3 * a0 - 1, a0 / 2 + 1]"),
-            "{listing}"
-        );
-        assert!(listing.contains("= 2.0 * in0"), "{listing}");
-    }
-
-    /// A quotient of integers a test compares with a coordinate is an integer, and so is a value's quotient that reads
-    /// one, also where the coordinates of the dividend cancel.
-    #[test]
-    fn a_quotient_of_coordinates_is_an_integer_where_they_cancel() {
-        let chosen = |test: &str| {
-            let given = format!(
-                "for i in 0..5:\n  for j in 0..5:\n    x = load X[i, j]\n    y = load Y[i, j]\n    v = select:\n      x when {test}\n      y when true\n    O[i, j] = v"
-            );
-            text(&normalize_uncached(&body(&given)).unwrap())
-        };
-        assert_eq!(chosen("5 / 3 == j"), chosen("1 == j"));
-        assert_eq!(chosen("(j + 3 - j) / 2 == i"), chosen("1 == i"));
-        assert_eq!(
-            chosen("(4 * i + j + 3 - j) / 2 < j"),
-            chosen("2 * i + 1 < j")
-        );
-        let value = |of: &str| {
-            let given =
-                format!("for i in 0..5:\n  for j in 0..5:\n    f32 v = {of}\n    O[i, j] = v");
-            text(&normalize_uncached(&body(&given)).unwrap())
-        };
-        assert_eq!(value("(j + 3 - j) / 2 + i"), value("1 + i"));
-        assert_eq!(value("(i / 8 + 3) / 2 + i"), value("1 + i"));
-    }
-
-    /// A literal's integer kind reaches only what an integer may: an inexact quotient of integer literals is the
-    /// class's to fold (an index floors it, a value is the float the promotion makes it), an operation an index may
-    /// hold stays over integer literals, and `% 1` and `// 1` fold for an index or a ranged dividend while a value
-    /// keeps them, since its operand may be a float.
-    #[test]
-    fn a_literals_integer_kind_reaches_only_what_an_integer_may() {
-        let normal = |program: &str| text(&normalize_uncached(&body(program)).unwrap());
-        let cases: &[(&str, &str)] = &[
-            (
-                "f32 x = load X[a]\nd = subtract(x, x)\ne = add(d, 3)\nw = divide(e, 2)\nO[a] = w",
-                "let f32 v0 = 1.5\n",
-            ),
-            (
-                "f32 x = load X[a]\nd = subtract(x, x)\ne = subtract(d, 1)\nw = divide(e, 2)\nO[a] = w",
-                "let f32 v0 = -0.5\n",
-            ),
-            (
-                "for a0 in 0..8:\n  x = load X[(a0 - a0 + 3) / 2]\n  O[a0] = x",
-                "load X[1]",
-            ),
-            (
-                "for a0 in 0..8:\n  x = load X[(a0 - a0 - 7) / 2]\n  O[a0] = x",
-                "load X[-4]",
-            ),
-            (
-                "for a0 in 0..8:\n  x = load X[maximum(1, 2) * a0]\n  O[a0] = x",
-                "load X[2 * a0]",
-            ),
-            (
-                "for a0 in 0..8:\n  x = load X[a0 + minimum(3, 1)]\n  O[a0] = x",
-                "load X[a0 + 1]",
-            ),
-            (
-                "f32 x = load X[a]\nv = remainder(x, 1)\nO[a] = v",
-                "v0 = in0 % 1\n",
-            ),
-            (
-                "f32 x = load X[a]\nv = floor_divide(x, 1)\nO[a] = v",
-                "v0 = in0 // 1\n",
-            ),
-            (
-                "for h in 0..8:\n  for j in 0..1:\n    x = load X[(h + j) % 1, h // 1]\n    O[h, j] = x",
-                "load X[0, a0]",
-            ),
-            (
-                "for a0 in 0..8:\n  i = load I[a0]\n  x = load X[i % 1, i // 1]\n  O[a0] = x",
-                "load X[0, in0]",
-            ),
-        ];
-        for (program, expected) in cases {
-            let listing = normal(program);
-            assert!(listing.contains(expected), "{program}\n--\n{listing}");
-        }
-    }
-
-    /// A whole-number coefficient or offset is an integer only when no float literal fed the sum: a float literal
-    /// keeps its spelling, since it is what makes an operation over integer operands a float one, and a sum that
-    /// would spell none keeps one on its first term.
-    #[test]
-    fn the_affine_form_keeps_a_float_literal_over_integer_operands() {
-        let listing = |program: &str| text(&normalize_uncached(&body(program)).unwrap());
-        let doubled = listing(
-            "for a0 in 0..8:
-  u8 code = load x[a0]
-  v = code + code
-  out[a0] = v",
-        );
-        assert!(doubled.contains("= 2 * in0"), "{doubled}");
-        let scaled = listing(
-            "for a0 in 0..8:
-  u8 code = load x[a0]
-  v = multiply(2.0, code)
-  out[a0] = v",
-        );
-        assert!(scaled.contains("= 2.0 * in0"), "{scaled}");
-        let shifted = listing(
-            "for a0 in 0..8:
-  u8 code = load x[a0]
-  f32 eight = 8.0
-  v = subtract(code, eight)
-  out[a0] = v",
-        );
-        assert!(shifted.contains("= in0 - 8.0"), "{shifted}");
-        let collapsed = listing(
-            "for a0 in 0..8:
-  u8 code = load x[a0]
-  v = multiply(code, 1.0)
-  w = multiply(v, v)
-  out[a0] = w",
-        );
-        assert!(
-            collapsed.contains("v0 = 1.0 * in0\n") && collapsed.contains("v1 = v0 * v0"),
-            "{collapsed}"
-        );
-        let cancelled = listing(
-            "for a0 in 0..8:
-  u8 code = load x[a0]
-  v = subtract(code, 8.0)
-  w = add(v, 8.0)
-  out[a0] = w",
-        );
-        assert!(cancelled.contains("= 1.0 * in0"), "{cancelled}");
-        let mixed = listing(
-            "for a0 in 0..8:
-  u8 code = load x[a0]
-  u8 other = load y[a0]
-  v = add(code, code)
-  w = multiply(2.0, other)
-  o = add(v, w)
-  out[a0] = o",
-        );
-        assert!(
-            mixed.contains("v0 = 2 * in0") && mixed.contains("v1 = 2.0 * in1 + v0"),
-            "{mixed}"
-        );
-    }
-
-    fn find_load(body: &Body, input: &str) -> Load {
-        body.loads()
-            .into_iter()
-            .find_map(|here| match &**here.stmt() {
-                Statement::Load(l) if &*l.input == input => Some(l.clone()),
-                _ => None,
-            })
-            .unwrap_or_else(|| panic!("no load from {input}"))
-    }
-
-    #[test]
-    fn gather_index_survives_rename_chain_collision() {
-        // Definition order fixes the renumber: the ids loads take in0 and in1, the gather in2, then a load
-        // literally named `in1` (a surviving old name) in3. The gather's index names the second ids load, whose
-        // new name `in1` collides with that surviving `in1`: the shape of the embedding + RMSNorm-weight kernel
-        // whose gather a rename published into both the name and the axis channel once wired to the wrong row.
-        let out = rename_ssa_sequential(&body(
-            "
-      idx0 = load ids[a0]
-      idx1 = load ids[a0]
-      gather = load w[idx1, a0]
-      in1 = load weight[a0]
-            ",
-        ));
-        assert_eq!(strs(&find_load(&out, "ids").names), ["in0"]);
-        assert_eq!(strs(&find_load(&out, "weight").names), ["in3"]);
-        assert_eq!(find_load(&out, "w").index[0].text(), "in1");
-    }
-
-    #[test]
-    fn canonical_names_do_not_capture_free_arguments() {
-        let renamed = rename_ssa_sequential(&body(
-            "
-      for k in 0..4:
-        value = load x[a0, k, in0]
-        total <- add(total, value)
-            ",
-        ));
-        let bound = axis(&renamed.stmts()[0]).to_string();
-        let load = find_load(&renamed, "x");
-        assert_ne!(bound, "a0");
-        assert_ne!(&*load.names[0], "in0");
-        let index: Vec<String> = load.index.iter().map(|e| e.text()).collect();
-        assert_eq!(index, ["a0", bound.as_str(), "in0"]);
-        assert_eq!(rename_ssa_sequential(&renamed), renamed);
     }
 
     #[test]
@@ -2005,442 +1360,6 @@ for r in 0..4:
         }
     }
 
-    /// The test of a condition under loops over `s`, `i` and `j`, with `k`, `y` and `m` loaded, in canonical form.
-    fn condition(test: &str) -> String {
-        let source = format!(
-            "for s in 0..5:\n  for i in 0..8:\n    for j in 0..8:\n      x = load X[s, i, j]\n      y = load Y[s, i, j]\n      k = load K[s, i, j]\n      m = load M[s, i, j]\n      if {test}:\n        out[s, i, j] = x"
-        );
-        let seen = text(&canonicalize_expressions(&body(&source), &[], true).unwrap());
-        let line = seen.lines().find(|line| line.contains("if "));
-        line.unwrap_or_else(|| panic!("{seen}"))
-            .trim()
-            .trim_start_matches("if ")
-            .trim_end_matches(':')
-            .to_string()
-    }
-
-    #[test]
-    fn one_set_of_constraints_has_one_spelling() {
-        for row in [
-            "i < s + 3 && s + 2 <= i",
-            "s + 2 <= i && i <= s + 2",
-            "s + 3 > i && i >= s + 2",
-            "i - s == 2",
-            "i == s + 2",
-            "2 * i == 2 * s + 4",
-        ] {
-            assert_eq!(condition(row), "s + 2 == i", "{row}");
-        }
-        // A range reads as a loop's does: an inclusive start, then an exclusive end.
-        for range in ["i < s + 4 && s + 2 <= i", "i <= s + 3 && i > s + 1"] {
-            assert_eq!(condition(range), "s + 2 <= i && i < s + 4", "{range}");
-        }
-        // Two bounds on one sum are the tighter, and two that leave no point are false.
-        assert_eq!(condition("i < s + 9 && i < s + 4"), "i < s + 4");
-        assert_eq!(condition("i < s && s < i"), "0");
-        // The equalities, then the bounds, by the coordinates they name from the outermost.
-        assert_eq!(
-            condition("j < 4 && j < s + 2 && 1 <= i && s + 2 == i"),
-            "s + 2 == i && j < s + 2 && 1 <= i && j < 4"
-        );
-    }
-
-    #[test]
-    fn a_constraint_keeps_its_shape_at_every_constant() {
-        // One test at another offset is the same test with another integer: nothing of its shape reads the constant.
-        assert_eq!(condition("i <= 0"), "i < 1");
-        assert_eq!(condition("i <= 2"), "i < 3");
-        assert_eq!(condition("i > 1"), "2 <= i");
-        assert_eq!(condition("i >= 0"), "0 <= i");
-        assert_eq!(condition("j <= i"), "j < i + 1");
-        assert_eq!(condition("j < i - 2"), "j < i - 2");
-        assert_eq!(condition("i <= j"), "i <= j");
-        assert_eq!(condition("i + 3 < j"), "i + 4 <= j");
-        assert_eq!(condition("i == 3"), "3 == i");
-        assert_eq!(condition("j + 1 == i"), "i - 1 == j");
-    }
-
-    #[test]
-    fn a_choice_of_two_reads_the_end_of_a_range() {
-        let seen = |source: &str| {
-            let seen = canonicalize_expressions(&body(source), &[], true).unwrap();
-            text(&seen)
-        };
-        let guarded = |index: &str| {
-            seen(&format!(
-                "for i in 0..8:\n  x = load X[{index}]\n  o[i] = x"
-            ))
-        };
-        assert_eq!(guarded("3 <= i ? i - 3 : 0"), guarded("i < 3 ? 0 : i - 3"));
-        assert!(guarded("3 <= i ? i - 3 : 0").contains("i < 3 ? 0 : i - 3"));
-        let chosen = |test: &str, one: &str, other: &str| {
-            seen(&format!(
-                "for i in 0..8:\n  x = load X[i]\n  y = load Y[i]\n  v = select:\n    {one} when {test}\n    {other} when true\n  o[i] = v"
-            ))
-        };
-        assert_eq!(chosen("3 <= i", "x", "y"), chosen("i < 3", "y", "x"));
-        // Where one of two floats is no number, neither comparison holds.
-        assert_ne!(chosen("x <= y", "x", "y"), chosen("y < x", "y", "x"));
-    }
-
-    #[test]
-    fn a_kernel_body_keeps_the_tests_its_passes_wrote() {
-        // No identity reads a kernel body, and a test spelled another way is other code under a measured schedule.
-        let given =
-            body("for lane in 0..4:\n  x = load X[lane]\n  if lane + 4 < 6 && x:\n    O[lane] = x");
-        let kept = canonicalize_expressions(&given, &[], false).unwrap();
-        assert!(
-            text(&kept).contains("if lane + 4 < 6 && x:"),
-            "{}",
-            text(&kept)
-        );
-        let spelled = canonicalize_expressions(&given, &[], true).unwrap();
-        assert!(
-            text(&spelled).contains("if lane < 2 && x:"),
-            "{}",
-            text(&spelled)
-        );
-    }
-
-    #[test]
-    fn a_test_of_a_clamp_is_spelled_as_the_test_of_a_coordinate() {
-        // A clamped row is an integer of the row: its test has the one spelling a coordinate's has, whichever side
-        // the constants stood on. A subroutine over the clamp tests its parameter so, and written out again the
-        // test is the kernel's own.
-        for row in [
-            "(i < 4 ? i : 0) + 1 < 3",
-            "(i < 4 ? i : 0) + 2 < 4",
-            "2 > (i < 4 ? i : 0)",
-            "(i < 4 ? i : 0) < 2",
-        ] {
-            assert_eq!(condition(row), "(i < 4 ? i : 0) < 2", "{row}");
-        }
-        // Two bounds on one clamp meet as two bounds on a coordinate do, and a clamp beside a coordinate is bound
-        // inside it.
-        assert_eq!(
-            condition("(i < 4 ? i : 0) + 4 < 7 && 6 <= (i < 4 ? i : 0) + 4"),
-            "2 == (i < 4 ? i : 0)"
-        );
-        for row in ["(i < 4 ? i : 0) < j", "j >= (i < 4 ? i : 0) + 1"] {
-            assert_eq!(condition(row), "(i < 4 ? i : 0) + 1 <= j", "{row}");
-        }
-        // A quotient of loaded values is no integer.
-        assert_eq!(condition("k / 2 + 1 < 4"), "k / 2 + 1 < 4");
-    }
-
-    #[test]
-    fn a_test_of_a_loaded_value_is_no_constraint() {
-        // `k` and `y` may be floats: `y <= k < y + 1` holds at `k = y + 0.5`, so the two bounds do not meet.
-        assert_eq!(condition("k < y + 1 && y <= k"), "k < y + 1 && y <= k");
-        assert_eq!(condition("k <= 2"), "k <= 2");
-        // The constraints stand first, and a test stands once.
-        assert_eq!(
-            condition("y <= k && m && j < 4 && m"),
-            "j < 4 && y <= k && m"
-        );
-    }
-
-    #[test]
-    fn a_commutative_comparison_orders_its_axes_by_binding_not_spelling() {
-        // Ordered by spelling, a body re-spelled by its own normalization, as a golden's stored kernel is when it
-        // is read back, normalized again to another body, and the kernel's identity moved.
-        let condition = |outer: &str, inner_axis: &str| {
-            let out = canonicalize_expressions(
-                &body(&format!(
-                    "
-          for {outer} in 0..4:
-            for {inner_axis} in 0..4:
-              x = load X[{outer}, {inner_axis}]
-              if {inner_axis} == {outer}:
-                O[{outer}, {inner_axis}] = x
-                    "
-                )),
-                &[],
-                true,
-            )
-            .unwrap();
-            let scope = inner(&inner(&out.stmts()[0]).stmts()[0]);
-            let Statement::Cond(cond) = &*scope.stmts()[1] else {
-                unreachable!()
-            };
-            cond.cond.text()
-        };
-        assert_eq!(condition("a10", "a5"), "a10 == a5");
-        assert_eq!(condition("a5", "a10"), "a5 == a10");
-    }
-
-    #[test]
-    fn a_product_of_two_values_orders_its_operands_by_rank_and_settles() {
-        // A product with no literal factor is an operation like any other: its operands take the order's ranks, so
-        // the normal form of the normal form is itself whatever order the loads came in.
-        for spelling in ["in0 * in1", "in1 * in0"] {
-            let given = body(&format!(
-                "for a0 in 0..2:\n  for a2 in 0..4:\n    in0 = load A[a2]\n    in1 = load B[a2, a0]\n    f32 v0 = {spelling}\n    acc0 <- add(acc0, v0) over a2\n  O[a0] = acc0"
-            ));
-            let once = normalize_uncached(&given).unwrap();
-            assert_eq!(afresh(&text(&once)), once, "{}", text(&once));
-        }
-    }
-
-    /// A cross-thread combine updates its states in place: a read behind it reads the combined value, and stays
-    /// behind it.
-    #[test]
-    fn a_read_of_a_state_stays_behind_the_combine_that_updates_it() {
-        let normal = text(
-            &normalize_uncached(&body(
-                "
-        Tile(axes=(m in 0..8, c in 0..128), block_threads=128):
-          init f32 s = 0
-          f32 x = load X[m, c]
-          f32 q = multiply(x, x)
-          f32 s <- add(s, q) over c
-          WarpShuffle(state=(s), state_b=(s__o), length=32):
-            combine_states:
-              s = s + s__o
-          Smem(name=s_smem, extents=(4))
-          if lane == 0:
-            f32 s_smem[warp] = s
-          Sync
-          TreeHalve(bufs=(s_smem), state=(s), state_b=(s__o), length=4, tid_var=warp):
-            combine_states:
-              s = s + s__o
-          f32 r = rsqrt(s)
-          f32 y = multiply(r, x)
-          f32 O[m, c] = y
-                ",
-            ))
-            .unwrap(),
-        );
-        let at = |what: &str| {
-            normal
-                .find(what)
-                .unwrap_or_else(|| panic!("{what}\n{normal}"))
-        };
-        assert!(at("TreeHalve") < at("rsqrt"), "{normal}");
-        assert!(at("WarpShuffle") < at("Smem"), "{normal}");
-    }
-
-    /// A register fragment is storage: the statements that update it and the statements that read it name it alike,
-    /// in whatever scope they sit.
-    #[test]
-    fn a_fragment_keeps_one_name_through_its_updates() {
-        let normal = text(
-            &optimize_uncached(&body(
-                "
-        Tile(axes=(m in 0..2, n in 0..16, _lane in 0..32), block_threads=32):
-          RegFragment(name=_a0, role=a, dtype=f16)
-          RegFragment(name=_b0, role=b, dtype=f16)
-          RegFragment(name=_c0, role=c, dtype=f32)
-          for k in 0..128 step 16:
-            LdmatrixLoad(frag=_a0, src_buffer=A, src_index=(16 * m, k), role=a, ldm=128)
-            LdmatrixLoad(frag=_b0, src_buffer=B, src_index=(k, 8 * n), role=b, ldm=8)
-            MmaSyncPtx(c_frag=_c0, a_frag=_a0, b_frag=_b0, shape=(16, 8, 16))
-          RegStore(dst_buffer=O, dst_index=(16 * m, 8 * n), frag=_c0, shape=(16, 8, 16), ldm=128, ldn=1, row_dim=0, col_dim=1)
-                ",
-            ))
-            .unwrap(),
-        );
-        let field = |line: &str, key: &str| -> String {
-            let line = normal
-                .lines()
-                .find(|l| l.contains(line))
-                .unwrap_or_else(|| panic!("{line}\n{normal}"));
-            let rest = &line[line.find(key).unwrap() + key.len()..];
-            rest[..rest.find([',', ')']).unwrap()].to_string()
-        };
-        assert_eq!(
-            field("role=a, dtype", "name="),
-            field("MmaSyncPtx", "a_frag="),
-            "{normal}"
-        );
-        assert_eq!(
-            field("role=b, dtype", "name="),
-            field("MmaSyncPtx", "b_frag="),
-            "{normal}"
-        );
-        assert_eq!(
-            field("role=c, dtype", "name="),
-            field("RegStore", "frag="),
-            "{normal}"
-        );
-        assert_eq!(
-            field("role=a, ldm", "frag="),
-            field("MmaSyncPtx", "a_frag="),
-            "{normal}"
-        );
-    }
-
-    /// The text of the form a kernel body takes: the optimizing half of the normal form, and final.
-    fn kernel_normal(given: &str) -> String {
-        let optimized = optimize_uncached(&body(given)).unwrap();
-        assert_eq!(optimize_uncached(&optimized).unwrap(), optimized);
-        text(&optimized)
-    }
-
-    /// A fold an unrolled loop wrote out is one step on the seed its own trip stored, not a sum over the loop around
-    /// it: the norm of row `j`, inside the loop over `j`, stays the norm of row `j`, even beside the norm of row `i`
-    /// in a loop of the same extent around it.
-    #[test]
-    fn an_unrolled_fold_seeded_in_its_own_trip_reads_that_trip() {
-        let out = kernel_normal(
-            "
-      for i in 0..8:
-        init f32 outer = 0
-        x = load K[i, 0]
-        outer <- add(outer, x)
-        a = rsqrt(outer)
-        for j in 0..8:
-          init f32 inner = 0
-          y = load K[j, 0]
-          inner <- add(inner, y)
-          b = rsqrt(inner)
-          w = multiply(b, a)
-          O[i, j] = w
-            ",
-        );
-        assert_eq!(out.matches("rsqrt").count(), 2, "{out}");
-    }
-
-    /// The optimized form moves a value and keeps what it does not move: the statements stand in the order their
-    /// builder wrote them and under its names.
-    #[test]
-    fn an_optimized_body_keeps_its_names_and_its_order() {
-        let out = kernel_normal(
-            "
-      Tile(axes=(m in 0..4, _lane in 0..32)):
-        for k in 0..16:
-          _scale = load S[m]
-          zeta = load T[m, k]
-          alpha = load U[m, k]
-          prod = multiply(zeta, alpha)
-          out = multiply(prod, _scale)
-          O[m, k] = out
-            ",
-        );
-        let at = |needle: &str| {
-            out.find(needle)
-                .unwrap_or_else(|| panic!("{needle}\n{out}"))
-        };
-        assert!(at("_scale = load S[m]") < at("for k in"), "{out}");
-        assert!(at("zeta = load T") < at("alpha = load U"), "{out}");
-        assert!(at("alpha = load U") < at("prod = "), "{out}");
-    }
-
-    /// Two sibling loops each bind `x`; motion puts both bindings in the scope around them, where the later one
-    /// takes a number. A body whose names are already distinct is left alone.
-    #[test]
-    fn a_later_binder_of_a_spelling_takes_a_number() {
-        let given = body(
-            "
-      Tile(axes=(m in 0..4)):
-        for k in 0..16:
-          x = load X[m]
-          t = load T[m, k]
-          u = multiply(x, t)
-          O[m, k] = u
-        for k in 0..16:
-          x = load Y[m]
-          t = load T[m, k]
-          u = add(x, t)
-          P[m, k] = u
-            ",
-        );
-        let distinct = distinct_names(&given);
-        let out = text(&distinct);
-        for name in [
-            "x = load X",
-            "x_1 = load Y",
-            "t_1 = load T",
-            "P[m, k] = u_1",
-        ] {
-            assert!(out.contains(name), "{name}\n{out}");
-        }
-        assert_eq!(
-            out.matches("for k in").count(),
-            2,
-            "sibling loops keep the one axis name\n{out}"
-        );
-        assert_eq!(distinct_names(&distinct), distinct);
-        let optimized = kernel_normal(&text(&given));
-        let at = |needle: &str| {
-            optimized
-                .find(needle)
-                .unwrap_or_else(|| panic!("{needle}\n{optimized}"))
-        };
-        assert!(at("x = load X[m]") < at("for k in"), "{optimized}");
-        assert!(
-            at("x_1 = load Y[m]") < optimized.rfind("for k in").unwrap(),
-            "{optimized}"
-        );
-    }
-
-    #[test]
-    fn a_value_two_cells_of_a_tile_compute_is_computed_once() {
-        let out = kernel_normal(
-            "
-      Tile(axes=(m in 0..4, n in 0..8)):
-        x0 = load X[m]
-        y0 = multiply(x0, 2.0)
-        x1 = load X[m]
-        y1 = multiply(x1, 2.0)
-        O[m, 2 * n] = y0
-        O[m, 2 * n + 1] = y1
-            ",
-        );
-        assert_eq!(out.matches("load X").count(), 1, "{out}");
-        assert_eq!(out.matches("2.0 * ").count(), 1, "{out}");
-    }
-
-    #[test]
-    fn an_index_simplifies_under_the_tile_axes() {
-        let out = kernel_normal(
-            "
-      Tile(axes=(m in 0..4, _lane in 0..32)):
-        x = load X[(32 * m + _lane) / 32, (32 * m + _lane) % 32]
-        O[m, _lane] = x
-            ",
-        );
-        assert!(out.contains("load X[m, _lane]"), "{out}");
-    }
-
-    #[test]
-    fn a_barrier_stays_where_it_is() {
-        let out = kernel_normal(
-            "
-      Tile(axes=(m in 0..4)):
-        x = load X[m]
-        Sync
-        y = load X[m]
-        O[m] = y
-        P[m] = x
-            ",
-        );
-        assert_eq!(out.matches("Sync").count(), 1, "{out}");
-    }
-
-    /// Two accumulators of one value are congruent, but a combine that updates each in place after the loop holds
-    /// them as two states: the merge leaves both.
-    #[test]
-    fn a_state_a_combine_updates_in_place_stays() {
-        let out = kernel_normal(
-            "
-      Tile(axes=(m in 0..4, _lane in 0..32)):
-        for k in 0..16:
-          x = load X[m, k]
-          a <- add(a, x) over k
-          y = load X[m, k]
-          b <- add(b, y) over k
-        WarpShuffle(state=(a, b), state_b=(a__o, b__o), length=32):
-          combine_states:
-            a = a + a__o
-            b = b + b__o
-        O[m, 0] = a
-        O[m, 1] = b
-            ",
-        );
-        assert_eq!(out.matches(" <- ").count(), 2, "{out}");
-    }
-
     /// A tree combine reads the coordinates that index its slab: they follow the axes they name.
     #[test]
     fn a_tree_combine_follows_the_axes_that_index_its_slab() {
@@ -2464,139 +1383,5 @@ for r in 0..4:
             .unwrap(),
         );
         assert!(normal.contains("tid_var=a1, inner=(a2, 32)"), "{normal}");
-    }
-
-    /// A block-scale load fills a declared fragment, and a pointwise rewrite in place rewrites one: both keep its
-    /// name.
-    #[test]
-    fn a_fragment_keeps_one_name_through_a_scale_load_and_a_rewrite_in_place() {
-        let normal = text(
-            &normalize_uncached(&body(
-                "
-        Tile(axes=(m in 0..2, n in 0..16, _lane in 0..32), block_threads=32):
-          RegFragment(name=_sf, role=sfa, dtype=f4e2m1x2)
-          RegFragment(name=_c, role=c, dtype=f32)
-          f32 w = load W[m]
-          for k in 0..128 step 64:
-            BlockScaleLoad(frag=_sf, src_buffer=S, src_index=(16 * m, k / 16), role=a, ldm=16)
-            FragmentApply(out=_c, op=multiply, args=(FragmentArg(kind=frag, names=(_c)), FragmentArg(kind=uniform, names=(w))), in_place=true)
-          RegStore(dst_buffer=O, dst_index=(16 * m, 8 * n), frag=_c, shape=(16, 8, 16), ldm=128, ldn=1, row_dim=0, col_dim=1)
-                ",
-            ))
-            .unwrap(),
-        );
-        let named = |line: &str, key: &str| -> String {
-            let line = normal
-                .lines()
-                .find(|l| l.contains(line))
-                .unwrap_or_else(|| panic!("{line}\n{normal}"));
-            let rest = &line[line.find(key).unwrap() + key.len()..];
-            rest[..rest.find([',', ')']).unwrap()].to_string()
-        };
-        assert_eq!(
-            named("role=sfa", "name="),
-            named("BlockScaleLoad", "frag="),
-            "{normal}"
-        );
-        assert_eq!(
-            named("dtype=f32", "name="),
-            named("FragmentApply", "out="),
-            "{normal}"
-        );
-        assert_eq!(
-            named("dtype=f32", "name="),
-            named("RegStore", "frag="),
-            "{normal}"
-        );
-    }
-
-    /// A staged copy re-assigns, inside the chunk loop, the registers a load declared ahead of it: the three keep
-    /// one set of names.
-    #[test]
-    fn a_staged_copy_keeps_the_names_its_first_load_declared() {
-        let normal = text(
-            &normalize_uncached(&body(
-                "
-        Tile(axes=(m in 0..4), block_threads=32):
-          Smem(name=_s, extents=(2, 2))
-          f32 p, q = load X[m, 0]
-          for k in 0..8 step 2:
-            f32 p, q = load X[0] carried=unpack
-            f32 _s[k / 2 % 2, 0] = (p, q)
-            Sync
-            f32 p, q = load X[m, k + 2 < 8 ? k + 2 : 0] carried=load
-                ",
-            ))
-            .unwrap(),
-        );
-        let names: Vec<&str> = normal
-            .lines()
-            .filter(|line| line.contains("= load X"))
-            .map(|line| line.trim().split(" = ").next().unwrap())
-            .collect();
-        assert_eq!(names.len(), 3, "{normal}");
-        assert!(names.iter().all(|name| *name == names[0]), "{normal}");
-    }
-
-    /// A read of a state ahead of every update of it in its scope reads the value the scope began with, and stays
-    /// ahead of them, a combine's in-place update among them.
-    #[test]
-    fn a_read_of_the_previous_state_stays_ahead_of_its_updates() {
-        let normal = text(
-            &normalize_uncached(&body(
-                "
-        Tile(axes=(m in 0..9, c in 0..32), block_threads=128):
-          init f32 s = 0
-          for chunk in 0..64 step 32 unroll=true seed=false:
-            f32 previous = s
-            f32 x = load X[m, chunk + c]
-            init f32 zero = 0
-            f32 s <- add(zero, x) over chunk
-            WarpShuffle(state=(s), state_b=(s__o), length=32, prefix=true):
-              combine_states:
-                s = s + s__o
-            f32 s <- add(s, previous)
-            f32 O[m, chunk + c] = s
-            WarpBroadcast(state=(s), length=32)
-                ",
-            ))
-            .unwrap(),
-        );
-        let lines: Vec<&str> = normal.lines().map(str::trim).collect();
-        let at = |what: &str| {
-            lines
-                .iter()
-                .position(|l| l.contains(what))
-                .unwrap_or_else(|| panic!("{what}\n{normal}"))
-        };
-        assert!(at("for ") < at("= acc0"), "{normal}");
-        assert!(at("= acc0") < at("acc0 <- add"), "{normal}");
-    }
-
-    /// A value under a test that says which quotient it has is one spelling, by its digits or not.
-    #[test]
-    fn the_digits_of_a_value_past_a_block_are_the_value() {
-        let read = |i: &str| {
-            let given = format!(
-                "for i in 0..8:\n  x = load X[i < 4 ? 0 : {i} - 4, i / 4, i % 4]\n  O[i] = x"
-            );
-            text(&normalize_body(&body(&given)).unwrap())
-        };
-        assert_eq!(read("4 * (i / 4) + i % 4"), read("i"));
-        assert_eq!(read("i % 4 + 4"), read("i"));
-    }
-
-    #[test]
-    fn a_float_sum_keeps_the_product_of_a_coordinate() {
-        let given = body("for i in 0..4:\n  i32 l = load L[i]\n  v = l / 4 + 16 * i\n  O[i] = v");
-        let spelled = text(&optimize_uncached(&given).unwrap());
-        assert!(spelled.contains("16 * "), "{spelled}");
-    }
-
-    #[test]
-    fn a_sum_of_a_type_the_body_does_not_say_keeps_its_products() {
-        let given = body("i32 k = load K[0]\nv = r - 64 * k\nO[0] = v");
-        let spelled = text(&canonical_values(&given));
-        assert!(spelled.contains("64 * "), "{spelled}");
     }
 }

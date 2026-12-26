@@ -9,7 +9,8 @@
 //! are one body, and the rule then reads the body again. So the form follows from the computation alone, whatever
 //! calls the body was given. A reader that needs every operation takes the first layer.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
+use std::hash::Hash;
 use std::sync::Arc;
 
 use crate::axis::{Axis, SYMBOLIC_AXIS_HI};
@@ -18,7 +19,7 @@ use crate::dtype::DType;
 use crate::expr::{Expression, Interval, SimplifyCtx};
 use crate::memo::Forms;
 use crate::numbering::{Chains, congruent_states, spelled_key, value_numbers};
-use crate::order::topological_sort;
+use crate::order::{stores_ahead_of_loads, topological_sort};
 use crate::statement::*;
 use crate::{Error, Name, Result};
 
@@ -51,12 +52,6 @@ pub fn launch_ctx(ctx: &SimplifyCtx, stmt: &Statement) -> Option<SimplifyCtx> {
     })
 }
 
-/// Whether a name is an integer coordinate under `ctx`: an axis in scope, which is what it holds a range of. A
-/// condition's integer polyhedron is read over these.
-pub(crate) fn coordinates(ctx: &SimplifyCtx) -> impl Fn(Name) -> bool + '_ {
-    |name| ctx.ranges.contains_key(&name)
-}
-
 /// `ctx` inside `stmt`'s child bodies: under the ranges of the axes it binds for them. A loop that walks a range
 /// binds its axis to that range, with the comparisons it states.
 pub fn inner_ctx(ctx: &SimplifyCtx, stmt: &Statement) -> SimplifyCtx {
@@ -80,7 +75,6 @@ pub fn inner_ctx(ctx: &SimplifyCtx, stmt: &Statement) -> SimplifyCtx {
 pub static NORMAL_FORMS: Forms = Forms::new(true);
 pub(crate) static OPERATION_FORMS: Forms = Forms::new(true);
 pub(crate) static RENAMED_FORMS: Forms = Forms::new(false);
-pub(crate) static SHARED_FORMS: Forms = Forms::new(true);
 pub(crate) static WRITTEN_FORMS: Forms = Forms::new(false);
 pub static OPTIMIZED_FORMS: Forms = Forms::new(false);
 
@@ -97,54 +91,33 @@ pub fn normalize_body(body: &Body) -> Result<Body> {
 /// The normal form of `body`'s operations, its calls as they are: every exact simplification, every value once at
 /// the shallowest scope that can hold it, the canonical order and names, and each subroutine it calls canonical. The
 /// first layer of the normal form, which decides nothing about what is a subroutine: an identity digests it, and
-/// the kernel that stores a subroutine, built to name it, takes it.
+/// the kernel that stores a subroutine, built to name it, takes it. It writes no loop in its digits: that is the
+/// last step of the second layer ([`normalize_uncached`]), so a kernel's identity is read off its normal form,
+/// written out again.
 pub(crate) fn operations(body: &Body) -> Result<Body> {
     OPERATION_FORMS.of(body, operations_uncached)
 }
 
 /// `body` with every subroutine computed where it is read: a chain of subroutines that are one step taken again and
-/// again rolled into one recurrence ([`roll_chains`]), then each call expanded ([`expand_calls`]), the normal form of
-/// the operations taken and the copies of one computation merged ([`merge_copies`]), with no subroutine made. It is
-/// what makes the expanded bodies one kernel: one of every equal value is kept, and sibling reductions that walk one
-/// range become one loop. A recurrence's call stays, since its steps are a loop. Forming a recurrence can leave a call
-/// of its seed where no earlier step defined the cell, which is expanded like any other.
+/// again rolled into one recurrence ([`roll_chains`]), then each call expanded ([`expand_calls`]) and the normal form
+/// of the operations taken, with no subroutine made. It is what makes the expanded bodies one kernel: one of every
+/// equal value is kept, and sibling reductions that walk one range become one loop. A recurrence's call stays, since
+/// its steps are a loop. Forming a recurrence can leave a call of its seed where no earlier step defined the cell,
+/// which is expanded like any other.
 pub fn written_out(body: &Body) -> Result<Body> {
-    WRITTEN_FORMS.of(body, |body| {
-        let (rolled, refused) = roll_chains(&windows_of_one(body)?)?;
-        let rolled = drop_single_cells(&merge_given_copies(&rolled)?)?;
-        // A chain that is no recurrence and cannot be written out is an error, and it says why the roll left it.
-        let written = expanded(&rolled).map_err(|err| match (err, refused.is_empty()) {
-            (Error::Value(message), false) => {
-                Error::Value(format!("{message}\n{}", refused.join("\n")))
-            }
-            (err, _) => err,
-        })?;
-        // The order of a recurrence's cells is read off its step written out, so it is settled here and nowhere
-        // else: the body read again holds each recurrence over the cells in the order of their content.
-        let ordered = order_cells(&written)?;
-        match ordered.ptr_eq(&written) {
-            true => Ok(written),
-            false => operations_over_shared_loops(&ordered),
-        }
-    })
+    WRITTEN_FORMS.of(body, |body| expanded(&roll_chains(body)?))
 }
 
-/// `body` with each call expanded, the normal form of the operations taken and the copies of one computation merged
-/// ([`merge_copies`]), as far as there are any: the writing out without the roll, which the roll reads a step with.
-pub(crate) fn expanded(body: &Body) -> Result<Body> {
+/// `body` with each call expanded and the normal form of the operations taken, as long as there is a call to expand:
+/// [`written_out`] after its roll.
+fn expanded(body: &Body) -> Result<Body> {
     // The calls are expanded ahead of the normal form: a subroutine that is written out is never named.
-    let first = operations_over_shared_loops(&expand_calls(body)?)?;
+    let first = operations(&expand_calls(body)?)?;
     until_final(first, "the writing out of a body's calls", |out| {
-        // Copies are merged once every call is expanded and equal values are one: who reads a copy is then all there.
         let next = expand_calls(out)?;
-        let next = if next.ptr_eq(out) {
-            merge_copies(out)?
-        } else {
-            next
-        };
         match next.ptr_eq(out) {
             true => Ok(None),
-            false => operations_over_shared_loops(&next).map(Some),
+            false => operations(&next).map(Some),
         }
     })
 }
@@ -170,11 +143,11 @@ pub fn optimize_body(body: &Body) -> Result<Body> {
 }
 
 /// The optimized form, computed afresh.
-pub fn optimize_uncached(body: &Body) -> Result<Body> {
+fn optimize_uncached(body: &Body) -> Result<Body> {
     let first = distinct_names(&topological_sort(body)?);
     until_final(first, "the optimized form", |stmts| {
-        let folded = fold_conditions(&fold_trivial_selects(&prepared(stmts, false)?));
-        let joined = join_loops_of_one_walk(&folded)?;
+        let folded = fold_conditions(&prepared(stmts, false)?);
+        let joined = siblings::join_loops_of_one_walk(&folded)?;
         let next = one_operation_per_definition(&joined, &HashSet::new());
         Ok((next != *stmts).then_some(next))
     })
@@ -183,49 +156,74 @@ pub fn optimize_uncached(body: &Body) -> Result<Body> {
 /// The normal form, computed afresh: the body written out, the rule for what is a subroutine read off it, and the
 /// operations of the body the rule leaves in normal form.
 ///
-/// The roll and the merge of copies read the values a body names, and a body may be given with its repeated work named
-/// nowhere. So a chain among the values the rule names is rolled too, the copies among them are merged, and the rule
-/// reads the kernel with that recurrence or that reduction. A chain among the statements is one the rule names nothing
-/// of, and is rolled after those. Each round takes the states of a chain out of the body, and a chain that starts from
-/// a state of another is there once that one is rolled.
+/// The roll reads the values a body names, and a body may be given with its repeated work named nowhere. So a chain
+/// among the values the rule names is rolled too. Then the copies among them are folded: copies one sum reads are one
+/// reduction, and a choice among copies by a coordinate is the copy at that coordinate. A chain among the statements is
+/// one the rule names nothing of, and is rolled after those. The rule reads the kernel again after each. A round takes
+/// the states of a chain out of the body, and a chain that starts from a state of another is there once that one is
+/// rolled.
 ///
 /// This is no part of [`written_out`]: a reader that has put the states of a kernel in buffers takes that form of what
 /// it built, and is given no recurrence the kernel does not have.
-pub fn normalize_uncached(body: &Body) -> Result<Body> {
+fn normalize_uncached(body: &Body) -> Result<Body> {
     let mut ruled = body.clone();
     let written = until_final(written_out(body)?, "the roll of repeated work", |written| {
+        // The parts of a sum that are one reduction are it ahead of the rule, which would put a sum a loop repeats in a
+        // subroutine, where no term is read.
+        let whole = sums::sums_in_parts(written)?;
+        if !whole.ptr_eq(written) {
+            return written_out(&whole).map(Some);
+        }
+        // The kernel's own loops are written out, each nest as one loop, ahead of the rule: it reads a quotient of
+        // a coordinate as its digit wherever it stands, so it finds the same subroutines in the nests and in the one
+        // loop, and reads the kernel once, as it will stand.
+        let one = digits::nests_as_one_loop(written, &SimplifyCtx::empty())?;
+        if one != *written {
+            return written_out(&one).map(Some);
+        }
         ruled = repeated_work(written)?;
-        let (rolled, _) = roll_chains(&ruled)?;
+        let rolled = roll_chains(&ruled)?;
         if !rolled.ptr_eq(&ruled) {
             return written_out(&rolled).map(Some);
         }
-        let merged = merge_given_copies(&ruled)?;
-        if !merged.ptr_eq(&ruled) {
-            let merged = written_out(&merged)?;
-            if merged != *written {
-                return Ok(Some(merged));
-            }
+        let folded = copies::copies_folded(&ruled);
+        if !folded.ptr_eq(&ruled) {
+            return written_out(&folded).map(Some);
         }
-        let rolled = in_each(written, &roll_statements)?;
-        match rolled.ptr_eq(written) {
+        if let Some(rolled) = repeated::chain_among_the_statements(written)? {
+            return written_out(&rolled).map(Some);
+        }
+        // PROTOTYPE: and last, a loop is cut where a choice in an index of its body turns. What its values hold has
+        // been rolled by now, so a walk or the copies of a sum are cut by the loop they leave.
+        let parted = regions::by_region(written)?;
+        match parted.ptr_eq(written) {
             true => Ok(None),
-            false => written_out(&rolled).map(Some),
+            false => written_out(&parted).map(Some),
         }
     })?;
     if ruled.ptr_eq(&written) {
         return Ok(written);
     }
-    operations(&ruled)
+    let normal = operations(&ruled)?;
+    // Parts of a loop can be alike only once what they compute is named, and are one loop then. The kernel is read
+    // again as it is with them joined: each time it holds fewer stores.
+    match normal.writes().len() < ruled.writes().len() {
+        true => normalize_uncached(&normal),
+        false => Ok(normal),
+    }
 }
 
 /// [`operations`], computed afresh.
 fn operations_uncached(body: &Body) -> Result<Body> {
     // A call is one value of the body, and what it calls is canonical before the body is ordered: the order and the
     // digests read a subroutine by what its canonical body computes.
-    let body = &canonical_calls(&sums_at_one_type(body))?;
+    // A recurrence stands over the cells its reads leave, ahead of the canonical form of what the body calls.
+    let body = &cells::cells_by_their_reads(&sums_at_one_type(body))?;
+    let body = &cells::cells_read_together(body)?;
+    let body = &canonical_calls(body)?;
     // Motion can put two lexical bindings of one name in one scope; the order keeps their lexical reading and the
     // sequential names tell them apart.
-    let first = rename_ssa_sequential(&topological_sort(body)?);
+    let first = rename_ssa_sequential(&stores_ahead_of_loads(&topological_sort(body)?)?);
     // Every step from here on reads the names the body has now, so the copies of one kernel that differ in the names
     // they were given are formed once.
     RENAMED_FORMS.of(&first, operations_of_renamed)
@@ -243,7 +241,7 @@ fn operations_of_renamed(first: &Body) -> Result<Body> {
         "the normal form of the operations",
         |stmts| {
             let prepared = prepare_body(stmts)?;
-            let split = one_region_per_sum(&signs_outwards(&fold_trivial_selects(&prepared)));
+            let split = one_region_per_sum(&signs_outwards(&prepared));
             if split != prepared {
                 return Ok(Some(split));
             }
@@ -258,8 +256,7 @@ fn operations_of_renamed(first: &Body) -> Result<Body> {
     if shared != ordered {
         ordered = canonical_order(&prepare_body(&shared)?)?;
     }
-    let settled = drop_unread_values(&ordered);
-    Ok(drop_computed_types(&settled))
+    Ok(drop_computed_types(&ordered))
 }
 
 /// The exact simplifications, then every value placed once; the three run until the first two leave a placed body
@@ -268,47 +265,59 @@ pub fn prepare_body(body: &Body) -> Result<Body> {
     prepared(body, true)
 }
 
-/// [`prepare_body`] with its canonical loop steps (size-one loops dropped, free axes ordered, sibling reduce loops
-/// over one axis merged into one loop) or without them. They are Loop IR's: the merge makes the four loops of four
-/// rows one body. A kernel's loops are its schedule, and stay as their builder wrote them.
+/// [`prepare_body`] with its canonical loop steps (size-one loops dropped, each fold naming its loop, free axes ordered,
+/// sibling nests over the loops they share, a loop of reductions one of them) or without them. They are Loop IR's:
+/// the four loops of four rows are one body. A kernel's loops are its schedule, and stay as their builder wrote them.
 fn prepared(body: &Body, canonical_loops: bool) -> Result<Body> {
     let mut stmts = topological_sort(body)?;
     if canonical_loops {
-        stmts = drop_size_one_free_axes(&state_types(&stmts));
+        stmts = sums::one_value_over_a_loop(&state_types(&stmts))?;
+        stmts = drop_size_one_free_axes(&stmts);
         stmts = drop_size_one_reduce_axes(&stmts);
+        stmts = folds_that_name_their_loop(&stmts);
+        stmts = axes::loops_walked_forwards(&stmts)?;
+        stmts = axes::loops_from_their_first_trip(&stmts)?;
+        stmts = free_loops_in_storage_order(&stmts)?;
+        // The join asks what two nests read, and an index written the long way is another index to it: it reads
+        // expressions the simplifier has read.
+        stmts = siblings::nests_that_go_on(&simplify_body(&stmts)?)?;
     }
-    stmts = fold_trivial_selects(&stmts);
-    stmts = inline_literals(&stmts);
-    stmts = drop_unread_values(&stmts);
     let placed = |stmts: &Body, settled: bool| -> Result<Option<Body>> {
         let merged = if canonical_loops {
-            let stated = state_types(stmts);
-            merge_sibling_reduce_loops(&canonical_directions(&guards_as_ranges(
-                &canonical_ranges(&stated)?,
-            )?)?)?
+            siblings::nests_over_shared_loops(stmts)?
         } else {
             stmts.clone()
         };
         let read = fold_neutral_operands(&fold_literal_wheres(&inline_literals(&merged)));
-        let simplified = simplify_body(&read)?;
+        // A select is read as one list of branches and written back from it; a list of one branch is its value.
+        let simplified =
+            fold_trivial_selects(&simplify_body(&selects::selects_read_through(&read))?);
+        // An index drops a test its readers imply, and then a reduction that folds nothing where a bound on its axis
+        // fails runs over what the bound leaves.
+        let simplified = match canonical_loops {
+            // PROTOTYPE: after the guards, every loop's range is read.
+            true => {
+                let read = guards::implied_guards_dropped(&simplified)?;
+                regions::ranges_read(&ranges::guards_as_ranges(&read)?)?
+            }
+            false => simplified,
+        };
         let simplified =
             canonicalize_expressions(&drop_unread_values(&simplified), &[], canonical_loops)?;
+        let simplified = match canonical_loops {
+            true => {
+                chains::chains_in_one_order(&canonical::whole_numbers_with_a_point(&simplified))?
+            }
+            false => simplified,
+        };
         if settled && simplified == *stmts {
             return Ok(None);
         }
         let numbering = value_numbers(&simplified, &spelled_key, Chains::Flat);
+        // Accumulators that fold one value are one: of each group one stays, and what read the others reads it.
         let groups = congruent_states(&simplified, &numbering);
         let placed_values = place_values_numbered(&simplified, &numbering)?;
-        let mut next = merge_congruent_states(&placed_values, &groups);
-        if canonical_loops {
-            // What a Loop IR body says of its selects, each once: a value under the tests it is read under, and a
-            // select of a select as one. Each reads a test off its integer polyhedron, so neither waits on its
-            // spelling. They read a body whose equal values are one: what a value is read under is what every reader of
-            // it says, and a value written once per reader, as a subroutine expanded at two calls writes it, would take
-            // each reader's spelling and stay two values.
-            let chosen = flatten_selects(&masks_as_selects(&simplify_under_demand(&next)?))?;
-            next = plain_selects_as_wheres(&operations_into_choices(&chosen)?);
-        }
+        let next = merge_congruent_states(&placed_values, &groups);
         // A round that gives back what it was given has settled too, though a step of it took the body apart and
         // placement put it back (the reductions of one loop, each in a loop of its own until the merge).
         Ok((!settled || next != *stmts).then_some(next))
@@ -395,8 +404,20 @@ pub(crate) fn without_accum(stmt: &Arc<Statement>, name: Name) -> Option<Arc<Sta
     (!running && updates < 2).then(|| with_bodies(stmt, bodies))
 }
 
-fn substituted(stmt: &Arc<Statement>, name: &Name, value: Expression) -> Arc<Statement> {
-    Statement::substitute(stmt, &HashMap::from([(*name, value)]))
+/// Everything reached from `from` through what `next` gives of each: `from` itself only where it is reached again.
+fn reached_from<K: Copy + Eq + Hash, I: IntoIterator<Item = K>>(
+    from: K,
+    next: impl Fn(K) -> I,
+) -> HashSet<K> {
+    let (mut found, mut open) = (HashSet::new(), vec![from]);
+    while let Some(at) = open.pop() {
+        for held in next(at) {
+            if found.insert(held) {
+                open.push(held);
+            }
+        }
+    }
+    found
 }
 
 fn assign(name: &Name, value: Expression, dtype: Option<DType>) -> Arc<Statement> {
@@ -408,87 +429,56 @@ fn assign(name: &Name, value: Expression, dtype: Option<DType>) -> Arc<Statement
 }
 
 mod arguments;
-pub mod axes;
-pub mod calls;
+mod axes;
+mod calls;
 pub mod canonical;
 #[cfg(test)]
 mod cases;
 mod cells;
-pub mod congruent;
+mod chains;
+mod congruent;
 mod copies;
-pub mod definitions;
-pub mod demand;
-pub mod fold;
-mod in_place;
-mod mapping;
-pub mod nests;
-pub mod outline;
-pub mod place;
-#[cfg(test)]
-mod random;
-pub mod ranges;
-pub mod repeated;
-pub mod roll;
-pub mod seeds;
-pub mod selects;
-pub mod siblings;
-pub mod simplify;
-pub mod subroutines;
+mod definitions;
+mod digits;
+mod fold;
+mod guards;
+mod outline;
+mod place;
+mod ranges;
+mod regions;
+mod repeated;
+mod roll;
+mod seeds;
+mod selects;
+mod siblings;
+mod simplify;
+mod skeleton;
+pub(crate) mod subroutines;
 mod sums;
-pub mod ties;
 
 pub use axes::*;
 pub use calls::{expand_calls, expand_step_values};
 pub use canonical::*;
-use cells::{drop_single_cells, order_cells};
 pub use congruent::*;
-use copies::{in_each, merge_copies, merge_given_copies};
 pub use definitions::*;
-pub use demand::*;
+pub use digits::loops_in_their_digits;
 pub use fold::*;
-use nests::operations_over_shared_loops;
 pub(crate) use outline::summed;
 pub use outline::{stored_subroutine, value_subroutine};
 pub use place::*;
-pub use ranges::*;
 pub use repeated::reductions_outlined;
 use repeated::repeated_work;
-use roll::{roll_chains, roll_statements, windows_of_one};
-pub use selects::*;
-pub use siblings::*;
+use roll::roll_chains;
 pub use simplify::*;
 pub(crate) use subroutines::canonical_calls;
 pub use subroutines::{canonical_contents, canonical_subroutine, with_content, with_contents};
 
 #[cfg(test)]
 mod tests {
-    use super::testing::eval_int;
     use super::*;
     use crate::axis::Dim;
     use crate::expr::parse as parse_expression;
     use crate::text::{body_text, parse_body};
-
-    /// One computation: a value two readers share. One reader stands under a test in the value's own scope. The
-    /// other stands in a loop whose select is inside the loop, and whose sum is read everywhere.
-    const SHARED: &str = "
-for i in 0..8:
-  x = load X[i]
-  y = load Y[i]
-  t = 4 <= i ? x : y
-  u = t * x
-  for j in 0..4:
-    z = load Z[i, j]
-    p = t * z
-    s = select:
-      p when 4 <= i
-      z when true
-    acc <- add(acc, s) over j
-  w = select:
-    u when 4 <= i
-    y when true
-  r = w * acc
-  out[i] = r
-";
 
     #[test]
     fn a_chain_deeper_than_any_number_of_rounds_settles() {
@@ -508,24 +498,14 @@ for i in 0..8:
     }
 
     /// A chain of links each of which is a literal, or the link before it, once the link before is one: the whole chain
-    /// is read at once, however long it is.
+    /// is read at once, however long it is. A chain of products from a load is none.
     #[test]
     fn a_chain_of_literals_settles_at_any_length() {
         let zero = "let f32 s0 = 0.0";
         let loaded = "s0 = load Y[j]";
+        let product = "f32 {o} = {s} * {x}";
         let row = "for c{k} in 0..3:\n    f32 w{k} = load W[{k}, c{k}]\n    f32 m{k} = w{k} * {s}\n    f32 a{k} <- add(a{k}, m{k}) over c{k}\n  f32 {o} = a{k} + 0.0";
-        for (start, link) in [
-            (zero, "f32 {o} = {s} * {x}"),
-            ("let s0 = 0.0", "{o} = {s} * {x}"),
-            (zero, "f32 {o} = {s} + 0.0"),
-            ("let f32 s0 = 1.0", "f32 {o} = {s} * 1.0"),
-            (zero, "f32 {o} = {s} * {x} + 0.0"),
-            (zero, "f32 {o} = maximum({s}, 0.0)"),
-            (zero, "f32 {o} = maximum({s}, {s} * {x})"),
-            (zero, row),
-            (zero, "f32 {o} = {s} / {x}"),
-            (loaded, "f32 {o} = maximum({s}, {s})"),
-        ] {
+        let formed = |start: &str, link: &str| {
             let links: Vec<String> = (0..400)
                 .map(|k| {
                     let link = link.replace("{o}", &format!("s{}", k + 1));
@@ -540,228 +520,33 @@ for i in 0..8:
                 "for j in 0..5:\n  {start}\n{}\n  O[j] = s400",
                 links.join("\n")
             );
-            let normal = normalize_body(&parse_body(&given).unwrap()).unwrap();
-            let seen = body_text(&normal).unwrap();
+            body_text(&normalize_body(&parse_body(&given).unwrap()).unwrap()).unwrap()
+        };
+        for (start, link) in [
+            (zero, product),
+            ("let s0 = 0.0", "{o} = {s} * {x}"),
+            (zero, "f32 {o} = {s} + 0.0"),
+            ("let f32 s0 = 1.0", "f32 {o} = {s} * 1.0"),
+            (zero, "f32 {o} = {s} * {x} + 0.0"),
+            (zero, "f32 {o} = maximum({s}, 0.0)"),
+            (zero, "f32 {o} = maximum({s}, {s} * {x})"),
+            (zero, row),
+            (zero, "f32 {o} = {s} / {x}"),
+            (loaded, "f32 {o} = maximum({s}, {s})"),
+        ] {
+            let seen = formed(start, link);
             assert!(seen.lines().count() <= 4, "{link}: {seen}");
             assert!(!seen.contains('X'), "{link}: {seen}");
         }
+        assert!(formed(loaded, product).contains('X'));
     }
 
-    /// A sum of zeros beside another sum is zero, and no subroutine is made of it.
+    /// A body no order of its statements serves is an error, and not a body in the order it was given.
     #[test]
-    fn a_sum_of_zeros_beside_another_is_zero() {
-        let given = "
-for i in 0..4:
-  for k in 0..3:
-    x = load X[i, k]
-    y = exp(x)
-    s <- add(s, y) over k
-    z = x * 0.0
-    t <- add(t, z) over k
-    d = x - x
-    u <- add(u, d) over k
-  O[i] = s
-  P[i] = t
-  Q[i] = u
-";
-        let normal = normalize_body(&parse_body(given).unwrap()).unwrap();
-        let seen = body_text(&normal).unwrap();
-        assert_eq!(seen.matches("<- add").count(), 1, "{seen}");
-        assert!(!seen.contains("sub "), "{seen}");
-        assert!(testing::afresh(&seen) == normal, "{seen}");
-    }
-
-    #[test]
-    fn a_value_two_readers_share_is_one_form_written_once_or_once_per_reader() {
-        // The expansion of a subroutine at two calls writes its value once per reader. Read under what each
-        // reader says, the copy under the test would drop its guard and stay another value than the other copy.
-        let twice = SHARED.replace("  u = t * x\n", "  t1 = 4 <= i ? x : y\n  u = t1 * x\n");
-        let shared = prepare_body(&parse_body(SHARED.trim()).unwrap()).unwrap();
-        let twice = prepare_body(&parse_body(twice.trim()).unwrap()).unwrap();
-        assert_eq!(body_text(&twice).unwrap(), body_text(&shared).unwrap());
-        assert_eq!(
-            body_text(&normalize_body(&twice).unwrap()).unwrap(),
-            body_text(&normalize_body(&shared).unwrap()).unwrap()
-        );
-    }
-
-    #[test]
-    fn a_normal_form_holds_its_calls_and_names_each_subroutine_by_content() {
-        let text = |name: &str, row: &str| {
-            format!(
-                "sub {name}({row} in 0..3, col in 0..8) -> sum:
-  for k in 0..16:
-    xv = load x[{row}, k]
-    wv = load weight[col, k]
-    product = multiply(xv, wv)
-    sum <- add(sum, product) over k
-for k in 0..3:
-  for c in 0..8:
-    left = call {name}[x, weight](k, c)
-    right = call {name}[x, weight](k, (c + 4) % 8)
-    value = add(left, right)
-    out[k, c] = value"
-            )
-        };
-        let normal = normalize_body(&parse_body(&text("project", "row")).unwrap()).unwrap();
-        let spelled = body_text(&normal).unwrap();
-        assert!(spelled.starts_with("sub s_"), "{spelled}");
-        // One subroutine for the two columns, over the weight's rows and the rows of `x`, called at each.
-        assert!(spelled.contains("(p0 in 0..8, p1 in 0..3)"), "{spelled}");
-        assert_eq!(spelled.matches(" = call s_").count(), 2, "{spelled}");
-        assert!(
-            spelled.contains("]((a1 + 4) % 8, a0)") && spelled.contains("](a1, a0)"),
-            "{spelled}"
-        );
-        // The spelling of the subroutine and of its parameters decides nothing, and the form reads back as itself.
-        let other = normalize_body(&parse_body(&text("dot", "r")).unwrap()).unwrap();
-        assert_eq!(spelled, body_text(&other).unwrap());
-        let again = testing::afresh(&spelled);
-        assert_eq!(spelled, body_text(&again).unwrap());
-        // One object per content: the calls of two bodies agree by object.
-        assert_eq!(normal, other);
-        assert_eq!(normal, again);
-    }
-
-    /// A delta-rule-like recurrence: each step reads the whole state a step back, from a seed buffer before the first.
-    fn recurrence(name: &str, seed: &str, op: &str) -> String {
-        format!(
-            "sub {seed}(q in 0..8, r in 0..8) -> c:
-  c = load start[q, r]
-sub {name}(t in 0..4, i in 0..8, j in 0..8) -> v seed {seed}[start]:
-  for k in 0..8:
-    x = recur(t - 1, i, k)
-    w = load W[t, k, j]
-    y = x * w
-    acc <- {op}(acc, y) over k
-  u = load U[t, i, j]
-  v = acc + u
-for a0 in 0..4:
-  for a1 in 0..8:
-    for a2 in 0..8:
-      v0 = call {name}[W, U, start](a0, a1, a2)
-      out[a1, a2] = v0"
-        )
-    }
-
-    #[test]
-    fn a_recurrence_is_named_by_its_content_and_its_seed() {
-        let spelled = |name: &str, seed: &str, op: &str| {
-            body_text(&normalize_body(&parse_body(&recurrence(name, seed, op)).unwrap()).unwrap())
-                .unwrap()
-        };
-        let normal = spelled("walk", "zero", "add");
-        assert!(normal.contains("-> v2 seed s_"), "{normal}");
-        // Its cells stand in the order of their content: the one each step folds over is the first.
-        assert!(normal.contains("= recur(p0 - 1, a0, p2)"), "{normal}");
-        // The spellings of the recurrence and its seed decide nothing, and the form reads back as itself.
-        assert_eq!(normal, spelled("other", "first", "add"));
-        let again = body_text(&testing::afresh(&normal)).unwrap();
-        assert_eq!(normal, again);
-        // Another step is another recurrence.
-        let name = |text: &str| {
-            text.lines()
-                .find(|line| line.contains(" seed "))
-                .unwrap()
-                .to_string()
-        };
-        assert_ne!(name(&normal), name(&spelled("walk", "zero", "max")));
-        // Another seed is another recurrence.
-        let seeded = recurrence("walk", "zero", "add")
-            .replace("c = load start[q, r]", "c = 0.5")
-            .replace("seed zero[start]", "seed zero[]");
-        let seeded = body_text(
-            &normalize_body(&parse_body(&seeded.replace("[W, U, start]", "[W, U]")).unwrap())
-                .unwrap(),
-        )
-        .unwrap();
-        assert_ne!(name(&normal), name(&seeded));
-    }
-
-    /// A recurrence stays in a stored kernel: the identity of a body calling it does not move with the names of the
-    /// buffers it reads, even where the order its body's statements sort into would.
-    #[test]
-    fn a_recurrence_keeps_its_identity_under_any_spelling_of_its_buffers() {
-        let text = "sub walk(t in 0..2, i in 0..4, j in 0..4) -> v seed 0.0:
-  for k in 0..2:
-    x = load A[0, 2 * t + k, i]
-    y = load B[0, 2 * t + k, j]
-    m = x * y
-    acc <- add(acc, m) over k
-  old = recur(t - 1, i, j)
-  v = acc + old
-for a0 in 0..2:
-  for a1 in 0..4:
-    for a2 in 0..4:
-      v0 = call walk[A, B](a0, a1, a2)
-      out[a0, a1, a2] = v0";
-        let key = |a: &str, b: &str| {
-            let spelled = text
-                .replace("A[", &format!("{a}["))
-                .replace("B[", &format!("{b}["))
-                .replace("[A, B]", &format!("[{a}, {b}]"));
-            crate::identity::canonicalize_identity(&parse_body(&spelled).unwrap(), false, None)
-                .unwrap()
-                .key
-        };
-        assert_eq!(key("k", "v"), key("v", "k"));
-    }
-
-    #[test]
-    fn a_recurrence_reads_its_seed_where_no_earlier_step_defined_the_cell() {
-        // Row `t + 2` is defined at step `t` from the rows above it: a read of that row a step back is the seed.
-        let text = "sub z(q in 0..8, r in 0..8) -> c:
-  c = load start[q, r]
-sub walk(t in 0..5, i in 0..8, j in 0..8) -> v seed z[start]:
-  for k in 0..t + 2 of 8:
-    c = recur(t - 1, t + 2, k)
-    x = recur(t - 1, k, j)
-    p = c * x
-    acc <- add(acc, p) over k
-  own = recur(t - 1, t + 2, j)
-  new = acc + own
-  old = recur(t - 1, i, j)
-  v = select:
-    new when t + 2 == i && j < t + 2
-    old when true
-for a0 in 0..5:
-  for a1 in 0..8:
-    for a2 in 0..8:
-      v0 = call walk[start](a0, a1, a2)
-      out[a1, a2] = v0";
-        // The seed's value is written out where the step reads it, like every call: here a load of its buffer.
-        let seen = body_text(&normalize_body(&parse_body(text).unwrap()).unwrap()).unwrap();
-        assert_eq!(seen.matches("load start[p0 + 2, ").count(), 2, "{seen}");
-        // The rows above may have been defined, and the cell a step keeps is any cell: both stay reads a step back.
-        assert_eq!(seen.matches("recur(").count(), 2, "{seen}");
-    }
-
-    #[test]
-    fn stores_of_different_rank_order_the_free_loops_they_agree_on() {
-        // Both stores carry `i` ahead of `j`, at different depths from the right: the loop over `i` is outermost
-        // however the body was spelled, and whatever it computes.
-        let spelled = |outer: &str, inner: &str, extents: (i64, i64)| {
-            format!(
-                "for {outer} in 0..{}:
-  for {inner} in 0..{}:
-    x = load a[i, j]
-    y = exp(x)
-    row[i, j] = y
-    for k in 0..3:
-      z = load b[i, j, k]
-      cube[i, j, k] = z",
-                extents.0, extents.1
-            )
-        };
-        let rows_first = normalize_body(&parse_body(&spelled("i", "j", (4, 32))).unwrap()).unwrap();
-        let columns_first =
-            normalize_body(&parse_body(&spelled("j", "i", (32, 4))).unwrap()).unwrap();
-        let text = body_text(&rows_first).unwrap();
-        assert!(
-            text.starts_with("for a0 in 0..4:\n  for a1 in 0..32:"),
-            "{text}"
-        );
-        assert_eq!(text, body_text(&columns_first).unwrap());
+    fn a_body_whose_statements_wait_on_each_other_is_refused() {
+        // A scope whose bindings and reads wait on each other.
+        let given = "w = add(y, z)\ny = load A[]\ny = negative(y)\nz = exp(y)\nO[] = w";
+        assert!(operations(&parse_body(given).unwrap()).is_err());
     }
 
     #[test]
@@ -791,21 +576,6 @@ for a0 in 0..5:
     }
 
     #[test]
-    fn a_body_normalizes_and_settles() {
-        let text = normal(
-            "for i in 0..4:\n  for k in 0..8:\n    x = load a[i, k]\n    y = exp(x)\n    s <- add(s, y) over k\n  out[i] = s",
-        );
-        assert!(
-            text.contains("v0 = exp(in0)\n") && text.contains("acc0 <- add(acc0, v0) over a1"),
-            "{text}"
-        );
-        let folded = normal(
-            "for i in 0..4:\n  x = load a[i]\n  let c = 2.0\n  y = multiply(x, c)\n  z = add(y, x)\n  out[i] = z",
-        );
-        assert!(folded.contains("v0 = 3.0 * in0"), "{folded}");
-    }
-
-    #[test]
     fn renamed_bodies_share_an_identity() {
         let a = parse_body("for i in 0..4:\n  x = load p[i]\n  y = exp(x)\n  out[i] = y").unwrap();
         let b = parse_body("for j in 0..4:\n  q = load r[j]\n  w = exp(q)\n  res[j] = w").unwrap();
@@ -820,133 +590,6 @@ for a0 in 0..5:
                 .key,
             ia.key
         );
-    }
-
-    #[test]
-    fn atomic_partition_axis_order_converges_independently_of_affine_spelling() {
-        // An axis absent from an atomic output must not trade places with a scaled output axis every round.
-        let mut forms: HashSet<String> = HashSet::new();
-        for (row, part) in [("row", "part"), ("z", "a")] {
-            for reverse_loops in [false, true] {
-                for reverse_sum in [false, true] {
-                    let terms = [format!("{row} * 256"), format!("{part} * 64")];
-                    let index = if reverse_sum {
-                        format!("{} + {}", terms[1], terms[0])
-                    } else {
-                        format!("{} + {}", terms[0], terms[1])
-                    };
-                    let mut spelled = format!("x = load X[{index}]\nO[{row} * 2] += x");
-                    let wrapping = if reverse_loops {
-                        [row, part]
-                    } else {
-                        [part, row]
-                    };
-                    for name in wrapping {
-                        spelled = format!("for {name} in 0..2:\n{}", testing::indented(&spelled));
-                    }
-                    let given = parse_body(&spelled).unwrap();
-                    let mut prepared = rename_ssa_sequential(&given);
-                    // A bounded number of rounds before the fixed-point driver: the regression used to cycle.
-                    for _ in 0..4 {
-                        prepared = prepare_body(&prepared).unwrap();
-                    }
-                    assert_eq!(prepare_body(&prepared).unwrap(), prepared);
-                    let normalized = normalize_body(&given).unwrap();
-                    let reread = parse_body(&body_text(&normalized).unwrap()).unwrap();
-                    assert_eq!(normalize_body(&reread).unwrap(), normalized);
-                    forms.insert(body_text(&normalized).unwrap());
-                }
-            }
-        }
-        assert_eq!(forms.len(), 1);
-    }
-
-    #[test]
-    fn normal_form_is_a_fixed_point_when_the_order_breaks_a_tie_by_spelling() {
-        // Two loop-invariant values of one shape tie in the canonical order, which breaks the tie by their
-        // spelling: the spelling reads nothing the order decides, so normalizing the normal form changes nothing.
-        let once = normalize_uncached(&testing::body(
-            "
-      for a0 in 0..48:
-        for a2 in 0..512:
-          v36 = multiply(v35, v3)
-          v37 = pad(v36)
-          reshape_9[0, a0, a2 / 64, a2 % 64] = v37
-          for a7 in 0..128:
-            v146 = pad(v145)
-            reshape_5[0, a0, a2 / 64, a2 % 64, a7] = v146
-            ",
-        ))
-        .unwrap();
-        let again = testing::afresh(&body_text(&once).unwrap());
-        assert_eq!(body_text(&again).unwrap(), body_text(&once).unwrap());
-        assert_eq!(again, once);
-    }
-
-    /// `v * (exp(s - s) / exp(s - s))`, which is `v`.
-    fn one_key_softmax() -> Body {
-        testing::body(
-            "
-      for i in 0..8:
-        v = load x[i]
-        s = load y[i]
-        z = subtract(s, s)
-        u = exp(z)
-        w = divide(u, u)
-        o = multiply(v, w)
-        O[i] = o
-            ",
-        )
-    }
-
-    /// Two reads of one index make a predicate constant, the select it decided a copy, and its reader invariant.
-    fn equal_gather_index() -> Body {
-        testing::body(
-            "
-      x = load x[0]
-      for i in 0..4:
-        a = load indices[i]
-        b = load indices[i]
-        s = select:
-          x when a - b < 1
-          a when 1
-        v = exp(s)
-        out[i] = v
-            ",
-        )
-    }
-
-    #[test]
-    fn the_operand_order_of_a_normal_form_is_final() {
-        // A gate/up pair: the order ranks a product's operands through the numbering of the body it permuted, and a
-        // rank lost there flipped the operands on every second normalization.
-        let normal = normalize_uncached(&testing::body(
-            "
-      let f32 v0 = 1.0
-      for a0 in 0..128:
-        for a1 in 0..512:
-          for a2 in 0..512:
-            in0 = load wg[a1, a2]
-            in1 = load wu[a1, a2]
-            in2 = load x[a0, a2]
-            f32 v1 = multiply(in0, in2)
-            acc0 <- add(acc0, v1) over a2
-            f32 v2 = multiply(in1, in2)
-            acc1 <- add(acc1, v2) over a2
-          f16 v3 = copy(acc1)
-          f16 v4 = copy(acc0)
-          f32 v5 = copy(v4)
-          v6 = negative(v5)
-          v7 = exp(v6)
-          v8 = add(v7, v0)
-          f16 v9 = divide(v5, v8)
-          v10 = multiply(v3, v9)
-          o[a0, a1] = v10
-            ",
-        ))
-        .unwrap();
-        let again = testing::afresh(&body_text(&normal).unwrap());
-        assert_eq!(body_text(&again).unwrap(), body_text(&normal).unwrap());
     }
 
     #[test]
@@ -976,65 +619,6 @@ v3 = exp(v2)",
         )
     }
 
-    /// `((a0 * stride + a2) // stride) % seq_len`: the delinearized sequence coordinate a collapsed reshape composed
-    /// with a matmul read carries.
-    fn flat_seq_coord(stride: i64) -> Expression {
-        parse_expression(&format!("((a0 * {stride} + a2) // {stride}) % seq_len")).unwrap()
-    }
-
-    /// The context the loop simplifier builds: `a0` over the symbolic `seq_len`, `a2` over the static `stride`.
-    fn loop_ctx(stride: i64) -> SimplifyCtx {
-        let ctx = extend_simplify_ctx(&SimplifyCtx::empty(), &symbolic_axis("a0", "seq_len"));
-        extend_simplify_ctx(&ctx, &Axis::new("a2", Dim::static_(stride), None))
-    }
-
-    #[test]
-    fn a_bare_var_modulo_its_symbolic_extent_folds() {
-        let ctx = extend_simplify_ctx(&SimplifyCtx::empty(), &symbolic_axis("a0", "seq_len"));
-        assert_eq!(
-            parse_expression("a0 % seq_len")
-                .unwrap()
-                .simplify(&ctx)
-                .unwrap(),
-            Expression::var("a0")
-        );
-    }
-
-    #[test]
-    fn a_collapsed_seq_coordinate_folds_to_its_row() {
-        for stride in [1024, 2048] {
-            let folded = flat_seq_coord(stride).simplify(&loop_ctx(stride)).unwrap();
-            assert_eq!(
-                folded,
-                Expression::var("a0"),
-                "stride={stride}: got {}",
-                folded.text()
-            );
-        }
-        // The fold is a strength reduction, not a change of value.
-        let original = flat_seq_coord(2048);
-        let folded = original.simplify(&loop_ctx(2048)).unwrap();
-        for seq_len in [7, 64, 512] {
-            for a0 in 0..seq_len {
-                for a2 in [0, 1, 1024, 2047] {
-                    let env = [("a0", a0), ("a2", a2), ("seq_len", seq_len)];
-                    assert_eq!(eval_int(&original, &env), a0);
-                    assert_eq!(eval_int(&folded, &env), a0);
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn a_modulo_without_a_bound_or_with_another_divisor_stays() {
-        let e = parse_expression("b % seq_len").unwrap();
-        let ranged = SimplifyCtx::empty().extend("b", Interval::new(0, 1 << 30), None);
-        assert_eq!(e.simplify(&ranged).unwrap(), e);
-        let ctx = extend_simplify_ctx(&SimplifyCtx::empty(), &symbolic_axis("a0", "seq_len"));
-        let other = parse_expression("a0 % other").unwrap();
-        assert_eq!(other.simplify(&ctx).unwrap(), other);
-    }
-
     #[test]
     fn a_symbolic_axis_registers_its_sign_and_its_bound() {
         let ctx = extend_simplify_ctx(&SimplifyCtx::empty(), &symbolic_axis("a0", "seq_len"));
@@ -1052,117 +636,6 @@ v3 = exp(v2)",
                 .unwrap(),
             Expression::var("a")
         );
-    }
-
-    /// Two loads of one cell spelled with different digits of one index are one load in the normal form.
-    #[test]
-    fn two_digit_spellings_of_one_index_load_once() {
-        for (a, b) in [
-            ("2 * (i / 4) + (i / 2) % 2", "i / 2"),
-            ("(i % 8) / 2", "(i / 2) % 4"),
-            ("(i % 16) % 8", "i % 8"),
-            ("2 * ((i / 2) % 4) + i % 2", "i % 8"),
-            ("i - i % 8", "8 * (i / 8)"),
-            ("i + j - i % 8", "8 * (i / 8) + j"),
-            ("minimum(i, 63)", "i"),
-        ] {
-            let normal = normalize_uncached(&parse_body(&format!(
-                "for i in 0..64:\n  for j in 0..8:\n    a = load X[{a}]\n    b = load X[{b}]\n    \
-                 c = add(a, b)\n    O[i, j] = c"
-            ))
-            .unwrap())
-            .unwrap();
-            let listing = body_text(&normal).unwrap();
-            assert_eq!(
-                listing.matches("load X").count(),
-                1,
-                "{a} and {b}:\n{listing}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_scaled_term_quotient_folds_through_a_larger_divisor() {
-        // `(h*128 + c) / 1024` with `c < 128` is `h / 8`: the collapsed GQA-group index of a decode sweep.
-        let ctx = extend_simplify_ctx(
-            &extend_simplify_ctx(
-                &SimplifyCtx::empty(),
-                &Axis::new("h", Dim::static_(64), None),
-            ),
-            &Axis::new("c", Dim::static_(128), None),
-        );
-        let quotient = parse_expression("(h * 128 + c) / 1024")
-            .unwrap()
-            .simplify(&ctx)
-            .unwrap();
-        assert_eq!(quotient, parse_expression("h / 8").unwrap());
-        let remainder = parse_expression("(h * 128 + c) % 1024")
-            .unwrap()
-            .simplify(&ctx)
-            .unwrap();
-        assert_eq!(remainder, parse_expression("h % 8 * 128 + c").unwrap());
-    }
-
-    #[test]
-    fn no_step_changes_a_prepared_body_the_split_leaves_alone() {
-        // The driver runs the steps again only after the split changed the body, so a prepared body the split leaves
-        // alone has to be one every step leaves alone.
-        for given in [one_key_softmax(), equal_gather_index()] {
-            let mut prepared = rename_ssa_sequential(&given);
-            let mut settled = false;
-            for _ in 0..8 {
-                prepared = prepare_body(&prepared).unwrap();
-                let split = one_region_per_sum(&fold_trivial_selects(&prepared));
-                if split == prepared {
-                    settled = true;
-                    break;
-                }
-                prepared = split;
-            }
-            assert!(settled, "the split did not settle");
-            assert_eq!(prepare_body(&prepared).unwrap(), prepared);
-        }
-    }
-
-    #[test]
-    fn a_reduction_only_another_bindings_readers_kept_alive_is_dropped() {
-        // A cut can splice one cone twice under the same names: a statistic, then a contraction that reads it,
-        // twice. Placement keeps the first statistic for both readers and the merge folds the second into a
-        // contraction, where nothing reads it. It shares the first one's name, and the unread-value drop reads by
-        // name, so only the names the order gives tell the two apart: the normal form holds one statistic, and
-        // normalization leaves it alone.
-        let cone = |weights: &str, out: &str| {
-            format!(
-                "
-      for k in 0..4:
-        x = load X[i, k]
-        sq = multiply(x, x)
-        s <- add(s, sq)
-      r = rsqrt(s)
-      for m in 0..4:
-        y = load X[i, m]
-        scaled = multiply(y, r)
-        w_{out} = load {weights}[m, j]
-        p_{out} = multiply(w_{out}, scaled)
-        {out} <- add({out}, p_{out})"
-            )
-        };
-        let writes = "
-      O1[i, j] = o1
-      O2[i, j] = o2";
-        let given = testing::body(&format!(
-            "for i in 0..8:\n  for j in 0..3:{}{}{writes}",
-            cone("W1", "o1"),
-            cone("W2", "o2")
-        ));
-        let written = written_out(&given).unwrap();
-        assert_eq!(
-            written.accums().len(),
-            3,
-            "{}",
-            body_text(&written).unwrap()
-        );
-        assert_eq!(operations_uncached(&written).unwrap(), written);
     }
 }
 
@@ -1193,29 +666,8 @@ pub(crate) mod testing {
         super::normalize_body(&body(given)).unwrap_or_else(|err| panic!("{err}\n{given}"))
     }
 
-    /// [`afresh`] of the body `given` spells written out: the form a kernel takes again from its written-out form.
-    pub(crate) fn written_out_afresh(given: &str) -> Body {
-        crate::memo::clear_all();
-        let written =
-            super::written_out(&body(given)).unwrap_or_else(|err| panic!("{err}\n{given}"));
-        super::normalize_body(&written).unwrap_or_else(|err| panic!("{err}\n{given}"))
-    }
-
-    /// `kernel` with its two parts, each between two `{part}` lines, in the order written and in the other order.
-    pub(crate) fn both_orders(kernel: &str) -> [String; 2] {
-        let parts: Vec<&str> = kernel.split("{part}\n").collect();
-        let [head, first, second, tail] = parts[..] else {
-            panic!("three marks: {kernel}");
-        };
-        [[first, second], [second, first]].map(|[one, other]| format!("{head}{one}{other}{tail}"))
-    }
-
     pub(crate) fn stmt_text(stmt: &Arc<Statement>) -> String {
         statement_text(stmt).unwrap()
-    }
-
-    pub(crate) fn statement_types(body: &Body) -> Vec<&'static str> {
-        body.stmts().iter().map(|stmt| stmt.ty().name()).collect()
     }
 
     /// Every order of `items`.
@@ -1235,37 +687,12 @@ pub(crate) mod testing {
             .collect()
     }
 
-    /// `e` evaluated over integer bindings.
-    pub(crate) fn eval_int(e: &crate::expr::Expression, env: &[(&str, i64)]) -> i64 {
-        let env: std::collections::HashMap<Name, crate::expr::Num> = env
-            .iter()
-            .map(|(name, value)| (Name::from(*name), crate::expr::Num::Int(*value)))
-            .collect();
-        e.eval(&env).unwrap().as_int().unwrap()
-    }
-
     /// The body a loop holds, or a branch's taken arm.
     pub(crate) fn inner(stmt: &Statement) -> Body {
         match stmt.nested().as_slice() {
             [first, ..] => first.clone(),
             [] => panic!("not a statement over a body: {}", stmt.ty()),
         }
-    }
-
-    pub(crate) fn axis(stmt: &Statement) -> &str {
-        match stmt {
-            Statement::Loop(l) => &l.axis.name,
-            _ => panic!("not a loop: {}", stmt.ty()),
-        }
-    }
-
-    /// The axes of the top-level loops, in order.
-    pub(crate) fn loop_axes(body: &Body) -> Vec<String> {
-        body.stmts()
-            .iter()
-            .filter(|stmt| matches!(&***stmt, Statement::Loop(_)))
-            .map(|stmt| axis(stmt).to_string())
-            .collect()
     }
 
     /// The names the top-level accumulations update, in order.

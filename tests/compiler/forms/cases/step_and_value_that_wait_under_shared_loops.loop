@@ -1,0 +1,72 @@
+# The steps of a state and the value of a step under the loop both have, with the last state stored under it too: they
+# share the loop of steps inside it, in the one order they leave.
+# body
+for t in 0..3:
+  for h in 0..2:
+    for i in 0..4:
+      b = load B[t, h, i]
+      for m in 0..5:
+        k = load K[t, h, m]
+        c <- add(c, k) over m
+      back = load S[t, h, i]
+      p = b * c
+      s = p + back
+      S[t + 1, h, i] = s
+for g in 0..2:
+  for u in 0..3:
+    for j in 0..5:
+      for n in 0..4:
+        a = load A[u, j, n]
+        old = load S[u, g, n]
+        q = a * old
+        v <- add(v, q) over n
+      K[u, g, j] = v
+  for l in 0..4:
+    last = load S[3, g, l]
+    O[g, l] = last
+# body
+for g in 0..2:
+  for u in 0..3:
+    for j in 0..5:
+      for n in 0..4:
+        a = load A[u, j, n]
+        old = load S[u, g, n]
+        q = a * old
+        v <- add(v, q) over n
+      K[u, g, j] = v
+  for l in 0..4:
+    last = load S[3, g, l]
+    O[g, l] = last
+for t in 0..3:
+  for h in 0..2:
+    for i in 0..4:
+      b = load B[t, h, i]
+      for m in 0..5:
+        k = load K[t, h, m]
+        c <- add(c, k) over m
+      back = load S[t, h, i]
+      p = b * c
+      s = p + back
+      S[t + 1, h, i] = s
+# form
+for a0 in 0..2:
+  for a1 in 0..3:
+    for a2 in 0..5:
+      for a3 in 0..4:
+        in0 = load S[a1, a0, a3]
+        in1 = load A[a1, a2, a3]
+        v0 = in0 * in1
+        acc0 <- add(acc0, v0) over a3
+      K[a1, a0, a2] = acc0
+    for a4 in 0..5:
+      in2 = load K[a1, a0, a4]
+      acc1 <- add(acc1, in2) over a4
+    for a5 in 0..4:
+      in3 = load S[a1, a0, a5]
+      in4 = load B[a1, a0, a5]
+      v1 = acc1 * in4
+      v2 = in3 + v1
+      S[a1 + 1, a0, a5] = v2
+  for a6 in 0..4:
+    in5 = load S[3, a0, a6]
+    O[a0, a6] = in5

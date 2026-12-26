@@ -1,0 +1,23 @@
+# A kernel stores one cell a trip of two loops, at the digits they spell: `4 * a + b` with `b` over four values. The
+# kernel that reads the buffer joins it all the same. The cell is one coordinate however its loops spell it, and the
+# writer's two loops are the reader's one loop.
+# kernels
+for a in 0..2:
+  for b in 0..4:
+    f32 x = load X[a, b]
+    e = exp(x)
+    P[4 * a + b] = e
+for i in 0..8:
+  p = load P[i]
+  w = load W[i]
+  q = p * w
+  Y[i] = q
+# form
+sub s_021cf4e66bf1(p0 in 0..2, p1 in 0..4) -> v1:
+  f32 in0 = load X[p0, p1]
+  v0 = exp(in0)
+  f32 in1 = load W[4 * p0 + p1]
+  v1 = in1 * v0
+for a0 in 0..8:
+  v0 = call s_021cf4e66bf1[X, W](a0 / 4, a0 % 4)
+  Y[a0] = v0

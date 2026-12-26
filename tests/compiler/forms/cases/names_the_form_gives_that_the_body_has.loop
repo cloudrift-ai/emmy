@@ -1,0 +1,22 @@
+# The form names the loads in order, and the body calls its last load by a name the form gives an earlier one: the
+# gather reads the second row of ids all the same.
+# body
+for i in 0..4:
+  idx0 = load ids[i]
+  idx1 = load ids[i + 1]
+  gather = load w[idx1, i]
+  in1 = load weight[i]
+  p = gather * in1
+  O[i] = p
+  I[i] = idx0
+# form
+sub s_5f80d233df1c(p0 in 0..4) -> v0:
+  in0 = load ids[p0 + 1]
+  in1 = load weight[p0]
+  in2 = load w[in0, p0]
+  v0 = in1 * in2
+for a0 in 0..4:
+  v0 = call s_5f80d233df1c[ids, weight, w](a0)
+  in0 = load ids[a0]
+  O[a0] = v0
+  I[a0] = in0

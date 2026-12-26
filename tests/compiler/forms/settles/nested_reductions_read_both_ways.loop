@@ -1,0 +1,18 @@
+# Reductions read both ways, one inside another whose range reads the outer axis (`k22` in `0..k20 + 1`). The form
+# compared the two ways of each, and which of the two was taken both ways first decided the comparison: outer first,
+# main's order, the round never settled; inner first it settled and the next case did not. Generator seed 46247912,
+# shrunk.
+# body
+for i1 in 0..1:
+  for k2 in 0..2:
+    for k20 in 0..2:
+      for k22 in 0..k20 + 1 of 2:
+        f32 x24 = load X[1 - k22, k22]
+        let f32 z25 = -inf
+        v26 = select:
+          x24 when k22 == k2
+          z25 when true
+        t23 <- maximum(t23, v26) over k22
+      t21 <- minimum(t21, t23) over k20
+    t19 <- add(t19, t21) over k2
+  O36[i1] = t19

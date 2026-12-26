@@ -1,0 +1,19 @@
+# A product with a float literal is a float though its operand is an integer, so the literal keeps its type. A value
+# added to itself is twice the value, an integer.
+# body
+for a0 in 0..8:
+  u8 code = load x[a0]
+  u8 other = load y[a0]
+  v = add(code, code)
+  w = multiply(2.0, other)
+  o = add(v, w)
+  out[a0] = o
+# form
+sub s_7f5d85d07851(p0 in 0..8) -> v1:
+  u8 in0 = load x[p0]
+  v0 = 2 * in0
+  u8 in1 = load y[p0]
+  v1 = 2.0 * in1 + v0
+for a0 in 0..8:
+  v0 = call s_7f5d85d07851[x, y](a0)
+  out[a0] = v0

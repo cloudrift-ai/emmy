@@ -1,0 +1,35 @@
+# Kernel IR bodies, which have no normal form and are keyed as they are.
+
+# The order of the statements of a protocol is the protocol.
+# kernel
+CpAsyncCommit
+CpAsyncWait
+Sync
+# apart
+CpAsyncWait
+CpAsyncCommit
+Sync
+# apart
+WgmmaFence
+WgmmaCommit
+WgmmaWait
+# apart
+WgmmaCommit
+WgmmaFence
+WgmmaWait
+
+# The buffer a prologue clears is a name.
+# kernel
+zero acc_buf words=16
+for k in 0..8:
+  v = load x[k]
+  w = relu(v)
+  acc <- add(acc, w) over k
+o[] = acc
+# same
+zero differently_named words=16
+for k in 0..8:
+  v = load x[k]
+  w = relu(v)
+  acc <- add(acc, w) over k
+o[] = acc

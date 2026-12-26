@@ -1,0 +1,24 @@
+# The loop that seeds a sum starts it, whichever loops around it the sum names among its axes: `over k, j` and `over j`
+# are one sum.
+# body
+for i in 0..4:
+  for k in 0..3:
+    for j in 0..2:
+      x = load X[i, j]
+      t <- add(t, x) over k, j
+    O[i, k] = t
+# body
+for i in 0..4:
+  for k in 0..3:
+    for j in 0..2:
+      x = load X[i, j]
+      t <- add(t, x) over j
+    O[i, k] = t
+# form
+sub s_460f05d5888c(p0 in 0..4) -> acc0:
+  for a0 in 0..2:
+    in0 = load X[p0, a0]
+    acc0 <- add(acc0, in0) over a0
+for a0 in 0..12:
+  v0 = call s_460f05d5888c[X](a0 / 3)
+  O[a0 / 3, a0 % 3] = v0

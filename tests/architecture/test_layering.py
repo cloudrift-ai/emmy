@@ -32,8 +32,9 @@ _POST_DECOMPOSITION_ROOTS = (
 
 
 # The entry points (the normal form, its optimizing half, the expansion of calls, the reading of a stored value as a
-# subroutine over its cells, and the kernel the cut reads, with the values of its steps written out and its reductions
-# subroutines), the order of a kernel's stores and the steps a pass may run on its own.
+# subroutine over its cells, the kernel the cut reads, with the values of its steps written out and its reductions
+# subroutines, and the kernel's loops in their digits, which the Tile lift reads), the order of a kernel's stores and
+# the steps a pass may run on its own.
 _STEPS = (
     "normalize_body",
     "expand_calls",
@@ -41,6 +42,7 @@ _STEPS = (
     "stored_subroutine",
     "written_out",
     "steps_written_out",
+    "loops_in_their_digits",
     "in_store_order",
     "optimize_body",
     "normalize_lambda_body",

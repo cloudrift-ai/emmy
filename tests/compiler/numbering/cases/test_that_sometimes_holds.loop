@@ -1,7 +1,7 @@
 # The same product summed where the first row is the lower, at two pairs of rows: one value. A test keeps what it
 # compares, and its sides are arguments; each sum passes one thing at a side of its test and at the row read beside
-# it, so those are one parameter. From the forms case of the same name, which holds the decision that a value at one
-# place is a call of the value at any place.
+# it, so those are one parameter, and the upper row, never below 2, is passed less 2. From the forms case of the same
+# name, which holds the decision that a value at one place is a call of the value at any place.
 # body
 let f32 z = 0.0
 for i in 0..4:
@@ -27,5 +27,5 @@ for i in 0..4:
     r = p * q
     out[i, j] = r
 # same
-sa(j + 1, i + 8)
-sb(i + j, j + 2)
+sa(j + 1, i + 6)
+sb(i + j, j)

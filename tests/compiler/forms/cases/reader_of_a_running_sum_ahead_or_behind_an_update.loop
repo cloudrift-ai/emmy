@@ -1,0 +1,34 @@
+# A reader of a sum over a running total is joined to the sum where what it reads holds its values. Given behind a later
+# update of the total that it reads nothing of, it joins as one given ahead of the update does.
+# body
+for i in 0..8:
+  for k in 0..4:
+    x = load X[i, k]
+    y = load Y[i, k]
+    acc <- add(acc, x) over k
+    t = acc + y
+    w = t - y
+    W[i, k] = w
+    acc <- add(acc, y) over k
+  O[i] = acc
+# body
+for i in 0..8:
+  for k in 0..4:
+    x = load X[i, k]
+    y = load Y[i, k]
+    acc <- add(acc, x) over k
+    t = acc + y
+    acc <- add(acc, y) over k
+    w = t - y
+    W[i, k] = w
+  O[i] = acc
+# form
+for a0 in 0..8:
+  for a1 in 0..4:
+    in0 = load X[a0, a1]
+    in1 = load Y[a0, a1]
+    acc0 <- add(acc0, in0) over a1
+    v0 = acc0
+    acc0 <- add(acc0, in1) over a1
+    W[a0, a1] = v0
+  O[a0] = acc0

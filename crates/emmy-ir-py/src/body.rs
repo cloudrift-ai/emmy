@@ -14,8 +14,8 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFrozenSet, PyList, PySet, PySlice, PyString, PyTuple, PyType};
 
 use crate::convert::{
-    IntoPyErr, PyField, Slots, cached, located, name_from_py, slots, statement_from_py, str_tuple,
-    translate,
+    IntoPyErr, PyField, Slots, cached, dtype_to_py, located, name_from_py, slots,
+    statement_from_py, str_tuple, translate,
 };
 use crate::expression::renames_from_py;
 use crate::statement::{PyStatement, statement_type_of, statements_from_py, wrap_statement};
@@ -466,6 +466,18 @@ impl PyBody {
         PyTuple::new(py, [str_tuple(py, reads)?, str_tuple(py, writes)?])
     }
 
+    /// The element type the loads of each buffer say, in this body and in every subroutine it reaches: ``None``
+    /// for a buffer a load of which says none.
+    #[getter]
+    fn load_types<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let said = PyDict::new(py);
+        for (name, dtype) in self.body.load_types().py()? {
+            let dtype = dtype.map(|dtype| dtype_to_py(py, &dtype)).transpose()?;
+            said.set_item(name.as_ref(), dtype)?;
+        }
+        Ok(said)
+    }
+
     /// This body cut to what ``roots`` need, nested bodies cut too; a statement that writes a buffer stays.
     fn pruned<'py>(
         &self,
@@ -688,7 +700,7 @@ impl PyBody {
             .transpose()?;
         let identity =
             emmy_ir::identity::canonicalize_identity(&self.body, cluster, colors.as_ref()).py()?;
-        Ok((identity.key, str_tuple(py, &identity.arguments)?))
+        Ok((identity.key.hex(), str_tuple(py, &identity.arguments)?))
     }
 }
 
@@ -1107,6 +1119,17 @@ pub fn in_store_order<'py>(
     PyBody::wrap(body.py(), &ordered)
 }
 
+/// A kernel with every free loop over the digits its reads say, as a reader that reasons in loops takes it
+/// (`emmy_ir::normalize::loops_in_their_digits`). The body itself when that is what it is.
+#[pyfunction]
+pub fn loops_in_their_digits<'py>(body: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBody>> {
+    let read = emmy_ir::normalize::loops_in_their_digits(&PyBody::from_iterable(body)?).py()?;
+    match body.cast::<PyBody>() {
+        Ok(given) if given.get().body.ptr_eq(&read) => Ok(given.clone()),
+        _ => PyBody::wrap(body.py(), &read),
+    }
+}
+
 /// A kernel in normal form with the values of its steps computed where they are read, its other subroutines kept
 /// (`emmy_ir::normalize::steps_written_out`). The body itself when that is what it is.
 #[pyfunction]
@@ -1270,6 +1293,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(stored_subroutine, m)?)?;
     m.add_function(wrap_pyfunction!(written_out, m)?)?;
     m.add_function(wrap_pyfunction!(steps_written_out, m)?)?;
+    m.add_function(wrap_pyfunction!(loops_in_their_digits, m)?)?;
     m.add_function(wrap_pyfunction!(in_store_order, m)?)?;
     m.add_function(wrap_pyfunction!(simplify_body, m)?)?;
     m.add_function(wrap_pyfunction!(normalize_lambda_body, m)?)?;

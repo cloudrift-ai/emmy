@@ -25,17 +25,17 @@
    {"id":"a","op":"input","outputs":[["a","f16",[32,1024]]]},
    {"id":"b","op":"input","outputs":[["b","f16",[1024,256]]]},
    {"id":"o","op":"loop","attrs":{"body":[
-    "sub s_ace0d652280e(p0 in 0..2, p1 in 0..32, p2 in 0..256) -> acc0:",
-    "  for a0 in 512 * p0..512 * p0 + 512 of 1024 window(parent=a0 in 0..1024, partition=true):",
-    "    in0 = load b[a0, p2]",
-    "    in1 = load a[p1, a0]",
-    "    f32 v0 = in0 * in1",
-    "    acc0 <- add(acc0, v0) over a0",
+    "sub s_e41f5e14a76c(p0 in 0..256, p1 in 0..32, p2 in 0..1024) -> v0:",
+    "  in0 = load a[p1, p2]",
+    "  in1 = load b[p2, p0]",
+    "  f32 v0 = in0 * in1",
     "for a0 in 0..2:",
     "  for a1 in 0..32:",
     "    for a2 in 0..256:",
-    "      v0 = call s_ace0d652280e[b, a](a0, a1, a2)",
-    "      o[a1, a2] += v0"
+    "      for a3 in 512 * a0..512 * a0 + 512 of 1024 window(parent=a3 in 0..1024, partition=true):",
+    "        v0 = call s_e41f5e14a76c[a, b](a2, a1, a3)",
+    "        acc0 <- add(acc0, v0) over a3",
+    "      o[a1, a2] += acc0"
    ]},"inputs":["b","a"],"outputs":[["o","f32",[32,256]]]}
   ]},"formed":true}
  ],

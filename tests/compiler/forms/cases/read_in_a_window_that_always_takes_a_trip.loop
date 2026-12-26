@@ -1,0 +1,20 @@
+# A loop over a window of keys, `maximum(0, i - 3)..i + 1`, takes a trip at every row. A read of the row leaves it, as
+# attention's maximum and sum leave the loop of the keys they are read in.
+# body
+for i in 0..16:
+  for k in maximum(0, i - 3)..i + 1 of 16:
+    x = load X[i]
+    y = load Y[k]
+    p = x * y
+    t <- add(t, p) over k
+  O[i] = t
+# form
+sub s_038194fd6cfc(p0 in 0..16) -> acc0:
+  in0 = load X[p0]
+  for a0 in maximum(0, p0 - 3)..p0 + 1 of 16:
+    in1 = load Y[a0]
+    v0 = in0 * in1
+    acc0 <- add(acc0, v0) over a0
+for a0 in 0..16:
+  v0 = call s_038194fd6cfc[X, Y](a0)
+  O[a0] = v0

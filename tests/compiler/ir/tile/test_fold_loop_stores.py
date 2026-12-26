@@ -427,10 +427,9 @@ CASES = {
 }
 
 
-# The two spellings of these differ in more than where the store stands, and each of them is one nest order or another
-# the normal form settles: which folds share a loop (``scaled-row``, whose store shares one with the second fold alone),
-# and which loop of the store's cells is outermost (``gdn-recurrence-state-kv``).
-_OTHER_NESTS = ("scaled-row", "gdn-recurrence-state-kv")
+# The two spellings of this one differ in more than where the store stands, a nest order the normal form settles: which
+# folds share a loop (the store of ``scaled-row`` shares one with the second fold alone).
+_OTHER_NESTS = ("scaled-row",)
 # These offer hundreds of schedules: a few of them always, all of them in eight shares (minutes each) with ``-m sweep``.
 _LARGE = ("contraction", "gdn-recurrence-join/a-load", "gdn-recurrence-join", "gdn-recurrence-join-shared-key", "gdn-recurrence-state-kv")
 _WALKS = [

@@ -1,0 +1,36 @@
+# A loop over one row, `k in i..i + 1`, is what it does at that row, whatever it holds. A reduction inside it is no
+# reason for the loop to stay, and a sum that goes on over that row folds over its own axis alone.
+# body
+for i in 0..8:
+  for j in 0..4:
+    x = load X[i, j, i]
+    s <- add(s, x) over j
+  u = exp(s)
+  O[i] = u
+# body
+for i in 0..8:
+  for k in i..i + 1 of 8:
+    for j in 0..4:
+      x = load X[i, j, k]
+      s <- add(s, x) over j
+    u = exp(s)
+    t <- add(t, u) over k
+  O[i] = t
+# body
+for i in 0..8:
+  for k in i..i + 1 of 8:
+    for j in 0..4:
+      x = load X[i, j, k]
+      s <- add(s, x) over k, j
+    u = exp(s)
+    t <- add(t, u) over k
+  O[i] = t
+# form
+sub s_2b4659098d91(p0 in 0..8) -> v0:
+  for a0 in 0..4:
+    in0 = load X[p0, a0, p0]
+    acc0 <- add(acc0, in0) over a0
+  v0 = exp(acc0)
+for a0 in 0..8:
+  v0 = call s_2b4659098d91[X](a0)
+  O[a0] = v0

@@ -1,69 +1,34 @@
-//! Sibling reduce loops: the loops of one scope that walk one range are one loop wherever none waits on another. Which
-//! loop of the source held a reduction says nothing: one that could stand ahead of the others of its loop does.
+//! Sibling loops. Stores that are one computation at the cells of one box are one nest over it
+//! ([`nests_that_go_on`]), and sibling nests share the loops that are one loop of both ([`nests_over_shared_loops`]),
+//! a loop of reductions alone a nest like any other. What is one computation at several places, and which loops are
+//! one, is the solver's to say. A Kernel IR body joins the loops a thread walks alike ([`join_loops_of_one_walk`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use super::{distinct_names, with_bodies};
+use super::axes::{free, free_chain, free_loops_in_storage_order};
+use super::definitions::fresh;
+use super::digits::{divisors, nests_as_one_loop, number_itself, with_expressions_simplified};
+use super::outline::{Site, Sites, by_value, over_one_box};
+use super::{
+    calls, canonicalize_expressions, extend_simplify_ctx, operations, reached_from,
+    rename_ssa_sequential, with_bodies,
+};
+use crate::axis::{Axis, Dim, SYMBOLIC_AXIS_HI};
 use crate::body::{Body, free_names, ordered_sibling_defs};
-use crate::expr::Expression;
+use crate::expr::{Affine, Expression, Interval, SimplifyCtx};
 use crate::field::Exprs;
-use crate::numbering::{Key, expression_key};
-use crate::order::ordering_constraints;
+use crate::numbering::{
+    By, Chains, Key, Number, Told, descriptor, digest, expression_key, prove, walked,
+};
+use crate::order::{ordering_constraints, scope_in_store_order};
+use crate::solver::digits::{cut, in_their_digits};
+use crate::solver::solve;
 use crate::statement::*;
 use crate::{Name, Result};
 
-/// `body` with the sibling reduce loops that are one loop merged, in every scope, parents before children.
-///
-/// A scope is read one walk at a time, a walk being the extent, the range and the step of a loop and whether it seeds,
-/// in the order of [`walk_key`]. The loops of one walk stand at their place on the longest chain of dependences among
-/// them, through any statement, and the loops at one place are one loop ([`merged_at`]): none waits on another of its
-/// place, and what each waits on stands at an earlier one. A merged loop is one loop to the walks after it.
-pub fn merge_sibling_reduce_loops(body: &Body) -> Result<Body> {
-    if !repeats_a_walk(body) {
-        return Ok(body.clone());
-    }
-    // Two copies of one computation bind the same names for values of their own: told apart, a name two statements
-    // share is a dependence.
-    merged_under(&distinct_names(body), &mut Vec::new())
-}
-
-/// How a loop walks its axis, whether it starts what it folds (one loop cannot start one sum and go on with another),
-/// and how it is marked for unrolling.
-type Walk = (
-    Expression,
-    Option<(Expression, Expression)>,
-    Option<Expression>,
-    bool,
-    (bool, bool),
-);
-
-/// The walk of a loop.
-fn walk(l: &Loop) -> Walk {
-    (
-        l.axis.extent.expression.clone(),
-        l.range.clone(),
-        l.step.clone(),
-        l.seed,
-        (l.unroll, l.unrolled),
-    )
-}
-
-/// Which loops of a scope count as walks: [`walk_of`] for the normal form, [`walk_of_kernel_loop`] for a Kernel IR
-/// body.
-type WalkOf = fn(&Statement) -> Option<Walk>;
-
-/// The loops of one walk at one place, by their positions in the scope, in the groups that become one loop each:
-/// [`all_together`] for the normal form, [`loading_a_cell_in_common`] for a Kernel IR body.
-type Together = fn(&[Arc<Statement>], Vec<usize>) -> Vec<Vec<usize>>;
-
 /// A cell a loop loads: the buffer and the index.
 type Cell = (Name, Exprs);
-
-/// Every loop of a walk at one place is one loop.
-fn all_together(_: &[Arc<Statement>], members: Vec<usize>) -> Vec<Vec<usize>> {
-    vec![members]
-}
 
 /// The loops of a walk at one place that load a cell another of them loads in the same round, with that one: there the
 /// join loads it once. The step is the removal of a load two walks of one range repeat, so loops that load nothing in
@@ -101,27 +66,31 @@ fn loading_a_cell_in_common(stmts: &[Arc<Statement>], members: Vec<usize>) -> Ve
     groups.into_iter().map(|(group, _)| group).collect()
 }
 
-/// The walk of a loop of reductions alone. One that stores while it folds is the nest of its store, and the nests say
-/// where it stands: a reduction it holds that the store does not read leaves it first.
-fn walk_of(stmt: &Statement) -> Option<Walk> {
-    match stmt {
-        Statement::Loop(l) if l.is_reduce() && l.body.writes().is_empty() => Some(walk(l)),
-        _ => None,
-    }
-}
-
-/// The walk of any loop of a Kernel IR body that holds the statements of a body alone, at every depth: the schedule
-/// has placed the work, and two loops one thread walks alike that neither waits on are one walk of the range.
-fn walk_of_kernel_loop(stmt: &Statement) -> Option<Walk> {
+/// How any loop of a Kernel IR body that holds the statements of a body alone, at every depth, walks its axis, with
+/// how it is marked for unrolling: the schedule has placed the work, and two loops one thread walks alike that
+/// neither waits on are one walk of the range.
+fn walk_of_kernel_loop(stmt: &Statement, around: &[Name]) -> Option<Key> {
     fn plain(body: &Body) -> bool {
         body.stmts()
             .iter()
             .all(|stmt| stmt.layer() == Layer::Shared && stmt.nested().iter().all(plain))
     }
-    match stmt {
-        Statement::Loop(l) if plain(&l.body) => Some(walk(l)),
-        _ => None,
-    }
+    let Statement::Loop(l) = stmt else {
+        return None;
+    };
+    let spell = |e: &Expression| {
+        expression_key(e, &mut |e| {
+            let at = around.iter().rposition(|axis| e.as_var() == Some(axis))?;
+            Some(Key::Int(at as i64))
+        })
+    };
+    plain(&l.body).then(|| {
+        Key::Tuple(vec![
+            walked(l, descriptor(&l.axis, stmt), &spell),
+            Key::Bool(l.unroll),
+            Key::Bool(l.unrolled),
+        ])
+    })
 }
 
 /// `body`, a Kernel IR body with its names distinct, with the loops of one walk that stand at one place ([`places`])
@@ -130,27 +99,19 @@ fn walk_of_kernel_loop(stmt: &Statement) -> Option<Walk> {
 /// none.
 pub fn join_loops_of_one_walk(body: &Body) -> Result<Body> {
     fn joined(body: &Body, around: &mut Vec<Name>) -> Result<Body> {
-        let mut counts: HashMap<Walk, usize> = HashMap::new();
-        for walk in body
-            .stmts()
-            .iter()
-            .filter_map(|stmt| walk_of_kernel_loop(stmt))
-        {
+        let mut counts: HashMap<Key, usize> = HashMap::new();
+        let walks = body.stmts().iter();
+        for walk in walks.filter_map(|stmt| walk_of_kernel_loop(stmt, around)) {
             *counts.entry(walk).or_default() += 1;
         }
-        let mut walks: Vec<Walk> = counts
+        let mut walks: Vec<Key> = counts
             .into_iter()
             .filter_map(|(walk, count)| (count > 1).then_some(walk))
             .collect();
-        walks.sort_by_cached_key(|walk| walk_key(walk, around));
+        walks.sort();
         let mut merged = body.clone();
         for walk in walks {
-            merged = merged_at(
-                &merged,
-                &walk,
-                walk_of_kernel_loop,
-                loading_a_cell_in_common,
-            )?;
+            merged = merged_at(&merged, &walk, around)?;
         }
         merged.try_map_each(&mut |stmt| {
             let nested = stmt.nested();
@@ -168,114 +129,6 @@ pub fn join_loops_of_one_walk(body: &Body) -> Result<Body> {
     joined(body, &mut Vec::new())
 }
 
-/// Whether `stmt` is a loop that stores while it folds.
-fn folds_and_stores(stmt: &Statement) -> bool {
-    matches!(stmt, Statement::Loop(l) if l.is_reduce() && l.body.has_side_effects())
-}
-
-/// Whether two reduce loops of one scope of `body` walk alike, or one may hold a reduction beside a store.
-fn repeats_a_walk(body: &Body) -> bool {
-    let mut seen = HashSet::new();
-    body.stmts().iter().any(|stmt| {
-        folds_and_stores(stmt)
-            || walk_of(stmt).is_some_and(|walk| !seen.insert(walk))
-            || stmt.nested().iter().any(repeats_a_walk)
-    })
-}
-
-/// The order of the walks of a scope inside the axes `around`: by what they are, an axis around the scope by how
-/// deep it stands.
-fn walk_key((extent, range, step, seeds, marks): &Walk, around: &[Name]) -> Key {
-    let mut place = |e: &Expression| {
-        let at = around.iter().rposition(|axis| e.as_var() == Some(axis))?;
-        Some(Key::Int(at as i64))
-    };
-    let mut parts = vec![expression_key(extent, &mut place)];
-    for e in range
-        .iter()
-        .flat_map(|(start, end)| [start, end])
-        .chain(step)
-    {
-        parts.push(expression_key(e, &mut place));
-    }
-    parts.extend([Key::Bool(*seeds), Key::Bool(marks.0), Key::Bool(marks.1)]);
-    Key::Tuple(parts)
-}
-
-fn merged_under(given: &Body, around: &mut Vec<Name>) -> Result<Body> {
-    let mut apart = Vec::with_capacity(given.len());
-    for stmt in given.stmts() {
-        match folds_and_stores(stmt) {
-            true => apart.extend(reductions_apart(stmt)?),
-            false => apart.push(stmt.clone()),
-        }
-    }
-    let body = &match apart.len() == given.len() {
-        true => given.clone(),
-        false => distinct_names(&given.rebuilt(apart)),
-    };
-    let mut counts: HashMap<Walk, usize> = HashMap::new();
-    for walk in body.stmts().iter().filter_map(|stmt| walk_of(stmt)) {
-        *counts.entry(walk).or_default() += 1;
-    }
-    let mut walks: Vec<Walk> = counts
-        .into_iter()
-        .filter_map(|(walk, count)| (count > 1).then_some(walk))
-        .collect();
-    walks.sort_by_cached_key(|walk| walk_key(walk, around));
-    let mut merged = body.clone();
-    for walk in walks {
-        merged = merged_at(&parted(&merged, &walk)?, &walk, walk_of, all_together)?;
-    }
-    merged.try_map_each(&mut |stmt| {
-        let nested = stmt.nested();
-        if nested.is_empty() {
-            return Ok(stmt.clone());
-        }
-        let depth = around.len();
-        around.extend(stmt.binds_axes());
-        let bodies: Result<Vec<Body>> = nested
-            .iter()
-            .map(|child| merged_under(child, around))
-            .collect();
-        around.truncate(depth);
-        Ok(with_bodies(stmt, bodies?))
-    })
-}
-
-/// `body` with each loop of `walk` whose reductions stand at places of their own a loop for each. A reduction stands
-/// where what it reads lets it, whichever loop holds it: beside one that waits, it would not meet its equal in an
-/// earlier loop.
-fn parted(body: &Body, walk: &Walk) -> Result<Body> {
-    let mut out: Vec<Arc<Statement>> = Vec::new();
-    // Per loop that holds several reductions, where the loops of them stand.
-    let mut strands: Vec<std::ops::Range<usize>> = Vec::new();
-    for stmt in body.stmts() {
-        let from = out.len();
-        match walk_of(stmt).as_ref() == Some(walk) {
-            true => out.extend(reductions_apart(stmt)?),
-            false => out.push(stmt.clone()),
-        }
-        if out.len() - from > 1 {
-            strands.push(from..out.len());
-        }
-    }
-    if strands.is_empty() {
-        return Ok(body.clone());
-    }
-    let parts = distinct_names(&body.rebuilt(out));
-    let place = places(&parts, walk, &ordering_constraints(&parts, true), walk_of)?;
-    let moves = |held: std::ops::Range<usize>| {
-        place[held.clone()]
-            .iter()
-            .any(|at| *at != place[held.start])
-    };
-    Ok(match strands.into_iter().any(moves) {
-        true => parts,
-        false => body.clone(),
-    })
-}
-
 /// `stmt`, a loop with each reduction it folds in a loop of its own, and what it stores last, with what that reads.
 pub(super) fn reductions_apart(stmt: &Arc<Statement>) -> Result<Vec<Arc<Statement>>> {
     let parts = match &**stmt {
@@ -290,35 +143,9 @@ pub(super) fn reductions_apart(stmt: &Arc<Statement>) -> Result<Vec<Arc<Statemen
     })
 }
 
-/// `body` with every reduction of the loops `of` says in a loop of its own, at every depth, each value named once:
-/// `body` itself where each has one.
-pub(super) fn every_reduction_apart(body: &Body, of: &dyn Fn(&Loop) -> bool) -> Result<Body> {
-    fn scope(body: &Body, of: &dyn Fn(&Loop) -> bool) -> Result<Body> {
-        let mut out = Vec::with_capacity(body.len());
-        for stmt in body.stmts() {
-            let parts = match &**stmt {
-                Statement::Loop(l) if of(l) => reductions_apart(stmt)?,
-                _ => vec![stmt.clone()],
-            };
-            for part in parts {
-                let nested = part.nested();
-                let nested = nested.iter().map(|child| scope(child, of));
-                let nested = nested.collect::<Result<Vec<Body>>>()?;
-                out.push(with_bodies(&part, nested));
-            }
-        }
-        Ok(body.rebuilt(out))
-    }
-    let apart = scope(body, of)?;
-    Ok(match apart == *body {
-        true => body.clone(),
-        false => distinct_names(&apart),
-    })
-}
-
 /// The statements of each reduction a loop over `body` folds, the ones that read one another while they run as one, and
-/// what the body stores as one with the reductions it reads and the ones that store or load it back, the last; none where they
-/// are one or a loop or a test inside the body folds a state.
+/// what the body stores as one with the reductions it reads and the ones that store or load it back, the last; none
+/// where they are one or a loop or a test inside the body folds a state.
 fn reductions(body: &Body) -> Result<Vec<Body>> {
     let states = body.escaping_states();
     let folds = |stmt: &Statement| {
@@ -412,31 +239,29 @@ fn reductions(body: &Body) -> Result<Vec<Body>> {
 /// Per statement of `body`, how many loops of `walk` the longest chain of dependences that ends in it has.
 fn places(
     body: &Body,
-    walk: &Walk,
+    walk: &Key,
+    around: &[Name],
     before: &[HashSet<usize>],
-    walk_of: WalkOf,
 ) -> Result<Vec<usize>> {
     let stmts = body.stmts();
     let mut place = vec![0; stmts.len()];
     for index in body.topological_permutation::<()>(before, None)? {
         let waits = before[index].iter().map(|source| place[*source]).max();
-        let own = walk_of(&stmts[index]).as_ref() == Some(walk);
+        let own = walk_of_kernel_loop(&stmts[index], around).as_ref() == Some(walk);
         place[index] = waits.unwrap_or(0) + usize::from(own);
     }
     Ok(place)
 }
 
-/// `body` with its loops of `walk` that stand at one place ([`places`]) merged, each group `together` makes of them one
-/// loop.
-fn merged_at(body: &Body, walk: &Walk, walk_of: WalkOf, together: Together) -> Result<Body> {
+/// `body` with its loops of `walk` that stand at one place ([`places`]) merged, each group of them that loads a cell
+/// in common ([`loading_a_cell_in_common`]) one loop.
+fn merged_at(body: &Body, walk: &Key, around: &[Name]) -> Result<Body> {
     let stmts = body.stmts();
     let before = ordering_constraints(body, true);
     let mut places_of: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for (index, place) in places(body, walk, &before, walk_of)?
-        .into_iter()
-        .enumerate()
-    {
-        if walk_of(&stmts[index]).as_ref() == Some(walk) {
+    let found = places(body, walk, around, &before)?;
+    for (index, place) in found.into_iter().enumerate() {
+        if walk_of_kernel_loop(&stmts[index], around).as_ref() == Some(walk) {
             places_of.entry(place).or_default().push(index);
         }
     }
@@ -445,7 +270,7 @@ fn merged_at(body: &Body, walk: &Walk, walk_of: WalkOf, together: Together) -> R
     let mut out = stmts.to_vec();
     for members in places_of
         .into_values()
-        .flat_map(|members| together(stmts, members))
+        .flat_map(|members| loading_a_cell_in_common(stmts, members))
     {
         let Statement::Loop(first) = &*stmts[members[0]] else {
             continue;
@@ -492,754 +317,1007 @@ fn merged_at(body: &Body, walk: &Walk, walk_of: WalkOf, together: Together) -> R
         .topological_order(&incoming)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::normalize::testing::*;
-    use crate::normalize::written_out;
+// --- nests that go on where another ends ------------------------------------------------------------------
 
-    fn lines<S: AsRef<str>>(parts: &[S]) -> String {
-        parts
-            .iter()
-            .map(AsRef::as_ref)
-            .collect::<Vec<_>>()
-            .join("\n")
+/// `stmts` with `joined` where `stmts[early]` stood and `stmts[late]` gone, each statement behind what defines what it
+/// reads and what stores what it loads: where the joined statement can stand at all. `None` where it can stand
+/// nowhere: a statement between the two waits on one of them and the other on it.
+fn joined_at(
+    stmts: &[Arc<Statement>],
+    early: usize,
+    late: usize,
+    joined: Arc<Statement>,
+) -> Option<Vec<Arc<Statement>>> {
+    let mut held = stmts.to_vec();
+    held[early] = joined;
+    held.remove(late);
+    Some(scope_in_store_order(&Body::new(held))?.stmts().to_vec())
+}
+
+/// `stmts` with the loops of each named apart from the loops of the ones ahead of it: two nests a body was given
+/// under the same names are still two nests.
+fn loops_named_apart(stmts: &[Arc<Statement>]) -> Vec<Arc<Statement>> {
+    let mut taken: HashSet<Name> = HashSet::new();
+    for stmt in stmts {
+        let held = Body::new(vec![stmt.clone()]);
+        taken.extend(held.defined().iter().copied());
+        taken.extend(held.free().iter().copied());
     }
-
-    /// The text of a loop `header` over `parts`, each a statement or a nested loop's text.
-    fn looped<S: AsRef<str>>(header: &str, parts: &[S]) -> String {
-        let mut out = vec![header.to_string()];
-        out.extend(parts.iter().map(|part| indented(part.as_ref())));
-        out.join("\n")
-    }
-
-    /// One reduce loop `acc += W[k, n] * x[k]`, its names suffixed by `out_acc` so two compose with disjoint
-    /// definitions.
-    fn matmul_reduce(axis: &str, extent: usize, w_buffer: &str, out_acc: &str) -> String {
-        looped(
-            &format!("for {axis} in 0..{extent}:"),
-            &[
-                format!("w_{out_acc} = load {w_buffer}[{axis}, n]"),
-                format!("x_{out_acc} = load x[{axis}]"),
-                format!("m_{out_acc} = multiply(w_{out_acc}, x_{out_acc})"),
-                format!("{out_acc} <- add({out_acc}, m_{out_acc})"),
-            ],
-        )
-    }
-
-    fn merged(text: &str) -> Body {
-        merge_sibling_reduce_loops(&body(text)).unwrap()
-    }
-
-    #[test]
-    fn loops_that_walk_differently_stay_apart() {
-        let out = merged(&lines(&[
-            matmul_reduce("a2", 16, "Wg", "acc0"),
-            matmul_reduce("a3", 32, "Wu", "acc1"),
-        ]));
-        assert_eq!(loop_axes(&out), ["a2", "a3"]);
-    }
-
-    /// A loop over `axis` that folds `reads` times a load of `buffer` into `into`.
-    fn fold(axis: &str, extent: usize, buffer: &str, reads: &str, into: &str) -> String {
-        looped(
-            &format!("for {axis} in 0..{extent}:"),
-            &[
-                format!("l_{into} = load {buffer}[{axis}]"),
-                format!("m_{into} = multiply(l_{into}, {reads})"),
-                format!("{into} <- add({into}, m_{into})"),
-            ],
-        )
-    }
-
-    #[test]
-    fn loops_at_one_place_of_their_chains_are_one_loop_in_any_order() {
-        // Two chains of two loops, which read nothing of each other: the two first loops are one, and the two second.
-        let (a, b) = (fold("i", 8, "A", "s", "a"), fold("j", 8, "B", "a", "b"));
-        let (c, d) = (fold("k", 8, "C", "s", "c"), fold("l", 8, "D", "c", "d"));
-        let forms: HashSet<String> = [[&a, &b, &c, &d], [&c, &a, &d, &b], [&a, &c, &b, &d]]
-            .iter()
-            .map(|parts| {
-                let out = merged(&lines(&parts[..]));
-                assert_eq!(loop_axes(&out).len(), 2, "{}", text(&out));
-                normal(&format!("{}\nO[0] = b\nP[0] = d", lines(&parts[..])))
-            })
+    let mut seen: HashSet<Name> = HashSet::new();
+    let mut out = Vec::with_capacity(stmts.len());
+    for stmt in stmts {
+        let held = Body::new(vec![stmt.clone()]);
+        let loops: Vec<Name> = (held.iter_stmts().iter())
+            .flat_map(|inner| inner.binds_axes())
             .collect();
-        assert_eq!(forms.len(), 1);
-    }
-
-    #[test]
-    fn a_merged_loop_is_one_loop_to_the_walks_after_it() {
-        // Both pairs could be one loop, but not at once. The walk over 4 goes first: its one loop waits on the first
-        // loop over 8, and the second waits on it.
-        let parts = [
-            fold("i", 8, "A", "s", "a"),
-            fold("j", 4, "B", "a", "b"),
-            fold("k", 4, "C", "s", "c"),
-            fold("l", 8, "D", "c", "d"),
-        ];
-        let turned = [&parts[2], &parts[3], &parts[0], &parts[1]];
-        for out in [merged(&lines(&parts)), merged(&lines(&turned))] {
-            let extents: Vec<String> = out
-                .stmts()
+        let mut names: HashMap<Name, Name> = HashMap::new();
+        for name in loops
+            .iter()
+            .filter(|name| seen.contains(name) || taken.contains(name))
+        {
+            let other = (0..)
+                .map(|count| Name::new(&format!("{name}_{count}")))
+                .find(|other| !seen.contains(other) && !taken.contains(other));
+            names.insert(*name, other.expect("a counter has a free name"));
+        }
+        seen.extend(
+            loops
                 .iter()
-                .filter_map(|stmt| walk_of(stmt).map(|walk| walk.0.text()))
-                .collect();
-            assert_eq!(extents, ["8", "4", "8"], "{}", text(&out));
-        }
+                .map(|name| names.get(name).copied().unwrap_or(*name)),
+        );
+        out.push(match names.is_empty() {
+            true => stmt.clone(),
+            false => Statement::rename(stmt, &names),
+        });
     }
+    out
+}
 
-    #[test]
-    fn a_reduction_stands_where_what_it_reads_lets_it_whichever_loop_holds_it() {
-        // `c` waits on `b`. The second `a` waits on nothing, so it is the first, though its loop waits.
-        let parts = |again: &str| {
-            looped(
-                "for i in 0..8:",
-                &[
-                    looped(
-                        "for k in 0..8:",
-                        &[
-                            "x1 = load A[k]",
-                            "a <- add(a, x1)",
-                            "x2 = load B[k]",
-                            "b <- add(b, x2)",
-                        ],
-                    ),
-                    looped(
-                        "for l in 0..8:",
-                        &["x3 = load A[l]", again, "c <- add(c, b)"],
-                    ),
-                    "v = a * c".to_string(),
-                    "w = v / d".to_string(),
-                    "O[i] = w".to_string(),
-                ],
-            )
+fn names(held: &[Name]) -> BTreeSet<Name> {
+    held.iter().copied().collect()
+}
+
+/// `body`, which stands in the loops `around`, in the normal form its operations have there: what two parts are
+/// compared by. What stands beside a part, and shares its loops or its values, is no part of it, so it says nothing of
+/// how the part is spelled. A part holds fewer stores than the body it is of, so a form asks for smaller ones alone.
+pub(super) fn formed(body: &Body, around: &[Loop]) -> Result<Body> {
+    operations(&(around.iter().rev()).fold(body.clone(), |body, held| held.around(body)))
+}
+
+/// `stmt`, which computes values again that stand beside it, with a name of its own for each value and each loop it
+/// holds, and those names.
+pub(super) fn named_apart(
+    stmt: &Arc<Statement>,
+    taken: &mut HashSet<Name>,
+) -> (Arc<Statement>, HashMap<Name, Name>) {
+    let held = Body::new(vec![stmt.clone()]);
+    let bound = held.defined().iter().chain(held.axis_names());
+    let bound: BTreeSet<Name> = bound.copied().collect();
+    let names: HashMap<Name, Name> = (bound.into_iter())
+        .map(|name| (name, fresh(&name, taken)))
+        .collect();
+    (Statement::rename(stmt, &names), names)
+}
+
+/// The loop the first of `bodies` are the trips of, one after the other: its axis, its body and how many they are, two
+/// at least. `None` where the first two are no walk, by the proof the roll of a recurrence takes ([`prove`]).
+pub(super) fn one_walk(bodies: &[Body]) -> Option<(Arc<Axis>, Body, usize)> {
+    let proved = prove(bodies).ok()?;
+    let steps = proved.steps as i64;
+    let taken: HashSet<Name> = (bodies[0].defined().iter())
+        .chain(bodies[0].free())
+        .chain(bodies[0].axis_names().iter())
+        .copied()
+        .collect();
+    let walk = (0..)
+        .map(|count| Name::new(&format!("trip_{count}")))
+        .find(|name| !taken.contains(name))?;
+    let step = (proved.at(&By::Walk(Expression::var(&walk)), 0..steps)).ok()?;
+    let axis = Axis::new(&walk, Dim::static_(steps), None);
+    Some((axis, step, proved.steps))
+}
+
+/// What `body` computes in the loops `around` ([`Body::told`]), in its normal form there with each nest one loop: how a
+/// part walks its trips, in one loop or in the digits of one, is no part of what it computes.
+pub(super) fn compared(body: &Body, around: &[Loop]) -> Result<Told> {
+    let formed = formed(body, around)?;
+    Ok(nests_as_one_loop(&formed, &SimplifyCtx::empty())?.told())
+}
+
+/// One store of a kernel that stands under free loops alone: which store of the kernel it is, in the order they
+/// stand, how many trips the loops around it take between them, and what it is called as a site.
+struct Stored {
+    ordinal: usize,
+    write: Write,
+    trips: i64,
+    label: Name,
+}
+
+/// The stores of `scope` that write one value each, with the trips of the loops around them: `trips` are those of the
+/// loops around the scope, `None` under a statement that is no free loop over a whole axis.
+fn stores(scope: &Body, trips: Option<i64>, found: &mut Vec<Stored>, met: &mut usize) {
+    for stmt in scope.stmts() {
+        if let Statement::Write(write) = &**stmt {
+            *met += 1;
+            if let (Some(trips), [_]) = (trips, &write.values[..]) {
+                found.push(Stored {
+                    ordinal: *met - 1,
+                    write: write.clone(),
+                    trips,
+                    label: Name::new(&format!("_store{}", *met - 1)),
+                });
+            }
+            continue;
+        }
+        let inside = match &**stmt {
+            Statement::Loop(l) if free(l) && l.axis.window.is_none() => {
+                let own = l.axis.extent.as_static();
+                trips.and_then(|trips| trips.checked_mul(own?))
+            }
+            _ => None,
         };
-        let seen = normal(&parts("d <- add(d, x3)"));
-        assert_eq!(seen.matches("load A[").count(), 1, "{seen}");
-        // A fold that reads the one beside it while that runs waits with it.
-        let seen = normal(&parts("e <- add(e, x3)\nm = e * c\nd <- add(d, m)"));
-        assert_eq!(seen.matches("load A[").count(), 2, "{seen}");
-    }
-
-    #[test]
-    fn a_loop_inside_called_as_the_merged_axis_stays_apart_from_it() {
-        let inside = looped(
-            "for j in 0..8:",
-            &[
-                fold("i", 4, "B", "s", "b"),
-                "e = load E[j]".to_string(),
-                "n = multiply(b, e)".to_string(),
-                "c <- add(c, n)".to_string(),
-            ],
-        );
-        let out = merged(&lines(&[fold("i", 8, "A", "s", "a"), inside]));
-        assert_eq!(loop_axes(&out), ["i"]);
-        assert_eq!(loop_axes(&inner(&out.stmts()[0])), ["j"], "{}", text(&out));
-        assert!(text(&out).contains("load E[i]"), "{}", text(&out));
-    }
-
-    #[test]
-    fn merge_concatenates_matching_reduce_bodies() {
-        let out = merged(&lines(&[
-            matmul_reduce("k", 16, "Wg", "acc0"),
-            matmul_reduce("k", 16, "Wu", "acc1"),
-            "out[n] = acc1".to_string(),
-        ]));
-        assert_eq!(loop_axes(&out).len(), 1, "{}", text(&out));
-        assert_eq!(accum_names(&inner(&out.stmts()[0])), ["acc0", "acc1"]);
-    }
-
-    #[test]
-    fn merge_skips_when_second_loop_reads_first_loops_accum() {
-        // Softmax: the second reduce reads the first's finished accumulator inside its iteration. Merged, the read
-        // would see the accumulator in flight.
-        let out = merged(
-            "
-      for k in 0..16:
-        x1 = load X[k]
-        acc_max <- maximum(acc_max, x1)
-      for k in 0..16:
-        x2 = load X[k]
-        d = subtract(x2, acc_max)
-        e = exp(d)
-        acc_sum <- add(acc_sum, e)
-            ",
-        );
-        assert_eq!(loop_axes(&out).len(), 2, "sequential reduces stay distinct");
-    }
-
-    fn normal(text: &str) -> String {
-        crate::text::body_text(&written_out(&body(text)).unwrap()).unwrap()
-    }
-
-    #[test]
-    fn merge_moves_a_chain_the_second_loop_waits_on_above_the_first() {
-        // RMSNorm after the one-operation split: `rsqrt(mean + eps)` is two statements between the loops, the second
-        // reading the first. Spelled between the loops or above them, one normal form.
-        let split = "
-      for k in 0..16:
-        x1 = load X[0, k]
-        acc0 <- add(acc0, x1)
-      t = add(accb, 1e-6)
-      s1 = rsqrt(t)
-      for k in 0..16:
-        x2 = load X[1, k]
-        m2 = multiply(x2, s1)
-        acc1 <- add(acc1, m2)
-            ";
-        let above = "
-      t = add(accb, 1e-6)
-      s1 = rsqrt(t)
-      for k in 0..16:
-        x1 = load X[0, k]
-        acc0 <- add(acc0, x1)
-      for k in 0..16:
-        x2 = load X[1, k]
-        m2 = multiply(x2, s1)
-        acc1 <- add(acc1, m2)
-            ";
-        assert_eq!(
-            loop_axes(&merged(split)),
-            ["k"],
-            "one loop holds both contractions"
-        );
-        assert_eq!(normal(split), normal(above));
-    }
-
-    #[test]
-    fn merge_moves_an_independent_reduce_the_second_loop_waits_on() {
-        // The scale comes from a reduce over another axis, spelled between the loops or above them.
-        let between = "
-      for k in 0..16:
-        x1 = load X[0, k]
-        acc0 <- add(acc0, x1)
-      for j in 0..8:
-        y = load Y[j]
-        accb <- add(accb, y)
-      s1 = rsqrt(accb)
-      for k in 0..16:
-        x2 = load X[1, k]
-        m2 = multiply(x2, s1)
-        acc1 <- add(acc1, m2)
-            ";
-        let above = "
-      for j in 0..8:
-        y = load Y[j]
-        accb <- add(accb, y)
-      s1 = rsqrt(accb)
-      for k in 0..16:
-        x1 = load X[0, k]
-        acc0 <- add(acc0, x1)
-      for k in 0..16:
-        x2 = load X[1, k]
-        m2 = multiply(x2, s1)
-        acc1 <- add(acc1, m2)
-            ";
-        assert_eq!(normal(between), normal(above));
-        assert_eq!(
-            loop_axes(&written_out(&body(between)).unwrap()).len(),
-            2,
-            "the other reduce, then one merged loop"
-        );
-    }
-
-    #[test]
-    fn merge_keeps_a_load_below_the_write_of_its_buffer() {
-        // The second loop reads `y`, a load of a buffer the statement before it writes from the first loop: the load
-        // waits on the write, the write on the first loop, and the loops stay apart.
-        let out = merged(
-            "
-      for k in 0..16:
-        x1 = load X[0, k]
-        acc0 <- add(acc0, x1)
-      O[0] = acc0
-      y = load O[0]
-      for k in 0..16:
-        x2 = load X[1, k]
-        m2 = multiply(x2, y)
-        acc1 <- add(acc1, m2)
-            ",
-        );
-        assert_eq!(loop_axes(&out).len(), 2);
-        let text = crate::text::body_text(&out).unwrap();
-        assert!(text.find("O[0] = ").unwrap() < text.find("y = load").unwrap());
-    }
-
-    #[test]
-    fn merge_keeps_loops_apart_when_the_second_reads_a_buffer_the_first_writes() {
-        // The second loop loads the buffer the first loop writes, under another index: no name is shared, the edge is
-        // the buffer's version, and merging would read `O[15 - k]` before the step that writes it.
-        let out = merged(
-            "
-      for k in 0..16:
-        x1 = load X[k]
-        acc0 <- add(acc0, x1)
-        O[k] = x1
-      for k in 0..16:
-        y = load O[15 - k]
-        acc1 <- add(acc1, y)
-            ",
-        );
-        assert_eq!(loop_axes(&out).len(), 2);
-    }
-
-    #[test]
-    fn merge_moves_an_independent_value_the_second_loop_reads_above_the_first() {
-        // The scale the second contraction reads depends on nothing the first loop computes; spelled between the
-        // loops it must not keep them apart, or the form would depend on where the lowering put it.
-        let out = merged(
-            "
-      s0 = rsqrt(acc_a)
-      for k in 0..16:
-        x1 = load X[0, k]
-        m1 = multiply(x1, s0)
-        acc0 <- add(acc0, m1)
-      s1 = rsqrt(acc_b)
-      for k in 0..16:
-        x2 = load X[1, k]
-        m2 = multiply(x2, s1)
-        acc1 <- add(acc1, m2)
-            ",
-        );
-        assert_eq!(loop_axes(&out), ["k"], "one loop holds both contractions");
-        let text = crate::text::body_text(&out).unwrap();
-        let (loop_at, s1_at) = (text.find("for k").unwrap(), text.find("s1 = ").unwrap());
-        assert!(
-            s1_at < loop_at,
-            "the scale moved above the merged loop:\n{text}"
-        );
-    }
-
-    #[test]
-    fn merge_keeps_loops_apart_when_the_value_between_reads_the_first() {
-        // A value the second loop reads that the first loop produces is a dependence: the loops stay sequential.
-        let out = merged(
-            "
-      for k in 0..16:
-        x1 = load X[k]
-        acc0 <- add(acc0, x1)
-      s = rsqrt(acc0)
-      for k in 0..16:
-        x2 = load X[k]
-        m2 = multiply(x2, s)
-        acc1 <- add(acc1, m2)
-            ",
-        );
-        assert_eq!(loop_axes(&out).len(), 2);
-    }
-
-    #[test]
-    fn merge_renames_a_colliding_local_rather_than_refusing() {
-        // Two bodies binding one name for unrelated values is a collision, not a dependence, and it is what
-        // alpha-equal copies of a single cone always look like. The incoming body's local is renamed apart.
-        let out = merged(
-            "
-      for k in 0..16:
-        v = load A[k]
-        acc0 <- add(acc0, v)
-      for k in 0..16:
-        v = load B[k]
-        acc1 <- add(acc1, v)
-            ",
-        );
-        assert_eq!(loop_axes(&out).len(), 1);
-        let loop_body = inner(&out.stmts()[0]);
-        let loads: HashMap<&str, &str> = loop_body
-            .stmts()
-            .iter()
-            .filter_map(|stmt| match &**stmt {
-                Statement::Load(l) => Some((&*l.input, &*l.names[0])),
-                _ => None,
-            })
-            .collect();
-        let accums: HashMap<&str, &str> = loop_body
-            .stmts()
-            .iter()
-            .filter_map(|stmt| match &**stmt {
-                Statement::Accum(a) => Some((&*a.name, a.value.as_var().map_or("", |n| &**n))),
-                _ => None,
-            })
-            .collect();
-        assert_ne!(loads["A"], loads["B"], "each half keeps its own binding");
-        assert_eq!(accums["acc0"], loads["A"]);
-        assert_eq!(accums["acc1"], loads["B"]);
-    }
-
-    #[test]
-    fn merge_refuses_a_collision_on_a_name_the_loop_still_binds() {
-        // A carrier of the incoming loop's own scope is declared ahead of that loop and read after it, so a rename
-        // could not reach its readers.
-        let out = merged(
-            "
-      for k in 0..16:
-        p = load A[k]
-        acc <- add(acc, p)
-      for k in 0..16:
-        q = load B[k]
-        acc <- add(acc, q)
-      out[n] = acc
-            ",
-        );
-        assert_eq!(loop_axes(&out).len(), 2);
-    }
-
-    /// An outer reduce over `k` folding an inner reduce over `d` of `tag[k, d]` into `out_<tag>`.
-    fn half(tag: &str) -> String {
-        looped(
-            "for k in 0..16:",
-            &[
-                looped(
-                    "for d in 0..8:",
-                    &[
-                        format!("v = load {tag}[k, d]"),
-                        "acc0 <- add(acc0, v)".to_string(),
-                    ],
-                ),
-                format!("out_{tag} <- add(out_{tag}, acc0)"),
-            ],
-        )
-    }
-
-    #[test]
-    fn merge_renames_an_accum_that_stays_inside() {
-        // An accumulator bound in a nested loop crosses that loop's boundary but is consumed within this body:
-        // nothing outside reads it, so it renames apart like any other local.
-        let out = merged(&lines(&[half("A"), half("B")]));
-        assert_eq!(loop_axes(&out).len(), 1);
-    }
-
-    /// A reduce loop `acc += W[k] * bits[index(k)]` reading one byte-packed stream `bits` through `index` of its
-    /// axis, the shape a 4-bit activation is read in. `w_buffer` names the weight, so two instances compute
-    /// distinct values.
-    fn packed_stream_reduce(name: &str, index: &dyn Fn(&str) -> String, w_buffer: &str) -> String {
-        looped(
-            &format!("for {name} in 0..256:"),
-            &[
-                format!("w_{name} = load {w_buffer}[{name}]"),
-                format!("v_{name} = load bits[{}]", index(name)),
-                format!("m_{name} = multiply(w_{name}, v_{name})"),
-                format!("acc_{name} <- add(acc_{name}, m_{name})"),
-            ],
-        )
-    }
-
-    /// The byte holding logical element `k` of a stream packed two codes per byte in blocks of 16.
-    fn two_codes_per_byte(k: &str) -> String {
-        format!("{k} / 16 * 8 + {k} % 16 / 2")
-    }
-
-    #[test]
-    fn unify_then_merge_collapses_two_readers_of_one_packed_stream() {
-        // The two-channel contraction a fused gate/up pair over a 4-bit activation lowers to.
-        let out = written_out(&body(&lines(&[
-            packed_stream_reduce("i", &two_codes_per_byte, "Wg"),
-            packed_stream_reduce("j", &two_codes_per_byte, "Wu"),
-        ])))
-        .unwrap();
-        assert_eq!(loop_axes(&out).len(), 1);
-        let loop_body = inner(&out.stmts()[0]);
-        assert_eq!(accum_names(&loop_body).len(), 2);
-        let stream_reads = loop_body
-            .stmts()
-            .iter()
-            .filter(|stmt| matches!(&***stmt, Statement::Load(l) if &*l.input == "bits"))
-            .count();
-        assert_eq!(stream_reads, 1, "the shared stream read is one load");
-    }
-
-    #[test]
-    fn merge_skips_when_between_stmt_def_used_by_second_loop() {
-        // A pure statement between the two loops defines a name the second loop's body reads.
-        let out = merged(
-            "
-      for k in 0..16:
-        p = load A[k]
-        acc0 <- add(acc0, p)
-      bias = exp(acc0)
-      for k in 0..16:
-        q = load B[k]
-        m = multiply(q, bias)
-        acc1 <- add(acc1, m)
-            ",
-        );
-        assert_eq!(loop_axes(&out).len(), 2);
-    }
-
-    #[test]
-    fn merge_keeps_intermediate_pure_stmts_in_place() {
-        // A pure statement between the loops that reads only the first accumulator stays valid after the merge.
-        let out = merged(&lines(&[
-            matmul_reduce("k", 16, "Wg", "acc0"),
-            "silu_val = silu(acc0)".to_string(),
-            matmul_reduce("k", 16, "Wu", "acc1"),
-            "result = multiply(silu_val, acc1)".to_string(),
-            "out[n] = result".to_string(),
-        ]));
-        assert_eq!(loop_axes(&out).len(), 1);
-        assert_eq!(accum_names(&inner(&out.stmts()[0])), ["acc0", "acc1"]);
-    }
-
-    #[test]
-    fn merge_recurses_into_nested_loops() {
-        let out = merged(&looped(
-            "for n in 0..4:",
-            &[
-                matmul_reduce("k", 16, "Wg", "acc0"),
-                matmul_reduce("k", 16, "Wu", "acc1"),
-                "o[n] = acc1".to_string(),
-            ],
-        ));
-        assert_eq!(loop_axes(&out), ["n"]);
-        assert_eq!(loop_axes(&inner(&out.stmts()[0])).len(), 1);
-    }
-
-    #[test]
-    fn unify_then_merge_collapses_gated_mlp_pattern() {
-        // `silu(x @ Wg) * (x @ Wu)` enters with distinct axis names indexing the same `x` slot. One loop carries
-        // both reductions and the multiply after it still reads both accumulators.
-        let out = merged(&lines(&[
-            matmul_reduce("a2", 16, "Wg", "acc0"),
-            "silu_val = silu(acc0)".to_string(),
-            matmul_reduce("a3", 16, "Wu", "acc1"),
-            "result = multiply(silu_val, acc1)".to_string(),
-            "out[n] = result".to_string(),
-        ]));
-        assert_eq!(loop_axes(&out).len(), 1);
-        let loop_body = inner(&out.stmts()[0]);
-        assert_eq!(accum_names(&loop_body), ["acc0", "acc1"]);
-        let x_loads = loop_body
-            .stmts()
-            .iter()
-            .filter(|stmt| matches!(&***stmt, Statement::Load(l) if &*l.input == "x"))
-            .count();
-        assert_eq!(
-            x_loads, 2,
-            "placement shares the loads; the merge alone leaves both"
-        );
-    }
-
-    #[test]
-    fn normalize_closes_reductions_exposed_by_hoisting() {
-        // A reduction hoisted beside an existing sibling merges in the same normalization.
-        let normalized = written_out(&body(
-            "
-      for i in 0..2:
-        for k0 in 0..4:
-          x0 = load X[k0]
-          a <- add(a, x0)
-        A[i] = a
-      for k1 in 0..4:
-        x1 = load X[k1]
-        b <- add(b, x1)
-      B[] = b
-            ",
-        ))
-        .unwrap();
-        let reduce_loops: Vec<&Arc<Statement>> = normalized
-            .stmts()
-            .iter()
-            .filter(|stmt| matches!(&***stmt, Statement::Loop(l) if l.is_reduce()))
-            .collect();
-        assert_eq!(reduce_loops.len(), 1, "{}", text(&normalized));
-        assert_eq!(inner(reduce_loops[0]).loads().len(), 1);
-        assert_eq!(
-            written_out(&Body::new(normalized.stmts().to_vec())).unwrap(),
-            normalized
-        );
-    }
-
-    /// One inner fold of a blocked twisted carrier: re-derive the score over the block, weigh it against the block
-    /// pivot, then accumulate this channel's own contribution. Every channel is an alpha-equal copy of one cone
-    /// down to the spellings, and each recomputes the score, which is the recompute the merge exists to remove.
-    fn blocked_channel(block: &str, tag: &str, tail: &[&str]) -> String {
-        let mut parts = vec![
-            looped(
-                "for a3 in 0..32:",
-                &[
-                    "in1 = load x0[a3]".to_string(),
-                    format!("in2 = load x1[a2_o * 64 + {block}, a3]"),
-                    "v0 = multiply(in1, in2)".to_string(),
-                    "acc0 <- add(acc0, v0)".to_string(),
-                ],
-            ),
-            "v1 = multiply(acc0, scale)".to_string(),
-            "acc1__o__gn = maximum(acc1__blk, v1)".to_string(),
-            "acc1__o__dg_o = subtract(v1, acc1__o__gn)".to_string(),
-            "acc1__o__beta = exp(acc1__o__dg_o)".to_string(),
-        ];
-        parts.extend(tail.iter().map(|line| line.to_string()));
-        parts.push(format!("{tag}__blk <- add({tag}__blk, {tag}__blk__e)"));
-        looped(&format!("for {block} in 0..64:"), &parts)
-    }
-
-    #[test]
-    fn merge_collapses_the_channel_loops_of_a_blocked_twisted_carrier() {
-        // The shape blocking attention's carrier produces: a block pivot, then one inner loop per channel, all
-        // over the same block. The pivot stays apart, since the weight reads its finished accumulator, and the
-        // channels collapse, which takes `Q·K` from three passes over the block to two. The enclosing scope
-        // re-binds the very temps the channels use, so a merge gate that asks whether a name is read anywhere
-        // around the pair, instead of what the loop itself still binds, refuses here.
-        let pivot = looped(
-            "for a2_p in 0..64:",
-            &[
-                looped(
-                    "for a3 in 0..32:",
-                    &[
-                        "in1 = load x0[a3]",
-                        "in2 = load x1[a2_o * 64 + a2_p, a3]",
-                        "v0 = multiply(in1, in2)",
-                        "acc0 <- add(acc0, v0)",
-                    ],
-                ),
-                "acc1__blk__e = multiply(acc0, scale)".to_string(),
-                "acc1__blk <- add(acc1__blk, acc1__blk__e)".to_string(),
-            ],
-        );
-        let expectation = blocked_channel(
-            "a2_c1",
-            "acc5__sum",
-            &[
-                "in7 = load x2[a2_o * 64 + a2_p, a5]",
-                "acc5__sum__blk__e = multiply(acc1__o__beta, in7)",
-            ],
-        );
-        let denominator = blocked_channel("a2_c2", "acc3", &["acc3__blk__e = copy(acc1__o__beta)"]);
-        let combine = [
-            "acc1__o__gn = maximum(acc1, acc1__blk)",
-            "acc1__o__dg_o = subtract(acc1__blk, acc1__o__gn)",
-            "acc1__o__beta = exp(acc1__o__dg_o)",
-            "acc5__sum <- add(acc5__sum, acc5__sum__blk)",
-            "acc3 <- add(acc3, acc3__blk)",
-            "acc1 <- add(acc1, acc1__o__gn)",
-        ];
-        let mut parts = vec![pivot, expectation, denominator];
-        parts.extend(combine.iter().map(|line| line.to_string()));
-        let out = merged(&lines(&parts));
-        let loops: Vec<&Arc<Statement>> = out
-            .stmts()
-            .iter()
-            .filter(|stmt| matches!(&***stmt, Statement::Loop(_)))
-            .collect();
-        assert_eq!(
-            loops.len(),
-            2,
-            "the pivot stays apart; the two channels merge"
-        );
-        assert_eq!(accum_names(&inner(loops[0])), ["acc1__blk"]);
-        assert_eq!(
-            accum_names(&inner(loops[1])),
-            ["acc5__sum__blk", "acc3__blk"]
-        );
-        let channel = inner(loops[1]);
-        let score_loops: Vec<&Arc<Statement>> = channel
-            .stmts()
-            .iter()
-            .filter(|stmt| matches!(&***stmt, Statement::Loop(_)))
-            .collect();
-        assert_eq!(score_loops.len(), 1);
-        assert_eq!(
-            inner(score_loops[0]).accums().len(),
-            2,
-            "both score states share one inner loop"
-        );
-    }
-
-    /// A reduction beside a store that does not read it has a loop of its own, and no loop of reductions takes the store.
-    #[test]
-    fn a_store_shares_its_loop_with_what_it_reads_alone() {
-        let one = "for i in 0..4:
-  for k in 0..3:
-    x = load X[i, k]
-    y = load Y[i, k]
-    s <- add(s, x) over k
-    t <- add(t, y) over k
-    O[i, k] = s
-  P[i] = t";
-        let two = "for i in 0..4:
-  for k in 0..3:
-    x = load X[i, k]
-    s <- add(s, x) over k
-    O[i, k] = s
-  for l in 0..3:
-    y = load Y[i, l]
-    t <- add(t, y) over l
-  P[i] = t";
-        let of = |source: &str| text(&written_out(&body(source)).unwrap());
-        assert_eq!(of(one), of(two));
-        assert_eq!(of(one).matches("for ").count(), 3);
-    }
-
-    /// A row a thread scans and a row it stores twice, over one range: `second` stands in the second loop.
-    fn two_walks(second: &str) -> String {
-        format!(
-            "for i in 0..64:
-  for k in 0..4096:
-    x = load S[i, k]
-    s <- add(s, x) over k
-    C[i, k] = s
-  for j in 0..4096:
-{second}
-  Y[i] = s"
-        )
-    }
-
-    /// The optimized Kernel IR body of `given`: its loops over `k` or `j`, and its loads of `S`.
-    fn walks_and_loads(given: &str) -> (usize, usize) {
-        let out = text(&crate::normalize::optimize_body(&body(given)).unwrap());
-        (
-            out.matches("for ").count() - 1,
-            out.matches("load S").count(),
-        )
-    }
-
-    #[test]
-    fn a_thread_walks_a_range_once_where_neither_walk_waits_on_the_other() {
-        let given = two_walks("    y = load S[i, j]\n    v = 2 * y\n    W[i, j] = v");
-        assert_eq!(walks_and_loads(&given), (1, 1));
-    }
-
-    #[test]
-    fn a_walk_that_reads_what_the_other_stores_or_totals_stays_apart() {
-        for second in [
-            "    y = load C[i, j]\n    v = 2 * y\n    W[i, j] = v",
-            "    y = load S[i, j]\n    v = s * y\n    W[i, j] = v",
-            "    y = load S[i, j]\n    v = 2 * y\n    C[i, j] = v",
-        ] {
-            assert_eq!(walks_and_loads(&two_walks(second)).0, 2, "{second}");
+        for held in stmt.nested() {
+            stores(&held, inside, found, met);
         }
     }
+}
 
-    #[test]
-    fn walks_that_load_nothing_in_common_stay_apart() {
-        // Two rows' sums: joined they would load nothing once that they load twice apart.
-        let given = "for i in 0..64:
-  for k in 0..128:
-    x = load S[i, k]
-    s <- add(s, x) over k
-  for j in 0..128:
-    y = load S[i + 64, j]
-    t <- add(t, y) over j
-  Y[i] = s
-  Z[i] = t";
-        assert_eq!(walks_and_loads(given), (2, 2));
+/// The stores `sites` as one nest over the box of their parameters, where they fill it: each is the one computation at
+/// cells of its own, the solver says the box all of them stand in ([`over_one_box`]), and the cells of the box are as
+/// many as the trips their loops take between them. A kernel stores each cell once, so every cell of the box is then
+/// stored by one of them.
+fn one_nest(sites: &[&Site], stored: &HashMap<Name, &Stored>) -> Option<Arc<Statement>> {
+    let (cone, result, axes, cell) = over_one_box(sites).ok()?;
+    let cells = (axes.iter()).try_fold(1i64, |cells, axis| {
+        cells.checked_mul(axis.extent.as_static()?)
+    })?;
+    let trips: i64 = sites.iter().map(|site| stored[&site.name()].trips).sum();
+    if cells != trips {
+        return None;
+    }
+    let write = &stored[&sites[0].name()].write;
+    let mut held = cone.stmts().to_vec();
+    held.push(Arc::new(Statement::Write(Write {
+        index: cell.into(),
+        values: Arc::from([result]),
+        ..write.clone()
+    })));
+    let nest = (axes.into_iter().rev()).fold(Body::new(held), |body, axis| {
+        Body::new(vec![Loop::over(axis, body)])
+    });
+    Some(nest.stmts()[0].clone())
+}
+
+/// `body` with some stores of one buffer made the one nest they are, or `None` where it holds none such.
+///
+/// Every store is read as a site ([`Sites::stored`]): the value it writes, as the rule for what is a subroutine reads
+/// a value, and the cell it writes it at. The stores that are one computation once their integers are left out
+/// ([`by_value`]) are places of it, and the solver says the box they stand in. Those of a set that fill their box are
+/// one nest over it: all of the set, or else two of it. A store whose value loads its own buffer is the step of a
+/// state, and is none of them.
+fn stores_over_one_box(body: &Body) -> Result<Option<Body>> {
+    let (mut found, mut met) = (Vec::new(), 0);
+    stores(body, Some(1), &mut found, &mut met);
+    let stored: HashMap<Name, &Stored> = found.iter().map(|held| (held.label, held)).collect();
+    let sites_of = Sites::of(body, &[]);
+    let mut by_buffer: BTreeMap<Name, Vec<Site>> = BTreeMap::new();
+    for held in &found {
+        let write = &held.write;
+        if let Some(site) = sites_of.stored(write.values[0], &write.index, held.label)?
+            && !site.loads().contains(&write.output)
+        {
+            by_buffer.entry(write.output).or_default().push(site);
+        }
+    }
+    for sites in by_buffer.into_values().filter(|sites| sites.len() > 1) {
+        for set in by_value(sites, false)?.into_iter().flatten() {
+            let all: Vec<&Site> = set.iter().collect();
+            let pairs =
+                (0..set.len()).flat_map(|one| (one + 1..set.len()).map(move |other| (one, other)));
+            let pairs = pairs.map(|(one, other)| vec![&set[one], &set[other]]);
+            for some in [all].into_iter().chain(pairs).filter(|some| some.len() > 1) {
+                let Some(nest) = one_nest(&some, &stored) else {
+                    continue;
+                };
+                let gone: HashSet<usize> = (some.iter())
+                    .map(|site| stored[&site.name()].ordinal)
+                    .collect();
+                let mut met = 0;
+                let rest = body.map_stmts(&mut |stmt| {
+                    let stores = matches!(**stmt, Statement::Write(_));
+                    met += usize::from(stores);
+                    (!stores || !gone.contains(&(met - 1))).then(|| stmt.clone())
+                });
+                let (nest, _) = named_apart(&nest, &mut calls::names(body));
+                // The points of a box fix its edges and not their order: the loops stand in the order of the cell
+                // they store, whatever order the parameters were found in.
+                let nest = free_loops_in_storage_order(&Body::new(vec![nest]))?;
+                let mut stmts = rest.pruned(&[])?.stmts().to_vec();
+                stmts.extend(nest.stmts().iter().cloned());
+                if let Some(joined) = scope_in_store_order(&Body::new(stmts)) {
+                    return Ok(Some(joined));
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// `body` with the stores of a buffer that are one computation at the cells of one box one nest over it, whatever
+/// parts they were given in: two loops, a loop and its trips, every trip written out, or blocks each at rows of its
+/// own ([`stores_over_one_box`]). It decides nothing but that: a kernel written in pieces has the form of the one
+/// written whole.
+pub(super) fn nests_that_go_on(body: &Body) -> Result<Body> {
+    if body.writes().len() == body.buffers().1.len() {
+        return Ok(body.clone());
+    }
+    // A store is read with copies of the values it computes, so every value and every loop has a name of its own.
+    let given = rename_ssa_sequential(body);
+    let mut out = given.clone();
+    while let Some(joined) = stores_over_one_box(&out)? {
+        out = rename_ssa_sequential(&joined);
+    }
+    Ok(match out.ptr_eq(&given) {
+        true => body.clone(),
+        false => out,
+    })
+}
+
+// --- nests over the same loops -----------------------------------------------------------------------------
+
+/// One sibling nest: its free loops from the outermost, and what they hold with every statement in the innermost.
+struct Nest {
+    chain: Vec<Loop>,
+    terminal: Body,
+    /// Whether it is a loop of reductions alone, which stays the one loop it is.
+    folds: bool,
+}
+
+impl Nest {
+    /// The nest `stmt` heads: a free loop that stores, or a loop of reductions alone, a nest of that one loop.
+    fn of(stmt: &Arc<Statement>) -> Option<Nest> {
+        let Statement::Loop(l) = &**stmt else {
+            return None;
+        };
+        let stored = &l.body.buffers().1;
+        if l.is_reduce() && stored.is_empty() {
+            let (chain, terminal) = (vec![l.clone()], l.body.clone());
+            return Some(Nest {
+                chain,
+                terminal,
+                folds: true,
+            });
+        }
+        if !free(l) || stored.is_empty() || l.body.calls_on_own_stores() {
+            return None;
+        }
+        let (chain, terminal) = free_chain(l);
+        Some(Nest {
+            chain,
+            terminal,
+            folds: false,
+        })
     }
 
-    /// A reduction that loads back what its loop stores stays with the store.
-    #[test]
-    fn a_reduction_of_what_its_loop_stores_stays() {
-        let given = body(
-            "for k in 0..3:
-  x = load X[k]
-  s <- add(s, x) over k
-  O[k] = s
-  y = load O[k]
-  t <- add(t, y) over k
-  z = load Z[k]
-  u <- add(u, z) over k",
-        );
-        let parts = reductions_apart(&given.stmts()[0]).unwrap();
-        let folds = |part: &Arc<Statement>| Body::new(vec![part.clone()]).accums().len();
-        assert_eq!(parts.iter().map(folds).collect::<Vec<_>>(), [1, 2]);
+    /// Whether the loop `at` carries a state of the nest: a load of a buffer the nest stores reads, along that loop,
+    /// the cell another trip stores, or one the solver cannot place. The nest's own store and its own load are two
+    /// places of one table, as the store of one nest and the load of another are ([`trips_between`]). Such a loop
+    /// runs its trips in order.
+    fn carries(&self, at: usize) -> bool {
+        let trips = trips_between(self, self, &[(at, at)]);
+        trips.is_none_or(|all| all.iter().any(|trips| trips[0] != Some(0)))
     }
+
+    /// Whether the nest may share the loops `own` of its chain, given from the outermost of the shared nest: the
+    /// others stand inside them, and the loops that carry a state ([`Nest::carries`]) keep their order among
+    /// themselves.
+    fn shares(&self, own: &[usize]) -> bool {
+        let rest = (0..self.chain.len()).filter(|at| !own.contains(at));
+        let order = own.iter().copied().chain(rest);
+        order.filter(|at| self.carries(*at)).is_sorted()
+    }
+
+    /// Whether the two, each a loop of reductions alone, walk alike: one loop cannot start one sum and go on with
+    /// another.
+    fn folds_with(&self, other: &Nest) -> bool {
+        let (l, m) = (&self.chain[0], &other.chain[0]);
+        l.axis.extent == m.axis.extent
+            && l.axis.window == m.axis.window
+            && (l.seed, l.unroll, l.unrolled) == (m.seed, m.unroll, m.unrolled)
+            && l.range == m.range
+            && l.step == m.step
+    }
+
+    /// What the nest computes, alone and with every statement in its innermost loop: which of two nests leads is told
+    /// by this, never by where they stand in the body.
+    fn key(&self) -> Result<Number> {
+        let alone =
+            (self.chain.iter().rev()).fold(self.terminal.clone(), |body, held| held.around(body));
+        let alone = canonicalize_expressions(&alone, &[], true)?;
+        Ok(digest(&alone, None, Chains::Flat).0)
+    }
+
+    /// Where the nest touches a buffer itself: the buffer, whether it stores there, and the index.
+    fn touches(&self) -> Vec<(Name, bool, Vec<Expression>)> {
+        let mut out = Vec::new();
+        for stmt in self.terminal.iter_stmts() {
+            match &*stmt {
+                Statement::Load(load) => out.push((load.input, false, load.index.to_vec())),
+                Statement::Write(write) => out.push((write.output, true, write.index.to_vec())),
+                _ => {}
+            }
+        }
+        out
+    }
+}
+
+/// One digit of a loop of a nest: the loop by its place in the chain, the number the digit is taken by, and how many
+/// values it takes. A loop whole is its one digit.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Piece {
+    held: usize,
+    by: i64,
+    extent: i64,
+}
+
+impl Piece {
+    /// Whether the two are digits of one loop that hold a value of it in common.
+    fn meets(&self, other: &Piece) -> bool {
+        self.held == other.held
+            && self.by < other.by * other.extent
+            && other.by < self.by * self.extent
+    }
+}
+
+impl Nest {
+    /// The ranges of the nest's loops.
+    fn ranges(&self) -> SimplifyCtx {
+        (self.chain.iter()).fold(SimplifyCtx::empty(), |ctx, held| {
+            extend_simplify_ctx(&ctx, &held.axis)
+        })
+    }
+
+    /// The ranges `read` is read under: those of every loop the nest holds, in its chain and inside its statements.
+    /// A name none of them binds is a loop around the nest, and ends at no known number.
+    fn reach(&self, read: &[Expression]) -> SimplifyCtx {
+        let held = self.terminal.iter_stmts();
+        let inside = held.iter().filter_map(|stmt| match &**stmt {
+            Statement::Loop(l) => Some(&l.axis),
+            _ => None,
+        });
+        let ctx = inside.fold(self.ranges(), |ctx, axis| extend_simplify_ctx(&ctx, axis));
+        let named: BTreeSet<Name> = read.iter().flat_map(|e| e.free_vars()).collect();
+        (named.iter())
+            .filter(|name| !ctx.ranges.contains_key(*name))
+            .fold(ctx.clone(), |ctx, name| {
+                ctx.extend(name, Interval::new(0, SYMBOLIC_AXIS_HI), None)
+            })
+    }
+
+    /// `e` as one number in digits of the nest's loops, the most significant first: a loop, a quotient or a remainder
+    /// of one by a number, or several of them side by side. `None` where it is no such number, or reads something
+    /// that is no loop of the nest.
+    fn number(&self, e: &Expression) -> Option<Vec<Piece>> {
+        let read = in_their_digits(std::slice::from_ref(e), &self.ranges(), false);
+        let mut pieces: HashMap<Name, Piece> = HashMap::new();
+        for name in e.free_vars() {
+            let held = self.chain.iter().position(|l| l.axis.name == name)?;
+            let extent = self.chain[held].axis.extent.as_static()?;
+            match read.cut.get(&name) {
+                Some(cut) => pieces.extend(cut.iter().map(|digit| {
+                    let (by, extent) = (digit.by, digit.extent);
+                    (digit.name, Piece { held, by, extent })
+                })),
+                None => drop(pieces.insert(
+                    name,
+                    Piece {
+                        held,
+                        by: 1,
+                        extent,
+                    },
+                )),
+            }
+        }
+        let sum = Affine::of(&read.held[0], &|_| true)?;
+        let digits = number_itself(&sum, &|name| pieces.get(&name).map(|piece| piece.extent))?;
+        (digits.iter().rev())
+            .map(|digit| pieces.get(&digit.name).copied())
+            .collect()
+    }
+
+    /// The nest with each loop in the digits `pieces` name of it, and in those its own reads say where the two
+    /// agree, and where each digit stands in its chain. `None` where the digits named do not nest in one another, or
+    /// name part of a loop that stays whole: one the nest reads its own store back along, or one over a window.
+    fn in_pieces(&self, pieces: &[Piece]) -> Option<(Nest, Vec<(Piece, usize)>)> {
+        let ranges = self.ranges();
+        let (mut chain, mut stands) = (Vec::new(), Vec::new());
+        let mut sigma: HashMap<Name, Expression> = HashMap::new();
+        for (held, walked) in self.chain.iter().enumerate() {
+            let name = walked.axis.name;
+            let whole = |chain: &mut Vec<Loop>, stands: &mut Vec<(Piece, usize)>, extent: i64| {
+                stands.push((
+                    Piece {
+                        held,
+                        by: 1,
+                        extent,
+                    },
+                    chain.len(),
+                ));
+                chain.push(walked.clone());
+            };
+            let named = pieces.iter().filter(|piece| piece.held == held);
+            let Some(extent) = walked.axis.extent.as_static() else {
+                if named.clone().next().is_some() {
+                    return None;
+                }
+                chain.push(walked.clone());
+                continue;
+            };
+            let ends = |piece: &Piece| [piece.by, piece.by * piece.extent];
+            let asked: BTreeSet<i64> = (named.flat_map(ends))
+                .filter(|end| 1 < *end && *end < extent)
+                .collect();
+            let stays =
+                self.folds || walked.axis.window.is_some() || self.terminal.reads_back(&name);
+            if stays {
+                if !asked.is_empty() {
+                    return None;
+                }
+                whole(&mut chain, &mut stands, extent);
+                continue;
+            }
+            // The digits the nest's own reads say are kept where every digit asked for is still one of them.
+            let kept = |by: &BTreeSet<i64>| {
+                let made = cut(name, extent, by, false);
+                let ends = |end: &i64| {
+                    let digits = made.iter().flat_map(|made| made.iter());
+                    digits.clone().any(|digit| digit.by == *end)
+                };
+                asked.iter().all(ends).then_some(made)
+            };
+            // A digit asked for stays whole: the nest's own reads cut the loop only outside it.
+            let inside = |end: &i64| {
+                let mut named = pieces.iter().filter(|piece| piece.held == held);
+                named.any(|piece| piece.by < *end && *end < piece.by * piece.extent)
+            };
+            let own = divisors(&self.terminal, name, &ranges);
+            let own = own.into_iter().filter(|end| !inside(end));
+            let with: BTreeSet<i64> = asked.iter().copied().chain(own).collect();
+            let Some(made) = kept(&with).or_else(|| kept(&asked))? else {
+                whole(&mut chain, &mut stands, extent);
+                continue;
+            };
+            for digit in made.iter().rev() {
+                let (by, extent) = (digit.by, digit.extent);
+                stands.push((Piece { held, by, extent }, chain.len()));
+                chain.push(Loop {
+                    axis: Axis::new(&digit.name, Dim::static_(extent), None),
+                    ..walked.clone()
+                });
+            }
+            sigma.insert(name, made.sum().expression());
+        }
+        if sigma.is_empty() {
+            let (chain, terminal) = (self.chain.clone(), self.terminal.clone());
+            let folds = self.folds;
+            return Some((
+                Nest {
+                    chain,
+                    terminal,
+                    folds,
+                },
+                stands,
+            ));
+        }
+        let ctx = (chain.iter()).fold(SimplifyCtx::empty(), |ctx, held| {
+            extend_simplify_ctx(&ctx, &held.axis)
+        });
+        let terminal =
+            with_expressions_simplified(&self.terminal, &ctx, &|e| e.substitute(&sigma)).ok()?;
+        let folds = self.folds;
+        Some((
+            Nest {
+                chain,
+                terminal,
+                folds,
+            },
+            stands,
+        ))
+    }
+}
+
+/// The digits two numbers of the same extent are both cut into, each pair a digit of `a` and the digit of `b` that
+/// takes the same values with it: `h` over six values and `3 * a + b` are two pairs, the half of `h` with `a` and
+/// what it leaves with `b`. None where the two take other numbers of values, or their digits do not nest.
+fn refined(a: &[Piece], b: &[Piece]) -> Vec<(Piece, Piece)> {
+    // Each digit with what it is taken by in the number, the least significant first, and how many values the
+    // number takes.
+    let weighed = |pieces: &[Piece]| -> Option<(Vec<(i64, Piece)>, i64)> {
+        let (mut by, mut out) = (1i64, Vec::with_capacity(pieces.len()));
+        for piece in pieces.iter().rev() {
+            out.push((by, *piece));
+            by = by.checked_mul(piece.extent)?;
+        }
+        Some((out, by))
+    };
+    let (Some((a, all)), Some((b, total))) = (weighed(a), weighed(b)) else {
+        return Vec::new();
+    };
+    if all != total {
+        return Vec::new();
+    }
+    let mut ends: BTreeSet<i64> = a.iter().chain(&b).map(|(by, _)| *by).collect();
+    ends.insert(all);
+    let ends: Vec<i64> = ends.into_iter().collect();
+    if !ends.windows(2).all(|pair| pair[1] % pair[0] == 0) {
+        return Vec::new();
+    }
+    let part = |held: &[(i64, Piece)], from: i64, to: i64| {
+        let (by, piece) = held.iter().rev().find(|(by, _)| *by <= from)?;
+        Some(Piece {
+            held: piece.held,
+            by: piece.by * (from / by),
+            extent: to / from,
+        })
+    };
+    (ends.windows(2))
+        .filter_map(|pair| Some((part(&a, pair[0], pair[1])?, part(&b, pair[0], pair[1])?)))
+        .collect()
+}
+
+/// Two nests over the loops that are one loop of both, and each pair of those by its places in the two chains.
+type Shared = (Nest, Nest, Vec<(usize, usize)>);
+
+/// `one` and `other` over the loops that are one loop of both, each nest in the digits those loops are of its own,
+/// and each pair by its places in the two chains.
+///
+/// Two loops are one where the nests touch one buffer at one position by them: first where one stores what the other
+/// loads, then where both load or both store. What the two hold at
+/// the positions of such a buffer is the table of one computation at two places, and the solver ([`solve`]) says
+/// its parameters and what each nest passes for each. A parameter both pass as a number in digits of their own loops
+/// is a loop of both, digit by digit ([`refined`]): a loop of one read as two of the other, a quotient of one loop
+/// read as a loop of the other, and two loops over the same cells in another order are found alike. The loops left
+/// pair by their extent, in the order each nest has them: its storage order, which no order the nest was given in
+/// decides ([`super::axes::free_loops_in_storage_order`]), each loop in the digits its own reads say.
+fn sharing(one: &Nest, other: &Nest) -> Option<Shared> {
+    let mut found: Vec<(Piece, Piece)> = Vec::new();
+    let (ours, theirs) = (one.touches(), other.touches());
+    let given = [one.ranges(), other.ranges()];
+    let reads = |nest: &Nest, e: &Expression| {
+        let read = e.free_vars();
+        nest.chain.iter().any(|held| read.contains(&held.axis.name))
+    };
+    let known = |nest: &Nest, e: &Expression| {
+        let held = |name: &Name| nest.chain.iter().any(|held| held.axis.name == *name);
+        e.free_vars().iter().all(held)
+    };
+    for across in [true, false] {
+        for (buffer, stores, index) in &ours {
+            let met = theirs.iter().filter(|(its, stored, at)| {
+                its == buffer && (stores != stored) == across && at.len() == index.len()
+            });
+            for (_, _, at) in met {
+                // A position neither reads by a loop says nothing of the loops, and one that reads something
+                // that is no loop of its nest, a loop inside it or one around both, is read at no known range.
+                let read = (index.iter().zip(at)).filter(|(e, f)| {
+                    (reads(one, e) || reads(other, f)) && known(one, e) && known(other, f)
+                });
+                let (held, its): (Vec<Expression>, Vec<Expression>) =
+                    read.map(|(e, f)| (e.clone(), f.clone())).unzip();
+                if held.is_empty() {
+                    continue;
+                }
+                let Some(solved) = solve(&[held, its], &[&given[0], &given[1]]) else {
+                    continue;
+                };
+                for (e, f) in solved.passed[0].iter().zip(&solved.passed[1]) {
+                    let (Some(a), Some(b)) = (one.number(e), other.number(f)) else {
+                        continue;
+                    };
+                    for (u, v) in refined(&a, &b) {
+                        if !found.iter().any(|(a, b)| a.meets(&u) || b.meets(&v)) {
+                            found.push((u, v));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let (ours, theirs): (Vec<Piece>, Vec<Piece>) = found.iter().copied().unzip();
+    let ((one, stands), (other, stood)) = (one.in_pieces(&ours)?, other.in_pieces(&theirs)?);
+    let at = |stands: &[(Piece, usize)], piece: &Piece| {
+        let held = stands.iter().find(|(held, _)| held == piece);
+        held.map(|(_, at)| *at)
+    };
+    let pairs: Option<Vec<(usize, usize)>> = (found.iter())
+        .map(|(u, v)| Some((at(&stands, u)?, at(&stood, v)?)))
+        .collect();
+    let mut pairs = pairs?;
+    for (v, theirs) in other.chain.iter().enumerate() {
+        let open = |u: &usize| {
+            !pairs.iter().any(|(a, b)| a == u || *b == v)
+                && one.chain[*u].axis.extent == theirs.axis.extent
+        };
+        if let Some(u) = (0..one.chain.len()).find(open) {
+            pairs.push((u, v));
+        }
+    }
+    Some((one, other, pairs))
+}
+
+/// Whether every cell `loader` loads of a buffer `storer` stores is stored by the time it is loaded, the two nests
+/// in the loops `pairs` share: each pair a loop of the storer and the loop of the loader that is one with it, from
+/// the outermost. `ahead` says the storer stands ahead of the loader inside those loops.
+///
+/// A kernel stores each cell once, and a load of a buffer it stores reads what it stores there. A position neither
+/// nest reads by a loop is the same at every trip: where the two stand a whole number apart there, they are two
+/// cells and one never waits on the other. What the two hold at the other positions is the table of one computation
+/// at two places, the store and the load, and the solver ([`solve`]) says its parameters and what each passes for
+/// each. Where they pass values that never meet for some parameter, they are two cells again. Otherwise the shared
+/// loops say, from the outermost, by the parameters the storer passes that loop for: where the loader passes the same
+/// less a whole number of trips, the cell is stored that many trips before, since such a loop runs its trips in order
+/// (`Body::reads_back`); where it reads the cell of a later trip, or of no one trip, it is not; and where it reads the
+/// cell of the same trip, the next loop says. A cell of the same trip of every shared loop is stored by then only
+/// where the storer stands ahead.
+fn stored_by_then(storer: &Nest, loader: &Nest, pairs: &[(usize, usize)], ahead: bool) -> bool {
+    let Some(all) = trips_between(storer, loader, pairs) else {
+        return false;
+    };
+    let by_then = |trips: &Vec<Option<i64>>| {
+        for held in trips {
+            match held {
+                Some(0) => {}
+                Some(before) => return *before > 0,
+                None => return false,
+            }
+        }
+        ahead
+    };
+    all.iter().all(by_then)
+}
+
+/// For each load of `loader` that may read a cell `storer` stores: the trips of each loop of `pairs`, from the
+/// outermost, between the store of the cell and its load, `None` for a loop along which that is no one whole number.
+/// `None` in all where the solver cannot say what the two pass.
+fn trips_between(
+    storer: &Nest,
+    loader: &Nest,
+    pairs: &[(usize, usize)],
+) -> Option<Vec<Vec<Option<i64>>>> {
+    let mut all = Vec::new();
+    let sigma: HashMap<Name, Expression> = (pairs.iter())
+        .map(|(u, v)| {
+            let (theirs, ours) = (&loader.chain[*v].axis, &storer.chain[*u].axis);
+            (theirs.name, Expression::var(&ours.name))
+        })
+        .collect();
+    let of = |nest: &Nest, e: &Expression| {
+        let read = e.free_vars();
+        (nest.chain.iter()).any(|held| read.contains(&held.axis.name))
+    };
+    // How far `held` stands past `read`, the loader's loops read as the storer's, where that is a whole number.
+    let past = |held: &Expression, read: &Expression| {
+        Affine::difference(held, &read.substitute(&sigma), &|_| true)
+            .filter(|gap| gap.terms.is_empty())
+            .map(|gap| gap.constant)
+    };
+    let stored = storer
+        .touches()
+        .into_iter()
+        .filter(|(_, stores, _)| *stores);
+    for (buffer, _, index) in stored {
+        let loads = loader.touches().into_iter();
+        for (_, _, at) in loads.filter(|(its, stores, _)| *its == buffer && !stores) {
+            if at.len() != index.len() {
+                return None;
+            }
+            let fixed =
+                |position: &usize| !of(storer, &index[*position]) && !of(loader, &at[*position]);
+            let apart = (0..index.len())
+                .filter(fixed)
+                .any(|position| past(&index[position], &at[position]).is_some_and(|gap| gap != 0));
+            if apart {
+                continue;
+            }
+            // The store and the load as two places of one computation, at the positions a loop reads.
+            let read: Vec<usize> = (0..index.len()).filter(|at| !fixed(at)).collect();
+            let rows = [
+                read.iter().map(|at| index[*at].clone()).collect::<Vec<_>>(),
+                read.iter().map(|position| at[*position].clone()).collect(),
+            ];
+            let given = [storer.reach(&rows[0]), loader.reach(&rows[1])];
+            let passed: Vec<(Expression, Expression)> = match read.is_empty() {
+                true => Vec::new(),
+                false => {
+                    let [ours, theirs] = rows;
+                    let ranges = [&given[0], &given[1]];
+                    let solved = solve(&[ours, theirs], &ranges)?;
+                    let [ours, theirs] = [&solved.passed[0], &solved.passed[1]];
+                    ours.iter().cloned().zip(theirs.iter().cloned()).collect()
+                }
+            };
+            let never_meet = |(held, with): &(Expression, Expression)| match (
+                held.range(&given[0]),
+                with.range(&given[1]),
+            ) {
+                (Some(held), Some(with)) => held.hi < with.lo || with.hi < held.lo,
+                _ => false,
+            };
+            if passed.iter().any(never_meet) {
+                continue;
+            }
+            // The trips of each shared loop between the store of the cell and its load, from the outermost.
+            let trips = pairs.iter().map(|(u, _)| -> Option<i64> {
+                let axis = storer.chain[*u].axis.name;
+                let mut before = None;
+                for (held, with) in passed.iter().filter(|(held, _)| held.reads(axis)) {
+                    let by = Affine::of(held, &|_| true)?.terms.get(&axis).copied()?;
+                    let gap = past(held, with)?;
+                    let trips = (by != 0 && gap % by == 0).then_some(gap / by)?;
+                    if before.is_some_and(|held| held != trips) {
+                        return None;
+                    }
+                    before = Some(trips);
+                }
+                before
+            });
+            all.push(trips.collect());
+        }
+    }
+    Some(all)
+}
+
+/// Whether `one` and `other` may run in the loops `pairs` share, each pair a loop of `one` and the loop of `other` that
+/// is one with it, from the outermost: neither reads inside a subroutine a buffer the other stores, and each loads
+/// what the other stores in the same trip or an earlier one ([`stored_by_then`]). What one stores and the other loads
+/// in one trip, the order of the shared scope says ([`over_shared`]). The two may store one buffer where each stores
+/// cells of its own, the seed of a state and its steps: at some position of every two of their stores the ranges of
+/// the two never meet. Two stores that may fill one cell run in the order they were given, and share no loop.
+fn in_step(one: &Nest, other: &Nest, pairs: &[(usize, usize)]) -> bool {
+    let (stores, stored) = (
+        names(&one.terminal.buffers().1),
+        names(&other.terminal.buffers().1),
+    );
+    // A buffer read inside a subroutine is read at cells the nest does not say.
+    let called = |nest: &Nest, waited: &BTreeSet<Name>| {
+        nest.terminal.iter_stmts().iter().any(|stmt| {
+            let read = stmt.external_reads();
+            matches!(&**stmt, Statement::Call(_)) && read.iter().any(|name| waited.contains(name))
+        })
+    };
+    let under = |nest: &Nest| {
+        let ctx = SimplifyCtx::empty();
+        (nest.chain.iter()).fold(ctx, |ctx, held| extend_simplify_ctx(&ctx, &held.axis))
+    };
+    let (ours, theirs) = (under(one), under(other));
+    let never_meet =
+        |held: &Expression, with: &Expression| match (held.range(&ours), with.range(&theirs)) {
+            (Some(held), Some(with)) => held.hi < with.lo || with.hi < held.lo,
+            _ => false,
+        };
+    let own_cells = |(buffer, _, index): &(Name, bool, Vec<Expression>)| {
+        let touched = other.touches();
+        let mut beside = touched
+            .iter()
+            .filter(|(held, stores, _)| held == buffer && *stores);
+        beside.all(|(.., at)| {
+            index.len() == at.len()
+                && index
+                    .iter()
+                    .zip(at)
+                    .any(|(held, with)| never_meet(held, with))
+        })
+    };
+    let back: Vec<(usize, usize)> = pairs.iter().map(|(u, v)| (*v, *u)).collect();
+    (one.touches().iter())
+        .filter(|(_, stores, _)| *stores)
+        .all(own_cells)
+        && !called(other, &stores)
+        && !called(one, &stored)
+        && stored_by_then(one, other, pairs, true)
+        && stored_by_then(other, one, &back, true)
+}
+
+/// `one` and `other` as one nest over the loops `pairs` share, in the order `one` has them: each keeps its other
+/// loops inside, around what it holds, and `one` stands ahead of `other` inside where `first`.
+///
+/// A statement that loads a cell the other nest stores in the same trip stands behind the one that stores it, whichever
+/// nest stands ahead. `None` where two statements would each stand behind the other: the nests stay two.
+fn over_shared(
+    one: &Nest,
+    other: &Nest,
+    pairs: &[(usize, usize)],
+    first: bool,
+) -> Option<Arc<Statement>> {
+    let inside = |nest: &Nest, shared: &dyn Fn(usize) -> bool, terminal: Body| {
+        let own = (0..nest.chain.len()).rev().filter(|at| !shared(*at));
+        own.fold(terminal, |body, at| nest.chain[at].around(body))
+    };
+    let sigma: HashMap<Name, Expression> = (pairs.iter())
+        .map(|(u, v)| {
+            (
+                other.chain[*v].axis.name,
+                Expression::var(&one.chain[*u].axis.name),
+            )
+        })
+        .collect();
+    let theirs = match one.folds {
+        // What a reduction folds over is a name, and takes the shared loop's.
+        true => {
+            let names: HashMap<Name, Name> = (pairs.iter())
+                .flat_map(|(u, v)| {
+                    let (ours, theirs) = (one.chain[*u].axis.name, other.chain[*v].axis.name);
+                    [(theirs, ours), (ours, theirs)]
+                })
+                .collect();
+            let renamed = &mut |stmt: &Arc<Statement>| Statement::rename(stmt, &names);
+            other.terminal.map_each(renamed)
+        }
+        false => other.terminal.substitute(&sigma),
+    };
+    let ours = inside(
+        one,
+        &|at| pairs.iter().any(|(u, _)| *u == at),
+        one.terminal.clone(),
+    );
+    let theirs = inside(other, &|at| pairs.iter().any(|(_, v)| *v == at), theirs);
+    // Both nests read the shared loops by `one`'s names here, so each shared loop is one with itself.
+    let own: Vec<(usize, usize)> = pairs.iter().map(|(u, _)| (*u, *u)).collect();
+    let alone = |stmt: &Arc<Statement>| Nest {
+        chain: one.chain.clone(),
+        terminal: Body::new(vec![stmt.clone()]),
+        folds: one.folds,
+    };
+    let (ahead, behind) = match first {
+        true => (ours, theirs),
+        false => (theirs, ours),
+    };
+    // The statements of the scope, each by its nest and its place there.
+    let nests = [&ahead, &behind];
+    let place = |nest: usize| (0..nests[nest].len()).map(move |at| (nest, at));
+    let order: Vec<(usize, usize)> = place(0).chain(place(1)).collect();
+    let stands: HashMap<(usize, usize), usize> = order
+        .iter()
+        .enumerate()
+        .map(|(at, held)| (*held, at))
+        .collect();
+    // A statement waits on those of its own nest as it did there, and on one of the other nest that stores, in the
+    // same trip, what it loads.
+    let within = nests.map(|nest| ordering_constraints(nest, true));
+    let parts = nests.map(|nest| nest.stmts().iter().map(alone).collect::<Vec<Nest>>());
+    let waits: Vec<HashSet<usize>> = (order.iter())
+        .map(|&(nest, at)| {
+            let other = 1 - nest;
+            let stores =
+                |by: &usize| !stored_by_then(&parts[other][*by], &parts[nest][at], &own, false);
+            let across = (0..parts[other].len())
+                .filter(stores)
+                .map(|by| stands[&(other, by)]);
+            let within = within[nest][at].iter().map(|by| stands[&(nest, *by)]);
+            within.chain(across).collect()
+        })
+        .collect();
+    let both = Body::new(
+        order
+            .iter()
+            .map(|(nest, at)| nests[*nest].stmts()[*at].clone())
+            .collect(),
+    );
+    let both = both.topological_order(&waits).ok()?;
+    let shared = (0..one.chain.len())
+        .rev()
+        .filter_map(|at| pairs.iter().find(|(u, _)| *u == at));
+    let nest = shared.fold(both, |body, (u, v)| {
+        // A window is the shared loop's whichever of the two nests brings it.
+        let mut held = one.chain[*u].clone();
+        if held.axis.window.is_none() {
+            Arc::make_mut(&mut held.axis).window = other.chain[*v].axis.window.clone();
+        }
+        held.around(body)
+    });
+    Some(nest.stmts()[0].clone())
+}
+
+/// `body` with its sibling nests over the loops they share, in every scope: a loop of one nest is a loop of another
+/// where the two touch one buffer at one position by it, and otherwise by its extent ([`sharing`]). A loop of
+/// reductions alone is a nest of its one loop, and shares it with another such that walks alike
+/// ([`Nest::folds_with`]). The shared loops stand outermost
+/// and each nest keeps its other loops inside. A nest joins the one ahead of it only where it may run in step with it
+/// ([`in_step`]), and the nests inside a shared loop share theirs the same way. Of two nests the one that computes
+/// the lesser thing leads ([`Nest::key`]): the shared loops stand in its order, and its loops pair first.
+pub(super) fn nests_over_shared_loops(body: &Body) -> Result<Body> {
+    let mut stmts: Vec<Arc<Statement>> = loops_named_apart(body.stmts());
+    let merged = |stmts: &[Arc<Statement>]| -> Result<Option<Vec<Arc<Statement>>>> {
+        // The nests in the order of what they compute: which two are tried first is no fact of where they stand.
+        let found: Vec<(usize, Nest)> = (stmts.iter().enumerate())
+            .filter_map(|(at, stmt)| Some((at, Nest::of(stmt)?)))
+            .collect();
+        if found.len() < 2 {
+            return Ok(None);
+        }
+        // The loops of reductions stand behind them, as they stood: what one waits on, through any statement of the
+        // scope, is no loop with it.
+        let mut nests = Vec::with_capacity(found.len());
+        for (at, nest) in found {
+            let key = match nest.folds {
+                true => None,
+                false => Some(nest.key()?),
+            };
+            nests.push(((nest.folds, key), at, nest));
+        }
+        nests.sort_by(|(a, ..), (b, ..)| a.cmp(b));
+        let before = ordering_constraints(&Body::new(stmts.to_vec()), true);
+        let folds = nests.iter().filter(|(_, _, nest)| nest.folds);
+        let waits: HashMap<usize, HashSet<usize>> = folds
+            .map(|(_, at, _)| (*at, reached_from(*at, |on| before[on].iter().copied())))
+            .collect();
+        for (place, (_, at, lead)) in nests.iter().enumerate() {
+            for (_, other, follow) in &nests[place + 1..] {
+                let held = |name: &Name| lead.terminal.defined().contains(name);
+                if follow.terminal.defined().iter().any(held) || lead.folds != follow.folds {
+                    continue;
+                }
+                // Of two loops of reductions the one that stood first is the loop of both.
+                let (at, other, lead, follow) = match lead.folds && other < at {
+                    true => (other, at, follow, lead),
+                    false => (at, other, lead, follow),
+                };
+                if lead.folds
+                    && (!lead.folds_with(follow)
+                        || waits[at].contains(other)
+                        || waits[other].contains(at))
+                {
+                    continue;
+                }
+                // The loops that are one loop of both, and each nest in the digits those are of its own loops.
+                let Some((lead, follow, mut all)) = sharing(lead, follow) else {
+                    continue;
+                };
+                let (lead, follow) = (&lead, &follow);
+                // The one that stood first in the body runs first inside the shared loops, where neither waits.
+                let leads = at < other;
+                let (one, behind) = match leads {
+                    true => (lead, follow),
+                    false => (follow, lead),
+                };
+                // The shared loops stand in the order the lead has them.
+                all.sort();
+                let stood: Vec<(usize, usize)> = match leads {
+                    true => all.clone(),
+                    false => all.iter().map(|(u, v)| (*v, *u)).collect(),
+                };
+                let (ours, theirs): (Vec<usize>, Vec<usize>) = all.iter().copied().unzip();
+                if all.is_empty()
+                    || !lead.shares(&ours)
+                    || !follow.shares(&theirs)
+                    || !in_step(one, behind, &stood)
+                {
+                    continue;
+                }
+                let Some(nest) = over_shared(lead, follow, &all, leads) else {
+                    continue;
+                };
+                if let Some(joined) = joined_at(stmts, *at.min(other), *at.max(other), nest) {
+                    return Ok(Some(joined));
+                }
+            }
+        }
+        Ok(None)
+    };
+    while let Some(joined) = merged(&stmts)? {
+        stmts = joined;
+    }
+    let inner = |stmt: &Arc<Statement>| -> Result<Arc<Statement>> {
+        let nested = stmt.nested();
+        let bodies: Vec<Body> = (nested.iter())
+            .map(nests_over_shared_loops)
+            .collect::<Result<_>>()?;
+        let same = bodies.iter().zip(nested.iter());
+        Ok(match same.clone().all(|(made, held)| made.ptr_eq(held)) {
+            true => stmt.clone(),
+            false => with_bodies(stmt, bodies),
+        })
+    };
+    let stmts: Result<Vec<Arc<Statement>>> = stmts.iter().map(inner).collect();
+    Ok(body.rebuilt(stmts?))
 }

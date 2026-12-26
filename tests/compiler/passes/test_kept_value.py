@@ -372,13 +372,16 @@ def test_a_kept_value_is_stored_over_its_box_inside_its_buffers() -> None:
     graph.add_node(LoopOp(body=parse_body(_THREE_OF_SIX)), list(shapes), Tensor("out", (3, 4)), node_id="out")
     graph.inputs, graph.outputs = list(shapes), ["out"]
     walk = _walk(graph)
-    (seam,) = _keeps(walk.op)
+    # The sum of the three is a value of the step too: the columns repeat it in the kernel's one loop, so it is a
+    # subroutine of its own, over the step alone.
+    (seam,) = (seam for seam in _keeps(walk.op) if len(seam.target.axes) == 2)
     assert [axis.extent.as_static() for axis in seam.target.axes] == [3, 6]
     loop, (tensor,) = kept_kernel(walk.op, {seam.target: "kept"})
     assert {6 * c + row for c in range(3) for row in (0, 1, 5)} <= _rows_loaded(loop.body, "W") <= set(range(18))
     data = {name: np.random.default_rng(0).uniform(0.1, 1.0, size=shape).astype(np.float32) for name, shape in shapes.items()}
     want = execute_loop_op_cpp(walk.op.loop, data, {"out": (3, 4)})
-    got = dict(zip(loop.outputs, execute_loop_op_cpp(loop, data, {"out": (3, 4), tensor.name: (3, 6)}), strict=True))
+    stored = {"out": (3, 4), tensor.name: tuple(dim.as_static() for dim in tensor.shape)}
+    got = dict(zip(loop.outputs, execute_loop_op_cpp(loop, data, stored), strict=True))
     np.testing.assert_allclose(got["out"], want, rtol=1e-5)
 
 
@@ -490,9 +493,9 @@ def test_where_a_value_can_be_kept_is_read_off_the_kernel_as_building_the_kept_k
 
 
 def _mixed(walk) -> dict[str, str]:
-    """A decision that cuts one seam of ``walk`` and keeps its value of a step: the cut that leaves the value as it is."""
+    """A decision that cuts one seam of ``walk`` and keeps a value of it: the cut that leaves the value as it is."""
     seams = kernel_seams(walk.op)
-    (keep,) = (seam.spelling for seam in seams if "keep" in seam.values)
+    keep = next(seam.spelling for seam in seams if "keep" in seam.values)
     for seam in (seam for seam in seams if "cut" in seam.values):
         built = arm(walk, {seam.spelling: "cut", keep: "keep"})
         if built is None:
@@ -502,11 +505,11 @@ def _mixed(walk) -> dict[str, str]:
         except ValueError:
             continue
         return {seam.spelling: "cut", keep: "keep"}
-    raise AssertionError("no cut leaves the value of a step as it is")
+    raise AssertionError("no cut leaves the kept value as it is")
 
 
 def test_one_decision_cuts_a_seam_and_keeps_a_value_beside_it(run_graph) -> None:
-    """A decision may cut and keep: the seam is cut, and the piece that holds the value of a step keeps it, its
+    """A decision may cut and keep: the seam is cut, and the piece that holds the kept value stores it, its
     placement decided. A cut of what the value reads changes the value, so that decision is none the kernel takes."""
     graph, _, (module, example, _) = graph_from_code(_KEPT)
     walk = _walk(graph)

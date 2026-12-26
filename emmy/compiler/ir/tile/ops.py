@@ -334,10 +334,10 @@ class Sched:
             b = node.operands[1].as_slab() if len(node.operands) > 1 else None
 
             def unit_in_b(name):
-                step = gmem_axis_step(b.load, name, self.tile.inputs)
+                step = gmem_axis_step(b.load, name, self.tile.loaded)
                 return step is not None and abs(step[0]) == 1
 
-            strided_b = b is not None and gmem_axis_step(b.load, view.axis, self.tile.inputs) is not None and not unit_in_b(view.axis)
+            strided_b = b is not None and gmem_axis_step(b.load, view.axis, self.tile.loaded) is not None and not unit_in_b(view.axis)
 
             def side(axes, reach=False):
                 pairs = (order[name] for name in axes if name in order)

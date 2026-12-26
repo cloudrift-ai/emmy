@@ -563,17 +563,17 @@
    {"id":"x0","op":"input","outputs":[["x0","f16",[{"sym":"seq_len","hint":512},3072]]]},
    {"id":"x1","op":"input","outputs":[["x1","f16",[64,3072]]]},
    {"id":"linear__partial","op":"loop","attrs":{"body":[
-    "sub s_2f25e591c426(p0 in 0..2, p1 in 0..seq_len, p2 in 0..64) -> acc0:",
-    "  for a0 in 1536 * p0..1536 * p0 + 1536 of 3072 window(parent=a0 in 0..3072, partition=true):",
-    "    in0 = load x0[p1, a0]",
-    "    in1 = load x1[p2, a0]",
-    "    f32 v0 = in0 * in1",
-    "    acc0 <- add(acc0, v0) over a0",
+    "sub s_a208034f60fa(p0 in 0..seq_len, p1 in 0..64, p2 in 0..3072) -> v0:",
+    "  in0 = load x0[p0, p2]",
+    "  in1 = load x1[p1, p2]",
+    "  f32 v0 = in0 * in1",
     "for a0 in 0..2:",
     "  for a1 in 0..seq_len:",
     "    for a2 in 0..64:",
-    "      v0 = call s_2f25e591c426[x0, x1](a0, a1, a2)",
-    "      linear__partial[a0, a1, a2] = v0"
+    "      for a3 in 1536 * a0..1536 * a0 + 1536 of 3072 window(parent=a3 in 0..3072, partition=true):",
+    "        v0 = call s_a208034f60fa[x0, x1](a1, a2, a3)",
+    "        acc0 <- add(acc0, v0) over a3",
+    "      linear__partial[a0, a1, a2] = acc0"
    ]},"inputs":["x1","x0"],"outputs":[["linear__partial","f32",[2,{"sym":"seq_len","hint":512},64]]]}
   ]},"formed":true},
   {"loop_ir":{"inputs":["linear__partial"],"outputs":["linear"],"nodes":[

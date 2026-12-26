@@ -30,7 +30,7 @@ use crate::{Error, Name, Result};
 /// count doubles a link. Such a chain is a recurrence the roll did not find, and no budget writes it out, so the first
 /// statement past the bound is an error. Whole layers take over a hundred copies of a statement, the tracer unrolling
 /// per-head work into copies that each derive the shared input again: hence 256.
-const WRITTEN_OUT_RATIO: usize = 256;
+pub(super) const WRITTEN_OUT_RATIO: usize = 256;
 
 /// `body` with every call of a subroutine expanded: the subroutine's body at the call's arguments. A call of a
 /// recurrence stays, since a value that reads itself has no body to expand into, and names the recurrence with the
@@ -79,7 +79,7 @@ fn expand(body: &Body, steps: bool) -> Result<Body> {
 }
 
 /// How many statements `body` and the subroutines it reaches hold, each subroutine once.
-fn source_statements(body: &Body, seen: &mut HashSet<usize>) -> usize {
+pub(super) fn source_statements(body: &Body, seen: &mut HashSet<usize>) -> usize {
     let mut count = 0;
     for stmt in body.iter_stmts() {
         count += 1;
@@ -443,7 +443,7 @@ pub(super) fn opened(
 
 /// `body`, the body of a value of a step, read from outside the step of `recurrence`: each read of the recurrence a
 /// call of it, and each value of a step it calls called naming the recurrence.
-fn read_through(body: &Body, recurrence: &SubroutineRef) -> Body {
+pub(super) fn read_through(body: &Body, recurrence: &SubroutineRef) -> Body {
     body.map_stmts(&mut |stmt| {
         Some(match &**stmt {
             Statement::Recur(recur) => Arc::new(Statement::Call(Call {
@@ -481,7 +481,6 @@ pub(super) fn names(body: &Body) -> HashSet<Name> {
 mod tests {
     use super::expand_calls;
     use crate::normalize::testing::*;
-    use crate::normalize::written_out;
     use crate::statement::StatementType;
 
     const PROJECT: &str = "sub project(row in 0..3, col in 0..8) -> sum:
@@ -492,82 +491,6 @@ mod tests {
     sum <- add(sum, product) over k
 ";
 
-    /// Two calls in a loop nest whose row is spelled `k`, as the subroutine spells its reduce axis.
-    fn two_calls(definitions: &str, left: &str, right: &str, offset: usize) -> String {
-        format!(
-            "{definitions}for k in 0..3:
-  for c in 0..8:
-    left = call {left}[x, weight](k, c)
-    right = call {right}[x, weight](k, (c + {offset}) % 8)
-    value = add(left, right)
-    out[k, c] = value"
-        )
-    }
-
-    fn expanded(given: &str) -> String {
-        let out = written_out(&body(given)).unwrap();
-        assert!(out.of_types(&[StatementType::Call]).is_empty());
-        text(&out)
-    }
-
-    #[test]
-    fn two_calls_at_other_columns_share_what_the_column_does_not_reach() {
-        let shifted = expanded(&two_calls(PROJECT, "project", "project", 4));
-        // The row of `x` is read once for both columns, in one loop over the reduce axis the calls share.
-        assert_eq!(shifted.matches("load x[").count(), 1, "{shifted}");
-        assert_eq!(shifted.matches(" <- add(").count(), 2, "{shifted}");
-        assert_eq!(shifted.matches("for ").count(), 3, "{shifted}");
-        // The caller's `k` is its row, and the subroutine's `k` a loop of its own.
-        assert!(shifted.contains("load x[a0, a2]"), "{shifted}");
-        // Equal calls are one demand.
-        let same = expanded(&two_calls(PROJECT, "project", "project", 0));
-        assert_eq!(same.matches(" <- add(").count(), 1, "{same}");
-    }
-
-    #[test]
-    fn two_subroutines_of_one_content_expand_as_one() {
-        let twin = PROJECT.replace("sub project", "sub another");
-        let both = format!("{PROJECT}{twin}");
-        assert_eq!(
-            expanded(&two_calls(&both, "project", "another", 0)),
-            expanded(&two_calls(PROJECT, "project", "project", 0))
-        );
-    }
-
-    #[test]
-    fn a_call_inside_a_subroutine_is_expanded_with_it() {
-        let wrapper = format!(
-            "{PROJECT}sub wrapper(row in 0..3, col in 0..8) -> result:
-  result = call project[x, weight](row, col)
-"
-        );
-        assert_eq!(
-            expanded(&two_calls(&wrapper, "wrapper", "wrapper", 4)),
-            expanded(&two_calls(PROJECT, "project", "project", 4))
-        );
-    }
-
-    #[test]
-    fn an_argument_is_no_name_of_the_expanded_body() {
-        // The argument `xv` is the caller's, and the subroutine binds an `xv` of its own.
-        let out = expanded(&format!(
-            "{PROJECT}for xv in 0..3:\n  result = call project[x, weight](xv, 0)\n  out[xv] = result"
-        ));
-        assert!(out.contains("load x[a0, a1]"), "{out}");
-        assert!(out.contains("load weight[0, a1]"), "{out}");
-    }
-
-    #[test]
-    fn parameters_spelled_as_the_callers_coordinates_take_their_arguments_at_once() {
-        // The subroutine's `k` and `c` are the caller's `c` and `k`: one substitution, not one after the other.
-        let crossed = PROJECT.replace("row", "c").replace("col", "k2");
-        let out = expanded(&format!(
-            "{crossed}for k2 in 0..3:\n  for c in 0..8:\n    v = call project[x, weight](k2, c)\n    out[k2, c] = v"
-        ));
-        assert!(out.contains("load x[a0, a2]"), "{out}");
-        assert!(out.contains("load weight[a1, a2]"), "{out}");
-    }
-
     #[test]
     fn a_body_that_stores_nothing_expands_too() {
         let out = expand_calls(&body(&format!(
@@ -576,40 +499,6 @@ mod tests {
         .unwrap();
         assert!(out.of_types(&[StatementType::Call]).is_empty());
         assert_eq!(out.accums().len(), 1);
-    }
-
-    #[test]
-    fn a_statement_stands_at_the_loop_that_binds_what_it_reads() {
-        // The sum of a row reads the row alone. Expanded where the call stood, inside the loop over columns, it
-        // would join the product's loop over the same range and run once a column.
-        let out = expanded(
-            "sub row_sum(i in 0..4) -> s:
-  for k in 0..8:
-    x = load X[i, k]
-    s <- add(s, x) over k
-sub product(i in 0..4, j in 0..4) -> d:
-  for k in 0..8:
-    x = load X[i, k]
-    y = load Y[j, k]
-    p = x * y
-    d <- add(d, p) over k
-sub scaled(i in 0..4, j in 0..4) -> r:
-  a = call row_sum[X](i)
-  d = call product[X, Y](i, j)
-  r = a * d
-for i in 0..4:
-  for j in 0..4:
-    r = call scaled[X, Y](i, j)
-    out[i, j] = r",
-        );
-        let sums: Vec<&str> = out
-            .lines()
-            .filter(|line| line.contains(" <- add("))
-            .collect();
-        let depth = |line: &str| line.len() - line.trim_start().len();
-        let mut depths: Vec<usize> = sums.iter().map(|line| depth(line)).collect();
-        depths.sort();
-        assert_eq!(depths, [4, 6], "{out}");
     }
 
     #[test]
@@ -636,25 +525,6 @@ for t in 0..3:
     }
 
     #[test]
-    fn independent_reductions_of_two_subroutines_are_one_loop() {
-        // The two reductions read no buffer in common: they walk one range and neither reads the other.
-        let other = PROJECT
-            .replace("sub project", "sub other")
-            .replace("load x[", "load y[")
-            .replace("load weight[", "load v[");
-        let out = expanded(&format!(
-            "{PROJECT}{other}for r in 0..3:
-  for c in 0..8:
-    left = call project[x, weight](r, c)
-    right = call other[y, v](r, c)
-    value = add(left, right)
-    out[r, c] = value"
-        ));
-        assert_eq!(out.matches("for ").count(), 3, "{out}");
-        assert_eq!(out.matches(" <- add(").count(), 2, "{out}");
-    }
-
-    #[test]
     fn a_chain_of_subroutines_each_read_at_two_cells_is_not_written_out() {
         // Each link reads the one before at two cells no other path reaches, so written out the chain doubles a
         // link: an error. A chain whose paths meet at the same cells is one copy of a link for each cell it is read
@@ -672,7 +542,7 @@ for t in 0..3:
                 "{text}for i in 0..64:\n  v = call s15[x](i)\n  out[i] = v"
             ))
         };
-        let refused = expand_calls(&chain("(2 * i + 1) % 64", "(3 * i + 2) % 64")).unwrap_err();
+        let refused = expand_calls(&chain("2 * i + 1", "3 * i + 2")).unwrap_err();
         assert!(
             format!("{refused}").contains("a recurrence the roll did not find"),
             "{refused}"
@@ -700,37 +570,5 @@ for t in 0..4:
     out[t, i] = v",
         );
         assert!(expand_calls(&given).unwrap().ptr_eq(&given));
-    }
-
-    #[test]
-    fn a_call_of_a_recurrence_stays_and_the_calls_of_its_body_are_expanded() {
-        let out = written_out(
-            &expand_calls(&body(
-                "sub scale(i in 0..8) -> s:
-  for k in 0..4:
-    w = load W[i, k]
-    s <- add(s, w) over k
-sub zero(i in 0..8) -> z:
-  z = load start[i]
-sub walk(t in 0..4, i in 0..8) -> v seed zero[start]:
-  old = recur(t - 1, i)
-  by = call scale[W](i)
-  v = old * by
-for t in 0..4:
-  for i in 0..8:
-    v = call walk[W, start](t, i)
-    out[t, i] = v",
-            ))
-            .unwrap(),
-        )
-        .unwrap();
-        let calls = out.of_types(&[StatementType::Call]);
-        assert_eq!(calls.len(), 1);
-        let crate::statement::Statement::Call(call) = &**calls[0].stmt() else {
-            unreachable!()
-        };
-        assert!(call.target.is_recurrence());
-        assert!(call.target.body.of_types(&[StatementType::Call]).is_empty());
-        assert_eq!(call.target.body.accums().len(), 1);
     }
 }

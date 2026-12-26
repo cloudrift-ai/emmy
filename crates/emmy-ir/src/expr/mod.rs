@@ -3,8 +3,8 @@
 //! An expression is a shared, immutable tree ([`Expression`] is an `Arc`). Its text is its one form: on the wire,
 //! in every listing and as its structural identity ([`Expression::text`] and [`parse`] are exact inverses). The
 //! simplifier ([`Expression::simplify`]) folds literals, drops algebraic identities and decides static comparisons
-//! under the ranges a [`SimplifyCtx`] carries; the affine form ([`affine_form`]) reads an index as anchor plus
-//! integer coefficients.
+//! under the ranges a [`SimplifyCtx`] carries; the affine sum ([`Affine`], [`affine_form`]) reads an index as integer
+//! multiples of coordinates and what is left.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -14,6 +14,7 @@ use std::sync::{Arc, OnceLock};
 
 use crate::closed_set;
 use crate::elementwise::{ElementwiseOp, Operation};
+use crate::solver::digits::in_their_digits;
 use crate::{Error, Name, Result};
 
 // --- numbers --------------------------------------------------------------------------------------
@@ -1146,8 +1147,29 @@ impl Expression {
     /// No count bounds the cases: a test of one name's rising expression costs the halvings that find where it
     /// turns, and a test of two names a case for each value of one where the other decides nothing.
     pub fn exact_range(&self, ctx: &SimplifyCtx) -> Option<Interval> {
-        if !ctx.independent(&self.free_vars()) {
+        // The analysis is asked of one select under the same ranges again and again, by every statement that reads
+        // it and every pass that simplifies it, and each asking costs the whole case analysis: an answer is kept.
+        let key = (self.clone(), ctx.of(&self.free_vars()));
+        let found = exact_ranges().get_or_try_insert(&key, || {
+            Ok::<_, std::convert::Infallible>(self.exact_range_of_cases(ctx))
+        });
+        found.unwrap_or_else(|never| match never {})
+    }
+
+    /// [`Expression::exact_range`], asked of nothing kept.
+    fn exact_range_of_cases(&self, ctx: &SimplifyCtx) -> Option<Interval> {
+        let names = self.free_vars();
+        if !ctx.independent(&names) {
             return None;
+        }
+        // A coordinate read through a quotient or a remainder by a number is read in its digits first, each a name
+        // that takes its own range whatever the others are: a test of a digit is settled on a half of the digit's
+        // range, where a test of `x % 80` is settled only inside one block of 80 of the coordinate's.
+        if names.iter().all(|name| ctx.takes_its_range(name)) {
+            let read = in_their_digits(std::slice::from_ref(self), ctx, false);
+            if !read.cut.is_empty() {
+                return read.held[0].exact_range(&read.ctx);
+            }
         }
         let simplified = self.simplify(ctx).ok()?;
         if let Some((comparison, name)) = simplified.undecided_comparison(ctx) {
@@ -1372,6 +1394,11 @@ impl Expression {
                     Operation::Add if exact && !args[0].together(&args[1], false, ctx) => None,
                     Operation::Subtract if exact && !args[0].together(&args[1], true, ctx) => None,
                     Operation::Multiply if exact && !apart() => None,
+                    // The smaller of two is no more than either and the larger no less: each end is that end of
+                    // the two. Both ends are taken where the two do not move with one name.
+                    Operation::Minimum | Operation::Maximum if exact && !apart() => None,
+                    Operation::Minimum => Some(Interval::new(la.lo.min(lb.lo), la.hi.min(lb.hi))),
+                    Operation::Maximum => Some(Interval::new(la.lo.max(lb.lo), la.hi.max(lb.hi))),
                     Operation::Add => Some(Interval::new(
                         la.lo.checked_add(lb.lo)?,
                         la.hi.checked_add(lb.hi)?,
@@ -1435,11 +1462,12 @@ impl Expression {
     }
 
     /// Bottom-up rewrite of an expression of `class`. Both classes fold literals, drop algebraic identities and
-    /// decide comparisons the ranges decide. The integer rules — quotient chains, the digits of a quotient and a
-    /// remainder, factor cancellation, a remainder below its divisor — hold over integers: an index's operands, and a
-    /// value's only where the ranges prove them integer (a predicate over coordinates), since a value's operands may
-    /// be floats, which those rules would round differently. A buffer index inside a value is an index. Pure and
-    /// idempotent.
+    /// decide comparisons the ranges decide. A quotient or a remainder by a number, and a sum that holds one, is what
+    /// its quasi-affine sum reads it as ([`QuasiAffine`]) where the ranges prove its operands integer: a name with no
+    /// range may be a float, whose quotient does not floor, and a sum over one only puts a quotient back together
+    /// with what it leaves. Factor cancellation and a remainder below its divisor
+    /// hold over an index's operands, and a value's only where the ranges prove them integer (a predicate over
+    /// coordinates). A buffer index inside a value is an index. Pure and idempotent.
     pub fn simplify_as(&self, ctx: &SimplifyCtx, class: ExprClass) -> Result<Expression> {
         match &**self {
             // A built-in the launch pins to one value is that value: the CTA index of a one-CTA grid is 0.
@@ -1484,6 +1512,22 @@ impl Expression {
                         return Ok(a.clone());
                     }
                     if b_wins {
+                        return Ok(b.clone());
+                    }
+                    // And one that is never past the other, whatever their ranges.
+                    let (low, high) = match op {
+                        Operation::Minimum => (a, b),
+                        _ => (b, a),
+                    };
+                    let never_past = |one: &Expression, other: &Expression| {
+                        let test =
+                            Expression::binary(Operation::LessEqual, one.clone(), other.clone());
+                        presburger::decided(&test, ctx) == Some(true)
+                    };
+                    if never_past(low, high) {
+                        return Ok(a.clone());
+                    }
+                    if never_past(high, low) {
                         return Ok(b.clone());
                     }
                 }
@@ -1566,6 +1610,16 @@ impl Expression {
                             _ => {}
                         }
                     }
+                }
+                // A choice that is one of its sides wherever the other is taken is that side.
+                let same = Expression::binary(Operation::Equal, if_true.clone(), if_false.clone());
+                let fails = Expression::binary(Operation::LogicalOr, cond.clone(), same.clone());
+                if presburger::decided(&fails, ctx) == Some(true) {
+                    return if_true.simplify_as(ctx, class);
+                }
+                let holds = Expression::new(Expr::Ternary(cond.clone(), same, Expression::int(1)));
+                if presburger::decided(&holds, ctx) == Some(true) {
+                    return if_false.simplify_as(ctx, class);
                 }
                 let reached = (ctx.assuming(&cond, true), ctx.assuming(&cond, false));
                 let (here, there) = match reached {
@@ -1704,13 +1758,33 @@ pub fn python_repr(text: &str) -> String {
     out
 }
 
+pub mod affine;
+pub mod digits;
 pub mod parse;
 pub mod polyhedron;
+pub mod presburger;
+pub mod quasi_affine;
 pub mod simplify;
 
+pub use affine::{Affine, IndexForm, IntegerSum, affine_form};
+pub use digits::{Digit, Digits};
 pub use parse::*;
-pub use polyhedron::{Affine, Constraint, IntegerPolyhedron};
+pub use polyhedron::{Constraint, IntegerPolyhedron};
+pub use quasi_affine::{QuasiAffine, Term};
 pub use simplify::*;
+
+/// What tells one asking for an exact range from another: the expression, and what the ranges say of the names it
+/// reads ([`SimplifyCtx::of`]).
+type Ranged = (
+    Expression,
+    Vec<(Name, Option<Interval>, Option<Expression>)>,
+);
+
+/// The exact ranges found in this process ([`Expression::exact_range`]), each entry weighing the names it reads.
+pub(crate) fn exact_ranges() -> &'static crate::memo::Memo<Ranged, Option<Interval>> {
+    static RANGES: OnceLock<crate::memo::Memo<Ranged, Option<Interval>>> = OnceLock::new();
+    RANGES.get_or_init(|| crate::memo::Memo::weighted(2_000_000, |key, _| 1 + key.1.len() as u64))
+}
 
 /// How many blocks of `by` values the range `held` reaches into: one where every value of it has one quotient by
 /// `by`.
@@ -1721,7 +1795,6 @@ fn divisor_blocks(held: Interval, by: i128) -> i128 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::normalize::testing::eval_int;
 
     #[test]
     fn the_built_ins_and_operators_spell_as_they_always_did() {
@@ -1816,239 +1889,6 @@ mod tests {
         assert!(parse(&format!("{}a{}", "(".repeat(50), ")".repeat(50))).is_ok());
     }
 
-    fn int(text: &str) -> Expression {
-        parse(text).unwrap()
-    }
-
-    /// `n*K + k` over the packed-weight ranges: the unpacked element offset the packed address is built from.
-    const K: i64 = 4096;
-    const N: i64 = 12288;
-    const BLOCK: i64 = 16;
-
-    fn packed_ctx(k_hi: i64) -> SimplifyCtx {
-        SimplifyCtx::empty()
-            .extend("n", Interval::new(0, i128::from(N) - 1), None)
-            .extend("k", Interval::new(0, i128::from(k_hi)), None)
-    }
-
-    fn same_value(a: &Expression, b: &Expression, what: &str) {
-        for nv in [0, 1, 7, 1023, N - 1] {
-            for kv in [0, 1, 2, 15, 16, 4095] {
-                let env = [("n", nv), ("k", kv)];
-                assert_eq!(
-                    eval_int(a, &env),
-                    eval_int(b, &env),
-                    "{what}: mismatch at n={nv} k={kv}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn constant_quotient_chains_have_one_normal_form() {
-        let ctx = SimplifyCtx::empty().extend("k", Interval::new(0, 16383), None);
-        let direct = int("k / 256").simplify(&ctx).unwrap();
-        for (outer, inner) in [("/", "/"), ("//", "/"), ("/", "//"), ("//", "//")] {
-            let nested = int(&format!("(k {inner} 128) {outer} 2"));
-            assert_eq!(nested.simplify(&ctx).unwrap(), direct);
-            for k in [0, 127, 128, 255, 256, 257, 16383] {
-                assert_eq!(
-                    eval_int(&nested, &[("k", k)]),
-                    eval_int(&direct, &[("k", k)])
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn a_quotient_chain_does_not_assume_unknown_operands_are_integer_indices() {
-        let nested = int("(value / 128) / 2");
-        assert_eq!(nested.simplify(&SimplifyCtx::empty()).unwrap(), nested);
-    }
-
-    /// An operation over integer literals is the integer it gives, and is left as written where an `f32`, which the fold
-    /// computes on, would round one of them.
-    #[test]
-    fn an_operation_over_integer_literals_folds_to_an_exact_integer() {
-        let simple = |text: &str| int(text).simplify(&SimplifyCtx::empty()).unwrap();
-        assert_eq!(simple("square(4095)"), int("16769025"));
-        assert_eq!(simple("maximum(16777217, 5)"), int("16777217"));
-        for kept in ["square(4097)", "abs(16777217)"] {
-            assert_eq!(simple(kept), int(kept));
-        }
-    }
-
-    /// A quotient rounded toward zero is the floor quotient where the ranges prove neither side negative, and takes no
-    /// rule of one anywhere else.
-    #[test]
-    fn a_quotient_rounded_toward_zero_is_the_floor_one_of_values_from_zero_up() {
-        let ctx = SimplifyCtx::empty()
-            .extend("k", Interval::new(0, 255), None)
-            .extend("n", Interval::new(-8, 255), None);
-        let simple = |text: &str| int(text).simplify(&ctx).unwrap();
-        assert_eq!(simple("trunc_divide(k, 8)"), simple("k // 8"));
-        assert_eq!(simple("trunc_divide(8 * k, 8)"), int("k"));
-        assert_eq!(simple("fmod(k + 512, 7)"), simple("(k + 512) % 7"));
-        for kept in [
-            "trunc_divide(n, 8)",
-            "trunc_divide(k, n)",
-            "trunc_divide(x, 1)",
-            "fmod(n, 8)",
-        ] {
-            assert_eq!(simple(kept), int(kept));
-        }
-        assert_eq!(simple("trunc_divide(-7, 2)"), int("-3"));
-        assert_eq!(simple("fmod(-7, 2)"), int("-1"));
-    }
-
-    #[test]
-    fn the_packed_modulo_drops_the_row_axis() {
-        // `((n*K + k) / 2) % (K/2)` is `k/2`: the row axis leaves the expression entirely.
-        let e = int(&format!("((n * {K} + k) / 2) % {}", K / 2));
-        let s = e.simplify(&packed_ctx(K - 1)).unwrap();
-        assert!(
-            !s.free_vars().iter().any(|v| &**v == "n"),
-            "row axis survived: {}",
-            s.text()
-        );
-        same_value(&e, &s, "packed modulo");
-    }
-
-    #[test]
-    fn the_packed_quotient_is_the_row_axis() {
-        let e = int(&format!("((n * {K} + k) / 2) / {}", K / 2));
-        assert_eq!(
-            e.simplify(&packed_ctx(K - 1)).unwrap(),
-            Expression::var("n")
-        );
-    }
-
-    #[test]
-    fn the_scale_block_index_drops_the_row_axis() {
-        let e = int(&format!("((n * {K} + k) / {BLOCK}) % {}", K / BLOCK));
-        let s = e.simplify(&packed_ctx(K - 1)).unwrap();
-        assert!(
-            !s.free_vars().iter().any(|v| &**v == "n"),
-            "row axis survived: {}",
-            s.text()
-        );
-        same_value(&e, &s, "block-scale index");
-    }
-
-    #[test]
-    fn a_row_major_flatten_of_the_packed_load_loses_its_residue() {
-        // `n*(K/2) + ((n*K + k)/2) % (K/2)`: no division holds the row axis afterwards.
-        let flat = int(&format!("n * {} + ((n * {K} + k) / 2) % {}", K / 2, K / 2));
-        let s = flat.simplify(&packed_ctx(K - 1)).unwrap();
-        assert!(!s.text().contains('%'), "residue survived: {}", s.text());
-        same_value(&flat, &s, "row-major flatten");
-    }
-
-    #[test]
-    fn no_range_does_not_fold_the_packed_address() {
-        // Without a range the operands are not provably non-negative: the fold declines rather than commit to a
-        // rounding direction it cannot justify.
-        let e = int(&format!("((n * {K} + k) / 2) % {}", K / 2));
-        assert_eq!(e.simplify(&SimplifyCtx::empty()).unwrap(), e);
-    }
-
-    #[test]
-    fn a_signed_row_axis_does_not_fold() {
-        let e = int(&format!("((n * {K} + k) / 2) % {}", K / 2));
-        let signed = SimplifyCtx::empty()
-            .extend("n", Interval::new(-1, i128::from(N) - 1), None)
-            .extend("k", Interval::new(0, i128::from(K) - 1), None);
-        assert_eq!(e.simplify(&signed).unwrap(), e);
-    }
-
-    #[test]
-    fn a_wider_reduce_range_stays_value_exact() {
-        let e = int(&format!("((n * {K} + k) / 2) % {}", K / 2));
-        for k_hi in [K - 1, K, K + 7, 3 * K] {
-            let s = e.simplify(&packed_ctx(k_hi)).unwrap();
-            for nv in [0, 1, 2, 37] {
-                for kv in [0, 1, (K - 1).min(k_hi), k_hi] {
-                    let env = [("n", nv), ("k", kv)];
-                    assert_eq!(
-                        eval_int(&e, &env),
-                        eval_int(&s, &env),
-                        "k_hi={k_hi}: n={nv} k={kv}: {}",
-                        s.text()
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn a_bare_divmod_pair_recomposes() {
-        let e = int("(f // 512) * 512 + f % 512");
-        assert_eq!(
-            e.simplify(&SimplifyCtx::empty()).unwrap(),
-            Expression::var("f")
-        );
-    }
-
-    #[test]
-    fn a_scaled_divmod_pair_preserves_its_value() {
-        // `(f/c)*(c*k) + (f%c)*k` folds to `f*k`.
-        for (c, k) in [(512, 1), (64, 2), (24, 512), (8, 8)] {
-            let rem = if k == 1 {
-                format!("f % {c}")
-            } else {
-                format!("(f % {c}) * {k}")
-            };
-            let e = int(&format!("(f // {c}) * {} + {rem}", c * k));
-            let s = e.simplify(&SimplifyCtx::empty()).unwrap();
-            let spelled = s.text();
-            assert!(
-                !spelled.contains('%') && !spelled.contains('/'),
-                "{spelled}"
-            );
-            for v in 0..(4 * c + 3) {
-                assert_eq!(
-                    eval_int(&e, &[("f", v)]),
-                    eval_int(&s, &[("f", v)]),
-                    "mismatch at f={v}: {spelled}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn a_divmod_pair_inside_a_longer_chain_recomposes() {
-        let e = int("row * 12288 + (f // 512) * 512 + f % 512");
-        let s = e.simplify(&SimplifyCtx::empty()).unwrap();
-        assert!(!s.text().contains('%'));
-        for (fv, rv) in [(0, 0), (511, 1), (513, 3), (12287, 7)] {
-            let env = [("f", fv), ("row", rv)];
-            assert_eq!(eval_int(&e, &env), eval_int(&s, &env));
-        }
-    }
-
-    #[test]
-    fn mismatched_divmod_pairs_do_not_recompose() {
-        for (text, values) in [
-            ("(f // 512) * 512 + f % 256", vec![0, 255, 256, 511, 513]),
-            ("(f // 512) * 500 + f % 512", vec![0, 511, 512, 1025]),
-        ] {
-            let e = int(text);
-            let s = e.simplify(&SimplifyCtx::empty()).unwrap();
-            for v in values {
-                assert_eq!(eval_int(&e, &[("f", v)]), eval_int(&s, &[("f", v)]));
-            }
-            assert!(
-                s.text().contains('%'),
-                "{text} must not recompose: {}",
-                s.text()
-            );
-        }
-        let s = int("(f // 64) * 64 + g % 64")
-            .simplify(&SimplifyCtx::empty())
-            .unwrap();
-        assert!(s.text().contains('%'));
-    }
-
     #[test]
     fn the_constant_fold_refuses_what_overflows_an_integer() {
         let least = Num::Int(i64::MIN);
@@ -2104,186 +1944,6 @@ mod tests {
     }
 
     #[test]
-    fn text_reads_back() {
-        for text in [
-            "a5 / 128 * 128 + a6",
-            "(a0 + 1) * 4",
-            "x < 2 ? y : z",
-            "(int)in0",
-            "(int)(a + 1)",
-            "`model.layers.0.weight`[a0, a1]",
-            "exp(a0 - 1) + -1",
-            "-inf",
-            "true",
-            "thread_idx.x * 2",
-            "(float)(-1)",
-        ] {
-            let e = parse(text).unwrap_or_else(|err| panic!("{text}: {err}"));
-            assert_eq!(e.text(), text);
-        }
-    }
-
-    #[test]
-    fn literals_fold() {
-        let ctx = SimplifyCtx::empty();
-        let e = parse("(3 + 4) * 2 - 1").unwrap().simplify(&ctx).unwrap();
-        assert_eq!(e.text(), "13");
-        // An inexact quotient of integers is the field's class's to fold (an index floors it, a value makes it a
-        // float), so the simplifier, which knows no class, leaves it; an exact one is the integer.
-        let e = parse("7 / 2").unwrap().simplify(&ctx).unwrap();
-        assert_eq!(e.text(), "7 / 2");
-        let e = parse("8 / 2").unwrap().simplify(&ctx).unwrap();
-        assert_eq!(e.text(), "4");
-        let e = parse("1.5 + 1").unwrap().simplify(&ctx).unwrap();
-        assert_eq!(e.text(), "2.5");
-        let e = parse("3 < 4").unwrap().simplify(&ctx).unwrap();
-        assert_eq!(e.text(), "1");
-    }
-
-    #[test]
-    fn ranges_decide_comparisons_and_divisions() {
-        let ctx = SimplifyCtx::empty()
-            .extend("i", Interval::new(0, 7), None)
-            .extend("k", Interval::new(0, 1), None);
-        let e = parse("i < 8").unwrap().simplify(&ctx).unwrap();
-        assert_eq!(e.text(), "1");
-        let e = parse("(i * 2 + k) / 2").unwrap().simplify(&ctx).unwrap();
-        assert_eq!(e.text(), "i");
-        let e = parse("(i * 2 + k) % 2").unwrap().simplify(&ctx).unwrap();
-        assert_eq!(e.text(), "k");
-        let e = parse("i / 2 * 2 + i % 2").unwrap().simplify(&ctx).unwrap();
-        assert_eq!(e.text(), "i");
-    }
-
-    /// The whole divisors that every value of a dividend has to spare stand outside it: `(5 - k) / 2` is
-    /// `(3 - k) / 2 + 1`.
-    #[test]
-    fn the_constant_of_a_dividend_keeps_no_divisor_to_spare() {
-        let ctx = SimplifyCtx::empty().extend("k", Interval::new(0, 3), None);
-        let digit = |op, from: i64| {
-            let rest = Expression::binary(
-                Operation::Subtract,
-                Expression::int(from),
-                Expression::var("k"),
-            );
-            Expression::binary(op, rest, Expression::int(2))
-        };
-        let form = |e: Expression| e.simplify(&ctx).unwrap();
-        assert_eq!(
-            form(digit(Operation::Remainder, 5)),
-            form(digit(Operation::Remainder, 3))
-        );
-        let one_on = Expression::binary(
-            Operation::Add,
-            digit(Operation::Divide, 3),
-            Expression::int(1),
-        );
-        assert_eq!(form(digit(Operation::Divide, 5)), form(one_on));
-    }
-
-    #[test]
-    fn the_range_of_a_select_follows_its_test() {
-        let ctx = SimplifyCtx::empty()
-            .extend("a", Interval::new(0, 7), None)
-            .extend("b", Interval::new(0, 15), None);
-        let range = |text: &str| parse(text).unwrap().range(&ctx);
-        // A guarded coordinate starts at zero on the branch under `a >= 3`, and a padded one takes its pad.
-        assert_eq!(range("a >= 3 ? a - 3 + b : 0"), Some(Interval::new(0, 19)));
-        assert_eq!(
-            range("(a < 4 ? b : 0) * 3 + a % 2"),
-            Some(Interval::new(0, 46))
-        );
-        // A clamp stays under its bound, and a clamp of a clamp is decided by the first one's range.
-        assert_eq!(range("a < 4 ? a : 0"), Some(Interval::new(0, 3)));
-        assert_eq!(range("4 > a ? a + 2 : 0"), Some(Interval::new(0, 5)));
-        assert_eq!(
-            parse("(a < 4 ? a : 0) + 4 < 10 && 2 <= (a < 4 ? a : 0) + 4 ? (a < 4 ? a : 0) + 2 : 0")
-                .unwrap()
-                .simplify(&ctx)
-                .unwrap(),
-            parse("(a < 4 ? a : 0) + 2")
-                .unwrap()
-                .simplify(&ctx)
-                .unwrap()
-        );
-        // Both sides of a conjunction hold on the branch it guards; a test that fails says nothing of them.
-        assert_eq!(
-            range("2 <= a && a < 6 ? a - 2 : 9"),
-            Some(Interval::new(0, 9))
-        );
-        assert_eq!(range("2 <= a || b < 3 ? 1 : a"), Some(Interval::new(0, 1)));
-        // A branch no value reaches adds nothing, and a branch of no known range leaves none.
-        assert_eq!(range("a < 9 ? a : 100"), Some(Interval::new(0, 7)));
-        assert_eq!(range("a < 4 ? c : 0"), None);
-        // A row read from its end.
-        assert_eq!(range("-(a + 2) + 9"), Some(Interval::new(0, 7)));
-    }
-
-    #[test]
-    fn a_range_is_exact_where_its_ends_are_values_the_expression_takes() {
-        let ctx = SimplifyCtx::empty()
-            .extend("a", Interval::new(0, 7), None)
-            .extend("b", Interval::new(0, 15), None);
-        let exact = |text: &str| parse(text).unwrap().exact_range(&ctx);
-        // The least and the largest value over every cell, taken one by one.
-        let taken = |text: &str| {
-            let expression = parse(text).unwrap();
-            let values: Vec<i128> = (0..8)
-                .flat_map(|a| (0..16).map(move |b| (a, b)))
-                .map(|(a, b)| {
-                    let at = HashMap::from([
-                        (Name::from("a"), Num::Int(a)),
-                        (Name::from("b"), Num::Int(b)),
-                    ]);
-                    expression.eval(&at).unwrap().as_int().unwrap() as i128
-                })
-                .collect();
-            Interval::new(*values.iter().min().unwrap(), *values.iter().max().unwrap())
-        };
-        // A clamp, a pad on both sides, a guarded offset, a clamp inside a flat index, a test of a clamp, of a
-        // quotient, of a flat index and of two names, a quotient or a remainder of them, and the digits of one
-        // name.
-        for text in [
-            "a < 4 ? a : 0",
-            "a < 4 ? 0 : a - 4",
-            "a >= 3 ? a - 3 + b : 0",
-            "2 <= a && a < 6 ? a - 2 : 0",
-            "2 <= a && a < 6 ? 0 : a",
-            "16 * (a / 2) + (b < 8 ? b : 0) + 8",
-            "(a < 4 ? a : 0) + 4 < 6 ? (a < 4 ? a : 0) + 2 : 0",
-            "(3 == a ? b : 0) < 9 ? 3 == a ? b : 0 : 0",
-            "2 == b / 4 ? a : 0",
-            "3 <= 16 * a + b ? 16 * a + b - 3 : 0",
-            "a < b ? a : 0",
-            "3 == a ? 0 : a",
-            "(16 * a + b) / 3",
-            "b % 4 + 4 * a",
-            "(a + 16) % 32",
-            "(a + 6) % 8",
-            "(3 == a ? b : 0) % 4",
-            "32 * (b / 4) + b % 4 + 4",
-            "4 * (b / 8) + b / 4 % 2",
-            "(3 * b) % 4",
-        ] {
-            assert_eq!(exact(text), Some(taken(text)), "{text}");
-        }
-        // The analysis cannot tell: parts that move apart with a name both read.
-        for text in ["b / 2 - b / 4", "a * (7 - a)"] {
-            assert_eq!(exact(text), None, "{text}");
-            assert!(parse(text).unwrap().range(&ctx).is_some(), "{text}");
-        }
-        // A loop that runs as far as an outer one has come takes its range where the outer one is not read with it.
-        let inner = ctx.extend("c", Interval::new(0, 8), Some(parse("a + 2").unwrap()));
-        let exact = |text: &str| parse(text).unwrap().exact_range(&inner);
-        assert_eq!(exact("c < 4 ? c : 0"), Some(Interval::new(0, 3)));
-        assert_eq!(exact("c + b"), Some(Interval::new(0, 23)));
-        assert_eq!(exact("c + a"), None);
-        // A symbolic size bounds a name that takes no range.
-        let symbolic = ctx.extend("s", Interval::new(0, 1 << 30), Some(parse("n").unwrap()));
-        assert_eq!(parse("s < 4 ? s : 0").unwrap().exact_range(&symbolic), None);
-    }
-
-    #[test]
     fn a_name_holding_a_backtick_has_no_text() {
         let err = Expression::var("a`b").try_text().unwrap_err();
         assert!(
@@ -2292,81 +1952,20 @@ mod tests {
         );
     }
 
-    fn var_name(e: &Expression) -> Option<&str> {
-        e.as_var().map(|name| &**name)
-    }
-
-    /// The mapping that sends the placeholder of axis `d` to the variable `to`.
-    fn placeholder_to(d: usize, to: &str) -> HashMap<Name, Expression> {
-        HashMap::from([(
-            Name::from(format!("{PLACEHOLDER_PREFIX}{d}")),
-            Expression::var(to),
-        )])
-    }
-
     #[test]
-    fn a_placeholder_is_named_by_the_prefix() {
-        assert_eq!(
-            var_name(&Expression::placeholder(0)),
-            Some(format!("{PLACEHOLDER_PREFIX}0").as_str())
-        );
-        assert_eq!(
-            var_name(&Expression::placeholder(3)),
-            Some(format!("{PLACEHOLDER_PREFIX}3").as_str())
-        );
-    }
-
-    #[test]
-    fn substitute_replaces_a_variable() {
-        let result = Expression::placeholder(0).substitute(&placeholder_to(0, "row"));
-        assert_eq!(var_name(&result), Some("row"));
-    }
-
-    #[test]
-    fn substitute_passes_an_unmapped_variable() {
-        let result = Expression::placeholder(1).substitute(&placeholder_to(0, "row"));
-        assert_eq!(
-            var_name(&result),
-            Some(format!("{PLACEHOLDER_PREFIX}1").as_str())
-        );
-    }
-
-    #[test]
-    fn substitute_leaves_a_literal_alone() {
-        let e = Expression::int(5);
-        assert_eq!(e.substitute(&HashMap::new()), e);
-    }
-
-    #[test]
-    fn substitute_rewrites_a_binary_expression() {
-        let e = Expression::binary(
-            Operation::Add,
-            Expression::placeholder(0),
-            Expression::int(7),
-        );
-        let result = e.substitute(&placeholder_to(0, "row"));
-        let Some((op, left, right)) = result.as_binary() else {
-            panic!("not a binary expression: {result}");
-        };
-        assert_eq!(op, Operation::Add);
-        assert_eq!(var_name(left), Some("row"));
-        assert_eq!(right.literal_value(), Some(Num::Int(7)));
-    }
-
-    #[test]
-    fn substitute_rewrites_a_ternary() {
-        let p0 = Expression::placeholder(0);
-        let cond = Expression::binary(Operation::Less, p0.clone(), Expression::int(64));
-        let wrapped = Expression::binary(Operation::Subtract, p0.clone(), Expression::int(64));
-        let e = Expression::new(Expr::Ternary(cond, p0, wrapped));
-        let result = e.substitute(&placeholder_to(0, "col"));
-        let Expr::Ternary(_, if_true, if_false) = &*result else {
-            panic!("not a ternary: {result}");
-        };
-        assert_eq!(var_name(if_true), Some("col"));
-        assert!(
-            matches!(if_false.as_binary(), Some((Operation::Subtract, ..))),
-            "{if_false}"
-        );
+    fn substitution_rewrites_the_variables_it_maps() {
+        let axis = Expression::placeholder(0).text();
+        assert_eq!(axis, format!("{PLACEHOLDER_PREFIX}0"));
+        let row = HashMap::from([(Name::from(axis.as_str()), Expression::var("row"))]);
+        for (given, result) in [
+            ("@", "row"),
+            ("other", "other"),
+            ("5", "5"),
+            ("@ + 7", "row + 7"),
+            ("@ < 64 ? @ : @ - 64", "row < 64 ? row : row - 64"),
+        ] {
+            let given = parse(&given.replace('@', &axis)).unwrap();
+            assert_eq!(given.substitute(&row).text(), result);
+        }
     }
 }

@@ -1,6 +1,6 @@
-# A sum over two trips whose test reads the row and the trip, repeated by a loop it does not read. In the subroutine
-# over the row, the loop of the sum is walked the other way, and its test is spelled over the parameter and the loop
-# as it is over any coordinate: `0 == p0 + a0`.
+# A sum over two trips whose test reads the row and the trip, repeated by a loop it does not read: a subroutine over
+# the row, in its two digits. The sum is cut at its first trip, where its index turns; each part is one trip, so the
+# sum is two terms added and no loop, and the choice its test makes is one select of the subroutine.
 # body
 for i in 0..6:
   for j in 0..4:
@@ -19,20 +19,21 @@ for i in 0..3:
     v23 = load B[0]
     P[i, j] = v23
 # form
-sub s_9c3ee879de16(p0 in 0..6) -> acc0:
-  in0 = load B[0]
-  in1 = load A[0]
-  for a0 in 0..2:
-    in2 = load X[(0 == a0 ? 0 : p0) / 2]
-    v0 = select:
-      in0 when 0 == p0 + a0
-      in1 when true
-    v1 = in2 * v0
-    acc0 <- add(acc0, v1) over a0
+sub s_b1cfb3677c21(p0 in 0..3, p1 in 0..2) -> v3:
+  in0 = load X[0]
+  in1 = load X[p0]
+  in2 = load A[0]
+  v0 = in1 * in2
+  in3 = load B[0]
+  v1 = select:
+    in3 when 0 == 2 * p0 + p1
+    in2 when true
+  v2 = in0 * v1
+  f32 v3 = v0 + v2
 in0 = load B[0]
-for a0 in 0..4:
-  for a1 in 0..6:
-    v0 = call s_9c3ee879de16[B, A, X](a1)
-    O[a1, a0] = v0
-  for a2 in 0..3:
-    P[a2, a0] = in0
+for a0 in 0..3:
+  for a1 in 0..4:
+    for a2 in 0..2:
+      v0 = call s_b1cfb3677c21[X, A, B](a0, a2)
+      O[2 * a0 + a2, a1] = v0
+    P[a0, a1] = in0

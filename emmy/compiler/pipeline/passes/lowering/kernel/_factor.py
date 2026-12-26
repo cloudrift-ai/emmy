@@ -81,6 +81,7 @@ from emmy.compiler.pipeline.passes.lowering.kernel._atom import (
 from emmy.compiler.pipeline.passes.lowering.kernel._siblings import over_rounds
 from emmy.compiler.pipeline.passes.lowering.kernel._stage import sync_row_fill
 from emmy.compiler.pipeline.passes.lowering.kernel._tiling import atomize, grid_tile, register_tile, unit_tile
+from emmy.compiler.pipeline.passes.tile._fromloop import in_order
 from emmy.gpu import WARP_SIZE
 
 _guard_reductions = import_module("emmy.compiler.pipeline.passes.lowering.kernel.090_guard_reductions")
@@ -643,10 +644,10 @@ def _spliced(body: list[Statement], owned: tuple, names: set[str], stmt: Stateme
                 if first != Var(lane.name):
                     raise UnbindableProjection(f"a tile over the sweep inside the sweep {candidate.axis.name} that starts past 0")
                 mine = walk(_restricted([*candidate.body], writes))
-                in_order = Loop.strided(
+                stepped = Loop.strided(
                     axis=candidate.axis, start=Literal(0, "int"), step=Literal(1, "int"), body=Body(tuple(mine)), end=end
                 )
-                out.extend(_split(candidate, writes, in_order))
+                out.extend(_split(candidate, writes, stepped))
             else:
                 out.append(candidate.with_bodies(tuple(Body(walk(inner)) for inner in candidate.nested())))
         return out
@@ -713,7 +714,9 @@ def _split(loop: Loop, writes: set, stmt: Statement) -> list[Statement]:
 def _ordered(loop: Statement, writes: set) -> bool:
     """Whether the stores ``writes`` names go ahead of the others of ``loop``: where one part stores a buffer the
     other loads, the part that touched it first in an iteration; with no such buffer, the part whose store comes
-    first. A load is a part's by its place in ``loop``, since two loads may be the same statement."""
+    first. A load is a part's by its place in ``loop``, since two loads may be the same statement. Two parts that share
+    such a buffer inside a loop whose rounds run in order, the steps of a state, are not split: run after every step, a
+    part would read what the last one left."""
     parts = (_restricting([loop], writes), _restricting([loop], _writes(loop) - writes))
     if not parts[0] or not parts[1]:
         return True
@@ -733,6 +736,8 @@ def _ordered(loop: Statement, writes: set) -> bool:
             ]
             if False not in touches:
                 continue
+            if any(in_order(inner) and _writes(inner) & writes and _writes(inner) - writes for inner in Body((loop,)).iter()):
+                raise UnbindableProjection(f"a tile over the sweep reads {buffer} in the steps of another output of its loop")
             at = touches.index(True)
             if buffer in stored[1 - writer] or (False in touches[:at] and False in touches[at + 1 :]):
                 raise UnbindableProjection(f"a tile over the sweep and another output of its loop both touch {buffer} out of order")

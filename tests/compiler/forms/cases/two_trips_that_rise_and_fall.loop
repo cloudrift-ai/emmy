@@ -1,0 +1,16 @@
+# Two trips of which one index rises and the other falls, as two stores and as their loop. Any two places of one
+# computation are a walk of two steps, whichever way each index moves, so the two stores are one loop. Two terms of a
+# sum are read the same way.
+# body
+f32 a = load X[3]
+f32 b = load X[2]
+O[0] = a
+O[1] = b
+# body
+for i in 0..2:
+  f32 a = load X[3 - i]
+  O[i] = a
+# form
+for a0 in 0..2:
+  f32 in0 = load X[-a0 + 3]
+  O[a0] = in0

@@ -1,0 +1,29 @@
+# A quotient of integers that a test compares with a coordinate is an integer: `5 / 3 == j` is `1 == j`.
+# body
+for i in 0..5:
+  for j in 0..5:
+    x = load X[i, j]
+    y = load Y[i, j]
+    v = select:
+      x when 5 / 3 == j
+      y when true
+    O[i, j] = v
+# body
+for i in 0..5:
+  for j in 0..5:
+    x = load X[i, j]
+    y = load Y[i, j]
+    v = select:
+      x when 1 == j
+      y when true
+    O[i, j] = v
+# form
+sub s_edadd995371d(p0 in 0..5, p1 in 0..5) -> v0:
+  in0 = load X[p1, p0]
+  in1 = load Y[p1, p0]
+  v0 = select:
+    in0 when 1 == p0
+    in1 when true
+for a0 in 0..25:
+  v0 = call s_edadd995371d[X, Y](a0 % 5, a0 / 5)
+  O[a0 / 5, a0 % 5] = v0

@@ -1004,26 +1004,34 @@ impl Lowerer {
         self.define(binding.name, &binding.value, binding.dtype, ctx)
     }
 
-    /// A select is the value of its first branch whose predicate holds, the last branch where none does.
+    /// A select is the value of its first branch whose predicate holds, the last branch where none does. PTX selects
+    /// no predicate, so bools are selected as the integers 1 and 0.
     fn select(&mut self, select: &Select, ctx: &SimplifyCtx) -> Result<()> {
         let Some((last, earlier)) = select.branches.split_last() else {
             return Err(self.refuse("a select has a branch"));
         };
         let mut result = self.lookup(last.value)?;
-        let ty = result.ty;
-        if ty == VTy::Bool {
-            return Err(self.no_rule("a select of bools"));
+        let given = result.ty;
+        if given == VTy::Bool {
+            result = self.flag(&result)?;
         }
+        let ty = result.ty;
         for branch in earlier.iter().rev() {
-            let value = self.lookup(branch.value)?;
-            if value.ty != ty {
+            let mut value = self.lookup(branch.value)?;
+            if value.ty != given {
                 let (name, held) = (branch.value, value.ty.text());
-                return Err(self.refuse(format_args!("{name} is {held}, not {}", ty.text())));
+                return Err(self.refuse(format_args!("{name} is {held}, not {}", given.text())));
+            }
+            if given == VTy::Bool {
+                value = self.flag(&value)?;
             }
             let pred = self.pred(&branch.select, ctx)?;
             let operands = vec![value.op, result.op, pred.into()];
             let inst = Inst::new(Opcode::Selp, ty.held(), Vec::new(), operands);
             result = Val::reg(self.b.value(inst, ty.bank()), ty);
+        }
+        if given == VTy::Bool {
+            result = Val::reg(self.truth(&result)?, VTy::Bool);
         }
         let result = self.named(result);
         self.bind(select.name, result);

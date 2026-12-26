@@ -1,0 +1,25 @@
+# A cast inside an operation is a definition of its own. Written nested or as a chain of names, it is one form.
+# body
+for i in 0..8:
+  x = load X[i]
+  s = load S[i]
+  y = exp((f16)(x * s))
+  O[i] = y
+# body
+for i in 0..8:
+  x = load X[i]
+  s = load S[i]
+  p = x * s
+  c = (f16)p
+  y = exp(c)
+  O[i] = y
+# form
+sub s_b7c2a7d0c983(p0 in 0..8) -> v2:
+  in0 = load S[p0]
+  in1 = load X[p0]
+  v0 = in0 * in1
+  v1 = (f16)v0
+  v2 = exp(v1)
+for a0 in 0..8:
+  v0 = call s_b7c2a7d0c983[S, X](a0)
+  O[a0] = v0

@@ -1,0 +1,22 @@
+# Literals, and the elements an operation leaves alone.
+with no range
+(3 + 4) * 2 - 1 -> 13
+8 / 2 -> 4
+1.5 + 1 -> 2.5
+3 < 4 -> 1
+# An inexact quotient is the field's class's to fold: an index floors it and a value makes it a float, so the
+# simplifier, which knows no class, leaves it.
+7 / 2 -> 7 / 2
+# A function of integers folds where the integer it gives is exact as an `f32`.
+square(4095) -> 16769025
+maximum(16777217, 5) -> 16777217
+square(4097) -> square(4097)
+abs(16777217) -> abs(16777217)
+# An integer identity folds away. A float one stays: it is what makes the operation a float one over an integer.
+x * 1 -> x
+x + 0 -> x
+x * 1.0 -> x * 1.0
+x + 0.0 -> x + 0.0
+0.0 * x -> 0.0 * x
+# The operands of an unknown value may be no integers, so its quotients do not join.
+(value / 128) / 2 -> value / 128 / 2

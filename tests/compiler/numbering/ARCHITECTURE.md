@@ -1,25 +1,19 @@
 # The comparison cases
 
 What the comparison the subroutine rule makes says of the values of one body, kept as data. A case is a body and what
-the comparison must say of some of its values: that they are calls of one of them, with what each passes for each
-parameter of that one, or that none is a call of another. The crate test `normalize::cases::the_comparison_cases_hold`
+the comparison must say of some of its values: that they are calls of one subroutine, with what each passes for
+each parameter of it, or that none is a call of another. The crate test `normalize::cases::the_comparison_cases_hold`
 replays every case file under `cases/`. It reads no golden, needs no GPU, and runs in a few seconds.
 
 ## The comparison
 
-One value is a call of another where the accesses of the two say where (`normalize/mapping.rs` in the `emmy-ir` crate):
-each access of the value called goes with an access of the same buffer of the other, each entry of an index set equal to
-the other's is an equation over the integers, solved for the parameters of the value called. A sum an entry divides by a
-constant is a quotient and a remainder of its own, an equation whose parameter stays below a multiple is read as such a
-pair, and two entries that hold a choice say what their values say, each against the same of the other; any other part
-that is no sum gives no equation. The answer is proved by the normal form of the kernels that store the two over the
-other's parameters, and a call is one the rule takes only where the box of the two reads no further than they do. The
-parameters are the rule's: the digits of what a value reads, as `normalize/arguments.rs` says. No number takes part. A
-verdict is asked as the outline asks when it makes the subroutines, each buffer going with itself. One that says `over
-other buffers` is asked as the rule groups its values: the buffers only one value reads go with one another in the
-order the two first read them, and the two are one value only where they stand over one box. The state of a recurrence
-goes with itself alone there, which the forms case `sum_in_a_step_and_sum_with_its_state` holds: the rule tells a state
-from the kernel it reads, and a case here is a body alone.
+Two values are calls of one subroutine where they are one block once their integers are left out (`by_value` in
+`normalize/outline.rs` of the `emmy-ir` crate). Each value is read with every expression of the coordinates around it an
+argument, and an integer that is not the same at each value is one more. What multiplies a coordinate a value folds over, a loop's extent and a constant of a value are no arguments. The
+parameters are the ones the rule gives the subroutine: of the arguments and their digits, those of the smallest box
+every argument is computed from (the `solver` module). A verdict is asked with each buffer going with itself. One that
+says `over other buffers` is asked as the rule groups its values: a buffer goes with another, and values over other
+buffers are calls of one subroutine only where theirs stands over one box.
 
 ## What earns a case
 
@@ -47,8 +41,8 @@ s u
 
 - `body` is read as written and not normalized: a case says what the comparison gives the body the rule would read, so
   where the normal form spells a value otherwise, the case writes it as the normal form does.
-- `same`: the values named are calls of one of them. Each line says what a value passes for each parameter of that
-  one. The parameters are compared in any order, column by column, each in the one spelling of a sum.
+- `same`: the values named are calls of one subroutine. Each line says what a value passes for each parameter of it.
+  The parameters are compared in any order, column by column, each in the one spelling of a sum.
 - `apart`: none of the values named on the line is a call of another.
 - `same over other buffers`, `apart over other buffers`: the same two verdicts, asked as the rule groups its values.
 

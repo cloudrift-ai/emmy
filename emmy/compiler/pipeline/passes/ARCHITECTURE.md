@@ -110,16 +110,15 @@ values over what no one reads again. The step stores the cells it changes and co
 one: step `k` stores row `k + 1` and reads the rows up to `k`. A step that reads a neighbour's cell of the same step
 keeps two. Nothing chooses the slots: it is no knob. Such a buffer, and a value the kernel keeps, is one of the kernel's
 own buffers (`TileOp.own_buffers`): the node owns it as a port and its launch keeps it live. The nests such a kernel
-holds share the loops the normal form gives them (`merge_sibling_nests`, which the IR `ARCHITECTURE.md` describes). A
-batch every nest has is their outermost loop, so it is a grid axis, and every grid axis of the kernel is bound around
-the whole term: a round of the batch holds every nest, in order. Where a step reads its state at another position of a
-loop around the steps, such as column 0 from every column, the normal form puts that loop outside the steps, since
-column 0 is an earlier round of each. The lift moves it inside them (`steps_outside`), where every load inside it of a
-buffer it stores is at the store's position along it, or of the state one step back, or of the seed stored ahead of
-the steps in the state's first slot, which no step stores. Each step then runs its columns side by side, and they wait
+holds share the loops the normal form gives them (`nests_over_shared_loops`, which the IR `ARCHITECTURE.md` describes). A
+nest that walks a state shares its outermost loops in its own order, the steps among them. Every grid axis of the kernel
+is bound around the whole term: a round of it holds every nest, in order. A loop may stand around the steps while a step
+reads its state at another position of it, such as column 0 from every column, which is an earlier round of each. The
+lift moves it inside them (`steps_outside`), where every load inside it of a buffer it stores is at the store's position along it, or of the state one step back, or of the seed stored ahead of the
+steps in the state's first slot, which no step stores. Each step then runs its columns side by side, and they wait
 on each other once a step. The statements beside the steps take a loop of their own each, the seed's ahead of them;
 where a value one of them defines is read in another, the loop stays, and runs its rounds in order. It is the one
-place the lift moves a loop inside another the normal form put outside it: the normal form's order reads no cost, both
+place the lift moves a loop inside another the normal form left outside it: the normal form's order reads no cost, both
 orders are readings of the same body, and which one a kernel runs is a matter of barriers, which Loop IR does not
 have.
 
@@ -183,10 +182,10 @@ kernel computes in passing (a one-row kernel's statistic has no parameter either
 that only loads copies global memory; a recurrence and its seed are seams only as the paragraph above on recurrences
 says; a pointwise value the kernel only stores is the value of an output,
 which a cut would store and copy; and one the kernel only copies to its outputs is the kernel itself: every store
-writes it at the coordinates it is computed at, and converts it at most by storing it. That last cut is no decision,
-and a stored decision whose piece is its parent would price itself without end, which the tune DB refuses to store.
-Where the kernel does more with the value (f32 sums that one statement rounds and another reads) the piece is another
-kernel and the seam stays offered.
+writes it at the coordinates it is computed at, or at the one coordinate they are the digits of, and converts it at
+most by storing it. That last cut is no decision, and a stored decision whose piece is its parent would price itself
+without end, which the tune DB refuses to store. Where the kernel does more with the value (f32 sums that one statement
+rounds and another reads) the piece is another kernel and the seam stays offered.
 
 A seam is spelled by its subroutine's name, `PLACE@s_<12 hex>`: the first digits of the subroutine's number, which is
 the number of what its storing kernel stores and of its seed, each buffer spelled by its place in the subroutine's list
@@ -807,9 +806,9 @@ declines the pair and the nest stands. A store that reverses the quotient/remain
 output-storage order is canonical. Split and unsplit spellings of one contraction thereby converge to ONE canonical
 nest — one kernel identity, one shape key, one golden family.
 
-**A fold over several loops is a fold over one (`one_loop_a_fold`).** The normal form may cut a loop into the loops of
-its digits, the fold over it one fold over all of them. The lift reads the digits back as the one coordinate, by the
-same reindexing, and here always: the digits take each value of the coordinate once, in order, so it is the same
+**A fold over several loops is a fold over one (`one_loop_a_fold`).** A fold may run over the loops of the digits of one
+coordinate, one fold over all of them. The lift reads the digits back as the one coordinate, by the same reindexing, and
+here always: the digits take each value of the coordinate once, in order, so it is the same
 reduction. A term's reduce has one axis, and what its site offers does not depend on where the coordinate was cut. An
 index that reads every digit reads the coordinate; one that reads a part of them reads its quotient or remainder, which
 the loaders address as any blocked read. The loop of a high digit may hold other reductions or stores too. Each takes a
@@ -879,11 +878,11 @@ evidence, not a schedule view or shape matcher, and it widens the catalog rather
 choices stay beside the fragment ones the bound row makes reachable. Decode attention is the standing case — one query
 row per head, whose score would otherwise be re-contracted once per output channel.
 
-Which loops the regions of a kernel share is the normal form's answer (`merge_sibling_nests`), so the grid, the
+Which loops the regions of a kernel share is the normal form's answer (`nests_over_shared_loops`), so the grid, the
 hoisting and the sweeps of the lift all follow from what the regions read and store. In the GDN decode recurrence on an
 `[H, K, V]` state, the output `o[h, v]` and the new state both read `S[h, ·, v]`, so they share `h` and `v` and the
-state store sweeps `k`. An output over `(h // 3, h % 3, v)` beside the state over `(h, k, v)` shares the two digits of
-`h`.
+state store sweeps `k`. An output over `(h // 3, h % 3, v)` is a nest over the two digits of `h`, which
+reads `S[3 * a + b, ·, v]`, so the state's loop over `h` is cut into the same two and shared.
 
 A piece is first formed from its closed nest, where `Fold.lower` picks the loop order and the grid follows it. The
 lift orients a single-product contraction with a computed operand by that order: two slabs orient by layout, while a
@@ -936,7 +935,7 @@ substitutions, a Sinkhorn iteration) is read at its last step alone. A value a s
 the rest of the kernel reads is one subroutine, a value of the step.
 
 What the roll leaves, the join writes out whole, up to the bound on writing a region out. A chain that is no
-recurrence and cannot be written out is an error that says why the roll left it, never a smaller region.
+recurrence and cannot be written out is an error, never a smaller region.
 
 **A region across a stored edge.** A kernel may store the states of a recurrence (a running sum as the lowering
 writes it), and its neighbours read and feed those stores.

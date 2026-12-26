@@ -1,0 +1,33 @@
+# A running sum of rows, every state stored. Its first state is the first row, which is the step from zero: the walk
+# starts from the neutral value of the operation that takes the state, and has a step for every row.
+# body
+for j in 0..8:
+  f32 x0 = load X[0, j]
+  y0 = exp(x0)
+  f32 x1 = load X[1, j]
+  y1 = exp(x1)
+  f32 x2 = load X[2, j]
+  y2 = exp(x2)
+  f32 x3 = load X[3, j]
+  y3 = exp(x3)
+  f32 x4 = load X[4, j]
+  y4 = exp(x4)
+  s0 = y0
+  s1 = s0 + y1
+  s2 = s1 + y2
+  s3 = s2 + y3
+  s4 = s3 + y4
+  out[0, j] = s0
+  out[1, j] = s1
+  out[2, j] = s2
+  out[3, j] = s3
+  out[4, j] = s4
+# form
+sub s_ac8a196d3529(p0 in 0..5, p1 in 0..8) -> v2 seed 0.0:
+  f32 in0 = load X[p0, p1]
+  v0 = exp(in0)
+  v1 = recur(p0 - 1, p1)
+  v2 = v0 + v1
+for a0 in 0..40:
+  v0 = call s_ac8a196d3529[X](a0 / 8, a0 % 8)
+  out[a0 / 8, a0 % 8] = v0

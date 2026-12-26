@@ -1,0 +1,15 @@
+# A sum of ones over a loop of 8 trips is 8: one value added at every trip is that many times the value, a literal too.
+# body
+for k in 0..8:
+  s <- add(s, 1.0) over k
+for i in 0..4:
+  x = load a[i]
+  y = x + s
+  out[i] = y
+# form
+sub s_3983c29a9b0f(p0 in 0..4) -> v0:
+  in0 = load a[p0]
+  f32 v0 = in0 + 8.0
+for a0 in 0..4:
+  v0 = call s_3983c29a9b0f[a](a0)
+  out[a0] = v0

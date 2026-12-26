@@ -1,0 +1,59 @@
+# A step of a state reads a value the kernel stores in the same trip, and the kernel reads the state a step back and at
+# the step. The nests are one, whichever is given first, and each load of a cell stands behind its store.
+# body
+for t in 0..3:
+  for i in 0..4:
+    b = load B[t, i]
+    k = load K[t, i]
+    s = b + k
+    S[t + 1, i] = s
+for u in 0..3:
+  for j in 0..4:
+    back = load S[u, j]
+    a = load A[u, j]
+    v = a * back
+    K[u, j] = v
+  for l in 0..4:
+    now = load S[u + 1, l]
+    kept = load K[u, l]
+    o = now * kept
+    O[u, l] = o
+# body
+for u in 0..3:
+  for j in 0..4:
+    back = load S[u, j]
+    a = load A[u, j]
+    v = a * back
+    K[u, j] = v
+  for l in 0..4:
+    now = load S[u + 1, l]
+    kept = load K[u, l]
+    o = now * kept
+    O[u, l] = o
+for t in 0..3:
+  for i in 0..4:
+    b = load B[t, i]
+    k = load K[t, i]
+    s = b + k
+    S[t + 1, i] = s
+# form
+sub s_fbbbb9f54bb1(p0 in 0..3, p1 in 0..4) -> v0:
+  in0 = load A[p0, p1]
+  in1 = load S[p0, p1]
+  v0 = in0 * in1
+sub s_3e690c74cbaf(p0 in 0..3, p1 in 0..4) -> v0:
+  in0 = load B[p0, p1]
+  in1 = load K[p0, p1]
+  v0 = in0 + in1
+sub s_e71d8ab55480(p0 in 0..3, p1 in 0..4) -> v0:
+  in0 = load S[p0 + 1, p1]
+  in1 = load K[p0, p1]
+  v0 = in0 * in1
+for a0 in 0..3:
+  for a1 in 0..4:
+    v0 = call s_fbbbb9f54bb1[A, S](a0, a1)
+    K[a0, a1] = v0
+    v1 = call s_3e690c74cbaf[B, K](a0, a1)
+    S[a0 + 1, a1] = v1
+    v2 = call s_e71d8ab55480[S, K](a0, a1)
+    O[a0, a1] = v2

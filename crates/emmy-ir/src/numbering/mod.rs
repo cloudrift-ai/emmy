@@ -17,6 +17,7 @@ pub mod block;
 pub mod congruence;
 pub mod digest;
 pub mod key;
+pub mod same;
 pub mod values;
 
 pub use advance::*;
@@ -24,4 +25,5 @@ pub use block::*;
 pub use congruence::*;
 pub use digest::*;
 pub use key::*;
+pub use same::*;
 pub use values::*;

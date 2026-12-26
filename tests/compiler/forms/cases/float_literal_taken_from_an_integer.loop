@@ -1,0 +1,14 @@
+# A float literal taken from an integer value: the difference is a float, and says so.
+# body
+for a0 in 0..8:
+  u8 code = load x[a0]
+  f32 eight = 8.0
+  v = subtract(code, eight)
+  out[a0] = v
+# form
+sub s_9138ea072915(p0 in 0..8) -> v0:
+  u8 in0 = load x[p0]
+  v0 = in0 - 8.0
+for a0 in 0..8:
+  v0 = call s_9138ea072915[x](a0)
+  out[a0] = v0

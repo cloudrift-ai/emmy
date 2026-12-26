@@ -202,7 +202,7 @@ _PINNED_IDENTITIES = {
     ("reduce/online-softmax-4x128.json", 0): "f2ada3e0a707a2651dedd9122b496f84",
     ("attention/sdpa-hd128-softmax-v-mma.json", 0): "886724f9a688ae43f40280029dc5ae03",
     ("matmul/bf16-mma-sm120.json", 0): "47c4663f2a9c0e91084ed779a654369e",
-    ("fused/nvfp4-gate-up-requant-place-cut.json", 2): "c3fdf243bd07a25167c82316f83ea65c",
+    ("fused/nvfp4-gate-up-requant-place-cut.json", 2): "fbc1b74b70ae8c16170a8934e87cf3a4",
 }
 
 

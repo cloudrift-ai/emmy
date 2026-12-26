@@ -539,6 +539,16 @@ mod tests {
             assert_eq!(expression.try_text().unwrap(), text);
             assert_eq!(parse(text).unwrap(), expression, "{text}");
         }
+        for text in [
+            "x < 2 ? y : z",
+            "`model.layers.0.weight`[a0, a1]",
+            "exp(a0 - 1) + -1",
+            "thread_idx.x * 2",
+            "(float)(-1)",
+        ] {
+            let e = parse(text).unwrap_or_else(|err| panic!("{text}: {err}"));
+            assert_eq!(e.text(), text);
+        }
     }
 
     #[test]

@@ -1,0 +1,27 @@
+# A sum written in two scopes is the sum written in one: a Loop IR sum is one region wherever its terms stand.
+# body
+for i in 0..8:
+  a = load A[i]
+  b = load B[i]
+  t = a + b
+  for j in 0..4:
+    c = load C[i, j]
+    s = t + c
+    O[i, j] = s
+# body
+for i in 0..8:
+  a = load A[i]
+  b = load B[i]
+  for j in 0..4:
+    c = load C[i, j]
+    s = a + b + c
+    O[i, j] = s
+# form
+sub s_78aa63a2891e(p0 in 0..8, p1 in 0..4) -> v0:
+  in0 = load A[p0]
+  in1 = load B[p0]
+  in2 = load C[p0, p1]
+  v0 = in0 + in1 + in2
+for a0 in 0..32:
+  v0 = call s_78aa63a2891e[A, B, C](a0 / 4, a0 % 4)
+  O[a0 / 4, a0 % 4] = v0

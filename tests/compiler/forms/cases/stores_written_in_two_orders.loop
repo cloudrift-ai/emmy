@@ -1,0 +1,34 @@
+# A kernel stores each cell once, so the order its stores were written in says nothing: two stores of one buffer in one
+# loop, and two loops that store it, stand by what they store.
+# body
+for p in 0..2:
+  f32 x = load Q[p]
+  O[p] = x
+  O[p + 3] = x
+for q in 0..3:
+  f32 y = load R[q]
+  P[q + 3] = y
+for r in 0..2:
+  f32 z = load R[r]
+  P[r] = z
+# body
+for r in 0..2:
+  f32 z = load R[r]
+  P[r] = z
+for q in 0..3:
+  f32 y = load R[q]
+  P[q + 3] = y
+for p in 0..2:
+  f32 x = load Q[p]
+  O[p + 3] = x
+  O[p] = x
+# form
+for a0 in 0..2:
+  f32 in0 = load R[a0]
+  for a1 in 0..2:
+    f32 in1 = load Q[a1]
+    O[3 * a0 + a1] = in1
+  P[a0] = in0
+for a2 in 0..3:
+  f32 in2 = load R[a2]
+  P[a2 + 3] = in2

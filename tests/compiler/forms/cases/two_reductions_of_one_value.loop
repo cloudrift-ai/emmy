@@ -1,0 +1,20 @@
+# Two reductions that one loop folds, seeded alike, whose updates are one value: they hold one value at every step.
+# One accumulator is kept, read where both were.
+# body
+for a in 0..4:
+  for b in 0..4:
+    x = load X[a, b]
+    acc1 <- add(acc1, x) over b
+    y = load X[a, b]
+    acc2 <- add(acc2, y) over b
+  v = acc1 + acc2
+  Y[a] = v
+# form
+sub s_cc26aed9e42f(p0 in 0..4) -> v0:
+  for a0 in 0..4:
+    in0 = load X[p0, a0]
+    acc0 <- add(acc0, in0) over a0
+  v0 = 2.0 * acc0
+for a0 in 0..4:
+  v0 = call s_cc26aed9e42f[X](a0)
+  Y[a0] = v0

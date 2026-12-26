@@ -1,0 +1,25 @@
+# A call of a recurrence at the step before its first is its seed at the cell: no call is left.
+# body
+sub seeded(i in 0..8, j in 0..8) -> x:
+  x = load T[i, j]
+sub S(s in 0..5, i in 0..8, j in 0..8) -> v seed seeded[T]:
+  for k in 0..s + 2 of 8:
+    c = recur(s - 1, s + 2, k)
+    x = recur(s - 1, k, j)
+    p = c * x
+    acc <- add(acc, p) over k
+  own = recur(s - 1, s + 2, j)
+  new = acc + own
+  old = recur(s - 1, i, j)
+  v = select:
+    new when s + 2 == i && j < s + 2
+    old when true
+for s in 0..5:
+  for i in 0..8:
+    for j in 0..8:
+      v = call S[T](0 - 1, i, j)
+      out[s, i, j] = v
+# form
+for a0 in 0..320:
+  in0 = load T[a0 / 8 % 8, a0 % 8]
+  out[a0 / 64, a0 / 8 % 8, a0 % 8] = in0

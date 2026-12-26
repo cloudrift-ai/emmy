@@ -93,19 +93,21 @@ Body normalization (the `normalize` module of the `emmy-ir` crate, behind the en
 exports) is the canonical form every Loop IR body takes at construction. It is two layers. The first is the written-out
 form: every call but a recurrence's expanded, then the normal form of the operations. The second is the rule for what is
 a subroutine: it reads the first layer, and makes each value that is repeated work a subroutine. `normalize_body` is
-both. Two steps at the head of the first layer read the body as the join gives it, the roll of a chain of steps and the
-merge of copies that meet in a select or a sum: written out, the copies of a short loop have folded apart. A reader that
-needs every operation (the Tile lift, the host runner, the proof of a recurrence's step) takes `written_out`, the first
-layer alone. That is no switch on the normal form: no caller passes a flag, no step is turned off and no step is written
-twice. The reader takes the form one layer earlier. Beside the two the package exports `expand_calls`, the one way a
+both. One step at the head of the first layer reads the body as the join gives it, the roll of a chain of steps. A reader
+that needs every operation (the Tile lift, the host runner) takes `written_out`, the first layer alone. That is no
+switch on the normal form: no caller passes a flag, no step is turned off and no step is written twice. The reader takes
+the form one layer earlier. Beside the two the package exports `expand_calls`, the one way a
 subroutine call is expanded, and `reductions_outlined`, the kernel the cut reads: every reduction a subroutine, made the
 way the normal form makes one. Making a subroutine is two layers as well: the making, and its canonical parameters and
 name. Fusion's join takes the first alone (`stored_subroutine`), since what it joins is written out at once. The roll is
 the first step of the written-out form: a chain of values that are one step is one recurrence. The normal form also
-rolls a chain among the values the rule names and among the statements, and merges the copies among those values, so
-both are found whether or not the body named them. The cut reads a kernel with the values of its steps computed where
-they are read (`steps_written_out`). Normalization runs the same on every body, so it answers to no knob, pin or
-evidence, and nothing under `ir/` imports the pipeline that holds them. A Kernel IR body takes its optimizing steps
+rolls a chain among the values the rule names and among the statements, and folds the copies among those values that one
+sum or one select reads, so both are found whether or not the body named them. Ahead of the rule it writes each nest of
+the kernel's loops as one loop. The cut reads a kernel with the values of its steps computed where they are read
+(`steps_written_out`). A reader that places a kernel by its loops, the Tile lift, reads that one loop as the nest its
+reads name (`loops_in_their_digits`), a reading and no part of the normal form. Normalization runs the same on every
+body, so it answers to no knob, pin or evidence, and nothing under `ir/` imports the pipeline that holds them.
+A Kernel IR body takes its optimizing steps
 alone (`optimize_body`: the exact simplifications and every value computed once): no identity reads a kernel body, so it
 keeps the order and the names its passes wrote. The same rule holds for those steps: no knob, pin or evidence.
 
@@ -212,7 +214,7 @@ restamps once, in its last PR, adds to it. A test function it names holds a stor
 compiler, and does not run until that PR restamps the files and empties the list; the nightly fill of golden
 measurements is paused for as long. While a function is listed, its files may be stale and `make test` does not say so.
 What still catches a wrong kernel is never listed: the realization corpus, and the form gates
-(`tests/compiler/ir/stmt/implementation/test_normal_form_is_final.py`), which hold every kernel a fresh lowering of the
+(`tests/compiler/forms/test_normal_form_is_final.py`), which hold every kernel a fresh lowering of the
 goldens' programs writes to one final form and read no stored kernel. `make test` holds the RTX 5090's programs to that;
 run every gate (`pytest -m goldens` on that file) before a change to normalization or fusion.
 
@@ -254,18 +256,23 @@ filename: no suffix means every stage must pass, `_xfail_<stage>` means it is a 
 Before adding a case, read `tests/compiler/realization/ARCHITECTURE.md` — it owns what earns a case, the knob spelling
 rules, and what deliberately stays in Python.
 
-### The fusion and subroutine forms
+### The normal form, held as data
 
-`tests/compiler/forms/` holds the forms loop fusion and the rule for what is a subroutine must give, as data: each case
-file is one computation, its spellings in Loop IR (a body for the normal form, kernels for kernel fusion) and the one
-final form they must all give. A decision about the form, the user's or one every rule of the form agrees with, earns a
-case; a form nobody decided does not. A header marked `xfail: <reason>` is a strict expected failure. **Never add a mark to make a red node
-green**, and a marked node that passes loses its mark in the PR that made it pass. Before adding a case, read
-`tests/compiler/forms/ARCHITECTURE.md`.
+`tests/compiler/forms/` holds the tests of the normal form and of kernel fusion, as data. Under `cases/` each file is
+one computation, its spellings in Loop IR (a body for the normal form, kernels for kernel fusion) and the one final form
+they must all give. A decision about the form, at any layer of it, the user's or one every rule of the form agrees with,
+earns a case; a form nobody decided does not. Under `settles/` are valid bodies with no decided form, which must settle
+and keep their values, and under `answers/` kernels written to break a rule of the form, held to their values. Three
+more sets are replayed by a crate test and not by pytest (`cargo test -p emmy-ir --test cases`): `identity/` (which
+kernels are one kernel), `optimized/` (what the optimizing steps leave of a Kernel IR body) and `expressions/` (what an
+expression simplifies to). A header marked `xfail: <reason>` is a strict expected failure. **Never add a mark to make a
+red node green**, and a marked node that passes loses its mark in the PR that made it pass. A test that takes the normal
+form of a whole Loop IR body, optimizes a Kernel IR body or simplifies an expression, and compares texts, is a case, not
+a crate test: the crate keeps what no case can hold. Before adding a case, read `tests/compiler/forms/ARCHITECTURE.md`.
 
-`tests/compiler/numbering/` holds, the same way and under the same marks, what the value numbering says of the values of
-one body: one value with what each passes, or values apart. A crate test replays it (`cargo test -p emmy-ir`), not
-pytest; read its `ARCHITECTURE.md` before adding a case.
+`tests/compiler/numbering/` holds, the same way and under the same marks, what the subroutine rule's comparison says
+of the values of one body: calls of one subroutine with what each passes, or values apart. A crate test replays it
+(`cargo test -p emmy-ir`), not pytest; read its `ARCHITECTURE.md` before adding a case.
 
 ### macOS: the suite exits 139 (SIGSEGV)
 

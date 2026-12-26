@@ -1,0 +1,29 @@
+# Two readers of one fused value carry two copies of its accumulation in one reduce loop. The second is the first under
+# another name: one accumulation, read twice.
+# body
+for m in 0..4:
+  for k in 0..8:
+    x0 = load x[m, k]
+    w0 = load w[k]
+    p0 = x0 * w0
+    acc0 <- add(acc0, p0) over k
+    x1 = load x[m, k]
+    w1 = load w[k]
+    p1 = x1 * w1
+    acc1 <- add(acc1, p1) over k
+  gate = exp(acc0)
+  up = exp(acc1)
+  out = gate * up
+  out[m] = out
+# form
+sub s_d46a74fca8b1(p0 in 0..4) -> v2:
+  for a0 in 0..8:
+    in0 = load w[a0]
+    in1 = load x[p0, a0]
+    v0 = in0 * in1
+    acc0 <- add(acc0, v0) over a0
+  v1 = exp(acc0)
+  v2 = v1 * v1
+for a0 in 0..4:
+  v0 = call s_d46a74fca8b1[w, x](a0)
+  out[a0] = v0

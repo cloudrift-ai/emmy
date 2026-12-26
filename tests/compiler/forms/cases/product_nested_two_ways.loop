@@ -1,0 +1,35 @@
+# A product of several values is written one way, whichever way it was nested and whoever named a part of it. The
+# numbers it was given are one number, ahead of the product.
+# body
+for i in 0..4:
+  f32 x = load X[i]
+  f32 w = load W[i]
+  f32 y = load Y[i]
+  p = (x * w) * y
+  O[i] = p
+# body
+for i in 0..4:
+  f32 x = load X[i]
+  f32 w = load W[i]
+  f32 y = load Y[i]
+  p = x * (w * y)
+  O[i] = p
+# body
+for i in 0..4:
+  f32 x = load X[i]
+  f32 w = load W[i]
+  f32 y = load Y[i]
+  a = 0.5 * y
+  b = 2.0 * x
+  p = a * (b * w)
+  O[i] = p
+# form
+sub s_9c4b5d99efad(p0 in 0..4) -> v1:
+  f32 in0 = load W[p0]
+  f32 in1 = load X[p0]
+  v0 = in0 * in1
+  f32 in2 = load Y[p0]
+  v1 = in2 * v0
+for a0 in 0..4:
+  v0 = call s_9c4b5d99efad[W, X, Y](a0)
+  O[a0] = v0

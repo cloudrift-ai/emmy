@@ -1,0 +1,54 @@
+# Stores that are one loop in parts, or look like it. The join of the parts was wrong on each.
+# kernel: two divisors
+# The integers of the two loads are a walk of two steps, and a divisor is no place along one: the load read
+# `f / (t + 2)`.
+for f in 0..4:
+  f32 a = load K[f / 2, 0]
+  O[f, 0] = a
+  f32 b = load K[f / 3, 1]
+  O[f, 1] = b
+# kernel: two factors
+for f in 0..4:
+  f32 a = load K[2 * f, 0]
+  O[f, 0] = a
+  f32 b = load K[3 * f, 1]
+  O[f, 1] = b
+# kernel: alike once their sums are named
+# The first part folds two sums in one loop that reads the row from both ends, the second folds each in a loop of its
+# own. The two are alike once each sum is a subroutine, after the rounds of the normal form. Joined there, the kernel
+# was not read again, and the form was not final.
+for d in 0..4:
+  for m in 0..2:
+    for k in 0..4:
+      f32 x = load X[0, 3 - k]
+      f32 a = load G[3 - k, m]
+      p = x * a
+      g <- add(g, p) over k
+      f32 y = load X[0, k]
+      f32 b = load U[k, m]
+      q = y * b
+      u <- add(u, q) over k
+    h = silu(g)
+    c = u * h
+    f32 w = load D[m, d]
+    r = w * c
+    s <- add(s, r) over m
+  O[0, d] = s
+for d0 in 0..4:
+  for m0 in 0..2:
+    for k0 in 0..4:
+      f32 x0 = load X[1, k0]
+      f32 a0 = load G[k0, m0]
+      p0 = x0 * a0
+      g0 <- add(g0, p0) over k0
+    for l0 in 0..4:
+      f32 y0 = load X[1, l0]
+      f32 b0 = load U[l0, m0]
+      q0 = y0 * b0
+      u0 <- add(u0, q0) over l0
+    h0 = silu(g0)
+    c0 = u0 * h0
+    f32 w0 = load D[m0, d0]
+    r0 = w0 * c0
+    s0 <- add(s0, r0) over m0
+  O[1, d0] = s0

@@ -1,0 +1,9 @@
+# The bindings of one name keep their source order. A binding that reads forward still stands where it was written, and
+# the readers of a later binding read that binding: here the first is read by nothing and leaves.
+# body
+y = -y
+y = load A[]
+O[] = y
+# form
+in0 = load A[]
+O[] = in0

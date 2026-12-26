@@ -1,6 +1,8 @@
-# Three rows of every 64, a block's first two and its last. Read on to the 64th row, the last is the row before the
-# next block, so the three parts are three rows in turn: the subroutine is over nine blocks and three rows from the
-# row before a block, not over the rows from a block's first to its last.
+# Three rows of every 64, a block's first two and its last. They are no three rows in turn inside a block, so a box
+# over the blocks and the rows of a block holds all 64 rows of each. A box over nine blocks and three rows from the row
+# before a block holds 27 cells, but one of them is a row before the first and two are rows past the last: cells no
+# call reads, outside the buffer. So the subroutine is over the rows as they are, one parameter, and each call passes
+# its row.
 # body
 for b in 0..8:
   for k in 0..8:
@@ -14,14 +16,18 @@ for b in 0..8:
   q = p * d
   out[b] = q
 # form
-sub s_092559a13b26(p0 in 0..9, p1 in 0..3) -> acc0:
+sub s_b1cb961bc993(p0 in 0..8, p1 in 0..2) -> acc0:
   for a0 in 0..8:
-    in0 = load A[64 * p0 + p1 - 1, a0]
+    in0 = load A[64 * p0 + 62 * p1 + 1, a0]
     acc0 <- add(acc0, in0) over a0
+sub s_f86a96da591c(p0 in 0..8) -> v3:
+  for a0 in 0..8:
+    in0 = load A[64 * p0, a0]
+    acc0 <- add(acc0, in0) over a0
+  v0 = call s_b1cb961bc993[A](p0, 0)
+  v1 = call s_b1cb961bc993[A](p0, 1)
+  v2 = v0 * v1
+  v3 = acc0 * v2
 for a0 in 0..8:
-  v0 = call s_092559a13b26[A](a0 + 1, 0)
-  v1 = call s_092559a13b26[A](a0, 1)
-  v2 = call s_092559a13b26[A](a0, 2)
-  v3 = v1 * v2
-  v4 = v3 * v0
-  out[a0] = v4
+  v0 = call s_f86a96da591c[A](a0)
+  out[a0] = v0

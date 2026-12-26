@@ -1,0 +1,36 @@
+# A join leaves the last state of a chain among the statements of the kernel that stores it. It is a step like the ones
+# ahead of it: the walk has three.
+# body
+sub start(i in 0..4) -> v:
+  v = load S[i]
+sub s0(i in 0..4) -> v:
+  x = load X[0, i]
+  y = call start[S](i)
+  z = call start[S](3 - i)
+  a = y + x
+  v = a * z
+sub s1(i in 0..4) -> v:
+  x = load X[1, i]
+  y = call s0[X, S](i)
+  z = call s0[X, S](3 - i)
+  a = y + x
+  v = a * z
+for i in 0..4:
+  x = load X[2, i]
+  y = call s1[X, S](i)
+  z = call s1[X, S](3 - i)
+  a = y + x
+  v = a * z
+  out[i] = v
+# form
+sub s_186dce9809dd(p0 in 0..4) -> in0:
+  in0 = load S[p0]
+sub s_682084a91af7(p0 in 0..3, p1 in 0..4) -> v3 seed s_186dce9809dd[S]:
+  in0 = load X[p0, p1]
+  v0 = recur(p0 - 1, -p1 + 3)
+  v1 = recur(p0 - 1, p1)
+  v2 = in0 + v1
+  v3 = v0 * v2
+for a0 in 0..4:
+  v0 = call s_682084a91af7[X, S](2, a0)
+  out[a0] = v0

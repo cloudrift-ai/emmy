@@ -1,0 +1,8 @@
+# A residual: what a block computed, added to what it was given. A sequence of 3, a hidden size of 24.
+# body
+for i in 0..3:
+  for d in 0..24:
+    f32 x = load X[i, d]
+    f32 f = load F[i, d]
+    y = x + f
+    O[i, d] = y

@@ -16,16 +16,17 @@ for i in 0..4:
     v = a * g
     out[i, j] = v
 # form
-sub s_b51e294264c0(p0 in 0..16, p1 in 0..4) -> acc0:
+sub s_33a76581cb83(p0 in 0..4, p1 in 0..16) -> acc0:
   for a0 in 0..64:
-    in0 = load W[p0, a0]
-    in1 = load X[p1, a0]
+    in0 = load X[p0, a0]
+    in1 = load W[p1, a0]
     v0 = in0 * in1
     acc0 <- add(acc0, v0) over a0
-for a0 in 0..4:
-  for a1 in 0..8:
-    v0 = call s_b51e294264c0[W, X](a1, a0)
-    v1 = call s_b51e294264c0[W, X](a1 + 8, a0)
-    v2 = sigmoid(v1)
-    v3 = v2 * v0
-    out[a0, a1] = v3
+sub s_2a0ec33f0dd6(p0 in 0..8, p1 in 0..4) -> v3:
+  v0 = call s_33a76581cb83[X, W](p1, p0 + 8)
+  v1 = sigmoid(v0)
+  v2 = call s_33a76581cb83[X, W](p1, p0)
+  v3 = v1 * v2
+for a0 in 0..32:
+  v0 = call s_2a0ec33f0dd6[X, W](a0 % 8, a0 / 8)
+  out[a0 / 8, a0 % 8] = v0

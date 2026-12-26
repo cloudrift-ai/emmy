@@ -55,6 +55,7 @@ from emmy.compiler.ir.stmt import (  # noqa: F401  (re-exported via __init__)  #
     SelectBranch,
     Statement,
     Write,
+    loops_in_their_digits,
     normalize_body,
     pretty_body,
     written_out,
@@ -101,7 +102,7 @@ class LoopOp(BodyOp):
     def _body_identity(self, *, structural: bool = True, typed: bool = False):
         """Override :meth:`Op._body_identity`: a kernel's identity is of what it computes, its body written out.
         What stays a subroutine says nothing of that."""
-        return written_out(self.body).identity(structural=structural, types=buffer_types(self) if typed else None)
+        return written_out(self.body).identity(structural=structural, types=buffer_types(self, self.body) if typed else None)
 
     def rename_buffers(self, rename: dict[str, str]) -> LoopOp:
         """Return this canonical LoopOp with only external buffer names changed.
@@ -246,15 +247,17 @@ class LoopOp(BodyOp):
 
 @dataclass(frozen=True)
 class WrittenOut(LoopOp):
-    """A Loop kernel with every subroutine but a recurrence computed where it is read (``stmt.written_out``): the
-    reading of a kernel that holds its every operation. The lift forms its folds from it, and the reference and the
-    CPU backend run it. It is formed written out, so a reader that rewrites its body gets a kernel written out back,
-    where a :class:`LoopOp` would make the subroutines again. It is a reading computed where it is read: no graph
-    node and no stored file holds one."""
+    """A Loop kernel with every subroutine but a recurrence computed where it is read (``stmt.written_out``), and
+    every loop over the digits its reads say (``stmt.loops_in_their_digits``): the reading of a kernel that holds its
+    every operation, in the loops a reader places it by. The normal form writes a nest as one loop, and the lift says
+    a kernel's grid, and which block owns a cell, by the loops of that nest. The lift forms its folds from it, and the
+    reference and the CPU backend run it. It is formed written out, so a reader that rewrites its body gets a kernel
+    written out back, where a :class:`LoopOp` would make the subroutines again. It is a reading computed where it is
+    read: no graph node and no stored file holds one."""
 
     @staticmethod
     def _formed(body: Body) -> Body:
-        return written_out(body)
+        return loops_in_their_digits(written_out(body))
 
     def written_out(self) -> WrittenOut:
         return self

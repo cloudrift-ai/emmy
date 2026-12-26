@@ -45,7 +45,7 @@
     "  f32 in0 = load floor[p2, p1]",
     "  for a0 in 0..64:",
     "    f32 in1 = load w[p0, a0]",
-    "    v0 = maximum(in1, in0)",
+    "    v0 = maximum(in0, in1)",
     "    f32 in2 = load x[p2, a0]",
     "    v1 = in2 * v0",
     "    acc0 <- add(acc0, v1) over a0",
@@ -61,7 +61,7 @@
     "        v0 = call s_59d221d89194[floor, w, x](a3, a0, a1)",
     "        f32 in1 = load d[a2, a3]",
     "        v1 = maximum(in0, in1)",
-    "        v2 = v1 * v0",
+    "        v2 = v0 * v1",
     "        acc0 <- add(acc0, v2) over a3",
     "      squeeze_1[a0, a1, a2] = acc0"
    ]},"inputs":["d","floor","w","x"],"outputs":[["squeeze_1","f32",[4,2,64]]]}
@@ -76,7 +76,7 @@
     "  f32 in0 = load floor[p2, p1]",
     "  for a0 in 0..64:",
     "    f32 in1 = load w[p0, a0]",
-    "    v0 = maximum(in1, in0)",
+    "    v0 = maximum(in0, in1)",
     "    f32 in2 = load x[p2, a0]",
     "    v1 = in2 * v0",
     "    acc0 <- add(acc0, v1) over a0",

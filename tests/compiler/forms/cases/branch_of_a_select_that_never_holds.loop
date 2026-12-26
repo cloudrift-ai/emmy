@@ -1,0 +1,15 @@
+# A branch of a select whose test can never hold leaves, and what only it read leaves with it. The one branch left is
+# its value.
+# body
+for a in 0..4:
+  near = load scattered[a]
+  far = load base[a]
+  cone = near * near
+  v = select:
+    cone when a < 0
+    far when true
+  out[a] = v
+# form
+for a0 in 0..4:
+  in0 = load base[a0]
+  out[a0] = in0

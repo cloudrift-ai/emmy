@@ -1,8 +1,9 @@
-# A valid kernel whose normal form is right but not final: formed again, one subroutine takes its two parameters in the
-# other order, and its inner range drops a `maximum(0, …)` the parameter's box makes needless. Formed a third time it
-# is the second form, which is final: that one is the form. Generator seed 50016373 (`store two`), shrunk; not final
-# on main back to 3ba582f7d, before #1609. For the subroutine rule: the first pass should give the second form.
-# body xfail: the first form is not final: formed again a subroutine's parameters swap and a maximum(0, …) drops
+# A valid kernel whose normal form was right but not final on main: formed again, one subroutine took its two
+# parameters in the other order, and its inner range dropped a `maximum(0, …)`. Generator seed 50016373 (`store two`),
+# shrunk. For the subroutine rule: the first pass gives a form that is final, and this is it. The innermost guard names
+# the neutral value first and is a range like the others. Spelled with ranges in place of its guards the kernel takes
+# this form too.
+# body
 for i1 in 0..1:
   for i2 in 0..3:
     for k3 in 0..2:
@@ -27,27 +28,29 @@ for i1 in 0..1:
       B44[i1, i2, k3] = v43
     O51[i1, i2] = t8
 # form
-sub s_a44de7c2c77b(p0 in 0..3) -> acc0:
+sub s_f455a1a54811(p0 in 0..2) -> acc0:
   f32 in0 = load X[0]
-  for a0 in 0..p0 of 2:
-    for a1 in 0..2 * p0 - a0 - 2 of 2:
-      for a2 in 0..a1 - p0 + 3 of 2:
-        acc2 <- add(acc2, in0) over a2
-      acc1 <- add(acc1, acc2) over a1
+  for a0 in p0..2:
+    acc0 <- add(acc0, in0) over a0
+sub s_7d5a3e3e0465(p0 in 0..3) -> acc0:
+  for a0 in -p0 + 2..2:
+    for a1 in a0 + 1..p0 + 1 of 3:
+      v0 = call s_f455a1a54811[X](a1 - 1)
+      acc1 <- add(acc1, v0) over a1
     acc0 <- add(acc0, acc1) over a0
-sub s_a8161cbe3ea4(p0 in 0..2, p1 in 0..3) -> acc0:
-  f32 in0 = load X[0]
-  for a0 in 0..p0 + p1 - 1 of 2:
-    for a1 in 0..p0 - a0 + 1 of 2:
+sub s_87d1f47e16ea(p0 in 0..2, p1 in 0..3) -> v1:
+  for a0 in p0 + 1..p1 + 1 of 3:
+    f32 in0 = load X[0]
+    for a1 in a0 - 1..2:
       acc1 <- add(acc1, in0) over a1
     acc0 <- add(acc0, acc1) over a0
-let f32 v0 = 0.0
+  let f32 v0 = 0.0
+  v1 = select:
+    v0 when p0 + p1 < 2
+    acc0 when true
 for a0 in 0..3:
-  v1 = call s_a44de7c2c77b[X](a0)
+  v0 = call s_7d5a3e3e0465[X](a0)
   for a1 in 0..2:
-    v2 = call s_a8161cbe3ea4[X](-a1 + 1, a0)
-    v3 = select:
-      v0 when a0 + a1 < 2
-      v2 when true
-    B44[0, a0, a1] = v3
-  O51[0, a0] = v1
+    v1 = call s_87d1f47e16ea[X](a1, a0)
+    B44[0, a0, a1] = v1
+  O51[0, a0] = v0

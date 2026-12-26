@@ -1,0 +1,70 @@
+# Two walks of one range by one thread are one where neither waits on the other and they load a cell in common.
+
+# A row scanned and the same row stored twice over.
+# given
+for i in 0..64:
+  for k in 0..4096:
+    x = load S[i, k]
+    s <- add(s, x) over k
+    C[i, k] = s
+  for j in 0..4096:
+    y = load S[i, j]
+    v = 2 * y
+    W[i, j] = v
+  Y[i] = s
+# optimized
+for i in 0..64:
+  for k in 0..4096:
+    x = load S[i, k]
+    s <- add(s, x) over k
+    C[i, k] = s
+    v = 2 * x
+    W[i, k] = v
+  Y[i] = s
+
+# The second reads what the first stores, reads its total, or stores where it stores.
+# given, optimized
+for i in 0..64:
+  for k in 0..4096:
+    x = load S[i, k]
+    s <- add(s, x) over k
+    C[i, k] = s
+  for j in 0..4096:
+    y = load C[i, j]
+    v = 2 * y
+    W[i, j] = v
+  Y[i] = s
+# given, optimized
+for i in 0..64:
+  for k in 0..4096:
+    x = load S[i, k]
+    s <- add(s, x) over k
+    C[i, k] = s
+  for j in 0..4096:
+    y = load S[i, j]
+    v = s * y
+    W[i, j] = v
+  Y[i] = s
+# given, optimized
+for i in 0..64:
+  for k in 0..4096:
+    x = load S[i, k]
+    s <- add(s, x) over k
+    C[i, k] = s
+  for j in 0..4096:
+    y = load S[i, j]
+    v = 2 * y
+    C[i, j] = v
+  Y[i] = s
+
+# Two rows' sums: joined they would load nothing once that they load twice apart.
+# given, optimized
+for i in 0..64:
+  for k in 0..128:
+    x = load S[i, k]
+    s <- add(s, x) over k
+  for j in 0..128:
+    y = load S[i + 64, j]
+    t <- add(t, y) over j
+  Y[i] = s
+  Z[i] = t

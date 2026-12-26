@@ -1,0 +1,22 @@
+# A `where` whose test is a literal is the operand it takes. One whose test is data keeps its `where`.
+# body
+for i in 0..4:
+  x = load X[i]
+  let bool no = false
+  let bool yes = true
+  a = where(no, -inf, x)
+  b = where(yes, x, -inf)
+  c = where(x, 1.0, 2.0)
+  out[i] = a
+  other[i] = b
+  third[i] = c
+# form
+sub s_b9aa08f659c5(p0 in 0..4) -> v0:
+  in0 = load X[p0]
+  v0 = where(in0, 1.0, 2.0)
+for a0 in 0..4:
+  v0 = call s_b9aa08f659c5[X](a0)
+  in0 = load X[a0]
+  third[a0] = v0
+  other[a0] = in0
+  out[a0] = in0

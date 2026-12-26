@@ -1,0 +1,205 @@
+# What is part of a kernel and what is not. A change of a part is another kernel.
+
+# The coordinates a reduction folds over are a set, and which ones it folds over is the kernel.
+# kernel
+for row in 0..4:
+  for column in 0..4 seed=false:
+    x = load X[row, column]
+    total <- add(total, x) over row, column
+O[] = total
+# same
+for row in 0..4:
+  for column in 0..4 seed=false:
+    x = load X[row, column]
+    total <- add(total, x) over column, row
+O[] = total
+# apart
+for row in 0..4:
+  for column in 0..4:
+    x = load X[row, column]
+    total <- add(total, x) over column
+  O[row] = total
+
+# The size expected of a symbolic extent guides the tuning alone.
+# kernel
+for element in 0..size~32:
+  x = load X[element]
+  O[element] = x
+# same
+for element in 0..size~64:
+  x = load X[element]
+  O[element] = x
+
+# A name bound again in a sibling loop is another value.
+# kernel
+for i in 0..4:
+  x = load A[i]
+  x_result = abs(x)
+  OA[i] = x_result
+for i in 0..4:
+  x = load B[i]
+  x_result = exp(x)
+  OB[i] = x_result
+# same
+for left_axis in 0..4:
+  left_value = load left_input[left_axis]
+  left_value_result = abs(left_value)
+  left_output[left_axis] = left_value_result
+for right_axis in 0..4:
+  right_value = load right_input[right_axis]
+  right_value_result = exp(right_value)
+  right_output[right_axis] = right_value_result
+# same
+for renamed_right_axis in 0..4:
+  renamed_right_value = load renamed_right_input[renamed_right_axis]
+  renamed_right_value_result = exp(renamed_right_value)
+  renamed_right_output[renamed_right_axis] = renamed_right_value_result
+for renamed_left_axis in 0..4:
+  renamed_left_value = load renamed_left_input[renamed_left_axis]
+  renamed_left_value_result = abs(renamed_left_value)
+  renamed_left_output[renamed_left_axis] = renamed_left_value_result
+
+# A name bound again is captured from the binding ahead of the read.
+# kernel
+value = load A[]
+if true:
+  inside = abs(value)
+  P[] = inside
+value = load B[]
+result = exp(value)
+O[] = result
+# same
+renamed = load A[]
+if true:
+  renamed_inside = abs(renamed)
+  P[] = renamed_inside
+renamed = load B[]
+renamed_result = exp(renamed)
+O[] = renamed_result
+# apart
+value = load A[]
+value = load B[]
+if true:
+  inside = abs(value)
+  P[] = inside
+result = exp(value)
+O[] = result
+
+# The window a loop walks is part of the kernel, which its axis alone does not say.
+# kernel
+for element in 0..4 window(parent=source in 0..8):
+  x = load X[element]
+  O[element] = x
+# apart
+for element in 0..4 window(parent=other_source in 0..8, partition=true):
+  x = load X[element]
+  O[element] = x
+
+# The operand a difference takes away, however the loads are ordered.
+# kernel
+for row in 0..4:
+  for column in 0..4:
+    left = load left_buffer[row]
+    right = load right_buffer[column]
+    result = subtract(left, right)
+    output[row, column] = result
+# apart
+for row in 0..4:
+  for column in 0..4:
+    left = load left_buffer[row]
+    right = load right_buffer[column]
+    result = subtract(right, left)
+    output[row, column] = result
+
+# One buffer read at two places is not two buffers.
+# kernel
+for row in 0..4:
+  for column in 0..4:
+    left = load X[row]
+    right = load Y[column]
+    result = multiply(left, right)
+    output[row, column] = result
+# apart
+for row in 0..4:
+  for column in 0..4:
+    left = load X[row]
+    right = load X[column]
+    result = multiply(left, right)
+    output[row, column] = result
+
+# Two values folded into one accumulator keep the order given where the two are told apart.
+# kernel
+for reduce in 0..4:
+  x = load X[reduce]
+  y = load Y[reduce]
+  absolute = abs(x)
+  exponential = exp(y)
+  total <- add(total, absolute) over reduce
+  total <- add(total, exponential) over reduce
+O[] = total
+# apart
+for reduce in 0..4:
+  x = load X[reduce]
+  y = load Y[reduce]
+  absolute = abs(x)
+  exponential = exp(y)
+  total <- add(total, exponential) over reduce
+  total <- add(total, absolute) over reduce
+O[] = total
+
+# A read of an accumulator stays behind the updates it reads.
+# kernel
+init f32 total = 0
+let first = 1.0
+let second = 2.0
+total <- add(total, first)
+total <- add(total, second)
+O[] = total
+# apart
+init f32 total = 0
+let first = 1.0
+let second = 2.0
+total <- add(total, first)
+O[] = total
+total <- add(total, second)
+
+# Whether a loop seeds the reduction it holds.
+# kernel
+for reduce in 0..4:
+  x = load X[reduce]
+  total <- add(total, x) over reduce
+O[] = total
+# apart
+for reduce in 0..4 seed=false:
+  x = load X[reduce]
+  total <- add(total, x) over reduce
+O[] = total
+
+# A body that stores nothing gives every value it computes: a fold alone, one scaled by another buffer, and one scaled
+# by the buffer it folds.
+# kernel
+for m in 0..8:
+  for k in 0..16:
+    x = load X[m, k]
+    s <- add(s, x) over k
+# apart
+for m in 0..8:
+  for k in 0..16:
+    x = load X[m, k]
+    s <- add(s, x) over k
+  w = load W[m]
+  v = w * s
+# same
+for m in 0..8:
+  for k in 0..16:
+    x = load X[m, k]
+    s <- add(s, x) over k
+  w = load Z[m]
+  v = w * s
+# apart
+for m in 0..8:
+  for k in 0..16:
+    x = load X[m, k]
+    s <- add(s, x) over k
+  w = load X[m]
+  v = w * s

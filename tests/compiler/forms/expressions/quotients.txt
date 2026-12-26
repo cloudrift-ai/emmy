@@ -1,0 +1,163 @@
+# Quotients and remainders of sums of coordinates. An index floors its quotient, and every row holds at every cell.
+with k in 0..16384
+(k / 128) / 2 -> k / 256
+(k / 128) // 2 -> k / 256
+(k // 128) / 2 -> k / 256
+(k // 128) // 2 -> k / 256
+
+# A quotient toward zero is the floor one where the dividend starts at zero.
+with k in 0..256, n in -8..256
+trunc_divide(k, 8) ~ k // 8
+trunc_divide(8 * k, 8) -> k
+fmod(k + 512, 7) ~ (k + 512) % 7
+trunc_divide(n, 8) -> trunc_divide(n, 8)
+trunc_divide(k, n) -> trunc_divide(k, n)
+trunc_divide(x, 1) -> trunc_divide(x, 1)
+fmod(n, 8) -> fmod(n, 8)
+trunc_divide(-7, 2) -> -3
+fmod(-7, 2) -> -1
+
+with i in 0..8, k in 0..2
+(i * 2 + k) / 2 -> i
+(i * 2 + k) % 2 -> k
+i / 2 * 2 + i % 2 -> i
+
+# A packed address: a row of 4096 codes, two a byte. The row leaves the remainder and is the quotient.
+with n in 0..12288, k in 0..4096
+((n * 4096 + k) / 2) % 2048 -> k / 2
+((n * 4096 + k) / 2) / 2048 -> n
+((n * 4096 + k) / 16) % 256 -> k / 16
+n * 2048 + ((n * 4096 + k) / 2) % 2048 -> n * 2048 + k / 2
+# A coordinate that starts below zero is no other, and one that runs past the row keeps the value.
+with n in -1..12288, k in 0..4096
+((n * 4096 + k) / 2) % 2048 -> k / 2
+with n in 0..12288, k in 0..4097
+((n * 4096 + k) / 2) % 2048 -> k / 2 % 2048
+with n in 0..12288, k in 0..4104
+((n * 4096 + k) / 2) % 2048 -> k / 2 % 2048
+with n in 0..12288, k in 0..12289
+((n * 4096 + k) / 2) % 2048 -> k / 2 % 2048
+with no range
+((n * 4096 + k) / 2) % 2048 -> (n * 4096 + k) / 2 % 2048
+
+# The quotient beside the remainder is the value, at one scale and one divisor only.
+(f // 512) * 512 + f % 512 -> f
+(f // 64) * 128 + (f % 64) * 2 -> 2 * f
+(f // 24) * 12288 + (f % 24) * 512 -> 512 * f
+(f // 8) * 64 + (f % 8) * 8 -> 8 * f
+row * 12288 + (f // 512) * 512 + f % 512 -> f + 12288 * row
+(f // 512) * 512 + f % 256 -> f // 512 * 512 + f % 256
+(f // 512) * 500 + f % 512 -> f // 512 * 500 + f % 512
+(f // 64) * 64 + g % 64 -> f // 64 * 64 + g % 64
+
+# A factor the value and the divisor share leaves both, and multiplies the remainder.
+f * 8 % 64 -> 8 * (f % 8)
+f * 2 % 4 -> 2 * (f % 2)
+f * 3 % 6 -> 3 * (f % 2)
+f * 4 % 16 -> 4 * (f % 4)
+f * 16 % 128 -> 16 * (f % 8)
+f * 2 % 8 -> 2 * (f % 4)
+f * 5 % 10 -> 5 * (f % 2)
+f * 8 / 64 -> f / 8
+
+# The constant of a dividend keeps no divisor to spare.
+with k in 0..4
+(5 - k) % 2 ~ (3 - k) % 2
+(5 - k) / 2 ~ (3 - k) / 2 + 1
+
+# A value below its divisor is its own remainder.
+with k in 1..3
+(-k + 2) % 2 -> 2 - k
+(-k + 2) % 2 ~ -k + 2
+
+# Two spellings of one digit are one.
+with i in 0..64, j in 0..8
+2 * (i / 4) + (i / 2) % 2 ~ i / 2
+4 * (i / 16) + (i / 4) % 4 ~ i / 4
+(i % 8) / 2 ~ (i / 2) % 4
+(i % 16) % 8 ~ i % 8
+(i % 16) / 8 ~ (i / 8) % 2
+2 * ((i / 2) % 4) + i % 2 ~ i % 8
+4 * ((i / 4) % 2) + 2 * ((i / 2) % 2) + i % 2 ~ i % 8
+i - i % 8 ~ 8 * (i / 8)
+i + j - i % 8 ~ 8 * (i / 8) + j
+-1 * (i % 8) + i ~ 8 * (i / 8)
+3 * i - 3 * (i % 4) ~ 12 * (i / 4)
+# So are those of a coordinate that starts below zero.
+with i in -16..16, j in 0..8
+(i % 8) / 2 -> i / 2 % 4
+(i % 16) % 8 -> i % 8
+2 * ((i / 2) % 4) + i % 2 -> i % 8
+i - i % 8 -> 8 * (i / 8)
+
+# A quotient the ranges leave one value is that value, and the remainder beside it is the value less a constant.
+with i in 2..4, j in 0..8
+(5 - i) / 2 -> 1
+(5 - i) / 2 - 1 -> 0
+(i - 2) / 2 + 3 -> 3
+(6 - i) / 2 -> 4 - i
+(i + 2) % 4 -> i - 2
+with i in 0..8
+i < 4 ? 0 : i % 4 -> i < 4 ? 0 : i - 4
+
+# A quotient beside the quotient of its low digit is one quotient.
+with i in 0..41
+(i % 2 + 1) / 2 + i / 2 + 2 ~ (i + 1) / 2 + 2
+(i % 4 + 3) / 4 + i / 4 ~ (i + 3) / 4
+# A reshape reads the digits so: a row of 6 cells at `6 * i + 1`, of a buffer 4 wide.
+(6 * (i % 4) + 1) / 4 + 6 * (i / 4) ~ (6 * i + 1) / 4
+(6 * (i % 4) + 1) % 4 ~ (6 * i + 1) % 4
+# The low digit's multiple of 9 is no multiple of 4.
+(i % 9 + 1) % 4 !~ (i + 1) % 4
+with i in 0..20000
+# The high digit beside the low one: the value's own digits, read by the remainder.
+(512 * (i / 256) + i % 256) % 128 ~ i % 128
+# One whose high digit is no multiple of the divisor keeps its digits, and the search ends.
+(3 * (i / 256) + i % 256 + 256) % 128 -> (i + 3 * (i / 256)) % 128
+# A multiple of the divisor drops, its digit with it.
+(6144 * ((i / 1536) % 3) + i % 256) % 256 ~ i % 256
+
+# A quotient of terms that share a multiple is one of what is left.
+with a in 0..2, b in 0..24, c in 0..256
+(6144 * a + 256 * b + c) / 4096 -> a + (8 * a + b) / 16
+(6144 * a + 256 * b + c) % 4096 -> c + 256 * ((8 * a + b) % 16)
+# A term that reaches the multiple leaves the terms no multiple to share but its own.
+(6144 * a + 256 * b + 2 * c) / 4096 -> a + (1024 * a + 128 * b + c) / 2048
+
+# The group a collapsed index reads: a term scaled below the divisor.
+with h in 0..64, c in 0..128
+(h * 128 + c) / 1024 -> h / 8
+(h * 128 + c) % 1024 -> c + 128 * (h % 8)
+
+# A value beside its own quotient stands, and whole multiples leave a quotient.
+with i in 0..41
+i - i / 2 -> i - i / 2
+i + 2 * (i / 3) -> i + 2 * (i / 3)
+(42 - i) / 4 - i -> (3 * i + 2) / 4 - 2 * i + 10
+(42 - 2 * i) / 4 - i -> (i + 1) / 2 - 2 * i + 10
+with i in -3..41
+i - i / 2 -> i - i / 2
+with i in 18..41
+(i - 18) / 9 -> i / 9 - 2
+(i - 18) % 9 -> i % 9
+(i - 17) / 9 -> (i + 1) / 9 - 2
+with i in 17..41
+(i - 18) / 9 -> i / 9 - 2
+(i - 18) % 9 -> i % 9
+
+# A symbolic size is above every coordinate it bounds, and tells nothing of another name.
+with a0 in 0..seq_len
+a0 % seq_len -> a0
+a0 % other -> a0 % other
+with b in 0..1073741824
+b % seq_len -> b % seq_len
+with a0 in 0..seq_len, a2 in 0..1024
+((a0 * 1024 + a2) // 1024) % seq_len -> a0
+with a0 in 0..seq_len, a2 in 0..2048
+((a0 * 2048 + a2) // 2048) % seq_len -> a0
+
+# A factor of a quotient of unknown values is an index's to drop. A quotient of coordinates is an index's anywhere.
+with i in 0..64, j in 0..8
+value 3 * x / (3 * y) -> 3 * x / (3 * y)
+index 3 * x / (3 * y) -> x / y
+value (i % 8) / 2 ~ (i / 2) % 4

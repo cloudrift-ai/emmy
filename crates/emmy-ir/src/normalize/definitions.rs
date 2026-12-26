@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use super::calls;
 use super::fold::read_counts;
-use super::{assign, folded, ties, with_bodies, without_accum};
+use super::{assign, folded, unranked, with_bodies, without_accum};
 use crate::Name;
 use crate::body::{Body, exposed_defines};
 use crate::dtype::DType;
@@ -48,7 +48,7 @@ fn definitions(body: &Body, exposed: &HashSet<Name>, across: bool) -> Body {
 
 /// The states of `body` that are read while they run. Such a state has another value at each read, and what reads
 /// it is spelled into no other place.
-fn running_states(body: &Body) -> HashSet<Name> {
+pub(super) fn running_states(body: &Body) -> HashSet<Name> {
     let mut running: HashSet<Name> = HashSet::new();
     body.walk(&mut |here| {
         if let Statement::Loop(l) = &**here.stmt() {
@@ -64,12 +64,19 @@ fn running_states(body: &Body) -> HashSet<Name> {
 
 /// `body` with the sign of a factor the sign of the product, and the sign of what a sum folds the sign of the sum.
 /// Rounding is symmetric, so both are exact but for the sign of a zero, which a reduction takes from its seed already.
-/// A sign moves outwards until a sum of terms takes it in, whoever else reads what it is taken off.
+/// A sign moves outwards until a sum of terms takes it in, whoever else reads what it is taken off. A number that
+/// what a sum folds is taken by stands behind the sum as the sign does, where both are `f32`: the sum of `2.0 * x` is
+/// twice the sum of `x`, up to the rounding of the product. And a sum that folds a sum of terms is a sum for each
+/// term, the sums added behind the loop: the terms of a reduction are of one kind, so the reduction of `q + q * k` and
+/// the two reductions of `q` and of `q * k` are one form.
 pub(crate) fn signs_outwards(body: &Body) -> Body {
     let mut taken = calls::names(body);
     let running = running_states(body);
     let mut types: Option<HashMap<Name, DType>> = None;
     let mut signed: HashMap<Name, Expression> = HashMap::new();
+    let mut scales: HashMap<Name, (f64, Expression)> = HashMap::new();
+    let mut kinds: HashMap<Name, Vec<(f64, Expression)>> = HashMap::new();
+    let states: HashSet<Name> = body.defined_states().iter().copied().collect();
     for stmt in body.iter_stmts() {
         if let Statement::Assign(a) = &*stmt
             && let Some(value) = negated(&a.value)
@@ -82,11 +89,72 @@ pub(crate) fn signs_outwards(body: &Body) -> Body {
         {
             signed.insert(a.name, value);
         }
+        if let Statement::Assign(a) = &*stmt
+            && let Some((by, value)) = taken_by_a_number(&a.value)
+            && value.free_vars().iter().all(|name| !running.contains(name))
+            && let types = types.get_or_insert_with(|| value_types(body))
+            && computed_at(a, types) == Some(Some(DType::F32))
+            && type_under(&value, types) == Some(DType::F32)
+        {
+            scales.insert(a.name, (by, value));
+        }
+        if let Statement::Assign(a) = &*stmt
+            && let Some(terms) = terms_added(&a.value)
+            // A term that is the total of another reduction stays in its sum: the loops of a total are one nest.
+            && (a.value.free_vars().iter()).all(|name| !states.contains(name))
+            && let types = types.get_or_insert_with(|| value_types(body))
+            && computed_at(a, types) == Some(Some(DType::F32))
+            && (terms.iter()).all(|(_, term)| type_under(term, types) == Some(DType::F32))
+        {
+            kinds.insert(a.name, terms);
+        }
     }
-    match signed.is_empty() {
-        true => body.clone(),
-        false => signs_in(body, &signed, &running, &[], &mut taken),
+    if signed.is_empty() && scales.is_empty() && kinds.is_empty() {
+        return body.clone();
     }
+    let read = Outwards {
+        signed,
+        scales,
+        kinds,
+        running,
+    };
+    signs_in(body, &read, &[], &mut taken)
+}
+
+/// What [`signs_outwards`] read of a body: what each negated value is the negation of, what each value a number
+/// takes is taken by, the terms of each sum of several, and the states read while they run.
+struct Outwards {
+    signed: HashMap<Name, Expression>,
+    scales: HashMap<Name, (f64, Expression)>,
+    kinds: HashMap<Name, Vec<(f64, Expression)>>,
+    running: HashSet<Name>,
+}
+
+/// The terms `value` adds up, where it is a sum of two or more and adds no number.
+fn terms_added(value: &Expression) -> Option<Vec<(f64, Expression)>> {
+    let (op, args) = value.operation()?;
+    if !affine_node(op, args, ExprClass::Value) {
+        return None;
+    }
+    let form = affine_terms(value, ExprClass::Value);
+    let sums = form.terms.len() > 1
+        && form.offset == 0.0
+        && (form.terms.iter()).all(|(by, _)| by.is_finite() && *by != 0.0);
+    sums.then_some(form.terms)
+}
+
+/// The number `value` takes one value by, and that value, where it is no sign: `2.0 * x`.
+fn taken_by_a_number(value: &Expression) -> Option<(f64, Expression)> {
+    let (op, args) = value.operation()?;
+    if !affine_node(op, args, ExprClass::Value) {
+        return None;
+    }
+    let form = affine_terms(value, ExprClass::Value);
+    let [(by, term)] = &form.terms[..] else {
+        return None;
+    };
+    let scales = form.offset == 0.0 && by.is_finite() && *by != 0.0 && by.abs() != 1.0;
+    scales.then(|| (*by, term.clone()))
 }
 
 /// What `value` is the negation of, where it is one: a sum whose every term is taken away.
@@ -106,18 +174,13 @@ fn negated(value: &Expression) -> Option<Expression> {
     } else {
         -form.offset
     };
-    Some(affine_sum(form, &|_| ties::unranked()))
+    Some(affine_sum(form, &|_| unranked()))
 }
 
 /// [`signs_outwards`] of one scope under loops over `around`: `signed` is what each negated value is the negation of,
 /// and `running` the states read while they run.
-fn signs_in(
-    body: &Body,
-    signed: &HashMap<Name, Expression>,
-    running: &HashSet<Name>,
-    around: &[Name],
-    taken: &mut HashSet<Name>,
-) -> Body {
+fn signs_in(body: &Body, read: &Outwards, around: &[Name], taken: &mut HashSet<Name>) -> Body {
+    let (signed, scales, running) = (&read.signed, &read.scales, &read.running);
     let minus = |value: Expression| Expression::apply(Operation::Negative, vec![value]);
     let mut out: Vec<Arc<Statement>> = Vec::with_capacity(body.len());
     for stmt in body.stmts() {
@@ -150,9 +213,6 @@ fn signs_in(
                 let Some(accum) = folded(l, *name) else {
                     continue;
                 };
-                let Some(value) = accum.value.as_var().and_then(|name| signed.get(name)) else {
-                    continue;
-                };
                 if accum.op.known() != Some(Operation::Add)
                     || accum.base.is_some()
                     || !l.seed
@@ -161,26 +221,60 @@ fn signs_in(
                 {
                     continue;
                 }
-                let sum = fresh(name, taken);
-                let renamed = stmt.nested()[0].map_stmts(&mut |inner| match &**inner {
+                let folds = accum.value.as_var();
+                let float = accum.dtype.is_none_or(|dtype| dtype == DType::F32);
+                // One update alone is taken apart: a second one folds another value into the same total.
+                let updates = stmt.nested()[0].iter_stmts();
+                let updates = updates.iter().filter(
+                    |held| matches!(&***held, Statement::Accum(held) if held.name == *name),
+                );
+                let once = updates.count() == 1;
+                let terms: Vec<(f64, Expression)> = match (
+                    folds.and_then(|name| signed.get(name)),
+                    folds.and_then(|name| scales.get(name)),
+                    folds.and_then(|name| read.kinds.get(name)),
+                ) {
+                    (Some(value), _, _) => vec![(-1.0, value.clone())],
+                    (None, Some((by, value)), _) if float => vec![(*by, value.clone())],
+                    (None, None, Some(terms)) if float && once => terms.clone(),
+                    _ => continue,
+                };
+                let sums: Vec<Name> = terms.iter().map(|_| fresh(name, taken)).collect();
+                let renamed = stmt.nested()[0].map(&mut |inner| match &**inner {
                     Statement::Accum(held) if held.name == *name => {
-                        Some(Arc::new(Statement::Accum(Accum {
-                            name: sum,
-                            value: value.clone(),
-                            ..held.clone()
-                        })))
+                        let apart = sums.iter().zip(&terms).map(|(sum, (_, value))| {
+                            Arc::new(Statement::Accum(Accum {
+                                name: *sum,
+                                value: value.clone(),
+                                ..held.clone()
+                            }))
+                        });
+                        Some(apart.collect())
                     }
-                    _ => Some(inner.clone()),
+                    _ => Some(vec![inner.clone()]),
                 });
                 stmt = with_bodies(&stmt, vec![renamed]);
-                behind.push(assign(name, minus(Expression::var(&sum)), accum.dtype));
+                let total = match (&terms[..], &sums[..]) {
+                    ([(by, _)], [sum]) if *by == -1.0 => minus(Expression::var(sum)),
+                    _ => {
+                        let taken = terms.iter().zip(&sums);
+                        let terms = taken.map(|((by, _), sum)| (*by, Expression::var(sum)));
+                        let form = AffineTerms {
+                            terms: terms.collect(),
+                            offset: 0.0,
+                            float: true,
+                        };
+                        affine_sum(form, &|_| unranked())
+                    }
+                };
+                behind.push(assign(name, total, accum.dtype));
             }
         }
         let nested = stmt.nested();
         if !nested.is_empty() {
             let bodies = nested
                 .iter()
-                .map(|child| signs_in(child, signed, running, &within, taken));
+                .map(|child| signs_in(child, read, &within, taken));
             let bodies = bodies.collect();
             stmt = with_bodies(&stmt, bodies);
         }
@@ -330,7 +424,7 @@ fn joined(
         // Like terms are one term here, so a chain of sums each read twice does not double at a link.
         let form = affine_terms(&joined, ExprClass::Value);
         Assign {
-            value: affine_sum(form, &|_| ties::unranked()),
+            value: affine_sum(form, &|_| unranked()),
             ..target.clone()
         }
     })
@@ -375,7 +469,7 @@ fn sum_of(mut terms: Vec<Term>, float: bool) -> Expression {
         offset,
         float,
     };
-    affine_sum(form, &|_| ties::unranked())
+    affine_sum(form, &|_| unranked())
 }
 
 /// The sign at which `terms` holds every term of `part`: the opposite one only for a part that adds every term.
@@ -692,406 +786,5 @@ pub(crate) fn fresh(base: &Name, taken: &mut HashSet<Name>) -> Name {
             return name;
         }
         index += 1;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::normalize::normalize_body;
-    use crate::normalize::testing::*;
-
-    #[test]
-    fn a_sign_is_the_products_and_the_sums() {
-        let seen = |source: &str| text(&normalize_body(&body(source)).unwrap());
-        let of = |value: &str| {
-            format!(
-                "for i in 0..8:
-  for j in 0..8:
-    for k in 0..4:
-      x = load X[i, k]
-      y = load Y[j, k]
-{value}
-      s <- add(s, p) over k
-    e = exp(s)
-    out[i, j] = e"
-            )
-        };
-        let sum = seen(&of("      p = x * y").replace("exp(s)", "exp(-s)"));
-        assert_eq!(seen(&of("      n = -x\n      p = n * y")), sum);
-        assert_eq!(seen(&of("      q = x * y\n      p = -q")), sum);
-        let two = seen(&of("      p = x * y"));
-        assert_eq!(
-            seen(&of("      n = -x\n      m = -y\n      p = n * m")),
-            two
-        );
-        // The largest of the negated is not the negation of the largest.
-        let most = seen(&of("      n = -x\n      p = n * y").replace("add(s", "maximum(s"));
-        assert!(!most.contains(" = -acc"), "{most}");
-    }
-
-    /// A chain of named temps and one tree are one normal form: every operation a definition, an affine region one.
-    #[test]
-    fn a_tree_and_its_chain_spelling_are_one_body() {
-        let chain = body(
-            "for i in 0..8:
-  x = load X[i]
-  s = load S[i]
-  e = exp(x)
-  t = add(e, s)
-  u = multiply(t, 2.0)
-  v = subtract(u, x)
-  w = rsqrt(v)
-  O[i] = w",
-        );
-        let tree = body(
-            "for i in 0..8:
-  x = load X[i]
-  s = load S[i]
-  w = rsqrt(2.0 * (exp(x) + s) - x)
-  O[i] = w",
-        );
-        let normal = text(&normalize_body(&tree).unwrap());
-        assert_eq!(normal, text(&normalize_body(&chain).unwrap()));
-        assert_eq!(
-            normal,
-            "for a0 in 0..8:
-  in0 = load X[a0]
-  v0 = exp(in0)
-  in1 = load S[a0]
-  v1 = 2.0 * in1 + 2.0 * v0 - in0
-  v2 = rsqrt(v1)
-  O[a0] = v2"
-        );
-    }
-
-    /// A sum written in two scopes is the sum written in one: a Loop IR sum is one region wherever its terms stand.
-    /// A kernel's scopes are its schedule, and its sum stays where it was written.
-    #[test]
-    fn a_sum_written_in_two_scopes_is_one_region() {
-        let apart = "for i in 0..8:
-  a = load A[i]
-  b = load B[i]
-  t = a + b
-  for j in 0..4:
-    c = load C[i, j]
-    s = t + c
-    O[i, j] = s";
-        let whole = "for i in 0..8:
-  a = load A[i]
-  b = load B[i]
-  for j in 0..4:
-    c = load C[i, j]
-    s = a + b + c
-    O[i, j] = s";
-        let normal = text(&normalize_body(&body(apart)).unwrap());
-        assert_eq!(normal, text(&normalize_body(&body(whole)).unwrap()));
-        assert!(normal.contains("    v0 = in0 + in1 + in2\n"), "{normal}");
-        let kernel = text(&crate::normalize::optimize_body(&body(apart)).unwrap());
-        assert!(kernel.contains("  t = a + b\n"), "{kernel}");
-    }
-
-    /// An integer difference converted on its own line is the difference said at the type it is converted to: either
-    /// computes the difference as integers and converts it. A float reader keeps the difference apart.
-    #[test]
-    fn an_integer_value_and_its_conversion_are_one_statement() {
-        let of = |value: &str| {
-            let source = format!(
-                "for i in 0..4:
-  for j in 0..8:
-    i32 q = load Q[i, j]
-    i32 z = load Z[i]
-{value}
-    O[i, j] = w"
-            );
-            text(&normalize_body(&body(&source)).unwrap())
-        };
-        let one = of("    bf16 w = q - z");
-        assert_eq!(of("    d = q - z\n    bf16 w = d"), one);
-        assert!(one.contains("bf16 v0 = in1 - in0"), "{one}");
-        let scaled = of("    d = q - z\n    w = d * 0.5");
-        assert!(!scaled.contains("w = 0.5"), "{scaled}");
-    }
-
-    /// An accumulation sums a name; what it sums is defined ahead of it, one operation at a time.
-    #[test]
-    fn an_accumulation_sums_one_operation() {
-        let normal = text(
-            &normalize_body(&body(
-                "for i in 0..8:
-  for k in 0..4:
-    x = load X[i, k]
-    s = load S[k]
-    acc <- add(acc, exp(x) * s) over k
-  O[i] = acc",
-            ))
-            .unwrap(),
-        );
-        assert!(
-            normal.contains("v0 = exp(in0)\n") && normal.contains("acc0 <- add(acc0, v1) over a1"),
-            "{normal}"
-        );
-        assert!(
-            normal.contains("v1 = in1 * v0\n") || normal.contains("v1 = v0 * in1\n"),
-            "{normal}"
-        );
-    }
-
-    /// A nested select or cast is a definition of its own, like any node that is no name, literal or affine node;
-    /// so is the comparison a select reads.
-    #[test]
-    fn a_nested_select_or_cast_is_a_definition_of_its_own() {
-        let loads = "for i in 0..8:\n  x = load X[i]\n  s = load S[i]\n";
-        let selected = text(
-            &normalize_body(&body(&format!(
-                "{loads}  y = exp(x < s ? x * s : s)\n  O[i] = y"
-            )))
-            .unwrap(),
-        );
-        let chain = text(
-            &normalize_body(&body(&format!(
-                "{loads}  p = x * s\n  t = x < s ? p : s\n  y = exp(t)\n  O[i] = y"
-            )))
-            .unwrap(),
-        );
-        assert_eq!(selected, chain);
-        assert!(
-            selected.contains("v0 = in1 < in0\n")
-                && selected.contains("v1 = in0 * in1\n")
-                && selected.contains("v2 = v0 ? v1 : in0\n")
-                && selected.contains("v3 = exp(v2)\n"),
-            "{selected}"
-        );
-        let cast = text(
-            &normalize_body(&body(&format!(
-                "{loads}  y = exp((f16)(x * s))\n  O[i] = y"
-            )))
-            .unwrap(),
-        );
-        assert_eq!(
-            cast,
-            text(
-                &normalize_body(&body(&format!(
-                    "{loads}  p = x * s\n  c = (f16)(p)\n  y = exp(c)\n  O[i] = y"
-                )))
-                .unwrap()
-            )
-        );
-        assert!(
-            cast.contains("v1 = (f16)v0\n") && cast.contains("v2 = exp(v1)\n"),
-            "{cast}"
-        );
-    }
-
-    /// An accumulation sums a name: a select it summed is a definition ahead of it.
-    #[test]
-    fn an_accumulation_sums_a_select_by_name() {
-        let loads = "for i in 0..8:\n  for k in 0..4:\n    x = load X[i, k]\n";
-        let selected = text(
-            &normalize_body(&body(&format!(
-                "{loads}    acc <- add(acc, k < i ? x : 0.0) over k\n  O[i] = acc"
-            )))
-            .unwrap(),
-        );
-        let chain = text(
-            &normalize_body(&body(&format!(
-                "{loads}    m = k < i ? x : 0.0\n    acc <- add(acc, m) over k\n  O[i] = acc"
-            )))
-            .unwrap(),
-        );
-        assert_eq!(selected, chain);
-        assert!(
-            selected.contains("v1 = v0 ? in0 : 0.0\n")
-                && selected.contains("acc0 <- add(acc0, v1) over a1"),
-            "{selected}"
-        );
-    }
-
-    /// A sum is written into every sum that reads it, so a sum that is stored and read on and the same sum written
-    /// twice are one form, and what cancels in a reader cancels however many read the sum.
-    #[test]
-    fn a_sum_is_written_into_every_sum_that_reads_it() {
-        let seen = |source: &str| text(&normalize_body(&body(source)).unwrap());
-        let sum = "  f32 x = load X[{i}]\n  f32 z = load Z[{i}]\n  f32 v = x + z\n";
-        let named = format!(
-            "for i in 0..6:\n{}  f32 w = v - z\n  T[i] = w\n  S[i] = v",
-            sum.replace("{i}", "i")
-        );
-        let twice = format!(
-            "for i in 0..6:\n{}  S[i] = v\nfor j in 0..6:\n{}  f32 w = v - z\n  T[j] = w",
-            sum.replace("{i}", "i"),
-            sum.replace("{i}", "j")
-        );
-        assert_eq!(seen(&named), seen(&twice));
-        assert_eq!(
-            seen(&named),
-            "for a0 in 0..6:
-  f32 in0 = load Z[a0]
-  f32 in1 = load X[a0]
-  v0 = in0 + in1
-  S[a0] = v0
-  T[a0] = in1"
-        );
-        // A reader that is no sum keeps the value, and the sum beside it reads the value by its name.
-        assert_eq!(
-            seen(
-                "for i in 0..8:\n  x = load X[i]\n  s = load S[i]\n  w = (x + s) + exp(x + s)\n  O[i] = w"
-            ),
-            "for a0 in 0..8:
-  in0 = load S[a0]
-  in1 = load X[a0]
-  v0 = in0 + in1
-  v1 = exp(v0)
-  v2 = v1 + v0
-  O[a0] = v2"
-        );
-        // Each reader is joined by what it reads: of two readers behind an update of a total the sum read, the one
-        // that reads none of the update joins the sum, and the one that reads the updated total keeps the value.
-        let total = seen(
-            "for i in 0..8:\n  for k in 0..4:\n    x = load X[i, k]\n    y = load Y[i, k]\n    \
-             acc <- add(acc, x) over k\n    t = acc + y\n    acc <- add(acc, y) over k\n    u = t + acc\n    \
-             w = t - y\n    U[i, k] = u\n    W[i, k] = w\n  O[i] = acc",
-        );
-        let joined = "    v0 = acc0\n    v1 = acc0 + in1\n    acc0 <- add(acc0, in1) over a1\n    v2 = acc0 + v1\n";
-        assert!(total.contains(joined), "{total}");
-    }
-
-    /// What two sums share is a value again, whether the source named it or spelled it in each: at the same
-    /// multiples, or added in one and taken away in the other, where the value is the part that adds.
-    #[test]
-    fn a_common_part_of_two_sums_is_a_value() {
-        let seen = |sums: &str| {
-            let loads = "  f32 x = load X[i]\n  f32 s = load S[i]\n  f32 y = load Y[i]\n  f32 z = load Z[i]\n";
-            let stores = "  O[i] = u\n  P[i] = v";
-            text(
-                &normalize_body(&body(&format!("for i in 0..8:\n{loads}{sums}\n{stores}")))
-                    .unwrap(),
-            )
-        };
-        let shared = seen("  t = x + s\n  u = t + y\n  v = t - z");
-        assert_eq!(seen("  u = x + s + y\n  v = x + s - z"), shared);
-        assert!(
-            shared.contains("v0 = in0 + in1\n")
-                && shared.contains("v1 = v0 - in2\n")
-                && shared.contains("v2 = in3 + v0\n"),
-            "{shared}"
-        );
-        let across = seen("  u = x + s + y\n  v = z - x - s");
-        assert_eq!(seen("  t = x + s\n  u = t + y\n  v = z - t"), across);
-        assert!(
-            across.contains("v0 = in0 + in1\n") && across.contains(" - v0\n"),
-            "{across}"
-        );
-    }
-
-    /// A sum that holds two parts of one size that share a term reads neither: which of the two it would read is no
-    /// fact of the computation.
-    #[test]
-    fn a_sum_reads_neither_of_two_parts_that_share_a_term() {
-        let seen = |last: &str| {
-            let loads = "  f32 a = load A[i]\n  f32 b = load B[i]\n  f32 c = load C[i]\n";
-            let source = format!(
-                "for i in 0..8:\n{loads}  u = a + b\n  v = b + c\n  w = {last}\n  O[i] = u\n  P[i] = v\n  Q[i] = w"
-            );
-            text(&normalize_body(&body(&source)).unwrap())
-        };
-        let whole = seen("a + b + c");
-        assert_eq!(seen("u + c"), whole);
-        assert_eq!(seen("a + v"), whole);
-        assert!(whole.contains("v2 = in0 + in1 + in2\n"), "{whole}");
-    }
-
-    /// An alias names nothing of its own and a literal is a literal: placement and the literal inlining read both
-    /// through, so the split meets neither.
-    #[test]
-    fn an_alias_or_a_literal_definition_is_read_through() {
-        let normal = text(
-            &normalize_body(&body(
-                "for i in 0..8:
-  x = load X[i]
-  y = copy(x)
-  c = 2.0
-  z = multiply(y, c)
-  O[i] = z
-  P[i] = c",
-            ))
-            .unwrap(),
-        );
-        assert_eq!(
-            normal,
-            "let f32 v0 = 2.0\nfor a0 in 0..8:\n  in0 = load X[a0]\n  v1 = 2.0 * in0\n  O[a0] = v1\n  P[a0] = v0"
-        );
-    }
-
-    /// Like terms sum and cancel inside one affine region, whichever statements spelled them.
-    #[test]
-    fn like_terms_sum_and_cancel() {
-        let affine = |lines: &[&str]| {
-            let mut given = String::from("for i in 0..8:\n  x = load X[i]\n");
-            for line in lines {
-                given.push_str(&format!("  {line}\n"));
-            }
-            given.push_str("  O[i] = o");
-            text(&normalize_body(&body(&given)).unwrap())
-        };
-        assert_eq!(
-            affine(&[
-                "let f32 c = 3.0",
-                "t = multiply(x, c)",
-                "s = add(t, x)",
-                "o = subtract(s, x)"
-            ]),
-            "for a0 in 0..8:\n  in0 = load X[a0]\n  v0 = 3.0 * in0\n  O[a0] = v0"
-        );
-        // Every term cancels: the value is the integer zero (no literal fed it, and `x` is untyped), which the store
-        // reads, and nothing loads `X`.
-        assert_eq!(
-            affine(&["o = subtract(x, x)"]),
-            "let v0 = 0\nfor a0 in 0..8:\n  O[a0] = v0"
-        );
-    }
-
-    /// A reader of a sum is joined to it where what it reads holds its values, wherever the text wrote it: one written
-    /// behind a later update of a total the sum read, and reading none of that update, joins the sum as one written
-    /// ahead of the update does, and so does a loop that holds the reader, with what it depends on.
-    #[test]
-    fn a_reader_joins_a_sum_wherever_the_text_wrote_it() {
-        let head = "for i in 0..8:\n  for k in 0..4:\n    x = load X[i, k]\n    y = load Y[i, k]\n    \
-                    acc <- add(acc, x) over k\n    t = acc + y\n";
-        let update = "    acc <- add(acc, y) over k\n";
-        let form = |reader: &str, stored: &str, behind: bool| {
-            let (first, second) = if behind {
-                (update, reader)
-            } else {
-                (reader, update)
-            };
-            let given = format!("{head}{first}{second}  O[i] = acc{stored}");
-            let normal = text(&normalize_body(&body(&given)).unwrap());
-            assert_eq!(
-                text(&crate::normalize::testing::afresh(&normal)),
-                normal,
-                "not final"
-            );
-            normal
-        };
-        for (reader, stored) in [
-            ("    w = t - y\n    W[i, k] = w\n", ""),
-            (
-                "    for j in 0..3:\n      z = load Z[i, k, j]\n      w = t - z\n      W[i, k, j] = w\n",
-                "",
-            ),
-            (
-                "    b <- add(b, y) over k\n    for j in 0..3:\n      z = load Z[i, k, j]\n      w = t - z\n      \
-                 b <- add(b, w) over k\n",
-                "\n  B[i] = b",
-            ),
-        ] {
-            let ahead = form(reader, stored, false);
-            assert_eq!(form(reader, stored, true), ahead);
-        }
-        let folded = form("    w = t - y\n    W[i, k] = w\n", "", true);
-        assert!(
-            folded.contains("v0 = acc0\n") && !folded.contains(" - "),
-            "{folded}"
-        );
     }
 }

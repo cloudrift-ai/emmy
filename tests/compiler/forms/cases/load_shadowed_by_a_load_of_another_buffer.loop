@@ -1,0 +1,14 @@
+# A load inside a loop shadows a name bound outside by a load of another buffer. Moved out of the loop, the inner load
+# keeps its own value: each store reads the binding it read.
+# body
+value = load x[0]
+for i in 0..4:
+  value = load y[0]
+  inner[i] = value
+outer[0] = value
+# form
+in0 = load x[0]
+in1 = load y[0]
+for a0 in 0..4:
+  inner[a0] = in1
+outer[0] = in0

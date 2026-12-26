@@ -9,20 +9,17 @@
 //! What a store computes is its number and the coordinate expressions the number is applied to ([`Numbering`]), so
 //! neither where a statement stands nor what it is called is read.
 
-use super::values::numbered;
-use super::{
-    Chains, Key, Number, Numbering, Site, Value, hash_parts, offset_of, params_key, spelled_key,
-};
-use std::collections::{BTreeMap, HashMap};
+use super::values::{numbered, numbered_at};
+use super::{Chains, Key, Number, Numbering, Site, Value, hash_parts, offset_of, params_key};
+
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, StmtRef};
-use crate::expr::{ExprClass, Expression, Interval, SimplifyCtx};
-use crate::field::Exprs;
-use crate::normalize::canonical::value_canonical;
-use crate::normalize::{canonicalize_expressions, inner_ctx, summed};
-use crate::statement::{Call, Loop, Statement};
+use crate::expr::Expression;
+use crate::normalize::canonicalize_expressions;
+use crate::statement::{Loop, Statement};
 use crate::{Name, Result};
 
 /// The extent of a coordinate that stands for any: wider than any the program has, so that no simplification holds
@@ -79,39 +76,19 @@ pub fn block_number(body: &Body, input: &dyn Fn(&Name) -> Key) -> Number {
     numbered(body, input, Chains::Flat, false).number()
 }
 
-/// The value `name` of `body` as the block that stores it at the coordinates `around`, each of any extent: its number
-/// and the coordinate expressions it is read at. Where its statements stand and what they are called is not read: it is
-/// what the normal form shares equal values by.
-pub fn value_in(
-    body: &Body,
-    name: Name,
-    around: &[Name],
-    input: &dyn Fn(&Name) -> Key,
-) -> Option<Value> {
-    let mut numbering = numbered(&over_any(body, around), input, Chains::Flat, false);
-    numbering.values.remove(&name)
-}
-
-fn over_any(body: &Body, around: &[Name]) -> Body {
-    let axes = around.iter().rev();
-    axes.fold(body.clone(), |inner, name| {
-        let axis = Axis::new(name, Dim::static_(ANY_EXTENT), None);
-        Body::new(vec![Loop::over(axis, inner)])
-    })
-}
-
 /// What the coordinate at `place` of `coordinates` is to `body`: what the body gives, the value `gives` or all it
-/// stores, where that coordinate is one, each of `kept` is one, and a third stands for all the others, with no buffer
-/// named. Two coordinates of one role are the block's to swap, as far as that tells. The sums are spelled again, so a
-/// sum of two coordinates is one spelling whichever they were.
+/// stores, where that coordinate is one, each of `kept` is one, and another stands for all the others, its buffers
+/// spelled by `input`. Where the statements stand, what a value is called and which coordinate was stated first are
+/// not read. The sums are spelled again, so a sum of two coordinates is one spelling whichever they were.
 pub fn role(
     body: &Body,
     gives: Option<Name>,
     coordinates: &[Name],
     place: usize,
     kept: &[Name],
+    input: &dyn Fn(&Name) -> Key,
 ) -> Result<Option<Value>> {
-    let [own, rest] = [Name::from("_self"), Name::from("_rest")];
+    let [own, rest] = SINGLED.map(Name::from);
     let stands: HashMap<Name, Expression> = (coordinates.iter().enumerate())
         .filter(|(_, name)| !kept.contains(name))
         .map(|(other, name)| {
@@ -120,156 +97,24 @@ pub fn role(
         })
         .collect();
     let around: Vec<Name> = kept.iter().copied().chain([own, rest]).collect();
-    let singled = body.map_each(&mut |stmt| Statement::substitute(stmt, &stands));
+    let singled = body.substitute(&stands);
     let singled = canonicalize_expressions(&singled, &around, true)?;
+    let mut numbering = numbered(&over_any(&singled, &around), input, Chains::Flat, false);
     Ok(match gives {
-        Some(name) => value_in(&singled, name, &around, &|_| Key::None),
-        None => {
-            let number = block_number(&over_any(&singled, &around), &|_| Key::None);
-            Some((number, Vec::new()))
-        }
+        Some(name) => numbering.values.remove(&name),
+        None => Some((numbering.number(), Arc::default())),
     })
 }
 
-/// One place a block reads or stores: the buffer, or the state a called subroutine is, the index, and the ranges of
-/// the coordinates the block binds around it.
-pub struct Touch {
-    pub stmt: Arc<Statement>,
-    pub of: Name,
-    pub stores: bool,
-    pub index: Exprs,
-    pub ctx: SimplifyCtx,
-}
+/// What [`role`] calls the coordinate it asks for, and every other.
+const SINGLED: [&str; 2] = ["_self", "_rest"];
 
-/// Everything `body` touches at an index, in order, its coordinates in the ranges `ctx`.
-pub fn touches(body: &Body, ctx: &SimplifyCtx) -> Vec<Touch> {
-    let mut out = Vec::new();
-    for stmt in body.stmts() {
-        let (of, stores, index) = match &**stmt {
-            Statement::Load(load) => (load.input, false, &load.index),
-            Statement::Write(write) => (write.output, true, &write.index),
-            Statement::Call(call) => (state_of(call), false, &call.args),
-            _ => {
-                let inner = inner_ctx(ctx, stmt);
-                let nested = stmt.nested();
-                out.extend(nested.iter().flat_map(|child| touches(child, &inner)));
-                continue;
-            }
-        };
-        out.push(Touch {
-            stmt: stmt.clone(),
-            of,
-            stores,
-            index: index.clone(),
-            ctx: ctx.clone(),
-        });
-    }
-    out
-}
-
-/// A place of a buffer: the buffer, or the state a called subroutine is, and a position of its index.
-pub type Place = (Name, usize);
-
-/// One entry of an index at its place: in the one spelling of a sum, and the range it takes over the coordinates
-/// around it, `None` where it has no ends.
-pub struct Entry {
-    pub index: Expression,
-    pub range: Option<Interval>,
-}
-
-/// What `touches` hold at each place: every entry of an index there, in order.
-pub fn places(touches: impl IntoIterator<Item = Touch>) -> BTreeMap<Place, Vec<Entry>> {
-    let mut out: BTreeMap<Place, Vec<Entry>> = BTreeMap::new();
-    for touch in touches {
-        for (position, entry) in touch.index.iter().enumerate() {
-            let index = summed(entry, &touch.ctx);
-            let range = index.range(&touch.ctx);
-            let held = out.entry((touch.of, position)).or_default();
-            held.push(Entry { index, range });
-        }
-    }
-    out
-}
-
-/// How far `entries` reach between them: `None` where one has no ends.
-pub fn reach(entries: &[Entry]) -> Option<Interval> {
-    let mut ranges = entries.iter().map(|entry| entry.range);
-    let first = ranges.next()??;
-    ranges.try_fold(first, |held, range| Some(held.hull(range?)))
-}
-
-/// A name for what `call` reads at its arguments: what its subroutine computes, over the buffers it reads.
-fn state_of(call: &Call) -> Name {
-    let buffers: Vec<&str> = call.target.buffers.iter().map(|name| &**name).collect();
-    Name::from(format!("{}({})", call.target.name, buffers.join(", ")).as_str())
-}
-
-/// `index` with each name what `stands` says, in the one spelling of these names: whatever order its terms, its
-/// operands and the sides of its tests were written in.
-fn spelled_over(index: &Expression, stands: &dyn Fn(&Name) -> Name) -> Expression {
-    let names = index.free_vars().into_iter();
-    let sigma: HashMap<Name, Expression> = names
-        .map(|name| (name, Expression::var(&stands(&name))))
-        .collect();
-    let index = index.substitute(&sigma);
-    let mut names: Vec<Name> = index.free_vars().into_iter().collect();
-    names.sort();
-    let depth = |name: Name| names.iter().position(|held| *held == name);
-    value_canonical(
-        &index,
-        &spelled_key,
-        ExprClass::Index,
-        Some(&depth),
-        None,
-        None,
-    )
-}
-
-/// An index over coordinates of its block, whatever they are called: each with its role, which is the index where it is
-/// one, every other coordinate a second and any other name a third, sorted; and the index over the coordinates by
-/// their place in that order. Two indices of equal roles are one where the coordinates of each role are one and `over`
-/// is equal.
-#[derive(PartialEq)]
-pub struct Form<T> {
-    pub roles: Vec<(String, T)>,
-    pub over: Expression,
-}
-
-impl<T: Copy + Ord> Form<T> {
-    /// The form of `index`, a name of it a coordinate as `coordinate` says, or a value called what `value` says.
-    pub fn of(
-        index: &Expression,
-        coordinate: &dyn Fn(&Name) -> Option<T>,
-        value: &dyn Fn(&Name) -> Name,
-    ) -> Form<T> {
-        let mut roles: Vec<(String, T, Name)> = (index.free_vars().into_iter())
-            .filter_map(|own| {
-                let role = spelled_over(index, &|name| match coordinate(name) {
-                    Some(_) if *name == own => Name::from("_s"),
-                    Some(_) => Name::from("_re"),
-                    None => Name::from("_val"),
-                });
-                Some((role.text(), coordinate(&own)?, own))
-            })
-            .collect();
-        roles.sort();
-        let place = |name: &Name| roles.iter().position(|(_, _, own)| own == name);
-        let over = spelled_over(index, &|name| match place(name) {
-            Some(place) => Name::from(format!("_{place:03}").as_str()),
-            None => value(name),
-        });
-        let roles = roles.into_iter().map(|(role, at, _)| (role, at)).collect();
-        Form { roles, over }
-    }
-
-    pub fn coordinates(&self) -> impl Iterator<Item = T> {
-        self.roles.iter().map(|(_, at)| *at)
-    }
-
-    /// Whether two coordinates have one role, so the index does not say which is which.
-    pub fn alike(&self) -> bool {
-        self.roles.windows(2).any(|pair| pair[0].0 == pair[1].0)
-    }
+fn over_any(body: &Body, around: &[Name]) -> Body {
+    let axes = around.iter().rev();
+    axes.fold(body.clone(), |inner, name| {
+        let axis = Axis::new(name, Dim::static_(ANY_EXTENT), None);
+        Body::new(vec![Loop::over(axis, inner)])
+    })
 }
 
 /// A block with its integers apart: the integer every coordinate expression adds and the extent of every loop. Two
@@ -281,23 +126,27 @@ pub struct Apart {
     pub integers: Vec<Site>,
 }
 
+/// One value of `numbering`, which holds its integers apart: its number with those left out of its parameters, and
+/// the integers.
+fn set_apart(numbering: &Numbering, (number, params): &Value) -> (Number, Vec<Site>) {
+    let mut integers = Vec::new();
+    let form = params.iter().map(|param| match offset_of(param) {
+        Some(site) => {
+            integers.push(numbering.sites[site as usize]);
+            Key::None
+        }
+        None => Key::Param(param.clone()),
+    });
+    let form = Key::Tuple(form.collect());
+    (hash_parts([Key::Num(number.clone()), form]), integers)
+}
+
 impl Apart {
     pub fn of(body: &Body, input: &dyn Fn(&Name) -> Key) -> Apart {
         let numbering = numbered(body, input, Chains::Flat, true);
         let mut stores: Vec<(Number, Vec<Site>)> = (numbering.given(0, numbering.refs.len()))
             .into_iter()
-            .map(|(number, params)| {
-                let mut integers = Vec::new();
-                let form = params.iter().map(|param| match offset_of(param) {
-                    Some((_, site)) => {
-                        integers.push(numbering.sites[site as usize]);
-                        Key::None
-                    }
-                    None => Key::Param(param.clone()),
-                });
-                let form = Key::Tuple(form.collect());
-                (hash_parts([Key::Num(number.clone()), form]), integers)
-            })
+            .map(|value| set_apart(&numbering, value))
             .collect();
         let values = |sites: &[Site]| sites.iter().map(|site| site.value).collect::<Vec<_>>();
         stores.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| values(&a.1).cmp(&values(&b.1))));
@@ -311,58 +160,25 @@ impl Apart {
         }
     }
 
+    /// The value `name` of `body` as the block that stores it at the coordinates `around`, each of any extent, with
+    /// its integers apart: what the rule for what is a subroutine compares two values by. Where its statements stand
+    /// and what they are called is not read. The nodes `places` are places: each an integer set apart that is no
+    /// number the body spells. A subroutine the value calls is told whole, its integers no integers of the value.
+    pub fn value(
+        body: &Body,
+        name: Name,
+        around: &[Name],
+        input: &dyn Fn(&Name) -> Key,
+        places: &HashSet<usize>,
+    ) -> Option<Apart> {
+        let over = over_any(body, around);
+        let ahead = HashMap::new();
+        let numbering = numbered_at(&over, input, Chains::Flat, true, places, false, &ahead);
+        let (number, integers) = set_apart(&numbering, numbering.values.get(&name)?);
+        Some(Apart { number, integers })
+    }
+
     pub fn values(&self) -> Vec<i64> {
         self.integers.iter().map(|site| site.value).collect()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::normalize::testing::*;
-
-    /// A place holds every entry an index has there, each in one spelling of a sum and with its range: two loads of a
-    /// row reach from the first cell either reads to the last, and a store is a place of its own buffer.
-    #[test]
-    fn a_place_holds_every_entry_read_or_stored_there() {
-        let kernel = body(
-            "
-        for i in 0..4:
-          for k in 0..8:
-            x = load X[i, k + 2]
-            y = load X[i, 1 + k + 4]
-            v = x + y
-            O[i, k] = v
-            ",
-        );
-        let table = places(touches(&kernel, &SimplifyCtx::empty()));
-        let spelled = |place: Place| -> Vec<String> {
-            let held = table[&place].iter();
-            held.map(|entry| entry.index.text()).collect()
-        };
-        let x = Name::from("X");
-        assert_eq!(spelled((x, 1)), ["k + 2", "k + 5"]);
-        assert_eq!(reach(&table[&(x, 0)]), Some(Interval::new(0, 3)));
-        assert_eq!(reach(&table[&(x, 1)]), Some(Interval::new(2, 12)));
-        assert_eq!(
-            reach(&table[&(Name::from("O"), 1)]),
-            Some(Interval::new(0, 7))
-        );
-    }
-
-    /// An entry that reads a name no loop of the block binds has no ends, and neither has the place it is at.
-    #[test]
-    fn a_place_read_at_a_name_the_block_does_not_bind_has_no_ends() {
-        let kernel = body(
-            "
-        for i in 0..4:
-          x = load X[i + j]
-          y = load X[0]
-          v = x + y
-          O[i] = v
-            ",
-        );
-        let table = places(touches(&kernel, &SimplifyCtx::empty()));
-        assert_eq!(reach(&table[&(Name::from("X"), 0)]), None);
     }
 }

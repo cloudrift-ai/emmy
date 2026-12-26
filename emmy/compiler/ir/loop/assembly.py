@@ -40,6 +40,7 @@ from emmy.compiler.ir.stmt import (
     Write,
     canonical_subroutine,
     expand_calls,
+    loops_in_their_digits,
     steps_written_out,
     stored_subroutine,
     written_out,
@@ -667,8 +668,11 @@ def seeded(nests: Body, seeds: dict[str, Subroutine]) -> tuple[Body, dict[str, t
         fill: tuple[Statement, ...] = (read, Write(name, (Literal(-1, "int"), *at), (f"{name}__seed",)))
         for axis in reversed(cells[name]):
             fill = (Loop(axis, fill),)
-        # The normal form names the fill's statements its own way; the state's name keeps them apart from the body's.
-        stmts += [stmt.rename(lambda each, name=name: f"{each}__{name}") for stmt in written_out(Body(fill))]
+        # The normal form names the fill's statements its own way; the state's name keeps what the fill defines and
+        # the loops it binds apart from the body's. What it reads of the outside, a symbolic size, keeps its name.
+        written = written_out(Body(fill))
+        own = {*written.defined, *(stmt.axis.name for stmt in written.iter() if isinstance(stmt, Loop))}
+        stmts += [stmt.rename(lambda each, name=name, own=own: f"{each}__{name}" if each in own else each) for stmt in written]
     stmts += nests
 
     def slot(stmt: Statement) -> Statement:
@@ -840,17 +844,21 @@ def stored_value(body: Body, output: str) -> tuple[Subroutine, tuple[Expression,
     """The value ``body`` stores to ``output`` as a subroutine over the cells of ``output``, and what its parameters
     after the cell are where the kernel ends: the loops around a store its index does not name store over the cell
     every trip, so a reader reads the last one (the state a recurrence that keeps its last state alone ends with)."""
+    # The loop is read in its digits: a nest is one loop in the normal form, and a store that names one digit of it
+    # stores over the cell at every value of the others, as it does over a loop its index does not name.
+    body = loops_in_their_digits(body)
     write, scope = stored_at(body, output)
     around = {axis.name for axis in scope.enclosing}
-    named = [entry.name for entry in write.index if isinstance(entry, Var)]
-    cells = len(set(named)) == len(named) and around.issuperset(named)
-    if not cells or not all(isinstance(entry, (Var, Literal)) for entry in write.index):
+    # An entry names one loop, or the loops whose digits spell its coordinate (``64 * a0 + a2``): which sums are
+    # digits, and that no cell is left out or stored twice, is ``stored_subroutine``'s to say.
+    named = {name for entry in write.index for name in entry.free_vars()}
+    if not around.issuperset(named):
         raise NotSupported(f"{output!r} is not stored one value per cell: its index is {write.index}")
-    if around - set(named) and any(stmt is write for cond in body.iter_of_type(Cond) for stmt in Body((cond,)).iter()):
+    if around - named and any(stmt is write for cond in body.iter_of_type(Cond) for stmt in Body((cond,)).iter()):
         raise RuntimeError(f"the store to {output!r} is over itself under a guard the last trip may skip")
     found = stored_subroutine(storing(body, (output,)), output)
     if found is None:
-        raise NotSupported(f"the value stored to {output!r} is no subroutine")
+        raise NotSupported(f"the value stored to {output!r} is no subroutine over its cells: its index is {write.index}")
     target, _ = found
     last = (BinaryExpression("-", axis.extent.expression, Literal(1, "int")) for axis in target.axes[len(write.index) :])
     return target, tuple(last)

@@ -1,0 +1,24 @@
+# The same sum updated inside a map loop of its step, where the read ahead of it reads the accumulator alone. It stays
+# in the step, ahead of the map loop.
+# body
+for i in 0..8:
+  for k in 0..4:
+    x = load X[i, k]
+    r = acc * 2
+    R[i, k] = r
+    for d in 0..2 seed=false:
+      v = load V[k, d]
+      w = v * x
+      acc <- add(acc, w) over k
+  O[i] = acc
+# form
+for a0 in 0..8:
+  for a1 in 0..4:
+    v0 = 2.0 * acc0
+    in0 = load X[a0, a1]
+    for a2 in 0..2 seed=false:
+      in1 = load V[a1, a2]
+      v1 = in0 * in1
+      acc0 <- add(acc0, v1) over a1
+    R[a0, a1] = v0
+  O[a0] = acc0

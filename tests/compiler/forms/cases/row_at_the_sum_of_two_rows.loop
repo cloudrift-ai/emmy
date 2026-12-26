@@ -1,0 +1,31 @@
+# A sum over a row of each of three buffers, the third at the sum of the two rows the others are read at, repeated by
+# a loop it does not read. The third row is an expression of the two others and of nothing else, so it is no
+# parameter: the subroutine is over the two rows, and the sum is computed in its body.
+# body
+for r in 0..3:
+  for i in 0..4:
+    for j in 0..4:
+      for k in 0..8:
+        x = load X[i, k]
+        y = load Y[j, k]
+        z = load Z[i + j, k]
+        p = x * y
+        q = p * z
+        s <- add(s, q) over k
+      w = load W[r]
+      t = s * w
+      out[r, i, j] = t
+# form
+sub s_0fe1a83279a2(p0 in 0..3, p1 in 0..4, p2 in 0..4) -> v2:
+  for a0 in 0..8:
+    in0 = load X[p1, a0]
+    in1 = load Y[p2, a0]
+    v0 = in0 * in1
+    in2 = load Z[p1 + p2, a0]
+    v1 = in2 * v0
+    acc0 <- add(acc0, v1) over a0
+  in3 = load W[p0]
+  v2 = acc0 * in3
+for a0 in 0..48:
+  v0 = call s_0fe1a83279a2[X, Y, Z, W](a0 / 16, a0 / 4 % 4, a0 % 4)
+  out[a0 / 16, a0 / 4 % 4, a0 % 4] = v0

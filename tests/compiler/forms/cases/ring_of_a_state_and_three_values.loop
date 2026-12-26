@@ -1,0 +1,90 @@
+# A ring of a state and the values its steps wait on, with two more nests that read them: all of them are one nest, in
+# whichever order they are given.
+# body
+for i in 0..2:
+  x = load X[i]
+  s[0, i] = x
+for t in 0..4:
+  for i in 0..2:
+    a = load one[t < 3 ? t : 2, i]
+    b = load s[t < 3 ? t : 2, i]
+    c = a + b
+    s[t + 1, i] = c
+for t in 0..4:
+  for i in 0..2:
+    f = load s[t, i]
+    g = sin(f)
+    two[t, i] = g
+for t in 0..4:
+  for i in 0..2:
+    d = load s[t, i]
+    e = exp(d)
+    one[t, i] = e
+for t in 0..4:
+  for i in 0..2:
+    h = load two[t, i]
+    k = load one[t, i]
+    m = h * k
+    out[t, i] = m
+# body
+for t in 0..4:
+  for i in 0..2:
+    h = load two[t, i]
+    k = load one[t, i]
+    m = h * k
+    out[t, i] = m
+for t in 0..4:
+  for i in 0..2:
+    d = load s[t, i]
+    e = exp(d)
+    one[t, i] = e
+for t in 0..4:
+  for i in 0..2:
+    f = load s[t, i]
+    g = sin(f)
+    two[t, i] = g
+for t in 0..4:
+  for i in 0..2:
+    a = load one[t < 3 ? t : 2, i]
+    b = load s[t < 3 ? t : 2, i]
+    c = a + b
+    s[t + 1, i] = c
+for i in 0..2:
+  x = load X[i]
+  s[0, i] = x
+# form
+sub s_cfbb646240a3(p0 in 0..4, p1 in 0..2) -> v0:
+  in0 = load s[p0, p1]
+  v0 = exp(in0)
+sub s_8e1c739fb53d(p0 in 0..4, p1 in 0..2) -> v0:
+  in0 = load s[p0, p1]
+  v0 = sin(in0)
+sub s_13a989f780c8(p0 in 0..3, p1 in 0..2) -> v0:
+  in0 = load one[p0, p1]
+  in1 = load s[p0, p1]
+  v0 = in0 + in1
+sub s_5f29cb505168(p0 in 0..4, p1 in 0..2) -> v0:
+  in0 = load one[p0, p1]
+  in1 = load two[p0, p1]
+  v0 = in0 * in1
+for a0 in 0..2:
+  in0 = load X[a0]
+  s[0, a0] = in0
+  for a1 in 0..2 of 4:
+    v0 = call s_cfbb646240a3[s](a1, a0)
+    v1 = call s_8e1c739fb53d[s](a1, a0)
+    one[a1, a0] = v0
+    v2 = call s_13a989f780c8[one, s](a1, a0)
+    s[a1 + 1, a0] = v2
+    two[a1, a0] = v1
+    v3 = call s_5f29cb505168[one, two](a1, a0)
+    out[a1, a0] = v3
+  for a2 in 2..4:
+    v4 = call s_cfbb646240a3[s](a2, a0)
+    v5 = call s_8e1c739fb53d[s](a2, a0)
+    one[a2, a0] = v4
+    v6 = call s_13a989f780c8[one, s](2, a0)
+    s[a2 + 1, a0] = v6
+    two[a2, a0] = v5
+    v7 = call s_5f29cb505168[one, two](a2, a0)
+    out[a2, a0] = v7

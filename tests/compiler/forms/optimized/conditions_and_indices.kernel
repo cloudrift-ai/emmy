@@ -1,0 +1,81 @@
+# Conditions a test decides or repeats, and expressions under the coordinates a tile binds.
+
+# Stores under one test are one condition, in order.
+# given
+if i < n:
+  x = load a[i]
+  o[i] = x
+if i < n:
+  y = load a[i + 1]
+  o[i + 1] = y
+if i + 1 < n:
+  z = load a[i + 2]
+  o[i + 2] = z
+# optimized
+if i < n:
+  x = load a[i]
+  o[i] = x
+  y = load a[i + 1]
+  o[i + 1] = y
+if i + 1 < n:
+  z = load a[i + 2]
+  o[i + 2] = z
+
+# Another side keeps two conditions apart.
+# given, optimized
+x = load a[i]
+if i < n:
+  o[i] = x
+else:
+  o[i + 1] = x
+if i < n:
+  o[i + 2] = x
+
+# A condition its test decides is the side it takes.
+# given
+x = load a[0]
+if 1:
+  o[0] = x
+if 0:
+  o[1] = x
+else:
+  o[2] = x
+# optimized
+x = load a[0]
+o[0] = x
+o[2] = x
+
+# A tile binds its coordinates for its body.
+# given
+Tile(axes=(m in 0..4, n in 0..8)):
+  x = load X[(8 * m + n) / 8]
+  O[m, n] = x
+# optimized
+Tile(axes=(m in 0..4, n in 0..8)):
+  x = load X[m]
+  O[m, n] = x
+# given
+Tile(axes=(m in 0..4, _lane in 0..32)):
+  x = load X[(32 * m + _lane) / 32, (32 * m + _lane) % 32]
+  O[m, _lane] = x
+# optimized
+Tile(axes=(m in 0..4, _lane in 0..32)):
+  x = load X[m, _lane]
+  O[m, _lane] = x
+
+# A sum that is a float, or whose type the body does not say, keeps its products of coordinates.
+# given
+for i in 0..4:
+  i32 l = load L[i]
+  v = l / 4 + 16 * i
+  O[i] = v
+# optimized
+for i in 0..4:
+  i32 l = load L[i]
+  v__e0 = l / 4
+  v = 16 * i + v__e0
+  O[i] = v
+# given, optimized
+i32 k = load K[0]
+v = r - 64 * k
+O[0] = v

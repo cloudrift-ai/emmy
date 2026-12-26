@@ -35,21 +35,20 @@ for r in 0..8:
     p = call A[a](6, c, r)
     out[r, c] = p
 # form
-sub s_5a910c167691(p0 in 0..8, p1 in 0..8) -> in0:
+sub s_156ee962f3ad(p0 in 0..8, p1 in 0..8) -> in0:
   f32 in0 = load a[p0, p1]
-sub s_3149e37d7d93(p0 in 0..7, p1 in 0..8) -> acc0:
+sub s_b82dca1a737b(p0 in 0..7, p1 in 0..8) -> acc0:
   for a0 in 0..p0 + 1 of 7:
     f32 in0 = load a[p0 + 1, a0]
     v0 = recur(p0 - 1, a0, p1)
     v1 = in0 * v0
     acc0 <- add(acc0, v1) over a0
-sub s_7f63f7f1a74e(p0 in 0..7, p1 in 0..8, p2 in 0..8) -> v2 seed s_5a910c167691[a]:
-  v0 = call s_3149e37d7d93[a](p0, p2)
+sub s_b9a7524f4460(p0 in 0..7, p1 in 0..8, p2 in 0..8) -> v2 seed s_156ee962f3ad[a]:
+  v0 = call s_b82dca1a737b[a](p0, p2)
   v1 = recur(p0 - 1, p1, p2)
   v2 = select:
     v0 when p0 + 1 == p1
     v1 when true
-for a0 in 0..8:
-  for a1 in 0..8:
-    v0 = call s_7f63f7f1a74e[a](6, a0, a1)
-    out[a0, a1] = v0
+for a0 in 0..64:
+  v0 = call s_b9a7524f4460[a](6, a0 / 8, a0 % 8)
+  out[a0 / 8, a0 % 8] = v0

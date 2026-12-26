@@ -1,0 +1,23 @@
+# A maximum of a constant over a loop of one trip, beside a nest whose sum walks a range from a quotient of the outer
+# axis. The merge of sibling nests did not settle. Generator seed 46146669 (`store two`), shrunk.
+# body
+for i1 in 0..3:
+  for i2 in 0..4:
+    for k3 in 0..1:
+      let f32 z6 = -inf
+      t4 <- maximum(t4, z6) over k3
+    O23[i1, i2] = t4
+for i24 in 0..2:
+  for i25 in 0..4:
+    for k26 in i25 / 2..i25 + 1 of 4:
+      f32 x28 = load Y[0]
+      f32 x29 = load W[(3 - k26 + i24) / 1, k26]
+      v30 = select:
+        x28 when k26 + 1 < i24 + 2
+        x29 when true
+      t27 <- add(t27, v30) over k26
+    for k32 in 0..1:
+      f32 x34 = load W[0]
+      t33 <- minimum(t33, x34) over k32
+    f32 v44 = t27 + t33
+    O45[i24, i25] = v44

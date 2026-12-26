@@ -20,6 +20,7 @@ use super::operations;
 use super::seeds::read_recurrence_seeds;
 use crate::axis::Axis;
 use crate::body::{Body, Seed, Subroutine};
+use crate::expr::Expression;
 use crate::field::Names;
 use crate::identity::canonicalize_identity;
 use crate::statement::{Loop, Statement, StatementType, Write};
@@ -101,6 +102,7 @@ pub fn with_content(sub: &Subroutine, content: Arc<str>) -> Arc<Subroutine> {
         open: sub.open,
         canonical: Some(content),
         number: sub.number.clone(),
+        apart: OnceLock::new(),
     }))
 }
 
@@ -137,26 +139,35 @@ fn canonical(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
     let spelled = sub.with_buffers(sub.buffers.iter().map(|name| stand_ins[name]).collect());
     // The second pass starts from the form the first gave. Where that form is final, only the order of what commutes is
     // taken anew over the stand-ins; where it is not, the pass takes it further.
-    let canonical = self::formed(&spelled, &operations(&stored.rename_buffers(&stand_ins))?)?;
+    let canonical = self::formed(&spelled, &stored.rename_buffers(&stand_ins))?;
     Ok(canonical.with_buffers(canonical.buffers.iter().map(|name| back[name]).collect()))
 }
 
 /// `sub`'s body under loops over its parameters, with one store of its result to `output` at them, as it stands.
 pub(crate) fn nest(sub: &Subroutine, output: &str) -> Body {
-    let mut nest: Vec<Arc<Statement>> = sub.body.stmts().to_vec();
-    nest.push(Arc::new(Statement::Write(Write {
+    storing_nest(sub.body.stmts().to_vec(), &sub.axes, sub.result, output)
+}
+
+/// `stmts` under loops over `cells`, with one store of their value `result` to `output` at those.
+pub(crate) fn storing_nest(
+    mut stmts: Vec<Arc<Statement>>,
+    cells: &[Arc<Axis>],
+    result: Name,
+    output: &str,
+) -> Body {
+    stmts.push(Arc::new(Statement::Write(Write {
         output: Name::from(output),
-        index: sub.its_cell(),
-        values: Arc::from([sub.result]),
+        index: (cells.iter())
+            .map(|axis| Expression::var(&axis.name))
+            .collect(),
+        values: Arc::from([result]),
         value_dtype: None,
         atomic: false,
         swizzle: Name::from("NONE"),
     })));
-    let mut stored = Body::new(nest);
-    for axis in sub.axes.iter().rev() {
-        stored = Body::new(vec![Loop::over(axis.clone(), stored)]);
-    }
-    stored
+    (cells.iter().rev()).fold(Body::new(stmts), |inner, axis| {
+        Body::new(vec![Loop::over(axis.clone(), inner)])
+    })
 }
 
 /// The kernel that stores `sub`: its body under loops over its parameters, with one store of its result at them, in
@@ -325,86 +336,5 @@ pub(crate) fn unnest(body: &Body, is_store: &dyn Fn(&Name) -> bool) -> Result<Un
                 ));
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::normalize::normalize_body;
-    use crate::normalize::testing::*;
-
-    fn called(body: &Body) -> Arc<Subroutine> {
-        let calls = body.of_types(&[StatementType::Call]);
-        match &**calls[0].stmt() {
-            Statement::Call(call) => call.target.0.clone(),
-            _ => unreachable!(),
-        }
-    }
-
-    /// A subroutine's body is the normal form of the one scope that binds its parameters. Two reductions over one
-    /// range are one loop there, whichever parameter each reads and whatever order the parameters stand in: under
-    /// loops over the parameters one of them would stand in the outer loop and the other in the inner one.
-    #[test]
-    fn a_subroutines_body_is_one_scope_whatever_order_its_parameters_stand_in() {
-        let loops = |text: &str| {
-            let sub = canonical_subroutine(&called(&body(text))).unwrap();
-            sub.body
-                .iter_stmts()
-                .iter()
-                .filter(|stmt| matches!(&***stmt, Statement::Loop(_)))
-                .count()
-        };
-        let one = "sub f(p0 in 0..4, p1 in 0..8) -> v0:
-  for a2 in 0..16:
-    in0 = load X[p0, a2]
-    acc0 <- add(acc0, in0) over a2
-  for a3 in 0..16:
-    in1 = load Y[p1, a3]
-    acc1 <- add(acc1, in1) over a3
-  v0 = acc0 * acc1
-for i in 0..4:
-  for j in 0..8:
-    v = call f[X, Y](i, j)
-    out[i, j] = v";
-        let other = "sub f(p0 in 0..8, p1 in 0..4) -> v0:
-  for a2 in 0..16:
-    in0 = load X[p1, a2]
-    acc0 <- add(acc0, in0) over a2
-  for a3 in 0..16:
-    in1 = load Y[p0, a3]
-    acc1 <- add(acc1, in1) over a3
-  v0 = acc0 * acc1
-for i in 0..4:
-  for j in 0..8:
-    v = call f[X, Y](j, i)
-    out[i, j] = v";
-        assert_eq!((loops(one), loops(other)), (1, 1));
-    }
-
-    #[test]
-    fn a_body_read_back_from_its_text_with_its_contents_calls_the_objects_it_called() {
-        // A scaled operand a column loop repeats: the normal form keeps it a subroutine. Its text read back calls
-        // another object, which is no canonical form; with the contents beside the text it is the object again.
-        let normal = normalize_body(&body(
-            "for i in 0..4:
-  r = load R[i]
-  for j in 0..8:
-    for k in 0..16:
-      w = load W[j, k]
-      x = load X[i, k]
-      e = exp(x)
-      n = e * r
-      p = n * w
-      s <- add(s, p) over k
-    out[i, j] = s",
-        ))
-        .unwrap();
-        let kept = called(&normal);
-        assert!(kept.canonical.is_some(), "{}", text(&normal));
-        let read = body(&text(&normal));
-        assert!(called(&read).canonical.is_none());
-        let back = with_contents(&read, &canonical_contents(&normal).unwrap()).unwrap();
-        assert!(Arc::ptr_eq(&called(&back), &kept));
     }
 }

@@ -77,6 +77,14 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   coordinate, what a coordinate is pinned to, whether another comparison follows or cannot hold) and never reads how
   the condition is spelled. It answers exactly or not at all, and a test that is not affine in the coordinates is no
   part of it.
+- **Quasi-affine sum** — An integer expression read as whole multiples of names and of quotients by a number, and the
+  type that holds one (`QuasiAffine`, beside the affine form in the `emmy-ir` crate and in `ir.expression`). Integer
+  division floors, so a remainder is the sum less its quotient taken the divisor's times and is no term of its own:
+  `x % 8` is `x - 8 * (x / 8)`, and a digit of a coordinate, `(x / 4) % 2`, is the quotient by 4 less twice the
+  quotient by 8. A quotient is read down to one form by what holds of every integer, and one the ranges hold in one
+  block of its divisor is a number, so `(8 * a + b) / 8` is `a` for `b` in `0..8`. Two expressions that read alike
+  are equal at every value; two that read apart may be equal still. The form of an index is such a sum, or one choice
+  between two, and the simplifier spells every quotient and remainder of integers by a number as this sum writes it.
 - **Graph** — A representation of a program as nodes connected by data-flow edges. A node usually represents an
   operation; an edge means that one operation uses a value produced by another.
 - **Node** — One item in a graph. In Emmy, it stores an operation, the names of the input buffers it reads (usually
@@ -139,9 +147,9 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   **kernel written out**: a chain of values that are one step taken again and again rolled into one recurrence (the
   **roll**), every subroutine call but a recurrence's expanded, then the normal form of the operations, so two
   spellings of one program are one body. A reader that needs every operation takes that layer. Its second is the rule
-  for what is a subroutine, read off the written-out kernel as one body, each recurrence in place: only a value that
-  is repeated work. So one kernel has one form. Normalization answers to no knob, pin or evidence; a transform that
-  something decides is a pass, not a normalization step.
+  for what is a subroutine: only a value that is repeated work. The kernel's own nest and each subroutine are read on
+  their own, then what two of them share. So one kernel has one form. Normalization answers to no knob, pin or
+  evidence; a transform that something decides is a pass, not a normalization step.
 - **Body optimization** — The steps of body normalization that remove work: the exact simplifications, every value
   computed once at the shallowest scope that holds its operands, unread values dropped. A Kernel IR body takes these
   alone at construction (`optimize_body`) and keeps the loops, the order and the names its passes wrote, since no
@@ -151,6 +159,11 @@ describe how a term is used in Emmy; they are not meant to replace a full textbo
   is one with a seed (see Carried state). Its name is its content's (`s_<12 hex>`).
 - **Storing kernel** — The kernel that stores a subroutine's value: its body under loops over its parameters, with one
   store of its result at those parameters. A subroutine's normal form and name are read off it.
+- **Box** — The cells a subroutine's parameters range over: one extent for each parameter. Body normalization gives a
+  subroutine the smallest box that holds every cell a call of it reads, so a box may hold cells no call is at.
+- **Skeleton** — What a block of Loop IR computes once its integers are left out: the integer each coordinate
+  expression adds, and the static extent of each loop. Two blocks of one skeleton are one computation at two places,
+  and their integers say how far apart: what the rule for subroutines and the roll of a recurrence both compare.
 - **Statement type** — The type a Loop IR statement belongs to: `Loop`, `Load`, `Accum`, … They are declared in one
   list in the `emmy-ir` crate, each shared or of the Kernel IR; each is a Rust struct and a Python class of the same
   name. A statement is one instance of its type in a body.

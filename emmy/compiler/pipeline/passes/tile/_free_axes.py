@@ -53,6 +53,7 @@ from emmy.compiler.ir.expression import (
     Expression,
     FunctionCallExpression,
     Literal,
+    QuasiAffine,
     SimplifyCtx,
     TernaryExpression,
     Var,
@@ -311,20 +312,29 @@ def _fuse_once(body: Body, shapes: dict, whole=lambda body: body) -> Body | None
 
 
 def _divisors(loads, name: str) -> dict[int, set[str]]:
-    """The literal divisors ``name`` is read through, and whether as quotient, remainder or both."""
+    """The literal divisors ``name`` is read through, and whether as quotient, remainder or both. Each index is read
+    as its quasi-affine sum, so a quotient and a remainder are those the sum is written with, however the index
+    spelled them."""
     divisors: dict[int, set[str]] = {}
+    alone = ([(1, name)], [], [], [], 0)
+
+    def read(sum: QuasiAffine | None) -> None:
+        if sum is None:
+            return
+        _, quotients, remainders, others, _ = sum.written()
+        for kind, parts in (("/", quotients), ("%", remainders)):
+            for _, of, by in parts:
+                if of.written() == alone:
+                    divisors.setdefault(by, set()).add(kind)
+                else:
+                    read(of)
+        for _, other in others:
+            for child in other.children():
+                read(QuasiAffine.of(child))
+
     for load in loads:
         for index in load.index:
-            for expression in index.subterms():
-                if (
-                    isinstance(expression, BinaryExpression)
-                    and expression.op in ("/", "//", "%")
-                    and expression.left == Var(name)
-                    and isinstance(expression.right, Literal)
-                    and isinstance(expression.right.value, int)
-                    and expression.right.value > 1
-                ):
-                    divisors.setdefault(expression.right.value, set()).add("%" if expression.op == "%" else "/")
+            read(QuasiAffine.of(index))
     return divisors
 
 

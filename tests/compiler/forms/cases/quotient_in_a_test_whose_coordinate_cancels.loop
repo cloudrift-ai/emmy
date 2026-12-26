@@ -1,0 +1,29 @@
+# A quotient in a test whose dividend reads a coordinate that cancels is an integer: `(j + 3 - j) / 2 == i` is `1 == i`.
+# body
+for i in 0..5:
+  for j in 0..5:
+    x = load X[i, j]
+    y = load Y[i, j]
+    v = select:
+      x when (j + 3 - j) / 2 == i
+      y when true
+    O[i, j] = v
+# body
+for i in 0..5:
+  for j in 0..5:
+    x = load X[i, j]
+    y = load Y[i, j]
+    v = select:
+      x when 1 == i
+      y when true
+    O[i, j] = v
+# form
+sub s_8aa90be00c25(p0 in 0..5, p1 in 0..5) -> v0:
+  in0 = load X[p0, p1]
+  in1 = load Y[p0, p1]
+  v0 = select:
+    in0 when 1 == p0
+    in1 when true
+for a0 in 0..25:
+  v0 = call s_8aa90be00c25[X, Y](a0 / 5, a0 % 5)
+  O[a0 / 5, a0 % 5] = v0

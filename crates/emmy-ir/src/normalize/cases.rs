@@ -1,20 +1,16 @@
 //! The comparison cases (`tests/compiler/numbering/cases/`), replayed: each case a body and what the comparison the
-//! subroutine rule makes says of some of its values, which are calls of one of them and which are no call of another.
-//! A call is one the rule takes: proved, and over a box that reads no further than the two do ([`within`]). A verdict
-//! `over other buffers` is asked as the rule groups its values ([`by_value`]), a buffer going with another.
+//! subroutine rule makes says of some of its values, which are calls of one subroutine and which are no call of another.
+//! A verdict `over other buffers` is asked with a buffer going with another.
 
-use std::slice::from_ref;
-
-use super::outline::{Site, Sites, by_value, reached, within};
+use super::outline::{Site, Sites, by_value, one_subroutine, stands_over, summed};
 use crate::Name;
 use crate::body::Body;
 use crate::expr::{Expression, SimplifyCtx};
-use crate::normalize::summed;
 use crate::statement::Statement;
 use crate::text::{parse_body, parse_statement};
 
-/// One section of a case under its body: the values it names are calls of one of them, each with what it passes for
-/// each parameter of that one (`same`), or none is a call of another (`apart`); `others` where it is asked with a buffer
+/// One section of a case under its body: the values it names are calls of one subroutine, each with what it passes for
+/// each parameter of it (`same`), or none is a call of another (`apart`); `others` where it is asked with a buffer
 /// going with another.
 struct Verdict {
     header: String,
@@ -94,15 +90,41 @@ fn columns(rows: &[Vec<String>]) -> Vec<Vec<String>> {
     out
 }
 
-/// What `site` passes for each of its parameters.
-fn passes(site: &Site) -> Vec<String> {
-    site.passed_values().iter().map(spelled).collect()
+/// The values of `ways` that are calls of one subroutine where a buffer goes with another: those of one way whose
+/// subroutine stands over one box ([`stands_over`]), as the rule keeps them together.
+fn over_one_box(ways: Vec<Vec<Vec<Site>>>) -> Result<Vec<Vec<Site>>, crate::Error> {
+    let mut groups = Vec::new();
+    for way in ways {
+        let mut held: Vec<(_, Vec<Site>)> = Vec::new();
+        for set in way {
+            let over = stands_over(&set.iter().collect::<Vec<_>>())?;
+            match held.iter_mut().find(|(other, _)| *other == over) {
+                Some((_, group)) => group.extend(set),
+                None => held.push((over, set)),
+            }
+        }
+        groups.extend(held.into_iter().map(|(_, group)| group));
+    }
+    Ok(groups)
 }
 
-/// Whether the rule's grouping says of `sites` what `verdict` says, every buffer going with another. The state of a
-/// recurrence, which goes with itself alone, is the forms set's to hold: the rule tells one from the kernel it reads.
-fn grouped(sites: Vec<Site>, verdict: &Verdict) -> Result<(), String> {
-    let groups = by_value(sites, &|_| true).map_err(|error| error.to_string())?;
+/// Whether the comparison says of `body` what `verdict` says: the values it names are read as the rule reads the
+/// values of one kind ([`by_value`]), a buffer going with another where the verdict
+/// asks so. The values that are calls of one subroutine are those of one way over the same buffers, or of one way
+/// over one box where a buffer goes with another ([`over_one_box`]).
+fn checked(body: &Body, verdict: &Verdict) -> Result<(), String> {
+    let said = |error: crate::Error| error.to_string();
+    let reading = Sites::of(body, &[]);
+    let mut sites = Vec::new();
+    for (name, _) in &verdict.values {
+        let site = reading.at(*name).map_err(said)?;
+        sites.push(site.ok_or(format!("{name} is no value"))?);
+    }
+    let ways = by_value(sites, verdict.others).map_err(said)?;
+    let groups: Vec<Vec<Site>> = match verdict.others {
+        true => over_one_box(ways).map_err(said)?,
+        false => ways.concat(),
+    };
     if !verdict.same {
         let one = groups.iter().find(|group| group.len() > 1);
         return one.map_or(Ok(()), |group| {
@@ -116,70 +138,18 @@ fn grouped(sites: Vec<Site>, verdict: &Verdict) -> Result<(), String> {
     let [group] = &groups[..] else {
         return Err("no value is called by the others".into());
     };
+    // What each passes is what the one subroutine of the group is called with: the parameters the solver leaves.
+    let members: Vec<&Site> = group.iter().collect();
+    let (_, passed) = one_subroutine(&members).map_err(said)?;
     let (stated, rows): (Vec<_>, Vec<_>) = (verdict.values.iter())
         .map(|(name, row)| {
-            let site = group.iter().find(|site| site.name() == *name).unwrap();
-            (row.clone(), passes(site))
+            let at = group.iter().position(|site| site.name() == *name).unwrap();
+            (row.clone(), passed[at].iter().map(spelled).collect())
         })
         .unzip();
     match columns(&rows) == columns(&stated) {
         true => Ok(()),
         false => Err(format!("they pass {rows:?}")),
-    }
-}
-
-/// Whether the comparison says of `body` what `verdict` says.
-fn checked(body: &Body, verdict: &Verdict) -> Result<(), String> {
-    let mut reading = Sites::of(body, &[]);
-    let mut sites = Vec::new();
-    for (name, _) in &verdict.values {
-        let site = reading.at(*name).map_err(|error| error.to_string())?;
-        sites.push(site.ok_or(format!("{name} is no value"))?);
-    }
-    if verdict.others {
-        return grouped(sites, verdict);
-    }
-    let calls = |general: &Site| -> Result<Vec<Option<Site>>, String> {
-        let each = sites
-            .iter()
-            .map(|site| match site.name() == general.name() {
-                true => Ok(Some(site.clone())),
-                false => {
-                    let moved = general
-                        .call(site, &|_| false)
-                        .map_err(|error| error.to_string())?;
-                    let far = [&reached(general), &reached(site)];
-                    let kept = |moved: &Site| within(&far, from_ref(general), from_ref(moved));
-                    Ok(moved.filter(kept))
-                }
-            });
-        each.collect()
-    };
-    if !verdict.same {
-        for general in &sites {
-            let called = calls(general)?.into_iter().flatten().count();
-            if called > 1 {
-                return Err(format!("a value is a call of {}", general.name()));
-            }
-        }
-        return Ok(());
-    }
-    let stated: Vec<Vec<String>> = verdict.values.iter().map(|(_, row)| row.clone()).collect();
-    let mut said = Vec::new();
-    for general in &sites {
-        let Some(called) = calls(general)?.into_iter().collect::<Option<Vec<_>>>() else {
-            continue;
-        };
-        let rows: Vec<Vec<String>> = called.iter().map(passes).collect();
-        if stated.iter().all(|row| row.len() == rows[0].len()) && columns(&rows) == columns(&stated)
-        {
-            return Ok(());
-        }
-        said.push(format!("{}: {rows:?}", general.name()));
-    }
-    match said.is_empty() {
-        true => Err("no value is called by the others".into()),
-        false => Err(format!("they pass {}", said.join("; "))),
     }
 }
 

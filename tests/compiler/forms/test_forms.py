@@ -18,7 +18,7 @@ from emmy.emmy_ir import clear_memos
 from emmy.compiler.graph import Graph, Tensor
 from emmy.compiler.ir.base import InputOp
 from emmy.compiler.ir.loop import LoopOp
-from emmy.compiler.ir.stmt import Body, Cond, Load, Loop, parse_body
+from emmy.compiler.ir.stmt import Body, Cond, Load, Loop, parse_body, written_out
 from emmy.compiler.pipeline import Pipeline
 from tests.compiler.helpers import afresh, one_form
 
@@ -75,7 +75,8 @@ def fused(text: str) -> str:
     stores is an input, and one no kernel loads is an output."""
     clear_memos()
     kernels = [LoopOp(body=Body((stmt,))) for stmt in parse_body(text)]
-    reads = [_read_shapes(kernel.body) for kernel in kernels]
+    # A kernel loads inside the subroutines it calls too, so its loads are read off the kernel written out.
+    reads = [_read_shapes(written_out(kernel.body)) for kernel in kernels]
     stored: dict[str, tuple[int, ...]] = {}
     for kernel in kernels:
         ((name, shape),) = kernel._infer_write_shapes().items()

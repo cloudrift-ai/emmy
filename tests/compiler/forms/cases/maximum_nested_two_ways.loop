@@ -1,0 +1,34 @@
+# A maximum of several values is written one way, whichever way it was nested, and a value it holds twice it holds
+# once.
+# body
+for i in 0..4:
+  f32 x = load X[i]
+  f32 w = load W[i]
+  f32 y = load Y[i]
+  p = maximum(maximum(x, w), y)
+  O[i] = p
+# body
+for i in 0..4:
+  f32 x = load X[i]
+  f32 w = load W[i]
+  f32 y = load Y[i]
+  p = maximum(x, maximum(y, w))
+  O[i] = p
+# body
+for i in 0..4:
+  f32 x = load X[i]
+  f32 w = load W[i]
+  f32 y = load Y[i]
+  a = maximum(x, y)
+  p = maximum(maximum(a, w), x)
+  O[i] = p
+# form
+sub s_99e0ac30132d(p0 in 0..4) -> v1:
+  f32 in0 = load W[p0]
+  f32 in1 = load X[p0]
+  v0 = maximum(in0, in1)
+  f32 in2 = load Y[p0]
+  v1 = maximum(in2, v0)
+for a0 in 0..4:
+  v0 = call s_99e0ac30132d[W, X, Y](a0)
+  O[a0] = v0

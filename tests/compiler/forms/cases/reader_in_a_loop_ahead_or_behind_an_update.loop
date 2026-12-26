@@ -1,0 +1,40 @@
+# The reader of a sum over a running total stands in a loop of its own. Given ahead of a later update of the total or
+# behind it, the loop joins the sum the same way.
+# body
+for i in 0..8:
+  for k in 0..4:
+    x = load X[i, k]
+    y = load Y[i, k]
+    acc <- add(acc, x) over k
+    t = acc + y
+    for j in 0..3:
+      z = load Z[i, k, j]
+      w = t - z
+      W[i, k, j] = w
+    acc <- add(acc, y) over k
+  O[i] = acc
+# body
+for i in 0..8:
+  for k in 0..4:
+    x = load X[i, k]
+    y = load Y[i, k]
+    acc <- add(acc, x) over k
+    t = acc + y
+    acc <- add(acc, y) over k
+    for j in 0..3:
+      z = load Z[i, k, j]
+      w = t - z
+      W[i, k, j] = w
+  O[i] = acc
+# form
+for a0 in 0..8:
+  for a1 in 0..4:
+    in0 = load X[a0, a1]
+    in1 = load Y[a0, a1]
+    acc0 <- add(acc0, in0) over a1
+    for a2 in 0..3:
+      in2 = load Z[a0, a1, a2]
+      v0 = acc0 + in1 - in2
+      W[a0, a1, a2] = v0
+    acc0 <- add(acc0, in1) over a1
+  O[a0] = acc0

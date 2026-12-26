@@ -11,12 +11,14 @@ for i in 0..4:
   r = p - q
   out[i] = r
 # form
-for a0 in 0..4:
-  in0 = load A[a0]
-  in1 = load B[a0]
+sub s_2923236b1258(p0 in 0..4) -> v2:
+  in0 = load C[p0]
+  in1 = load D[p0]
   v0 = in0 * in1
-  in2 = load C[a0]
-  in3 = load D[a0]
+  in2 = load A[p0]
+  in3 = load B[p0]
   v1 = in2 * in3
-  v2 = v0 - v1
-  out[a0] = v2
+  v2 = v1 - v0
+for a0 in 0..4:
+  v0 = call s_2923236b1258[C, D, A, B](a0)
+  out[a0] = v0

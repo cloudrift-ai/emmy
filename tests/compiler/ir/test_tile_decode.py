@@ -27,7 +27,7 @@ def test_a_grid_past_int32_reads_its_block_axes_from_the_cta_index():
 
 def test_a_thread_axis_straddling_ctas_reads_both_indices():
     src = _decoded((Axis("m", 64), Axis("n", 32)))
-    assert "decode=(block_idx.x * 8 + thread_idx.x / 32, thread_idx.x % 32)" in src
+    assert "decode=(8 * block_idx.x + thread_idx.x / 32, thread_idx.x % 32)" in src
     assert "long long" not in src
 
 

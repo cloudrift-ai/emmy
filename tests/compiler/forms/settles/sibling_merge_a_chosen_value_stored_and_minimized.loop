@@ -1,0 +1,14 @@
+# As the next case, with a minimum, the loop's range reading the outer axis and the test `k3 == i2`. The merge of
+# sibling nests did not settle. Generator seed 46488261 (`store two`), shrunk.
+# body
+for i1 in 0..2:
+  for i2 in 0..2:
+    for k3 in 0..i1 + 1 of 2:
+      f32 x9 = load W[i2]
+      f32 x10 = load X[(i1 + k3) / 1, 1 - k3]
+      v11 = select:
+        x9 when k3 == i2
+        x10 when true
+      t8 <- minimum(t8, v11) over k3
+      B12[i1, i2, k3] = v11
+    O14[i1, i2] = t8

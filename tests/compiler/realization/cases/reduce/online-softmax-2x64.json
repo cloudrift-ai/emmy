@@ -10,21 +10,19 @@
   {"loop_ir":{"inputs":["x"],"outputs":["softmax"],"nodes":[
    {"id":"x","op":"input","outputs":[["x","f32",[2,64]]]},
    {"id":"softmax","op":"loop","attrs":{"body":[
-    "sub s_3936ded3c475(p0 in 0..2) -> acc0:",
+    "sub s_acf7540db0c5(p0 in 0..2, p1 in 0..64) -> v1:",
     "  for a0 in 0..64:",
     "    f32 in0 = load x[p0, a0]",
     "    acc0 <- maximum(acc0, in0) over a0",
-    "sub s_79f8f28f4e10(p0 in 0..2, p1 in 0..64) -> v2:",
-    "  v0 = call s_3936ded3c475[x](p0)",
-    "  f32 in0 = load x[p0, p1]",
-    "  v1 = in0 - v0",
-    "  v2 = exp(v1)",
+    "  f32 in1 = load x[p0, p1]",
+    "  v0 = in1 - acc0",
+    "  v1 = exp(v0)",
     "for a0 in 0..2:",
     "  for a1 in 0..64:",
-    "    v0 = call s_79f8f28f4e10[x](a0, a1)",
+    "    v0 = call s_acf7540db0c5[x](a0, a1)",
     "    acc0 <- add(acc0, v0) over a1",
     "  for a2 in 0..64:",
-    "    v1 = call s_79f8f28f4e10[x](a0, a2)",
+    "    v1 = call s_acf7540db0c5[x](a0, a2)",
     "    v2 = v1 / acc0",
     "    softmax[a0, a2] = v2"
    ]},"inputs":["x"],"outputs":[["softmax","f32",[2,64]]]}

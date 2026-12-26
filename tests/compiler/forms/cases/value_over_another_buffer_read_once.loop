@@ -17,17 +17,20 @@ for j in 0..8:
     e = exp(b)
     two[j, k] = e
 # form
-sub s_80c18cc78e44(p0 in 0..8, p1 in 0..16) -> v0:
-  in0 = load A[p0, p1]
+sub s_b02546db048c(p0 in 0..8, p1 in 0..16) -> v0:
+  in0 = load B[p0, p1]
   v0 = exp(in0)
+sub s_5b792e710a1e(p0 in 0..8, p1 in 0..4) -> acc0:
+  for a0 in 0..16:
+    in0 = load A[p0, a0]
+    v0 = exp(in0)
+    in1 = load X[p1, a0]
+    v1 = in1 * v0
+    acc0 <- add(acc0, v1) over a0
 for a0 in 0..8:
-  for a1 in 0..4:
-    for a2 in 0..16:
-      v0 = call s_80c18cc78e44[A](a0, a2)
-      in0 = load X[a1, a2]
-      v1 = in0 * v0
-      acc0 <- add(acc0, v1) over a2
-    one[a1, a0] = acc0
-  for a3 in 0..16:
-    v2 = call s_80c18cc78e44[B](a0, a3)
-    two[a0, a3] = v2
+  for a1 in 0..16:
+    v0 = call s_b02546db048c[B](a0, a1)
+    two[a0, a1] = v0
+  for a2 in 0..4:
+    v1 = call s_5b792e710a1e[A, X](a0, a2)
+    one[a2, a0] = v1

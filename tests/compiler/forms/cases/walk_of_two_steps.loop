@@ -1,0 +1,58 @@
+# A triangular solve in place over three rows: two steps, and the first of them sums over one row. No two steps are
+# alike in their text, so each is told from the one beside it. A walk of two steps is the walk of more: one
+# recurrence. The sum of a step is given at a column its one branch guards. That branch is the sum's only reader, so
+# the column is read without the guard. The sum then reads no row of the step, which repeats it: a subroutine the
+# step calls at the column, and it holds no test.
+# body
+sub m0(r in 0..3, c in 0..3) -> v:
+  f32 v = load X[r, c]
+sub t1(c in 0..1) -> v:
+  a = call m0[X](0, c)
+  b = call m0[X](1, 0)
+  s = a * b
+  x = call m0[X](1, c)
+  v = x + s
+sub m1(r in 0..3, c in 0..3) -> v:
+  x = call m0[X](r, c)
+  y = call t1[X](r == 1 && c < 1 ? c : 0)
+  v = select:
+    y when r == 1 && c < 1
+    x when true
+sub t2(c in 0..2) -> v:
+  for k in 0..2:
+    a = call m1[X](k, c)
+    b = call m1[X](2, k)
+    p = a * b
+    s <- add(s, p) over k
+  x = call m1[X](2, c)
+  v = x + s
+sub m2(r in 0..3, c in 0..3) -> v:
+  x = call m1[X](r, c)
+  y = call t2[X](r == 2 && c < 2 ? c : 0)
+  v = select:
+    y when r == 2 && c < 2
+    x when true
+for r in 0..3:
+  for c in 0..3:
+    v = call m2[X](r, c)
+    out[r, c] = v
+# form
+sub s_c0052278a627(p0 in 0..3, p1 in 0..3) -> in0:
+  f32 in0 = load X[p0, p1]
+sub s_dc9b2b5d54d0(p0 in 0..2, p1 in 0..3) -> v2:
+  for a0 in 0..p0 + 1 of 2:
+    f32 in0 = load X[p0 + 1, a0]
+    v0 = recur(p0 - 1, a0, p1)
+    v1 = in0 * v0
+    acc0 <- add(acc0, v1) over a0
+  f32 in1 = load X[p0 + 1, p1]
+  v2 = acc0 + in1
+sub s_906c7248914c(p0 in 0..2, p1 in 0..3, p2 in 0..3) -> v2 seed s_c0052278a627[X]:
+  v0 = call s_dc9b2b5d54d0[X](p0, p2)
+  v1 = recur(p0 - 1, p1, p2)
+  v2 = select:
+    v0 when p0 + 1 == p1 && p2 < p0 + 1
+    v1 when true
+for a0 in 0..9:
+  v0 = call s_906c7248914c[X](1, a0 / 3, a0 % 3)
+  out[a0 / 3, a0 % 3] = v0

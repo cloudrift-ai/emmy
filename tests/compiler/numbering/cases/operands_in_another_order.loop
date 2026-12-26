@@ -1,6 +1,7 @@
 # Two products of the first cell of `S` with another, each picked by a select beside the load of its other cell: the
 # selects are one value, which today's rule joins in the crate's reviewed kernels. The products are one number, and
-# their operands stand in the order of what they pass: the first cell second in one and first in the other.
+# their operands stand in the order of what they pass: the first cell second in one and first in the other. What each
+# passes is how far its other cell stands below cell 2.
 # body
 in0 = load S[0]
 for a0 in 0..3:
@@ -17,5 +18,5 @@ for a0 in 0..3:
   v5 = v2 * v4
   O[a0] = v5
 # same
-v2(0 == a0 ? 0 : -a0 + 3)
-v4(-a0 + 2)
+v2(-(0 == a0 ? 0 : -a0 + 3) + 2)
+v4(a0)

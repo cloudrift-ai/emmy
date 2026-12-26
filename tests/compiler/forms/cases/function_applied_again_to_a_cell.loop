@@ -1,0 +1,30 @@
+# One function applied again and again to a cell: four steps, each the hyperbolic tangent of the state at the cell it
+# stores, and nothing moves from step to step. That is no recurrence: written out, it is the operations it is.
+# body
+sub x0(j in 0..8) -> v:
+  f32 v = load X[j]
+sub x1(j in 0..8) -> v:
+  a = call x0[X](j)
+  v = tanh(a)
+sub x2(j in 0..8) -> v:
+  a = call x1[X](j)
+  v = tanh(a)
+sub x3(j in 0..8) -> v:
+  a = call x2[X](j)
+  v = tanh(a)
+sub x4(j in 0..8) -> v:
+  a = call x3[X](j)
+  v = tanh(a)
+for j in 0..8:
+  o = call x4[X](j)
+  out[j] = o
+# form
+sub s_a4f7ac20f6cd(p0 in 0..8) -> v3:
+  f32 in0 = load X[p0]
+  v0 = tanh(in0)
+  v1 = tanh(v0)
+  v2 = tanh(v1)
+  v3 = tanh(v2)
+for a0 in 0..8:
+  v0 = call s_a4f7ac20f6cd[X](a0)
+  out[a0] = v0

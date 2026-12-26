@@ -1,7 +1,6 @@
 # The product of any row of `X` with a row of `Y`, and the product of the last row with it: one value, the second
 # passing 7 where the first passes its row. From the forms case of the same name, which holds the decision that a
-# value at one place is a call of the value at any place. Each sum also passes what its column adds to the coordinate
-# it folds over, zero for both.
+# value at one place is a call of the value at any place.
 # body
 for i in 0..8:
   for j in 0..8:

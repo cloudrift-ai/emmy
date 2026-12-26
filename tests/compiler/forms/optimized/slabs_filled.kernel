@@ -1,0 +1,158 @@
+# A slab filled again each round: the fill, and what reads the slab behind it, stay in the round.
+
+# An asynchronous copy fills the slab at its wait's barrier: a read behind the barrier stays in the loop, and shares no
+# read ahead of it.
+# given, optimized
+Smem(name=slab, extents=(8))
+early = load slab[0]
+E[0] = early
+for k in 0..4:
+  CpAsyncCopy(smem=slab, smem_index=(0), src=X, src_index=(k), nbytes=16)
+  CpAsyncWait
+  Sync
+  x = load slab[0]
+  O[k] = x
+
+# Loops of asynchronous copies, bare and under a test.
+# given, optimized
+Smem(name=slab, extents=(8))
+for r in 0..4:
+  for c in 0..2:
+    CpAsyncCopy(smem=slab, smem_index=(c), src=X, src_index=(c), nbytes=16)
+  CpAsyncWait
+  Sync
+  x = load slab[0]
+  O[r] = x
+  Sync
+  CpAsyncCopy(smem=slab, smem_index=(0), src=X, src_index=(r), nbytes=16)
+  CpAsyncWait
+  Sync
+  y = load slab[0]
+  P[r] = y
+  Sync
+# given, optimized
+Smem(name=slab, extents=(8))
+for r in 0..4:
+  if thread_idx.x < 32:
+    for c in 0..2:
+      CpAsyncCopy(smem=slab, smem_index=(c), src=X, src_index=(c), nbytes=16)
+  CpAsyncWait
+  Sync
+  x = load slab[0]
+  O[r] = x
+  Sync
+  CpAsyncCopy(smem=slab, smem_index=(0), src=X, src_index=(r), nbytes=16)
+  CpAsyncWait
+  Sync
+  y = load slab[0]
+  P[r] = y
+  Sync
+
+# Loops of TMA loads, bare and under a test for one thread, as the kernel lowering writes them.
+# given, optimized
+Smem(name=slab, extents=(8))
+for r in 0..4:
+  for c in 0..2:
+    TmaLoad(smem=slab, smem_index=(c), desc=d, coords=(c), mbar=mb)
+  CpAsyncWait
+  Sync
+  x = load slab[0]
+  O[r] = x
+  Sync
+  CpAsyncCopy(smem=slab, smem_index=(0), src=X, src_index=(r), nbytes=16)
+  CpAsyncWait
+  Sync
+  y = load slab[0]
+  P[r] = y
+  Sync
+# given, optimized
+Smem(name=slab, extents=(8))
+for r in 0..4:
+  for c in 0..2:
+    if 0 == thread_idx.x:
+      TmaLoad(smem=slab, smem_index=(c), desc=d, coords=(c), mbar=mb)
+  CpAsyncWait
+  Sync
+  x = load slab[0]
+  O[r] = x
+  Sync
+  CpAsyncCopy(smem=slab, smem_index=(0), src=X, src_index=(r), nbytes=16)
+  CpAsyncWait
+  Sync
+  y = load slab[0]
+  P[r] = y
+  Sync
+
+# A loop of fragment stores.
+# given, optimized
+Smem(name=slab, extents=(8))
+for r in 0..4:
+  for c in 0..2:
+    RegStore(dst_buffer=slab, dst_index=(c), frag=f, shape=(16, 8, 16))
+  CpAsyncWait
+  Sync
+  x = load slab[0]
+  O[r] = x
+  Sync
+  CpAsyncCopy(smem=slab, smem_index=(0), src=X, src_index=(r), nbytes=16)
+  CpAsyncWait
+  Sync
+  y = load slab[0]
+  P[r] = y
+  Sync
+
+# A read that reads nothing of the round stands behind the round's fill, and stays there.
+# given, optimized
+Smem(name=slab, extents=(8))
+for r in 0..4:
+  for c in 0..2:
+    CpAsyncCopy(smem=slab, smem_index=(c), src=X, src_index=(r, c), nbytes=16)
+  CpAsyncWait
+  Sync
+  x = load slab[0]
+  O[r] = x
+  Sync
+# given, optimized
+Smem(name=slab, extents=(8))
+for r in 0..4:
+  for c in 0..2:
+    if 0 == thread_idx.x:
+      TmaLoad(smem=slab, smem_index=(c), desc=d, coords=(r, c), mbar=mb)
+  CpAsyncWait
+  Sync
+  x = load slab[0]
+  O[r] = x
+  Sync
+
+# Two reads of one cell with a fill of it between them are two values, whatever spells the fill.
+# given, optimized
+Smem(name=slab, extents=(8))
+x = load slab[0]
+O[0] = x
+CpAsyncCopy(smem=slab, smem_index=(0), src=X, src_index=(1), nbytes=16)
+y = load slab[0]
+P[0] = y
+# given, optimized
+Smem(name=slab, extents=(8))
+x = load slab[0]
+O[0] = x
+for c in 0..2:
+  CpAsyncCopy(smem=slab, smem_index=(c), src=X, src_index=(c), nbytes=16)
+y = load slab[0]
+P[0] = y
+# given, optimized
+Smem(name=slab, extents=(8))
+x = load slab[0]
+O[0] = x
+if 0 == thread_idx.x:
+  TmaLoad(smem=slab, smem_index=(0), desc=d, coords=(1), mbar=mb)
+y = load slab[0]
+P[0] = y
+# given, optimized
+Smem(name=slab, extents=(8))
+x = load slab[0]
+O[0] = x
+for c in 0..2:
+  RegStore(dst_buffer=slab, dst_index=(c), frag=f, shape=(16, 8, 16))
+y = load slab[0]
+P[0] = y

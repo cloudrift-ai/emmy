@@ -1,0 +1,16 @@
+# Two steps of y = tanh(x) * W[t], the first from a buffer read one cell on. The first is the second's step with the
+# buffer in the state's place, but for the cell it reads: the buffer at `a1 + 1`, the state at `a1`. Rolled, the
+# recurrence read what it starts from one cell past the cells it stands over, `recur(t - 1, i, j - t + 1)` over `j in
+# 0..2`, and the Loop backend gave wrong values at the last cell. Found through the convolution padded and then cut;
+# main rolls this body the same way. For the roll: every step reads the state before it inside the box of its cells.
+# body
+for a0 in 0..8:
+  for a1 in 0..2:
+    f32 h = load held[a0, a1 + 1]
+    y1 = tanh(h)
+    f32 w1 = load W[0, a0]
+    z1 = y1 * w1
+    y2 = tanh(z1)
+    f32 w2 = load W[1, a0]
+    z2 = y2 * w2
+    out[a0, a1] = z2

@@ -1,0 +1,18 @@
+# A choice of two in an index is a cut of the loop it reads, however it is spelled: `3 <= i ? i - 3 : 0` and
+# `i < 3 ? 0 : i - 3` cut the loop at 3, the rows below it reading row 0 and the rest the row three back. An index
+# holds no choice of coordinates.
+# body
+for i in 0..8:
+  x = load X[3 <= i ? i - 3 : 0]
+  o[i] = x
+# body
+for i in 0..8:
+  x = load X[i < 3 ? 0 : i - 3]
+  o[i] = x
+# form
+in0 = load X[0]
+for a0 in 0..3 of 8:
+  o[a0] = in0
+for a1 in 3..8:
+  in1 = load X[a1 - 3]
+  o[a1] = in1

@@ -1,0 +1,104 @@
+# No identity reads a Kernel IR body, so it keeps the names, the order, the scopes and the tests its passes wrote.
+
+# A value that moves keeps its name, and the others their order.
+# given
+Tile(axes=(m in 0..4, _lane in 0..32)):
+  for k in 0..16:
+    _scale = load S[m]
+    zeta = load T[m, k]
+    alpha = load U[m, k]
+    prod = multiply(zeta, alpha)
+    out = multiply(prod, _scale)
+    O[m, k] = out
+# optimized
+Tile(axes=(m in 0..4, _lane in 0..32)):
+  _scale = load S[m]
+  for k in 0..16:
+    zeta = load T[m, k]
+    alpha = load U[m, k]
+    prod = alpha * zeta
+    out = _scale * prod
+    O[m, k] = out
+
+# A sum written in two scopes stays in the two.
+# given
+for i in 0..8:
+  a = load A[i]
+  b = load B[i]
+  t = a + b
+  for j in 0..4:
+    c = load C[i, j]
+    s = t + c
+    O[i, j] = s
+# optimized
+for i in 0..8:
+  a = load A[i]
+  b = load B[i]
+  t = a + b
+  for j in 0..4:
+    c = load C[i, j]
+    s = c + t
+    O[i, j] = s
+
+# A test keeps its spelling: spelled another way it is other code under a measured schedule.
+# given, optimized
+for lane in 0..4:
+  x = load X[lane]
+  if lane + 4 < 6 && x:
+    O[lane] = x
+
+# Two sibling loops bind one name each, and motion puts both in the scope around them: the later takes a number.
+# given
+Tile(axes=(m in 0..4)):
+  for k in 0..16:
+    x = load X[m]
+    t = load T[m, k]
+    u = multiply(x, t)
+    O[m, k] = u
+  for k in 0..16:
+    x = load Y[m]
+    t = load T[m, k]
+    u = add(x, t)
+    P[m, k] = u
+# optimized
+Tile(axes=(m in 0..4)):
+  x = load X[m]
+  x_1 = load Y[m]
+  for k in 0..16:
+    t = load T[m, k]
+    u = t * x
+    O[m, k] = u
+    u_1 = t + x_1
+    P[m, k] = u_1
+
+# A fragment is storage: the statements that fill it, update it and read it name it alike, in whatever scope.
+# given, optimized
+Tile(axes=(m in 0..2, n in 0..16, _lane in 0..32), block_threads=32):
+  RegFragment(name=_a0, role=a, dtype=f16)
+  RegFragment(name=_b0, role=b, dtype=f16)
+  RegFragment(name=_c0, role=c, dtype=f32)
+  for k in 0..128 step 16:
+    LdmatrixLoad(frag=_a0, src_buffer=A, src_index=(16 * m, k), role=a, ldm=128)
+    LdmatrixLoad(frag=_b0, src_buffer=B, src_index=(k, 8 * n), role=b, ldm=8)
+    MmaSyncPtx(c_frag=_c0, a_frag=_a0, b_frag=_b0, shape=(16, 8, 16))
+  RegStore(dst_buffer=O, dst_index=(16 * m, 8 * n), frag=_c0, shape=(16, 8, 16), ldm=128, ldn=1, row_dim=0, col_dim=1)
+# given, optimized
+Tile(axes=(m in 0..2, n in 0..16, _lane in 0..32), block_threads=32):
+  RegFragment(name=_sf, role=sfa, dtype=f4e2m1x2)
+  RegFragment(name=_c, role=c, dtype=f32)
+  f32 w = load W[m]
+  for k in 0..128 step 64:
+    BlockScaleLoad(frag=_sf, src_buffer=S, src_index=(16 * m, k / 16), role=a, ldm=16)
+    FragmentApply(out=_c, op=multiply, args=(FragmentArg(kind=frag, names=(_c)), FragmentArg(kind=uniform, names=(w))), in_place=true)
+  RegStore(dst_buffer=O, dst_index=(16 * m, 8 * n), frag=_c, shape=(16, 8, 16), ldm=128, ldn=1, row_dim=0, col_dim=1)
+
+# A staged copy assigns again, inside the loop over the chunks, the registers a load declared ahead of it.
+# given, optimized
+Tile(axes=(m in 0..4), block_threads=32):
+  Smem(name=_s, extents=(2, 2))
+  f32 p, q = load X[m, 0]
+  for k in 0..8 step 2:
+    f32 p, q = load X[0] carried=unpack
+    f32 _s[k / 2 % 2, 0] = (p, q)
+    Sync
+    f32 p, q = load X[m, k + 2 < 8 ? k + 2 : 0] carried=load

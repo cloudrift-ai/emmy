@@ -17,9 +17,8 @@ statement, a body and the normal form ARE; this file says how the crate holds th
 The modules stand in a tower: each imports only the ones below it (`field`, `statement` and `body` aside, which define
 each other's types), from the interned names and the expression tree at the bottom, through the operation table, the
 dtypes, the axes, the field types, the statement declarations and `Body`, the protocol, the text, the ordering
-constraints and the value numbering, to `normalize/` (the driver `normalize_body` and the steps, one module per step,
-every tie-break in `ties.rs`) and `identity.rs`. Every file imports what it uses by name; no child module takes its
-parent's imports.
+constraints and the value numbering, to `normalize/` (the driver `normalize_body` and the steps, one module per step)
+and `identity.rs`. Every file imports what it uses by name; no child module takes its parent's imports.
 
 ## Data
 
@@ -44,7 +43,14 @@ parent's imports.
   hull of its branches, each under the side of its test it is read on (`SimplifyCtx::assuming`), so a clamp stays
   under its bound and the simplifier decides a test of a clamp in the kernel written out as it does once the clamp
   is a subroutine's parameter. The hull is sound and can be loose, which the simplifier may read and a workspace's
-  extent may not: the outline takes the cells of a select one by one. A literal keeps Python's number
+  extent may not: `exact_range` takes a select case by case. A test of whole-number sums that the ranges do not
+  decide one comparison at a time is decided all the same (`presburger::decided`): comparisons joined by `&&` and
+  `||`, over sums of coordinates, quotients and remainders by a number, leasts, greatests and choices. It is read as
+  constraints and the Omega test says whether whole numbers satisfy them, at a cost the ranges do not grow. So the
+  simplifier folds a test that always holds, a choice that is one of its sides wherever the other is taken, and a
+  least or a greatest one side of which is never past the other. The integer polyhedron asks the same decision
+  whether a point is left and what its constraints imply, and a select asks it which of its branches are reached
+  where the tests ahead failed: nothing else decides a test. A literal keeps Python's number
   model (`Num`: int, float or bool, equal by value) because a stored kernel's text spells it that way, and is typed by a
   `LitType`. Integer rewrites are checked: a product that would overflow declines the rewrite rather than fold wrong.
   The two kinds of scalar arithmetic the IR has are the two expression classes (`ExprClass`), each a predicate over the
@@ -143,16 +149,18 @@ line.
 
 ## Numbering, identity, normalization
 
-`numbering/values.rs` is the value numbering (`value_numbers`); `block.rs` a body read from outside, by what it stores:
-`block_number`, one statement by what it gives (`Numbering::statement`), one value of a body (`value_in`), what one
-coordinate is to a body (`role`), every read and store of a body (`touches`), what those hold at each position of each
-buffer's index (`places`: each entry in the one spelling of a sum, with its range, and `reach`, how far they go between
-them), an index by the roles of its coordinates (`Form`), and `Apart`, a block with its coordinate integers listed
-beside the number, which no kernel identity reads.
-`digest.rs` is the use-keyed buffer roles and the identity, which is the block number of the kernel under those roles,
-the buffers that use ties in the order the kernel has its least number under (`Tied::least`);
+`numbering/values.rs` is the value numbering (`value_numbers`). `block.rs` is a body read from outside, by what it
+stores: `block_number`, what one coordinate is to a body (`role`), and `Apart`, a block with its integers listed beside
+the number, which no kernel identity reads. `same.rs` holds the keys two bodies are compared by, each a function of
+one body alone, kept on the body: what it computes (`Told`), that with its integers left out (`Skeleton`), and what a
+kernel is whatever its buffers are called (`Identity`). `advance.rs` reads blocks of one `Skeleton` as one computation
+at several places: the table of what each integer is at each (`Holes`), which the roll reads along a chain of steps
+(`prove`) and the rule for what is a subroutine over the values of a body. The proof tells a place by its expression
+node, so it first gives every place a node of its own (`Statement::copy_expressions`, which keeps an equal expression
+as another object). `digest.rs` is the use-keyed buffer roles and the identity, which is the number of what the kernel
+stores under those roles, the buffers that use ties in the order the kernel has its least number under (`Tied::least`);
 `congruence.rs` the congruent carried states (`congruent_states`), read off the numbering, which knows a state by what
-its update computes; `advance.rs` the proof that bodies are one step taken again and again (`prove`), over `Apart`.
+its update computes.
 Statements are keyed by their position in the body they sit in (a `StmtRef`), so a body that holds one statement object
 twice numbers it twice and nothing is copied first; digest
 material is a `Key` tree hashed with BLAKE3 (`Number`, 128 bits), and every order is by `Key`'s total order. A value
@@ -172,147 +180,62 @@ bounded search: every order is tried while the groups allow at most 7! of them, 
 operation (an unrolled window sum over eight or more shifted reads, which the full search never finished) takes the
 order built position by position: canonical and independent of the input order like the full search's, but not always
 its minimum. `identity.rs` memoizes the identity per body and per coloring. `normalize/` holds the steps and the
-driver `normalize_body`; `canonical_order`, `place_values` and `merge_congruent_states` are the steps that read the
-numbering, and the order ranks a product's operands through the statement objects it permuted. A commutative node's
-two sides enter the digest in content order (an operand's whole value, its number with its parameters), keyed twice:
-once to learn the order on state rolled back, once in it, so a parameter or buffer first met inside the node takes the
-index the content gives it. Two loads of one buffer that tie on rank order the normal form by their names, and the
-identity stays the same whatever the buffers are called. Updates of one accumulator that commute with nothing reading it between them
-(`order::commuting_runs`) are a set in the same way: each is numbered on the value ahead of them, the value behind them
-is every update's value in the order of what each computes, and a read behind them reads every one.
+driver `normalize_body`; the canonical order, placement and the merge of congruent states read the numbering. A
+commutative node's two sides enter the digest in content order (an operand's whole value, its number with its
+parameters), keyed twice: once to learn the order on state rolled back, once in it, so a parameter or buffer first met
+inside the node takes the index the content gives it. Two loads of one buffer that tie on rank order the normal form by
+their names, and the identity stays the same whatever the buffers are called. Updates of one accumulator that commute
+with nothing reading it between them (`order::commuting_runs`) are a set in the same way: each is numbered on the value
+ahead of them, the value behind them is every update's value in the order of what each computes, and a read behind them
+reads every one.
 
-The normal form is two layers (`normalize/mod.rs`), which the IR `ARCHITECTURE.md` specifies: `written_out`, a chain of
-values that are one step rolled into a recurrence, every call but a recurrence's expanded, the normal form of the
-operations taken (`operations`, which is private) and the copies of one computation merged, and the rule for what is a
-subroutine (`normalize/repeated.rs`), read off that; `normalize_body` is both, with a chain among the values the rule
-names or among the statements (`roll_statements`) rolled, the copies among those values merged, and the rule read
-again. The rule names values and respells none, so the kept form written out is the
-kernel the rule read. The operations layer keeps that true by its order: each round places its values, so equal values
-are one, and only then reads what a value is read under (`simplify_under_demand`). A value written once per reader, as
-a subroutine expanded at two calls writes it, would otherwise take each reader's spelling and stay two values. A round
-has settled where it gives back the body it was given, though a step of it took the body apart and placement put it
-back.
+The normal form is two layers (`normalize/mod.rs`), which the IR `ARCHITECTURE.md` specifies. `written_out` is the
+first: a chain of subroutines that are one step rolled into a recurrence, every call but a recurrence's expanded,
+and the normal form of the operations taken (`operations`, which is private and is what an identity digests).
+`normalize_body` is both. Each layer runs its rounds to their end (`until_final`). A round has settled where it gives
+back the body it was given, though a step of it took the body apart and placement put it back.
 
-`normalize/roll.rs` is the roll (`roll_chains`): the values of the body as given, the chains among those alike but
-for their integers, each step written out between two states and held to the step proof, and the recurrence written
-with every read of a state a call of it at its step. The chains stand in the order of their content, and a chain is
-asked for its reading in that order. The state the proved steps start from is a step too where it is their body at
-its place (`placed`, which the select merge reads an edge branch by). A select of two branches, the second taken
-when the first is not, is spelled `where` where its test reads values and what only one branch reads holds no load,
-recurrence read or call (`plain_selects_as_wheres`): the one spelling of a choice between two plain values. A select
-that guards a load stays a select, since a `where` reads both sides everywhere, and so does one that tests a
-coordinate. A chain may start from the state another
-recurrence holds at one step, and the two roll into one text whichever rolls first. A read of that state is carried
-across by the cells of more than one value (`across`): either side may stand over a cell of one value the other
-does not have. A first state is asked whether it is the step from the neutral value of its operation
-(`neutral_start`). A chain no cell reads twice, and one whose steps read the state before at the cell they store alone,
-is left. `windows_of_one` runs ahead: values that are each a choice between the one before, moved on, and rows of their
-own are windows of one sequence. The roll returns why it left each chain, which the error of a chain that cannot be
-written out carries.
+**The roll** (`normalize/skeleton.rs`, behind `roll_chains`) reads the subroutines a body reaches. Whether one
+is a state, and of which chain, is read as it stands with its integers left out, so no step is written out to
+be compared. Only the steps of the run that is taken have their calls written in, under the bound the expansion
+has, counted ahead. Questions at the edge of a walk are asked of the normal form: the proved step, put at a place,
+against the state there. The cells of the subroutines stand in one order along a chain first (`cells_in_one_order`),
+since the order of a subroutine's parameters is read off its own content and the states of one chain have different
+ones. `normalize/cells.rs` gives a recurrence the cells its reads leave, at the head of the operations.
 
-`normalize/copies.rs` is what the two other families of the step proof share: the branches of a select
-(`normalize/selects.rs`) and the terms of a sum (`normalize/sums.rs`). A statement under loops is a `Site`. Its copies
-are cut out of the body as kernels (`slice`), read with what two of them share as buffers (`Apart`, which knows a
-shared value by its content), and the one body
-they are is written back at the site (`Site::with`). `merge_given_copies` runs the two rules on the body as the join
-gives it, between the roll and the writing out, and `merge_copies` on the body written out. Both ask who reads a copy
-of the whole kernel, so the operations, which take one body at a time, merge none. Two bodies are one kernel only where
-no total of either starts from an infinity at a loop of no trip: a value is assumed finite, so the folds take `0 * x`
-for `0`, which the start of a maximum is not. A range stands for a guard only where every total under it reads its
-start as the guarded value.
+**The expansion** (`normalize/calls.rs`, `expand_calls`) puts a subroutine's body in place of the call, at its
+arguments, under names of its own, each statement at the outermost loop around the call that binds what it reads,
+a read of memory no further out than a loop that may take no trip. A subroutine is expanded once per demand: a second
+call at the same arguments, simplified under the loops around it, reads the value of the first for as long as the scope
+that holds it is open, since a layer reads one producer along many paths. A nest that would grow past 256 statements
+for each statement the body has is refused: a chain of subroutines each read at several cells, which only a recurrence
+holds. The bound is one nest's, since the nests beside it are work of their own. Placement and the merges of sibling
+loops then share what two expanded bodies have in common.
 
-`normalize/cells.rs` drops a recurrence's cell of one value (`drop_single_cells`), right after the roll: the
-parameter, its argument in every call and in every read a step back, and the cell of the seed. A recurrence is not
-written out, so one the lowering wrote would keep the cell and one the roll formed never had it.
+**Sibling loops** (`normalize/siblings.rs`). Two steps, and what is one computation at several places is the
+`solver` module's to say in both. The stores of a buffer are read as the rule reads values (`Sites`, `by_value`), each
+with the entries of its cell among what it reads: those that are one computation and fill the box the solver gives are
+one nest over it (`nests_that_go_on`), whatever parts the loop was given in. Sibling nests share their loops pair by
+pair (`nests_over_shared_loops`): which loops are one (`sharing`), and whether the two may run in step (`in_step`). A
+loop of reductions alone is a nest of its one loop, and shares it with another that walks alike and that it does not
+wait on, so there is no merge of reduce loops beside this. A nest that reads its own stores back shares no loop.
 
-`normalize/calls.rs` expands a call (`expand_calls`): the subroutine's body in place of the call, at its arguments,
-under names of its own, each statement at the outermost loop around the call that binds what it reads, a read of memory
-no further out than a loop that may take no trip. A subroutine is expanded once per demand: a second call at the same
-arguments, simplified under the loops around it, reads the value of the first for as long as the scope that holds it is
-open, since a layer reads one producer along many paths. A nest that would grow past 256 statements for each statement
-the body has is refused: a chain of subroutines each read at several cells, which only a recurrence holds. The bound is
-one nest's, since the nests beside it are work of their own. Placement and the merges of sibling loops then share what
-two expanded bodies have in common. The merge of reduce loops (`normalize/siblings.rs`) takes those of a scope one walk
-at a time (extent, range and step), parts a loop whose reductions stand at places of their own (`reductions_apart`; a
-total two statements update is one reduction, with what each update reads, and a loop or a test inside the loop that
-folds a total keeps the loop whole, since what a statement folds counts at any depth) and makes the loops at one place
-of their chain of dependences one loop. `normalize/ranges.rs` gives each reduction its direction and its place with
-every one of a loop that turns or walks a range in a loop of its own, and hands the body back as it was where none
-moves. So the place of a reduction does not wait on which others the source wrote in its loop, and neither does the rule
-for what is a subroutine, which reads it there: a minimum read at `k % 2` counts its trips from 0 beside a sum read at
-`k`, which stands at `i..5`. One whose reads all go down over a range a guard bounds, at the smallest or largest of
-sides, turns over its axis (`turned`): its range stands mirrored in the axis, so no read carries the range's bounds, and
-a convolution from its newest tap is the one from its oldest. Any other turns over its range. It then moves to the
-places it reads only where every one is proved inside its axis (`placed`), as one whose reads all go up does, wherever a
-round left it; where that place leaves its axis it stays as it was given, so the copies of one loop at several places
-stay one copy. Where its reads stand apart it starts at 0, so where the range was given decides nothing; a range a guard
-bounds keeps one read at its place, so the guard stays out of every read. One that reads both ways counts its trips from
-0 and turns over them. Its way is read off the statements that run: a read inside a loop that takes no trip reads
-nothing, so it says nothing of the way. A loop around such a one, where that one's range reads its axis, is decided
-first, with the loops inside read both ways; only a tie decides those inside under each of its ways. It also gives a
-guarded reduction the range its guard leaves (`guards_as_ranges`). The merge of nests (`normalize/nests.rs`) is the step
-between two runs of the operations: it takes what each store computes as a nest of its own and puts the nests back over
-the loops they share, `cut` giving each coordinate its digits, `Shared` saying which coordinates are one, and `Tree`
-which nests stand in one loop. A nest is compared by its reductions each in its own loop and direction, since the loop
-they stand in holds other nests' too; each part keeps the place of the statement it was taken from.
+**The rule** (`normalize/repeated.rs`) puts the values of one computation in groups, each the values that are
+one subroutine (`by_value`), and asks each group whether it is repeated work. A value is read as a `Site` of
+`normalize/outline.rs`: its cone, every expression the cone reads of the outside an argument, and every place it loads
+a buffer at. The values alike once their integers are left out are one group, and the table of what each passes goes to
+the `solver` module, which gives the parameters: the set of arguments and digits with the smallest box. The digits
+are the ones a loop is cut into (`normalize/digits.rs`). A group is made once, as the reading gave it, and nothing is
+matched again when the subroutine is built (`outline_matched`). The groups are made in the order of the value that
+reads the others first, and the body is read again after a round that made one.
 
-`normalize/demand.rs` gathers what every value is read under from the whole body first, its readers in the scopes below
-among them (`Facts`: a polyhedron beside the tests that are no constraint), and simplifies after. An index or a range
-takes what its guard says only where it then reads no cell the source does not: each cell it reads lies between two the
-given read is proved to take, position by position, and a range moves only where its loop takes a trip or reads no
-memory, and every read of memory inside it stays between two of the given walk. A cell is proved taken by a point where
-the read runs (`taken_at`): every choice in a test or an index split into its cases, each coordinate in its range, a
-stepped walk at its steps, and an integer point the polyhedron proves by exact eliminations
-(`IntegerPolyhedron::has_point`). A test is decided where the polyhedron, with the range of each coordinate the test
-reads, implies or refutes it, so `0 == j` and `1 == j` under `0 == j + k` are decided alike. A subroutine's parameter
-proves nothing, since no caller is known to read every cell of its box. A read of memory runs whoever reads its value,
-so the whole numbers its place is computed from are read wherever the read runs (`placed`), and a moved walk's places
-are read through the whole numbers its loop computes. `selects.rs` reads a branch beside the facts the tests ahead of it
-leave, and makes two branches that bind one value one where the points their tests hold are one polyhedron
-(`IntegerPolyhedron::union`) and every branch between them binds that value too or holds none of the later one's points:
-a diagonal and the cells below it, a band in two parts, pieces of a square in any order. This reads the branches of a
-select alone; two loops or two totals over ranges that are one range stay two, and so does a range that is one only as
-more than two pieces taken at once. A bound has one spelling because `Constraint::scaled` divides it by the factor its
-coefficients share.
-
-`normalize/repeated.rs` is the rule: the values of the written-out body in groups, each the values that are one
-subroutine, and each group asked whether it is repeated work (`repeated`). A group that is the subroutine of a repeated
-one over other buffers is a call of it too. Beside the rule stands the kernel the cut reads, with every reduction a call
-as its reader takes it (`reductions_outlined`). `normalize/outline.rs` makes a value a subroutine, in two layers as
-well: `value_subroutine`, the value over the bare coordinates it reads, and `outline_values`, the canonical subroutines
-of values read at other places. `normalize/arguments.rs` says what the arguments of one value are made of: the digits of
-the coordinates they read, the parameters those are, and the offset, which is the call's (`made_of`); and what the calls
-of one way read of a parameter between them, its box (`boxed`). The rule asks the values of one type, over loops of the
-same extents, which is a call of which; a value no other one shares that with gets no site. Two values are one
-subroutine where the computation and its arguments over the parameters are equal (`Way`), or where one is a call of the
-other (`Site::call`, `by_value`): `normalize/mapping.rs` reads where one is the other off their accesses, a buffer both
-read with itself and the others with one another in the order the two first read them, each index entry of the one set
-equal to the other's an equation over the integers, solved for the parameters of the one: the one digit of each, which
-keeps its step, or the parameter whole where it is the finest of every argument that reads it (`Site::finest`). An
-entry is a sum of names (`Sums`): every sum it divides by a constant gets a quotient and a remainder of its own with the
-one equation `sum == c * q + r`, an equation whose parameter stays below a multiple is read as that pair the other way,
-and two entries that hold a choice say what their values say, each against the same of the other. The pair is written
-once there (`pair`, with the value the remainders start from): the digits of a value's arguments are the names `Sums`
-makes of their divisions, taken where they cut a coordinate into whole digits, and the box of a parameter is the pair of
-what its calls pass, the remainders from where the widest gap between them ends (`start`). The kernels that store the
-two over the other's parameters, the buffers of the one renamed, then have one normal form. While the rule groups, a
-buffer goes with another and a way of reading leaves the buffers unnamed, so values over other buffers that are one
-subroutine bound to each are one group, where the two stand over one box (`Site::over_one_box`); when the outline
-makes the subroutines, each buffer goes with itself. Each pair
-is asked once, and a value that is no call of another answers for every value read as it is. A call whose box would read
-past what the calls read between them is none (`within`). A value that stands under a condition, that is an accumulation
-a later loop goes on folding, that reads an accumulator while it runs or that reads a recurrence a step back by `Recur`
-is no subroutine. `normalize/in_place.rs` gives the rule the one body it reads: each recurrence and its seed as the nest
-that stores them, a read of a recurrence a load of that nest's buffer. Read back, a subroutine a step reaches that reads
-the step's state is a value of the step. `expand_step_values` writes those out again and leaves every other call, which
-is the kernel the cut reads (`steps_written_out`). `normalize/subroutines.rs` holds the canonical form of a subroutine
-and the one object per content and buffer binding; a body's text does not say which of its subroutines are canonical, so
-`canonical_contents` and `with_contents` carry that beside the text where a body is pickled. Every step is the crate's
-because the normal form runs it: no knob, pin or evidence reaches it. Under the numbering with integers apart the order
-reads an integer taken apart as one mark first, whatever it is, so the copies of one step lay their sides alike; the
-integer added to a choice between coordinates (`c ? i : 0`) or to a loaded value (`k + 1`) is taken apart as an affine
-form's is. The proof tells a place by its expression node, so it first gives every place a node of its own
-(`Statement::copy_expressions`, which keeps an equal expression as another object).
+Beside the rule stands the kernel the cut reads, with every reduction a call as its reader takes it
+(`reductions_outlined`), and the first layer of the making, `value_subroutine`, the value over the bare coordinates it
+reads. `expand_step_values` writes out the values of a step and leaves every other call, which is the kernel the cut
+reads (`steps_written_out`). `normalize/subroutines.rs` holds the canonical form of a subroutine and the one object per
+content and buffer binding; a body's text does not say which of its subroutines are canonical, so `canonical_contents`
+and `with_contents` carry that beside the text where a body is pickled. Every step is the crate's because the normal
+form runs it: no knob, pin or evidence reaches it.
 
 ## Kernel IR bodies
 
@@ -331,8 +254,8 @@ CUDA compiler schedules. The merge is the step that shows the difference: four r
 IR and four loops in a kernel. One join of loops is an optimizing step (`join_loops_of_one_walk`): loops of one walk
 where neither waits on the other and both load a cell are one loop, which loads the cell once. It is the removal of a
 load two walks of one range repeat, so loops that load nothing in common stay apart; whether they should run as one
-loop is a schedule question. It shares the merge's placement (`places`, `merged_at`), and differs in which loops count
-as a walk and which of one place become one. Motion can put two bindings of
+loop is a schedule question. It places the loops of one walk by their chain of dependences (`places`, `merged_at`).
+Motion can put two bindings of
 one name in one scope, so the optimizing steps start from `distinct_names`: the first binder of a spelling keeps it, a
 later one takes it with a number, sibling loops over one axis keep the one name, and storage a statement updates in
 place keeps its name whether or not a statement in scope declares it.
@@ -368,44 +291,44 @@ naming a layout and a role the table has.
 
 ## Memos
 
-What a process remembers across bodies is seven `memo::Memo`s: the normal forms, three of the forms of the operations,
+What a process remembers across bodies is six `memo::Memo`s: the normal forms, two of the forms of the operations,
 the written-out forms and the optimized forms (a `memo::Forms` each, in the normalization driver) and the identities
-(`identities` in `identity.rs`). The forms of the operations are kept by the body given, by that body under sequential
+(`identities` in `identity.rs`). The forms of the operations are kept by the body given and by that body under sequential
 names, since every step past the renaming reads those names alone and the rule for what is a subroutine meets one kernel
-under many, and over the loops its nests share. Each is bounded by the weight its entries hold between them: an entry
-weighs the statements of the bodies it holds, `BODY_MEMO_WEIGHT` between them, since a whole-layer body is thousands of
-statements and a bound by entry count let a process that lowers many goldens hold gigabytes of normal forms. The caches
-are `quick_cache`'s: evicting by its one policy (S3-FIFO), sharded so no lock is held across a computation, and one asker
-computes a missing value while a second asker of the same key waits for it (no normalization step recurses into
-`normalize_body`). A memo's key is the body's exact form, `body::MemoKey`: equal when the statements are and so is
-everything body equality leaves out, every axis's hint and window, every expression's literals and every number a field
-holds by their bits (a signed zero keys apart from zero, every NaN alike, as the digest keys them), with a hash computed
-once and kept with the body by one walk of the subtree; no key is a printed text. A body also keeps the one normal form
-it was given (`normal_form`, `remember_normal_form`, `is_normal`, `mark_normal` in `body.rs`), so a body normalized
-twice costs one lookup and a protocol rewrite that keeps a normal form says so through that API. A normal form also
-enters its memo under its own form, since it is its own normal form: a body built again equal to one, which passes do
-often, reads it back instead of taking a round to learn it is final. It keeps, the same way, whether every scope of it
-is in dependency order (`is_sorted`, `mark_sorted`): the dependency sort's result and the canonical order's are, so the
+under many. Each is bounded by the weight its entries hold between them: an entry weighs the statements of the bodies
+it holds, `BODY_MEMO_WEIGHT` between them, since a whole-layer body is thousands of statements and a bound by entry
+count let a process that lowers many goldens hold gigabytes of normal forms. The caches are `quick_cache`'s: evicting
+by its one policy (S3-FIFO), sharded so no lock is held across a computation, and one asker computes a missing value
+while a second asker of the same key waits for it (no normalization step recurses into `normalize_body`). A memo's
+key is the body's exact form, `body::MemoKey`: equal when the statements are and so is everything body equality
+leaves out, every axis's hint and window, every expression's literals and every number a field holds by their bits
+(a signed zero keys apart from zero, every NaN alike, as the digest keys them), with a hash computed once and kept
+with the body by one walk of the subtree; no key is a printed text. A body also keeps the one normal form it was given
+(`normal_form`, `remember_normal_form`, `is_normal`, `mark_normal` in `body.rs`), so a body normalized twice costs
+one lookup and a protocol rewrite that keeps a normal form says so through that API. A normal form also enters its
+memo under its own form, since it is its own normal form: a body built again equal to one, which passes do often,
+reads it back instead of taking a round to learn it is final. It keeps, the same way, whether every scope of it is
+in dependency order (`is_sorted`, `mark_sorted`): the dependency sort's result and the canonical order's are, so the
 sort leaves such a body alone without working out its constraints. The extension's wrapper tables (a body's statement
 wrappers, a subroutine's, a term's and a recipe's one Python object) are not bounded, since a live object keeps its one
-wrapper. A purge of their dead entries walks the whole table, so the next one waits for as many inserts as the last left
-entries alive, never fewer than 1,024: an insert costs a constant share of the walks. (A purge due whenever the size was
-a multiple of 1,024 walked the table on every insert that reused a dead object's address, which a body made and dropped
-in a loop does every time: building one body took milliseconds once a few hundred thousand were alive.)
-`memo::clear_all` empties the seven memos, and the extension's `clear_memos` does that and purges the wrapper tables of
-what only the memos kept alive. Nothing but time is lost, and only where a body comes back: the test suite calls it
-after every test, since a memo filled to its bound keeps its bodies and their statement wrappers in the worker to the
-end of the session. Because a normal form is kept under itself, the process that made a form cannot say whether it is
-final: the memo answers without normalizing anything. So every check that a form is final reads it back from its text
-with every memo emptied first, as a process that has normalized nothing: `testing::afresh` in the crate,
+wrapper. A purge of their dead entries walks the whole table, so the next one waits for as many inserts as the last
+left entries alive, never fewer than 1,024: an insert costs a constant share of the walks. (A purge due whenever the
+size was a multiple of 1,024 walked the table on every insert that reused a dead object's address, which a body made
+and dropped in a loop does every time: building one body took milliseconds once a few hundred thousand were alive.)
+`memo::clear_all` empties the six memos, and the extension's `clear_memos` does that and purges the wrapper tables
+of what only the memos kept alive. Nothing but time is lost, and only where a body comes back: the test suite calls
+it after every test, since a memo filled to its bound keeps its bodies and their statement wrappers in the worker to
+the end of the session. Because a normal form is kept under itself, the process that made a form cannot say whether
+it is final: the memo answers without normalizing anything. So every check that a form is final reads it back from
+its text with every memo emptied first, as a process that has normalized nothing: `testing::afresh` in the crate,
 `tests.compiler.helpers.afresh` in the Python tests.
 
 The canonical order decides what the digest leaves open, and the lift of a body into terms reads that order: sibling
 regions are addressed by position in every recorded cut decision, and a product's operand order is its orientation
-where neither operand owns an output axis. `normalize/ties.rs` states the two rules that stand ahead of the value, each
-with its reason: among siblings a scope may place either way, the blocks that store nothing, then the values, then the
-stores; among the operands of a commutative operation, the accumulators, then the loads and the copies that widen them,
-then the computed values with the deeper cone first. Then both go by value, one numbering after the other, each in full:
+where neither operand owns an output axis. One rule stands ahead of the value among the siblings a scope may place
+either way: the stores stand last, which the lift needs. The operands of a commutative operation stand in the order of
+the names the canonical order gave them: the accumulators, then the loads, then the computed values. The siblings then
+go by value, one numbering after the other, each in full:
 by role first, so two loads that differ in an integer of their index (`x[i]` beside `y[i + 1]`) stand in the order of
 their indices whatever their buffers are called. Changing a rule moves identities: a restamp decision.
 The order permutes and names, and the operand order inside a value reads the ranks the order gives.
@@ -434,10 +357,10 @@ what tells `a * b - c` from `a * c - b` when the buffers are typed.
 
 A function that can refuse returns `Result<T, Error>`; the `Error` variants map one to one onto the Python exceptions
 the extension raises (`ValueError`, `TypeError`, `KeyError`, `ZeroDivisionError`, `NotImplementedError`,
-`RecursionError`). Library code holds no `unwrap` or `expect` (STYLE.md, Rust): a lock that may be poisoned is reopened,
-an invariant that holds by construction is a total function (`rebuild_bodies`, `map_children`), and digest material
-falls back to a debug form where a name has no text, and the canonical order's keys carry the error up. An expression
-carries the height of its tree; the reader and the one base of every Python expression object refuse one higher than 256
-levels (`RecursionError`), whatever built it, rather than let a later walk overflow the stack, and a chain of
-expressions drops level by level. An error met while a Python value converts keeps its own type across the boundary,
-with the statement type and field ahead of its message.
+`RecursionError`). STYLE.md (Rust) asks for no `unwrap` or `expect` in library code. A few are left, most on an invariant
+that holds by construction; elsewhere such an invariant is a total function (`rebuild_bodies`, `map_children`), digest
+material falls back to a debug form where a name has no text, and the canonical order's keys carry the error up. An
+expression carries the height of its tree; the reader and the one base of every Python expression object refuse one
+higher than 256 levels (`RecursionError`), whatever built it, rather than let a later walk overflow the stack, and a
+chain of expressions drops level by level. An error met while a Python value converts keeps its own type across the
+boundary, with the statement type and field ahead of its message.

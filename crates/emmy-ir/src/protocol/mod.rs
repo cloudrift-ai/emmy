@@ -957,7 +957,6 @@ mod tests {
     use crate::axis::Dim;
     use crate::expr::parse::parse;
     use crate::field::{Exprs, FieldType, Names};
-    use crate::identity::canonicalize_identity;
     use crate::normalize::testing::{body, stmt_text, strs, text};
     use crate::text::parse_statement;
 
@@ -1437,17 +1436,6 @@ mod tests {
     }
 
     #[test]
-    fn the_identity_covers_buffer_fields_other_than_load_and_write() {
-        // A body that differs only in the buffer its zero prologue clears keys as the other one does.
-        let key = |zero: &str| {
-            canonicalize_identity(&zeroed_sum("x", "o", zero), true, None)
-                .unwrap()
-                .key
-        };
-        assert_eq!(key("acc_buf"), key("differently_named"));
-    }
-
-    #[test]
     fn the_cell_reads_its_operands_and_defines_its_accumulator() {
         let ss = statement(SS);
         assert_eq!(strs(&ss.deps()), [&FRAGS[..], &["bD", "aD"]].concat());
@@ -1582,7 +1570,7 @@ mod tests {
             .bound_axes()
             .iter()
             .chain(moved.nested()[0].stmts()[0].bound_axes().iter())
-            .map(|axis| axis.hint_extent())
+            .map(|axis| axis.extent.as_static().or(axis.extent.hint).unwrap())
             .collect();
         assert_eq!(hints, [2, 131072]);
         assert!(*moved == *nest);

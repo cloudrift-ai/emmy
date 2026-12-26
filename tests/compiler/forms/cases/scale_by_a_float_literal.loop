@@ -1,0 +1,21 @@
+# Every spelling of a scale by a float literal is one form, and the literal the fold took is gone: the product by `2.0`
+# and the quotient by `0.5`.
+# body
+for i in 0..8:
+  x = load X[i]
+  let f32 c = 2.0
+  o = x * c
+  O[i] = o
+# body
+for i in 0..8:
+  x = load X[i]
+  let f32 c = 0.5
+  o = x / c
+  O[i] = o
+# form
+sub s_dd765931a2c8(p0 in 0..8) -> v0:
+  in0 = load X[p0]
+  v0 = 2.0 * in0
+for a0 in 0..8:
+  v0 = call s_dd765931a2c8[X](a0)
+  O[a0] = v0
