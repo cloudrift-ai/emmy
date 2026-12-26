@@ -16,8 +16,10 @@ for i in 0..4:
     bf16 w = d
     O[i, j] = w
 # form
-for a0 in 0..32:
-  i32 in0 = load Z[a0 / 8]
-  i32 in1 = load Q[a0 / 8, a0 % 8]
+sub s_3aa841ec5453(p0 in 0..4, p1 in 0..8) -> v0:
+  i32 in0 = load Z[p0]
+  i32 in1 = load Q[p0, p1]
   bf16 v0 = in1 - in0
+for a0 in 0..32:
+  v0 = call s_3aa841ec5453[Z, Q](a0 / 8, a0 % 8)
   O[a0 / 8, a0 % 8] = v0

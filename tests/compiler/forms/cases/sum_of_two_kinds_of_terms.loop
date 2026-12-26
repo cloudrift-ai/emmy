@@ -18,11 +18,13 @@ for a in 0..4:
 t = s + r
 O[0] = t
 # form
-for a0 in 0..4:
-  f32 in0 = load Q[a0]
-  f32 in1 = load K[a0]
-  v0 = in0 * in1
-  acc0 <- add(acc0, v0) over a0
-  acc1 <- add(acc1, in0) over a0
-v1 = acc0 + acc1
-O[0] = v1
+sub s_7af2bcfb5896() -> v1:
+  for a0 in 0..4:
+    f32 in0 = load Q[a0]
+    f32 in1 = load K[a0]
+    v0 = in0 * in1
+    acc0 <- add(acc0, v0) over a0
+    acc1 <- add(acc1, in0) over a0
+  v1 = acc0 + acc1
+v0 = call s_7af2bcfb5896[Q, K]()
+O[0] = v0

@@ -18,10 +18,12 @@ for i in 0..5:
       y when true
     O[i, j] = v
 # form
-for a0 in 0..25:
-  in0 = load X[a0 / 5, a0 % 5]
-  in1 = load Y[a0 / 5, a0 % 5]
+sub s_8aa90be00c25(p0 in 0..5, p1 in 0..5) -> v0:
+  in0 = load X[p0, p1]
+  in1 = load Y[p0, p1]
   v0 = select:
-    in0 when 1 == a0 / 5
+    in0 when 1 == p0
     in1 when true
+for a0 in 0..25:
+  v0 = call s_8aa90be00c25[X, Y](a0 / 5, a0 % 5)
   O[a0 / 5, a0 % 5] = v0

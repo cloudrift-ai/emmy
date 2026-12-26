@@ -6,8 +6,10 @@ for j in 0..8:
   v = exp(m)
   out[j] = v
 # form
-for a0 in 0..8:
-  f32 in0 = load X[a0]
+sub s_75dea7745e28(p0 in 0..8) -> v1:
+  f32 in0 = load X[p0]
   v0 = maximum(0.0, in0)
   v1 = exp(v0)
-  out[a0] = v1
+for a0 in 0..8:
+  v0 = call s_75dea7745e28[X](a0)
+  out[a0] = v0

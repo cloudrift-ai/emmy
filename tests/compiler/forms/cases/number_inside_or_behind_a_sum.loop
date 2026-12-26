@@ -15,9 +15,11 @@ for i in 0..3:
     m <- add(m, y) over k
   O[i] = m
 # form
-for a0 in 0..3:
-  for a1 in 0..a0 + 1 of 4:
-    f32 in0 = load X[a0, a1]
-    acc0 <- add(acc0, in0) over a1
+sub s_76ca2fa728fa(p0 in 0..3) -> v0:
+  for a0 in 0..p0 + 1 of 4:
+    f32 in0 = load X[p0, a0]
+    acc0 <- add(acc0, in0) over a0
   v0 = 2.0 * acc0
+for a0 in 0..3:
+  v0 = call s_76ca2fa728fa[X](a0)
   O[a0] = v0

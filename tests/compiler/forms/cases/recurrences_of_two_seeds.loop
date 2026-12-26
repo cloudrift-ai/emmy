@@ -38,8 +38,10 @@ sub s_b86cfb567896(p0 in 0..4, p1 in 0..8) -> v2 seed s_e01e31363a67[U]:
   v0 = recur(p0 - 1, p1)
   v1 = in0 * v0
   v2 = in1 + v1
-for a0 in 0..32:
-  v0 = call s_92ef1a03b8ef[W, U](a0 / 8, a0 % 8)
-  v1 = call s_b86cfb567896[W, U](a0 / 8, a0 % 8)
+sub s_d0e949553228(p0 in 0..4, p1 in 0..8) -> v2:
+  v0 = call s_92ef1a03b8ef[W, U](p0, p1)
+  v1 = call s_b86cfb567896[W, U](p0, p1)
   v2 = v0 - v1
-  out[a0 / 8, a0 % 8] = v2
+for a0 in 0..32:
+  v0 = call s_d0e949553228[W, U](a0 / 8, a0 % 8)
+  out[a0 / 8, a0 % 8] = v0

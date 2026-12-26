@@ -380,15 +380,29 @@ fn at_their_places(mut group: Vec<Member>) -> Result<Vec<Vec<Site>>> {
         let stated = |at: usize| Expression::var(&argument(from + at));
         let (places, integers): (Vec<_>, Vec<_>) =
             (apart.iter().enumerate()).partition(|(_, (hole, _))| place(members[0], *hole));
-        let places: HashMap<usize, Expression> = (places.into_iter())
+        // A place that is a whole entry is the argument; one that is what an entry adds to the cone's own
+        // coordinates is added to the entry.
+        let mut entries: HashSet<usize> = HashSet::new();
+        general.cone.walk(&mut |here| {
+            if let Statement::Load(load) = &**here.stmt() {
+                let whole = load
+                    .index
+                    .iter()
+                    .filter(|held| held.int_literal().is_some());
+                entries.extend(whole.map(|held| Arc::as_ptr(&held.0) as usize));
+            }
+        });
+        let (places, added): (Vec<_>, Vec<_>) = (places.into_iter())
             .map(|(at, (hole, _))| (read.integers[*hole].place, stated(at)))
-            .collect();
+            .partition(|(node, _)| entries.contains(node));
+        let places: HashMap<usize, Expression> = places.into_iter().collect();
         let more: HashMap<usize, Expression> = (integers.into_iter())
             .map(|(at, (hole, held))| {
                 let first = Expression::int(held[members[0]]);
                 let past = Expression::binary(Operation::Subtract, stated(at), first);
                 (read.integers[*hole].place, past)
             })
+            .chain(added)
             .collect();
         let cone = at_its_nodes(&general.cone, &|node| places.get(&node).cloned(), &|node| {
             more.get(&node).cloned()
@@ -618,13 +632,52 @@ impl Abstraction<'_> {
                     });
                     Expression::int(0)
                 }
-                false => place.clone(),
+                // What an entry adds to the cone's own coordinates is a place too: the entry stands without it, and
+                // the integer it adds, nought now, is the node of the place.
+                false => match self.added(place) {
+                    Some((added, own)) => {
+                        let value = self.summed(&added);
+                        self.places.push(Passed {
+                            value,
+                            at: Some((load.names[0], index.len())),
+                        });
+                        own
+                    }
+                    None => place.clone(),
+                },
             });
         }
         Arc::new(Statement::Load(Load {
             index: index.into(),
             ..load.clone()
         }))
+    }
+
+    /// What `entry` adds to the cone's own coordinates, a sum of the coordinates outside, and the entry without it:
+    /// `8 * i` and `k`, of `8 * i + k` under a loop `i` outside. `None` where it is no sum of its own coordinates and
+    /// one of the outside alone.
+    fn added(&self, entry: &Expression) -> Option<(Expression, Expression)> {
+        ExprClass::Index.check(entry).ok()?;
+        let (added, own) = affine_form(entry, &|name| !self.outside(&name))?;
+        let read = added.free_vars();
+        if read.is_empty() || !read.iter().all(|name| self.outside(name)) {
+            return None;
+        }
+        let mut terms = own.into_iter().map(|(name, by)| match by {
+            1 => Expression::var(&name),
+            by => Expression::binary(
+                Operation::Multiply,
+                Expression::int(by),
+                Expression::var(&name),
+            ),
+        });
+        let first = terms.next()?;
+        Some((
+            added,
+            terms.fold(first, |sum, term| {
+                Expression::binary(Operation::Add, sum, term)
+            }),
+        ))
     }
 
     /// `body`, a scope of the cone, with its reads of the outside parameters. A loop's own range is read outside it.
@@ -1191,7 +1244,7 @@ pub(super) fn outline_value(
         return Ok(None);
     };
     let groups: Vec<Vec<Site>> = by_value(vec![site], false)?.into_iter().flatten().collect();
-    let made = outline_matched(body, &groups, roots)?;
+    let made = outline_matched(body, &groups, roots, &|_| true)?;
     Ok(made.and_then(|(kept, made)| Some((kept, made.into_iter().next()?))))
 }
 
@@ -1203,6 +1256,7 @@ pub(super) fn outline_matched(
     body: &Body,
     groups: &[Vec<Site>],
     roots: &[Name],
+    alone: &dyn Fn(&Site) -> bool,
 ) -> Result<Option<(Body, Vec<Arc<Subroutine>>)>> {
     let mut rewritten = body.clone();
     let mut made = Vec::with_capacity(groups.len());
@@ -1217,7 +1271,44 @@ pub(super) fn outline_matched(
         if sites.is_empty() {
             continue;
         }
-        let (target, passed) = one_subroutine(&sites)?;
+        // Values at several places are one subroutine only where their calls fill its box: as many calls as it has
+        // cells. Places that fill no box are computations of their own, alike and no more. Where all of them fill
+        // none, the first two that fill one are its calls, and the others are read again.
+        let filled = |some: &[&Site]| -> Result<Option<(Arc<Subroutine>, Vec<Exprs>)>> {
+            let (target, passed) = one_subroutine(some)?;
+            let cells = (target.axes.iter()).try_fold(1u128, |cells, axis| {
+                cells.checked_mul(u128::try_from(axis.extent.as_static()?).ok()?)
+            });
+            let calls = |(site, args): (&&Site, &Exprs)| -> Option<u128> {
+                let read: BTreeSet<Name> = args.iter().flat_map(|held| held.free_vars()).collect();
+                read.iter().try_fold(1u128, |calls, name| {
+                    let range = site.ctx.ranges.get(name)?;
+                    calls.checked_mul(u128::try_from(range.hi - range.lo + 1).ok()?)
+                })
+            };
+            let calls: Option<u128> = some.iter().zip(&passed).map(calls).sum();
+            let short =
+                some.len() > 1 && cells.zip(calls).is_some_and(|(cells, calls)| calls < cells);
+            Ok((!short).then_some((target, passed)))
+        };
+        let pairs =
+            (0..sites.len()).flat_map(|one| (one + 1..sites.len()).map(move |other| (one, other)));
+        let pairs = pairs.map(|(one, other)| vec![sites[one], sites[other]]);
+        // And a value that is a subroutine at its one place is one where it fills a box with no other.
+        let singles = sites
+            .iter()
+            .filter(|site| alone(site))
+            .map(|site| vec![*site]);
+        let mut taken = None;
+        for some in [sites.clone()].into_iter().chain(pairs).chain(singles) {
+            if let Some((target, passed)) = filled(&some)? {
+                taken = Some((some, target, passed));
+                break;
+            }
+        }
+        let Some((sites, target, passed)) = taken else {
+            continue;
+        };
         for (site, args) in sites.iter().zip(passed) {
             let call = Call::of(site.name, &target, args);
             rewritten = called(&rewritten, site.name, call);

@@ -14,12 +14,24 @@ O[0] = a2
 L[0] = left
 R[0] = right
 # form
-in0 = load X[0]
-in1 = load Y[0]
-v0 = in0 * in1
-v1 = in1 - v0
-v2 = v0 - in1
-v3 = in1 + v0
-L[0] = v1
-R[0] = v2
-O[0] = v3
+sub s_7e2bcb216d02() -> v1:
+  in0 = load Y[0]
+  in1 = load X[0]
+  v0 = in0 * in1
+  v1 = in0 - v0
+sub s_51628d95a51b() -> v1:
+  in0 = load Y[0]
+  in1 = load X[0]
+  v0 = in0 * in1
+  v1 = v0 - in0
+sub s_a18e76255900() -> v1:
+  in0 = load Y[0]
+  in1 = load X[0]
+  v0 = in0 * in1
+  v1 = in0 + v0
+v0 = call s_7e2bcb216d02[Y, X]()
+v1 = call s_51628d95a51b[Y, X]()
+v2 = call s_a18e76255900[Y, X]()
+L[0] = v0
+R[0] = v1
+O[0] = v2

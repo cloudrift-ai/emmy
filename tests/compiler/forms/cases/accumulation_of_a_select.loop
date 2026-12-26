@@ -15,11 +15,13 @@ for i in 0..8:
     acc <- add(acc, m) over k
   O[i] = acc
 # form
+sub s_3535023ea56f(p0 in 0..8) -> acc0:
+  for a0 in 0..4:
+    in0 = load Y[p0, a0]
+    in1 = load X[p0, a0]
+    v0 = in0 < in1
+    v1 = v0 ? in1 : 0.0
+    acc0 <- add(acc0, v1) over a0
 for a0 in 0..8:
-  for a1 in 0..4:
-    in0 = load X[a0, a1]
-    in1 = load Y[a0, a1]
-    v0 = in1 < in0
-    v1 = v0 ? in0 : 0.0
-    acc0 <- add(acc0, v1) over a1
-  O[a0] = acc0
+  v0 = call s_3535023ea56f[Y, X](a0)
+  O[a0] = v0

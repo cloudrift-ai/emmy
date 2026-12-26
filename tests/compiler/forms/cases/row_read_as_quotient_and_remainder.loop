@@ -11,10 +11,12 @@ for i in 0..24:
       a <- add(a, p) over k
     out[i, d] = a
 # form
-for a0 in 0..96:
-  for a1 in 0..16:
-    in0 = load X[0, a0 / 12, a1]
-    in1 = load W[a0 % 12, a1]
+sub s_5a4763b2fa08(p0 in 0..8, p1 in 0..12) -> acc0:
+  for a0 in 0..16:
+    in0 = load X[0, p0, a0]
+    in1 = load W[p1, a0]
     v0 = in0 * in1
-    acc0 <- add(acc0, v0) over a1
-  out[a0 / 4, a0 % 4] = acc0
+    acc0 <- add(acc0, v0) over a0
+for a0 in 0..96:
+  v0 = call s_5a4763b2fa08[X, W](a0 / 12, a0 % 12)
+  out[a0 / 4, a0 % 4] = v0

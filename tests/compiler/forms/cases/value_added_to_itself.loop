@@ -6,7 +6,9 @@ for i in 0..8:
   o = x + x
   O[i] = o
 # form
-for a0 in 0..8:
-  in0 = load X[a0]
+sub s_c72a0c9f106d(p0 in 0..8) -> v0:
+  in0 = load X[p0]
   v0 = 2 * in0
+for a0 in 0..8:
+  v0 = call s_c72a0c9f106d[X](a0)
   O[a0] = v0

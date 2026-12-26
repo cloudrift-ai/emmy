@@ -17,7 +17,9 @@ for i in 0..2:
     s <- add(s, x) over i, j
 O[0] = s
 # form
-for a0 in 0..24:
-  f32 in0 = load X[a0]
-  acc0 <- add(acc0, in0) over a0
-O[0] = acc0
+sub s_e79c04686f2c() -> acc0:
+  for a0 in 0..24:
+    f32 in0 = load X[a0]
+    acc0 <- add(acc0, in0) over a0
+v0 = call s_e79c04686f2c[X]()
+O[0] = v0

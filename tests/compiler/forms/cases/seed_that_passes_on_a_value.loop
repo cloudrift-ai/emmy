@@ -56,6 +56,17 @@ for a in 0..6:
       s <- add(s, m) over b
     two[a, g] = s
 # form
+sub s_b0e935c9640d(p0 in 0..6, p1 in 0..7) -> acc0:
+  for a0 in 0..5:
+    for a1 in 0..8:
+      in0 = load W[a1, a0]
+      in1 = load X[p0, a1]
+      v0 = in0 * in1
+      acc1 <- add(acc1, v0) over a1
+    v1 = exp(acc1)
+    in2 = load C[p1, a0]
+    v2 = in2 * v1
+    acc0 <- add(acc0, v2) over a0
 sub s_57688acb1243(p0 in 0..6, p1 in 0..5) -> v1:
   for a0 in 0..8:
     in0 = load W[a0, p1]
@@ -70,12 +81,8 @@ sub s_4b04afcd7385(p0 in 0..4, p1 in 0..6, p2 in 0..5) -> v2 seed s_57688acb1243
   v2 = sin(v1)
 for a0 in 0..6:
   for a1 in 0..7:
-    for a2 in 0..5:
-      v0 = call s_57688acb1243[W, X](a0, a2)
-      in0 = load C[a1, a2]
-      v1 = in0 * v0
-      acc0 <- add(acc0, v1) over a2
-    two[a0, a1] = acc0
-  for a3 in 0..5:
-    v2 = call s_4b04afcd7385[K, W, X](3, a0, a3)
-    out[a0, a3] = v2
+    v0 = call s_b0e935c9640d[W, X, C](a0, a1)
+    two[a0, a1] = v0
+  for a2 in 0..5:
+    v1 = call s_4b04afcd7385[K, W, X](3, a0, a2)
+    out[a0, a2] = v1

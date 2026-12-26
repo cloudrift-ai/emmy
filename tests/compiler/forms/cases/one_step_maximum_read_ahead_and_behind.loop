@@ -12,9 +12,15 @@ for i in 0..8:
   M[i] = m
   S[i] = s
 # form
-for a0 in 0..8:
-  in0 = load X[a0, 0]
+sub s_7a8b657d4ef3(p0 in 0..8) -> v0:
+  in0 = load X[p0, 0]
+  v0 = maximum(-1e+30, in0)
+sub s_71e6e6e3d294(p0 in 0..8) -> v1:
+  in0 = load X[p0, 0]
   v0 = maximum(-1e+30, in0)
   v1 = 3.0 * v0 - 2e+30
+for a0 in 0..8:
+  v0 = call s_7a8b657d4ef3[X](a0)
+  v1 = call s_71e6e6e3d294[X](a0)
   M[a0] = v0
   S[a0] = v1

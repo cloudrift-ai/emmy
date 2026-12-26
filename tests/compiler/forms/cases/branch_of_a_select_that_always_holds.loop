@@ -9,7 +9,9 @@ for a in 0..4:
     far when true
   out[a] = v
 # form
-for a0 in 0..4:
-  in0 = load scattered[a0]
+sub s_0ee1202be591(p0 in 0..4) -> v0:
+  in0 = load scattered[p0]
   v0 = in0 * in0
+for a0 in 0..4:
+  v0 = call s_0ee1202be591[scattered](a0)
   out[a0] = v0

@@ -12,10 +12,12 @@ for i in 0..8:
     s <- add(s_old, p) over k
   O[i] = s
 # form
-for a0 in 0..8:
-  in0 = load X[a0, 0]
+sub s_d5e317c62ac3(p0 in 0..8) -> v3:
+  in0 = load X[p0, 0]
   v0 = maximum(-1e+30, in0)
   v1 = in0 - v0
   v2 = exp(v1)
   v3 = 1.0 * v2
-  O[a0] = v3
+for a0 in 0..8:
+  v0 = call s_d5e317c62ac3[X](a0)
+  O[a0] = v0

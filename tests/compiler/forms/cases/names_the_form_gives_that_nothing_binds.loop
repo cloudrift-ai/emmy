@@ -6,7 +6,9 @@ for k in 0..4:
   total <- add(total, value) over k
 O[a0, in0] = total
 # form
-for a1 in 0..4:
-  in1 = load x[a0, a1, in0]
-  acc0 <- add(acc0, in1) over a1
-O[a0, in0] = acc0
+sub s_f32023e7a743() -> acc0:
+  for a1 in 0..4:
+    in1 = load x[a0, a1, in0]
+    acc0 <- add(acc0, in1) over a1
+v0 = call s_f32023e7a743[x]()
+O[a0, in0] = v0

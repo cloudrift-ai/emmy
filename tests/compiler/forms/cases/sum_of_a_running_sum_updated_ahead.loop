@@ -13,17 +13,14 @@ for i in 0..4:
     v = s * u
     O[i, j] = v
 # form
-sub s_76cf5ff79d0c(p0 in 0..2) -> acc0:
+sub s_e69537004c25(p0 in 0..2, p1 in 0..4) -> v0:
   for a0 in 0..3:
     in0 = load Y[p0, a0]
+    in1 = load X[p1, a0]
     acc0 <- add(acc0, in0) over a0
-sub s_c5e8a0c31523(p0 in 0..4) -> acc1:
-  for a0 in 0..3:
-    in0 = load X[p0, a0]
-    acc0 <- add(acc0, in0) over a0
-    acc1 <- add(acc1, acc0) over a0
+    acc1 <- add(acc1, in1) over a0
+    acc2 <- add(acc2, acc1) over a0
+  v0 = acc0 * acc2
 for a0 in 0..8:
-  v0 = call s_76cf5ff79d0c[Y](a0 % 2)
-  v1 = call s_c5e8a0c31523[X](a0 / 2)
-  v2 = v0 * v1
-  O[a0 / 2, a0 % 2] = v2
+  v0 = call s_e69537004c25[Y, X](a0 % 2, a0 / 2)
+  O[a0 / 2, a0 % 2] = v0

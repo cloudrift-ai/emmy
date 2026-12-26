@@ -9,8 +9,10 @@ for a in 0..4:
   sum = x0 + x1
   out[a] = sum
 # form
-for a0 in 0..4:
-  in0 = load indices[a0]
+sub s_29a4097cef77(p0 in 0..4) -> v0:
+  in0 = load indices[p0]
   in1 = load values[in0]
   v0 = 2 * in1
+for a0 in 0..4:
+  v0 = call s_29a4097cef77[indices, values](a0)
   out[a0] = v0

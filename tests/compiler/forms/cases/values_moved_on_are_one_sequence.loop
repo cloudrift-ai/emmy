@@ -31,6 +31,14 @@ for i in 0..3:
   v = call s4[A, X](i)
   out[i] = v
 # form
+sub s_ea24ddd263ed(p0 in 0..3) -> v0:
+  in0 = load X[1]
+  in1 = load X[2]
+  in2 = load X[3]
+  v0 = select:
+    in2 when 2 == p0
+    in1 when 1 == p0
+    in0 when true
 for a0 in 0..3:
-  in0 = load X[a0 + 1]
-  out[a0] = in0
+  v0 = call s_ea24ddd263ed[X](a0)
+  out[a0] = v0

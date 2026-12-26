@@ -14,12 +14,14 @@ for i in 0..4:
   P[i] = t
   Q[i] = u
 # form
+sub s_85e77b1c82cc(p0 in 0..4) -> acc0:
+  for a0 in 0..3:
+    in0 = load X[p0, a0]
+    v0 = exp(in0)
+    acc0 <- add(acc0, v0) over a0
 let f32 v0 = 0.0
 for a0 in 0..4:
-  for a1 in 0..3:
-    in0 = load X[a0, a1]
-    v1 = exp(in0)
-    acc0 <- add(acc0, v1) over a1
+  v1 = call s_85e77b1c82cc[X](a0)
+  O[a0] = v1
   P[a0] = v0
   Q[a0] = v0
-  O[a0] = acc0

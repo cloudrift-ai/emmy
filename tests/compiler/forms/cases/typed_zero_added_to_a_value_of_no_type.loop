@@ -6,8 +6,10 @@ for a0 in 0..4:
   v1 = in0 + v0
   out[a0] = v1
 # form
-in0 = load position[0]
-let i64 v0 = 0
-v1 = in0 + v0
+sub s_9e31828a38d0() -> v1:
+  in0 = load position[0]
+  let i64 v0 = 0
+  v1 = in0 + v0
+v0 = call s_9e31828a38d0[position]()
 for a0 in 0..4:
-  out[a0] = v1
+  out[a0] = v0

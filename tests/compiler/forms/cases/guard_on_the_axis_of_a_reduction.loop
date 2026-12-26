@@ -11,8 +11,10 @@ for i in 0..8:
     s <- add(s, v) over k
   O[i] = s
 # form
+sub s_4bd174eb52bf(p0 in 0..8) -> acc0:
+  for a0 in 0..p0 + 1 of 8:
+    f32 in0 = load X[p0, a0]
+    acc0 <- add(acc0, in0) over a0
 for a0 in 0..8:
-  for a1 in 0..a0 + 1 of 8:
-    f32 in0 = load X[a0, a1]
-    acc0 <- add(acc0, in0) over a1
-  O[a0] = acc0
+  v0 = call s_4bd174eb52bf[X](a0)
+  O[a0] = v0

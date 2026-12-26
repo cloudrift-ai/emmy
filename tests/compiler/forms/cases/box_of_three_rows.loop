@@ -17,10 +17,12 @@ sub s_f474083aac22(p0 in 0..8, p1 in 0..3) -> acc0:
   for a0 in 0..8:
     in0 = load A[64 * p0 + p1, a0]
     acc0 <- add(acc0, in0) over a0
-for a0 in 0..8:
-  v0 = call s_f474083aac22[A](a0, 0)
-  v1 = call s_f474083aac22[A](a0, 1)
+sub s_1f6acd77eb6c(p0 in 0..8) -> v4:
+  v0 = call s_f474083aac22[A](p0, 0)
+  v1 = call s_f474083aac22[A](p0, 1)
   v2 = v0 * v1
-  v3 = call s_f474083aac22[A](a0, 2)
+  v3 = call s_f474083aac22[A](p0, 2)
   v4 = v2 * v3
-  out[a0] = v4
+for a0 in 0..8:
+  v0 = call s_1f6acd77eb6c[A](a0)
+  out[a0] = v0

@@ -7,7 +7,9 @@ for i in 0..4:
   y = x + s
   out[i] = y
 # form
-for a0 in 0..4:
-  in0 = load a[a0]
+sub s_3983c29a9b0f(p0 in 0..4) -> v0:
+  in0 = load a[p0]
   f32 v0 = in0 + 8.0
+for a0 in 0..4:
+  v0 = call s_3983c29a9b0f[a](a0)
   out[a0] = v0

@@ -17,10 +17,12 @@ for a0 in 0..2:
     acc0 <- add(acc0, v0) over a2
   O[a0] = acc0
 # form
-for a0 in 0..2:
-  for a1 in 0..4:
-    in0 = load A[a1]
-    in1 = load B[a1, a0]
+sub s_7e57fa9f7840(p0 in 0..2) -> acc0:
+  for a0 in 0..4:
+    in0 = load A[a0]
+    in1 = load B[a0, p0]
     f32 v0 = in0 * in1
-    acc0 <- add(acc0, v0) over a1
-  O[a0] = acc0
+    acc0 <- add(acc0, v0) over a0
+for a0 in 0..2:
+  v0 = call s_7e57fa9f7840[A, B](a0)
+  O[a0] = v0

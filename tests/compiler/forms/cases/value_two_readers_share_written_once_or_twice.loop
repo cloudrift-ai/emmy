@@ -39,21 +39,23 @@ for i in 0..8:
   r = w * acc
   O[i] = r
 # form
-for a0 in 0..8:
-  v0 = a0 < 4
-  in0 = load X[a0]
-  in1 = load Y[a0]
-  v1 = v0 ? in1 : in0
-  for a1 in 0..4:
-    in2 = load Z[a0, a1]
+sub s_b55401a449a2(p0 in 0..8) -> v6:
+  v0 = p0 < 4
+  in0 = load Y[p0]
+  in1 = load X[p0]
+  v1 = v0 ? in0 : in1
+  for a0 in 0..4:
+    in2 = load Z[p0, a0]
     v2 = in2 * v1
     v3 = select:
-      in2 when a0 < 4
+      in2 when p0 < 4
       v2 when true
-    acc0 <- add(acc0, v3) over a1
-  v4 = in0 * v1
+    acc0 <- add(acc0, v3) over a0
+  v4 = in1 * v1
   v5 = select:
-    in1 when a0 < 4
+    in0 when p0 < 4
     v4 when true
   v6 = acc0 * v5
-  O[a0] = v6
+for a0 in 0..8:
+  v0 = call s_b55401a449a2[Y, X, Z](a0)
+  O[a0] = v0

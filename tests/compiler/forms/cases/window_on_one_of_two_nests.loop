@@ -18,9 +18,14 @@ for i in 0..4 window(parent=p in 0..8, partition=true):
   y = sin(x)
   two[i] = y
 # form
-for a0 in 0..4 window(parent=p0 in 0..8, partition=true):
-  in0 = load X[a0]
+sub s_dd34920f7e7a(p0 in 0..4) -> v0:
+  in0 = load X[p0]
   v0 = exp(in0)
-  v1 = sin(in0)
+sub s_f5a02da47ccf(p0 in 0..4) -> v0:
+  in0 = load X[p0]
+  v0 = sin(in0)
+for a0 in 0..4 window(parent=p0 in 0..8, partition=true):
+  v0 = call s_dd34920f7e7a[X](a0)
+  v1 = call s_f5a02da47ccf[X](a0)
   one[a0] = v0
   two[a0] = v1

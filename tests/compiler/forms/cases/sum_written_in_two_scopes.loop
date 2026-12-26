@@ -17,9 +17,11 @@ for i in 0..8:
     s = a + b + c
     O[i, j] = s
 # form
-for a0 in 0..32:
-  in0 = load A[a0 / 4]
-  in1 = load B[a0 / 4]
-  in2 = load C[a0 / 4, a0 % 4]
+sub s_78aa63a2891e(p0 in 0..8, p1 in 0..4) -> v0:
+  in0 = load A[p0]
+  in1 = load B[p0]
+  in2 = load C[p0, p1]
   v0 = in0 + in1 + in2
+for a0 in 0..32:
+  v0 = call s_78aa63a2891e[A, B, C](a0 / 4, a0 % 4)
   O[a0 / 4, a0 % 4] = v0

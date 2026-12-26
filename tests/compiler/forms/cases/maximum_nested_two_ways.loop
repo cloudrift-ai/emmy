@@ -23,10 +23,12 @@ for i in 0..4:
   p = maximum(maximum(a, w), x)
   O[i] = p
 # form
-for a0 in 0..4:
-  f32 in0 = load W[a0]
-  f32 in1 = load X[a0]
+sub s_99e0ac30132d(p0 in 0..4) -> v1:
+  f32 in0 = load W[p0]
+  f32 in1 = load X[p0]
   v0 = maximum(in0, in1)
-  f32 in2 = load Y[a0]
+  f32 in2 = load Y[p0]
   v1 = maximum(in2, v0)
-  O[a0] = v1
+for a0 in 0..4:
+  v0 = call s_99e0ac30132d[W, X, Y](a0)
+  O[a0] = v0

@@ -24,10 +24,12 @@ for i in 0..4:
   p = a * (b * w)
   O[i] = p
 # form
-for a0 in 0..4:
-  f32 in0 = load W[a0]
-  f32 in1 = load X[a0]
+sub s_9c4b5d99efad(p0 in 0..4) -> v1:
+  f32 in0 = load W[p0]
+  f32 in1 = load X[p0]
   v0 = in0 * in1
-  f32 in2 = load Y[a0]
+  f32 in2 = load Y[p0]
   v1 = in2 * v0
-  O[a0] = v1
+for a0 in 0..4:
+  v0 = call s_9c4b5d99efad[W, X, Y](a0)
+  O[a0] = v0

@@ -13,8 +13,10 @@ for element in 0..4:
   result = add(first, first)
   output[element] = result
 # form
-for a0 in 0..4:
-  in0 = load input_buffer[a0]
+sub s_98f1423dfb9e(p0 in 0..4) -> v1:
+  in0 = load input_buffer[p0]
   v0 = abs(in0)
   v1 = 2 * v0
-  output[a0] = v1
+for a0 in 0..4:
+  v0 = call s_98f1423dfb9e[input_buffer](a0)
+  output[a0] = v0

@@ -13,7 +13,9 @@ for i in 0..8:
   o = x / c
   O[i] = o
 # form
-for a0 in 0..8:
-  in0 = load X[a0]
+sub s_dd765931a2c8(p0 in 0..8) -> v0:
+  in0 = load X[p0]
   v0 = 2.0 * in0
+for a0 in 0..8:
+  v0 = call s_dd765931a2c8[X](a0)
   O[a0] = v0

@@ -10,11 +10,13 @@ for i in 0..4:
   O[i] = p
   I[i] = idx0
 # form
+sub s_5f80d233df1c(p0 in 0..4) -> v0:
+  in0 = load ids[p0 + 1]
+  in1 = load weight[p0]
+  in2 = load w[in0, p0]
+  v0 = in1 * in2
 for a0 in 0..4:
+  v0 = call s_5f80d233df1c[ids, weight, w](a0)
   in0 = load ids[a0]
-  in1 = load ids[a0 + 1]
-  in2 = load weight[a0]
-  in3 = load w[in1, a0]
-  v0 = in2 * in3
   O[a0] = v0
   I[a0] = in0

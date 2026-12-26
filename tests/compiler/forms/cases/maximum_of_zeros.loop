@@ -7,9 +7,11 @@ for i in 0..4:
   y = x + s
   out[i] = y
 # form
-for a0 in 0..8:
-  acc0 <- maximum(acc0, 0.0) over a0
-for a1 in 0..4:
-  in0 = load a[a1]
+sub s_0f31790c1473(p0 in 0..4) -> v0:
+  for a0 in 0..8:
+    acc0 <- maximum(acc0, 0.0) over a0
+  in0 = load a[p0]
   v0 = acc0 + in0
-  out[a1] = v0
+for a0 in 0..4:
+  v0 = call s_0f31790c1473[a](a0)
+  out[a0] = v0

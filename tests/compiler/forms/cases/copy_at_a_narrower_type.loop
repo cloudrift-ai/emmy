@@ -8,9 +8,11 @@ for j in 0..5:
   f32 q = exp(z)
   O[j] = q
 # form
-for a0 in 0..5:
-  f32 in0 = load Y[a0]
+sub s_26b113e9e202(p0 in 0..5) -> v2:
+  f32 in0 = load Y[p0]
   v0 = in0 * in0
   f16 v1 = v0
   f32 v2 = exp(v1)
-  O[a0] = v2
+for a0 in 0..5:
+  v0 = call s_26b113e9e202[Y](a0)
+  O[a0] = v0

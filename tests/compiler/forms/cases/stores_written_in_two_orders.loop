@@ -26,9 +26,9 @@ for p in 0..2:
 for a0 in 0..2:
   f32 in0 = load R[a0]
   f32 in1 = load Q[a0]
-  O[a0] = in1
-  O[a0 + 3] = in1
+  for a1 in 0..2:
+    O[a0 + 3 * a1] = in1
   P[a0] = in0
-for a1 in 0..3:
-  f32 in2 = load R[a1]
-  P[a1 + 3] = in2
+for a2 in 0..3:
+  f32 in2 = load R[a2]
+  P[a2 + 3] = in2

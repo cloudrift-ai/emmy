@@ -1,0 +1,293 @@
+# The solver: what it fits, and what it should fit next
+
+The solver (`crates/emmy-ir/src/solver`) answers one question for the normal form: several things are one computation
+at several places, so what are its parameters. This plan states the formulation the user gave for it, what was measured
+against it on 2026-12-26, and the steps that follow. It belongs to the work of `normal-form-gaps.md`.
+
+A decision below is the user's where it is marked so. A session builds it and does not reopen it. Everything under
+"Open" waits for the user.
+
+## The formulation
+
+The user, 2026-12-26: "We know the form: `for i in ... for j in ... for k in ... x = load A[a*i + b*j + c*k + d]`. Find
+a, b, c, d for us."
+
+So the unknowns are the loop variables and, for every index entry, an affine sum of them. Two steps, also the user's:
+"we can find an affine form, then try to convert it to quasi-affine. If we can't, we can keep affine form."
+
+1. **Affine.** Find loop variables over a box, and each index entry as a whole-number sum of them and a number.
+2. **Quasi-affine.** Write the nest as one loop where that can be done. An entry that was one variable becomes a
+   quotient or a remainder of the loop.
+
+In the solver's words: a row of the table is a place, a column is an argument, the loop variables are the parameters,
+and the box is the product of how many values each takes.
+
+## Who asks the solver
+
+| Caller | What the places are | What it does with the answer |
+| --- | --- | --- |
+| The rule for what is a subroutine | The values that are one block with their integers left out | A subroutine over the box, called at each place |
+| The join of a loop in parts | The stores of one buffer, each read as a value with its cell | One nest over the box, where the stores fill it |
+| The sharing of loops by sibling nests | Two nests, at the positions of a buffer both touch | The loops that are one loop of both |
+| What a loop repeats | One value | Repeated where the box holds fewer cells than the loops have trips |
+
+A subroutine is a function over a box that is called at some of its cells. A nest runs every cell. So the join asks
+for a box the places fill, and the rule may take a box with cells no call reads.
+
+## What was measured
+
+The solver's tables were dumped while the form cases ran: 8,104 solves, 752 distinct tables, 507 of them with two or
+more independent arguments. On each, four integer bases of what the arguments span were computed and their boxes
+compared with the solver's.
+
+| | Same box | Bigger | Smaller |
+| --- | --- | --- | --- |
+| 425 tables of plain coordinates: Smith | 377 | 33 | 15 |
+| Hermite | 400 | 9 | 16 |
+| LLL | 401 | 9 | 15 |
+| LLL weighted by the extents | 401 | 10 | 14 |
+| 82 tables with a quotient, a clamp or a choice: any of the four | 21 or 22 | 60 or 61 | 0 |
+
+- The solver takes as many parameters as the rank in 416 of the 425 plain tables. It takes more in 9, where a
+  coordinate is read in its digits, and fewer in 55 of the other 82, where a clamp is a function of a coordinate.
+- A basis taken from Smith's form keeps a flat index as a direction: `16 * g + e` over 64 values beside `16 * g`, a
+  box of 256 for 64 cells. Hermite and LLL do not.
+- Weighting by the extents changed nothing over plain LLL. The boxes that are still bigger come from digits and
+  clamps, which no choice of basis mends.
+- In 14 plain tables an integer basis is smaller than the solver's box, by 2 to 248 times: two places a step apart,
+  where "which place" is a direction the solver had no candidate for.
+
+The tables are those of the form cases, not of the goldens. The count of values of a mixed direction is by interval
+arithmetic, which agreed with the solver's own count on all but 3 tables, left out.
+
+## What fits and what does not
+
+Each was run on the branch.
+
+| Kernel | Fits the formulation | Today |
+| --- | --- | --- |
+| Two trips, one index rising and one falling (`O[0] = X[3]`, `O[1] = X[2]`) | Yes | One loop, with the grouping fix below |
+| Four stores that read `K[0], K[0], K[1], K[1]`, no quotient written | Yes: two variables, then one loop | `K[a0 / 2]` in one loop |
+| A value at one row of a flat index (`X[8 * i + k]` beside `X[k + 16]`) | Yes | Not one subroutine: the two never reach one table |
+| A loop of 6 read by `h / 2` and `h / 3`, written as a loop or as a nest | Quasi-affine only | One loop with both quotients |
+| The same, written out as six stores | Quasi-affine only | A second form: two loops and a subroutine |
+| A clamp (`X[t < 3 ? 0 : t - 3]`) | In two pieces | The loop is cut where the choice turns |
+| Three stores that read rows 0, 1 and 5 | No box of three | Rows 0 and 1 a loop, row 5 alone |
+| A triangular loop (`for k in 0..i + 1`) | Only if a range may be affine in the outer loops | Kept as written |
+
+For the loop of 6: no two variables make both entries affine. Split as 3 by 2, `A`'s row is one variable and `B`'s
+row is `(2 * g + r) / 3`; split as 2 by 3 it is the other way round. The user, 2026-12-26: "for this example we can
+just do a normal form with two nested loops". That works as the first step: two variables are found from the entries
+that are affine, here the cell and `A`'s row, and the entry left over is asked as a quotient of a sum of them. Both
+nests and the loop already come to one form today, the one loop with two quotients, since a nest is written as one loop
+at the end. Which of the two splits the nest takes where both hold is not decided.
+
+## Built, not committed
+
+In the working tree of `prototype/subroutine-three-steps`, built on the user's word to "fix the solver to cover
+decided cases". The pick among candidate columns stays; the decided cases are met by what it may pick.
+
+- **The grouping fix.** The solver searched columns in groups that read nothing in common, and measured each column
+  from its least value, so a rising and a falling column over two places fell into two groups and were never related.
+  Every column whose number differs between places is one group now.
+- **"Which place" as a candidate** (problem 1, and the shared block at two places). The number a place adds to a digit
+  is a candidate parameter alone.
+- **One place's own loops are the cells it reads** (problems 2 and 4). The range check is not asked where the
+  parameters are the loops of one place, each a loop or a sum of loops no other parameter reads.
+- **A clamp of a sum of loops** (problem 4). An argument is asked as one expression of a parameter that is a sum of
+  loops: one loop of the sum is the parameter less the others, and those go out of the expression.
+- **A loop read only inside a clamp** (problem 4). It is a candidate parameter at one place.
+- The four cases of problem 1 are restamped with the smallest box, and the solver's test of two rows swapped between
+  two places expects a box of 2,048 for the 16,384 it had.
+
+### What it comes to
+
+- Against the earlier solver, on the tables both solved: a smaller box in 11, a bigger one in none.
+- Of 542 distinct tables, the box is no bigger than the cells the places read in 513. The other 29 are all of several
+  places; no table of one place is left.
+- The form cases: 30 fail against the tip, 31 before. `two_trips_that_rise_and_fall` passes and the four restamped
+  cases pass. The crate tests fail the same 5 comparison cases as before.
+
+### What still fails
+
+The 29 tables, by kind:
+
+| Kind | Example | Box | Cells read |
+| --- | --- | --- | --- |
+| Two taps of a window (problem 5) | `two_taps_of_two_outputs` | 15,360 | 384 |
+| A loop beside one cell | `X[c] * Y[c]` over 8, and `X[3] * Y[4]` once | 64 | 9 |
+| Cells in no line | `X[0] * Y[0]`, `X[1] * Y[1]`, `X[2] * Y[5]` | 18 | 3 |
+| Offsets in no progression | `X[64 * c]`, `X[64 * c + 1]`, `X[64 * c + 63]` | 512 | 24 |
+| Loops crossed between two places | a loop of one place read where the other reads another | 512 | 128 |
+| Ranges that do not line up | rows 3 to 11 beside rows 2 to 12 | 352 | 320 |
+
+The 30 form cases, by cause: a state kept in a buffer (11); which of several nested repeated values names the work,
+and the operand swap (8); a value at an integer of a coordinate, or shared by two computations (7); the two taps (2);
+the cells of a step (1); and `step_that_would_read_one_row_twice`, whose new form is the right one and waits for a
+restamp.
+
+## The new solver, problem by problem
+
+The new solver is the formulation taken literally: the rank of the table says how many loop variables there are, a
+reduced integer basis of what the arguments span says which (Hermite or LLL; they agreed on all but a handful of the
+real tables), every index entry is a whole-number sum of them, and the nest is then written as one loop. It stands in
+for the pick among candidate columns. Each problem below is a kernel that was run.
+
+1. **A value read a step apart. Solved**, recorded by the user on 2026-12-26. `X[j] * Y[j]` beside `X[j] * Y[j + 1]`:
+   the rank is 2, and reducing the two arguments leaves `j` over 8 values and "which place" over 2, a box of 16 with
+   every cell read. The solver that picks among candidates gives the two rows, a box of 72. The smallest box stands.
+   The cases that hold the two rows are restamped when the new solver lands: `rows_of_one_number_beside_the_next`,
+   `two_rows_read_alike_far_on`, `sum_beside_one_that_reads_the_state`, `stores_written_in_two_orders`, and the test of
+   the solver for two taps. The "which place" candidate in the working tree gets the same answer inside the old pick.
+2. **Two flat indices that share a block. Solved for one place.** `X[8 * b + i] * X[8 * b + j]` under a loop that
+   repeats it, `b` over 4 and `i`, `j` over 8. Asked alone, the value has two arguments, so the rank is 2 and the basis
+   is `8 * b + i` over 32 values and `j - i` over 15: a box of 480 with 224 cells no call reads. The user, 2026-12-26:
+   "Are we not incorporating stores in the optimizer? This store uses all four vars." The store `O[h, b, i, j]` fixes
+   the loop variables of the nest, and with its entries in the table the rank is 4 and the answer is `h`, `b`, `i`,
+   `j`. A value inside the nest takes the variables it reads of those, here `b`, `i`, `j`: a box of 256, every cell
+   read. So one place is not solved from its arguments alone: its loop variables are its own loops, and the basis is
+   for relating several places. On the 338 real one-place tables of plain coordinates, a place's own coordinates give
+   the old solver's box in all 338; the basis alone was bigger in 7. Not yet looked at: a value whose arguments take
+   fewer values than its loops have trips (`X[i + j]`), where the smaller box is the basis's.
+   Of the 87 tables of several places, the basis gives the same box in 70, a bigger one in 3 and a smaller one in 14.
+3. **Two places whose ranges do not line up. Fails, by a little.** `X[a, c]` with `c` from 3 to 11 at one tap, beside
+   `X[a, d + 2]` with `d` from 0 to 10 at the other. The calls read 320 cells. The pick among candidates takes the row
+   as it is read, 2 to 12 over both places: 11 values, a box of 352. The basis takes the loop variable of each place,
+   `c` beside `d`, 0 to 11 over both: 12 values, a box of 384, and the row is that variable and twice "which place".
+   A basis fixes a variable only up to a multiple of "which place", and the reduction takes the shortest vector, not
+   the fewest values. The mend is a step after the basis: each variable is moved, place by place, to where it takes
+   the fewest values. 1 of the 87 real tables of several places is of this kind.
+   The other 2 of the 3 that are bigger are the shared block of problem 2 at two places. There each place's own loop
+   variables and "which place" give 2,048 cells, every one read, where the pick among candidates gives 16,384 and the
+   basis 30,720.
+4. **A clamp or a quotient at one place. Solved by problem 2's rule.** 80 of the 82 real tables with a clamp, a
+   quotient or a choice are of one place. A clamp of a loop variable is an expression of it and no variable of its
+   own, so the place's own loops are the answer. Where the dump holds the ranges (64 tables) that gives the old
+   solver's box in 59 and a smaller one in 5, never a bigger one. One thing goes with it: a value whose arguments take
+   fewer values than its loops have trips (`K[h / 2]`, `X[i + j]`) is repeated work, and its box is the basis's. So of
+   a place's own loops and the basis the smaller is taken, for each set of arguments that share a coordinate.
+5. **Two taps of a window. Fails.** The case `two_taps_of_two_outputs`: `H[c, t < 3 ? t + 1 : 0]` and
+   `X[c, t < 3 ? 0 : t - 3]` at tap 0, and the same a step on at tap 1, `t < 2 ? t + 2 : 0` and `t < 2 ? 0 : t - 2`.
+   The calls read 384 cells. Both solvers take the two clamps for parameters of their own: a box of 15,360. What ties
+   the two places is inside the clamp: the second is the first at `t + 1`. A mend, not built: an entry in pieces is
+   its pieces and the bound of its test, each an affine argument. Here those are `t + 1` and `t + 2`, `t - 3` and
+   `t - 2`, and the bounds `t - 3` and `t - 2`, all sums of `t` and "which place". The variables are then `t`, `c` and
+   "which place", a box of 384, and the clamp is written back from its pieces. It is the rule that read a choice by
+   its test bound, said for any entry in pieces. The form stored for the case has a box of 416.
+
+6. **A value at one row of a flat index. Solved.** A sum of squares over `X[8 * i + k]` for four rows `i`, beside the
+   same sum over `X[k + 16]`, which is row 2. The solver was never asked: the first was read with an argument,
+   `8 * i`, and the second with none. Built: what an entry of a load's index adds to the value's own coordinates is a
+   place, as a whole entry is, and is added back to the entry where the subroutine is written. The table has `8 * i`
+   beside `16`, the solver gives one parameter over four rows, and the five calls fill its four cells: one subroutine,
+   called at each row and at row 2. The case `value_at_a_row_of_a_flat_index` holds it. No other kernel of the form
+   cases, the answers or the settles moves for it, 1,452 in all: none of the cases that lost the rule for a value at
+   an integer was of this kind.
+
+On the tables of the form cases the solver misses no box that sums could find: of the 29 whose box is bigger than the
+cells read, a reduced integer basis fills none. What is left is of two kinds: places that fill no box, which are
+boxes of their own now, and what does not reach the table as sums, problems 5 and 6.
+
+### The form cases that still fail, sorted
+
+After every box and the restamp, 51 form cases fail. By what is wrong, on the build with the hole:
+
+- **44 only differ from their stored form.** Each has one form, and it is final. The stored form holds an older
+  decision the solver does not make now: the parameters of a subroutine, a loop shared with the steps of a state, a
+  tap read by its test bound. Whether each is restamped or mended is to be said case by case.
+- **6 have two forms for one computation**: `ring_of_a_state_and_three_values`, `state_and_reader_of_each_step`,
+  `step_and_value_that_wait_on_each_other`, `step_and_value_that_wait_under_shared_loops`,
+  `two_states_read_each_other`, and `two_taps_of_a_window_as_one_sum`. Five are a state kept in a buffer.
+- **1 has a form that is not final**: `fold_an_inner_loop_goes_on_with`.
+
+## Open
+
+These are the user's to decide.
+
+1. **Places that do not fill a box.** A loop beside one cell, cells in no line, offsets in no progression. Three ways:
+   the arguments as parameters, as before (`X[p0] * Y[p1]` over 8 by 8 for 9 calls, every index one that is read); the
+   row and "which place" (16 cells, 7 of them unread, where `X[c + 3]` runs to row 10, past what any call reads);
+   or no one subroutine. The user, 2026-12-26: "I would say No subroutine, but not sure what the consequences would
+   be." Tried in the working tree, in `outline_matched`: values at several places are one subroutine only where their
+   calls are at least as many as the cells of its box. What it comes to:
+   - The two kernels come out written out: the product in its loop and the one beside it, and three products.
+   - Seven form cases lose a subroutine: `box_of_three_rows_across_blocks`, `call_past_the_rows_read`,
+     `copies_at_uneven_steps_stay_apart`, `one_buffer_read_backwards`, `two_taps_with_one_test`,
+     `value_at_a_row_in_two_digits`, and `sum_beside_one_that_reads_the_state`. Four of them say they hold the
+     decision "a value at one place is a call of the value at any place"; that decision then holds only where the
+     calls fill the box. Two cases that failed pass: `half_of_a_row_beside_the_row` and reviewed kernel 83, whose form
+     was not final.
+   - No work is computed twice for it: places that fill no box share no cell. What is lost is one text for code that
+     is alike. A reader that needs every operation writes a subroutine out in any case.
+   - Every box a subroutine has is then one its calls fill, as a nest's is. The range check and the question of unread
+     cells have nothing left to decide for several places, and could go.
+   - The test counts calls against cells. Calls that meet at one cell could hide a hole elsewhere; it is not the exact
+     union.
+   - The user, 2026-12-26: "Can we extract boxes into subroutines?" Built on top of the trial: where all the places
+     of a group fill no box, the first two that fill one are its calls, and the others are read again. Two loops over
+     rows 0 to 7 and 8 to 15 beside one stray cell give one subroutine over 16 rows, called by both loops, and the
+     stray cell written out. No form case moved for it. One place alone is still no subroutine unless a loop repeats
+     it: in the user's own example the loop of 8 fills its box alone, and making that a subroutine would make one of
+     the value of every loop in every kernel.
+   - The user, 2026-12-26: "Yes, every box. Make one place a subroutine too, and measure how many forms move." Built
+     in the working tree: what a store of the kernel writes is a subroutine over the box of its cells, at one place
+     too. The example comes out as `sub s(p0 in 0..8)` called in the loop and `sub s()` for the cell beside it.
+     Measured on the 420 bodies of the form cases, against the trial before it:
+
+     | | Two places or more | Every box |
+     | --- | --- | --- |
+     | Bodies with a subroutine | 129 | 352 |
+     | Subroutines in all | 204 | 518 |
+     | Bodies with no form | 1 | 1 |
+     | Forms not final | 0 | 1 |
+     | Cases whose spellings give two forms | 6 | 6 |
+     | Kernel identities that move | | 292 of 420 |
+     | Form cases that differ from their stored form | 35 | 218 of 312 |
+
+     The forms are sound: the 193 cases that move are stored forms to restamp. Faults beside that: six kernels of the
+     answer tests have a form that is not final and one is refused, none stores other numbers, and four nodes of the
+     kernel fusion cases fail with "a fusion subroutine must define its result". The cost is the identities: seven
+     kernels in ten are re-keyed, so the goldens and the realization corpus restamp and their rows lose their
+     measurements until a card records them again. Not run: the crate tests, the lowering, the corpus, the goldens.
+   - **Decided by the user, 2026-12-26: every box.** "Keep it, fix the 4 fusion failures, then restamp the form
+     cases." Done in the working tree, not committed:
+     - The four fusion failures were two cases that already failed at the tip: a stored value of the coordinates
+       alone (`c = (8 * a + b) / 8`) became a subroutine whose body, over parameters, was a copy of one. A value is a
+       subroutine at its one place only where it reads a buffer.
+     - Twelve more cases failed at the kernel fusion level in the test's own helper, which read a kernel's loads off
+       its statements and found none inside the subroutines it calls. It reads them off the kernel written out now.
+     - 183 form cases are restamped: every case that passed before this change. The 51 that failed before it are left
+       as they were.
+     - What is red after it, beyond those 51: `fold_an_inner_loop_goes_on_with` and seven kernels of the answer
+       tests, whose form is another once it is written out and formed again; and three tests of the crate.
+       `a_normal_form_has_the_identity_of_its_body` fails: a body and its normal form have two identities.
+       `loads_that_differ_in_an_integer_stand_in_the_order_of_their_indices` fails: two spellings of one product give
+       a call that names its buffers in two orders. `a_chain_of_literals_settles_at_any_length` fails: a
+       `maximum(x, x)` inside a subroutine is not made `x`. These three are faults to mend before a commit.
+     - Not run: the lowering, the realization corpus, the goldens. Two folds over one loop that shared it, each stored,
+       are two subroutines now, each with its loop and its load; a reader that writes the kernel out shares them again.
+2. **The loop of 6: the one loop with two quotients, or a nest with one.** And which split where two hold.
+
+## Steps
+
+In the order I would take them. Each is measured the same way: the form cases against the tip, the crate tests, and
+the dump of tables with the comparison of boxes.
+
+1. Commit what is built above.
+2. The two taps (problem 5): an entry in pieces as its pieces and the bound of its test.
+3. **What an entry adds is always a hole.** A value is read with a hole for what each index entry adds to its own
+   coordinates, whether that is a number, an expression of the outer loops, or nothing. `X[8 * i + k]` and `X[k + 16]`
+   are then one table. It stands in for the rule that put a value at each integer of a coordinate, for the offset
+   kind. Expected to bring back some of the 7 cases that rule held.
+4. **An entry left over as a quotient.** Where the parameters are found from the entries that are affine and fill the
+   box, an entry that is no sum of them is asked as a quotient of one: the divisor is how many trips it holds one
+   value for. Covers the loop of 6 written out.
+5. **The search without groups.** Walk the candidate columns from the fewest values, and keep one that is no
+   whole-number sum of those kept, by exact elimination. Keep the range check and the clamps as they are. Compare
+   every table's answer with today's before it replaces the search.
+6. **A nest that reads its own stores back.** Its store and its load as two places of one table, as two nests are
+   asked today. For the 11 cases of a state kept in a buffer.
+7. **A clamp.** Not planned. The loop is cut where the choice turns, and each piece fits.
+
+Not for the solver: which of several nested repeated values names the repeated work (8 cases). That is no question
+about places.

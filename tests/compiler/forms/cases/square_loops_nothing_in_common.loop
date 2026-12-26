@@ -12,10 +12,14 @@ for i in 0..4:
     q = y + 1
     Q[j, i] = q
 # form
-for a0 in 0..16:
-  f32 in0 = load X[a0 / 4, a0 % 4]
+sub s_7b7965f24034(p0 in 0..4, p1 in 0..4) -> v0:
+  f32 in0 = load X[p0, p1]
   v0 = 2.0 * in0
-  f32 in1 = load Y[a0 / 4, a0 % 4]
-  v1 = in1 + 1.0
+sub s_f3f554c15baa(p0 in 0..4, p1 in 0..4) -> v0:
+  f32 in0 = load Y[p0, p1]
+  v0 = in0 + 1.0
+for a0 in 0..16:
+  v0 = call s_7b7965f24034[X](a0 / 4, a0 % 4)
+  v1 = call s_f3f554c15baa[Y](a0 / 4, a0 % 4)
   P[a0 / 4, a0 % 4] = v0
   Q[a0 / 4, a0 % 4] = v1

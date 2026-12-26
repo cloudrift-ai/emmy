@@ -244,7 +244,7 @@ fn related(held: &[Vec<Row>], columns: &[Column], given: &[&SimplifyCtx]) -> Opt
     // What each place reads, term by term. A column is a row of numbers: for each place how far it takes each thing
     // the place reads, and the number it adds there.
     let mut read: Vec<BTreeMap<Term, Expression>> = vec![BTreeMap::new(); places];
-    for rows in held {
+    for rows in held.iter().chain(columns.iter().map(|column| &column.rows)) {
         for (row, read) in rows.iter().zip(read.iter_mut()) {
             for term in row.terms.keys() {
                 read.entry(term.clone())
@@ -419,7 +419,48 @@ fn related(held: &[Vec<Row>], columns: &[Column], given: &[&SimplifyCtx]) -> Opt
                     None => read = read.replacing(thing, of),
                 }
             }
-            let read = read.substitute(&bare);
+            // A parameter that is a sum of coordinates says what one of them is, less the others: where the
+            // argument reads them only together, the others go out of it.
+            for (param, column) in picked.iter().enumerate() {
+                let row = &columns[*column].rows[place];
+                let names = row.terms.iter().map(|(term, by)| match term {
+                    Term::Name(name) => Some((*name, *by)),
+                    _ => None,
+                });
+                let Some(names) = names.collect::<Option<Vec<(Name, i64)>>>() else {
+                    continue;
+                };
+                let known = names.iter().any(|(name, _)| bare.contains_key(name));
+                let Some(at) = names.iter().position(|(_, by)| by.abs() == 1) else {
+                    continue;
+                };
+                if names.len() < 2 || known {
+                    continue;
+                }
+                let (least, step, _) = sides[*column];
+                let moved = binary(
+                    Operation::Multiply,
+                    Expression::int(step as i64),
+                    kept(param),
+                );
+                let value = binary(
+                    Operation::Add,
+                    Expression::int((least - i128::from(row.constant)) as i64),
+                    moved,
+                );
+                let others = names.iter().enumerate().filter(|(other, _)| *other != at);
+                let rest = others.fold(value, |sum, (_, (name, by))| {
+                    let taken = binary(
+                        Operation::Multiply,
+                        Expression::int(*by),
+                        Expression::var(name),
+                    );
+                    binary(Operation::Subtract, sum, taken)
+                });
+                let (name, by) = names[at];
+                bare.insert(name, binary(Operation::Multiply, Expression::int(by), rest));
+            }
+            let read = summed(&read.substitute(&bare), &under);
             let read = read.simplify(&under).unwrap_or(read);
             let of_them = |name: &Name| (0..picked.len()).any(|param| kept_name(param) == *name);
             if !read.free_vars().iter().all(of_them) || tried.contains(&read.text()) {
@@ -439,8 +480,8 @@ fn related(held: &[Vec<Row>], columns: &[Column], given: &[&SimplifyCtx]) -> Opt
     };
     // What the argument `hole` is of the parameters `picked`, where it is computed from them. The body computes it
     // only where that stays, over the whole box, among the values the places read there: a sum of two parameters
-    // that the places read up to 12 is no sum of them where the box takes it to 13. The bound of a test reads no
-    // buffer, and is computed wherever the box takes it. `guessed` says whether an expression is tried.
+    // that the places read up to 12 is no sum of them where the box takes it to 13. `guessed` says whether an
+    // expression is tried.
     let stands = |picked: &[usize], hole: usize, guessed: bool| -> Option<Expression> {
         // A parameter that is the argument as it stands is the argument, whatever sum of the others it is too.
         let own = (picked.iter()).position(|column| columns[*column].rows == held[hole]);
@@ -463,7 +504,24 @@ fn related(held: &[Vec<Row>], columns: &[Column], given: &[&SimplifyCtx]) -> Opt
             let read = held.range(&under);
             read.is_some_and(|read| least <= read.lo && read.hi <= most)
         };
-        inside(&computed).then_some(computed)
+        // The loops of one place are the cells it reads: what it holds at a cell of that box is what it reads
+        // there, whatever the range of a clamp or a choice comes to. A parameter is such a loop, or a sum of loops
+        // no other parameter reads.
+        let loops = |column: &usize| -> Option<Vec<&Term>> {
+            let mut terms = columns[*column].rows[0].terms.iter();
+            let plain = |(term, by): (&Term, &i64)| matches!(term, Term::Name(_)) && by.abs() == 1;
+            terms
+                .clone()
+                .all(plain)
+                .then(|| terms.by_ref().map(|(term, _)| term).collect())
+        };
+        let read: Option<Vec<Vec<&Term>>> = picked.iter().map(loops).collect();
+        let apart = |read: &Vec<Vec<&Term>>| {
+            let all: Vec<&&Term> = read.iter().flatten().collect();
+            (0..all.len()).all(|at| !all[..at].contains(&all[at]))
+        };
+        let own_loops = places == 1 && read.is_some_and(|read| apart(&read));
+        (own_loops || inside(&computed)).then_some(computed)
     };
     // The columns by how many values each takes, the ones stated first ahead: one that is one number at every place
     // is no parameter, and of two that pass the same at every place the first stands for both. A column that reads
@@ -506,7 +564,10 @@ fn related(held: &[Vec<Row>], columns: &[Column], given: &[&SimplifyCtx]) -> Opt
         let unit = &units[column];
         let own = adds.iter().any(|dim| unit[*dim] != unit[adds[0]]);
         let mut read_at: Vec<usize> = (0..width)
-            .filter(|dim| !unit[*dim].is_zero() && (own || !adds.contains(dim)))
+            .filter(|dim| match adds.contains(dim) {
+                true => own,
+                false => !unit[*dim].is_zero(),
+            })
             .collect();
         // What is more than a name reads names of its own: a clamp of a coordinate goes with the coordinate, which
         // it may be one expression of.
@@ -807,7 +868,7 @@ fn solved(table: &[Vec<Expression>], given: &[&SimplifyCtx]) -> Option<Solved> {
     for (hole, held) in held.iter().enumerate() {
         let digits = in_digits(hole, held.clone(), &moves);
         // The digits, each run of them side by side as one number, each digit less the number a place adds to it,
-        // and the hole as it stands.
+        // that number alone, and the hole as it stands.
         let mut runs: Vec<Vec<Row>> = Vec::new();
         for first in 0..digits.len() {
             for last in first..digits.len() {
@@ -831,6 +892,35 @@ fn solved(table: &[Vec<Expression>], given: &[&SimplifyCtx]) -> Option<Solved> {
             let less: Vec<Row> = rows.iter().map(less).collect();
             if !runs.contains(&less) {
                 runs.push(less);
+            }
+        }
+        // And the number a place adds to a digit, alone: which place it is, where no other argument holds that.
+        for (_, rows) in &digits {
+            let added = |row: &Row| Row {
+                constant: row.constant,
+                ..Row::default()
+            };
+            let added: Vec<Row> = rows.iter().map(added).collect();
+            if !runs.contains(&added) {
+                runs.push(added);
+            }
+        }
+        // And each loop one place reads only inside a clamp, a quotient or a choice: its own loop all the same.
+        if let [only] = &held[..] {
+            let inside = only
+                .terms
+                .keys()
+                .filter(|term| !matches!(term, Term::Name(_)));
+            let names: BTreeSet<Name> = inside
+                .flat_map(|term| term.expression().free_vars())
+                .filter(|name| given[0].ranges.contains_key(name))
+                .collect();
+            for name in names {
+                let mut alone = Row::default();
+                alone.terms.insert(Term::Name(name), 1);
+                if !runs.contains(&vec![alone.clone()]) {
+                    runs.push(vec![alone]);
+                }
             }
         }
         if !runs.contains(held) {
@@ -1027,14 +1117,15 @@ mod tests {
                 "_k0 + 4 | 8 * _k1 + _k2 | _k0 | 8 * _k1 + _k3",
                 &["c | b | i | j", "c | b | j | i"],
             ),
-            // Paired the other way the columns swap, and neither is a sum of the other: each is a parameter over the
-            // eight values the places pass for it. The rows share their block still.
+            // Paired the other way the columns swap: which of the two places it is is a parameter, over two values,
+            // and each column is the one coordinate and four times that, added or not. The rows share their block
+            // still, and every cell of the box is read.
             (
                 &[
                     (BLOCK, "c + 4 | 8 * b + i | c + 0 | 8 * b + j"),
                     (BLOCK, "c + 0 | 8 * b + i | c + 4 | 8 * b + j"),
                 ],
-                &[4, 8, 8, 8, 8],
+                &[2, 4, 4, 8, 8],
                 "_",
                 &["_", "_"],
             ),

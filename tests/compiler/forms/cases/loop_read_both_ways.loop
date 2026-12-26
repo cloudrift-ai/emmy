@@ -22,12 +22,14 @@ for i in 0..4:
   t = s * z
   O[i] = t
 # form
-for a0 in 0..4:
-  for a1 in 0..3:
-    f32 in0 = load X[a0, a1]
-    f32 in1 = load Y[a0, -a1 + 2]
+sub s_261f1a5c8af9(p0 in 0..4) -> v1:
+  for a0 in 0..3:
+    f32 in0 = load X[p0, a0]
+    f32 in1 = load Y[p0, -a0 + 2]
     v0 = in0 * in1
-    acc0 <- add(acc0, v0) over a1
-  f32 in2 = load X[a0, 0]
+    acc0 <- add(acc0, v0) over a0
+  f32 in2 = load X[p0, 0]
   v1 = acc0 * in2
-  O[a0] = v1
+for a0 in 0..4:
+  v0 = call s_261f1a5c8af9[X, Y](a0)
+  O[a0] = v0

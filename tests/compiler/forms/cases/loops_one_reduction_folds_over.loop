@@ -38,9 +38,11 @@ for k in 0..2:
       s <- add(s, p) over i, j, k
 O[0] = s
 # form
-for a0 in 0..8:
-  f32 in0 = load Y[a0 / 4]
-  f32 in1 = load X[a0]
-  v0 = in0 * in1
-  acc0 <- add(acc0, v0) over a0
-O[0] = acc0
+sub s_78e07fd4ecba() -> acc0:
+  for a0 in 0..8:
+    f32 in0 = load Y[a0 / 4]
+    f32 in1 = load X[a0]
+    v0 = in0 * in1
+    acc0 <- add(acc0, v0) over a0
+v0 = call s_78e07fd4ecba[Y, X]()
+O[0] = v0

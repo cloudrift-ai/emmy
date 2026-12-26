@@ -19,10 +19,12 @@ for j in 0..8:
   o = call x4[X](j)
   out[j] = o
 # form
-for a0 in 0..8:
-  f32 in0 = load X[a0]
+sub s_a4f7ac20f6cd(p0 in 0..8) -> v3:
+  f32 in0 = load X[p0]
   v0 = tanh(in0)
   v1 = tanh(v0)
   v2 = tanh(v1)
   v3 = tanh(v2)
-  out[a0] = v3
+for a0 in 0..8:
+  v0 = call s_a4f7ac20f6cd[X](a0)
+  out[a0] = v0

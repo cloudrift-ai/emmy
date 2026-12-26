@@ -13,8 +13,10 @@ for i in 0..3:
     s <- add(s, x) over k
   O[(i + 2) % 3] = s
 # form
+sub s_c706578b9992(p0 in 0..3) -> acc0:
+  for a0 in 0..4:
+    f32 in0 = load X[p0, a0]
+    acc0 <- add(acc0, in0) over a0
 for a0 in 0..3:
-  for a1 in 0..4:
-    f32 in0 = load X[a0, a1]
-    acc0 <- add(acc0, in0) over a1
-  O[a0] = acc0
+  v0 = call s_c706578b9992[X](a0)
+  O[a0] = v0

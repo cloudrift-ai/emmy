@@ -24,10 +24,12 @@ sub s_63d7d7ba7775(p0 in 0..4, p1 in 0..8) -> acc0:
     in1 = load G[p1, a0]
     v0 = in0 * in1
     acc0 <- add(acc0, v0) over a0
-for a0 in 0..32:
-  v0 = call s_63d7d7ba7775[X, G](a0 / 8, a0 % 8)
+sub s_a66061a30692(p0 in 0..4, p1 in 0..8) -> v4:
+  v0 = call s_63d7d7ba7775[X, G](p0, p1)
   v1 = sigmoid(v0)
   v2 = v0 * v1
-  v3 = call s_63d7d7ba7775[X, U](a0 / 8, a0 % 8)
+  v3 = call s_63d7d7ba7775[X, U](p0, p1)
   v4 = v2 * v3
-  out[a0 / 8, a0 % 8] = v4
+for a0 in 0..32:
+  v0 = call s_a66061a30692[X, G, U](a0 / 8, a0 % 8)
+  out[a0 / 8, a0 % 8] = v0

@@ -9,10 +9,12 @@ for i in 0..16:
     t <- add(t, p) over k
   O[i] = t
 # form
-for a0 in 0..16:
-  in0 = load X[a0]
-  for a1 in maximum(0, a0 - 3)..a0 + 1 of 16:
-    in1 = load Y[a1]
+sub s_038194fd6cfc(p0 in 0..16) -> acc0:
+  in0 = load X[p0]
+  for a0 in maximum(0, p0 - 3)..p0 + 1 of 16:
+    in1 = load Y[a0]
     v0 = in0 * in1
-    acc0 <- add(acc0, v0) over a1
-  O[a0] = acc0
+    acc0 <- add(acc0, v0) over a0
+for a0 in 0..16:
+  v0 = call s_038194fd6cfc[X, Y](a0)
+  O[a0] = v0

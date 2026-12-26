@@ -34,8 +34,10 @@ sub s_8aa80ae1cae3(p0 in 0..3, p1 in 0..8) -> acc0:
     in1 = load weight[p1, a0]
     v0 = in0 * in1
     acc0 <- add(acc0, v0) over a0
-for a0 in 0..24:
-  v0 = call s_8aa80ae1cae3[x, weight](a0 / 8, a0 % 8)
-  v1 = call s_8aa80ae1cae3[x, weight](a0 / 8, (a0 + 4) % 8)
+sub s_25cebc917a38(p0 in 0..3, p1 in 0..8) -> v2:
+  v0 = call s_8aa80ae1cae3[x, weight](p0, (p1 + 4) % 8)
+  v1 = call s_8aa80ae1cae3[x, weight](p0, p1)
   v2 = v0 + v1
-  out[a0 / 8, a0 % 8] = v2
+for a0 in 0..24:
+  v0 = call s_25cebc917a38[x, weight](a0 / 8, a0 % 8)
+  out[a0 / 8, a0 % 8] = v0

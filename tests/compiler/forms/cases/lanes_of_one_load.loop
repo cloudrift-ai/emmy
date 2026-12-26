@@ -11,12 +11,23 @@ for i in 0..4:
   O[i, 2] = y2
   O[i, 3] = y3
 # form
-for a0 in 0..4:
-  in0, in1, in2, in3 = load X[a0]
+sub s_cbfbcc63ea62(p0 in 0..4) -> v0:
+  in0, in1, in2, in3 = load X[p0]
   v0 = 2.0 * in0
-  v1 = 2.0 * in1
-  v2 = 2.0 * in2
-  v3 = 2.0 * in3
+sub s_e9a5238bd534(p0 in 0..4) -> v0:
+  in0, in1, in2, in3 = load X[p0]
+  v0 = 2.0 * in1
+sub s_489c975397f2(p0 in 0..4) -> v0:
+  in0, in1, in2, in3 = load X[p0]
+  v0 = 2.0 * in2
+sub s_4b399ae5baf5(p0 in 0..4) -> v0:
+  in0, in1, in2, in3 = load X[p0]
+  v0 = 2.0 * in3
+for a0 in 0..4:
+  v0 = call s_cbfbcc63ea62[X](a0)
+  v1 = call s_e9a5238bd534[X](a0)
+  v2 = call s_489c975397f2[X](a0)
+  v3 = call s_4b399ae5baf5[X](a0)
   O[a0, 0] = v0
   O[a0, 1] = v1
   O[a0, 2] = v2

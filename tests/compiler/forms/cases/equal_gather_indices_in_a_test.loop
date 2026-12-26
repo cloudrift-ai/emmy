@@ -11,7 +11,9 @@ for i in 0..4:
   v = exp(s)
   out[i] = v
 # form
-in0 = load x[0]
-v0 = exp(in0)
+sub s_2988043404ef() -> v0:
+  in0 = load x[0]
+  v0 = exp(in0)
+v0 = call s_2988043404ef[x]()
 for a0 in 0..4:
   out[a0] = v0

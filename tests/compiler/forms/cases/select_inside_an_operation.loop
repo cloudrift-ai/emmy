@@ -15,11 +15,13 @@ for i in 0..8:
   y = exp(t)
   O[i] = y
 # form
-for a0 in 0..8:
-  in0 = load S[a0]
-  in1 = load X[a0]
-  v0 = in1 < in0
+sub s_3bb30b638b36(p0 in 0..8) -> v3:
+  in0 = load X[p0]
+  in1 = load S[p0]
+  v0 = in0 < in1
   v1 = in0 * in1
-  v2 = v0 ? v1 : in0
+  v2 = v0 ? v1 : in1
   v3 = exp(v2)
-  O[a0] = v3
+for a0 in 0..8:
+  v0 = call s_3bb30b638b36[X, S](a0)
+  O[a0] = v0

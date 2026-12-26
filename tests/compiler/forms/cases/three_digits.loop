@@ -9,9 +9,11 @@ for h in 0..8:
   u = t + z
   T[h] = u
 # form
-for a0 in 0..8:
-  f32 in0 = load Y[a0 / 2]
-  f32 in1 = load X[a0 / 4]
-  f32 in2 = load Z[a0 % 2]
+sub s_7d2994c42387(p0 in 0..2, p1 in 0..2, p2 in 0..2) -> v0:
+  f32 in0 = load Y[2 * p0 + p2]
+  f32 in1 = load X[p0]
+  f32 in2 = load Z[p1]
   v0 = in0 + in1 + in2
+for a0 in 0..8:
+  v0 = call s_7d2994c42387[Y, X, Z](a0 / 4, a0 % 2, a0 / 2 % 2)
   T[a0] = v0

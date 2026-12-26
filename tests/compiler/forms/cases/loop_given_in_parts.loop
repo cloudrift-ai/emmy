@@ -66,8 +66,10 @@ O[0] = p0
 O[3] = p3
 O[1] = p1
 # form
-for a0 in 0..4:
-  f32 in0 = load C[a0]
-  f32 in1 = load X[a0]
+sub s_48ab6cee68e3(p0 in 0..4) -> v0:
+  f32 in0 = load C[p0]
+  f32 in1 = load X[p0]
   v0 = in0 * in1
+for a0 in 0..4:
+  v0 = call s_48ab6cee68e3[C, X](a0)
   O[a0] = v0

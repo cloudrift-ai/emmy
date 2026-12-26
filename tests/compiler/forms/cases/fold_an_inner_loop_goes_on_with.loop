@@ -15,16 +15,17 @@ for i in 0..4:
   O[i] = s
   P[i] = u
 # form
-let f32 v0 = 0.0
+sub s_62f0cebc0e3f(p0 in 0..4) -> acc0:
+  for a0 in 0..p0 of 8:
+    f32 in0 = load X[p0, a0]
+    acc0 <- add(acc0, in0) over a0
+sub s_daa08e451335(p0 in 0..4) -> acc0:
+  for a0 in 0..8:
+    for a1 in 0..3 seed=false:
+      f32 in0 = load Y[p0, a0, a1]
+      acc0 <- maximum(acc0, in0) over a0, a1
 for a0 in 0..4:
-  for a1 in 0..8:
-    for a2 in 0..3 seed=false:
-      f32 in0 = load Y[a0, a1, a2]
-      acc0 <- maximum(acc0, in0) over a1, a2
-    f32 in1 = load X[a0, a1]
-    v1 = select:
-      in1 when a1 < a0
-      v0 when true
-    acc1 <- add(acc1, v1) over a1
-  O[a0] = acc1
-  P[a0] = acc0
+  v0 = call s_62f0cebc0e3f[X](a0)
+  v1 = call s_daa08e451335[Y](a0)
+  O[a0] = v0
+  P[a0] = v1

@@ -29,9 +29,11 @@ sub s_c435c0364805(p0 in 0..8, p1 in 0..4) -> v1 seed 1.0:
   f32 in0 = load X[p0, p1]
   v0 = recur(p0 - 1, p1)
   v1 = in0 * v0
-for a0 in 0..4:
-  v0 = call s_c435c0364805[X](2, a0)
-  v1 = call s_c435c0364805[X](7, a0)
+sub s_eda3ed5dac3f(p0 in 0..4) -> v3:
+  v0 = call s_c435c0364805[X](2, p0)
+  v1 = call s_c435c0364805[X](7, p0)
   v2 = v1 - v0
   v3 = exp(v2)
-  O[a0] = v3
+for a0 in 0..4:
+  v0 = call s_eda3ed5dac3f[X](a0)
+  O[a0] = v0

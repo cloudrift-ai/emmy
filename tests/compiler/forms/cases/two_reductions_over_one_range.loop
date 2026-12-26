@@ -10,11 +10,13 @@ for i in 0..4:
   v = s * t
   out[i] = v
 # form
-for a0 in 0..4:
-  for a1 in 0..8:
-    in0 = load X[a0, a1]
-    in1 = load Y[a0, a1]
-    acc0 <- add(acc0, in0) over a1
-    acc1 <- maximum(acc1, in1) over a1
+sub s_9bef4226e69c(p0 in 0..4) -> v0:
+  for a0 in 0..8:
+    in0 = load X[p0, a0]
+    in1 = load Y[p0, a0]
+    acc0 <- add(acc0, in0) over a0
+    acc1 <- maximum(acc1, in1) over a0
   v0 = acc0 * acc1
+for a0 in 0..4:
+  v0 = call s_9bef4226e69c[X, Y](a0)
   out[a0] = v0

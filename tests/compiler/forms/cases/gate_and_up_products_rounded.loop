@@ -30,13 +30,15 @@ sub s_20147cd738b1(p0 in 0..128, p1 in 0..512) -> v1:
     f32 v0 = in0 * in1
     acc0 <- add(acc0, v0) over a0
   f16 v1 = acc0
-for a0 in 0..65536:
-  v0 = call s_20147cd738b1[x, wg](a0 / 512, a0 % 512)
+sub s_ee4fe8efd665(p0 in 0..128, p1 in 0..512) -> v7:
+  v0 = call s_20147cd738b1[x, wg](p0, p1)
   f32 v1 = v0
   v2 = -v1
   v3 = exp(v2)
   v4 = v3 + 1.0
   f16 v5 = v1 / v4
-  v6 = call s_20147cd738b1[x, wu](a0 / 512, a0 % 512)
+  v6 = call s_20147cd738b1[x, wu](p0, p1)
   v7 = v5 * v6
-  o[a0 / 512, a0 % 512] = v7
+for a0 in 0..65536:
+  v0 = call s_ee4fe8efd665[x, wg, wu](a0 / 512, a0 % 512)
+  o[a0 / 512, a0 % 512] = v0

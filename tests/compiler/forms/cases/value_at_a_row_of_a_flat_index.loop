@@ -1,0 +1,27 @@
+# A sum of squares over each of four rows of a flat buffer, `8 * i + k`, beside the same sum over the eight cells from
+# 16 on, which is row 2. What an index entry adds to the coordinates of the value is a place, whether it is a number,
+# an expression of the loops outside or nothing, so the two sums are one subroutine over the four rows, called at each
+# row and at row 2: the same eight squares are summed once.
+# body
+for i in 0..4:
+  for k in 0..8:
+    x = load X[8 * i + k]
+    s = x * x
+    t <- add(t, s) over k
+  O[i] = t
+for k in 0..8:
+  y = load X[k + 16]
+  r = y * y
+  z <- add(z, r) over k
+P[0] = z
+# form
+sub s_bad8595b209d(p0 in 0..4) -> acc0:
+  for a0 in 0..8:
+    in0 = load X[8 * p0 + a0]
+    v0 = in0 * in0
+    acc0 <- add(acc0, v0) over a0
+v0 = call s_bad8595b209d[X](2)
+for a0 in 0..4:
+  v1 = call s_bad8595b209d[X](a0)
+  O[a0] = v1
+P[0] = v0

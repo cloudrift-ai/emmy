@@ -27,8 +27,10 @@ sub s_58e6589a9084(p0 in 0..4, p1 in 0..16) -> v1 seed 0.0:
   f32 in0 = load X[p0, p1]
   v0 = recur(p0 - 1, p1)
   v1 = in0 + v0
+sub s_9175a8b65c73(p0 in 0..4) -> acc0:
+  for a0 in 0..16:
+    v0 = call s_58e6589a9084[X](p0, a0)
+    acc0 <- add(acc0, v0) over a0
 for a0 in 0..4:
-  for a1 in 0..16:
-    v0 = call s_58e6589a9084[X](a0, a1)
-    acc0 <- add(acc0, v0) over a1
-  O[a0] = acc0
+  v0 = call s_9175a8b65c73[X](a0)
+  O[a0] = v0

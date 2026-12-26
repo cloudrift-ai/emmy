@@ -29,11 +29,15 @@ for h in 0..4:
   O[h] = s
   P[h] = t
 # form
+sub s_ab000ea5bd79(p0 in 0..4) -> v0:
+  f32 in0 = load X[p0]
+  v0 = 3.0 * in0
+sub s_1b62d578f066(p0 in 0..4) -> acc0:
+  for a0 in 0..3:
+    f32 in0 = load Y[p0, a0]
+    acc0 <- add(acc0, in0) over a0
 for a0 in 0..4:
-  for a1 in 0..3:
-    f32 in0 = load Y[a0, a1]
-    acc0 <- add(acc0, in0) over a1
-  f32 in1 = load X[a0]
-  v0 = 3.0 * in1
+  v0 = call s_ab000ea5bd79[X](a0)
+  v1 = call s_1b62d578f066[Y](a0)
   O[a0] = v0
-  P[a0] = acc0
+  P[a0] = v1

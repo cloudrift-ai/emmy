@@ -5,7 +5,9 @@ for i in 0..4:
   y = -y
   O[i] = y
 # form
-in0 = load A[]
-v0 = -in0
+sub s_7978a5c58915() -> v0:
+  in0 = load A[]
+  v0 = -in0
+v0 = call s_7978a5c58915[A]()
 for a0 in 0..4:
   O[a0] = v0

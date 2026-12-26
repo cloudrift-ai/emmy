@@ -4,6 +4,8 @@ f32 x = load X[a]
 v = floor_divide(x, 1)
 O[a] = v
 # form
-f32 in0 = load X[a]
-v0 = in0 // 1
+sub s_dfb1291f9062() -> v0:
+  f32 in0 = load X[a]
+  v0 = in0 // 1
+v0 = call s_dfb1291f9062[X]()
 O[a] = v0

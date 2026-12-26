@@ -528,6 +528,14 @@ fn heads(
         }
         kinds.push(sites);
     }
+    // What a store of the kernel writes is a subroutine over the box of its cells, at one place too.
+    let stored: HashSet<Name> = (reading.stmts.iter())
+        .filter_map(|stmt| match &**stmt {
+            Statement::Write(write) => Some(write.values.iter().copied()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
     let mut groups: Vec<Vec<Vec<Site>>> = Vec::new();
     for sites in kinds {
         // The one reading: which of them is which at another place, whatever buffers each reads.
@@ -540,7 +548,7 @@ fn heads(
         let held = by_value(sites, true)?;
         groups.extend(
             held.into_iter()
-                .filter_map(|group| repeated_among(group, folds)),
+                .filter_map(|group| repeated_among(group, folds, &stored)),
         );
     }
     let places: HashMap<Name, usize> = values.iter().copied().zip(0..).collect();
@@ -552,14 +560,28 @@ fn heads(
     Ok(groups)
 }
 
+/// Whether the value is a subroutine at its one place: a loop repeats it or a store writes it, and it reads a
+/// buffer. A value of the coordinates alone computes nothing a box holds, and written over parameters it may be a
+/// copy of one.
+fn boxed(site: &Site, stored: &HashSet<Name>) -> bool {
+    (site.repeats() || stored.contains(&site.name())) && !site.loads().is_empty()
+}
+
 /// The values of `group`, which are one way and stand by the buffers they read, that are repeated work: values that
 /// are one computation at two places or more, or one value a loop repeats. Values over other buffers are calls of one
 /// subroutine where theirs stands over one box ([`stands_over`]), and those alone go together. They are places of one
 /// computation only where the value `folds`: an operation on two other buffers is another operation, and a reduction
 /// over two weights is one reduction bound to each. Where one of them is repeated work of its own, the others are
 /// calls of its subroutine, each bound to its buffers.
-fn repeated_among(group: Vec<Vec<Site>>, folds: bool) -> Option<Vec<Vec<Site>>> {
-    let own = |set: &Vec<Site>| set.len() > 1 || set.iter().any(Site::repeats);
+fn repeated_among(
+    group: Vec<Vec<Site>>,
+    folds: bool,
+    stored: &HashSet<Name>,
+) -> Option<Vec<Vec<Site>>> {
+    let own = |set: &Vec<Site>| {
+        let one = |site: &Site| boxed(site, stored);
+        set.len() > 1 || set.iter().any(one)
+    };
     if group.len() == 1 {
         return group.iter().all(own).then_some(group);
     }
@@ -587,10 +609,18 @@ pub(crate) fn repeated_work(body: &Body) -> Result<Body> {
             // The groups are read of the body as it stands, the value that reads the others first: what it takes
             // with it is one computation then, and a group that lost a value so is read again.
             let mut made = false;
+            let stored: HashSet<Name> = (out.iter_stmts().iter())
+                .filter_map(|stmt| match &**stmt {
+                    Statement::Write(write) => Some(write.values.to_vec()),
+                    _ => None,
+                })
+                .flatten()
+                .collect();
             for group in heads(&out, around, roots, step)? {
                 let defined = out.defined();
                 if (group.iter().flatten()).all(|site| defined.contains(&site.name()))
-                    && let Some((kept, _)) = outline_matched(&out, &group, roots)?
+                    && let Some((kept, _)) =
+                        outline_matched(&out, &group, roots, &|site| boxed(site, &stored))?
                 {
                     (out, made) = (kept, true);
                 }

@@ -21,13 +21,18 @@ for i in 0..8:
   O[i] = u
   P[i] = v
 # form
+sub s_6d4f298f42f8(p0 in 0..8) -> v0:
+  f32 in0 = load S[p0]
+  f32 in1 = load X[p0]
+  f32 in2 = load Z[p0]
+  v0 = in2 - in0 - in1
+sub s_8cf7a49af40b(p0 in 0..8) -> v0:
+  f32 in0 = load S[p0]
+  f32 in1 = load X[p0]
+  f32 in2 = load Y[p0]
+  v0 = in0 + in1 + in2
 for a0 in 0..8:
-  f32 in0 = load S[a0]
-  f32 in1 = load X[a0]
-  v0 = in0 + in1
-  f32 in2 = load Z[a0]
-  v1 = in2 - v0
-  f32 in3 = load Y[a0]
-  v2 = in3 + v0
-  P[a0] = v1
-  O[a0] = v2
+  v0 = call s_6d4f298f42f8[S, X, Z](a0)
+  v1 = call s_8cf7a49af40b[S, X, Y](a0)
+  P[a0] = v0
+  O[a0] = v1

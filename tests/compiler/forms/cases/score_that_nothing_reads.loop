@@ -15,7 +15,9 @@ for i in 0..8:
   o = v * w
   O[i] = o
 # form
-for a0 in 0..8:
-  in0 = load V[a0]
+sub s_32b1b06715af(p0 in 0..8) -> v0:
+  in0 = load V[p0]
   f32 v0 = 1.0 * in0
+for a0 in 0..8:
+  v0 = call s_32b1b06715af[V](a0)
   O[a0] = v0

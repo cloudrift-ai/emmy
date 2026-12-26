@@ -11,13 +11,17 @@ second_result = exp(second_sum)
 O0[] = first_result
 O1[] = second_result
 # form
-for a0 in 0..4:
-  in0 = load X[a0]
-  acc0 <- add(acc0, in0) over a0
-for a1 in 0..8:
-  in1 = load Y[a1]
-  acc1 <- add(acc1, in1) over a1
-v0 = abs(acc0)
-v1 = exp(acc1)
+sub s_ed4b9e8d5d84() -> v0:
+  for a0 in 0..4:
+    in0 = load X[a0]
+    acc0 <- add(acc0, in0) over a0
+  v0 = abs(acc0)
+sub s_5667a6db00f9() -> v0:
+  for a0 in 0..8:
+    in0 = load Y[a0]
+    acc0 <- add(acc0, in0) over a0
+  v0 = exp(acc0)
+v0 = call s_ed4b9e8d5d84[X]()
+v1 = call s_5667a6db00f9[Y]()
 O0[] = v0
 O1[] = v1

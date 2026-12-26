@@ -16,15 +16,22 @@ for i in 0..4:
     out[i, c] = s
     top[i, c] = run
 # form
-for a0 in 0..32:
-  for a1 in 0..16:
-    in0 = load X[a0 / 8, a1]
+sub s_5fbd0bfeae78(p0 in 0..4) -> acc0:
+  for a0 in 0..16:
+    in0 = load X[p0, a0]
+    acc0 <- maximum(acc0, in0) over a0
+sub s_aa15e687363f(p0 in 0..4, p1 in 0..8) -> acc0:
+  for a0 in 0..16:
+    in0 = load X[p0, a0]
     v0 = maximum(acc1, in0)
     v1 = acc1 - v0
     v2 = exp(v1)
-    in1 = load V[a1, a0 % 8]
+    in1 = load V[a0, p1]
     v3 = in1 * v2
-    acc0 <- add(acc0, v3) over a1
-    acc1 <- maximum(acc1, in0) over a1
-  out[a0 / 8, a0 % 8] = acc0
-  top[a0 / 8, a0 % 8] = acc1
+    acc0 <- add(acc0, v3) over a0
+    acc1 <- maximum(acc1, in0) over a0
+for a0 in 0..32:
+  v0 = call s_5fbd0bfeae78[X](a0 / 8)
+  v1 = call s_aa15e687363f[X, V](a0 / 8, a0 % 8)
+  top[a0 / 8, a0 % 8] = v0
+  out[a0 / 8, a0 % 8] = v1

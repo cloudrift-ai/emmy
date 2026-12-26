@@ -24,7 +24,9 @@ sub s_9ab168b74ad9(p0 in 0..4, p1 in 0..8) -> v1 seed s_e01e31363a67[W]:
   in0 = load W[p0, p1, 0]
   v0 = recur(p0 - 1, p1)
   v1 = in0 * v0
-for a0 in 0..32:
-  v0 = call s_9ab168b74ad9[W](a0 / 8, a0 % 8)
+sub s_ac957dc36c09(p0 in 0..4, p1 in 0..8) -> v1:
+  v0 = call s_9ab168b74ad9[W](p0, p1)
   v1 = 2 * v0
-  out[a0 / 8, a0 % 8] = v1
+for a0 in 0..32:
+  v0 = call s_ac957dc36c09[W](a0 / 8, a0 % 8)
+  out[a0 / 8, a0 % 8] = v0

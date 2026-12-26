@@ -16,10 +16,12 @@ for i in 0..8:
   w = rsqrt(2.0 * (exp(x) + s) - x)
   O[i] = w
 # form
-for a0 in 0..8:
-  in0 = load X[a0]
+sub s_75f903cea95d(p0 in 0..8) -> v2:
+  in0 = load X[p0]
   v0 = exp(in0)
-  in1 = load S[a0]
+  in1 = load S[p0]
   v1 = 2.0 * in1 + 2.0 * v0 - in0
   v2 = rsqrt(v1)
-  O[a0] = v2
+for a0 in 0..8:
+  v0 = call s_75f903cea95d[X, S](a0)
+  O[a0] = v0

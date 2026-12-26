@@ -22,14 +22,16 @@ sub s_46301be8b8f6(p0 in 0..12) -> acc0:
   for a0 in 0..8:
     in0 = load X[16 * p0, a0]
     acc0 <- add(acc0, in0) over a0
-for a0 in 0..64:
-  v0 = call s_46301be8b8f6[X](a0 / 16 + 4)
-  v1 = call s_46301be8b8f6[X](a0 / 16 + 8)
-  v2 = call s_46301be8b8f6[X](a0 / 16)
-  in0 = load O[a0]
+sub s_f215dd72c153(p0 in 0..4, p1 in 0..16) -> v7:
+  v0 = call s_46301be8b8f6[X](p0 + 4)
+  v1 = call s_46301be8b8f6[X](p0 + 8)
+  v2 = call s_46301be8b8f6[X](p0)
+  in0 = load O[16 * p0 + p1]
   v3 = in0 * v2
   v4 = v1 - in0
   v5 = v3 * v4
   v6 = in0 + v0
   v7 = v5 * v6
-  out[a0] = v7
+for a0 in 0..64:
+  v0 = call s_f215dd72c153[X, O](a0 / 16, a0 % 16)
+  out[a0] = v0
