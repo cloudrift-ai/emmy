@@ -59,47 +59,59 @@ fn under(body: &Body, ctx: &SimplifyCtx, cut: bool) -> Result<Body> {
     let mut found = false;
     let mut out: Vec<Arc<Statement>> = Vec::with_capacity(body.len());
     for stmt in body.stmts() {
-        let inner = inner_ctx(ctx, stmt);
-        let mut stmt = stmt.clone();
-        let nested = stmt.nested();
-        if !nested.is_empty() {
-            let bodies: Result<Vec<Body>> = (nested.iter())
-                .map(|held| under(held, &inner, cut))
-                .collect();
-            let bodies = bodies?;
-            if (bodies.iter().zip(&nested)).any(|(made, held)| !made.ptr_eq(held)) {
-                (stmt, found) = (with_bodies(&stmt, bodies), true);
-            }
-        }
-        if let Statement::Loop(l) = &*stmt
-            && let Some(left) = no_trip(l, ctx)
-        {
-            out.extend(left);
-            found = true;
-            continue;
-        }
-        let read = match &*stmt {
-            Statement::Loop(l) => bounds_listed(&at_its_one_value(&stmt, l, ctx), ctx)?,
-            _ => stmt.clone(),
-        };
-        found |= !Arc::ptr_eq(&read, &stmt);
-        let parts = match &*read {
-            Statement::Loop(l) if cut => parted(l, ctx, &inner_ctx(ctx, &read))?,
-            _ => None,
-        };
-        match parts {
-            Some(parts) => {
-                out.extend(parts);
-                found = true;
-            }
-            None => out.push(read),
-        }
+        found |= read_into(stmt, ctx, cut, &mut out)?;
     }
     Ok(if found {
         body.rebuilt(out)
     } else {
         body.clone()
     })
+}
+
+/// `stmt` as [`under`] reads it, into `out`; whether that is another statement than `stmt`. The parts of a loop that
+/// is cut are read the same way, so a loop is cut at every turn of its choices at once, and what reads the kernel
+/// next reads it cut whole.
+fn read_into(
+    stmt: &Arc<Statement>,
+    ctx: &SimplifyCtx,
+    cut: bool,
+    out: &mut Vec<Arc<Statement>>,
+) -> Result<bool> {
+    let inner = inner_ctx(ctx, stmt);
+    let (mut stmt, mut found) = (stmt.clone(), false);
+    let nested = stmt.nested();
+    if !nested.is_empty() {
+        let bodies: Result<Vec<Body>> = (nested.iter())
+            .map(|held| under(held, &inner, cut))
+            .collect();
+        let bodies = bodies?;
+        if (bodies.iter().zip(&nested)).any(|(made, held)| !made.ptr_eq(held)) {
+            (stmt, found) = (with_bodies(&stmt, bodies), true);
+        }
+    }
+    if let Statement::Loop(l) = &*stmt
+        && let Some(left) = no_trip(l, ctx)
+    {
+        out.extend(left);
+        return Ok(true);
+    }
+    let read = match &*stmt {
+        Statement::Loop(l) => bounds_listed(&at_its_one_value(&stmt, l, ctx), ctx)?,
+        _ => stmt.clone(),
+    };
+    found |= !Arc::ptr_eq(&read, &stmt);
+    let parts = match &*read {
+        Statement::Loop(l) if cut => parted(l, ctx, &inner_ctx(ctx, &read))?,
+        _ => None,
+    };
+    let Some(parts) = parts else {
+        out.push(read);
+        return Ok(found);
+    };
+    for part in &parts {
+        read_into(part, ctx, cut, out)?;
+    }
+    Ok(true)
 }
 
 /// The test and the two sides of `node` where it picks one of two: a choice, or a minimum or a maximum, which over
