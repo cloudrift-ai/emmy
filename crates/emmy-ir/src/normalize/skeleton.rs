@@ -44,23 +44,25 @@ const BACK: &str = "_back";
 /// The parameter a recurrence takes its place in the walk by.
 const STEP: &str = "_step";
 
-/// Every subroutine `body` reaches, each once.
+/// Every subroutine `body` reaches, each once: the ones it calls, the recurrence a value of a step is read of, what a
+/// recurrence starts from, and through the body and the seed of each the ones those reach.
 fn reached(body: &Body, out: &mut Vec<Arc<Subroutine>>) {
-    for stmt in body.iter_stmts() {
-        let Statement::Call(call) = &*stmt else {
-            continue;
-        };
-        let target = &call.target.0;
-        if out.iter().any(|held| Arc::ptr_eq(held, target)) {
-            continue;
+    fn with(sub: &Arc<Subroutine>, out: &mut Vec<Arc<Subroutine>>) {
+        if out.iter().any(|held| Arc::ptr_eq(held, sub)) {
+            return;
         }
-        out.push(target.clone());
-        reached(&target.body, out);
-        if let Some(Seed::Value(seed)) = &target.seed
-            && !out.iter().any(|held| Arc::ptr_eq(held, seed))
-        {
-            out.push(seed.clone());
-            reached(&seed.body, out);
+        out.push(sub.clone());
+        reached(&sub.body, out);
+        if let Some(Seed::Value(seed)) = &sub.seed {
+            with(seed, out);
+        }
+    }
+    for stmt in body.iter_stmts() {
+        if let Statement::Call(call) = &*stmt {
+            with(&call.target.0, out);
+            if let Some(recurrence) = &call.recur {
+                with(&recurrence.0, out);
+            }
         }
     }
 }

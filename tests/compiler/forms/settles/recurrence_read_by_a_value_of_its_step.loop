@@ -1,0 +1,49 @@
+# Two chains of four steps, every state stored, whose first steps read one buffer by another digit of the column each.
+# A recurrence is read by a value of its step, and what it starts from calls a value whose parameters are put in
+# another order. The start has to keep the order of the recurrence's cells: it was turned, and the kernel was refused.
+# body
+for j in 0..6:
+  f32 s0_0 = load Z0[0]
+  f32 x0_0 = load X[3, j / 3]
+  f32 y0_0 = load X[2, j]
+  p0_0 = s0_0 * x0_0
+  s0_1 = p0_0 + y0_0
+  P0[0, j] = s0_1
+  f32 x0_1 = load X[2, j / 2]
+  f32 y0_1 = load X[2, j]
+  p0_1 = s0_1 * x0_1
+  s0_2 = p0_1 + y0_1
+  P0[1, j] = s0_2
+  f32 x0_2 = load X[1, j]
+  f32 y0_2 = load X[1, j]
+  p0_2 = s0_2 * x0_2
+  s0_3 = p0_2 + y0_2
+  P0[2, j] = s0_3
+  f32 x0_3 = load X[0, j]
+  f32 y0_3 = load X[1, j]
+  p0_3 = s0_3 * x0_3
+  s0_4 = p0_3 + y0_3
+  P0[3, j] = s0_4
+  O0[j] = s0_4
+  f32 s1_0 = load Z1[j]
+  f32 x1_0 = load X[1, j / 3]
+  f32 y1_0 = load X[1, j]
+  p1_0 = s1_0 * x1_0
+  s1_1 = p1_0 + y1_0
+  P1[0, j] = s1_1
+  f32 x1_1 = load X[2, j / 2]
+  f32 y1_1 = load X[1, j]
+  p1_1 = s1_1 * x1_1
+  s1_2 = p1_1 + y1_1
+  P1[1, j] = s1_2
+  f32 x1_2 = load X[3, j]
+  f32 y1_2 = load X[1, j]
+  p1_2 = s1_2 * x1_2
+  s1_3 = p1_2 + y1_2
+  P1[2, j] = s1_3
+  f32 x1_3 = load X[4, j]
+  f32 y1_3 = load X[1, j]
+  p1_3 = s1_3 * x1_3
+  s1_4 = p1_3 + y1_3
+  P1[3, j] = s1_4
+  O1[j] = s1_4

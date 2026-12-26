@@ -752,7 +752,7 @@ pub(super) fn one_walk(bodies: &[Body]) -> Option<(Arc<Axis>, Body, usize)> {
         .find(|name| !taken.contains(name))?;
     let step = (proved.at(&By::Walk(Expression::var(&walk)), 0..steps)).ok()?;
     let axis = Axis::new(&walk, Dim::static_(steps), None);
-    (!scales_by(&step, walk)).then_some((axis, step, proved.steps))
+    Some((axis, step, proved.steps))
 }
 
 /// What `body` computes in the loops `around` ([`Body::told`]), in its normal form there with each nest one loop: how a
@@ -765,25 +765,6 @@ pub(super) fn compared(body: &Body, around: &[Loop]) -> Result<Told> {
 /// The scope with some of its parts, by their places, made the one loop given; `None` where no order of its statements
 /// lets the loop stand for them.
 type Possible<'a> = &'a dyn Fn(&[usize], &Arc<Statement>) -> Option<Body>;
-
-/// Whether an expression of `body` takes a coordinate as often as `walk` says, or by a number `walk` says: `f / (t + 2)`,
-/// the walk of `f / 2` and `f / 3`. Those are two computations and no places of one, and no index is spelled so.
-fn scales_by(body: &Body, walk: Name) -> bool {
-    fn within(e: &Expression, walk: Name) -> bool {
-        let scales = match e.operation() {
-            Some((Operation::Multiply, [one, other])) => {
-                (one.reads(walk) && !other.free_vars().is_empty())
-                    || (other.reads(walk) && !one.free_vars().is_empty())
-            }
-            Some((Operation::Divide | Operation::Remainder, [_, by])) => by.reads(walk),
-            _ => false,
-        };
-        scales || e.children().iter().any(|child| within(child, walk))
-    }
-    let stmts = body.iter_stmts();
-    let mut held = stmts.iter().flat_map(|stmt| stmt.own_expressions());
-    held.any(|e| within(&e, walk))
-}
 
 /// Two or more of `parts` that are one loop, by their places, and that loop.
 ///

@@ -28,7 +28,7 @@ use crate::body::Body;
 use crate::elementwise::{ElementwiseOp, Operation};
 use crate::expr::{ExprClass, Expression, SimplifyCtx};
 use crate::field::Names;
-use crate::numbering::{Apart, Key, Told};
+use crate::numbering::{Apart, Told, role_key, roles};
 use crate::statement::*;
 use crate::{Name, Result};
 
@@ -37,12 +37,34 @@ use crate::{Name, Result};
 pub(crate) fn sums_in_parts(body: &Body) -> Result<Body> {
     let mut out = body.clone();
     loop {
-        // How often each name of the kernel is read, counted once for all its scopes.
-        let counts = OnceCell::new();
-        let Some(joined) = under(&out, &out, &mut Vec::new(), &mut Vec::new(), &counts)? else {
+        let kernel = Kernel {
+            body: &out,
+            counts: OnceCell::new(),
+            roles: OnceCell::new(),
+        };
+        let Some(joined) = under(&kernel, &out, &mut Vec::new(), &mut Vec::new())? else {
             return Ok(out);
         };
         out = rename_ssa_sequential(&topological_sort(&joined)?);
+    }
+}
+
+/// The whole kernel, and what is read of it once for all its scopes.
+struct Kernel<'a> {
+    body: &'a Body,
+    counts: OnceCell<HashMap<Name, usize>>,
+    roles: OnceCell<HashMap<Name, usize>>,
+}
+
+impl Kernel<'_> {
+    /// How often each name is read.
+    fn counts(&self) -> &HashMap<Name, usize> {
+        (self.counts).get_or_init(|| read_counts(self.body, &HashSet::new()))
+    }
+
+    /// The role of each buffer, which no name of one decides.
+    fn roles(&self) -> &HashMap<Name, usize> {
+        self.roles.get_or_init(|| roles(self.body, None))
     }
 }
 
@@ -199,13 +221,12 @@ fn storing(stmts: &[Arc<Statement>], name: Name, around: &[Loop]) -> Body {
 const TERM: &str = "_term";
 
 /// `scope`, under the loops `around` and the values `above` of their bodies, with the first parts of a sum that are one
-/// reduction made it; `None` where it holds none. `kernel` is the whole body.
+/// reduction made it; `None` where it holds none.
 fn under(
-    kernel: &Body,
+    kernel: &Kernel,
     scope: &Body,
     above: &mut Vec<Arc<Statement>>,
     around: &mut Vec<Loop>,
-    counts: &OnceCell<HashMap<Name, usize>>,
 ) -> Result<Option<Body>> {
     let computes = |stmt: &&Arc<Statement>| !stmt.has_side_effects();
     for (at, stmt) in scope.stmts().iter().enumerate() {
@@ -216,7 +237,7 @@ fn under(
         let beside = scope.stmts().iter().filter(computes);
         above.extend(beside.filter(|other| !Arc::ptr_eq(other, stmt)).cloned());
         around.push(l.clone());
-        let inner = under(kernel, &l.body, above, around, counts)?;
+        let inner = under(kernel, &l.body, above, around)?;
         above.truncate(depth);
         around.pop();
         if let Some(inner) = inner {
@@ -235,7 +256,7 @@ fn under(
         let Statement::Assign(reader) = &**stmt else {
             continue;
         };
-        let counts = counts.get_or_init(|| read_counts(kernel, &HashSet::new()));
+        let counts = kernel.counts();
         let Some((op, form)) = terms(reader, scope, counts) else {
             continue;
         };
@@ -262,12 +283,12 @@ fn under(
         let parts: Vec<Part> = (parts.into_iter())
             .filter(|part| !part.body.is_empty() && !part.body.stmts().iter().any(folds))
             .collect();
-        let Some((gone, one, held)) = one_reduction(&parts, op, around)? else {
+        let Some((gone, one, held)) = one_reduction(&parts, op, around, kernel)? else {
             continue;
         };
         let one = as_one_loop(&Body::new(vec![one]), around)?;
         let one = one.stmts()[0].clone();
-        let (one, names) = named_apart(&one, &mut calls::names(kernel));
+        let (one, names) = named_apart(&one, &mut calls::names(kernel.body));
         let total = names[&held];
         let by = parts[gone[0]].by;
         let is_gone = |term: &Expression| {
@@ -384,9 +405,14 @@ type Joined = (Vec<usize>, Arc<Statement>, Name);
 ///
 /// A reduction goes on where another part ends where its trips past its own, or the one ahead of its first, are the
 /// other part. Where no part is such a reduction, the parts of one computation are its trips: they are one walk by the
-/// proof the roll of a recurrence takes, all of them or none. Their order is the order of their integers, in the
-/// order the computation holds them with no buffer named.
-fn one_reduction(parts: &[Part], op: Operation, around: &[Loop]) -> Result<Option<Joined>> {
+/// proof the roll of a recurrence takes, all of them or none. They stand in the order of their integers, and the end
+/// that comes first is the one of the lesser integers with each buffer told by its role.
+fn one_reduction(
+    parts: &[Part],
+    op: Operation,
+    around: &[Loop],
+    kernel: &Kernel,
+) -> Result<Option<Joined>> {
     let alike = |one: &Part, other: &Part| {
         let reads = |part: &Part| {
             part.body
@@ -480,14 +506,18 @@ fn one_reduction(parts: &[Part], op: Operation, around: &[Loop]) -> Result<Optio
         }
         let mut stood: Vec<(Vec<i64>, Body)> = (run.iter())
             .filter_map(|at| trips[*at].clone())
-            .map(|body| (Apart::of(&body, &|_| Key::None).values(), body))
+            .map(|body| (body.told().integers, body))
             .collect();
         stood.sort_by(|a, b| a.0.cmp(&b.0));
         // One value taken several times is no walk.
         if stood.windows(2).any(|pair| pair[0].0 == pair[1].0) {
             continue;
         }
-        let bodies: Vec<Body> = stood.into_iter().map(|(_, body)| body).collect();
+        let mut bodies: Vec<Body> = stood.into_iter().map(|(_, body)| body).collect();
+        let by_role = |body: &Body| Apart::of(body, &role_key(kernel.roles())).values();
+        if by_role(&bodies[bodies.len() - 1]) < by_role(&bodies[0]) {
+            bodies.reverse();
+        }
         let Some((axis, step, steps)) = one_walk(&bodies) else {
             continue;
         };

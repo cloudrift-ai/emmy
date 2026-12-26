@@ -70,7 +70,7 @@ The list below is as it was found. These entries were closed on the prototype br
 | 1.10 | A reduction that starts at another trip stays so | closed for any order of the same trips round the extent |
 | 1.11 | Nested loops of one reduction are not joined | closed, but where the outer loop folds a second, other total |
 | 1.8 | A reduction split in parts, or written out, is not joined | closed, but for the shapes named below |
-| 1.1 | A loop split in parts is not joined | closed, but for two blocks each at a row of its own (`O[h] = K[0]`, `O[h + 2] = K[1]`), and two trips of which one index rises and another falls |
+| 1.1 | A loop split in parts is not joined | closed, but for two blocks each at a row of its own (`O[h] = K[0]`, `O[h + 2] = K[1]`) |
 | 1.2 | Two equal halves are joined only where they were spelled alike | closed: each part is compared by the form it has alone |
 | | A loop some loads read forwards and some backwards | closed by decision: the buffer of the least role in the kernel reads the coordinate forwards, the role read with every load of the loop forwards; names say only between buffers the kernel cannot tell apart |
 | 3.1 to 3.4 | Laws the table does not have | closed by decision: all four are laws of the test's table now. `maximum(x, x)` is `x` and a quotient by a number whose reciprocal is exact is the product by it, both exact; zero over a value is zero and a sum that adds an infinity is that infinity, both under the assumption the design states, that a value a kernel computes is finite |
@@ -96,7 +96,6 @@ Decided by the user on 2026-12-26. What is built has moved to the table above.
 | --- | --- | --- |
 | 1.8 | A sum of one value over several trips: a loop, or that many times the value | That many times the value: a loop of 3 trips that adds `x` is `3.0 * x`, as `x + x + x` already is |
 | 2.2 | The start of a maximum: `-1e30` as the kernels start it, or `-inf` | `-inf`. A maximum over one trip is that trip, and a loop and its trips written out are one form. Every kernel that takes a maximum changes its start, in the code generators too |
-| 1.1 | Two trips of which one index rises and another falls | Take the solver change that joins them, though it changes which chains of two steps roll. Every stored form that moves is listed |
 
 ## How to see one
 

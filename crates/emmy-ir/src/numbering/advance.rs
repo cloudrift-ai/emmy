@@ -68,6 +68,12 @@ impl Holes {
     /// walk. The blocks are the places of one computation in a row, each a row of its integers, and the solver says
     /// what every integer is at any place ([`Placed`]): `None` where it is no one amount a step for some integer.
     fn stride(&self, steps: usize) -> Option<Vec<i64>> {
+        // Two blocks are a walk whichever way each integer moves. The solver reads one that rises and one that falls
+        // between two places as two parameters, since the two places hold nothing in common.
+        if steps == 2 {
+            let by = |held: &Vec<i64>| held[1].checked_sub(held[0]);
+            return self.values.iter().map(by).collect();
+        }
         // The integers that move at all, each column of them once.
         let mut columns: Vec<&[i64]> = Vec::new();
         let mut known: HashMap<&[i64], usize> = HashMap::new();
@@ -300,6 +306,27 @@ pub fn at_its_nodes(
     })
 }
 
+/// Whether an expression of `body` takes a coordinate as often as one of `walk` says, or by a number one says:
+/// `f / (t + 2)`, the walk of `f / 2` and `f / 3`. Those are two computations and no places of one, and no index is
+/// spelled so.
+fn scales_by(body: &Body, walk: &HashSet<Name>) -> bool {
+    fn within(e: &Expression, walk: &HashSet<Name>) -> bool {
+        let reads = |e: &Expression| e.free_vars().iter().any(|name| walk.contains(name));
+        let scales = match e.operation() {
+            Some((Operation::Multiply, [one, other])) => {
+                (reads(one) && !other.free_vars().is_empty())
+                    || (reads(other) && !one.free_vars().is_empty())
+            }
+            Some((Operation::Divide | Operation::Remainder, [_, by])) => reads(by),
+            _ => false,
+        };
+        scales || e.children().iter().any(|child| within(child, walk))
+    }
+    let stmts = body.iter_stmts();
+    let mut held = stmts.iter().flat_map(|stmt| stmt.own_expressions());
+    held.any(|e| within(&e, walk))
+}
+
 /// What the proof says of a body whose tree is not the first one's.
 fn another(index: usize) -> String {
     format!("step {index} is another body once the integers are left out")
@@ -493,6 +520,11 @@ impl Proved {
         let at_its_place = at_its_nodes(&self.step, &|_| None, &|place| {
             places.get(&place).map(|(_, delta)| add(*delta))
         });
+        if let By::Walk(step) = by
+            && scales_by(&at_its_place, &step.free_vars().into_iter().collect())
+        {
+            return Err("a number a coordinate is taken by moves with the step".to_string());
+        }
         let mut refused = None;
         // The loops stand as they stood: `at_its_nodes` writes expressions alone, so an axis is still told by its
         // place.
