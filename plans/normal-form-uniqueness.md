@@ -524,7 +524,8 @@ that tell two forms apart and finds the smallest kernel a failure shows on.
 
 - The suite walks six chains of six steps from each of the twelve seeds, through the respellers no gap was met through,
   and reads the enumeration up to size 5. It takes under half a minute.
-- The wide run is the same file with `FORMS_WIDE` set. @WIDE@ In the last run every failure had a known cause.
+- The wide run is the same file with `FORMS_WIDE` set. It took 1,800 chains and 17,997 steps in 13 minutes, and the
+  enumeration at size 6 in one, on a shared CPU box. In the last run of each every failure had a known cause.
 - A step is held to the form of the step ahead of it, not to the seed's. So one gap does not hide the next one, and every
   failure is one respeller.
 
@@ -535,8 +536,9 @@ Left open:
 - A second form is set aside by writing what the gap is about in one way on both sides. Two gaps that always come
   together are named as one, or as the pair.
 - The enumeration was not run at size 7.
-- `move_a_factor_into_a_sum` of T3b makes another kernel where it meets `1 * (2.0 * s - m)`: it takes the `1` for a scale
-  of `s` alone and drops `- m`. The test skips those rewrites. The respeller itself is not fixed.
+- Two respellers make another kernel in a corner, and are not fixed. `move_a_factor_into_a_sum` takes the `1` of
+  `1 * (2.0 * s - m)` for a scale of `s` alone and drops the rest. `split_a_value_into_like_terms` writes `x` as
+  `2.0 * x - x`, which is no number where `x` is the maximum of no trips. The test skips those rewrites.
 
 **L1. The Lean project, definitions, stated lemmas.** Make the project in `proofs/`, with Lean and Mathlib pinned.
 Write the opset, the meaning and the normal kernels from this file. State every lemma of steps 1 to 5 and both

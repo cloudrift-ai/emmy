@@ -47,14 +47,27 @@ RESPELLERS: dict[str, Respeller] = {
 }
 
 
-def _move_a_factor_into_a_sum(body: Body, rng: Random) -> Body | None:
-    """The respeller where it keeps the table. It takes ``1 * (2.0 * s - m)`` for a scale of ``s`` alone, and drops the
-    rest."""
-    respelled = reductions.move_a_factor_into_a_sum(body, rng)
-    return respelled if respelled is not None and table(respelled) == table(body) else None
+def _keeps(respelled: Body, want: dict) -> bool:
+    try:
+        return table(respelled) == want
+    except OutsideOpset:
+        return False
 
 
-RESPELLERS["move_a_factor_into_a_sum"] = _move_a_factor_into_a_sum
+def _where_it_keeps_the_table(respell: Respeller) -> Respeller:
+    def respelled(body: Body, rng: Random) -> Body | None:
+        other = respell(body, rng)
+        return other if other is not None and _keeps(other, table(body)) else None
+
+    return respelled
+
+
+#: Two respellers make another kernel in a corner. One takes ``1 * (2.0 * s - m)`` for a scale of ``s`` alone. The other
+#: writes ``x`` as ``2.0 * x - x``, which is no number where ``x`` is the maximum of no trips.
+RESPELLERS |= {
+    respell.__name__: _where_it_keeps_the_table(respell)
+    for respell in (reductions.move_a_factor_into_a_sum, expressions.split_a_value_into_like_terms)
+}
 
 #: The respellers a gap was met through. They run in :func:`test_wide` alone.
 MEETS_A_GAP = {
@@ -71,15 +84,15 @@ MEETS_A_GAP = {
     "walk_a_reduction_backwards",
     "start_a_reduction_at_another_trip",
     "fold_several_trips_at_once",
+    "fold_an_inner_loop_first",
+    "fold_an_inner_loop_at_once",
     "fold_a_total_over_one_trip",
     "swap_the_loops_of_a_reduction",
     "fold_the_parts_of_a_term_apart",
-    "fold_two_totals_as_one",
     "move_a_factor_into_a_sum",
     "move_a_factor_out_of_a_sum",
     "nest_an_operation_the_other_way",
     "move_a_scale_in_a_product",
-    "move_a_sign_in_a_product",
     "write_a_whole_number_with_or_without_a_point",
     "move_a_statement",
 }
@@ -256,7 +269,7 @@ def _walk(job: tuple[str, int]) -> tuple[Counter, list[Failure]]:
             break
         steps[name] += 1
         names.append(name)
-        assert table(respelled) == want, f"{name} makes another kernel\n{ahead}\n\n{respelled}"
+        assert _keeps(respelled, want), f"{name} makes another kernel\n{ahead}\n\n{respelled}"
         before, failed = failed, alone(respelled, want)
         if failed and (before is None or failed.cause != before.cause):
             failures.append(replace(failed, chain=tuple(names), seed=seed))
