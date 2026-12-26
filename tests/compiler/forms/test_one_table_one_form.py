@@ -70,8 +70,7 @@ RESPELLERS |= {
 }
 
 #: The respellers a gap was met through. They run in :func:`test_wide` alone.
-MEETS_A_GAP = {
-}
+MEETS_A_GAP = {}
 
 
 # --- the checks ------------------------------------------------------------------------------------------------------
