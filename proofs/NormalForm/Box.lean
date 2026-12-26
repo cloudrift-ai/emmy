@@ -1,5 +1,5 @@
 import Mathlib.Algebra.Order.Group.PiLex
-import Mathlib.LinearAlgebra.Matrix.ToLinearEquiv
+import Mathlib.LinearAlgebra.LinearIndependent.Defs
 
 /-!
 # A box of integer points

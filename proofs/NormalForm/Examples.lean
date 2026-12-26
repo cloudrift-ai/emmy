@@ -1,3 +1,4 @@
+import NormalForm.Edges
 import NormalForm.Rebuild
 
 /-!
@@ -676,5 +677,58 @@ def ofThree (f : Expr Name → Expr Name → Expr Name → Expr Name) : Kernel w
 #guard ExactReciprocal (2 ^ 126) ∧ ExactReciprocal (-1 / 2 ^ 126) ∧ ¬ ExactReciprocal (2 ^ 127) ∧ ¬ ExactReciprocal 0
 #guard Equivalent (ofThree fun x y z => .lit 2 * (x - y * .lit 3) + z) (ofThree fun x y z => z + x + x - .lit 6 * y)
 #guard Equivalent (ofThree fun x y z => .lit 2 * x * (z * y)) (ofThree fun x y z => (y * x) * (z + z))
+
+/-! ### Boxes of points
+
+These stand apart from the kernels: what is a box, and what is no spelling of one. -/
+
+/-- The cells `(j, j)` and `(j, j + 1)` for `j` in `0..8`. -/
+def twoDiagonals : List (Point 2) := (List.range 8).flatMap fun j : ℕ => [![(j : ℤ), j], ![(j : ℤ), j + 1]]
+
+/-- `for j in 0..8: for k in 0..2: (j, j + k)` -/
+def alongDiagonal : Box 2 := ⟨![0, 0], [(![0, 1], 2), (![1, 1], 8)]⟩
+
+/-- `for i in 0..8: for j in 0..9: (i, j)`, the smallest box over rows and columns that covers those cells. -/
+def rowsAndColumns : Box 2 := ⟨![0, 0], [(![0, 1], 9), (![1, 0], 8)]⟩
+
+#guard alongDiagonal.Spells twoDiagonals ∧ alongDiagonal.Canonical ∧ twoDiagonals.length = 16
+#guard rowsAndColumns.Proper ∧ ¬ rowsAndColumns.Spells twoDiagonals ∧ rowsAndColumns.points.length = 72
+
+-- Walked from the other ends and in the other order it is a box of the same cells, and not the canonical spelling.
+#guard (⟨![7, 8], [(![-1, -1], 8), (![0, -1], 2)]⟩ : Box 2).Spells twoDiagonals
+#guard ¬ (⟨![7, 8], [(![-1, -1], 8), (![0, -1], 2)]⟩ : Box 2).Canonical
+
+/-- The points `0, 1, 2, 3` of length 1. -/
+def four : List (Point 1) := [![0], ![1], ![2], ![3]]
+
+#guard (⟨![0], [(![1], 4)]⟩ : Box 1).Spells four ∧ (⟨![0], [(![1], 4)]⟩ : Box 1).Canonical
+
+-- The digits of `2 * a + b` give each of the four points once. They are no spelling: `2` is a multiple of `1`.
+#guard (⟨![0], [(![1], 2), (![2], 2)]⟩ : Box 1).points.Perm four
+#guard ¬ (⟨![0], [(![1], 2), (![2], 2)]⟩ : Box 1).Spells four
+
+/-- Three points in no line. -/
+def three : List (Point 2) := [![0, 0], ![1, 1], ![2, 5]]
+
+/-- A box is the same from its far corner: a point `p` has the point `c - p` across the middle. -/
+theorem across {m : ℕ} (d : Point m) : ∀ s : List (Point m × ℕ), ∃ c, ∀ p, Mem p d s → Mem (c - p) d s
+  | [] => ⟨d + d, fun p h => mem_nil.2 (by rw [mem_nil.1 h, add_sub_cancel_right])⟩
+  | (v, n) :: s => by
+    obtain ⟨c, hc⟩ := across d s
+    refine ⟨c + ((n : ℤ) - 1) • v, fun p h => ?_⟩
+    obtain ⟨a, ha, h⟩ := mem_cons.1 h
+    refine mem_cons.2 ⟨n - 1 - a, by omega, ?_⟩
+    convert hc _ h using 1
+    rw [Nat.cast_sub (by omega), Nat.cast_sub (by omega)]
+    push_cast
+    module
+
+/-- No box has these three points and no other. -/
+theorem three_no_box (b : Box 2) : ¬ b.Spells three := by
+  rintro ⟨_, h⟩
+  obtain ⟨c, hc⟩ := across b.corner b.sides
+  have hc : ∀ p ∈ three, c - p ∈ three := fun p hp => (h _).1 (hc p ((h p).2 hp))
+  have first : c ∈ three := by simpa using hc 0 (by decide)
+  exact (by decide : ∀ c ∈ three, ¬ ∀ p ∈ three, c - p ∈ three) c first hc
 
 end NormalForm.Examples

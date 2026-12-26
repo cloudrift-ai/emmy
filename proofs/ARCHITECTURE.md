@@ -123,6 +123,17 @@ under a causal mask is the same computation as the rows below it, since a maximu
 operands, the trip and `-1e30`. Written out with no start, `maximum(x, y)` is `x` at a cell where the two are equal, and
 that cell is another computation than one where they differ.
 
+## A box of points has one set of edges
+
+One more theorem stands apart from the kernels (`box_unique`). A box is the points `d + a₁ * v₁ + … + aᵣ * vᵣ` with
+every `aᵢ` in `0..nᵢ`, where the edges `vᵢ` are tuples of integers, linearly independent, and every extent `nᵢ` is 2 or
+more. The theorem says that the points fix the edges and the extents, up to the order of the edges and the end each one
+is walked from. With every edge above zero in the lexicographic order and the edges in rising order, they fix the corner
+as well, and every box can be written so (`box_exists`). This is for a search for the loop variables of a nest: one that
+returns an exact box has returned the only one, so nothing about the search needs a proof. A basis of the lattice the
+cells span is not that, since a lattice has many bases. The theorem says nothing about points that fill no box. The
+kernels and their normal form do not use it.
+
 ## What a person reviews
 
 Lean checks every proof, but not that the definitions say what we mean. A person reads four things, in this order, and
@@ -134,6 +145,9 @@ nothing else:
 4. The three theorems, at the end of `Statements`. Read `uniqueness_by_laws` first: it joins the laws (`Equal`) and the
    normal form in one statement, on the terms the kernels store, before any spelling.
 
+The theorem about a box is read on its own: `Box` says what a box is, and `box_unique` and `box_exists` in `Statements`
+say the rest.
+
 `Examples` shows the definitions at work: the matrix product, splitting and merging heads, masked rows, irregular
 kernels, choices and clamps, and a whole attention. Its checks run in every build. `Rebuild` computes the normal form of
 a kernel for them, and no theorem rests on it.
@@ -142,8 +156,8 @@ a kernel for them, and no theorem rests on it.
 
 `Statements` states every lemma as a proposition and proves none. The theorem of the same name is in the file of its
 step: `Terms` (a term has one spelling), `Index` (an index has one spelling), `Roll` (reductions, ranges and nests),
-and `Main` (the theorems). A proof changes no statement: a lemma that cannot be proved as it stands is a finding
-about the definitions.
+`Main` (the theorems), and `Edges` (a box has one set of edges). A proof changes no statement: a
+lemma that cannot be proved as it stands is a finding about the definitions.
 
 ## Building, and what fails the build
 
@@ -157,8 +171,9 @@ Never build Mathlib from source: where `lake build` starts to compile it, the fe
 
 A build that passes means every proof is complete. Two checks hold that:
 
-- `Axioms` holds the three theorems to their statements and to the three axioms of Lean's own logic (`propext`,
-  `Classical.choice`, `Quot.sound`). A `sorry` anywhere under a theorem, or a new axiom, is an error.
+- `Axioms` holds the three theorems, and the two about a box, to their statements and to the three axioms of
+  Lean's own logic (`propext`, `Classical.choice`, `Quot.sound`). A `sorry` anywhere under a theorem, or a new axiom,
+  is an error.
 - The target builds with `--wfail`, so a warning fails it. Lean only warns of a `sorry`, and this catches one in a
   lemma that no theorem rests on. A plain `lake build` does not: use it while a proof is open.
 
