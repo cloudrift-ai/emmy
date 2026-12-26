@@ -10,6 +10,7 @@
 //! It is read of a kernel written out, ahead of the rule for what is a subroutine: the rule would put a sum that a
 //! loop repeats in a subroutine, where no term is read.
 
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -35,10 +36,14 @@ use crate::{Name, Result};
 /// holds none.
 pub(crate) fn sums_in_parts(body: &Body) -> Result<Body> {
     let mut out = body.clone();
-    while let Some(joined) = under(&out, &out, &mut Vec::new(), &mut Vec::new())? {
+    loop {
+        // How often each name of the kernel is read, counted once for all its scopes.
+        let counts = OnceCell::new();
+        let Some(joined) = under(&out, &out, &mut Vec::new(), &mut Vec::new(), &counts)? else {
+            return Ok(out);
+        };
         out = rename_ssa_sequential(&topological_sort(&joined)?);
     }
-    Ok(out)
 }
 
 /// A term of a sum that the sum alone reads: how many times it is taken, what it computes, and where it is the total
@@ -200,6 +205,7 @@ fn under(
     scope: &Body,
     above: &mut Vec<Arc<Statement>>,
     around: &mut Vec<Loop>,
+    counts: &OnceCell<HashMap<Name, usize>>,
 ) -> Result<Option<Body>> {
     let computes = |stmt: &&Arc<Statement>| !stmt.has_side_effects();
     for (at, stmt) in scope.stmts().iter().enumerate() {
@@ -210,7 +216,7 @@ fn under(
         let beside = scope.stmts().iter().filter(computes);
         above.extend(beside.filter(|other| !Arc::ptr_eq(other, stmt)).cloned());
         around.push(l.clone());
-        let inner = under(kernel, &l.body, above, around)?;
+        let inner = under(kernel, &l.body, above, around, counts)?;
         above.truncate(depth);
         around.pop();
         if let Some(inner) = inner {
@@ -224,13 +230,12 @@ fn under(
         .cloned()
         .collect();
     let ahead = Body::new(ahead);
-    let mut counts: Option<HashMap<Name, usize>> = None;
     // The last reader first: a maximum that another one reads is read with it.
     for (at, stmt) in scope.stmts().iter().enumerate().rev() {
         let Statement::Assign(reader) = &**stmt else {
             continue;
         };
-        let counts = &*counts.get_or_insert_with(|| read_counts(kernel, &HashSet::new()));
+        let counts = counts.get_or_init(|| read_counts(kernel, &HashSet::new()));
         let Some((op, form)) = terms(reader, scope, counts) else {
             continue;
         };
