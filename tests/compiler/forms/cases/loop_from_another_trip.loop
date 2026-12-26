@@ -1,0 +1,20 @@
+# A loop whose trips wait on no other reads every trip once, whichever comes first. One that starts at another trip
+# and comes round, `(k + 1) % 4`, starts at its first.
+# body
+for i in 0..3:
+  for k in 0..4:
+    f32 x = load X[i, k]
+    s <- add(s, x) over k
+  O[i] = s
+# body
+for i in 0..3:
+  for k in 0..4:
+    f32 x = load X[(i + 2) % 3, (k + 1) % 4]
+    s <- add(s, x) over k
+  O[(i + 2) % 3] = s
+# form
+for a0 in 0..3:
+  for a1 in 0..4:
+    f32 in0 = load X[a0, a1]
+    acc0 <- add(acc0, in0) over a1
+  O[a0] = acc0

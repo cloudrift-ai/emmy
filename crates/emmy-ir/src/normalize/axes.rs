@@ -354,6 +354,67 @@ pub(crate) fn loops_walked_forwards(body: &Body) -> Body {
     })
 }
 
+/// Whether `part` reads `axis`, a coordinate of `extent` values, from another trip on and round again:
+/// `(axis + 3) % extent`. Every trip is read once so, whichever comes first.
+fn from_another_trip(part: &Expression, axis: Name, extent: i64) -> bool {
+    let Some((Operation::Remainder, [inner, by])) = part.operation() else {
+        return false;
+    };
+    by.int_literal() == Some(extent)
+        && affine_form(inner, &|name| name == axis).is_some_and(|(start, taken)| {
+            taken.get(&axis) == Some(&1) && start.int_literal().is_some_and(|start| start > 0)
+        })
+}
+
+/// `body` with every loop whose trips can be taken in any order started at its first trip: where everything that
+/// reads the coordinate reads it from one other trip on and round again, `X[(k + 1) % n]`, the loop reads the
+/// coordinate itself. The trips are the same ones in another order, and the order says nothing of such a loop.
+pub(crate) fn loops_from_their_first_trip(body: &Body) -> Body {
+    body.map_stmts(&mut |stmt| {
+        let Statement::Loop(l) = &**stmt else {
+            return Some(stmt.clone());
+        };
+        let (axis, extent) = (l.axis.name, l.axis.extent.as_static());
+        let Some(extent) = extent.filter(|_| l.range.is_none() && trips_in_any_order(l)) else {
+            return Some(stmt.clone());
+        };
+        let mut found: Option<Expression> = None;
+        for held in l.body.iter_stmts() {
+            Statement::map_expressions(&held, &mut |e| {
+                let parts = e.subterms();
+                let part = parts
+                    .iter()
+                    .find(|part| from_another_trip(part, axis, extent));
+                found = found.take().or(part.cloned());
+                e.clone()
+            });
+        }
+        let Some(found) = found else {
+            return Some(stmt.clone());
+        };
+        // Every read of the coordinate is that one: with it set aside, nothing reads the coordinate.
+        let mut taken = calls::names(&l.body);
+        let aside = (0..)
+            .map(|index| Name::new(&format!("{axis}__trip{index}")))
+            .find(|name| taken.insert(*name))
+            .expect("a name not taken");
+        let mut reads = false;
+        let turned = l.body.map(&mut |held| {
+            Some(vec![Statement::map_expressions(held, &mut |e| {
+                let made = e.replacing(&found, &Expression::var(&aside));
+                reads |= made.reads(axis);
+                made
+            })])
+        });
+        if reads {
+            return Some(stmt.clone());
+        }
+        let back = HashMap::from([(aside, Expression::var(&axis))]);
+        let turned = turned.map_each(&mut |held| Statement::substitute(held, &back));
+        Some(with_bodies(stmt, vec![turned]))
+    })
+}
+
 // --- the loop a fold names ------------------------------------------------------------------------------------
 
 /// `body` with each fold that names no loop naming the loop it stands in, which is the one it folds over: `acc <-

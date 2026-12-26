@@ -1041,6 +1041,9 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   A loop that stores nothing at its coordinate goes by its loads, where every one reads it taken away. A loop some
   loads read one way and some the other stays as it is: which load would say is no fact of the computation, and by
   the buffers' names it gave one kernel two identities.
+- `loops_from_their_first_trip` — such a loop starts at its first trip. Where everything that reads the coordinate
+  reads it from one other trip on and round again, `X[(k + 1) % n]`, the loop reads the coordinate itself: the trips
+  are the same ones in another order.
 - `drop_size_one_reduce_axes` — a reduction over one trip is its single monoid update, whatever else its loop holds that
   computes values: a reduction inside it stays the reduction it is, over its own axes. This includes
   decode-softmax values that fusion hoists into the enclosing scope; copy-alias elimination then removes the identity
@@ -1118,7 +1121,9 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
 - `signs_outwards` — the sign of a factor is the sign of its product, and the sign of what a sum folds the sign of the
   sum, out to the sum of terms that takes it in. Rounding is symmetric, so both are exact but for the sign of a zero.
   A number that what a sum folds is taken by stands behind the sum the same way, where both are `f32`: the sum of
-  `2.0 * x` is twice the sum of `x`, up to the rounding of the product.
+  `2.0 * x` is twice the sum of `x`, up to the rounding of the product. And the terms of a reduction are of one kind:
+  a sum that folds a sum of terms, `q + q * k`, is a sum for each term, added behind the loop. A term that is the
+  total of another reduction stays in its sum, since the loops of a total are one nest.
 - `chains_in_one_order` — a product, a maximum or a minimum of several values is written one way. `(a * b) * c` and
   `a * (b * c)` are one computation up to the rounding of a product, as two associations of a sum are. The form reads
   such a chain as its operands, whoever named a part of it and whoever else reads that part, and writes them from the

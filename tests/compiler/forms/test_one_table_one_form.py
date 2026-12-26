@@ -79,13 +79,11 @@ MEETS_A_GAP = {
     "unroll_a_reduction",
     "peel_first_trips",
     "split_a_reduction",
-    "start_a_reduction_at_another_trip",
     "fold_several_trips_at_once",
     "fold_an_inner_loop_first",
     "fold_an_inner_loop_at_once",
     "fold_a_total_over_one_trip",
     "swap_the_loops_of_a_reduction",
-    "fold_the_parts_of_a_term_apart",
 }
 
 
