@@ -56,3 +56,20 @@ for a in 0..3:
         f32 w = t * 0.5
         W[a, k, c] = w
   O[a] = s
+# kernel: A loop of one trip starts a sum that a loop inside it goes on with. With the loop of one trip gone, the loop inside starts it.
+for j in 0..2:
+  for p in 0..1:
+    for k in 0..2 seed=false:
+      f32 x = load X[j, k]
+      s <- add(s, x) over p, k
+  O[j] = s
+# kernel: Two loops go on with it, and the first alone starts it.
+for j in 0..2:
+  for p in 0..1:
+    for k in 0..2 seed=false:
+      f32 x = load X[j, k]
+      s <- add(s, x) over p, k
+    for m in 0..2 seed=false:
+      f32 y = load Y[j, m]
+      s <- add(s, y) over p, m
+  O[j] = s

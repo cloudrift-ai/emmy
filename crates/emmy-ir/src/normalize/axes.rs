@@ -21,17 +21,75 @@ pub fn drop_size_one_free_axes(body: &Body) -> Body {
         if let Statement::Loop(l) = &**stmt
             && !l.is_reduce()
             && let Some(only) = l.one_trip()
+            && let Some(held) = without_its_loop(l)
         {
             return Some(
-                l.body
-                    .stmts()
-                    .iter()
+                held.iter()
                     .map(|c| at_trip(c, &l.axis.name, &only))
                     .collect(),
             );
         }
         Some(vec![stmt.clone()])
     })
+}
+
+/// The reductions the loop `l` goes on with: the ones it folds, and the ones a loop inside it that starts none folds.
+fn goes_on_with(l: &Loop, found: &mut HashSet<Name>) {
+    for stmt in l.body.stmts() {
+        match &**stmt {
+            Statement::Accum(a) => {
+                found.insert(a.name);
+            }
+            Statement::Loop(inner) if !inner.seed => goes_on_with(inner, found),
+            _ => {}
+        }
+    }
+}
+
+/// The statements of `l`, a loop of one trip, as they stand with no loop around them. A loop that starts its reductions
+/// starts the ones a loop inside it goes on with, so the first loop of them that folds one starts it now, and a loop
+/// behind that one goes on as it did. `None` where one loop would start a reduction and go on with another, or goes on
+/// with one that an update in `l` itself folds: the loop then stays.
+fn without_its_loop(l: &Loop) -> Option<Vec<Arc<Statement>>> {
+    if !l.seed {
+        return Some(l.body.stmts().to_vec());
+    }
+    let own: HashSet<Name> = (l.body.stmts().iter())
+        .filter_map(|stmt| match &**stmt {
+            Statement::Accum(a) => Some(a.name),
+            _ => None,
+        })
+        .collect();
+    let mut begun: HashSet<Name> = HashSet::new();
+    let mut out = Vec::with_capacity(l.body.len());
+    for stmt in l.body.stmts() {
+        let Statement::Loop(inner) = &**stmt else {
+            out.push(stmt.clone());
+            continue;
+        };
+        if inner.seed {
+            out.push(stmt.clone());
+            continue;
+        }
+        let mut folded = HashSet::new();
+        goes_on_with(inner, &mut folded);
+        if folded.iter().any(|name| own.contains(name)) {
+            return None;
+        }
+        let ahead = folded.iter().filter(|name| begun.contains(*name)).count();
+        if ahead == 0 && !folded.is_empty() {
+            out.push(Arc::new(Statement::Loop(Loop {
+                seed: true,
+                ..inner.clone()
+            })));
+        } else if ahead == folded.len() {
+            out.push(stmt.clone());
+        } else {
+            return None;
+        }
+        begun.extend(folded);
+    }
+    Some(out)
 }
 
 /// `stmt` of a loop over `axis` that takes one trip, at the trip `only`: what folds under it folds over its own axes
@@ -85,6 +143,9 @@ pub fn drop_size_one_reduce_axes(body: &Body) -> Body {
         let Some(only) = l.one_trip() else {
             return Some(vec![stmt.clone()]);
         };
+        let Some(held) = without_its_loop(l) else {
+            return Some(vec![stmt.clone()]);
+        };
         let accums: Vec<&Accum> = l
             .body
             .stmts()
@@ -127,7 +188,7 @@ pub fn drop_size_one_reduce_axes(body: &Body) -> Body {
                 dtype: a.dtype,
             })));
         }
-        for member in l.body.stmts() {
+        for member in &held {
             let member = at_trip(member, &l.axis.name, &only);
             let seed = match &*member {
                 Statement::Accum(a) => seeds.remove(&a.name),
