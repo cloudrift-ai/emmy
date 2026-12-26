@@ -1,23 +1,26 @@
 //! Sibling loops. The reduce loops of one scope that walk one range are one loop wherever none waits on another: which
 //! loop of the source held a reduction says nothing, and one that could stand ahead of the others of its loop does.
-//! A nest that goes on where a sibling ends is one nest with it ([`nests_that_go_on`]), and sibling nests share the
+//! Stores that are one loop in parts are that loop ([`nests_that_go_on`]), and sibling nests share the
 //! loops that are one loop of both ([`nests_over_shared_loops`]).
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::axes::{free, free_chain};
 use super::digits::{divisors, number_itself, with_expressions_simplified};
-use super::simplify::simplify_body;
 use super::{
-    canonicalize_expressions, distinct_names, extend_simplify_ctx, inner_ctx, with_bodies,
+    canonicalize_expressions, distinct_names, extend_simplify_ctx, inner_ctx, operations,
+    rename_ssa_sequential, with_bodies,
 };
 use crate::axis::{Axis, Dim, SYMBOLIC_AXIS_HI};
-use crate::body::{Body, free_names, ordered_sibling_defs};
+use crate::body::{Body, StmtRef, free_names, ordered_sibling_defs};
 use crate::elementwise::Operation;
-use crate::expr::{Affine, Expr, Expression, Interval, Num, SimplifyCtx};
+use crate::expr::{Affine, Expr, Expression, Interval, Num, QuasiAffine, SimplifyCtx};
 use crate::field::Exprs;
-use crate::numbering::{Chains, Key, Number, descriptor, digest, expression_key, walked};
+use crate::numbering::{
+    By, Chains, Key, Number, Told, descriptor, digest, expression_key, prove, walked,
+};
 use crate::order::{ordering_constraints, ring_of, scope_in_store_order};
 use crate::solver::digits::{cut, in_their_digits};
 use crate::solver::solve;
@@ -546,173 +549,391 @@ fn names(held: &[Name]) -> BTreeSet<Name> {
     held.iter().copied().collect()
 }
 
-/// A nest with its expressions simplified and in their one spelling: what its skeleton and its integers are read of.
-fn spelled_out(nest: &Arc<Statement>) -> Result<Body> {
-    let simplified = simplify_body(&Body::new(vec![nest.clone()]))?;
-    canonicalize_expressions(&simplified, &[], true)
+/// A part of a scope that stores: one store of it, or a whole nest, with what it stores computed inside it.
+struct Part {
+    /// The statement of the scope that holds the part, and which stores of that statement are the part's, in order.
+    at: usize,
+    stores: BTreeSet<usize>,
+    /// What the part computes: values of its own, and the statement with no other store.
+    body: Body,
+    /// Whether the part is a whole nest that reads its own store back: the steps of a state, which run in order.
+    steps: bool,
+    /// The number each entry of the index of a single store adds ([`cell`]), the part's loops read from zero.
+    cell: Option<Vec<i64>>,
+    /// The loops of the part that can go on ([`loops_apart`]).
+    loops: Vec<(Loop, i64)>,
 }
 
-/// The integer expressions `body` holds and its loops, each by the node it is: an integer the numbering takes apart
-/// names the expression that adds it, or the axis of the loop whose extent it is ([`crate::numbering::Site`]).
-fn nodes(body: &Body) -> (HashMap<usize, Expression>, HashMap<usize, Loop>) {
-    fn under(e: &Expression, held: &mut HashMap<usize, Expression>) {
-        held.insert(Arc::as_ptr(&e.0) as usize, e.clone());
-        e.children().iter().for_each(|child| under(child, held));
-    }
-    let (mut held, mut loops) = (HashMap::new(), HashMap::new());
-    for stmt in body.iter_stmts() {
-        (stmt.own_expressions().iter()).for_each(|e| under(e, &mut held));
-        if let Statement::Loop(l) = &*stmt {
-            loops.insert(Arc::as_ptr(&l.axis) as usize, l.clone());
+/// `stmt` with those of its stores alone that `kept` says, told by their order in it, and what they and the totals it
+/// folds for others read.
+fn with_stores(stmt: &Arc<Statement>, kept: &dyn Fn(usize) -> bool) -> Result<Vec<Arc<Statement>>> {
+    let mut met = 0;
+    let cut = Body::new(vec![stmt.clone()]).map_stmts(&mut |inner| {
+        let stores = matches!(**inner, Statement::Write(_));
+        met += usize::from(stores);
+        (!stores || kept(met - 1)).then(|| inner.clone())
+    });
+    let totals: Vec<Name> = (stmt.nested().iter())
+        .flat_map(|held| held.escaping_states())
+        .collect();
+    Ok(cut.pruned(&totals)?.stmts().to_vec())
+}
+
+impl Part {
+    /// The parts of `scope`: each store of it, and a nest whole where a store of it reads its own buffer back. `above`
+    /// holds the statements around the scope: a value read from there is computed in the part too. A part that reads a
+    /// total a loop around it still folds is none.
+    fn of(scope: &Body, above: &[Arc<Statement>]) -> Result<Vec<Part>> {
+        let computes = |stmt: &&Arc<Statement>| !stmt.has_side_effects();
+        let ahead: Vec<Arc<Statement>> = (above.iter())
+            .chain(scope.stmts().iter().filter(computes))
+            .cloned()
+            .collect();
+        let folds = |stmt: &Arc<Statement>| match &**stmt {
+            Statement::Accum(_) => true,
+            Statement::Loop(l) => !l.seed,
+            _ => false,
+        };
+        let part = |at: usize, stores: BTreeSet<usize>| -> Result<Part> {
+            let held = with_stores(&scope.stmts()[at], &|store| stores.contains(&store))?;
+            let body = Body::new(ahead.iter().cloned().chain(held).collect()).pruned(&[])?;
+            let (loaded, stored) = body.buffers();
+            let steps = stored.iter().any(|buffer| loaded.contains(buffer));
+            let mut loops = loops_apart(&body);
+            if steps {
+                loops.truncate(1);
+            }
+            let from_zero = loops.first().map_or(&body, |(l, _)| &l.body);
+            let cell = (!steps).then(|| cell(from_zero)).flatten();
+            Ok(Part {
+                at,
+                stores,
+                body,
+                steps,
+                cell,
+                loops,
+            })
+        };
+        let mut out = Vec::new();
+        for (at, stmt) in scope.stmts().iter().enumerate() {
+            let count = Body::new(vec![stmt.clone()]).writes().len();
+            let each: Vec<Part> = (0..count)
+                .map(|store| part(at, BTreeSet::from([store])))
+                .collect::<Result<_>>()?;
+            if each.iter().any(|part| part.steps) {
+                out.push(part(at, (0..count).collect())?);
+            }
+            out.extend(each.into_iter().filter(|part| !part.steps));
         }
+        out.retain(|part| !part.body.stmts().iter().any(folds));
+        Ok(out)
     }
-    (held, loops)
 }
 
-/// The one nest `stmts[first]` and `stmts[next]` are where the second goes on where the first ends.
+/// The free loops of `part` from the outermost, each as the nest with that loop around all the part computes, and its
+/// trips: they can stand in any order, so the part may go on along any of them. Each is from zero, and tells the cells
+/// the part stores apart. None where the part is no loop.
+fn loops_apart(part: &Body) -> Vec<(Loop, i64)> {
+    let Some((held, ahead)) = part.stmts().split_last() else {
+        return Vec::new();
+    };
+    let Statement::Loop(l) = &**held else {
+        return Vec::new();
+    };
+    let whole = (Some(0), l.axis.extent.as_static());
+    let (Some(from), Some(to)) =
+        (l.range.as_ref()).map_or(whole, |(from, to)| (from.int_literal(), to.int_literal()))
+    else {
+        return Vec::new();
+    };
+    let inside = ahead.iter().chain(l.body.stmts()).cloned().collect();
+    let l = Loop {
+        range: None,
+        body: moved(&Body::new(inside), l.axis.name, from),
+        ..sized(l, to - from)
+    };
+    if !free(&l) {
+        return Vec::new();
+    }
+    let (chain, terminal) = free_chain(&l);
+    let stands = |at: usize| {
+        let held = &chain[at];
+        let along = |write: &StmtRef| {
+            matches!(&**write.stmt(), Statement::Write(write)
+                if write.index.iter().any(|e| e.reads(held.axis.name)))
+        };
+        let apart = held.axis.window.is_none() && terminal.writes().iter().all(along);
+        let trips = held.axis.extent.as_static().filter(|_| apart)?;
+        let rest = (0..chain.len()).rev().filter(|other| *other != at);
+        let body = rest.fold(terminal.clone(), |body, other| chain[other].around(body));
+        let body = match at {
+            0 => l.body.clone(),
+            _ => body,
+        };
+        Some((
+            Loop {
+                body,
+                ..held.clone()
+            },
+            trips,
+        ))
+    };
+    (0..chain.len()).filter_map(stands).collect()
+}
+
+/// The number each entry of the index of the one store of `body` adds; `None` where it holds several, or an entry is no
+/// sum.
+fn cell(body: &Body) -> Option<Vec<i64>> {
+    let stores = body.writes();
+    let [only] = stores.as_slice() else {
+        return None;
+    };
+    let Statement::Write(write) = &**only.stmt() else {
+        return None;
+    };
+    let added = |e: &Expression| Some(QuasiAffine::as_written(e)?.constant);
+    write.index.iter().map(added).collect()
+}
+
+/// `body` with the coordinate `axis` read `by` further on.
+fn moved(body: &Body, axis: Name, by: i64) -> Body {
+    if by == 0 {
+        return body.clone();
+    }
+    let on = Expression::binary(Operation::Add, Expression::var(&axis), Expression::int(by));
+    body.substitute(&HashMap::from([(axis, on)]))
+}
+
+/// The trips `from..from + count` of the loop `l`, one of them with no loop around it.
+fn trips(l: &Loop, from: i64, count: i64) -> Body {
+    match count {
+        1 => l
+            .body
+            .substitute(&HashMap::from([(l.axis.name, Expression::int(from))])),
+        _ => sized(l, count).around(moved(&l.body, l.axis.name, from)),
+    }
+}
+
+/// `body`, which stands in the loops `around`, in the normal form its operations have there: what two parts are
+/// compared by. What stands beside a part, and shares its loops or its values, is no part of it, so it says nothing of
+/// how the part is spelled. A part holds fewer stores than the body it is of, so a form asks for smaller ones alone.
+fn formed(body: &Body, around: &[Loop]) -> Result<Body> {
+    operations(&(around.iter().rev()).fold(body.clone(), |body, held| held.around(body)))
+}
+
+/// The scope with some of its parts, by their places, made the one loop given; `None` where no order of its statements
+/// lets the loop stand for them.
+type Possible<'a> = &'a dyn Fn(&[usize], &Arc<Statement>) -> Option<Body>;
+
+/// Whether an expression of `body` takes a coordinate as often as `walk` says, or by a number `walk` says: `f / (t + 2)`,
+/// the walk of `f / 2` and `f / 3`. Those are two computations and no places of one, and no index is spelled so.
+fn scales_by(body: &Body, walk: Name) -> bool {
+    fn within(e: &Expression, walk: Name) -> bool {
+        let scales = match e.operation() {
+            Some((Operation::Multiply, [one, other])) => {
+                (one.reads(walk) && !other.free_vars().is_empty())
+                    || (other.reads(walk) && !one.free_vars().is_empty())
+            }
+            Some((Operation::Divide | Operation::Remainder, [_, by])) => by.reads(walk),
+            _ => false,
+        };
+        scales || e.children().iter().any(|child| within(child, walk))
+    }
+    let stmts = body.iter_stmts();
+    let mut held = stmts.iter().flat_map(|stmt| stmt.own_expressions());
+    held.any(|e| within(&e, walk))
+}
+
+/// Two or more of `parts` that are one loop, by their places, and that loop.
 ///
-/// Two nests of one skeleton are one computation at two places, and their integers, in the order the skeleton fixes,
-/// say where ([`Body::told`]). The expressions that add those integers are the table of that computation, a row a
-/// nest, and the solver ([`solve`]) says its parameters and what each nest passes for each. The second goes on where
-/// the first ends where the two fill the box side by side: every parameter takes the same values at both but one,
-/// which the first passes as its outer loop and the second takes over the values past the first's. Every other loop
-/// of the two has one extent.
-fn gone_on(stmts: &[Arc<Statement>], first: usize, next: usize) -> Result<Option<Arc<Statement>>> {
-    let (Statement::Loop(a), Statement::Loop(b)) = (&*stmts[first], &*stmts[next]) else {
-        return Ok(None);
+/// A part goes on where another ends where one of them is a loop, and a loop of it taken as much longer is the two: its
+/// trips past its own, or the one ahead of its first, compute what the other part does as they stand
+/// ([`Body::told`]), each in the form it takes alone. Parts that are no loop each a trip of one are a walk by the
+/// proof the roll of a recurrence takes ([`prove`]), where they store cells side by side along one entry of the index,
+/// the last such entry first. `possible` puts the loop in the place of the parts.
+fn one_loop(parts: &[Part], around: &[Loop], possible: Possible) -> Result<Option<Body>> {
+    let is: Vec<OnceCell<Told>> = vec![OnceCell::new(); parts.len()];
+    let told = |at: usize| -> Result<&Told> {
+        if let Some(told) = is[at].get() {
+            return Ok(told);
+        }
+        let own = match parts[at].loops.first() {
+            Some((l, own)) => trips(l, 0, *own),
+            None => parts[at].body.clone(),
+        };
+        let told = formed(&own, around)?.told();
+        Ok(is[at].get_or_init(|| told))
     };
-    let extent = |l: &Loop| {
-        l.axis
-            .extent
-            .as_static()
-            .filter(|_| l.axis.window.is_none())
-    };
-    let (Some(trips), Some(more)) = (extent(a), extent(b)) else {
-        return Ok(None);
-    };
-    let storing = |l: &Loop| free(l) && !l.body.writes().is_empty();
-    let (own, its) = (
-        Body::new(vec![stmts[first].clone()]),
-        Body::new(vec![stmts[next].clone()]),
-    );
-    let touches = |body: &Body| (names(&body.buffers().0), names(&body.buffers().1));
-    let ((loads, stores), (others, stored)) = (touches(&own), touches(&its));
-    if !storing(a) || !storing(b) || loads != others || stores != stored {
-        return Ok(None);
-    }
-    // The pair runs in the order of its cells once it is one nest: where it stood the other way round, neither
-    // reads what the pair stores.
-    if next < first && !loads.is_disjoint(&stores) {
-        return Ok(None);
-    }
-    let (own, its) = (spelled_out(&stmts[first])?, spelled_out(&stmts[next])?);
-    let (ours, theirs) = (&own.apart().integers, &its.apart().integers);
-    if own.skeleton() != its.skeleton() || ours.len() != theirs.len() {
-        return Ok(None);
-    }
-    // The second goes on only where the first, written at the trips past its own, is the second, skeleton and
-    // integers. That is read in one pass over the nest, and the solver is asked of such a pair alone: its search
-    // for the box of two large nests that are no such pair does not end.
-    let on = Expression::binary(
-        Operation::Add,
-        Expression::var(&a.axis.name),
-        Expression::int(trips),
-    );
-    let past: Arc<Statement> = Arc::new(Statement::Loop(Loop {
-        body: a.body.substitute(&HashMap::from([(a.axis.name, on)])),
-        ..sized(a, more)
-    }));
-    if spelled_out(&past)?.told() != its.told() {
-        return Ok(None);
-    }
-    let ((held, loops), (other, their)) = (nodes(&own), nodes(&its));
-    let (mut table, mut outer) = ([Vec::new(), Vec::new()], None);
-    for (here, there) in ours.iter().zip(theirs) {
-        match (loops.get(&here.place), their.get(&there.place)) {
-            // The loops of the two have one extent each, but the outer ones.
-            (Some(_), Some(_)) if here.value == there.value => continue,
-            (Some(l), Some(m)) if l.axis.name == a.axis.name && m.axis.name == b.axis.name => {
-                outer = Some((l.axis.name, m.axis.name));
+    let loops = parts.iter().enumerate();
+    for (at, part, l, own) in
+        loops.flat_map(|(at, part)| part.loops.iter().map(move |(l, own)| (at, part, l, own)))
+    {
+        let lengths = (parts.iter()).flat_map(|part| part.loops.iter().map(|(_, count)| *count));
+        let lengths: BTreeSet<i64> = lengths.chain([1]).collect();
+        // The steps of a state go on only behind the ones they read.
+        let behind = lengths.iter().rev().map(|more| (*own, *more));
+        let ahead = (!part.steps).then_some((-1, 1));
+        for (from, more) in behind.chain(ahead) {
+            let next = trips(l, from, more);
+            let stored = cell(&next);
+            // The parts that store where those trips do: only they are compared.
+            let open = (0..parts.len()).filter(|other| {
+                let other = &parts[*other];
+                other.body.buffers().1 == next.buffers().1
+                    && other.steps == part.steps
+                    && (other.at != part.at || other.stores.is_disjoint(&part.stores))
+                    && match other.steps {
+                        true => other.at > part.at,
+                        false => other.cell == stored,
+                    }
+            });
+            let open: Vec<usize> = open.collect();
+            if open.is_empty() {
                 continue;
             }
-            (None, None) => {}
-            _ => return Ok(None),
-        }
-        match (held.get(&here.place), other.get(&there.place)) {
-            (Some(e), Some(f)) => {
-                table[0].push(e.clone());
-                table[1].push(f.clone());
+            let past = formed(&next, around)?.told();
+            for other in open {
+                if *told(other)? != past {
+                    continue;
+                }
+                let body = moved(&l.body, l.axis.name, from.min(0));
+                let whole = Arc::new(Statement::Loop(Loop {
+                    body,
+                    ..sized(l, own + more)
+                }));
+                if let Some(joined) = possible(&[at, other], &whole) {
+                    return Ok(Some(joined));
+                }
             }
-            // An integer of a subroutine either calls is no place of the nest.
-            (None, None) if here.value == there.value => {}
-            _ => return Ok(None),
         }
     }
-    let ranges = |loops: &HashMap<usize, Loop>| {
-        (loops.values()).fold(SimplifyCtx::empty(), |ctx, held| {
-            extend_simplify_ctx(&ctx, &held.axis)
-        })
-    };
-    let given = [ranges(&loops), ranges(&their)];
-    let [ours, theirs] = table;
-    let Some(solved) = solve(&[ours, theirs], &[&given[0], &given[1]], &|_| false) else {
-        return Ok(None);
-    };
-    let (along, past) = outer.unwrap_or((a.axis.name, b.axis.name));
-    let alone = |e: &Expression, name: Name| {
-        Affine::of(e, &|_| true).is_some_and(|sum| sum.terms == [(name, 1)].into())
-    };
-    let mut moved = 0;
-    for (e, f) in solved.passed[0].iter().zip(&solved.passed[1]) {
-        let (Some(here), Some(there)) = (e.range(&given[0]), f.range(&given[1])) else {
-            return Ok(None);
-        };
-        if here == there && !e.reads(along) && !f.reads(past) {
-            continue;
+    let entries = parts.iter().flat_map(|part| part.cell.iter().map(Vec::len));
+    for entry in (0..entries.max().unwrap_or(0)).rev() {
+        for first in 0..parts.len() {
+            let mut run = vec![first];
+            while let Some(mut cell) = parts[run[run.len() - 1]].cell.clone()
+                && entry < cell.len()
+            {
+                cell[entry] += 1;
+                let next = (0..parts.len()).find(|at| {
+                    parts[*at].cell.as_ref() == Some(&cell)
+                        && parts[*at].body.buffers().1 == parts[first].body.buffers().1
+                });
+                let Some(next) = next else {
+                    break;
+                };
+                run.push(next);
+            }
+            if run.len() < 2 {
+                continue;
+            }
+            // The walk stands inside the loops around the scope, so the parts are read without them.
+            let bodies: Result<Vec<Body>> = (run.iter())
+                .map(|at| formed(&parts[*at].body, &[]))
+                .collect();
+            let Ok(proved) = prove(&bodies?) else {
+                continue;
+            };
+            let steps = proved.steps as i64;
+            let taken: HashSet<Name> = (parts[first].body.defined().iter())
+                .chain(parts[first].body.free())
+                .chain(parts[first].body.axis_names().iter())
+                .copied()
+                .collect();
+            let walk = (0..)
+                .map(|count| Name::new(&format!("trip_{count}")))
+                .find(|name| !taken.contains(name))
+                .expect("a counter has a free name");
+            let Ok(step) = proved.at(&By::Walk(Expression::var(&walk)), 0..steps) else {
+                continue;
+            };
+            if scales_by(&step, walk) {
+                continue;
+            }
+            let whole = Loop::over(Axis::new(&walk, Dim::static_(steps), None), step);
+            if let Some(joined) = possible(&run[..proved.steps], &whole) {
+                return Ok(Some(joined));
+            }
         }
-        let side_by_side = there.lo == here.hi + 1 && there.hi - there.lo + 1 == i128::from(more);
-        if !alone(e, along) || !alone(f, past) || !side_by_side {
-            return Ok(None);
-        }
-        moved += 1;
     }
-    Ok((moved == 1).then(|| Arc::new(Statement::Loop(sized(a, trips + more)))))
+    Ok(None)
 }
 
-/// `body` with each nest that goes on where a sibling of it ends made one nest with it, over both ranges: two nests
-/// of one body, the second at the cells past the first's, are one loop taken that much longer. It takes away the
-/// second loop and adds nothing, and a kernel written in pieces has the form of the one written whole.
+/// `body` with the parts of it that go on from one another one loop: the stores of a buffer that are one computation
+/// at places in a row are one loop over all of them, whatever parts they were given in, two loops, a loop and its
+/// trips, or every trip written out. What a part computes is read with it, wherever in the scopes around it the value
+/// stands, so the parts of one loop with two stores are read alike. It decides nothing but that: a kernel written in
+/// pieces has the form of the one written whole.
 pub(super) fn nests_that_go_on(body: &Body) -> Result<Body> {
-    let mut stmts: Vec<Arc<Statement>> = Vec::with_capacity(body.len());
-    for stmt in body.stmts() {
-        stmts.push(match &**stmt {
-            Statement::Loop(l) if !l.body.writes().is_empty() => {
-                let inner = nests_that_go_on(&l.body)?;
-                match inner.ptr_eq(&l.body) {
-                    true => stmt.clone(),
-                    false => with_bodies(stmt, vec![inner]),
-                }
-            }
-            _ => stmt.clone(),
-        });
+    if body.writes().len() == body.buffers().1.len() {
+        return Ok(body.clone());
     }
-    let nest = |stmt: &Arc<Statement>| matches!(&**stmt, Statement::Loop(l) if !l.body.writes().is_empty());
-    'again: loop {
-        let nests: Vec<usize> = (0..stmts.len()).filter(|at| nest(&stmts[*at])).collect();
-        for &first in &nests {
-            for &next in nests.iter().filter(|next| **next != first) {
-                let one = gone_on(&stmts, first, next)?;
-                let joined = one.and_then(|one| {
-                    joined_at(&stmts, first.min(next), first.max(next), one, false)
-                });
-                if let Some(joined) = joined {
-                    stmts = joined;
-                    continue 'again;
-                }
+    // A part is read with copies of the values it computes, so every value and every loop has a name of its own.
+    let given = rename_ssa_sequential(body);
+    let mut out = given.clone();
+    while let Some(joined) = joined_under(&out, &mut Vec::new(), &mut Vec::new())? {
+        out = rename_ssa_sequential(&joined);
+    }
+    Ok(match out.ptr_eq(&given) {
+        true => body.clone(),
+        false => out,
+    })
+}
+
+/// `scope`, under the loops `around` and the values `above` of their bodies, with the parts of one loop made it, in
+/// the first scope that holds such; `None` where none does.
+fn joined_under(
+    scope: &Body,
+    above: &mut Vec<Arc<Statement>>,
+    around: &mut Vec<Loop>,
+) -> Result<Option<Body>> {
+    // One store of each buffer goes on from no other.
+    let stores = scope.writes();
+    if stores.len() == scope.buffers().1.len() {
+        return Ok(None);
+    }
+    for (at, stmt) in scope.stmts().iter().enumerate() {
+        let Statement::Loop(l) = &**stmt else {
+            continue;
+        };
+        if l.body.writes().is_empty() {
+            continue;
+        }
+        let depth = above.len();
+        let computes = scope.stmts().iter().filter(|stmt| !stmt.has_side_effects());
+        above.extend(computes.cloned());
+        around.push(l.clone());
+        let inner = joined_under(&l.body, above, around)?;
+        above.truncate(depth);
+        around.pop();
+        if let Some(inner) = inner {
+            let mut stmts = scope.stmts().to_vec();
+            stmts[at] = with_bodies(stmt, vec![inner]);
+            return Ok(Some(Body::new(stmts)));
+        }
+    }
+    let mut parts = Part::of(scope, above)?;
+    // The cells say which part is read first, and no place in the text.
+    parts.sort_by(|a, b| a.cell.cmp(&b.cell));
+    let possible = |of: &[usize], whole: &Arc<Statement>| -> Option<Body> {
+        let first = of.iter().map(|part| parts[*part].at).min()?;
+        let mut held = Vec::with_capacity(scope.len() + 1);
+        for (at, stmt) in scope.stmts().iter().enumerate() {
+            if at == first {
+                held.push(whole.clone());
+            }
+            let gone: BTreeSet<usize> = (of.iter().map(|part| &parts[*part]))
+                .filter(|part| part.at == at)
+                .flat_map(|part| part.stores.iter().copied())
+                .collect();
+            match gone.is_empty() {
+                true => held.push(stmt.clone()),
+                false => held.extend(with_stores(stmt, &|store| !gone.contains(&store)).ok()?),
             }
         }
-        return Ok(body.rebuilt(stmts));
-    }
+        scope_in_store_order(&Body::new(held))
+    };
+    one_loop(&parts, around, &possible)
 }
 
 // --- nests over the same loops -----------------------------------------------------------------------------

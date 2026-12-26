@@ -1063,8 +1063,15 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   A nest with two such loops, or that reads the state at the step it stores, keeps its order. A cross-CTA partition
   coordinate occupies the workspace's leading index, so the same rule keeps it outside the axes it partitions without
   a naming convention.
-- `nests_that_go_on` — two sibling nests are one over both ranges where the second is the first at the trips past its
-  own, by the comparison of two steps: a kernel written in pieces has the form of the one written whole.
+- `nests_that_go_on` — the stores of one buffer that are one computation at places in a row are one loop over all of
+  them, whatever parts they were given in: two loops, a loop and a trip beside it, one loop with a store for each part,
+  or every trip written out. A part is one store with all it computes, wherever in the scopes around it a value stands,
+  and two parts are compared by the normal form each has alone. A loop goes on where its next trips, or the one ahead
+  of its first, are the other part. Trips are a walk by the proof the roll of a recurrence takes, where they store
+  cells side by side. Parts that leave a hole stay apart. A nest that reads its own store back is the steps of a state:
+  it goes on whole, behind the steps it reads. The step stands ahead of the sharing of loops, and runs again once the
+  values have taken their form. Parts that are alike only once what they compute is a subroutine are joined last, and
+  the kernel is then read again.
 - `nests_over_shared_loops` — sibling nests that store share the loops that are one loop of both. The shared loops
   stand outermost, and each nest keeps its other loops inside.
   - **Which loops are one** is read off the buffers the nests touch: two loops where both nests touch one buffer at one

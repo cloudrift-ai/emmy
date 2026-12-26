@@ -1,0 +1,73 @@
+# One loop written in parts: whole, its last trip beside it, its first, two halves of which one takes two signs that
+# cancel, the halves in one loop of two stores, and every trip written out. The stores of one buffer that are one
+# computation at places in a row are one loop over all of them, whatever parts the kernel was given in.
+# body
+for i in 0..4:
+  f32 x = load X[i]
+  f32 c = load C[i]
+  p = x * c
+  O[i] = p
+# body
+for i in 0..3:
+  f32 x = load X[i]
+  f32 c = load C[i]
+  p = x * c
+  O[i] = p
+f32 y = load X[3]
+f32 d = load C[3]
+q = y * d
+O[3] = q
+# body
+f32 y = load X[0]
+f32 d = load C[0]
+q = y * d
+for i in 0..3:
+  f32 x = load X[i + 1]
+  f32 c = load C[i + 1]
+  p = x * c
+  O[i + 1] = p
+O[0] = q
+# body
+for i in 0..2:
+  f32 x = load X[i]
+  f32 c = load C[i]
+  p = x * c
+  O[i] = p
+for i in 0..2:
+  f32 x = load X[i + 2]
+  f32 c = load C[i + 2]
+  p = -x * -c
+  O[i + 2] = p
+# body
+for i in 0..2:
+  f32 x = load X[i]
+  f32 c = load C[i]
+  p = x * c
+  f32 y = load X[i + 2]
+  f32 d = load C[i + 2]
+  q = d * y
+  O[i + 2] = q
+  O[i] = p
+# body
+f32 x0 = load X[0]
+f32 x1 = load X[1]
+f32 x2 = load X[2]
+f32 x3 = load X[3]
+f32 c0 = load C[0]
+f32 c1 = load C[1]
+f32 c2 = load C[2]
+f32 c3 = load C[3]
+p0 = x0 * c0
+p1 = x1 * c1
+p2 = x2 * c2
+p3 = x3 * c3
+O[2] = p2
+O[0] = p0
+O[3] = p3
+O[1] = p1
+# form
+for a0 in 0..4:
+  f32 in0 = load C[a0]
+  f32 in1 = load X[a0]
+  v0 = in0 * in1
+  O[a0] = v0

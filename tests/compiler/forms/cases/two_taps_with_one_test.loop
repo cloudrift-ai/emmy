@@ -1,7 +1,7 @@
 # Two taps whose tests do not move with their rows: the second reads the row one step on, but its test is not the
-# first's one step on. The loop of the rows is cut where each test turns, three parts in all. What is left of a tap
-# is a row of the history, or of the new rows, by its weight: one value at several places, a subroutine the parts
-# call.
+# first's one step on. The loop of the rows is cut where each test turns, and each store takes the parts that are one
+# computation as one loop, two parts a store. What is left of a tap is a row of the history, or of the new rows, by its
+# weight: one value at several places, a subroutine the parts call.
 # body
 for t in 0..12:
   for c in 0..16:
@@ -31,19 +31,15 @@ sub s_a9a06fdebe53(p0 in 0..11, p1 in 0..16, p2 in 0..2) -> v0:
   in1 = load P[p1, p2]
   v0 = in0 * in1
 for a0 in 0..16:
-  v0 = call s_cc70c2a4d36d[H, P](0, a0, 0)
-  v1 = call s_cc70c2a4d36d[H, P](1, a0, 1)
-  one[0, a0] = v0
-  two[0, a0] = v1
-for a1 in 1..3 of 12:
-  for a2 in 0..16:
-    v2 = call s_cc70c2a4d36d[H, P](a1, a2, 0)
-    v3 = call s_a9a06fdebe53[X, P](a1 - 1, a2, 1)
-    one[a1, a2] = v2
-    two[a1, a2] = v3
+  v0 = call s_cc70c2a4d36d[H, P](1, a0, 1)
+  for a1 in 0..11:
+    v1 = call s_a9a06fdebe53[X, P](a1, a0, 1)
+    two[a1 + 1, a0] = v1
+  for a2 in 0..3:
+    v2 = call s_cc70c2a4d36d[H, P](a2, a0, 0)
+    one[a2, a0] = v2
+  two[0, a0] = v0
 for a3 in 3..12:
   for a4 in 0..16:
-    v4 = call s_a9a06fdebe53[X, P](a3 - 2, a4, 0)
-    v5 = call s_a9a06fdebe53[X, P](a3 - 1, a4, 1)
-    one[a3, a4] = v4
-    two[a3, a4] = v5
+    v3 = call s_a9a06fdebe53[X, P](a3 - 2, a4, 0)
+    one[a3, a4] = v3

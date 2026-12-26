@@ -138,5 +138,10 @@ def test_no_parameter_reads_the_axis_of_a_loop_of_its_subroutine(kernel: str) ->
     checked(kernel)
 
 
+@pytest.mark.parametrize("kernel", _kernels("loop_given_in_parts"))
+def test_the_parts_of_a_loop_give_one_answer(kernel: str) -> None:
+    _final(kernel)
+
+
 def test_every_list_is_replayed() -> None:
     assert _replayed == {path.stem for path in ANSWERS.glob("*.loop")}

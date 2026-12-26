@@ -203,7 +203,13 @@ fn normalize_uncached(body: &Body) -> Result<Body> {
     if ruled.ptr_eq(&written) {
         return Ok(written);
     }
-    operations(&ruled)
+    let normal = operations(&ruled)?;
+    // Parts of a loop can be alike only once what they compute is named, and are one loop then. The kernel is read
+    // again as it is with them joined: each time it holds fewer stores.
+    match normal.writes().len() < ruled.writes().len() {
+        true => normalize_uncached(&normal),
+        false => Ok(normal),
+    }
 }
 
 /// [`operations`], computed afresh.

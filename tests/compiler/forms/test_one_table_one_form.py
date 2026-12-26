@@ -73,8 +73,6 @@ RESPELLERS |= {
 MEETS_A_GAP = {
     "cut_a_loop_into_digits",
     "join_two_nested_loops",
-    "split_a_loop_in_two",
-    "give_the_stores_of_a_loop_two_loops",
     "unroll_a_reduction",
     "peel_first_trips",
     "split_a_reduction",

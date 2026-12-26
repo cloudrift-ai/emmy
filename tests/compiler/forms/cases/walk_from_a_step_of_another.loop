@@ -45,21 +45,9 @@ sub s_5b7a1c573b61(p0 in 0..4, p1 in 0..5) -> v1 seed s_2f377aad2ac5[X, Z]:
   v0 = recur(p0 - 1, p1)
   v1 = maximum(in0, v0)
 for a0 in 0..5:
-  v0 = call s_5b7a1c573b61[Y, X, Z](0, a0)
-  v1 = call s_5b7a1c573b61[Y, X, Z](1, a0)
-  v2 = call s_5b7a1c573b61[Y, X, Z](2, a0)
-  v3 = call s_5b7a1c573b61[Y, X, Z](3, a0)
-  v4 = call s_cb7cbcc38518[X, Z](0, a0)
-  v5 = call s_cb7cbcc38518[X, Z](1, a0)
-  v6 = call s_cb7cbcc38518[X, Z](2, a0)
-  v7 = call s_cb7cbcc38518[X, Z](3, a0)
-  v8 = call s_cb7cbcc38518[X, Z](4, a0)
-  Y_out[0, a0] = v0
-  Y_out[1, a0] = v1
-  Y_out[2, a0] = v2
-  Y_out[3, a0] = v3
-  X_out[0, a0] = v4
-  X_out[1, a0] = v5
-  X_out[2, a0] = v6
-  X_out[3, a0] = v7
-  X_out[4, a0] = v8
+  for a1 in 0..4:
+    v0 = call s_5b7a1c573b61[Y, X, Z](a1, a0)
+    Y_out[a1, a0] = v0
+  for a2 in 0..5:
+    v1 = call s_cb7cbcc38518[X, Z](a2, a0)
+    X_out[a2, a0] = v1
