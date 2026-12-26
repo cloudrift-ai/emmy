@@ -544,6 +544,9 @@ file builds with no `sorry` and no new axiom. A lemma that cannot be proved as s
 the kernel, or the set of places, that stops it, and proposes the changed statement. It does not edit `Statements.lean`
 itself.
 
+L5 is done: `Main.lean` proves both theorems. `uniqueness` rests on `nests_unique` alone and `existence` on `nests_exist`
+alone, both of step 5. No lemma was missing or too weak for them.
+
 **L6. The tie to the unroll.** Build `Check.lean` into a program that reads a kernel of the opset and prints its
 table. Write the kernel out from Python in a format both sides read. Hold the test of "How it is tied to the
 normalizer", skipping where Lean is not installed. Done when: the test runs over every seed and a sample of its
