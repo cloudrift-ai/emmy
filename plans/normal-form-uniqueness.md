@@ -450,9 +450,10 @@ table with another:
 | 4 | 154 | 80 | 32 | 106 |
 | 5 | 2,270 | 949 | 448 | 1,769 |
 | 6 | 40,613 | 13,759 | 7,135 | 33,989 |
+| 7 | 886,805 | 244,634 | 137,370 | 779,541 |
 
-`test_enumerate.py` pins the sizes up to 5, in a few seconds. Size 6 takes under a minute to list and to read, and is
-for a run on another machine. Left open:
+`test_enumerate.py` pins the sizes up to 5, in a few seconds. Listing and reading size 6 takes under a minute, and size
+7 takes 23 minutes and 0.4 GB in one process: both are for a run on another machine. Left open:
 
 - A row's reduction over `X[3 * i + j]` starts at size 6. Two reductions in one loop meet the same two in two loops
   at size 7.
