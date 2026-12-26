@@ -1,4 +1,8 @@
+import Mathlib.Algebra.BigOperators.Group.Finset.Basic
+import NormalForm.Box
 import NormalForm.Normal
+import NormalForm.Rules
+import NormalForm.Share
 
 /-!
 # What is proved
@@ -18,6 +22,10 @@ of the same name in the file of its step:
 | `Index.lean` | 2 | this file |
 | `Roll.lean` | 3 to 5 | `Terms`, `Index` |
 | `Main.lean` | the theorems | `Roll` |
+| `Edges.lean` | a box has one set of edges | this file |
+| `Cut.lean` | a set of points has one cut into boxes | `Edges` |
+| `Merge.lean` | sharing loops has one result | this file |
+| `Facts.lean` | facts about joining and sharing | `Edges` |
 
 - A proof uses a lemma of an earlier step as the theorem in the file of that step.
 - A proof file adds what helper lemmas it needs, and changes no statement. A lemma that cannot be proved as it stands is
@@ -67,48 +75,77 @@ def spelled_fixed : Prop := ∀ t : Tree, t.isSum → Spelled t → spell (term 
 /-- Two terms are equal by the laws exactly where their spellings are one tree. -/
 def spell_iff : Prop := ∀ s t : Term, Equal s t ↔ spell s = spell t
 
-/-! ### Step 2. An index has one spelling
+/-! ### Step 2. An integer has one spelling
 
 This is the main lemma. -/
 
-/-- Every function from `0..N` to the integers is a constant plus multiples of `x`, `x / 2`, up to `x / (N - 1)`, for
-exactly one list of integers. -/
-def quotients_unique : Prop :=
-  ∀ (N : ℕ) (f : ℕ → ℤ), 1 ≤ N →
-    ∃! a : ℤ × List ℤ, a.2.length = N - 1 ∧ ∀ x < N, f x = a.1 + quotients a.2 x
+/-- The point `x` with trip `v` in loop `i`, and every loop inside that one at its first trip. -/
+def cut (x : List ℕ) (i v : ℕ) : List ℕ := x.take i ++ v :: List.replicate (x.length - i - 1) 0
 
-/-- Two indices that agree at every trip are one. -/
-def index_unique : Prop :=
-  ∀ (trips : ℕ) (a b : Affine), 0 < trips → a.Fits trips → b.Fits trips → (∀ x < trips, a.at_ x = b.at_ x) → a = b
+/-- What the points of `n` loops are, one inside the other, where every loop takes a trip whenever it runs. With a point
+they hold the first point of every trip before it. -/
+structure Full (n : ℕ) (points : List (List ℕ)) : Prop where
+  pos : 0 < n
+  some : points ≠ []
+  nodup : points.Nodup
+  length : ∀ x ∈ points, x.length = n
+  cut : ∀ x ∈ points, ∀ i < n, ∀ v ≤ x.getD i 0, cut x i v ∈ points
 
-/-- Every integer that reads one trip has a spelling. -/
-def index_exists : Prop :=
-  ∀ (trips : ℕ) (f : ℕ → ℤ), 0 < trips → ∃ a : Affine, a.Fits trips ∧ ∀ x < trips, a.at_ x = f x
+/-- The points of a nest are such, and so are those of a reduction in it. -/
+def full_line : Prop := ∀ trips : ℕ, 0 < trips → Full 1 (line trips)
 
-/-- A spelling is an index of the opset: with any index `i` for its trip, it is one that gives the same integer. So the
-place of an operand, which reads its position `ahead(t) + k`, is an index of the loops around it. -/
+def full_within : Prop :=
+  ∀ (n : ℕ) (points : List (List ℕ)) (count : List ℕ → ℕ), Full n points → (∀ x ∈ points, 0 < count x) →
+    Full (n + 1) (within points count)
+
+/-- Two sums of parts that agree at every point are one. -/
+def affine_unique : Prop :=
+  ∀ (n : ℕ) (points : List (List ℕ)) (a b : Affine), Full n points → a.Fits points → b.Fits points →
+    (∀ x ∈ points, a.at_ x = b.at_ x) → a = b
+
+/-- An integer that is a sum of one function of each trip has a short spelling, whatever these functions are. -/
+def affine_exists : Prop :=
+  ∀ (n : ℕ) (points : List (List ℕ)) (g : ℕ → ℕ → ℤ), Full n points →
+    ∃ a : Affine, a.Fits points ∧ ∀ x ∈ points, a.at_ x = ∑ i ∈ Finset.range n, g i (x.getD i 0)
+
+/-- Every function of the points has exactly one spelling, short or long. -/
+def integer_unique : Prop :=
+  ∀ (n : ℕ) (points : List (List ℕ)) (f : List ℕ → ℤ), Full n points →
+    ∃! i : Integer, i.Fits points ∧ ∀ x ∈ points, i.at_ points x = f x
+
+/-- A short spelling is an index of the opset: with an index for each trip, it is one that gives the same integer. -/
 def index_in_opset : Prop :=
-  ∀ (a : Affine) (i : Index) (at_ : List (Name × ℤ)) (x : ℕ), i.eval at_ = some (x : ℤ) →
-    (a.index i).eval at_ = some (a.at_ x)
+  ∀ (points : List (List ℕ)) (a : Affine) (trips : List Index) (at_ : List (Name × ℤ)) (x : List ℕ), a.Fits points →
+    (∀ i, (trips.getD i (.lit 0)).eval at_ = some (x.getD i 0 : ℤ)) → (a.index trips).eval at_ = some (a.at_ x)
+
+/-- The position a long spelling reads, for a loop inside others: `ahead` operands stand ahead of those of the point `x`,
+and `ahead` is a sum of parts that reads the position of `x`. The position in a nest is its trip. So by `index_in_opset`,
+loop by loop from the nest inward, the position is an index of the opset, and a long spelling is too. -/
+def position_in_opset : Prop :=
+  ∀ (n : ℕ) (points : List (List ℕ)) (count : List ℕ → ℕ), Full n points → ∃ ahead : Affine,
+    ahead.Fits (line points.length) ∧ ∀ x ∈ points, ∀ k < count x,
+      ((within points count).idxOf (x ++ [k]) : ℤ) = ahead.at_ [points.idxOf x] + k
 
 /-! ### Steps 3 and 4. The reductions and their ranges are fixed
 
-A tree holds the groups, their order and how many operands each has. So the operands of a group over all the trips are
-one list, how many are ahead of each trip is a function of that trip, and what is left is one expression for the trees
-of that list. -/
+A tree holds the groups, their order and how many operands each has. So how many trips a reduction takes is a function of
+the point, and what is left is one expression for the operands at the points inside it. -/
 
-/-- Two expressions that give the same tree at every trip are one, the ranges of their reductions included. -/
+/-- Two expressions that give the same tree at every point are one, the ranges of their reductions included. -/
 def value_unique : Prop :=
-  ∀ (v w : Value) (trips : ℕ), 0 < trips → v.Fits trips → w.Fits trips → (∀ t < trips, v.at_ t = w.at_ t) → v = w
+  ∀ (v w : Value) (n : ℕ) (points : List (List ℕ)), Full n points → v.Fits points → w.Fits points →
+    (∀ x ∈ points, v.at_ points x = w.at_ points x) → v = w
 
 /-- Trees of one kind in the one spelling have an expression. -/
 def value_exists : Prop :=
-  ∀ (trips : ℕ) (family : ℕ → Tree), 0 < trips → (∀ t < trips, Spelled (family t)) →
-    (∀ t < trips, (family t).kind = (family 0).kind) → ∃ v : Value, v.Fits trips ∧ ∀ t < trips, v.at_ t = family t
+  ∀ (n : ℕ) (points : List (List ℕ)) (family : List ℕ → Tree), Full n points → (∀ x ∈ points, Spelled (family x)) →
+    (∀ x ∈ points, ∀ y ∈ points, (family x).kind = (family y).kind) →
+    ∃ v : Value, v.Fits points ∧ ∀ x ∈ points, v.at_ points x = family x
 
 /-- An expression gives trees of one kind. So the cells of a nest are one computation. -/
 def kind_fixed : Prop :=
-  ∀ (v : Value) (trips : ℕ), v.Fits trips → ∀ s < trips, ∀ t < trips, (v.at_ s).kind = (v.at_ t).kind
+  ∀ (v : Value) (points : List (List ℕ)), v.Fits points →
+    ∀ x ∈ points, ∀ y ∈ points, (v.at_ points x).kind = (v.at_ points y).kind
 
 /-! ### Step 5. The nests are fixed -/
 
@@ -120,6 +157,145 @@ def nests_unique : Prop :=
 def nests_exist : Prop :=
   ∀ K : Kernel, K.WellFormed → ∃ nests : List Nest,
     IsNormal ⟨K.inputs, K.outputs, nests⟩ ∧ NormalKernel.table ⟨K.inputs, K.outputs, nests⟩ = table K
+
+/-! ### A box has one set of edges
+
+This stands apart: no other statement rests on it. -/
+
+/-- **A box of points has one set of edges.** Two boxes in canonical spelling with the same points are one box: the same
+corner, the same edges and the same extents. -/
+def box_unique : Prop :=
+  ∀ (m : ℕ) (b c : Box m), b.Proper → c.Proper → b.Canonical → c.Canonical → b.SamePoints c → b = c
+
+/-- Every box has a canonical spelling. Its sides are those of the box, some of them walked from the other end, in
+another order. -/
+def box_exists : Prop :=
+  ∀ (m : ℕ) (b : Box m), b.Proper →
+    ∃ c : Box m, c.Proper ∧ c.Canonical ∧ b.SamePoints c ∧ c.sides.Perm (b.sides.map Box.forwards)
+
+/-! ### A set of points has one cut into boxes
+
+`IsCut` is the rule. These stand apart as well. -/
+
+/-- **One cut.** Every finite set of points has exactly one. -/
+def cut_unique : Prop := ∀ (m : ℕ) (S : Finset (Point m)), ∃! boxes : List (Box m), IsCut S boxes
+
+/-- The boxes of a cut share no point, and their points together are the set. -/
+def cut_partition : Prop :=
+  ∀ (m : ℕ) (S : Finset (Point m)) (boxes : List (Box m)), IsCut S boxes →
+    boxes.Pairwise (fun b c => Disjoint b.cells c.cells) ∧ ∀ p, p ∈ S ↔ ∃ b ∈ boxes, p ∈ b.points
+
+/-- Every piece is a box in canonical spelling, so its points have no other (`box_unique`). -/
+def cut_pieces : Prop :=
+  ∀ (m : ℕ) (S : Finset (Point m)) (boxes : List (Box m)), IsCut S boxes → ∀ b ∈ boxes, b.Proper ∧ b.Canonical
+
+/-- **A box stays whole.** The cut of the points of a box is one box, the canonical spelling of that box. -/
+def cut_box : Prop :=
+  ∀ (m : ℕ) (b : Box m), b.Proper →
+    ∃ c : Box m, c.Proper ∧ c.Canonical ∧ b.SamePoints c ∧ ∀ boxes, IsCut b.cells boxes ↔ boxes = [c]
+
+/-- The corners of a cut are in strictly rising order. -/
+def cut_corners : Prop :=
+  ∀ (m : ℕ) (S : Finset (Point m)) (boxes : List (Box m)), IsCut S boxes →
+    boxes.Pairwise fun b c => b.corner < c.corner
+
+/-! ### Sharing every loop has one result
+
+This stands apart too. `Body` is a body with shared loops, over any type of keys and any type of stores. -/
+
+/-- A step of sharing keeps the nests: none is lost, none is new, and each has the loops it had in the order it had them.
+Read from right to left, splitting a shared loop gives back nests that were there. -/
+def merge_nests : Prop := ∀ (κ α : Type) (F G : Body κ α), F.Merge G → F.nests.Perm G.nests
+
+/-- Each step leaves one loop fewer, so merging ends, whatever is merged first. -/
+def merge_loops : Prop := ∀ (κ α : Type) (F G : Body κ α), F.Merge G → G.loops + 1 = F.loops
+
+/-- No step is left exactly where no two loops in the same body have one key. -/
+def merge_done : Prop := ∀ (κ α : Type) (F : Body κ α), F.Shared ↔ ¬ ∃ G, F.Merge G
+
+/-- **Any order of merging has one result.** From every body, merging reaches one in which every loop is shared, and any
+two that it reaches are one up to the order of the statements in each body. -/
+def merge_one_result : Prop :=
+  ∀ (κ α : Type) (F : Body κ α),
+    (∃ G, F.Merges G ∧ G.Shared) ∧ ∀ G H, F.Merges G → F.Merges H → G.Shared → H.Shared → G.Reordered H
+
+/-- **The nests fix the shared body.** Two bodies in which every loop is shared, and none is empty, have the same nests
+exactly when they are one up to the order of the statements in each body. A nest that is there twice counts twice. -/
+def shared_unique : Prop :=
+  ∀ (κ α : Type) (F G : Body κ α), F.Shared → G.Shared → F.NoEmptyLoop → G.NoEmptyLoop →
+    (F.nests.Perm G.nests ↔ F.Reordered G)
+
+/-- Every list of nests has such a body. -/
+def shared_exists : Prop :=
+  ∀ (κ α : Type) (nests : List (List κ × α)), ∃ F : Body κ α, F.Shared ∧ F.NoEmptyLoop ∧ F.nests.Perm nests
+
+/-- **A relation between two nests is not enough.** Let `a` be alike `b`, and `b` alike `c`, but not `a` alike `c`. Then
+`{a, b}, {c}` and `{a}, {b, c}` are two ways to share with nothing left to share, and only the first has `a` and `b`
+under one loop. So "the same loop" has to be an equivalence, as equal keys are. -/
+def relation_two_results : Prop :=
+  ∀ (ν : Type) (alike : ν → ν → Prop), (∀ a, alike a a) → (∀ a b, alike a b → alike b a) →
+    ∀ a b c, alike a b → alike b c → ¬ alike a c →
+      NothingLeftToShare alike [[a, b], [c]] ∧ NothingLeftToShare alike [[a], [b, c]] ∧
+        ¬ ∃ g ∈ [[a], [b, c]], a ∈ g ∧ b ∈ g
+
+/-! ### Facts about joining and sharing
+
+These stand apart too, and from each other. Each backs a rule of the normalizer, and none decides it. -/
+
+/-- **A box has one set of edges, whatever the corner.** Two boxes with the same points have the same sides, up to their
+order and the end each edge is walked from. Neither has to be in canonical spelling. -/
+def box_sides : Prop :=
+  ∀ (m : ℕ) (b c : Box m), b.Proper → c.Proper → b.SamePoints c →
+    (b.sides.map Box.forwards).Perm (c.sides.map Box.forwards)
+
+/-- The corner of a box in canonical spelling is the least of its points. -/
+def box_corner : Prop :=
+  ∀ (m : ℕ) (b : Box m), b.Proper → b.Canonical → b.corner ∈ b.points ∧ ∀ p ∈ b.points, b.corner ≤ p
+
+/-- **Stores that take as many trips as a box has points fill it.** Each trip passes a point of the box and stores the
+cell `f` of it. No cell is stored twice, and there are as many trips as points. Then each point is passed by exactly one
+trip, no two points have one cell, and the cells stored with their values are those of the box, each once.
+
+The trips are those of all the stores together. So `f` and `g` are the same functions for every store: this is assumed,
+not proved. So is that nothing loads one of the cells between the stores, which the statement does not speak of. -/
+def stores_fill : Prop :=
+  ∀ (T P C V : Type) (trips : List T) (box : List P) (pass : T → P) (f : P → C) (g : P → V),
+    (∀ t ∈ trips, pass t ∈ box) → (trips.map fun t => f (pass t)).Nodup → trips.length = box.length →
+      (∀ p ∈ box, ∃! t, t ∈ trips ∧ pass t = p) ∧ (box.map f).Nodup ∧
+        (trips.map fun t => (f (pass t), g (pass t))).Perm (box.map fun p => (f p, g p))
+
+/-- **A rule that ignores a change of the columns cannot tell a group from its image,** where that change maps the set of
+points to itself. -/
+def ignores_image : Prop :=
+  ∀ (m : ℕ) (rule : Joining m) (σ : Equiv.Perm (Fin m)) (S : Set (Point m)), rule.Ignores σ → reorder σ S = S →
+    ∀ g, g ∈ rule S ↔ reorder σ g ∈ rule S
+
+/-- **No rule that ignores the order of the columns joins one of the two sides of the bend and not the other.** Where the
+groups are of points of the bend, share no point and are boxes, it joins neither side. What is left to join is the pair
+`(1, 0)`, `(0, 1)`, which the swap maps to itself. -/
+def bend_sides : Prop :=
+  ∀ rule : Joining 2, rule.Ignores (Equiv.swap 0 1) →
+    (({point 0 0, point 1 0} ∈ rule bend ↔ {point 0 0, point 0 1} ∈ rule bend) ∧
+      ((∀ g ∈ rule bend, g ⊆ bend) → (∀ g ∈ rule bend, ∀ h ∈ rule bend, ∀ p ∈ g, p ∈ h → g = h) →
+        (∀ g ∈ rule bend, ∃ b : Box 2, b.Proper ∧ g = {p | p ∈ b.points}) →
+          ∀ g ∈ rule bend, g.Subsingleton ∨ g = {point 1 0, point 0 1}))
+
+/-- That pair can be joined: it is a box with the edge `(1, -1)`, and some rule that ignores the order of the columns
+joins it and nothing else. So such a rule need not leave the bend as it is. -/
+def bend_diagonal : Prop :=
+  (∃ b : Box 2, b.Proper ∧ {point 1 0, point 0 1} = {p | p ∈ b.points}) ∧
+    ∃ rule : Joining 2, rule.Ignores (Equiv.swap 0 1) ∧ rule bend = {{point 1 0, point 0 1}}
+
+/-- Sharing no loop is legal, and where sharing `d + 1` loops is legal, so is sharing `d`. -/
+def legal_outward : Prop :=
+  ∀ dependences : List (Trip × Trip), LegalToShare dependences 0 ∧
+    ∀ d, LegalToShare dependences (d + 1) → LegalToShare dependences d
+
+/-- **The legal depths are `0..=D` for one `D`,** and trying one loop after another, up to the first that is not legal,
+finds it. `loops` is how many loops both nests have. -/
+def legal_depths : Prop :=
+  ∀ (dependences : List (Trip × Trip)) (loops : ℕ), shareFrom dependences 0 loops ≤ loops ∧
+    ∀ d ≤ loops, LegalToShare dependences d ↔ d ≤ shareFrom dependences 0 loops
 
 /-! ### The two theorems -/
 
