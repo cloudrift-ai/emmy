@@ -27,8 +27,9 @@ use super::{extend_simplify_ctx, with_bodies};
 use crate::axis::{Axis, Dim};
 use crate::body::Body;
 use crate::elementwise::Operation;
-use crate::expr::{Digits, Expression, SimplifyCtx, affine_form};
+use crate::expr::{Affine, Expression, Interval, SimplifyCtx, affine_form};
 use crate::solver::digits::{digits_of, divisors_in, spelled};
+use crate::solver::solve;
 use crate::statement::{Loop, Statement};
 use crate::{Name, Result};
 
@@ -73,16 +74,32 @@ pub(super) fn with_expressions_simplified(
 pub(super) type Walk = (Name, i64);
 
 /// The number a sum that takes each name by `terms` takes `inner` by, where it reads `outer` and `inner` together as
-/// one coordinate: they are its two digits ([`Digits::scaled`]), `outer` taken by the extent of `inner` times that.
+/// one coordinate. What the sum takes the two by is one argument at one place, and the solver ([`solve`]) says its
+/// box: the two are one coordinate where they are one parameter that takes every cell of both once, and the place
+/// passes `outer` for it by the extent of `inner` times what it passes `inner` by.
 fn together(terms: &BTreeMap<Name, i64>, outer: Walk, inner: Walk) -> Option<i64> {
-    let extent = |name: Name| {
-        let held = [outer, inner].into_iter().find(|held| held.0 == name);
-        held.map(|held| held.1)
-    };
-    match Digits::scaled(terms, &extent)?[..] {
-        [low, high] if low.name == inner.0 && high.name == outer.0 => Some(low.by),
-        _ => None,
+    let (high, low) = (*terms.get(&outer.0)?, *terms.get(&inner.0)?);
+    if terms.len() != 2 {
+        return None;
     }
+    let read = Affine {
+        terms: [(outer.0, high), (inner.0, low)].into(),
+        constant: 0,
+    };
+    let range = |extent: i64| Interval::new(0, i128::from(extent) - 1);
+    let ctx = SimplifyCtx::empty()
+        .extend(&outer.0, range(outer.1), None)
+        .extend(&inner.0, range(inner.1), None);
+    let solved = solve(&[vec![read.expression()]], &[&ctx], &|_| false)?;
+    let ([side], [passed]) = (&solved.sides[..], &solved.passed[0][..]) else {
+        return None;
+    };
+    let cells = u128::try_from(outer.1)
+        .ok()?
+        .checked_mul(u128::try_from(inner.1).ok()?)?;
+    let passed = Affine::of(passed, &|_| true)?;
+    let (above, below) = (*passed.terms.get(&outer.0)?, *passed.terms.get(&inner.0)?);
+    (*side == cells && Some(above) == below.checked_mul(inner.1)).then_some(low)
 }
 
 /// Whether some expression of `body` reads `outer` and `inner` together as one coordinate ([`together`]).
