@@ -1052,9 +1052,13 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   order, read by nothing while it runs. Where every store that reads the coordinate reads it taken away
   (`O[n - 1 - i]`), the loop is read from the other end: the first trip and the last change places, over a range too.
   A loop that stores nothing at its coordinate goes by its loads, where every one reads it taken away. A loop some
-  loads read one way and some the other stays as it is: which load would say is no fact of the computation, and by
-  the buffers' names it gave one kernel two identities. A loop of several reductions that stays so is asked
-  again as a loop for each: the direction one is read in says nothing of another's.
+  loads read one way and some the other has no direction of its own, so its buffers say: the buffer of the least role
+  in the kernel whose loads all read the coordinate one way reads it forwards. The role is read of the kernel with
+  every load of the loop reading forwards, which is the same kernel from either end; read of the kernel as it stands
+  a role follows the direction, and each end keeps itself. Buffers the kernel cannot tell apart stand by their names:
+  they change places with the direction, and the two are one kernel under other names. By the names alone it gave one
+  kernel two identities. A loop of several reductions that stays so is asked again as a loop for each: the direction
+  one is read in says nothing of another's.
 - `loops_from_their_first_trip` — such a loop starts at its first trip. Where everything that reads the coordinate
   reads it in one other order of its values, the loop reads the coordinate itself. Such an order is the coordinate
   taken a number of times that shares no factor with the extent, and a number added, round the extent:

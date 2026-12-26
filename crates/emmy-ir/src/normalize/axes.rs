@@ -7,11 +7,11 @@ use std::sync::Arc;
 
 use super::calls;
 use super::siblings::reductions_apart;
-use super::{assign, distinct_names, with_bodies};
+use super::{assign, canonicalize_expressions, distinct_names, with_bodies};
 use crate::body::{Body, free_ssa};
 use crate::elementwise::Operation;
 use crate::expr::{Expression, affine_form};
-use crate::numbering::{Key, role, spelled_key};
+use crate::numbering::{Key, role, roles, spelled_key};
 use crate::statement::*;
 use crate::{Name, Result};
 
@@ -288,10 +288,19 @@ fn sign_of(index: &Expression, axis: &Name) -> Option<bool> {
     taken.get(axis).map(|times| *times > 0)
 }
 
-/// Whether the loop `l` walks backwards: every store that reads its coordinate reads it taken away. With no store
-/// that reads it, its loads say, where every one that reads it reads it taken away. A loop some read one way and some
-/// the other stays as it is: which of the two reads would say is no fact of the computation.
-fn walks_backwards(l: &Loop) -> bool {
+/// The way a loop walks, by what reads its coordinate.
+#[derive(PartialEq)]
+enum Walks {
+    Forwards,
+    Backwards,
+    /// Some loads read the coordinate itself and some read it taken away, and no store reads it.
+    BothWays,
+}
+
+/// The way the loop `l` walks: backwards where every store that reads its coordinate reads it taken away. With no
+/// store that reads it, its loads say: backwards where every one that reads it reads it taken away, and both ways
+/// where some do.
+fn walks(l: &Loop) -> Walks {
     let axis = &l.axis.name;
     let (mut stores, mut loads): (Vec<bool>, Vec<bool>) = (Vec::new(), Vec::new());
     let mut stored = false;
@@ -305,8 +314,119 @@ fn walks_backwards(l: &Loop) -> bool {
         }
         _ => {}
     });
-    let signs = if stored { stores } else { loads };
-    !signs.is_empty() && signs.iter().all(|forwards| !forwards)
+    let signs = if stored { &stores } else { &loads };
+    let back = signs.iter().filter(|forwards| !**forwards).count();
+    match (back, signs.len()) {
+        (0, _) => Walks::Forwards,
+        (back, read) if back == read => Walks::Backwards,
+        _ if stored => Walks::Forwards,
+        _ => Walks::BothWays,
+    }
+}
+
+/// `stmt`, the loop `l`, read from its other end: the first trip and the last change places, since the two add up to
+/// the same number at every trip. `None` where a fold of it names other loops at another update.
+fn from_the_other_end(stmt: &Arc<Statement>, l: &Loop) -> Option<Arc<Statement>> {
+    let walk = l.walk();
+    let ends = Expression::binary(Operation::Add, walk.start.clone(), walk.end.clone());
+    let last = Expression::binary(Operation::Subtract, ends, Expression::int(1));
+    let from_the_end = Expression::binary(Operation::Subtract, last, Expression::var(&l.axis.name));
+    let sigma = HashMap::from([(l.axis.name, from_the_end)]);
+    let turned = l
+        .body
+        .map_each(&mut |held| Statement::substitute(held, &sigma));
+    // A fold names the loops it folds over, and those are the loops they were.
+    let mut folds: HashMap<Name, Vec<&Accum>> = HashMap::new();
+    let given = l.body.iter_stmts();
+    for held in &given {
+        if let Statement::Accum(a) = &**held {
+            folds.entry(a.name).or_default().push(a);
+        }
+    }
+    if folds
+        .values()
+        .any(|held| held.iter().any(|a| a.axes != held[0].axes))
+    {
+        return None;
+    }
+    let turned = turned.map_stmts(&mut |held| match &**held {
+        Statement::Accum(a) => Some(Arc::new(Statement::Accum(Accum {
+            axes: folds[&a.name][0].axes.clone(),
+            ..a.clone()
+        }))),
+        _ => Some(held.clone()),
+    });
+    Some(with_bodies(stmt, vec![turned]))
+}
+
+/// Whether the loop `l` of `body`, which some loads read one way and some the other, is read from its other end. The
+/// loop has no direction of its own, so its buffers say: the buffer of the least role in the kernel whose loads all
+/// read the coordinate one way reads it forwards. A role is read of the kernel with every load of the loop reading
+/// forwards, which is the same kernel from either end: read of the kernel as it stands, a role could follow the
+/// direction, and each end would keep itself. Buffers the kernel cannot tell apart so stand by their names: they
+/// change places with the direction, and the two are one kernel under other names.
+fn read_from_its_other_end(body: &Body, l: &Loop) -> bool {
+    let axis = l.axis.name;
+    let walk = l.walk();
+    let ends = Expression::binary(Operation::Add, walk.start.clone(), walk.end.clone());
+    let last = Expression::binary(Operation::Subtract, ends, Expression::int(1));
+    let sigma = HashMap::from([(
+        axis,
+        Expression::binary(Operation::Subtract, last, Expression::var(&axis)),
+    )]);
+    // Each load of the loop that reads the coordinate, with the one way it reads it: a load that reads it both ways
+    // says nothing.
+    let mut loads: Vec<(Name, bool, Arc<Statement>)> = Vec::new();
+    l.body.walk(&mut |here| {
+        if let Statement::Load(load) = &**here.stmt() {
+            let signs: Vec<bool> = (load.index.iter())
+                .filter_map(|index| sign_of(index, &axis))
+                .collect();
+            if let Some(first) = signs.first()
+                && signs.iter().all(|sign| sign == first)
+            {
+                loads.push((load.input, *first, here.stmt().clone()));
+            }
+        }
+    });
+    let mut found = 0;
+    let forwards = body.map_stmts(&mut |held| {
+        let back = loads
+            .iter()
+            .any(|(_, forwards, load)| !forwards && held.same(load));
+        found += usize::from(back);
+        Some(match back {
+            true => Statement::substitute(held, &sigma),
+            false => held.clone(),
+        })
+    });
+    // A loop that is no statement of the kernel, one made of it for a reduction, is not asked.
+    let back = loads.iter().filter(|(_, forwards, _)| !forwards).count();
+    if found != back {
+        return false;
+    }
+    let Ok(forwards) = canonicalize_expressions(&forwards, &[], true) else {
+        return false;
+    };
+    let role = roles(&forwards, None);
+    let mut buffers: Vec<(usize, String, Name)> = (loads.iter())
+        .map(|(buffer, _, _)| {
+            let rank = role.get(buffer).copied().unwrap_or(usize::MAX);
+            (rank, buffer.to_string(), *buffer)
+        })
+        .collect();
+    buffers.sort();
+    buffers.dedup();
+    for (_, _, buffer) in buffers {
+        let mut ways = (loads.iter())
+            .filter(|(held, _, _)| *held == buffer)
+            .map(|(_, forwards, _)| *forwards);
+        let first = ways.next().expect("a buffer of the loads");
+        if ways.all(|way| way == first) {
+            return !first;
+        }
+    }
+    false
 }
 
 /// `body` with each loop what `turn` makes of it. A loop of several reductions that stays as it is is asked again as a
@@ -340,47 +460,23 @@ fn each_reduction_turned(
 
 /// `body` with every loop whose trips can be taken in any order walked forwards: a loop whose stores read its
 /// coordinate taken away, `O[n - 1 - i]`, is read at the trip from the other end, so the store reads the coordinate
-/// itself. Which trip comes first says nothing of such a loop, so the form takes one.
+/// itself. Which trip comes first says nothing of such a loop, so the form takes one. A loop some loads read one way
+/// and some the other is read from the end its buffers say ([`read_from_its_other_end`]).
 pub(crate) fn loops_walked_forwards(body: &Body) -> Result<Body> {
     each_reduction_turned(body, &|stmt| {
         let Statement::Loop(l) = &**stmt else {
             return stmt.clone();
         };
-        if !trips_in_any_order(l) || !walks_backwards(l) {
+        if !trips_in_any_order(l) {
             return stmt.clone();
         }
-        // The first trip and the last change places: the two add up to the same number at every trip.
-        let walk = l.walk();
-        let ends = Expression::binary(Operation::Add, walk.start.clone(), walk.end.clone());
-        let last = Expression::binary(Operation::Subtract, ends, Expression::int(1));
-        let from_the_end =
-            Expression::binary(Operation::Subtract, last, Expression::var(&l.axis.name));
-        let sigma = HashMap::from([(l.axis.name, from_the_end)]);
-        let turned = l
-            .body
-            .map_each(&mut |held| Statement::substitute(held, &sigma));
-        // A fold names the loops it folds over, and those are the loops they were.
-        let mut folds: HashMap<Name, Vec<&Accum>> = HashMap::new();
-        let given = l.body.iter_stmts();
-        for held in &given {
-            if let Statement::Accum(a) = &**held {
-                folds.entry(a.name).or_default().push(a);
-            }
-        }
-        if folds
-            .values()
-            .any(|held| held.iter().any(|a| a.axes != held[0].axes))
-        {
-            return stmt.clone();
-        }
-        let turned = turned.map_stmts(&mut |held| match &**held {
-            Statement::Accum(a) => Some(Arc::new(Statement::Accum(Accum {
-                axes: folds[&a.name][0].axes.clone(),
-                ..a.clone()
-            }))),
-            _ => Some(held.clone()),
-        });
-        with_bodies(stmt, vec![turned])
+        let turned = match walks(l) {
+            Walks::Forwards => None,
+            Walks::Backwards => from_the_other_end(stmt, l),
+            Walks::BothWays if read_from_its_other_end(body, l) => from_the_other_end(stmt, l),
+            Walks::BothWays => None,
+        };
+        turned.unwrap_or_else(|| stmt.clone())
     })
 }
 

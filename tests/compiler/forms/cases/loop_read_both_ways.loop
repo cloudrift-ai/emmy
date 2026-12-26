@@ -1,0 +1,33 @@
+# A loop that one load reads forwards and another backwards has no direction of its own. Its buffers say: the buffer
+# of the least role in the kernel reads the coordinate forwards, whichever end the loop was written from. Here `X` is
+# read once more behind the loop, so `X` and `Y` have roles of their own, and no name decides.
+# body
+for i in 0..4:
+  for k in 0..3:
+    f32 x = load X[i, k]
+    f32 y = load Y[i, 2 - k]
+    p = x * y
+    s <- add(s, p) over k
+  f32 z = load X[i, 0]
+  t = s * z
+  O[i] = t
+# body
+for i in 0..4:
+  for k in 0..3:
+    f32 x = load X[i, 2 - k]
+    f32 y = load Y[i, k]
+    p = x * y
+    s <- add(s, p) over k
+  f32 z = load X[i, 0]
+  t = s * z
+  O[i] = t
+# form
+for a0 in 0..4:
+  for a1 in 0..3:
+    f32 in0 = load X[a0, a1]
+    f32 in1 = load Y[a0, -a1 + 2]
+    v0 = in0 * in1
+    acc0 <- add(acc0, v0) over a1
+  f32 in2 = load X[a0, 0]
+  v1 = acc0 * in2
+  O[a0] = v1
