@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::axes::{free, free_chain};
-use super::digits::{digits_of, divisors, divisors_in, spelled, with_expressions_simplified};
+use super::digits::{cut, divisors, in_their_digits, with_expressions_simplified};
 use super::simplify::simplify_body;
 use super::solve::solve;
 use super::{
@@ -16,7 +16,7 @@ use super::{
 use crate::axis::{Axis, Dim};
 use crate::body::{Body, free_names, ordered_sibling_defs};
 use crate::elementwise::Operation;
-use crate::expr::{Affine, Digits, Expr, Expression, Interval, Num, SimplifyCtx};
+use crate::expr::{Affine, Digits, Expr, Expression, Num, SimplifyCtx};
 use crate::field::Exprs;
 use crate::numbering::{Chains, Key, Number, Told, descriptor, digest, expression_key, walked};
 use crate::order::{ordering_constraints, ring_of, scope_in_store_order};
@@ -759,33 +759,27 @@ impl Nest {
     /// of one by a number, or several of them side by side. `None` where it is no such number, or reads something
     /// that is no loop of the nest.
     fn number(&self, e: &Expression) -> Option<Vec<Piece>> {
-        let mut ctx = self.ranges();
+        let read = in_their_digits(std::slice::from_ref(e), &self.ranges(), false);
         let mut pieces: HashMap<Name, Piece> = HashMap::new();
-        let mut at: HashMap<Name, Expression> = HashMap::new();
-        let read: BTreeSet<Name> = e.free_vars().into_iter().collect();
-        for name in read {
+        for name in e.free_vars() {
             let held = self.chain.iter().position(|l| l.axis.name == name)?;
             let extent = self.chain[held].axis.extent.as_static()?;
-            let mut by = BTreeSet::new();
-            divisors_in(e, name, &ctx, &mut by);
-            let extents = digits_of(extent, &by, false);
-            if extents.len() == 1 {
-                let by = 1;
-                pieces.insert(name, Piece { held, by, extent });
-                continue;
+            match read.cut.get(&name) {
+                Some(cut) => pieces.extend(cut.iter().map(|digit| {
+                    let (by, extent) = (digit.by, digit.extent);
+                    (digit.name, Piece { held, by, extent })
+                })),
+                None => drop(pieces.insert(
+                    name,
+                    Piece {
+                        held,
+                        by: 1,
+                        extent,
+                    },
+                )),
             }
-            let cut = spelled(name, &extents)?;
-            for digit in cut.iter() {
-                let range = Interval::new(0, i128::from(digit.extent) - 1);
-                ctx = ctx.extend(&digit.name, range, None);
-                let (by, extent) = (digit.by, digit.extent);
-                pieces.insert(digit.name, Piece { held, by, extent });
-            }
-            at.insert(name, cut.sum().expression());
         }
-        let read = e.substitute(&at);
-        let read = read.simplify(&ctx).unwrap_or(read);
-        let sum = Affine::of(&read, &|_| true)?;
+        let sum = Affine::of(&read.held[0], &|_| true)?;
         let digits = Digits::of(&sum, &|name| pieces.get(&name).map(|piece| piece.extent))?;
         (digits.iter().rev())
             .map(|digit| pieces.get(&digit.name).copied())
@@ -833,19 +827,13 @@ impl Nest {
                 continue;
             }
             // The digits the nest's own reads say are kept where every digit asked for is still one of them.
-            let kept = |by: &BTreeSet<i64>| -> Option<Vec<i64>> {
-                let extents = digits_of(extent, by, false);
-                let mut end = 1;
-                let ends: Vec<i64> = (extents.iter().rev())
-                    .map(|extent| {
-                        end *= extent;
-                        end
-                    })
-                    .collect();
-                asked
-                    .iter()
-                    .all(|end| ends.contains(end))
-                    .then_some(extents)
+            let kept = |by: &BTreeSet<i64>| {
+                let made = cut(name, extent, by, false);
+                let ends = |end: &i64| {
+                    let digits = made.iter().flat_map(|made| made.iter());
+                    digits.clone().any(|digit| digit.by == *end)
+                };
+                asked.iter().all(ends).then_some(made)
             };
             // A digit asked for stays whole: the nest's own reads cut the loop only outside it.
             let inside = |end: &i64| {
@@ -855,13 +843,11 @@ impl Nest {
             let own = divisors(&self.terminal, name, &ranges);
             let own = own.into_iter().filter(|end| !inside(end));
             let with: BTreeSet<i64> = asked.iter().copied().chain(own).collect();
-            let extents = kept(&with).or_else(|| kept(&asked))?;
-            if extents.len() == 1 {
+            let Some(made) = kept(&with).or_else(|| kept(&asked))? else {
                 whole(&mut chain, &mut stands, extent);
                 continue;
-            }
-            let cut = spelled(name, &extents)?;
-            for digit in cut.iter().rev() {
+            };
+            for digit in made.iter().rev() {
                 let (by, extent) = (digit.by, digit.extent);
                 stands.push((Piece { held, by, extent }, chain.len()));
                 chain.push(Loop {
@@ -869,7 +855,7 @@ impl Nest {
                     ..walked.clone()
                 });
             }
-            sigma.insert(name, cut.sum().expression());
+            sigma.insert(name, made.sum().expression());
         }
         if sigma.is_empty() {
             let (chain, terminal) = (self.chain.clone(), self.terminal.clone());

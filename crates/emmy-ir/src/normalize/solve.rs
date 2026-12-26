@@ -2,7 +2,7 @@
 //!
 //! Each place passes an integer expression of its own coordinates for each argument of the computation as it was
 //! read: a table, a row a place and a column an argument. A place reads its coordinates in their digits
-//! ([`in_its_digits`]): one it reads through a quotient or a remainder by a number is the sum of its digits there, so
+//! ([`in_their_digits`]): one it reads through a quotient or a remainder by a number is the sum of its digits there, so
 //! what a place holds is a sum of them, or a choice between sums, and no quotient.
 //!
 //! The parameters are chosen among the arguments and their digits ([`in_digits`]: the things a place reads there,
@@ -23,10 +23,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::convert::Infallible;
 use std::sync::OnceLock;
 
-use super::digits::{digits_of, divisors_in, spelled};
+use super::digits::in_their_digits;
 use super::outline::summed;
 use crate::Name;
-use crate::axis::SYMBOLIC_AXIS_HI;
 use crate::elementwise::Operation;
 use crate::expr::{Expression, Interval, QuasiAffine, SimplifyCtx, Term};
 use crate::memo::Memo;
@@ -759,11 +758,11 @@ fn solved(
     let stated = table.first()?.len();
     // Each place reads its coordinates in their digits: the places as stated are kept for what they read and pass.
     let cut: Vec<_> = (table.iter().zip(given))
-        .map(|(place, ctx)| in_its_digits(place, ctx))
+        .map(|(place, ctx)| in_their_digits(place, ctx, true))
         .collect();
     let (whole, own) = (table, given);
-    let table: Vec<&Vec<Expression>> = cut.iter().map(|cut| &cut.0).collect();
-    let given: &[&SimplifyCtx] = &cut.iter().map(|cut| &cut.1).collect::<Vec<_>>();
+    let table: Vec<&Vec<Expression>> = cut.iter().map(|cut| &cut.held).collect();
+    let given: &[&SimplifyCtx] = &cut.iter().map(|cut| &cut.ctx).collect::<Vec<_>>();
     let rows: Option<Vec<Vec<Row>>> = (table.iter().zip(given))
         .map(|(place, ctx)| {
             place
@@ -843,7 +842,8 @@ fn solved(
     }
     // A place passes each digit as what it is of the coordinate it was cut from.
     let passed = (found.passed.iter().zip(&cut).zip(own)).map(|((held, cut), ctx)| {
-        let own = held.iter().map(|held| held.substitute(&cut.2));
+        let back = cut.back();
+        let own = held.iter().map(|held| held.substitute(&back));
         own.map(|held| held.simplify(ctx).unwrap_or(held)).collect()
     });
     // A coordinate the greatest divisor does not divide is cut all the same, so its last block is short. A
@@ -871,54 +871,6 @@ fn solved(
         stands: held.collect(),
         passed: passed.collect(),
     })
-}
-
-/// What `place` holds at each hole, with each coordinate it reads through a quotient or a remainder by a number in
-/// its digits, as the loops of a nest are ([`digits_of`]): it is then a sum of them and no quotient, `x / 8` the
-/// block and `x / 4` twice the block and the half of it. A coordinate the divisor does not divide is cut all the
-/// same, its last block short. With it the ranges of the place over the digits, and what each digit is of the
-/// coordinate it was cut from.
-fn in_its_digits(
-    place: &[Expression],
-    ctx: &SimplifyCtx,
-) -> (Vec<Expression>, SimplifyCtx, HashMap<Name, Expression>) {
-    let (binary, int) = (Expression::binary, Expression::int);
-    let (mut ctx, mut at, mut back) = (ctx.clone(), HashMap::new(), HashMap::new());
-    let read: BTreeSet<Name> = place.iter().flat_map(|held| held.free_vars()).collect();
-    for name in read {
-        let mut by = BTreeSet::new();
-        (place.iter()).for_each(|held| divisors_in(held, name, &ctx, &mut by));
-        // A coordinate of a symbolic axis has no digits: its range ends at no number.
-        let counted = |range: &&Interval| range.lo == 0 && range.hi < SYMBOLIC_AXIS_HI;
-        let Some(range) = ctx.ranges.get(&name).filter(counted) else {
-            continue;
-        };
-        let digits = digits_of(range.hi as i64 + 1, &by, true);
-        if digits.len() == 1 {
-            continue;
-        }
-        let Some(cut) = spelled(name, &digits) else {
-            continue;
-        };
-        for digit in cut.iter() {
-            ctx = ctx.extend(
-                &digit.name,
-                Interval::new(0, i128::from(digit.extent) - 1),
-                None,
-            );
-            let over = binary(Operation::Divide, Expression::var(&name), int(digit.by));
-            back.insert(
-                digit.name,
-                binary(Operation::Remainder, over, int(digit.extent)),
-            );
-        }
-        at.insert(name, cut.sum().expression());
-    }
-    let held = place.iter().map(|held| {
-        let made = held.substitute(&at);
-        made.simplify(&ctx).unwrap_or(made)
-    });
-    (held.collect(), ctx, back)
 }
 
 /// The hole `hole`, which holds `held` at each place, as its digits, each with the number the hole takes it by. A

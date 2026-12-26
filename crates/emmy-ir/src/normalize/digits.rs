@@ -24,10 +24,10 @@ use std::sync::Arc;
 
 use super::axes::{free, free_chain};
 use super::{extend_simplify_ctx, with_bodies};
-use crate::axis::{Axis, Dim};
+use crate::axis::{Axis, Dim, SYMBOLIC_AXIS_HI};
 use crate::body::Body;
 use crate::elementwise::Operation;
-use crate::expr::{Digits, Expression, QuasiAffine, SimplifyCtx, Term, affine_form};
+use crate::expr::{Digits, Expression, Interval, QuasiAffine, SimplifyCtx, Term, affine_form};
 use crate::statement::{Loop, Statement};
 use crate::{Name, Result};
 
@@ -233,6 +233,77 @@ pub(super) fn digits_of(extent: i64, divisors: &BTreeSet<i64>, short: bool) -> V
 pub(super) fn spelled(name: Name, extents: &[i64]) -> Option<Digits> {
     let named = |(place, extent): (usize, &i64)| (Name::new(&format!("{name}_d{place}")), *extent);
     Digits::spelled(extents.iter().enumerate().map(named))
+}
+
+/// The coordinate `name` of `extent` values in the digits the divisors `by` cut it into ([`digits_of`]), each named
+/// after it ([`spelled`]); `None` where they leave it whole.
+pub(super) fn cut(name: Name, extent: i64, by: &BTreeSet<i64>, short: bool) -> Option<Digits> {
+    let extents = digits_of(extent, by, short);
+    (extents.len() > 1)
+        .then(|| spelled(name, &extents))
+        .flatten()
+}
+
+/// Expressions read with their coordinates in digits ([`in_their_digits`]): what each holds then, the ranges they
+/// stand under with those of the digits, and the digits of each coordinate that was cut.
+pub(super) struct InDigits {
+    pub held: Vec<Expression>,
+    pub ctx: SimplifyCtx,
+    pub cut: BTreeMap<Name, Digits>,
+}
+
+impl InDigits {
+    /// What each digit is of the coordinate it was cut from: the quotient by what the digit is taken by, and of
+    /// that what the digit's values leave.
+    pub fn back(&self) -> HashMap<Name, Expression> {
+        let (binary, int) = (Expression::binary, Expression::int);
+        let digits =
+            (self.cut.iter()).flat_map(|(name, cut)| cut.iter().map(move |digit| (name, digit)));
+        digits
+            .map(|(name, digit)| {
+                let over = binary(Operation::Divide, Expression::var(name), int(digit.by));
+                let left = binary(Operation::Remainder, over, int(digit.extent));
+                (digit.name, left)
+            })
+            .collect()
+    }
+}
+
+/// What `read` holds, with each coordinate it reads through a quotient or a remainder by a number in its digits, as
+/// the loops of a nest are ([`digits_of`]): it is then a sum of them and no quotient, `x / 8` the block and `x / 4`
+/// twice the block and the half of it. With `short` a coordinate the divisor does not divide is cut all the same,
+/// its last block short. This is the one way a place is read in its digits: the solver reads every place of a table
+/// so, and a nest the loops another nest may share.
+pub(super) fn in_their_digits(read: &[Expression], ctx: &SimplifyCtx, short: bool) -> InDigits {
+    let (mut ctx, mut at, mut found) = (ctx.clone(), HashMap::new(), BTreeMap::new());
+    let names: BTreeSet<Name> = read.iter().flat_map(|held| held.free_vars()).collect();
+    for name in names {
+        let mut by = BTreeSet::new();
+        (read.iter()).for_each(|held| divisors_in(held, name, &ctx, &mut by));
+        // A coordinate of a symbolic axis has no digits: its range ends at no number.
+        let counted = |range: &&Interval| range.lo == 0 && range.hi < SYMBOLIC_AXIS_HI;
+        let Some(range) = ctx.ranges.get(&name).filter(counted) else {
+            continue;
+        };
+        let Some(digits) = cut(name, range.hi as i64 + 1, &by, short) else {
+            continue;
+        };
+        for digit in digits.iter() {
+            let range = Interval::new(0, i128::from(digit.extent) - 1);
+            ctx = ctx.extend(&digit.name, range, None);
+        }
+        at.insert(name, digits.sum().expression());
+        found.insert(name, digits);
+    }
+    let held = read.iter().map(|held| {
+        let made = held.substitute(&at);
+        made.simplify(&ctx).unwrap_or(made)
+    });
+    InDigits {
+        held: held.collect(),
+        ctx,
+        cut: found,
+    }
 }
 
 /// The nest `outer` heads with each of its coordinates in its digits; `None` where it stands so already.
