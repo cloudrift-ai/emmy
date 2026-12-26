@@ -6,7 +6,9 @@ use super::{inner_ctx, launch_ctx, with_bodies};
 use crate::body::Body;
 use crate::dtype::DType;
 use crate::elementwise::Operation;
-use crate::expr::{ExprClass, Expression, IntegerPolyhedron, LitType, Num, SimplifyCtx};
+use crate::expr::{
+    ExprClass, Expression, IntegerPolyhedron, LitType, Num, SimplifyCtx, presburger,
+};
 use crate::statement::*;
 use crate::{Name, Result};
 
@@ -140,11 +142,11 @@ pub(crate) fn sides_turned(
 /// holds there is gone, and one whose test always holds there ends the list, as the branch taken wherever no other
 /// is. Neighbours that bind one value are one branch, taken where either test holds.
 ///
-/// What the tests ahead leave is the integer polyhedron of their failures over the coordinates `ctx` ranges, as far
-/// as each is one bound on them: a test of anything else says nothing here, and leaves every point.
+/// What holds of a test there is said by the decision of whole-number sums ([`presburger::decided_where`]): a part
+/// of a test that is none, a comparison of loaded values, may hold or fail anywhere.
 pub(crate) fn decided(s: &Select, ctx: &SimplifyCtx) -> Select {
     let coordinate = |name: Name| ctx.ranges.contains_key(&name);
-    let mut failed = IntegerPolyhedron::universe();
+    let mut ahead: Vec<Expression> = Vec::new();
     // The ranges the tests ahead leave: a coordinate one of them held at an end of its range stops one short of it
     // where that test failed, and a test is read under them.
     let mut left = ctx.clone();
@@ -153,14 +155,11 @@ pub(crate) fn decided(s: &Select, ctx: &SimplifyCtx) -> Select {
     for (at, branch) in s.branches.iter().enumerate() {
         let test = branch.select.simplify_as(&left, ExprClass::Value);
         let test = test.unwrap_or_else(|_| branch.select.clone());
-        let (bounds, rest) = IntegerPolyhedron::of(&test, &coordinate);
-        let mut here = failed.clone();
-        (bounds.constraints().iter()).for_each(|bound| here.constrain(bound.clone()));
-        if at < last && (bounds.is_empty() || here.is_empty()) {
+        let told = presburger::decided_where(&test, &ahead, ctx);
+        if at < last && told == Some(false) {
             continue;
         }
-        let always = rest.is_empty() && bounds.constraints().iter().all(|b| failed.implies(b));
-        let ends = at == last || always;
+        let ends = at == last || told == Some(true);
         let select = match ends && at < last {
             true => Expression::literal(Num::Bool(true), LitType::Bool),
             false => test.clone(),
@@ -182,12 +181,11 @@ pub(crate) fn decided(s: &Select, ctx: &SimplifyCtx) -> Select {
         if ends {
             break;
         }
-        let ([bound], []) = (bounds.constraints(), &rest[..]) else {
+        ahead.push(test.clone());
+        let (bounds, rest) = IntegerPolyhedron::of(&test, &coordinate);
+        let ([_], []) = (bounds.constraints(), &rest[..]) else {
             continue;
         };
-        if let [failure] = &bound.failures()[..] {
-            failed.constrain(failure.clone());
-        }
         if let [(name, value)] = &bounds.pinned()[..]
             && value.terms.is_empty()
             && let Some(range) = left.ranges.get_mut(name)

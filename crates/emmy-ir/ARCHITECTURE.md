@@ -48,7 +48,9 @@ and `identity.rs`. Every file imports what it uses by name; no child module take
   `||`, over sums of coordinates, quotients and remainders by a number, leasts, greatests and choices. It is read as
   constraints and the Omega test says whether whole numbers satisfy them, at a cost the ranges do not grow. So the
   simplifier folds a test that always holds, a choice that is one of its sides wherever the other is taken, and a
-  least or a greatest one side of which is never past the other. A literal keeps Python's number
+  least or a greatest one side of which is never past the other. The integer polyhedron asks the same decision
+  whether a point is left and what its constraints imply, and a select asks it which of its branches are reached
+  where the tests ahead failed: nothing else decides a test. A literal keeps Python's number
   model (`Num`: int, float or bool, equal by value) because a stored kernel's text spells it that way, and is typed by a
   `LitType`. Integer rewrites are checked: a product that would overflow declines the rewrite rather than fold wrong.
   The two kinds of scalar arithmetic the IR has are the two expression classes (`ExprClass`), each a predicate over the

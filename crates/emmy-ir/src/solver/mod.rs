@@ -32,7 +32,7 @@ use std::sync::OnceLock;
 use self::digits::in_their_digits;
 use crate::Name;
 use crate::elementwise::Operation;
-use crate::expr::{Expression, Interval, QuasiAffine, SimplifyCtx, Term};
+use crate::expr::{Expression, Interval, QuasiAffine, SimplifyCtx, Term, presburger};
 use crate::memo::Memo;
 use crate::normalize::summed;
 
@@ -885,9 +885,9 @@ fn solved(table: &[Vec<Expression>], given: &[&SimplifyCtx]) -> Option<Solved> {
             let read = summed(&stands[*hole].substitute(&at), given[place]);
             let stated = summed(&table[place][*hole], given[place]);
             // A test has more than one spelling (`a < 1` and `0 == a` of a coordinate from 0), so two choices that
-            // are spelled apart are one where their difference is nought in every case of their tests.
-            let apart = || Expression::binary(Operation::Subtract, read.clone(), stated.clone());
-            read.text() == stated.text() || apart().range(given[place]) == Some(Interval::new(0, 0))
+            // are spelled apart are one where the decision of whole-number sums says they are equal at every point.
+            let same = || Expression::binary(Operation::Equal, read.clone(), stated.clone());
+            read.text() == stated.text() || presburger::decided(&same(), given[place]) == Some(true)
         })
     };
     // An answer that does not hold at an argument is none.

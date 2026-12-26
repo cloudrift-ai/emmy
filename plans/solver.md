@@ -337,11 +337,34 @@ Measured:
 - Two things made it fast enough: each quotient one unknown, and the dark shadow tried before the real one. The
   worst test of the generator, seven quotients of one coordinate, went from 2.8 s to 0.1 s.
 
-What is not one yet. The integer polyhedron still decides what a conjunction of guards implies with its own, partial
-rules. The exact range still splits cases for the range of a select. The solver's own check that an answer holds
-still reads the range of a difference. Each could ask the one decision. And the decision says whether a test is
-constant, not which of two spellings of a choice that is not constant is the form: that is the question of the
-normal form of choices, not of the simplifier.
+**Consolidated 2026-12-26, on the user's "Do the polyhedron and solver consolidation". Not committed.** Three
+readers that decided on their own ask the one decision now:
+
+- **The integer polyhedron.** Whether a point is left, what it implies and what it refutes are said by the Omega
+  test over its constraints (`presburger::nowhere`). Its own partial reading, one held constraint at a time through
+  what the equalities pin, is gone. It still holds a conjunction in one spelling, and says what pins a coordinate and
+  what bounds it: those are readings, not decisions.
+- **The branches of a select.** A branch is read where the tests ahead of it failed
+  (`presburger::decided_where`): it is gone where its test holds at none of those points, and ends the list where it
+  holds at all of them. Before, the failures ahead were kept as a polyhedron, and only a test that was one bound was
+  kept at all.
+- **The solver's own check** that an answer reads what the table says asks whether the two are equal at every
+  point, where it read the range of their difference.
+
+For that the decision reads a test only part of which is a test of sums: a comparison of loaded values may hold or
+fail anywhere, so the rest decides where it can. `c < 2 && c >= 2 && x < y` holds nowhere whatever `x` and `y` are.
+
+Measured against the commit before: one form moves of the 1,457 test kernels, a kernel of
+`parameter_reads_an_axis` that was refused ("the parameters of a subroutine take no range a kernel has") and has a
+form now. Its test passes, so 79 nodes of the form, settle and answer tests fail where 80 did, and no other moves.
+The crate tests fail at the same four; the Python tests of the polyhedron and of expressions pass. The box check
+finds the same 6 misses and no wrong answer. The run time is the same. The Tile passes ask the polyhedron too: their
+tests did not finish in 100 s on either build, and gave the same results as far as they went.
+
+What is not one yet: the exact range still splits cases for the range of a select, and `SimplifyCtx::assuming`
+still narrows ranges by a test. Both are readings of ranges, and the simplifier's own tests under them are decided by
+the one decision. And the decision says whether a test is constant, not which of two spellings of a choice that is
+not constant is the form: that is the question of the normal form of choices, not of the simplifier.
 
 The other 12 of the 39: a coordinate spelled the long way, `2 * ((1 <= c ? c : 0) / 2) + c % 2`, which is also the
 simplifier's (6); `c / 2`, `c / 3` and its like, where the edge is a difference of two arguments (3); two least
@@ -508,6 +531,45 @@ too. The solver is asked today which loops two sibling nests share at the positi
 between two nests. Whether it is transitive in practice is not checked. Two more conditions: only loops directly in
 one body merge, and the order of the stores inside one loop has to be free. A nest that reads what another stores is
 not covered.
+
+## The decisions at every size below the bound
+
+Reported 2026-12-26 by the session that runs the Lean proof, at the owner's request. Information, not decisions.
+Checked here: the branch and its commit `6c880f992` exist. Not checked here: its numbers. It measured `203492bc0`,
+before the simplifier's decision of tests and the consolidation.
+
+No test kernel has a size that is a name, so about 3,200 were made of each kind from the tests' kernels: one loop as
+`0..n of N` (bounded), and as `0..n` (the extent a name). Each was run at every size from 0 to N.
+
+- **The values hold.** 28,921 pairs of a kernel and a size agree between body and form. None differs for a size.
+- **The solver's answers hold.** 14,845 tables whose ranges follow a coordinate or a name, at 87,411 sizes: what a
+  place passes lies in the box and reads the right cell at every one.
+- **The decisions a count takes do not all hold.** Bounded, sizes from 2 up:
+
+  | Decision | Taken | Right at every size | Right at the bound, wrong below | Wrong at the bound |
+  | --- | --- | --- | --- | --- |
+  | The calls of several places fill the box | 284 | 225 | 59 | 0 |
+  | A value is repeated work (fewer cells than trips) | 2,994 | 2,816 | 158 | 20 |
+
+  Stores of `0..n` beside `4..n + 4` fill 8 cells with 8 calls at 4, and 7 cells with 6 calls at 3. Of the 20 wrong at
+  the bound, 17 read a range that follows another coordinate and count it by its hull: `a1 in 0..a0 + 1` under
+  `a0 in 0..3` is counted as 9 trips where there are 6. The other 3 count a guarded argument too wide. The join of
+  stores into one nest takes only loops with a number as extent, and cannot go wrong this way.
+- **A size written as the extent is counted at 2^30**, the stand-in for a size nobody knows. The traced programs of
+  the goldens write sizes so. Of 258 "fills" decisions 56 are wrong at every size held, 39 of them taken with no
+  count at all; of 2,902 "repeats" decisions 130.
+- **A wrong count costs another form, never a wrong value**: a subroutine is called inside its box and computes the
+  right cell whether or not its calls fill it. So the form follows the bound: two sums share a subroutine with a
+  bound of 8 and none with 3.
+- In 375 decisions the right answer turns with the size, so no one answer is right. That session's reading: what is
+  missing is a definition of "fills" and "repeated" for a named size, not a better count. The owner's.
+
+Side findings: at size 0 the form of 138 kernels reads a cell the body does not, a load moved out of a loop that
+takes no trip, with the same values; 17 made kernels did not finish the normal form in 30 s; the start of a range is
+in no table, only its least value.
+
+Two of these the decision of whole-number sums may now read exactly, and neither is tried: a range that follows
+another coordinate, which it holds as a constraint and not by its hull, and a guarded argument's values.
 
 ## Answers from the Lean session
 

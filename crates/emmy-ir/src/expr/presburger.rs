@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 
-use super::{Expr, Expression, LitType, SimplifyCtx};
+use super::{Affine, Expr, Expression, LitType, SimplifyCtx};
 use crate::Name;
 use crate::elementwise::Operation;
 use crate::memo::Memo;
@@ -158,11 +158,12 @@ impl Read<'_> {
             }
             Expr::Var(name) if size || self.ctx.ranges.contains_key(name) => self.coordinate(*name),
             Expr::Ternary(test, one, other) => {
-                let (test, one, other) = (
-                    self.test(test)?,
-                    self.sum(one, size)?,
-                    self.sum(other, size)?,
-                );
+                let mut whole = true;
+                let test = self.test(test, true, &mut whole)?;
+                if !whole {
+                    return None;
+                }
+                let (one, other) = (self.sum(one, size)?, self.sum(other, size)?);
                 let own = Sum::unknown(self.fresh());
                 let (holds, fails) = (
                     Formula::Nought(own.less(&one)?),
@@ -235,27 +236,55 @@ impl Read<'_> {
         }
     }
 
-    /// The test `e` as constraints; `None` where it is no test of sums.
-    fn test(&mut self, e: &Expression) -> Option<Formula> {
+    /// The test `e` as constraints. A part of it that is no test of sums, a comparison of loaded values, may hold or
+    /// fail anywhere: it is read as holding where `over`, so that what is read holds wherever the test does, and as
+    /// failing otherwise, so that the test holds wherever what is read does. `whole` is cleared where there is such
+    /// a part. `None` where a number outgrows the arithmetic.
+    fn test(&mut self, e: &Expression, over: bool, whole: &mut bool) -> Option<Formula> {
         if let Expr::Literal(_) = &**e {
             return Some(Formula::Holds(e.is_truthy()));
         }
         if let Expr::Ternary(test, one, other) = &**e {
-            let (test, one, other) = (self.test(test)?, self.test(one)?, self.test(other)?);
-            let fails = Formula::All(vec![test.not()?, other]);
-            return Some(Formula::Any(vec![Formula::All(vec![test, one]), fails]));
+            let mut told = true;
+            let holds = self.test(test, true, &mut told)?;
+            let (one, other) = (self.test(one, over, whole)?, self.test(other, over, whole)?);
+            // Where the test of a choice does not tell, either side may be the one taken.
+            if !told {
+                *whole = false;
+                return Some(match over {
+                    true => Formula::Any(vec![one, other]),
+                    false => Formula::All(vec![one, other]),
+                });
+            }
+            let fails = holds.not()?;
+            return Some(Formula::Any(vec![
+                Formula::All(vec![holds, one]),
+                Formula::All(vec![fails, other]),
+            ]));
         }
-        let (op, [left, right]) = e.operation()? else {
-            return None;
+        let mut unread = || {
+            *whole = false;
+            Some(Formula::Holds(over))
+        };
+        let Some((op, [left, right])) = e.operation() else {
+            return unread();
         };
         if matches!(op, Operation::LogicalAnd | Operation::LogicalOr) {
-            let sides = vec![self.test(left)?, self.test(right)?];
+            let sides = vec![
+                self.test(left, over, whole)?,
+                self.test(right, over, whole)?,
+            ];
             return Some(match op {
                 Operation::LogicalAnd => Formula::All(sides),
                 _ => Formula::Any(sides),
             });
         }
-        let (left, right) = (self.sum(left, false)?, self.sum(right, false)?);
+        if !op.is_comparison() {
+            return unread();
+        }
+        let (Some(left), Some(right)) = (self.sum(left, false), self.sum(right, false)) else {
+            return unread();
+        };
         let one = Sum::number(1);
         Some(match op {
             Operation::Less => Formula::AtLeast(right.less(&left)?.less(&one)?),
@@ -264,7 +293,7 @@ impl Read<'_> {
             Operation::GreaterEqual => Formula::AtLeast(left.less(&right)?),
             Operation::Equal => Formula::Nought(left.less(&right)?),
             Operation::NotEqual => Formula::Nought(left.less(&right)?).not()?,
-            _ => return None,
+            _ => return unread(),
         })
     }
 }
@@ -474,20 +503,29 @@ fn satisfiable(formula: Formula, fresh: &mut usize) -> Option<bool> {
 }
 
 type Asked = (
-    Expression,
+    Vec<Expression>,
     Vec<(Name, Option<super::Interval>, Option<Expression>)>,
 );
 
-/// The tests decided in this process, each with what the ranges say of the names it reads.
+/// The tests decided in this process, each with the tests that fail beside it and what the ranges say of the names
+/// they read.
 pub(crate) fn decisions() -> &'static Memo<Asked, Option<bool>> {
     static DECISIONS: OnceLock<Memo<Asked, Option<bool>>> = OnceLock::new();
     DECISIONS.get_or_init(|| Memo::weighted(2_000_000, |key, _| 1 + key.1.len() as u64))
 }
 
 /// Whether `test` holds at every point `ctx` allows (`Some(true)`) or at none (`Some(false)`). `None` where it holds
-/// at some and fails at others, and where it is no test of whole-number sums.
+/// at some and fails at others, and where what it reads of whole-number sums does not tell.
 pub fn decided(test: &Expression, ctx: &SimplifyCtx) -> Option<bool> {
-    let key = (test.clone(), ctx.of(&test.free_vars()));
+    decided_where(test, &[], ctx)
+}
+
+/// [`decided`] at the points where every test of `failed` fails: a branch of a choice is read where the tests
+/// ahead of it failed. `Some(false)` where there is no such point.
+pub fn decided_where(test: &Expression, failed: &[Expression], ctx: &SimplifyCtx) -> Option<bool> {
+    let tests: Vec<Expression> = std::iter::once(test).chain(failed).cloned().collect();
+    let names: Vec<Name> = tests.iter().flat_map(Expression::free_vars).collect();
+    let key = (tests, ctx.of(&names));
     let found = decisions().get_or_try_insert(&key, || {
         let mut read = Read {
             ctx,
@@ -497,18 +535,49 @@ pub fn decided(test: &Expression, ctx: &SimplifyCtx) -> Option<bool> {
             held: Vec::new(),
         };
         let told = (|| {
-            let test = read.test(test)?;
-            let (held, mut fresh) = (Formula::All(read.held.clone()), read.unknowns);
-            let fails = Formula::All(vec![held.clone(), test.not()?]);
-            if !satisfiable(fails, &mut fresh)? {
-                return Some(true);
+            let mut whole = true;
+            let mut given = Vec::new();
+            for ahead in failed {
+                given.push(read.test(ahead, false, &mut whole)?.not()?);
             }
-            let holds = satisfiable(Formula::All(vec![held, test]), &mut fresh)?;
-            (!holds).then_some(false)
+            let mut whole = true;
+            let over = read.test(test, true, &mut whole)?;
+            let under = match whole {
+                true => over.clone(),
+                false => read.test(test, false, &mut whole)?,
+            };
+            given.extend(read.held.iter().cloned());
+            let (held, mut fresh) = (Formula::All(given), read.unknowns);
+            if !satisfiable(Formula::All(vec![held.clone(), over]), &mut fresh)? {
+                return Some(false);
+            }
+            let fails = Formula::All(vec![held, under.not()?]);
+            (!satisfiable(fails, &mut fresh)?).then_some(true)
         })();
         Ok::<_, std::convert::Infallible>(told)
     });
     found.unwrap_or_else(|never| match never {})
+}
+
+/// Whether no whole numbers make every sum of `nought` nought and every sum of `least` at least nought: the points
+/// of an integer polyhedron. `false` also where a number outgrows the arithmetic.
+pub fn nowhere(nought: &[&Affine], least: &[&Affine]) -> bool {
+    let mut met: HashMap<Name, usize> = HashMap::new();
+    let mut sum = |given: &&Affine| Sum {
+        by: (given.terms.iter())
+            .map(|(name, by)| {
+                let next = met.len();
+                (*met.entry(*name).or_insert(next), i128::from(*by))
+            })
+            .collect(),
+        add: given.constant.into(),
+    };
+    let (nought, least) = (
+        nought.iter().map(&mut sum).collect(),
+        least.iter().map(&mut sum).collect(),
+    );
+    let mut fresh = met.len();
+    feasible(nought, least, &mut fresh) == Some(false)
 }
 
 #[cfg(test)]
@@ -550,9 +619,55 @@ mod tests {
             ("t <= i", Some(true)),
             ("t < i", None),
             ("i * j < 5", None),
+            // A part that is no test of sums may hold or fail anywhere, and the rest may decide all the same.
+            ("c < 2 && c >= 2 && x < y", Some(false)),
+            ("c < 2 || c >= 2 || x < y", Some(true)),
+            ("c < 2 && x < y", None),
+            ("(x < y ? c < 2 : c < 3) || c == 3", None),
+            ("(x < y ? c < 4 : c < 5) || c == 9", Some(true)),
         ];
         for (test, told) in rows {
             assert_eq!(decided(&parse(test).unwrap(), &ctx), *told, "{test}");
         }
+        // A branch is read where the tests ahead of it failed.
+        let rows: &[(&str, &[&str], Option<bool>)] = &[
+            ("c < 3", &["c < 2"], None),
+            ("c >= 2", &["c < 2"], Some(true)),
+            ("c == 1", &["c < 2"], Some(false)),
+            ("c == 3", &["c < 2", "c == 2"], Some(true)),
+            ("c == 0", &["c % 2 == 0 && x < y"], None),
+            ("c == 0", &["c % 2 == 0 || x < y"], Some(false)),
+            ("c < 9", &["c < 9"], Some(false)),
+        ];
+        for (test, failed, told) in rows {
+            let failed: Vec<Expression> = failed.iter().map(|test| parse(test).unwrap()).collect();
+            assert_eq!(
+                decided_where(&parse(test).unwrap(), &failed, &ctx),
+                *told,
+                "{test} {failed:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_points_of_a_polyhedron_are_none_where_no_whole_number_fits() {
+        use crate::expr::Constraint;
+        let sums = |tests: &[&str]| -> Vec<Affine> {
+            let constraint = |test: &&str| {
+                Constraint::of(&parse(test).unwrap(), &|_| true)
+                    .unwrap()
+                    .sum
+            };
+            tests.iter().map(constraint).collect()
+        };
+        let nowhere = |least: &[&str]| nowhere(&[], &sums(least).iter().collect::<Vec<_>>());
+        assert!(nowhere(&["i < j", "j < k", "k <= i"]));
+        assert!(!nowhere(&["i < j", "j < k", "k <= i + 2"]));
+        assert!(nowhere(&["3 <= 2 * i - 2 * j", "2 * i - 2 * j <= 3"]));
+        assert!(nowhere(&[
+            "2 * i <= 3 * j + 1",
+            "3 * j <= 2 * i - 1",
+            "1 <= 3 * j - 2 * i + 1"
+        ]));
     }
 }
