@@ -309,10 +309,22 @@ not defined.
 the values there. It writes a sum of quotients, which can grow with the range, and this one stores the first values and a
 period.
 
+**The digits of a box come first.** A loop of 8 over 2 heads of 4 reads the head as `x / 4` and the place in it as
+`x % 4`. These two are the coordinates of a box read from one loop, and they are not for this rule to find. Where the
+cells of a nest fill a box, the points fix its edges and extents (`box_unique`), and the quotient and the remainder are
+the steps along those edges. The form on a range is for what is left: a function of one coordinate that is no digit of a
+box, such as a clamp, a choice or an irregular index.
+
+By itself the rule reads `x % 4` on `0..8` as `x` ahead of 4 and `x - 4` from 4 on. The loop wraps exactly twice. A form
+with period 4 stores all 8 values, so "it repeats" predicts no value inside the range. "It jumps once" stores 6 and
+predicts the other two. The form with period 4 is the shortest from 11 places on. This is a consequence of the fewest
+stored values, and it was decided to let it stand.
+
+*Not proved:* that the two never disagree. Nothing here ties the digits of a box to the form on a range. That the digits
+come first is a decision about how the two fit together, and not a theorem.
+
 **The limits.** There is one variable. `formOn` tries every number of stored values and every period: it is a
-definition, and no advice on how. And the fewest values are not always the form a person would write. `x % 4` on `0..8`
-has the form of `x < 4 ? x : x - 4`, which stores 6 values, and not its own with period 4, which stores 8. Its own is the
-shortest from 11 places on.
+definition, and no advice on how.
 
 ## What a person reviews
 
