@@ -3,8 +3,9 @@ import NormalForm.Normal
 /-!
 # What is proved
 
-Every lemma of the proof and the two theorems, stated in full. A person reviews the two theorems at the end of this
-file, with the definitions they stand on (`Opset`, `Meaning`, `Normal`).
+Every lemma of the proof and the theorems, stated in full. A person reviews the three theorems at the end of this file,
+with the definitions they stand on (`Opset`, `Meaning`, `Normal`). The last one, `uniqueness_by_laws`, is the one to
+read first: it says in one sentence that the laws are what a normal form is unique up to.
 
 ## How the proofs are laid out
 
@@ -16,13 +17,12 @@ of the same name in the file of its step:
 | `Terms.lean` | 1 | this file |
 | `Index.lean` | 2 | this file |
 | `Roll.lean` | 3 to 5 | `Terms`, `Index` |
-| `Main.lean` | the two theorems | `Roll` |
+| `Main.lean` | the theorems | `Roll` |
 
-- A proof uses a lemma of an earlier step as the theorem in the file of that step. While that proof is open the theorem
-  is a `sorry`, and the proof that uses it is checked all the same.
+- A proof uses a lemma of an earlier step as the theorem in the file of that step.
 - A proof file adds what helper lemmas it needs, and changes no statement. A lemma that cannot be proved as it stands is
   a finding to report, with the kernel or the function that stops it.
-- `sorry` stands only in those four files. Nothing here or in the definitions holds one.
+- Every proof is complete. The build fails on a `sorry` (`Axioms.lean`).
 -/
 
 namespace NormalForm.Statement
@@ -140,5 +140,17 @@ def uniqueness : Prop :=
 
 /-- **Existence.** Every kernel in scope has a normal form. -/
 def existence : Prop := ∀ K : Kernel, K.WellFormed → InScope K → ∃ F : NormalKernel, NormalOf K F
+
+/-! ### The laws and the normal form -/
+
+/-- **Uniqueness by the laws.** Take two well-formed kernels over the same buffers. Their output cells hold terms that
+are equal by the laws, cell by cell, exactly when their normal forms are the same.
+
+The terms are the ones the kernels store when they run, before any spelling. A well-formed kernel runs and stores every
+output cell once, so `x` and `y` are the two terms of the cell `c`, and no output cell is left out. -/
+def uniqueness_by_laws : Prop :=
+  ∀ (K L : Kernel) (F G : NormalKernel), K.WellFormed → L.WellFormed → K.inputs = L.inputs → K.outputs = L.outputs →
+    NormalOf K F → NormalOf L G →
+    ((∀ k ∈ K.run, ∀ l ∈ L.run, ∀ c x y, (c, x) ∈ k → (c, y) ∈ l → Equal x y) ↔ F = G)
 
 end NormalForm.Statement
