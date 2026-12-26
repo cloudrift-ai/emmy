@@ -15,6 +15,7 @@
 use std::cell::{OnceCell, RefCell};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 
 use super::arguments::{Parameter, made_of, parameter};
@@ -893,6 +894,8 @@ struct Abstraction<'a> {
     places: Vec<Passed>,
     /// The values of the cone that are a constant.
     constants: HashSet<Name>,
+    /// The expressions of the scope in the one spelling of a sum, each spelled once for every value that reads it.
+    spelled: &'a RefCell<HashMap<Expression, Expression>>,
 }
 
 /// An expression of the coordinates outside a cone that the cone reads: an argument of it.
@@ -910,9 +913,19 @@ impl Abstraction<'_> {
         self.outside.contains(name) && !self.own.contains(name)
     }
 
+    /// `expression`, which reads the outside alone, in the one spelling of a sum ([`summed`]).
+    fn summed(&self, expression: &Expression) -> Expression {
+        let spelled = self.spelled.borrow().get(expression).cloned();
+        spelled.unwrap_or_else(|| {
+            let sum = summed(expression, self.ctx);
+            (self.spelled.borrow_mut()).insert(expression.clone(), sum.clone());
+            sum
+        })
+    }
+
     /// The argument `expression` is, in the one spelling of a sum; `tested` where it is read as the bound of a test.
     fn param(&mut self, expression: &Expression, tested: bool) -> Expression {
-        let value = summed(expression, self.ctx);
+        let value = self.summed(expression);
         let held = |held: &Passed| held.value == value;
         let position = self.params.iter().position(held).unwrap_or_else(|| {
             let at = None;
@@ -982,7 +995,7 @@ impl Abstraction<'_> {
             let outside = !read.is_empty() && read.iter().all(|name| self.outside(name));
             index.push(match outside {
                 true => {
-                    let value = summed(place, self.ctx);
+                    let value = self.summed(place);
                     self.places.push(Passed {
                         value,
                         tested: false,
@@ -1028,7 +1041,7 @@ impl Abstraction<'_> {
         let less = |one: &Expression, other: &Expression, more: i64| {
             let apart = Expression::binary(Operation::Subtract, one.clone(), other.clone());
             let apart = Expression::binary(Operation::Add, apart, Expression::int(more));
-            summed(&apart, self.ctx)
+            self.summed(&apart)
         };
         // Which way round an equality the ranges leave one side of is a bound.
         let side = || {
@@ -1122,15 +1135,20 @@ type Opened = (
 /// The scope of a body a value stands in: the innermost loop around it, by the object it is, or the body itself.
 type Scope = Option<usize>;
 
+/// The expressions of one scope in the one spelling of a sum ([`Abstraction::summed`]).
+type Spelled = Rc<RefCell<HashMap<Expression, Expression>>>;
+
 /// The value `name` of `body`, its cone over arguments, what each argument is of the coordinates around the value (a
 /// whole expression or, with `whole` off, one coordinate), those coordinates with their ranges, the coordinates of the
-/// loops around it from the outermost, and the scope it stands in; `None` where it is no subroutine.
+/// loops around it from the outermost, and the scope it stands in; `None` where it is no subroutine. `spelled` holds
+/// what the other values of the body spelled.
 fn opened(
     body: &Body,
     name: Name,
     around: &[Arc<Axis>],
     whole: bool,
     step: bool,
+    spelled: &RefCell<HashMap<Scope, Spelled>>,
 ) -> Result<Option<Opened>> {
     let Some((cone, loops)) = cone_of(body, name, around, step)? else {
         return Ok(None);
@@ -1150,6 +1168,8 @@ fn opened(
         ctx = inner_ctx(&ctx, stmt);
     }
     let outside: HashSet<Name> = axes.keys().copied().collect();
+    let scope = loops.last().map(|stmt| Arc::as_ptr(stmt) as usize);
+    let spelled = spelled.borrow_mut().entry(scope).or_default().clone();
     let mut abstraction = Abstraction {
         outside: &outside,
         ctx: &ctx,
@@ -1157,6 +1177,7 @@ fn opened(
         whole,
         params: Vec::new(),
         places: Vec::new(),
+        spelled: &spelled,
         constants: (cone.iter_stmts().iter())
             .filter_map(|stmt| match &**stmt {
                 Statement::Let(held) if held.value.as_literal().is_some() => Some(held.name),
@@ -1172,9 +1193,12 @@ fn opened(
         axes,
         ctx,
         nest,
-        loops.last().map(|stmt| Arc::as_ptr(stmt) as usize),
+        scope,
     )))
 }
+
+/// The expressions a value passes, each with whether it is only the bound of a test.
+type Asked = Vec<(Expression, bool)>;
 
 /// The values of one body, each as a site.
 pub(super) struct Sites<'a> {
@@ -1190,6 +1214,9 @@ pub(super) struct Sites<'a> {
     read: RefCell<HashMap<(MemoKey, Name, Marked), Arc<Reading>>>,
     /// What each expression is to the values of a scope, as far as it was asked ([`ScopeRoles`]).
     roles: RefCell<HashMap<Scope, ScopeRoles>>,
+    spelled: RefCell<HashMap<Scope, Spelled>>,
+    /// The loops that repeat a value of a scope through the expressions it passes, by those.
+    through: RefCell<HashMap<(Scope, Asked), Vec<Name>>>,
 }
 
 /// What the expressions the values of one scope read are to them ([`role`]). A value read in two others is one
@@ -1397,6 +1424,8 @@ impl<'a> Sites<'a> {
             walked: true,
             read: RefCell::default(),
             roles: RefCell::default(),
+            spelled: RefCell::default(),
+            through: RefCell::default(),
         }
     }
 
@@ -1409,6 +1438,8 @@ impl<'a> Sites<'a> {
             walked: false,
             read: RefCell::default(),
             roles: RefCell::default(),
+            spelled: RefCell::default(),
+            through: RefCell::default(),
         }
     }
 
@@ -1421,6 +1452,8 @@ impl<'a> Sites<'a> {
             walked: true,
             read: RefCell::default(),
             roles: RefCell::default(),
+            spelled: RefCell::default(),
+            through: RefCell::default(),
         }
     }
 
@@ -1445,7 +1478,7 @@ impl<'a> Sites<'a> {
 
     /// The value `name` as a site; `None` where it is no subroutine ([`outline_value`]).
     pub(super) fn at(&self, name: Name) -> Result<Option<Site>> {
-        let opened = opened(self.body, name, self.around, true, self.step)?;
+        let opened = opened(self.body, name, self.around, true, self.step, &self.spelled)?;
         let Some((cone, passed, placed, axes, ctx, nest, scope)) = opened else {
             return Ok(None);
         };
@@ -1543,7 +1576,16 @@ impl<'a> Sites<'a> {
                 false => Vec::new(),
             })
         };
-        let through = through().unwrap_or_default();
+        // The box is what these expressions are over the loops of the scope: values that pass the same ask it once.
+        let held = passed.iter().chain(&placed);
+        let held = held.map(|held| (held.value.clone(), held.tested));
+        let asked = (scope, held.collect());
+        let known = self.through.borrow().get(&asked).cloned();
+        let through = known.unwrap_or_else(|| {
+            let through = through().unwrap_or_default();
+            (self.through.borrow_mut()).insert(asked, through.clone());
+            through
+        });
         let repeats = |(place, name): &(usize, &Name)| {
             let unread = (*place < innermost || cell(*place)) && !read(name);
             settled && (unread || through.contains(name))
@@ -2042,7 +2084,9 @@ pub fn value_subroutine(
     name: Name,
     around: &[Arc<Axis>],
 ) -> Result<Option<(Arc<Subroutine>, Exprs)>> {
-    let Some((cone, at, _, axes, ..)) = opened(body, name, around, false, false)? else {
+    let Some((cone, at, _, axes, ..)) =
+        opened(body, name, around, false, false, &RefCell::default())?
+    else {
         return Ok(None);
     };
     let at: Exprs = at.into_iter().map(|held| held.value).collect();
