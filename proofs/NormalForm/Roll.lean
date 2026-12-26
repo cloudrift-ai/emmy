@@ -1,4 +1,3 @@
-import Mathlib.Data.List.Lex
 import Mathlib.Data.List.Perm.Basic
 import NormalForm.Index
 import NormalForm.Terms
@@ -11,116 +10,65 @@ The proofs of steps 3 to 5 of `Statements`.
 
 namespace NormalForm
 
+open Statement (Full)
+
 -- the order of lists is that of Lean, as in the definitions, and not Mathlib's
 attribute [-instance] List.LE' List.instLinearOrder
 
-/-! ### The list of all operands
-
-`ahead t` is how many operands stand ahead of those of trip `t`. -/
-
-/-- Every position of the list is an operand of some trip. -/
-theorem covered {ahead : ℕ → ℕ} (zero : ahead 0 = 0) :
-    ∀ {n x : ℕ}, x < ahead n → ∃ t < n, ∃ k < ahead (t + 1) - ahead t, ahead t + k = x
-  | 0, x, h => by omega
-  | n + 1, x, h => by
-    by_cases before : x < ahead n
-    · obtain ⟨t, ht, rest⟩ := covered zero before
-      exact ⟨t, by omega, rest⟩
-    · exact ⟨n, by omega, x - ahead n, by omega, by omega⟩
-
-/-- An operand of a trip is a position of the list. -/
-theorem position_lt {ahead : ℕ → ℕ} {n : ℕ} (up : ∀ t < n, ahead t ≤ ahead (t + 1)) {t k : ℕ} (ht : t < n)
-    (hk : k < ahead (t + 1) - ahead t) : ahead t + k < ahead n := by
-  have : ∀ m ≤ n, t < m → ahead (t + 1) ≤ ahead m := fun m hm h => by
-    induction m with
-    | zero => omega
-    | succ m ih =>
-      rcases Nat.lt_succ_iff_lt_or_eq.1 h with h | rfl
-      · exact (ih (by omega) h).trans (up m (by omega))
-      · exact le_rfl
-  have := this n le_rfl ht
-  omega
-
-/-- The rows of all the trips as one list `whole`, with how many operands are ahead of each trip. -/
-theorem flatten_rows {α : Type} [Inhabited α] (rows : ℕ → List α) : ∃ ahead : ℕ → ℕ, ahead 0 = 0 ∧
-    (∀ t, ahead (t + 1) = ahead t + (rows t).length) ∧
-    ∀ n, ∃ whole : ℕ → α, ∀ t < n, (List.range (rows t).length).map (fun k => whole (ahead t + k)) = rows t := by
-  let ahead (t : ℕ) := ((List.range t).map fun i => (rows i).length).sum
-  have step : ∀ t, ahead (t + 1) = ahead t + (rows t).length := fun t => by simp [ahead, List.range_succ]
-  refine ⟨ahead, rfl, step, fun n => ?_⟩
-  induction n with
-  | zero => exact ⟨fun _ => default, by simp⟩
-  | succ n ih =>
-    obtain ⟨whole, eq⟩ := ih
-    refine ⟨fun x => if x < ahead n then whole x else (rows n).getD (x - ahead n) default, fun t ht => ?_⟩
-    rcases Nat.lt_succ_iff_lt_or_eq.1 ht with ht | rfl
-    · refine .trans (List.map_congr_left fun k hk => ite_eq_left ?_) (eq t ht)
-      exact position_lt (fun t _ => by have := step t; omega) ht (by have := step t; have := List.mem_range.1 hk; omega)
-    · exact List.ext_getElem (by simp) fun k _ hk => by simp [hk]
-
-/-- What `Fits` says of `ahead`, as natural numbers. -/
-theorem ahead_nat {ahead : Affine} {trips : ℕ} (zero : ahead.at_ 0 = 0)
-    (up : ∀ t < trips, ahead.at_ t < ahead.at_ (t + 1)) :
-    (∀ t ≤ trips, ((ahead.at_ t).toNat : ℤ) = ahead.at_ t) ∧
-      ∀ t < trips, (ahead.at_ t).toNat < (ahead.at_ (t + 1)).toNat := by
-  have pos : ∀ t ≤ trips, 0 ≤ ahead.at_ t := fun t ht => by
-    induction t with
-    | zero => omega
-    | succ t ih => have := ih (by omega); have := up t (by omega); omega
-  exact ⟨fun t ht => Int.toNat_of_nonneg (pos t ht), fun t ht => by have := pos t ht.le; have := up t ht; omega⟩
-
 /-! ### Two expressions with the same trees are one -/
 
-/-- Two rows of indices that agree at every trip are one. -/
-theorem places_unique {trips : ℕ} (pos : 0 < trips) :
-    ∀ a b : List Affine, (∀ x ∈ a, x.Fits trips) → (∀ x ∈ b, x.Fits trips) →
-      (∀ t < trips, a.map (·.at_ t) = b.map (·.at_ t)) → a = b
+/-- Two integers that agree at every point are one. -/
+theorem integer_eq {n : ℕ} {points : List (List ℕ)} (full : Full n points) {i j : Integer} (hi : i.Fits points)
+    (hj : j.Fits points) (h : ∀ x ∈ points, i.at_ points x = j.at_ points x) : i = j :=
+  (integer_unique n points (j.at_ points) full).unique ⟨hi, h⟩ ⟨hj, fun _ _ => rfl⟩
+
+/-- Two rows of integers that agree at every point are one. -/
+theorem places_unique {n : ℕ} {points : List (List ℕ)} (full : Full n points) :
+    ∀ a b : List Integer, (∀ i ∈ a, i.Fits points) → (∀ i ∈ b, i.Fits points) →
+      (∀ x ∈ points, a.map (·.at_ points x) = b.map (·.at_ points x)) → a = b
   | [], [], _, _, _ => rfl
-  | [], _ :: _, _, _, h | _ :: _, [], _, _, h => by simpa using h 0 pos
-  | x :: a, y :: b, ha, hb, h => by
+  | [], _ :: _, _, _, h | _ :: _, [], _, _, h => by simpa using h _ (zero_mem full)
+  | i :: a, j :: b, ha, hb, h => by
     simp only [List.map_cons, List.cons.injEq, List.forall_mem_cons] at h ha hb
-    rw [index_unique _ x y pos ha.1 hb.1 fun t ht => (h t ht).1,
-      places_unique pos a b ha.2 hb.2 fun t ht => (h t ht).2]
+    rw [integer_eq full ha.1 hb.1 fun x hx => (h x hx).1, places_unique full a b ha.2 hb.2 fun x hx => (h x hx).2]
+
+/-- A reduction takes a trip at every point. -/
+theorem trips_pos {points : List (List ℕ)} {count : Integer} (pos : ∀ x ∈ points, 0 < count.at_ points x) :
+    ∀ x ∈ points, 0 < count.trips points x := fun x hx => by
+  have := pos x hx
+  simp only [Integer.trips]; omega
 
 mutual
 
 theorem value_unique : Statement.value_unique
-  | .cell b place, .cell c place', trips, pos, hv, hw, h => by
+  | .cell b place, .cell c place', _, _, full, hv, hw, h => by
     simp only [Value.at_, Tree.cell.injEq] at h
-    rw [(h 0 pos).1, places_unique pos place place' hv hw fun t ht => (h t ht).2]
-  | .cell .., .apply .., _, pos, _, _, h | .apply .., .cell .., _, pos, _, _, h => by
-    simpa [Value.at_] using h 0 pos
-  | .apply k l, .apply k' m, trips, pos, hv, hw, h => by
+    rw [(h _ (zero_mem full)).1, places_unique full place place' hv hw fun x hx => (h x hx).2]
+  | .cell .., .apply .., _, _, full, _, _, h | .apply .., .cell .., _, _, full, _, _, h => by
+    simpa [Value.at_] using h _ (zero_mem full)
+  | .apply k l, .apply k' m, n, points, full, hv, hw, h => by
     simp only [Value.at_, Tree.apply.injEq] at h
-    rw [(h 0 pos).1, groups_unique l m trips pos hv hw fun t ht => (h t ht).2]
+    rw [(h _ (zero_mem full)).1, groups_unique l m n points full hv hw fun x hx => (h x hx).2]
 
-/-- The same for the reductions of an operation. How many operands each trip has fixes how many are ahead of it, and the
-operand at every position is one of some trip. -/
-theorem groups_unique : ∀ (l m : List (Affine × Value)) (trips : ℕ), 0 < trips → Value.Fits.ofGroups l trips →
-    Value.Fits.ofGroups m trips → (∀ t < trips, Value.at_.ofGroups l t = Value.at_.ofGroups m t) → l = m
-  | [], [], _, _, _, _, _ => rfl
-  | [], _ :: _, _, pos, _, _, h | _ :: _, [], _, pos, _, _, h => by simpa [Value.at_.ofGroups] using h 0 pos
-  | (a, v) :: l, (b, w) :: m, trips, pos, ⟨fa, a0, aup, fv, hl⟩, ⟨fb, b0, bup, fw, hm⟩, h => by
+/-- The same for the reductions of an operation. How many operands each point has fixes the range, and the operand at
+every point inside is one of those. -/
+theorem groups_unique : ∀ (l m : List (Integer × Value)) (n : ℕ) (points : List (List ℕ)), Full n points →
+    Value.Fits.ofGroups l points → Value.Fits.ofGroups m points →
+    (∀ x ∈ points, Value.at_.ofGroups l points x = Value.at_.ofGroups m points x) → l = m
+  | [], [], _, _, _, _, _, _ => rfl
+  | [], _ :: _, _, _, full, _, _, h | _ :: _, [], _, _, full, _, _, h => by
+    simpa [Value.at_.ofGroups] using h _ (zero_mem full)
+  | (a, v) :: l, (b, w) :: m, n, points, full, ⟨fa, apos, fv, hl⟩, ⟨fb, bpos, fw, hm⟩, h => by
     simp only [Value.at_.ofGroups, List.cons.injEq] at h
-    obtain ⟨anat, aup'⟩ := ahead_nat a0 aup
-    obtain ⟨bnat, bup'⟩ := ahead_nat b0 bup
-    have same : ∀ t ≤ trips, a.at_ t = b.at_ t := fun t ht => by
-      induction t with
-      | zero => rw [a0, b0]
-      | succ t ih =>
-        have := ih (by omega)
-        have length := congrArg List.length (h t ht).1
-        simp only [List.length_map, List.length_range] at length
-        have := aup' t ht; have := bup' t ht; have := anat _ ht; have := bnat _ ht
-        omega
-    obtain rfl := index_unique _ a b (by omega) fa fb fun t ht => same t (by omega)
-    have some : 0 < (a.at_ trips).toNat := by
-      have := position_lt (fun t ht => (aup' t ht).le) pos (k := 0) (by have := aup' 0 pos; omega)
+    obtain rfl := integer_eq full fa fb fun x hx => by
+      have length := congrArg List.length (h x hx).1
+      simp only [List.length_map, List.length_range, Integer.trips] at length
+      have := apos x hx; have := bpos x hx
       omega
-    have body : v = w := value_unique v w _ some fv fw fun x hx => by
-      obtain ⟨t, ht, k, hk, rfl⟩ := covered (ahead := fun t => (a.at_ t).toNat) (by simp [a0]) hx
-      exact List.map_inj_left.1 (h t ht).1 k (List.mem_range.2 hk)
-    rw [body, groups_unique l m trips pos hl hm fun t ht => (h t ht).2]
+    have body : v = w := value_unique v w (n + 1) _ (full_within n points _ full (trips_pos apos)) fv fw fun y hy => by
+      obtain ⟨x, hx, k, hk, rfl⟩ := mem_within.1 hy
+      exact List.map_inj_left.1 (h x hx).1 k (List.mem_range.2 hk)
+    rw [body, groups_unique l m n points full hl hm fun x hx => (h x hx).2]
 
 end
 
@@ -129,168 +77,170 @@ end
 mutual
 
 theorem kind_fixed : Statement.kind_fixed
-  | .cell b place, _, _, s, _, t, _ => by simp [Value.at_, Tree.kind]
-  | .apply h l, trips, hv, s, hs, t, ht => by
-    have length : ∀ t, (Value.at_.ofGroups l t).length = l.length := fun t => by
+  | .cell b place, _, _, x, _, y, _ => by simp [Value.at_, Tree.kind]
+  | .apply h l, points, hv, x, hx, y, hy => by
+    have length : ∀ x, (Value.at_.ofGroups l points x).length = l.length := fun x => by
       clear hv
       induction l with
       | nil => rfl
       | cons g l ih => obtain ⟨a, v⟩ := g; simp [Value.at_.ofGroups, ih]
-    simp only [Value.at_, Tree.kind, length, groups_kind l trips hv s hs t ht]
+    simp only [Value.at_, Tree.kind, length, groups_kind l points hv x hx y hy]
 
 /-- The same for the reductions of an operation. The kind of a reduction is that of its first operand. -/
-theorem groups_kind : ∀ (l : List (Affine × Value)) (trips : ℕ), Value.Fits.ofGroups l trips →
-    ∀ s < trips, ∀ t < trips,
-      Tree.kind.ofGroups (Value.at_.ofGroups l s) = Tree.kind.ofGroups (Value.at_.ofGroups l t)
+theorem groups_kind : ∀ (l : List (Integer × Value)) (points : List (List ℕ)), Value.Fits.ofGroups l points →
+    ∀ x ∈ points, ∀ y ∈ points,
+      Tree.kind.ofGroups (Value.at_.ofGroups l points x) = Tree.kind.ofGroups (Value.at_.ofGroups l points y)
   | [], _, _, _, _, _, _ => rfl
-  | (a, v) :: l, trips, ⟨_, a0, aup, fv, hl⟩, s, hs, t, ht => by
-    obtain ⟨_, up⟩ := ahead_nat a0 aup
-    have first : ∀ t < trips, (a.at_ t).toNat < (a.at_ trips).toNat ∧ Tree.kind.ofFirst ((List.range
-        ((a.at_ (t + 1)).toNat - (a.at_ t).toNat)).map fun k => v.at_ ((a.at_ t).toNat + k)) =
-        (v.at_ (a.at_ t).toNat).kind := fun t ht => by
-      have := up t ht
-      obtain ⟨n, hn⟩ : ∃ n, (a.at_ (t + 1)).toNat - (a.at_ t).toNat = n + 1 :=
-        ⟨(a.at_ (t + 1)).toNat - (a.at_ t).toNat - 1, by omega⟩
-      exact ⟨position_lt (fun t ht => (up t ht).le) ht (k := 0) (by omega),
-        by simp [hn, List.range_succ_eq_map, Tree.kind.ofFirst]⟩
-    simp only [Value.at_.ofGroups, Tree.kind.ofGroups, (first s hs).2, (first t ht).2,
-      kind_fixed v _ fv _ (first s hs).1 _ (first t ht).1, groups_kind l trips hl s hs t ht]
+  | (a, v) :: l, points, ⟨_, apos, fv, hl⟩, x, hx, y, hy => by
+    let inner := within points (a.trips points)
+    have first : ∀ x ∈ points, x ++ [0] ∈ inner ∧
+        Tree.kind.ofFirst ((List.range (a.trips points x)).map fun k => v.at_ inner (x ++ [k])) =
+          (v.at_ inner (x ++ [0])).kind := fun x hx => by
+      have pos := trips_pos apos x hx
+      obtain ⟨n, hn⟩ := Nat.exists_eq_succ_of_ne_zero pos.ne'
+      exact ⟨mem_within.2 ⟨x, hx, 0, pos, rfl⟩, by simp [hn, List.range_succ_eq_map, Tree.kind.ofFirst]⟩
+    simp only [Value.at_.ofGroups, Tree.kind.ofGroups]
+    rw [(first x hx).2, (first y hy).2, kind_fixed v _ fv _ (first x hx).1 _ (first y hy).1,
+      groups_kind l points hl x hx y hy]
 
 end
 
 /-! ### Trees of one kind have an expression -/
 
-/-- Rows of as many integers have a row of indices. -/
-theorem places_exist {trips : ℕ} (pos : 0 < trips) : ∀ (m : ℕ) (rows : ℕ → List ℤ), (∀ t < trips, (rows t).length = m) →
-    ∃ a : List Affine, (∀ x ∈ a, x.Fits trips) ∧ ∀ t < trips, a.map (·.at_ t) = rows t
-  | 0, rows, h => ⟨[], by simp, fun t ht => (List.length_eq_zero_iff.1 (h t ht)).symm⟩
+/-- Rows of as many integers have a row of spellings. -/
+theorem places_exist {n : ℕ} {points : List (List ℕ)} (full : Full n points) : ∀ (m : ℕ) (rows : List ℕ → List ℤ),
+    (∀ x ∈ points, (rows x).length = m) →
+    ∃ a : List Integer, (∀ i ∈ a, i.Fits points) ∧ ∀ x ∈ points, a.map (·.at_ points x) = rows x
+  | 0, rows, h => ⟨[], by simp, fun x hx => (List.length_eq_zero_iff.1 (h x hx)).symm⟩
   | m + 1, rows, h => by
-    obtain ⟨x, fits, eq⟩ := index_exists trips (fun t => (rows t).headD 0) pos
-    obtain ⟨a, fits', eq'⟩ := places_exist pos m (fun t => (rows t).tail) fun t ht => by simp [h t ht]
-    refine ⟨x :: a, List.forall_mem_cons.2 ⟨fits, fits'⟩, fun t ht => ?_⟩
-    obtain ⟨i, row, e⟩ := List.exists_cons_of_length_eq_add_one (h t ht)
-    simp [eq t ht, eq' t ht, e]
+    obtain ⟨i, ⟨fits, eq⟩, _⟩ := integer_unique n points (fun x => (rows x).headD 0) full
+    obtain ⟨a, fits', eq'⟩ := places_exist full m (fun x => (rows x).tail) fun x hx => by simp [h x hx]
+    refine ⟨i :: a, List.forall_mem_cons.2 ⟨fits, fits'⟩, fun x hx => ?_⟩
+    obtain ⟨j, row, e⟩ := List.exists_cons_of_length_eq_add_one (h x hx)
+    simp [eq x hx, eq' x hx, e]
 
 instance : Inhabited Tree := ⟨.lit 0⟩
 
 /-- Trees of the kind of `s` have an expression. -/
-def Rolls (s : Tree) : Prop := ∀ (trips : ℕ) (family : ℕ → Tree), 0 < trips →
-  (∀ t < trips, Spelled (family t) ∧ (family t).kind = s.kind) → ∃ v : Value, v.Fits trips ∧ ∀ t < trips, v.at_ t = family t
+def Rolls (s : Tree) : Prop := ∀ (n : ℕ) (points : List (List ℕ)) (family : List ℕ → Tree), Full n points →
+  (∀ x ∈ points, Spelled (family x) ∧ (family x).kind = s.kind) →
+    ∃ v : Value, v.Fits points ∧ ∀ x ∈ points, v.at_ points x = family x
 
-/-- Groups of the kinds of `first` at every trip are the reductions of one operation. -/
-theorem groups_exist {trips : ℕ} (pos : 0 < trips) : ∀ (first : List (List Tree)) (rows : ℕ → List (List Tree)),
+/-- Groups of the kinds of `first` at every point are the reductions of one operation. -/
+theorem groups_exist {n : ℕ} {points : List (List ℕ)} (full : Full n points) :
+    ∀ (first : List (List Tree)) (rows : List ℕ → List (List Tree)),
     (∀ g ∈ first, g ≠ [] ∧ ∀ s ∈ g, Spelled s ∧ Rolls s) →
-    (∀ t < trips, ∀ g ∈ rows t, g ≠ [] ∧ ∀ s ∈ g, Spelled s ∧ s.kind = Tree.kind.ofFirst g) →
-    (∀ t < trips, (rows t).length = first.length) →
-    (∀ t < trips, Tree.kind.ofGroups (rows t) = Tree.kind.ofGroups first) →
-    ∃ l, Value.Fits.ofGroups l trips ∧ ∀ t < trips, Value.at_.ofGroups l t = rows t
-  | [], rows, _, _, length, _ => ⟨[], trivial, fun t ht => (List.length_eq_zero_iff.1 (length t ht)).symm⟩
+    (∀ x ∈ points, ∀ g ∈ rows x, g ≠ [] ∧ ∀ s ∈ g, Spelled s ∧ s.kind = Tree.kind.ofFirst g) →
+    (∀ x ∈ points, (rows x).length = first.length) →
+    (∀ x ∈ points, Tree.kind.ofGroups (rows x) = Tree.kind.ofGroups first) →
+    ∃ l, Value.Fits.ofGroups l points ∧ ∀ x ∈ points, Value.at_.ofGroups l points x = rows x
+  | [], rows, _, _, length, _ => ⟨[], trivial, fun x hx => (List.length_eq_zero_iff.1 (length x hx)).symm⟩
   | [] :: _, _, hfirst, _, _, _ => absurd rfl (hfirst _ List.mem_cons_self).1
   | (s :: g) :: first, rows, hfirst, hrows, length, kind => by
     rw [List.forall_mem_cons] at hfirst
     obtain ⟨spelled, rolls⟩ := hfirst.1.2 s List.mem_cons_self
-    -- the first group of every trip is of the kind of `s`, and the other groups are of the kinds of `first`
-    have split : ∀ t < trips, ∃ r rest, rows t = r :: rest ∧ r ≠ [] ∧ (∀ u ∈ r, Spelled u ∧ u.kind = s.kind) ∧
-        Tree.kind.ofGroups rest = Tree.kind.ofGroups first := fun t ht => by
-      obtain ⟨r, rest, e⟩ := List.exists_cons_of_length_eq_add_one (length t ht)
-      obtain ⟨ne, hr⟩ := hrows t ht r (by simp [e])
+    -- the first group at every point is of the kind of `s`, and the other groups are of the kinds of `first`
+    have split : ∀ x ∈ points, ∃ r rest, rows x = r :: rest ∧ r ≠ [] ∧ (∀ u ∈ r, Spelled u ∧ u.kind = s.kind) ∧
+        Tree.kind.ofGroups rest = Tree.kind.ofGroups first := fun x hx => by
+      obtain ⟨r, rest, e⟩ := List.exists_cons_of_length_eq_add_one (length x hx)
+      obtain ⟨ne, hr⟩ := hrows x hx r (by simp [e])
       obtain ⟨u, r, rfl⟩ := List.exists_cons_of_ne_nil ne
-      have k := kind t ht
+      have k := kind x hx
       rw [e] at k
       obtain ⟨same, others⟩ := Terms.kind_append u (hr u List.mem_cons_self).1 s spelled _ _ k
       exact ⟨_, rest, e, ne, fun w hw => ⟨(hr w hw).1, (hr w hw).2.trans same⟩, others⟩
-    obtain ⟨l, fits, eq⟩ := groups_exist pos first (fun t => (rows t).tail) hfirst.2
-      (fun t ht g hg => hrows t ht g (List.mem_of_mem_tail hg)) (fun t ht => by simp [length t ht])
-      fun t ht => by obtain ⟨r, rest, e, _, _, k⟩ := split t ht; simpa [e] using k
-    obtain ⟨ahead, zero, step, whole⟩ := flatten_rows fun t => (rows t).headD []
-    obtain ⟨whole, eqw⟩ := whole trips
-    obtain ⟨a, fa, eqa⟩ := index_exists (trips + 1) (fun t => ahead t) (by omega)
-    have nat : ∀ t ≤ trips, (a.at_ t).toNat = ahead t := fun t ht => by simp [eqa t (by omega)]
-    have up : ∀ t < trips, ahead t < ahead (t + 1) := fun t ht => by
-      obtain ⟨r, rest, e, ne, _⟩ := split t ht
-      have := List.length_pos_iff.2 ne
-      simp only [step, e, List.headD_cons]; omega
-    have some : 0 < ahead trips := by
-      have := position_lt (fun t ht => (up t ht).le) pos (k := 0) (by have := up 0 pos; omega)
-      omega
-    obtain ⟨v, fv, eqv⟩ := rolls (ahead trips) whole some fun x hx => by
-      obtain ⟨t, ht, k, hk, rfl⟩ := covered zero hx
-      obtain ⟨r, rest, e, _, hr, _⟩ := split t ht
-      refine hr _ ?_
-      have := eqw t ht
-      simp only [e, List.headD_cons] at this
-      rw [← this]
-      exact List.mem_map_of_mem (f := fun k => whole (ahead t + k)) (List.mem_range.2 (by
-        have := step t; simp only [e, List.headD_cons] at this; omega))
-    refine ⟨(a, v) :: l, ⟨fa, by simp [eqa 0 (by omega), zero], fun t ht => ?_, ?_, fits⟩, fun t ht => ?_⟩
-    · rw [eqa t (by omega), eqa (t + 1) (by omega)]; exact_mod_cast up t ht
-    · rwa [nat trips le_rfl]
-    · obtain ⟨r, rest, e, _, _, _⟩ := split t ht
-      have row := eqw t ht
-      have := step t
-      simp only [e, List.headD_cons] at row this
-      rw [Value.at_.ofGroups, eq t ht, nat t ht.le, nat (t + 1) ht, e, List.tail_cons, List.cons.injEq]
-      refine ⟨.trans ?_ row, rfl⟩
-      rw [show ahead (t + 1) - ahead t = r.length by omega]
-      refine List.map_congr_left fun k hk => eqv _ (position_lt (fun t ht => (up t ht).le) ht ?_)
-      have := List.mem_range.1 hk
-      omega
+    obtain ⟨l, fits, eq⟩ := groups_exist full first (fun x => (rows x).tail) hfirst.2
+      (fun x hx g hg => hrows x hx g (List.mem_of_mem_tail hg)) (fun x hx => by simp [length x hx])
+      fun x hx => by obtain ⟨r, rest, e, _, _, k⟩ := split x hx; simpa [e] using k
+    -- the range is how many operands a point has
+    let row (x : List ℕ) : List Tree := (rows x).headD []
+    obtain ⟨a, ⟨fa, eqa⟩, _⟩ := integer_unique n points (fun x => (row x).length) full
+    have trips : ∀ x ∈ points, a.trips points x = (row x).length := fun x hx => by simp [Integer.trips, eqa x hx]
+    have pos : ∀ x ∈ points, 0 < a.at_ points x := fun x hx => by
+      obtain ⟨r, rest, e, ne, _⟩ := split x hx
+      rw [eqa x hx]
+      exact_mod_cast List.length_pos_iff.2 (by simpa [row, e] using ne)
+    -- the operand at trip `k` is the one at position `k`
+    let operand (y : List ℕ) : Tree := (row y.dropLast).getD (y.getLastD 0) default
+    have operand_eq : ∀ x k, operand (x ++ [k]) = (row x).getD k default := fun x k => by simp [operand]
+    obtain ⟨v, fv, eqv⟩ := rolls (n + 1) _ operand (full_within n points _ full (trips_pos pos)) fun y hy => by
+      obtain ⟨x, hx, k, hk, rfl⟩ := mem_within.1 hy
+      rw [trips x hx] at hk
+      obtain ⟨r, rest, e, _, hr, _⟩ := split x hx
+      rw [operand_eq, List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hk]
+      exact hr _ (by simp only [Option.getD_some]; simp [row, e])
+    refine ⟨(a, v) :: l, ⟨fa, pos, fv, fits⟩, fun x hx => ?_⟩
+    obtain ⟨r, rest, e, _, _, _⟩ := split x hx
+    rw [Value.at_.ofGroups, eq x hx, e, List.tail_cons, List.cons.injEq]
+    refine ⟨.trans (List.map_congr_left fun k hk =>
+      eqv _ (mem_within.2 ⟨x, hx, k, List.mem_range.1 hk, rfl⟩)) ?_, rfl⟩
+    rw [trips x hx, show r = row x by simp [row, e]]
+    exact List.ext_getElem (by simp) fun k _ hk => by simp [operand_eq, List.getD_eq_getElem?_getD, hk]
 
 theorem rolls (s : Tree) : Spelled s → Rolls s := by
   induction s using Terms.Tree.induct with
   | cell b place =>
-    intro _ trips family pos h
-    have cells : ∀ t < trips, ∃ p, family t = .cell b p ∧ p.length = place.length := fun t ht => by
-      have kind := (h t ht).2
-      rcases e : family t with ⟨c, p⟩ | ⟨k, l⟩ <;> simp [e, Tree.kind] at kind
+    intro _ n points family full h
+    have cells : ∀ x ∈ points, ∃ p, family x = .cell b p ∧ p.length = place.length := fun x hx => by
+      have kind := (h x hx).2
+      rcases e : family x with ⟨c, p⟩ | ⟨k, l⟩ <;> simp [e, Tree.kind] at kind
       exact ⟨p, by rw [kind.1], kind.2⟩
-    obtain ⟨a, fits, eq⟩ := places_exist pos place.length
-      (fun t => match family t with | .cell _ p => p | .apply .. => [])
-      fun t ht => by obtain ⟨p, e, len⟩ := cells t ht; simp [e, len]
-    exact ⟨.cell b a, fits, fun t ht => by
-      obtain ⟨p, e, _⟩ := cells t ht
-      rw [Value.at_, eq t ht, e]⟩
+    obtain ⟨a, fits, eq⟩ := places_exist full place.length
+      (fun x => match family x with | .cell _ p => p | .apply .. => [])
+      fun x hx => by obtain ⟨p, e, len⟩ := cells x hx; simp [e, len]
+    exact ⟨.cell b a, fits, fun x hx => by
+      obtain ⟨p, e, _⟩ := cells x hx
+      rw [Value.at_, eq x hx, e]⟩
   | apply k groups ih =>
-    intro hs trips family pos h
+    intro hs n points family full h
     rw [Terms.spelled_apply] at hs
-    have applies : ∀ t < trips, ∃ l, family t = .apply k l ∧ l.length = groups.length ∧
-        Tree.kind.ofGroups l = Tree.kind.ofGroups groups := fun t ht => by
-      have kind := (h t ht).2
-      rcases e : family t with ⟨c, p⟩ | ⟨k', l⟩
+    have applies : ∀ x ∈ points, ∃ l, family x = .apply k l ∧ l.length = groups.length ∧
+        Tree.kind.ofGroups l = Tree.kind.ofGroups groups := fun x hx => by
+      have kind := (h x hx).2
+      rcases e : family x with ⟨c, p⟩ | ⟨k', l⟩
       · simp [e, Tree.kind] at kind
       · simp only [e, Tree.kind, List.cons_append, List.cons.injEq, true_and] at kind
         obtain ⟨rfl, same⟩ := Terms.Head.code_append kind
         exact ⟨l, rfl, by simpa using same⟩
-    let rows (t : ℕ) : List (List Tree) := match family t with | .cell .. => [] | .apply _ l => l
-    have eqr : ∀ t < trips, family t = .apply k (rows t) := fun t ht => by
-      obtain ⟨l, e, _⟩ := applies t ht
+    let rows (x : List ℕ) : List (List Tree) := match family x with | .cell .. => [] | .apply _ l => l
+    have eqr : ∀ x ∈ points, family x = .apply k (rows x) := fun x hx => by
+      obtain ⟨l, e, _⟩ := applies x hx
       simp [rows, e]
-    obtain ⟨l, fits, eq⟩ := groups_exist pos groups rows
+    obtain ⟨l, fits, eq⟩ := groups_exist full groups rows
       (fun g hg => ⟨(hs.1.1 g hg).1, fun s hs' => ⟨hs.2 g hg s hs', ih g hg s hs' (hs.2 g hg s hs')⟩⟩)
-      (fun t ht g hg => by
-        have sp := (h t ht).1
-        rw [eqr t ht, Terms.spelled_apply] at sp
+      (fun x hx g hg => by
+        have sp := (h x hx).1
+        rw [eqr x hx, Terms.spelled_apply] at sp
         exact ⟨(sp.1.1 g hg).1, fun s hs' => ⟨sp.2 g hg s hs', (Terms.ofFirst_eq (sp.1.1 g hg).2 hs').symm⟩⟩)
-      (fun t ht => by obtain ⟨l, e, n, _⟩ := applies t ht; simpa [rows, e] using n)
-      (fun t ht => by obtain ⟨l, e, _, n⟩ := applies t ht; simpa [rows, e] using n)
-    exact ⟨.apply k l, fits, fun t ht => by rw [Value.at_, eq t ht, eqr t ht]⟩
+      (fun x hx => by obtain ⟨l, e, n, _⟩ := applies x hx; simpa [rows, e] using n)
+      (fun x hx => by obtain ⟨l, e, _, n⟩ := applies x hx; simpa [rows, e] using n)
+    exact ⟨.apply k l, fits, fun x hx => by rw [Value.at_, eq x hx, eqr x hx]⟩
 
-theorem value_exists : Statement.value_exists := fun trips family pos spelled kind =>
-  rolls (family 0) (spelled 0 pos) trips family pos fun t ht => ⟨spelled t ht, kind t ht⟩
+theorem value_exists : Statement.value_exists := fun n points family full spelled kind => by
+  have first := zero_mem full
+  exact rolls _ (spelled _ first) n points family full fun x hx => ⟨spelled x hx, kind x hx _ first⟩
 
 /-! ### The nests of a table -/
 
 /-- What a nest needs for its cells to fix it: conditions 2 and 4 of `IsNormal`. -/
 def Nest.Sound (n : Nest) : Prop :=
   (0 < n.trips ∧ n.entries.Pairwise fun d e => d.1.place < e.1.place) ∧
-    (∀ a ∈ n.place, a.Fits n.trips) ∧ n.value.Fits n.trips
+    (∀ i ∈ n.place, i.Fits (line n.trips)) ∧ n.value.Fits (line n.trips)
+
+theorem mem_line {trips t : ℕ} (h : t < trips) : [t] ∈ line trips := List.mem_map_of_mem (List.mem_range.2 h)
+
+/-- What holds at every trip of a nest holds at every point of it. -/
+theorem forall_line {trips : ℕ} {P : List ℕ → Prop} (h : ∀ t < trips, P [t]) : ∀ x ∈ line trips, P x := fun x hx => by
+  simp only [line, List.mem_map, List.mem_range] at hx
+  obtain ⟨t, ht, rfl⟩ := hx
+  exact h t ht
 
 /-- The cells of a nest are one computation. -/
 theorem Nest.Sound.computation {n : Nest} (h : n.Sound) {e : Cell × Tree} (he : e ∈ n.entries) :
     computationOf e = computationOf (n.entry 0) := by
   simp only [Nest.entries, List.mem_map, List.mem_range] at he
   obtain ⟨t, ht, rfl⟩ := he
-  simp only [computationOf, Nest.entry, kind_fixed _ _ h.2.2 t ht 0 h.1.1]
+  simp only [computationOf, Nest.entry, kind_fixed _ _ h.2.2 _ (mem_line ht) _ (mem_line h.1.1)]
 
 theorem cell_ext {c d : Cell} (buffer : c.buffer = d.buffer) (place : c.place = d.place) : c = d := by
   cases c; cases d; simp_all
@@ -312,10 +262,12 @@ theorem Nest.Sound.unique {n m : Nest} (hn : n.Sound) (hm : m.Sound) (h : ∀ e,
   obtain ⟨⟨pos, _⟩, fp, fv⟩ := hn
   obtain ⟨_, fq, fw⟩ := hm
   obtain rfl : r = s := by simpa [Nest.entries] using congrArg List.length same
-  have at_ : ∀ t < r, (b = c ∧ p.map (·.at_ t) = q.map (·.at_ t)) ∧ v.at_ t = w.at_ t := fun t ht => by
+  have at_ : ∀ t < r, (b = c ∧ p.map (·.at_ (line r) [t]) = q.map (·.at_ (line r) [t])) ∧
+      v.at_ (line r) [t] = w.at_ (line r) [t] := fun t ht => by
     simpa [Nest.entry] using List.map_inj_left.1 same t (List.mem_range.2 ht)
-  rw [(at_ 0 pos).1.1, places_unique pos p q fp fq fun t ht => (at_ t ht).1.2,
-    value_unique v w r pos fv fw fun t ht => (at_ t ht).2]
+  have full := full_line r pos
+  rw [(at_ 0 pos).1.1, places_unique full p q fp fq (forall_line fun t ht => (at_ t ht).1.2),
+    value_unique v w 1 _ full fv fw (forall_line fun t ht => (at_ t ht).2)]
 
 theorem mem_table {F : NormalKernel} {e : Cell × Tree} : e ∈ F.table ↔ ∃ n ∈ F.nests, e ∈ n.entries := by
   simp [NormalKernel.table, sortBy]
@@ -425,13 +377,15 @@ theorem nest_exists {l : List (Cell × Tree)} (ne : l ≠ []) (sorted : l.Pairwi
   have all : (List.range l.length).map entry = l := List.ext_getElem (by simp) fun t _ ht => by simp [entry, ht]
   have split : ∀ t < l.length, (entry t).1.buffer = (entry 0).1.buffer ∧ (entry t).2.kind = (entry 0).2.kind :=
     fun t ht => by simpa [computationOf] using same _ (mem t ht) _ (mem 0 pos)
-  obtain ⟨p, fp, eqp⟩ := places_exist pos _ (fun t => (entry t).1.place) fun t ht => length _ (mem t ht) _ (mem 0 pos)
-  obtain ⟨v, fv, eqv⟩ := value_exists l.length (fun t => (entry t).2) pos (fun t ht => spelled _ (mem t ht))
-    fun t ht => (split t ht).2
+  have full := full_line l.length pos
+  obtain ⟨p, fp, eqp⟩ := places_exist full _ (fun x => (entry (x.headD 0)).1.place)
+    (forall_line fun t ht => length _ (mem t ht) _ (mem 0 pos))
+  obtain ⟨v, fv, eqv⟩ := value_exists 1 _ (fun x => (entry (x.headD 0)).2) full (forall_line fun t ht => spelled _ (mem t ht))
+    (forall_line fun s hs => forall_line fun t ht => (split s hs).2.trans (split t ht).2.symm)
   have entries : Nest.entries ⟨(entry 0).1.buffer, l.length, p, v⟩ = l :=
     .trans (List.map_congr_left fun t ht => by
       have ht := List.mem_range.1 ht
-      simp only [Nest.entry, eqp t ht, eqv t ht, ← (split t ht).1]) all
+      simp only [Nest.entry, eqp _ (mem_line ht), eqv _ (mem_line ht), List.headD_cons, ← (split t ht).1]) all
   exact ⟨_, ⟨⟨pos, by simpa only [entries] using sorted⟩, fp, fv⟩, entries⟩
 
 theorem nests_exist : Statement.nests_exist := by
@@ -485,7 +439,7 @@ theorem nests_exist : Statement.nests_exist := by
     exact Std.lt_of_le_of_ne le ne
   · obtain ⟨k, hk, rfl⟩ := mem hn; exact (sound k hk).1
   · obtain ⟨s, hs⟩ := spells _ (all.mem_iff.1 (List.mem_flatMap.2 ⟨n, hn, List.mem_map_of_mem (List.mem_range.2 ht)⟩))
-    exact (show n.value.at_ t = spell s from hs) ▸ spell_spelled s
+    exact (show (n.entry t).2 = spell s from hs) ▸ spell_spelled s
   · obtain ⟨k, hk, rfl⟩ := mem hn; exact (sound k hk).2
   · refine List.Perm.eq_of_pairwise (fun a b ha hb h h' => ?_) (Terms.sortBy_sorted _ _) sorted
       ((Terms.sortBy_perm _ _).trans all)
