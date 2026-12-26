@@ -1,4 +1,4 @@
-import NormalForm.Box
+import NormalForm.Index
 import NormalForm.Terms
 
 /-!
@@ -9,14 +9,14 @@ The proofs of steps 3 to 5 of `Statements`.
 
 namespace NormalForm
 
-theorem table_written : Statement.table_written := sorry
+theorem value_unique : Statement.value_unique := sorry
 
-theorem reductions_fixed : Statement.reductions_fixed := sorry
+theorem value_exists : Statement.value_exists := sorry
 
-theorem rows_settled : Statement.rows_settled := sorry
+theorem kind_fixed : Statement.kind_fixed := sorry
 
-theorem nest_fixed : Statement.nest_fixed := sorry
+theorem nests_unique : Statement.nests_unique := sorry
 
-theorem nests_fixed : Statement.nests_fixed := sorry
+theorem nests_exist : Statement.nests_exist := sorry
 
 end NormalForm
