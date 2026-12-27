@@ -1,11 +1,11 @@
 """Put the digits of each coordinate in its place, and class what is left: a whole-number sum, or why not.
 
-    python measure/digits.py OUT_DIR [--json PATH] [--points N]
+    python measure/digits.py OUT_DIR [--points N]
 
 Reads the records `questions.sh` left in OUT_DIR (`tests-*`, `real-INDEX.*`) and the tables `digits.sh` had the solver
 write (`tables-tests.*`, `tables-real.*`, `tables-slow.*`). Counts three kinds of expression: the arguments of the
 repeated-work questions, the sides of the comparisons in every other question of the decision, and the entries of the
-solver's tables. `Unit` states the split and `Left` the classes. Each rewritten expression is held to the one it came
+solver's tables. `Unit` states the split, `Unit.left` the class. Each rewritten expression is held to the one it came
 from at N points."""
 
 from __future__ import annotations

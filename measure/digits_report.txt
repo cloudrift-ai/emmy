@@ -1,0 +1,688 @@
+
+# The three tests
+
+## Arguments of repeated work: the three tests
+
+2,156 questions, 1,355 distinct expressions, 38,836 calls of one, 1,000.6 ms.
+
+| class | expressions | share | a sum before the split | calls | share | ms | share |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1, a whole-number sum | 853 | 63.0% | 436 | 35,589 | 91.6% | 766.1 | 76.6% |
+| 2, a function of trailing digits that is no line | 25 | 1.8% | 0 | 93 | 0.2% | 2.6 | 0.3% |
+| 3, a threshold in one coordinate | 90 | 6.6% | 0 | 918 | 2.4% | 61.5 | 6.1% |
+| 4, a short last block | 197 | 14.5% | 0 | 979 | 2.5% | 32.5 | 3.2% |
+| 5, divisors that do not nest | 36 | 2.7% | 0 | 274 | 0.7% | 4.5 | 0.4% |
+| 6, mixes two coordinates and is no sum | 154 | 11.4% | 0 | 983 | 2.5% | 133.4 | 13.3% |
+| 7, outside | 0 | 0.0% | 0 | 0 | 0.0% | 0.0 | 0.0% |
+
+Whole questions, by the highest class of an expression in them:
+
+| all in | questions | share | calls | share | ms | share |
+|---|---:|---:|---:|---:|---:|---:|
+| class 1 | 1,270 | 58.9% | 16,901 | 83.6% | 378.6 | 37.8% |
+| class 1, a range follows another, its bound class 1 | 110 | 5.1% | 671 | 3.3% | 47.1 | 4.7% |
+| class 1, a range follows another, its bound not | 0 | 0.0% | 0 | 0.0% | 0.0 | 0.0% |
+| classes 1 and 2 | 27 | 1.3% | 93 | 0.5% | 7.2 | 0.7% |
+| up to class 3 | 185 | 8.6% | 660 | 3.3% | 120.7 | 12.1% |
+| up to class 4 | 266 | 12.3% | 810 | 4.0% | 71.2 | 7.1% |
+| up to class 5 | 63 | 2.9% | 274 | 1.4% | 14.4 | 1.4% |
+| up to class 6 | 235 | 10.9% | 818 | 4.0% | 361.3 | 36.1% |
+| up to class 7 | 0 | 0.0% | 0 | 0.0% | 0.0 | 0.0% |
+
+Sums throughout before the split: 727 questions, 33.7%. Not in this table: 0 questions of numbers alone (0 calls), 0 with a range of no trip.
+
+The coordinates, once for each set of expressions read together: coordinates 3,709; into 2 digits 1,031; into 3 digits 135; into 4 digits 20; split 1,186; with a divisor that does not fit 332; with divisors that do not nest 77.
+
+Length of an expression, the parts written in it: a sum before: as long after 417; a sum before: longer after 19; no sum before: as long after 237; no sum before: longer after 24; no sum before: shorter after 658.
+
+Expressions met in more than one class: 4. Values compared before and after: 148,608, none differs.
+
+Class 6: with a choice, a least or a greatest 142; a quotient or a remainder 12.
+
+Typical expressions, before and after:
+
+- class 1, 17,264 calls: `a0` (a0 in 0..5) stays
+- class 1, 4,278 calls: `(a0 / 9)` (a0 in 0..72) becomes `a0.9`
+- class 1, 3,332 calls: `(a0 % 9)` (a0 in 0..72) becomes `a0.1`
+- class 1, 2,326 calls: `a0 + 2` (a0 in 0..5) stays
+- class 1, 1,110 calls: `a0 - 1` (a0 in 0..5) stays
+- class 1, 701 calls: `64 * a0 + 2` (a0 in 0..8) stays
+- class 1, 660 calls: `-a0 + 7` (a0 in 0..8) stays
+- class 1, 538 calls: `((a0 / 8) % 2)` (a0 in 0..64) becomes `a0.8`
+- class 2, 48 calls: `((a0 + 4) % 8)` (a0 in 0..24) becomes `((a0.1 + 4) % 8)`
+- class 2, 2 calls: `2 * (a0 % 3) + ((a0 + 1) / 3) + a0 - 21` (a0 in 0..15) becomes `4 * a0.3 + 3 * a0.1 + ((a0.1 + 1) / 3) - 21`
+- class 2, 2 calls: `2 * (a0 / 3) + ((a0 + 2) / 3) - a0` (a0 in 0..15) becomes `((a0.1 + 2) / 3) - a0.1`
+- class 2, 2 calls: `((3 * (a0 / 3) + 3 * a0 + 2 * ((2 * a0) / 3)) % 4) - ((7 * a0 + 3 * (a0 / 3) + 1) / 8) + a0` (a0 in 0..15) becomes `((3 * a0.1 + 2 * ((2 * a0.1) / 3)) % 4) - ((7 * a0.1 + 1) / 8) + a0.1`
+- class 2, 2 calls: `58 * (a0 / 3) - 16 * a0 + ((2 * a0 + 1) / 3) - 24` (a0 in 0..15) becomes `-16 * a0.1 + 12 * a0.3 + ((2 * a0.1 + 1) / 3) - 24`
+- class 2, 2 calls: `2 * (a0 / 3) + ((2 * a0 + 1) / 3) + a0 - 7` (a0 in 0..15) becomes `7 * a0.3 + ((2 * a0.1 + 1) / 3) + a0.1 - 7`
+- class 2, 2 calls: `5 * (a0 / 3) + 2 * ((4 * (a0 / 3) + 3 * a0) / 6) - 2 * a0 - ((2 * a0) / 3) - 1` (a0 in 0..15) becomes `-3 * a0.3 + 2 * ((13 * a0.3 + 3 * a0.1) / 6) - 2 * a0.1 - ((2 * a0.1) / 3) - 1`
+- class 2, 2 calls: `3 * (a0 / 3) - ((3 * (a0 / 3) + 3 * a0) / 4)` (a0 in 0..15) becomes `-((3 * a0.1) / 4)`
+- class 3, 234 calls: `(0 == a1 ? 0 : a1 - 1)` (a1 in 0..4) stays
+- class 3, 76 calls: `(a0 < 2 ? 0 : a0 - 2)` (a0 in 0..4) stays
+- class 3, 68 calls: `16 * (((a1 % 64) < 16 ? (a1 / 4096) : 0) / 3)` (a1 in 0..196608) becomes `16 * ((a1.1 < 16 ? a1.4096 : 0) / 3)`
+- class 3, 59 calls: `max(0, a0 - 3)` (a0 in 0..16) stays
+- class 3, 46 calls: `max(1, a0)` (a0 in 0..3) stays
+- class 3, 42 calls: `(0 == (a0 / 16) ? 0 : (a0 / 16) - 2)` (a0 in 0..192) becomes `(0 == a0.16 ? 0 : a0.16 - 2)`
+- class 3, 41 calls: `((1 == (a0 % 2) || 1 != (a0 / 4)) ? (a0 / 4) : 0)` (a0 in 0..24) becomes `((1 == a0.1 || 1 != a0.4) ? a0.4 : 0)`
+- class 3, 38 calls: `((a0 / 16) < 2 ? 0 : (a0 / 16) - 2)` (a0 in 0..192) becomes `(a0.16 < 2 ? 0 : a0.16 - 2)`
+- class 4, 224 calls: `(a0 / 8)` (a0 in 0..31) stays
+- class 4, 143 calls: `(a0 % 2)` (a0 in 0..3) stays
+- class 4, 92 calls: `((a1 / 12) % 2)` (a1 in 0..30) becomes `((a1.3 / 4) % 2)`
+- class 4, 59 calls: `(a2 / 3) + a3` (a2 in 0..4; a3 in 0..4) stays
+- class 4, 27 calls: `2 * (a1 / 4) + (a0 % 2)` (a0 in 1..4; a1 in 0..12) becomes `2 * a1.4 + ((a0 + 1) % 2)`
+- class 4, 24 calls: `(a0 / 2)` (a0 in 1..4) becomes `((a0 + 1) / 2)`
+- class 4, 24 calls: `(a0 / 2) + (a0 / 6)` (a0 in 0..8) becomes `(a0.2 / 3) + a0.2`
+- class 4, 24 calls: `2 * a1 + (a0 % 2)` (a0 in 1..6; a1 in 0..3) becomes `2 * a1 + ((a0 + 1) % 2)`
+- class 5, 205 calls: `(a0 / 2)` (a0 in 0..6) becomes `((3 * a0.3 + a0.1) / 2)`
+- class 5, 4 calls: `2 * (a2 / 2) + (a0 / 4)` (a0 in 0..8; a2 in 0..6) becomes `2 * ((3 * a2.3 + a2.1) / 2) + a0.4`
+- class 5, 4 calls: `2 * (a0 / 2) + a2` (a0 in 0..6; a2 in 0..2) becomes `2 * ((3 * a0.3 + a0.1) / 2) + a2`
+- class 5, 3 calls: `(a0 / 2) + (a0 / 6)` (a0 in 0..8) becomes `(a0.2 / 3) + a0.2`
+- class 5, 2 calls: `-2 * (a0 / 6) + ((2 * (a0 / 3)) % 3) - ((3 * (a0 / 3)) / 4)` (a0 in 0..15) becomes `-2 * (a0.3 / 2) + ((2 * a0.3) % 3) - ((3 * a0.3) / 4)`
+- class 5, 2 calls: `6 * (a0 % 3) - 4 * ((a0 + 3) / 12) + 3 * (a0 / 9)` (a0 in 0..15) becomes `6 * a0.1 - 4 * ((a0.3 + 1) / 4) + 3 * (a0.3 / 3)`
+- class 5, 2 calls: `8 * (a0 / 6) + 4 * (((a0 / 3) + 1) % 2) - 4 * ((2 * (a0 / 3) + a0 + 3) / 4) + ((a0 / 3) % 3) + 2` (a0 in 0..15) becomes `8 * (a0.3 / 2) - 4 * ((5 * a0.3 + a0.1 + 3) / 4) + 4 * ((a0.3 + 1) % 2) + (a0.3 % 3) + 2`
+- class 5, 2 calls: `-4 * (a0 / 12) + ((3 * (a0 / 3) + 3 * a0) / 4) + ((a0 + 1) % 2) - ((a0 + 3) / 9) - (a0 / 3)` (a0 in 0..15) becomes `-4 * (a0.3 / 4) + 2 * a0.3 + ((3 * a0.1) / 4) + ((3 * a0.3 + a0.1 + 1) % 2) - ((a0.3 + 1) / 3)`
+- class 6, 84 calls: `((1 == (a0 % 2) || 1 != a1) ? a1 : 0)` (a0 in 0..4; a1 in 0..2) becomes `((1 == a0.1 || 1 != a1) ? a1 : 0)`
+- class 6, 71 calls: `((0 == a0 ? a1 : 0) / 2)` (a0 in 0..2; a1 in 0..6) stays
+- class 6, 54 calls: `(a0 + a1 < 3 ? 0 : a0 + a1 - 3)` (a0 in 0..3; a1 in 0..9) stays
+- class 6, 52 calls: `(a0 + a1 < 3 ? a0 + a1 : 0)` (a0 in 0..3; a1 in 0..9) stays
+- class 6, 52 calls: `((1 == a0 || 0 != a1 - 1) ? a1 : 0)` (a0 in 0..2; a1 in 0..3) stays
+- class 6, 48 calls: `((a0 + a2 + 1) / 2) - a2 + 2` (a0 in 0..3; a2 in 0..4) stays
+- class 6, 33 calls: `((0 == a0 ? 2 * a2 + a1 : 0) / 2)` (a0 in 0..6; a1 in 0..2; a2 in 0..3) stays
+- class 6, 32 calls: `((a1 % 9) + a0 < 3 ? 0 : (a1 % 9) + a0 - 3)` (a0 in 0..4; a1 in 0..72) becomes `(a0 + a1.1 < 3 ? 0 : a0 + a1.1 - 3)`
+- longer by 2: `a0` becomes `4096 * a0.4096 + 64 * a0.64 + a0.1`
+- longer by 2: `a0` becomes `16 * a0.16 + 4 * a0.4 + a0.1`
+- longer by 2: `(a1 < a0 ? 0 : -a0 + a1)` becomes `(a1 < 2 * a0.2 + a0.1 ? 0 : -2 * a0.2 - a0.1 + a1)`
+- longer by 2: `(a1 < 3 ? -a1 + 2 : 0)` becomes `(2 * a1.2 + a1.1 < 3 ? -2 * a1.2 - a1.1 + 2 : 0)`
+- longer by 2: `(a1 < 2 ? 0 : a1 - 2)` becomes `(2 * a1.2 + a1.1 < 2 ? 0 : 2 * a1.2 + a1.1 - 2)`
+
+
+## Sides of comparisons outside repeated work: the three tests
+
+7,912 questions, 2,999 distinct expressions, 584,824 calls of one, 1,700.7 ms.
+
+| class | expressions | share | a sum before the split | calls | share | ms | share |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1, a whole-number sum | 901 | 30.0% | 624 | 454,642 | 77.7% | 792.4 | 46.6% |
+| 2, a function of trailing digits that is no line | 283 | 9.4% | 0 | 7,446 | 1.3% | 81.7 | 4.8% |
+| 3, a threshold in one coordinate | 29 | 1.0% | 0 | 9,885 | 1.7% | 8.5 | 0.5% |
+| 4, a short last block | 808 | 26.9% | 0 | 16,340 | 2.8% | 470.4 | 27.7% |
+| 5, divisors that do not nest | 122 | 4.1% | 0 | 2,051 | 0.4% | 102.2 | 6.0% |
+| 6, mixes two coordinates and is no sum | 403 | 13.4% | 0 | 8,825 | 1.5% | 168.6 | 9.9% |
+| 7, outside | 453 | 15.1% | 0 | 85,635 | 14.6% | 76.8 | 4.5% |
+
+Whole questions, by the highest class of an expression in them:
+
+| all in | questions | share | calls | share | ms | share |
+|---|---:|---:|---:|---:|---:|---:|
+| class 1 | 3,338 | 42.2% | 277,829 | 74.3% | 700.3 | 41.2% |
+| class 1, a range follows another, its bound class 1 | 199 | 2.5% | 3,365 | 0.9% | 19.0 | 1.1% |
+| class 1, a range follows another, its bound not | 0 | 0.0% | 0 | 0.0% | 0.0 | 0.0% |
+| classes 1 and 2 | 341 | 4.3% | 3,583 | 1.0% | 47.2 | 2.8% |
+| up to class 3 | 70 | 0.9% | 6,185 | 1.7% | 9.8 | 0.6% |
+| up to class 4 | 1,398 | 17.7% | 12,494 | 3.3% | 488.8 | 28.7% |
+| up to class 5 | 217 | 2.7% | 1,920 | 0.5% | 123.2 | 7.2% |
+| up to class 6 | 830 | 10.5% | 8,007 | 2.1% | 202.4 | 11.9% |
+| up to class 7 | 1,515 | 19.2% | 60,790 | 16.2% | 109.9 | 6.5% |
+
+Sums throughout before the split: 2,587 questions, 32.7%. Not in this table: 4 questions of numbers alone (961 calls), 0 with a range of no trip.
+
+The coordinates, once for each set of expressions read together: coordinates 11,956; into 2 digits 1,962; into 3 digits 143; split 2,105; with a divisor that does not fit 2,208; with divisors that do not nest 307.
+
+Length of an expression, the parts written in it: a sum before: as long after 587; a sum before: longer after 37; no sum before: as long after 1,569; no sum before: longer after 87; no sum before: shorter after 719.
+
+Expressions met in more than one class: 4. Values compared before and after: 260,976, none differs.
+
+Class 6: a quotient or a remainder 381; with a choice, a least or a greatest 22.
+
+Class 7: a name with no range 450; a cast or another expression that is not read 2; a product of two coordinates 1.
+
+Of class 7, a whole-number sum but for a name or a cast with no range: 167 expressions, 75,547 calls, 68.9 ms.
+
+Typical expressions, before and after:
+
+- class 1, 244,033 calls: `a0` (a0 in 0..64) stays
+- class 1, 63,509 calls: `a0 - 2` (a0 in 0..12) stays
+- class 1, 51,467 calls: `a0 + 1` (a0 in 0..8) stays
+- class 1, 28,361 calls: `2 * a0 + a1` (a0 in 0..2; a1 in 0..6) stays
+- class 1, 12,361 calls: `(a0 % 8)` (a0 in 0..64) becomes `a0.1`
+- class 1, 7,725 calls: `(a0 / 16)` (a0 in 0..192) becomes `a0.16`
+- class 1, 7,294 calls: `-a0 + 3` (a0 in 0..12) stays
+- class 1, 7,061 calls: `a0 + a1` (a0 in 0..8; a1 in 0..8) stays
+- class 2, 581 calls: `((3 * a0) / 4)` (a0 in 0..3) stays
+- class 2, 340 calls: `((2 * a0) / 3) + a0` (a0 in 0..15) becomes `5 * a0.3 + ((2 * a0.1) / 3) + a0.1`
+- class 2, 216 calls: `2 * ((2 * a0 + 1) / 3)` (a0 in 0..3) stays
+- class 2, 192 calls: `2 * a0 + ((2 * a1) / 3)` (a0 in 0..5; a1 in 0..3) stays
+- class 2, 184 calls: `((2 * a0) / 3) + 21` (a0 in 0..3) stays
+- class 2, 137 calls: `((a0 + 2) / 3) + 6` (a0 in 0..3) stays
+- class 2, 135 calls: `2 * ((3 * a0) / 4) + 1` (a0 in 0..3) stays
+- class 2, 133 calls: `((2 * a0) % 3)` (a0 in 0..15) becomes `((2 * a0.1) % 3)`
+- class 3, 3,969 calls: `(0 == a0 ? 0 : a0 - 1)` (a0 in 0..8) stays
+- class 3, 2,886 calls: `(0 == a0 ? 0 : a0 - 1) - 4` (a0 in 0..8) stays
+- class 3, 864 calls: `(a0 < 2 ? 0 : a0 - 2)` (a0 in 0..8) stays
+- class 3, 816 calls: `(a0 < 2 ? 0 : a0 - 2) - 4` (a0 in 0..8) stays
+- class 3, 488 calls: `max(0, a0 - 1)` (a0 in 0..3) stays
+- class 3, 316 calls: `(a0 < 2 ? a0 + 1 : 0)` (a0 in 0..3) stays
+- class 3, 196 calls: `(a0 < 2 ? a0 + 1 : 0) + 1` (a0 in 0..3) stays
+- class 3, 126 calls: `((a0 < 2 ? a0 + 1 : 0) < 2 ? (a0 < 2 ? a0 + 1 : 0) + 1 : 0)` (a0 in 0..3) stays
+- class 4, 1,297 calls: `((a0 + 1) % 2)` (a0 in 0..3) stays
+- class 4, 732 calls: `(a0 / 2) + 1` (a0 in 0..3) stays
+- class 4, 315 calls: `(a0 / 3)` (a0 in 0..5) stays
+- class 4, 272 calls: `(a0 / 2) + a0` (a0 in 0..15) becomes `3 * a0.3 + ((3 * a0.3 + a0.1) / 2) + a0.1`
+- class 4, 254 calls: `(a0 % 2)` (a0 in 0..3) stays
+- class 4, 187 calls: `8 * a0 + (a1 / 2)` (a0 in 0..5; a1 in 0..3) stays
+- class 4, 183 calls: `(((a0 / 3) + 1) % 2)` (a0 in 0..15) becomes `((a0.3 + 1) % 2)`
+- class 4, 161 calls: `((a0 / 6) % 2)` (a0 in 0..15) becomes `((a0.3 / 2) % 2)`
+- class 5, 56 calls: `((a0 + 1) / 2) + 1` (a0 in 0..5) stays
+- class 5, 51 calls: `((3 * (a0 / 3) + ((a0 + 3) / 4)) % 4)` (a0 in 0..15) stays
+- class 5, 51 calls: `((3 * a0) % 4) + (a0 % 3)` (a0 in 0..15) stays
+- class 5, 51 calls: `((2 * a0 + ((3 * (a0 / 3) + 3 * a0) / 4) + (a0 / 3) + 1) % 3)` (a0 in 0..15) becomes `((10 * a0.3 + 2 * a0.1 + ((3 * a0.1) / 4) + 1) % 3)`
+- class 5, 51 calls: `((a0 + 1) % 4) + ((a0 + 6) / 9)` (a0 in 0..15) becomes `((3 * a0.3 + a0.1 + 1) % 4) + ((a0.3 + 2) / 3)`
+- class 5, 51 calls: `((((2 * a0) / 3) + (a0 / 3) + a0) % 2) + ((2 * (a0 / 3)) % 3) + (a0 / 3)` (a0 in 0..15) becomes `((((2 * a0.1) / 3) + a0.1) % 2) + ((2 * a0.3) % 3) + a0.3`
+- class 5, 49 calls: `((2 * a0 + (a0 / 6) + 2) % 3)` (a0 in 0..15) stays
+- class 5, 48 calls: `3 * ((2 * a1) / 3) + 2 * a1 + 2` (a1 in 0..5) stays
+- class 6, 292 calls: `max(1, 2 * a0 + a1)` (a0 in 0..2; a1 in 0..2) stays
+- class 6, 248 calls: `((2 * a1 + a0) / 3)` (a0 in 0..2; a1 in 0..8) stays
+- class 6, 224 calls: `((a0 + a1) % 2)` (a0 in 0..2; a1 in 1..3) becomes `((a0 + a1 + 1) % 2)`
+- class 6, 192 calls: `min(0, 2 * a1 + a0 - 2)` (a0 in 0..2; a1 in 0..2) stays
+- class 6, 174 calls: `((2 * a0 + a1 + 1) % 3)` (a0 in 0..3; a1 in 0..5) stays
+- class 6, 112 calls: `((7 * a0 + 3 * a1 + 3) / 9) + 1` (a0 in 0..3; a1 in 0..5) stays
+- class 6, 108 calls: `(0 == 2 * a1 + a0 ? 0 : 2 * a1 + a0 - 1)` (a0 in 0..2; a1 in 0..2) stays
+- class 6, 107 calls: `((3 * a0 + ((3 * a0 + a1 + 3) / 4)) % 4)` (a0 in 0..5; a1 in 0..3) stays
+- class 7, 40,602 calls: `<$a1>` () stays
+- class 7, 9,037 calls: `2 * <$a0> + <$a1>` () stays
+- class 7, 7,029 calls: `<$a0> + a1` (a1 in 0..4) stays
+- class 7, 5,108 calls: `<$a0> + 2` () stays
+- class 7, 3,458 calls: `<$a0> - 1` () stays
+- class 7, 1,917 calls: `<@>` () stays
+- class 7, 1,198 calls: `<$a0> + a1 - 3` (a1 in 0..2) stays
+- class 7, 1,196 calls: `2 * <$a4> + ((4 * a1 + 2 * a2 + a3) / 4)` (a1 in 0..2; a2 in 0..2; a3 in 0..2) becomes `2 * <$a4> + a1`
+- longer by 3: `8 * ((2 * a0 + 2) / 3) - 4 * ((11 * a0 + 11) / 12) + 2 * ((5 * a0 + 2) / 6) - ((11 * a0 + 2) / 12) - ((8 * a0 + 5) / 9) - ((a0 + 1) / 3) - a0 - 6` becomes `12 * a0.3 + 7 * a0.1 - 4 * ((33 * a0.3 + 11 * a0.1 + 11) / 12) + 2 * ((15 * a0.3 + 5 * a0.1 + 2) / 6) - ((24 * a0.3 + 8 * a0.1 + 5) / 9) - ((33 * a0.3 + 11 * a0.1 + 2) / 12) - ((a0.1 + 1) / 3) - 6`
+- longer by 3: `3 * ((11 * a0 + 8) / 18) - 3 * ((a0 + 1) / 3) - ((5 * a0 + 2) / 6)` becomes `3 * ((33 * a0.3 + 11 * a0.1 + 8) / 18) - 3 * ((a0.1 + 1) / 3) - 3 * a0.3 - ((15 * a0.3 + 5 * a0.1 + 2) / 6)`
+- longer by 2: `a0 - 4` becomes `64 * a0.64 + 8 * a0.8 + a0.1 - 4`
+- longer by 2: `a0 - 3` becomes `8 * a0.8 + 4 * a0.4 + a0.1 - 3`
+- longer by 2: `a0 + a1` becomes `4 * a0.4 + 2 * a0.2 + a0.1 + a1`
+
+
+## Entries of the solver's tables: the three tests
+
+2,278 questions, 1,248 distinct expressions, 124,615 calls of one.
+
+| class | expressions | share | a sum before the split | calls | share |
+|---|---:|---:|---:|---:|---:|
+| 1, a whole-number sum | 828 | 66.3% | 482 | 121,599 | 97.6% |
+| 2, a function of trailing digits that is no line | 26 | 2.1% | 0 | 205 | 0.2% |
+| 3, a threshold in one coordinate | 84 | 6.7% | 0 | 1,056 | 0.8% |
+| 4, a short last block | 185 | 14.8% | 0 | 866 | 0.7% |
+| 5, divisors that do not nest | 34 | 2.7% | 0 | 169 | 0.1% |
+| 6, mixes two coordinates and is no sum | 91 | 7.3% | 0 | 720 | 0.6% |
+| 7, outside | 0 | 0.0% | 0 | 0 | 0.0% |
+
+Whole questions, by the highest class of an expression in them:
+
+| all in | questions | share | calls | share |
+|---|---:|---:|---:|---:|
+| class 1 | 1,546 | 68.7% | 94,689 | 97.3% |
+| class 1, a range follows another, its bound class 1 | 40 | 1.8% | 155 | 0.2% |
+| class 1, a range follows another, its bound not | 0 | 0.0% | 0 | 0.0% |
+| classes 1 and 2 | 34 | 1.5% | 205 | 0.2% |
+| up to class 3 | 157 | 7.0% | 770 | 0.8% |
+| up to class 4 | 258 | 11.5% | 766 | 0.8% |
+| up to class 5 | 45 | 2.0% | 169 | 0.2% |
+| up to class 6 | 170 | 7.6% | 532 | 0.5% |
+| up to class 7 | 0 | 0.0% | 0 | 0.0% |
+
+Sums throughout before the split: 1,041 questions, 46.3%. Not in this table: 28 questions of numbers alone (57,486 calls), 0 with a range of no trip.
+
+The coordinates, once for each set of expressions read together: coordinates 3,056; into 2 digits 786; into 3 digits 101; into 4 digits 20; split 907; with a divisor that does not fit 251; with divisors that do not nest 59.
+
+Length of an expression, the parts written in it: a sum before: as long after 470; a sum before: longer after 12; no sum before: as long after 192; no sum before: longer after 20; no sum before: shorter after 554.
+
+Expressions met in more than one class: 4. Values compared before and after: 111,000, none differs.
+
+Class 6: with a choice, a least or a greatest 86; a quotient or a remainder 5.
+
+Typical expressions, before and after:
+
+- class 1, 88,839 calls: `a0` (a0 in 0..4) stays
+- class 1, 6,578 calls: `64 * a0` (a0 in 0..8) stays
+- class 1, 5,632 calls: `a0 + 2` (a0 in 0..5) stays
+- class 1, 5,431 calls: `8 * a0 + a1` (a0 in 0..5; a1 in 0..8) stays
+- class 1, 3,874 calls: `(a0 / 8)` (a0 in 0..32) becomes `a0.8`
+- class 1, 3,132 calls: `(a0 % 8)` (a0 in 0..32) becomes `a0.1`
+- class 1, 1,457 calls: `-a0 + 5` (a0 in 0..8) stays
+- class 1, 1,100 calls: `64 * a0 + 1` (a0 in 0..8) stays
+- class 2, 160 calls: `((a0 + 4) % 8)` (a0 in 0..24) becomes `((a0.1 + 4) % 8)`
+- class 2, 2 calls: `3 * (a0 / 3) - ((3 * (a0 / 3) + 3 * a0) / 4)` (a0 in 0..15) becomes `-((3 * a0.1) / 4)`
+- class 2, 2 calls: `((3 * (a0 / 3) + 3 * a0 + 2 * ((2 * a0) / 3)) % 4) - ((7 * a0 + 3 * (a0 / 3) + 1) / 8) + a0` (a0 in 0..15) becomes `((3 * a0.1 + 2 * ((2 * a0.1) / 3)) % 4) - ((7 * a0.1 + 1) / 8) + a0.1`
+- class 2, 2 calls: `2 * ((2 * a0 + 1) / 3) - 2 * a0 + (a0 / 3)` (a0 in 0..15) becomes `2 * ((2 * a0.1 + 1) / 3) - 2 * a0.1 - a0.3`
+- class 2, 2 calls: `((3 * (a0 / 3) + 3 * a0) / 4) - a0` (a0 in 0..15) becomes `((3 * a0.1) / 4) - a0.1`
+- class 2, 2 calls: `((2 * a0) / 3)` (a0 in 0..15) becomes `2 * a0.3 + ((2 * a0.1) / 3)`
+- class 2, 2 calls: `8 * (a0 / 3) - 3 * ((2 * a0) / 3) + 2 * ((2 * a0 + 1) / 3) - 2 * ((a0 + 2) / 3) - a0 - 3` (a0 in 0..15) becomes `-3 * ((2 * a0.1) / 3) + 2 * ((2 * a0.1 + 1) / 3) - 2 * ((a0.1 + 2) / 3) - a0.1 + a0.3 - 3`
+- class 2, 2 calls: `5 * (a0 / 3) - ((2 * a0) / 3) - a0` (a0 in 0..15) becomes `-((2 * a0.1) / 3) - a0.1`
+- class 3, 267 calls: `(a0 < 2 ? 0 : a0 - 2)` (a0 in 0..8) stays
+- class 3, 202 calls: `(a0 < 3 ? a0 : 2)` (a0 in 0..4) stays
+- class 3, 185 calls: `(0 == a0 ? 0 : a0 - 1)` (a0 in 0..8) stays
+- class 3, 40 calls: `128 * (((a0 % 64) < 16 ? (a0 / 4096) : 0) / 3)` (a0 in 0..196608) becomes `128 * ((a0.1 < 16 ? a0.4096 : 0) / 3)`
+- class 3, 39 calls: `2 * ((0 == (a0 % 4) ? 0 : (a0 / 4)) / 2) + (a0 % 2)` (a0 in 0..16) becomes `2 * ((0 == 2 * a0.2 + a0.1 ? 0 : a0.4) / 2) + a0.1`
+- class 3, 34 calls: `((a0 / 16) < 3 ? 0 : (a0 / 16) - 3)` (a0 in 0..192) becomes `(a0.16 < 3 ? 0 : a0.16 - 3)`
+- class 3, 34 calls: `(0 == (a0 / 16) ? 0 : (a0 / 16) - 2)` (a0 in 0..192) becomes `(0 == a0.16 ? 0 : a0.16 - 2)`
+- class 3, 31 calls: `((a0 / 16) < 3 ? (a0 / 16) + 1 : 0)` (a0 in 0..192) becomes `(a0.16 < 3 ? a0.16 + 1 : 0)`
+- class 4, 396 calls: `(a0 / 8)` (a0 in 0..31) stays
+- class 4, 74 calls: `(a2 % 2)` (a2 in 0..3) stays
+- class 4, 30 calls: `(a1 / 3) + a1` (a1 in 0..4) stays
+- class 4, 27 calls: `((a1 / 12) % 2)` (a1 in 0..30) becomes `((a1.3 / 4) % 2)`
+- class 4, 21 calls: `2 * a0 + (a2 % 2)` (a0 in 0..3; a2 in 1..4) becomes `2 * a0 + ((a2 + 1) % 2)`
+- class 4, 15 calls: `(a0 % 2)` (a0 in 1..6) becomes `((a0 + 1) % 2)`
+- class 4, 6 calls: `(a0 / 2) + (a0 / 6)` (a0 in 0..8) becomes `(a0.2 / 3) + a0.2`
+- class 4, 4 calls: `((a0 + 1) / 2) + 2` (a0 in 1..4) becomes `(a0 / 2) + 3`
+- class 5, 104 calls: `(a0 / 2)` (a0 in 0..6) becomes `((3 * a0.3 + a0.1) / 2)`
+- class 5, 4 calls: `2 * (a3 / 2) + a2` (a2 in 0..2; a3 in 0..6) becomes `2 * ((3 * a3.3 + a3.1) / 2) + a2`
+- class 5, 3 calls: `(a0 / 2) + (a0 / 6)` (a0 in 0..8) becomes `(a0.2 / 3) + a0.2`
+- class 5, 2 calls: `7 * (a0 / 3) - 3 * ((2 * a0 + 1) / 3) + ((2 * (a0 / 3) + 2) % 3) + ((3 * (a0 / 3)) / 4) - 2` (a0 in 0..15) becomes `-3 * ((2 * a0.1 + 1) / 3) + ((2 * a0.3 + 2) % 3) + ((3 * a0.3) / 4) + a0.3 - 2`
+- class 5, 2 calls: `-8 * ((a0 / 3) % 4) + 2 * ((2 * a0 + 1) / 3) + ((2 * (a0 / 3) + 1) % 3) + ((2 * a0) % 3) - (a0 / 3) - a0 - 1` (a0 in 0..15) becomes `-8 * (a0.3 % 4) + 2 * ((2 * a0.1 + 1) / 3) + ((2 * a0.1) % 3) + ((2 * a0.3 + 1) % 3) - a0.1 - 1`
+- class 5, 2 calls: `7 * (a0 / 3) + 2 * (a0 / 6) - 2 * a0 + (((a0 / 3) + 3) % 4) - ((2 * a0) / 3) - (a0 / 12) - (a0 / 9) - 2` (a0 in 0..15) becomes `2 * (a0.3 / 2) - 2 * a0.1 - ((2 * a0.1) / 3) + ((a0.3 + 3) % 4) - (a0.3 / 3) - (a0.3 / 4) - a0.3 - 2`
+- class 5, 2 calls: `-2 * (((a0 / 3) + (a0 / 9) + a0) / 2) + 2 * a0 + ((3 * (a0 / 3)) / 4) + ((a0 + 1) % 3) - (a0 / 3) + (a0 / 9) - 1` (a0 in 0..15) becomes `-2 * (((a0.3 / 3) + a0.1) / 2) + 2 * a0.1 + ((3 * a0.3) / 4) + ((a0.1 + 1) % 3) + (a0.3 / 3) + a0.3 - 1`
+- class 5, 2 calls: `-2 * (a0 / 6) + ((2 * (a0 / 3)) % 3) - ((3 * (a0 / 3)) / 4)` (a0 in 0..15) becomes `-2 * (a0.3 / 2) + ((2 * a0.3) % 3) - ((3 * a0.3) / 4)`
+- class 6, 148 calls: `((4 * a2 + a1) / 6)` (a1 in 0..4; a2 in 0..3) stays
+- class 6, 54 calls: `((1 == (a3 % 2) || 1 != 2 * a0 + a1) ? 2 * a0 + a1 : 0)` (a0 in 0..3; a1 in 0..2; a3 in 0..4) becomes `((1 == a3.1 || 1 != 2 * a0 + a1) ? 2 * a0 + a1 : 0)`
+- class 6, 47 calls: `2 * ((0 == (a0 % 4) ? 0 : 2 * a1 + (a0 / 4)) / 2) + (a0 % 2)` (a0 in 0..8; a1 in 0..3) becomes `2 * ((0 == 2 * a0.2 + a0.1 ? 0 : 2 * a1 + a0.4) / 2) + a0.1`
+- class 6, 34 calls: `((0 == a0 ? a1 : 0) / 2)` (a0 in 0..2; a1 in 0..3) stays
+- class 6, 34 calls: `((0 == (a0 / 4) ? a1 : 0) / 2)` (a0 in 0..24; a1 in 0..4) becomes `((0 == a0.4 ? a1 : 0) / 2)`
+- class 6, 30 calls: `((0 == a2 ? 2 * a1 + (a0 / 4) : 0) / 2)` (a0 in 0..8; a1 in 0..3; a2 in 0..4) becomes `((0 == a2 ? 2 * a1 + a0.4 : 0) / 2)`
+- class 6, 30 calls: `((1 == ((a1 + 1) % 2) || 1 != a0) ? a0 : 0)` (a0 in 1..6; a1 in 0..2) becomes `((1 == -a1 + 1 || 1 != a0 + 1) ? a0 + 1 : 0)`
+- class 6, 24 calls: `min(2, 2 * a0 + a1)` (a0 in 0..2; a1 in 0..2) stays
+- longer by 2: `a0` becomes `4096 * a0.4096 + 64 * a0.64 + a0.1`
+- longer by 2: `(a1 < 2 ? 0 : a1 - 2)` becomes `(2 * a1.2 + a1.1 < 2 ? 0 : 2 * a1.2 + a1.1 - 2)`
+- longer by 2: `(a0 < 2 ? a0 : 0)` becomes `(2 * a0.2 + a0.1 < 2 ? 2 * a0.2 + a0.1 : 0)`
+- longer by 2: `(a0 < 2 ? -a0 + 1 : 0)` becomes `(2 * a0.2 + a0.1 < 2 ? -2 * a0.2 - a0.1 + 1 : 0)`
+- longer by 2: `((2 * a0) / 3) + ((a0 + 3) % 4) - 4` becomes `2 * a0.3 + ((2 * a0.1) / 3) + ((3 * a0.3 + a0.1 + 3) % 4) - 4`
+
+
+# 414 programs
+
+## Arguments of repeated work: 414 programs
+
+9,719 questions, 3,715 distinct expressions, 251,564 calls of one, 10,183.1 ms.
+
+| class | expressions | share | a sum before the split | calls | share | ms | share |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1, a whole-number sum | 3,365 | 90.6% | 660 | 245,922 | 97.8% | 9,744.6 | 95.7% |
+| 2, a function of trailing digits that is no line | 0 | 0.0% | 0 | 0 | 0.0% | 0.0 | 0.0% |
+| 3, a threshold in one coordinate | 346 | 9.3% | 0 | 5,608 | 2.2% | 436.9 | 4.3% |
+| 4, a short last block | 0 | 0.0% | 0 | 0 | 0.0% | 0.0 | 0.0% |
+| 5, divisors that do not nest | 2 | 0.1% | 0 | 28 | 0.0% | 1.5 | 0.0% |
+| 6, mixes two coordinates and is no sum | 2 | 0.1% | 0 | 6 | 0.0% | 0.1 | 0.0% |
+| 7, outside | 0 | 0.0% | 0 | 0 | 0.0% | 0.0 | 0.0% |
+
+Whole questions, by the highest class of an expression in them:
+
+| all in | questions | share | calls | share | ms | share |
+|---|---:|---:|---:|---:|---:|---:|
+| class 1 | 8,871 | 91.3% | 103,533 | 94.3% | 8,751.9 | 85.9% |
+| class 1, a range follows another, its bound class 1 | 225 | 2.3% | 3,692 | 3.4% | 672.3 | 6.6% |
+| class 1, a range follows another, its bound not | 0 | 0.0% | 0 | 0.0% | 0.0 | 0.0% |
+| classes 1 and 2 | 0 | 0.0% | 0 | 0.0% | 0.0 | 0.0% |
+| up to class 3 | 611 | 6.3% | 2,575 | 2.3% | 754.1 | 7.4% |
+| up to class 4 | 0 | 0.0% | 0 | 0.0% | 0.0 | 0.0% |
+| up to class 5 | 9 | 0.1% | 17 | 0.0% | 4.4 | 0.0% |
+| up to class 6 | 3 | 0.0% | 6 | 0.0% | 0.3 | 0.0% |
+| up to class 7 | 0 | 0.0% | 0 | 0.0% | 0.0 | 0.0% |
+
+Sums throughout before the split: 3,025 questions, 31.1%. Not in this table: 0 questions of numbers alone (0 calls), 0 with a range of no trip.
+
+The coordinates, once for each set of expressions read together: coordinates 24,122; into 2 digits 5,538; into 3 digits 2,012; into 4 digits 292; into 5 digits 8; split 7,850; with divisors that do not nest 9.
+
+Length of an expression, the parts written in it: a sum before: as long after 595; a sum before: longer after 65; no sum before: as long after 127; no sum before: longer after 5; no sum before: shorter after 2,923.
+
+Expressions met in more than one class: 2. Values compared before and after: 843,192, none differs.
+
+Class 6: a quotient or a remainder 2.
+
+Typical expressions, before and after:
+
+- class 1, 92,025 calls: `a0` (a0 in 0..512) stays
+- class 1, 45,874 calls: `(a0 / 512)` (a0 in 0..262144) becomes `a0.512`
+- class 1, 15,953 calls: `128 * (a0 / 128) + a1 + 64` (a0 in 0..2048; a1 in 0..64) becomes `128 * a0.128 + a1 + 64`
+- class 1, 15,726 calls: `(a0 % 512)` (a0 in 0..262144) becomes `a0.1`
+- class 1, 10,121 calls: `128 * (a0 / 256)` (a0 in 0..2048) becomes `128 * a0.256`
+- class 1, 9,150 calls: `128 * (a0 / 256) + a1 - 64` (a0 in 0..2048; a1 in 64..128) becomes `128 * a0.256 + a1`
+- class 1, 8,788 calls: `a4` (a4 in 64..128) becomes `a4 + 64`
+- class 1, 8,045 calls: `((a0 / 512) % 512)` (a0 in 0..134217728) becomes `a0.512`
+- class 3, 984 calls: `128 * (a2 / 128) + (a1 < 64 ? a1 : 0) + 64` (a1 in 0..128; a2 in 0..2048) becomes `128 * a2.128 + (a1 < 64 ? a1 : 0) + 64`
+- class 3, 888 calls: `128 * (a1 / 128) + (a0 < 64 ? 0 : a0 - 64)` (a0 in 0..128; a1 in 0..2048) becomes `128 * a1.128 + (a0 < 64 ? 0 : a0 - 64)`
+- class 3, 627 calls: `(a1 < 64 ? 0 : a1 - 64)` (a1 in 0..128) stays
+- class 3, 607 calls: `(a1 < 64 ? a1 : 0) + 64` (a1 in 0..128) stays
+- class 3, 369 calls: `((a0 % 128) < 64 ? (a0 % 128) : 0)` (a0 in 0..1024) becomes `(a0.1 < 64 ? a0.1 : 0)`
+- class 3, 252 calls: `((a0 % 256) < 64 ? (a0 % 256) : 0) - 32` (a0 in 0..16384) becomes `(a0.1 < 64 ? a0.1 : 0) - 32`
+- class 3, 230 calls: `256 * a1 + (((a0 % 256) < 64 ? (a0 % 256) : 0) < 32 ? ((a0 % 256) < 64 ? (a0 % 256) : 0) : 0) + 32` (a0 in 0..16384; a1 in 0..24) becomes `256 * a1 + ((a0.1 < 64 ? a0.1 : 0) < 32 ? (a0.1 < 64 ? a0.1 : 0) : 0) + 32`
+- class 3, 210 calls: `256 * a1 + (((a0 % 256) < 64 ? (a0 % 256) : 0) < 32 ? 0 : ((a0 % 256) < 64 ? (a0 % 256) : 0) - 32)` (a0 in 0..16384; a1 in 0..24) becomes `256 * a1 + ((a0.1 < 64 ? a0.1 : 0) < 32 ? 0 : (a0.1 < 64 ? a0.1 : 0) - 32)`
+- class 5, 17 calls: `(a0 / 4608)` (a0 in 0..18432) becomes `((24 * a0.6144 + a0.256) / 18)`
+- class 5, 11 calls: `((a0 / 1536) % 3)` (a0 in 0..18432) becomes `((4 * a0.6144 + a0.1536) % 3)`
+- class 6, 6 calls: `1536 * ((3 * a0 + a1) % 4) + 256 * a3 + a2` (a0 in 0..4; a1 in 0..3; a2 in 0..256; a3 in 0..6) stays
+- longer by 3: `a2` becomes `6144 * a2.6144 + 2048 * a2.2048 + 128 * a2.128 + a2.1`
+- longer by 3: `a0` becomes `131072 * a0.131072 + 65536 * a0.65536 + 256 * a0.256 + a0.1`
+- longer by 2: `a2` becomes `16 * a2.16 + 8 * a2.8 + a2.1`
+- longer by 2: `a1 + 4096` becomes `384 * a1.384 + 128 * a1.128 + a1.1 + 4096`
+- longer by 2: `a1 + 4096` becomes `256 * a1.256 + 128 * a1.128 + a1.1 + 4096`
+
+
+## Sides of comparisons outside repeated work: 414 programs
+
+3,745 questions, 1,455 distinct expressions, 709,970 calls of one, 1,152.7 ms.
+
+| class | expressions | share | a sum before the split | calls | share | ms | share |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1, a whole-number sum | 717 | 49.3% | 533 | 424,334 | 59.8% | 810.8 | 70.3% |
+| 2, a function of trailing digits that is no line | 56 | 3.8% | 0 | 168 | 0.0% | 9.2 | 0.8% |
+| 3, a threshold in one coordinate | 115 | 7.9% | 0 | 46,998 | 6.6% | 191.4 | 16.6% |
+| 4, a short last block | 8 | 0.5% | 0 | 24 | 0.0% | 0.3 | 0.0% |
+| 5, divisors that do not nest | 0 | 0.0% | 0 | 0 | 0.0% | 0.0 | 0.0% |
+| 6, mixes two coordinates and is no sum | 0 | 0.0% | 0 | 0 | 0.0% | 0.0 | 0.0% |
+| 7, outside | 559 | 38.4% | 0 | 238,446 | 33.6% | 141.0 | 12.2% |
+
+Whole questions, by the highest class of an expression in them:
+
+| all in | questions | share | calls | share | ms | share |
+|---|---:|---:|---:|---:|---:|---:|
+| class 1 | 2,381 | 63.6% | 297,113 | 59.7% | 810.8 | 70.3% |
+| class 1, a range follows another, its bound class 1 | 0 | 0.0% | 0 | 0.0% | 0.0 | 0.0% |
+| class 1, a range follows another, its bound not | 0 | 0.0% | 0 | 0.0% | 0.0 | 0.0% |
+| classes 1 and 2 | 56 | 1.5% | 168 | 0.0% | 9.2 | 0.8% |
+| up to class 3 | 295 | 7.9% | 35,767 | 7.2% | 191.4 | 16.6% |
+| up to class 4 | 8 | 0.2% | 24 | 0.0% | 0.3 | 0.0% |
+| up to class 5 | 0 | 0.0% | 0 | 0.0% | 0.0 | 0.0% |
+| up to class 6 | 0 | 0.0% | 0 | 0.0% | 0.0 | 0.0% |
+| up to class 7 | 1,001 | 26.8% | 164,870 | 33.1% | 141.0 | 12.2% |
+
+Sums throughout before the split: 1,342 questions, 35.9%. Not in this table: 4 questions of numbers alone (8,156 calls), 0 with a range of no trip.
+
+The coordinates, once for each set of expressions read together: coordinates 3,567; into 2 digits 982; into 3 digits 233; split 1,215; with a divisor that does not fit 8.
+
+Length of an expression, the parts written in it: a sum before: as long after 532; a sum before: longer after 1; no sum before: as long after 680; no sum before: shorter after 242.
+
+Expressions met in more than one class: 0. Values compared before and after: 109,512, none differs.
+
+Class 7: a cast or another expression that is not read 517; a name with no range 42.
+
+Of class 7, a whole-number sum but for a name or a cast with no range: 507 expressions, 229,084 calls, 134.4 ms.
+
+Typical expressions, before and after:
+
+- class 1, 244,545 calls: `a0` (a0 in 0..128) stays
+- class 1, 94,025 calls: `a0 - 64` (a0 in 0..128) stays
+- class 1, 39,331 calls: `((4 * a1 + a0) % 4) + 1` (a0 in 0..4; a1 in 0..10240) becomes `a0 + 1`
+- class 1, 36,738 calls: `(a0 % 128)` (a0 in 0..1024) becomes `a0.1`
+- class 1, 4,008 calls: `(a0 % 128) - 64` (a0 in 0..1024) becomes `a0.1 - 64`
+- class 1, 3,118 calls: `((a0 / 16384) % 4)` (a0 in 0..3145728) becomes `a0.16384`
+- class 1, 1,148 calls: `-a0 + 3` (a0 in 0..4) stays
+- class 1, 746 calls: `((a0 / 1) % 4) + 1` (a0 in 0..40960) becomes `a0.1 + 1`
+- class 2, 156 calls: `((255 * a0 + 255) % 256)` (a0 in 1248..1296) becomes `((255 * a0 + 31) % 256)`
+- class 2, 12 calls: `((255 * a0 + 255) % 256)` (a0 in 255..258) becomes `((255 * a0) % 256)`
+- class 3, 29,851 calls: `(a0 < 64 ? a0 : 0)` (a0 in 0..256) stays
+- class 3, 8,992 calls: `(a0 < 64 ? a0 : 0) - 32` (a0 in 0..256) stays
+- class 3, 6,440 calls: `((a0 % 256) < 64 ? (a0 % 256) : 0)` (a0 in 0..1024) becomes `(a0.1 < 64 ? a0.1 : 0)`
+- class 3, 1,616 calls: `((a0 % 256) < 64 ? (a0 % 256) : 0) - 32` (a0 in 0..1024) becomes `(a0.1 < 64 ? a0.1 : 0) - 32`
+- class 3, 56 calls: `(((255 * a0 + 255) % 256) < 64 ? ((255 * a0 + 255) % 256) : 0)` (a0 in 0..1536) becomes `(-a0.1 + 255 < 64 ? -a0.1 + 255 : 0)`
+- class 3, 8 calls: `(((-a0 + 1535) % 256) < 64 ? ((-a0 + 1535) % 256) : 0) - 32` (a0 in 0..1536) becomes `(-a0.1 + 255 < 64 ? -a0.1 + 255 : 0) - 32`
+- class 3, 8 calls: `(((255 * a0 + 255) % 256) < 64 ? ((255 * a0 + 255) % 256) : 0) - 32` (a0 in 0..1536) becomes `(-a0.1 + 255 < 64 ? -a0.1 + 255 : 0) - 32`
+- class 3, 8 calls: `(((-a0 + 1535) % 256) < 64 ? ((-a0 + 1535) % 256) : 0)` (a0 in 0..1536) becomes `(-a0.1 + 255 < 64 ? -a0.1 + 255 : 0)`
+- class 4, 24 calls: `((255 * a0 + 255) % 256)` (a0 in 768..1152) stays
+- class 7, 75,108 calls: `<@v358>` () stays
+- class 7, 48,601 calls: `<$a0>` () stays
+- class 7, 40,992 calls: `<@v358> + 256` () stays
+- class 7, 35,337 calls: `<@in0>` () stays
+- class 7, 18,888 calls: `<@in0> + 256` () stays
+- class 7, 6,303 calls: `(<$a0> < 64 ? <$a0> : 0)` () stays
+- class 7, 4,791 calls: `<$a0> - 64` () stays
+- class 7, 1,492 calls: `(<$a0> < 64 ? <$a0> : 0) - 32` () stays
+- longer by 1: `a0 + 1` becomes `256 * a0.256 + a0.1 + 1`
+
+
+## Entries of the solver's tables: 414 programs
+
+7,224 questions, 3,833 distinct expressions, 3,407,169 calls of one.
+
+| class | expressions | share | a sum before the split | calls | share |
+|---|---:|---:|---:|---:|---:|
+| 1, a whole-number sum | 3,453 | 90.1% | 898 | 3,380,754 | 99.2% |
+| 2, a function of trailing digits that is no line | 0 | 0.0% | 0 | 0 | 0.0% |
+| 3, a threshold in one coordinate | 374 | 9.8% | 0 | 26,405 | 0.8% |
+| 4, a short last block | 0 | 0.0% | 0 | 0 | 0.0% |
+| 5, divisors that do not nest | 2 | 0.1% | 0 | 2 | 0.0% |
+| 6, mixes two coordinates and is no sum | 4 | 0.1% | 0 | 8 | 0.0% |
+| 7, outside | 0 | 0.0% | 0 | 0 | 0.0% |
+
+Whole questions, by the highest class of an expression in them:
+
+| all in | questions | share | calls | share |
+|---|---:|---:|---:|---:|
+| class 1 | 5,870 | 81.4% | 3,210,599 | 99.3% |
+| class 1, a range follows another, its bound class 1 | 674 | 9.3% | 1,105 | 0.0% |
+| class 1, a range follows another, its bound not | 0 | 0.0% | 0 | 0.0% |
+| classes 1 and 2 | 0 | 0.0% | 0 | 0.0% |
+| up to class 3 | 666 | 9.2% | 21,010 | 0.6% |
+| up to class 4 | 0 | 0.0% | 0 | 0.0% |
+| up to class 5 | 1 | 0.0% | 1 | 0.0% |
+| up to class 6 | 2 | 0.0% | 2 | 0.0% |
+| up to class 7 | 0 | 0.0% | 0 | 0.0% |
+
+Sums throughout before the split: 2,349 questions, 32.6%. Not in this table: 10 questions of numbers alone (21,889,859 calls), 1 with a range of no trip.
+
+The coordinates, once for each set of expressions read together: coordinates 14,457; into 2 digits 3,367; into 3 digits 1,359; into 4 digits 124; into 5 digits 10; split 4,860; with divisors that do not nest 1.
+
+Length of an expression, the parts written in it: a sum before: as long after 876; a sum before: longer after 22; no sum before: as long after 129; no sum before: longer after 1; no sum before: shorter after 2,805.
+
+Expressions met in more than one class: 2. Values compared before and after: 474,624, none differs.
+
+Class 6: a quotient or a remainder 4.
+
+Typical expressions, before and after:
+
+- class 1, 2,511,042 calls: `a0` (a0 in 0..1024) stays
+- class 1, 465,924 calls: `8 * a0` (a0 in 0..8) stays
+- class 1, 220,332 calls: `8 * a0 + a1` (a0 in 0..8; a1 in 0..8) stays
+- class 1, 43,388 calls: `(a0 / 1048576)` (a0 in 0..1073741824) becomes `a0.1048576`
+- class 1, 41,171 calls: `256 * a1 + 128 * a2` (a1 in 0..8; a2 in 0..2) stays
+- class 1, 15,561 calls: `128 * (a1 / 128)` (a1 in 0..2048) becomes `128 * a1.128`
+- class 1, 13,170 calls: `(a0 % 1024)` (a0 in 0..1073741824) becomes `a0.1`
+- class 1, 11,994 calls: `a0 + 1` (a0 in 0..512) stays
+- class 3, 7,334 calls: `(a0 < 3 ? a0 + 1 : 0)` (a0 in 0..4) stays
+- class 3, 4,163 calls: `((a0 % 4) < 3 ? (a0 % 4) + 1 : 0)` (a0 in 0..256) becomes `(a0.1 < 3 ? a0.1 + 1 : 0)`
+- class 3, 3,228 calls: `(a0 - 3 < 0 ? a0 + 1 : 0)` (a0 in 0..4) stays
+- class 3, 2,894 calls: `(a2 < 64 ? 0 : a2 - 64)` (a2 in 0..128) stays
+- class 3, 1,886 calls: `((a0 % 4) - 3 < 0 ? (a0 % 4) + 1 : 0)` (a0 in 0..32768) becomes `(a0.1 - 3 < 0 ? a0.1 + 1 : 0)`
+- class 3, 1,420 calls: `128 * (a3 / 128) + (a2 < 64 ? a2 : 0) + 64` (a2 in 0..128; a3 in 0..2048) becomes `128 * a3.128 + (a2 < 64 ? a2 : 0) + 64`
+- class 3, 1,324 calls: `128 * (a3 / 128) + (a2 < 64 ? 0 : a2 - 64)` (a2 in 0..128; a3 in 0..2048) becomes `128 * a3.128 + (a2 < 64 ? 0 : a2 - 64)`
+- class 3, 952 calls: `(a0 - 2 < 0 ? 0 : a0 - 2)` (a0 in 0..4) stays
+- class 5, 1 calls: `((a0 / 1536) % 3)` (a0 in 0..18432) becomes `((4 * a0.6144 + a0.1536) % 3)`
+- class 5, 1 calls: `(a0 / 4608)` (a0 in 0..18432) becomes `((4 * a0.6144 + a0.1536) / 3)`
+- class 6, 4 calls: `((3 * a2 + a0) / 4)` (a0 in 0..3; a2 in 0..4) stays
+- class 6, 4 calls: `1536 * ((3 * a2 + a0) % 4) + 256 * a3` (a0 in 0..3; a2 in 0..4; a3 in 0..6) stays
+- longer by 3: `a1` becomes `6144 * a1.6144 + 2048 * a1.2048 + 128 * a1.128 + a1.1`
+- longer by 3: `a1` becomes `49152 * a1.49152 + 16384 * a1.16384 + 128 * a1.128 + a1.1`
+- longer by 2: `a4` becomes `16 * a4.16 + 8 * a4.8 + a4.1`
+- longer by 2: `a3` becomes `16 * a3.16 + 8 * a3.8 + a3.1`
+- longer by 2: `a2` becomes `16 * a2.16 + 8 * a2.8 + a2.1`
+
+
+# Programs 127 and 128
+
+## Arguments of repeated work: programs 127 and 128
+
+325 questions, 315 distinct expressions, 6,778 calls of one, 721.8 ms.
+
+| class | expressions | share | a sum before the split | calls | share | ms | share |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1, a whole-number sum | 231 | 73.3% | 81 | 3,678 | 54.3% | 174.3 | 24.2% |
+| 2, a function of trailing digits that is no line | 0 | 0.0% | 0 | 0 | 0.0% | 0.0 | 0.0% |
+| 3, a threshold in one coordinate | 84 | 26.7% | 0 | 3,100 | 45.7% | 547.4 | 75.8% |
+| 4, a short last block | 0 | 0.0% | 0 | 0 | 0.0% | 0.0 | 0.0% |
+| 5, divisors that do not nest | 0 | 0.0% | 0 | 0 | 0.0% | 0.0 | 0.0% |
+| 6, mixes two coordinates and is no sum | 0 | 0.0% | 0 | 0 | 0.0% | 0.0 | 0.0% |
+| 7, outside | 0 | 0.0% | 0 | 0 | 0.0% | 0.0 | 0.0% |
+
+Whole questions, by the highest class of an expression in them:
+
+| all in | questions | share | calls | share | ms | share |
+|---|---:|---:|---:|---:|---:|---:|
+| class 1 | 218 | 67.1% | 1,038 | 62.8% | 85.4 | 11.8% |
+| class 1, a range follows another, its bound class 1 | 0 | 0.0% | 0 | 0.0% | 0.0 | 0.0% |
+| class 1, a range follows another, its bound not | 0 | 0.0% | 0 | 0.0% | 0.0 | 0.0% |
+| classes 1 and 2 | 0 | 0.0% | 0 | 0.0% | 0.0 | 0.0% |
+| up to class 3 | 107 | 32.9% | 614 | 37.2% | 636.3 | 88.2% |
+| up to class 4 | 0 | 0.0% | 0 | 0.0% | 0.0 | 0.0% |
+| up to class 5 | 0 | 0.0% | 0 | 0.0% | 0.0 | 0.0% |
+| up to class 6 | 0 | 0.0% | 0 | 0.0% | 0.0 | 0.0% |
+| up to class 7 | 0 | 0.0% | 0 | 0.0% | 0.0 | 0.0% |
+
+Sums throughout before the split: 112 questions, 34.5%. Not in this table: 0 questions of numbers alone (0 calls), 0 with a range of no trip.
+
+The coordinates, once for each set of expressions read together: coordinates 742; into 2 digits 8; into 3 digits 156; into 4 digits 4; split 168.
+
+Length of an expression, the parts written in it: a sum before: as long after 79; a sum before: longer after 2; no sum before: as long after 44; no sum before: shorter after 190.
+
+Expressions met in more than one class: 0. Values compared before and after: 35,784, none differs.
+
+Typical expressions, before and after:
+
+- class 1, 1,808 calls: `a0` (a0 in 0..4096) stays
+- class 1, 420 calls: `72 * a2 + a1 + 1116` (a1 in 36..54; a2 in 0..16) becomes `72 * a2 + a1 + 1152`
+- class 1, 410 calls: `(a0 / 1152)` (a0 in 0..4718592) becomes `a0.1152`
+- class 1, 336 calls: `72 * ((a1 / 72) % 16) + a2 + 1152` (a1 in 0..4718592; a2 in 54..72) becomes `72 * a1.72 + a2 + 1206`
+- class 1, 144 calls: `a1 - 72` (a1 in 0..80) stays
+- class 1, 140 calls: `72 * ((a1 / 72) % 16) + 36` (a1 in 0..4718592) becomes `72 * a1.72 + 36`
+- class 1, 70 calls: `72 * ((a1 / 72) % 16)` (a1 in 0..4718592) becomes `72 * a1.72`
+- class 1, 60 calls: `((a0 / 72) % 4096)` (a0 in 0..4718592) becomes `a0.72`
+- class 3, 336 calls: `(((a1 < 72 ? a1 : 0) < 36 ? (a1 < 72 ? a1 : 0) : 0) < 18 ? 0 : ((a1 < 72 ? a1 : 0) < 36 ? (a1 < 72 ? a1 : 0) : 0) - 18)` (a1 in 0..80) stays
+- class 3, 336 calls: `(((a1 < 72 ? a1 : 0) < 36 ? (a1 < 72 ? a1 : 0) : 0) < 18 ? ((a1 < 72 ? a1 : 0) < 36 ? (a1 < 72 ? a1 : 0) : 0) : 0)` (a1 in 0..80) stays
+- class 3, 336 calls: `(((a1 < 72 ? a1 : 0) < 36 ? 0 : (a1 < 72 ? a1 : 0) - 36) < 18 ? 0 : ((a1 < 72 ? a1 : 0) < 36 ? 0 : (a1 < 72 ? a1 : 0) - 36) - 18)` (a1 in 0..80) stays
+- class 3, 336 calls: `(((a1 < 72 ? a1 : 0) < 36 ? 0 : (a1 < 72 ? a1 : 0) - 36) < 18 ? ((a1 < 72 ? a1 : 0) < 36 ? 0 : (a1 < 72 ? a1 : 0) - 36) : 0)` (a1 in 0..80) stays
+- class 3, 330 calls: `((a1 < 72 ? a1 : 0) < 36 ? (a1 < 72 ? a1 : 0) : 0) - 18` (a1 in 0..80) stays
+- class 3, 330 calls: `((a1 < 72 ? a1 : 0) < 36 ? 0 : (a1 < 72 ? a1 : 0) - 36) - 18` (a1 in 0..80) stays
+- class 3, 216 calls: `72 * a2 + ((a1 < 72 ? a1 : 0) < 36 ? (a1 < 72 ? a1 : 0) : 0) + 1188` (a1 in 0..80; a2 in 0..16) stays
+- class 3, 216 calls: `72 * a2 + ((a1 < 72 ? a1 : 0) < 36 ? 0 : (a1 < 72 ? a1 : 0) - 36) + 1152` (a1 in 0..80; a2 in 0..16) stays
+- longer by 2: `a2` becomes `1152 * a2.1152 + 72 * a2.72 + a2.1`
+- longer by 2: `a2` becomes `1152 * a2.1152 + 72 * a2.72 + a2.1`
+
+
+## Sides of comparisons outside repeated work: programs 127 and 128
+
+545 questions, 249 distinct expressions, 2,179,104 calls of one, 1,215.2 ms.
+
+| class | expressions | share | a sum before the split | calls | share | ms | share |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1, a whole-number sum | 61 | 24.5% | 49 | 862,850 | 39.6% | 493.0 | 40.6% |
+| 2, a function of trailing digits that is no line | 0 | 0.0% | 0 | 0 | 0.0% | 0.0 | 0.0% |
+| 3, a threshold in one coordinate | 27 | 10.8% | 0 | 1,049,580 | 48.2% | 612.2 | 50.4% |
+| 4, a short last block | 0 | 0.0% | 0 | 0 | 0.0% | 0.0 | 0.0% |
+| 5, divisors that do not nest | 0 | 0.0% | 0 | 0 | 0.0% | 0.0 | 0.0% |
+| 6, mixes two coordinates and is no sum | 0 | 0.0% | 0 | 0 | 0.0% | 0.0 | 0.0% |
+| 7, outside | 161 | 64.7% | 0 | 266,674 | 12.2% | 109.9 | 9.0% |
+
+Whole questions, by the highest class of an expression in them:
+
+| all in | questions | share | calls | share | ms | share |
+|---|---:|---:|---:|---:|---:|---:|
+| class 1 | 223 | 41.1% | 857,892 | 46.8% | 493.0 | 40.6% |
+| class 1, a range follows another, its bound class 1 | 0 | 0.0% | 0 | 0.0% | 0.0 | 0.0% |
+| class 1, a range follows another, its bound not | 0 | 0.0% | 0 | 0.0% | 0.0 | 0.0% |
+| classes 1 and 2 | 0 | 0.0% | 0 | 0.0% | 0.0 | 0.0% |
+| up to class 3 | 58 | 10.7% | 755,548 | 41.3% | 612.3 | 50.4% |
+| up to class 4 | 0 | 0.0% | 0 | 0.0% | 0.0 | 0.0% |
+| up to class 5 | 0 | 0.0% | 0 | 0.0% | 0.0 | 0.0% |
+| up to class 6 | 0 | 0.0% | 0 | 0.0% | 0.0 | 0.0% |
+| up to class 7 | 261 | 48.2% | 217,778 | 11.9% | 109.9 | 9.0% |
+
+Sums throughout before the split: 147 questions, 27.1%. Not in this table: 3 questions of numbers alone (780 calls), 0 with a range of no trip.
+
+The coordinates, once for each set of expressions read together: coordinates 349; into 2 digits 76; split 76.
+
+Length of an expression, the parts written in it: a sum before: as long after 49; no sum before: as long after 188; no sum before: shorter after 12.
+
+Expressions met in more than one class: 0. Values compared before and after: 10,320, none differs.
+
+Class 7: a cast or another expression that is not read 150; a name with no range 11.
+
+Of class 7, a whole-number sum but for a name or a cast with no range: 155 expressions, 174,914 calls, 71.9 ms.
+
+Typical expressions, before and after:
+
+- class 1, 829,950 calls: `a0` (a0 in 0..40) stays
+- class 1, 26,480 calls: `a0` (a0 in 20..40) becomes `a0 + 20`
+- class 1, 3,844 calls: `a0 - 73` (a0 in 0..80) stays
+- class 1, 2,094 calls: `(a0 % 80)` (a0 in 0..5242880) becomes `a0.1`
+- class 1, 404 calls: `(a0 % 72) - 36` (a0 in 0..4718592) becomes `a0.1 - 36`
+- class 1, 78 calls: `(a0 == 35 ? 35 : 0)` (a0 in 35..37) becomes `-35 * a0 + 35`
+- class 3, 604,396 calls: `(a0 < 36 ? a0 : 0)` (a0 in 0..40) stays
+- class 3, 249,140 calls: `(a0 < 72 ? a0 : 0) - 36` (a0 in 0..80) stays
+- class 3, 74,286 calls: `((a0 < 72 ? a0 : 0) < 36 ? (a0 < 72 ? a0 : 0) : 0)` (a0 in 0..80) stays
+- class 3, 64,902 calls: `((a0 < 72 ? a0 : 0) < 36 ? 0 : (a0 < 72 ? a0 : 0) - 36)` (a0 in 0..80) stays
+- class 3, 22,632 calls: `((a0 < 72 ? a0 : 0) < 36 ? (a0 < 72 ? a0 : 0) : 0) - 18` (a0 in 0..80) stays
+- class 3, 19,880 calls: `((a0 < 72 ? a0 : 0) < 36 ? 0 : (a0 < 72 ? a0 : 0) - 36) - 18` (a0 in 0..80) stays
+- class 3, 11,416 calls: `(a0 < 72 ? a0 : 0)` (a0 in 70..75) becomes `(a0 + 70 < 72 ? a0 + 70 : 0)`
+- class 3, 2,380 calls: `(a0 < 72 ? a0 : 0) - 36` (a0 in 70..75) becomes `(a0 + 70 < 72 ? a0 + 70 : 0) - 36`
+- class 7, 120,550 calls: `<$a0>` () stays
+- class 7, 59,112 calls: `(<$a0> < 72 ? <$a0> : 0)` () stays
+- class 7, 34,432 calls: `<@in126>` () stays
+- class 7, 27,976 calls: `(<$a0> < 72 ? <$a0> : 0) - 36` () stays
+- class 7, 18,816 calls: `<@in126> + 8192` () stays
+- class 7, 2,304 calls: `((<$a0> < 72 ? <$a0> : 0) < 36 ? 0 : (<$a0> < 72 ? <$a0> : 0) - 36)` () stays
+- class 7, 1,200 calls: `((<$a0> < 72 ? <$a0> : 0) < 36 ? (<$a0> < 72 ? <$a0> : 0) : 0)` () stays
+- class 7, 768 calls: `((<$a0> < 72 ? <$a0> : 0) < 36 ? 0 : (<$a0> < 72 ? <$a0> : 0) - 36) - 18` () stays
+
+
+## Entries of the solver's tables: programs 127 and 128
+
+620 questions, 338 distinct expressions, 46,212 calls of one.
+
+| class | expressions | share | a sum before the split | calls | share |
+|---|---:|---:|---:|---:|---:|
+| 1, a whole-number sum | 256 | 75.7% | 106 | 40,228 | 87.1% |
+| 2, a function of trailing digits that is no line | 0 | 0.0% | 0 | 0 | 0.0% |
+| 3, a threshold in one coordinate | 82 | 24.3% | 0 | 5,984 | 12.9% |
+| 4, a short last block | 0 | 0.0% | 0 | 0 | 0.0% |
+| 5, divisors that do not nest | 0 | 0.0% | 0 | 0 | 0.0% |
+| 6, mixes two coordinates and is no sum | 0 | 0.0% | 0 | 0 | 0.0% |
+| 7, outside | 0 | 0.0% | 0 | 0 | 0.0% |
+
+Whole questions, by the highest class of an expression in them:
+
+| all in | questions | share | calls | share |
+|---|---:|---:|---:|---:|
+| class 1 | 457 | 73.8% | 26,598 | 99.2% |
+| class 1, a range follows another, its bound class 1 | 0 | 0.0% | 0 | 0.0% |
+| class 1, a range follows another, its bound not | 0 | 0.0% | 0 | 0.0% |
+| classes 1 and 2 | 0 | 0.0% | 0 | 0.0% |
+| up to class 3 | 162 | 26.2% | 208 | 0.8% |
+| up to class 4 | 0 | 0.0% | 0 | 0.0% |
+| up to class 5 | 0 | 0.0% | 0 | 0.0% |
+| up to class 6 | 0 | 0.0% | 0 | 0.0% |
+| up to class 7 | 0 | 0.0% | 0 | 0.0% |
+
+Sums throughout before the split: 301 questions, 48.6%. Not in this table: 1 questions of numbers alone (84,900 calls), 0 with a range of no trip.
+
+The coordinates, once for each set of expressions read together: coordinates 1,443; into 2 digits 8; into 3 digits 188; into 4 digits 4; split 200.
+
+Length of an expression, the parts written in it: a sum before: as long after 106; no sum before: as long after 32; no sum before: shorter after 200.
+
+Expressions met in more than one class: 0. Values compared before and after: 68,376, none differs.
+
+Typical expressions, before and after:
+
+- class 1, 27,516 calls: `a0` (a0 in 0..1024) stays
+- class 1, 4,096 calls: `1152 * a0` (a0 in 0..3) stays
+- class 1, 2,236 calls: `72 * a2 + a1 + 1188` (a1 in 0..36; a2 in 0..16) stays
+- class 1, 1,512 calls: `72 * ((a1 / 72) % 16) + a0` (a0 in 36..54; a1 in 0..1179648) becomes `72 * a1.72 + a0 + 36`
+- class 1, 906 calls: `(a0 / 576)` (a0 in 0..589824) becomes `a0.576`
+- class 1, 734 calls: `1152 * a0 + a1` (a0 in 0..3; a1 in 0..72) stays
+- class 1, 616 calls: `72 * a1 + 1116` (a1 in 0..16) stays
+- class 1, 528 calls: `72 * ((a0 / 72) % 16) + 1116` (a0 in 0..1179648) becomes `72 * a0.72 + 1116`
+- class 3, 668 calls: `((a1 < 72 ? a1 : 0) < 36 ? 0 : (a1 < 72 ? a1 : 0) - 36) - 18` (a1 in 0..80) stays
+- class 3, 668 calls: `(((a1 < 72 ? a1 : 0) < 36 ? 0 : (a1 < 72 ? a1 : 0) - 36) < 18 ? ((a1 < 72 ? a1 : 0) < 36 ? 0 : (a1 < 72 ? a1 : 0) - 36) : 0)` (a1 in 0..80) stays
+- class 3, 668 calls: `(((a1 < 72 ? a1 : 0) < 36 ? 0 : (a1 < 72 ? a1 : 0) - 36) < 18 ? 0 : ((a1 < 72 ? a1 : 0) < 36 ? 0 : (a1 < 72 ? a1 : 0) - 36) - 18)` (a1 in 0..80) stays
+- class 3, 570 calls: `72 * a2 + ((a1 < 72 ? a1 : 0) < 36 ? 0 : (a1 < 72 ? a1 : 0) - 36) + 1152` (a1 in 0..80; a2 in 0..16) stays
+- class 3, 484 calls: `((a1 < 72 ? a1 : 0) < 36 ? (a1 < 72 ? a1 : 0) : 0) - 18` (a1 in 0..80) stays
+- class 3, 484 calls: `(((a1 < 72 ? a1 : 0) < 36 ? (a1 < 72 ? a1 : 0) : 0) < 18 ? ((a1 < 72 ? a1 : 0) < 36 ? (a1 < 72 ? a1 : 0) : 0) : 0)` (a1 in 0..80) stays
+- class 3, 484 calls: `(((a1 < 72 ? a1 : 0) < 36 ? (a1 < 72 ? a1 : 0) : 0) < 18 ? 0 : ((a1 < 72 ? a1 : 0) < 36 ? (a1 < 72 ? a1 : 0) : 0) - 18)` (a1 in 0..80) stays
+- class 3, 402 calls: `72 * a2 + ((a1 < 72 ? a1 : 0) < 36 ? (a1 < 72 ? a1 : 0) : 0) + 1152` (a1 in 0..80; a2 in 0..16) stays
+
