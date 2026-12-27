@@ -10,8 +10,9 @@ came from comparing descriptions. The small theory never does that.
 checks that it says exactly the given thing, and takes the first guess that does. Two ways of writing one thing then get
 the same form, because the reader cannot see the difference. That is the whole proof of uniqueness, and it is one line.
 
-**A miss is harmless.** The reader may fail to find a short form. Then the form is longer. It is never a second form. A new
-kind of description goes after the old ones in the list of guesses, and no old form changes.
+**A miss is harmless when the last guess is a plain list.** The reader may fail to find a short form. If the last guess
+is the full list of what is said, the form is then longer, and still the only one. A new kind of description goes after
+the old short ones, and no old form changes.
 
 **Repeated work.** The arguments of a value put the trips into classes: two trips are in one class when they pass the same
 arguments. Work repeats when some class has two trips. Any names for the classes will do as parameters. A line, a quotient
@@ -35,8 +36,8 @@ a shortcut for one of them.
 
 - The check must be answered every time. A check given up for time may be answered for one way of writing and not for
   another.
-- Where nothing is found, the kernel stays as it was written, and then two forms are possible. How often that happens has
-  to be counted on real programs.
+- A full list is no answer for large or named sizes. If the kernel then stays as it was written, two forms are possible.
+  How often that happens has to be counted on real programs.
 - With a named size the least cell is an expression and not a number. The check still works. The guess needs more.
 - The guesses may read the set alone, not the parts it came in.
 - It assumes that the decision procedure answers the check rightly. Lean has proved that only for comparisons of two
