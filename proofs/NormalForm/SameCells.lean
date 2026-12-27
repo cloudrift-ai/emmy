@@ -210,14 +210,14 @@ theorem side_injective {P : Place n m} (hP : P.Proper) : Function.Injective (sid
   · exact no (-1) (by simp only at h; rw [h]; simp)
   · exact no 1 (by simp only at h; rw [h]; simp)
 
-theorem mem_side {P : Place n m} {s : Point m × ℕ} : s ∈ Set.range (side P) ↔ s ∈ P.box.sides.map Box.forwards := by
+theorem mem_place_sides {P : Place n m} {s : Point m × ℕ} : s ∈ Set.range (side P) ↔ s ∈ P.box.sides.map Box.forwards := by
   simp [side, Place.box, Box.forwards]
 
 /-- The renaming: loop `σ i` is the one with the side of loop `i`. -/
 theorem same_sides {P : Place n m} {Q : Place k m} (hP : P.Proper) (hQ : Q.Proper) (h : P.cells = Q.cells) :
     ∃ σ : {i // 2 ≤ P.range i} ≃ {j // 2 ≤ Q.range j}, ∀ i, side Q (σ i) = side P i := by
   have same : Set.range (side P) = Set.range (side Q) := Set.ext fun s => by
-    rw [mem_side, mem_side]
+    rw [mem_place_sides, mem_place_sides]
     exact (box_sides _ _ _ hP.2 hQ.2 ((same_points hP hQ).1 h)).mem_iff
   exact ⟨(Equiv.ofInjective _ (side_injective hP)).trans
     ((Equiv.subtypeEquivRight fun s => Set.ext_iff.1 same s).trans (Equiv.ofInjective _ (side_injective hQ)).symm),

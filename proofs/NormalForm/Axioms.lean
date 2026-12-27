@@ -5,6 +5,9 @@ import NormalForm.Merge
 import NormalForm.OnRange
 import NormalForm.Split
 import NormalForm.OneToOne
+import NormalForm.OnePlace
+import NormalForm.SameCells
+import NormalForm.Tied
 
 /-!
 # What the theorems rest on
@@ -495,5 +498,138 @@ example : Statement.work_independent := work_independent
 /-- info: 'NormalForm.WorkRepeats.decidable' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms WorkRepeats.decidable
+
+/-! ### Places whose cell is a whole-number sum of the loops -/
+
+example : Statement.place_box := place_box
+example : Statement.place_proper := place_proper
+example : Statement.place_injective := place_injective
+example : Statement.box_spelling := box_spelling
+example : Statement.same_cells := same_cells
+example : Statement.same_cells_link := same_cells_link
+example : Statement.same_reads := same_reads
+example : Statement.reads_times := reads_times
+example : Statement.same_reads_times := same_reads_times
+example : Statement.box_order := box_order
+example : Statement.box_end_to_end := box_end_to_end
+example : Statement.box_new_side := box_new_side
+example : Statement.box_interleaved := box_interleaved
+example : Statement.box_row_new := box_row_new
+example : Statement.box_row_end := box_row_end
+example : Statement.box_only := box_only
+example : Statement.box_only_union := box_only_union
+example : Statement.tie_exists := tie_exists
+example : Statement.tie_unique := tie_unique
+example : Statement.sum_ends := sum_ends
+example : Statement.tie_check := tie_check
+example : Statement.tie_solved := tie_solved
+example : Statement.same_loop := same_loop
+example : Statement.tie_dependences := tie_dependences
+example : Statement.share_back := share_back
+example : Statement.share_ahead := share_ahead
+
+/-- info: 'NormalForm.place_box' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms place_box
+
+/-- info: 'NormalForm.place_proper' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms place_proper
+
+/-- info: 'NormalForm.place_injective' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms place_injective
+
+/-- info: 'NormalForm.box_spelling' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms box_spelling
+
+/-- info: 'NormalForm.same_cells' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms same_cells
+
+/-- info: 'NormalForm.same_cells_link' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms same_cells_link
+
+/-- info: 'NormalForm.same_reads' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms same_reads
+
+/-- info: 'NormalForm.reads_times' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms reads_times
+
+/-- info: 'NormalForm.same_reads_times' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms same_reads_times
+
+/-- info: 'NormalForm.box_order' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms box_order
+
+/-- info: 'NormalForm.box_end_to_end' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms box_end_to_end
+
+/-- info: 'NormalForm.box_new_side' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms box_new_side
+
+/-- info: 'NormalForm.box_interleaved' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms box_interleaved
+
+/-- info: 'NormalForm.box_row_new' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms box_row_new
+
+/-- info: 'NormalForm.box_row_end' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms box_row_end
+
+/-- info: 'NormalForm.box_only' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms box_only
+
+/-- info: 'NormalForm.box_only_union' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms box_only_union
+
+/-- info: 'NormalForm.tie_exists' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms tie_exists
+
+/-- info: 'NormalForm.tie_unique' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms tie_unique
+
+/-- info: 'NormalForm.sum_ends' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms sum_ends
+
+/-- info: 'NormalForm.tie_check' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms tie_check
+
+/-- info: 'NormalForm.tie_solved' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms tie_solved
+
+/-- info: 'NormalForm.same_loop' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms same_loop
+
+/-- info: 'NormalForm.tie_dependences' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms tie_dependences
+
+/-- info: 'NormalForm.share_back' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms share_back
+
+/-- info: 'NormalForm.share_ahead' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms share_ahead
 
 end NormalForm

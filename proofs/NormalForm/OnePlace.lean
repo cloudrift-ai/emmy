@@ -123,7 +123,8 @@ theorem box_row_end : Statement.box_row_end := by
       exact ⟨a, ha, by convert h using 1; push_cast; module⟩
   · constructor
     · intro ha
-      exact ⟨a / n, Nat.div_lt_of_lt_mul (by rwa [mul_comm]), a % n, Nat.mod_lt _ (by omega), (Nat.div_add_mod' a n).symm⟩
+      exact ⟨a / n, Nat.div_lt_of_lt_mul (by rwa [mul_comm]), a % n, Nat.mod_lt _ (by omega),
+        (Nat.div_add_mod' a n).symm⟩
     · rintro ⟨i, hi, a', ha', rfl⟩
       nlinarith
   · rintro ⟨x, hx, rfl⟩ ⟨y, hy, e⟩
@@ -160,7 +161,8 @@ theorem box_interleaved : Statement.box_interleaved := by
 theorem dual {s : List (Point m × ℕ)} (hs : Independent s) (f : Point m → ℚ) :
     ∃ φ : Point m →+ ℚ, ∀ x ∈ s, φ x.1 = f x.1 := by
   let ι : Point m →ₗ[ℤ] (Fin m → ℚ) :=
-    (AddMonoidHom.mk' (fun (p : Point m) i => ((ofLex p) i : ℚ)) fun p q => funext fun i => Int.cast_add (p i) (q i)).toIntLinearMap
+    (AddMonoidHom.mk' (fun (p : Point m) i => ((ofLex p) i : ℚ))
+      fun p q => funext fun i => Int.cast_add (p i) (q i)).toIntLinearMap
   have inj : Function.Injective ι := fun p q h => funext fun i => Int.cast_injective (α := ℚ) (congrFun h i)
   have over : LinearIndependent ℚ (fun i : Fin s.length => ι s[i].1) :=
     (LinearIndependent.iff_fractionRing ℤ ℚ).1 (hs.map' ι (LinearMap.ker_eq_bot.2 inj))
@@ -185,8 +187,8 @@ theorem face (φ : Point m →+ ℚ) : ∀ (s : List (Point m × ℕ)) (b : Poin
     have up (v b : Point m) (hv : 0 < φ v) : ∃ (b' : Point m) (c : ℚ), (∀ p, Mem p b ((v, n) :: s) → c ≤ φ p) ∧
         ∀ p, Mem p b' (s.filter fun x => φ x.1 = 0) ↔ Mem p b ((v, n) :: s) ∧ φ p = c := by
       obtain ⟨b', c, low, at_⟩ := ih b
-      refine ⟨b', c, fun p hp => ?_, fun p => (at_ p).trans ⟨fun ⟨h, e⟩ => ⟨mem_cons.2 ⟨0, by omega, by simpa using h⟩, e⟩,
-        fun ⟨h, e⟩ => ?_⟩⟩
+      refine ⟨b', c, fun p hp => ?_, fun p => (at_ p).trans
+        ⟨fun ⟨h, e⟩ => ⟨mem_cons.2 ⟨0, by omega, by simpa using h⟩, e⟩, fun ⟨h, e⟩ => ?_⟩⟩
       · obtain ⟨a, _, hp⟩ := mem_cons.1 hp
         have := low _ hp
         rw [map_sub, map_zsmul, zsmul_eq_mul] at this
@@ -552,7 +554,8 @@ theorem one_of_two {b c : Point m} {s : List (Point m × ℕ)} (hs : (Box.mk b s
   have points (b) : ∀ p, p ∈ (Box.mk b s).points ↔ p ∈ (Box.mk b ((v, n) :: s.erase (v, n))).points :=
     (box_order m b _ _ perm).1
   have two := first_extent first
-  refine ⟨fun j hj e => ⟨⟨b, (v, n + j) :: s.erase (v, n)⟩, proper_cons first (by omega) extent, fun p => ?_⟩, fun e => ?_⟩
+  refine ⟨fun j hj e => ⟨⟨b, (v, n + j) :: s.erase (v, n)⟩, proper_cons first (by omega) extent, fun p => ?_⟩,
+    fun e => ?_⟩
   · rw [points, points, eq_add_of_sub_eq' e]
     exact overlap hj p
   · obtain e | e := e
@@ -632,7 +635,8 @@ theorem box_only : Statement.box_only := by
         exact .inr (.inl (by rw [e']; congr 1; omega))
     · exact .inr ⟨x, hx, .inr (.inr (.inl e))⟩
     · exact .inr ⟨x, hx, .inr (.inr (.inr e))⟩
-  · have swap (h : ∃ w : Box m, w.Proper ∧ w.MadeOf [⟨c, s⟩, ⟨b, s⟩]) : ∃ w : Box m, w.Proper ∧ w.MadeOf [⟨b, s⟩, ⟨c, s⟩] :=
+  · have swap (h : ∃ w : Box m, w.Proper ∧ w.MadeOf [⟨c, s⟩, ⟨b, s⟩]) :
+        ∃ w : Box m, w.Proper ∧ w.MadeOf [⟨b, s⟩, ⟨c, s⟩] :=
       h.imp fun w h => ⟨h.1, made_swap h.2⟩
     rintro (new | ⟨x, hx, e | e | e | e⟩)
     · exact ⟨_, new, (box_new_side m b c s hs).2 new⟩

@@ -437,6 +437,102 @@ at three trips, and on the 2 by 2 box around them it repeats. So "it repeats on 
 and is no whole-number sum. The split then puts both in one group and says nothing about the question in it. The values of
 a coordinate are listed up to its range, however long that is. And nothing is said of a range whose size is a name.
 
+## Places whose cell is a whole-number sum of the loops
+
+This stands apart from the kernels too (`Place`). A place is a load or a store in a nest of loops: the range of each loop,
+and the cell it reads or writes at each trip. Here the cell is a number plus a whole multiple of each coordinate, as in
+`X[4 * i + 1, j]`. The normalizer asks three questions of places, and has used a solver for them: whether values at
+several places are one computation, whether several stores of a buffer are one nest, and which loops a writer and a reader
+can share. For places of this kind nothing has to be searched. Each answer is a comparison of columns, or the solution of
+a linear system that has one solution at most.
+
+**A place already is a way to write its cells** (`place_box`). The number is the corner of a box, the multiples of a
+coordinate are an edge, and its range is the extent. A loop of one trip adds nothing. The cells of the place are the
+points of that box, as long as every loop takes a trip. A place is *proper* when every loop takes a trip and the columns
+of the loops with two trips or more are linearly independent (`place_proper`). It then reads each cell at one trip alone
+(`place_injective`). That every loop takes a trip has to be said: a place with an empty loop has no cell, and its box
+still has its corner.
+
+### When two places read the same cells
+
+This is for values at several places as one computation.
+
+- *The same cells* (`same_cells`). Two proper places read the same cells exactly when their boxes have the same canonical
+  spelling. `Box.spelling` computes it (`box_spelling`): turn each edge that is below zero, which moves the corner to its
+  other end, and sort the sides. So the test compares two short lists, whatever the ranges are.
+- *The link between the trips* (`same_cells_link`). Exactly one map from the trips of the one to those of the other keeps
+  the cell. It is one-to-one, and it renames the loops and reverses some, so `x` becomes `range - 1 - x`. The columns say
+  which: a loop goes to the one with its range and its column, or the opposite column.
+- *As often* (`same_reads`). Any two places, proper or not, read the same cells equally often exactly when some
+  one-to-one map between their trips keeps the cell. This gives no test by itself.
+- *A loop the cell does not read* has a column of zero. Where the other columns are independent, every cell is read as
+  often as those loops have trips together (`reads_times`). Two such places read the same cells equally often exactly when
+  they read the same cells without those loops, and the counts are equal (`same_reads_times`).
+
+Columns that depend on each other in another way are outside. `2 * i + 3 * k` over 2 by 2 reads the cells 0, 2, 3 and 5,
+which are no proper box (`gaps_no_box`, in `Examples`).
+
+### When two places are one place
+
+This is for several stores of a buffer as one nest. The two boxes have the same sides and stand at different corners.
+Spell both canonically first, so that one edge walked from two ends is one side.
+
+- *End to end* (`box_end_to_end`). The step between the corners is an edge times its extent. The extents add, and they
+  need not be equal. This is a loop written in two parts.
+- *A new direction* (`box_new_side`). The step is independent of the edges, and it is one more edge, of extent 2. Which
+  place it is becomes a loop.
+- *Interleaved* (`box_interleaved`). The step is half an edge, as for `0, 2, 4` and `1, 3, 5`. The edge is halved and its
+  extent doubled.
+- *A row of places* does the same with `k` boxes, in a new direction (`box_row_new`) or end to end (`box_row_end`). This is
+  a loop written out as `k` stores.
+
+In each case the boxes share no point, and the result is a proper box. **There is no other way** for two boxes with the
+same sides that share no point (`box_only`). Where they may share points there is one more, and no other
+(`box_only_union`): the step is a whole multiple of an edge and no longer than its extent, as for `0..4` and `2..6`. Then
+the two overlap, touch, or are one place.
+
+The first two ways are what `stores_fill` sees from the count. There several stores take as many trips as a box has
+points, and store no cell twice, so they fill it. Here the box is not given: the step between the corners says what it is.
+
+*What this does not say:* that three boxes or more make one box only in these ways, or that joining two at a time finds the
+box of a whole set. `Cut` says what holds of a whole set of points. Nor does it say that a join is allowed: that nothing
+loads one of the cells between the stores is for the rule to check.
+
+### How a reader is tied to its writer
+
+This is for the loops a writer and a reader can share. The writer is a proper place, and the reader is any place whose
+loops all take a trip.
+
+- *The tie* (`tie_exists`, `tie_unique`). The reader loads only cells the writer stores exactly when there are a
+  whole-number matrix `M` and vector `c` so that at every trip `y` of the reader the writer's trip `M y + c` stores the
+  cell that is loaded. There is one `c`, and one column of `M` for each loop of the reader with two trips or more.
+- *The check* (`tie_check`). `M` and `c` solve two linear equations (`Solves`): the writer's cell at `c` is the reader's
+  corner, and each column of the reader is the sum of the writer's columns that `M` says. The equations have one solution
+  at most (`tie_solved`). Then each coordinate of `M y + c` has to be in the writer's range at two trips, where it is
+  least and where it is greatest. The signs of the row of `M` pick those (`sum_ends`). No trip is listed.
+- *The same loop, trip to trip*, is a row of `M` that is one coordinate of the reader, with a zero in `c` (`same_loop`).
+  With `a` in `c` the writer is `a` trips ahead, or behind where `a` is below zero.
+- *The dependences* that `legal_outward` speaks of are the pairs `(M y + c, y)` (`tie_dependences`). Where each of the
+  first `d` loops of the writer is that loop of the reader, or some trips back, sharing `d` loops is legal
+  (`share_back`). Where the first is some trips ahead, sharing one is not (`share_ahead`).
+
+The last part needs the equations alone, and not that every load is stored. A writer of `S[t + 1, i]` and a reader of
+`S[t, i]` in the same loop are the reason: at `t = 0` the reader loads a row that this writer does not store. It is not
+tied, and every dependence is still one trip back.
+
+### The limits
+
+- *Whole-number sums only.* A quotient, a clamp or a choice in an index is outside, and so is a range that reads another
+  loop.
+- *A flat index is no proper place.* `X[8 * i + k]` with `k` below 8 reads the cells of `X[t]` over 32, each once. Its
+  columns 8 and 1 depend on each other, so nothing here compares the two. Its one coordinate has to be read as its two
+  digits first.
+- *A writer that is not proper* need not be tied to a reader of its cells, and a tie need not be the only one. A writer of
+  `X[8 * i + k]` and a reader of `X[t]` have none: the writer's trip is `t / 8` and `t % 8`, which are no sums.
+- *A partial overlap* with no whole solution, such as a writer of `S[2 * i]` and a reader of `S[j]`, has dependences that
+  the equations do not give.
+- *Sizes are numbers.* Nothing is said of a range whose size is a name.
+
 ## What a person reviews
 
 Lean checks every proof, but not that the definitions say what we mean. A person reads four things, in this order, and
@@ -458,13 +554,15 @@ statements from `index_is_formula` to `form_clamp` say the rest. For a function 
 and what the form is, and the statements from `range_exists` to `range_test` say the rest. For several loop variables,
 `Several` says what an expression, a sum of parts, its form and a grid are, and the statements from `along_eval` to
 `box_form_settles` say the rest. For repeated work, `Work` says what it is, and the statements from `work_by_count` to
-`work_independent` say the rest.
+`work_independent` say the rest. For places whose cell is a whole-number sum, `Place` says what a place, its box and a
+tie are, and the statements from `place_box` to `share_ahead` say the rest.
 
 `Examples` shows the definitions at work: the matrix product, splitting and merging heads, masked rows, irregular
 kernels, choices and clamps, a whole attention, sets of points cut into boxes, expressions of one loop variable and of
-several, with no size and on fixed ranges, and arguments that repeat or do not. Its checks run in every build.
-`Rebuild` computes the normal form of a kernel for them, and decides whether a kernel is normal. That no short spelling
-exists is decided by solving for one, which finds it wherever there is one (`short_iff`). No theorem rests on `Rebuild`.
+several, with no size and on fixed ranges, arguments that repeat or do not, and places that read the same cells, are one
+place, or are tied. Its checks run in every build. `Rebuild` computes the normal form of a kernel for them, and decides
+whether a kernel is normal. That no short spelling exists is decided by solving for one, which finds it wherever there
+is one (`short_iff`). No theorem rests on `Rebuild`.
 
 ## How the proofs are laid out
 
@@ -473,8 +571,9 @@ step: `Terms` (a term has one spelling), `Index` (an integer has one spelling), 
 `Main` (the theorems), `Edges` (a box has one set of edges), `Cut` (a set of points has one cut into boxes), `Merge`
 (sharing has one result), `Facts` (the facts about joining and sharing), `Straight` (an expression of one loop variable
 has one normal form), `OnRange` (a function on a fixed range has one), `Split` (expressions of several loop variables),
-and `OneToOne` (when two trips pass the same arguments). A proof changes no statement: a lemma that cannot be proved as it
-stands is a finding about the definitions.
+`OneToOne` (when two trips pass the same arguments), `SameCells` (when two places read the same cells), `OnePlace` (when
+two places are one), and `Tied` (how a reader is tied to its writer). A proof changes no statement: a lemma that cannot
+be proved as it stands is a finding about the definitions.
 
 ## Building, and what fails the build
 
@@ -489,11 +588,11 @@ Never build Mathlib from source: where `lake build` starts to compile it, the fe
 A build that passes means every proof is complete. Two checks hold that:
 
 - `Axioms` holds the three theorems, those about boxes, those about sharing, the facts about joining and sharing, those
-  about expressions of loop variables and functions on a range, and those about repeated work, to their statements and to
-  the three axioms of Lean's own logic (`propext`, `Classical.choice`, `Quot.sound`). A `sorry` anywhere under a theorem,
-  or a new axiom, is an error.
-- The target builds with `--wfail`, so a warning fails it. Lean only warns of a `sorry`, and this catches one in a
-  lemma that no theorem rests on. A plain `lake build` does not: use it while a proof is open.
+  about expressions of loop variables and functions on a range, those about repeated work, and those about places, to
+  their statements and to the three axioms of Lean's own logic (`propext`, `Classical.choice`, `Quot.sound`). A `sorry`
+  anywhere under a theorem, or a new axiom, is an error.
+- The target builds with `--wfail`, so a warning fails it. Lean only warns of a `sorry`, and this catches one in a lemma
+  that no theorem rests on. A plain `lake build` does not: use it while a proof is open.
 
 The **Proofs** workflow runs the same target on a pull request that changes the proofs.
 
