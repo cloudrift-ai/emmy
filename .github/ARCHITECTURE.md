@@ -12,8 +12,7 @@ skills and CloudRift inference endpoint.
 
 | Workflow | Trigger | Runner | Result |
 | --- | --- | --- | --- |
-| **Tests** | Pull request to `main` | `light-runners` + `ubuntu-runners` + GitHub-hosted | Runs Ruff, the complete test suite, and a PyPI package dry run, unless only the proofs or the plans changed. |
-| **Proofs** | Every pull request | `light-runners` | Builds the Lean proofs where the pull request changes them, and fails on an unfinished proof. |
+| **Tests** | Pull request to `main` | `light-runners` + `ubuntu-runners` + GitHub-hosted | Runs Ruff, the Rust checks, the complete test suite, a PyPI package dry run and the Lean proofs, each only where the pull request changes something it reads. |
 | **Nightly refresh** | Nightly schedule or manual dispatch | `ubuntu-runners` + `agent-runners` / `agents` + `light-runners` | Refreshes CPU test durations directly on `main`, refreshes recipe lifecycle tags and onboarding shells on `main`, lists the compiler gaps, fills one hardware golden's missing measurements on a rented CloudRift card, drops the candidate rows the compiler no longer realizes, and posts one summary to #emmy-robots. |
 | **Publish to PyPI** | Manual dispatch or published GitHub release | GitHub-hosted + `light-runners` | Verifies the source and distribution, publishes to PyPI, and optionally creates the release. |
 | **Verify or onboard model** | Nightly schedule or manual dispatch | `agent-runners` / `agents` + `light-runners` | Qualifies one available exact model/GPU deployment and updates the rolling lifecycle PR. |
@@ -40,29 +39,30 @@ outside the repository, post that body to GitHub, and leave the tracked template
 
 ## Pull-request checks
 
-**Tests** runs four parallel jobs. A newer commit cancels the previous run for the same pull request. A short job ahead
-of them reads the diff, and all four are skipped where the pull request changes only `proofs/` and `plans/`, which no
-test reads. The lint job installs Ruff alone and runs its check and format verification. The
-compiler-heavy job uses `ubuntu-runners` for `make test`, including `tests/github/` coverage for helpers under
-`.github/scripts/` and `.github/workflows/scripts/`. Hugging Face downloads used by tests are cached because anonymous
-shared-runner traffic is rate-limited. A separate GitHub-hosted bare-Python job runs `make pypi-dist`, the exact
-non-publishing build path used by the release workflow, then the release gate's own smoke test
+**Tests** runs five parallel jobs. A newer commit cancels the previous run for the same pull request. A short job ahead
+of them reads the diff and decides which run. A path filter on the workflow would report no check at all, and a required
+check that is never reported blocks a merge for good. All but the proofs job are skipped where the pull request changes
+only `proofs/` and `plans/`, which no test reads. The lint job installs Ruff alone and runs its check and format
+verification. The compiler-heavy job uses `ubuntu-runners` for `make test`, including `tests/github/` coverage for
+helpers under `.github/scripts/` and `.github/workflows/scripts/`. Hugging Face downloads used by tests are cached
+because anonymous shared-runner traffic is rate-limited. A separate GitHub-hosted bare-Python job runs `make pypi-dist`,
+the exact non-publishing build path used by the release workflow, then the release gate's own smoke test
 (`.github/actions/smoke-wheel`): one wheel and one source distribution, the wheel installed into a clean environment,
 its runtime extension imported, its recipe catalog read and its goldens discovered. This workflow has no write
-permission and does not use deployment credentials. The test step has a 60-minute execution cap
-and reuses the environment installed before that step; the outer 70-minute job allowance also covers dependency
-installation and cache setup.
+permission and does not use deployment credentials. The test step has a 60-minute execution cap and reuses the
+environment installed before that step; the outer 70-minute job allowance also covers dependency installation and cache
+setup.
 
 The native-runtime job runs Rustfmt, Clippy with warnings denied, and locked Cargo tests on a light runner,
 where the pull request changes the crates, the Cargo files or the case files under `tests/` that the crate tests read.
 A crate test that reads another folder adds it to that list. A change to Rust alone still runs the Python suite.
 These checks require no GPU. Native GPU parity and failure recovery run through `make test-native` on supplied hardware.
 
-**Proofs** runs `make proofs`, which fails on an unfinished proof and on a new axiom under a theorem (see the
-proofs [ARCHITECTURE.md](../proofs/ARCHITECTURE.md)). The job runs on every pull request, whatever its base, and builds
-only where the proofs, the `Makefile` or the workflow changed; otherwise it passes in seconds. A path filter on the
-workflow would report no check at all on the other pull requests, and a required check that is never reported blocks a
-merge for good.
+The proofs job runs `make proofs`, which fails on an unfinished proof and on a new axiom under a theorem (see the
+proofs [ARCHITECTURE.md](../proofs/ARCHITECTURE.md)), where the proofs, the `Makefile` or the workflow changed.
+
+A pull request into another branch runs none of these jobs, and GitHub starts none when its base becomes `main`: the
+next push does.
 
 **Nightly refresh** holds the nightly jobs: the durations, gaps, goldens, fill and candidates jobs on
 `ubuntu-runners`, and the discovery job on the agent runners (see Model discovery and onboarding). Only the fill job
@@ -113,11 +113,11 @@ on its card, a tune of every kernel `emmy candidates build --json` lists as unde
 built again from the tune DB those tunes wrote, returned with that tune DB. No workflow runs it; the
 `refresh-candidates` skill does, on a rented card or a box handed to it.
 
-The workflow ends with one notification job on a light runner that waits for every other job and posts a single summary to
-#emmy-robots: each job's result, whether the durations changed, the compiler gaps, the golden fill, the candidate
-rows that realize, and the discovery outcome described below; a
-discovery agent that stopped short reports how many tool calls and notes it finished (`discovery_partial.jq`). Because that job runs in another runner group than the ones it reports on, it still
-reports their failure, cancellation, or timeout.
+The workflow ends with one notification job on a light runner that waits for every other job and posts a single summary
+to #emmy-robots: each job's result, whether the durations changed, the compiler gaps, the golden fill, the candidate
+rows that realize, and the discovery outcome described below; a discovery agent that stopped short reports how many tool
+calls and notes it finished (`discovery_partial.jq`). Because that job runs in another runner group than the ones it
+reports on, it still reports their failure, cancellation, or timeout.
 
 ## Package publication
 

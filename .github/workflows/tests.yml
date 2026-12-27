@@ -9,15 +9,20 @@ concurrency:
   group: tests-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+permissions:
+  contents: read
+
 jobs:
-  # No test reads the proofs or the plans, so a pull request that changes nothing else skips every job below. A skipped
-  # job passes a required check; a workflow that a path filter skips never reports one.
+  # What the pull request changes decides which jobs below run. No test reads the proofs or the plans, so a change to
+  # those alone runs the proofs job or nothing. A skipped job passes a required check; a workflow that a path filter
+  # skips never reports one.
   changes:
     runs-on:
       group: light-runners
     outputs:
       code: ${{ steps.diff.outputs.code }}
       rust: ${{ steps.diff.outputs.rust }}
+      proofs: ${{ steps.diff.outputs.proofs }}
     steps:
       # The merge commit and its parents: the first parent is the base branch.
       - uses: actions/checkout@v4
@@ -26,7 +31,7 @@ jobs:
 
       # A diff that cannot be read counts as a change. The Rust checks read the crates and the case files their tests
       # replay. A change to those runs the other jobs too: the Python package holds the crates compiled.
-      - name: Look for a change to the code and to what the Rust checks read
+      - name: Look for what changed
         id: diff
         run: |
           git diff --quiet HEAD^1 HEAD -- . ':!proofs' ':!plans' \
@@ -34,6 +39,26 @@ jobs:
           git diff --quiet HEAD^1 HEAD -- crates Cargo.toml Cargo.lock clippy.toml \
             tests/compiler/forms tests/compiler/numbering .github/workflows/tests.yml \
             || echo "rust=true" >> "$GITHUB_OUTPUT"
+          git diff --quiet HEAD^1 HEAD -- proofs Makefile .github/workflows/tests.yml \
+            || echo "proofs=true" >> "$GITHUB_OUTPUT"
+
+  # `make proofs` fails on a `sorry` and on a new axiom under a theorem.
+  proofs:
+    needs: changes
+    if: needs.changes.outputs.proofs == 'true'
+    runs-on:
+      group: light-runners
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install elan
+        run: |
+          curl -sSfL https://elan.lean-lang.org/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Build the proofs
+        run: make proofs
 
   native:
     needs: changes
