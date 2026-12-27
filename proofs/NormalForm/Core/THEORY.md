@@ -38,11 +38,14 @@ a shortcut for one of them.
   another.
 - A full list is no answer for large or named sizes. If the kernel then stays as it was written, two forms are possible.
   How often that happens has to be counted on real programs.
-- With a named size the least cell is an expression and not a number. The check still works. The guess needs more.
+- With a named size the reader is asked at every size. It gives one description with the name in it only from some size
+  on: from 2 for a triangle and for a box with independent directions, later for others. Below, the form is another one.
+  Two numbers that are functions of the size are compared from that least size on, so it is part of the question.
 - The guesses may read the set alone, not the parts it came in.
 - It assumes that the decision procedure answers the check rightly. Lean has proved that only for comparisons of two
   coordinates.
-- It says nothing on the order in which cells are read and written, on which functions an expression can be, or on the
-  main proof that a kernel has one form. Those stay.
+- It says nothing on the terms a value is made of, on the order in which cells are read and written, on state, or on
+  which loops may be shared. Nearly half of the known cases of two forms are of these kinds, and most of the open ones.
+- It does not say which functions an expression can be, and does not touch the main proof. Those stay.
 
 `lake build --wfail NormalForm.Core` checks all of it.
