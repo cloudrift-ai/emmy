@@ -1162,3 +1162,11 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("PLACEHOLDER_PREFIX", emmy_ir::expr::PLACEHOLDER_PREFIX)?;
     Ok(())
 }
+
+/// Write the questions the decision of whole-number sums was asked, where `EMMY_QUESTIONS_DUMP` names a file, and
+/// empty every memo, so that what is asked next is asked as in a new process.
+#[pyfunction]
+pub fn _write_questions() -> PyResult<()> {
+    emmy_ir::memo::clear_all();
+    Ok(emmy_ir::expr::probe::write()?)
+}

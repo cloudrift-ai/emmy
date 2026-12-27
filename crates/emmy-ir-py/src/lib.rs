@@ -69,6 +69,7 @@ fn emmy_ir_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     expression::register(m)?;
     statement::register_statement_types(m)?;
     m.add_function(wrap_pyfunction!(statement::_statement_from_text, m)?)?;
+    m.add_function(wrap_pyfunction!(expression::_write_questions, m)?)?;
     body::register(m)?;
     fragment::register(m)?;
     lambda::register(m)?;

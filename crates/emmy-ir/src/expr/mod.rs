@@ -1150,8 +1150,11 @@ impl Expression {
         // The analysis is asked of one select under the same ranges again and again, by every statement that reads
         // it and every pass that simplifies it, and each asking costs the whole case analysis: an answer is kept.
         let key = (self.clone(), ctx.of(&self.free_vars()));
-        let found = exact_ranges().get_or_try_insert(&key, || {
-            Ok::<_, std::convert::Infallible>(self.exact_range_of_cases(ctx))
+        let found = probe::exact_range(|| {
+            exact_ranges().get_or_try_insert(&key, || {
+                probe::tally(|| "exact range: computed".into());
+                Ok::<_, std::convert::Infallible>(self.exact_range_of_cases(ctx))
+            })
         });
         found.unwrap_or_else(|never| match never {})
     }
@@ -1508,6 +1511,9 @@ impl Expression {
                         Operation::Minimum => (ra.hi <= rb.lo, rb.hi <= ra.lo),
                         _ => (ra.lo >= rb.hi, rb.lo >= ra.hi),
                     };
+                    if a_wins || b_wins {
+                        probe::tally(|| "least or greatest: by the ranges".into());
+                    }
                     if a_wins {
                         return Ok(a.clone());
                     }
@@ -1588,6 +1594,9 @@ impl Expression {
             }
             Expr::Ternary(cond, if_true, if_false) => {
                 let cond = cond.simplify_as(ctx, class)?;
+                if cond.is_truthy() || cond.is_falsy() {
+                    probe::tally(|| "choice: its test is a number".into());
+                }
                 if cond.is_truthy() {
                     return if_true.simplify_as(ctx, class);
                 }
@@ -1757,6 +1766,7 @@ pub mod digits;
 pub mod parse;
 pub mod polyhedron;
 pub mod presburger;
+pub mod probe;
 pub mod quasi_affine;
 pub mod simplify;
 

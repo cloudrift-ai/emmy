@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 
-use super::{Affine, Expr, Expression, LitType, SimplifyCtx};
+use super::{Affine, Expr, Expression, LitType, SimplifyCtx, probe};
 use crate::Name;
 use crate::elementwise::Operation;
 use crate::memo::Memo;
@@ -523,11 +523,15 @@ pub(crate) fn decisions() -> &'static Memo<Asked, Told> {
 
 /// What is told of `test` at the points `ctx` allows where every test of `failed` fails. Nothing where a number
 /// outgrows the arithmetic.
+#[track_caller]
 fn told(test: &Expression, failed: &[Expression], ctx: &SimplifyCtx) -> Told {
+    let (from, who) = (probe::start(), std::panic::Location::caller());
+    let mut computing = None;
     let tests: Vec<Expression> = std::iter::once(test).chain(failed).cloned().collect();
     let names: Vec<Name> = tests.iter().flat_map(Expression::free_vars).collect();
     let key = (tests, ctx.of(&names));
     let found = decisions().get_or_try_insert(&key, || {
+        let from = probe::start();
         let mut read = Read {
             ctx,
             met: HashMap::new(),
@@ -565,19 +569,38 @@ fn told(test: &Expression, failed: &[Expression], ctx: &SimplifyCtx) -> Told {
                 everywhere,
             })
         })();
+        computing = from.map(|from| from.elapsed().as_nanos());
         Ok::<_, std::convert::Infallible>(told.unwrap_or_default())
     });
-    found.unwrap_or_else(|never| match never {})
+    let found = found.unwrap_or_else(|never| match never {});
+    let said = match found {
+        Told {
+            somewhere: Some(false),
+            ..
+        } => "nowhere",
+        Told {
+            everywhere: true, ..
+        } => "everywhere",
+        Told {
+            somewhere: Some(true),
+            ..
+        } => "neither",
+        _ => "none",
+    };
+    probe::asked(from, &key, said, who, computing);
+    found
 }
 
 /// Whether `test` holds at every point `ctx` allows (`Some(true)`) or at none (`Some(false)`). `None` where it holds
 /// at some and fails at others, and where what it reads of whole-number sums does not tell.
+#[track_caller]
 pub fn decided(test: &Expression, ctx: &SimplifyCtx) -> Option<bool> {
     decided_where(test, &[], ctx)
 }
 
 /// [`decided`] at the points where every test of `failed` fails: a branch of a choice is read where the tests
 /// ahead of it failed. `Some(false)` where there is no such point.
+#[track_caller]
 pub fn decided_where(test: &Expression, failed: &[Expression], ctx: &SimplifyCtx) -> Option<bool> {
     match told(test, failed, ctx) {
         Told {
@@ -593,6 +616,7 @@ pub fn decided_where(test: &Expression, failed: &[Expression], ctx: &SimplifyCtx
 
 /// Whether `test` holds at some point `ctx` allows: `Some(false)` where it holds at none, `Some(true)` where a point
 /// is known, and `None` where what it reads of whole-number sums does not tell.
+#[track_caller]
 pub fn somewhere(test: &Expression, ctx: &SimplifyCtx) -> Option<bool> {
     told(test, &[], ctx).somewhere
 }
@@ -600,6 +624,7 @@ pub fn somewhere(test: &Expression, ctx: &SimplifyCtx) -> Option<bool> {
 /// Whether no whole numbers make every sum of `nought` nought and every sum of `least` at least nought: the points
 /// of an integer polyhedron. `false` also where a number outgrows the arithmetic.
 pub fn nowhere(nought: &[&Affine], least: &[&Affine]) -> bool {
+    let (from, given) = (probe::start(), (nought, least));
     let mut met: HashMap<Name, usize> = HashMap::new();
     let mut sum = |given: &&Affine| Sum {
         by: (given.terms.iter())
@@ -615,7 +640,9 @@ pub fn nowhere(nought: &[&Affine], least: &[&Affine]) -> bool {
         least.iter().map(&mut sum).collect(),
     );
     let mut fresh = met.len();
-    feasible(nought, least, &mut fresh) == Some(false)
+    let none = feasible(nought, least, &mut fresh) == Some(false);
+    probe::polyhedron(from, given.0, given.1, none);
+    none
 }
 
 #[cfg(test)]

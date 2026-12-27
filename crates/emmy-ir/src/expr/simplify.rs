@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use super::{
     Expr, ExprClass, Expression, Lit, LitType, Num, Operation, PAST_F32, QuasiAffine, apply_binop,
+    probe,
 };
 use crate::{Name, Result};
 
@@ -112,6 +113,9 @@ pub(super) fn simplify_binary(
     if let (Some(l), Some(r)) = (left.as_literal(), right.as_literal())
         && let Some(folded) = fold_binop_literals(op, l, r, class)?
     {
+        if op.is_comparison() {
+            probe::tally(|| "comparison: two numbers".into());
+        }
         return Ok(folded);
     }
     // A quotient and a remainder the ranges leave one value are that value. By a number, each is what the quasi-affine
@@ -281,18 +285,22 @@ pub(super) fn simplify_binary(
             if let (Some(la), Some(lb)) = (left.range(ctx), right.range(ctx)) {
                 let apart = || static_cmp(op, difference(&left, &right, ctx)?, Interval::new(0, 0));
                 if let Some(decided) = static_cmp(op, la, lb).or_else(apart) {
+                    probe::tally(|| "comparison: decided by the ranges".into());
                     return Ok(Expression::int(decided as i64));
                 }
                 if let Some((low, high)) = met(op, la, lb) {
+                    probe::tally(|| "comparison: rewritten, not asked".into());
                     return Ok(pinned_sides(left, right, la, lb, low, high));
                 }
                 // A test reads how far its sides are apart: a quotient on one and what it leaves on the other are the
                 // remainder.
                 let apart = Expression::binary(Operation::Subtract, left.clone(), right.clone());
                 if integer && let Some(digits) = fold_digits(&apart, ctx)? {
+                    probe::tally(|| "comparison: rewritten, not asked".into());
                     return Ok(Expression::binary(op, digits, Expression::int(0)));
                 }
                 if integer && let Some(high) = bound_on_the_high_digits(op, &left, &right, ctx) {
+                    probe::tally(|| "comparison: rewritten, not asked".into());
                     return high.simplify(ctx);
                 }
             }
@@ -301,6 +309,7 @@ pub(super) fn simplify_binary(
         Operation::NotEqual => {
             let one = Expression::binary(Operation::Equal, left.clone(), right.clone());
             let read = one.simplify_as(ctx, class)?;
+            probe::tally(|| "comparison: `!=` read as `==` first".into());
             if read.is_truthy() || read.is_falsy() {
                 return Ok(Expression::int(i64::from(read.is_falsy())));
             }
@@ -324,6 +333,19 @@ pub(super) fn simplify_binary(
         let ranged = |name: &Name| ctx.ranges.contains_key(name) && ctx.takes_its_range(name);
         plain_sum(&left) && plain_sum(&right) && names.iter().all(ranged) && ctx.independent(&names)
     };
+    if op.is_comparison() {
+        probe::tally(|| match settled {
+            true => "comparison: holds at some and fails at others, by the ranges".into(),
+            false => format!(
+                "comparison: asked, {}",
+                if op == Operation::NotEqual {
+                    "`!=`"
+                } else {
+                    "every other"
+                }
+            ),
+        });
+    }
     if !settled
         && (op.is_comparison() || matches!(op, Operation::LogicalAnd | Operation::LogicalOr))
     {

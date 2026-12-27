@@ -1,0 +1,255 @@
+//! A measuring aid, off unless `EMMY_QUESTIONS_DUMP` names a file: every question the decision of whole-number sums is
+//! asked, with who asked it, how often, what was told and how long it took, and how often the ranges alone decided. It
+//! is kept in the process and written by [`write`]. Nothing reads it back.
+
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::io::Write as _;
+use std::panic::Location;
+use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
+
+use super::{Affine, Expr, Expression, Interval, LitType};
+use crate::Name;
+
+type Ranges = Vec<(Name, Option<Interval>, Option<Expression>)>;
+
+/// Tests, the first asked where every other fails, under the ranges of the names they read; or an integer polyhedron.
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum Question {
+    Tests(Vec<Expression>, Ranges),
+    Polyhedron(String),
+}
+
+/// The calls of one question by one asker.
+#[derive(Default, Clone)]
+struct Calls {
+    calls: u64,
+    computed: u64,
+    nanoseconds: u128,
+    computing: u128,
+    least: u128,
+}
+
+#[derive(Default)]
+struct Kept {
+    questions: HashMap<Question, (String, HashMap<(String, bool), Calls>)>,
+    tallies: HashMap<String, (u64, u128)>,
+}
+
+fn kept() -> &'static Mutex<Kept> {
+    static KEPT: OnceLock<Mutex<Kept>> = OnceLock::new();
+    KEPT.get_or_init(Mutex::default)
+}
+
+pub(crate) fn on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("EMMY_QUESTIONS_DUMP").is_some())
+}
+
+/// The time now, where a question is measured.
+pub(crate) fn start() -> Option<Instant> {
+    on().then(Instant::now)
+}
+
+/// One more of `kind`.
+pub(crate) fn tally(kind: impl FnOnce() -> String) {
+    if on() {
+        kept().lock().unwrap().tallies.entry(kind()).or_default().0 += 1;
+    }
+}
+
+thread_local! {
+    static WITHIN: Cell<u32> = const { Cell::new(0) };
+}
+
+/// The exact range of an expression, found by `find`: how often one is asked from outside of another, and how long.
+pub(crate) fn exact_range<T>(find: impl FnOnce() -> T) -> T {
+    let Some(from) = start() else { return find() };
+    WITHIN.set(WITHIN.get() + 1);
+    let found = find();
+    WITHIN.set(WITHIN.get() - 1);
+    if WITHIN.get() == 0 {
+        let took = from.elapsed().as_nanos();
+        let mut kept = kept().lock().unwrap();
+        let held = kept.tallies.entry("exact range".into()).or_default();
+        *held = (held.0 + 1, held.1 + took);
+    }
+    found
+}
+
+fn note(question: Question, told: &str, who: String, took: [u128; 2], computed: bool) {
+    let mut kept = kept().lock().unwrap();
+    let (held, by) =
+        (kept.questions.entry(question)).or_insert_with(|| (told.into(), HashMap::new()));
+    if held != told {
+        *held = format!("{held}|{told}");
+    }
+    let calls = by.entry((who, WITHIN.get() > 0)).or_default();
+    calls.calls += 1;
+    calls.nanoseconds += took[0];
+    if computed {
+        calls.least = match calls.computed {
+            0 => took[1],
+            _ => calls.least.min(took[1]),
+        };
+        calls.computed += 1;
+        calls.computing += took[1];
+    }
+}
+
+/// A question asked of the decision since `from`, computed in `computing` nanoseconds or answered by the memo.
+pub(crate) fn asked(
+    from: Option<Instant>,
+    key: &(Vec<Expression>, Ranges),
+    told: &str,
+    who: &Location,
+    computing: Option<u128>,
+) {
+    let Some(from) = from else { return };
+    let took = [from.elapsed().as_nanos(), computing.unwrap_or(0)];
+    let question = Question::Tests(key.0.clone(), key.1.clone());
+    note(question, told, who.file().into(), took, computing.is_some());
+}
+
+/// A polyhedron asked for a point since `from`.
+pub(crate) fn polyhedron(from: Option<Instant>, nought: &[&Affine], least: &[&Affine], none: bool) {
+    let Some(from) = from else { return };
+    let took = from.elapsed().as_nanos();
+    let mut held = String::new();
+    for (op, sums) in [("equal", nought), ("greater_equal", least)] {
+        for sum in sums {
+            let _ = write!(held, "{op}/2");
+            for (name, by) in &sum.terms {
+                let _ = write!(held, " add/2 multiply/2 {by} ${name}");
+            }
+            let _ = write!(held, " {} 0;", sum.constant);
+        }
+    }
+    let told = if none { "nowhere" } else { "somewhere" };
+    note(
+        Question::Polyhedron(held),
+        told,
+        "polyhedron".into(),
+        [took; 2],
+        true,
+    );
+}
+
+/// `e` in prefix form: an integer, `$name`, `true`, `false`, `?` with its three parts, `operation/arity` with its
+/// operands, and `@` with its names for whatever else.
+fn prefix(e: &Expression, out: &mut String) {
+    match &**e {
+        Expr::Literal(lit) if lit.dtype == LitType::Int && lit.value.int().is_some() => {
+            let _ = write!(out, "{}", lit.value.int().unwrap());
+        }
+        Expr::Literal(lit) if lit.dtype == LitType::Bool => out.push_str(match e.is_truthy() {
+            true => "true",
+            false => "false",
+        }),
+        Expr::Var(name) => {
+            let _ = write!(out, "${name}");
+        }
+        Expr::Ternary(test, one, other) => {
+            out.push('?');
+            for part in [test, one, other] {
+                out.push(' ');
+                prefix(part, out);
+            }
+        }
+        _ => match e.operation() {
+            Some((op, operands)) => {
+                let _ = write!(
+                    out,
+                    "{}/{}",
+                    format!("{op:?}").to_lowercase(),
+                    operands.len()
+                );
+                for operand in operands {
+                    out.push(' ');
+                    prefix(operand, out);
+                }
+            }
+            None => {
+                let names: Vec<String> =
+                    e.free_vars().iter().map(|name| name.to_string()).collect();
+                let _ = write!(out, "@{}", names.join(","));
+            }
+        },
+    }
+}
+
+fn quoted(held: &str) -> String {
+    format!("\"{}\"", held.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// Write what is kept to the file `EMMY_QUESTIONS_DUMP` names, a JSON line each, and forget it.
+pub fn write() -> std::io::Result<()> {
+    let Ok(path) = std::env::var("EMMY_QUESTIONS_DUMP") else {
+        return Ok(());
+    };
+    let kept = std::mem::take(&mut *kept().lock().unwrap());
+    let path = format!("{path}.{}", std::process::id());
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
+    let mut file = std::io::BufWriter::new(file);
+    let prefixed = |e: &Expression| {
+        let mut out = String::new();
+        prefix(e, &mut out);
+        quoted(&out)
+    };
+    for (question, (told, by)) in &kept.questions {
+        let (tests, texts, ranges) = match question {
+            Question::Polyhedron(held) => {
+                let sums = held
+                    .trim_end_matches(';')
+                    .split(';')
+                    .filter(|sum| !sum.is_empty());
+                (sums.map(quoted).collect::<Vec<_>>(), Vec::new(), Vec::new())
+            }
+            Question::Tests(tests, ranges) => (
+                tests.iter().map(prefixed).collect(),
+                tests.iter().map(|test| quoted(&test.text())).collect(),
+                (ranges.iter())
+                    .map(|(name, range, bound)| {
+                        let range = range.map_or("null,null".into(), |held| {
+                            format!("{},{}", held.lo, held.hi)
+                        });
+                        let bound = bound.as_ref().map_or("null".into(), prefixed);
+                        format!("[{},{range},{bound}]", quoted(name))
+                    })
+                    .collect(),
+            ),
+        };
+        let by: Vec<String> = (by.iter())
+            .map(|((who, within), held)| {
+                format!(
+                    "[{},{within},{},{},{},{},{}]",
+                    quoted(who),
+                    held.calls,
+                    held.computed,
+                    held.nanoseconds,
+                    held.computing,
+                    held.least
+                )
+            })
+            .collect();
+        let [tests, texts, ranges, by] = [tests, texts, ranges, by].map(|held| held.join(","));
+        writeln!(
+            file,
+            "{{\"tests\":[{tests}],\"text\":[{texts}],\"ranges\":[{ranges}],\"told\":{},\"by\":[{by}]}}",
+            quoted(told)
+        )?;
+    }
+    for (kind, (times, took)) in &kept.tallies {
+        writeln!(
+            file,
+            "{{\"tally\":{},\"times\":{times},\"ns\":{took}}}",
+            quoted(kind)
+        )?;
+    }
+    file.flush()
+}
