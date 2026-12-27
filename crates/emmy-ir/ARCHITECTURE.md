@@ -228,6 +228,17 @@ run in step (`in_step`). A
 loop of reductions alone is a nest of its one loop, and shares it with another that walks alike and that it does not
 wait on, so there is no merge of reduce loops beside this. A nest that reads its own stores back shares no loop.
 
+**The nests of the stores, read off what a kernel stores** (`normalize/stores.rs`, `nests_of_stores`). A reading
+beside the normal form, which no step of it calls. It takes the kernel written out and gives, for each buffer, its
+nests: a loop for each coordinate of the buffer, the range of each read level by level, over the coordinates ahead of
+it. A store's index is solved for the loops around it, coordinate by coordinate, so how the loops were written
+decides nothing: one loop or a nest, in any order, from the first trip or the last. What a cell holds is the store's
+value written at the cell, in the form of its operations, and stores of one buffer that hold one such value and
+stand in a row along one coordinate are one nest. What it does not read it says, with the reason: a store under a
+test, an index that is no sum of its loops, a coordinate the loops leave gaps in, a range that follows a loop the
+store does not name, a store a loop repeats at one cell. It exists to be compared with the normal form on the same
+kernels, store by store.
+
 **The rule** (`normalize/repeated.rs`) puts the values of one computation in groups, each the values that are
 one subroutine (`by_value`), and asks each group whether it is repeated work. A value is read as a `Site` of
 `normalize/outline.rs`: its cone with what it reads of the coordinates outside taken out of it whole. An integer of

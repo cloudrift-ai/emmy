@@ -1130,6 +1130,14 @@ pub fn loops_in_their_digits<'py>(body: &Bound<'py, PyAny>) -> PyResult<Bound<'p
     }
 }
 
+/// The nests of a kernel's stores, read off what it stores (`emmy_ir::normalize::nests_of_stores`), as text: one
+/// line a nest and one a store that is not read. `joined` says whether stores of one kind in a row are one nest.
+#[pyfunction]
+pub fn nests_of_stores(body: &Bound<'_, PyAny>, joined: bool) -> PyResult<String> {
+    let stores = emmy_ir::normalize::nests_of_stores(&PyBody::from_iterable(body)?, joined).py()?;
+    Ok(stores.text())
+}
+
 /// A kernel in normal form with what each store writes computed where it is stored, its other subroutines kept
 /// (`emmy_ir::normalize::stored_values_in_place`). The body itself when that is what it is.
 #[pyfunction]
@@ -1306,6 +1314,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(steps_written_out, m)?)?;
     m.add_function(wrap_pyfunction!(stored_values_in_place, m)?)?;
     m.add_function(wrap_pyfunction!(loops_in_their_digits, m)?)?;
+    m.add_function(wrap_pyfunction!(nests_of_stores, m)?)?;
     m.add_function(wrap_pyfunction!(in_store_order, m)?)?;
     m.add_function(wrap_pyfunction!(simplify_body, m)?)?;
     m.add_function(wrap_pyfunction!(normalize_lambda_body, m)?)?;

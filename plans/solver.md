@@ -1673,6 +1673,57 @@ Of the form cases it ran, three give the recorded form (`padded_read_cut_where_i
 with recurrences). The proofs session's own reading: stop proving shapes, and let the first count here say which
 mends matter.
 
+## The first count of the straight line, 2026-12-27
+
+The owner: "Start the straight line. Confirm the proofs' list; build its first step beside today's code and count
+agreement". The plan is `plans/straight-line.md`, taken in from the proofs session's worktree. With this the relayed
+decisions stand as decided: sharing by levels with a sum sharing like anything else, "Keep the clamp in the index",
+"All of the kind", "Named sizes can't be 0", and the proofs session's eight picks. Nothing of them is built into the
+normal form yet.
+
+**Built:** `normalize/stores.rs`, `nests_of_stores`. It takes the kernel written out and gives the nests of its
+stores: a loop for each coordinate of the buffer, the range of each over the coordinates ahead of it. A store's index
+is solved for its loops coordinate by coordinate. What a cell holds is the store's value written at the cell, as a
+text, and stores of one buffer with one such text that stand in a row along one coordinate are one nest. No step of
+the normal form calls it.
+
+**Counted:** the reader on a kernel, against the same reader on the kernel's normal form with no joining, which is
+the loops around today's stores.
+
+| Kernels | Agree | Agree, a store not read | Fewer nests | More nests | Today's form not read |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Form cases, 446 spellings | 419 | 12 | 13 | 2 | 0 |
+| Settles, 19 | 17 | 0 | 0 | 1 | 1 |
+| Corpus, 270 stored kernels | 255 | 11 | 4 | 0 | 0 |
+| RTX 5090 and H100 goldens, 1,980 stored kernels | 1,904 | 67 | 3 | 0 | 6 |
+
+The goldens' kernels are 38 parts of 40: two parts were still on slow kernels after 12 minutes. A stored kernel is
+already a normal form, main's for the goldens and this branch's for the corpus, so there the count says how the
+reader takes a form and not how it takes a trace.
+
+What the count says:
+
+- **One reading from every spelling.** Of the 95 form cases with several spellings the reader gives one reading in
+  all 95, and today's form in 94: `two_taps_of_a_window_as_one_sum` is three loops from one spelling and one loop from
+  the other today, and one loop from both by the reader.
+- **Every "fewer nests" is a loop today's form cuts by region** and the reader keeps whole, in all 20: a padded
+  read, a choice of two in an index, a buffer stored in parts, the seed of a state beside its steps, a linear's output
+  in two halves. This is "Keep the clamp in the index" seen from the stores.
+- **Every "more nests" is a chain of steps that is no recurrence yet** (3): each step is a kind of its own until
+  the roll. The proofs session found the same.
+- **A store under a test is the main thing not read:** 252 of the goldens' stores (a cache's next keys and values, a
+  scatter), which the plan's list of what the line does not carry did not name. Then a store a loop repeats at one
+  cell (a launched state), and a coordinate the loops leave gaps in.
+- **Six kernels of the goldens have a form today that the reader does not read** and a stored form that it does:
+  today's form stores `rotated` in three parts at indexes that are no sum of the loops.
+
+What this first step is not, so that the count is read rightly:
+
+- The kind is the cheap yes alone, one text at the cell. No question goes to the decision.
+- Parts are joined only in a row along one coordinate. The three questions of the plan (a part outside, two that
+  meet, something missing) are not asked.
+- The kernel written out is the first layer of today's form, which joins some parts itself.
+
 ## Open
 
 These are the user's to decide.

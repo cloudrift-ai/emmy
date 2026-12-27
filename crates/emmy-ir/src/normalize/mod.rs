@@ -486,6 +486,7 @@ mod selects;
 mod siblings;
 mod simplify;
 mod skeleton;
+mod stores;
 pub(crate) mod subroutines;
 mod sums;
 
@@ -503,6 +504,7 @@ pub use repeated::reductions_outlined;
 use repeated::repeated_work;
 use roll::roll_chains;
 pub use simplify::*;
+pub use stores::{StoreNest, Stores, nests_of_stores};
 pub(crate) use subroutines::canonical_calls;
 pub use subroutines::{canonical_contents, canonical_subroutine, with_content, with_contents};
 
