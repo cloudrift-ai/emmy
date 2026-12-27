@@ -113,6 +113,12 @@ Each needs a place in the meaning or a rule that it is carried through untouched
 - **A load under a test.** A select that guards a load stays a select, since the load may fall outside its buffer
   where the test fails. So each load has the set where it may be read, and a value is not a term over loads alone.
 - **A test on a loaded value.** It is no set of points, and the decision says "not told".
+- **A store under a test, at an index that is a loaded value.** Found by the first count: 125 stores in the kernels of
+  the RTX 5090 and H100 goldens, in a cache's next keys and values, a scatter, a copy of moved pages. In every one
+  the index is a loaded position or slot and the test is the bound on that same loaded value. So such a store has no
+  set of cells the decision can hold, and it is carried through as it is. No store of the goldens stands under a test
+  with a plain index, which is the case that could be read as a store at every trip of a choice between the new
+  value and the cell as it was.
 - **Order that is the meaning:** a store that reads the running total at every trip, a reduction that is no sum, a
   state kept in a buffer and stored once a step, two stores that may fill one cell. "A stored cell that is loaded stands
   for its value" needs each cell stored once, which a launched kernel and a kept value break.

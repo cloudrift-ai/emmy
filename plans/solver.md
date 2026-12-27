@@ -1711,8 +1711,9 @@ What the count says:
   in two halves. This is "Keep the clamp in the index" seen from the stores.
 - **Every "more nests" is a chain of steps that is no recurrence yet** (3): each step is a kind of its own until
   the roll. The proofs session found the same.
-- **A store under a test is the main thing not read:** 252 of the goldens' stores (a cache's next keys and values, a
-  scatter), which the plan's list of what the line does not carry did not name. Then a store a loop repeats at one
+- **A store under a test is the main thing not read:** 125 stores of the goldens' kernels, counted once on each side
+  above as 252 lines (a cache's next keys and values, a scatter, a copy of moved pages). Every one stores at an index
+  that is a loaded value, under the bound on that value. The plan's list did not name it, and does now. Then a store a loop repeats at one
   cell (a launched state), and a coordinate the loops leave gaps in.
 - **Six kernels of the goldens have a form today that the reader does not read** and a stored form that it does:
   today's form stores `rotated` in three parts at indexes that are no sum of the loops.
