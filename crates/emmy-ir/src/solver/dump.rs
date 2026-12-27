@@ -101,6 +101,15 @@ fn under(names: &[Name], ctx: &SimplifyCtx) -> String {
     }))
 }
 
+/// The bounds of `names` in `ctx`, in the order of [`under`], in prefix form.
+fn bounds(names: &[Name], ctx: &SimplifyCtx) -> String {
+    let names = names.iter().filter(|name| ctx.ranges.contains_key(name));
+    list(names.map(|name| {
+        let bound = ctx.bounds.get(name);
+        bound.map_or("null".into(), |bound| prefixes(std::slice::from_ref(bound)))
+    }))
+}
+
 fn line(file: &Mutex<File>, held: String) {
     let test = std::env::var("PYTEST_CURRENT_TEST").unwrap_or_default();
     let held = format!("{{\"test\":{},{held}}}\n", text(&test));
@@ -138,10 +147,11 @@ pub(super) fn asked(
         from.line()
     );
     let held = format!(
-        "\"from\":{},\"table\":{},\"prefix\":{},\"given\":{},\"answer\":{answer}",
+        "\"from\":{},\"table\":{},\"prefix\":{},\"bounds\":{},\"given\":{},\"answer\":{answer}",
         text(&from),
         list(table.iter().map(|place| texts(place))),
         list(table.iter().map(|place| prefixes(place))),
+        list((read.iter().zip(given)).map(|(names, ctx)| bounds(names, ctx))),
         list((read.iter().zip(given)).map(|(names, ctx)| under(names, ctx))),
     );
     if wanted(followed, &held) {

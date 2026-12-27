@@ -325,8 +325,9 @@ class Unit:
     """Expressions that are read together, under one set of ranges, and the split of each coordinate they read.
 
     A coordinate `x` in `low..high` is `low` and a coordinate from 0. The divisors of `x` are found on the expressions
-    made simple: a quotient or a remainder by `d` of a sum that reads one name alone, `times * x + number`, needs the
-    divisor `d / gcd(times, d)` of `x`, and of a digit of weight `w` it needs `w` times that. A divisor as large as the
+    made simple: a quotient or a remainder by `d` of a sum that reads `x` alone, `times * x + number`, needs the divisor
+    `d / gcd(times, d)` of `x`. Where it reads digits of `x`, `times` is that of the most significant one, and where
+    its weight is `w` the divisor is `w` times as large. A divisor as large as the
     range needs no split. The divisors that nest are the chain: where not all do, the longest chain, then the one read
     most often. A divisor fits where it divides the range, and the chain is cut to those that fit. Every expression
     is written in the digits and made simple, and this is done again while a new divisor is met."""
@@ -364,15 +365,17 @@ class Unit:
         return met
 
     def need(self, part: tuple) -> tuple[str, int] | None:
-        """The coordinate and the divisor a quotient or a remainder needs that reads one name alone."""
-        if part[0] not in "/%" or len(part[1].parts) != 1:
+        """The coordinate and the divisor a quotient or a remainder needs that reads one coordinate alone."""
+        if part[0] not in "/%" or len({self.of[name][0] for name in names(part[1])}) != 1:
             return None
-        ((inner, times),) = part[1].parts.items()
-        if inner[0] != "x":
+        top = max(names(part[1]), key=lambda name: self.of[name][1])
+        inner = ("x", top)
+        times = part[1].parts.get(inner)
+        if times is None or any(top in names(one(held)) for held in part[1].parts if held != inner):
             return None
-        name, weight = self.of[inner[1]]
+        name, weight = self.of[top]
         by = weight * (part[2] // gcd(times, part[2]))
-        size = self.box.ranges[inner[1]][1] + 1
+        size = self.box.ranges[top][1] + 1
         return None if by >= weight * size else (name, by)
 
     def split(self) -> None:
@@ -585,8 +588,9 @@ def from_tables(paths: list[str]) -> Count:
             if "prefix" not in held:
                 continue
             places = []
-            for place, given in zip(held["prefix"], held["given"]):
+            for place, given, bounds in zip(held["prefix"], held["given"], held["bounds"]):
                 e = [tree(one.split()) for one in place]
+                given = [[*entry[:3], bound and bound[0]] for entry, bound in zip(given, bounds)]
                 places.append(Read(e, given, False))
             count.add(places, 1, 0)
     return count
@@ -602,6 +606,7 @@ def report(name: str, count: Count, classed, timed: bool, examples: bool) -> Non
     samples: dict[tuple, dict] = defaultdict(dict)
     split, sizes, checked, empty, units = Counter(), Counter(), 0, 0, set()
     why7, why6, why4 = Counter(), Counter(), Counter()
+    longer: list[tuple] = []
     for reads_, times, ns in count.questions.values():
         held = [classed(read) for read in reads_]
         if any(one.empty for one in held):
@@ -648,6 +653,8 @@ def report(name: str, count: Count, classed, timed: bool, examples: bool) -> Non
                     a, b = size(before), size(after)
                     sizes[f"{'a sum' if plain else 'no sum'} before: {'longer' if b > a else 'shorter' if b < a else 'as long'} after"] += 1
                     sizes["a sum before and none after"] += plain and class_ != 1
+                    if b > a:
+                        longer.append((b - a, text(before), text(after)))
                 form = re.sub(r"\d+", "n", text(before)) + str(class_)
                 sample = samples[class_].setdefault(form, [0, text(own), text(after), where])
                 sample[0] += times
@@ -662,14 +669,15 @@ def report(name: str, count: Count, classed, timed: bool, examples: bool) -> Non
         rows[-1] += [ms(took[c]), part(took[c], all_took)] * timed if timed else []
     print(table(head, rows))
     keys = ["class 1", "class 1, a range follows another, its bound class 1", "class 1, a range follows another, its bound not"]
-    keys += ["classes 1 and 2", *(f"up to class {c}" for c in range(3, 8)), "numbers"]
-    m, mc, mt = sum(whole[k] for k in keys), sum(whole_calls.values()), sum(whole_took.values())
+    keys += ["classes 1 and 2", *(f"up to class {c}" for c in range(3, 8))]
+    m, mc, mt = (sum(held[k] for k in keys) for held in (whole, whole_calls, whole_took))
     print("Whole questions, by the highest class of an expression in them:\n")
     head = ["all in", "questions", "share", "calls", "share"] + ["ms", "share"] * timed
     rows = [[k, whole[k], part(whole[k], m), whole_calls[k], part(whole_calls[k], mc)] + ([ms(whole_took[k]), part(whole_took[k], mt)] if timed else []) for k in keys]
     print(table(head, rows))
     print(f"Sums throughout before the split: {whole['sums before the split']:,} questions, {part(whole['sums before the split'], m)}. "
-          f"With a range of no trip, left out: {empty:,}.\n")
+          f"Not in this table: {whole['numbers']:,} questions of numbers alone ({whole_calls['numbers']:,} calls), "
+          f"{empty:,} with a range of no trip.\n")
     print("The coordinates, once for each set of expressions read together: " + "; ".join(f"{k} {v:,}" for k, v in sorted(split.items()) if v) + ".\n")
     print("Length of an expression, the parts written in it: " + "; ".join(f"{k} {v:,}" for k, v in sorted(sizes.items()) if v) + ".\n")
     print(f"Expressions met in more than one class: {sum(len(held) > 1 for held in seen.values()):,}. "
@@ -683,6 +691,8 @@ def report(name: str, count: Count, classed, timed: bool, examples: bool) -> Non
             for _, (times, own, after, where) in sorted(samples[c].items(), key=lambda one: -one[1][0])[:8]:
                 ranges = "; ".join(f"{n} in {low}..{high + 1}" if n not in where[1] else f"{n} from {low}, to a size" for n, (low, high) in where[0])
                 print(f"- class {c}, {times:,} calls: `{own}` ({ranges}) becomes `{after}`" if own != after else f"- class {c}, {times:,} calls: `{own}` ({ranges}) stays")
+        for grown, before, after in sorted(longer, reverse=True)[:5]:
+            print(f"- longer by {grown}: `{before}` becomes `{after}`")
         print()
 
 
