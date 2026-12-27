@@ -1,6 +1,9 @@
 import Mathlib.Algebra.BigOperators.Group.Finset.Basic
 import NormalForm.Box
 import NormalForm.Cover
+import NormalForm.Difference
+import NormalForm.Digits
+import NormalForm.Directions
 import NormalForm.Formula
 import NormalForm.Normal
 import NormalForm.Place
@@ -8,6 +11,7 @@ import NormalForm.Range
 import NormalForm.Rules
 import NormalForm.Several
 import NormalForm.Share
+import NormalForm.Stairs
 import NormalForm.Work
 
 /-!
@@ -40,6 +44,10 @@ of the same name in the file of its step:
 | `OnePlace.lean` | when two places are one | `SameCells` |
 | `Tied.lean` | how a reader is tied to its writer | `SameCells` |
 | `OneLoop.lean` | when sibling loops of one index map are one loop | `SameCells` |
+| `OneBox.lean` | the box that a set of cells must be, read off its least cells | `OneLoop`, `OnePlace` |
+| `Tightest.lean` | comparisons of two coordinates: solutions, tightest bounds, tests and nests | this file |
+| `Rows.lean` | sibling loops whose ranges read the loop around them | `OneBox`, `Tightest` |
+| `InDigits.lean` | a function of one loop variable in its digits | `Split` |
 
 - A proof uses a lemma of an earlier step as the theorem in the file of that step.
 - A proof file adds what helper lemmas it needs, and changes no statement. A lemma that cannot be proved as it stands is
@@ -965,6 +973,418 @@ def inner_count : Prop :=
 /-- The triangle `for i in 0..n: for j in 0..i + 1` has `n * (n + 1) / 2` trips. -/
 def triangle_count : Prop :=
   ∀ n : ℕ, (withInner (tripBox ![0] ![(n : ℤ)]) (fun _ => 0) fun x => x 0 + 1).card = n * (n + 1) / 2
+
+/-! ### The box that a set of cells must be
+
+These stand apart too. The cells are any finite list of points, and the rule reads it as a set. `nestOf` is the one nest
+it gives for them (`Directions`). -/
+
+/-- **A step leads out of independent directions** exactly when no multiple of it but zero is a whole-number sum of
+them. -/
+def leads_out : Prop :=
+  ∀ (m : ℕ) (V : List (Point m)) (w : Point m), LinearIndependent ℤ V.get →
+    (LeadsOut V w ↔ ∀ c : ℤ, c • w ∈ Submodule.span ℤ {v | v ∈ V} → c = 0)
+
+/-- **The next edge of a box is its least cell outside.** In the canonical spelling, take the corner and the
+whole-number sums of the first edges. The least point outside them is the corner plus the next edge. -/
+def next_edge : Prop :=
+  ∀ (m : ℕ) (b : Box m), b.Proper → b.Canonical → ∀ (s t : List (Point m × ℕ)) x, b.sides = s ++ x :: t →
+    IsLeast {p | p ∈ b.points ∧ p - b.corner ∉ Submodule.span ℤ {v | v ∈ s.map (·.1)}} (b.corner + x.1)
+
+/-- **So the directions are the edges.** For the points of a proper box the rule finds the corner and the edges of the
+canonical spelling, in its order. -/
+def directions_of_box : Prop :=
+  ∀ (m : ℕ) (b : Box m), b.Proper →
+    leastCell b.points = b.spelling.corner ∧
+      directions b.points b.spelling.corner m [] = b.spelling.sides.map (·.1)
+
+/-- The rule reads a set: neither the order of the cells nor a cell listed twice changes the nest. -/
+def nest_of_set : Prop :=
+  ∀ (m : ℕ) (cells others : List (Point m)), (∀ p, p ∈ cells ↔ p ∈ others) →
+    (⟨_, nestOf cells⟩ : Σ k, Place k m) = ⟨_, nestOf others⟩
+
+/-- Whatever the cells are, the nest is a proper place, and its box is in canonical spelling. -/
+def nest_proper : Prop :=
+  ∀ (m : ℕ) (cells : List (Point m)), (nestOf cells).Proper ∧ (nestOf cells).box.Canonical
+
+/-- What `Place.Reaches` computes is whether the nest has the cell. -/
+def nest_reaches : Prop :=
+  ∀ (m : ℕ) (cells : List (Point m)) (p : Point m), (nestOf cells).Reaches p ↔ p ∈ (nestOf cells).cells
+
+/-- **It finds the box whenever there is one:** if the cells are the points of a proper box, the nest is the canonical
+spelling of that box. -/
+def nest_finds : Prop :=
+  ∀ (m : ℕ) (cells : List (Point m)) (b : Box m), b.Proper → (∀ p, p ∈ b.points ↔ p ∈ cells) →
+    (nestOf cells).box = b.spelling
+
+/-- **One candidate decides.** The cells are the points of some proper box exactly when they are those of the nest. -/
+def nest_decides : Prop :=
+  ∀ (m : ℕ) (cells : List (Point m)),
+    (∃ b : Box m, b.Proper ∧ ∀ p, p ∈ b.points ↔ p ∈ cells) ↔ ∀ p, p ∈ (nestOf cells).cells ↔ p ∈ cells
+
+/-- **With the count.** Where the nest reaches every cell, it has no other exactly when it has as many trips as there are
+cells. That it reaches them has to be asked: the cells 0, 2 and 5 give the nest 0, 2, 4, which has as many. -/
+def nest_count : Prop :=
+  ∀ (m : ℕ) (cells : List (Point m)), cells.Nodup → (∀ p ∈ cells, (nestOf cells).Reaches p) →
+    ((∀ p, p ∈ (nestOf cells).cells ↔ p ∈ cells) ↔ cells.length = ∏ i, (nestOf cells).range i)
+
+/-- **Find the directions, change to their coordinates, and ask whether the parts fill their cover.** The parts are any
+finite sets whose cells the nest reaches. The multiples that their cells take make each a set of trips of the nest. The
+cover of those trips is all trips of the nest, and the one loop over them is the nest itself. They fill it exactly when
+the parts share no cell and are together its cells. -/
+def nest_fill_cover : Prop :=
+  ∀ (m : ℕ) (cells : List (Point m)) (parts : List (Finset (Point m))), cells ≠ [] →
+    (∀ p, p ∈ cells ↔ ∃ S ∈ parts, p ∈ S) → (∀ p ∈ cells, (nestOf cells).Reaches p) →
+      let P := nestOf cells
+      let trips := parts.map fun S => S.image fun p => multiples P.column (p - P.corner)
+      (trips.map fun T => T.image P.cell) = parts ∧ cover trips = P.trips ∧ P.over trips = P ∧
+        (FillCover trips ↔ parts.Pairwise Disjoint ∧ ∀ p, p ∈ P.cells ↔ p ∈ cells)
+
+/-! For parts that are boxes, no cell is listed. -/
+
+/-- A proper box has as many cells as the product of its extents, each listed once. -/
+def box_count : Prop := ∀ (m : ℕ) (b : Box m), b.Proper → b.points.Nodup ∧ b.points.length = b.count
+
+/-- **The least cell of a box outside a corner `c` and whole-number sums `K`** is its own corner where that is outside.
+Where it is not, it is its corner plus its least edge that is not in `K`, and no cell is outside where every edge is. -/
+def box_least_outside : Prop :=
+  ∀ (m : ℕ) (b : Box m), b.Proper → b.Canonical → ∀ (c : Point m) (K : Submodule ℤ (Point m)),
+    let outside := {p | p ∈ b.points ∧ p - c ∉ K}
+    (b.corner - c ∉ K → IsLeast outside b.corner) ∧
+      (b.corner - c ∈ K →
+        (∀ x ∈ b.sides, x.1 ∉ K → (∀ y ∈ b.sides, y.1 ∉ K → x.1 ≤ y.1) → IsLeast outside (b.corner + x.1)) ∧
+          ((∀ x ∈ b.sides, x.1 ∈ K) → outside = ∅))
+
+/-- **The marks of the parts are enough.** The rule gives the same nest for them as for all cells of the parts, and the
+nest reaches every cell where it reaches the marks. -/
+def marks_enough : Prop :=
+  ∀ (m : ℕ) (parts : List (Box m)), (∀ b ∈ parts, b.Proper) →
+    (⟨_, nestOfParts parts⟩ : Σ k, Place k m) = ⟨_, nestOf (parts.flatMap Box.points)⟩ ∧
+      ((∀ p ∈ parts.flatMap Box.marks, (nestOfParts parts).Reaches p) ↔
+        ∀ p ∈ parts.flatMap Box.points, (nestOfParts parts).Reaches p)
+
+/-- **Parts that are boxes are together a box exactly when the rule says so.** The parts are proper boxes and no two share
+a cell. `AreOneNest` is decided from the marks and the extents. -/
+def one_nest : Prop :=
+  ∀ (m : ℕ) (parts : List (Box m)), (∀ b ∈ parts, b.Proper) →
+    (parts.Pairwise fun b c => ∀ p ∈ b.points, p ∉ c.points) →
+      ((∃ w : Box m, w.Proper ∧ w.MadeOf parts) ↔ AreOneNest parts)
+
+/-- **And then the one nest is that box,** in its canonical spelling. -/
+def one_nest_is : Prop :=
+  ∀ (m : ℕ) (parts : List (Box m)) (w : Box m), (∀ b ∈ parts, b.Proper) → w.Proper → w.MadeOf parts →
+    (nestOfParts parts).box = w.spelling
+
+/-! ### Comparisons of two loop coordinates and a number
+
+A `System` is a conjunction of constraints `x a - x b <= c` over integers, where variable 0 stands for nought. -/
+
+/-- **When a system has a solution:** exactly when no cycle of its constraints has a negative sum. A cycle with the sum
+`c` says `x a - x a <= c`. -/
+def solvable_iff : Prop :=
+  ∀ (n : ℕ) (S : System n), S.Solvable ↔ ¬ ∃ a, ∃ c < 0, S.Derives a a c
+
+/-- The closure finds such a cycle: a system has a solution exactly when tightening leaves no variable with a negative
+bound on itself. -/
+def solvable_computed : Prop := ∀ (n : ℕ) (S : System n), S.Solvable ↔ ∀ a, 0 ≤ S.closure a a
+
+/-- **Adding constraints up is complete.** Where there is a solution, a bound is implied exactly when a chain of
+constraints gives it or a tighter one. -/
+def derives_complete : Prop :=
+  ∀ (n : ℕ) (S : System n), S.Solvable → ∀ a b c, S.Implies a b c ↔ ∃ d ≤ c, S.Derives a b d
+
+/-- The solutions are the assignments within the closure, for every system. -/
+def closure_bounds : Prop :=
+  ∀ (n : ℕ) (S : System n) (x : Fin (n + 1) → ℤ),
+    S.Solves x ↔ x 0 = 0 ∧ ∀ a b, ((x a - x b : ℤ) : WithTop ℤ) ≤ S.closure a b
+
+/-- **No bound of the closure can be tightened.** Some solution reaches it, and where there is no bound the solutions go
+past every number. -/
+def closure_reached : Prop :=
+  ∀ (n : ℕ) (S : System n), S.Solvable → ∀ a b,
+    (∀ c : ℤ, S.closure a b = c → ∃ x, S.Solves x ∧ x a - x b = c) ∧
+      (S.closure a b = ⊤ → ∀ c : ℤ, ∃ x, S.Solves x ∧ c < x a - x b)
+
+/-- **The closure decides what a system implies.** A system with no solution implies everything. -/
+def implies_iff : Prop :=
+  ∀ (n : ℕ) (S : System n) (a b : Fin (n + 1)) (c : ℤ), S.Implies a b c ↔ (S.Solvable → S.closure a b ≤ c)
+
+/-- **The closure is a normal form of the set of solutions.** Two systems that each have a solution have the same
+solutions exactly when their closures are the same. -/
+def closure_unique : Prop :=
+  ∀ (n : ℕ) (S T : System n), S.Solvable → T.Solvable → (S.Same T ↔ S.closure = T.closure)
+
+/-- With `none` as the form of a system that has no solution, this holds of all systems. -/
+def solutions_unique : Prop :=
+  ∀ (n : ℕ) (S T : System n), (S.Same T ↔ S.normal = T.normal) ∧ (S.normal = none ↔ ¬ S.Solvable)
+
+/-- **A test is a disjunction of systems.** It is true exactly where one of `cases true` holds, and false exactly where
+one of `cases false` does. -/
+def test_cases : Prop :=
+  ∀ (n : ℕ) (t : DifferenceTest n) (value : Bool) (x : Fin (n + 1) → ℤ),
+    t.eval x = value ↔ ∃ S ∈ t.cases value, ∀ d ∈ S, d.Holds x
+
+/-- **Deciding a test on a domain.** It has one value at every solution of the domain exactly when no system for the
+other value has a solution together with the domain. -/
+def test_decided : Prop :=
+  ∀ (n : ℕ) (t : DifferenceTest n) (value : Bool) (domain : System n),
+    t.Is value domain ↔ ∀ S ∈ t.cases !value, ¬ System.Solvable (S ++ domain)
+
+/-- Where it is neither true all over the domain nor false all over it, it is true at some solution and false at another.
+Both can be said only of a domain with no point. -/
+def test_mixed : Prop :=
+  ∀ (n : ℕ) (t : DifferenceTest n) (domain : System n),
+    (¬ t.Is true domain ∧ ¬ t.Is false domain ↔
+      (∃ x, domain.Solves x ∧ t.eval x = true) ∧ ∃ x, domain.Solves x ∧ t.eval x = false) ∧
+    (t.Is true domain ∧ t.Is false domain ↔ ¬ domain.Solvable)
+
+/-- **The points of a nest are the solutions of its ranges,** also where a range reads the loops around it. The nest sets
+every coordinate. -/
+def nest_points : Prop :=
+  ∀ (n : ℕ) (loops : List (DifferenceLoop n)), Nested loops → (∀ a, a ≠ 0 → ∃ l ∈ loops, l.coordinate = a) →
+    ∀ x, x ∈ pointsFrom 0 loops ↔ System.Solves (loops.flatMap DifferenceLoop.range) x
+
+/-- So two nests over the same coordinates pass the same points exactly when their ranges have one normal form, whichever
+loop is outside. -/
+def nest_unique : Prop :=
+  ∀ (n : ℕ) (loops others : List (DifferenceLoop n)), Nested loops → Nested others →
+    (∀ a, a ≠ 0 → ∃ l ∈ loops, l.coordinate = a) → (∀ a, a ≠ 0 → ∃ l ∈ others, l.coordinate = a) →
+      ((∀ x, x ∈ pointsFrom 0 loops ↔ x ∈ pointsFrom 0 others) ↔
+        System.normal (loops.flatMap DifferenceLoop.range) = System.normal (others.flatMap DifferenceLoop.range))
+
+/-! ### Sibling loops whose ranges read the loop around them
+
+These stand apart too. A part is `for i in first..past: for j in start..stop`, where `start` and `stop` are each a whole
+multiple of `i` plus a number (`Stairs`). The multiples are any whole numbers, and the start and the stop may cross. -/
+
+/-- **The rows that have a trip are a range,** which `Stairs.rows` computes. -/
+def stairs_rows : Prop := ∀ (S : Stairs) (i : ℤ), (S.rows.1 ≤ i ∧ i < S.rows.2) ↔ ∃ x ∈ S.trips, x 0 = i
+
+/-- **The ends of a part** are read in the first row that has a trip and in the last one. -/
+def stairs_ends : Prop :=
+  ∀ S : Stairs, S.rows.1 < S.rows.2 →
+    first S.trips = ![S.rows.1, min (S.start.at S.rows.1) (S.start.at (S.rows.2 - 1))] ∧
+      past S.trips = ![S.rows.2, max (S.stop.at S.rows.1) (S.stop.at (S.rows.2 - 1))]
+
+/-- **The count is a formula,** also where the start and the stop cross. -/
+def stairs_count : Prop := ∀ S : Stairs, S.trips.card = S.count
+
+/-- **The start and the stop never cross** exactly when they do not at the two ends of the outer range. The formula is
+then one of the ranges as they are written. -/
+def stairs_never_cross : Prop :=
+  ∀ S : Stairs, S.first < S.past →
+    ((∀ i, S.first ≤ i → i < S.past → S.start.at i ≤ S.stop.at i) ↔
+      S.start.at S.first ≤ S.stop.at S.first ∧ S.start.at (S.past - 1) ≤ S.stop.at (S.past - 1)) ∧
+    ((∀ i, S.first ≤ i → i < S.past → S.start.at i ≤ S.stop.at i) → (S.trips.card : ℤ) =
+      S.length.times * ((S.first + S.past - 1) * (S.past - S.first) / 2) + S.length.plus * (S.past - S.first))
+
+/-- **Two parts share a trip** exactly when `Stairs.Meets` says so: four divisions at most, and one comparison. -/
+def stairs_meet : Prop := ∀ S T : Stairs, ¬ Disjoint S.trips T.trips ↔ S.Meets T
+
+/-- **Nests of any depth whose ranges are comparisons** share a point exactly when their constraints together have a
+solution, which the closure tells. -/
+def nests_meet : Prop :=
+  ∀ (n : ℕ) (loops others : List (DifferenceLoop n)), Nested loops → Nested others →
+    (∀ a, a ≠ 0 → ∃ l ∈ loops, l.coordinate = a) → (∀ a, a ≠ 0 → ∃ l ∈ others, l.coordinate = a) →
+      ((∃ x, x ∈ pointsFrom 0 loops ∧ x ∈ pointsFrom 0 others) ↔
+        ∀ a, 0 ≤ System.closure ((loops ++ others).flatMap DifferenceLoop.range) a a)
+
+/-- A part whose multiples are 0 or 1 is such a nest, -/
+def stairs_loops : Prop :=
+  ∀ S : Stairs, (∀ e ∈ [S.start, S.stop], e.times = 0 ∨ e.times = 1) →
+    Nested S.loops ∧ (∀ a, a ≠ 0 → ∃ l ∈ S.loops, l.coordinate = a) ∧
+      ∀ x, x ∈ S.trips ↔ (Fin.cons 0 x : Fin 3 → ℤ) ∈ pointsFrom 0 S.loops
+
+/-- so the closure and the divisions give one answer for two of them. -/
+def stairs_comparisons : Prop :=
+  ∀ S T : Stairs, (∀ e ∈ [S.start, S.stop, T.start, T.stop], e.times = 0 ∨ e.times = 1) →
+    (S.Meets T ↔ ∀ a, 0 ≤ System.closure ((S.loops ++ T.loops).flatMap DifferenceLoop.range) a a)
+
+/-- **Together a box.** The rule of `FillCover` for such parts, with no trip listed: no two meet, and the formulas add up
+to the count of the box around the corners. -/
+def stairs_box : Prop :=
+  ∀ parts : List Stairs, FillCover (parts.map Stairs.trips) ↔
+    parts.Pairwise (fun S T => ¬ S.Meets T) ∧ (parts.map Stairs.count).sum =
+      ∏ i, (past (Stairs.cornersOf parts) i - first (Stairs.cornersOf parts) i).toNat
+
+/-- **Together one part with stairs.** The parts are one, and no two share a trip, exactly when `Stairs.Fill` says so.
+It lists no trip and no row: it reads the corners, and the ends of two rows. -/
+def stairs_fill : Prop :=
+  ∀ parts : List Stairs, Stairs.Fill parts ↔ (parts.map Stairs.trips).Pairwise Disjoint ∧
+    ∃ W : Stairs, W.trips = together (parts.map Stairs.trips)
+
+/-- **It finds the one part whenever there is one,** also where parts share trips. So there is no other to try. -/
+def stairs_around : Prop :=
+  ∀ (parts : List Stairs) (W : Stairs), W.trips = together (parts.map Stairs.trips) →
+    (Stairs.around parts).trips = together (parts.map Stairs.trips)
+
+/-- **A box is the case where neither end reads the outer loop.** So the rule for boxes is this rule and two
+comparisons. -/
+def stairs_fill_box : Prop :=
+  ∀ parts : List Stairs, FillCover (parts.map Stairs.trips) ↔
+    Stairs.Fill parts ∧ (Stairs.around parts).start.times = 0 ∧ (Stairs.around parts).stop.times = 0
+
+/-- Two ways that two parts are one: end to end along the outer loop with the same start and stop, and side by side in
+each row, where the stop of the one is the start of the other. -/
+def stairs_join : Prop :=
+  ∀ S T : Stairs,
+    (S.past = T.first → S.start = T.start → S.stop = T.stop → S.first ≤ S.past → T.first ≤ T.past →
+      S.trips ∪ T.trips = (Stairs.mk S.first T.past S.start S.stop).trips) ∧
+    (S.first = T.first → S.past = T.past → S.stop = T.start →
+      (∀ i, S.first ≤ i → i < S.past → S.start.at i ≤ S.stop.at i) →
+      (∀ i, T.first ≤ i → i < T.past → T.start.at i ≤ T.stop.at i) →
+        S.trips ∪ T.trips = (Stairs.mk S.first S.past S.start T.stop).trips)
+
+/-- **The cover row by row** holds every part and is inside the box around them. The parts are any sets of trips, under
+any number of outer loops. -/
+def row_cover_around : Prop :=
+  ∀ (n : ℕ) (parts : List (Finset (Fin (n + 1) → ℤ))),
+    (∀ part ∈ parts, part ⊆ rowCover parts) ∧ rowCover parts ⊆ cover parts
+
+/-- **The count judges it too.** Parts of which no two share a trip are their cover row by row exactly when they have as
+many trips. -/
+def row_cover_count : Prop :=
+  ∀ (n : ℕ) (parts : List (Finset (Fin (n + 1) → ℤ))), parts.Pairwise Disjoint →
+    (together parts = rowCover parts ↔ countOf parts = (rowCover parts).card)
+
+/-- **There is no other to try:** parts that together are one innermost loop, whatever its range reads and whatever the
+trips around it are, are their cover row by row. -/
+def row_cover_only : Prop :=
+  ∀ (n : ℕ) (parts : List (Finset (Fin (n + 1) → ℤ))) (outer : Finset (Fin n → ℤ)) (lo hi : (Fin n → ℤ) → ℤ),
+    together parts = withInner outer lo hi → rowCover parts = together parts
+
+/-- **When that cover is one part with stairs,** for one outer loop: the rows that have a trip are a range, and the least
+start and the greatest stop are each one line on it. The first of these has to be asked: the rows 0 and 2 have none
+between them. -/
+def row_cover_stairs : Prop :=
+  ∀ parts : List (Finset (Fin 2 → ℤ)), (∃ W : Stairs, W.trips = rowCover parts) ↔
+    ∃ W : Stairs, outerTrips (together parts) = tripBox ![W.first] ![W.past] ∧ ∀ x ∈ outerTrips (together parts),
+      first (rowAt (together parts) x) 1 = W.start.at (x 0) ∧ past (rowAt (together parts) x) 1 = W.stop.at (x 0)
+
+/-- **Loops that are the same in every part and that no range reads can be left out.** A trip is a pair here, and
+`shared` are the trips of those loops. -/
+def shared_loops : Prop :=
+  ∀ (α β : Type) [DecidableEq α] [DecidableEq β] (shared : Finset α) (parts : List (Finset β)), shared.Nonempty →
+    together (parts.map (shared ×ˢ ·)) = shared ×ˢ together parts ∧
+      ((parts.map (shared ×ˢ ·)).Pairwise Disjoint ↔ parts.Pairwise Disjoint)
+
+/-- **The marks of a part with stairs are enough** for the box in any direction (`marks_enough` is this for boxes). The
+nest of the marks is the nest of all the cells, and it reaches all of them where it reaches the marks. The parts may be
+boxes, and parts with stairs under any places of two loops. -/
+def stairs_marks : Prop :=
+  ∀ (m : ℕ) (boxes : List (Box m)) (parts : List (Place 2 m × Stairs)) (cells : List (Point m)),
+    (∀ b ∈ boxes, b.Proper) → (∀ p, p ∈ cells ↔ p ∈ together (cellsOf boxes parts)) →
+      (⟨_, nestOf (marksOf boxes parts)⟩ : Σ k, Place k m) = ⟨_, nestOf cells⟩ ∧
+        ((∀ p ∈ marksOf boxes parts, (nestOf (marksOf boxes parts)).Reaches p) ↔
+          ∀ p ∈ cells, (nestOf (marksOf boxes parts)).Reaches p)
+
+/-- **Such parts are together a box exactly when the rule says so.** No two share a cell, and the two columns of a part
+with stairs are independent. -/
+def stairs_one_nest : Prop :=
+  ∀ (m : ℕ) (boxes : List (Box m)) (parts : List (Place 2 m × Stairs)),
+    (∀ b ∈ boxes, b.Proper) → (∀ a ∈ parts, LinearIndependent ℤ a.1.column) →
+      (cellsOf boxes parts).Pairwise Disjoint →
+        ((∃ w : Box m, w.Proper ∧ ∀ p, p ∈ w.points ↔ p ∈ together (cellsOf boxes parts)) ↔ AreOneNestToo boxes parts)
+
+/-! ### A function of one loop variable in its digits
+
+These stand apart as well. The digits of `x` for `L` are `x / L` and `x % L` (`Digits`). A statement about any function `f`
+holds of every `Formula`. -/
+
+/-- **A line for each value of the trailing digit.** A function is straight from 0 with period `L` exactly when, in the
+digits for `L`, each value of the trailing digit has its own line in the leading one. -/
+def digit_lines : Prop := ∀ (f : ℕ → ℤ) (L : ℕ), Straight f 0 L ↔ LineByClass f L
+
+/-- The same with the digits written as a quotient and a remainder. -/
+def digit_lines_at : Prop :=
+  ∀ (f : ℕ → ℤ) (L : ℕ), LineByClass f L →
+    ∀ x, f x = f (x % L) + (x / L : ℕ) * (f (L + x % L) - f (x % L))
+
+/-- `OneSlope` is the case where the slope is the same for every value of the trailing digit. -/
+def digit_slopes : Prop :=
+  ∀ (f : ℕ → ℤ) (L : ℕ) (s : ℤ), OneSlope f L s ↔ LineByClass f L ∧ ∀ r < L, f (L + r) - f r = s
+
+/-- **With one slope a function is a multiple of the leading digit plus a table of the trailing one,** and only then. The
+table is the function itself below `L`. -/
+def digit_table : Prop :=
+  ∀ (f : ℕ → ℤ) (L : ℕ) (s : ℤ), OneSlope f L s ↔ 0 < L ∧ ∀ x, f x = s * (x / L : ℕ) + f (x % L)
+
+/-- **An expression that compares nothing has one slope,** over its computed period. So `digit_table` holds of it. -/
+def formula_slope : Prop := ∀ e : Formula, e.compares = false → OneSlope e.eval e.shape.period e.slope
+
+/-- **Which digits a function needs.** It is a line for each value of the trailing digit exactly for the multiples of the
+period of its form, and for none where the threshold of its form is not 0. So the least split is by that period, and it
+does not depend on how the function is written. -/
+def digit_least : Prop :=
+  ∀ (f : ℕ → ℤ) (F : Form), FormOf f F → ∀ L, LineByClass f L ↔ 0 < L ∧ F.past = 0 ∧ F.period ∣ L
+
+/-- A function with one slope for some `L` has one for its least split, and then for every multiple of it. -/
+def digit_least_slope : Prop :=
+  ∀ (f : ℕ → ℤ) (F : Form), FormOf f F → ∀ L s,
+    OneSlope f L s ↔ 0 < L ∧ F.period ∣ L ∧ ∃ s', OneSlope f F.period s' ∧ s = (L / F.period : ℕ) * s'
+
+/-- **A function needs no digits exactly when it is a line:** its form has threshold 0 and period 1. -/
+def digit_none : Prop :=
+  ∀ (f : ℕ → ℤ) (F : Form), FormOf f F →
+    ((∃ c s : ℤ, ∀ x : ℕ, f x = c + s * x) ↔ F.past = 0 ∧ F.period = 1)
+
+/-- The form of a line. -/
+def form_line : Prop := ∀ c s : ℤ, FormOf (fun x : ℕ => c + s * x) ⟨0, 1, [c, c + s]⟩
+
+/-- **On a whole number of periods the digits fill a box.** The numbers below `L * m` and the pairs of a leading digit below
+`m` and a trailing digit below `L` correspond one to one. -/
+def digit_box : Prop :=
+  ∀ L m : ℕ, Set.BijOn (fromDigits L) (tripsOf ![m, L]) (Set.Iio (L * m)) ∧
+    Set.InvOn (toDigits L) (fromDigits L) (tripsOf ![m, L]) (Set.Iio (L * m))
+
+/-- **There a function with one slope splits over its two digits.** The number is its value at 0, the part of the leading
+digit is the multiple `s * q`, and the part of the trailing one is the table less that number. -/
+def digit_parts : Prop :=
+  ∀ (f : ℕ → ℤ) (L : ℕ) (s : ℤ), OneSlope f L s → ∀ m,
+    SplitsOnAs (fun d => f (fromDigits L d)) ![m, L] (f 0) ![fun q => s * q, fun r => f r - f 0]
+
+/-- With two blocks or more, no other function with a line for each value of the trailing digit splits over the two. -/
+def digit_splits : Prop :=
+  ∀ (f : ℕ → ℤ) (L : ℕ), LineByClass f L → ∀ m ≥ 2,
+    (SplitsOn (fun d => f (fromDigits L d)) ![m, L] ↔ ∃ s, OneSlope f L s)
+
+/-- **A limit: a choice can give two slopes.** `x % 2 <= 0 ? x : 0` is a line for each value of the digit `x % 2`. It has one
+slope for no `L`, and is no sum of one part for each digit of 2. -/
+def digit_choice : Prop :=
+  let e : Formula := .choose (.le (.mod .var 2) (.lit 0)) .var (.lit 0)
+  LineByClass e.eval 2 ∧ (∀ L s, ¬ OneSlope e.eval L s) ∧
+    ∀ m ≥ 2, ¬ SplitsOn (fun d => e.eval (fromDigits 2 d)) ![m, 2]
+
+/-- **A limit: a threshold.** `max(x - c, 0)` with `c` above 0 is a line for each value of the trailing digit for no `L`. -/
+def digit_threshold : Prop :=
+  ∀ c > 0, ∀ L, ¬ LineByClass (((Formula.var.sub (.lit (c : ℕ))).max (.lit 0))).eval L
+
+/-- **A limit: a short last block.** The numbers below `L * m + k` correspond to `m` whole blocks and the first `k` places
+of one more. -/
+def digit_short : Prop :=
+  ∀ L m k : ℕ, k ≤ L → Set.BijOn (fromDigits L) (shortLast L m k) (Set.Iio (L * m + k))
+
+/-- With a short last block those pairs are no box, unless it is the only block or it is empty. -/
+def digit_no_box : Prop :=
+  ∀ L m k : ℕ, k < L → ((∃ r, shortLast L m k = tripsOf r) ↔ m = 0 ∨ k = 0)
+
+/-- **A shift is no limit.** `(x + c) / d` with `c` below `d` is `x / d` plus a table of `x % d`: 0 below `d - c`, and 1 from
+there on. -/
+def digit_shift : Prop :=
+  ∀ (d : ℕ+) (c : ℕ), c < d → ∀ x,
+    ((Formula.var.add (.lit c)).div d).eval x = (x / d : ℕ) + if x % d < d - c then 0 else 1
+
+/-- **Digits inside digits.** Each number `L (j + 1)` divides the one ahead of it, and splits the table below it. Then the
+table below `L 0` is a sum of whole multiples of digits, plus the table below the last number. -/
+def digit_chain : Prop :=
+  ∀ (f : ℕ → ℤ) (k : ℕ) (L : ℕ → ℕ) (s : ℕ → ℤ), (∀ j < k, SplitsTable f (L j) (L (j + 1)) (s j)) → 0 < L 0 →
+    ∀ x, f (x % L 0) = ∑ j ∈ Finset.range k, s j * (x % L j / L (j + 1) : ℕ) + f (x % L k)
+
+/-- **The last table is fixed by the function.** Start from any `L` for which it has one slope, and split the table in any
+order until it does not split again: the end is always the same. -/
+def digit_last : Prop :=
+  ∀ f : ℕ → ℤ, (∃ L s, OneSlope f L s) → ∃ M, LastTable f M ∧ ∀ L s, OneSlope f L s →
+    SplitsDownTo f L M ∧ ∀ N, SplitsDownTo f L N → LastTable f N → N = M
 
 /-! ### The two theorems -/
 
