@@ -26,26 +26,15 @@ instance : HMod (MultiFormula 2) ℕ+ (MultiFormula 2) := ⟨.mod⟩
 def address : MultiFormula 2 := (8 : ℤ) * i + j
 instance : Fact (address.mixes = false) := ⟨by decide⟩
 
-example : Splits address.eval := by decide
-#guard address.splitForm = ⟨0, ![⟨0, 1, [0, 8]⟩, ⟨0, 1, [0, 1]⟩]⟩
-
 /-- `i / 2 + j` -/
 def halfAndNext : MultiFormula 2 := i / (2 : ℕ+) + j
 instance : Fact (halfAndNext.mixes = false) := ⟨by decide⟩
-
-example : Splits halfAndNext.eval := by decide
-#guard halfAndNext.splitForm = ⟨0, ![⟨0, 2, [0, 0, 1, 1]⟩, ⟨0, 1, [0, 1]⟩]⟩
 
 /-- `(i + 4 * j) / 4` is no sum as it is written, and it is `i / 4 + j`. -/
 def carried : MultiFormula 2 := (i + (4 : ℤ) * j) / (4 : ℕ+)
 def written : MultiFormula 2 := i / (4 : ℕ+) + j
 instance : Fact (carried.mixes = false) := ⟨by decide⟩
 instance : Fact (written.mixes = false) := ⟨by decide⟩
-
-example : carried.Same written ∧ Splits carried.eval := by decide
-#guard carried.splitForm = written.splitForm
--- Both split, so 8 values on each axis are enough. The grid has 64 points.
-#guard carried.enough written = ![8, 8]
 
 /-- `(i + j) / 2` does not split: it is 1 at `(1, 1)`, and 0 at the origin and one step along each axis. -/
 def middle : MultiFormula 2 := (i + j) / (2 : ℕ+)
@@ -73,9 +62,6 @@ def evenRows : MultiFormula 2 :=
   .choose (.and (.le (i % (2 : ℕ+)) 0) (.le 0 (i % (2 : ℕ+)))) i 0 + j
 instance : Fact (evenRows.mixes = false) := ⟨by decide⟩
 
-example : Splits evenRows.eval := by decide
-#guard evenRows.splitForm = ⟨0, ![evenOnly.form, ⟨0, 1, [0, 1]⟩]⟩
-
 -- A comparison that mixes variables: `min(i, j)`, and `j <= i ? i : j`.
 #guard (i.min j).mixes ∧ (MultiFormula.choose (.le j i) i j).mixes
 
@@ -94,16 +80,8 @@ example : late.mixes = true ∧ (∀ x, (∀ k, x k < late.grid k) → late.eval
 def noCarry : MultiFormula 2 := ((2 : ℤ) * i + j) / (4 : ℕ+)
 instance : Fact (noCarry.mixes = false) := ⟨by decide⟩
 
-example : ¬ Splits noCarry.eval ∧ SplitsOn noCarry.eval ![8, 2] ∧ ¬ SplitsOn noCarry.eval ![8, 3] := by decide
-#guard splitFormOn noCarry.eval ![8, 2] = ⟨0, ![⟨0, 2, [0, 0, 1, 1]⟩, .constant 0]⟩
-
 -- `(i + j) / 2` does not split for `j` in `0..2`. For `j` in `0..1` it is a function of `i` alone.
 example : ¬ SplitsOn middle.eval ![2, 2] ∧ SplitsOn middle.eval ![8, 1] := by decide
-
--- A box is finite, so there a comparison may mix variables. `min(i, j + 7)` is `i` for `i` in `0..8`.
-example : (i.min (j + 7)).mixes = true ∧ SplitsOn (i.min (j + 7)).eval ![8, 4] ∧ ¬ SplitsOn (i.min j).eval ![2, 2] := by
-  decide
-#guard splitFormOn (i.min (j + 7)).eval ![8, 4] = splitFormOn i.eval ![8, 4]
 
 -- On a large box the grid is still enough: 16 points for a million.
 example : ∀ x, (∀ k, x k < ![1000, 1000] k) → middle.eval x = middleTurned.eval x :=

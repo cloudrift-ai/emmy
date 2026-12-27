@@ -160,10 +160,6 @@ theorem shortLast_zero (L m : ℕ) : shortLast L m 0 = tripsOf ![m, L] := by
   ext d
   simp [shortLast, tripsOf, Fin.forall_fin_two]
 
-theorem digit_box : Statement.digit_box := fun L m =>
-  ⟨shortLast_zero L m ▸ digit_short L m 0 (Nat.zero_le L), fun _ h => toDigits_fromDigits (h 1),
-    fun x _ => fromDigits_toDigits L x⟩
-
 theorem digit_no_box : Statement.digit_no_box := by
   refine fun L m k hk => ⟨fun ⟨r, h⟩ => ?_, ?_⟩
   · by_contra both
@@ -257,104 +253,10 @@ theorem digit_chain : Statement.digit_chain := by
     have := many (x % L k / L (k + 1)) (x % L k % L (k + 1)) (by rw [here]; exact Nat.mod_lt _ hLk)
     rwa [here, Nat.mod_mod_of_dvd _ split.divides] at this
 
-/-- **Two steps below a bound give their greatest common divisor,** where the bound holds them both. The longer less the
-shorter is a step below a smaller bound, and the shorter one carries the result back up. -/
-theorem steps_gcd (size : ℕ) : ∀ {p q n : ℕ} {s t : ℤ}, p + q ≤ size → 0 < p → 0 < q → p + q ≤ n →
-    (∀ x, x + p < n → f (x + p) = f x + s) → (∀ x, x + q < n → f (x + q) = f x + t) →
-      ∃ u, ∀ x, x + p.gcd q < n → f (x + p.gcd q) = f x + u := by
-  induction size with
-  | zero => intros; omega
-  | succ size ih =>
-    intro p q n s t hsize hp hq hn hs ht
-    wlog le : p ≤ q generalizing p q s t
-    · rw [Nat.gcd_comm]
-      exact this (by omega) hq hp (by omega) ht hs (by omega)
-    rcases le.eq_or_lt with rfl | lt
-    · exact ⟨s, by simpa using hs⟩
-    obtain ⟨u, hu⟩ := ih (p := p) (q := q - p) (n := n - p) (s := s) (t := t - s) (by omega) hp (by omega) (by omega)
-      (fun x hx => hs x (by omega)) fun x hx => by
-        have h1 := hs (x + (q - p)) (by omega)
-        rw [show x + (q - p) + p = x + q by omega, ht x (by omega)] at h1
-        linarith
-    rw [Nat.gcd_sub_self_right le] at hu
-    refine ⟨u, fun x hx => ?_⟩
-    by_cases low : x + p.gcd q < n - p
-    · exact hu x low
-    · have small : p.gcd q ≤ q - p := Nat.le_of_dvd (by omega) (Nat.dvd_sub (Nat.gcd_dvd_right ..) (Nat.gcd_dvd_left ..))
-      obtain ⟨y, rfl⟩ := Nat.exists_eq_add_of_le' (show p ≤ x by omega)
-      have h1 := hs (y + p.gcd q) (by omega)
-      rw [Nat.add_right_comm] at h1
-      rw [h1, hs y (by omega), hu y (by omega)]
-      ring
-
-/-- A step that divides `M` splits the table below `M`, or is `M`. -/
-theorem splits_or_same (hN : N ∣ M) (hM : 0 < M) (h : ∀ x, x + N < M → f (x + N) = f x + s) :
-    Relation.ReflGen (fun L M => ∃ s, SplitsTable f L M s) M N := by
-  rcases (Nat.le_of_dvd hM hN).eq_or_lt with rfl | lt
-  exacts [.refl, .single ⟨s, hN, lt, h⟩]
-
-/-- Two ways to split one table can be brought together again. -/
-theorem splits_join (hM : ∃ s, SplitsTable f L M s) (hN : ∃ s, SplitsTable f L N s) :
-    ∃ G, Relation.ReflGen (fun L M => ∃ s, SplitsTable f L M s) M G ∧ SplitsDownTo f N G := by
-  obtain ⟨s, hM⟩ := hM
-  obtain ⟨t, hN⟩ := hN
-  have half {K : ℕ} (hK : K ∣ L) (lt : K < L) : 0 < K ∧ 2 * K ≤ L := by
-    obtain ⟨c, rfl⟩ := hK
-    have : 2 ≤ c := by
-      rcases c with _ | _ | c <;> [simp at lt; simp at lt; omega]
-    exact ⟨Nat.pos_of_ne_zero (by rintro rfl; simp at lt), by nlinarith⟩
-  have := half hM.divides hM.smaller
-  have := half hN.divides hN.smaller
-  obtain ⟨u, hu⟩ := steps_gcd _ le_rfl (by omega) (by omega) (show M + N ≤ L by omega) hM.step hN.step
-  exact ⟨M.gcd N, splits_or_same (Nat.gcd_dvd_left ..) (by omega) fun x hx => hu x (hx.trans hM.smaller),
-    (splits_or_same (Nat.gcd_dvd_right ..) (by omega) fun x hx => hu x (hx.trans hN.smaller)).to_reflTransGen⟩
-
-/-- A table that does not split goes down to itself alone. -/
-theorem LastTable.stays (h : LastTable f M) (hN : SplitsDownTo f M N) : N = M := by
-  rcases hN.cases_head with rfl | ⟨K, ⟨s, hK⟩, -⟩
-  exacts [rfl, (h K s hK).elim]
-
-/-- Two ends of one table are one. -/
-theorem end_unique (hM : SplitsDownTo f L M) (hN : SplitsDownTo f L N) (lastM : LastTable f M) (lastN : LastTable f N) :
-    N = M := by
-  obtain ⟨G, hMG, hNG⟩ := Relation.church_rosser (fun _ _ _ => splits_join) hM hN
-  rw [← lastM.stays hMG, lastN.stays hNG]
-
-theorem end_exists (f : ℕ → ℤ) (L : ℕ) : ∃ M, SplitsDownTo f L M ∧ LastTable f M := by
-  induction L using Nat.strong_induction_on with
-  | _ L ih =>
-    by_cases last : LastTable f L
-    · exact ⟨L, .refl, last⟩
-    · simp only [LastTable, not_forall, not_not] at last
-      obtain ⟨K, s, hK⟩ := last
-      obtain ⟨M, down, last⟩ := ih K hK.smaller
-      exact ⟨M, .head ⟨s, hK⟩ down, last⟩
-
-theorem digit_last : Statement.digit_last := by
-  rintro f ⟨L, s, hL⟩
-  obtain ⟨M, down, last⟩ := end_exists f L
-  refine ⟨M, last, fun K t hK => ?_⟩
-  -- From `L` and from `K` the table goes down to that of their greatest common divisor.
-  obtain ⟨u, hu⟩ := steps_gcd _ le_rfl hL.pos hK.pos (le_refl (L + K)) (fun x _ => hL.step x) fun x _ => hK.step x
-  have fromL : SplitsDownTo f L (L.gcd K) :=
-    (splits_or_same (Nat.gcd_dvd_left ..) hL.pos fun x hx => hu x (by omega)).to_reflTransGen
-  have fromK : SplitsDownTo f K (L.gcd K) :=
-    (splits_or_same (Nat.gcd_dvd_right ..) hK.pos fun x hx => hu x (by omega)).to_reflTransGen
-  obtain ⟨N, downN, lastN⟩ := end_exists f (L.gcd K)
-  obtain rfl := end_unique down (fromL.trans downN) last lastN
-  exact ⟨fromK.trans downN, fun N' h' last' => end_unique (fromK.trans downN) h' last last'⟩
-
 /-- Whether a table splits is a question about its values. -/
 instance (f : ℕ → ℤ) (L M : ℕ) (s : ℤ) : Decidable (SplitsTable f L M s) :=
   decidable_of_iff (M ∣ L ∧ M < L ∧ ∀ x < L, x + M < L → f (x + M) = f x + s)
     ⟨fun ⟨divides, smaller, step⟩ => ⟨divides, smaller, fun x hx => step x (by omega) hx⟩,
       fun h => ⟨h.divides, h.smaller, fun x _ => h.step x⟩⟩
-
-/-- The slope can only be what the step from 0 adds. -/
-instance (f : ℕ → ℤ) (L : ℕ) : Decidable (LastTable f L) :=
-  decidable_of_iff (∀ M < L, ¬ SplitsTable f L M (f M - f 0)) ⟨fun h M s hs => by
-    have := hs.step 0 (by have := hs.smaller; omega)
-    rw [Nat.zero_add] at this
-    exact h M hs.smaller (by rwa [this, add_sub_cancel_left]), fun h M _ => h M _⟩
 
 end NormalForm

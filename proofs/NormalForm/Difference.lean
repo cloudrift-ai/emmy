@@ -205,14 +205,6 @@ def nest_points : Prop :=
   ∀ (n : ℕ) (loops : List (DifferenceLoop n)), Nested loops → (∀ a, a ≠ 0 → ∃ l ∈ loops, l.coordinate = a) →
     ∀ x, x ∈ pointsFrom 0 loops ↔ System.Solves (loops.flatMap DifferenceLoop.range) x
 
-/-- So two nests over the same coordinates pass the same points exactly when their ranges have one normal form, whichever
-loop is outside. -/
-def nest_unique : Prop :=
-  ∀ (n : ℕ) (loops others : List (DifferenceLoop n)), Nested loops → Nested others →
-    (∀ a, a ≠ 0 → ∃ l ∈ loops, l.coordinate = a) → (∀ a, a ≠ 0 → ∃ l ∈ others, l.coordinate = a) →
-      ((∀ x, x ∈ pointsFrom 0 loops ↔ x ∈ pointsFrom 0 others) ↔
-        System.normal (loops.flatMap DifferenceLoop.range) = System.normal (others.flatMap DifferenceLoop.range))
-
 end Statement
 
 end NormalForm

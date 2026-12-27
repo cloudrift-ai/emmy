@@ -249,14 +249,6 @@ def form_shapes : Prop :=
 /-- A form gives the value of its function at every `x`. -/
 def form_says : Prop := ∀ (f : ℕ → ℤ) (F : Form), FormOf f F → ∀ x, F.at_ x = f x
 
-/-- **On a range.** Two expressions are equal on `0..n` exactly when their forms give the same values below `n`. Where `n`
-is at least the greater threshold and two common periods, that is when the forms are the same. The forms are those of the
-expressions with no size, so they are the same for every `n`. On a shorter range two different forms can agree. -/
-def form_on_range : Prop :=
-  ∀ (a b : Formula) (F G : Form), FormOf a.eval F → FormOf b.eval G → ∀ n,
-    ((∀ x < n, a.eval x = b.eval x) ↔ ∀ x < n, F.at_ x = G.at_ x) ∧
-      (Shape.enough ⟨F.past, F.period⟩ ⟨G.past, G.period⟩ ≤ n → ((∀ x < n, a.eval x = b.eval x) ↔ F = G))
-
 /-- What bounds the period and the threshold: the period divides the product of the divisors, the threshold is at most
 the one computed from the expression, and it is zero where the expression compares nothing. -/
 def form_bounds : Prop :=

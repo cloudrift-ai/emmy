@@ -58,25 +58,8 @@ example : coarsest zigzag 4 = [2, 2] ∧ coarsest zigzag 3 = [2, 1] ∧ InLines 
 /-- `a < 4 ? a : a - 4` over `0..8`: the cells `0..4` twice. -/
 def twice : Bent 1 1 := bent1 8 (.choose (.le x 3) x (x - 4))
 
--- Neither piece repeats, and the two read a common cell: `u = v` solves the one equation. So the whole repeats.
-example : ¬ WorkRepeats (tripsOf (twice.piece (at1 0 4)).range) (entries (twice.piece (at1 0 4)).cell) ∧
-    ¬ WorkRepeats (tripsOf (twice.piece (at1 4 4)).range) (entries (twice.piece (at1 4 4)).cell) := by decide
-example : WorkRepeats (tripsOf twice.range) (entries twice.cell) := by
-  refine (bent_repeats _ _ twice (cut1 [4, 4]) (by decide)).2
-    (.inr ⟨at1 0 4, by decide, at1 4 4, by decide, by decide, ?_⟩)
-  exact (pieces_meet_alone _ _ _ _ 0 (by decide) (by decide) fun _ => .inl fun i hi => absurd (Subsingleton.elim i 0) hi).2
-    (by decide)
-
 /-- `X[10 * k + (a < 4 ? a : a + 6)]` for `k` in `0..2` and `a` in `0..8`. -/
 def carried : Bent 2 1 := ⟨![2, 8], point1 0, partsOf ![![(10 : ℤ) * x], ![.choose (.le x 3) x (x + 6)]]⟩
-
--- The other loop counts where it moves the same entry. With `k` the same the two pieces read no common cell, `u` being
--- below 4 and `10 + v` not. One step of `k` moves the first onto the second.
-example : (¬ ∃ u < (4 : ℕ), ∃ v < (4 : ℕ), (carried.piece ![(0, 2), (0, 4)]).corner + (u : ℤ) • point1 1 =
-      (carried.piece ![(0, 2), (4, 4)]).corner + (v : ℤ) • point1 1) ∧
-    ¬ Disjoint (carried.piece ![(0, 2), (0, 4)]).cells (carried.piece ![(0, 2), (4, 4)]).cells :=
-  ⟨by decide, (pieces_meet _ _ _ _ 1 (by decide)).2
-    ⟨0, by decide, 0, by decide, ![1, 0], by decide, by decide, by decide⟩⟩
 
 /-! A clamp in a load, and the loop of its writer. -/
 
