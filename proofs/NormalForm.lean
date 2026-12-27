@@ -29,6 +29,7 @@ import NormalForm.Examples.Places
 import NormalForm.Examples.Rules
 import NormalForm.Examples.Several
 import NormalForm.Examples.Share
+import NormalForm.Examples.ShareLevels
 import NormalForm.Examples.Siblings
 import NormalForm.Examples.Stairs
 import NormalForm.Examples.Work
@@ -60,6 +61,7 @@ import NormalForm.Rules
 import NormalForm.SameCells
 import NormalForm.Several
 import NormalForm.Share
+import NormalForm.ShareLevels
 import NormalForm.Split
 import NormalForm.Stairs
 import NormalForm.Statements

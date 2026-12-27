@@ -54,6 +54,7 @@ coordinate. Sizes are numbers everywhere: nothing is proved of a size that is a 
 | How is a set that is no box cut into boxes? | `cut_unique` | A finite set |
 | **Sharing** | | |
 | Does the order in which loops are shared matter? | `merge_one_result`, `relation_two_results` | "The same loop" is read off each loop alone |
+| May these nests share a loop? | `levels_by_depth`, `levels_legal`, `levels_shared`; at one depth `levels_exist`, `levels_between` | Finitely many nests, each kept whole; the trips of each load are compared |
 
 "What is not covered" near the end says where each of these stops.
 
@@ -430,6 +431,27 @@ as a buffer both read, can give two results (`relation_two_results`).
 loads it. Where `d + 1` loops may be shared, so may `d` (`legal_outward`). So trying one loop after another and stopping
 at the first that is not legal finds `D`.
 
+**The level rule says which nests share a loop** (`ShareLevels`). Nests with the same loop share it when they are on one
+level. A load never lowers the level, a load that forbids sharing raises it, and each nest has the least level its loads
+allow.
+
+- **One result.** The levels exist exactly when no cycle of loads passes through one that forbids sharing, and then they
+  are unique (`levels_exist`). A kernel with such a cycle cannot be written with each nest whole, shared or not.
+- **An equivalence.** The level goes into the key beside the loop. So sharing has one result, in whichever order the
+  nests are given (`levels_shared`).
+- **Legal.** Each load is behind its store (`levels_legal`), and nothing between two nests of one level forbids sharing
+  (`levels_between`).
+- **Inner loops.** The rule goes from the outermost loop inwards. At each depth it reads only the nests that already
+  share the loops outside, and only the loads in one trip of those loops. All depths together have one result
+  (`levels_by_depth`).
+- **Order in one trip.** The levels of the next depth are the order of the statements in a body. A load of an earlier
+  trip asks for none, so a state and the values its step waits on can stand in one loop. Statements on one level do not
+  read each other in one trip, and may stand either way.
+
+A load between two nests with different loops forbids sharing too. Otherwise two nests could share a loop around a third
+that has to stand between them. The rule reads loads and nothing else: a stored cell that is read as a cell gives one,
+and a cell that is read as its value gives none.
+
 **A rule that ignores the order of the columns cannot choose between two groups that a swap exchanges**
 (`ignores_image`). Of the points `(0, 0)`, `(1, 0)` and `(0, 1)` it joins the first two exactly when it joins the first
 and the last (`bend_sides`), so where groups may share no point it joins neither. It can still join `(1, 0)` and
@@ -498,10 +520,11 @@ values of one loop are listed up to its range, however long.
   start is past its stop (`loops_count_slices`).
 
 **In sharing.** `merge_one_result` has no nest that reads what another stores. Such a read can forbid a sharing or force
-one, and then the largest sharing need not be the only one. `legal_depths` takes both nests to have the loops in
-question, matched trip to trip, with the first ahead in the body, and does not extend to three nests: where the first
-stores `S[i]`, the second loads `S[3 - i]` and the third does not touch `S`, the third may share with either and the
-first two may not share.
+one, and then the largest sharing need not be the only one. The level rule picks one that is legal, and not always the
+largest: a nest that could share only with a later one stays early, and shares with none. It does not say how the loops
+of a nest are ordered or cut into parts. `legal_depths` takes both nests to have the loops in question, matched trip to
+trip, with the first ahead in the body, and does not extend to three nests: where the first stores `S[i]`, the second
+loads `S[3 - i]` and the third does not touch `S`, the third may share with either and the first two may not share.
 
 ## What a person reviews
 
@@ -536,6 +559,7 @@ proved" the statements.
 | `Deeper` | Guards, and nests of any depth | `Levels` |
 | `Emptied` | Nests with empty ranges | `FullParts` |
 | `Share` | Bodies that share loops | `Merge` |
+| `ShareLevels` | Which nests share a loop | The same file |
 | `Rules` | Rules that join points, stores that fill a box, legal depths | `Facts` |
 
 `Examples` holds one file for each topic. They show the definitions at work and run in every build. `Rebuild` computes
@@ -549,7 +573,8 @@ the same name in `NormalForm`, declared as `theorem x : Statement.x`. A statemen
 a finding about the definitions.
 
 1. Put the definitions and the statements in one file: that of the topic, or a new one.
-2. Prove them in a file of their own. Look for a helper in the files it imports before writing one.
+2. Prove them in a file of their own, or below them where the proofs are short. Look for a helper in the files it
+   imports before writing one.
 3. Put the examples in the file of the topic under `Examples`.
 4. Add each new file to the imports of `NormalForm.lean`, in alphabetical order. Nothing else there changes: the check
    finds the statements by itself.
