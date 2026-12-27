@@ -1113,10 +1113,37 @@ cases 16 are left: `sdpa-computed-value-cut-mma` realizes again with the roundin
 one run and pass in the next (a chunk rule's text, a moved keep's count, a form case's finality): they depend on an
 order no run fixes, and are not counted as mended or broken by any change here.
 
-- **A crash** where a delta-rule walk is split (a node id made twice), and an `AttributeError` where a traced row
-  loop is composed. **A pinned split is not taken, and not refused**, in two tests. Open.
-- **`nested-map`: one kernel, two identities.** The kernel as given and its normal form written out have different
-  identities, where a store under a loop of the fold's round stands beside the fold. 4 tests. Open.
+- **A crash where a delta-rule walk is split. Fixed, 2026-12-27.** The owner: "The other open faults". A piece of a
+  split is known by the window on its sliced loop. The step that writes a nest as one loop joined that loop with the
+  loops around it, and the one loop has no window: the split fired again on its own probe, and again on that one's,
+  until two pieces took one name. A loop over a window now stays whole in every join of loops, as it already did
+  where a loop is read in its digits. The same cause made a split piece say it carries no partition. 3 tests
+  (`test_carry_split`).
+- **`nested-map`: one kernel, two identities. Fixed, 2026-12-27.** The two spellings differ in whether the store
+  stands under the loop the fold walks. The nests are joined ahead of the rule, where that loop is no free nest in one
+  spelling; the rule then names the fold and leaves a free nest of two loops, which nothing joined. The nests of what
+  the rule leaves are joined too, and the kernel is read again. Both spellings are the kernel with the store's loops
+  one loop. Only a real nest is read again there. Read on every kernel, the step did not settle on two made kernels
+  (44 and 50 of the answers): they store two buffers along one loop in two orders, and the step turns the digits to
+  one store's order ahead of the rule and to the other's after it. That it picks by the order of the statements is a
+  fault of its own, not mended here. Two reviewed kernels of the answers give one answer now (46 and 50).
+- **A pinned split of a traced row loop is not taken, and not refused. Open, and the owner's.** No split is offered,
+  so a pin has nothing to refuse it. The reader of a walk expects a step with one choice of two branches, the new
+  cells or the cell as it was. The step has three now: `new when row == r && col < r`, `S[r, col] when row == r`,
+  `S[row, col] otherwise`. The middle branch reads, where it holds, the very cell the last one reads. The fold that
+  made them one was among the select rules removed on 2026-12-22 at the owner's word (`487974f58`), and
+  `simplify::decided` joins neighbours only where they bind one name. Putting it back is the owner's call: as one
+  comparison of the two reads' indexes under the branch's test, asked of the decision of whole-number tests. 7 tests
+  (`test_compose_walk`), the `AttributeError` among them. Checked by hand: the traced kernel written with the middle
+  branch gone takes the form the reader reads. The step's result is then new cells or the cell as it was, so the
+  reading of a seed (`seeds.rs`) fires, and the coefficients are loads of the input and no part of the state.
+**The whole suite after these, on the VM: 278 failed, 10,622 passed** (286 and 10,616 before). Ten tests mended: the
+three of the split, four of `nested-map`, two reviewed kernels of the answers and one of a kept value. No corpus case
+went stale, so nothing is restamped. Two tests red in this run and green in the last are of those that flip between
+runs (a recurrence inside the step of another, red in four of the last seven runs; the `built` stage of a refused
+corpus case). New tests: the form case `window_on_a_loop_of_a_nest` and a group of the identity case
+`one_kernel_or_two`, each red without its fix.
+
 - **A half-precision state is kept in an f32 buffer.** 1 test. Open.
 
 *What the new form does otherwise, for the owner to read:*
@@ -1574,6 +1601,60 @@ he confirms it here.
   at every size from 1, with no least size in a form; the proofs are cut to the small theory, about 150 results go.
 - **Stale in the note:** it says the test of the decision against listed values is still missing. It was added
   today (above).
+
+## A third note from the Lean session, 2026-12-27: the clamp stays in the index
+
+Relayed by the proofs session, not said to this session by the owner. Nothing on this branch is changed for it until
+he confirms it here.
+
+- **Relayed as the owner's decision: "Keep the clamp in the index".** Where an index, or an end of a range, is a
+  clamp of whole-number sums, the form keeps one loop and writes the clamp. It does not cut the loop where the clamp
+  bends. Cutting is a scheduler's choice: the form joins and a scheduler only splits.
+- **His reason, as relayed.** A clamp is an optimum over one polyhedron (`max(x, 0)` is the least `m` with `m >= x`
+  and `m >= 0`), so its value is the kind of question the readers already ask. A `min` in an upper end of a range or
+  a `max` in a lower end is two conditions that hold together, and the trips stay one convex set. Where the exact
+  value is needed the decision resolves it by cases: the pieces move into the procedure and out of the form. Argued
+  there, not in Lean yet.
+- **What it would change here.** It takes the region cut out of the normal form (the prototype of 2026-12-25), and
+  with it what was built today for its readers: the join of a buffer stored in parts, the lift's reading of a part
+  as a loop over its own trips, and the two form cases `buffer_stored_in_parts_read_by_another_kernel` and
+  `buffer_stored_in_three_parts_read_by_another_kernel`, whose forms would be one loop with the clamp. The form of
+  `ring_of_a_state_and_three_values` cuts its steps in two ranges for `min(t, 2)` and would be one range. The form
+  cases that cut a padded read where its test turns go the same way. Inside a sum the clamp can still go by the fold
+  of copies: `sum over i of X[min(i, 3)]` holds a multiple of `X[3]`.
+- **What it would mend for free.** The kernel in parts that sweeps in one block, the part whose range reads a loop
+  around it that the lift refuses, and the seam a padded read lost when it was cut by range.
+
+## A fourth note from the Lean session, 2026-12-27: the normal form as a straight line
+
+Relayed, and a proposal until the owner confirms it here. Nothing is changed for it. The owner there: "Straight line:
+I write the reader order as a plan for replacing the rounds; you confirm it there", and on its open points: "Open
+questions seem unimportant. Pick some decision."
+
+The plan is `plans/straight-line.md` in the proofs session's worktree, not copied here. Normalization stops rewriting
+a body in rounds: it reads what the kernel stores once, builds a description (the kinds of the stored values, the
+nests of the stores, the loops of a sum, names, clamps kept, shared loops by levels), and writes the body once. Both
+faults of the rounds fixed today (a nest the rule leaves, a step that turns a loop's digits each round) are of the
+class it removes.
+
+What this session answered, all taken into the plan:
+
+- Kinds come ahead of nests: two parts of a buffer are one loop only where they store one kind of value.
+- A description must carry a loop's window, what a loop was told, types, a load under a test, and order where order
+  is the meaning. The terms are a graph and no trip is listed.
+- The switch re-keys every kernel once, and the readings other passes take exist from the first switch.
+- Whether two values are one kind is sometimes a question for the decision. The middle branch of a traced row
+  scatter is the example, and it is the pin fault above.
+- "The most cells first" was withdrawn: a named size breaks it, and no count decides a form.
+- The first step is small: the meaning with kinds and the nests of the stores, run beside the rounds, comparing only
+  the loops around each store.
+
+Picked by the proofs session under the owner's instruction there, each for his word here: the order of a name's
+coordinates (the innermost place each has in any load of the name, outermost first); the cells 0, 2, 3, 5 as one nest
+of sides 2 and 3; a limit of the decision that is met is an error, raised and counted; a description is dropped
+where another is right on every cell it is right on, and a cell two are right on goes to the one with the lesser
+least cell; a guess may run a law backwards and is then checked; the line is built as far as its first count. Waiting
+with them: sharing by levels, "Keep the clamp in the index", "All of the kind", "Named sizes can't be 0".
 
 ## Open
 

@@ -266,7 +266,7 @@ fn chain_in_digits(
     let (mut loops, mut terminal) = (Vec::with_capacity(chain.len()), terminal);
     for held in chain {
         let name = held.axis.name;
-        let whole = whole(&held) && held.axis.window.is_none();
+        let whole = whole(&held);
         let by = divisors(&terminal, name, &under);
         let digits = (held.axis.extent.as_static().filter(|_| whole))
             .and_then(|extent| cut(name, extent, &by, false))
@@ -534,10 +534,11 @@ fn reads_beside_its_fold(body: &Body, name: Name) -> usize {
     body.iter_stmts().iter().filter(|stmt| reads(stmt)).count()
 }
 
-/// Whether `l` walks its whole axis, of a static extent.
+/// Whether `l` walks its whole axis, of a static extent. A loop over a window walks a part of the axis the window
+/// names, and the window is what says so: joined with another loop it would be lost.
 fn whole(l: &Loop) -> bool {
     let plain = l.range.is_none() && l.step.is_none() && !l.unroll && !l.unrolled;
-    plain && l.axis.extent.as_static().is_some()
+    plain && l.axis.window.is_none() && l.axis.extent.as_static().is_some()
 }
 
 /// Whether `stmt` computes values alone: it stores nothing, and starts or goes on with no reduction of a loop around.
@@ -735,6 +736,14 @@ fn folds_in_storage_order(body: &Body) -> Result<Body> {
 /// those of what it loads ([`one_loop`]). `ctx` are the ranges of the coordinates around it.
 pub fn nests_as_one_loop(body: &Body, ctx: &SimplifyCtx) -> Result<Body> {
     folds_in_storage_order(&joined_nests(body, ctx)?)
+}
+
+/// Whether `body` holds a nest of free loops, one right inside another.
+pub fn holds_a_free_nest(body: &Body) -> bool {
+    body.stmts().iter().any(|stmt| match &**stmt {
+        Statement::Loop(l) => (free(l) && free_chain(l).0.len() > 1) || holds_a_free_nest(&l.body),
+        _ => false,
+    })
 }
 
 /// `body` with the loops of each nest joined.

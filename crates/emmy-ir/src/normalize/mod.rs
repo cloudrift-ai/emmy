@@ -216,6 +216,15 @@ fn normalize_uncached(body: &Body) -> Result<Body> {
         if !folded.ptr_eq(&ruled) {
             return written_out(&folded).map(Some);
         }
+        // A reduction the rule named can leave the loops it shared a free nest, which is one loop like any other. A
+        // loop that is one already was written so ahead of the rule, and is not read again here: two stores that walk
+        // its digits in two orders would turn it round each time.
+        if digits::holds_a_free_nest(&ruled) {
+            let one = digits::nests_as_one_loop(&ruled, &SimplifyCtx::empty())?;
+            if one != ruled {
+                return written_out(&one).map(Some);
+            }
+        }
         // PROTOTYPE: and last, a loop is cut where a choice in an index of its body turns. What its values hold has
         // been rolled by now, so a walk or the copies of a sum are cut by the loop they leave.
         let parted = regions::by_region(written)?;

@@ -203,3 +203,27 @@ for m in 0..8:
     s <- add(s, x) over k
   w = load X[m]
   v = w * s
+
+# Whether a store stands under the loop a reduction folds over, or in a loop of its own, is no part of the kernel.
+# kernel
+for i in 0..4:
+  for k in 0..8:
+    f32 x = load S[i, k]
+    acc <- add(acc, x) over k
+    for j in 0..16:
+      f32 y = load A[j]
+      v = x * y
+      W[i, k, j] = v
+  Y[i] = acc
+# same
+for i in 0..4:
+  for k in 0..8:
+    f32 x = load S[i, k]
+    acc <- add(acc, x) over k
+  for k in 0..8:
+    f32 x = load S[i, k]
+    for j in 0..16:
+      f32 y = load A[j]
+      v = x * y
+      W[i, k, j] = v
+  Y[i] = acc

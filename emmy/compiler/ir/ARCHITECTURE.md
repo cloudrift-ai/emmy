@@ -1238,14 +1238,18 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   where an index reads them together as one coordinate, `3 * a + b` with `b` over three values, in the order the read
   says, and else stand by what each is to the nest, as free loops do. Whether names are read together as one number is
   asked of the solver: the sum is one argument at one place, and they are one number where it gives them one
-  parameter. A nest that reads its own store back keeps its loops. The loops one reduction folds over, nested to any
+  parameter. A nest that reads its own store back keeps its loops, and so does a loop over a window: the window says
+  the loop walks a part of another axis, which a split's piece is known by, and one loop of the nest could not say it.
+  The loops one reduction folds over, nested to any
   depth, are joined in the same way, and a value computed between two of them goes in with the inner one. An inner
   loop with a total of its own is one of them where the outer loop folds that total by the same operation at the same
   type and nothing else reads it: a sum of sums is one sum. Where a statement of the nest reads the running total, or
   stores, the trips keep their order. It runs ahead of the rule in each round of the second layer: the rule reads a
   quotient of a coordinate as its digit wherever it stands, so it finds the same subroutines in the nests and in the
-  one loop, and reads the kernel once. So an identity is read off the normal form written out, where the loops stand
-  in their digits.
+  one loop, and reads the kernel once. It runs on what the rule leaves too, where that holds a nest: a store under a
+  loop a reduction folds over is no free nest until the rule names the reduction, and is one loop then, as it is
+  where the kernel was given with the store in a loop apart. A loop the rule leaves as one loop is not read again
+  there. So an identity is read off the normal form written out, where the loops stand in their digits.
 - `loops_in_their_digits` — that one loop read as the nest its reads name: a loop read through a quotient or a
   remainder by a number is the loops of its digits, the most significant outermost, and every read of it is a sum of
   them. It is a reading and no step of the normal form. A reader that places a kernel by its loops takes it: the
