@@ -31,6 +31,7 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | When is a nested form found? | `nested_finds`; with digits `inDigits_finds` | The cells are nests, and the loads tell the loops of each reduction apart |
 | Is anything in this form computed twice? | `names_once`; no form is lost by naming: `names_keep` | A form with names was found, and the kind of the term was not refused |
 | When are the digits of a range a nest? | `digits_level` | The range starts at 0 |
+| Which nests share a loop in this form, and is every load behind its store? | `joined_by_rule`; no form is lost: `joined_keeps` | A form with shared loops was found |
 | Does a clamp in an index change a form without one? | `inClamps_keeps`: no | A form with sums was found |
 | **Every form** | | |
 | Why does a thing have one form? | `Reader.one_form`; a longer list of guesses changes no form: `first_grows` | The reader sees the meaning alone |
@@ -254,6 +255,29 @@ The reader checks that a form with names says the table, computes nothing twice 
 loaded twice, and otherwise takes the form without. So `names_once` holds of what it returns, and that the rule always
 passes the check is not proved. A part that two sums share is no term, so it has no name, and a sum with a scale is
 another term than the sum. A cell of the table whose value has a name is a copy of it.
+
+**Shared loops** (`NestedShare`) put the nests of the form with names under common loops, by the level rule of
+`ShareLevels`. Two nests share a loop when it has the same two ends at the same depth, inside shared loops, and their
+levels are equal. The loads are looked up: the cells that a trip of the reader loads, among those that the trips of the
+writers store. The meaning is still the table. Where a kernel has no levels, or the guess is not right, the form with
+names stays (`joined_keeps`). `joined_by_rule` says of what is returned that its levels are the least that respect the
+loads, that every load is behind its store, that every nest is there once, and that no two equal loops of one level
+stand apart in one body.
+
+- **A nest takes in the cells beside it** where its description is right there. A sum over a range `0..i+1` is one
+  operand at `i = 0`, and a sum of one operand is that operand. So the first row of a causal range is a trip like the
+  others, though its term has another shape. The description is read off the larger nest and checked at the added
+  cells. It needs two rows to read from: with two tokens only one row is left, and the first stays apart.
+- **The order of the coordinates of a name** is free. The rule: for each coordinate take the innermost place that it has
+  in any load of the name's own nests, and put the outermost of these first. So a name follows the layout of what it
+  loads. It does badly where a store has another order than the inputs, as in `O[i, j] = f(A[j, i])`.
+- **A reduction is a statement** with a nest of its own, and its loops are the inner ones. It shares a loop with a store
+  or with another reduction. What reads it waits until its loop is done. The same reduction is there once.
+- **The order of the statements** is by level, and on one level that of the form: a name ahead of its uses, the cells
+  last.
+
+Not proved: that the guess is always right, and `names_once` for this form. Its reader checks what the form says and how
+it shares, and not again that nothing is computed twice.
 
 **Three steps are statements about maps.** Stack the indices of all loads of a value into one map of the loops. Its
 kernel is the directions along which the value is computed again: the partition of `Partition`, and no work repeats
@@ -541,8 +565,8 @@ A wrong "empty" can join what is not one loop. A "not told" costs a longer form,
 
 **In a kernel as nests.** A kernel without a nested form: cells with a gap that does not repeat, a `min` or `max` of
 another clamp, a clamp of a quotient or a remainder, and loads that change places half way. Nothing falls back to the
-one-loop form there. Nests are not joined under shared loops, and the reader lists every trip, so it is for small
-kernels.
+one-loop form there. Two loops are shared as a whole or not at all: `0..3` and `1..3` stay two. The reader lists every
+trip, so it is for small kernels.
 
 **With a named size.** That a reader for every size gives one form is proved, and when it finds one. Not proved: that
 the readers of a box and of a nest find one for a given kernel, and the check at every size.
@@ -627,6 +651,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/Nested`, `Core/NestedDigits` | A kernel as nests of loops, and its digits | `Core/NestedFinds`, `Core/NestedDigits` |
 | `Core/Clamp`, `Core/ClampExamples` | A clamp of sums, read off its values, and kernels with one | `Core/Clamp` |
 | `Core/NestedNames` | The same with names for what is computed more than once | `Core/NestedNames` |
+| `Core/NestedShare`, `Core/ShareExamples` | The same with shared loops, and kernels in it as text | `Core/NestedShare` |
 
 `Examples` holds one file for each topic. They show the definitions at work and run in every build. `Rebuild` computes
 the normal form of a kernel for them and decides whether a kernel is normal. That no short spelling exists is decided by
