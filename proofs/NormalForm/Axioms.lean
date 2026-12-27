@@ -3,6 +3,7 @@ import NormalForm.Facts
 import NormalForm.Main
 import NormalForm.Merge
 import NormalForm.OnRange
+import NormalForm.OneToOne
 
 /-!
 # What the theorems rest on
@@ -293,5 +294,104 @@ example : Statement.range_test := range_test
 /-- info: 'NormalForm.range_test' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms range_test
+
+example : Statement.work_by_count := work_by_count
+example : Statement.work_by_groups := work_by_groups
+example : Statement.work_unread := work_unread
+example : Statement.work_no_trip := work_no_trip
+example : Statement.reads_one := reads_one
+example : Statement.work_by_coordinates := work_by_coordinates
+example : Statement.work_free_coordinate := work_free_coordinate
+example : Statement.coordinate_by_values := coordinate_by_values
+example : Statement.coordinate_back := coordinate_back
+example : Statement.coordinate_settled := coordinate_settled
+example : Statement.coordinate_line := coordinate_line
+example : Statement.coordinate_quotient := coordinate_quotient
+example : Statement.coordinate_digits := coordinate_digits
+example : Statement.work_inside := work_inside
+example : Statement.work_of_sums := work_of_sums
+example : Statement.work_flat_index := work_flat_index
+example : Statement.work_two_weights := work_two_weights
+example : Statement.work_independent := work_independent
+
+/-- info: 'NormalForm.work_by_count' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms work_by_count
+
+/-- info: 'NormalForm.work_by_groups' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms work_by_groups
+
+/-- info: 'NormalForm.work_unread' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms work_unread
+
+/-- info: 'NormalForm.work_no_trip' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms work_no_trip
+
+/-- info: 'NormalForm.reads_one' does not depend on any axioms -/
+#guard_msgs in
+#print axioms reads_one
+
+/-- info: 'NormalForm.work_by_coordinates' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms work_by_coordinates
+
+/-- info: 'NormalForm.work_free_coordinate' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms work_free_coordinate
+
+/-- info: 'NormalForm.coordinate_by_values' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms coordinate_by_values
+
+/-- info: 'NormalForm.coordinate_back' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms coordinate_back
+
+/-- info: 'NormalForm.coordinate_settled' does not depend on any axioms -/
+#guard_msgs in
+#print axioms coordinate_settled
+
+/-- info: 'NormalForm.coordinate_line' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms coordinate_line
+
+/-- info: 'NormalForm.coordinate_quotient' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms coordinate_quotient
+
+/-- info: 'NormalForm.coordinate_digits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms coordinate_digits
+
+/-- info: 'NormalForm.work_inside' does not depend on any axioms -/
+#guard_msgs in
+#print axioms work_inside
+
+/-- info: 'NormalForm.work_of_sums' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms work_of_sums
+
+/-- info: 'NormalForm.work_flat_index' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms work_flat_index
+
+/-- info: 'NormalForm.work_two_weights' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms work_two_weights
+
+/-- info: 'NormalForm.work_independent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms work_independent
+
+/-- info: 'NormalForm.RepeatsBelow.decidable' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms RepeatsBelow.decidable
+
+/-- info: 'NormalForm.WorkRepeats.decidable' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms WorkRepeats.decidable
 
 end NormalForm

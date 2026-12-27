@@ -326,6 +326,55 @@ come first is a decision about how the two fit together, and not a theorem.
 **The limits.** There is one variable. `formOn` tries every number of stored values and every period: it is a
 definition, and no advice on how.
 
+## When two trips pass the same arguments
+
+This stands apart from the kernels as well (`WorkRepeats`). A value in a nest of loops is repeated work when two different
+trips pass the same arguments to it. An argument is any integer function of a trip: nothing here asks how it is written.
+So the question is whether the map from a trip to its arguments is one-to-one. The normalizer asks it with every
+coordinate taken twice, and on real programs that is most of the time its decision procedure takes. Here it is answered
+one coordinate at a time, with no such procedure. The trips are those of a box, where each coordinate has a range of its
+own.
+
+**It splits by groups of coordinates** (`work_by_groups`). Divide the coordinates into groups, so that each argument reads
+the coordinates of one group alone. Work repeats on the box exactly when it repeats in some group: on the box of that
+group's coordinates, with the arguments that read that group. A group that no argument reads repeats exactly when it has
+more than one trip (`work_unread`). The box needs a trip for this. On a box with none nothing repeats (`work_no_trip`),
+though a group taken by itself still can.
+
+**By coordinate** (`work_by_coordinates`). Where every argument reads one coordinate, each coordinate is asked alone: do two
+different numbers below its range give the same value to every argument that reads it? A coordinate that no argument reads
+repeats as soon as its range is two or more (`work_free_coordinate`).
+
+**What settles one coordinate.** It does not repeat exactly when it can be computed back from its arguments
+(`coordinate_back`). These cases need no list of values:
+
+- One argument never takes a value twice, whatever the others are (`coordinate_settled`). The coordinate itself is one, and
+  so is `a * x + b` with `a` not zero (`coordinate_line`).
+- Two arguments are the quotient and the remainder by one divisor (`coordinate_quotient`).
+- The arguments hold a chain of digits, such as `x / 96`, `x / 12 % 8` and `x % 12` (`coordinate_digits`). The top one can
+  be left out where the range is no longer than the product of the divisors.
+
+In every other case the values below the range decide: it repeats exactly when the list of them has an entry twice
+(`coordinate_by_values`). `Examples` decides boxes this way in every build.
+
+**Whole-number sums** (`work_of_sums`). An argument that adds multiples of several coordinates does not split. Where all
+are such sums, work repeats exactly when there is a step from one trip to another that changes no argument: not zero, and
+shorter than the range in each coordinate. So a flat index over the box, such as `8 * i + k` with `k` below 8, settles it
+(`work_flat_index`). One argument `a * i + b * k` repeats exactly when the step of `b / gcd` along `i` and `a / gcd` back
+along `k` fits in the box (`work_two_weights`). And work repeats on no box at all exactly when the columns of the multiples
+are linearly independent (`work_independent`).
+
+**A count says the same** (`work_by_count`). Work repeats on a box exactly when its trips pass fewer different tuples of
+arguments than there are trips.
+
+**A range that reads another loop** gives trips that fill no box. If nothing repeats on a box around them, nothing repeats
+on them (`work_inside`). The converse fails. In `for i in 0..2: for k in 0..i + 1` the argument `i + k` takes three values
+at three trips, and on the 2 by 2 box around them it repeats. So "it repeats on the box" decides nothing there.
+
+**The limits.** A quotient or a remainder of a sum of several coordinates, such as `(4 * i + k) % 4`, reads two coordinates
+and is no whole-number sum. The split then puts both in one group and says nothing about the question in it. The values of
+a coordinate are listed up to its range, however long that is. And nothing is said of a range whose size is a name.
+
 ## What a person reviews
 
 Lean checks every proof, but not that the definitions say what we mean. A person reads four things, in this order, and
@@ -345,10 +394,11 @@ the statements from `box_sides` to `legal_depths` say the rest.
 For the expressions of one loop variable, `Formula` says what an expression, its shape and its form are, and the
 statements from `index_is_formula` to `form_clamp` say the rest. For a function on a fixed range, `Range` says what fits
 and what the form is, and the statements from `range_exists` to `range_test` say the rest.
+For repeated work, `Work` says what it is, and the statements from `work_by_count` to `work_independent` say the rest.
 
 `Examples` shows the definitions at work: the matrix product, splitting and merging heads, masked rows, irregular
-kernels, choices and clamps, a whole attention, sets of points cut into boxes, and expressions of one loop variable, with
-no size and on a fixed range. Its checks run in every build.
+kernels, choices and clamps, a whole attention, sets of points cut into boxes, expressions of one loop variable, with no
+size and on a fixed range, and arguments that repeat or do not. Its checks run in every build.
 `Rebuild` computes the normal form of a kernel for them, and decides whether a kernel is normal. That no short spelling
 exists is decided by solving for one, which finds it wherever there is one (`short_iff`). No theorem rests on `Rebuild`.
 
@@ -358,8 +408,8 @@ exists is decided by solving for one, which finds it wherever there is one (`sho
 step: `Terms` (a term has one spelling), `Index` (an integer has one spelling), `Roll` (reductions, ranges and nests),
 `Main` (the theorems), `Edges` (a box has one set of edges), `Cut` (a set of points has one cut into boxes), `Merge`
 (sharing has one result), `Facts` (the facts about joining and sharing), `Straight` (an expression of one loop variable
-has one normal form), and `OnRange` (a function on a fixed range has one). A proof changes no statement: a lemma that
-cannot be proved as it stands is a finding about the definitions.
+has one normal form), `OnRange` (a function on a fixed range has one), and `OneToOne` (when two trips pass the same
+arguments). A proof changes no statement: a lemma that cannot be proved as it stands is a finding about the definitions.
 
 ## Building, and what fails the build
 
@@ -373,8 +423,8 @@ Never build Mathlib from source: where `lake build` starts to compile it, the fe
 
 A build that passes means every proof is complete. Two checks hold that:
 
-- `Axioms` holds the three theorems, those about boxes, those about sharing, the facts about joining and sharing, and
-  those about expressions of one loop variable and functions on a range, to their statements and to the three axioms of
+- `Axioms` holds the three theorems, those about boxes, those about sharing, the facts about joining and sharing, those
+  about expressions of one loop variable and functions on a range, and those about repeated work, to their statements and to the three axioms of
   Lean's own logic (`propext`, `Classical.choice`, `Quot.sound`). A `sorry` anywhere under a theorem, or a new axiom, is
   an error.
 - The target builds with `--wfail`, so a warning fails it. Lean only warns of a `sorry`, and this catches one in a
