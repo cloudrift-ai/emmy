@@ -17,8 +17,7 @@ jobs:
   # those alone runs the proofs job or nothing. A skipped job passes a required check; a workflow that a path filter
   # skips never reports one.
   changes:
-    runs-on:
-      group: light-runners
+    runs-on: ubuntu-latest
     outputs:
       code: ${{ steps.diff.outputs.code }}
       rust: ${{ steps.diff.outputs.rust }}
@@ -46,8 +45,7 @@ jobs:
   proofs:
     needs: changes
     if: needs.changes.outputs.proofs == 'true'
-    runs-on:
-      group: ubuntu-runners
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -63,15 +61,9 @@ jobs:
   native:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
-    runs-on:
-      group: light-runners
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-
       - name: Check native runtime
         run: |
           cargo fmt --all --check
@@ -81,17 +73,13 @@ jobs:
   lint:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on:
-      group: light-runners
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
       # Ruff alone: it reads the sources and needs neither the dependencies nor the Rust extensions.
       - name: Install Ruff
-        run: |
-          python3 -m venv "$RUNNER_TEMP/ruff"
-          "$RUNNER_TEMP/ruff/bin/pip" install ruff
-          echo "$RUNNER_TEMP/ruff/bin" >> "$GITHUB_PATH"
+        run: pipx install ruff
 
       - name: Ruff check
         run: ruff check

@@ -128,7 +128,7 @@ def test_model_lifecycle_workflow_posts_discord_summary_from_separate_job(workfl
 
     assert notify["needs"] == needs
     assert notify["if"] == "${{ always() }}"
-    assert notify["runs-on"] == {"group": "light-runners"}
+    assert notify["runs-on"] == "ubuntu-latest"
     assert notify["permissions"] == {"contents": "read"}
     assert notify["env"]["DISCORD_WEBHOOK_URL"] == "${{ secrets.DISCORD_EMMY_ROBOTS_WEBHOOK_URL }}"
     assert notify["env"]["WORKFLOW_KIND"] == workflow_kind

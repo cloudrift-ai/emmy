@@ -575,8 +575,7 @@ jobs:
     name: Notify Discord
     needs: [durations, gaps, goldens, fill, candidates, discover]
     if: ${{ always() }}
-    runs-on:
-      group: light-runners
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read

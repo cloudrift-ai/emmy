@@ -80,8 +80,7 @@ jobs:
 
   publish:
     needs: build
-    runs-on:
-      group: light-runners
+    runs-on: ubuntu-latest
     environment: pypi
     permissions:
       id-token: write
@@ -97,8 +96,7 @@ jobs:
   github-release:
     needs: [build, publish]
     if: github.event_name == 'workflow_dispatch'
-    runs-on:
-      group: light-runners
+    runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
