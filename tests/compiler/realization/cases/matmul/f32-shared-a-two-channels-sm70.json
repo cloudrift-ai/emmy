@@ -15,18 +15,19 @@
    {"id":"b","op":"input","outputs":[["b","f32",[65,11]]]},
    {"id":"c","op":"input","outputs":[["c","f32",[65,11]]]},
    {"id":"add","op":"loop","attrs":{"body":[
-    "sub s_da587556e364(p0 in 0..9, p1 in 0..11) -> acc0:",
+    "sub s_5bce7a519d51(p0 in 0..9, p1 in 0..11) -> acc0:",
     "  for a0 in 0..65:",
     "    f32 in0 = load b[a0, p1]",
     "    f32 in1 = load a[p0, a0]",
     "    v0 = in0 * in1",
     "    acc0 <- add(acc0, v0) over a0",
-    "for a0 in 0..9:",
-    "  for a1 in 0..11:",
-    "    v0 = call s_da587556e364[b, a](a0, a1)",
-    "    v1 = call s_da587556e364[c, a](a0, a1)",
-    "    v2 = v0 + v1",
-    "    add[a0, a1] = v2"
+    "sub s_8da3f03e8548(p0 in 0..9, p1 in 0..11) -> v2:",
+    "  v0 = call s_5bce7a519d51[b, a](p0, p1)",
+    "  v1 = call s_5bce7a519d51[c, a](p0, p1)",
+    "  v2 = v0 + v1",
+    "for a0 in 0..99:",
+    "  v0 = call s_8da3f03e8548[b, a, c](a0 / 11, a0 % 11)",
+    "  add[a0 / 11, a0 % 11] = v0"
    ]},"inputs":["a","b","c"],"outputs":[["add","f32",[9,11]]]}
   ]},"formed":true,"traced":0,"origins":["add","matmul","matmul_1"]}
  ],

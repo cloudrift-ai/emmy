@@ -7,20 +7,22 @@
   ]}
  ],
  "kernels": [
-  {"loop_ir":{"inputs":["xnb","xna"],"outputs":["o"],"nodes":[
+  {"loop_ir":{"inputs":["xna","xnb"],"outputs":["o"],"nodes":[
    {"id":"xna","op":"input","outputs":[["xna","f16",[16,{"sym":"seq_len","hint":512},{"sym":"seq_len","hint":512}]]]},
    {"id":"xnb","op":"input","outputs":[["xnb","f16",[16,{"sym":"seq_len","hint":512},128]]]},
    {"id":"o","op":"loop","attrs":{"body":[
+    "sub s_510428c1d6b3(p0 in 0..128, p1 in 0..seq_len, p2 in 0..16) -> acc0:",
+    "  for a0 in 0..seq_len:",
+    "    f16 in0 = load xnb[p2, a0, p0]",
+    "    f16 in1 = load xna[p2, p1, a0]",
+    "    f32 v0 = in0 * in1",
+    "    acc0 <- add(acc0, v0) over a0",
     "for a0 in 0..16:",
-    "    for a1 in 0..seq_len:",
-    "        for a2 in 0..128:",
-    "            for a3 in 0..seq_len:",
-    "                in0 = load xna[a0, a1, a3]",
-    "                in1 = load xnb[a0, a3, a2]",
-    "                f32 v0 = multiply(in0, in1)",
-    "                acc0 <- add(acc0, v0) over a3",
-    "            o[a0, a1, a2] = acc0"
-   ]},"inputs":["xnb","xna"],"outputs":[["o","f16",[16,{"sym":"seq_len","hint":512},128]]]}
+    "  for a1 in 0..seq_len:",
+    "    for a2 in 0..128:",
+    "      v0 = call s_510428c1d6b3[xnb, xna](a2, a1, a0)",
+    "      o[a0, a1, a2] = v0"
+   ]},"inputs":["xna","xnb"],"outputs":[["o","f16",[16,{"sym":"seq_len","hint":512},128]]]}
   ]},"formed":true,"traced":0,"origins":["o"]}
  ],
  "rows": [

@@ -14,7 +14,7 @@
    {"id":"wn","op":"input","outputs":[["wn","f16",[128]]]},
    {"id":"x","op":"input","outputs":[["x","f16",[1,32,128]]]},
    {"id":"y","op":"loop","attrs":{"body":[
-    "sub s_743ea8a429bb(p0 in 0..32, p1 in 0..128) -> v7:",
+    "sub s_50fa9cd20451(p0 in 0..32, p1 in 0..128) -> v7:",
     "  for a0 in 0..128:",
     "    f16 in0 = load x[0, p0, a0]",
     "    v0 = in0 * in0",
@@ -28,14 +28,15 @@
     "  v5 = rsqrt(v4)",
     "  v6 = in1 * v5",
     "  v7 = in2 * v6",
-    "for a0 in 0..32:",
-    "  for a1 in 0..512:",
-    "    for a2 in 0..128:",
-    "      v0 = call s_743ea8a429bb[x, wn](a0, a2)",
-    "      f16 in0 = load w[a1, a2]",
-    "      v1 = in0 * v0",
-    "      acc0 <- add(acc0, v1) over a2",
-    "    y[0, a0, a1] = acc0"
+    "sub s_2874893cfc76(p0 in 0..32, p1 in 0..512) -> acc0:",
+    "  for a0 in 0..128:",
+    "    v0 = call s_50fa9cd20451[x, wn](p0, a0)",
+    "    f16 in0 = load w[p1, a0]",
+    "    v1 = in0 * v0",
+    "    acc0 <- add(acc0, v1) over a0",
+    "for a0 in 0..16384:",
+    "  v0 = call s_2874893cfc76[x, wn, w](a0 / 512, a0 % 512)",
+    "  y[0, a0 / 512, a0 % 512] = v0"
    ]},"inputs":["wn","x","w"],"outputs":[["y","f16",[1,32,512]]]}
   ]},"formed":true,"traced":0,"origins":["xn","y"]}
  ],

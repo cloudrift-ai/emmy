@@ -1,10 +1,32 @@
 {"compute_cap": [12, 0],
  "programs": [
-  {"inputs":["a","b"],"outputs":["c"],"nodes":[{"id":"a","op":"input","outputs":[["a","f32",[1,64,64]]]},{"id":"b","op":"input","outputs":[["b","f32",[64,64]]]},{"id":"c","op":"torch.matmul","inputs":["a","b"],"outputs":[["c","f32",[1,64,64]]]}]}
+  {"inputs":["a","b"],"outputs":["c"],"nodes":[
+   {"id":"a","op":"input","outputs":[["a","f32",[1,64,64]]]},
+   {"id":"b","op":"input","outputs":[["b","f32",[64,64]]]},
+   {"id":"c","op":"torch.matmul","inputs":["a","b"],"outputs":[["c","f32",[1,64,64]]]}
+  ]}
  ],
  "kernels": [
-  {"loop_ir":{"inputs":["b","a"],"outputs":["c"],"nodes":[{"id":"a","op":"input","outputs":[["a","f32",[1,64,64]]]},{"id":"b","op":"input","outputs":[["b","f32",[64,64]]]},{"id":"c","op":"loop","attrs":{"body":"for a0 in 0..64:\n    for a1 in 0..64:\n        for a2 in 0..64:\n            in0 = load a[0, a0, a2]\n            in1 = load b[a2, a1]\n            v0 = multiply(in0, in1)\n            acc0 <- add(acc0, v0) over a2\n        c[0, a0, a1] = acc0"},"inputs":["b","a"],"outputs":[["c","f32",[1,64,64]]]}]},"formed":true,"traced":0,"origins":["c"]}
+  {"loop_ir":{"inputs":["a","b"],"outputs":["c"],"nodes":[
+   {"id":"a","op":"input","outputs":[["a","f32",[1,64,64]]]},
+   {"id":"b","op":"input","outputs":[["b","f32",[64,64]]]},
+   {"id":"c","op":"loop","attrs":{"body":[
+    "sub s_e4e0b39b79fc(p0 in 0..64, p1 in 0..64) -> acc0:",
+    "  for a0 in 0..64:",
+    "    f32 in0 = load a[0, p0, a0]",
+    "    f32 in1 = load b[a0, p1]",
+    "    v0 = in0 * in1",
+    "    acc0 <- add(acc0, v0) over a0",
+    "for a0 in 0..4096:",
+    "  v0 = call s_e4e0b39b79fc[a, b](a0 / 64, a0 % 64)",
+    "  c[0, a0 / 64, a0 % 64] = v0"
+   ]},"inputs":["a","b"],"outputs":[["c","f32",[1,64,64]]]}
+  ]},"formed":true,"traced":0,"origins":["c"]}
  ],
  "rows": [
-  {"name":"k_matmul_722f51","kernel":0,"pins":{"FAST_MATH":false},"knobs":{"WORK":"","TILE":""},"latency":{"NVIDIA GeForce RTX 5090":{"emmy_us":1.907786226454582,"tcompile_us":2.9037396975039402,"kernels":[0]}}}
+  {"name":"k_matmul_722f51",
+   "kernel":0,
+   "pins":{"FAST_MATH":false},
+   "knobs":{"WORK":"","TILE":""},
+   "latency":{"NVIDIA GeForce RTX 5090":{"emmy_us":1.907786226454582,"tcompile_us":2.9037396975039402,"kernels":[0]}}}
  ]}

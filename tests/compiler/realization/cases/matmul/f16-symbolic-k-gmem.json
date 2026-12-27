@@ -7,19 +7,20 @@
   ]}
  ],
  "kernels": [
-  {"loop_ir":{"inputs":["b","a"],"outputs":["o"],"nodes":[
+  {"loop_ir":{"inputs":["a","b"],"outputs":["o"],"nodes":[
    {"id":"a","op":"input","outputs":[["a","f16",[64,{"sym":"seq_len","hint":512}]]]},
    {"id":"b","op":"input","outputs":[["b","f16",[{"sym":"seq_len","hint":512},128]]]},
    {"id":"o","op":"loop","attrs":{"body":[
-    "for a0 in 0..64:",
-    "    for a1 in 0..128:",
-    "        for a2 in 0..seq_len:",
-    "            in0 = load a[a0, a2]",
-    "            in1 = load b[a2, a1]",
-    "            f32 v0 = multiply(in0, in1)",
-    "            acc0 <- add(acc0, v0) over a2",
-    "        o[a0, a1] = acc0"
-   ]},"inputs":["b","a"],"outputs":[["o","f16",[64,128]]]}
+    "sub s_1d957a54f6bf(p0 in 0..64, p1 in 0..128) -> acc0:",
+    "  for a0 in 0..seq_len:",
+    "    f16 in0 = load b[a0, p1]",
+    "    f16 in1 = load a[p0, a0]",
+    "    f32 v0 = in0 * in1",
+    "    acc0 <- add(acc0, v0) over a0",
+    "for a0 in 0..8192:",
+    "  v0 = call s_1d957a54f6bf[b, a](a0 / 128, a0 % 128)",
+    "  o[a0 / 128, a0 % 128] = v0"
+   ]},"inputs":["a","b"],"outputs":[["o","f16",[64,128]]]}
   ]},"formed":true,"traced":0,"origins":["o"]}
  ],
  "rows": [

@@ -1,10 +1,37 @@
 {"compute_cap": [12, 0],
  "programs": [
-  {"inputs":["a","b","bias"],"outputs":["o"],"nodes":[{"id":"a","op":"input","outputs":[["a","f32",[1,64,64]]]},{"id":"b","op":"input","outputs":[["b","f32",[64,64]]]},{"id":"ab","op":"torch.matmul","inputs":["a","b"],"outputs":[["ab","f32",[1,64,64]]]},{"id":"bias","op":"input","outputs":[["bias","f32",[64]]]},{"id":"o","op":"tensor.elementwise","attrs":{"op":"add"},"inputs":["ab","bias"],"outputs":[["o","f32",[1,64,64]]]}]}
+  {"inputs":["a","b","bias"],"outputs":["o"],"nodes":[
+   {"id":"a","op":"input","outputs":[["a","f32",[1,64,64]]]},
+   {"id":"b","op":"input","outputs":[["b","f32",[64,64]]]},
+   {"id":"ab","op":"torch.matmul","inputs":["a","b"],"outputs":[["ab","f32",[1,64,64]]]},
+   {"id":"bias","op":"input","outputs":[["bias","f32",[64]]]},
+   {"id":"o","op":"tensor.elementwise","attrs":{"op":"add"},"inputs":["ab","bias"],"outputs":[["o","f32",[1,64,64]]]}
+  ]}
  ],
  "kernels": [
-  {"loop_ir":{"inputs":["b","a","bias"],"outputs":["o"],"nodes":[{"id":"a","op":"input","outputs":[["a","f32",[1,64,64]]]},{"id":"b","op":"input","outputs":[["b","f32",[64,64]]]},{"id":"bias","op":"input","outputs":[["bias","f32",[64]]]},{"id":"o","op":"loop","attrs":{"body":"for a0 in 0..64:\n    for a1 in 0..64:\n        for a2 in 0..64:\n            in0 = load a[0, a0, a2]\n            in1 = load b[a2, a1]\n            v0 = multiply(in0, in1)\n            acc0 <- add(acc0, v0) over a2\n        in2 = load bias[a1]\n        v1 = add(acc0, in2)\n        o[0, a0, a1] = v1"},"inputs":["b","a","bias"],"outputs":[["o","f32",[1,64,64]]]}]},"formed":true,"traced":0,"origins":["ab","o"]}
+  {"loop_ir":{"inputs":["a","b","bias"],"outputs":["o"],"nodes":[
+   {"id":"a","op":"input","outputs":[["a","f32",[1,64,64]]]},
+   {"id":"b","op":"input","outputs":[["b","f32",[64,64]]]},
+   {"id":"bias","op":"input","outputs":[["bias","f32",[64]]]},
+   {"id":"o","op":"loop","attrs":{"body":[
+    "sub s_234dc5837df9(p0 in 0..64, p1 in 0..64) -> v1:",
+    "  for a0 in 0..64:",
+    "    f32 in0 = load a[0, p1, a0]",
+    "    f32 in1 = load b[a0, p0]",
+    "    v0 = in0 * in1",
+    "    acc0 <- add(acc0, v0) over a0",
+    "  f32 in2 = load bias[p0]",
+    "  v1 = acc0 + in2",
+    "for a0 in 0..4096:",
+    "  v0 = call s_234dc5837df9[a, b, bias](a0 % 64, a0 / 64)",
+    "  o[0, a0 / 64, a0 % 64] = v0"
+   ]},"inputs":["a","b","bias"],"outputs":[["o","f32",[1,64,64]]]}
+  ]},"formed":true,"traced":0,"origins":["ab","o"]}
  ],
  "rows": [
-  {"name":"k_matmul_b23738","kernel":0,"pins":{"FAST_MATH":false},"knobs":{"WORK":"t16x16","TILE":"f2x2","REDUCE":""},"latency":{"NVIDIA GeForce RTX 5090":{"emmy_us":2.098621816194358,"tcompile_us":4.087922353188969,"kernels":[0]}}}
+  {"name":"k_matmul_b23738",
+   "kernel":0,
+   "pins":{"FAST_MATH":false},
+   "knobs":{"WORK":"t16x16","TILE":"f2x2","REDUCE":""},
+   "latency":{"NVIDIA GeForce RTX 5090":{"emmy_us":2.098621816194358,"tcompile_us":4.087922353188969,"kernels":[0]}}}
  ]}

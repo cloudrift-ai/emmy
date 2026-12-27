@@ -1,11 +1,32 @@
 {"compute_cap": [9, 0],
  "note": "An f16 128x128x128 matmul whose N-contiguous B is two swizzle atoms wide, on the Hopper warp-group tier: eight warps (two warp groups) stack along M, one m64n128k16 instruction spans the sixteen accumulator cells, K arrives in 64-element chunks through a two-slot TMA ring. The B slab is atom-major (each 64-column atom its own 64 K rows, one TMA box per atom), which is the MN-major canonical layout the descriptor reads; the row-major deposit put every element of this row wrong on the H100 (2026-09-10, plans/hopper-wgmma.md).",
  "programs": [
-  {"inputs":["x0","x1"],"outputs":["matmul"],"nodes":[{"id":"x0","op":"input","outputs":[["x0","f16",[128,128]]]},{"id":"x1","op":"input","outputs":[["x1","f16",[128,128]]]},{"id":"matmul","op":"torch.matmul","inputs":["x0","x1"],"outputs":[["matmul","f16",[128,128]]]}]}
+  {"inputs":["x0","x1"],"outputs":["matmul"],"nodes":[
+   {"id":"x0","op":"input","outputs":[["x0","f16",[128,128]]]},
+   {"id":"x1","op":"input","outputs":[["x1","f16",[128,128]]]},
+   {"id":"matmul","op":"torch.matmul","inputs":["x0","x1"],"outputs":[["matmul","f16",[128,128]]]}
+  ]}
  ],
  "kernels": [
-  {"loop_ir":{"inputs":["x1","x0"],"outputs":["matmul"],"nodes":[{"id":"x0","op":"input","outputs":[["x0","f16",[128,128]]]},{"id":"x1","op":"input","outputs":[["x1","f16",[128,128]]]},{"id":"matmul","op":"loop","attrs":{"body":"for a0 in 0..128:\n    for a1 in 0..128:\n        for a2 in 0..128:\n            in0 = load x0[a0, a2]\n            in1 = load x1[a2, a1]\n            f32 v0 = multiply(in0, in1)\n            acc0 <- add(acc0, v0) over a2\n        matmul[a0, a1] = acc0"},"inputs":["x1","x0"],"outputs":[["matmul","f16",[128,128]]]}]},"formed":true,"traced":0,"origins":["matmul"]}
+  {"loop_ir":{"inputs":["x0","x1"],"outputs":["matmul"],"nodes":[
+   {"id":"x0","op":"input","outputs":[["x0","f16",[128,128]]]},
+   {"id":"x1","op":"input","outputs":[["x1","f16",[128,128]]]},
+   {"id":"matmul","op":"loop","attrs":{"body":[
+    "sub s_bb4ab9d34383(p0 in 0..128, p1 in 0..128) -> acc0:",
+    "  for a0 in 0..128:",
+    "    f16 in0 = load x1[a0, p1]",
+    "    f16 in1 = load x0[p0, a0]",
+    "    f32 v0 = in0 * in1",
+    "    acc0 <- add(acc0, v0) over a0",
+    "for a0 in 0..16384:",
+    "  v0 = call s_bb4ab9d34383[x1, x0](a0 / 128, a0 % 128)",
+    "  matmul[a0 / 128, a0 % 128] = v0"
+   ]},"inputs":["x0","x1"],"outputs":[["matmul","f16",[128,128]]]}
+  ]},"formed":true,"traced":0,"origins":["matmul"]}
  ],
  "rows": [
-  {"name":"k_matmul_819b4f","kernel":0,"pins":{"FAST_MATH":false},"knobs":{"WORK":"w8x1","TILE":"wgmma_m64n128k16_f16_f32/f1x16/k4","REDUCE":"","STAGE":"d2/smem-tma","RASTER":""}}
+  {"name":"k_matmul_819b4f",
+   "kernel":0,
+   "pins":{"FAST_MATH":false},
+   "knobs":{"WORK":"w8x1","TILE":"wgmma_m64n128k16_f16_f32/f1x16/k4","REDUCE":"","STAGE":"d2/smem-tma","RASTER":""}}
  ]}

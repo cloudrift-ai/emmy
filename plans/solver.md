@@ -1057,6 +1057,23 @@ meet next is counted elsewhere: seven more of a stale corpus case, three more th
 four. One staging test (`warp-dense-reshape-across-rows`) joins now and is offered no staged copy for the operand
 read across rows: a question for the schedule space, open.
 
+**The corpus restamp, 2026-12-27.** With the lift's refusal gone the restamp runs through: of 265 cases, 248 are
+restamped and 17 are refused, none crashes. The suite after it, on the VM: **414 failed, 10,499 passed, no errors.**
+
+The 17 refused cases stay red, as the corpus asks: each is a schedule the compiler no longer realizes.
+
+- **10 lose their kernels.** The restamp drops every row, because no fresh kernel writes what the stored pieces wrote:
+  the case pins a cut along a seam the new form does not have, or spells otherwise. `rmsnorm-gqa-b-cut`,
+  `rmsnorm-qk-sdpa-composed-cut`, `gdn-conv-cut-inside-contraction`, `gdn-recurrence-join-shared-key`,
+  `head-major-views-coop-reader`, `head-major-views-place-cut`, `nvfp4-gate-up-requant-full-projection-cut`,
+  `nvfp4-gate-up-requant-place-cut`, `projection-value-read-past-tiled-root`, `recurrence-mma-tile-over-the-sweep`.
+- **7 are not offered their schedule.** The kernel forms, and the schedule space does not offer the pinned tier for
+  it: `sdpa-computed-value-cut-mma`, `fp4-tma-w4a4-two-channel-p2`, `gdn-conv-join-in-place-name` (its cut fork),
+  `f32-computed-b-two-channels-sync-sm70`, `nvfp4-runtime-rows`, `nvfp4-unit-n`, `nvfp4-w4a4-packed-slab`.
+
+What is left of the 414, by cause: about 200 tests of the old form (`test_fold_loop_stores` 47), 77 of the refused
+cases above, 75 form cases, 39 seam or step counts, 9 answers, 8 killed at the limit under load.
+
 ### Third cleanup, 2026-12-27
 
 The owner: "Rerun berserk, and while it's running do another cleanup pass". Not committed.

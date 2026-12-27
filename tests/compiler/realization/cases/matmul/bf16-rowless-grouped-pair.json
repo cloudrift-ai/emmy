@@ -18,23 +18,21 @@
    {"id":"w","op":"input","outputs":[["w","bf16",[4,256,16]]]},
    {"id":"x","op":"input","outputs":[["x","bf16",[256]]]},
    {"id":"relu","op":"loop","attrs":{"body":[
-    "sub s_4aa6122dd93c(p0 in 0..256) -> v0:",
+    "sub s_93a17123d496(p0 in 0..256) -> v0:",
     "  bf16 in0 = load x[p0]",
     "  bf16 v0 = -in0",
-    "sub s_a07d2e19eff0(p0 in 0..4, p1 in 0..16) -> v3:",
+    "sub s_1149b5d6e823(p0 in 0..4, p1 in 0..16) -> v2:",
     "  for a0 in 0..256:",
-    "    v0 = call s_4aa6122dd93c[x](a0)",
+    "    v0 = call s_93a17123d496[x](a0)",
     "    bf16 in0 = load v[p0, a0, p1]",
     "    v1 = in0 * v0",
     "    acc0 <- add(acc0, v1) over a0",
-    "  bf16 v2 = acc0",
-    "  bf16 v3 = relu(v2)",
-    "for a0 in 0..4:",
-    "  for a1 in 0..16:",
-    "    v0 = call s_a07d2e19eff0[x, v](a0, a1)",
-    "    v1 = call s_a07d2e19eff0[x, w](a0, a1)",
-    "    relu[a0, a1] = v1",
-    "    relu_1[a0, a1] = v0"
+    "  bf16 v2 = relu(acc0)",
+    "for a0 in 0..64:",
+    "  v0 = call s_1149b5d6e823[x, v](a0 / 16, a0 % 16)",
+    "  v1 = call s_1149b5d6e823[x, w](a0 / 16, a0 % 16)",
+    "  relu[a0 / 16, a0 % 16] = v1",
+    "  relu_1[a0 / 16, a0 % 16] = v0"
    ]},"inputs":["x","w","v"],"outputs":[["relu","bf16",[4,16]],["relu_1","bf16",[4,16]]]}
   ]},"formed":true,"traced":0,"origins":["matmul","matmul_1","neg","relu","relu_1"]}
  ],

@@ -1,10 +1,34 @@
 {"compute_cap": [12, 0],
  "programs": [
-  {"inputs":["a","b"],"outputs":["o"],"nodes":[{"id":"a","op":"input","outputs":[["a","f16",[{"sym":"seq_len","hint":512},512]]]},{"id":"b","op":"input","outputs":[["b","f16",[512,1024]]]},{"id":"o","op":"torch.matmul","inputs":["a","b"],"outputs":[["o","f16",[{"sym":"seq_len","hint":512},1024]]]}]}
+  {"inputs":["a","b"],"outputs":["o"],"nodes":[
+   {"id":"a","op":"input","outputs":[["a","f16",[{"sym":"seq_len","hint":512},512]]]},
+   {"id":"b","op":"input","outputs":[["b","f16",[512,1024]]]},
+   {"id":"o","op":"torch.matmul","inputs":["a","b"],"outputs":[["o","f16",[{"sym":"seq_len","hint":512},1024]]]}
+  ]}
  ],
  "kernels": [
-  {"loop_ir":{"inputs":["b","a"],"outputs":["o"],"nodes":[{"id":"a","op":"input","outputs":[["a","f16",[{"sym":"seq_len","hint":512},512]]]},{"id":"b","op":"input","outputs":[["b","f16",[512,1024]]]},{"id":"o","op":"loop","attrs":{"body":"for a0 in 0..seq_len:\n    for a1 in 0..1024:\n        for a2 in 0..512:\n            in0 = load a[a0, a2]\n            in1 = load b[a2, a1]\n            f32 v0 = multiply(in0, in1)\n            acc0 <- add(acc0, v0) over a2\n        o[a0, a1] = acc0"},"inputs":["b","a"],"outputs":[["o","f16",[{"sym":"seq_len","hint":512},1024]]]}]},"formed":true,"traced":0,"origins":["o"]}
+  {"loop_ir":{"inputs":["a","b"],"outputs":["o"],"nodes":[
+   {"id":"a","op":"input","outputs":[["a","f16",[{"sym":"seq_len","hint":512},512]]]},
+   {"id":"b","op":"input","outputs":[["b","f16",[512,1024]]]},
+   {"id":"o","op":"loop","attrs":{"body":[
+    "sub s_992a51c22448(p0 in 0..seq_len, p1 in 0..1024) -> acc0:",
+    "  for a0 in 0..512:",
+    "    f16 in0 = load b[a0, p1]",
+    "    f16 in1 = load a[p0, a0]",
+    "    f32 v0 = in0 * in1",
+    "    acc0 <- add(acc0, v0) over a0",
+    "for a0 in 0..seq_len:",
+    "  for a1 in 0..1024:",
+    "    v0 = call s_992a51c22448[b, a](a0, a1)",
+    "    o[a0, a1] = v0"
+   ]},"inputs":["a","b"],"outputs":[["o","f16",[{"sym":"seq_len","hint":512},1024]]]}
+  ]},"formed":true,"traced":0,"origins":["o"]}
  ],
  "rows": [
-  {"name":"k_matmul_5a9f06","kernel":0,"bindings":{"seq_len":512},"pins":{"FAST_MATH":false},"knobs":{"WORK":"w2x2","TILE":"mma_m16n8k16_f16_f32/f2x2/k2","REDUCE":"","STAGE":"d2/smem-async"},"latency":{"NVIDIA GeForce RTX 5090":{"emmy_us":6.195521954470461,"tcompile_us":6.183384702755855,"kernels":[0]}}}
+  {"name":"k_matmul_5a9f06",
+   "kernel":0,
+   "bindings":{"seq_len":512},
+   "pins":{"FAST_MATH":false},
+   "knobs":{"WORK":"w2x2","TILE":"mma_m16n8k16_f16_f32/f2x2/k2","REDUCE":"","STAGE":"d2/smem-async"},
+   "latency":{"NVIDIA GeForce RTX 5090":{"emmy_us":6.195521954470461,"tcompile_us":6.183384702755855,"kernels":[0]}}}
  ]}

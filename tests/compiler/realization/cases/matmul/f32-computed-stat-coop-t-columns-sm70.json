@@ -19,7 +19,7 @@
    {"id":"a","op":"input","outputs":[["a","f32",[17,128]]]},
    {"id":"b","op":"input","outputs":[["b","f32",[128,32]]]},
    {"id":"matmul","op":"loop","attrs":{"body":[
-    "sub s_b6cb226ead76(p0 in 0..17, p1 in 0..128) -> v3:",
+    "sub s_33b12a642a6e(p0 in 0..17, p1 in 0..128) -> v3:",
     "  for a0 in 0..128:",
     "    f32 in0 = load a[p0, a0]",
     "    v0 = square(in0)",
@@ -28,14 +28,15 @@
     "  v2 = rsqrt(v1)",
     "  f32 in1 = load a[p0, p1]",
     "  v3 = in1 * v2",
-    "for a0 in 0..17:",
-    "  for a1 in 0..32:",
-    "    for a2 in 0..128:",
-    "      v0 = call s_b6cb226ead76[a](a0, a2)",
-    "      f32 in0 = load b[a2, a1]",
-    "      v1 = in0 * v0",
-    "      acc0 <- add(acc0, v1) over a2",
-    "    matmul[a0, a1] = acc0"
+    "sub s_06c06bd0c0ce(p0 in 0..17, p1 in 0..32) -> acc0:",
+    "  for a0 in 0..128:",
+    "    v0 = call s_33b12a642a6e[a](p0, a0)",
+    "    f32 in0 = load b[a0, p1]",
+    "    v1 = in0 * v0",
+    "    acc0 <- add(acc0, v1) over a0",
+    "for a0 in 0..544:",
+    "  v0 = call s_06c06bd0c0ce[a, b](a0 / 32, a0 % 32)",
+    "  matmul[a0 / 32, a0 % 32] = v0"
    ]},"inputs":["a","b"],"outputs":[["matmul","f32",[17,32]]]}
   ]},"formed":true,"traced":0,"origins":["add","add_c1_bc","matmul","mul","rsqrt","rsqrt_bc","square","sum_1"]}
  ],

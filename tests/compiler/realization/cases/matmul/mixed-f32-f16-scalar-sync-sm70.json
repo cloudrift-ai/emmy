@@ -12,15 +12,16 @@
    {"id":"a","op":"input","outputs":[["a","f32",[17,128]]]},
    {"id":"b","op":"input","outputs":[["b","f16",[128,32]]]},
    {"id":"matmul","op":"loop","attrs":{"body":[
-    "for a0 in 0..17:",
-    "  for a1 in 0..32:",
-    "    for a2 in 0..128:",
-    "      f16 in0 = load b[a2, a1]",
-    "      f32 v0 = in0",
-    "      f32 in1 = load a[a0, a2]",
-    "      v1 = in1 * v0",
-    "      acc0 <- add(acc0, v1) over a2",
-    "    matmul[a0, a1] = acc0"
+    "sub s_654e65a3a87a(p0 in 0..32, p1 in 0..17) -> acc0:",
+    "  for a0 in 0..128:",
+    "    f16 in0 = load b[a0, p0]",
+    "    f32 v0 = in0",
+    "    f32 in1 = load a[p1, a0]",
+    "    v1 = in1 * v0",
+    "    acc0 <- add(acc0, v1) over a0",
+    "for a0 in 0..544:",
+    "  v0 = call s_654e65a3a87a[b, a](a0 % 32, a0 / 32)",
+    "  matmul[a0 / 32, a0 % 32] = v0"
    ]},"inputs":["a","b"],"outputs":[["matmul","f32",[17,32]]]}
   ]},"formed":true,"traced":0,"origins":["matmul","to"]}
  ],

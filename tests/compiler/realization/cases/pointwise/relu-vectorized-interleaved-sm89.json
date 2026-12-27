@@ -9,11 +9,12 @@
   {"loop_ir":{"inputs":["x"],"outputs":["relu"],"nodes":[
    {"id":"x","op":"input","outputs":[["x","f32",[512,4096]]]},
    {"id":"relu","op":"loop","attrs":{"body":[
-    "for a0 in 0..512:",
-    "  for a1 in 0..4096:",
-    "    f32 in0 = load x[a0, a1]",
-    "    v0 = relu(in0)",
-    "    relu[a0, a1] = v0"
+    "sub s_adbfd8869fa0(p0 in 0..512, p1 in 0..4096) -> v0:",
+    "  f32 in0 = load x[p0, p1]",
+    "  v0 = relu(in0)",
+    "for a0 in 0..2097152:",
+    "  v0 = call s_adbfd8869fa0[x](a0 / 4096, a0 % 4096)",
+    "  relu[a0 / 4096, a0 % 4096] = v0"
    ]},"inputs":["x"],"outputs":[["relu","f32",[512,4096]]]}
   ]},"formed":true,"traced":0,"origins":["relu"]}
  ],

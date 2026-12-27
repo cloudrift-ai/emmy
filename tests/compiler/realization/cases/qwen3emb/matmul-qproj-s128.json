@@ -1,10 +1,32 @@
 {"compute_cap": [12, 0],
  "programs": [
-  {"inputs":["a","b"],"outputs":["o"],"nodes":[{"id":"a","op":"input","outputs":[["a","f32",[1,128,1024]]]},{"id":"b","op":"input","outputs":[["b","f32",[1024,2048]]]},{"id":"o","op":"torch.matmul","inputs":["a","b"],"outputs":[["o","f32",[1,128,2048]]]}]}
+  {"inputs":["a","b"],"outputs":["o"],"nodes":[
+   {"id":"a","op":"input","outputs":[["a","f32",[1,128,1024]]]},
+   {"id":"b","op":"input","outputs":[["b","f32",[1024,2048]]]},
+   {"id":"o","op":"torch.matmul","inputs":["a","b"],"outputs":[["o","f32",[1,128,2048]]]}
+  ]}
  ],
  "kernels": [
-  {"loop_ir":{"inputs":["b","a"],"outputs":["o"],"nodes":[{"id":"a","op":"input","outputs":[["a","f32",[1,128,1024]]]},{"id":"b","op":"input","outputs":[["b","f32",[1024,2048]]]},{"id":"o","op":"loop","attrs":{"body":"for a0 in 0..128:\n    for a1 in 0..2048:\n        for a2 in 0..1024:\n            in0 = load a[0, a0, a2]\n            in1 = load b[a2, a1]\n            v0 = multiply(in0, in1)\n            acc0 <- add(acc0, v0) over a2\n        o[0, a0, a1] = acc0"},"inputs":["b","a"],"outputs":[["o","f32",[1,128,2048]]]}]},"formed":true,"traced":0,"origins":["o"]}
+  {"loop_ir":{"inputs":["a","b"],"outputs":["o"],"nodes":[
+   {"id":"a","op":"input","outputs":[["a","f32",[1,128,1024]]]},
+   {"id":"b","op":"input","outputs":[["b","f32",[1024,2048]]]},
+   {"id":"o","op":"loop","attrs":{"body":[
+    "sub s_e0d7b0df2e4f(p0 in 0..128, p1 in 0..2048) -> acc0:",
+    "  for a0 in 0..1024:",
+    "    f32 in0 = load a[0, p0, a0]",
+    "    f32 in1 = load b[a0, p1]",
+    "    v0 = in0 * in1",
+    "    acc0 <- add(acc0, v0) over a0",
+    "for a0 in 0..262144:",
+    "  v0 = call s_e0d7b0df2e4f[a, b](a0 / 2048, a0 % 2048)",
+    "  o[0, a0 / 2048, a0 % 2048] = v0"
+   ]},"inputs":["a","b"],"outputs":[["o","f32",[1,128,2048]]]}
+  ]},"formed":true,"traced":0,"origins":["o"]}
  ],
  "rows": [
-  {"name":"k_matmul_ff5acd","kernel":0,"pins":{"FAST_MATH":false},"knobs":{"WORK":"t32x8","TILE":"f1x8","REDUCE":"","STAGE":"d1/smem-tma","RASTER":""},"latency":{"NVIDIA GeForce RTX 5090":{"emmy_us":31.247999519109726,"tcompile_us":18.484000116586685,"kernels":[0]}}}
+  {"name":"k_matmul_ff5acd",
+   "kernel":0,
+   "pins":{"FAST_MATH":false},
+   "knobs":{"WORK":"t32x8","TILE":"f1x8","REDUCE":"","STAGE":"d1/smem-tma","RASTER":""},
+   "latency":{"NVIDIA GeForce RTX 5090":{"emmy_us":31.247999519109726,"tcompile_us":18.484000116586685,"kernels":[0]}}}
  ]}
