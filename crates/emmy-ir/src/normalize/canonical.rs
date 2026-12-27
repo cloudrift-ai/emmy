@@ -1252,13 +1252,14 @@ mod tests {
                 .replace("X[", "T[")
                 .replace("Y[", "X[")
                 .replace("T[", "Y[");
+            // The form of the renamed kernel is read with the two names back in their places, wherever a buffer is
+            // named: in a load, and in the buffers a call lists.
+            let back: HashMap<Name, Name> = [("X", "Y"), ("Y", "X")]
+                .map(|(from, to)| (Name::from(from), Name::from(to)))
+                .into();
             let one = text(&normalize_body(&body(kernel)).unwrap());
-            let other = text(&normalize_body(&body(&renamed)).unwrap());
-            let other = other
-                .replace("X[", "T[")
-                .replace("Y[", "X[")
-                .replace("T[", "Y[");
-            assert_eq!(one, other);
+            let other = normalize_body(&body(&renamed)).unwrap();
+            assert_eq!(one, text(&other.rename_buffers(&back)));
         }
     }
 

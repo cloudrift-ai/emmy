@@ -538,6 +538,42 @@ which a guard `b < 3` leaves of a loop of 8, is not the loop `0..3`, and `2..5 o
 `b + 2`. So the sum of the first three columns has two forms, by how it was written. The new case holds the one the
 guard gives, in both its spellings.
 
+### The identity fault, 2026-12-26
+
+The user: "Fix the identity fault". Built, not committed.
+
+The test said a body and its normal form have two identities. The identity was the key of the body as it stands, with
+whatever subroutines it names. So a kernel written out and the same kernel with a subroutine were two identities. On
+main that showed only where a form had a subroutine for repeated work, which the test's one kernel had not; since
+every store is a subroutine it showed everywhere. The doc of the function, in the crate and in Python, already said
+"key the normal form".
+
+- **The identity is the key of the normal form written out.** A body and its normal form have one, and so have two
+  bodies given with other subroutines. A Kernel IR body has no normal form and is keyed as it stands. The normal form
+  asks for the key of a part it is still forming, and has an entry of its own for that, as it stands.
+- Keyed by the normal form with its calls, 22 kernels of the identity cases got another identity when their buffers
+  were renamed: a subroutine that reads three buffers alike lists them by name, and the key read the list in order.
+  Written out there is no call and no list. The crate's own test helper already keyed kernels this way by hand, and
+  now asks the library.
+- **The second failing test was the test's own fault.** It renamed buffers in the text by `X[`, which misses the
+  buffers a call lists. The two forms were the same kernel renamed. It renames the body now.
+
+Measured on the 764 bodies and forms of the form cases:
+
+| | Before | After |
+| --- | --- | --- |
+| A body and its normal form have two identities | 415 | 0 |
+| Cases with more than one identity among their spellings and their form | 272 of 322 | 18 |
+| Crate tests failing | 4 | 2 |
+
+The 18 are the cases that already fail for giving two forms. No form moved, and the form, settle and answer tests
+stand at 79 failing. 455 of the 764 identities moved, so every stored identity of this branch moves again; and since
+the key no longer reads which values are subroutines, a change to the subroutine rule will not move it again.
+
+Not measured: what the normal form and its writing out cost where an identity is asked in a compile. A body that is
+a normal form already is answered from the memo. Left failing: the comparison cases, and `maximum(x, x)` inside a
+subroutine.
+
 ## The exact-box check
 
 Built 2026-12-26, in the solver's tests. It lists the cells the places of a table read, by going through every value
@@ -726,6 +762,34 @@ Limits: one variable. An expression of two coordinates (`(i + j) / 2`, `minimum(
 joined by `||` still need a decision procedure, which is what `expr/presburger.rs` is. Where the two meet is not
 settled: the decision here says whether a test is constant and whether two sums are equal, over any number of
 coordinates, and gives no form.
+
+## A normal form of several coordinates, and what is left for the decision
+
+Reported 2026-12-26 by the session that runs the Lean proof. Checked here: the pull request exists. Not checked: the
+proofs.
+
+PR #1747, a draft, on top of the one-coordinate results. A comparison, a least or a greatest is mixed where its two
+sides together read two coordinates or more.
+
+- **An expression that is a sum of one part for each coordinate** (`8 * i + k`, `i / 2 + j`) has one normal form, the
+  number at the origin and the one-coordinate form of each part. Two that split are equal exactly when they agree on
+  the axes, so the cost is the sum of the one-coordinate bounds and not their product. Both must split:
+  `(i + j) / 2` and `i / 2 + j / 2` agree on the axes and differ at (1, 1).
+- **An expression with nothing mixed** is fixed by its values on a grid that does not grow with the sizes: in each
+  coordinate, its threshold and two periods. So equality, and whether it splits, are exact there with no prover. A
+  quotient of a sum is inside this: `(i + 4 * j) / 4` is `i / 4 + j` and splits; `(i + j) / 2` does not.
+- **On a box of ranges** a function that splits has one normal form, the form of each part on its range.
+- **The limit, proved:** `minimum(i, j)` has no threshold and period in one coordinate that serve every value of the
+  other, and does not split. A mixed comparison, a choice by `j <= i`, a clamp of a sum of two coordinates are
+  outside, and still need a decision procedure.
+
+That session's reading: what is left for `presburger::decided` is the mixed comparison. It is measuring, on the
+branch `claude/nf-cut-measure-1002b3`, every question `decided` is asked at `b16e4a2c7`, sorted into these three
+levels with the time each takes, and holding the answers by values to the decision's for the first two. That
+measurement is also a check of the decision written here, by a method that shares none of its code.
+
+Unchanged and the owner's: digits come first, and quotients and remainders of a box come from the box lemma. Not
+proved: that the two never disagree.
 
 ## Answers from the Lean session
 

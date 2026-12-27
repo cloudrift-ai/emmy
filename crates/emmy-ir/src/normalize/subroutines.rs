@@ -22,7 +22,7 @@ use crate::axis::Axis;
 use crate::body::{Body, Seed, Subroutine};
 use crate::expr::Expression;
 use crate::field::Names;
-use crate::identity::canonicalize_identity;
+use crate::identity::identity_as_it_stands;
 use crate::statement::{Loop, Statement, StatementType, Write};
 use crate::text::definition_text;
 use crate::types::literal_binding;
@@ -115,7 +115,7 @@ fn canonical(sub: &Arc<Subroutine>) -> Result<Arc<Subroutine>> {
     // back: one kernel offers the same seams whatever its buffers are called, and a recurrence, which stays in a
     // stored kernel, keeps one form.
     let stored = storing(sub)?;
-    let identity = canonicalize_identity(&stored, false, None)?;
+    let identity = identity_as_it_stands(&stored, false, None)?;
     let mut ranked: Vec<Name> = identity
         .arguments
         .iter()

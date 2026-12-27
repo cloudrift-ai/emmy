@@ -18,7 +18,6 @@ use emmy_ir::identity::canonicalize_identity;
 use emmy_ir::memo::clear_all;
 use emmy_ir::normalize::{
     canonicalize_expressions, distinct_names, extend_simplify_ctx, normalize_body, optimize_body,
-    written_out,
 };
 use emmy_ir::order::{ordering_constraints_within, topological_sort};
 use emmy_ir::statement::{Layer, Statement};
@@ -90,14 +89,10 @@ fn of_a_kernel(body: &Body) -> bool {
     (body.iter_stmts().iter()).any(|stmt| stmt.layer() == Layer::Kernel)
 }
 
-/// The identity of a kernel, read off its normal form written out, as it is and with its operations clustered.
+/// The identity of a kernel, as it is and with its operations clustered.
 fn identities(given: &Body) -> [String; 2] {
-    let held = match of_a_kernel(given) {
-        true => given.clone(),
-        false => written_out(&normalize_body(given).unwrap()).unwrap(),
-    };
     [false, true].map(|cluster| {
-        let found = canonicalize_identity(&held, cluster, None).unwrap();
+        let found = canonicalize_identity(given, cluster, None).unwrap();
         found.key.hex()
     })
 }
