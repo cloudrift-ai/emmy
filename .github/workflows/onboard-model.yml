@@ -883,7 +883,8 @@ jobs:
     name: Notify Discord
     needs: onboard
     if: ${{ always() }}
-    runs-on: ubuntu-latest
+    runs-on:
+      group: light-runners
     timeout-minutes: 5
     permissions:
       contents: read

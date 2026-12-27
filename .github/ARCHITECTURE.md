@@ -1,8 +1,10 @@
 # GitHub Actions architecture
 
 GitHub Actions owns pull-request checks, package publication, and automated model discovery and onboarding.
-Pull-request lint and packaging use GitHub-hosted runners, while the compiler-heavy test job uses the organization-level
-`ubuntu-runners` builder group. Package publication remains GitHub-hosted. Agent-driven model work uses the separate
+The small jobs (lint, the Rust checks, the proofs, the PyPI upload, the notifications) use the organization-level
+`light-runners` group, and the compiler-heavy test job its `ubuntu-runners` builder group. A light runner has two cores,
+3.5 GB of memory and no Rust toolchain or `pipx`, so a job installs what it needs. The two package builds stay
+GitHub-hosted on `ubuntu-24.04`, whose glibc sets the wheel's platform tag. Agent-driven model work uses the separate
 `agent-runners` group with the `agents` label because it can exceed ordinary hosted-runner limits and needs the tracked
 skills and CloudRift inference endpoint.
 
@@ -10,11 +12,11 @@ skills and CloudRift inference endpoint.
 
 | Workflow | Trigger | Runner | Result |
 | --- | --- | --- | --- |
-| **Tests** | Pull request to `main` | GitHub-hosted + `ubuntu-runners` | Runs Ruff, the complete test suite, and a PyPI package dry run, unless only the proofs or the plans changed. |
-| **Proofs** | Every pull request | GitHub-hosted | Builds the Lean proofs where the pull request changes them, and fails on an unfinished proof. |
-| **Nightly refresh** | Nightly schedule or manual dispatch | `ubuntu-runners` + `agent-runners` / `agents` | Refreshes CPU test durations directly on `main`, refreshes recipe lifecycle tags and onboarding shells on `main`, lists the compiler gaps, fills one hardware golden's missing measurements on a rented CloudRift card, drops the candidate rows the compiler no longer realizes, and posts one summary to #emmy-robots. |
-| **Publish to PyPI** | Manual dispatch or published GitHub release | GitHub-hosted | Verifies the source and distribution, publishes to PyPI, and optionally creates the release. |
-| **Verify or onboard model** | Nightly schedule or manual dispatch | `agent-runners` / `agents` | Qualifies one available exact model/GPU deployment and updates the rolling lifecycle PR. |
+| **Tests** | Pull request to `main` | `light-runners` + `ubuntu-runners` + GitHub-hosted | Runs Ruff, the complete test suite, and a PyPI package dry run, unless only the proofs or the plans changed. |
+| **Proofs** | Every pull request | `light-runners` | Builds the Lean proofs where the pull request changes them, and fails on an unfinished proof. |
+| **Nightly refresh** | Nightly schedule or manual dispatch | `ubuntu-runners` + `agent-runners` / `agents` + `light-runners` | Refreshes CPU test durations directly on `main`, refreshes recipe lifecycle tags and onboarding shells on `main`, lists the compiler gaps, fills one hardware golden's missing measurements on a rented CloudRift card, drops the candidate rows the compiler no longer realizes, and posts one summary to #emmy-robots. |
+| **Publish to PyPI** | Manual dispatch or published GitHub release | GitHub-hosted + `light-runners` | Verifies the source and distribution, publishes to PyPI, and optionally creates the release. |
+| **Verify or onboard model** | Nightly schedule or manual dispatch | `agent-runners` / `agents` + `light-runners` | Qualifies one available exact model/GPU deployment and updates the rolling lifecycle PR. |
 | **Corpus timings** | Weekly schedule or manual dispatch | `agent-runners` / `agents` | Rents one CloudRift card and records its realization corpus timings on a rolling PR. |
 | **Review agent prompts** | Nightly schedule or manual dispatch | `agent-runners` / `agents` | Reads the last discovery and qualification run and corrects one agent prompt when its wording caused the failure. |
 
@@ -40,7 +42,7 @@ outside the repository, post that body to GitHub, and leave the tracked template
 
 **Tests** runs four parallel jobs. A newer commit cancels the previous run for the same pull request. A short job ahead
 of them reads the diff, and all four are skipped where the pull request changes only `proofs/` and `plans/`, which no
-test reads. The GitHub-hosted lint job installs Ruff alone and runs its check and format verification. The
+test reads. The lint job installs Ruff alone and runs its check and format verification. The
 compiler-heavy job uses `ubuntu-runners` for `make test`, including `tests/github/` coverage for helpers under
 `.github/scripts/` and `.github/workflows/scripts/`. Hugging Face downloads used by tests are cached because anonymous
 shared-runner traffic is rate-limited. A separate GitHub-hosted bare-Python job runs `make pypi-dist`, the exact
@@ -51,7 +53,7 @@ permission and does not use deployment credentials. The test step has a 60-minut
 and reuses the environment installed before that step; the outer 70-minute job allowance also covers dependency
 installation and cache setup.
 
-The native-runtime job runs Rustfmt, Clippy with warnings denied, and locked Cargo tests on a GitHub-hosted runner,
+The native-runtime job runs Rustfmt, Clippy with warnings denied, and locked Cargo tests on a light runner,
 where the pull request changes the crates, the Cargo files or the case files under `tests/` that the crate tests read.
 A crate test that reads another folder adds it to that list. A change to Rust alone still runs the Python suite.
 These checks require no GPU. Native GPU parity and failure recovery run through `make test-native` on supplied hardware.
@@ -111,11 +113,11 @@ on its card, a tune of every kernel `emmy candidates build --json` lists as unde
 built again from the tune DB those tunes wrote, returned with that tune DB. No workflow runs it; the
 `refresh-candidates` skill does, on a rented card or a box handed to it.
 
-The workflow ends with one GitHub-hosted notification job that waits for every other job and posts a single summary to
+The workflow ends with one notification job on a light runner that waits for every other job and posts a single summary to
 #emmy-robots: each job's result, whether the durations changed, the compiler gaps, the golden fill, the candidate
 rows that realize, and the discovery outcome described below; a
-discovery agent that stopped short reports how many tool calls and notes it finished (`discovery_partial.jq`). Because that job is independent of the self-hosted ones, it still
-reports a failure, cancellation, or timeout.
+discovery agent that stopped short reports how many tool calls and notes it finished (`discovery_partial.jq`). Because that job runs in another runner group than the ones it reports on, it still
+reports their failure, cancellation, or timeout.
 
 ## Package publication
 
@@ -295,7 +297,7 @@ model, expected lifecycle tag, and compact deployment and measured-performance s
 lane. The workflow then commits those artifacts, rebases on the latest default branch, and updates or opens the
 rolling model lifecycle PR using renewable GitHub App credentials for the long-running push path.
 
-The nightly refresh and the onboarding workflow each finish with a separate GitHub-hosted notification job, built by
+The nightly refresh and the onboarding workflow each finish with a separate notification job, built by
 one script, `.github/scripts/discord_notification.py`, so every message has the same shape: a titled embed colored by
 the result, linked to the run, with one field per fact. The nightly summary groups only recipe entries actually
 modified by discovery under their resulting lifecycle and includes each current heat score.

@@ -13,7 +13,8 @@ jobs:
   # No test reads the proofs or the plans, so a pull request that changes nothing else skips every job below. A skipped
   # job passes a required check; a workflow that a path filter skips never reports one.
   changes:
-    runs-on: ubuntu-latest
+    runs-on:
+      group: light-runners
     outputs:
       code: ${{ steps.diff.outputs.code }}
       rust: ${{ steps.diff.outputs.rust }}
@@ -37,9 +38,15 @@ jobs:
   native:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
-    runs-on: ubuntu-latest
+    runs-on:
+      group: light-runners
     steps:
       - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
       - name: Check native runtime
         run: |
           cargo fmt --all --check
@@ -49,13 +56,17 @@ jobs:
   lint:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-latest
+    runs-on:
+      group: light-runners
     steps:
       - uses: actions/checkout@v4
 
       # Ruff alone: it reads the sources and needs neither the dependencies nor the Rust extensions.
       - name: Install Ruff
-        run: pipx install ruff
+        run: |
+          python3 -m venv "$RUNNER_TEMP/ruff"
+          "$RUNNER_TEMP/ruff/bin/pip" install ruff
+          echo "$RUNNER_TEMP/ruff/bin" >> "$GITHUB_PATH"
 
       - name: Ruff check
         run: ruff check

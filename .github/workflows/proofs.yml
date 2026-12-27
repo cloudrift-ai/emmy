@@ -15,7 +15,8 @@ permissions:
 jobs:
   # `make proofs` fails on a `sorry` and on a new axiom under a theorem.
   proofs:
-    runs-on: ubuntu-latest
+    runs-on:
+      group: light-runners
     timeout-minutes: 30
     steps:
       # The merge commit and its parents: the first parent is the base branch.
