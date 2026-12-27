@@ -49,7 +49,8 @@ theorem mem_sides {d : Point m} (v : Fin n → Point m) (r : Fin n → ℕ) : �
     obtain ⟨hj, nodup⟩ := List.nodup_cons.1 nodup
     have moved (x : Fin n → ℤ) (a : ℤ) (h : x j = 0) :
         ∑ i, Function.update x j a i • v i = ∑ i, x i • v i + a • v j := by
-      rw [← Finset.add_sum_erase _ _ (Finset.mem_univ j), ← Finset.add_sum_erase _ (fun i => x i • v i) (Finset.mem_univ j)]
+      rw [← Finset.add_sum_erase _ _ (Finset.mem_univ j),
+        ← Finset.add_sum_erase _ (fun i => x i • v i) (Finset.mem_univ j)]
       rw [Finset.sum_congr rfl fun i hi => by rw [Function.update_of_ne (Finset.ne_of_mem_erase hi)]]
       simp [h, add_comm]
     simp only [List.map_cons, mem_cons, mem_sides v r nodup]
@@ -107,8 +108,8 @@ theorem sum_long (P : Place n m) {x : Fin n → ℤ} (h : ∀ i, ¬ 2 ≤ P.rang
   exact Finset.sum_subtype _ (by simp) _
 
 /-- What a proper place adds up from different whole numbers is different, where the loops of one trip agree. -/
-theorem tie_solved : Statement.tie_solved := by
-  intro n m P hP x y short same
+theorem fixed_by_sum {P : Place n m} (hP : P.Proper) {x y : Fin n → ℤ} (short : ∀ i, P.range i = 1 → x i = y i)
+    (same : ∑ i, x i • P.column i = ∑ i, y i • P.column i) : x = y := by
   have ind := Fintype.linearIndependent_iff.1 ((place_proper n m P).1 hP).2 fun i => x i - y i
   have zero (i) (hi : ¬ 2 ≤ P.range i) : x i - y i = 0 := sub_eq_zero.2 (short i (by have := hP.1 i; omega))
   have sum : ∑ i : {i // 2 ≤ P.range i}, (x i - y i) • P.column i = 0 := by
@@ -120,7 +121,7 @@ theorem tie_solved : Statement.tie_solved := by
   · exact sub_eq_zero.1 (zero i hi)
 
 theorem place_injective : Statement.place_injective := fun n m P hP x hx y hy same =>
-  tie_solved n m P hP x y (fun i hi => by
+  fixed_by_sum hP (fun i hi => by
     rw [Place.trip_zero hx (i := i) (by omega), Place.trip_zero hy (i := i) (by omega)]) (add_left_cancel same)
 
 /-! ### The canonical spelling, computed -/
@@ -196,12 +197,14 @@ theorem side_injective {P : Place n m} (hP : P.Proper) : Function.Injective (sid
   intro i j h
   by_contra ne
   have ne' : j.1 ≠ i.1 := fun e => ne (Subtype.ext e.symm)
-  have off (a b : ℤ) (l) (hl : P.range l = 1) : (Pi.single i.1 a + Pi.single j.1 b : Fin n → ℤ) l = (0 : Fin n → ℤ) l := by
+  have off (a b : ℤ) (l) (hl : P.range l = 1) :
+      (Pi.single i.1 a + Pi.single j.1 b : Fin n → ℤ) l = (0 : Fin n → ℤ) l := by
     have hi : l ≠ i.1 := fun e => by have := i.2; rw [← e] at this; omega
     have hj : l ≠ j.1 := fun e => by have := j.2; rw [← e] at this; omega
     simp [hi, hj]
   have no (b : ℤ) (zero : P.column i + b • P.column j = 0) : False := by
-    have := congrFun (tie_solved n m P hP _ 0 (off 1 b) (by simpa [add_smul, Finset.sum_add_distrib, Pi.single_apply, ite_smul] using zero)) i.1
+    have := congrFun (fixed_by_sum hP (off 1 b) (by
+      simpa [add_smul, Finset.sum_add_distrib, Pi.single_apply, ite_smul] using zero)) i.1
     simp [ne'.symm] at this
   obtain h | h := abs_eq_abs.1 (Prod.mk.inj h).1
   · exact no (-1) (by simp only at h; rw [h]; simp)
@@ -217,8 +220,8 @@ theorem same_sides {P : Place n m} {Q : Place k m} (hP : P.Proper) (hQ : Q.Prope
     rw [mem_side, mem_side]
     exact (box_sides _ _ _ hP.2 hQ.2 ((same_points hP hQ).1 h)).mem_iff
   exact ⟨(Equiv.ofInjective _ (side_injective hP)).trans
-    ((Equiv.subtypeEquivRight fun s => Set.ext_iff.1 same s).trans (Equiv.ofInjective _ (side_injective hQ)).symm), fun i => by
-      simp [Equiv.apply_ofInjective_symm (side_injective hQ)]⟩
+    ((Equiv.subtypeEquivRight fun s => Set.ext_iff.1 same s).trans (Equiv.ofInjective _ (side_injective hQ)).symm),
+    fun i => by simp [Equiv.apply_ofInjective_symm (side_injective hQ)]⟩
 
 theorem same_cells_link : Statement.same_cells_link := by
   intro n k m P Q hP hQ h

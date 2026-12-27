@@ -89,7 +89,7 @@ theorem tie_exists : Statement.tie_exists := by
     · rw [trip_zero hy hj, zero_smul, zero_smul]
   -- the writer stores the cell at one trip, and that is this one
   have : writerTrip M (at_ 0) y = at_ y := by
-    refine tie_solved n m W hW _ _ (fun i hi => ?_) (add_left_cancel (same.trans (h y hy).2.symm))
+    refine fixed_by_sum hW (fun i hi => ?_) (add_left_cancel (same.trans (h y hy).2.symm))
     have short {x} (hx : x ∈ W.trips) : x i = 0 := trip_zero hx (by omega)
     rw [short (h y hy).1, writerTrip, short h0.1, add_zero]
     refine Finset.sum_eq_zero fun j _ => ?_
@@ -109,31 +109,46 @@ theorem tie_unique : Statement.tie_unique := by
   rw [writerTrip_step, writerTrip_step, hc] at this
   exact add_right_cancel this
 
+/-- The equations say that the writer's cell at `M y + c` is the one the reader loads at `y`. -/
+theorem solves_cell {W : Place n m} {R : Place k m} {M c} (h : W.Solves R M c) {y : Fin k → ℤ} (hy : y ∈ R.trips) :
+    W.cell (writerTrip M c y) = R.cell y := by
+  rw [cell_writerTrip, h.1, cell]
+  refine congrArg _ (Finset.sum_congr rfl fun j _ => ?_)
+  by_cases hj : 2 ≤ R.range j
+  · rw [h.2.1 j hj]
+  · rw [trip_zero hy hj, zero_smul, zero_smul]
+
 theorem tie_check : Statement.tie_check := by
   intro n k m W R M c pos
   have ends (i : Fin n) := sum_ends k (M i) R.range pos
   constructor
   · intro h
-    have corner : W.cell c = R.corner := by
-      have := (h 0 (zero_trip pos)).2
-      rwa [writerTrip_zero, cell_zero] at this
-    refine ⟨corner, fun j hj => ?_, fun i => ⟨?_, ?_⟩⟩
+    have corner := h 0 (zero_trip pos)
+    rw [writerTrip_zero, cell_zero] at corner
+    refine ⟨⟨corner.2, fun j hj => ?_, fun i hi => ?_⟩, fun i => ⟨?_, ?_⟩⟩
     · have := (h _ (step_trip pos hj)).2
-      rw [cell_writerTrip, corner, cell_step] at this
+      rw [cell_writerTrip, corner.2, cell_step] at this
       simpa [Pi.single_apply, ite_smul] using add_left_cancel this
+    · have hc : c i = 0 := trip_zero corner.1 (by omega)
+      refine ⟨hc, fun j hj => ?_⟩
+      have := trip_zero (h _ (step_trip pos hj)).1 (i := i) (by omega)
+      rwa [writerTrip_step, hc, add_zero] at this
     · exact (mem_trips.1 (h _ (mem_trips.2 (ends i).1)).1 i).1
     · exact (mem_trips.1 (h _ (mem_trips.2 (ends i).2.1)).1 i).2
-  · rintro ⟨corner, columns, inside⟩ y hy
-    refine ⟨mem_trips.2 fun i => ?_, ?_⟩
-    · obtain ⟨low, high⟩ := (ends i).2.2 y (mem_trips.1 hy)
-      have := inside i
-      simp only [writerTrip] at this ⊢
-      omega
-    · rw [cell_writerTrip, corner, cell]
-      refine congrArg _ (Finset.sum_congr rfl fun j _ => ?_)
-      by_cases hj : 2 ≤ R.range j
-      · rw [columns j hj]
-      · rw [trip_zero hy hj, zero_smul, zero_smul]
+  · rintro ⟨solves, inside⟩ y hy
+    refine ⟨mem_trips.2 fun i => ?_, solves_cell solves hy⟩
+    obtain ⟨low, high⟩ := (ends i).2.2 y (mem_trips.1 hy)
+    have := inside i
+    simp only [writerTrip] at this ⊢
+    omega
+
+theorem tie_solved : Statement.tie_solved := by
+  intro n k m W R hW M c M' c' ⟨h1, h2, h3⟩ ⟨h1', h2', h3'⟩
+  refine ⟨fixed_by_sum hW (fun i hi => ?_) (add_left_cancel (h1.trans h1'.symm)), fun i j hj => ?_⟩
+  · rw [(h3 i hi).1, (h3' i hi).1]
+  · refine congrFun (fixed_by_sum hW (x := fun i => M i j) (y := fun i => M' i j) (fun i hi => ?_)
+      ((h2 j hj).trans (h2' j hj).symm)) i
+    rw [(h3 i hi).2 j hj, (h3' i hi).2 j hj]
 
 /-! ### Sharing loops -/
 
@@ -159,9 +174,17 @@ theorem tie_dependences : Statement.tie_dependences := by
   simp only [dependences, List.mem_map, Finset.mem_toList, Finset.mem_filter, Finset.mem_product, Prod.exists]
   constructor
   · rintro ⟨x, y, ⟨⟨hx, hy⟩, e⟩, rfl⟩
-    exact ⟨y, hy, by rw [place_injective n m W hW hx (h y hy).1 (e.trans (h y hy).2.symm)]⟩
-  · rintro ⟨y, hy, rfl⟩
-    exact ⟨_, y, ⟨⟨(h y hy).1, hy⟩, (h y hy).2⟩, rfl⟩
+    -- the writer stores the cell at `x`, and a loop of one trip is at 0 in both
+    obtain rfl : x = writerTrip M c y := by
+      refine fixed_by_sum hW (fun i hi => ?_) (add_left_cancel (e.trans (solves_cell h hy).symm))
+      rw [trip_zero hx (by omega), writerTrip, (h.2.2 i hi).1, add_zero]
+      refine (Finset.sum_eq_zero fun j _ => ?_).symm
+      by_cases hj : 2 ≤ R.range j
+      · rw [(h.2.2 i hi).2 j hj, zero_mul]
+      · rw [trip_zero hy hj, mul_zero]
+    exact ⟨y, hy, hx, rfl⟩
+  · rintro ⟨y, hy, hx, rfl⟩
+    exact ⟨_, y, ⟨⟨hx, hy⟩, solves_cell h hy⟩, rfl⟩
 
 /-- Lists that are no greater entry by entry, over the first `d`, are in order there. -/
 theorem take_le : ∀ (d : ℕ) (x y : Trip) (hx : d ≤ x.length) (hy : d ≤ y.length),
@@ -176,7 +199,7 @@ theorem take_le : ∀ (d : ℕ) (x y : Trip) (hx : d ≤ x.length) (hy : d ≤ y
 
 theorem share_back : Statement.share_back := by
   intro n k m W R M c hW h d hn hk back s hs
-  obtain ⟨y, hy, rfl⟩ := (tie_dependences n k m W R M c hW h s).1 hs
+  obtain ⟨y, hy, -, rfl⟩ := (tie_dependences n k m W R M c hW h s).1 hs
   refine take_le d _ _ (by simpa using hn) (by simpa using hk) fun i hi => ?_
   obtain ⟨a, ha, e⟩ := back ⟨i, hi⟩
   have := e y hy
@@ -185,9 +208,9 @@ theorem share_back : Statement.share_back := by
   omega
 
 theorem share_ahead : Statement.share_ahead := by
-  rintro n k m W R M c hW pos h ⟨a, ha, e⟩ legal
-  have := legal _ ((tie_dependences _ _ m W R M c hW h _).2 ⟨0, zero_trip pos, rfl⟩)
-  simp only [List.ofFn_succ, List.take_succ_cons, List.take_zero, e 0 (zero_trip pos)] at this
+  rintro n k m W R M c hW h ⟨y, hy, hx⟩ ⟨a, ha, e⟩ legal
+  have := legal _ ((tie_dependences _ _ m W R M c hW h _).2 ⟨y, hy, hx, rfl⟩)
+  simp only [List.ofFn_succ, List.take_succ_cons, List.take_zero, e y hy] at this
   exact this.not_gt (List.cons_lt_cons_iff.2 (.inl (lt_add_of_pos_right _ ha)))
 
 end NormalForm

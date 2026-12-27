@@ -440,9 +440,7 @@ theorem along {b e d v : Point m} {n : ℕ} {s t : List (Point m × ℕ)} (is : 
   have only : ((v, n) :: s).filter (fun x => φ x.1 = 0) = [(v, n)] := by
     rw [List.filter_cons_of_pos (by simpa using hv), List.filter_eq_nil_iff.2]
     intro x hx
-    have ne : x.1 ≠ v := fun e => (List.nodup_cons.1 (independent_iff.1 is).1).1 (by
-      rw [← e]
-      exact edge_mem hx)
+    have ne : x.1 ≠ v := fun e => (List.nodup_cons.1 (independent_iff.1 is).1).1 (e ▸ (edge_mem hx : x.1 ∈ s.map (·.1)))
     simp [hφ x (List.mem_cons_of_mem _ hx), ne]
   obtain ⟨b', e', same⟩ := two_faces hs ht both φ hd.ge
   rw [only] at same
@@ -465,24 +463,22 @@ theorem along {b e d v : Point m} {n : ℕ} {s t : List (Point m × ℕ)} (is : 
     exact ⟨l - l', by rw [sub_smul, ← h, ← h']; module⟩
   -- so it has one edge
   obtain ⟨w, M, rfl⟩ : ∃ w M, r = [(w, M)] := by
-    match r, ir, edge with
-    | [], _, _ =>
-      have h0 := mem_nil.1 ((same b').2 (.inl ⟨0, by omega, by simp⟩))
+    rcases r with _ | ⟨⟨w, M⟩, _ | ⟨y, r⟩⟩
+    · have h0 := mem_nil.1 ((same b').2 (.inl ⟨0, by omega, by simp⟩))
       have h1 := mem_nil.1 ((same (b' + v)).2 (.inl ⟨1, by omega, by simp⟩))
       rw [h0, add_eq_left] at h1
       exact absurd h1 (LinearIndependent.ne_zero (⟨0, by simp⟩ : Fin ((v, n) :: s).length) is)
-    | [(w, M)], _, _ => exact ⟨w, M, rfl⟩
-    | x :: y :: _, ir, edge =>
-      obtain ⟨l, hl⟩ := edge (x := x) (by simp)
+    · exact ⟨w, M, rfl⟩
+    · obtain ⟨l, hl⟩ := edge (x := (w, M)) (by simp)
       obtain ⟨l', hl'⟩ := edge (x := y) (by simp)
       have hx : k * l' = 0 := ir.head (by
-        have : (k * l') • x.1 = (l * k) • y.1 := by
+        have : (k * l') • w = (l * k) • y.1 := by
           rw [mul_comm k, mul_smul, hl, mul_smul, hl', smul_comm]
         rw [this]
         exact Submodule.smul_mem _ _ (Submodule.subset_span (edge_mem (by simp))))
       rw [(mul_eq_zero.1 hx).resolve_left hk, zero_smul] at hl'
       exact absurd ((smul_eq_zero.1 hl').resolve_left hk)
-        (LinearIndependent.ne_zero (⟨1, by simp⟩ : Fin (x :: y :: _).length) ir)
+        (LinearIndependent.ne_zero (⟨1, by simp⟩ : Fin ((w, M) :: y :: r).length) ir)
   have w0 : w ≠ 0 := LinearIndependent.ne_zero (⟨0, by simp⟩ : Fin [(w, M)].length) ir
   have cancel {i j : ℤ} (h : i • w = j • w) : i = j := smul_left_injective ℤ w0 h
   have row' {p} : Mem p e' [(w, M)] ↔ ∃ a : ℕ, a < M ∧ p = e' + (a : ℤ) • w := by

@@ -801,22 +801,20 @@ def sum_ends : Prop :=
     ∀ y : Fin k → ℤ, (∀ j, 0 ≤ y j ∧ y j < r j) →
       ∑ j, a j * Place.lowTrip a r j ≤ ∑ j, a j * y j ∧ ∑ j, a j * y j ≤ ∑ j, a j * Place.highTrip a r j
 
-/-- **The check of a tie, with no search and no trip listed.** The writer's cell at `c` is the reader's corner. Each column
-of the reader is the sum of the writer's columns that `M` says. And each coordinate of the writer's trip is in its range
-at the two ends. -/
+/-- **The check of a tie, with no search and no trip listed.** `M` and `c` solve the equations, and each coordinate of the
+writer's trip is in its range at the two ends. -/
 def tie_check : Prop :=
   ∀ (n k m : ℕ) (writer : Place n m) (reader : Place k m) (M : Fin n → Fin k → ℤ) (c : Fin n → ℤ),
     (∀ j, 0 < reader.range j) →
-    (writer.Tied reader M c ↔ writer.cell c = reader.corner ∧
-      (∀ j, 2 ≤ reader.range j → ∑ i, M i j • writer.column i = reader.column j) ∧
+    (writer.Tied reader M c ↔ writer.Solves reader M c ∧
       ∀ i, 0 ≤ Place.writerTrip M c (Place.lowTrip (M i) reader.range) i ∧
         Place.writerTrip M c (Place.highTrip (M i) reader.range) i < writer.range i)
 
-/-- The equations of the check have one solution at most, once the writer's loops of one trip are put at 0. So `M` and `c`
-are solved for and not searched for. -/
+/-- The equations have one solution at most. So `M` and `c` are solved for and not searched for. -/
 def tie_solved : Prop :=
-  ∀ (n m : ℕ) (writer : Place n m), writer.Proper → ∀ x y : Fin n → ℤ,
-    (∀ i, writer.range i = 1 → x i = y i) → ∑ i, x i • writer.column i = ∑ i, y i • writer.column i → x = y
+  ∀ (n k m : ℕ) (writer : Place n m) (reader : Place k m), writer.Proper →
+    ∀ M c M' c', writer.Solves reader M c → writer.Solves reader M' c' →
+      c = c' ∧ ∀ i j, 2 ≤ reader.range j → M i j = M' i j
 
 /-- The writer's coordinate `i` is the reader's coordinate `j` plus `a` at every trip exactly when row `i` of `M` is that
 one coordinate and `a` is the entry of `c`. With `a` zero it is **the same loop, trip to trip**. -/
@@ -826,25 +824,26 @@ def same_loop : Prop :=
     ((∀ y ∈ reader.trips, Place.writerTrip M c y i = y j + a) ↔
       c i = a ∧ ∀ l, 2 ≤ reader.range l → M i l = if l = j then 1 else 0)
 
-/-- The dependences of a tied reader are the pairs `(M y + c, y)`. -/
+/-- **The dependences are the pairs `(M y + c, y)`** where `M y + c` is a trip of the writer. For a tied reader that is
+every trip `y`. The equations are enough: the reader may load other cells as well, which the writer does not store. -/
 def tie_dependences : Prop :=
-  ∀ (n k m : ℕ) (writer : Place n m) (reader : Place k m) M c, writer.Proper → writer.Tied reader M c →
-    ∀ s, s ∈ Place.dependences writer reader ↔
-      ∃ y ∈ reader.trips, s = (List.ofFn (Place.writerTrip M c y), List.ofFn y)
+  ∀ (n k m : ℕ) (writer : Place n m) (reader : Place k m) M c, writer.Proper → writer.Solves reader M c →
+    ∀ s, s ∈ Place.dependences writer reader ↔ ∃ y ∈ reader.trips, Place.writerTrip M c y ∈ writer.trips ∧
+      s = (List.ofFn (Place.writerTrip M c y), List.ofFn y)
 
 /-- **Sharing `d` loops is legal** where in each of them the writer's trip is the reader's own coordinate less a number
 that is zero or more. Both nests have those loops. -/
 def share_back : Prop :=
-  ∀ (n k m : ℕ) (writer : Place n m) (reader : Place k m) M c, writer.Proper → writer.Tied reader M c →
+  ∀ (n k m : ℕ) (writer : Place n m) (reader : Place k m) M c, writer.Proper → writer.Solves reader M c →
     ∀ (d : ℕ) (hn : d ≤ n) (hk : d ≤ k),
       (∀ i : Fin d, ∃ a ≥ 0, ∀ y ∈ reader.trips, Place.writerTrip M c y (i.castLE hn) = y (i.castLE hk) - a) →
         LegalToShare (Place.dependences writer reader) d
 
 /-- **Sharing one loop is not legal** where in the first the writer's trip is the reader's coordinate plus a number above
-zero. So no deeper sharing is (`legal_depths`). -/
+zero, and the reader loads some cell the writer stores. So no deeper sharing is (`legal_depths`). -/
 def share_ahead : Prop :=
-  ∀ (n k m : ℕ) (writer : Place (n + 1) m) (reader : Place (k + 1) m) M c, writer.Proper →
-    (∀ j, 0 < reader.range j) → writer.Tied reader M c →
+  ∀ (n k m : ℕ) (writer : Place (n + 1) m) (reader : Place (k + 1) m) M c, writer.Proper → writer.Solves reader M c →
+    (∃ y ∈ reader.trips, Place.writerTrip M c y ∈ writer.trips) →
       (∃ a > 0, ∀ y ∈ reader.trips, Place.writerTrip M c y 0 = y 0 + a) →
         ¬ LegalToShare (Place.dependences writer reader) 1
 

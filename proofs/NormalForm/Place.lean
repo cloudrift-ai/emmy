@@ -70,6 +70,19 @@ the writer stores there the cell that the reader loads. -/
 def Tied (writer : Place n m) (reader : Place k m) (M : Fin n → Fin k → ℤ) (c : Fin n → ℤ) : Prop :=
   ∀ y ∈ reader.trips, writerTrip M c y ∈ writer.trips ∧ writer.cell (writerTrip M c y) = reader.cell y
 
+instance (writer : Place n m) (reader : Place k m) M c : Decidable (writer.Tied reader M c) :=
+  inferInstanceAs (Decidable (∀ _ ∈ _, _))
+
+/-- **The equations of a tie.** The writer's cell at `c` is the reader's corner, and each column of the reader is the sum
+of the writer's columns that `M` says. A loop of the writer that takes one trip stays at 0. The columns of the reader's
+loops of one trip do not count. -/
+def Solves (writer : Place n m) (reader : Place k m) (M : Fin n → Fin k → ℤ) (c : Fin n → ℤ) : Prop :=
+  writer.cell c = reader.corner ∧ (∀ j, 2 ≤ reader.range j → ∑ i, M i j • writer.column i = reader.column j) ∧
+    ∀ i, writer.range i = 1 → c i = 0 ∧ ∀ j, 2 ≤ reader.range j → M i j = 0
+
+instance (writer : Place n m) (reader : Place k m) M c : Decidable (writer.Solves reader M c) :=
+  inferInstanceAs (Decidable (_ ∧ _ ∧ _))
+
 /-- The trip at which `∑ j, a j * y j` is least: a coordinate is at its last value where its factor is below zero, and at
 0 where it is not. -/
 def lowTrip (a : Fin k → ℤ) (range : Fin k → ℕ) : Fin k → ℤ := fun j => if a j < 0 then range j - 1 else 0
