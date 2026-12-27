@@ -366,6 +366,27 @@ mod tests {
                 &[4, 2],
                 &["_k0 + _k1", "_k1"],
             ),
+            // The same nest from unequal parts: two in the first row and one in the second.
+            (
+                &[
+                    (&["a", "0"], &[("a", 2)]),
+                    (&["a + 2", "0"], &[("a", 2)]),
+                    (&["a + 1", "1"], &[("a", 4)]),
+                ],
+                &[4, 2],
+                &["_k0 + _k1", "_k1"],
+            ),
+            // And from rows of two, where a step between two corners lies along the loop.
+            (
+                &[
+                    (&["a", "0"], &[("a", 2)]),
+                    (&["a + 2", "0"], &[("a", 2)]),
+                    (&["a + 1", "1"], &[("a", 2)]),
+                    (&["a + 3", "1"], &[("a", 2)]),
+                ],
+                &[4, 2],
+                &["_k0 + _k1", "_k1"],
+            ),
             // A loop walked backwards beside the same loop forwards.
             (
                 &[(&["3 - i"], &[("i", 4)]), (&["i + 4"], &[("i", 4)])],

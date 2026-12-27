@@ -127,6 +127,24 @@ that touches the same buffers. And a writer and its reader are not parts of one 
 says one thing of them: the shared loop runs over the trips of both, and where one runs over fewer it needs a
 guard.
 
+**Proved since, by the Lean session** (drafts, stacked on #1752):
+
+- #1754, the cover and the count for parts of one index: parts of which no two share a trip are together a box of
+  trips exactly when they have as many trips as the box around them. The order of the parts changes nothing. Five
+  boxes laid as a pinwheel are 3 by 3 together though no two of them are a box: the count finds it and joining two
+  at a time does not. The stated limit is the row that starts one further on each time, where the cover has to take
+  a direction that is no loop of the parts.
+- For that limit its first guess, the parts' own loops and the box of their corners, was refuted by two examples:
+  unequal parts, and a step between corners that lies along a loop. **The cover as built passes both;** they are in
+  its test. It does not take the corners: it takes the parts that stand on one line of the loops' steps together,
+  and the box of where those lines start. A proof of a rule of that kind, the directions read off the least cells,
+  is under way there.
+- #1753, a place with a threshold: an index that bends at a number of one coordinate is cut where it turns, each
+  piece a plain sum, and every answer is that of the pieces. `maximum(x - c, 0)`, `minimum(x, c)` and a choice on
+  `x <= c` have two pieces at most. Two pieces can read one cell though neither repeats, `a < 4 ? a : a - 4` over
+  eight. It is the short cut for a clamp where the lifting would ask the decision for two cases, and it proves the
+  unsafe reading both ways: `S[maximum(t - 3, 2)]` read as its inner sum shares a loop, and cut it does not.
+
 ## The subroutine rule
 
 Two values are candidates where they compute the same thing from what they load, as `ea5fba3f5` reads a value: that

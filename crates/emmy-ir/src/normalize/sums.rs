@@ -262,15 +262,30 @@ fn under(
         let Some((op, form)) = terms(reader, scope, counts) else {
             continue;
         };
-        let parts: Vec<Part> = (form.terms.iter())
+        let alone: Vec<(f64, Name, Body)> = (form.terms.iter())
             .filter_map(|(by, term)| Some((*by, *term.as_var()?)))
             .filter(|(_, name)| counts.get(name) == Some(&1))
-            .map(|(by, name)| {
-                let body = as_one_loop(&ahead.cone(&[name])?, around)?;
-                let walk = Walk::of(&body, name, op);
+            .map(|(by, name)| Ok((by, name, ahead.cone(&[name])?)))
+            .collect::<Result<_>>()?;
+        // A part goes with another only where the two are taken as often and read the same buffers
+        // ([`one_reduction`]), which is told ahead of reading either as one loop: most terms of most sums stand alone.
+        let reads: Vec<HashSet<Name>> = (alone.iter())
+            .map(|(_, _, cone)| cone.buffers().0.iter().copied().collect())
+            .collect();
+        let met = |at: &usize| {
+            let alike =
+                |other: &usize| alone[*other].0 == alone[*at].0 && reads[*other] == reads[*at];
+            (0..alone.len()).any(|other| other != *at && alike(&other))
+        };
+        let parts: Vec<Part> = (0..alone.len())
+            .filter(met)
+            .map(|at| {
+                let (by, name, cone) = &alone[at];
+                let body = as_one_loop(cone, around)?;
+                let walk = Walk::of(&body, *name, op);
                 Ok(Part {
-                    by,
-                    name,
+                    by: *by,
+                    name: *name,
                     body,
                     walk,
                 })

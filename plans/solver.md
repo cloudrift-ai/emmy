@@ -764,6 +764,42 @@ held by other steps: the guard that becomes a range, the clamp, the two forms of
 
 Not run: the whole suite, the lowering beyond four pass files, the goldens.
 
+## Where the normal form is slow, 2026-12-27
+
+The owner: "We likely won't be able to do the whole suite. We need to find slow parts." Measured on one kernel,
+number 676 of the RTX 5090 golden: a whole gated-delta layer, 320 lines stored, 975 in its form here. It takes 22 s
+at `68f3d25ef`. Timers around each step, since removed, gave how often a step runs and its own time.
+
+| Step | Runs | Own time |
+| --- | ---: | ---: |
+| The value numbering of a body | 13,672 | 6.3 s |
+| The roles of a body's buffers, a numbering and a sort of its keys | 447 | 2.2 s |
+| A value read as a site, for the subroutine rule | 5,813 | 1.6 s |
+| The digest of a body | 427 | 1.5 s |
+| The simplifications and the placing of values | 682 | 1.4 s |
+| Parts of a sum that are one reduction (before the fix below) | 3 | 8.0 s |
+| The solver | 98,347 | 0.5 s |
+| The decision | 7,268 | 0.4 s |
+
+What it says:
+
+- **The numbering is the cost.** With the sorting of its keys it is about 10 of the 17 s left after the fix. It is
+  not slow once, at half a millisecond; it is run 13,672 times on a kernel of 320 lines, each time from nothing. The
+  steps that ask most: the sharing of loops by sibling nests, run 7,267 times; the subroutine rule; the order of
+  chains.
+- **The subroutine rule reads each value alone.** 5,813 values, each opened over its own cone and that cone numbered,
+  so the work grows with the square of the kernel. One numbering of a scope gives every value in it.
+- **The operations of a body are formed 412 times** for the one kernel, each a round or two of the same steps.
+- **The solver and the decision are not the cost here,** under a second together, though the solver is asked 98,347
+  times.
+
+**One fix, not committed.** The step that makes parts of a sum one reduction read every term of every sum as one
+loop, the dear part, before asking whether any two terms could go together. The cheap test comes first now: two
+parts go together only where they are taken as often and read the same buffers, which is told from the term as it
+stands. 8.0 s became 2.9 s on this kernel, 22 s became 17 s, and no form of the 1,474 test kernels moves.
+
+Not done: the same measurement on a whole golden program, where the import and the form gates spend their hours.
+
 ## The exact-box check
 
 Built 2026-12-26, in the solver's tests. It lists the cells the places of a table read, by going through every value
