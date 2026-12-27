@@ -1,8 +1,11 @@
 import Mathlib.Algebra.BigOperators.Group.Finset.Basic
 import NormalForm.Bent
 import NormalForm.Box
+import NormalForm.Cover
+import NormalForm.Deeper
 import NormalForm.Difference
 import NormalForm.Digits
+import NormalForm.Directions
 import NormalForm.Flat
 import NormalForm.Formula
 import NormalForm.Normal
@@ -11,6 +14,7 @@ import NormalForm.Range
 import NormalForm.Rules
 import NormalForm.Several
 import NormalForm.Share
+import NormalForm.Stairs
 import NormalForm.Work
 
 /-!
@@ -48,6 +52,10 @@ of the same name in the file of its step:
 | `Pieces.lean` | a place with a threshold in a coordinate is its pieces, and the coarsest cut | this file |
 | `ByPieces.lean` | repeated work, ties and shared loops of such a place, piece by piece | `Pieces`, `OneToOne`, `Tied` |
 | `Bends.lean` | how many pieces an expression has | `Pieces` |
+| `OneLoop.lean` | when sibling loops of one index map are one loop | `SameCells` |
+| `OneBox.lean` | the box that a set of cells must be, read off its least cells | `OneLoop`, `OnePlace` |
+| `Rows.lean` | sibling loops whose ranges read the loop around them | `OneBox`, `Tightest` |
+| `Levels.lean` | guards, and ranges that read several loops | `Rows` |
 
 - A proof uses a lemma of an earlier step as the theorem in the file of that step.
 - A proof file adds what helper lemmas it needs, and changes no statement. A lemma that cannot be proved as it stands is
@@ -1324,6 +1332,453 @@ def threshold_pieces : Prop :=
     (∀ c : ℤ, few (.max (.sub .var (.lit c)) (.lit 0))) ∧ (∀ c : ℤ, few (.min .var (.lit c))) ∧
       (∀ a b c d : ℤ, few (.choose (.le .var (.lit c)) (.add (.mul a .var) (.lit b)) (.lit d))) ∧
         ∀ s t a b : Formula, (∀ e ∈ [s, t, a, b], e.plain = true ∧ e.compares = false) → few (.choose (.le s t) a b)
+
+/-! ### Sibling loops of one index map
+
+These stand apart too. The parts are finite sets of trips of one index map (`Cover`). Any number of them is asked at
+once. -/
+
+/-- **The count.** Parts inside `whole`, no two with a common point, are together `whole` where they have as many points
+as it has. `stores_fill` is this fact for parts of one point each, the point that a trip passes. -/
+def cover_count : Prop :=
+  ∀ (α : Type) [DecidableEq α] (whole : Finset α) (parts : List (Finset α)),
+    (∀ part ∈ parts, part ⊆ whole) → parts.Pairwise Disjoint → countOf parts = whole.card → together parts = whole
+
+/-- Parts that together are `whole` have at least as many points as it has. They have exactly as many when no two share
+a point, and only then. So neither half of the rule does the work of the other. -/
+def cover_count_apart : Prop :=
+  ∀ (α : Type) [DecidableEq α] (whole : Finset α) (parts : List (Finset α)), together parts = whole →
+    whole.card ≤ countOf parts ∧ (countOf parts = whole.card ↔ parts.Pairwise Disjoint)
+
+/-- The cover holds every part, and every box of trips that holds every part holds the cover. -/
+def cover_around : Prop :=
+  ∀ (n : ℕ) (parts : List (Finset (Fin n → ℤ))), (∀ part ∈ parts, part ⊆ cover parts) ∧
+    ∀ lo hi, (∀ part ∈ parts, part ⊆ tripBox lo hi) → cover parts ⊆ tripBox lo hi
+
+/-- **The cover is the only candidate.** Where the parts together are a box of trips, that box is their cover. -/
+def cover_only : Prop :=
+  ∀ (n : ℕ) (parts : List (Finset (Fin n → ℤ))) (lo hi : Fin n → ℤ),
+    together parts = tripBox lo hi → cover parts = tripBox lo hi
+
+/-- **The count judges.** Parts of which no two share a trip are together a box of trips exactly when they have as many
+trips as their cover. The rule never says yes wrongly, and never says no to parts that are a box along the loops. -/
+def cover_judges : Prop :=
+  ∀ (n : ℕ) (parts : List (Finset (Fin n → ℤ))), parts.Pairwise Disjoint →
+    ((∃ lo hi, together parts = tripBox lo hi) ↔ countOf parts = (cover parts).card)
+
+/-- **The order of the parts changes nothing,** neither the cover nor the answer. -/
+def cover_order : Prop :=
+  ∀ (n : ℕ) (parts others : List (Finset (Fin n → ℤ))), parts.Perm others →
+    cover parts = cover others ∧ (FillCover parts ↔ FillCover others)
+
+/-- **Nor does grouping them.** Join each group into one part, whatever its shape, and ask of the groups: the cover is
+that of all the parts. The answer is too, where no two parts share a trip. This has to be said, since a part joined
+with itself is that part. A group need not be a box, and there may be no two parts that are one together
+(`Examples`). -/
+def cover_groups : Prop :=
+  ∀ (n : ℕ) (groups : List (List (Finset (Fin n → ℤ)))),
+    cover (groups.map together) = cover groups.flatten ∧
+      (groups.flatten.Pairwise Disjoint → (FillCover (groups.map together) ↔ FillCover groups.flatten))
+
+/-- **From trips to cells.** Where the columns are independent, two sets of trips share a trip exactly when they share a
+cell, and a set of trips has as many cells as trips. -/
+def cover_cells : Prop :=
+  ∀ (n m : ℕ) (P : Place n m), LinearIndependent ℤ P.column → ∀ S T : Finset (Fin n → ℤ),
+    (Disjoint S T ↔ Disjoint (S.image P.cell) (T.image P.cell)) ∧ (S.image P.cell).card = S.card
+
+/-- **The one loop, written.** It is `P.over parts`: its trip `x` stands at the cell of the trip `x` past the least trip
+of the cover, so its cells are those of the cover. It is proper where the columns are independent and some part has a
+trip. -/
+def cover_place : Prop :=
+  ∀ (n m : ℕ) (P : Place n m) (parts : List (Finset (Fin n → ℤ))),
+    (∀ x, (P.over parts).cell x = P.cell (lowest (together parts) + x)) ∧
+      (P.over parts).cells = (cover parts).image P.cell ∧
+        (LinearIndependent ℤ P.column → (together parts).Nonempty → (P.over parts).Proper)
+
+/-- **Sibling loops of one index map are one loop exactly when the count says so.** The columns are independent, and no
+two parts share a cell. For stores that is given, since a kernel stores each cell once. Then the parts touch the cells
+of the one loop, all of them and no other, exactly when they have as many trips as their cover. -/
+def cover_one_loop : Prop :=
+  ∀ (n m : ℕ) (P : Place n m) (parts : List (Finset (Fin n → ℤ))), LinearIndependent ℤ P.column →
+    (parts.Pairwise fun S T => Disjoint (S.image P.cell) (T.image P.cell)) →
+      ((together parts).image P.cell = (P.over parts).cells ↔ countOf parts = (cover parts).card)
+
+/-- **Two corners, one map.** Two places with the same columns are the same map over trips shifted by `k` exactly when
+their corners differ by that whole-number sum of the columns. -/
+def one_map : Prop :=
+  ∀ (n m : ℕ) (P Q : Place n m) (k : Fin n → ℤ), Q.column = P.column →
+    ((∀ x, Q.cell x = P.cell (x + k)) ↔ Q.corner = P.corner + ∑ i, k i • P.column i)
+
+/-- With independent columns there is one such shift at most, and a single trip shows it. -/
+def one_map_shift : Prop :=
+  ∀ (n m : ℕ) (P Q : Place n m), LinearIndependent ℤ P.column → ∀ (x y k l : Fin n → ℤ), Q.column = P.column →
+    Q.cell x = P.cell (x + k) → Q.cell y = P.cell (y + l) → k = l
+
+/-- **A part written with its own corner is a set of trips of the first map.** Any set of trips of `Q` is that set moved
+by `k`, and the box that `Q` itself runs over starts at `k`. -/
+def one_map_part : Prop :=
+  ∀ (n m : ℕ) (P Q : Place n m) (k : Fin n → ℤ), Q.column = P.column →
+    Q.corner = P.corner + ∑ i, k i • P.column i →
+      (∀ S : Finset (Fin n → ℤ), S.image Q.cell = (S.image (· + k)).image P.cell) ∧
+        Q.cells = (tripBox k fun i => k i + Q.range i).image P.cell
+
+/-! What the ranges say, with no trip listed. -/
+
+/-- Two boxes of trips share a trip exactly when their ranges overlap in every coordinate. -/
+def trip_boxes_meet : Prop :=
+  ∀ (n : ℕ) (a b c d : Fin n → ℤ),
+    ¬ Disjoint (tripBox a b) (tripBox c d) ↔ ∀ i, max (a i) (c i) < min (b i) (d i)
+
+/-- A box has as many trips as the product of its ranges. A range whose end is not past its start is empty. -/
+def trip_box_count : Prop := ∀ (n : ℕ) (lo hi : Fin n → ℤ), (tripBox lo hi).card = ∏ i, (hi i - lo i).toNat
+
+/-- The ends of a box with a trip are the ones it is written with, and those of two sets together are the lesser start
+and the greater end. So the cover of boxes is read off their ends. -/
+def trip_ends : Prop :=
+  ∀ (n : ℕ), (∀ lo hi : Fin n → ℤ, (tripBox lo hi).Nonempty → lowest (tripBox lo hi) = lo ∧ past (tripBox lo hi) = hi) ∧
+    ∀ S T : Finset (Fin n → ℤ), S.Nonempty → T.Nonempty → ∀ i,
+      lowest (S ∪ T) i = min (lowest S i) (lowest T i) ∧ past (S ∪ T) i = max (past S i) (past T i)
+
+/-- **A range that reads the loops around it** has the sum of its lengths as its count. Where the end is never before the
+start, the length is their difference. -/
+def inner_count : Prop :=
+  ∀ (n : ℕ) (outer : Finset (Fin n → ℤ)) (lo hi : (Fin n → ℤ) → ℤ),
+    (withInner outer lo hi).card = ∑ x ∈ outer, (hi x - lo x).toNat ∧
+      ((∀ x ∈ outer, lo x ≤ hi x) → ((withInner outer lo hi).card : ℤ) = ∑ x ∈ outer, (hi x - lo x))
+
+/-- The triangle `for i in 0..n: for j in 0..i + 1` has `n * (n + 1) / 2` trips. -/
+def triangle_count : Prop :=
+  ∀ n : ℕ, (withInner (tripBox ![0] ![(n : ℤ)]) (fun _ => 0) fun x => x 0 + 1).card = n * (n + 1) / 2
+
+/-! ### The box that a set of cells must be
+
+These stand apart too. The cells are any finite list of points, and the rule reads it as a set. `nestOf` is the one nest
+it gives for them (`Directions`). -/
+
+/-- **A step leads out of independent directions** exactly when no multiple of it but zero is a whole-number sum of
+them. -/
+def leads_out : Prop :=
+  ∀ (m : ℕ) (V : List (Point m)) (w : Point m), LinearIndependent ℤ V.get →
+    (LeadsOut V w ↔ ∀ c : ℤ, c • w ∈ Submodule.span ℤ {v | v ∈ V} → c = 0)
+
+/-- **The next edge of a box is its least cell outside.** In the canonical spelling, take the corner and the
+whole-number sums of the first edges. The least point outside them is the corner plus the next edge. -/
+def next_edge : Prop :=
+  ∀ (m : ℕ) (b : Box m), b.Proper → b.Canonical → ∀ (s t : List (Point m × ℕ)) x, b.sides = s ++ x :: t →
+    IsLeast {p | p ∈ b.points ∧ p - b.corner ∉ Submodule.span ℤ {v | v ∈ s.map (·.1)}} (b.corner + x.1)
+
+/-- **So the directions are the edges.** For the points of a proper box the rule finds the corner and the edges of the
+canonical spelling, in its order. -/
+def directions_of_box : Prop :=
+  ∀ (m : ℕ) (b : Box m), b.Proper →
+    leastCell b.points = b.spelling.corner ∧
+      directions b.points b.spelling.corner m [] = b.spelling.sides.map (·.1)
+
+/-- The rule reads a set: neither the order of the cells nor a cell listed twice changes the nest. -/
+def nest_of_set : Prop :=
+  ∀ (m : ℕ) (cells others : List (Point m)), (∀ p, p ∈ cells ↔ p ∈ others) →
+    (⟨_, nestOf cells⟩ : Σ k, Place k m) = ⟨_, nestOf others⟩
+
+/-- Whatever the cells are, the nest is a proper place, and its box is in canonical spelling. -/
+def nest_proper : Prop :=
+  ∀ (m : ℕ) (cells : List (Point m)), (nestOf cells).Proper ∧ (nestOf cells).box.Canonical
+
+/-- What `Place.Reaches` computes is whether the nest has the cell. -/
+def nest_reaches : Prop :=
+  ∀ (m : ℕ) (cells : List (Point m)) (p : Point m), (nestOf cells).Reaches p ↔ p ∈ (nestOf cells).cells
+
+/-- **It finds the box whenever there is one:** if the cells are the points of a proper box, the nest is the canonical
+spelling of that box. -/
+def nest_finds : Prop :=
+  ∀ (m : ℕ) (cells : List (Point m)) (b : Box m), b.Proper → (∀ p, p ∈ b.points ↔ p ∈ cells) →
+    (nestOf cells).box = b.spelling
+
+/-- **One candidate decides.** The cells are the points of some proper box exactly when they are those of the nest. -/
+def nest_decides : Prop :=
+  ∀ (m : ℕ) (cells : List (Point m)),
+    (∃ b : Box m, b.Proper ∧ ∀ p, p ∈ b.points ↔ p ∈ cells) ↔ ∀ p, p ∈ (nestOf cells).cells ↔ p ∈ cells
+
+/-- **With the count.** Where the nest reaches every cell, it has no other exactly when it has as many trips as there are
+cells. That it reaches them has to be asked: the cells 0, 2 and 5 give the nest 0, 2, 4, which has as many. -/
+def nest_count : Prop :=
+  ∀ (m : ℕ) (cells : List (Point m)), cells.Nodup → (∀ p ∈ cells, (nestOf cells).Reaches p) →
+    ((∀ p, p ∈ (nestOf cells).cells ↔ p ∈ cells) ↔ cells.length = ∏ i, (nestOf cells).range i)
+
+/-- **Find the directions, change to their coordinates, and ask whether the parts fill their cover.** The parts are any
+finite sets whose cells the nest reaches. The multiples that their cells take make each a set of trips of the nest. The
+cover of those trips is all trips of the nest, and the one loop over them is the nest itself. They fill it exactly when
+the parts share no cell and are together its cells. -/
+def nest_fill_cover : Prop :=
+  ∀ (m : ℕ) (cells : List (Point m)) (parts : List (Finset (Point m))), cells ≠ [] →
+    (∀ p, p ∈ cells ↔ ∃ S ∈ parts, p ∈ S) → (∀ p ∈ cells, (nestOf cells).Reaches p) →
+      let P := nestOf cells
+      let trips := parts.map fun S => S.image fun p => multiples P.column (p - P.corner)
+      (trips.map fun T => T.image P.cell) = parts ∧ cover trips = P.trips ∧ P.over trips = P ∧
+        (FillCover trips ↔ parts.Pairwise Disjoint ∧ ∀ p, p ∈ P.cells ↔ p ∈ cells)
+
+/-! For parts that are boxes, no cell is listed. -/
+
+/-- A proper box has as many cells as the product of its extents, each listed once. -/
+def box_count : Prop := ∀ (m : ℕ) (b : Box m), b.Proper → b.points.Nodup ∧ b.points.length = b.count
+
+/-- **The least cell of a box outside a corner `c` and whole-number sums `K`** is its own corner where that is outside.
+Where it is not, it is its corner plus its least edge that is not in `K`, and no cell is outside where every edge is. -/
+def box_least_outside : Prop :=
+  ∀ (m : ℕ) (b : Box m), b.Proper → b.Canonical → ∀ (c : Point m) (K : Submodule ℤ (Point m)),
+    let outside := {p | p ∈ b.points ∧ p - c ∉ K}
+    (b.corner - c ∉ K → IsLeast outside b.corner) ∧
+      (b.corner - c ∈ K →
+        (∀ x ∈ b.sides, x.1 ∉ K → (∀ y ∈ b.sides, y.1 ∉ K → x.1 ≤ y.1) → IsLeast outside (b.corner + x.1)) ∧
+          ((∀ x ∈ b.sides, x.1 ∈ K) → outside = ∅))
+
+/-- **The marks of the parts are enough.** The rule gives the same nest for them as for all cells of the parts, and the
+nest reaches every cell where it reaches the marks. -/
+def marks_enough : Prop :=
+  ∀ (m : ℕ) (parts : List (Box m)), (∀ b ∈ parts, b.Proper) →
+    (⟨_, nestOfParts parts⟩ : Σ k, Place k m) = ⟨_, nestOf (parts.flatMap Box.points)⟩ ∧
+      ((∀ p ∈ parts.flatMap Box.marks, (nestOfParts parts).Reaches p) ↔
+        ∀ p ∈ parts.flatMap Box.points, (nestOfParts parts).Reaches p)
+
+/-- **Parts that are boxes are together a box exactly when the rule says so.** The parts are proper boxes and no two share
+a cell. `AreOneNest` is decided from the marks and the extents. -/
+def one_nest : Prop :=
+  ∀ (m : ℕ) (parts : List (Box m)), (∀ b ∈ parts, b.Proper) →
+    (parts.Pairwise fun b c => ∀ p ∈ b.points, p ∉ c.points) →
+      ((∃ w : Box m, w.Proper ∧ w.MadeOf parts) ↔ AreOneNest parts)
+
+/-- **And then the one nest is that box,** in its canonical spelling. -/
+def one_nest_is : Prop :=
+  ∀ (m : ℕ) (parts : List (Box m)) (w : Box m), (∀ b ∈ parts, b.Proper) → w.Proper → w.MadeOf parts →
+    (nestOfParts parts).box = w.spelling
+
+/-! ### Sibling loops whose ranges read the loop around them
+
+These stand apart too. A part is `for i in lowest..past: for j in start..stop`, where `start` and `stop` are each a whole
+multiple of `i` plus a number (`Stairs`). The multiples are any whole numbers, and the start and the stop may cross. -/
+
+/-- **The rows that have a trip are a range,** which `Stairs.rows` computes. -/
+def stairs_rows : Prop := ∀ (S : Stairs) (i : ℤ), (S.rows.1 ≤ i ∧ i < S.rows.2) ↔ ∃ x ∈ S.trips, x 0 = i
+
+/-- **The ends of a part** are read in the first row that has a trip and in the last one. -/
+def stairs_ends : Prop :=
+  ∀ S : Stairs, S.rows.1 < S.rows.2 →
+    lowest S.trips = ![S.rows.1, min (S.start.at S.rows.1) (S.start.at (S.rows.2 - 1))] ∧
+      past S.trips = ![S.rows.2, max (S.stop.at S.rows.1) (S.stop.at (S.rows.2 - 1))]
+
+/-- **The count is a formula,** also where the start and the stop cross. -/
+def stairs_count : Prop := ∀ S : Stairs, S.trips.card = S.count
+
+/-- **The start and the stop never cross** exactly when they do not at the two ends of the outer range. The formula is
+then one of the ranges as they are written. -/
+def stairs_never_cross : Prop :=
+  ∀ S : Stairs, S.first < S.past →
+    ((∀ i, S.first ≤ i → i < S.past → S.start.at i ≤ S.stop.at i) ↔
+      S.start.at S.first ≤ S.stop.at S.first ∧ S.start.at (S.past - 1) ≤ S.stop.at (S.past - 1)) ∧
+    ((∀ i, S.first ≤ i → i < S.past → S.start.at i ≤ S.stop.at i) → (S.trips.card : ℤ) =
+      S.length.times * ((S.first + S.past - 1) * (S.past - S.first) / 2) + S.length.plus * (S.past - S.first))
+
+/-- **Two parts share a trip** exactly when `Stairs.Meets` says so: four divisions at most, and one comparison. -/
+def stairs_meet : Prop := ∀ S T : Stairs, ¬ Disjoint S.trips T.trips ↔ S.Meets T
+
+/-- **Nests of any depth whose ranges are comparisons** share a point exactly when their constraints together have a
+solution, which the closure tells. -/
+def nests_meet : Prop :=
+  ∀ (n : ℕ) (loops others : List (DifferenceLoop n)), Nested loops → Nested others →
+    (∀ a, a ≠ 0 → ∃ l ∈ loops, l.coordinate = a) → (∀ a, a ≠ 0 → ∃ l ∈ others, l.coordinate = a) →
+      ((∃ x, x ∈ pointsFrom 0 loops ∧ x ∈ pointsFrom 0 others) ↔
+        ∀ a, 0 ≤ System.closure ((loops ++ others).flatMap DifferenceLoop.range) a a)
+
+/-- A part whose multiples are 0 or 1 is such a nest, -/
+def stairs_loops : Prop :=
+  ∀ S : Stairs, (∀ e ∈ [S.start, S.stop], e.times = 0 ∨ e.times = 1) →
+    Nested S.loops ∧ (∀ a, a ≠ 0 → ∃ l ∈ S.loops, l.coordinate = a) ∧
+      ∀ x, x ∈ S.trips ↔ (Fin.cons 0 x : Fin 3 → ℤ) ∈ pointsFrom 0 S.loops
+
+/-- so the closure and the divisions give one answer for two of them. -/
+def stairs_comparisons : Prop :=
+  ∀ S T : Stairs, (∀ e ∈ [S.start, S.stop, T.start, T.stop], e.times = 0 ∨ e.times = 1) →
+    (S.Meets T ↔ ∀ a, 0 ≤ System.closure ((S.loops ++ T.loops).flatMap DifferenceLoop.range) a a)
+
+/-- **Together a box.** The rule of `FillCover` for such parts, with no trip listed: no two meet, and the formulas add up
+to the count of the box around the corners. -/
+def stairs_box : Prop :=
+  ∀ parts : List Stairs, FillCover (parts.map Stairs.trips) ↔
+    parts.Pairwise (fun S T => ¬ S.Meets T) ∧ (parts.map Stairs.count).sum =
+      ∏ i, (past (Stairs.cornersOf parts) i - lowest (Stairs.cornersOf parts) i).toNat
+
+/-- **Together one part with stairs.** The parts are one, and no two share a trip, exactly when `Stairs.Fill` says so.
+It lists no trip and no row: it reads the corners, and the ends of two rows. -/
+def stairs_fill : Prop :=
+  ∀ parts : List Stairs, Stairs.Fill parts ↔ (parts.map Stairs.trips).Pairwise Disjoint ∧
+    ∃ W : Stairs, W.trips = together (parts.map Stairs.trips)
+
+/-- **It finds the one part whenever there is one,** also where parts share trips. So there is no other to try. -/
+def stairs_around : Prop :=
+  ∀ (parts : List Stairs) (W : Stairs), W.trips = together (parts.map Stairs.trips) →
+    (Stairs.around parts).trips = together (parts.map Stairs.trips)
+
+/-- **A box is the case where neither end reads the outer loop.** So the rule for boxes is this rule and two
+comparisons. -/
+def stairs_fill_box : Prop :=
+  ∀ parts : List Stairs, FillCover (parts.map Stairs.trips) ↔
+    Stairs.Fill parts ∧ (Stairs.around parts).start.times = 0 ∧ (Stairs.around parts).stop.times = 0
+
+/-- Two ways that two parts are one: end to end along the outer loop with the same start and stop, and side by side in
+each row, where the stop of the one is the start of the other. -/
+def stairs_join : Prop :=
+  ∀ S T : Stairs,
+    (S.past = T.first → S.start = T.start → S.stop = T.stop → S.first ≤ S.past → T.first ≤ T.past →
+      S.trips ∪ T.trips = (Stairs.mk S.first T.past S.start S.stop).trips) ∧
+    (S.first = T.first → S.past = T.past → S.stop = T.start →
+      (∀ i, S.first ≤ i → i < S.past → S.start.at i ≤ S.stop.at i) →
+      (∀ i, T.first ≤ i → i < T.past → T.start.at i ≤ T.stop.at i) →
+        S.trips ∪ T.trips = (Stairs.mk S.first S.past S.start T.stop).trips)
+
+/-- **The cover row by row** holds every part and is inside the box around them. The parts are any sets of trips, under
+any number of outer loops. -/
+def row_cover_around : Prop :=
+  ∀ (n : ℕ) (parts : List (Finset (Fin (n + 1) → ℤ))),
+    (∀ part ∈ parts, part ⊆ rowCover parts) ∧ rowCover parts ⊆ cover parts
+
+/-- **The count judges it too.** Parts of which no two share a trip are their cover row by row exactly when they have as
+many trips. -/
+def row_cover_count : Prop :=
+  ∀ (n : ℕ) (parts : List (Finset (Fin (n + 1) → ℤ))), parts.Pairwise Disjoint →
+    (together parts = rowCover parts ↔ countOf parts = (rowCover parts).card)
+
+/-- **There is no other to try:** parts that together are one innermost loop, whatever its range reads and whatever the
+trips around it are, are their cover row by row. -/
+def row_cover_only : Prop :=
+  ∀ (n : ℕ) (parts : List (Finset (Fin (n + 1) → ℤ))) (outer : Finset (Fin n → ℤ)) (lo hi : (Fin n → ℤ) → ℤ),
+    together parts = withInner outer lo hi → rowCover parts = together parts
+
+/-- **When that cover is one part with stairs,** for one outer loop: the rows that have a trip are a range, and the least
+start and the greatest stop are each one line on it. The first of these has to be asked: the rows 0 and 2 have none
+between them. -/
+def row_cover_stairs : Prop :=
+  ∀ parts : List (Finset (Fin 2 → ℤ)), (∃ W : Stairs, W.trips = rowCover parts) ↔
+    ∃ W : Stairs, outerTrips (together parts) = tripBox ![W.first] ![W.past] ∧ ∀ x ∈ outerTrips (together parts),
+      lowest (rowAt (together parts) x) 1 = W.start.at (x 0) ∧ past (rowAt (together parts) x) 1 = W.stop.at (x 0)
+
+/-- **Loops that are the same in every part and that no range reads can be left out.** A trip is a pair here, and
+`shared` are the trips of those loops. -/
+def shared_loops : Prop :=
+  ∀ (α β : Type) [DecidableEq α] [DecidableEq β] (shared : Finset α) (parts : List (Finset β)), shared.Nonempty →
+    together (parts.map (shared ×ˢ ·)) = shared ×ˢ together parts ∧
+      ((parts.map (shared ×ˢ ·)).Pairwise Disjoint ↔ parts.Pairwise Disjoint)
+
+/-- **The marks of a part with stairs are enough** for the box in any direction (`marks_enough` is this for boxes). The
+nest of the marks is the nest of all the cells, and it reaches all of them where it reaches the marks. The parts may be
+boxes, and parts with stairs under any places of two loops. -/
+def stairs_marks : Prop :=
+  ∀ (m : ℕ) (boxes : List (Box m)) (parts : List (Place 2 m × Stairs)) (cells : List (Point m)),
+    (∀ b ∈ boxes, b.Proper) → (∀ p, p ∈ cells ↔ p ∈ together (cellsOf boxes parts)) →
+      (⟨_, nestOf (marksOf boxes parts)⟩ : Σ k, Place k m) = ⟨_, nestOf cells⟩ ∧
+        ((∀ p ∈ marksOf boxes parts, (nestOf (marksOf boxes parts)).Reaches p) ↔
+          ∀ p ∈ cells, (nestOf (marksOf boxes parts)).Reaches p)
+
+/-- **Such parts are together a box exactly when the rule says so.** No two share a cell, and the two columns of a part
+with stairs are independent. -/
+def stairs_one_nest : Prop :=
+  ∀ (m : ℕ) (boxes : List (Box m)) (parts : List (Place 2 m × Stairs)),
+    (∀ b ∈ boxes, b.Proper) → (∀ a ∈ parts, LinearIndependent ℤ a.1.column) →
+      (cellsOf boxes parts).Pairwise Disjoint →
+        ((∃ w : Box m, w.Proper ∧ ∀ p, p ∈ w.points ↔ p ∈ together (cellsOf boxes parts)) ↔ AreOneNestToo boxes parts)
+
+/-! ### Guards, and ranges that read several loops
+
+A guard compares a whole-number sum of the two coordinates of a part with a number (`Guard`). A nest here is of any depth,
+and the start and the stop of each loop are whole-number sums of all the coordinates around it (`Loops`). -/
+
+/-- **A guard is more parts.** Where its multiple of the inner coordinate is 0, 1 or -1, the part under it is one or two
+parts with stairs, no two sharing a trip. -/
+def guard_parts : Prop :=
+  ∀ (S : Stairs) (g : Guard), g.j = 0 ∨ g.j = 1 ∨ g.j = -1 →
+    ((S.under g).map Stairs.trips).Pairwise Disjoint ∧
+      ∀ x, x ∈ together ((S.under g).map Stairs.trips) ↔ S.Has x ∧ g.Holds x
+
+/-- So is a part under any number of guards. -/
+def guards_parts : Prop :=
+  ∀ (S : Stairs) (guards : List Guard), (∀ g ∈ guards, g.j = 0 ∨ g.j = 1 ∨ g.j = -1) →
+    ((S.underAll guards).map Stairs.trips).Pairwise Disjoint ∧
+      ∀ x, x ∈ together ((S.underAll guards).map Stairs.trips) ↔ S.Has x ∧ ∀ g ∈ guards, g.Holds x
+
+/-- **A whole-number sum is greatest over a full nest at one trip,** which `Loops.far` finds with no other listed. -/
+def loops_far : Prop :=
+  ∀ (n : ℕ) (L : Loops n) (g : WholeSum n), L.Full → L.far g ∈ L.trips ∧ ∀ x ∈ L.trips, g.at x ≤ g.at (L.far g)
+
+/-- So the ends of each coordinate are read at two trips, -/
+def loops_ends : Prop :=
+  ∀ (n : ℕ) (L : Loops n) (i : Fin n), L.Full →
+    lowest L.trips i = L.far ⟨fun j => -(WholeSum.coordinate i).times j, 0⟩ i ∧
+      past L.trips i = L.far (WholeSum.coordinate i) i + 1
+
+/-- and whether every range has `least` trips or more is read at one: with 0 that no start is past its stop, and with 1
+that the nest is full. -/
+def loops_long : Prop :=
+  ∀ (n : ℕ) (L : Loops n) (start stop : WholeSum n) (least : ℤ), L.Full →
+    ((∀ x ∈ L.trips, start.at x + least ≤ stop.at x) ↔
+      start.at (L.far (start.less stop)) + least ≤ stop.at (L.far (start.less stop)))
+
+/-- **Outer loops that are a box** are such a nest, and the signs of the multiples say where a sum is greatest. -/
+def loops_box : Prop :=
+  ∀ (n : ℕ) (lo hi : Fin n → ℤ), (Loops.box lo hi).trips = tripBox lo hi ∧
+    ((∀ i, lo i < hi i) → (Loops.box lo hi).Full) ∧
+      ∀ (g : WholeSum n) (i : Fin n), (Loops.box lo hi).far g i = if 0 ≤ g.times i then hi i - 1 else lo i
+
+/-- **The count of a range that reads all loops of a box,** where its start is never past its stop. The length of the range
+is a number plus a multiple of each coordinate. The count is the number times the trips of the box, and for each
+coordinate its multiple times the sum of its range times the trips of the other loops. -/
+def box_inner_count : Prop :=
+  ∀ (n : ℕ) (lo hi : Fin n → ℤ) (start stop : WholeSum n), (∀ i, lo i ≤ hi i) →
+    (∀ x ∈ tripBox lo hi, start.at x ≤ stop.at x) →
+      ((withInner (tripBox lo hi) start.at stop.at).card : ℤ) =
+        (stop.less start).plus * ∏ i, (hi i - lo i) + ∑ i, (stop.less start).times i *
+          ((lo i + hi i - 1) * (hi i - lo i) / 2) * ∏ j ∈ Finset.univ.erase i, (hi j - lo j)
+
+/-- **The count of a nest of any depth is a formula,** where no start is past its stop. -/
+def loops_count : Prop := ∀ (n : ℕ) (L : Loops n), L.NeverCross → (L.trips.card : ℤ) = L.count
+
+/-- **Where some are,** the outer loops are gone through and the two innermost are counted by the formula for a part with
+stairs. -/
+def loops_count_slices : Prop :=
+  ∀ (n : ℕ) (L : Loops (n + 2)), L.trips.card = ∑ y ∈ L.outer.outer.trips, (L.slice y).count
+
+/-- **Two nests that do not meet share no trip.** `Loops.Meets` lists none. -/
+def loops_apart : Prop := ∀ (n : ℕ) (L M : Loops (n + 1)), ¬ L.Meets M → Disjoint L.trips M.trips
+
+/-- **And two that meet share one,** where every coordinate but the outermost has the multiples 0, 1 and -1 when it is
+taken out. -/
+def loops_meet : Prop :=
+  ∀ (n : ℕ) (L M : Loops (n + 1)), Loops.Plain n (L.ranges ++ M.ranges) → (¬ Disjoint L.trips M.trips ↔ L.Meets M)
+
+/-- With other multiples the outer loops are gone through, and the two innermost are decided by `Stairs.Meets`. -/
+def loops_meet_slices : Prop :=
+  ∀ (n : ℕ) (L M : Loops (n + 2)), ¬ Disjoint L.trips M.trips ↔
+    ∃ y ∈ L.outer.outer.trips, y ∈ M.outer.outer.trips ∧ (L.slice y).Meets (M.slice y)
+
+/-- **One level of the cover,** for any set of trips. It is a full nest exactly when its outer trips are one, it is its own
+cover row by row, and its starts and its stops are each one whole-number sum of the outer coordinates. -/
+def loops_level : Prop :=
+  ∀ (n : ℕ) (U : Finset (Fin (n + 1) → ℤ)), (∃ W : Loops (n + 1), W.Full ∧ W.trips = U) ↔
+    (∃ V : Loops n, V.Full ∧ V.trips = outerTrips U) ∧ rowCover [U] = U ∧
+      ∃ start stop : WholeSum n, ∀ x ∈ outerTrips U,
+        lowest (rowAt U x) (Fin.last n) = start.at x ∧ past (rowAt U x) (Fin.last n) = stop.at x
+
+/-- **The one nest is found whenever there is one,** at any depth, and also where parts share trips. The parts are full
+nests. -/
+def loops_around : Prop :=
+  ∀ (n : ℕ) (parts : List (Loops n)) (W : Loops n), (∀ P ∈ parts, P.Full) → W.Full →
+    W.trips = together (parts.map Loops.trips) →
+      (Loops.around parts).Full ∧ (Loops.around parts).trips = together (parts.map Loops.trips)
+
+/-- **Parts are together one full nest exactly when the rule says so.** They are full nests and no two share a trip. -/
+def loops_fill : Prop :=
+  ∀ (n : ℕ) (parts : List (Loops n)), (∀ P ∈ parts, P.Full) → (parts.map Loops.trips).Pairwise Disjoint →
+    (Loops.Fill parts ↔ ∃ W : Loops n, W.Full ∧ W.trips = together (parts.map Loops.trips))
+
+/-- A part with stairs that has a trip is a full nest of two loops. -/
+def stairs_nest : Prop := ∀ S : Stairs, S.nest.trips = S.trips ∧ (S.rows.1 < S.rows.2 → S.nest.Full)
 
 /-! ### The two theorems -/
 
