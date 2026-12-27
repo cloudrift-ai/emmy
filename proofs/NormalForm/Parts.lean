@@ -5,7 +5,7 @@ import NormalForm.OneToOne
 /-!
 # A flat sum of parts that fit is its parts
 
-Every proof about a flat sum rests on one cut (`flat_split`): the sum is the weight of `j` times the flat sum of the parts
+What is said of the parts of a flat sum rests on one cut (`flat_split`): the sum is the weight of `j` times the flat sum of the parts
 up to `j`, plus the flat sum of the parts after `j`, which is at least 0 and below that weight.
 -/
 
