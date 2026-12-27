@@ -33,6 +33,7 @@ CLASSES = {
 }
 
 
+UNRANGED = ("a name with no range", "a cast or another expression that is not read")
 LINES: dict[tuple, "Sum"] = {}  # what `Box.kept` found, by the part and the range of the name it reads
 
 
@@ -607,6 +608,7 @@ def report(name: str, count: Count, classed, timed: bool, examples: bool) -> Non
     split, sizes, checked, empty, units = Counter(), Counter(), 0, 0, set()
     why7, why6, why4 = Counter(), Counter(), Counter()
     longer: list[tuple] = []
+    free = Counter()  # of class 7, the sums of digits and of names or casts that have no range
     for reads_, times, ns in count.questions.values():
         held = [classed(read) for read in reads_]
         if any(one.empty for one in held):
@@ -643,6 +645,9 @@ def report(name: str, count: Count, classed, timed: bool, examples: bool) -> Non
             for own, where, before, after, class_, why in one.found:
                 key = (own, where)
                 calls[class_] += times
+                if class_ == 7 and all(p[0] == "x" or p[0] == "out" and p[1] in UNRANGED for p in after.parts):
+                    free["calls"] += times
+                    free["ns"] += ns / len(all_found)
                 took[class_] += ns / len(all_found)
                 plain = all(p[0] == "x" for p in before.parts)
                 if key not in distinct[class_]:
@@ -650,6 +655,7 @@ def report(name: str, count: Count, classed, timed: bool, examples: bool) -> Non
                     before_plain[class_] += plain
                     seen[key].add(class_)
                     {7: why7, 6: why6, 4: why4}.get(class_, Counter())[why] += 1
+                    free["expressions"] += class_ == 7 and all(p[0] == "x" or p[0] == "out" and p[1] in UNRANGED for p in after.parts)
                     a, b = size(before), size(after)
                     sizes[f"{'a sum' if plain else 'no sum'} before: {'longer' if b > a else 'shorter' if b < a else 'as long'} after"] += 1
                     sizes["a sum before and none after"] += plain and class_ != 1
@@ -685,6 +691,9 @@ def report(name: str, count: Count, classed, timed: bool, examples: bool) -> Non
     for c, why in ((4, why4), (6, why6), (7, why7)):
         if why and set(why) != {""}:
             print(f"Class {c}: " + "; ".join(f"{k or 'a known size'} {v:,}" for k, v in why.most_common()) + ".\n")
+    if distinct[7]:
+        print(f"Of class 7, a whole-number sum but for a name or a cast with no range: {free['expressions']:,} expressions, "
+              f"{free['calls']:,} calls" + (f", {ms(free['ns'])} ms" if timed else "") + ".\n")
     if examples:
         print("Typical expressions, before and after:\n")
         for c in CLASSES:
