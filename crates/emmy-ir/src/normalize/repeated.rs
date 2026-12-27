@@ -512,6 +512,7 @@ fn heads(
     around: &[Arc<Axis>],
     roots: &[Name],
     step: bool,
+    boxes: bool,
 ) -> Result<Vec<Vec<Vec<Site>>>> {
     let (reading, types) = (Readers::of(body), said(body));
     let (values, loops_of, keyed) = kinds(body, roots, &reading, &types);
@@ -520,22 +521,26 @@ fn heads(
         (false, true) => Sites::of_step(body, around),
         (false, false) => Sites::of_subroutine(body, around),
     };
-    let mut kinds: Vec<Vec<Site>> = Vec::new();
-    for names in keyed {
-        let mut sites = Vec::with_capacity(names.len());
-        for name in names {
-            sites.extend(sites_of.at(name)?);
-        }
-        kinds.push(sites);
-    }
-    // What a store of the kernel writes is a subroutine over the box of its cells, at one place too.
+    // What a store of the kernel writes is a subroutine over the box of its cells, at one place too, where `boxes`
+    // asks for those.
     let stored: HashSet<Name> = (reading.stmts.iter())
         .filter_map(|stmt| match &**stmt {
-            Statement::Write(write) => Some(write.values.iter().copied()),
+            Statement::Write(write) if boxes => Some(write.values.iter().copied()),
             _ => None,
         })
         .flatten()
         .collect();
+    let mut kinds: Vec<Vec<Site>> = Vec::new();
+    for names in keyed {
+        let mut sites = Vec::with_capacity(names.len());
+        for name in names {
+            // Repeated work is work: a value that only loads, or picks among loads, is none but where a store
+            // writes it.
+            let site = sites_of.at(name)?;
+            sites.extend(site.filter(|site| site.works() || stored.contains(&site.name())));
+        }
+        kinds.push(sites);
+    }
     let mut groups: Vec<Vec<Vec<Site>>> = Vec::new();
     for sites in kinds {
         // The one reading: which of them is which at another place, whatever buffers each reads.
@@ -573,9 +578,14 @@ fn read_beside(
     refused: &HashSet<Name>,
 ) -> Option<(usize, usize)> {
     let reading = Readers::of(body);
+    // A set that was refused is no subroutine, to itself or to what reads it.
+    let made = |(group, set): &(usize, usize)| {
+        !(groups[*group][*set].iter()).any(|site| refused.contains(&site.name()))
+    };
     let sets =
         |(group, sets): (usize, &Vec<Vec<Site>>)| (0..sets.len()).map(move |set| (group, set));
-    let places: Vec<(usize, usize)> = groups.iter().enumerate().flat_map(sets).collect();
+    let places = groups.iter().enumerate().flat_map(sets).filter(made);
+    let places: Vec<(usize, usize)> = places.collect();
     let names: Vec<Vec<Name>> = (places.iter())
         .map(|(group, set)| groups[*group][*set].iter().map(Site::name).collect())
         .collect();
@@ -591,14 +601,25 @@ fn read_beside(
             let mut read_by = Vec::new();
             reading.of_value(next, &mut read_by);
             for stmt in read_by.iter().map(|at| &reading.stmts[*at]) {
-                if matches!(**stmt, Statement::Write(_)) {
+                // A condition reads the value for all it holds: what its branches define, and the body where one
+                // of them stores. A loop reads nothing its statements do not.
+                let held = match &**stmt {
+                    Statement::Cond(_) => stmt.nested(),
+                    _ => Vec::new(),
+                };
+                let stores = matches!(**stmt, Statement::Write(_))
+                    || held.iter().any(|branch| !branch.writes().is_empty());
+                if stores {
                     found.insert(None);
                 }
-                for value in stmt
+                let under: Vec<Name> = (held.iter())
+                    .flat_map(|branch| branch.defined().iter().copied())
+                    .collect();
+                let own_values = stmt
                     .defines()
                     .into_iter()
-                    .filter(|_| stmt.nested().is_empty())
-                {
+                    .filter(|_| stmt.nested().is_empty());
+                for value in own_values.chain(under) {
                     match subroutine_of.get(&value) {
                         _ if roots.contains(&value) => drop(found.insert(None)),
                         Some(other) if *other != own => drop(found.insert(Some(*other))),
@@ -611,19 +632,19 @@ fn read_beside(
         found
     };
     // The computations a subroutine goes into: each a subroutine of its own, or the body. One that goes into one
-    // alone is a part of it, and what reads the part reads the whole.
+    // alone is a part of it, and what reads the part reads the whole. A value reads only what stands ahead of it,
+    // so no set is asked of itself.
     fn goes_into(
         at: usize,
         names: &[Vec<Name>],
         readers: &dyn Fn(Name) -> BTreeSet<Option<usize>>,
-        known: &mut HashMap<usize, Option<BTreeSet<Option<usize>>>>,
+        known: &mut HashMap<usize, BTreeSet<Option<usize>>>,
     ) -> BTreeSet<Option<usize>> {
-        match known.get(&at) {
-            Some(Some(found)) => return found.clone(),
-            // Asked of itself: a subroutine of its own to whoever asks.
-            Some(None) => return BTreeSet::from([Some(at), None]),
-            None => drop(known.insert(at, None)),
+        if let Some(found) = known.get(&at) {
+            return found.clone();
         }
+        // Held while it is asked, so a ring of readers ends: it is then a subroutine of its own to the one that asks.
+        known.insert(at, BTreeSet::from([Some(at), None]));
         let mut found = BTreeSet::new();
         for reader in names[at].iter().flat_map(|name| readers(*name)) {
             let whole = reader.map(|reader| {
@@ -635,23 +656,20 @@ fn read_beside(
             });
             found.insert(whole);
         }
-        known.insert(at, Some(found.clone()));
+        known.insert(at, found.clone());
         found
     }
     let mut known = HashMap::new();
-    let open = |at: &usize| names[*at].iter().all(|name| !refused.contains(name));
-    let found: Vec<usize> = (0..places.len())
-        .filter(open)
-        .filter(|at| goes_into(*at, &names, &readers, &mut known).len() > 1)
+    let into: Vec<BTreeSet<Option<usize>>> = (0..places.len())
+        .map(|at| goes_into(at, &names, &readers, &mut known))
         .collect();
-    // The one that reads none of the others: none of them goes into it.
+    let found: Vec<usize> = (0..places.len()).filter(|at| into[*at].len() > 1).collect();
+    // The one that reads none of the others: none of them goes into it, itself or as a part of what does.
     let reads_none = |at: &&usize| {
-        let others = found.iter().filter(|other| other != at);
-        !others
-            .flat_map(|other| &names[*other])
-            .any(|name| readers(*name).contains(&Some(**at)))
+        let mut others = found.iter().filter(|other| other != at);
+        !others.any(|other| into[*other].contains(&Some(**at)))
     };
-    let first = found.iter().find(reads_none).or(found.first())?;
+    let first = found.iter().find(reads_none)?;
     Some(places[*first])
 }
 
@@ -698,7 +716,13 @@ fn repeated_among(
 /// `body`, a kernel written out, with every value that is repeated work a call of a subroutine; `body` itself where
 /// it holds none.
 pub(crate) fn repeated_work(body: &Body) -> Result<Body> {
-    fn within(body: &Body, around: &[Arc<Axis>], roots: &[Name], step: bool) -> Result<Body> {
+    fn within(
+        body: &Body,
+        around: &[Arc<Axis>],
+        roots: &[Name],
+        step: bool,
+        boxes: bool,
+    ) -> Result<Body> {
         let mut out = body.clone();
         let mut refused: HashSet<Name> = HashSet::new();
         loop {
@@ -707,12 +731,12 @@ pub(crate) fn repeated_work(body: &Body) -> Result<Body> {
             let mut made = false;
             let stored: HashSet<Name> = (out.iter_stmts().iter())
                 .filter_map(|stmt| match &**stmt {
-                    Statement::Write(write) => Some(write.values.to_vec()),
+                    Statement::Write(write) if boxes => Some(write.values.to_vec()),
                     _ => None,
                 })
                 .flatten()
                 .collect();
-            let groups = heads(&out, around, roots, step)?;
+            let groups = heads(&out, around, roots, step, boxes)?;
             // A value that is read beside the value that would take it is made ahead of every other, and the body
             // is read again with it a call.
             let ahead = read_beside(&out, &groups, roots, &refused);
@@ -751,7 +775,7 @@ pub(crate) fn repeated_work(body: &Body) -> Result<Body> {
                 return Ok(found.clone());
             }
             let step = target.is_recurrence();
-            let ruled = within(&target.body, &target.axes, &[target.result], step)?;
+            let ruled = within(&target.body, &target.axes, &[target.result], step, true)?;
             let ruled = reached(&ruled, read)?;
             let found = match ruled.ptr_eq(&target.body) {
                 true => target.clone(),
@@ -766,7 +790,10 @@ pub(crate) fn repeated_work(body: &Body) -> Result<Body> {
             Ok(found)
         })
     }
-    reached(&within(body, &[], &[], false)?, &mut HashMap::new())
+    // The kernel's own repeated work is named first, read under the loops of the kernel as they stand. What a store
+    // writes is made a subroutine behind it: it holds calls of that work, and is no reading of its own.
+    let named = within(body, &[], &[], false, false)?;
+    reached(&within(&named, &[], &[], false, true)?, &mut HashMap::new())
 }
 
 #[cfg(test)]

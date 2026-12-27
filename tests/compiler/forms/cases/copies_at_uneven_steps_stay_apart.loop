@@ -21,23 +21,22 @@ for c in 0..3:
     o = u * q
     out[c, i] = o
 # form
-sub s_8c42bd6943bc(p0 in 0..3, p1 in 0..2) -> acc0:
-  for a0 in 0..4:
-    in0 = load W[6 * p0 + 4 * p1 + 1, a0]
-    in1 = load X[p0, a0]
+sub s_c62dd8749b76(p0 in 0..3) -> v2:
+  for a0 in 0..8:
+    in0 = load W[4 * (a0 / 4) + 6 * p0 + 1, a0 % 4]
+    in1 = load X[p0, a0 % 4]
     v0 = in0 * in1
     acc0 <- add(acc0, v0) over a0
-sub s_a649d157a7e9(p0 in 0..4, p1 in 0..3) -> v4:
-  for a0 in 0..4:
-    in0 = load W[6 * p1, a0]
-    in1 = load X[p1, a0]
-    v0 = in0 * in1
-    acc0 <- add(acc0, v0) over a0
-  v1 = call s_8c42bd6943bc[W, X](p1, 0)
-  v2 = call s_8c42bd6943bc[W, X](p1, 1)
-  v3 = acc0 + v1 + v2
-  in2 = load Q[p1, p0]
-  v4 = in2 * v3
+  for a1 in 0..4:
+    in2 = load W[6 * p0, a1]
+    in3 = load X[p0, a1]
+    v1 = in2 * in3
+    acc1 <- add(acc1, v1) over a1
+  v2 = acc0 + acc1
+sub s_e961ea308730(p0 in 0..3, p1 in 0..4) -> v1:
+  v0 = call s_c62dd8749b76[W, X](p0)
+  in0 = load Q[p0, p1]
+  v1 = in0 * v0
 for a0 in 0..12:
-  v0 = call s_a649d157a7e9[W, X, Q](a0 % 4, a0 / 4)
+  v0 = call s_e961ea308730[W, X, Q](a0 / 4, a0 % 4)
   out[a0 / 4, a0 % 4] = v0

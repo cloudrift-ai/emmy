@@ -935,6 +935,40 @@ and made 10 longer: not taken.
 Open on it: the first chunk of the gated delta kernel is written apart from the other three, where main folds the
 four into one step, so the Tile lift does not read one step yet.
 
+**The same night, later.** The suite at c6cc88670: 780 failed, 9,384 passed, in 16 minutes with a 15 minute
+limit a test. A review agent read `read_beside` and found three holes, all mended: the one that goes first is told
+by what goes into what, not by direct readers; a condition that reads a value counts as a reader; a set that was
+refused is no subroutine to what reads it. No test kernel moves.
+
+Four more causes, each found from a failing test, and each a consequence of "every box":
+
+| Cause | Mended by |
+| --- | --- |
+| The select or sum that reads the copies of a kernel stands in the stored value's subroutine, where the fold of copies never looked | The fold reads each subroutine the kernel reaches too |
+| Inside that subroutine nothing is repeated, so a value a loop of the kernel repeats was written in | The kernel's own repeated work is named first, under the kernel's loops, and the stored value's subroutine is made after, around calls of it |
+| A choice among loads, repeated, was made a subroutine | A value that only loads is no repeated work, but where a store writes it |
+| A loop cut into parts over ranges was never joined again: the join read whole loops only | The join reads a loop over a part of its axis |
+
+Tried and not taken: reading the stored subroutine's parameters as the digits of one loop. It made 72 kernels
+longer, and a row operand computed once ahead of its columns became a seam, which a test of the cut says it is not.
+
+With these the gated delta kernel is 49 lines, one step for all four chunks, as on main plus the stored value's
+subroutine. Of the form cases on main that moved, 14 now have main's count of subroutines and one more.
+
+Still open, found tonight:
+
+- **The cut reads the kernel through the stored value's subroutine.** A subroutine called inside it is not seen
+  under the kernel's loops, so a value computed once a row counts as a seam. The cut needs the kernel with each
+  stored value computed where it is stored, as it already takes the values of a step.
+- **A loop in parts whose first part is the walk's start** (the first chunk of the gated delta rule beside its
+  output) is not joined: three parts are one computation and the first is a constant, the step from a seed of zero.
+- **A value that stands once and is read by two subroutines** is copied into both where no loop repeats it and no
+  store writes it. The rule's text says it is a subroutine.
+- **The roll of subroutines takes a shorter walk** than the roll of statements where a first step starts from the
+  neutral value. Rolling the statements first avoids it and does not mend it.
+- **A compile that imports every golden** lowers thousands of kernels through the normal form, and runs past 15
+  minutes.
+
 ### Third cleanup, 2026-12-27
 
 The owner: "Rerun berserk, and while it's running do another cleanup pass". Not committed.

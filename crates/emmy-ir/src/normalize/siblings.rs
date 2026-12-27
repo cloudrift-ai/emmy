@@ -463,7 +463,7 @@ struct Stored {
 }
 
 /// The stores of `scope` that write one value each, with the trips of the loops around them: `trips` are those of the
-/// loops around the scope, `None` under a statement that is no free loop over a whole axis.
+/// loops around the scope, `None` under a statement that is no free loop over its axis or a part of it.
 fn stores(scope: &Body, trips: Option<i64>, found: &mut Vec<Stored>, met: &mut usize) {
     for stmt in scope.stmts() {
         if let Statement::Write(write) = &**stmt {
@@ -478,10 +478,24 @@ fn stores(scope: &Body, trips: Option<i64>, found: &mut Vec<Stored>, met: &mut u
             }
             continue;
         }
+        // A loop over a part of its axis, between two numbers, is a part of a loop: it takes the trips between them.
         let inside = match &**stmt {
-            Statement::Loop(l) if free(l) && l.axis.window.is_none() => {
-                let own = l.axis.extent.as_static();
-                trips.and_then(|trips| trips.checked_mul(own?))
+            Statement::Loop(l) if l.axis.window.is_none() => {
+                let between = l
+                    .range
+                    .as_ref()
+                    .map(|(from, to)| to.int_literal()?.checked_sub(from.int_literal()?));
+                let own = match between {
+                    Some(between) => between,
+                    None => l.axis.extent.as_static(),
+                };
+                let whole = Loop {
+                    range: None,
+                    ..l.clone()
+                };
+                trips
+                    .filter(|_| free(&whole))
+                    .and_then(|trips| trips.checked_mul(own?))
             }
             _ => None,
         };

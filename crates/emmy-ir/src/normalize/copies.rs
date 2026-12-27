@@ -10,7 +10,6 @@
 //! ([`super::roll`]).
 //!
 //! A sum alone: copies a product reads stay the calls they are, which is the form every case of them was given.
-//! The copies are read of a kernel and never of one subroutine: another body may call the same value.
 //!
 //! A loop of the source whose trips a trace wrote out as tests of the step leaves a select instead: `r0 when 0 == t`,
 //! `r1 when 1 == t`, each `r` the same load or the same call at the next place. The tests name every value of the
@@ -35,8 +34,35 @@ use crate::solver::Placed;
 use crate::statement::*;
 
 /// `body`, a kernel with its repeated work named, with every run of copies a sum reads one reduction over their
-/// steps ([`fold`]); `body` itself where it holds none.
+/// steps ([`fold`]); `body` itself where it holds none. The copies are read of the kernel, and of each subroutine it
+/// reaches that is no recurrence, its parameters the coordinates it stands under: what a store writes is a
+/// subroutine over its cells, so the sum or the select that reads the copies of a kernel stands in one.
 pub(crate) fn copies_folded(body: &Body) -> Body {
+    if let Some(folded) = folded_under(body, &[]) {
+        return folded;
+    }
+    let mut found = false;
+    let inside = body.map_reached(&mut |target| {
+        let folded = match found || target.is_recurrence() {
+            true => None,
+            false => folded_under(&target.body, &target.axes),
+        };
+        match folded {
+            Some(folded) => {
+                found = true;
+                target.with_parts(target.axes.clone(), folded, target.seed.clone())
+            }
+            None => Ok(target),
+        }
+    });
+    match inside {
+        Ok(inside) if found => inside,
+        _ => body.clone(),
+    }
+}
+
+/// [`copies_folded`] of one body that stands under the coordinates `around`; `None` where it holds no copies.
+fn folded_under(body: &Body, around: &[Arc<Axis>]) -> Option<Body> {
     let read = Read {
         counts: read_counts(body, &HashSet::new()),
         defined: (body.iter_stmts().into_iter())
@@ -54,21 +80,26 @@ pub(crate) fn copies_folded(body: &Body) -> Body {
             .collect(),
         trips: (body.iter_stmts().iter())
             .filter_map(|stmt| match &**stmt {
-                Statement::Loop(l) if l.range.is_none() && l.step.is_none() => {
-                    Some((l.axis.name, l.axis.extent.as_static()?))
-                }
+                Statement::Loop(l) if l.range.is_none() && l.step.is_none() => Some(l.axis.clone()),
                 _ => None,
             })
+            .chain(around.iter().cloned())
+            .filter_map(|axis| Some((axis.name, axis.extent.as_static()?)))
             .collect(),
-        ranges: (body.iter_stmts().iter()).fold(SimplifyCtx::empty(), |ctx, stmt| match &**stmt {
-            Statement::Loop(l) => extend_simplify_ctx(&ctx, &l.axis),
-            _ => ctx,
-        }),
+        ranges: (body.iter_stmts().iter()).fold(
+            around.iter().fold(SimplifyCtx::empty(), |ctx, axis| {
+                extend_simplify_ctx(&ctx, axis)
+            }),
+            |ctx, stmt| match &**stmt {
+                Statement::Loop(l) => extend_simplify_ctx(&ctx, &l.axis),
+                _ => ctx,
+            },
+        ),
     };
     let mut taken = calls::names(body);
     let mut found = false;
     let folded = scope(body, &read, &mut taken, &mut found);
-    if found { folded } else { body.clone() }
+    found.then_some(folded)
 }
 
 /// What the copies of a kernel are read with: how many statements read each value, the load, the call or the number

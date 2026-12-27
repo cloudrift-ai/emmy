@@ -219,7 +219,8 @@ nest (`nests_that_go_on`) where they fill their cover, whatever parts the loop w
 stores with no search (`normalize/cover.rs`): the steps their own loops take, each as fine as the parts of one line
 stand apart, the box the starts of those lines form, and the ranges from the least and the greatest the parts reach.
 The count judges it, the trips of the cover against the trips of the stores, and the stores are one nest all together
-or not at all. Sibling nests share their loops pair by pair (`nests_over_shared_loops`), and there what is one
+or not at all. A loop over a part of its axis, between two numbers, is a part like any other. Sibling nests share
+their loops pair by pair (`nests_over_shared_loops`), and there what is one
 computation at two places is the `solver` module's to say: which loops are one (`sharing`), and whether the two may
 run in step (`in_step`). A
 loop of reductions alone is a nest of its one loop, and shares it with another that walks alike and that it does not
@@ -242,6 +243,9 @@ reads the others first, and a value goes into the subroutine of the value that r
 than one computation is made ahead of them (`read_beside`): two subroutines read it, or one and the body, and made
 behind them it would be written out in each, one computation at two places. A value that goes into one subroutine
 alone is a part of it, and what reads the part reads the whole. The body is read again after a round that made one.
+Repeated work is work: a value that only loads, or picks among loads, is none but where a store writes it. The
+kernel's own repeated work is named first, under the loops of the kernel as they stand; what a store writes is made a
+subroutine after it, around calls of that work, so a value a loop of the kernel repeats is not written into it.
 
 Beside the rule stands the kernel the cut reads, with every reduction a call as its reader takes it
 (`reductions_outlined`), and the first layer of the making, `value_subroutine`, the value over the bare coordinates it

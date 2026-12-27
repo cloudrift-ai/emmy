@@ -162,10 +162,10 @@ fn optimize_uncached(body: &Body) -> Result<Body> {
 /// The normal form, computed afresh: the body written out, the rule for what is a subroutine read off it, and the
 /// operations of the body the rule leaves in normal form.
 ///
-/// The roll reads the values a body names, and a body may be given with its repeated work named nowhere. So a chain
-/// among the values the rule names is rolled too. Then the copies among them are folded: copies one sum reads are one
-/// reduction, and a choice among copies by a coordinate is the copy at that coordinate. A chain among the statements is
-/// one the rule names nothing of, and is rolled after those. The rule reads the kernel again after each. A round takes
+/// The roll reads the values a body names, and a body may be given with its repeated work named nowhere. A chain among
+/// the statements is one no subroutine names, and is rolled first, ahead of the rule. Then a chain among the values
+/// the rule names is rolled, and the copies among them are folded: copies one sum reads are one reduction, and a choice
+/// among copies by a coordinate is the copy at that coordinate. The rule reads the kernel again after each. A round takes
 /// the states of a chain out of the body, and a chain that starts from a state of another is there once that one is
 /// rolled.
 ///

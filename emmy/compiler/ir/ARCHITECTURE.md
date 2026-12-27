@@ -918,7 +918,9 @@ ahead of the rule for what is a subroutine, which would put a sum that a loop re
 
 **Copies: a short loop the trace unrolled is one loop again** (`copies_folded`). Once the rule has named its repeated
 work, the copies are loads of one buffer or calls of one subroutine whose arguments each move by one whole number from
-a copy to the next.
+a copy to the next. They are read of the kernel and of each subroutine it reaches that is no recurrence, its
+parameters the coordinates it stands under: what a store writes is a subroutine, and the sum or the select that reads
+a kernel's copies stands in it.
 - Calls that one sum alone reads, a step apart from the first to the last, are one reduction over the steps: four taps
   of a convolution are a sum over the taps. Copies a product reads stay calls.
   Two taps can be one value only once it is named, as where one of them reads past the history.
