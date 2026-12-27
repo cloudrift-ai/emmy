@@ -4,8 +4,9 @@
 #     measure/questions.sh OUT_DIR PYTHON [JOBS]
 #
 # Builds the extension with the record (`EMMY_QUESTIONS_DUMP`), runs the form, settle and answer tests, lowers every
-# traced program of the RTX 5090's golden, JOBS at once and the memos emptied after each (eleven of them for ten
-# minutes at most, the rest for two), lowers the ten again without the record, and writes OUT_DIR/report.txt (`questions.py`).
+# traced program of the RTX 5090's golden, JOBS at once and the memos emptied after each (eleven of them for
+# ten minutes at most, the rest for two), lowers the ten again without the record, and writes OUT_DIR/report.txt
+# (`questions.py`).
 # With `RECORD_ONLY=1` the last two steps are left out.
 set -e
 out=$1 python=$2 jobs=${3:-3}

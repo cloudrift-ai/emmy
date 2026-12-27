@@ -140,7 +140,13 @@ def load(paths: list[str]) -> dict[str, Work]:
     return works
 
 
-def report(name: str, works: dict[str, Work], answers: dict[str, Answered], every: int) -> dict:
+def whole_time(paths: list[str]) -> int:
+    """The nanoseconds of the decision on every question, whoever asked it."""
+    held = (json.loads(line) for path in paths for line in open(path))
+    return sum(calls[4] for one in held if "by" in one for calls in one["by"])
+
+
+def report(name: str, works: dict[str, Work], answers: dict[str, Answered], every: int, whole: int) -> dict:
     print(f"\n# {name}\n")
     held = [(work, answers[key]) for key, work in works.items()]
     told = [SAID[work.told] for work, _ in held]
@@ -175,6 +181,9 @@ def report(name: str, works: dict[str, Work], answers: dict[str, Answered], ever
         ])
 
     print(f"{n:,} distinct questions, {calls:,} calls, {ms(all_time)} ms of the decision. It told: {dict(Counter(told))}\n")
+    known_time = sum(work.calls[2] for work, one in held if one.all != "Left")
+    print(f"The decision on every question, whoever asks: {ms(whole)} ms. Repeated work is {part(all_time, whole)} of it, and the "
+          f"questions of it that are answered by parts {part(known_time, whole)}.\n")
     print("Answered, by the last step needed:\n")
     print(rows(lambda w, a: None if a.all == "Left" else a.step(), ["step"]))
     print("Of these, by the answer:\n")
@@ -268,7 +277,7 @@ def main() -> None:
         for key, work in works.items():
             if key not in answers:
                 answers[key] = Answered(lib, work)
-    kept = [report(name, works, answers, args.false) for name, works in loaded.items()]
+    kept = [report(name, works, answers, args.false, whole_time(sets[name])) for name, works in loaded.items()]
     if args.json:
         Path(args.json).write_text(json.dumps(kept))
 
