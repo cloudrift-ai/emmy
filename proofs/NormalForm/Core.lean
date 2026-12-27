@@ -2,9 +2,12 @@ import NormalForm.Core.Box
 import NormalForm.Core.Examples
 import NormalForm.Core.Named
 import NormalForm.Core.Nest
+import NormalForm.Core.OneSize
 import NormalForm.Core.Partition
 import NormalForm.Core.Parts
 import NormalForm.Core.Reader
+import NormalForm.Core.Sizes
+import NormalForm.Core.Ties
 import NormalForm.Core.Values
 
 /-!

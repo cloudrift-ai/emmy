@@ -12,6 +12,9 @@ namespace NormalForm.Core
 
 example : (box (G := ℤ)).read (cells 7 [(6, 2), (2, 3)]) = some (7, [(2, 6)]) := by decide +kernel
 example : (box (G := ℤ)).read (cells 0 [(3, 2), (2, 2)]) = some (0, [(2, 2), (3, 2)]) := by decide +kernel
+/-- Two sets that the compiler gave two forms on 2026-12-27, by how their parts were written. Each is one box. -/
+example : (box (G := ℤ)).read {0, 1, 2, 3, 4, 5} = some (0, [(1, 6)]) ∧
+    (box (G := ℤ)).read {0, 2, 3, 4, 5, 7} = some (0, [(2, 3), (3, 2)]) := by decide +kernel
 example : (box (G := ℤ)).read {0, 1, 3} = none := by decide +kernel
 
 /-! A nest. `for i in 0..5: for j in i..3` has two empty rows, and is read as the triangle it is. -/
