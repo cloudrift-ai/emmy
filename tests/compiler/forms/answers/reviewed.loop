@@ -1178,3 +1178,23 @@ for k in 4..8 of 8:
 for j in 0..4 of 8:
   v = load X[j]
   B[j] = v
+# kernel: a product of two buffers at two places, a row of one a number where the other's is a coordinate
+for i in 0..2:
+  for j in 0..2:
+    for k in 0..8:
+      x = load A[i - j + 1, k]
+      y = load B[i, k]
+      z = load C[j, k]
+      p = x * y
+      q = p * z
+      s <- add(s, q) over k
+    O[i, j] = s
+for m in 0..4:
+  for k in 0..8:
+    x = load A[1, k]
+    y = load B[m, k]
+    z = load C[m, k]
+    p = x * y
+    q = p * z
+    t <- add(t, q) over k
+  P[m] = t

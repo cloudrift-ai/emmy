@@ -181,6 +181,18 @@ impl Site {
         loads
     }
 
+    /// Whether the value is work: its cone applies an operation or folds. One that only loads, or picks among loads,
+    /// copies what a buffer holds.
+    pub(super) fn works(&self) -> bool {
+        self.cone.iter_stmts().iter().any(|stmt| match &**stmt {
+            Statement::Accum(_) | Statement::Call(_) | Statement::Recur(_) => true,
+            Statement::Assign(assign) => {
+                assign.value.as_var().is_none() && assign.value.as_literal().is_none()
+            }
+            _ => false,
+        })
+    }
+
     /// Whether a loop around the value repeats it.
     pub(super) fn repeats(&self) -> bool {
         self.repeated
@@ -358,7 +370,8 @@ pub(super) fn by_value(sites: Vec<Site>, others: bool) -> Result<Vec<Vec<Vec<Sit
 /// Two operands of a value that are alike once their integers are left out (`X[r] * X[s]`) have no order of their
 /// own: which of them goes with which operand of another value is a choice, and the table says which is best. Each
 /// value past the first has two of its alike operands read one for the other wherever the solved table then has
-/// fewer parameters, or as many over a smaller box ([`solve`]).
+/// fewer parameters, or as many over a smaller box ([`solve`]). Operands that load other buffers are alike to the
+/// reading and are not one for the other: `A[1] * B[r]` read so would be `B[1] * A[r]`.
 fn paired(group: &mut [Member]) {
     if !group.iter().skip(1).any(|(_, read)| !read.ties.is_empty()) {
         return;
@@ -393,9 +406,22 @@ fn paired(group: &mut [Member]) {
     };
     for index in 1..group.len() {
         let ties = group[index].1.ties.clone();
+        // The buffer each integer of the value is read at a cell of. Two operands are read one for the other only
+        // where they load the same buffers: the integers change places and the loads do not.
+        let mut loaded: HashMap<usize, Name> = HashMap::new();
+        for stmt in group[index].0.cone.iter_stmts() {
+            if let Statement::Load(load) = &*stmt {
+                let nodes = load.index.iter().flat_map(|entry| entry.subterms());
+                loaded.extend(nodes.map(|node| (Arc::as_ptr(&node.0) as usize, load.input)));
+            }
+        }
         for run in &ties {
             for one in 0..run.len() {
                 for other in one + 1..run.len() {
+                    let same = |(a, b): (&usize, &usize)| loaded.get(a) == loaded.get(b);
+                    if !run[one].iter().zip(&run[other]).all(same) {
+                        continue;
+                    }
                     let swap = |group: &mut [Member]| {
                         let held = &mut group[index].1.integers;
                         for (a, b) in run[one].iter().zip(&run[other]) {
