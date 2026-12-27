@@ -577,7 +577,7 @@ A build that passes means every proof is complete. Two checks hold that:
 - The target builds with `--wfail`, so a warning fails it. Lean only warns of a `sorry`, and this catches one in a lemma
   that no theorem rests on. A plain `lake build` does not: use it while a proof is open.
 
-The **Proofs** workflow runs the same target on a pull request that changes the proofs.
+The **Tests** workflow runs the same target on a pull request into `main` that changes the proofs.
 
 ## When normalization changes
 

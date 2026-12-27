@@ -300,6 +300,7 @@
  "tests/compiler/pipeline/search/test_candidates.py::test_a_candidate_faster_than_its_golden_is_kept_and_reported": 367.46,
  "tests/compiler/pipeline/search/test_coop_run_rows.py::test_a_width_one_pool_offers_every_run_of_each_plain_band": 84.49,
  "tests/compiler/pipeline/search/test_coop_run_rows.py::test_the_schedule_space_and_its_scores_are_the_same_on_forked_workers": 116.64,
+ "tests/compiler/pipeline/search/test_evidence.py::test_the_rtx_5090_hardware_golden_deploys_from_the_db": 802.0,
  "tests/compiler/pipeline/search/test_evidence.py::test_workers_sharing_a_tune_db_import_the_scope_once": 5.47,
  "tests/compiler/pipeline/search/test_golden.py::test_a_piece_a_new_program_lowers_to_whole_becomes_its_target": 725.3,
  "tests/compiler/pipeline/search/test_golden.py::test_every_corpus_kernel_forms_from_its_own_program": 16.71,
