@@ -4,8 +4,9 @@
 #     measure/questions.sh OUT_DIR PYTHON [JOBS]
 #
 # Builds the extension with the record (`EMMY_QUESTIONS_DUMP`), runs the form, settle and answer tests, lowers every
-# traced program of the RTX 5090's golden, JOBS at once and the memos emptied after each (ten of them for ten minutes at
-# most, the rest for one), lowers the ten again without the record, and writes OUT_DIR/report.txt (`questions.py`).
+# traced program of the RTX 5090's golden, JOBS at once and the memos emptied after each (eleven of them for ten
+# minutes at most, the rest for two), lowers the ten again without the record, and writes OUT_DIR/report.txt (`questions.py`).
+# With `RECORD_ONLY=1` the last two steps are left out.
 set -e
 out=$1 python=$2 jobs=${3:-3}
 cd "$(dirname "$0")/.."
@@ -27,8 +28,8 @@ for name in forms settles answers; do
 done
 golden=emmy/compiler/pipeline/search/golden/records/rtx5090_sm120.json
 list() { "$python" -c "import json, sys; from measure.questions import HANDFUL as ten; n = len(json.load(open('$golden'))['programs']); $1"; }
-EMMY_QUESTIONS_DUMP="$out/real" "$python" measure/questions_lower.py $golden "$out" with "$jobs" $(list "print(*ten)")
-EMMY_QUESTIONS_WHOLE=60 EMMY_QUESTIONS_DUMP="$out/real" "$python" measure/questions_lower.py $golden "$out" with "$jobs" \
-  $(list "print(*(i for i in range(n) if str(i) not in ten))")
-"$python" measure/questions_lower.py $golden "$out" without "$jobs" $(list "print(*ten)")
-"$python" measure/questions.py "$out" --json "$out/questions.json" > "$out/report.txt"
+EMMY_QUESTIONS_DUMP="$out/real" "$python" measure/questions_lower.py $golden "$out" with "$jobs" $(list "print(*ten, 127)")
+EMMY_QUESTIONS_WHOLE=120 EMMY_QUESTIONS_DUMP="$out/real" "$python" measure/questions_lower.py $golden "$out" with "$jobs" \
+  $(list "print(*(i for i in range(n) if str(i) not in {*ten, '127'}))")
+[ -n "$RECORD_ONLY" ] || "$python" measure/questions_lower.py $golden "$out" without "$jobs" $(list "print(*ten)")
+[ -n "$RECORD_ONLY" ] || "$python" measure/questions.py "$out" --json "$out/questions.json" > "$out/report.txt"

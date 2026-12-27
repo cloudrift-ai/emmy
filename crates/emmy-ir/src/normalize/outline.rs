@@ -28,7 +28,7 @@ use crate::axis::{Axis, Dim};
 use crate::body::{Body, MemoKey, Subroutine};
 use crate::elementwise::Operation;
 use crate::expr::{
-    Affine, Digit, Digits, Expr, ExprClass, Expression, SimplifyCtx, affine_form, presburger,
+    Affine, Digit, Digits, Expr, ExprClass, Expression, SimplifyCtx, affine_form, presburger, probe,
 };
 use crate::field::{Axes, Exprs, Rewriter};
 use crate::numbering::{Apart, Holes, Key, Number, Value, at_its_nodes, places, role, unshared};
@@ -988,18 +988,22 @@ impl<'a> Sites<'a> {
                 Expression::binary(Operation::NotEqual, one, other)
             };
             let apart = joined(Operation::LogicalOr, walked.iter().map(moved).collect())?;
-            let moving = table
-                .iter()
-                .filter(|held| held.free_vars().iter().any(|name| walked.contains(name)));
-            let alike = moving.map(|held| {
-                Expression::binary(Operation::Equal, held.clone(), held.substitute(&to))
+            let moving: Vec<&Expression> = (table.iter())
+                .filter(|held| held.free_vars().iter().any(|name| walked.contains(name)))
+                .collect();
+            let alike = moving.iter().map(|held| {
+                Expression::binary(Operation::Equal, (*held).clone(), held.substitute(&to))
             });
             let test = joined(
                 Operation::LogicalAnd,
                 std::iter::once(apart).chain(alike).collect(),
             )?;
-            presburger::somewhere(&test, &both)
+            let ask = || presburger::somewhere(&test, &both);
+            probe::repeated_work(walked, &moving, &ctx, ask)
         };
+        if !settled {
+            probe::tally(|| "repeated work: not asked, it loads a buffer the body stores".into());
+        }
         let repeated = settled && repeats().unwrap_or(false);
         let cell: Vec<Passed> = (index.iter())
             .map(|entry| Passed {

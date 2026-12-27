@@ -285,6 +285,8 @@ def load(paths: list[str]) -> tuple[dict, Counter, Counter, list[str]]:
     for path in paths:
         for line in open(path):
             held = json.loads(line)
+            if "work" in held:
+                continue
             if "tally" in held:
                 tallies[held["tally"]] += held["times"]
                 times[held["tally"]] += held["ns"]

@@ -13,7 +13,7 @@ use std::sync::{Mutex, OnceLock};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
-use super::{Affine, Expr, Expression, Interval, LitType};
+use super::{Affine, Expr, Expression, Interval, LitType, SimplifyCtx};
 use crate::Name;
 
 type Ranges = Vec<(Name, Option<Interval>, Option<Expression>)>;
@@ -35,6 +35,10 @@ struct Calls {
     least: u128,
 }
 
+/// The coordinates two trips are told apart by, each with its range and its bound; what is passed that reads one of
+/// them; and the ranges of every other name these read, which is the same at both trips.
+type Work = (Ranges, Vec<Expression>, Ranges);
+
 /// The question a thread is on, who asked it, and since when.
 type Pending = HashMap<ThreadId, (Question, String, Instant)>;
 
@@ -44,6 +48,7 @@ struct Kept {
     since: Option<Instant>,
     questions: HashMap<Question, (String, HashMap<(String, bool), Calls>)>,
     tallies: HashMap<String, (u64, u128)>,
+    works: HashMap<Work, (String, Calls)>,
 }
 
 fn kept() -> &'static Mutex<Kept> {
@@ -123,6 +128,9 @@ pub(crate) fn tally(kind: impl FnOnce() -> String) {
 
 thread_local! {
     static WITHIN: Cell<u32> = const { Cell::new(0) };
+    /// What the last question of this thread was told, how long it took, how long it was computed where it was, and
+    /// the least it was computed in.
+    static LAST: Cell<(&'static str, u128, Option<u128>, u128)> = const { Cell::new(("", 0, None, 0)) };
 }
 
 /// The exact range of an expression, found by `find`: how often one is asked from outside of another, and how long.
@@ -140,7 +148,8 @@ pub(crate) fn exact_range<T>(find: impl FnOnce() -> T) -> T {
     found
 }
 
-fn note(question: Question, told: &str, who: String, took: [u128; 2], computed: bool) {
+/// Keep one more call of `question`; the least time it was computed in.
+fn note(question: Question, told: &str, who: String, took: [u128; 2], computed: bool) -> u128 {
     let mut kept = kept().lock().unwrap();
     kept.pending.remove(&std::thread::current().id());
     let (held, by) =
@@ -159,20 +168,55 @@ fn note(question: Question, told: &str, who: String, took: [u128; 2], computed: 
         calls.computed += 1;
         calls.computing += took[1];
     }
+    calls.least
 }
 
 /// A question asked of the decision since `from`, computed in `computing` nanoseconds or answered by the memo.
 pub(crate) fn asked(
     from: Option<Instant>,
     key: &(Vec<Expression>, Ranges),
-    told: &str,
+    told: &'static str,
     who: &Location,
     computing: Option<u128>,
 ) {
     let Some(from) = from else { return };
     let took = [from.elapsed().as_nanos(), computing.unwrap_or(0)];
     let question = Question::Tests(key.0.clone(), key.1.clone());
-    note(question, told, who.file().into(), took, computing.is_some());
+    let least = note(question, told, who.file().into(), took, computing.is_some());
+    LAST.set((told, took[0], computing, least));
+}
+
+/// Whether two trips of `coordinates` pass the same `arguments`, as `ask` asks it of the decision: the question before
+/// it is written as one test.
+pub(crate) fn repeated_work(
+    coordinates: &[Name],
+    arguments: &[&Expression],
+    ctx: &SimplifyCtx,
+    ask: impl FnOnce() -> Option<bool>,
+) -> Option<bool> {
+    let found = ask();
+    if on() {
+        let (told, took, computing, least) = LAST.get();
+        let mut names = coordinates.to_vec();
+        names.extend(arguments.iter().flat_map(|held| held.free_vars()));
+        let said = ctx.of(&names);
+        let of = |name: &Name| said.iter().find(|held| held.0 == *name).unwrap().clone();
+        let others = said.iter().filter(|held| !coordinates.contains(&held.0));
+        let work = (
+            coordinates.iter().map(of).collect(),
+            arguments.iter().map(|held| (*held).clone()).collect(),
+            others.cloned().collect(),
+        );
+        let mut kept = kept().lock().unwrap();
+        let (_, calls) =
+            (kept.works.entry(work)).or_insert_with(|| (told.into(), Calls::default()));
+        calls.calls += 1;
+        calls.nanoseconds += took;
+        calls.computed += u64::from(computing.is_some());
+        calls.computing += computing.unwrap_or(0);
+        calls.least = least;
+    }
+    found
 }
 
 /// A polyhedron as it is written.
@@ -276,6 +320,34 @@ pub fn write() -> std::io::Result<()> {
         prefix(e, &mut out);
         quoted(&out)
     };
+    let ranged = |ranges: &Ranges| -> Vec<String> {
+        (ranges.iter())
+            .map(|(name, range, bound)| {
+                let range = range.map_or("null,null".into(), |held| {
+                    format!("{},{}", held.lo, held.hi)
+                });
+                let bound = bound.as_ref().map_or("null".into(), prefixed);
+                format!("[{},{range},{bound}]", quoted(name))
+            })
+            .collect()
+    };
+    for ((coordinates, arguments, others), (told, held)) in &kept.works {
+        let texts: Vec<String> = arguments.iter().map(|e| quoted(&e.text())).collect();
+        let arguments: Vec<String> = arguments.iter().map(prefixed).collect();
+        let [coordinates, others] = [coordinates, others].map(|held| ranged(held).join(","));
+        writeln!(
+            file,
+            "{{\"work\":[{coordinates}],\"arguments\":[{}],\"text\":[{}],\"others\":[{others}],\"told\":{},\"calls\":[{},{},{},{},{}]}}",
+            arguments.join(","),
+            texts.join(","),
+            quoted(told),
+            held.calls,
+            held.computed,
+            held.nanoseconds,
+            held.computing,
+            held.least
+        )?;
+    }
     for (question, (told, by)) in &kept.questions {
         let (tests, texts, ranges) = match question {
             Question::Polyhedron(held) => {
@@ -288,15 +360,7 @@ pub fn write() -> std::io::Result<()> {
             Question::Tests(tests, ranges) => (
                 tests.iter().map(prefixed).collect(),
                 tests.iter().map(|test| quoted(&test.text())).collect(),
-                (ranges.iter())
-                    .map(|(name, range, bound)| {
-                        let range = range.map_or("null,null".into(), |held| {
-                            format!("{},{}", held.lo, held.hi)
-                        });
-                        let bound = bound.as_ref().map_or("null".into(), prefixed);
-                        format!("[{},{range},{bound}]", quoted(name))
-                    })
-                    .collect(),
+                ranged(ranges),
             ),
         };
         let by: Vec<String> = (by.iter())

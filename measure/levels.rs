@@ -6,7 +6,9 @@ use std::collections::HashMap;
 use std::ffi::{CStr, c_char};
 use std::time::Instant;
 
-#[derive(Debug)]
+mod parts;
+
+#[derive(Clone, Debug, PartialEq)]
 enum Term {
     Number(i128),
     Read(usize),
@@ -18,7 +20,7 @@ enum Term {
     Choice(Box<Test>, Box<Term>, Box<Term>),
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq)]
 enum Test {
     Holds(bool),
     /// The comparison of two terms by its operation, and whether it is an equality that reads two coordinates or more.
