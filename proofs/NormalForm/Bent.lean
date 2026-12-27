@@ -106,9 +106,6 @@ def Bent.piece (B : Bent n m) (p : Fin n → ℕ × ℕ) : Place n m where
 
 /-! ### What is asked of the whole and of its pieces -/
 
-/-- The arguments of repeated work (`WorkRepeats`) that a cell is: one for each entry. -/
-def entries (cell : (Fin n → ℤ) → Point m) (e : Fin m) (x : Fin n → ℕ) : ℤ := ofLex (cell fun i => x i) e
-
 /-- The number `c` of a tie to the piece `p`, for trips written in the coordinates of the whole:
 `M y + ownStart M c p` at the trip `y` of the whole is `M (y - first p) + c`. -/
 def ownStart (M : Fin n → Fin k → ℤ) (c : Fin n → ℤ) (p : Fin k → ℕ × ℕ) : Fin n → ℤ :=
@@ -212,31 +209,6 @@ def bent_cells : Prop :=
 /-- Each cell is read as often as the pieces read it, added up. -/
 def bent_reads : Prop :=
   ∀ (n m : ℕ) (B : Bent n m) (cut : Fin n → List ℕ), B.Cut cut → B.reads = ∑ p ∈ piecesOf cut, (B.piece p).reads
-
-/-! ### Repeated work, by pieces -/
-
-/-- For one piece it is the question about whole-number sums (`work_of_sums`): some step that is not zero and is shorter
-than each range does not move the cell. -/
-def place_repeats : Prop :=
-  ∀ (n m : ℕ) (P : Place n m), WorkRepeats (tripsOf P.range) (entries P.cell) ↔
-    ∃ d : Fin n → ℤ, d ≠ 0 ∧ (∀ i, |d i| < P.range i) ∧ ∑ i, d i • P.column i = 0
-
-/-- **When two places read a common cell** that differ only in the corner and in the loop `j`, as two pieces of one bend
-do: a trip `u` of `j` in the one, a trip `v` in the other, and a step along the other loops. -/
-def pieces_meet : Prop :=
-  ∀ (n m : ℕ) (P Q : Place n m) (j : Fin n), (∀ i, i ≠ j → P.range i = Q.range i ∧ P.column i = Q.column i) →
-    (¬ Disjoint P.cells Q.cells ↔ ∃ u < P.range j, ∃ v < Q.range j, ∃ d : Fin n → ℤ,
-      d j = 0 ∧ (∀ i, i ≠ j → |d i| < P.range i) ∧
-        P.corner + (u : ℤ) • P.column j + ∑ i, d i • P.column i = Q.corner + (v : ℤ) • Q.column j)
-
-/-- **The other loops drop out** where each entry of the cell reads the loop `j` alone, or does not read it and is the same
-at both corners. What is left is one equation in the two unknowns `u` and `v`, each below its range. -/
-def pieces_meet_alone : Prop :=
-  ∀ (n m : ℕ) (P Q : Place n m) (j : Fin n), (∀ i, i ≠ j → P.range i = Q.range i ∧ P.column i = Q.column i) →
-    (∀ i, i ≠ j → 0 < P.range i) →
-    (∀ e, (∀ i, i ≠ j → P.column i e = 0) ∨ P.column j e = 0 ∧ Q.column j e = 0 ∧ P.corner e = Q.corner e) →
-    (¬ Disjoint P.cells Q.cells ↔ ∃ u < P.range j, ∃ v < Q.range j,
-      P.corner + (u : ℤ) • P.column j = Q.corner + (v : ℤ) • Q.column j)
 
 /-! ### A bent reader and its writer, by pieces
 

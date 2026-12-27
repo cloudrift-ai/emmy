@@ -91,71 +91,7 @@ namespace Statement
 The cells are any finite list of points, and the rule reads it as a set. `nestOf` is the one nest
 it gives for them (`Directions`). -/
 
-/-- **A step leads out of independent directions** exactly when no multiple of it but zero is a whole-number sum of
-them. -/
-def leads_out : Prop :=
-  ∀ (m : ℕ) (V : List (Point m)) (w : Point m), LinearIndependent ℤ V.get →
-    (LeadsOut V w ↔ ∀ c : ℤ, c • w ∈ Submodule.span ℤ {v | v ∈ V} → c = 0)
-
-/-- Whatever the cells are, the nest is a proper place, and its box is in canonical spelling. -/
-def nest_proper : Prop :=
-  ∀ (m : ℕ) (cells : List (Point m)), (nestOf cells).Proper ∧ (nestOf cells).box.Canonical
-
-/-- What `Place.Reaches` computes is whether the nest has the cell. -/
-def nest_reaches : Prop :=
-  ∀ (m : ℕ) (cells : List (Point m)) (p : Point m), (nestOf cells).Reaches p ↔ p ∈ (nestOf cells).cells
-
-/-- **It finds the box whenever there is one:** if the cells are the points of a proper box, the nest is the canonical
-spelling of that box. -/
-def nest_finds : Prop :=
-  ∀ (m : ℕ) (cells : List (Point m)) (b : Box m), b.Proper → (∀ p, p ∈ b.points ↔ p ∈ cells) →
-    (nestOf cells).box = b.spelling
-
-/-- **One candidate decides.** The cells are the points of some proper box exactly when they are those of the nest. -/
-def nest_decides : Prop :=
-  ∀ (m : ℕ) (cells : List (Point m)),
-    (∃ b : Box m, b.Proper ∧ ∀ p, p ∈ b.points ↔ p ∈ cells) ↔ ∀ p, p ∈ (nestOf cells).cells ↔ p ∈ cells
-
-/-- **With the count.** Where the nest reaches every cell, it has no other exactly when it has as many trips as there are
-cells. That it reaches them has to be asked: the cells 0, 2 and 5 give the nest 0, 2, 4, which has as many. -/
-def nest_count : Prop :=
-  ∀ (m : ℕ) (cells : List (Point m)), cells.Nodup → (∀ p ∈ cells, (nestOf cells).Reaches p) →
-    ((∀ p, p ∈ (nestOf cells).cells ↔ p ∈ cells) ↔ cells.length = ∏ i, (nestOf cells).range i)
-
 /-! For parts that are boxes, no cell is listed. -/
-
-/-- A proper box has as many cells as the product of its extents, each listed once. -/
-def box_count : Prop := ∀ (m : ℕ) (b : Box m), b.Proper → b.points.Nodup ∧ b.points.length = b.count
-
-/-- **The least cell of a box outside a corner `c` and whole-number sums `K`** is its own corner where that is outside.
-Where it is not, it is its corner plus its least edge that is not in `K`, and no cell is outside where every edge is. -/
-def box_least_outside : Prop :=
-  ∀ (m : ℕ) (b : Box m), b.Proper → b.Canonical → ∀ (c : Point m) (K : Submodule ℤ (Point m)),
-    let outside := {p | p ∈ b.points ∧ p - c ∉ K}
-    (b.corner - c ∉ K → IsLeast outside b.corner) ∧
-      (b.corner - c ∈ K →
-        (∀ x ∈ b.sides, x.1 ∉ K → (∀ y ∈ b.sides, y.1 ∉ K → x.1 ≤ y.1) → IsLeast outside (b.corner + x.1)) ∧
-          ((∀ x ∈ b.sides, x.1 ∈ K) → outside = ∅))
-
-/-- **The marks of the parts are enough.** The rule gives the same nest for them as for all cells of the parts, and the
-nest reaches every cell where it reaches the marks. -/
-def marks_enough : Prop :=
-  ∀ (m : ℕ) (parts : List (Box m)), (∀ b ∈ parts, b.Proper) →
-    (⟨_, nestOfParts parts⟩ : Σ k, Place k m) = ⟨_, nestOf (parts.flatMap Box.points)⟩ ∧
-      ((∀ p ∈ parts.flatMap Box.marks, (nestOfParts parts).Reaches p) ↔
-        ∀ p ∈ parts.flatMap Box.points, (nestOfParts parts).Reaches p)
-
-/-- **Parts that are boxes are together a box exactly when the rule says so.** The parts are proper boxes and no two share
-a cell. `AreOneNest` is decided from the marks and the extents. -/
-def one_nest : Prop :=
-  ∀ (m : ℕ) (parts : List (Box m)), (∀ b ∈ parts, b.Proper) →
-    (parts.Pairwise fun b c => ∀ p ∈ b.points, p ∉ c.points) →
-      ((∃ w : Box m, w.Proper ∧ w.MadeOf parts) ↔ AreOneNest parts)
-
-/-- **And then the one nest is that box,** in its canonical spelling. -/
-def one_nest_is : Prop :=
-  ∀ (m : ℕ) (parts : List (Box m)) (w : Box m), (∀ b ∈ parts, b.Proper) → w.Proper → w.MadeOf parts →
-    (nestOfParts parts).box = w.spelling
 
 end Statement
 

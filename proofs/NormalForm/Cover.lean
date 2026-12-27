@@ -65,28 +65,6 @@ namespace Statement
 The parts are finite sets of trips of one index map (`Cover`). Any number of them is asked at
 once. -/
 
-/-- **The count.** Parts inside `whole`, no two with a common point, are together `whole` where they have as many points
-as it has. `stores_fill` is this fact for parts of one point each, the point that a trip passes. -/
-def cover_count : Prop :=
-  ∀ (α : Type) [DecidableEq α] (whole : Finset α) (parts : List (Finset α)),
-    (∀ part ∈ parts, part ⊆ whole) → parts.Pairwise Disjoint → countOf parts = whole.card → together parts = whole
-
-/-- Parts that together are `whole` have at least as many points as it has. They have exactly as many when no two share
-a point, and only then. So neither half of the rule does the work of the other. -/
-def cover_count_apart : Prop :=
-  ∀ (α : Type) [DecidableEq α] (whole : Finset α) (parts : List (Finset α)), together parts = whole →
-    whole.card ≤ countOf parts ∧ (countOf parts = whole.card ↔ parts.Pairwise Disjoint)
-
-/-- The cover holds every part, and every box of trips that holds every part holds the cover. -/
-def cover_around : Prop :=
-  ∀ (n : ℕ) (parts : List (Finset (Fin n → ℤ))), (∀ part ∈ parts, part ⊆ cover parts) ∧
-    ∀ lo hi, (∀ part ∈ parts, part ⊆ tripBox lo hi) → cover parts ⊆ tripBox lo hi
-
-/-- **The cover is the only candidate.** Where the parts together are a box of trips, that box is their cover. -/
-def cover_only : Prop :=
-  ∀ (n : ℕ) (parts : List (Finset (Fin n → ℤ))) (lo hi : Fin n → ℤ),
-    together parts = tripBox lo hi → cover parts = tripBox lo hi
-
 /-- **The one loop, written.** It is `P.over parts`: its trip `x` stands at the cell of the trip `x` past the least trip
 of the cover, so its cells are those of the cover. It is proper where the columns are independent and some part has a
 trip. -/
@@ -116,21 +94,6 @@ def one_map_part : Prop :=
         Q.cells = (tripBox k fun i => k i + Q.range i).image P.cell
 
 /-! What the ranges say, with no trip listed. -/
-
-/-- Two boxes of trips share a trip exactly when their ranges overlap in every coordinate. -/
-def trip_boxes_meet : Prop :=
-  ∀ (n : ℕ) (a b c d : Fin n → ℤ),
-    ¬ Disjoint (tripBox a b) (tripBox c d) ↔ ∀ i, max (a i) (c i) < min (b i) (d i)
-
-/-- A box has as many trips as the product of its ranges. A range whose end is not past its start is empty. -/
-def trip_box_count : Prop := ∀ (n : ℕ) (lo hi : Fin n → ℤ), (tripBox lo hi).card = ∏ i, (hi i - lo i).toNat
-
-/-- The ends of a box with a trip are the ones it is written with, and those of two sets together are the lesser start
-and the greater end. So the cover of boxes is read off their ends. -/
-def trip_ends : Prop :=
-  ∀ (n : ℕ), (∀ lo hi : Fin n → ℤ, (tripBox lo hi).Nonempty → lowest (tripBox lo hi) = lo ∧ past (tripBox lo hi) = hi) ∧
-    ∀ S T : Finset (Fin n → ℤ), S.Nonempty → T.Nonempty → ∀ i,
-      lowest (S ∪ T) i = min (lowest S i) (lowest T i) ∧ past (S ∪ T) i = max (past S i) (past T i)
 
 /-- **A range that reads the loops around it** has the sum of its lengths as its count. Where the end is never before the
 start, the length is their difference. -/

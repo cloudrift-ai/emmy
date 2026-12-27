@@ -23,17 +23,6 @@ example : RepeatsBelow 2 fun k : {k // (clamped (n := 1) k).1 = 2} => fun v => (
 /-- `x / 96`, `x / 12 % 8` and `x % 12` -/
 def threeDigits : Fin 3 → Formula := ![x / (96 : ℕ+), x / (12 : ℕ+) % (8 : ℕ+), x % (12 : ℕ+)]
 
--- `i + k` alone repeats on 2 by 2. With `i - k` beside it, nothing repeats on any box.
-example : WorkRepeats (tripsOf ![2, 2]) fun (_ : Unit) v => (v 0 : ℤ) + v 1 := by
-  simpa using (work_two_weights ![2, 2] 1 1 (by decide)).2 (by decide)
-example (r : Fin 2 → ℕ) :
-    ¬ WorkRepeats (tripsOf r) fun k v => 0 + ∑ i, (![![1, 1], ![1, -1]] : Fin 2 → Fin 2 → ℤ) k i * v i := by
-  refine (work_independent (Fin 2) (Fin 2) (fun _ => 0) _).2 (Fintype.linearIndependent_iff.2 fun d h => ?_) r
-  have h0 := congrFun h 0
-  have h1 := congrFun h 1
-  simp [Fin.sum_univ_two] at h0 h1
-  exact Fin.forall_fin_two.2 ⟨by omega, by omega⟩
-
 /-- The trips of `for i in 0..2: for k in 0..i + 1`: `(0, 0)`, `(1, 0)` and `(1, 1)`. -/
 def lowerTrips : Set (Fin 2 → ℕ) := {v | v 0 < 2 ∧ v 1 < v 0 + 1}
 

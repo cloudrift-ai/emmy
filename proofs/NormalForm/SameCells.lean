@@ -126,44 +126,6 @@ theorem place_injective : Statement.place_injective := fun n m P hP x hx y hy sa
 
 /-! ### The canonical spelling, computed -/
 
-theorem side_forwards (s : Point m × ℕ) : (if s.1 < 0 then (-s.1, s.2) else s) = Box.forwards s := by
-  split
-  · next h => rw [Box.forwards, abs_of_neg h]
-  · next h => rw [Box.forwards, abs_of_nonneg (not_lt.1 h)]
-
-/-- Turning the edges below zero moves the corner by each of them, walked to its end. -/
-theorem mem_spelled {d : Point m} : ∀ {s : List (Point m × ℕ)} {p : Point m}, Mem p d s ↔
-    Mem p (d + (s.map fun s => if s.1 < 0 then ((s.2 : ℤ) - 1) • s.1 else 0).sum) (s.map Box.forwards)
-  | [], p => by simp
-  | (v, n) :: s, p => by
-    simp only [List.map_cons, List.sum_cons, ← side_forwards (v, n)]
-    split
-    · rw [mem_turn, ← add_assoc]
-      simp only [mem_cons, mem_spelled (s := s)]
-    · simp only [zero_add, mem_cons, mem_spelled (s := s)]
-
-theorem spelling_sides (b : Box m) : b.spelling.sides.Perm (b.sides.map Box.forwards) := by
-  simp only [Box.spelling, side_forwards]
-  exact List.perm_insertionSort _ _
-
-theorem box_spelling : Statement.box_spelling := by
-  rintro m ⟨d, s⟩ ⟨is, hs⟩
-  have perm := spelling_sides ⟨d, s⟩
-  have it := (Independent.forwards is).perm perm.symm
-  have side {x} (hx : x ∈ (Box.mk d s).spelling.sides) : ∃ y ∈ s, Box.forwards y = x :=
-    List.mem_map.1 (perm.mem_iff.1 hx)
-  have sorted : (Box.mk d s).spelling.sides.Pairwise fun x y => x.1 ≤ y.1 :=
-    haveI : Std.Total fun x y : Point m × ℕ => x.1 ≤ y.1 := ⟨fun x y => le_total x.1 y.1⟩
-    haveI : IsTrans (Point m × ℕ) fun x y => x.1 ≤ y.1 := ⟨fun _ _ _ => le_trans⟩
-    List.pairwise_insertionSort _ _
-  refine ⟨⟨it, fun x hx => ?_⟩, ⟨fun x hx => ?_, ?_⟩, fun p => mem_spelled.trans (mem_perm perm.symm)⟩
-  · obtain ⟨y, hy, rfl⟩ := side hx
-    exact hs y hy
-  · obtain ⟨y, hy, rfl⟩ := side hx
-    obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem hy
-    exact abs_pos.2 (LinearIndependent.ne_zero (⟨i, hi⟩ : Fin s.length) is)
-  · exact (sorted.and (List.pairwise_map.1 (independent_iff.1 it).1)).imp fun h => lt_of_le_of_ne h.1 h.2
-
 theorem same_points {P : Place n m} {Q : Place k m} (hP : P.Proper) (hQ : Q.Proper) :
     P.cells = Q.cells ↔ P.box.SamePoints Q.box := by
   simp only [Finset.ext_iff, place_box _ _ P hP.1, place_box _ _ Q hQ.1, Box.SamePoints]
@@ -281,73 +243,5 @@ theorem same_reads : Statement.same_reads := by
   exact ⟨fun h => ⟨Equiv.ofFiberEquiv fun p => Fintype.equivOfCardEq (h p), fun x =>
     Equiv.ofFiberEquiv_map (f := fun x : P.trips => P.cell x) (g := fun y : Q.trips => Q.cell y) _ x⟩,
     fun ⟨e, he⟩ p => Fintype.card_congr (e.subtypeEquiv fun x => by rw [he])⟩
-
-theorem reads_times : Statement.reads_times := by
-  intro n m P pos proper
-  have inside {x} (hx : x ∈ P.once.trips) : x ∈ P.trips := Place.mem_trips.2 fun i => by
-    have := Place.mem_trips.1 hx i
-    have := pos i
-    simp only [Place.once] at *
-    split at * <;> omega
-  -- the trip with the loops of zero columns at 0
-  let still (x : Fin n → ℤ) (i : Fin n) : ℤ := if P.column i = 0 then 0 else x i
-  have still_in {x} (hx : x ∈ P.trips) : still x ∈ P.once.trips := Place.mem_trips.2 fun i => by
-    have := Place.mem_trips.1 hx i
-    simp only [Place.once, still]
-    split <;> omega
-  have still_cell (x) : P.once.cell (still x) = P.cell x :=
-    congrArg (P.corner + ·) (Finset.sum_congr rfl fun i _ => by
-      by_cases h : P.column i = 0 <;> simp [Place.once, still, h])
-  have cells : P.cells = P.once.cells := Finset.ext fun p => by
-    simp only [Place.mem_cells]
-    exact ⟨fun ⟨x, hx, e⟩ => ⟨_, still_in hx, (still_cell x).trans e⟩, fun ⟨x, hx, e⟩ => ⟨x, inside hx, e⟩⟩
-  refine ⟨cells, fun p hp => ?_⟩
-  obtain ⟨y, hy, rfl⟩ := Place.mem_cells.1 (cells ▸ hp)
-  -- a trip reads the cell of `y` exactly when it is `y` but for those loops
-  have fiber : P.trips.filter (fun x => P.once.cell y = P.cell x) =
-      Fintype.piFinset fun i => if P.column i = 0 then Finset.Ico 0 (P.range i : ℤ) else {y i} := by
-    have y0 (i) (h : P.column i = 0) : y i = 0 := Place.trip_zero hy (by simp [Place.once, h])
-    ext x
-    rw [Finset.mem_filter, Fintype.mem_piFinset]
-    constructor
-    · rintro ⟨hx, e⟩ i
-      split
-      · simpa using Place.mem_trips.1 hx i
-      · next hi =>
-        have := congrFun (place_injective n m P.once proper (still_in hx) hy ((still_cell x).trans e.symm)) i
-        simpa [still, hi] using this
-    · intro h
-      refine ⟨Place.mem_trips.2 fun i => ?_, ?_⟩
-      · have := h i
-        split at this
-        · simpa using this
-        · rw [Finset.mem_singleton.1 this]
-          exact Place.mem_trips.1 (inside hy) i
-      · rw [← still_cell x]
-        refine congrArg P.once.cell (funext fun i => ?_)
-        have := h i
-        by_cases hi : P.column i = 0
-        · simp [still, hi, y0]
-        · simpa [still, hi, eq_comm] using this
-  rw [Place.reads, Multiset.count_map, ← Finset.filter_val, Finset.card_val, fiber, Fintype.card_piFinset, Place.times,
-    Finset.prod_filter]
-  exact Finset.prod_congr rfl fun i _ => by split <;> simp
-
-theorem same_reads_times : Statement.same_reads_times := by
-  intro n k m P Q hP hQ pP pQ
-  obtain ⟨cP, tP⟩ := reads_times n m P hP pP
-  obtain ⟨cQ, tQ⟩ := reads_times k m Q hQ pQ
-  have mem {n} (P : Place n m) (p) : p ∈ P.reads ↔ p ∈ P.cells := by simp [Place.reads, Place.cells]
-  have some : P.cell 0 ∈ P.cells := Place.mem_cells.2 ⟨0, Place.zero_trip hP, rfl⟩
-  rw [← cP, ← cQ]
-  constructor
-  · intro h
-    have cells : P.cells = Q.cells := Finset.ext fun p => by rw [← mem, ← mem, h]
-    exact ⟨cells, by rw [← tP _ some, h, tQ _ (cells ▸ some)]⟩
-  · rintro ⟨cells, times⟩
-    ext p
-    by_cases hp : p ∈ P.cells
-    · rw [tP p hp, tQ p (cells ▸ hp), times]
-    · rw [Multiset.count_eq_zero.2 ((mem P p).not.2 hp), Multiset.count_eq_zero.2 ((mem Q p).not.2 (cells ▸ hp))]
 
 end NormalForm

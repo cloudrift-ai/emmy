@@ -21,41 +21,8 @@ section Count
 variable [DecidableEq α]
 
 @[simp] theorem together_nil : together ([] : List (Finset α)) = ∅ := rfl
-@[simp] theorem together_cons (S : Finset α) (parts) : together (S :: parts) = S ∪ together parts := rfl
 omit [DecidableEq α] in
 @[simp] theorem countOf_nil : countOf ([] : List (Finset α)) = 0 := rfl
-omit [DecidableEq α] in
-@[simp] theorem countOf_cons (S : Finset α) (parts) : countOf (S :: parts) = S.card + countOf parts := by simp [countOf]
-
-@[simp] theorem mem_together {x : α} : ∀ {parts : List (Finset α)}, x ∈ together parts ↔ ∃ S ∈ parts, x ∈ S
-  | [] => by simp
-  | S :: parts => by simp [mem_together]
-
-theorem together_subset {parts : List (Finset α)} {whole : Finset α} :
-    together parts ⊆ whole ↔ ∀ S ∈ parts, S ⊆ whole := by
-  simp only [Finset.subset_iff, mem_together]
-  exact ⟨fun h S hS x hx => h ⟨S, hS, hx⟩, fun h x ⟨S, hS, hx⟩ => h S hS hx⟩
-
-theorem disjoint_together {S : Finset α} {parts : List (Finset α)} :
-    Disjoint S (together parts) ↔ ∀ T ∈ parts, Disjoint S T := by
-  simp only [Finset.disjoint_left, mem_together, not_exists, not_and]
-  exact ⟨fun h T hT x hx => h hx T hT, fun h x hx T hT => h T hT hx⟩
-
-/-- The union has at most as many points as the parts, and as many exactly when no two parts share one. -/
-theorem card_together : ∀ parts : List (Finset α), (together parts).card ≤ countOf parts ∧
-    (countOf parts = (together parts).card ↔ parts.Pairwise Disjoint)
-  | [] => by simp
-  | S :: parts => by
-    obtain ⟨le, eq⟩ := card_together parts
-    have both := Finset.card_union_add_card_inter S (together parts)
-    rw [together_cons, countOf_cons, List.pairwise_cons, ← disjoint_together, ← eq, Finset.disjoint_iff_inter_eq_empty,
-      ← Finset.card_eq_zero]
-    omega
-
-theorem cover_count : Statement.cover_count := fun _ _ whole parts inside apart count =>
-  Finset.eq_of_subset_of_card_le (together_subset.2 inside) (by rw [← count, (card_together parts).2.2 apart])
-
-theorem cover_count_apart : Statement.cover_count_apart := fun _ _ _ parts h => h ▸ card_together parts
 
 end Count
 
@@ -69,32 +36,6 @@ theorem past_eq {S : Finset (Fin n → ℤ)} (h : S.Nonempty) (i : Fin n) : past
 theorem subset_ends (S : Finset (Fin n → ℤ)) : S ⊆ tripBox (lowest S) (past S) := fun x hx => mem_tripBox.2 fun i => by
   rw [first_eq ⟨x, hx⟩, past_eq ⟨x, hx⟩]
   exact ⟨Finset.inf'_le (· i) hx, Int.lt_add_one_of_le (Finset.le_sup' (· i) hx)⟩
-
-/-- A box that holds a set with a trip starts no later and ends no earlier. -/
-theorem ends_le {S : Finset (Fin n → ℤ)} (h : S.Nonempty) {lo hi : Fin n → ℤ} (sub : S ⊆ tripBox lo hi) (i : Fin n) :
-    lo i ≤ lowest S i ∧ past S i ≤ hi i := by
-  rw [first_eq h, past_eq h]
-  exact ⟨Finset.le_inf' h _ fun x hx => (mem_tripBox.1 (sub hx) i).1,
-    Int.add_one_le_of_lt ((Finset.sup'_lt_iff h).2 fun x hx => (mem_tripBox.1 (sub hx) i).2)⟩
-
-theorem ends_subset {S : Finset (Fin n → ℤ)} {lo hi : Fin n → ℤ} (sub : S ⊆ tripBox lo hi) :
-    tripBox (lowest S) (past S) ⊆ tripBox lo hi := fun x hx => mem_tripBox.2 fun i => by
-  have hx := mem_tripBox.1 hx i
-  by_cases h : S.Nonempty
-  · exact ⟨(ends_le h sub i).1.trans hx.1, hx.2.trans_le (ends_le h sub i).2⟩
-  · rw [lowest, past, dite_eq_right h, dite_eq_right h] at hx
-    omega
-
-theorem cover_around : Statement.cover_around := fun _ _ =>
-  ⟨together_subset.1 (subset_ends _), fun _ _ h => ends_subset (together_subset.2 h)⟩
-
-theorem cover_only : Statement.cover_only := fun _ _ _ _ h =>
-  (ends_subset h.subset).antisymm (h ▸ subset_ends _)
-
-/-- Parts that share no trip fill their cover exactly when the counts agree. -/
-theorem fill_iff {parts : List (Finset (Fin n → ℤ))} (apart : parts.Pairwise Disjoint) :
-    together parts = cover parts ↔ countOf parts = (cover parts).card :=
-  ⟨fun h => ((cover_count_apart _ _ parts h).2).2 apart, cover_count _ _ parts (cover_around _ _).1 apart⟩
 
 /-! ### From trips to cells -/
 
@@ -146,43 +87,6 @@ theorem one_map_part : Statement.one_map_part := fun _ _ P Q k h e => by
   exact Finset.image_congr fun x _ => cell x
 
 /-! ### What the ranges say -/
-
-theorem first_is {T : Finset (Fin n → ℤ)} {i : Fin n} {v : ℤ} (mem : ∃ x ∈ T, x i = v) (low : ∀ x ∈ T, v ≤ x i) :
-    lowest T i = v := by
-  obtain ⟨x, hx, rfl⟩ := mem
-  rw [first_eq ⟨x, hx⟩]
-  exact le_antisymm (Finset.inf'_le _ hx) (Finset.le_inf' _ _ low)
-
-theorem past_is {T : Finset (Fin n → ℤ)} {i : Fin n} {v : ℤ} (mem : ∃ x ∈ T, x i + 1 = v) (high : ∀ x ∈ T, x i < v) :
-    past T i = v := by
-  obtain ⟨x, hx, rfl⟩ := mem
-  rw [past_eq ⟨x, hx⟩]
-  exact congrArg (· + 1) (le_antisymm (Finset.sup'_le _ _ fun y hy => Int.lt_add_one_iff.1 (high y hy)) (Finset.le_sup' (· i) hx))
-theorem trip_boxes_meet : Statement.trip_boxes_meet := fun _ a b c d => by
-  simp only [Finset.not_disjoint_iff, mem_tripBox]
-  constructor
-  · rintro ⟨x, h, h'⟩ i
-    have := h i
-    have := h' i
-    omega
-  · exact fun h => ⟨fun i => max (a i) (c i), fun i => ⟨le_max_left _ _, (h i).trans_le (min_le_left _ _)⟩,
-      fun i => ⟨le_max_right _ _, (h i).trans_le (min_le_right _ _)⟩⟩
-
-theorem trip_box_count : Statement.trip_box_count := fun _ _ _ => by simp [tripBox]
-
-theorem trip_ends : Statement.trip_ends := fun _ =>
-  ⟨fun lo hi some => by
-    obtain ⟨x, hx⟩ := some
-    have hx := mem_tripBox.1 hx
-    -- the two far corners of the box are trips of it
-    have low : lo ∈ tripBox lo hi := mem_tripBox.2 fun i => by have := hx i; omega
-    have high : (fun i => hi i - 1) ∈ tripBox lo hi := mem_tripBox.2 fun i => by have := hx i; omega
-    exact ⟨funext fun i => first_is ⟨_, low, rfl⟩ fun x hx => (mem_tripBox.1 hx i).1,
-      funext fun i => past_is ⟨_, high, sub_add_cancel _ _⟩ fun x hx => (mem_tripBox.1 hx i).2⟩,
-  fun S T hS hT i => by
-    rw [first_eq (hS.mono Finset.subset_union_left), first_eq hS, first_eq hT, past_eq hS, past_eq hT,
-      past_eq (hS.mono Finset.subset_union_left), Finset.inf'_union hS hT, Finset.sup'_union hS hT, max_add_add_right]
-    exact ⟨rfl, rfl⟩⟩
 
 /-- A sum over a nest is a sum over the inner range at each outer trip. -/
 theorem sum_withInner {M : Type} [AddCommMonoid M] (outer : Finset (Fin n → ℤ)) (lo hi : (Fin n → ℤ) → ℤ)

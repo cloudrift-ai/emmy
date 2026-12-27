@@ -52,14 +52,6 @@ def Proper (P : Place n m) : Prop := (∀ i, 0 < P.range i) ∧ P.box.Proper
 
 instance (P : Place n m) [Decidable P.box.Proper] : Decidable P.Proper := inferInstanceAs (Decidable (_ ∧ _))
 
-/-! ### Cells read more than once -/
-
-/-- The place with one trip for each loop whose column is zero. Its cell does not read those loops. -/
-def once (P : Place n m) : Place n m := { P with range := fun i => if P.column i = 0 then 1 else P.range i }
-
-/-- How many trips the loops whose column is zero take together. -/
-def times (P : Place n m) : ℕ := ∏ i with P.column i = 0, P.range i
-
 /-! ### A reader and its writer -/
 
 /-- The writer's trip as a whole-number sum of the reader's trip `y`. -/
@@ -82,13 +74,6 @@ def Solves (writer : Place n m) (reader : Place k m) (M : Fin n → Fin k → �
 
 instance (writer : Place n m) (reader : Place k m) M c : Decidable (writer.Solves reader M c) :=
   inferInstanceAs (Decidable (_ ∧ _ ∧ _))
-
-/-- The trip at which `∑ j, a j * y j` is least: a coordinate is at its last value where its factor is below zero, and at
-0 where it is not. -/
-def lowTrip (a : Fin k → ℤ) (range : Fin k → ℕ) : Fin k → ℤ := fun j => if a j < 0 then range j - 1 else 0
-
-/-- The trip at which it is greatest. -/
-def highTrip (a : Fin k → ℤ) (range : Fin k → ℕ) : Fin k → ℤ := fun j => if 0 < a j then range j - 1 else 0
 
 /-- The dependences of a writer and a reader: each trip that stores a cell with each trip that loads it. -/
 noncomputable def dependences (writer : Place n m) (reader : Place k m) : List (Trip × Trip) :=
@@ -135,10 +120,6 @@ def place_proper : Prop :=
 /-- A proper place reads each of its cells at one trip alone. -/
 def place_injective : Prop := ∀ (n m : ℕ) (P : Place n m), P.Proper → Set.InjOn P.cell P.trips
 
-/-- `Box.spelling` computes the canonical spelling of a proper box. -/
-def box_spelling : Prop :=
-  ∀ (m : ℕ) (b : Box m), b.Proper → b.spelling.Proper ∧ b.spelling.Canonical ∧ b.SamePoints b.spelling
-
 /-- **The link between their trips.** Where two proper places read the same cells, exactly one map `e` from the trips of
 the one to those of the other keeps the cell. It is one-to-one, and on the loops with two trips or more it is a renaming
 `σ` with some loops reversed. The columns say which: loop `σ i` has the range of `i`, and its column or the opposite
@@ -156,18 +137,6 @@ their trips keeps the cell. -/
 def same_reads : Prop :=
   ∀ (n k m : ℕ) (P : Place n m) (Q : Place k m),
     P.reads = Q.reads ↔ ∃ e : P.trips ≃ Q.trips, ∀ x, Q.cell (e x) = P.cell x
-
-/-- Where the columns are independent but for some that are zero, each cell is read as often as the loops of those columns
-have trips together. -/
-def reads_times : Prop :=
-  ∀ (n m : ℕ) (P : Place n m), (∀ i, 0 < P.range i) → P.once.Proper →
-    P.cells = P.once.cells ∧ ∀ p ∈ P.cells, P.reads.count p = P.times
-
-/-- Two such places read the same cells equally often exactly when they read the same cells once those loops are left out,
-and those loops have as many trips in both. -/
-def same_reads_times : Prop :=
-  ∀ (n k m : ℕ) (P : Place n m) (Q : Place k m), (∀ i, 0 < P.range i) → (∀ i, 0 < Q.range i) →
-    P.once.Proper → Q.once.Proper → (P.reads = Q.reads ↔ P.once.cells = Q.once.cells ∧ P.times = Q.times)
 
 /-! ### Boxes that together are one box
 
@@ -245,37 +214,11 @@ def tie_unique : Prop :=
     ∀ M c M' c', writer.Tied reader M c → writer.Tied reader M' c' →
       c = c' ∧ ∀ i j, 2 ≤ reader.range j → M i j = M' i j
 
-/-- **The least and the greatest of a whole-number sum over a box** are at the trips that the signs of its factors
-pick. -/
-def sum_ends : Prop :=
-  ∀ (k : ℕ) (a : Fin k → ℤ) (r : Fin k → ℕ), (∀ j, 0 < r j) →
-    (∀ j, 0 ≤ Place.lowTrip a r j ∧ Place.lowTrip a r j < r j) ∧
-    (∀ j, 0 ≤ Place.highTrip a r j ∧ Place.highTrip a r j < r j) ∧
-    ∀ y : Fin k → ℤ, (∀ j, 0 ≤ y j ∧ y j < r j) →
-      ∑ j, a j * Place.lowTrip a r j ≤ ∑ j, a j * y j ∧ ∑ j, a j * y j ≤ ∑ j, a j * Place.highTrip a r j
-
-/-- **The check of a tie, with no search and no trip listed.** `M` and `c` solve the equations, and each coordinate of the
-writer's trip is in its range at the two ends. -/
-def tie_check : Prop :=
-  ∀ (n k m : ℕ) (writer : Place n m) (reader : Place k m) (M : Fin n → Fin k → ℤ) (c : Fin n → ℤ),
-    (∀ j, 0 < reader.range j) →
-    (writer.Tied reader M c ↔ writer.Solves reader M c ∧
-      ∀ i, 0 ≤ Place.writerTrip M c (Place.lowTrip (M i) reader.range) i ∧
-        Place.writerTrip M c (Place.highTrip (M i) reader.range) i < writer.range i)
-
 /-- The equations have one solution at most. So `M` and `c` are solved for and not searched for. -/
 def tie_solved : Prop :=
   ∀ (n k m : ℕ) (writer : Place n m) (reader : Place k m), writer.Proper →
     ∀ M c M' c', writer.Solves reader M c → writer.Solves reader M' c' →
       c = c' ∧ ∀ i j, 2 ≤ reader.range j → M i j = M' i j
-
-/-- The writer's coordinate `i` is the reader's coordinate `j` plus `a` at every trip exactly when row `i` of `M` is that
-one coordinate and `a` is the entry of `c`. With `a` zero it is **the same loop, trip to trip**. -/
-def same_loop : Prop :=
-  ∀ (n k m : ℕ) (reader : Place k m) (M : Fin n → Fin k → ℤ) (c : Fin n → ℤ) (i : Fin n) (j : Fin k) (a : ℤ),
-    (∀ l, 0 < reader.range l) →
-    ((∀ y ∈ reader.trips, Place.writerTrip M c y i = y j + a) ↔
-      c i = a ∧ ∀ l, 2 ≤ reader.range l → M i l = if l = j then 1 else 0)
 
 /-- **The dependences are the pairs `(M y + c, y)`** where `M y + c` is a trip of the writer. For a tied reader that is
 every trip `y`. The equations are enough: the reader may load other cells as well, which the writer does not store. -/

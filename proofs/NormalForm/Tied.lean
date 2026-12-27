@@ -14,20 +14,6 @@ variable {n k m : ℕ}
 
 open Place
 
-theorem sum_ends : Statement.sum_ends := by
-  intro k a r pos
-  refine ⟨fun j => ?_, fun j => ?_, fun y hy => ⟨Finset.sum_le_sum fun j _ => ?_, Finset.sum_le_sum fun j _ => ?_⟩⟩
-  · have := pos j
-    unfold lowTrip
-    split <;> omega
-  · have := pos j
-    unfold highTrip
-    split <;> omega
-  all_goals
-    obtain ⟨h0, h1⟩ := hy j
-    first | unfold lowTrip | unfold highTrip
-    split <;> nlinarith
-
 /-! ### The tie -/
 
 /-- The cell at a sum of trips, for a trip of the writer that is a whole-number sum of `y`. -/
@@ -118,30 +104,6 @@ theorem solves_cell {W : Place n m} {R : Place k m} {M c} (h : W.Solves R M c) {
   · rw [h.2.1 j hj]
   · rw [trip_zero hy hj, zero_smul, zero_smul]
 
-theorem tie_check : Statement.tie_check := by
-  intro n k m W R M c pos
-  have ends (i : Fin n) := sum_ends k (M i) R.range pos
-  constructor
-  · intro h
-    have corner := h 0 (zero_trip pos)
-    rw [writerTrip_zero, cell_zero] at corner
-    refine ⟨⟨corner.2, fun j hj => ?_, fun i hi => ?_⟩, fun i => ⟨?_, ?_⟩⟩
-    · have := (h _ (step_trip pos hj)).2
-      rw [cell_writerTrip, corner.2, cell_step] at this
-      simpa [Pi.single_apply, ite_smul] using add_left_cancel this
-    · have hc : c i = 0 := trip_zero corner.1 (by omega)
-      refine ⟨hc, fun j hj => ?_⟩
-      have := trip_zero (h _ (step_trip pos hj)).1 (i := i) (by omega)
-      rwa [writerTrip_step, hc, add_zero] at this
-    · exact (mem_trips.1 (h _ (mem_trips.2 (ends i).1)).1 i).1
-    · exact (mem_trips.1 (h _ (mem_trips.2 (ends i).2.1)).1 i).2
-  · rintro ⟨solves, inside⟩ y hy
-    refine ⟨mem_trips.2 fun i => ?_, solves_cell solves hy⟩
-    obtain ⟨low, high⟩ := (ends i).2.2 y (mem_trips.1 hy)
-    have := inside i
-    simp only [writerTrip] at this ⊢
-    omega
-
 theorem tie_solved : Statement.tie_solved := by
   intro n k m W R hW M c M' c' ⟨h1, h2, h3⟩ ⟨h1', h2', h3'⟩
   refine ⟨fixed_by_sum hW (fun i hi => ?_) (add_left_cancel (h1.trans h1'.symm)), fun i j hj => ?_⟩
@@ -151,23 +113,6 @@ theorem tie_solved : Statement.tie_solved := by
     rw [(h3 i hi).2 j hj, (h3' i hi).2 j hj]
 
 /-! ### Sharing loops -/
-
-theorem same_loop : Statement.same_loop := by
-  intro n k m R M c i j a pos
-  constructor
-  · intro h
-    have hc : c i = a := by simpa [writerTrip] using h 0 (zero_trip pos)
-    refine ⟨hc, fun l hl => ?_⟩
-    have := h _ (step_trip pos hl)
-    rw [writerTrip_step, hc] at this
-    rw [add_right_cancel this, Pi.single_apply]
-    simp only [eq_comm]
-  · rintro ⟨hc, row⟩ y hy
-    have term (l : Fin k) : M i l * y l = if l = j then y l else 0 := by
-      by_cases hl : 2 ≤ R.range l
-      · rw [row l hl, ite_mul, one_mul, zero_mul]
-      · simp [trip_zero hy hl]
-    simp [writerTrip, hc, term]
 
 theorem tie_dependences : Statement.tie_dependences := by
   intro n k m W R M c hW h s

@@ -61,14 +61,6 @@ def twice : Bent 1 1 := bent1 8 (.choose (.le x 3) x (x - 4))
 /-- `X[10 * k + (a < 4 ? a : a + 6)]` for `k` in `0..2` and `a` in `0..8`. -/
 def carried : Bent 2 1 := ⟨![2, 8], point1 0, partsOf ![![(10 : ℤ) * x], ![.choose (.le x 3) x (x + 6)]]⟩
 
--- The other loop counts where it moves the same entry. With `k` the same the two pieces read no common cell, `u` being
--- below 4 and `10 + v` not. One step of `k` moves the first onto the second.
-example : (¬ ∃ u < (4 : ℕ), ∃ v < (4 : ℕ), (carried.piece ![(0, 2), (0, 4)]).corner + (u : ℤ) • point1 1 =
-      (carried.piece ![(0, 2), (4, 4)]).corner + (v : ℤ) • point1 1) ∧
-    ¬ Disjoint (carried.piece ![(0, 2), (0, 4)]).cells (carried.piece ![(0, 2), (4, 4)]).cells :=
-  ⟨by decide, (pieces_meet _ _ _ _ 1 (by decide)).2
-    ⟨0, by decide, 0, by decide, ![1, 0], by decide, by decide, by decide⟩⟩
-
 /-! A clamp in a load, and the loop of its writer. -/
 
 /-- The writer stores `S[i]` over `0..8`. -/

@@ -74,13 +74,6 @@ theorem gaps_no_box (b : Box 1) (proper : b.Proper) : ¬ ∀ p, p ∈ b.points �
 def thrice : Place 2 1 := ⟨![3, 4], point1 0, ![0, point1 1]⟩
 def sixTimes : Place 3 1 := ⟨![4, 3, 2], point1 0, ![point1 1, 0, 0]⟩
 
--- They read the same cells, and not equally often.
-example : thrice.once.Proper ∧ sixTimes.once.Proper ∧ thrice.times = 3 ∧ sixTimes.times = 6 := by decide
-example : thrice.once.cells = sixTimes.once.cells ∧ thrice.reads ≠ sixTimes.reads := by
-  have pos : (∀ i, 0 < thrice.range i) ∧ ∀ i, 0 < sixTimes.range i := by decide
-  have := same_reads_times _ _ _ thrice sixTimes pos.1 pos.2 (by decide) (by decide)
-  exact ⟨by decide, fun h => absurd (this.1 h).2 (by decide)⟩
-
 -- A place with an empty loop has no cell, and its box still has its corner. So it is not proper.
 def emptyPlace : Place 1 1 := ⟨![0], point1 0, ![point1 1]⟩
 example : emptyPlace.cells = ∅ ∧ emptyPlace.box.points = [point1 0] ∧ ¬ emptyPlace.Proper := by decide
@@ -163,10 +156,5 @@ example : forth.Proper ∧ forth.Tied back ![![-1]] ![3] := by decide
 example : ¬ LegalToShare (Place.dependences forth back) 1 := fun legal =>
   absurd (legal ([3], [0]) ((tie_dependences _ _ _ forth back ![![-1]] ![3] (by decide) (by decide) _).2
     ⟨![0], by decide, by decide, by decide⟩)) (by decide)
-
--- The check reads the columns and the two ends alone, so the sizes cost nothing: 4 million trips here.
-example : (Place.mk ![1000, 4096] (point 1 0) ![point 1 0, point 0 1]).Tied
-    (Place.mk ![4096, 999] (point 1 4095) ![point 0 (-1), point 1 0]) ![![0, 1], ![-1, 0]] ![0, 4095] :=
-  (tie_check _ _ _ _ _ _ _ (by decide)).2 (by decide)
 
 end NormalForm.Examples

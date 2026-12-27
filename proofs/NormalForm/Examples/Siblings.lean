@@ -63,22 +63,6 @@ example : apart.Pairwise Disjoint ∧ countOf apart = 8 ∧ (cover apart).card =
 example : FillCover ([[tripBox ![0] ![2], tripBox ![0] ![(2 : ℤ)]]].map together) ∧
     ¬ FillCover [tripBox ![0] ![2], tripBox ![0] ![(2 : ℤ)]] := by decide
 
--- Boxes are judged by their ends alone, so the sizes cost nothing: 8 million trips here.
-example : FillCover [tripBox ![0, 0] ![1000, 4096], tripBox ![1000, 0] ![1999, (4096 : ℤ)]] := by
-  have ends := (trip_ends 2).1
-  have some {lo hi : Fin 2 → ℤ} (h : ∀ i, lo i < hi i) : (tripBox lo hi).Nonempty :=
-    ⟨lo, mem_tripBox.2 fun i => ⟨le_rfl, h i⟩⟩
-  have h := some (lo := ![0, 0]) (hi := ![1000, 4096]) (by decide)
-  have h' := some (lo := ![1000, 0]) (hi := ![1999, 4096]) (by decide)
-  have low := funext fun i => ((trip_ends 2).2 _ _ h h' i).1
-  have high := funext fun i => ((trip_ends 2).2 _ _ h h' i).2
-  rw [(ends _ _ h).1, (ends _ _ h').1] at low
-  rw [(ends _ _ h).2, (ends _ _ h').2] at high
-  refine ⟨List.pairwise_pair.2 (not_not.1 (mt (trip_boxes_meet _ _ _ _ _).1 (by decide))), ?_⟩
-  rw [cover, together_cons, together_cons, together_nil, Finset.union_empty, low, high, countOf_cons, countOf_cons,
-    countOf_nil, trip_box_count, trip_box_count, trip_box_count]
-  decide
-
 /-! Where the rule stops: a nest in another direction than the loops. -/
 
 /-- The trips `(a, 0)` and `(a + 1, 1)`, for `a` in `0..4`. -/

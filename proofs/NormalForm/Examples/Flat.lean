@@ -46,12 +46,6 @@ theorem fits_range {n : ℕ} {range : Fin n → ℕ} {i : Fin n} {D : ℕ} (h : 
     ∀ v ∈ tripsOf range, 0 ≤ Formula.var.eval (v i) ∧ Formula.var.eval (v i) < D := fun _ hv =>
   ⟨Int.natCast_nonneg _, Int.ofNat_lt.2 ((hv i).trans_le h)⟩
 
--- The same argument written as an expression. The check by bounds says that its parts fit, and lists no trip.
-example : EqualTogether (tripsOf ![4608, 128])
-    ![fun v => (MultiFormula.flat 2048 ![1, 128] ![Several.i / (384 : ℕ+), Several.j]).eval v]
-    fun k v => (![Several.i / (384 : ℕ+), Several.j] k).eval v := written_together _ _ _ _ _ _ (by decide)
-#guard fitsByBounds ![4608, 129] ![1, 128] ![Several.i / (384 : ℕ+), Several.j] = false
-
 /-- `4 * d0 + d1` -/
 def number (v : Fin 2 → ℕ) : ℤ := 4 * (v 0 : ℤ) + v 1
 
