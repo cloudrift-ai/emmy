@@ -1006,6 +1006,14 @@ Decisions that are the owner's, each found from a failing test:
   other loop reads it.
 - **The kept value of a step** (removed at 022234f78): its tests still fail.
 
+**A second review agent, on aca25b7bb, cfc70817f and 3e4b29fc1.** Applied: the alike operands of a value are taken
+from the reading with buffers named, so a call bound to another buffer is not read for it either (the load check
+missed calls); a stored value's subroutine stays where something else calls it too, so the cut keeps that seam;
+the trips of a ranged loop are counted by the count the crate has. Not applied, and small: three tests of "does it
+compute" stand in three modules and disagree on a load rounded to a narrower type; the fold of copies turns an
+error into "no copies"; the two passes of the rule could be one loop that admits the stored values once nothing
+else is made.
+
 ### Third cleanup, 2026-12-27
 
 The owner: "Rerun berserk, and while it's running do another cleanup pass". Not committed.

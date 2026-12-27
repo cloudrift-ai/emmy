@@ -1198,3 +1198,23 @@ for m in 0..4:
     q = p * z
     t <- add(t, q) over k
   P[m] = t
+# kernel: a product of the sums of two buffers at two places, a row of one a number where the other's is a coordinate
+for i in 0..2:
+  for j in 0..2:
+    for k in 0..8:
+      x = load A[i - j + 1, k]
+      s <- add(s, x) over k
+    for k in 0..8:
+      y = load B[i, k]
+      t <- add(t, y) over k
+    p = s * t
+    O[i, j] = p
+for m in 0..4:
+  for k in 0..8:
+    x = load A[1, k]
+    u <- add(u, x) over k
+  for k in 0..8:
+    y = load B[m, k]
+    w <- add(w, y) over k
+  q = u * w
+  P[m] = q

@@ -478,24 +478,15 @@ fn stores(scope: &Body, trips: Option<i64>, found: &mut Vec<Stored>, met: &mut u
             }
             continue;
         }
-        // A loop over a part of its axis, between two numbers, is a part of a loop: it takes the trips between them.
+        // A loop over a part of its axis is a part of a loop, and takes the trips of its range.
         let inside = match &**stmt {
             Statement::Loop(l) if l.axis.window.is_none() => {
-                let between = l
-                    .range
-                    .as_ref()
-                    .map(|(from, to)| to.int_literal()?.checked_sub(from.int_literal()?));
-                let own = match between {
-                    Some(between) => between,
-                    None => l.axis.extent.as_static(),
-                };
                 let whole = Loop {
                     range: None,
                     ..l.clone()
                 };
-                trips
-                    .filter(|_| free(&whole))
-                    .and_then(|trips| trips.checked_mul(own?))
+                let own = trips.filter(|_| free(&whole));
+                own.and_then(|trips| trips.checked_mul(l.walk().trips()?))
             }
             _ => None,
         };

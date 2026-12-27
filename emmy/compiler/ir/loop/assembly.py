@@ -43,8 +43,8 @@ from emmy.compiler.ir.stmt import (
     expand_calls,
     loops_in_their_digits,
     steps_written_out,
-    stored_values_in_place,
     stored_subroutine,
+    stored_values_in_place,
     written_out,
 )
 

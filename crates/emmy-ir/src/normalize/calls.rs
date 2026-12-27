@@ -9,7 +9,6 @@
 //! it is written out more times than any budget holds.
 
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
 use std::sync::Arc;
 
 use super::place::takes_a_trip;
@@ -51,8 +50,9 @@ pub fn expand_step_values(body: &Body) -> Result<Body> {
     expand(body, Which::Steps)
 }
 
-/// `body` with what each store writes computed where it is stored, where that is a call of a subroutine, and every
-/// other call left: the calls of that subroutine's own body stay.
+/// `body` with what each store writes computed where it is stored, where that is the one call of a subroutine, and
+/// every other call left: the calls of that subroutine's own body stay, and so does a subroutine something else
+/// calls too.
 pub fn expand_stored_values(body: &Body) -> Result<Body> {
     let stored: HashSet<Name> = (body.iter_stmts().iter())
         .filter_map(|stmt| match &**stmt {
@@ -61,15 +61,31 @@ pub fn expand_stored_values(body: &Body) -> Result<Body> {
         })
         .flatten()
         .collect();
+    // How often each subroutine is called, in the body and in the subroutines it reaches. A value another reads
+    // beside the store is a subroutine of its own, and stays one.
+    let mut called: HashMap<usize, usize> = HashMap::new();
+    let mut count = |held: &Body| {
+        for stmt in held.iter_stmts() {
+            if let Statement::Call(call) = &*stmt {
+                *called.entry(object(&call.target.0)).or_default() += 1;
+            }
+        }
+    };
+    count(body);
+    body.map_reached(&mut |target| {
+        count(&target.body);
+        Ok::<_, crate::Error>(target)
+    })?;
     let these: HashSet<usize> = (body.iter_stmts().iter())
         .filter_map(|stmt| match &**stmt {
             Statement::Call(call) if stored.contains(&call.name) => Some(object(&call.target.0)),
             _ => None,
         })
+        .filter(|target| called.get(target) == Some(&1))
         .collect();
     match these.is_empty() {
         true => Ok(body.clone()),
-        false => expand(body, Which::These(Rc::new(these))),
+        false => expand(body, Which::These(Arc::new(these))),
     }
 }
 
@@ -81,7 +97,7 @@ enum Which {
     /// The values of a step alone ([`expand_step_values`]).
     Steps,
     /// The calls of these subroutines alone, by object ([`expand_stored_values`]).
-    These(Rc<HashSet<usize>>),
+    These(Arc<HashSet<usize>>),
 }
 
 fn expand(body: &Body, which: Which) -> Result<Body> {

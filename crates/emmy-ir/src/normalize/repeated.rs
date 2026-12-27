@@ -534,8 +534,8 @@ fn heads(
     for names in keyed {
         let mut sites = Vec::with_capacity(names.len());
         for name in names {
-            // Repeated work is work: a value that only loads, or picks among loads, is none but where a store
-            // writes it.
+            // Repeated work is work: a choice among loads computes nothing, and is none but where a store writes
+            // it. A load alone is never offered.
             let site = sites_of.at(name)?;
             sites.extend(site.filter(|site| site.works() || stored.contains(&site.name())));
         }
@@ -632,8 +632,7 @@ fn read_beside(
         found
     };
     // The computations a subroutine goes into: each a subroutine of its own, or the body. One that goes into one
-    // alone is a part of it, and what reads the part reads the whole. A value reads only what stands ahead of it,
-    // so no set is asked of itself.
+    // alone is a part of it, and what reads the part reads the whole.
     fn goes_into(
         at: usize,
         names: &[Vec<Name>],

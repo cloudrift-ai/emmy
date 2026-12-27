@@ -243,7 +243,7 @@ reads the others first, and a value goes into the subroutine of the value that r
 than one computation is made ahead of them (`read_beside`): two subroutines read it, or one and the body, and made
 behind them it would be written out in each, one computation at two places. A value that goes into one subroutine
 alone is a part of it, and what reads the part reads the whole. The body is read again after a round that made one.
-Repeated work is work: a value that only loads, or picks among loads, is none but where a store writes it. The
+Repeated work is work: a load is none, and a choice among loads is none but where a store writes it. The
 kernel's own repeated work is named first, under the loops of the kernel as they stand; what a store writes is made a
 subroutine after it, around calls of that work, so a value a loop of the kernel repeats is not written into it.
 
