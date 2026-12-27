@@ -8,6 +8,7 @@ import NormalForm.Core.Examples
 import NormalForm.Core.Named
 import NormalForm.Core.Nest
 import NormalForm.Core.Nested
+import NormalForm.Core.NestedDigits
 import NormalForm.Core.NestedExamples
 import NormalForm.Core.NestedFinds
 import NormalForm.Core.OneSize

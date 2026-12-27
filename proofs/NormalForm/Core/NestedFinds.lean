@@ -90,12 +90,16 @@ lemma below_set (xs : List (Trip n)) (c : Sum n) : (below xs c).toFinset = insid
     exact ⟨hx, by omega, by omega⟩
   · exact fun ⟨hx, h0, h1⟩ => ⟨x, hx, j.toNat, by omega, by rw [Int.toNat_of_nonneg h0]⟩
 
-lemma level_inside {V : Finset (Trip n)} {c : Sum n} (h : Level n V) (pos : ∀ x ∈ V, 0 < c.at x) :
-    Level (n + 1) (inside V (fun _ => 0) c.at) := by
-  obtain ⟨rows, out, ends⟩ := inside_rows V (fun _ => 0) c.at
-  have out : outer (inside V (fun _ => 0) c.at) = V := out.trans (Finset.filter_true_of_mem pos)
-  obtain ⟨zero, hz⟩ := Sum.add_mul c c (-1)
-  exact ⟨out.symm ▸ h, rows, zero, c, fun x hx => (ends x hx).1.trans (by rw [hz]; ring), fun x hx => (ends x hx).2⟩
+/-- A loop from 0 inside a nest is a nest when its count is a whole-number sum. -/
+lemma level_inside {V : Finset (Trip n)} {t : Trip n → ℤ} (pos : ∀ x ∈ V, 0 < t x) :
+    Level (n + 1) (inside V (fun _ => 0) t) ↔ Level n V ∧ ∃ e : Sum n, ∀ x ∈ V, t x = e.at x := by
+  have ⟨rows, out, ends⟩ := inside_rows V (fun _ => 0) t
+  have out : outer (inside V (fun _ => 0) t) = V := out.trans (Finset.filter_eq_self.2 pos)
+  rw [out] at ends
+  obtain ⟨zero, hz⟩ := Sum.add_mul (readSum n V t) (readSum n V t) (-1)
+  exact ⟨fun ⟨h, _, _, e, _, he⟩ => ⟨out ▸ h, e, fun x hx => (ends x hx).2.symm.trans (he (out.symm ▸ hx))⟩,
+    fun ⟨h, e, he⟩ => ⟨out.symm ▸ h, rows, zero, e, fun x hx => (ends x (out ▸ hx)).1.trans (by rw [hz]; ring),
+      fun x hx => (ends x (out ▸ hx)).2.trans (he x (out ▸ hx))⟩⟩
 
 variable {xs : List (Trip n)} {next : ∀ {m}, List (Trip m × α) → Loops m}
 
@@ -208,7 +212,7 @@ lemma readLoops_finds {t : Tree} {read : ∀ {m}, List (Trip m × Tree) → Body
       refine loop_at h pos (fun y hy => ?_) hx
       obtain ⟨y₀, hy₀, ht⟩ := mem_loop h₀ ht
       simp only [List.map_map, Function.comp_def, Loops.at]
-      rw [back _ (below_set xs c ▸ level_inside h (by simpa using pos)) (below_set xs c ▸ good)
+      rw [back _ (below_set xs c ▸ (level_inside (by simpa using pos)).2 ⟨h, c, fun _ _ => rfl⟩) (below_set xs c ▸ good)
         ⟨y₀, hy₀, by simpa [Loops.at, eq_comm] using ht⟩ y hy]
   | m + 1, n, l, key, xs, h, good, told, back, ⟨x₀, h₀, ht⟩, x, hx => by
     rw [readLoops, List.map_map]
@@ -225,7 +229,8 @@ lemma readLoops_finds {t : Tree} {read : ∀ {m}, List (Trip m × Tree) → Body
       · have hx := List.mem_toFinset.2 hx
         exact runs_many (fun a ha => loops_some inner (x.more a) (mem_more.2 ⟨hx, by omega, by omega⟩))
           (apart x hx)
-      · exact loop_at h pos (readLoops_finds m (below_set xs c ▸ level_inside h (by simpa using pos)) (below_set xs c ▸ inner)
+      · exact loop_at h pos (readLoops_finds m
+          (below_set xs c ▸ (level_inside (by simpa using pos)).2 ⟨h, c, fun _ _ => rfl⟩) (below_set xs c ▸ inner)
           (below_set xs c ▸ told) back (mem_loop h₀ ht)) hx
 
 /-- In the order of its coordinates a reduction is written as its loops pass it. -/

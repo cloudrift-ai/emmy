@@ -94,6 +94,11 @@ def inParts := kernel [4, 3] [] [3, 4] [.loop 0 3 none [.loop 1 1 none [load 0 0
 #guard ∀ K ∈ [straight, interchanged, backwards, inParts], K.WellFormed ∧
   form K = some ["for i in 0..3: for j in 0..4: O[i, j] = A[j, i]"]
 
+/-! ### The directions of a box are no Hermite form -/
+
+-- Two directions, though the whole numbers have one: the sides say which cells there are, and not only where they lie.
+#guard (readBox ({0, 2, 3, 5} : Finset ℤ)).2 = [(2, 2), (3, 2)]
+
 /-! ### Refusals -/
 
 /-- `O[i] = low <= i % m ? A[i] : B[i]`. The cells that hold `A` and those that hold `B` are two computations. -/
