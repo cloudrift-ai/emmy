@@ -65,11 +65,12 @@ class Work:
 
     def said(self) -> str:
         def ranges(held: list) -> str:
-            return "; ".join(
-                f"{name} in {low}..{high + 1}" + (f", {name} < {spelled(tree(bound.split()))}" if bound and not bound.lstrip("-").isdigit() else "")
-                for name, low, high, bound in held
-                if low is not None
-            )
+            def one(name: str, low: int, high: int, bound: str | None) -> str:
+                under = f"{name} < {spelled(tree(bound.split()))}" if bound and not bound.lstrip("-").isdigit() else ""
+                span = f"{name} in {low}..{high + 1}" if high < 2**30 - 1 else f"{name} from {low}"
+                return f"{span}, {under}" if under else span
+
+            return "; ".join(one(*each) for each in held if each[1] is not None)
 
         kept = list(dict.fromkeys(self.texts))
         others = f"; the same at both: {ranges(self.others)}" if ranges(self.others) else ""
