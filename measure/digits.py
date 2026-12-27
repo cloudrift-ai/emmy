@@ -582,18 +582,24 @@ def from_records(paths: list[str]) -> tuple[Count, Count]:
 
 
 def from_tables(paths: list[str]) -> Count:
+    """The tables of a set. One place is read once, and one kept for all that are the same under other names."""
     count = Count()
+    kept: dict[tuple, Read] = {}
+    met: dict[int, Read] = {}
+
+    def read(place: list[str], given: list, bounds: list) -> Read:
+        key = hash(json.dumps([place, given, bounds]))
+        if key not in met:
+            given = [[*entry[:3], bound and bound[0]] for entry, bound in zip(given, bounds)]
+            new = Read([tree(one.split()) for one in place], given, False)
+            met[key] = kept.setdefault(new.key, new)
+        return met[key]
+
     for path in paths:
         for line in open(path):
             held = json.loads(line)
-            if "prefix" not in held:
-                continue
-            places = []
-            for place, given, bounds in zip(held["prefix"], held["given"], held["bounds"]):
-                e = [tree(one.split()) for one in place]
-                given = [[*entry[:3], bound and bound[0]] for entry, bound in zip(given, bounds)]
-                places.append(Read(e, given, False))
-            count.add(places, 1, 0)
+            if "prefix" in held:
+                count.add([*map(read, held["prefix"], held["given"], held["bounds"])], 1, 0)
     return count
 
 
