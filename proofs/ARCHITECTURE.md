@@ -404,9 +404,9 @@ and the last (`bend_sides`), so where groups may share no point it joins neither
 ## The decision procedure
 
 Each reader ends in a check. Of a function on a range the values are listed. Every other check asks whether a set of
-trips is empty: the trips of one part that are outside a shape, or two different trips with equal arguments. Such a set is given by sums and comparisons of whole numbers, with
-quotients by a number. A program can decide that (Presburger arithmetic; the Omega test is one way), and the proofs
-leave it to one.
+trips is empty: the trips of one part that are outside a shape, or two different trips with equal arguments. Such a set
+is given by sums and comparisons of whole numbers, with quotients by a number. A program can decide that (Presburger
+arithmetic; the Omega test is one way), and the proofs leave it to one.
 
 This is where they rest on trust.
 
