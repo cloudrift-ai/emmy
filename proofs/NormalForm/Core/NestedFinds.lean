@@ -21,11 +21,11 @@ variable {n : ℕ} {α : Type}
 /-- **The loads tell the loops apart.** `key` gives the coordinates of an operand. Each of them, in turn, is the same for
 all operands at a trip, or has one value for each trip of the next loop. What no coordinate reads is one loop at most. -/
 def Told : ℕ → {n : ℕ} → (Trip n → Tree → List ℤ) → Loops n → Finset (Trip n) → Prop
-  | 0, _, _, l, _ => (∃ b, l = .one b) ∨ ∃ c b, l = .loop c (.one b)
+  | 0, n, _, l, _ => (∃ b, l = .one b) ∨ ∃ (c : Sum n) (b : _), l = .loop c (.one b)
   | m + 1, n, key, l, V =>
     ((∀ x ∈ V, ∀ s ∈ l.at x, ∀ t ∈ l.at x, (key x s).headD 0 = (key x t).headD 0) ∧
         Told m (fun x s => (key x s).tail) l V) ∨
-      ∃ c l', l = .loop c l' ∧
+      ∃ (c : Sum n) (l' : _), l = .loop c l' ∧
         (∀ x ∈ V, ∀ a < (c.at x).toNat, ∀ b < (c.at x).toNat, ∀ s ∈ l'.at (x.more a), ∀ t ∈ l'.at (x.more b),
           (key x s).headD 0 = (key x t).headD 0 ↔ a = b) ∧
         Told m (fun y : Trip (n + 1) => fun s => (key y.1 s).tail) l' (inside V (fun _ => 0) c.at)
@@ -40,7 +40,7 @@ mutual
 
 /-- At the trips `V` every reduction takes a trip, no loop takes one alone at all of them, and a way reads its loops. -/
 def Body.Good (ways : List Way) : {n : ℕ} → Body n → Finset (Trip n) → Prop
-  | _, .cell _ _, _ => True
+  | n, .cell _ place, _ => ∀ c ∈ place, ∃ s : Sum n, c = s
   | _, .apply _ groups, V => groups.Good ways V
 
 def Groups.Good (ways : List Way) : {n : ℕ} → Groups n → Finset (Trip n) → Prop
@@ -66,14 +66,15 @@ lemma mem_more {V : Finset (Trip n)} {s t : Trip n → ℤ} {x : Trip n} {j : �
     Membership.mem (γ := Finset (Trip (n + 1))) (inside V s t) (x.more j) ↔ x ∈ V ∧ s x ≤ j ∧ j < t x := mem_inside
 
 /-- A sum on trips that are a nest is read as a sum with the same values there. -/
-lemma readAt_finds {xs : List (Trip n)} (h : Level n xs.toFinset) (g : Sum n) {f : Trip n → ℤ} (e : ∀ x ∈ xs, f x = g.at x) :
-    ∀ x ∈ xs, (readAt (xs.map fun x => (x, f x))).at x = f x := fun x hx => by
+lemma readAt_finds {most : ℕ} {xs : List (Trip n)} (h : Level n xs.toFinset) (g : Sum n) {f : Trip n → ℤ}
+    (e : ∀ x ∈ xs, f x = g.at x) :
+    ∀ x ∈ xs, (readAt most (xs.map fun x => (x, f x))).at x = f x := fun x hx => by
   have at_ : ∀ x ∈ xs, (((xs.map fun x => (x, f x)).find? (·.1 = x)).map Prod.snd).getD 0 = f x := fun x hx => by
     obtain ⟨y, e⟩ := Option.isSome_iff_exists.1 (List.find?_isSome (p := (· = x)).2 ⟨x, hx, by simp⟩)
     have : y = x := by simpa using List.find?_some e
     simp [List.find?_map, e, this]
   have trips : points (xs.map fun x => (x, f x)) = xs.toFinset := by simp [points, Function.comp_def]
-  rw [readAt, trips, readSum_finds h g (fun x hx => ?_) (List.mem_toFinset.2 hx), at_ x hx]
+  rw [readAt, trips, solve_finds most h g (fun x hx => ?_) x (List.mem_toFinset.2 hx), at_ x hx]
   exact (at_ x (List.mem_toFinset.1 hx)).trans (e x (List.mem_toFinset.1 hx))
 
 /-- The trips of one loop more. -/
@@ -101,17 +102,17 @@ lemma level_inside {V : Finset (Trip n)} {t : Trip n → ℤ} (pos : ∀ x ∈ V
     fun ⟨h, e, he⟩ => ⟨out.symm ▸ h, rows, zero, e, fun x hx => (ends x (out ▸ hx)).1.trans (by rw [hz]; ring),
       fun x hx => (ends x (out ▸ hx)).2.trans (he x (out ▸ hx))⟩⟩
 
-variable {xs : List (Trip n)} {next : ∀ {m}, List (Trip m × α) → Loops m}
+variable {most : ℕ} {xs : List (Trip n)} {next : ∀ {m}, List (Trip m × α) → Loops m}
 
 lemma level_one {g : Trip n → List α} {h : Trip n → α} (one : ∀ x ∈ xs, g x = [h x]) :
-    level (xs.map fun x => (x, g x)) next = next (xs.map fun x => (x, h x)) := by
+    level most (xs.map fun x => (x, g x)) next = next (xs.map fun x => (x, h x)) := by
   rw [level, ite_eq_left (by simpa using fun x hx => by simp [one x hx]), List.flatMap_map]
   exact congrArg next ((List.flatMap_congr fun x hx => by simp [one x hx]).trans (List.flatMap_pure_eq_map (fun x => (x, h x)) xs))
 
 lemma level_loop {c : Sum n} {g : Trip n → List α} {h : Trip (n + 1) → α}
     (all : ∀ x ∈ xs, g x = (List.range (c.at x).toNat).map fun a : ℕ => h (x.more a)) (two : ∃ x ∈ xs, 1 < c.at x) :
-    level (xs.map fun x => (x, g x)) next =
-      .loop (readAt (xs.map fun x => (x, ((c.at x).toNat : ℤ)))) (next ((below xs c).map fun y => (y, h y))) := by
+    level most (xs.map fun x => (x, g x)) next =
+      .loop (readAt most (xs.map fun x => (x, ((c.at x).toNat : ℤ)))) (next ((below xs c).map fun y => (y, h y))) := by
   obtain ⟨x, hx, lt⟩ := two
   have len x (hx : x ∈ xs) : (g x).length = (c.at x).toNat := by simp [all x hx]
   rw [level, ite_eq_right fun one => by
@@ -128,8 +129,8 @@ lemma level_loop {c : Sum n} {g : Trip n → List α} {h : Trip (n + 1) → α}
 /-- A loop whose range and whose operands are read right is right. -/
 lemma loop_at {c : Sum n} {l l' : Loops (n + 1)} (h : Level n xs.toFinset) (pos : ∀ x ∈ xs, 0 < c.at x)
     (same : ∀ y ∈ below xs c, l'.at y = l.at y) {x : Trip n} (hx : x ∈ xs) :
-    (Loops.loop (readAt (xs.map fun x => (x, ((c.at x).toNat : ℤ)))) l').at x = (Loops.loop c l).at x := by
-  have count := readAt_finds h c (f := fun x => ((c.at x).toNat : ℤ)) (fun x hx => Int.toNat_of_nonneg (pos x hx).le) x hx
+    (Loops.loop (readAt most (xs.map fun x => (x, ((c.at x).toNat : ℤ)))) l').at x = (Loops.loop c l).at x := by
+  have count := readAt_finds (most := most) h c (f := fun x => ((c.at x).toNat : ℤ)) (fun x hx => Int.toNat_of_nonneg (pos x hx).le) x hx
   simp only [Loops.at, count, Int.toNat_natCast]
   exact List.flatMap_congr fun a ha => same _ (List.mem_flatMap.2 ⟨x, hx, List.mem_map_of_mem ha⟩)
 
@@ -160,8 +161,8 @@ lemma runs_one {l : List Tree} (some : l ≠ []) {k : Tree → List ℤ} (same :
   simpa using runs_many (N := 1) (l := fun _ => l) (fun _ _ => some) fun a ha b hb s hs t ht =>
     ⟨fun _ => by omega, fun _ => same s hs t ht⟩
 
-lemma firstRight_finds {β : Type} {ways : List Way} {guess : Way → β} {right : β → Prop} [DecidablePred right] {none_ : β}
-    {w : Way} (hw : w ∈ ways) (h : right (guess w)) : right (firstRight ways guess right none_) := by
+lemma firstRight_finds {ι β : Type} {ways : List ι} {guess : ι → β} {right : β → Prop} [DecidablePred right] {none_ : β}
+    {w : ι} (hw : w ∈ ways) (h : right (guess w)) : right (firstRight ways guess right none_) := by
   rw [firstRight]
   cases e : ways.findSome? _ with
   | none => simpa [h] using List.findSome?_eq_none_iff.1 e w hw
@@ -199,7 +200,7 @@ lemma mem_loop {c : Sum n} {l : Loops (n + 1)} {x : Trip n} (hx : x ∈ xs) {t :
 lemma readLoops_finds {t : Tree} {read : ∀ {m}, List (Trip m × Tree) → Body m} : ∀ (m : ℕ) {n : ℕ} {l : Loops n}
     {key : Trip n → Tree → List ℤ} {xs : List (Trip n)}, Level n xs.toFinset → l.Good ways xs.toFinset →
     Told m key l xs.toFinset → l.All (Back ways t read) → (∃ x ∈ xs, t ∈ l.at x) →
-    ∀ x ∈ xs, (readLoops read m (xs.map fun x => (x, (l.at x).map fun s => (key x s, s)))).at x = l.at x
+    ∀ x ∈ xs, (readLoops most read m (xs.map fun x => (x, (l.at x).map fun s => (key x s, s)))).at x = l.at x
   | 0, n, l, key, xs, h, good, told, back, ⟨x₀, h₀, ht⟩, x, hx => by
     obtain ⟨b, rfl⟩ | ⟨c, b, rfl⟩ := told
     · rw [readLoops, level_one (h := fun x => (key x (b.at x), b.at x)) (by simp [Loops.at])]
@@ -212,7 +213,7 @@ lemma readLoops_finds {t : Tree} {read : ∀ {m}, List (Trip m × Tree) → Body
       refine loop_at h pos (fun y hy => ?_) hx
       obtain ⟨y₀, hy₀, ht⟩ := mem_loop h₀ ht
       simp only [List.map_map, Function.comp_def, Loops.at]
-      rw [back _ (below_set xs c ▸ (level_inside (by simpa using pos)).2 ⟨h, c, fun _ _ => rfl⟩) (below_set xs c ▸ good)
+      rw [back _ (below_set xs c ▸ (level_inside (t := c.at) (by simpa using pos)).2 ⟨h, c, fun _ _ => rfl⟩) (below_set xs c ▸ good)
         ⟨y₀, hy₀, by simpa [Loops.at, eq_comm] using ht⟩ y hy]
   | m + 1, n, l, key, xs, h, good, told, back, ⟨x₀, h₀, ht⟩, x, hx => by
     rw [readLoops, List.map_map]
@@ -230,7 +231,7 @@ lemma readLoops_finds {t : Tree} {read : ∀ {m}, List (Trip m × Tree) → Body
         exact runs_many (fun a ha => loops_some inner (x.more a) (mem_more.2 ⟨hx, by omega, by omega⟩))
           (apart x hx)
       · exact loop_at h pos (readLoops_finds m
-          (below_set xs c ▸ (level_inside (by simpa using pos)).2 ⟨h, c, fun _ _ => rfl⟩) (below_set xs c ▸ inner)
+          (below_set xs c ▸ (level_inside (t := c.at) (by simpa using pos)).2 ⟨h, c, fun _ _ => rfl⟩) (below_set xs c ▸ inner)
           (below_set xs c ▸ told) back (mem_loop h₀ ht)) hx
 
 /-- In the order of its coordinates a reduction is written as its loops pass it. -/
@@ -247,11 +248,13 @@ mutual
 
 /-- **An expression whose reductions are read is read.** -/
 theorem body_finds : ∀ {n : ℕ} (b : Body n) (t : Tree), Back ways t (readBody ways t) b
-  | _, .cell b place, _, xs, h, _, ⟨x₀, _, rfl⟩, x, hx => by
+  | _, .cell b place, _, xs, h, sums, ⟨x₀, _, rfl⟩, x, hx => by
     simp only [Body.at, readBody, List.length_map, List.map_map, Function.comp_def, Tree.place]
     refine congrArg _ (List.ext_getElem (by simp) fun i hi _ => ?_)
     have hi : i < place.length := by simpa using hi
-    have := readAt_finds h place[i] (f := fun x => (place.map (·.at x)).getD i 0) (by simp [hi]) x hx
+    obtain ⟨s, e⟩ := sums place[i] (List.getElem_mem hi)
+    have := readAt_finds (most := (ways.map (·.index)).foldr max 1) h s (f := fun x => (place.map (·.at x)).getD i 0)
+      (by simp [hi, e]) x hx
     simpa [hi] using this
   | _, .apply head groups, _, xs, h, good, ⟨x₀, h₀, rfl⟩, x, hx => by
     simp only [Body.at, readBody, List.map_map, Function.comp_def, Tree.groups]
@@ -302,7 +305,7 @@ lemma of_list {k : List ℤ} (h : k.length = n) : (Trip.of n k).list = k := by
     | succ n ih => rw [List.range_succ, List.map_append, ← ih]; rfl
   exact (values n).trans (List.ext_getElem (by simp [h]) fun i _ hi => by simp [hi])
 
-lemma nest_list : ∀ {n : ℕ} (N : Nest n), N.list.Nodup ∧ ∀ x, x ∈ N.list ↔ x ∈ N.trips
+lemma nest_list : ∀ {n : ℕ} (N : Ends n), N.list.Nodup ∧ ∀ x, x ∈ N.list ↔ x ∈ N.trips
   | 0, _ => ⟨List.nodup_singleton _, fun _ => List.mem_singleton.trans Finset.mem_singleton.symm⟩
   | n + 1, (outer, s, t) => by
     obtain ⟨once, mem⟩ := nest_list outer
@@ -345,7 +348,7 @@ lemma readStored_finds {p : List (Cell × Tree)} (once : p.Nodup) (buffer : ∀ 
     refine (((List.perm_ext_iff_of_nodup apart (.of_map (nestOf ways w p extra n).entry
       ((congrArg List.Nodup (List.map_map.trans back)).mpr once))).2 fun x => ?_).map _).trans
       (.of_eq (List.map_map.trans back))
-    exact (mem x).trans (.trans (iff_of_eq (congrArg (x ∈ ·) (readNest_finds nest))) List.mem_toFinset)
+    exact (mem x).trans (.trans (iff_of_eq (congrArg (x ∈ ·) (readEnds_finds _ nest))) List.mem_toFinset)
   obtain ⟨hx, hn⟩ := len e₀ mem
   exact firstRight_finds (right := fun N : Stored => N.entries.Perm p) hw
     (by simpa only [h₀, Option.map_some, Option.getD_some, hx, hn] using right)
@@ -372,7 +375,8 @@ theorem nested_finds {K : Kernel} (wf : K.WellFormed) (h : ∀ p ∈ parts (Norm
     simp_all
 
 /-- **What is read is compact.** The index of each store is the loop variables themselves, where no way put one ahead, and
-each load index and each range is a whole-number sum of the loops around it: `Stored` holds nothing else. -/
+each load index and each range is a whole-number sum of the loops around it, or a clamp of such sums where a way allows
+one: `Stored` holds nothing else. -/
 theorem nested_says {T : List (Cell × Tree)} {D : List Stored} (h : (nested ways).read T = some D) :
     ∀ e ∈ T, ∃ N ∈ D, ∃ x ∈ N.nest.trips, e.2 = N.body.at x ∧ (N.extra = 0 → e.1 = ⟨N.buffer, x.list⟩) := fun e he => by
   rw [← (nested ways).sound h] at he

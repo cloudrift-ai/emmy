@@ -4,6 +4,8 @@ import NormalForm.Box
 import NormalForm.ByPieces
 import NormalForm.Check
 import NormalForm.Core.Box
+import NormalForm.Core.Clamp
+import NormalForm.Core.ClampExamples
 import NormalForm.Core.Examples
 import NormalForm.Core.Named
 import NormalForm.Core.NamesExamples
