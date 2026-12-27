@@ -1006,15 +1006,14 @@ Decisions that are the owner's, each found from a failing test:
   other loop reads it.
 - **The kept value of a step** (removed at 022234f78): its tests still fail.
 
-**A second review agent, on aca25b7bb, cfc70817f and 3e4b29fc1.** Applied: the alike operands of a value are taken
-from the reading with buffers named, so a call bound to another buffer is not read for it either (the load check
-missed calls); the trips of a ranged loop are counted by the count the crate has. Not applied, and small: three tests of "does it
-compute" stand in three modules and disagree on a load rounded to a narrower type; the fold of copies turns an
-error into "no copies"; the two passes of the rule could be one loop that admits the stored values once nothing
-else is made.
-One of its fixes was applied and taken back: keeping a stored value's subroutine where something else calls it too.
-A test says the opposite, a value the kernel stores and reads is computed once and is no seam, and four tests failed
-with it.
+**A second review agent, on aca25b7bb, cfc70817f and 3e4b29fc1.** Applied: the alike operands of a value are taken from
+the reading with buffers named, so a call bound to another buffer is not read for it either (the load check missed
+calls); the trips of a ranged loop are counted by the count the crate has. Not applied, and small: three tests of "does
+it compute" stand in three modules and disagree on a load rounded to a narrower type; the fold of copies turns an error
+into "no copies"; the two passes of the rule could be one loop that admits the stored values once nothing else is made.
+One of its fixes was applied and taken back: keeping a stored value's subroutine where something else calls it too. A
+test says the opposite, a value the kernel stores and reads is computed once and is no seam, and four tests failed with
+it.
 
 **The first true run.** Until the last run my copies left `._` files on the VM (macOS `tar`), and the module of the
 form cases did not load there: its 780 tests counted as 48 errors, in every run of the table above. With that
