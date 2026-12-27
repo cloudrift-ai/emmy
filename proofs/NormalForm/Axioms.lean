@@ -3,6 +3,7 @@ import NormalForm.ByPieces
 import NormalForm.Cut
 import NormalForm.Facts
 import NormalForm.InDigits
+import NormalForm.Levels
 import NormalForm.Main
 import NormalForm.Merge
 import NormalForm.OnRange
@@ -1310,5 +1311,88 @@ example : Statement.stairs_one_nest := stairs_one_nest
 /-- info: 'NormalForm.stairs_one_nest' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms stairs_one_nest
+
+/-! ### Guards, and ranges that read several loops -/
+
+example : Statement.guard_parts := guard_parts
+example : Statement.guards_parts := guards_parts
+example : Statement.loops_far := loops_far
+example : Statement.loops_ends := loops_ends
+example : Statement.loops_long := loops_long
+example : Statement.loops_box := loops_box
+example : Statement.box_inner_count := box_inner_count
+example : Statement.loops_count := loops_count
+example : Statement.loops_count_slices := loops_count_slices
+example : Statement.loops_apart := loops_apart
+example : Statement.loops_meet := loops_meet
+example : Statement.loops_meet_slices := loops_meet_slices
+example : Statement.loops_level := loops_level
+example : Statement.loops_around := loops_around
+example : Statement.loops_fill := loops_fill
+example : Statement.stairs_nest := stairs_nest
+
+/-- info: 'NormalForm.guard_parts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms guard_parts
+
+/-- info: 'NormalForm.guards_parts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms guards_parts
+
+/-- info: 'NormalForm.loops_far' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms loops_far
+
+/-- info: 'NormalForm.loops_ends' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms loops_ends
+
+/-- info: 'NormalForm.loops_long' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms loops_long
+
+/-- info: 'NormalForm.loops_box' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms loops_box
+
+/-- info: 'NormalForm.box_inner_count' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms box_inner_count
+
+/-- info: 'NormalForm.loops_count' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms loops_count
+
+/-- info: 'NormalForm.loops_count_slices' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms loops_count_slices
+
+/-- info: 'NormalForm.loops_apart' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms loops_apart
+
+/-- info: 'NormalForm.loops_meet' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms loops_meet
+
+/-- info: 'NormalForm.loops_meet_slices' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms loops_meet_slices
+
+/-- info: 'NormalForm.loops_level' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms loops_level
+
+/-- info: 'NormalForm.loops_around' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms loops_around
+
+/-- info: 'NormalForm.loops_fill' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms loops_fill
+
+/-- info: 'NormalForm.stairs_nest' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms stairs_nest
 
 end NormalForm

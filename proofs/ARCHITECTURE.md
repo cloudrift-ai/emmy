@@ -895,14 +895,58 @@ trips or more. The corners alone are not enough. The step from row to row shows 
 only where a row has two trips. This finds two triangles that are a box though each has its own map. That the parts are
 together a triangle, in a direction that none of them shows, is not asked.
 
+**Outside.** A step in the inner range, sizes that are names, and parts of which only some are one. A guard, and a range
+that reads several loops, are the next section.
+
+## Guards, and ranges that read several loops
+
+This adds to the last section (`Deeper`), and nothing of it is about kernels.
+
+**A guard is more parts** (`guard_parts`, `guards_parts`). A guard compares a whole-number sum of `i` and `j` with a
+number. Where it does not read `j` it leaves some rows. Where its multiple of `j` is 1 it is a second stop, and where it
+is -1 a second start. The part is then cut into two at the row where the two stops, or the two starts, cross. So a part
+under any number of such guards is a list of parts with stairs, no two sharing a trip, and `Stairs.underAll` gives it.
+The 4 by 4 box under the guard `j <= i` is two parts, and the rule finds `j in 0..i + 1` from them. A guard with another
+multiple of `j`, as `2 * j <= i`, has a quotient for its stop, and no line.
+
+**A nest of any depth** (`Loops`). The start and the stop of each loop are a number plus a whole multiple of every
+coordinate around it: `j in 0..i + k + 1`, or `k in 0..i + 1` and `j in 0..k + 1`. A box is one such nest (`loops_box`),
+and so is a part with stairs (`stairs_nest`). The statements about ends and covers ask that the nest is *full*: every
+trip of the outer loops has a trip inside it. All is computed from the innermost loop outward:
+
+- *The ends* (`loops_far`, `loops_ends`, `loops_long`). A sum is greatest where the innermost coordinate is at one end
+  of its range, and the sign of its multiple says which. That end is itself a sum of the outer coordinates. It is put
+  in, and the same question is left for one loop less. So one trip for each loop answers whether a start is ever past
+  its stop, and whether a nest is full.
+- *The count* (`loops_count`) is a formula at any depth, where no start is past its stop. A length summed over a range
+  is a polynomial of one degree more, and a few of its values fix a polynomial. So the sizes cost nothing. Under a box
+  it is written out (`box_inner_count`). Where some start is past its stop, the outer loops are gone through, and the
+  two innermost are counted by the formula of the last section (`loops_count_slices`).
+- *Whether two nests share a trip* (`loops_apart`, `loops_meet`). Each range is two sums that are at least 1. The
+  innermost coordinate is taken out by adding each lower bound to each upper bound, then the next one, and `Line.rows`
+  decides the outermost. No trip is listed. An answer of no is always right. An answer of yes is right where each
+  coordinate but the outermost has the multiples 0, 1 and -1 at the time it is taken out. With other multiples the outer
+  loops are gone through, and the two innermost are decided as in the last section (`loops_meet_slices`).
+
+**The one rule** (`Loops.Fill`, `loops_fill`). Sibling loops that share no trip, each a full nest, are together one full
+nest exactly when the candidate is full, holds each part, and has as many trips as they have together. The candidate
+(`Loops.around`) is found level by level. The outer loops of the parts, which may share trips, give the outer loops of
+the candidate in the same way. Its start is the sum that the least start of the parts is there, read at two trips for
+each loop, and its stop is found the same way. It is found whenever there is one, also where the parts share trips
+(`loops_around`). One level alone holds for any set of trips (`loops_level`): the outer trips are a full nest, the set
+is its own cover row by row, and its starts and its stops are each one sum. The rule covers one loop, a box and parts
+with stairs. A guard is taken out first, which leaves parts. The order of the loops is the one the parts are written in.
+
 **Outside.**
 
-- *An end that reads two loops,* as `j in 0..i + k`. Whether two such parts meet is then a question about several loops at
-  once, and one division does not answer it. Loops that are the same in every part and that no range reads can be left out
-  first (`shared_loops`).
-- *A guard, or an end that is the least of two lines.* The rows with a trip are still a range. But the ends and the count
-  turn at the row where the two lines cross, so the part has to be cut there into two.
-- *A step in the inner range,* sizes that are names, and parts of which only some are one.
+- *A nest that is not full.* `j in i + k..4` under `i in 0..4` and `k in 0..2` has no trip at `i = 3` and `k = 1`. Its
+  outer trips that have one are no nest. It has to be cut into full parts first, and the rule then says that these are
+  no full nest.
+- *An end that is a quotient,* as from `2 * j <= i`. The outer loop has to be cut by its remainder first.
+- *A guard on a nest of three loops or more.* It is a second end too, but where two ends cross is then a guard on the
+  outer loops, which may have the multiple 2 of one of them.
+- *Another order or direction of the loops,* as in the marks of the last section, for three loops or more.
+- *A step in a range,* sizes that are names, and parts of which only some are one.
 
 ## What a person reviews
 
@@ -936,16 +980,18 @@ rest. For sibling loops of one index map, `Cover` says what the cover, the rule 
 from `cover_count` to `triangle_count` say the rest. For the box that a set of cells must be, `Directions` says what the
 rule computes, and the statements from `leads_out` to `one_nest_is` say the rest. For ranges that read the loop around
 them, `Stairs` says what a part, the rule and its marks are, and the statements from `stairs_rows` to `stairs_one_nest`
-say the rest.
+say the rest. For guards and for ranges that read several loops, `Deeper` says what the parts under a guard, a nest and
+the rule are, and the statements from `guard_parts` to `stairs_nest` say the rest.
 
 `Examples` shows the definitions at work: the matrix product, splitting and merging heads, masked rows, irregular
 kernels, choices and clamps, a whole attention, sets of points cut into boxes, expressions of one loop variable and of
 several, with no size and on fixed ranges, arguments that repeat or do not, arguments written over digits, comparisons
 of two coordinates, expressions in their digits, places that read the same cells, are one place, or are tied, places
 with a threshold cut into pieces, sibling loops that are one loop or are not, boxes that are together a box or are not,
-and triangles and bands that are together a box, a triangle or neither. Its checks run in every build. `Rebuild`
-computes the normal form of a kernel for them, and decides whether a kernel is normal. That no short spelling exists is
-decided by solving for one, which finds it wherever there is one (`short_iff`). No theorem rests on `Rebuild`.
+triangles and bands that are together a box, a triangle or neither, and guards and nests of three loops. Its checks run
+in every build. `Rebuild` computes the normal form of a kernel for them, and decides whether a kernel is normal. That no
+short spelling exists is decided by solving for one, which finds it wherever there is one (`short_iff`). No theorem
+rests on `Rebuild`.
 
 ## How the proofs are laid out
 
@@ -957,10 +1003,10 @@ has one normal form), `OnRange` (a function on a fixed range has one), `Split` (
 `OneToOne` (when two trips pass the same arguments), `Parts` (a flat sum of parts that fit is its parts), `Tightest`
 (comparisons of two coordinates), `InDigits` (a function of one loop variable in its digits), `SameCells` (when two
 places read the same cells), `OnePlace` (when two places are one), `Tied` (how a reader is tied to its writer),
-`OneLoop` (when sibling loops are one loop), `OneBox` (the box that a set of cells must be), and `Rows` (sibling loops
-whose ranges read the loop around them). `Pieces`, `ByPieces` and `Bends` prove what is said of a place with a threshold
-in a coordinate. A proof changes no statement: a lemma that cannot be proved as it stands is a finding about the
-definitions.
+`OneLoop` (when sibling loops are one loop), `OneBox` (the box that a set of cells must be), `Rows` (sibling loops whose
+ranges read the loop around them), and `Levels` (guards, and ranges that read several loops). `Pieces`, `ByPieces` and
+`Bends` prove what is said of a place with a threshold in a coordinate. A proof changes no statement: a lemma that
+cannot be proved as it stands is a finding about the definitions.
 
 ## Building, and what fails the build
 
@@ -977,9 +1023,9 @@ A build that passes means every proof is complete. Two checks hold that:
 - `Axioms` holds the three theorems, those about boxes, those about sharing, the facts about joining and sharing, those
   about expressions of loop variables and functions on a range, those about repeated work and arguments written over
   digits, those about comparisons of two coordinates, those about the digits of one loop variable, those about places,
-  with a threshold or without, those about sibling loops, with and without ranges that read a loop, and those about the
-  box of a set of cells, to their statements and to the three axioms of Lean's own logic (`propext`, `Classical.choice`,
-  `Quot.sound`). A `sorry` anywhere under a theorem, or a new axiom, is an error.
+  with a threshold or without, those about sibling loops, with and without guards and ranges that read loops, and those
+  about the box of a set of cells, to their statements and to the three axioms of Lean's own logic (`propext`,
+  `Classical.choice`, `Quot.sound`). A `sorry` anywhere under a theorem, or a new axiom, is an error.
 - The target builds with `--wfail`, so a warning fails it. Lean only warns of a `sorry`, and this catches one in a
   lemma that no theorem rests on. A plain `lake build` does not: use it while a proof is open.
 
