@@ -149,7 +149,9 @@ instance : ∀ n, DecidableEq (Sum n)
 the others, and the sum does not read it. -/
 def readSum : (n : ℕ) → Finset (Trip n) → (Trip n → ℤ) → Sum n
   | 0, _, f => f ()
-  | n + 1, U, f => (readSum n (outer U) fun x => f (x, low U x) - step U f * low U x, step U f)
+  | n + 1, U, f =>
+    let a := step U f
+    (readSum n (outer U) fun x => let least := low U x; f (x, least) - a * least, a)
 
 /-! ### The nest -/
 
