@@ -29,7 +29,9 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | Has a kernel a normal form, and how many? | `existence` | The same |
 | Which nests of loops say what a kernel stores? | `nested_says` | A nested form was found |
 | When is a nested form found? | `nested_finds`; with digits `inDigits_finds` | The cells are nests, and the loads tell the loops of each reduction apart |
+| Is anything in this form computed twice? | `names_once`; no form is lost by naming: `names_keep` | A form with names was found, and the kind of the term was not refused |
 | When are the digits of a range a nest? | `digits_level` | The range starts at 0 |
+| Does a clamp in an index change a form without one? | `inClamps_keeps`: no | A form with sums was found |
 | **Every form** | | |
 | Why does a thing have one form? | `Reader.one_form`; a longer list of guesses changes no form: `first_grows` | The reader sees the meaning alone |
 | **An index or a test of loops** | | |
@@ -185,9 +187,9 @@ that cell is another computation than one where they differ.
 
 The small theory (`Core`) reads a kernel too, by its one rule. **The nested form** (`Nested`) is a second description
 of a kernel, beside the normal form above. What it has to say is the `table`: each stored cell with its term. It is a
-list of nests, each with one store. Every range and every index in it is a whole-number sum of the loops around it. In
-the normal form above each reduction is one loop over all its operands, and an index of that loop can need quotients.
-Here a reduction has as many loops as its operands need, and no index has a quotient.
+list of nests, each with one store. Every range and every index in it is a whole-number sum of the loops around it, or
+a clamp of such sums (below). In the normal form above each reduction is one loop over all its operands, and an index
+of that loop can need quotients. Here a reduction has as many loops as its operands need, and no index has a quotient.
 
 - **The loops around a store** are the coordinates of the stored cell. Nothing is searched for. The cells give the
   ranges, one coordinate at a time, so a nest starts where its cells do.
@@ -208,8 +210,50 @@ is one of its quotient and its remainder. So the coordinate is put ahead in its 
 before. It tries this only where there is no form without (`inDigits_keeps`). The digits of a range that starts at 0
 are a nest exactly when its last block is whole, or when there are two blocks at most (`digits_level`): two row
 lengths always lie on a line. The reader tries one coordinate by one number, or all of them by the same one. Two
-numbers at once it does not try. A `min` or a `max` in an index is refused: it is one sum up to where it turns and
-another after, and the reader cuts no nest.
+numbers at once it does not try.
+
+**Clamps** (`Clamp`, `ClampExamples`) stay in the index. `min(s, t)` is the greatest number below two sums, and
+`max(s, t)` the least above them, so nothing is cut: `O[i] = X[min(i, 3)]` is one loop. An index, and an end of a
+range, is a sum or one of `min(s, t)`, `max(s, t)` and `max(low, min(s, high))`. A `min` in an upper end or a `max` in
+a lower end is two conditions that hold together, so the trips are one convex set (`inside_min`). A range up to
+`max(s, t)` is written with the clamp all the same.
+
+- **The writing is read off the values.** The first that is right is taken, and the fewest sums come first. So a side
+  that is never reached is not written, and a test and a `min` with the same values have one form. The sums tried are
+  those that the function follows from a trip to the next. On few trips more than one set of sums can fit, and then
+  the order decides.
+- **Both sides.** `max(low, min(s, high))` and `min(high, max(s, low))` are equal where `low <= high`
+  (`clamp_nesting`), and the first is written. Where `low > high` at some trip they differ. The first is still read
+  there and the second is refused, unless some clamp of the first kind has its values.
+- **In a sum** it depends on whether the operands repeat. In `sum over i of X[min(i, 3)]` the load `X[3]` repeats, and
+  the table holds it once with a multiple, so no clamp is left. In `sum over i of X[min(i, 3)] * Y[i]` no operand
+  repeats, and the clamp stays. A window without weights over a clamped border is of the first kind: its cells at the
+  border hold a multiple, which is another computation than the cells inside, so they are nests of their own.
+- **Order.** Sums come first, with the digits of whole blocks among them, then clamps of two sums, then digits with a
+  short last block, then clamps of three. The range of a short last block is a clamp, so there may be any number of
+  blocks. One size cannot tell a clamp from digits that have its values: over 6 trips `max(2, min(i, 3))` is
+  `2 + i / 3`, and is read so.
+
+A deeper nest of `min` and `max` is refused, and so is a clamp of a digit.
+
+**Names** (`NestedNames`) are for what is computed more than once. A named value is a nest that stores a buffer of its
+own, and a use of it is a load of that buffer. The load says the term that the name stands for, so names are in the
+description only, and the meaning stays the table. What is named follows from the table alone. The kinds of terms are
+taken from the longest to the shortest, so a term comes before all that is inside it. As soon as one term of a kind
+stands at two places in what is written by then, every term of that kind is named: each place becomes a load, and each
+term is written once more as what the name holds. So the scores under a causal mask are one triangle, and a cell of a
+name may be used once. Terms of one kind are one buffer. Its coordinates are the integers of the loaded cells that tell
+its terms apart, each one that those before it do not settle (`Partition`).
+
+A kind is refused, and stays written out, in two cases. In the first, the cells it loads do not tell its terms apart as
+a nest: sums over `j <= i` all start with the same load. In the second, some operands of one sum would be loads and
+others not. That comes from a sum of one operand. It is that operand, so it is no term to name, though it has the kind
+of the longer sums. Where such sums stand in a call under one more sum, naming the longer ones would leave it behind.
+
+The reader checks that a form with names says the table, computes nothing twice and has no name without a cell that is
+loaded twice, and otherwise takes the form without. So `names_once` holds of what it returns, and that the rule always
+passes the check is not proved. A part that two sums share is no term, so it has no name, and a sum with a scale is
+another term than the sum. A cell of the table whose value has a name is a copy of it.
 
 **Three steps are statements about maps.** Stack the indices of all loads of a value into one map of the loops. Its
 kernel is the directions along which the value is computed again: the partition of `Partition`, and no work repeats
@@ -495,9 +539,10 @@ A wrong "empty" can join what is not one loop. A "not told" costs a longer form,
 - A nest that reads what another stores, a recurrence, a window, a subroutine, and a second float type. For the first,
   see "Decisions": such a load stands for a value, so it changes what a form may hold and not the meaning.
 
-**In a kernel as nests.** A kernel without a nested form: cells with a gap, a clamp, a short last block after two
-others, and loads that change places half way. Nothing falls back to the one-loop form there. Nests are not joined
-under shared loops, and the reader lists every trip, so it is for small kernels.
+**In a kernel as nests.** A kernel without a nested form: cells with a gap that does not repeat, a `min` or `max` of
+another clamp, a clamp of a quotient or a remainder, and loads that change places half way. Nothing falls back to the
+one-loop form there. Nests are not joined under shared loops, and the reader lists every trip, so it is for small
+kernels.
 
 **With a named size.** That a reader for every size gives one form is proved, and when it finds one. Not proved: that
 the readers of a box and of a nest find one for a given kernel, and the check at every size.
@@ -580,6 +625,8 @@ proved" the statements. The files of the small theory hold no separate statement
 | `ShareLevels` | Which nests share a loop | The same file |
 | `Rules` | Rules that join points, legal depths | `Facts` |
 | `Core/Nested`, `Core/NestedDigits` | A kernel as nests of loops, and its digits | `Core/NestedFinds`, `Core/NestedDigits` |
+| `Core/Clamp`, `Core/ClampExamples` | A clamp of sums, read off its values, and kernels with one | `Core/Clamp` |
+| `Core/NestedNames` | The same with names for what is computed more than once | `Core/NestedNames` |
 
 `Examples` holds one file for each topic. They show the definitions at work and run in every build. `Rebuild` computes
 the normal form of a kernel for them and decides whether a kernel is normal. That no short spelling exists is decided by

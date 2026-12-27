@@ -16,6 +16,8 @@ open NormalForm.Examples Stmt
 
 def loop (n : ℕ) : String := ["i", "j", "k", "l", "m"].getD n s!"x{n}"
 
+variable {n : ℕ}
+
 def text : {n : ℕ} → Sum n → String
   | 0, (c : ℤ) => toString c
   | n + 1, (e, c) =>
@@ -23,22 +25,31 @@ def text : {n : ℕ} → Sum n → String
     let term := if c = 1 then loop n else s!"{c}{loop n}"
     if c = 0 then e else if e = "0" then term else s!"{e}+{term}"
 
+def textClamp (c : Clamp n) : String :=
+  let below := match c.high with
+    | some t => s!"min({text c.sum}, {text t})"
+    | none => text c.sum
+  match c.low with
+  | some t => s!"max({text t}, {below})"
+  | none => below
+
 mutual
 def textBody (names : List String) : {n : ℕ} → Body n → String
-  | _, .cell b place => s!"{names.getD b "?"}[{", ".intercalate (place.map text)}]"
-  | _, .apply (.sum _ _) groups => " + ".intercalate (textGroups names "sum" groups)
+  | _, .cell b place => s!"{names.getD b "?"}[{", ".intercalate (place.map textClamp)}]"
+  | _, .apply (.sum multiples c) groups => " + ".intercalate <| (((textGroups names "sum" groups).zip multiples).map fun (t, m) =>
+      if m = 1 then t else s!"{m}*{t}") ++ if c = 0 ∧ multiples ≠ [] then [] else [toString c]
   | _, .apply _ groups => "*".intercalate (textGroups names "product" groups)
 def textGroups (names : List String) (op : String) : {n : ℕ} → Groups n → List String
   | _, .none => []
   | _, .more l rest => textLoops names op l :: textGroups names op rest
 def textLoops (names : List String) (op : String) : {n : ℕ} → Loops n → String
   | _, .one b => textBody names b
-  | n, .loop c l => s!"{op} {loop n} in 0..{text c}: {textLoops names op l}"
+  | n, .loop c l => s!"{op} {loop n} in 0..{textClamp c}: {textLoops names op l}"
 end
 
-def around : {n : ℕ} → Nest n → String
+def around : {n : ℕ} → Ends n → String
   | 0, _ => ""
-  | n + 1, (outer, s, t) => s!"{around outer}for {loop n} in {text s}..{text t}: "
+  | n + 1, (outer, s, t) => s!"{around outer}for {loop n} in {textClamp s}..{textClamp t}: "
 
 def textStored (names : List String) (N : Stored) : String :=
   let place := (List.range N.loops).map loop
@@ -80,7 +91,8 @@ def both (I : ℕ) (m n : ℤ) (B : Bool) := kernel [16] [4] [1] [.loop 0 I none
 
 /-- The loop of `sum j in 0..1+i: A[i, j]` is of the class that `nested_finds` asks for: of the two coordinates the first is
 the same all along it, and the second has one value for each trip. -/
-example : (Loops.loop (n := 1) ((1 : ℤ), (1 : ℤ)) (.one (.cell 0 [(((0 : ℤ), 1), 0), (((0 : ℤ), 0), 1)]))).ReadBy plain
+example : (Loops.loop (n := 1) { sum := ((1 : ℤ), (1 : ℤ)) }
+      (.one (.cell 0 [{ sum := (((0 : ℤ), 1), 0) }, { sum := (((0 : ℤ), 0), 1) }]))).ReadBy plain
     ((Finset.range 4).image fun i : ℕ => ((), (i : ℤ))) :=
   ⟨by decide +kernel, 2, by decide +kernel, .inl ⟨by decide +kernel, .inr ⟨_, _, rfl, by decide +kernel, .inl ⟨_, rfl⟩⟩⟩⟩
 
