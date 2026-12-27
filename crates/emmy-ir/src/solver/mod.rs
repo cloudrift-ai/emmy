@@ -32,7 +32,7 @@ use std::sync::OnceLock;
 use self::digits::in_their_digits;
 use crate::Name;
 use crate::elementwise::Operation;
-use crate::expr::{Expression, Interval, QuasiAffine, SimplifyCtx, Term};
+use crate::expr::{Expression, Interval, QuasiAffine, SimplifyCtx, Term, presburger};
 use crate::memo::Memo;
 use crate::normalize::summed;
 
@@ -759,8 +759,16 @@ pub(crate) fn solve(table: &[Vec<Expression>], given: &[&SimplifyCtx]) -> Option
     }
     let found = solutions().get_or_try_insert(&key, || Ok::<_, Infallible>(unkept(&table, &given)));
     let found = found.unwrap_or_else(|never| match never {});
-    dump::asked(&table, &given, found.as_ref(), std::panic::Location::caller());
+    dump::asked(
+        &table,
+        &given,
+        found.as_ref(),
+        std::panic::Location::caller(),
+    );
     let found = found?;
+    // Under test every answer may be held to the cells its places read, as far as they are listed.
+    #[cfg(test)]
+    exact::note(&key, &table, &given, &found);
     let passed = found.passed.iter();
     Some(Solved {
         passed: passed
@@ -889,9 +897,9 @@ fn solved(table: &[Vec<Expression>], given: &[&SimplifyCtx]) -> Option<Solved> {
             let read = summed(&stands[*hole].substitute(&at), given[place]);
             let stated = summed(&table[place][*hole], given[place]);
             // A test has more than one spelling (`a < 1` and `0 == a` of a coordinate from 0), so two choices that
-            // are spelled apart are one where their difference is nought in every case of their tests.
-            let apart = || Expression::binary(Operation::Subtract, read.clone(), stated.clone());
-            read.text() == stated.text() || apart().range(given[place]) == Some(Interval::new(0, 0))
+            // are spelled apart are one where the decision of whole-number sums says they are equal at every point.
+            let same = || Expression::binary(Operation::Equal, read.clone(), stated.clone());
+            read.text() == stated.text() || presburger::decided(&same(), given[place]) == Some(true)
         })
     };
     // An answer that does not hold at an argument is none.
@@ -1041,6 +1049,70 @@ mod tests {
         assert_eq!(found.sides, vec![4; 24]);
         assert_eq!(found.stands[0].text(), "_k0");
         assert_eq!(found.stands[1].text(), "-_k0");
+    }
+
+    /// Every table the solver answers while the bodies of the form cases take their normal form, held to the cells its
+    /// places read. No answer is wrong: what a place passes lies in the box and gives what the place reads. And the
+    /// tables whose cells are an exact box the answer is not are the ones listed, each to strike off when it is found.
+    #[test]
+    fn the_tables_of_the_form_cases_are_held_to_their_cells() {
+        // `divisors_that_do_not_nest`: two quotients of one loop of 6 read 4 cells, a box along (1, 0) and (1, 1).
+        const MISSED: &[&str] = &["_c0 / 2;_c0 / 3;_c0 in Interval { lo: 0, hi: 5 },_c0 to 6|"];
+        let cases = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/compiler/forms/cases"
+        );
+        let mut bodies: Vec<String> = Vec::new();
+        for file in std::fs::read_dir(cases).unwrap() {
+            let text = std::fs::read_to_string(file.unwrap().path()).unwrap();
+            // A section is a header of the kinds it is read as, and the text under it up to the next header.
+            let kinds = |line: &str| -> Option<Vec<String>> {
+                let header = line.strip_prefix("# ")?;
+                let header = header.split(" xfail: ").next()?;
+                let kinds: Vec<&str> = header.split(", ").collect();
+                let known = kinds
+                    .iter()
+                    .all(|kind| ["body", "kernels", "form"].contains(kind));
+                known.then(|| kinds.iter().map(|kind| kind.to_string()).collect())
+            };
+            let mut reading = false;
+            for line in text.lines() {
+                match kinds(line) {
+                    Some(kinds) => {
+                        reading = kinds.iter().any(|kind| kind == "body");
+                        bodies.extend(reading.then(String::new));
+                    }
+                    None if reading => {
+                        let body = bodies.last_mut().unwrap();
+                        body.push_str(line);
+                        body.push('\n');
+                    }
+                    None => {}
+                }
+            }
+        }
+        assert!(bodies.len() > 300, "{} bodies", bodies.len());
+        let ((), noted) = exact::noting(|| {
+            for body in &bodies {
+                // A body the normal form refuses says nothing here: the tables asked on the way are held all the same.
+                let _ = crate::text::parse_body(body)
+                    .and_then(|body| crate::normalize::normalize_body(&body));
+            }
+        });
+        let listed = noted
+            .values()
+            .filter(|told| matches!(told, Ok(Some(_))))
+            .count();
+        assert!(listed > 500, "{listed} tables listed of {}", noted.len());
+        let wrong: Vec<_> = (noted.iter())
+            .filter(|(_, told)| matches!(told, Err(exact::Fault::Wrong(_))))
+            .collect();
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        let missed: Vec<&str> = (noted.iter())
+            .filter(|(_, told)| matches!(told, Err(exact::Fault::Missed(_))))
+            .map(|(table, _)| table.as_str())
+            .collect();
+        assert_eq!(missed, MISSED);
     }
 
     /// What the places of a value read, solved: the box of the parameters, what the value reads at each hole computed
@@ -1203,7 +1275,7 @@ mod tests {
             // And the answer is held to the cells the places read, each listed: what a place passes gives what it
             // reads, and where the cells are an exact box the parameters are its edges.
             let held = exact::held(&table, &under, &found);
-            let held = held.unwrap_or_else(|fault| panic!("{given:?}: {fault}"));
+            let held = held.unwrap_or_else(|fault| panic!("{given:?}: {fault:?}"));
             let held = held.unwrap_or_else(|| panic!("{given:?}: its cells are not listed"));
             assert!(held.cells as u128 <= held.solved, "{given:?}: {held:?}");
             assert!(

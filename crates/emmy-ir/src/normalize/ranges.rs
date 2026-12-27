@@ -5,16 +5,20 @@
 //! fills its scores with minus infinity past the row is the one whose loops stop at the row. The loop states the
 //! part as its range (`for a1 in 0..a0 + 1 of 8`), and the choice between the value and the neutral one is gone.
 //!
-//! It is the small of it: one reduction alone in its loop, read after its last trip, under a guard that is bounds on the
-//! loop's own axis and nothing else. The guard is one thing however it is spelled: a select of two branches, a `?:`, or
-//! the condition the update stands under. A choice that names the neutral value first is read by where its test fails,
-//! which one bound says and several do not. A loop that holds two reductions and a test that says more than bounds on
-//! the axis stay as they are.
+//! It is the small of it: a reduction read after its last trip, under a guard that is bounds on the loop's own axis and
+//! nothing else. The guard is one thing however it is spelled: a select of two branches, a `?:`, or the condition the
+//! update stands under. A choice that names the neutral value first is read by where its test fails, which one bound
+//! says and several do not. A loop that holds several reductions is asked as a loop for each: which loop held a
+//! reduction says nothing of the trips it folds over, so one that a guard bounds runs over its own range whether it
+//! stood alone or beside another, and those that walk alike are one loop again. A test that says more than bounds on
+//! the axis stays as it is.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use super::canonical::distinct_names;
 use super::selects::says_no_type;
+use super::siblings::each_reduction_made;
 use super::{inner_ctx, with_bodies};
 use crate::axis::Range;
 use crate::body::Body;
@@ -29,6 +33,9 @@ struct Met<'a> {
     numbers: HashMap<Name, f64>,
     integers: HashMap<Name, Expression>,
     plain: &'a dyn Fn(&Arc<Statement>) -> bool,
+    /// Whether a loop of several reductions was written as a loop for each, whose copies of one body need names of
+    /// their own.
+    apart: bool,
 }
 
 /// `body` with every reduction over the trips at which it folds something ([`trips_left`]), in every scope;
@@ -38,8 +45,13 @@ pub(crate) fn guards_as_ranges(body: &Body) -> Result<Body> {
         numbers: HashMap::new(),
         integers: HashMap::new(),
         plain: &says_no_type(body),
+        apart: false,
     };
-    under(body, &SimplifyCtx::empty(), &mut met)
+    let ranged = under(body, &SimplifyCtx::empty(), &mut met)?;
+    Ok(match met.apart {
+        true => distinct_names(&ranged),
+        false => ranged,
+    })
 }
 
 fn under(body: &Body, ctx: &SimplifyCtx, met: &mut Met) -> Result<Body> {
@@ -75,13 +87,26 @@ fn under(body: &Body, ctx: &SimplifyCtx, met: &mut Met) -> Result<Body> {
                 }
                 None
             }
-            Statement::Loop(l) => trips_left(l, &inner, met)?,
+            // Each reduction of a loop is asked alone: one a guard bounds runs over its own range whether it stood
+            // alone or beside another.
+            Statement::Loop(_) => each_reduction_made(&stmt, &mut |part| {
+                Ok(match &**part {
+                    Statement::Loop(l) => {
+                        trips_left(l, &inner, met)?.map(|left| Arc::new(Statement::Loop(left)))
+                    }
+                    _ => None,
+                })
+            })?,
             _ => None,
         };
-        if let Some(ranged) = ranged {
-            (stmt, found) = (Arc::new(Statement::Loop(ranged)), true);
+        match ranged {
+            Some((each, several)) => {
+                found = true;
+                met.apart |= several;
+                out.extend(each);
+            }
+            None => out.push(stmt),
         }
-        out.push(stmt);
     }
     Ok(if found {
         body.rebuilt(out)

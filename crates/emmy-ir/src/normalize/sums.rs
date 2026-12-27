@@ -18,7 +18,7 @@ use super::axes::{loops_from_their_first_trip, loops_walked_forwards};
 use super::canonical::{AffineTerms, affine_node, affine_sum, affine_terms};
 use super::digits::nests_as_one_loop;
 use super::fold::read_counts;
-use super::siblings::{compared, formed, named_apart, one_walk, reductions_apart};
+use super::siblings::{compared, each_reduction_made, formed, named_apart, one_walk};
 use super::{
     assign, calls, distinct_names, folded, inner_ctx, rename_ssa_sequential, topological_sort,
     unranked, with_bodies,
@@ -583,19 +583,15 @@ pub(super) fn one_value_over_a_loop(body: &Body) -> Result<Body> {
             return Ok(Some(vec![stmt.clone()]));
         };
         // Beside other reductions a sum leaves the loop alone.
-        let apart = reductions_apart(stmt)?;
         let types = types.get_or_init(|| value_types(body));
-        let made: Vec<Option<Arc<Statement>>> = (apart.iter())
-            .map(|part| one_value_taken(part, trips, types))
-            .collect();
-        if made.iter().all(Option::is_none) {
-            return Ok(Some(vec![stmt.clone()]));
-        }
-        parted |= apart.len() > 1;
-        let made = made.into_iter().zip(apart);
-        Ok::<_, crate::Error>(Some(
-            made.map(|(made, part)| made.unwrap_or(part)).collect(),
-        ))
+        let made = each_reduction_made(stmt, &mut |part| Ok(one_value_taken(part, trips, types)))?;
+        Ok::<_, crate::Error>(Some(match made {
+            Some((each, several)) => {
+                parted |= several;
+                each
+            }
+            None => vec![stmt.clone()],
+        }))
     })?;
     Ok(match parted {
         true => distinct_names(&made),

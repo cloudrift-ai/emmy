@@ -14,12 +14,12 @@
 //! tighter bound takes the place of the looser, a bound that meets the opposite one makes the equality they are, and a
 //! contradiction leaves no point.
 //!
-//! It answers exactly or not at all. A constraint is scaled only where that is exact (`2 * i <= 4` is `i <= 2`,
-//! `2 * i <= 5` stays), [`IntegerPolyhedron::implies`] reads equalities that pin a coordinate and bounds on the same
-//! sum, and bounds on different sums are not combined. A test that is not affine in the coordinates (a comparison of
-//! a loaded value) is no constraint: [`IntegerPolyhedron::of`] hands it back.
+//! It answers exactly. A constraint is scaled only where that is exact (`2 * i <= 4` is `i <= 2`, `2 * i <= 5`
+//! stays). Whether a point is left, and what the constraints imply or refute, is said by the decision of whole-number
+//! sums ([`presburger::nowhere`]), so bounds on different sums are read together. A test that is not affine in the
+//! coordinates (a comparison of a loaded value) is no constraint: [`IntegerPolyhedron::of`] hands it back.
 
-use super::{Affine, Expression};
+use super::{Affine, Expression, presburger};
 use crate::Name;
 use crate::elementwise::Operation;
 
@@ -155,8 +155,19 @@ impl IntegerPolyhedron {
         &self.constraints
     }
 
+    /// Whether no point is left: seen as the constraints were told, or said by the decision of whole-number sums
+    /// ([`presburger::nowhere`]).
     pub fn is_empty(&self) -> bool {
-        self.empty
+        self.empty || self.nowhere_with(&[])
+    }
+
+    /// Whether no point holds the constraints and `more`.
+    fn nowhere_with(&self, more: &[Constraint]) -> bool {
+        let all = self.constraints.iter().chain(more);
+        let (nought, least): (Vec<_>, Vec<_>) = all.partition(|held| held.equality);
+        let nought: Vec<&Affine> = nought.iter().map(|held| &held.sum).collect();
+        let least: Vec<&Affine> = least.iter().map(|held| &held.sum).collect();
+        presburger::nowhere(&nought, &least)
     }
 
     /// Hold `constraint` too.
@@ -243,64 +254,20 @@ impl IntegerPolyhedron {
         }
     }
 
-    /// Whether `constraint` holds at every point: read off the equalities that pin a coordinate, then off a held
-    /// bound on the same sum, an equality where both its bounds are. `false` where this does not see it, which is no
-    /// proof that it fails.
+    /// Whether `constraint` holds at every point: no point holds one of the bounds a point that fails it holds.
     pub fn implies(&self, constraint: &Constraint) -> bool {
-        if self.empty {
-            return true;
-        }
-        if constraint.equality && !self.holds_as_spelled(constraint) {
-            let bounds = [Some(constraint.sum.clone()), constraint.sum.scaled(-1)];
-            return bounds.into_iter().all(|sum| {
-                sum.is_some_and(|sum| self.holds_as_spelled(&Constraint::at_least_zero(sum)))
-            });
-        }
-        self.holds_as_spelled(constraint)
+        let failures = constraint.failures();
+        // A sum whose coefficients leave `i64` has no failure to read, and nothing is said of it.
+        self.is_empty()
+            || (!failures.is_empty()
+                && failures
+                    .iter()
+                    .all(|failure| self.nowhere_with(std::slice::from_ref(failure))))
     }
 
-    /// [`IntegerPolyhedron::implies`] read off one held constraint.
-    fn holds_as_spelled(&self, constraint: &Constraint) -> bool {
-        let sum = self.reduced(&constraint.sum);
-        if sum.terms.is_empty() {
-            return if constraint.equality {
-                sum.constant == 0
-            } else {
-                sum.constant >= 0
-            };
-        }
-        let wanted = Constraint {
-            sum,
-            equality: constraint.equality,
-        }
-        .scaled();
-        self.constraints.iter().any(|held| {
-            // A held bound is read without the pinned coordinates too, so the two are over the same ones.
-            let held = match held.equality {
-                true => held.clone(),
-                false => Constraint {
-                    sum: self.reduced(&held.sum),
-                    equality: false,
-                }
-                .scaled(),
-            };
-            let same = held.sum.terms == wanted.sum.terms;
-            let (h, k) = (held.sum.constant, wanted.sum.constant);
-            match (held.equality, wanted.equality) {
-                (true, true) => same && h == k,
-                (false, false) => same && h <= k,
-                _ => false,
-            }
-        })
-    }
-
-    /// Whether no point satisfies `constraint`: every point holds one bound that a point failing it holds. `false`
-    /// where this does not see it.
+    /// Whether no point satisfies `constraint`.
     pub fn refutes(&self, constraint: &Constraint) -> bool {
-        constraint
-            .failures()
-            .iter()
-            .any(|failure| self.implies(failure))
+        self.empty || self.nowhere_with(std::slice::from_ref(constraint))
     }
 
     /// Each coordinate an equality gives as a sum of the others: the equality's first coordinate at a coefficient of
@@ -317,21 +284,6 @@ impl IntegerPolyhedron {
                 Some((*name, value))
             })
             .collect()
-    }
-
-    /// `sum` without the coordinates the equalities pin, each spelled as what it equals.
-    fn reduced(&self, sum: &Affine) -> Affine {
-        let mut sum = sum.clone();
-        for (name, value) in self.pinned() {
-            // A sum whose coefficients would leave `i64` keeps the coordinate.
-            let without = sum.terms.get(&name).and_then(|mine| {
-                let mut rest = sum.clone();
-                rest.terms.remove(&name);
-                rest.plus(&value, *mine)
-            });
-            sum = without.unwrap_or(sum);
-        }
-        sum
     }
 
     /// Every coordinate the polyhedron pins a constant away from `anchor`, as `(coordinate, coordinate - anchor)`,

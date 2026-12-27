@@ -260,6 +260,116 @@ one table of two places with nothing in common took 2 s to solve for 0.1 s, sinc
 became a digit of its own. And without the whole argument less its number as a candidate, four tables got a bigger
 box.
 
+### Problem 10: a choice that always gives its coordinate
+
+Found 2026-12-26, after problem 9, by the box check over the form, settle and answer tests. The check was mended
+first: it could not evaluate a least or a greatest around a quotient, and reported 89 such tables as wrong answers.
+It evaluates them now, and a table it cannot evaluate is not checked. Of 3,610 tables then: the cells are an exact box
+and the solver finds it in 2,147; 39 miss the exact box; 1,151 have cells that are no exact box; 273 are not checked.
+No answer reads a cell its place does not read.
+
+27 of the 39 hold one expression, written by the generator of the answer tests: `1 == c % 2 || 1 != c ? c : 0`. The
+test always holds, since `c` is 1 only where `c % 2` is 1, so the choice is `c`. The simplifier does not fold it.
+
+```
+for c in 0..4:
+  for d in 0..4:
+    x = load X[c, d]
+    y = load Y[1 == c % 2 || 1 != c ? c : 0]
+    v = x * y
+    O[c, d] = v
+```
+
+The cells are the 16 of `X[c, d]`, a box of 4 by 4. Because the test reads `c % 2`, the solver cuts `c` into its two
+digits, and the subroutine has three parameters, 4 by 2 by 2: `X[2 * p1 + p2, p0]` and
+`Y[1 == p2 || 1 != 2 * p1 + p2 ? 2 * p1 + p2 : 0]`. With `Y[c]` written the same kernel has two parameters, 4 by 4. One
+computation, two forms.
+
+The fault is not the solver's: it is given an argument that reads a remainder, and the remainder is a digit.
+
+The user, 2026-12-26: "Don't we have a general simplifier for presburger?" Not one by elimination. Two things stand
+in the crate. The integer polyhedron holds a conjunction of affine comparisons, and reads no `||`, no `!=` and no
+remainder. The exact range of a select (`Expression::exact_range`) is the general one: it splits the ranges of the
+coordinates until every comparison is decided, with quotients and remainders read in digits. Probed here: it already
+says the choice less `c` ranges over nought alone, so it proves the choice is `c`. What is missing is the use of it:
+it answers a range, and the simplifier folds a select only where plain ranges decide its test. A test is not asked
+for its exact range (`1 == c % 2 || 1 != c` comes back as 0 to 1). So the mend is no new rule: where plain ranges do
+not decide the test of a select, ask the exact range of the test. Not built.
+
+**Built 2026-12-26, on the user's "Investigate and implement a general fix. We should have one simplifier and it
+should be complete." Not committed.** The case analysis was neither: it gives no answer on `c < 2 || c >= 2`, and
+`(i < j ? i : j) <= i` over two coordinates of 65,536 took it 9.4 s. So the tests have a decision of their own,
+`presburger::decided`, in `expr/presburger.rs`:
+
+- A test is read as constraints, each a sum of unknowns that is nought or at least nought. A coordinate is an
+  unknown in its range and under its bound. A quotient by a number is an unknown held between two bounds, one for
+  each sum and divisor however often it is written. A least, a greatest and a choice are an unknown held to a side
+  by a case.
+- The Omega test says whether whole numbers satisfy a conjunction: an equality gives one unknown, with the
+  remainder trick where none is taken once; an unknown is left out exactly where its bounds allow, and otherwise by
+  the dark shadow, then the real one, then the cases just above each lower bound. Cases of `||` are searched.
+- A test holds everywhere where its failing is satisfied nowhere, and nowhere where it is satisfied nowhere. It
+  answers nothing of a name with no range, a product of two coordinates, or a quotient by a coordinate.
+
+The simplifier asks it in three places: of a comparison, an `&&` or an `||` the ranges left undecided; of a choice,
+whether it is one of its sides wherever the other is taken; and of a least or a greatest, whether one side is never
+past the other. An inequality of plain sums of coordinates that each take their range is not asked: the ranges are
+all there is to it.
+
+The long spelling of a coordinate reached the solver unfolded because the join of a loop in parts ran ahead of the
+simplifier. The join reads a simplified body now. Simplifying at the head of the normal form broke four tests,
+since typing has to come first.
+
+Measured:
+
+- The decision's own test, 23 tests with their answers, takes 0.01 s. The one that took 9.4 s is among them.
+- Of the 39 tables where the solver missed the exact box, 6 are left, none the simplifier's: three of
+  `c / 2`, `c / 3` and its like, two of two least values, one of a choice between two numbers.
+- Five forms move of the 1,457 test kernels. Three are better: a least folded to the side that is never past the
+  other, a choice that never holds dropped with the subroutine it was, and `sum_of_a_choice_that_never_holds` now
+  the number nought. One is a spelling of `two_taps_of_a_window_as_one_sum`, a case that had two forms already and
+  still has. One is another form of the same thing: in `read_under_demand` a choice that never holds under a
+  maximum was `-1e30`, and is a loop of `maximum(acc, -inf)` now. Two rules disagree there, and which runs first
+  decided it: the fold of a reduction over a choice that never holds gives the seed, and the fold of a total over a
+  neutral literal leaves a maximum as it is.
+- The form, settle and answer tests fail at the same 80 nodes, the crate tests at the same four, and the Python
+  expression tests pass. The tests take as long as before, within the noise of the machine.
+- Two things made it fast enough: each quotient one unknown, and the dark shadow tried before the real one. The
+  worst test of the generator, seven quotients of one coordinate, went from 2.8 s to 0.1 s.
+
+**Consolidated 2026-12-26, on the user's "Do the polyhedron and solver consolidation". Not committed.** Three
+readers that decided on their own ask the one decision now:
+
+- **The integer polyhedron.** Whether a point is left, what it implies and what it refutes are said by the Omega
+  test over its constraints (`presburger::nowhere`). Its own partial reading, one held constraint at a time through
+  what the equalities pin, is gone. It still holds a conjunction in one spelling, and says what pins a coordinate and
+  what bounds it: those are readings, not decisions.
+- **The branches of a select.** A branch is read where the tests ahead of it failed
+  (`presburger::decided_where`): it is gone where its test holds at none of those points, and ends the list where it
+  holds at all of them. Before, the failures ahead were kept as a polyhedron, and only a test that was one bound was
+  kept at all.
+- **The solver's own check** that an answer reads what the table says asks whether the two are equal at every
+  point, where it read the range of their difference.
+
+For that the decision reads a test only part of which is a test of sums: a comparison of loaded values may hold or
+fail anywhere, so the rest decides where it can. `c < 2 && c >= 2 && x < y` holds nowhere whatever `x` and `y` are.
+
+Measured against the commit before: one form moves of the 1,457 test kernels, a kernel of
+`parameter_reads_an_axis` that was refused ("the parameters of a subroutine take no range a kernel has") and has a
+form now. Its test passes, so 79 nodes of the form, settle and answer tests fail where 80 did, and no other moves.
+The crate tests fail at the same four; the Python tests of the polyhedron and of expressions pass. The box check
+finds the same 6 misses and no wrong answer. The run time is the same. The Tile passes ask the polyhedron too: their
+tests did not finish in 100 s on either build, and gave the same results as far as they went.
+
+What is not one yet: the exact range still splits cases for the range of a select, and `SimplifyCtx::assuming`
+still narrows ranges by a test. Both are readings of ranges, and the simplifier's own tests under them are decided by
+the one decision. And the decision says whether a test is constant, not which of two spellings of a choice that is
+not constant is the form: that is the question of the normal form of choices, not of the simplifier.
+
+The other 12 of the 39: a coordinate spelled the long way, `2 * ((1 <= c ? c : 0) / 2) + c % 2`, which is also the
+simplifier's (6); `c / 2`, `c / 3` and its like, where the edge is a difference of two arguments (3); two least
+values, one twice the other, read as two parameters (2); and a choice between two numbers read as a range (1).
+
 ### The form cases that still fail, sorted
 
 After every box, the hole and the state kept in a buffer, 33 form cases fail. By what is wrong:
@@ -337,6 +447,96 @@ Kept:
 After the cleanup the solver differs from the tip before this work by the grouping fix, the "which place" candidate
 and the one skip of the range check. The tests stand as before it: 80 of the form, settle and answer nodes fail, the
 same 80, and the same four crate tests.
+
+### Second audit, 2026-12-26
+
+Asked by the user after the simplifier's decision, the consolidation and the repeated-work decision. Read against the
+code at `b16e4a2c7`.
+
+Shaped by a symptom, not by what is right:
+
+- **An argument is cut into digits only where one place holds every digit.** The condition was added because one
+  table took 2 s without it. It gives up 21 of the 37 smaller boxes the plain rule found.
+- **The simplifier runs just ahead of the join of a loop in parts.** At the head of the normal form it broke four
+  tests, since typing comes first, so it stands between two steps. The steps ahead of it read expressions it has not
+  read.
+- **A loop of reductions is asked as a loop for each in three steps now**: the walk forwards, one value over a
+  loop, and a guard as a range. Each was added when a kernel showed two forms. One place that takes reductions apart
+  for every step would stand in for the three.
+- Kept from the first audit: the range check skipped for one place, the grouping fix, "fills" as a count, the first
+  two places that fill a box, a value of coordinates alone kept out, the five branches for reductions.
+
+Left double by the consolidation:
+
+- **A choice in the simplifier** asks the decision, and three older readers still run beside it: the opposite of a
+  guard, the ranges a test leaves, and "at the one value that takes a side". Not shown to be needed still.
+- **The branches of a select** ask the decision, and still narrow the ranges by each test for the spelling of the
+  next.
+- **The polyhedron** asks the decision whether a point is left, and still marks itself empty as constraints are
+  told.
+- **A comparison** is read by ranges first and by the decision after, with a skip for a plain inequality.
+
+Held by no test of its own:
+
+- The repeated-work decision: the decision's own rows and reviewed kernel 83.
+- A guard as a range beside another reduction: kernel 83 alone.
+- A place that is one row of another: a row of the solver's test, no form case.
+- The box check over every table, and the comparison of decisions old and new, ran by a print patched in by hand
+  each time. In the suite the box check holds the 15 decided tables.
+
+Limits of the decision that are stated nowhere a caller reads:
+
+- A size that is a name is any whole number, a negative one too. The start of a range that follows a coordinate is
+  its least value, so the points are more than the kernel has.
+- Its search has no bound. Seven tests with divisors of 4,096 over ranges of 196,608 took under a millisecond each;
+  the worst seen is 0.1 s, on a generated test of seven quotients.
+- A number that outgrows the arithmetic leaves the test undecided, with no word.
+- The names it and the callers make up (`_again_`, `_store`) are not checked against the kernel's own.
+
+### Acted on, 2026-12-26
+
+The user: "Add the tests", then "Do A,B,C": the tests, the doubled readers, and one step for the reductions. Not
+committed.
+
+**The tests.**
+
+- Four form cases: `place_that_is_one_row_of_another` (two orders of the places),
+  `choice_that_always_takes_its_coordinate` (the choice and the plain index),
+  `guard_beside_another_reduction` (the guarded sum beside another and alone), and `value_two_trips_pass_alike`
+  (repeated at some outer value, the user's decision). Each spelling gives the one form, and each form is final.
+- The box check is a test of the crate: every table the solver answers while the bodies of the form cases take their
+  normal form is held to its cells. No answer may be wrong, and the tables that miss the exact box are a list to
+  strike off: one today, `c / 2`, `c / 3` of `divisors_that_do_not_nest`. The solver notes its answers on the thread
+  of the test alone. It takes 30 s in a debug build, where the crate's tests took 15 s.
+- My first kernel for the fourth case, `X[a, c / 2, c / 3]`, was no case: its subroutine came over 2 by 3 by 4 where
+  the cells are 16, and the new test said so.
+
+**The doubled readers.** One of four went.
+
+- "At the one value that takes a side" in a choice is removed. No form moved.
+- The narrowing of ranges in the branches of a select stays. Without it `values_moved_on_are_one_sequence` keeps
+  `2 == (p0 < 2 ? p0 + 1 : 0)` where it has `1 == p0`. The two are equal at every `p0`: the narrowing is what gives
+  the short spelling, and the decision says a test is constant, not which spelling of it is the form.
+- The other two were no doubles, and the audit said too much of them. The opposite of a guard is a spelling, and the
+  ranges a test leaves are what the sides of a choice are simplified under. The polyhedron marking itself empty is
+  part of how it keeps one bound for each sum.
+
+**One step for the reductions.** Tried two ways.
+
+- Every loop's reductions apart at the head of each round, joined again at its end: 18 nodes fail. The join leaves
+  each load the reductions shared written twice, since the round's own step that reads a value once has run by then.
+  Mending it means running that step twice a round. Dropped.
+- One helper, `each_reduction_made`, that asks each reduction of a loop alone, in place of the three copies in the
+  walk of a loop, one value over a loop, and a guard as a range. No form moved. The next step that reads one loop
+  calls it, and need not find the pattern again.
+
+Measured at the end: 79 nodes of the form, settle and answer tests fail and 1,406 pass, 11 more than before for the
+new cases; the crate tests fail at the same four; the Python tests of expressions and the polyhedron pass.
+
+**Found on the way, not decided.** A loop over a numbered range inside a wider axis keeps its axis: `0..3 of 8`,
+which a guard `b < 3` leaves of a loop of 8, is not the loop `0..3`, and `2..5 of 8` is not a loop of 3 read at
+`b + 2`. So the sum of the first three columns has two forms, by how it was written. The new case holds the one the
+guard gives, in both its spellings.
 
 ## The exact-box check
 
@@ -421,6 +621,111 @@ too. The solver is asked today which loops two sibling nests share at the positi
 between two nests. Whether it is transitive in practice is not checked. Two more conditions: only loops directly in
 one body merge, and the order of the stores inside one loop has to be free. A nest that reads what another stores is
 not covered.
+
+## Repeated work as a question, not a count
+
+Proposed 2026-12-26 as the next problem, and the user: "Ok, proceed". Built, not committed.
+
+A value was repeated work where the box of its parameters had fewer cells than its loops take trips. The count read
+a range that follows another coordinate by its hull, a guard too wide and a named size at 2^30, and it depended on the
+box the solver picked. Now: a value is repeated work where two different trips of the loops around it, as far in as
+the innermost it reads, pass it the same arguments. That is a test of whole-number sums over the trips and the trips
+again, and the decision says whether it holds somewhere (`presburger::somewhere`). No solver is asked.
+
+- Of the decisions the form, settle and answer tests take, 86 differ, all the same way: repeated now, and not by the
+  count. None goes the other way. `c / 2`, `c / 3` over 6 trips is repeated: trips 0 and 1 read one cell. So is
+  `a1 - a0 - a2 + 4`, `a2` under `a1 in 0..a0 + 1`, at the trips (0, 0) and (1, 1). 17 of the 86 hold the generator's
+  choice.
+- Two forms move of the 1,457 test kernels, both reviewed kernels. Few move because every store is a subroutine
+  already; the decision matters for a value that is not stored.
+- One node more failed at first, 80 for 79: reviewed kernel 83, "a reduction that reads through a guard", whose
+  form was not final. Traced on the user's word, and mended. The cause was not the decision. The kernel written out
+  had two forms: a sum under a guard that shared its loop with another sum kept its guard, and the same sum in a loop
+  of its own ran over the range the guard leaves. The form put the two sums in two subroutines, so read again from
+  its own text the guard was a range, and the rule read another kernel. Now a loop of several reductions is asked as
+  a loop for each where a guard bounds one of them, as the steps that walk a loop forwards and take one value out
+  of it already ask (`reductions_apart`); those that walk alike are one loop again. Kernel 83 is final, and 79 nodes
+  fail, the same as before the decision changed. One more form moved for it, in `read_under_demand`: a maximum under
+  `p0 + 1 == a1` beside a minimum runs over `p0 + 1..2` in a loop of its own.
+- The crate tests fail at the same four. The run time is about 5 percent more, within what the machine varies.
+
+**Decided by the user, 2026-12-26: "At some outer value. Keep what is built: repeated if two trips agree
+anywhere."** "Somewhere" also means at some value of the loops outside.
+`1 == p ? a : 0` over two trips of `a` passes one number at both where `p` is not 1, and two where it is. It is called
+repeated: at some `p` the work is done twice. The other reading, repeated only where two trips agree at every outer
+value, is a question with two quantifiers, which the decision does not answer as it stands. A size that is a name is
+read the same way: repeated where some size has two such trips.
+
+## The decisions at every size below the bound
+
+Reported 2026-12-26 by the session that runs the Lean proof, at the owner's request. Information, not decisions.
+Checked here: the branch and its commit `6c880f992` exist. Not checked here: its numbers. It measured `203492bc0`,
+before the simplifier's decision of tests and the consolidation.
+
+No test kernel has a size that is a name, so about 3,200 were made of each kind from the tests' kernels: one loop as
+`0..n of N` (bounded), and as `0..n` (the extent a name). Each was run at every size from 0 to N.
+
+- **The values hold.** 28,921 pairs of a kernel and a size agree between body and form. None differs for a size.
+- **The solver's answers hold.** 14,845 tables whose ranges follow a coordinate or a name, at 87,411 sizes: what a
+  place passes lies in the box and reads the right cell at every one.
+- **The decisions a count takes do not all hold.** Bounded, sizes from 2 up:
+
+  | Decision | Taken | Right at every size | Right at the bound, wrong below | Wrong at the bound |
+  | --- | --- | --- | --- | --- |
+  | The calls of several places fill the box | 284 | 225 | 59 | 0 |
+  | A value is repeated work (fewer cells than trips) | 2,994 | 2,816 | 158 | 20 |
+
+  Stores of `0..n` beside `4..n + 4` fill 8 cells with 8 calls at 4, and 7 cells with 6 calls at 3. Of the 20 wrong at
+  the bound, 17 read a range that follows another coordinate and count it by its hull: `a1 in 0..a0 + 1` under
+  `a0 in 0..3` is counted as 9 trips where there are 6. The other 3 count a guarded argument too wide. The join of
+  stores into one nest takes only loops with a number as extent, and cannot go wrong this way.
+- **A size written as the extent is counted at 2^30**, the stand-in for a size nobody knows. The traced programs of
+  the goldens write sizes so. Of 258 "fills" decisions 56 are wrong at every size held, 39 of them taken with no
+  count at all; of 2,902 "repeats" decisions 130.
+- **A wrong count costs another form, never a wrong value**: a subroutine is called inside its box and computes the
+  right cell whether or not its calls fill it. So the form follows the bound: two sums share a subroutine with a
+  bound of 8 and none with 3.
+- In 375 decisions the right answer turns with the size, so no one answer is right. That session's reading: what is
+  missing is a definition of "fills" and "repeated" for a named size, not a better count. The owner's.
+
+Side findings: at size 0 the form of 138 kernels reads a cell the body does not, a load moved out of a loop that
+takes no trip, with the same values; 17 made kernels did not finish the normal form in 30 s; the start of a range is
+in no table, only its least value.
+
+Two of these the decision of whole-number sums may now read exactly, and neither is tried: a range that follows
+another coordinate, which it holds as a constraint and not by its hull, and a guarded argument's values.
+
+## A normal form of one coordinate, and a decision of the owner
+
+Reported 2026-12-26 by the session that runs the Lean proof. Checked here: the two pull requests exist. Not checked:
+the proofs.
+
+The owner asked that session whether a standard theory could stand in for the decision written by hand in
+`expr/presburger.rs`, and decided to put the theory in place first and build the algorithm after. Proved so far, for
+an expression of one loop variable: numbers, the variable, sums, multiples, quotients and remainders by a positive
+number, a least, a greatest, and choices by tests.
+
+- **With no size** (PR #1745, a draft). Past a threshold such an expression is a straight line on each residue class
+  of a period, both computed from the expression. So two expressions are equal at every value exactly when they agree
+  below a bound of threshold and periods, and a test holds everywhere exactly when it does below its own: decided by
+  evaluating at a bounded number of points, with no prover. Every expression has one normal form, and two are equal
+  exactly when their forms are. Its build checks `2 * ((1 <= x ? x : 0) / 2) + x % 2` is `x`, and
+  `1 == x % 2 || 1 != x` holds at every `x`: the two the simplifier here missed. The form as computed is no
+  algorithm to copy: a clamp at 4,096 stores 4,098 values. The test by values is practical as it stands.
+- **On a range** (PR #1746, a draft). The form of a function on `0..n` is the one that fits it there with the fewest
+  stored values, then the least period: exactly one, and two functions agree on the range exactly when their forms
+  are one. A clamp that never bites on the range has the form of its operand, and a choice whose test holds all over
+  it the form of its first side: properties of the form, not rewrite rules.
+- **Decided by the owner, 2026-12-26: "Digits come first. Keep the rule; quotients and remainders of a box come from
+  the box lemma."** On a loop that wraps exactly twice, fewest stored values reads `x % 4` on `0..8` as `x` ahead of
+  4 and `x - 4` from 4 on. So where the cells of a nest fill a box, the box lemma fixes its edges, and a quotient and
+  a remainder that are those edges come from the box. The form on a range is for what is left: a clamp, a choice, an
+  irregular index.
+
+Limits: one variable. An expression of two coordinates (`(i + j) / 2`, `minimum(i, j)`) and a test over several
+joined by `||` still need a decision procedure, which is what `expr/presburger.rs` is. Where the two meet is not
+settled: the decision here says whether a test is constant and whether two sums are equal, over any number of
+coordinates, and gives no form.
 
 ## Answers from the Lean session
 

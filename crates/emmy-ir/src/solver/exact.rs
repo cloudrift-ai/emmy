@@ -5,31 +5,59 @@
 //! whole number of steps: the edges independent, every such sum a cell, and no cell twice. A set of cells is an exact
 //! box by one set of edges at most, which the search confirms of every set it is given.
 
-use std::collections::{BTreeSet, HashMap};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::Solved;
 use crate::Name;
+use crate::elementwise::Operation;
 use crate::expr::{Expression, Num, SimplifyCtx};
 
 pub(super) type Point = Vec<i128>;
 /// An edge of a box, and how many cells stand along it.
 pub(super) type Edge = (Point, usize);
 
+/// `read` with each least and each greatest in it, which the host does not evaluate, a name that `at` holds the
+/// value of; `None` where one comes to no whole number.
+fn without_bounds(read: &Expression, at: &mut HashMap<Name, Num>) -> Option<Expression> {
+    if let Some((by @ (Operation::Minimum | Operation::Maximum), [one, other])) = read.operation() {
+        let mut held = |side: &Expression| match without_bounds(side, at)?.eval(at) {
+            Ok(Num::Int(value)) => Some(value),
+            _ => None,
+        };
+        let (one, other) = (held(one)?, held(other)?);
+        let name = Name::new(&format!("_bound{}", at.len()));
+        let value = match by {
+            Operation::Minimum => one.min(other),
+            _ => one.max(other),
+        };
+        at.insert(name, Num::Int(value));
+        return Some(Expression::var(&name));
+    }
+    let mut whole = true;
+    let inner = read.map_children(&mut |child| {
+        let held = without_bounds(child, at);
+        whole &= held.is_some();
+        held.unwrap_or_else(|| child.clone())
+    });
+    whole.then_some(inner)
+}
+
 /// What `read` comes to at the values `at` of what it reads; `None` where it comes to no whole number.
 fn value(read: &Expression, at: &HashMap<Name, i128>) -> Option<i128> {
-    let numbers: HashMap<Name, Num> = (at.iter())
+    let mut numbers: HashMap<Name, Num> = (at.iter())
         .map(|(name, value)| (*name, Num::Int(*value as i64)))
         .collect();
+    let read = without_bounds(read, &mut numbers)?;
     if let Ok(Num::Int(value)) = read.eval(&numbers) {
         return Some(value as i128);
     }
-    // What the host does not evaluate, a least or a greatest, folds once its operands are written as numbers.
-    let written: HashMap<Name, Expression> = (at.iter())
-        .map(|(name, value)| (*name, Expression::int(*value as i64)))
+    // What the host does not evaluate beside that, a number taken from nought, folds once the numbers are written.
+    let written: HashMap<Name, Expression> = (numbers.iter())
+        .filter_map(|(name, value)| Some((*name, Expression::int(value.int()?))))
         .collect();
     let folded = read.substitute(&written).simplify(&SimplifyCtx::empty());
-    let folded = folded.ok()?;
-    Some(folded.as_literal()?.value.int()? as i128)
+    Some(folded.ok()?.as_literal()?.value.int()? as i128)
 }
 
 /// The most cells of one place the check goes through.
@@ -159,6 +187,16 @@ pub(super) fn boxes(cells: &BTreeSet<Point>) -> Vec<Vec<Edge>> {
     found.into_iter().collect()
 }
 
+/// Why an answer does not hold to the cells of its table.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Fault {
+    /// The answer is wrong: a place passes what lies outside the box, or reads another cell than the table says, or
+    /// the search found two sets of edges, which no set of cells has.
+    Wrong(String),
+    /// The answer holds, and its box is not the exact box the cells are.
+    Missed(String),
+}
+
 /// What [`held`] read of one table: how many cells its places read, the cells of the solver's box, and the edges the
 /// cells are an exact box by, where they are one.
 #[derive(Debug)]
@@ -180,7 +218,7 @@ pub(super) fn held(
     table: &[Vec<Expression>],
     given: &[&SimplifyCtx],
     found: &Solved,
-) -> Result<Option<Held>, String> {
+) -> Result<Option<Held>, Fault> {
     let named = |at: usize| Name::new(&format!("_k{at}"));
     let stands = |passed: &Point| -> Option<Point> {
         let at: HashMap<Name, i128> = (passed.iter().enumerate())
@@ -204,18 +242,18 @@ pub(super) fn held(
             };
             let inside = |(value, side): (&i128, &u128)| *value >= 0 && (*value as u128) < *side;
             if !passed.iter().zip(&found.sides).all(inside) {
-                return Err(format!(
+                return Err(Fault::Wrong(format!(
                     "place {place} passes {passed:?}, outside the box {:?}",
                     found.sides
-                ));
+                )));
             }
-            match stands(&passed) {
-                Some(stood) if stood == read => {}
-                stood => {
-                    return Err(format!(
-                        "place {place} reads {read:?}, and the parameters {passed:?} give {stood:?}"
-                    ));
-                }
+            let Some(stood) = stands(&passed) else {
+                return Ok(None);
+            };
+            if stood != read {
+                return Err(Fault::Wrong(format!(
+                    "place {place} reads {read:?}, and the parameters {passed:?} give {stood:?}"
+                )));
             }
             cells.insert(read.clone());
             passes.push((passed, read));
@@ -224,18 +262,18 @@ pub(super) fn held(
     let solved: u128 = found.sides.iter().product();
     let mut exact = boxes(&cells);
     if exact.len() > 1 {
-        return Err(format!(
+        return Err(Fault::Wrong(format!(
             "the cells are an exact box by more than one set of edges: {exact:?}"
-        ));
+        )));
     }
     let exact = exact.pop();
     if let Some(edges) = &exact {
         if solved != cells.len() as u128 {
-            return Err(format!(
+            return Err(Fault::Missed(format!(
                 "a box of {solved} cells, sides {:?}, where the {} cells read are an exact box along {edges:?}",
                 found.sides,
                 cells.len()
-            ));
+            )));
         }
         // What each parameter adds to the arguments, were they sums of whole multiples of the parameters.
         let Some(corner) = stands(&vec![0; found.sides.len()]) else {
@@ -268,9 +306,9 @@ pub(super) fn held(
                 .collect();
             own.sort();
             if own != *edges {
-                return Err(format!(
+                return Err(Fault::Missed(format!(
                     "parameters that add {own:?}, where the cells are an exact box along {edges:?}"
-                ));
+                )));
             }
         }
     }
@@ -279,4 +317,34 @@ pub(super) fn held(
         solved,
         exact,
     }))
+}
+
+/// The tables noted, each by what the solver reads of it, with what holds of its answer.
+pub(super) type Noted = BTreeMap<String, Result<Option<Held>, Fault>>;
+
+thread_local! {
+    /// The tables solved on this thread while they are noted ([`noting`]), each by what the solver reads of it, with
+    /// what holds of its answer.
+    static NOTED: RefCell<Option<Noted>> = const { RefCell::new(None) };
+}
+
+/// The answer `found` to `table`, held to its cells and kept under `key`, while the tables of this thread are noted.
+pub(super) fn note(key: &str, table: &[Vec<Expression>], given: &[&SimplifyCtx], found: &Solved) {
+    let asked =
+        NOTED.with_borrow(|noted| noted.as_ref().is_some_and(|noted| !noted.contains_key(key)));
+    if asked {
+        let told = held(table, given, found);
+        NOTED.with_borrow_mut(|noted| {
+            noted
+                .as_mut()
+                .map(|noted| noted.insert(key.to_string(), told))
+        });
+    }
+}
+
+/// What `run` does, and every table the solver answered on this thread while it ran, each held to its cells.
+pub(super) fn noting<R>(run: impl FnOnce() -> R) -> (R, Noted) {
+    NOTED.set(Some(BTreeMap::new()));
+    let ran = run();
+    (ran, NOTED.take().unwrap_or_default())
 }

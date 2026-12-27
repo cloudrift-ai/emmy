@@ -143,6 +143,34 @@ pub(super) fn reductions_apart(stmt: &Arc<Statement>) -> Result<Vec<Arc<Statemen
     })
 }
 
+/// What a step makes of one loop, where it makes another of it.
+pub(super) type Turn<'a> = dyn FnMut(&Arc<Statement>) -> Result<Option<Arc<Statement>>> + 'a;
+
+/// What `turn` makes of each reduction of the loop `stmt`, taken as a loop of its own ([`reductions_apart`]): the
+/// loops, each as made or as it was, and whether they are several. `None` where `turn` makes nothing of any.
+///
+/// Which loop held a reduction says nothing of it. So a step that reads one loop asks each reduction alone: the order
+/// one takes its trips in, the trips a guard leaves it and the value it folds say nothing of another's, and the loops
+/// that walk alike after the step are one loop again. Several loops hold copies of one body, which need names of
+/// their own ([`super::canonical::distinct_names`]).
+pub(super) fn each_reduction_made(
+    stmt: &Arc<Statement>,
+    turn: &mut Turn,
+) -> Result<Option<(Vec<Arc<Statement>>, bool)>> {
+    let apart = reductions_apart(stmt)?;
+    let made: Result<Vec<Option<Arc<Statement>>>> = apart.iter().map(&mut *turn).collect();
+    let made = made?;
+    if made.iter().all(Option::is_none) {
+        return Ok(None);
+    }
+    let several = apart.len() > 1;
+    let each = made.into_iter().zip(apart);
+    Ok(Some((
+        each.map(|(made, part)| made.unwrap_or(part)).collect(),
+        several,
+    )))
+}
+
 /// The statements of each reduction a loop over `body` folds, the ones that read one another while they run as one, and
 /// what the body stores as one with the reductions it reads and the ones that store or load it back, the last; none
 /// where they are one or a loop or a test inside the body folds a state.
