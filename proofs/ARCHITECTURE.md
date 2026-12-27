@@ -937,16 +937,50 @@ each loop, and its stop is found the same way. It is found whenever there is one
 is its own cover row by row, and its starts and its stops are each one sum. The rule covers one loop, a box and parts
 with stairs. A guard is taken out first, which leaves parts. The order of the loops is the one the parts are written in.
 
-**Outside.**
+**Outside,** besides a nest that is not full and a guard on three loops or more, which are the next section:
 
-- *A nest that is not full.* `j in i + k..4` under `i in 0..4` and `k in 0..2` has no trip at `i = 3` and `k = 1`. Its
-  outer trips that have one are no nest. It has to be cut into full parts first, and the rule then says that these are
-  no full nest.
 - *An end that is a quotient,* as from `2 * j <= i`. The outer loop has to be cut by its remainder first.
-- *A guard on a nest of three loops or more.* It is a second end too, but where two ends cross is then a guard on the
-  outer loops, which may have the multiple 2 of one of them.
 - *Another order or direction of the loops,* as in the marks of the last section, for three loops or more.
 - *A step in a range,* sizes that are names, and parts of which only some are one.
+
+## A nest with empty ranges, cut into full nests
+
+A kernel need not write full nests. `j in 0..i` under `i in 0..4` has an empty first row, and `j in i + k..4` under `i
+in 0..4` and `k in 0..2` has no trip at `i = 3` and `k = 1`. The rule of the last section needs full nests for two
+reasons. It reads the ends of the outer loops off the parts, and an outer trip with nothing inside is not seen in the
+trips. And it reads each range at one trip, where a range that is empty elsewhere would not show. This section cuts a
+nest into full ones (`Emptied`) and puts the cut ahead of the rule.
+
+**A guard at any depth** (`loops_keep`). A guard is a whole-number sum that is at least 1. With the multiple 1 or -1 of
+the innermost coordinate it is a second start or a second stop. Which of the two ends counts is again a guard, on the
+loops around that one. So the nest is cut one loop further out, and the outermost loop is settled by its rows
+(`Line.rows`). No trip is listed, no two of the nests share one, and `n` loops give at most `2 ^ (n - 1)` nests
+(`loops_keep_length`).
+
+**The cut** (`Loops.cut`, `loops_cut`). That a range has a trip is the guard `1 <= stop - start` on the loops around it.
+The outer loops are kept where it holds, and are then cut the same way. This gives full nests, no two sharing a trip,
+that are together the nest. There is none exactly when the nest has no trip (`loops_cut_none`). Two loops give one part
+at most (`loops_cut_two`), three give two, and four give eight (`loops_cut_length`).
+
+**The whole rule** (`Loops.Joined`, `loops_join`). Take parts as they are written, full or not. They share no trip and
+are together one full nest exactly when no two of them meet and their full parts pass the rule of the last section.
+`Loops.join` is then the nest (`loops_joined`). That no two parts meet is asked of the parts as written. The counts do
+not show it: a part that shares a trip with one and leaves a gap elsewhere can have the right count.
+
+**The full parts are not fixed by the trips, and the nest is.** Two ways to write one nest can be cut in different
+places, or one of them not at all. But all that the candidate is computed from is read at trips. So parts that are
+together the same full nest give one nest, with the same starts and stops (`loops_join_same`), and `Loops.around` is a
+normal form of full nests (`loops_form`).
+
+**Outside.**
+
+- *A multiple other than 0, 1 and -1* of a coordinate that is not the outermost, in a guard that the cut takes
+  (`Loops.CanCut`). For three loops this asks only that the length of the innermost range has such a multiple of the
+  middle coordinate (`loops_cut_three`). For four, a multiple 2 can come up where none is written. The outer loops then
+  have to be cut by a remainder.
+- *A nest with empty ranges as the answer.* The rule finds full nests only. It says no to `j in i + k..4` above, though
+  that one part is a nest.
+- An end that is a quotient, another order of the loops, steps and sizes that are names, as in the last section.
 
 ## What a person reviews
 
@@ -981,17 +1015,19 @@ from `cover_count` to `triangle_count` say the rest. For the box that a set of c
 rule computes, and the statements from `leads_out` to `one_nest_is` say the rest. For ranges that read the loop around
 them, `Stairs` says what a part, the rule and its marks are, and the statements from `stairs_rows` to `stairs_one_nest`
 say the rest. For guards and for ranges that read several loops, `Deeper` says what the parts under a guard, a nest and
-the rule are, and the statements from `guard_parts` to `stairs_nest` say the rest.
+the rule are, and the statements from `guard_parts` to `stairs_nest` say the rest. For nests with empty ranges,
+`Emptied` says what a guard leaves, what the cut is and what the whole rule is, and the statements from `loops_keep` to
+`loops_form` say the rest.
 
 `Examples` shows the definitions at work: the matrix product, splitting and merging heads, masked rows, irregular
 kernels, choices and clamps, a whole attention, sets of points cut into boxes, expressions of one loop variable and of
 several, with no size and on fixed ranges, arguments that repeat or do not, arguments written over digits, comparisons
 of two coordinates, expressions in their digits, places that read the same cells, are one place, or are tied, places
 with a threshold cut into pieces, sibling loops that are one loop or are not, boxes that are together a box or are not,
-triangles and bands that are together a box, a triangle or neither, and guards and nests of three loops. Its checks run
-in every build. `Rebuild` computes the normal form of a kernel for them, and decides whether a kernel is normal. That no
-short spelling exists is decided by solving for one, which finds it wherever there is one (`short_iff`). No theorem
-rests on `Rebuild`.
+triangles and bands that are together a box, a triangle or neither, guards and nests of three loops, and nests with
+empty ranges cut into full ones. Its checks run in every build. `Rebuild` computes the normal form of a kernel for them,
+and decides whether a kernel is normal. That no short spelling exists is decided by solving for one, which finds it
+wherever there is one (`short_iff`). No theorem rests on `Rebuild`.
 
 ## How the proofs are laid out
 
@@ -1004,9 +1040,9 @@ has one normal form), `OnRange` (a function on a fixed range has one), `Split` (
 (comparisons of two coordinates), `InDigits` (a function of one loop variable in its digits), `SameCells` (when two
 places read the same cells), `OnePlace` (when two places are one), `Tied` (how a reader is tied to its writer),
 `OneLoop` (when sibling loops are one loop), `OneBox` (the box that a set of cells must be), `Rows` (sibling loops whose
-ranges read the loop around them), and `Levels` (guards, and ranges that read several loops). `Pieces`, `ByPieces` and
-`Bends` prove what is said of a place with a threshold in a coordinate. A proof changes no statement: a lemma that
-cannot be proved as it stands is a finding about the definitions.
+ranges read the loop around them), `Levels` (guards, and ranges that read several loops), and `FullParts` (a nest with
+empty ranges, cut into full nests). `Pieces`, `ByPieces` and `Bends` prove what is said of a place with a threshold in a
+coordinate. A proof changes no statement: a lemma that cannot be proved as it stands is a finding about the definitions.
 
 ## Building, and what fails the build
 
@@ -1023,9 +1059,9 @@ A build that passes means every proof is complete. Two checks hold that:
 - `Axioms` holds the three theorems, those about boxes, those about sharing, the facts about joining and sharing, those
   about expressions of loop variables and functions on a range, those about repeated work and arguments written over
   digits, those about comparisons of two coordinates, those about the digits of one loop variable, those about places,
-  with a threshold or without, those about sibling loops, with and without guards and ranges that read loops, and those
-  about the box of a set of cells, to their statements and to the three axioms of Lean's own logic (`propext`,
-  `Classical.choice`, `Quot.sound`). A `sorry` anywhere under a theorem, or a new axiom, is an error.
+  with a threshold or without, those about sibling loops, with and without guards, ranges that read loops and empty
+  ranges, and those about the box of a set of cells, to their statements and to the three axioms of Lean's own logic
+  (`propext`, `Classical.choice`, `Quot.sound`). A `sorry` anywhere under a theorem, or a new axiom, is an error.
 - The target builds with `--wfail`, so a warning fails it. Lean only warns of a `sorry`, and this catches one in a
   lemma that no theorem rests on. A plain `lake build` does not: use it while a proof is open.
 

@@ -6,6 +6,7 @@ import NormalForm.Deeper
 import NormalForm.Difference
 import NormalForm.Digits
 import NormalForm.Directions
+import NormalForm.Emptied
 import NormalForm.Flat
 import NormalForm.Formula
 import NormalForm.Normal
@@ -56,6 +57,7 @@ of the same name in the file of its step:
 | `OneBox.lean` | the box that a set of cells must be, read off its least cells | `OneLoop`, `OnePlace` |
 | `Rows.lean` | sibling loops whose ranges read the loop around them | `OneBox`, `Tightest` |
 | `Levels.lean` | guards, and ranges that read several loops | `Rows` |
+| `FullParts.lean` | a nest with empty ranges, cut into full nests, and the whole rule | `Levels` |
 
 - A proof uses a lemma of an earlier step as the theorem in the file of that step.
 - A proof file adds what helper lemmas it needs, and changes no statement. A lemma that cannot be proved as it stands is
@@ -1779,6 +1781,71 @@ def loops_fill : Prop :=
 
 /-- A part with stairs that has a trip is a full nest of two loops. -/
 def stairs_nest : Prop := ∀ S : Stairs, S.nest.trips = S.trips ∧ (S.rows.1 < S.rows.2 → S.nest.Full)
+
+/-! ### A nest with empty ranges, cut into full nests
+
+A nest as a kernel writes it need not be full: some range may be empty at some trip of the loops around it (`Emptied`). -/
+
+/-- **A guard on a nest of any depth is more nests,** no two sharing a trip. The guard is written as a whole-number sum `e`
+that is at least 1, so `s <= c` is the sum `c + 1 - s`. It takes the multiples 0, 1 and -1 of every coordinate but the
+outermost, also in the guards that it becomes on the outer loops (`Loops.CanKeep`). -/
+def loops_keep : Prop :=
+  ∀ (n : ℕ) (L : Loops n) (e : WholeSum n), L.CanKeep e →
+    ((L.keep e).map Loops.trips).Pairwise Disjoint ∧
+      ∀ x, x ∈ together ((L.keep e).map Loops.trips) ↔ x ∈ L.trips ∧ 1 ≤ e.at x
+
+/-- One nest for one loop, and at most twice as many for each loop more. -/
+def loops_keep_length : Prop := ∀ (n : ℕ) (L : Loops (n + 1)) (e : WholeSum (n + 1)), (L.keep e).length ≤ 2 ^ n
+
+/-- **The cut into full parts.** They are full, no two share a trip, and together they are the nest. -/
+def loops_cut : Prop :=
+  ∀ (n : ℕ) (L : Loops n), L.CanCut → (∀ W ∈ L.cut, W.Full) ∧ (L.cut.map Loops.trips).Pairwise Disjoint ∧
+    together (L.cut.map Loops.trips) = L.trips
+
+/-- There is no part exactly when there is no trip. -/
+def loops_cut_none : Prop := ∀ (n : ℕ) (L : Loops n), L.CanCut → (L.cut = [] ↔ L.trips = ∅)
+
+/-- At most 1, 1, 2, 8 and 64 parts for one to five loops. -/
+def loops_cut_length : Prop := ∀ (n : ℕ) (L : Loops n), L.cut.length ≤ 2 ^ (n - 1).choose 2
+
+/-- **Two loops** are one full part or none, whatever the multiples. -/
+def loops_cut_two : Prop :=
+  ∀ L : Loops 2, L.CanCut ∧ (L.trips = ∅ ∧ L.cut = [] ∨ ∃ W : Loops 2, L.cut = [W] ∧ W.Full ∧ W.trips = L.trips)
+
+/-- **Three loops** can be cut when the length of the innermost range has the multiple 0, 1 or -1 of the middle one. -/
+def loops_cut_three : Prop :=
+  ∀ L : Loops 3, L.CanCut ↔ (L.stop.less L.start).last = 0 ∨ (L.stop.less L.start).last = 1 ∨
+    (L.stop.less L.start).last = -1
+
+/-- **Parts that share no trip are together one full nest exactly when their full parts are,** by the rule. -/
+def loops_fill_cuts : Prop :=
+  ∀ (n : ℕ) (parts : List (Loops n)), (∀ P ∈ parts, P.CanCut) → (parts.map Loops.trips).Pairwise Disjoint →
+    (Loops.Fill (parts.flatMap Loops.cut) ↔ ∃ W : Loops n, W.Full ∧ W.trips = together (parts.map Loops.trips))
+
+/-- **The whole rule never says yes wrongly,** and then `Loops.join` is the nest. -/
+def loops_joined : Prop :=
+  ∀ (n : ℕ) (parts : List (Loops (n + 1))), (∀ P ∈ parts, P.CanCut) → Loops.Joined parts →
+    (parts.map Loops.trips).Pairwise Disjoint ∧
+      (Loops.join parts).Full ∧ (Loops.join parts).trips = together (parts.map Loops.trips)
+
+/-- **The whole rule,** for parts as they are written. It says yes exactly when no two of them share a trip and together
+they are one full nest. -/
+def loops_join : Prop :=
+  ∀ (n : ℕ) (parts : List (Loops (n + 1))), (∀ P ∈ parts, P.CanCut) →
+    parts.Pairwise (fun P Q => Loops.Plain n (P.ranges ++ Q.ranges)) →
+      (Loops.Joined parts ↔ (parts.map Loops.trips).Pairwise Disjoint ∧
+        ∃ W : Loops (n + 1), W.Full ∧ W.trips = together (parts.map Loops.trips))
+
+/-- **The nest is fixed by the trips.** Two lists of parts that are together the same full nest give one nest, with the same
+starts and stops, though the full parts may differ. -/
+def loops_join_same : Prop :=
+  ∀ (n : ℕ) (parts others : List (Loops n)) (W : Loops n), (∀ P ∈ parts, P.CanCut) → (∀ P ∈ others, P.CanCut) → W.Full →
+    W.trips = together (parts.map Loops.trips) → W.trips = together (others.map Loops.trips) →
+      Loops.join parts = Loops.join others
+
+/-- So `Loops.around` is a normal form of full nests. -/
+def loops_form : Prop :=
+  ∀ (n : ℕ) (L M : Loops n), L.Full → M.Full → (L.trips = M.trips ↔ Loops.around [L] = Loops.around [M])
 
 /-! ### The two theorems -/
 
