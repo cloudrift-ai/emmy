@@ -10,7 +10,33 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # No test reads the proofs or the plans, so a pull request that changes nothing else skips every job below. A skipped
+  # job passes a required check; a workflow that a path filter skips never reports one.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+      rust: ${{ steps.diff.outputs.rust }}
+    steps:
+      # The merge commit and its parents: the first parent is the base branch.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      # A diff that cannot be read counts as a change. The Rust checks read the crates and the case files their tests
+      # replay. A change to those runs the other jobs too: the Python package holds the crates compiled.
+      - name: Look for a change to the code and to what the Rust checks read
+        id: diff
+        run: |
+          git diff --quiet HEAD^1 HEAD -- . ':!proofs' ':!plans' \
+            || echo "code=true" >> "$GITHUB_OUTPUT"
+          git diff --quiet HEAD^1 HEAD -- crates Cargo.toml Cargo.lock clippy.toml \
+            tests/compiler/forms tests/compiler/numbering .github/workflows/tests.yml \
+            || echo "rust=true" >> "$GITHUB_OUTPUT"
+
   native:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -21,19 +47,25 @@ jobs:
           cargo test --workspace --locked
 
   lint:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - uses: ./.github/actions/setup-emmy
+      # Ruff alone: it reads the sources and needs neither the dependencies nor the Rust extensions.
+      - name: Install Ruff
+        run: pipx install ruff
 
       - name: Ruff check
-        run: ./venv/bin/ruff check
+        run: ruff check
 
       - name: Ruff format check
-        run: ./venv/bin/ruff format --check
+        run: ruff format --check
 
   test:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on:
       group: ubuntu-runners
     # The outer job includes dependency and cache setup; the test step below owns the stricter
@@ -74,6 +106,8 @@ jobs:
 
   package:
     name: PyPI package dry run
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     # The wheel's platform tag follows the runner's glibc: auditwheel repairs to the newest manylinux policy it
     # knows, and ubuntu-latest (26.04) links symbols past it.
     runs-on: ubuntu-24.04

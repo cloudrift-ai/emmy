@@ -10,7 +10,7 @@ skills and CloudRift inference endpoint.
 
 | Workflow | Trigger | Runner | Result |
 | --- | --- | --- | --- |
-| **Tests** | Pull request to `main` | GitHub-hosted + `ubuntu-runners` | Runs Ruff, the complete test suite, and a PyPI package dry run. |
+| **Tests** | Pull request to `main` | GitHub-hosted + `ubuntu-runners` | Runs Ruff, the complete test suite, and a PyPI package dry run, unless only the proofs or the plans changed. |
 | **Proofs** | Every pull request | GitHub-hosted | Builds the Lean proofs where the pull request changes them, and fails on an unfinished proof. |
 | **Nightly refresh** | Nightly schedule or manual dispatch | `ubuntu-runners` + `agent-runners` / `agents` | Refreshes CPU test durations directly on `main`, refreshes recipe lifecycle tags and onboarding shells on `main`, lists the compiler gaps, fills one hardware golden's missing measurements on a rented CloudRift card, drops the candidate rows the compiler no longer realizes, and posts one summary to #emmy-robots. |
 | **Publish to PyPI** | Manual dispatch or published GitHub release | GitHub-hosted | Verifies the source and distribution, publishes to PyPI, and optionally creates the release. |
@@ -38,8 +38,9 @@ outside the repository, post that body to GitHub, and leave the tracked template
 
 ## Pull-request checks
 
-**Tests** runs four parallel jobs and installs the CI dependency set on Python 3.13. A newer commit cancels the
-previous run for the same pull request. The GitHub-hosted lint job runs Ruff check and format verification. The
+**Tests** runs four parallel jobs. A newer commit cancels the previous run for the same pull request. A short job ahead
+of them reads the diff, and all four are skipped where the pull request changes only `proofs/` and `plans/`, which no
+test reads. The GitHub-hosted lint job installs Ruff alone and runs its check and format verification. The
 compiler-heavy job uses `ubuntu-runners` for `make test`, including `tests/github/` coverage for helpers under
 `.github/scripts/` and `.github/workflows/scripts/`. Hugging Face downloads used by tests are cached because anonymous
 shared-runner traffic is rate-limited. A separate GitHub-hosted bare-Python job runs `make pypi-dist`, the exact
@@ -50,7 +51,9 @@ permission and does not use deployment credentials. The test step has a 60-minut
 and reuses the environment installed before that step; the outer 70-minute job allowance also covers dependency
 installation and cache setup.
 
-The native-runtime job runs Rustfmt, Clippy with warnings denied, and locked Cargo tests on a GitHub-hosted runner.
+The native-runtime job runs Rustfmt, Clippy with warnings denied, and locked Cargo tests on a GitHub-hosted runner,
+where the pull request changes the crates, the Cargo files or the case files under `tests/` that the crate tests read.
+A crate test that reads another folder adds it to that list. A change to Rust alone still runs the Python suite.
 These checks require no GPU. Native GPU parity and failure recovery run through `make test-native` on supplied hardware.
 
 **Proofs** runs `make proofs`, which fails on an unfinished proof and on a new axiom under a theorem (see the
