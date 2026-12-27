@@ -31,6 +31,7 @@ trips is empty, and that a program answers that. See "The decision procedure" be
 | When is a nested form found? | `nested_finds`; with digits `inDigits_finds` | The cells are nests, and the loads tell the loops of each reduction apart |
 | Is anything in this form computed twice? | `names_once`; no form is lost by naming: `names_keep` | A form with names was found, and the kind of the term was not refused |
 | When are the digits of a range a nest? | `digits_level` | The range starts at 0 |
+| Which nests share a loop in this form, and is every load behind its store? | `joined_by_rule`; no form is lost: `joined_keeps` | A form with shared loops was found |
 | Does a clamp in an index change a form without one? | `inClamps_keeps`: no | A form with sums was found |
 | **Every form** | | |
 | Why does a thing have one form? | `Reader.one_form`; a longer list of guesses changes no form: `first_grows` | The reader sees the meaning alone |
@@ -255,6 +256,30 @@ loaded twice, and otherwise takes the form without. So `names_once` holds of wha
 passes the check is not proved. A part that two sums share is no term, so it has no name, and a sum with a scale is
 another term than the sum. A cell of the table whose value has a name is a copy of it.
 
+**Shared loops** (`NestedShare`) put the nests of the form with names under common loops, by the level rule of
+`ShareLevels`. Two nests share a loop when it has the same two ends at the same depth, inside shared loops, and their
+levels are equal. The loads are looked up: the cells that a trip of the reader loads, among those that the trips of the
+writers store. The meaning is still the table. Where a kernel has no levels, or the guess is not right, the form with
+names stays (`joined_keeps`). `joined_by_rule` says of what is returned that its levels are the least that respect the
+loads, that every load is behind its store, that every nest is there once, and that no two equal loops of one level
+stand apart in one body.
+
+- **A nest takes in another** where its description is right at all the cells of the other. A sum over a range `0..i+1`
+  is one operand at `i = 0`, and a sum of one operand is that operand. So the first row of a causal range is a trip like
+  the others, though its term has another shape. No count of cells decides this. Where several nests could take one in,
+  the one that starts first does. A cell alone never leaves its nest, since that could leave a gap. A description needs
+  two rows to be read from: with two tokens only one row is left, and the first stays apart.
+- **The order of the coordinates of a name** is free. The rule: for each coordinate take the innermost place that it has
+  in any load of the name's own nests, and put the outermost of these first. So a name follows the layout of what it
+  loads. It does badly where a store has another order than the inputs, as in `O[i, j] = f(A[j, i])`.
+- **A reduction is a statement** with a nest of its own, and its loops are the inner ones. It shares a loop with a store
+  or with another reduction. What reads it waits until its loop is done. The same reduction is there once.
+- **The order of the statements** is by level, and on one level that of the form: a name ahead of its uses, the cells
+  last.
+
+Not proved: that the guess is always right, and `names_once` for this form. Its reader checks what the form says and how
+it shares, and not again that nothing is computed twice.
+
 **Three steps are statements about maps.** Stack the indices of all loads of a value into one map of the loops. Its
 kernel is the directions along which the value is computed again: the partition of `Partition`, and no work repeats
 exactly when the map is one-to-one on the trips. Its image is the cells that are read, and the nest is read off that
@@ -263,6 +288,36 @@ a basis of all the whole-number sums of some directions. The sides of a box also
 cells 0, 2, 3 and 5 are a box with the sides 2 and 3, and the Hermite form of these is the one direction 1, in which
 the cells have gaps. Reading one coordinate after another is the part that is like it: both bring the loops into
 echelon form. Mathlib has the Smith normal form of a submodule and no Hermite form of a matrix.
+
+### What the readers do not read
+
+This was found by running the readers on small kernels. None of it is proved. The reader of shared loops is run with
+sums and the sides of a box as indices. The two paddings below were tried with clamps given to it as well.
+
+- **A recurrence.** A state has no loop of steps in the form. Each step is a kind of its own, so each gets a name of its
+  own. A step that is a sum gets none: the sums are flat, and each cell is one longer sum. Three changes were tried on
+  scratch copies and are not built. With all of them, three of four form cases with a recurrence got one loop of steps.
+  - A value that a stored cell holds is loaded from that cell.
+  - The steps of a state are counted from 0.
+  - The same is done for a part of a sum, and for a stored copy of an input.
+- **Padding with zeros.** The window is `sum k in max(0, 1 - i)..min(3, n + 1 - i): X[i + k - 1] * W[k]`. The loop of a
+  sum is read from 0, so its range would have to be `min(2 + i, 3, n + 1 - i)`. That is three sums under one `min`, and
+  a clamp has no such form. So there is no nested form, with the weights `W` or without.
+- **A window that leaves a history.** Its first rows load from two buffers and the later ones from one. A sum without
+  one of its groups of operands is a term of another kind, so the loop over the rows is cut there.
+- **Two tokens.** The first token joins the others by the range of their sums. One other row is too few to read that
+  range from, so the first token stays apart.
+- **A repeated border with no weights.** The border holds multiples of a load, so it is a nest of its own. With weights
+  the border and the rows inside are one nest.
+
+Three rules were ruled out:
+
+- **A multiple read as that many operands.** It joins the border above. It also turns `5 * X[0]`, beside a sum of five
+  loads, into five additions, and `(i + 1) * X[i]` into a loop. And it would have to come ahead of the other guesses,
+  which already read that window as two nests, so other forms could move.
+- **A count of cells** to say which nest takes in another. With a named size the larger nest can change with the size.
+- **Sharing a part of a loop.** `0..3` and `1..3` stay two loops. The form shares whole loops only, and a scheduler
+  splits them.
 
 ## Decisions
 
@@ -541,8 +596,8 @@ A wrong "empty" can join what is not one loop. A "not told" costs a longer form,
 
 **In a kernel as nests.** A kernel without a nested form: cells with a gap that does not repeat, a `min` or `max` of
 another clamp, a clamp of a quotient or a remainder, and loads that change places half way. Nothing falls back to the
-one-loop form there. Nests are not joined under shared loops, and the reader lists every trip, so it is for small
-kernels.
+one-loop form there. Two loops are shared as a whole or not at all: `0..3` and `1..3` stay two. The reader lists every
+trip, so it is for small kernels. "What the readers do not read" has the kernels that were tried.
 
 **With a named size.** That a reader for every size gives one form is proved, and when it finds one. Not proved: that
 the readers of a box and of a nest find one for a given kernel, and the check at every size.
@@ -627,6 +682,7 @@ proved" the statements. The files of the small theory hold no separate statement
 | `Core/Nested`, `Core/NestedDigits` | A kernel as nests of loops, and its digits | `Core/NestedFinds`, `Core/NestedDigits` |
 | `Core/Clamp`, `Core/ClampExamples` | A clamp of sums, read off its values, and kernels with one | `Core/Clamp` |
 | `Core/NestedNames` | The same with names for what is computed more than once | `Core/NestedNames` |
+| `Core/NestedShare`, `Core/ShareExamples` | The same with shared loops, and kernels in it as text | `Core/NestedShare` |
 
 `Examples` holds one file for each topic. They show the definitions at work and run in every build. `Rebuild` computes
 the normal form of a kernel for them and decides whether a kernel is normal. That no short spelling exists is decided by

@@ -14,10 +14,12 @@ import NormalForm.Core.NestedDigits
 import NormalForm.Core.NestedExamples
 import NormalForm.Core.NestedFinds
 import NormalForm.Core.NestedNames
+import NormalForm.Core.NestedShare
 import NormalForm.Core.OneSize
 import NormalForm.Core.Partition
 import NormalForm.Core.Parts
 import NormalForm.Core.Reader
+import NormalForm.Core.ShareExamples
 import NormalForm.Core.Sizes
 import NormalForm.Core.Ties
 import NormalForm.Core.Values
