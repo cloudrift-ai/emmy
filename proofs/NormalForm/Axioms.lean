@@ -3,6 +3,7 @@ import NormalForm.Facts
 import NormalForm.Main
 import NormalForm.Merge
 import NormalForm.OnRange
+import NormalForm.Split
 import NormalForm.Tightest
 
 /-!
@@ -294,6 +295,107 @@ example : Statement.range_test := range_test
 /-- info: 'NormalForm.range_test' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms range_test
+
+example : Statement.along_eval := along_eval
+example : Statement.split_unique := split_unique
+example : Statement.part_eval := part_eval
+example : Statement.splits_iff := splits_iff
+example : Statement.split_form_exists := split_form_exists
+example : Statement.split_form_computed := split_form_computed
+example : Statement.split_form_unique := split_form_unique
+example : Statement.split_by_axes := split_by_axes
+example : Statement.same_by_axes := same_by_axes
+example : Statement.multi_straight := multi_straight
+example : Statement.grid_fixes := grid_fixes
+example : Statement.same_by_grid := same_by_grid
+example : Statement.splits_by_grid := splits_by_grid
+example : Statement.min_mixes := min_mixes
+example : Statement.box_split_unique := box_split_unique
+example : Statement.box_splits_iff := box_splits_iff
+example : Statement.box_form_exists := box_form_exists
+example : Statement.box_form_computed := box_form_computed
+example : Statement.box_form_unique := box_form_unique
+example : Statement.box_form_settles := box_form_settles
+
+/-- info: 'NormalForm.along_eval' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms along_eval
+
+/-- info: 'NormalForm.split_unique' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms split_unique
+
+/-- info: 'NormalForm.part_eval' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms part_eval
+
+/-- info: 'NormalForm.splits_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms splits_iff
+
+/-- info: 'NormalForm.split_form_exists' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms split_form_exists
+
+/-- info: 'NormalForm.split_form_computed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms split_form_computed
+
+/-- info: 'NormalForm.split_form_unique' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms split_form_unique
+
+/-- info: 'NormalForm.split_by_axes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms split_by_axes
+
+/-- info: 'NormalForm.same_by_axes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms same_by_axes
+
+/-- info: 'NormalForm.multi_straight' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms multi_straight
+
+/-- info: 'NormalForm.grid_fixes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms grid_fixes
+
+/-- info: 'NormalForm.same_by_grid' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms same_by_grid
+
+/-- info: 'NormalForm.splits_by_grid' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms splits_by_grid
+
+/-- info: 'NormalForm.min_mixes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms min_mixes
+
+/-- info: 'NormalForm.box_split_unique' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms box_split_unique
+
+/-- info: 'NormalForm.box_splits_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms box_splits_iff
+
+/-- info: 'NormalForm.box_form_exists' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms box_form_exists
+
+/-- info: 'NormalForm.box_form_computed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms box_form_computed
+
+/-- info: 'NormalForm.box_form_unique' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms box_form_unique
+
+/-- info: 'NormalForm.box_form_settles' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms box_form_settles
 
 /-! ### Comparisons of two loop coordinates and a number -/
 

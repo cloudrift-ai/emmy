@@ -261,9 +261,9 @@ each class, since these are the values that decide equality, and one list is sim
 - *It is bounded by the expression* (`form_bounds`). The period divides the product of all the divisors. The threshold is
   at most the computed one, and it is zero where nothing is compared.
 
-**The limits.** There is one variable: nothing is said of a sum or a test over two loops. The stored values grow with the
-threshold and the period: `max(x - 4096, 0)` stores 4,098 values. And the form is no expression. How to write it back as
-one is not decided here.
+**The limits.** There is one variable. The section on several says what holds of a sum or a test over two loops. The
+stored values grow with the threshold and the period: `max(x - 4096, 0)` stores 4,098 values. And the form is no
+expression. How to write it back as one is not decided here.
 
 ## An integer function on a fixed range has one normal form
 
@@ -325,6 +325,68 @@ come first is a decision about how the two fit together, and not a theorem.
 
 **The limits.** There is one variable. `formOn` tries every number of stored values and every period: it is a
 definition, and no advice on how.
+
+## An integer expression of several loop variables: a sum of parts, and equality on a grid
+
+An index of a real kernel reads several loops: `8 * i + k`, `i / 2 + j`, `(2 * g + r) / 3`. The expressions are those of
+one variable with a numbered variable (`MultiFormula`), and a point gives each variable its value. They are a second
+type, so the one-variable statements stay as they are, and the proofs still rest on those: with every variable but one a
+number, an expression is one of one variable (`along_eval`).
+
+This gives three things: a normal form and a cheap equality for index entries that are sums of loops, an exact equality
+with no prover for quotients of sums, and a clear line past which a decision procedure is still needed.
+
+**What splits.** A function of a point *splits* when it is a number plus, for each variable, a function of that variable
+alone that is zero at zero. `8 * i + k` splits. So does `(i + 4 * j) / 4`, which is `i / 4 + j` and is not written as a
+sum. `(i + j) / 2` does not: it is 1 at `(1, 1)`, and 0 at the origin and one step along each axis.
+
+- *The parts are fixed* (`split_unique`). The number is the value at the origin. The part of a variable is what the
+  function adds when that variable alone moves.
+- *The normal form* (`SplitFormOf`) is the number and the form of each part, which is an expression of one variable
+  (`part_eval`). An expression that splits has exactly one, and one that does not split has none (`split_form_exists`).
+  Two functions that split are equal at every point exactly when their forms are the same (`split_form_unique`).
+- *The axes decide* (`split_by_axes`, `same_by_axes`). Two expressions that split are equal exactly when they agree on
+  the points with one variable at most that is not zero. On each axis the one-variable bound is enough, so the number of
+  values is a sum of the bounds and not their product. A mixed comparison does no harm here. Both sides have to split:
+  `(i + j) / 2` and `i / 2 + j / 2` agree on both axes and are not equal.
+
+**Equality on a grid.** A comparison is *mixed* when its two sides together read two variables or more. A least and a
+greatest are comparisons. Without a mixed one, an expression is straight in each variable from one threshold with one
+period, whatever the values of the others (`multi_straight`). Both numbers are those of the expression with zero for the
+other variables. A quotient of a sum is fine: the period is multiplied and nothing else moves. A comparison that reads
+one variable settles in that one, and is constant in the others.
+
+A function of this shape is fixed by its values on a grid, the points below the threshold plus two periods in every
+variable (`grid_fixes`). So two such expressions are equal exactly when they agree on their common grid, and on a box of
+ranges when they agree on the points of the grid inside it (`same_by_grid`). An expression splits exactly when it splits
+on its grid (`splits_by_grid`), so that is decided as well.
+
+**On a box of ranges** the same holds with the form of each part on its range (`SplitFormOn`). A function that splits on
+a box has exactly one form there (`box_form_exists`), and two that split there agree on the box exactly when their forms
+are the same (`box_form_unique`). Every range needs one place at least: on an empty box any number and parts fit. The
+form is that with no size once each range has twice as many places as the form of its part stores values
+(`box_form_settles`). Any function may be asked whether it splits on a box, with a mixed comparison or without, since the
+values there decide it (`box_splits_iff`). `(2 * i + j) / 4` does not split everywhere, and for `j` in `0..2` it is
+`i / 2`.
+
+A function that does not split on the box has no form of this kind, and nothing here gives it one. In the normal form of
+a kernel the integers that are a sum of one part for each trip are `short`, and one that is not has the `long` spelling,
+which reads the position of the point in place of its coordinates. That spelling is there for every function on the
+points, and says nothing about how the function depends on each loop.
+
+**The limits.**
+
+- *Mixed comparisons are outside the grid test.* `min(i, j)`, a choice by `j <= i`, and a clamp of a sum of two variables
+  still need a decision procedure. As a function of `i`, `min(i, j)` turns flat at `j`. So no threshold and period serve
+  every `j`, and it does not split (`min_mixes`). The grid is computed for such an expression too and proves nothing:
+  `max(min(i, j) - 5, 0)` is 0 on all of its grid, and 1 at `(6, 6)`.
+- *What is mixed is read off the expression as written.* `min(i + j, i + 5)` is mixed, and it is `i + min(j, 5)`, which
+  is not.
+- *The grid is a product.* Its size grows with the number of variables, and a large threshold or period in several of
+  them makes it large. Its bounds are not the least.
+- *No form for what does not split,* and no way to write a form back as an expression. Neither is decided here.
+- *The digits of a box still come first.* The form on a range is for a coordinate that is no digit of a box, as above,
+  and nothing here changes that.
 
 ## Comparisons of two loop coordinates and a number
 
@@ -393,13 +455,14 @@ For the facts about joining and sharing, `Rules` says what a rule that joins poi
 the statements from `box_sides` to `legal_depths` say the rest.
 For the expressions of one loop variable, `Formula` says what an expression, its shape and its form are, and the
 statements from `index_is_formula` to `form_clamp` say the rest. For a function on a fixed range, `Range` says what fits
-and what the form is, and the statements from `range_exists` to `range_test` say the rest.
-For comparisons of two coordinates, `Difference` says what a system, its closure, a test and a nest are, and the statements
-from `solvable_iff` to `nest_unique` say the rest.
+and what the form is, and the statements from `range_exists` to `range_test` say the rest. For several loop variables,
+`Several` says what an expression, a sum of parts, its form and a grid are, and the statements from `along_eval` to
+`box_form_settles` say the rest. For comparisons of two coordinates, `Difference` says what a system, its closure, a test
+and a nest are, and the statements from `solvable_iff` to `nest_unique` say the rest.
 
 `Examples` shows the definitions at work: the matrix product, splitting and merging heads, masked rows, irregular
-kernels, choices and clamps, a whole attention, sets of points cut into boxes, expressions of one loop variable, with no
-size and on a fixed range, and comparisons of two coordinates. Its checks run in every build.
+kernels, choices and clamps, a whole attention, sets of points cut into boxes, expressions of one loop variable and of
+several, with no size and on fixed ranges, and comparisons of two coordinates. Its checks run in every build.
 `Rebuild` computes the normal form of a kernel for them, and decides whether a kernel is normal. That no short spelling
 exists is decided by solving for one, which finds it wherever there is one (`short_iff`). No theorem rests on `Rebuild`.
 
@@ -409,8 +472,9 @@ exists is decided by solving for one, which finds it wherever there is one (`sho
 step: `Terms` (a term has one spelling), `Index` (an integer has one spelling), `Roll` (reductions, ranges and nests),
 `Main` (the theorems), `Edges` (a box has one set of edges), `Cut` (a set of points has one cut into boxes), `Merge`
 (sharing has one result), `Facts` (the facts about joining and sharing), `Straight` (an expression of one loop variable
-has one normal form), `OnRange` (a function on a fixed range has one), and `Tightest` (comparisons of two coordinates). A
-proof changes no statement: a lemma that cannot be proved as it stands is a finding about the definitions.
+has one normal form), `OnRange` (a function on a fixed range has one), `Split` (expressions of several loop variables),
+and `Tightest` (comparisons of two coordinates). A proof changes no statement: a lemma that cannot be proved as it stands
+is a finding about the definitions.
 
 ## Building, and what fails the build
 
@@ -425,7 +489,7 @@ Never build Mathlib from source: where `lake build` starts to compile it, the fe
 A build that passes means every proof is complete. Two checks hold that:
 
 - `Axioms` holds the three theorems, those about boxes, those about sharing, the facts about joining and sharing, and
-  those about expressions of one loop variable, functions on a range and comparisons of two coordinates, to their
+  those about expressions of loop variables, functions on a range and comparisons of two coordinates, to their
   statements and to the three axioms of Lean's own logic (`propext`, `Classical.choice`, `Quot.sound`). A `sorry`
   anywhere under a theorem, or a new axiom, is an error.
 - The target builds with `--wfail`, so a warning fails it. Lean only warns of a `sorry`, and this catches one in a
