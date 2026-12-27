@@ -860,7 +860,27 @@ convolution written token by token and tap by tap, at two tokens: the kernel han
 subroutines under one name, which its own text refuses to print, and the form that comes out stores at both tokens
 what the walk gives at the first: `stack[c, t] = call(3, c)`, with no `t`. Every stored cell of the second token is
 wrong. The form, settle and answer tests do not see it: they give the normal form kernels with no subroutine of the
-same name twice. Not fixed.
+same name twice.
+
+**Found and mended for 13 of the 14, not committed.** The owner: "find why a kernel holds two subroutines under one
+name". The fault is in fusion's join of a region's loops, not in the normal form. One subroutine, the product of a
+tap and its weight, is called once for each tap, bound to another buffer each time: one definition, several objects
+of one name. The join turns each one's loads of a buffer another loop stores into a call of that loop. Each object
+then holds other calls, and each kept the name. What follows reads them as one, the first for all, so every tap
+read the first slot. Now the join gives each subroutine a name of its own wherever two it reaches share one; the
+normal form writes them out and names what stays by its content, so those names hold only until then. A test of
+the join holds it: one product bound to two stored buffers, which gave "two subroutines are named" before.
+
+- The ten convolution tests and two of the three roll tests compute right values. The convolution tests still
+  fail, by their forms: the spellings do not come to one kernel. The third roll test fails by its form too.
+- Nothing else moves in the Loop IR tests or three fusion test files.
+
+**One wrong value is left, and it is another fault.** Two loops that store the same cells of one buffer,
+`b[j] = x[j]` and `b[7 - k] = y[k]`: the one given last must store last, and the normal form puts the two in an
+order of its own whichever was given first. It does so on every saved build of this branch. On main such a kernel
+was refused; the branch dropped that check and wrote the test to ask for the order given. Either the check comes
+back, or two stores keep their order wherever they can store one cell, which is one question to the decision. The
+owner's to say.
 
 ## The exact-box check
 

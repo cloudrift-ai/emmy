@@ -8,6 +8,7 @@ graph nodes or LoopOps: the splicer chooses graph regions and wraps the resultin
 
 from __future__ import annotations
 
+import itertools
 from collections.abc import Collection
 from functools import partial, reduce
 from graphlib import TopologicalSorter
@@ -814,7 +815,34 @@ def joined(
         for output in kept:
             stored_at(loops[tag], output)
         nests.extend(storing(member(tag), kept))
-    return Body(tuple(nests))
+    return _named_once(Body(tuple(nests)))
+
+
+def _named_once(body: Body) -> Body:
+    """``body`` with each subroutine it reaches under a name of its own, where two of them share one.
+
+    One definition bound to other buffers is another object of the same name, and the join turns each one's reads of
+    the region into calls of the loops that store those buffers: the product of a tap and its weight, called once for
+    each tap, becomes a product of other calls each time. They are other subroutines then, and a body defines a name
+    once. The normal form writes them out and names what stays by its content, so the names hold only until then."""
+    met: dict[str, set[Subroutine]] = {}
+
+    def note(target: Subroutine) -> Subroutine:
+        met.setdefault(target.name, set()).add(target)
+        return target
+
+    body.map_reached(note)
+    shared = {name for name, held in met.items() if len(held) > 1}
+    if not shared:
+        return body
+    count = itertools.count()
+
+    def apart(target: Subroutine) -> Subroutine:
+        if target.name not in shared:
+            return target
+        return Subroutine(f"{target.name}__{next(count)}", target.axes, target.body, target.result, target.seed)
+
+    return body.map_reached(apart)
 
 
 def _reached(reads: dict[str, set[str]], roots: Collection[str]) -> set[str]:

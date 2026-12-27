@@ -154,6 +154,15 @@ guard.
   each part reaches, so it holds every part whole, and for those two parts it is 6 trips for 3 cells and is refused.
   That case is in its test.
 
+- #1756, a range that reads the loop around it: an inner loop from a start to a stop that are each a whole multiple
+  of the outer coordinate and a number. The count of such a part is a formula, also where start and stop cross; two
+  parts share a trip by four divisions and a comparison; and the cover is taken row by row, from the least start to
+  the greatest stop any part has there. Parts of which no two share a trip are that cover exactly when they have as
+  many trips, and there is no other cover to try. A triangle in two parts is a triangle, two triangles are the 4 by 4
+  box, and a box is the case where neither end reads the outer loop: one rule for sibling loops, not two. Outside
+  it: a range that reads two outer loops, a guard beside a range, and nests deeper than one outer and one inner
+  loop. **The cover as built does not take this yet:** it refuses a part whose range follows another coordinate.
+
 ## The subroutine rule
 
 Two values are candidates where they compute the same thing from what they load, as `ea5fba3f5` reads a value: that
