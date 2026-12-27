@@ -6,11 +6,13 @@ import NormalForm.Check
 import NormalForm.Core.Box
 import NormalForm.Core.Examples
 import NormalForm.Core.Named
+import NormalForm.Core.NamesExamples
 import NormalForm.Core.Nest
 import NormalForm.Core.Nested
 import NormalForm.Core.NestedDigits
 import NormalForm.Core.NestedExamples
 import NormalForm.Core.NestedFinds
+import NormalForm.Core.NestedNames
 import NormalForm.Core.OneSize
 import NormalForm.Core.Partition
 import NormalForm.Core.Parts
