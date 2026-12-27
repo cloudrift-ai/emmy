@@ -179,7 +179,7 @@ that cell is another computation than one where they differ.
 
 ## Decisions
 
-What the form is, where more than one answer would be consistent. The first four are the owner's, in their words where
+What the form is, where more than one answer would be consistent. The first five are the owner's, in their words where
 they are quoted. The last two were picked under the owner's instruction "Pick simplest decisions that lead to the most
 of the cleanup", and the owner may overrule them.
 
@@ -191,12 +191,13 @@ of the cleanup", and the owner may overrule them.
   a load that forbids sharing raises it, and each nest takes the least level its loads allow. A sum follows the same
   rule as any other nest.
 - **The start of a maximum is `-1e30`,** an operand like any other, and not an infinity.
+- **A named size is at least 1.** "Named sizes can't be 0, keep it." So two kernels with a named size are one
+  computation when they agree at every size from 1 on.
 - **A stored cell is read as its value** *(under the instruction)*. A load of a cell that the kernel stores stands for
   the term of that cell. So the meaning is the table of the proof, and the opset needs no such load. The cost: a running
   sum is a sum of its own for each cell, unless a reader finds the step again.
-- **Named sizes: guess at large sizes, check at every size from 1** *(under the instruction)*. The owner on the least
-  size: "Named sizes can't be 0, keep it." No other size is part of a form. The cost: a shape that is one description
-  only from some size on has only the long form.
+- **Named sizes: guess at large sizes, check at every size** *(under the instruction)*. No least size is part of a form.
+  The cost: a shape that is one description only from some size on has only the long form.
 
 [`THEORY.md`](NormalForm/Core/THEORY.md) says more on the last two.
 

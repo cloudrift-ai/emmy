@@ -49,11 +49,10 @@ again. That form is longer, and it is still one form.
 
 ## 4. A named size
 
-A kernel with a size `N` says one thing for each `N` from 1 on, since a loop takes at least one trip. Two such kernels
-are one computation when they say the same at every size. **The guess looks at large sizes, and the check at every
-size.** The guess is the description with `N` in it that a reader gives from some size on. It is the form where it is
-right at every size from 1 on. Otherwise that reader has found none, and the long form stays. No least size is part of a
-form.
+A kernel with a size `N` says one thing for each `N` from 1 on: a named size is never 0. Two such kernels are one
+computation when they say the same at every size. **The guess looks at large sizes, and the check at every size.** The
+guess is the description with `N` in it that a reader gives from some size on. It is the form where it is right at every
+size from 1 on. Otherwise that reader has found none, and the long form stays. No least size is part of a form.
 
 - `N` and `max(N, 3)` differ at 1 and 2. They are two computations and have two forms.
 - A side of `N` cells shows no direction at size 1. The larger sizes give the description, and it is right at 1 too.
