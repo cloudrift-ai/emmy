@@ -489,6 +489,55 @@ at three trips, and on the 2 by 2 box around them it repeats. So "it repeats on 
 and is no whole-number sum. The split then puts both in one group and says nothing about the question in it. The values of
 a coordinate are listed up to its range, however long that is. And nothing is said of a range whose size is a name.
 
+## Comparisons of two loop coordinates and a number
+
+This stands apart from the kernels too (`Difference`). It is for two questions about a nest whose ranges read the loops
+around it, such as `for i in 0..8: for j in 0..i + 1`. Does a mask or a guard hold at every point of the nest, or at none?
+And do two nests pass the same points? The points of such a nest fill no box, so neither can be asked of one coordinate
+at a time.
+
+**The constraints.** A difference constraint is `x a - x b <= c`, for two variables and an integer `c`. The values are
+whole numbers, so `x a < x b + c` is `x a - x b <= c - 1`, the negation of a constraint is a constraint, and an equality is
+two. Variable 0 is not a coordinate and stands for nought, so a bound on one coordinate is a constraint like any other:
+`0 <= j` is `x 0 - x j <= 0`. With a second kind of constraint for such bounds, every proof would have more cases. A
+system is a list of constraints, and a solution satisfies all of them.
+
+**When a system has a solution** (`solvable_iff`). Two constraints add up where one ends at the variable the other starts
+from: `x a - x k <= c` and `x k - x b <= d` give `x a - x b <= c + d`. A cycle of constraints adds up to `x a - x a <= c`,
+which is false where `c` is negative. A system has a solution exactly when no cycle has a negative sum. Where it has one,
+every bound it implies comes from adding constraints up (`derives_complete`).
+
+**The closure** is the tightest bound on `x a - x b` for every ordered pair, or none (`⊤`). It is computed by tightening the
+given bounds through each variable once, which is the shortest path algorithm of Floyd and Warshall. It also finds the
+negative cycles (`solvable_computed`). For a system with a solution:
+
+- the solutions are the assignments within the closure (`closure_bounds`);
+- every bound of the closure is reached by a solution, and where there is none the difference grows past every number
+  (`closure_reached`);
+- the system implies `x a - x b <= c` exactly when the bound of the closure is at most `c` (`implies_iff`).
+
+The proof gives two variables any difference the closure allows, then gives the others a value one at a time. Each has
+one left, since its greatest lower bound is at most its least upper bound and both are whole.
+
+**It is a normal form of the set of solutions** (`closure_unique`). Two systems with a solution have the same solutions
+exactly when their closures are the same. The form of a system with no solution is `none`, so the same holds of all systems
+(`solutions_unique`). The closure of such a system is no form: its numbers depend on the constraints.
+
+**Deciding a test** (`test_decided`). A test is made of these comparisons by `not`, `and` and `or`. The places where it
+fails are a disjunction of systems (`test_cases`). It holds all over a domain exactly when none of them has a solution
+together with the domain, and it fails all over it in the same way. Where neither is so, it holds at some solution and
+fails at another (`test_mixed`). On a domain with no point it does both. The disjunction can grow exponentially with the
+test.
+
+**A nest** (`nest_points`). The points a nest passes are the solutions of the constraints its ranges say, also where a
+range reads an outer loop. So two nests over the same coordinates pass the same points exactly when their ranges have one
+normal form (`nest_unique`). `for i in 0..8: for j in 0..i + 1` and `for j in 0..8: for i in j..8` have one. In both the
+mask `j <= i` holds at every point and `i < j` at none, and `j <= 7` is implied, which the first does not say.
+
+**The limits.** A comparison has two variables and a number. A sum of two variables (`i + j <= c`), a multiple
+(`2 * i <= j`) and a quotient are outside. The form is a set of bounds and not a nest: how to write one back as ranges is
+not decided. The fewest constraints that say it need not be unique (`Examples` has two sets of three for `i = j = k`).
+
 ## What a person reviews
 
 Lean checks every proof, but not that the definitions say what we mean. A person reads four things, in this order, and
@@ -510,14 +559,15 @@ statements from `index_is_formula` to `form_clamp` say the rest. For a function 
 and what the form is, and the statements from `range_exists` to `range_test` say the rest. For several loop variables,
 `Several` says what an expression, a sum of parts, its form and a grid are, and the statements from `along_eval` to
 `box_form_settles` say the rest. For repeated work, `Work` says what it is, and the statements from `work_by_count` to
-`work_independent` say the rest.
-For the digits of one loop variable, `Digits` says what a line for each value of the trailing digit, one slope and a
-table are, and the statements from `digit_lines` to `digit_last` say the rest.
+`work_independent` say the rest. For comparisons of two coordinates, `Difference` says what a system, its closure, a test
+and a nest are, and the statements from `solvable_iff` to `nest_unique` say the rest. For the digits of one loop
+variable, `Digits` says what a line for each value of the trailing digit, one slope and a table are, and the statements
+from `digit_lines` to `digit_last` say the rest.
 
 `Examples` shows the definitions at work: the matrix product, splitting and merging heads, masked rows, irregular
 kernels, choices and clamps, a whole attention, sets of points cut into boxes, expressions of one loop variable and of
-several, with no size and on fixed ranges, arguments that repeat or do not, and expressions in their digits. Its checks
-run in every build.
+several, with no size and on fixed ranges, arguments that repeat or do not, comparisons of two coordinates, and
+expressions in their digits. Its checks run in every build.
 `Rebuild` computes the normal form of a kernel for them, and decides whether a kernel is normal. That no short spelling
 exists is decided by solving for one, which finds it wherever there is one (`short_iff`). No theorem rests on `Rebuild`.
 
@@ -528,8 +578,9 @@ step: `Terms` (a term has one spelling), `Index` (an integer has one spelling), 
 `Main` (the theorems), `Edges` (a box has one set of edges), `Cut` (a set of points has one cut into boxes), `Merge`
 (sharing has one result), `Facts` (the facts about joining and sharing), `Straight` (an expression of one loop variable
 has one normal form), `OnRange` (a function on a fixed range has one), `Split` (expressions of several loop variables),
-`OneToOne` (when two trips pass the same arguments), and `InDigits` (a function of one loop variable in its digits). A
-proof changes no statement: a lemma that cannot be proved as it stands is a finding about the definitions.
+`OneToOne` (when two trips pass the same arguments), `Tightest` (comparisons of two coordinates), and `InDigits` (a
+function of one loop variable in its digits). A proof changes no statement: a lemma that cannot be proved as it stands
+is a finding about the definitions.
 
 ## Building, and what fails the build
 
@@ -544,9 +595,9 @@ Never build Mathlib from source: where `lake build` starts to compile it, the fe
 A build that passes means every proof is complete. Two checks hold that:
 
 - `Axioms` holds the three theorems, those about boxes, those about sharing, the facts about joining and sharing, those
-  about expressions of loop variables and functions on a range, those about repeated work, and those about digits, to their
-  statements and to the three axioms of Lean's own logic (`propext`, `Classical.choice`, `Quot.sound`). A `sorry` anywhere
-  under a theorem, or a new axiom, is an error.
+  about expressions of loop variables and functions on a range, those about repeated work, those about comparisons of
+  two coordinates, and those about digits, to their statements and to the three axioms of Lean's own logic (`propext`,
+  `Classical.choice`, `Quot.sound`). A `sorry` anywhere under a theorem, or a new axiom, is an error.
 - The target builds with `--wfail`, so a warning fails it. Lean only warns of a `sorry`, and this catches one in a
   lemma that no theorem rests on. A plain `lake build` does not: use it while a proof is open.
 

@@ -1,5 +1,6 @@
 import Mathlib.Algebra.BigOperators.Group.Finset.Basic
 import NormalForm.Box
+import NormalForm.Difference
 import NormalForm.Digits
 import NormalForm.Formula
 import NormalForm.Normal
@@ -35,6 +36,7 @@ of the same name in the file of its step:
 | `OnRange.lean` | an integer function on a fixed range has one normal form | `Straight` |
 | `Split.lean` | an integer expression of several loop variables: a sum of parts, and equality on a grid | `OnRange` |
 | `OneToOne.lean` | when two trips pass the same arguments | this file |
+| `Tightest.lean` | comparisons of two coordinates: solutions, tightest bounds, tests and nests | this file |
 | `InDigits.lean` | a function of one loop variable in its digits | `Split` |
 
 - A proof uses a lemma of an earlier step as the theorem in the file of that step.
@@ -656,6 +658,83 @@ def work_two_weights : Prop :=
 def work_independent : Prop :=
   ∀ (ι κ : Type) [Fintype ι] (b : κ → ℤ) (A : κ → ι → ℤ),
     (∀ r, ¬ WorkRepeats (tripsOf r) fun k x => b k + ∑ i, A k i * x i) ↔ LinearIndependent ℤ fun i k => A k i
+
+/-! ### Comparisons of two loop coordinates and a number
+
+A `System` is a conjunction of constraints `x a - x b <= c` over integers, where variable 0 stands for nought. -/
+
+/-- **When a system has a solution:** exactly when no cycle of its constraints has a negative sum. A cycle with the sum
+`c` says `x a - x a <= c`. -/
+def solvable_iff : Prop :=
+  ∀ (n : ℕ) (S : System n), S.Solvable ↔ ¬ ∃ a, ∃ c < 0, S.Derives a a c
+
+/-- The closure finds such a cycle: a system has a solution exactly when tightening leaves no variable with a negative
+bound on itself. -/
+def solvable_computed : Prop := ∀ (n : ℕ) (S : System n), S.Solvable ↔ ∀ a, 0 ≤ S.closure a a
+
+/-- **Adding constraints up is complete.** Where there is a solution, a bound is implied exactly when a chain of
+constraints gives it or a tighter one. -/
+def derives_complete : Prop :=
+  ∀ (n : ℕ) (S : System n), S.Solvable → ∀ a b c, S.Implies a b c ↔ ∃ d ≤ c, S.Derives a b d
+
+/-- The solutions are the assignments within the closure, for every system. -/
+def closure_bounds : Prop :=
+  ∀ (n : ℕ) (S : System n) (x : Fin (n + 1) → ℤ),
+    S.Solves x ↔ x 0 = 0 ∧ ∀ a b, ((x a - x b : ℤ) : WithTop ℤ) ≤ S.closure a b
+
+/-- **No bound of the closure can be tightened.** Some solution reaches it, and where there is no bound the solutions go
+past every number. -/
+def closure_reached : Prop :=
+  ∀ (n : ℕ) (S : System n), S.Solvable → ∀ a b,
+    (∀ c : ℤ, S.closure a b = c → ∃ x, S.Solves x ∧ x a - x b = c) ∧
+      (S.closure a b = ⊤ → ∀ c : ℤ, ∃ x, S.Solves x ∧ c < x a - x b)
+
+/-- **The closure decides what a system implies.** A system with no solution implies everything. -/
+def implies_iff : Prop :=
+  ∀ (n : ℕ) (S : System n) (a b : Fin (n + 1)) (c : ℤ), S.Implies a b c ↔ (S.Solvable → S.closure a b ≤ c)
+
+/-- **The closure is a normal form of the set of solutions.** Two systems that each have a solution have the same
+solutions exactly when their closures are the same. -/
+def closure_unique : Prop :=
+  ∀ (n : ℕ) (S T : System n), S.Solvable → T.Solvable → (S.Same T ↔ S.closure = T.closure)
+
+/-- With `none` as the form of a system that has no solution, this holds of all systems. -/
+def solutions_unique : Prop :=
+  ∀ (n : ℕ) (S T : System n), (S.Same T ↔ S.normal = T.normal) ∧ (S.normal = none ↔ ¬ S.Solvable)
+
+/-- **A test is a disjunction of systems.** It is true exactly where one of `cases true` holds, and false exactly where
+one of `cases false` does. -/
+def test_cases : Prop :=
+  ∀ (n : ℕ) (t : DifferenceTest n) (value : Bool) (x : Fin (n + 1) → ℤ),
+    t.eval x = value ↔ ∃ S ∈ t.cases value, ∀ d ∈ S, d.Holds x
+
+/-- **Deciding a test on a domain.** It has one value at every solution of the domain exactly when no system for the
+other value has a solution together with the domain. -/
+def test_decided : Prop :=
+  ∀ (n : ℕ) (t : DifferenceTest n) (value : Bool) (domain : System n),
+    t.Is value domain ↔ ∀ S ∈ t.cases !value, ¬ System.Solvable (S ++ domain)
+
+/-- Where it is neither true all over the domain nor false all over it, it is true at some solution and false at another.
+Both can be said only of a domain with no point. -/
+def test_mixed : Prop :=
+  ∀ (n : ℕ) (t : DifferenceTest n) (domain : System n),
+    (¬ t.Is true domain ∧ ¬ t.Is false domain ↔
+      (∃ x, domain.Solves x ∧ t.eval x = true) ∧ ∃ x, domain.Solves x ∧ t.eval x = false) ∧
+    (t.Is true domain ∧ t.Is false domain ↔ ¬ domain.Solvable)
+
+/-- **The points of a nest are the solutions of its ranges,** also where a range reads the loops around it. The nest sets
+every coordinate. -/
+def nest_points : Prop :=
+  ∀ (n : ℕ) (loops : List (DifferenceLoop n)), Nested loops → (∀ a, a ≠ 0 → ∃ l ∈ loops, l.coordinate = a) →
+    ∀ x, x ∈ pointsFrom 0 loops ↔ System.Solves (loops.flatMap DifferenceLoop.range) x
+
+/-- So two nests over the same coordinates pass the same points exactly when their ranges have one normal form, whichever
+loop is outside. -/
+def nest_unique : Prop :=
+  ∀ (n : ℕ) (loops others : List (DifferenceLoop n)), Nested loops → Nested others →
+    (∀ a, a ≠ 0 → ∃ l ∈ loops, l.coordinate = a) → (∀ a, a ≠ 0 → ∃ l ∈ others, l.coordinate = a) →
+      ((∀ x, x ∈ pointsFrom 0 loops ↔ x ∈ pointsFrom 0 others) ↔
+        System.normal (loops.flatMap DifferenceLoop.range) = System.normal (others.flatMap DifferenceLoop.range))
 
 /-! ### A function of one loop variable in its digits
 

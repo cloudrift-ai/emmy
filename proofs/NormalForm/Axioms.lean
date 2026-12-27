@@ -6,6 +6,7 @@ import NormalForm.Merge
 import NormalForm.OnRange
 import NormalForm.Split
 import NormalForm.OneToOne
+import NormalForm.Tightest
 
 /-!
 # What the theorems rest on
@@ -496,6 +497,76 @@ example : Statement.work_independent := work_independent
 /-- info: 'NormalForm.WorkRepeats.decidable' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms WorkRepeats.decidable
+
+/-! ### Comparisons of two loop coordinates and a number -/
+
+example : Statement.solvable_iff := solvable_iff
+example : Statement.solvable_computed := solvable_computed
+example : Statement.derives_complete := derives_complete
+example : Statement.closure_bounds := closure_bounds
+example : Statement.closure_reached := closure_reached
+example : Statement.implies_iff := implies_iff
+example : Statement.closure_unique := closure_unique
+example : Statement.solutions_unique := solutions_unique
+example : Statement.test_cases := test_cases
+example : Statement.test_decided := test_decided
+example : Statement.test_mixed := test_mixed
+example : Statement.nest_points := nest_points
+example : Statement.nest_unique := nest_unique
+
+/-- info: 'NormalForm.solvable_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms solvable_iff
+
+/-- info: 'NormalForm.solvable_computed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms solvable_computed
+
+/-- info: 'NormalForm.derives_complete' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms derives_complete
+
+/-- info: 'NormalForm.closure_bounds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms closure_bounds
+
+/-- info: 'NormalForm.closure_reached' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms closure_reached
+
+/-- info: 'NormalForm.implies_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms implies_iff
+
+/-- info: 'NormalForm.closure_unique' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms closure_unique
+
+/-- info: 'NormalForm.solutions_unique' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms solutions_unique
+
+/-- info: 'NormalForm.test_cases' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms test_cases
+
+/-- info: 'NormalForm.test_decided' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms test_decided
+
+/-- info: 'NormalForm.test_mixed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms test_mixed
+
+/-- info: 'NormalForm.nest_points' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms nest_points
+
+/-- info: 'NormalForm.nest_unique' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms nest_unique
+
+/-! ### A function of one loop variable in its digits -/
 
 example : Statement.digit_lines := digit_lines
 example : Statement.digit_lines_at := digit_lines_at
