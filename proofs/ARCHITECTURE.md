@@ -533,6 +533,53 @@ tied, and every dependence is still one trip back.
   the equations do not give.
 - *Sizes are numbers.* Nothing is said of a range whose size is a name.
 
+## Sibling loops of one index map
+
+This stands apart from the kernels too (`Cover`). It is for loops beside each other that may be one loop written in parts:
+`for i in 0..4: O[i] = X[i]` beside `for i in 4..8: O[i] = X[i]`, or two triangles that make a square. The parts store
+through one index map and differ only in where they run. So each part is a finite set of trips of that map, of any shape.
+
+**The rule** (`FillCover`). Take the box around the trips of all the parts: in each coordinate, from the least value any
+trip has to the greatest. This is the cover. The parts are one loop when no two share a trip and together they have as
+many trips as the cover. How two parts lie to each other is not looked at, and any number of parts is asked at once.
+
+- *It never says yes wrongly* (`cover_count`). Parts inside a finite set that share no point and have as many points as
+  the set are that set.
+- *It never says no wrongly for a box along the loops* (`cover_only`, `cover_judges`). Where the parts together are a box
+  of trips, that box is their cover. So there is no other box to try.
+- *The order of the parts does not matter, nor how they are grouped* (`cover_order`, `cover_groups`). Joining two parts at
+  a time is not the same: five boxes laid as a pinwheel are 3 by 3, and no two of them are a box (`Examples`).
+
+**Two things must hold beside the count.**
+
+- *No two parts share a point.* `{0, 1}`, `{1, 2}` and `{4}` have as many points as `0..5` and are not `0..5`. Parts that
+  are the whole have too many points exactly when two share one (`cover_count_apart`). For stores this is given, since a
+  kernel stores each cell once.
+- *Points are counted, not trips.* The two are the same where the columns of the map are independent: then two parts share
+  a trip exactly when they share a cell, and a part has as many cells as trips (`cover_cells`). A loop that the cell does
+  not read makes more trips than cells, and has to be left out first.
+
+**The one loop is written, not only shown to exist** (`Place.over`, `cover_place`). It has the columns of the map, the
+ranges of the cover, and the corner moved to the least trip of the cover. Its trip `x` stands where the map has the trip
+`x` past that one. Where the columns are independent and no two parts share a cell, the parts touch exactly the cells of
+that loop where the count says so, and nowhere else (`cover_one_loop`).
+
+**A part may be written with its own corner,** as `O[i + 4]` over `0..4`. Two places with the same columns are one map over
+shifted trips exactly when their corners differ by a whole-number sum of the columns (`one_map`), and with independent
+columns there is one such shift at most (`one_map_shift`). That part is the trips `4..8` of `O[i]` (`one_map_part`).
+
+**The ranges say it with no trip listed.** Two boxes share a trip exactly when their ranges overlap in every coordinate
+(`trip_boxes_meet`). A box has the product of its ranges as its count (`trip_box_count`), and the cover of boxes is read
+off their ends (`trip_ends`). Where an inner range reads the loops around it, the count is the sum of its lengths
+(`inner_count`), so the triangle `j in 0..i + 1` under `i in 0..n` has `n * (n + 1) / 2` trips (`triangle_count`).
+
+**Where this stops.** The cover is a box along the loops, so a nest in another direction is not found. The trips `(a, 0)`
+and `(a + 1, 1)`, for `a` in `0..4`, have a cover of 5 by 2, which is 10 trips for their 8, and the rule says no. Yet their
+cells are one proper box with the sides `(1, 0)` by 4 and `(1, 1)` by 2, by `box_new_side`: a nest in which each row starts
+one further on. Which directions to use there is not said here. Also outside: parts with different columns, a step between
+corners that is no whole-number sum of them, parts of which only some are one loop, and whether one nest keeps every load
+behind its store.
+
 ## What a person reviews
 
 Lean checks every proof, but not that the definitions say what we mean. A person reads four things, in this order, and
@@ -555,12 +602,14 @@ and what the form is, and the statements from `range_exists` to `range_test` say
 `Several` says what an expression, a sum of parts, its form and a grid are, and the statements from `along_eval` to
 `box_form_settles` say the rest. For repeated work, `Work` says what it is, and the statements from `work_by_count` to
 `work_independent` say the rest. For places whose cell is a whole-number sum, `Place` says what a place, its box and a
-tie are, and the statements from `place_box` to `share_ahead` say the rest.
+tie are, and the statements from `place_box` to `share_ahead` say the rest. For sibling loops of one index map, `Cover`
+says what the cover, the rule and the one loop are, and the statements from `cover_count` to `triangle_count` say the
+rest.
 
 `Examples` shows the definitions at work: the matrix product, splitting and merging heads, masked rows, irregular
 kernels, choices and clamps, a whole attention, sets of points cut into boxes, expressions of one loop variable and of
-several, with no size and on fixed ranges, arguments that repeat or do not, and places that read the same cells, are one
-place, or are tied. Its checks run in every build. `Rebuild` computes the normal form of a kernel for them, and decides
+several, with no size and on fixed ranges, arguments that repeat or do not, places that read the same cells, are one
+place, or are tied, and sibling loops that are one loop or are not. Its checks run in every build. `Rebuild` computes the normal form of a kernel for them, and decides
 whether a kernel is normal. That no short spelling exists is decided by solving for one, which finds it wherever there
 is one (`short_iff`). No theorem rests on `Rebuild`.
 
@@ -572,7 +621,7 @@ step: `Terms` (a term has one spelling), `Index` (an integer has one spelling), 
 (sharing has one result), `Facts` (the facts about joining and sharing), `Straight` (an expression of one loop variable
 has one normal form), `OnRange` (a function on a fixed range has one), `Split` (expressions of several loop variables),
 `OneToOne` (when two trips pass the same arguments), `SameCells` (when two places read the same cells), `OnePlace` (when
-two places are one), and `Tied` (how a reader is tied to its writer). A proof changes no statement: a lemma that cannot
+two places are one), `Tied` (how a reader is tied to its writer), and `OneLoop` (when sibling loops are one loop). A proof changes no statement: a lemma that cannot
 be proved as it stands is a finding about the definitions.
 
 ## Building, and what fails the build
@@ -588,8 +637,8 @@ Never build Mathlib from source: where `lake build` starts to compile it, the fe
 A build that passes means every proof is complete. Two checks hold that:
 
 - `Axioms` holds the three theorems, those about boxes, those about sharing, the facts about joining and sharing, those
-  about expressions of loop variables and functions on a range, those about repeated work, and those about places, to
-  their statements and to the three axioms of Lean's own logic (`propext`, `Classical.choice`, `Quot.sound`). A `sorry`
+  about expressions of loop variables and functions on a range, those about repeated work, those about places, and those
+  about sibling loops, to their statements and to the three axioms of Lean's own logic (`propext`, `Classical.choice`, `Quot.sound`). A `sorry`
   anywhere under a theorem, or a new axiom, is an error.
 - The target builds with `--wfail`, so a warning fails it. Lean only warns of a `sorry`, and this catches one in a lemma
   that no theorem rests on. A plain `lake build` does not: use it while a proof is open.

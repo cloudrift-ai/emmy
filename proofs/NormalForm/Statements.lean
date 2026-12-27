@@ -889,7 +889,8 @@ def cover_order : Prop :=
 
 /-- **Nor does grouping them.** Join each group into one part, whatever its shape, and ask of the groups: the cover is
 that of all the parts. The answer is too, where no two parts share a trip. This has to be said, since a part joined
-with itself is that part. A group need not be a box, and there may be no two parts that are one. -/
+with itself is that part. A group need not be a box, and there may be no two parts that are one together
+(`Examples`). -/
 def cover_groups : Prop :=
   ∀ (n : ℕ) (groups : List (List (Finset (Fin n → ℤ)))),
     cover (groups.map together) = cover groups.flatten ∧
