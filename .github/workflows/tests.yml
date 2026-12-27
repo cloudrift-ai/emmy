@@ -140,8 +140,8 @@ jobs:
           "$CUDA_HOME/bin/ptxas" --version
           make test
 
-  package:
-    name: PyPI package dry run
+  # The PyPI package, built as a release builds it and not published.
+  pypi:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     # The wheel's platform tag follows the runner's glibc: auditwheel repairs to the newest manylinux policy it
