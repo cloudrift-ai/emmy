@@ -1020,6 +1020,8 @@ form cases did not load there: its 780 tests counted as 48 errors, in every run 
 mended, at 3e0cdeff3: **726 failed, 10,199 passed, no errors.** The 75 form cases that fail there are the ones that
 fail on the Mac, where the count is 86 with the settle and answer cases.
 
+**The last run of the night, at 7c1e15eaf: 712 failed, 10,197 passed, no errors.**
+
 **Tests of the old form.** Two files that check a kernel's text now read it written out with its one loop in its
 digits, and name the loops as that reading does (`a0_d1` for `a1`): 12 tests pass again. That is the way to mend
 most of the tests that read a kernel's statements. Four of them still fail, and for a reason worth the owner's eye:
