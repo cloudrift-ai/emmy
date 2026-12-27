@@ -1114,7 +1114,9 @@ budget writes the chain out, and the answer is the roll, never a smaller region.
   body is a set of definitions, and the order of its text says nothing: a statement stands behind the ones of its scope
   that store what it loads (`stores_ahead_of_loads`), ahead of every step that reads the order. Two stores of one
   buffer write other cells, so in the canonical order neither waits on the other, and to the numbering the stores of a
-  buffer are a set: a store's number reads no store ahead of it, and a load reads all of them.
+  buffer are a set: a store's number reads no store ahead of it, and a load reads all of them. Where two stores may
+  store one cell, at some trips of the loops of each, the one given last stands behind the other and stores that cell
+  last: one test of whole-number sums over the two sets of trips, each loop inside the range it states.
 
 - `simplify_body` and `inline_literals` — an operation whose operands are all literals folds to the value it computes
   at the type it computes at (a sum of integers wraps at 64 bits, a true division reads its operands at f32), the

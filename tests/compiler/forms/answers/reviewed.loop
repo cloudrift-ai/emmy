@@ -1157,3 +1157,24 @@ for i in 0..2:
         w when true
       t <- add(t, v) over k
     O[i, j] = t
+# kernel: two loops that store the same cells of one buffer, the one given last stores them last
+for j in 0..8:
+  v = load X[j]
+  B[j] = v
+for k in 0..8:
+  w = load Y[k]
+  B[7 - k] = w
+# kernel: the same two loops in the other order
+for k in 0..8:
+  w = load Y[k]
+  B[7 - k] = w
+for j in 0..8:
+  v = load X[j]
+  B[j] = v
+# kernel: two loops that store other cells of one buffer under ranges, in either order one form
+for k in 4..8 of 8:
+  w = load Y[k]
+  B[k] = w
+for j in 0..4 of 8:
+  v = load X[j]
+  B[j] = v
