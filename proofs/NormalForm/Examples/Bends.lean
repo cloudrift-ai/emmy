@@ -58,15 +58,6 @@ example : coarsest zigzag 4 = [2, 2] ∧ coarsest zigzag 3 = [2, 1] ∧ InLines 
 /-- `a < 4 ? a : a - 4` over `0..8`: the cells `0..4` twice. -/
 def twice : Bent 1 1 := bent1 8 (.choose (.le x 3) x (x - 4))
 
--- Neither piece repeats, and the two read a common cell: `u = v` solves the one equation. So the whole repeats.
-example : ¬ WorkRepeats (tripsOf (twice.piece (at1 0 4)).range) (entries (twice.piece (at1 0 4)).cell) ∧
-    ¬ WorkRepeats (tripsOf (twice.piece (at1 4 4)).range) (entries (twice.piece (at1 4 4)).cell) := by decide
-example : WorkRepeats (tripsOf twice.range) (entries twice.cell) := by
-  refine (bent_repeats _ _ twice (cut1 [4, 4]) (by decide)).2
-    (.inr ⟨at1 0 4, by decide, at1 4 4, by decide, by decide, ?_⟩)
-  exact (pieces_meet_alone _ _ _ _ 0 (by decide) (by decide) fun _ => .inl fun i hi => absurd (Subsingleton.elim i 0) hi).2
-    (by decide)
-
 /-- `X[10 * k + (a < 4 ? a : a + 6)]` for `k` in `0..2` and `a` in `0..8`. -/
 def carried : Bent 2 1 := ⟨![2, 8], point1 0, partsOf ![![(10 : ℤ) * x], ![.choose (.le x 3) x (x + 6)]]⟩
 

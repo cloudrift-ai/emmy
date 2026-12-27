@@ -16,8 +16,6 @@ namespace NormalForm
 
 variable {α : Type} {n m : ℕ}
 
-/-! ### The count -/
-
 section Count
 
 variable [DecidableEq α]
@@ -98,30 +96,6 @@ theorem fill_iff {parts : List (Finset (Fin n → ℤ))} (apart : parts.Pairwise
     together parts = cover parts ↔ countOf parts = (cover parts).card :=
   ⟨fun h => ((cover_count_apart _ _ parts h).2).2 apart, cover_count _ _ parts (cover_around _ _).1 apart⟩
 
-theorem cover_judges : Statement.cover_judges := fun _ _ apart => .trans
-  ⟨fun ⟨_, _, h⟩ => h.trans (cover_only _ _ _ _ h).symm, fun h => ⟨_, _, h⟩⟩ (fill_iff apart)
-
-/-! ### The order of the parts -/
-
-theorem cover_congr {parts others : List (Finset (Fin n → ℤ))} (h : together parts = together others) :
-    cover parts = cover others := by rw [cover, cover, h]
-
-theorem cover_order : Statement.cover_order := fun _ parts others perm => by
-  have same : cover parts = cover others := cover_congr (Finset.ext fun x => by simp [perm.mem_iff])
-  rw [FillCover, FillCover, same, perm.pairwise_iff fun h => h.symm, countOf, (perm.map _).sum_eq]
-  exact ⟨rfl, Iff.rfl⟩
-
-theorem cover_groups : Statement.cover_groups := fun _ groups => by
-  have union : together (groups.map together) = together groups.flatten := Finset.ext fun x => by
-    simp only [mem_together, List.mem_map, List.mem_flatten]
-    aesop
-  have same := cover_congr union
-  refine ⟨same, fun apart => ?_⟩
-  have between : (groups.map together).Pairwise Disjoint := List.pairwise_map.2 <|
-    (List.pairwise_flatten.1 apart).2.imp fun h => disjoint_together.2 fun T hT =>
-      (disjoint_together.2 fun S hS => (h S hS T hT).symm).symm
-  rw [FillCover, FillCover, and_iff_right apart, and_iff_right between, ← fill_iff apart, ← fill_iff between, union, same]
-
 /-! ### From trips to cells -/
 
 theorem cell_add (P : Place n m) (x y : Fin n → ℤ) : P.cell (x + y) = P.cell x + ∑ i, y i • P.column i := by
@@ -131,9 +105,6 @@ theorem cell_add (P : Place n m) (x y : Fin n → ℤ) : P.cell (x + y) = P.cell
 theorem cell_injective {P : Place n m} (h : LinearIndependent ℤ P.column) : Function.Injective P.cell :=
   fun x y same => funext fun i => sub_eq_zero.1 <| Fintype.linearIndependent_iff.1 h (fun i => x i - y i) (by
     simpa only [sub_smul, Finset.sum_sub_distrib, sub_eq_zero] using add_left_cancel same) i
-
-theorem cover_cells : Statement.cover_cells := fun _ _ _ h S _ =>
-  ⟨(Finset.disjoint_image (cell_injective h)).symm, Finset.card_image_of_injective S (cell_injective h)⟩
 
 /-- A box of trips is the box from nought with the same ranges, moved. -/
 theorem box_moved (P Q : Place n m) (lo hi : Fin n → ℤ) (range : ∀ i, Q.range i = (hi i - lo i).toNat)
@@ -154,10 +125,6 @@ theorem cover_place : Statement.cover_place := fun n m P parts => by
     simp only [Place.over]
     omega
   · exact ind.comp _ Subtype.val_injective
-
-theorem cover_one_loop : Statement.cover_one_loop := fun _ _ P parts ind apart => by
-  rw [(cover_place _ _ P parts).2.1, (Finset.image_injective (cell_injective ind)).eq_iff]
-  exact fill_iff (apart.imp fun h => (cover_cells _ _ P ind _ _).1.2 h)
 
 /-! ### Two corners, one map -/
 

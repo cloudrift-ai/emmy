@@ -24,12 +24,6 @@ theorem planeMap_independent : LinearIndependent ℤ planeMap.column := all_inde
 /-- The rows `0..4` and `4..8`. -/
 def twoRows : List (Finset (Fin 1 → ℤ)) := [tripBox ![0] ![4], tripBox ![4] ![8]]
 
--- They are one loop of 8 from the cell 0.
-example : FillCover twoRows ∧ cover twoRows = tripBox ![0] ![8] := by decide
-example : (lineMap.over twoRows).range = ![8] ∧ (lineMap.over twoRows).corner = point1 0 := by decide
-example : (together twoRows).image lineMap.cell = (lineMap.over twoRows).cells :=
-  (cover_one_loop _ _ lineMap twoRows lineMap_independent (by decide)).2 (by decide)
-
 /-- `O[i + 4]` over `0..4`. -/
 def lineFrom4 : Place 1 1 := { lineMap with corner := point1 4 }
 
@@ -40,12 +34,6 @@ example : lineFrom4.cells = (tripBox ![4] ![8]).image lineMap.cell := by
 example (k : Fin 1 → ℤ) (h : ∀ x, lineFrom4.cell x = lineMap.cell (x + k)) : k = ![4] :=
   one_map_shift _ _ lineMap lineFrom4 lineMap_independent 0 0 k ![4] rfl (h 0) (by decide)
 example : lineMap.cells ∪ lineFrom4.cells = (lineMap.over twoRows).cells := by decide
-
--- Three parts asked together, in two orders.
-def thirdsOf8 : List (Finset (Fin 1 → ℤ)) := [tripBox ![0] ![2], tripBox ![2] ![5], tripBox ![5] ![8]]
-example : FillCover thirdsOf8 ∧ cover thirdsOf8 = tripBox ![0] ![8] := by decide
-example : FillCover [tripBox ![5] ![8], tripBox ![0] ![2], tripBox ![2] ![(5 : ℤ)]] :=
-  (cover_order _ thirdsOf8 _ (by decide)).2.1 (by decide)
 
 /-- Five boxes laid as a pinwheel: 1 by 2, 2 by 1, 1 by 2, 2 by 1, and the trip in the middle. -/
 def pinwheel : List (Finset (Fin 2 → ℤ)) :=
@@ -60,13 +48,6 @@ example : pinwheel.Pairwise fun S T => ¬ FillCover [S, T] := by decide
 def triangles : List (Finset (Fin 2 → ℤ)) :=
   [withInner (tripBox ![0] ![4]) (fun _ => 0) fun x => x 0 + 1,
     withInner (tripBox ![0] ![4]) (fun x => x 0 + 1) fun _ => 4]
-
--- They have 10 and 6 trips, and are together the 4 by 4 box.
-example : triangles.map Finset.card = [10, 6] ∧ FillCover triangles ∧
-    cover triangles = tripBox ![0, 0] ![4, 4] := by decide
-example : (planeMap.over triangles).range = ![4, 4] ∧
-    (together triangles).image planeMap.cell = (planeMap.over triangles).cells :=
-  ⟨by decide, (cover_one_loop _ _ planeMap triangles planeMap_independent (by decide)).2 (by decide)⟩
 
 -- That no two parts share a trip has to be asked beside the count. `{0, 1}`, `{1, 2}` and `{4}` have 5 trips, as `0..5`
 -- has. They are not `0..5`, since they share the trip 1 and miss the trip 3.
@@ -102,13 +83,6 @@ example : FillCover [tripBox ![0, 0] ![1000, 4096], tripBox ![1000, 0] ![1999, (
 
 /-- The trips `(a, 0)` and `(a + 1, 1)`, for `a` in `0..4`. -/
 def slanted : List (Finset (Fin 2 → ℤ)) := [tripBox ![0, 0] ![4, 1], tripBox ![1, 1] ![5, 2]]
-
--- They share no trip, and have 8 trips for a cover of 5 by 2. So the rule says no, and they are no box of trips.
-example : slanted.Pairwise Disjoint ∧ countOf slanted = 8 ∧ cover slanted = tripBox ![0, 0] ![5, 2] ∧
-    (cover slanted).card = 10 := by decide
-example : ¬ ∃ lo hi, together slanted = tripBox lo hi := by
-  rw [cover_judges _ _ (by decide)]
-  decide
 
 /-- Yet their cells are one proper box, with the sides `(1, 1)` by 2 and `(1, 0)` by 4: each row starts one further
 on. -/

@@ -3,6 +3,7 @@ import NormalForm.Bent
 import NormalForm.Box
 import NormalForm.ByPieces
 import NormalForm.Check
+import NormalForm.Core
 import NormalForm.Cover
 import NormalForm.Cut
 import NormalForm.Deeper

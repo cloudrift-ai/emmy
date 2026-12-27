@@ -110,37 +110,11 @@ def box_exists : Prop :=
 
 `IsCut` is the rule. -/
 
-/-- **One cut.** Every finite set of points has exactly one. -/
-def cut_unique : Prop := ∀ (m : ℕ) (S : Finset (Point m)), ∃! boxes : List (Box m), IsCut S boxes
-
-/-- The boxes of a cut share no point, and their points together are the set. -/
-def cut_partition : Prop :=
-  ∀ (m : ℕ) (S : Finset (Point m)) (boxes : List (Box m)), IsCut S boxes →
-    boxes.Pairwise (fun b c => Disjoint b.cells c.cells) ∧ ∀ p, p ∈ S ↔ ∃ b ∈ boxes, p ∈ b.points
-
-/-- Every piece is a box in canonical spelling, so its points have no other (`box_unique`). -/
-def cut_pieces : Prop :=
-  ∀ (m : ℕ) (S : Finset (Point m)) (boxes : List (Box m)), IsCut S boxes → ∀ b ∈ boxes, b.Proper ∧ b.Canonical
-
-/-- **A box stays whole.** The cut of the points of a box is one box, the canonical spelling of that box. -/
-def cut_box : Prop :=
-  ∀ (m : ℕ) (b : Box m), b.Proper →
-    ∃ c : Box m, c.Proper ∧ c.Canonical ∧ b.SamePoints c ∧ ∀ boxes, IsCut b.cells boxes ↔ boxes = [c]
-
-/-- The corners of a cut are in strictly rising order. -/
-def cut_corners : Prop :=
-  ∀ (m : ℕ) (S : Finset (Point m)) (boxes : List (Box m)), IsCut S boxes →
-    boxes.Pairwise fun b c => b.corner < c.corner
-
 /-- **A box has one set of edges, whatever the corner.** Two boxes with the same points have the same sides, up to their
 order and the end each edge is walked from. Neither has to be in canonical spelling. -/
 def box_sides : Prop :=
   ∀ (m : ℕ) (b c : Box m), b.Proper → c.Proper → b.SamePoints c →
     (b.sides.map Box.forwards).Perm (c.sides.map Box.forwards)
-
-/-- The corner of a box in canonical spelling is the least of its points. -/
-def box_corner : Prop :=
-  ∀ (m : ℕ) (b : Box m), b.Proper → b.Canonical → b.corner ∈ b.points ∧ ∀ p ∈ b.points, b.corner ≤ p
 
 end Statement
 

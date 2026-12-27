@@ -16,12 +16,6 @@ namespace NormalForm
 
 variable {ι κ : Type}
 
-theorem workRepeats_iff {trips : Set (ι → ℕ)} {g : κ → (ι → ℕ) → ℤ} :
-    WorkRepeats trips g ↔ ¬ Set.InjOn (fun x k => g k x) trips := by
-  simp only [WorkRepeats, Set.InjOn, funext_iff (β := fun _ : κ => ℤ)]
-  push Not
-  exact ⟨fun ⟨x, hx, y, hy, ne, h⟩ => ⟨x, hx, y, hy, h, ne⟩, fun ⟨x, hx, y, hy, h, ne⟩ => ⟨x, hx, y, hy, ne, h⟩⟩
-
 theorem repeatsBelow_iff {n : ℕ} {f : κ → ℕ → ℤ} :
     RepeatsBelow n f ↔ ¬ Set.InjOn (fun x k => f k x) (Set.Iio n) := by
   simp only [RepeatsBelow, Set.InjOn, funext_iff, Set.mem_Iio]
@@ -29,32 +23,6 @@ theorem repeatsBelow_iff {n : ℕ} {f : κ → ℕ → ℤ} :
   exact ⟨fun ⟨x, hx, y, hy, ne, h⟩ => ⟨x, hx, y, hy, h, ne⟩, fun ⟨x, hx, y, hy, h, ne⟩ => ⟨x, hx, y, hy, ne, h⟩⟩
 
 /-! ### The split -/
-
-theorem work_by_groups : Statement.work_by_groups := by
-  intro ι κ γ _ group of r g reads
-  constructor
-  · rintro ⟨x, hx, x', hx', ne, same⟩
-    obtain ⟨i, hi⟩ := Function.ne_iff.1 ne
-    refine ⟨fun j => (hx j).pos, group i, fun j => x j, fun j => hx j, fun j => x' j, fun j => hx' j,
-      fun h => hi (congrFun h ⟨i, rfl⟩), fun ⟨k, hk⟩ => ?_⟩
-    have at_ (z : ι → ℕ) : inGroup group (group i) (g k) (fun j => z j) = g k z :=
-      reads k _ _ fun j hj => dite_eq_left (hj.trans hk)
-    exact (at_ x).trans ((same k).trans (at_ x').symm)
-  · rintro ⟨pos, c, y, hy, y', hy', ne, same⟩
-    obtain ⟨i, hi⟩ := Function.ne_iff.1 ne
-    have inside {z : {i // group i = c} → ℕ} (hz : z ∈ tripsOf fun i : {i // group i = c} => r i) :
-        (fun i => if h : group i = c then z ⟨i, h⟩ else 0) ∈ tripsOf r := fun j => by
-      dsimp only
-      split
-      exacts [hz _, pos j]
-    refine ⟨_, inside hy, _, inside hy', fun h => hi (by simpa [i.2] using congrFun h i.1), fun k => ?_⟩
-    by_cases hk : of k = c
-    · exact same ⟨k, hk⟩
-    · exact reads k _ _ fun j (hj : group j = of k) => by simp [hj, hk]
-
-theorem work_unread : Statement.work_unread := fun _ _ _ _ _ => by simp [WorkRepeats, Set.Nontrivial]
-
-theorem work_no_trip : Statement.work_no_trip := fun _ _ _ _ ⟨i, hi⟩ ⟨_, hx, _⟩ => by simpa [hi] using hx i
 
 theorem reads_one : Statement.reads_one := fun _ i f =>
   ⟨fun h => ⟨fun v => f fun _ => v, fun x => h x (fun _ => x i) fun _ hj => by rw [hj]⟩,
@@ -77,57 +45,11 @@ theorem work_by_coordinates : Statement.work_by_coordinates := by
     · simpa [hk] using same ⟨k, hk⟩
     · simp [hk]
 
-theorem work_free_coordinate : Statement.work_free_coordinate := by
-  classical
-  intro ι κ r g i pos two reads
-  refine ⟨0, pos, Function.update (0 : ι → ℕ) i 1, fun j => ?_, fun h => by simpa using congrFun h i,
-    fun k => reads k _ _ fun j hj => by simp [show j ≠ i from hj]⟩
-  by_cases h : j = i
-  · subst h; simpa
-  · simpa [h] using pos j
-
 /-! ### One coordinate -/
 
 theorem coordinate_by_values : Statement.coordinate_by_values := fun _ n _ => by
   rw [repeatsBelow_iff, List.nodup_map_iff_inj_on List.nodup_range]
   simp [Set.InjOn]
-
-theorem coordinate_back : Statement.coordinate_back := fun _ n f => by
-  rw [repeatsBelow_iff, not_not]
-  exact ⟨fun h => ⟨_, fun x hx => h.leftInvOn_invFunOn hx⟩, fun ⟨_, h⟩ => Set.LeftInvOn.injOn h⟩
-
-theorem coordinate_settled : Statement.coordinate_settled :=
-  fun _ _ _ k h ⟨x, hx, x', hx', ne, same⟩ => ne (h x hx x' hx' (same k))
-
-theorem coordinate_line : Statement.coordinate_line := fun κ n f k a b ha h =>
-  coordinate_settled κ n f k fun x hx x' hx' e => by
-    rw [h x hx, h x' hx'] at e
-    exact_mod_cast mul_left_cancel₀ ha (add_right_cancel e)
-
-theorem coordinate_quotient : Statement.coordinate_quotient := by
-  rintro κ n f k l d hk hl ⟨x, hx, x', hx', ne, same⟩
-  have q := same k
-  have m := same l
-  rw [hk x hx, hk x' hx'] at q
-  rw [hl x hx, hl x' hx'] at m
-  exact ne (by exact_mod_cast (Int.mul_ediv_add_emod x d).symm.trans (q ▸ m ▸ Int.mul_ediv_add_emod x' d))
-
-theorem coordinate_digits : Statement.coordinate_digits := by
-  rintro κ n f m d digit top ⟨x, hx, x', hx', ne, same⟩
-  have left : x / ∏ i ∈ Finset.range m, d i = x' / ∏ i ∈ Finset.range m, d i := by
-    obtain short | ⟨k, hk⟩ := top
-    · rw [Nat.div_eq_of_lt (hx.trans_le short), Nat.div_eq_of_lt (hx'.trans_le short)]
-    · exact_mod_cast (hk x hx).symm.trans ((same k).trans (hk x' hx'))
-  have all : ∀ j ≤ m, x / ∏ i ∈ Finset.range j, d i = x' / ∏ i ∈ Finset.range j, d i := fun j hj => by
-    induction hj using Nat.decreasingInduction with
-    | self => exact left
-    | of_succ j hj ih =>
-      obtain ⟨k, hk⟩ := digit j hj
-      have e : x / (∏ i ∈ Finset.range j, d i) % d j = x' / (∏ i ∈ Finset.range j, d i) % d j := by
-        exact_mod_cast (hk x hx).symm.trans ((same k).trans (hk x' hx'))
-      rw [Finset.prod_range_succ, ← Nat.div_div_eq_div_mul, ← Nat.div_div_eq_div_mul] at ih
-      rw [← Nat.div_add_mod (x / _) (d j), ih, e, Nat.div_add_mod]
-  exact ne (by simpa using all 0 m.zero_le)
 
 /-- One coordinate is decided by its values below `n`. -/
 instance RepeatsBelow.decidable [Fintype κ] (n : ℕ) (f : κ → ℕ → ℤ) : Decidable (RepeatsBelow n f) :=
@@ -137,21 +59,6 @@ instance RepeatsBelow.decidable [Fintype κ] (n : ℕ) (f : κ → ℕ → ℤ) 
 instance WorkRepeats.decidable [Fintype ι] [DecidableEq ι] [Fintype κ] (r : ι → ℕ) (args : κ → ι × Formula) :
     Decidable (WorkRepeats (tripsOf r) (formulaArguments args)) :=
   decidable_of_iff _ (work_by_coordinates ι κ (fun k => (args k).1) r fun k x => (args k).2.eval x).symm
-
-/-! ### The count, and a part of the trips -/
-
-theorem work_by_count : Statement.work_by_count := by
-  classical
-  intro ι κ _ r g
-  have box : tripsOf r = Fintype.piFinset fun i => Finset.range (r i) := by ext; simp [tripsOf]
-  have count : (tripsOf r).ncard = ∏ i, r i := by rw [box, Set.ncard_coe_finset]; simp
-  have finite : (tripsOf r).Finite := box ▸ Finset.finite_toSet _
-  refine ⟨count, ?_⟩
-  rw [workRepeats_iff, ← Set.ncard_image_iff finite, ← count]
-  exact (Set.ncard_image_le finite).lt_iff_ne.symm
-
-theorem work_inside : Statement.work_inside :=
-  fun _ _ _ _ _ sub no ⟨x, hx, x', hx', h⟩ => no ⟨x, sub hx, x', sub hx', h⟩
 
 /-! ### Whole-number sums -/
 

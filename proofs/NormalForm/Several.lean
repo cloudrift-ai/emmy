@@ -122,9 +122,6 @@ def SplitFormOf (f : (Fin n → ℕ) → ℤ) (S : SplitForm n) : Prop :=
 /-- The part of the variable `i`, as an expression of one variable. -/
 def MultiFormula.part (e : MultiFormula n) (i : Fin n) : Formula := (e.along i 0).sub (.lit (e.eval 0))
 
-/-- The normal form of an expression that splits, computed (`split_form_computed`). -/
-def MultiFormula.splitForm (e : MultiFormula n) : SplitForm n := ⟨e.eval 0, fun i => (e.part i).form⟩
-
 /-! ### The grid -/
 
 mutual
@@ -199,9 +196,6 @@ def SplitsOn (f : (Fin n → ℕ) → ℤ) (r : Fin n → ℕ) : Prop := ∃ c p
 def SplitFormOn (f : (Fin n → ℕ) → ℤ) (r : Fin n → ℕ) (S : SplitForm n) : Prop :=
   ∃ p, SplitsOnAs f r S.constant p ∧ ∀ i, FormOn (p i) (r i) (S.parts i)
 
-/-- The normal form on the box of a function that splits there, computed (`box_form_computed`). -/
-def splitFormOn (f : (Fin n → ℕ) → ℤ) (r : Fin n → ℕ) : SplitForm n := ⟨f 0, fun i => formOn (part f i) (r i)⟩
-
 /-! ## What is proved -/
 
 namespace Statement
@@ -225,20 +219,6 @@ def part_eval : Prop := ∀ (n : ℕ) (e : MultiFormula n) (i : Fin n), (e.part 
 /-- So a function splits exactly when it is the sum of what it adds along each axis. -/
 def splits_iff : Prop :=
   ∀ (n : ℕ) (f : (Fin n → ℕ) → ℤ), Splits f ↔ ∀ x, f x = f 0 + ∑ i, part f i (x i)
-
-/-- **An expression that splits has exactly one normal form,** and one that does not split has none. -/
-def split_form_exists : Prop :=
-  ∀ (n : ℕ) (e : MultiFormula n), (Splits e.eval → ∃! S, SplitFormOf e.eval S) ∧
-    (¬ Splits e.eval → ∀ S, ¬ SplitFormOf e.eval S)
-
-/-- `MultiFormula.splitForm` computes it. -/
-def split_form_computed : Prop :=
-  ∀ (n : ℕ) (e : MultiFormula n), Splits e.eval → SplitFormOf e.eval e.splitForm
-
-/-- **Two functions that split are equal exactly when their normal forms are the same.** -/
-def split_form_unique : Prop :=
-  ∀ (n : ℕ) (f g : (Fin n → ℕ) → ℤ) (S T : SplitForm n), SplitFormOf f S → SplitFormOf g T →
-    ((∀ x, f x = g x) ↔ S = T)
 
 /-- **Two functions that split are equal exactly when they agree on the axes,** the points with one variable at most that
 is not zero. -/
@@ -294,22 +274,6 @@ def box_split_unique : Prop :=
 def box_splits_iff : Prop :=
   ∀ (n : ℕ) (f : (Fin n → ℕ) → ℤ) (r : Fin n → ℕ),
     SplitsOn f r ↔ ∀ x, (∀ i, x i < r i) → f x = f 0 + ∑ i, part f i (x i)
-
-/-- **A function that splits on a box with a point has exactly one normal form there,** and one that does not split there
-has none. -/
-def box_form_exists : Prop :=
-  ∀ (n : ℕ) (f : (Fin n → ℕ) → ℤ) (r : Fin n → ℕ), (∀ i, 0 < r i) →
-    (SplitsOn f r → ∃! S, SplitFormOn f r S) ∧ (¬ SplitsOn f r → ∀ S, ¬ SplitFormOn f r S)
-
-/-- `splitFormOn` computes it. -/
-def box_form_computed : Prop :=
-  ∀ (n : ℕ) (f : (Fin n → ℕ) → ℤ) (r : Fin n → ℕ), (∀ i, 0 < r i) → SplitsOn f r →
-    SplitFormOn f r (splitFormOn f r)
-
-/-- **Two functions that split on a box agree on it exactly when their normal forms there are the same.** -/
-def box_form_unique : Prop :=
-  ∀ (n : ℕ) (f g : (Fin n → ℕ) → ℤ) (r : Fin n → ℕ) (S T : SplitForm n), SplitFormOn f r S → SplitFormOn g r T →
-    ((∀ x, (∀ i, x i < r i) → f x = g x) ↔ S = T)
 
 /-- **It settles at the form with no size,** once each range has twice as many places as the form of its part stores
 values. -/

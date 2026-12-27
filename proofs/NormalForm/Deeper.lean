@@ -308,21 +308,6 @@ def loops_meet_slices : Prop :=
   ∀ (n : ℕ) (L M : Loops (n + 2)), ¬ Disjoint L.trips M.trips ↔
     ∃ y ∈ L.outer.outer.trips, y ∈ M.outer.outer.trips ∧ (L.slice y).Meets (M.slice y)
 
-/-- **One level of the cover,** for any set of trips. It is a full nest exactly when its outer trips are one, it is its own
-cover row by row, and its starts and its stops are each one whole-number sum of the outer coordinates. -/
-def loops_level : Prop :=
-  ∀ (n : ℕ) (U : Finset (Fin (n + 1) → ℤ)), (∃ W : Loops (n + 1), W.Full ∧ W.trips = U) ↔
-    (∃ V : Loops n, V.Full ∧ V.trips = outerTrips U) ∧ rowCover [U] = U ∧
-      ∃ start stop : WholeSum n, ∀ x ∈ outerTrips U,
-        lowest (rowAt U x) (Fin.last n) = start.at x ∧ past (rowAt U x) (Fin.last n) = stop.at x
-
-/-- **The one nest is found whenever there is one,** at any depth, and also where parts share trips. The parts are full
-nests. -/
-def loops_around : Prop :=
-  ∀ (n : ℕ) (parts : List (Loops n)) (W : Loops n), (∀ P ∈ parts, P.Full) → W.Full →
-    W.trips = together (parts.map Loops.trips) →
-      (Loops.around parts).Full ∧ (Loops.around parts).trips = together (parts.map Loops.trips)
-
 /-- **Parts are together one full nest exactly when the rule says so.** They are full nests and no two share a trip. -/
 def loops_fill : Prop :=
   ∀ (n : ℕ) (parts : List (Loops n)), (∀ P ∈ parts, P.Full) → (parts.map Loops.trips).Pairwise Disjoint →

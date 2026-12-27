@@ -41,18 +41,6 @@ def then_ : Body κ α → Body κ α → Body κ α
   | store a rest, G => store a (rest.then_ G)
   | loop k inside rest, G => loop k inside (rest.then_ G)
 
-/-- One step of sharing: two loops with one key that stand in the same body become one loop, which holds what both hold.
-The statements `between` them stay. The two may stand anywhere: after a store, after a loop, or inside one. -/
-inductive Merge : Body κ α → Body κ α → Prop
-  | here (k : κ) (F between G rest : Body κ α) :
-      Merge (loop k F (between.then_ (loop k G rest))) (loop k (F.then_ G) (between.then_ rest))
-  | afterStore (a : α) {F G : Body κ α} : Merge F G → Merge (store a F) (store a G)
-  | afterLoop (k : κ) (inside : Body κ α) {F G : Body κ α} : Merge F G → Merge (loop k inside F) (loop k inside G)
-  | inside (k : κ) {F G : Body κ α} (rest : Body κ α) : Merge F G → Merge (loop k F rest) (loop k G rest)
-
-/-- Any number of steps of sharing, one after the other. -/
-abbrev Merges : Body κ α → Body κ α → Prop := Relation.ReflTransGen Merge
-
 /-- The keys of the loops that stand directly in the body. -/
 def keys : Body κ α → List κ
   | done => []
@@ -64,27 +52,6 @@ def Shared : Body κ α → Prop
   | done => True
   | store _ rest => rest.Shared
   | loop k inside rest => k ∉ rest.keys ∧ inside.Shared ∧ rest.Shared
-
-/-- No loop is empty. A loop with nothing inside is in no nest, so the nests do not say whether it is there. -/
-def NoEmptyLoop : Body κ α → Prop
-  | done => True
-  | store _ rest => rest.NoEmptyLoop
-  | loop _ inside rest => inside ≠ done ∧ inside.NoEmptyLoop ∧ rest.NoEmptyLoop
-
-/-- How many loops the body has, at every depth. -/
-def loops : Body κ α → ℕ
-  | done => 0
-  | store _ rest => rest.loops
-  | loop _ inside rest => inside.loops + rest.loops + 1
-
-/-- The two bodies are one up to the order of the statements in each body: a part of a body may change places with the
-part after it, here and inside every loop. -/
-inductive Reordered : Body κ α → Body κ α → Prop
-  | refl (F : Body κ α) : Reordered F F
-  | trans {F G H : Body κ α} : Reordered F G → Reordered G H → Reordered F H
-  | swap (F G : Body κ α) : Reordered (F.then_ G) (G.then_ F)
-  | store (a : α) {F G : Body κ α} : Reordered F G → Reordered (store a F) (store a G)
-  | loop (k : κ) {F G F' G' : Body κ α} : Reordered F G → Reordered F' G' → Reordered (loop k F F') (loop k G G')
 
 instance [DecidableEq κ] : DecidablePred (Shared (κ := κ) (α := α)) := go
 where
@@ -115,32 +82,6 @@ namespace Statement
 /-! ### Sharing every loop has one result
 
 `Body` is a body with shared loops, over any type of keys and any type of stores. -/
-
-/-- A step of sharing keeps the nests: none is lost, none is new, and each has the loops it had in the order it had them.
-Read from right to left, splitting a shared loop gives back nests that were there. -/
-def merge_nests : Prop := ∀ (κ α : Type) (F G : Body κ α), F.Merge G → F.nests.Perm G.nests
-
-/-- Each step leaves one loop fewer, so merging ends, whatever is merged first. -/
-def merge_loops : Prop := ∀ (κ α : Type) (F G : Body κ α), F.Merge G → G.loops + 1 = F.loops
-
-/-- No step is left exactly where no two loops in the same body have one key. -/
-def merge_done : Prop := ∀ (κ α : Type) (F : Body κ α), F.Shared ↔ ¬ ∃ G, F.Merge G
-
-/-- **Any order of merging has one result.** From every body, merging reaches one in which every loop is shared, and any
-two that it reaches are one up to the order of the statements in each body. -/
-def merge_one_result : Prop :=
-  ∀ (κ α : Type) (F : Body κ α),
-    (∃ G, F.Merges G ∧ G.Shared) ∧ ∀ G H, F.Merges G → F.Merges H → G.Shared → H.Shared → G.Reordered H
-
-/-- **The nests fix the shared body.** Two bodies in which every loop is shared, and none is empty, have the same nests
-exactly when they are one up to the order of the statements in each body. A nest that is there twice counts twice. -/
-def shared_unique : Prop :=
-  ∀ (κ α : Type) (F G : Body κ α), F.Shared → G.Shared → F.NoEmptyLoop → G.NoEmptyLoop →
-    (F.nests.Perm G.nests ↔ F.Reordered G)
-
-/-- Every list of nests has such a body. -/
-def shared_exists : Prop :=
-  ∀ (κ α : Type) (nests : List (List κ × α)), ∃ F : Body κ α, F.Shared ∧ F.NoEmptyLoop ∧ F.nests.Perm nests
 
 /-- **A relation between two nests is not enough.** Let `a` be alike `b`, and `b` alike `c`, but not `a` alike `c`. Then
 `{a, b}, {c}` and `{a}, {b, c}` are two ways to share with nothing left to share, and only the first has `a` and `b`

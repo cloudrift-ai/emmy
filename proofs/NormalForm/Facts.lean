@@ -22,21 +22,6 @@ theorem box_sides : Statement.box_sides := by
   obtain rfl := box_unique m b' c' pb pc cb cc fun p => (sb p).symm.trans ((h p).trans (sc p))
   exact eb.symm.trans ec
 
-theorem box_corner : Statement.box_corner := fun _ _ hb cb => ⟨mem_corner hb.2, fun _ => corner_le cb.1⟩
-
-/-! ### Stores that fill a box -/
-
-/-- The points passed are all different, all in the box, and as many as its points. So they are its points. -/
-theorem stores_fill : Statement.stores_fill := by
-  intro T P C V trips box pass f g inside once count
-  have passed : (trips.map pass).Perm box :=
-    (List.subperm_of_subset (List.Nodup.of_map f (by simpa [Function.comp_def] using once))
-      (by simpa [List.subset_def] using inside)).perm_of_length_le (by simp [count])
-  refine ⟨fun p hp => ?_, (passed.map f).nodup_iff.1 (by simpa [Function.comp_def] using once), ?_⟩
-  · obtain ⟨t, ht, rfl⟩ := List.mem_map.1 (passed.mem_iff.2 hp)
-    exact ⟨t, ⟨ht, rfl⟩, fun u hu => List.inj_on_of_nodup_map once hu.1 ht (congrArg f hu.2)⟩
-  · simpa [Function.comp_def] using passed.map fun p => (f p, g p)
-
 /-! ### Rules that ignore the order of the columns -/
 
 theorem reorder_injective (σ : Equiv.Perm (Fin m)) : Function.Injective (reorder σ) :=

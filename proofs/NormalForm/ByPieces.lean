@@ -24,56 +24,6 @@ theorem in_piece {B : Bent n m} {cut : Fin n → List ℕ} (h : B.Cut cut) {x : 
 
 /-! ### Repeated work -/
 
-/-- Repeated work of a cell, on trips of whole numbers. -/
-theorem repeats_iff {r : Fin n → ℕ} {cell : (Fin n → ℤ) → Point m} : WorkRepeats (tripsOf r) (entries cell) ↔
-    ∃ x y : Fin n → ℤ, (∀ i, 0 ≤ x i ∧ x i < r i) ∧ (∀ i, 0 ≤ y i ∧ y i < r i) ∧ x ≠ y ∧ cell x = cell y := by
-  constructor
-  · rintro ⟨x, hx, y, hy, ne, same⟩
-    exact ⟨fun i => x i, fun i => y i, fun i => ⟨Int.natCast_nonneg _, Int.ofNat_lt.2 (hx i)⟩,
-      fun i => ⟨Int.natCast_nonneg _, Int.ofNat_lt.2 (hy i)⟩, fun e => ne (funext fun i => Int.ofNat_inj.1 (congrFun e i)),
-      funext same⟩
-  · rintro ⟨x, y, hx, hy, ne, same⟩
-    have cast {z : Fin n → ℤ} (hz : ∀ i, 0 ≤ z i ∧ z i < r i) : (fun i => ((z i).toNat : ℤ)) = z :=
-      funext fun i => Int.toNat_of_nonneg (hz i).1
-    refine ⟨fun i => (x i).toNat, fun i => ?_, fun i => (y i).toNat, fun i => ?_, fun e => ne ?_, fun e => ?_⟩
-    · have := hx i; dsimp only; omega
-    · have := hy i; dsimp only; omega
-    · rw [← cast hx, ← cast hy]
-      exact funext fun i => congrArg Nat.cast (congrFun e i)
-    · simp only [entries, cast hx, cast hy, same]
-
-instance (r : Fin n → ℕ) (cell : (Fin n → ℤ) → Point m) : Decidable (WorkRepeats (tripsOf r) (entries cell)) :=
-  let trips := Fintype.piFinset fun i => Finset.Ico 0 (r i : ℤ)
-  decidable_of_iff (∃ x ∈ trips, ∃ y ∈ trips, x ≠ y ∧ cell x = cell y) <| by
-    simp only [repeats_iff, trips, Fintype.mem_piFinset, Finset.mem_Ico]
-    exact ⟨fun ⟨x, hx, y, hy, h⟩ => ⟨x, y, hx, hy, h⟩, fun ⟨x, y, hx, hy, h⟩ => ⟨x, hx, y, hy, h⟩⟩
-
-theorem bent_repeats : Statement.bent_repeats := by
-  intro n m B cut h
-  have back := (bent_trips n m B cut h).2
-  simp only [repeats_iff]
-  constructor
-  · rintro ⟨x, y, hx, hy, ne, same⟩
-    obtain ⟨p, hp, hx', ex⟩ := in_piece h (mem_bent.2 hx)
-    obtain ⟨q, hq, hy', ey⟩ := in_piece h (mem_bent.2 hy)
-    by_cases e : p = q
-    · subst e
-      exact .inl ⟨p, hp, _, _, mem_trips.1 hx', mem_trips.1 hy', fun e => ne (sub_left_injective e), by rw [ex, ey, same]⟩
-    · exact .inr ⟨p, hp, q, hq, e, Finset.not_disjoint_iff.2 ⟨_, mem_cells.2 ⟨_, hx', ex⟩, mem_cells.2 ⟨_, hy', by
-        rw [ey, same]⟩⟩⟩
-  · rintro (⟨p, hp, x, y, hx, hy, ne, same⟩ | ⟨p, hp, q, hq, ne, meet⟩)
-    · obtain ⟨hx', ex⟩ := back p hp x (mem_trips.2 hx)
-      obtain ⟨hy', ey⟩ := back p hp y (mem_trips.2 hy)
-      exact ⟨_, _, mem_bent.1 hx', mem_bent.1 hy', fun e => ne (add_right_cancel e), by rw [ex, ey, same]⟩
-    · obtain ⟨c, hc, hc'⟩ := Finset.not_disjoint_iff.1 meet
-      obtain ⟨x, hx, ex⟩ := mem_cells.1 hc
-      obtain ⟨y, hy, ey⟩ := mem_cells.1 hc'
-      obtain ⟨hx', ex'⟩ := back p hp x hx
-      obtain ⟨hy', ey'⟩ := back q hq y hy
-      refine ⟨_, _, mem_bent.1 hx', mem_bent.1 hy', fun e => ne ?_, by rw [ex', ey', ex, ey]⟩
-      refine ((bent_trips n m B cut h).1 _ hx').unique ⟨hp, by rwa [add_sub_cancel_right]⟩ ⟨hq, ?_⟩
-      rwa [e, add_sub_cancel_right]
-
 /-- An entry of a sum of points. -/
 theorem entry_sum (d : Fin n → ℤ) (v : Fin n → Point m) (e : Fin m) :
     ofLex (∑ i, d i • v i) e = ∑ i, d i * ofLex (v i) e :=

@@ -17,12 +17,6 @@ def upright : Place 2 2 := ⟨![2, 4], point 0 0, ![point 1 0, point 0 1]⟩
 /-- `O[i, 3 - j]` with the loop over `j` around the loop over `i`. -/
 def turned : Place 2 2 := ⟨![4, 2], point 0 3, ![point 0 (-1), point 1 0]⟩
 
--- They read the same cells, since their boxes have one spelling: the edges `(0, 1)` by 4 and `(1, 0)` by 2.
-example : upright.Proper ∧ turned.Proper := by decide
-#guard turned.box.spelling = ⟨point 0 0, [(point 0 1, 4), (point 1 0, 2)]⟩
-example : upright.cells = turned.cells :=
-  (same_cells _ _ _ upright turned (by decide) (by decide)).2 (congrArg₂ Box.mk (by decide) (by decide))
-
 -- The link between the trips: `(i, j)` of the first is `(3 - j, i)` of the second. No other map keeps the cell.
 example : ∀ x ∈ upright.trips, ![3 - x 1, x 0] ∈ turned.trips ∧ turned.cell ![3 - x 1, x 0] = upright.cell x := by decide
 

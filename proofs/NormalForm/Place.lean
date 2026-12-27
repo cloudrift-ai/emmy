@@ -139,11 +139,6 @@ def place_injective : Prop := ∀ (n m : ℕ) (P : Place n m), P.Proper → Set.
 def box_spelling : Prop :=
   ∀ (m : ℕ) (b : Box m), b.Proper → b.spelling.Proper ∧ b.spelling.Canonical ∧ b.SamePoints b.spelling
 
-/-- **Two proper places read the same cells exactly when their boxes have one canonical spelling.** -/
-def same_cells : Prop :=
-  ∀ (n k m : ℕ) (P : Place n m) (Q : Place k m), P.Proper → Q.Proper →
-    (P.cells = Q.cells ↔ P.box.spelling = Q.box.spelling)
-
 /-- **The link between their trips.** Where two proper places read the same cells, exactly one map `e` from the trips of
 the one to those of the other keeps the cell. It is one-to-one, and on the loops with two trips or more it is a renaming
 `σ` with some loops reversed. The columns say which: loop `σ i` has the range of `i`, and its column or the opposite

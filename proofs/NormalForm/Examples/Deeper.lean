@@ -84,12 +84,6 @@ example : (pyramid 0 1000000).Full ∧ (pyramid 0 1000000).count = 1000000 * 100
 /-- In two parts along the outermost loop. -/
 def pyramidParts : List (Loops 3) := [pyramid 0 2, pyramid 2 5]
 
--- They are found as one, with the ranges `0..5`, `0..i + 1` and `0..k + 1`.
-example : Loops.Fill pyramidParts ∧ ¬ (pyramid 0 2).Meets (pyramid 2 5) := by decide +kernel
-#guard spell (Loops.around pyramidParts) = [([], 0, [], 5), ([0], 0, [1], 1), ([0, 0], 0, [0, 1], 1)]
-example : (Loops.around pyramidParts).trips = together (pyramidParts.map Loops.trips) :=
-  (loops_around 3 pyramidParts (pyramid 0 5) (by decide +kernel) (by decide +kernel) (by decide +kernel)).2
-
 /-! In two parts along the innermost loop, `j in 0..1` and `j in 1..k + 1`. The second has no trip at `k = 0`, so it is
 written from `k = 1` and `i = 1`. -/
 

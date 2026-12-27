@@ -179,19 +179,9 @@ def coarsest_unique : Prop :=
     lengths = coarsest F n ↔ InLines F n lengths ∧
       ∀ p ∈ piecesFrom 0 lengths, p.1 + p.2 < n → ¬ LineOn F p.1 (p.2 + 1)
 
-/-- **No cut into lines has fewer pieces.** -/
-def coarsest_fewest : Prop :=
-  ∀ (m : ℕ) (F : ℕ → Point m) (n : ℕ) (lengths : List ℕ), InLines F n lengths →
-    (coarsest F n).length ≤ lengths.length
-
 /-- It has one piece exactly when `F` is a line all along the range. -/
 def coarsest_line : Prop :=
   ∀ (m : ℕ) (F : ℕ → Point m) (n : ℕ), 0 < n → (coarsest F n = [n] ↔ LineOn F 0 n)
-
-/-- **It reads the values below the range and nothing else.** So two ways to write a function have one cut where they agree
-on the range. -/
-def coarsest_values : Prop :=
-  ∀ (m : ℕ) (F G : ℕ → Point m) (n : ℕ), (∀ t < n, F t = G t) → coarsest F n = coarsest G n
 
 /-! ### A place with a threshold in a coordinate is its pieces
 
@@ -202,12 +192,6 @@ which that function is a line, not only the coarsest. -/
 def place_one_piece : Prop :=
   ∀ (n m : ℕ) (P : Place n m), (∀ i, 0 < P.range i) →
     P.asBent.trips = P.trips ∧ (∀ x ∈ P.trips, P.asBent.cell x = P.cell x) ∧ P.asBent.coarsest = fun i => [P.range i]
-
-/-- **The coarsest cut is fixed by the place.** Two bent places with the same ranges and the same cell at every trip have
-the same coarsest cut, however their functions are written, and under any cut they have the same pieces. -/
-def coarsest_fixed : Prop :=
-  ∀ (n m : ℕ) (B C : Bent n m), (∀ i, 0 < B.range i) → B.range = C.range → (∀ x ∈ B.trips, B.cell x = C.cell x) →
-    B.coarsest = C.coarsest ∧ ∀ cut, B.Cut cut → ∀ p ∈ piecesOf cut, B.piece p = C.piece p
 
 /-- There are as many pieces as the product of the numbers of pieces of each coordinate. So where one coordinate bends and
 each other one has one piece, they are the pieces of that coordinate. -/
@@ -230,13 +214,6 @@ def bent_reads : Prop :=
   ∀ (n m : ℕ) (B : Bent n m) (cut : Fin n → List ℕ), B.Cut cut → B.reads = ∑ p ∈ piecesOf cut, (B.piece p).reads
 
 /-! ### Repeated work, by pieces -/
-
-/-- **Two trips pass the same arguments exactly when two trips of one piece do, or two pieces read a common cell.** -/
-def bent_repeats : Prop :=
-  ∀ (n m : ℕ) (B : Bent n m) (cut : Fin n → List ℕ), B.Cut cut →
-    (WorkRepeats (tripsOf B.range) (entries B.cell) ↔
-      (∃ p ∈ piecesOf cut, WorkRepeats (tripsOf (B.piece p).range) (entries (B.piece p).cell)) ∨
-        ∃ p ∈ piecesOf cut, ∃ q ∈ piecesOf cut, p ≠ q ∧ ¬ Disjoint (B.piece p).cells (B.piece q).cells)
 
 /-- For one piece it is the question about whole-number sums (`work_of_sums`): some step that is not zero and is shorter
 than each range does not move the cell. -/

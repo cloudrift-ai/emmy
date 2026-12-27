@@ -66,9 +66,6 @@ structure SplitsTable (f : ℕ → ℤ) (L M : ℕ) (s : ℤ) : Prop where
 /-- The table of `f` below `L` does not split again. -/
 def LastTable (f : ℕ → ℤ) (L : ℕ) : Prop := ∀ M s, ¬ SplitsTable f L M s
 
-/-- The table below `L` becomes the one below `M` by splitting it again and again, or not at all. -/
-def SplitsDownTo (f : ℕ → ℤ) : ℕ → ℕ → Prop := Relation.ReflTransGen fun L M => ∃ s, SplitsTable f L M s
-
 /-! ## What is proved -/
 
 namespace Statement
@@ -118,12 +115,6 @@ def digit_none : Prop :=
 /-- The form of a line. -/
 def form_line : Prop := ∀ c s : ℤ, FormOf (fun x : ℕ => c + s * x) ⟨0, 1, [c, c + s]⟩
 
-/-- **On a whole number of periods the digits fill a box.** The numbers below `L * m` and the pairs of a leading digit below
-`m` and a trailing digit below `L` correspond one to one. -/
-def digit_box : Prop :=
-  ∀ L m : ℕ, Set.BijOn (fromDigits L) (tripsOf ![m, L]) (Set.Iio (L * m)) ∧
-    Set.InvOn (toDigits L) (fromDigits L) (tripsOf ![m, L]) (Set.Iio (L * m))
-
 /-- **There a function with one slope splits over its two digits.** The number is its value at 0, the part of the leading
 digit is the multiple `s * q`, and the part of the trailing one is the table less that number. -/
 def digit_parts : Prop :=
@@ -166,12 +157,6 @@ table below `L 0` is a sum of whole multiples of digits, plus the table below th
 def digit_chain : Prop :=
   ∀ (f : ℕ → ℤ) (k : ℕ) (L : ℕ → ℕ) (s : ℕ → ℤ), (∀ j < k, SplitsTable f (L j) (L (j + 1)) (s j)) → 0 < L 0 →
     ∀ x, f (x % L 0) = ∑ j ∈ Finset.range k, s j * (x % L j / L (j + 1) : ℕ) + f (x % L k)
-
-/-- **The last table is fixed by the function.** Start from any `L` for which it has one slope, and split the table in any
-order until it does not split again: the end is always the same. -/
-def digit_last : Prop :=
-  ∀ f : ℕ → ℤ, (∃ L s, OneSlope f L s) → ∃ M, LastTable f M ∧ ∀ L s, OneSlope f L s →
-    SplitsDownTo f L M ∧ ∀ N, SplitsDownTo f L N → LastTable f N → N = M
 
 end Statement
 

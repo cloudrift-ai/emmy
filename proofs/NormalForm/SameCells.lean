@@ -168,14 +168,6 @@ theorem same_points {P : Place n m} {Q : Place k m} (hP : P.Proper) (hQ : Q.Prop
     P.cells = Q.cells ↔ P.box.SamePoints Q.box := by
   simp only [Finset.ext_iff, place_box _ _ P hP.1, place_box _ _ Q hQ.1, Box.SamePoints]
 
-theorem same_cells : Statement.same_cells := by
-  intro n k m P Q hP hQ
-  obtain ⟨p1, c1, s1⟩ := box_spelling _ _ hP.2
-  obtain ⟨p2, c2, s2⟩ := box_spelling _ _ hQ.2
-  rw [same_points hP hQ]
-  exact ⟨fun h => box_unique _ _ _ p1 p2 c1 c2 fun p => (s1 p).symm.trans ((h p).trans (s2 p)),
-    fun h p => (s1 p).trans (h ▸ (s2 p).symm)⟩
-
 /-! ### The link between the trips -/
 
 /-- A finite set of points, not empty, that is moved into itself is not moved. -/

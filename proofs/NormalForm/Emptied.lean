@@ -131,17 +131,6 @@ def loops_join : Prop :=
       (Loops.Joined parts ↔ (parts.map Loops.trips).Pairwise Disjoint ∧
         ∃ W : Loops (n + 1), W.Full ∧ W.trips = together (parts.map Loops.trips))
 
-/-- **The nest is fixed by the trips.** Two lists of parts that are together the same full nest give one nest, with the same
-starts and stops, though the full parts may differ. -/
-def loops_join_same : Prop :=
-  ∀ (n : ℕ) (parts others : List (Loops n)) (W : Loops n), (∀ P ∈ parts, P.CanCut) → (∀ P ∈ others, P.CanCut) → W.Full →
-    W.trips = together (parts.map Loops.trips) → W.trips = together (others.map Loops.trips) →
-      Loops.join parts = Loops.join others
-
-/-- So `Loops.around` is a normal form of full nests. -/
-def loops_form : Prop :=
-  ∀ (n : ℕ) (L M : Loops n), L.Full → M.Full → (L.trips = M.trips ↔ Loops.around [L] = Loops.around [M])
-
 end Statement
 
 end NormalForm

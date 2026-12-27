@@ -335,13 +335,6 @@ theorem form_unique : Statement.form_unique := by
   · rintro rfl x
     rw [← form_says _ _ hF, form_says _ _ hG]
 
-theorem form_on_range : Statement.form_on_range := by
-  intro a b F G hF hG n
-  refine ⟨by simp only [form_says _ _ hF, form_says _ _ hG], fun hn => ?_⟩
-  rw [← form_unique a b F G hF hG]
-  exact ⟨fun h => agree_everywhere _ _ ⟨F.past, F.period⟩ ⟨G.past, G.period⟩ hF.straight hG.straight
-    fun x hx => h x (by omega), fun h x _ => h x⟩
-
 /-! ### The normal form, computed -/
 
 theorem isStraight_iff (e : Formula) (past period : ℕ) : e.isStraight past period ↔ Straight e.eval past period := by

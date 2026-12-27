@@ -16,8 +16,6 @@ open Finset fwdDiff
 
 variable {n : ℕ}
 
-/-! ### Guards -/
-
 namespace Stairs
 
 theorem cut_has {S : Stairs} {e start stop : Line} {x : Fin 2 → ℤ} : (S.cut e start stop).Has x ↔
@@ -91,8 +89,6 @@ theorem underAll_parts (S : Stairs) (guards : List Guard) (unit : ∀ g ∈ guar
     rw [this, List.forall_mem_cons, and_assoc]
 
 end Stairs
-
-/-! ### Whole-number sums -/
 
 namespace WholeSum
 
@@ -259,11 +255,6 @@ theorem box_inner_count {lo hi : Fin n → ℤ} (le : ∀ i, lo i ≤ hi i) {s t
   exact sum_congr rfl fun x _ => (WholeSum.less_at ..).symm
 
 end Loops
-
-/-! ### Polynomials by their differences
-
-`Low m f` says that `f` is a polynomial of degree below `m`: a step in any direction changes it by one of degree below
-`m - 1`. -/
 
 section Low
 
@@ -710,48 +701,6 @@ theorem fill_whole {parts : List (Loops n)} (full : ∀ P ∈ parts, P.Full) (ap
     · rw [sum_count full, ← count_eq fullA.never, same, h, Nat.cast_inj]
       exact (cover_count_apart _ _ _ rfl).2.2 apart
 
-/-- One level: what a set of trips needs to be a full nest, beside its outer trips being one. -/
-theorem level (U : Finset (Fin (n + 1) → ℤ)) : (∃ W : Loops (n + 1), W.Full ∧ W.trips = U) ↔
-    (∃ V : Loops n, V.Full ∧ V.trips = outerTrips U) ∧ rowCover [U] = U ∧ ∃ s t : WholeSum n, ∀ x ∈ outerTrips U,
-      lowest (rowAt U x) (Fin.last n) = s.at x ∧ past (rowAt U x) (Fin.last n) = t.at x := by
-  have one : together [U] = U := by simp
-  constructor
-  · rintro ⟨W, full, rfl⟩
-    cases W with | inside V s t => ?_
-    have outer : V.trips = outerTrips (inside V s t).trips := by
-      ext x
-      rw [mem_outer]
-      constructor
-      · exact fun hx => ⟨_, mem_rowAt.2 ⟨snoc_mem.2 ⟨hx, le_rfl, full.long hx⟩, Fin.init_snoc ..⟩⟩
-      · rintro ⟨y, hy⟩
-        obtain ⟨mem, rfl⟩ := mem_rowAt.1 hy
-        exact (mem_withInner.1 mem).1
-    refine ⟨⟨V, full.1, outer⟩, (row_cover_of (outer := V.trips) (lo := s.at) (hi := t.at) one).trans one, s, t, ?_⟩
-    intro x hx
-    rw [← outer] at hx
-    have long := full.long hx
-    constructor
-    · refine first_is ⟨_, mem_rowAt.2 ⟨snoc_mem.2 ⟨hx, le_rfl, long⟩, Fin.init_snoc ..⟩, Fin.snoc_last ..⟩ ?_
-      intro y hy
-      obtain ⟨mem, rfl⟩ := mem_rowAt.1 hy
-      exact (mem_withInner.1 mem).2.1
-    · refine past_is ⟨_, mem_rowAt.2 ⟨snoc_mem.2 ⟨hx, Int.le_sub_one_of_lt long, sub_one_lt _⟩,
-        Fin.init_snoc ..⟩, by rw [Fin.snoc_last]; ring⟩ ?_
-      intro y hy
-      obtain ⟨mem, rfl⟩ := mem_rowAt.1 hy
-      exact (mem_withInner.1 mem).2.2
-  · rintro ⟨⟨V, full, outer⟩, rows, s, t, ends⟩
-    refine ⟨inside V s t, ⟨full, fun x hx => ?_⟩, ?_⟩
-    · rw [outer] at hx
-      obtain ⟨y, hy⟩ := mem_outer.1 hx
-      have := in_ends hy (Fin.last n)
-      rw [(ends x hx).1, (ends x hx).2] at this
-      omega
-    · rw [← rows]
-      ext x
-      rw [rowCover, one, trips, mem_withInner, mem_withInner, outer]
-      exact and_congr_right fun hx => by rw [(ends _ hx).1, (ends _ hx).2]
-
 end Loops
 
 theorem Stairs.nest_trips (S : Stairs) : S.nest.trips = S.trips ∧ (S.rows.1 < S.rows.2 → S.nest.Full) := by
@@ -770,8 +719,6 @@ theorem Stairs.nest_trips (S : Stairs) : S.nest.trips = S.trips ∧ (S.rows.1 < 
     have := in_rows.1 h
     simp only [WholeSum.at, Fin.sum_univ_one, Matrix.cons_val_fin_one, Line.at] at this ⊢
     exact this.2.2
-
-/-! ### What the rules compute is decided -/
 
 namespace Loops
 
@@ -818,11 +765,6 @@ theorem loops_apart : Statement.loops_apart := fun _ _ _ => Loops.apart_of
 theorem loops_meet : Statement.loops_meet := fun _ _ _ => Loops.meets_iff
 
 theorem loops_meet_slices : Statement.loops_meet_slices := fun _ => Loops.share_slices
-
-theorem loops_level : Statement.loops_level := fun _ => Loops.level
-
-theorem loops_around : Statement.loops_around := fun _ _ _ full fullW h =>
-  (Loops.around_whole full fullW h).imp_right (·.trans h)
 
 theorem loops_fill : Statement.loops_fill := fun _ _ => Loops.fill_whole
 

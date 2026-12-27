@@ -502,98 +502,6 @@ theorem meets_comparisons {S T : Stairs}
 
 end Stairs
 
-/-! ### The cover row by row -/
-
-theorem mem_rowAt {U : Finset (Fin (n + 1) → ℤ)} {x : Fin n → ℤ} {y : Fin (n + 1) → ℤ} :
-    y ∈ rowAt U x ↔ y ∈ U ∧ Fin.init y = x := mem_filter
-
-theorem mem_outer {U : Finset (Fin (n + 1) → ℤ)} {x : Fin n → ℤ} : x ∈ outerTrips U ↔ (rowAt U x).Nonempty := by
-  simp [outerTrips, Finset.Nonempty, mem_rowAt]
-
-theorem in_ends {S : Finset (Fin n → ℤ)} {x : Fin n → ℤ} (h : x ∈ S) (i : Fin n) : lowest S i ≤ x i ∧ x i < past S i :=
-  mem_tripBox.1 (subset_ends S h) i
-
-theorem subset_row_cover (parts : List (Finset (Fin (n + 1) → ℤ))) : together parts ⊆ rowCover parts := fun x hx =>
-  have hx : x ∈ rowAt (together parts) (Fin.init x) := mem_rowAt.2 ⟨hx, rfl⟩
-  mem_withInner.2 ⟨mem_outer.2 ⟨x, hx⟩, in_ends hx _⟩
-
-/-- In a row that has a trip, the ends are inside those of the whole. -/
-theorem row_cover_subset (parts : List (Finset (Fin (n + 1) → ℤ))) : rowCover parts ⊆ cover parts := fun x hx => by
-  obtain ⟨some, lo, hi⟩ := mem_withInner.1 hx
-  have some := mem_outer.1 some
-  refine mem_tripBox.2 (Fin.lastCases ?_ fun i => ?_)
-  · have := ends_le some ((filter_subset _ _).trans (subset_ends (together parts))) (Fin.last n)
-    omega
-  · obtain ⟨y, hy⟩ := some
-    obtain ⟨hy, same⟩ := mem_rowAt.1 hy
-    have := in_ends hy i.castSucc
-    rwa [show y i.castSucc = x i.castSucc from congrFun same i] at this
-
-theorem row_cover_of {parts : List (Finset (Fin (n + 1) → ℤ))} {outer : Finset (Fin n → ℤ)} {lo hi : (Fin n → ℤ) → ℤ}
-    (h : together parts = withInner outer lo hi) : rowCover parts = together parts := by
-  refine Subset.antisymm (fun x hx => ?_) (subset_row_cover parts)
-  obtain ⟨some, le, lt⟩ := mem_withInner.1 hx
-  have some := mem_outer.1 some
-  rw [first_eq some] at le
-  rw [past_eq some] at lt
-  -- the least and the greatest trip of the row are trips of the nest, and so is what is between them
-  obtain ⟨y, hy, least⟩ := exists_mem_eq_inf' some (· (Fin.last n))
-  obtain ⟨z, hz, most⟩ := exists_mem_eq_sup' some (· (Fin.last n))
-  rw [least] at le
-  rw [most] at lt
-  obtain ⟨hy, sy⟩ := mem_rowAt.1 hy
-  obtain ⟨hz, sz⟩ := mem_rowAt.1 hz
-  rw [h, mem_withInner] at hy hz ⊢
-  rw [sy] at hy
-  rw [sz] at hz
-  exact ⟨hy.1, by omega, by omega⟩
-
-theorem row_cover_line (parts : List (Finset (Fin 2 → ℤ))) : (∃ W : Stairs, W.trips = rowCover parts) ↔
-    ∃ W : Stairs, outerTrips (together parts) = tripBox ![W.first] ![W.past] ∧ ∀ x ∈ outerTrips (together parts),
-      lowest (rowAt (together parts) x) 1 = W.start.at (x 0) ∧ past (rowAt (together parts) x) 1 = W.stop.at (x 0) := by
-  constructor
-  · rintro ⟨W, h⟩
-    have row {x : Fin 1 → ℤ} : x ∈ outerTrips (together parts) ↔ W.rows.1 ≤ x 0 ∧ x 0 < W.rows.2 := by
-      rw [Stairs.rows_iff, h]
-      constructor
-      · intro hx
-        obtain ⟨y, hy⟩ := mem_outer.1 hx
-        obtain ⟨mem, rfl⟩ := mem_rowAt.1 hy
-        exact ⟨y, subset_row_cover parts mem, rfl⟩
-      · rintro ⟨y, hy, same⟩
-        have : Fin.init y = x := funext (Fin.forall_fin_one.2 same)
-        exact this ▸ (mem_withInner.1 hy).1
-    refine ⟨⟨W.rows.1, W.rows.2, W.start, W.stop⟩, ?_, fun x hx => ?_⟩
-    · ext x
-      simp [row, mem_tripBox]
-    · have inside := row.1 hx
-      have some := mem_outer.1 hx
-      have lo := (mem_withInner.1 (h ▸ Stairs.start_mem inside)).2.1
-      have hi := (mem_withInner.1 (h ▸ Stairs.stop_mem inside)).2.2
-      have this (i : ℤ) : (Fin.init ![x 0, i] : Fin 1 → ℤ) = x := funext (Fin.forall_fin_one.2 rfl)
-      rw [this] at lo hi
-      have within : ∀ y ∈ rowAt (together parts) x, W.start.at (x 0) ≤ y 1 ∧ y 1 < W.stop.at (x 0) := fun y hy => by
-        obtain ⟨mem, rfl⟩ := mem_rowAt.1 hy
-        exact (Stairs.mem_trips.1 (h ▸ subset_row_cover parts mem)).2
-      constructor
-      · refine le_antisymm lo ?_
-        rw [first_eq some]
-        exact le_inf' _ _ fun y hy => (within y hy).1
-      · refine le_antisymm ?_ (Int.le_of_sub_one_lt hi)
-        rw [past_eq some]
-        obtain ⟨z, hz, most⟩ := exists_mem_eq_sup' some (· 1)
-        rw [most]
-        exact (within z hz).2
-  · rintro ⟨W, outer, ends⟩
-    refine ⟨W, ?_⟩
-    ext x
-    rw [Stairs.trips, rowCover, mem_withInner, mem_withInner, ← outer]
-    refine and_congr_right fun hx => ?_
-    rw [← (ends _ hx).1, ← (ends _ hx).2]
-    rfl
-
-/-! ### The marks -/
-
 namespace Stairs
 
 theorem mem_marks {S : Stairs} {x : Fin 2 → ℤ} : x ∈ S.marks ↔
@@ -775,31 +683,9 @@ theorem stairs_box : Statement.stairs_box := Stairs.box_counts
 
 theorem stairs_fill : Statement.stairs_fill := Stairs.fill_iff_whole
 
-theorem stairs_around : Statement.stairs_around := fun _ _ h => (Stairs.around_whole h).trans h
-
 theorem stairs_fill_box : Statement.stairs_fill_box := Stairs.box_fill
 
 theorem stairs_join : Statement.stairs_join := fun _ _ => ⟨Stairs.end_to_end, Stairs.side_by_side⟩
-
-theorem row_cover_around : Statement.row_cover_around := fun _ parts =>
-  ⟨fun _ h => (together_subset.1 (subset_row_cover parts)) _ h, row_cover_subset parts⟩
-
-theorem row_cover_count : Statement.row_cover_count := fun _ parts apart =>
-  ⟨fun h => ((cover_count_apart _ _ _ h).2.2 apart),
-    cover_count _ _ _ (fun _ h => (together_subset.1 (subset_row_cover parts)) _ h) apart⟩
-
-theorem row_cover_only : Statement.row_cover_only := fun _ _ _ _ _ => row_cover_of
-
-theorem row_cover_stairs : Statement.row_cover_stairs := row_cover_line
-
-theorem shared_loops : Statement.shared_loops := fun _ _ _ _ shared parts some => by
-  constructor
-  · ext x
-    simp only [mem_together, List.mem_map, exists_exists_and_eq_and, mem_product]
-    exact ⟨fun ⟨S, hS, h, h'⟩ => ⟨h, S, hS, h'⟩, fun ⟨h, S, hS, h'⟩ => ⟨S, hS, h, h'⟩⟩
-  · rw [List.pairwise_map]
-    refine List.Pairwise.iff fun {S T} => ?_
-    rw [disjoint_product, or_iff_right (by simpa using some.ne_empty)]
 
 theorem stairs_marks : Statement.stairs_marks := fun _ _ _ _ proper all =>
   ⟨(marks_enough_too proper all).nest, (marks_enough_too proper all).reaches (nest_found _).independent⟩

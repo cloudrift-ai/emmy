@@ -97,24 +97,6 @@ def leads_out : Prop :=
   ∀ (m : ℕ) (V : List (Point m)) (w : Point m), LinearIndependent ℤ V.get →
     (LeadsOut V w ↔ ∀ c : ℤ, c • w ∈ Submodule.span ℤ {v | v ∈ V} → c = 0)
 
-/-- **The next edge of a box is its least cell outside.** In the canonical spelling, take the corner and the
-whole-number sums of the first edges. The least point outside them is the corner plus the next edge. -/
-def next_edge : Prop :=
-  ∀ (m : ℕ) (b : Box m), b.Proper → b.Canonical → ∀ (s t : List (Point m × ℕ)) x, b.sides = s ++ x :: t →
-    IsLeast {p | p ∈ b.points ∧ p - b.corner ∉ Submodule.span ℤ {v | v ∈ s.map (·.1)}} (b.corner + x.1)
-
-/-- **So the directions are the edges.** For the points of a proper box the rule finds the corner and the edges of the
-canonical spelling, in its order. -/
-def directions_of_box : Prop :=
-  ∀ (m : ℕ) (b : Box m), b.Proper →
-    leastCell b.points = b.spelling.corner ∧
-      directions b.points b.spelling.corner m [] = b.spelling.sides.map (·.1)
-
-/-- The rule reads a set: neither the order of the cells nor a cell listed twice changes the nest. -/
-def nest_of_set : Prop :=
-  ∀ (m : ℕ) (cells others : List (Point m)), (∀ p, p ∈ cells ↔ p ∈ others) →
-    (⟨_, nestOf cells⟩ : Σ k, Place k m) = ⟨_, nestOf others⟩
-
 /-- Whatever the cells are, the nest is a proper place, and its box is in canonical spelling. -/
 def nest_proper : Prop :=
   ∀ (m : ℕ) (cells : List (Point m)), (nestOf cells).Proper ∧ (nestOf cells).box.Canonical
@@ -139,18 +121,6 @@ cells. That it reaches them has to be asked: the cells 0, 2 and 5 give the nest 
 def nest_count : Prop :=
   ∀ (m : ℕ) (cells : List (Point m)), cells.Nodup → (∀ p ∈ cells, (nestOf cells).Reaches p) →
     ((∀ p, p ∈ (nestOf cells).cells ↔ p ∈ cells) ↔ cells.length = ∏ i, (nestOf cells).range i)
-
-/-- **Find the directions, change to their coordinates, and ask whether the parts fill their cover.** The parts are any
-finite sets whose cells the nest reaches. The multiples that their cells take make each a set of trips of the nest. The
-cover of those trips is all trips of the nest, and the one loop over them is the nest itself. They fill it exactly when
-the parts share no cell and are together its cells. -/
-def nest_fill_cover : Prop :=
-  ∀ (m : ℕ) (cells : List (Point m)) (parts : List (Finset (Point m))), cells ≠ [] →
-    (∀ p, p ∈ cells ↔ ∃ S ∈ parts, p ∈ S) → (∀ p ∈ cells, (nestOf cells).Reaches p) →
-      let P := nestOf cells
-      let trips := parts.map fun S => S.image fun p => multiples P.column (p - P.corner)
-      (trips.map fun T => T.image P.cell) = parts ∧ cover trips = P.trips ∧ P.over trips = P ∧
-        (FillCover trips ↔ parts.Pairwise Disjoint ∧ ∀ p, p ∈ P.cells ↔ p ∈ cells)
 
 /-! For parts that are boxes, no cell is listed. -/
 

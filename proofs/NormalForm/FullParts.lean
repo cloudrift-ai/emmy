@@ -226,44 +226,6 @@ theorem join_whole {parts : List (Loops n)} (can : ∀ P ∈ parts, P.CanCut) {W
 theorem joined_apart {parts : List (Loops (n + 1))} (h : Joined parts) : (parts.map trips).Pairwise Disjoint :=
   List.pairwise_map.2 (h.1.imp apart_of)
 
-/-! ### One answer -/
-
-theorem fit_congr : ∀ {n : ℕ} {L : Loops n}, L.Full → ∀ {f g : (Fin n → ℤ) → ℤ}, (∀ x ∈ L.trips, f x = g x) →
-    L.fit f = L.fit g
-  | _, none, _, _, _, h => by simp [fit, h ![] (by simp [trips])]
-  | n + 1, inside L s t, full, f, g, h => by
-    have mem := (far_most full.1 (t.less s)).1
-    have long := full.long mem
-    have at_start (y) (hy : y ∈ L.trips) : f (Fin.snoc y (s.at y)) = g (Fin.snoc y (s.at y)) :=
-      h _ (snoc_mem.2 ⟨hy, le_rfl, full.long hy⟩)
-    have step : (if s.at (L.far (t.less s)) + 1 < t.at (L.far (t.less s)) then
-        f (Fin.snoc (L.far (t.less s)) (s.at (L.far (t.less s)) + 1)) -
-          f (Fin.snoc (L.far (t.less s)) (s.at (L.far (t.less s)))) else 0) =
-        if s.at (L.far (t.less s)) + 1 < t.at (L.far (t.less s)) then
-          g (Fin.snoc (L.far (t.less s)) (s.at (L.far (t.less s)) + 1)) -
-            g (Fin.snoc (L.far (t.less s)) (s.at (L.far (t.less s)))) else 0 := by
-      split_ifs with two
-      · rw [at_start _ mem, h _ (snoc_mem.2 ⟨mem, by omega, two⟩)]
-      · rfl
-    simp only [fit]
-    rw [step, fit_congr full.1 (g := fun y => g (Fin.snoc y (s.at y)) - _ * s.at y) fun y hy => by rw [at_start y hy]]
-
-/-- **The one nest is fixed by the trips.** -/
-theorem around_same : ∀ {n : ℕ} {parts others : List (Loops n)}, (∀ P ∈ parts, P.Full) → (∀ P ∈ others, P.Full) →
-    ∀ {W : Loops n}, W.Full → W.trips = together (parts.map trips) → W.trips = together (others.map trips) →
-      around parts = around others
-  | 0, _, _, _, _, _, _, _, _ => rfl
-  | n + 1, parts, others, full, full', inside W s t, fullW, h, h' => by
-    have down {ps : List (Loops (n + 1))} (f : ∀ P ∈ ps, P.Full) : ∀ P ∈ ps.map outer, P.Full :=
-      List.forall_mem_map.2 fun P hP => (f P hP).outer
-    have same := around_same (down full) (down full') fullW.1 (outer_whole full fullW h) (outer_whole full' fullW h')
-    obtain ⟨fullA, trips⟩ := around_whole (down full) fullW.1 (outer_whole full fullW h)
-    simp only [around]
-    rw [← same, fit_congr fullA (f := leastStart parts) fun x hx => (ends_whole full fullW h (trips ▸ hx)).1.trans
-        (ends_whole full' fullW h' (trips ▸ hx)).1.symm,
-      fit_congr fullA (f := greatestStop parts) fun x hx => (ends_whole full fullW h (trips ▸ hx)).2.trans
-        (ends_whole full' fullW h' (trips ▸ hx)).2.symm]
-
 /-! ### What the rules compute is decided -/
 
 instance decidableCanKeep : {n : ℕ} → (L : Loops n) → (e : WholeSum n) → Decidable (L.CanKeep e)
@@ -312,22 +274,5 @@ theorem loops_join : Statement.loops_join := fun _ _ can plain => by
   · rintro ⟨apart, whole⟩
     refine ⟨(plain.and (List.pairwise_map.1 apart)).imp fun h meets => ?_, (Loops.fill_cuts can apart).2 whole⟩
     exact (Loops.meets_iff h.1).2 meets h.2
-
-theorem loops_join_same : Statement.loops_join_same := fun n parts others W can can' full h h' => by
-  have cuts {ps : List (Loops n)} (can : ∀ P ∈ ps, P.CanCut) : (∀ P ∈ ps.flatMap Loops.cut, P.Full) ∧
-      together ((ps.flatMap Loops.cut).map Loops.trips) = together (ps.map Loops.trips) :=
-    ⟨fun W hW => by
-      obtain ⟨P, hP, hW⟩ := List.mem_flatMap.1 hW
-      exact (Loops.cut_parts P (can P hP)).1 W hW, Loops.mem_flat fun P hP => (Loops.cut_parts P (can P hP)).2.2⟩
-  exact Loops.around_same (cuts can).1 (cuts can').1 full (h.trans (cuts can).2.symm) (h'.trans (cuts can').2.symm)
-
-theorem loops_form : Statement.loops_form := fun n L M full full' => by
-  have own {P : Loops n} (full : P.Full) : (Loops.around [P]).trips = P.trips :=
-    (Loops.around_whole (by simpa using full) full (by simp)).2
-  constructor
-  · intro h
-    exact Loops.around_same (by simpa using full) (by simpa using full') full (by simp) (by simp [h])
-  · intro h
-    rw [← own full, h, own full']
 
 end NormalForm

@@ -163,19 +163,6 @@ instance (boxes : List (Box m)) (parts : List (Place 2 m × Stairs)) : Decidable
 
 /-! ### The cover taken row by row -/
 
-/-- The trips of the loops around the innermost one that have a row. -/
-def outerTrips (trips : Finset (Fin (n + 1) → ℤ)) : Finset (Fin n → ℤ) := trips.image Fin.init
-
-/-- The trips in the row of `x`. -/
-def rowAt (trips : Finset (Fin (n + 1) → ℤ)) (x : Fin n → ℤ) : Finset (Fin (n + 1) → ℤ) :=
-  trips.filter fun y => Fin.init y = x
-
-/-- **The cover row by row:** for each trip of the outer loops, from the least start to the greatest end that any part has
-there. The parts are any sets of trips. -/
-def rowCover (parts : List (Finset (Fin (n + 1) → ℤ))) : Finset (Fin (n + 1) → ℤ) :=
-  withInner (outerTrips (together parts)) (fun x => lowest (rowAt (together parts) x) (Fin.last n)) fun x =>
-    past (rowAt (together parts) x) (Fin.last n)
-
 /-! ## What is proved -/
 
 namespace Statement
@@ -241,11 +228,6 @@ def stairs_fill : Prop :=
   ∀ parts : List Stairs, Stairs.Fill parts ↔ (parts.map Stairs.trips).Pairwise Disjoint ∧
     ∃ W : Stairs, W.trips = together (parts.map Stairs.trips)
 
-/-- **It finds the one part whenever there is one,** also where parts share trips. So there is no other to try. -/
-def stairs_around : Prop :=
-  ∀ (parts : List Stairs) (W : Stairs), W.trips = together (parts.map Stairs.trips) →
-    (Stairs.around parts).trips = together (parts.map Stairs.trips)
-
 /-- **A box is the case where neither end reads the outer loop.** So the rule for boxes is this rule and two
 comparisons. -/
 def stairs_fill_box : Prop :=
@@ -262,39 +244,6 @@ def stairs_join : Prop :=
       (∀ i, S.first ≤ i → i < S.past → S.start.at i ≤ S.stop.at i) →
       (∀ i, T.first ≤ i → i < T.past → T.start.at i ≤ T.stop.at i) →
         S.trips ∪ T.trips = (Stairs.mk S.first S.past S.start T.stop).trips)
-
-/-- **The cover row by row** holds every part and is inside the box around them. The parts are any sets of trips, under
-any number of outer loops. -/
-def row_cover_around : Prop :=
-  ∀ (n : ℕ) (parts : List (Finset (Fin (n + 1) → ℤ))),
-    (∀ part ∈ parts, part ⊆ rowCover parts) ∧ rowCover parts ⊆ cover parts
-
-/-- **The count judges it too.** Parts of which no two share a trip are their cover row by row exactly when they have as
-many trips. -/
-def row_cover_count : Prop :=
-  ∀ (n : ℕ) (parts : List (Finset (Fin (n + 1) → ℤ))), parts.Pairwise Disjoint →
-    (together parts = rowCover parts ↔ countOf parts = (rowCover parts).card)
-
-/-- **There is no other to try:** parts that together are one innermost loop, whatever its range reads and whatever the
-trips around it are, are their cover row by row. -/
-def row_cover_only : Prop :=
-  ∀ (n : ℕ) (parts : List (Finset (Fin (n + 1) → ℤ))) (outer : Finset (Fin n → ℤ)) (lo hi : (Fin n → ℤ) → ℤ),
-    together parts = withInner outer lo hi → rowCover parts = together parts
-
-/-- **When that cover is one part with stairs,** for one outer loop: the rows that have a trip are a range, and the least
-start and the greatest stop are each one line on it. The first of these has to be asked: the rows 0 and 2 have none
-between them. -/
-def row_cover_stairs : Prop :=
-  ∀ parts : List (Finset (Fin 2 → ℤ)), (∃ W : Stairs, W.trips = rowCover parts) ↔
-    ∃ W : Stairs, outerTrips (together parts) = tripBox ![W.first] ![W.past] ∧ ∀ x ∈ outerTrips (together parts),
-      lowest (rowAt (together parts) x) 1 = W.start.at (x 0) ∧ past (rowAt (together parts) x) 1 = W.stop.at (x 0)
-
-/-- **Loops that are the same in every part and that no range reads can be left out.** A trip is a pair here, and
-`shared` are the trips of those loops. -/
-def shared_loops : Prop :=
-  ∀ (α β : Type) [DecidableEq α] [DecidableEq β] (shared : Finset α) (parts : List (Finset β)), shared.Nonempty →
-    together (parts.map (shared ×ˢ ·)) = shared ×ˢ together parts ∧
-      ((parts.map (shared ×ˢ ·)).Pairwise Disjoint ↔ parts.Pairwise Disjoint)
 
 /-- **The marks of a part with stairs are enough** for the box in any direction (`marks_enough` is this for boxes). The
 nest of the marks is the nest of all the cells, and it reaches all of them where it reaches the marks. The parts may be

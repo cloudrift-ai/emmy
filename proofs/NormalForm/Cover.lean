@@ -87,32 +87,6 @@ def cover_only : Prop :=
   ∀ (n : ℕ) (parts : List (Finset (Fin n → ℤ))) (lo hi : Fin n → ℤ),
     together parts = tripBox lo hi → cover parts = tripBox lo hi
 
-/-- **The count judges.** Parts of which no two share a trip are together a box of trips exactly when they have as many
-trips as their cover. The rule never says yes wrongly, and never says no to parts that are a box along the loops. -/
-def cover_judges : Prop :=
-  ∀ (n : ℕ) (parts : List (Finset (Fin n → ℤ))), parts.Pairwise Disjoint →
-    ((∃ lo hi, together parts = tripBox lo hi) ↔ countOf parts = (cover parts).card)
-
-/-- **The order of the parts changes nothing,** neither the cover nor the answer. -/
-def cover_order : Prop :=
-  ∀ (n : ℕ) (parts others : List (Finset (Fin n → ℤ))), parts.Perm others →
-    cover parts = cover others ∧ (FillCover parts ↔ FillCover others)
-
-/-- **Nor does grouping them.** Join each group into one part, whatever its shape, and ask of the groups: the cover is
-that of all the parts. The answer is too, where no two parts share a trip. This has to be said, since a part joined
-with itself is that part. A group need not be a box, and there may be no two parts that are one together
-(`Examples`). -/
-def cover_groups : Prop :=
-  ∀ (n : ℕ) (groups : List (List (Finset (Fin n → ℤ)))),
-    cover (groups.map together) = cover groups.flatten ∧
-      (groups.flatten.Pairwise Disjoint → (FillCover (groups.map together) ↔ FillCover groups.flatten))
-
-/-- **From trips to cells.** Where the columns are independent, two sets of trips share a trip exactly when they share a
-cell, and a set of trips has as many cells as trips. -/
-def cover_cells : Prop :=
-  ∀ (n m : ℕ) (P : Place n m), LinearIndependent ℤ P.column → ∀ S T : Finset (Fin n → ℤ),
-    (Disjoint S T ↔ Disjoint (S.image P.cell) (T.image P.cell)) ∧ (S.image P.cell).card = S.card
-
 /-- **The one loop, written.** It is `P.over parts`: its trip `x` stands at the cell of the trip `x` past the least trip
 of the cover, so its cells are those of the cover. It is proper where the columns are independent and some part has a
 trip. -/
@@ -121,14 +95,6 @@ def cover_place : Prop :=
     (∀ x, (P.over parts).cell x = P.cell (lowest (together parts) + x)) ∧
       (P.over parts).cells = (cover parts).image P.cell ∧
         (LinearIndependent ℤ P.column → (together parts).Nonempty → (P.over parts).Proper)
-
-/-- **Sibling loops of one index map are one loop exactly when the count says so.** The columns are independent, and no
-two parts share a cell. For stores that is given, since a kernel stores each cell once. Then the parts touch the cells
-of the one loop, all of them and no other, exactly when they have as many trips as their cover. -/
-def cover_one_loop : Prop :=
-  ∀ (n m : ℕ) (P : Place n m) (parts : List (Finset (Fin n → ℤ))), LinearIndependent ℤ P.column →
-    (parts.Pairwise fun S T => Disjoint (S.image P.cell) (T.image P.cell)) →
-      ((together parts).image P.cell = (P.over parts).cells ↔ countOf parts = (cover parts).card)
 
 /-- **Two corners, one map.** Two places with the same columns are the same map over trips shifted by `k` exactly when
 their corners differ by that whole-number sum of the columns. -/

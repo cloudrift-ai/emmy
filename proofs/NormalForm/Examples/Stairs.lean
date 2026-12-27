@@ -31,13 +31,6 @@ example : FillCover ([lower 1000000, upper 1000000].map Stairs.trips) := (stairs
 /-- The lower triangle in two parts along the outer loop. -/
 def lowerParts : List Stairs := [⟨0, 2, ⟨0, 0⟩, ⟨1, 1⟩⟩, ⟨2, 4, ⟨0, 0⟩, ⟨1, 1⟩⟩]
 
--- They are the triangle, and not the box around them.
-example : Stairs.Fill lowerParts ∧ Stairs.around lowerParts = lower 4 ∧ ¬ FillCover (lowerParts.map Stairs.trips) :=
-  ⟨by decide +kernel, by decide +kernel, by rw [stairs_box]; decide +kernel⟩
-example : (lower 4).trips = together (lowerParts.map Stairs.trips) :=
-  ((stairs_fill lowerParts).1 (by decide +kernel)).2.elim fun W h =>
-    (congrArg Stairs.trips (by decide +kernel)).trans (stairs_around lowerParts W h)
-
 /-- Below a band, the band `j in i..i + 2`, and above it, under `i in 0..3`: a box of 3 by 4. -/
 def banded : List Stairs := [⟨0, 3, ⟨0, 0⟩, ⟨1, 0⟩⟩, ⟨0, 3, ⟨1, 0⟩, ⟨1, 2⟩⟩, ⟨0, 3, ⟨1, 2⟩, ⟨0, 4⟩⟩]
 example : banded.map Stairs.count = [3, 6, 3] ∧ FillCover (banded.map Stairs.trips) :=
@@ -77,11 +70,6 @@ example : ¬ Stairs.Fill [⟨0, 2, ⟨0, 0⟩, ⟨1, 1⟩⟩, ⟨3, 5, ⟨0, 0�
 -- A triangle, and below it rows that no longer grow: no line is the stop of both, so they are not one part.
 example : ¬ ∃ W : Stairs, W.trips = together ([lower 4, ⟨4, 6, ⟨0, 0⟩, ⟨0, 4⟩⟩].map Stairs.trips) := fun h =>
   absurd ((stairs_fill [lower 4, ⟨4, 6, ⟨0, 0⟩, ⟨0, 4⟩⟩]).2 ⟨by decide +kernel, h⟩) (by decide +kernel)
-
--- Yet they are their cover row by row, which asks for no line.
-example : together ([lower 4, ⟨4, 6, ⟨0, 0⟩, ⟨0, 4⟩⟩].map Stairs.trips) =
-    rowCover ([lower 4, ⟨4, 6, ⟨0, 0⟩, ⟨0, 4⟩⟩].map Stairs.trips) :=
-  (row_cover_count 1 _ (by decide +kernel)).2 (by decide +kernel)
 
 /-! The same questions to the comparisons of two coordinates. -/
 

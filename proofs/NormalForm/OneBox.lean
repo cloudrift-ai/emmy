@@ -132,12 +132,6 @@ theorem first_independent {s t : List (Point m × ℕ)} (h : Independent (s ++ t
   have sub := List.sublist_append_left s t
   exact ⟨h.1.sublist (sub.map _), h.2.mono fun _ hv => (sub.map _).subset hv⟩
 
-theorem next_edge : Statement.next_edge := by
-  rintro _ ⟨d, _⟩ proper canonical s t x rfl
-  refine least_later proper.2 canonical (fun y hy => Submodule.subset_span (List.mem_map_of_mem hy)) fun h => ?_
-  have := (leads_out _ _ _ (first_independent proper.1)).1 (later_out proper.1) 1 (by simpa using h)
-  omega
-
 /-! ### The directions of a box -/
 
 theorem argmin_least {l : List (Point m)} {p : Point m} (h : l.argmin id = some p) : IsLeast {q | q ∈ l} p :=
@@ -200,10 +194,6 @@ theorem found_box {cells : List (Point m)} {b : Box m} (proper : b.Proper) (cano
   · have := length_le (independent_list.1 proper.1)
     exact directions_box b.sides [] m (by simpa using this) proper.1 proper.2 canonical same
 
-theorem directions_of_box : Statement.directions_of_box := fun m b proper =>
-  have ⟨p, c, same⟩ := box_spelling m b proper
-  found_box p c same
-
 /-! ### The multiples that a cell takes -/
 
 /-- The multiple of `V i`, before the division by the determinant. It adds up over sums. -/
@@ -229,9 +219,6 @@ theorem taken_sum (V : Fin k → Point m) (x : Fin k → ℤ) (i : Fin k) :
 theorem multiples_sum {V : Fin k → Point m} (h : LinearIndependent ℤ V) (x : Fin k → ℤ) :
     multiples V (∑ j, x j • V j) = x := funext fun i => by
   rw [multiples_eq, taken_sum, Int.mul_ediv_cancel_left _ ((gram_det V).1 h)]
-
-theorem multiples_zero {V : Fin k → Point m} (h : LinearIndependent ℤ V) : multiples V 0 = 0 := by
-  simpa using multiples_sum h 0
 
 /-! ### The nest along independent directions -/
 
@@ -324,11 +311,6 @@ theorem leastCell_le {cells : List (Point m)} : ∀ p ∈ cells, leastCell cells
   · exact absurd (List.argmin_eq_none.1 e ▸ hp) List.not_mem_nil
   · rw [leastCell, e]
     exact (argmin_least e).2 hp
-
-theorem leastCell_mem {cells : List (Point m)} (h : cells ≠ []) : leastCell cells ∈ cells := by
-  obtain ⟨q, e⟩ := Option.ne_none_iff_exists'.1 (mt List.argmin_eq_none.1 h : cells.argmin id ≠ none)
-  rw [leastCell, e]
-  exact (argmin_least e).1
 
 theorem nest_found (cells : List (Point m)) :
     Found cells (leastCell cells) (directions cells (leastCell cells) m []) :=
@@ -433,62 +415,6 @@ theorem nest_count : Statement.nest_count := fun m cells once inside => by
   · exact fun h => congrArg _ (Finset.ext fun p => by rw [List.mem_toFinset, h])
   · intro h p
     rw [← Finset.eq_of_subset_of_card_le sub h.ge, List.mem_toFinset]
-
-/-! ### The parts as trips of the nest -/
-
-theorem nest_fill_cover : Statement.nest_fill_cover := by
-  intro m cells parts some union inside P trips
-  have ind : LinearIndependent ℤ P.column := (nest_found cells).independent
-  have back (p) (hp : p ∈ cells) : P.cell (multiples P.column (p - P.corner)) = p := (inside p hp).2
-  have part (S) (hS : S ∈ parts) : (S.image fun p => multiples P.column (p - P.corner)).image P.cell = S := by
-    rw [Finset.image_image]
-    exact (Finset.image_congr fun p hp => back p ((union p).2 ⟨S, hS, hp⟩)).trans Finset.image_id
-  have trip {x} : x ∈ together trips ↔ ∃ p ∈ cells, multiples P.column (p - P.corner) = x := by
-    simp only [mem_together, trips, List.mem_map, exists_exists_and_eq_and, Finset.mem_image, union]
-    exact ⟨fun ⟨S, hS, p, hp, e⟩ => ⟨p, ⟨S, hS, hp⟩, e⟩, fun ⟨p, ⟨S, hS, hp⟩, e⟩ => ⟨S, hS, p, hp, e⟩⟩
-  have box : P.trips = tripBox 0 fun i => (P.range i : ℤ) := rfl
-  -- the corner is a cell, so the cover starts at nought, and the last of each range is taken
-  have corner : 0 ∈ together trips := trip.2 ⟨_, leastCell_mem some, 
-    (congrArg (multiples P.column) (sub_self P.corner)).trans (multiples_zero ind)⟩
-  have sub : together trips ⊆ P.trips := fun x hx => by
-    obtain ⟨p, hp, rfl⟩ := trip.1 hx
-    exact Place.mem_trips.2 (inside p hp).1
-  have ends (i) : lowest (together trips) i = 0 ∧ past (together trips) i = P.range i := by
-    have le := ends_le ⟨0, corner⟩ (box ▸ sub) i
-    have zero := mem_tripBox.1 (subset_ends _ corner) i
-    simp only [Pi.zero_apply] at le zero
-    refine ⟨by omega, ?_⟩
-    obtain one | ⟨p, hp, last⟩ := (along_range cells _ _ i).2
-    · change P.range i = 1 at one
-      omega
-    · have := mem_tripBox.1 (subset_ends _ (trip.2 ⟨p, hp, rfl⟩)) i
-      change (P.range i : ℤ) = multiples P.column (p - P.corner) i + 1 at last
-      omega
-  have low : lowest (together trips) = 0 := funext fun i => (ends i).1
-  have high : past (together trips) = fun i => (P.range i : ℤ) := funext fun i => (ends i).2
-  have covered : cover trips = P.trips := by rw [cover, low, high, box]
-  refine ⟨?_, covered, ?_, ?_⟩
-  · rw [List.map_map]
-    exact (List.map_congr_left part).trans (List.map_id _)
-  · change Place.mk _ (P.cell (lowest (together trips))) P.column = P
-    simp only [low, high, Pi.zero_apply, sub_zero, Int.toNat_natCast]
-    rw [show P.cell 0 = P.corner by simp [Place.cell]]
-  · have apart : trips.Pairwise Disjoint ↔ parts.Pairwise Disjoint := by
-      rw [List.pairwise_map]
-      refine List.Pairwise.iff_of_mem fun {S T} hS hT => ?_
-      conv_rhs => rw [← part S hS, ← part T hT]
-      exact (Finset.disjoint_image (cell_injective ind)).symm
-    rw [FillCover, apart]
-    refine and_congr_right fun h => ?_
-    rw [← fill_iff (apart.2 h), covered]
-    have reach (p) (hp : p ∈ cells) : p ∈ P.cells := (nest_reaches _ cells p).1 (inside p hp)
-    constructor
-    · refine fun all p => ⟨fun hp => ?_, reach p⟩
-      obtain ⟨x, hx, rfl⟩ := Place.mem_cells.1 hp
-      obtain ⟨q, hq, rfl⟩ := trip.1 (all ▸ hx)
-      rwa [back q hq]
-    · refine fun all => sub.antisymm fun x hx => trip.2 ⟨P.cell x, (all _).1 (Place.mem_cells.2 ⟨x, hx, rfl⟩), ?_⟩
-      exact (congrArg (multiples P.column) (add_sub_cancel_left P.corner _)).trans (multiples_sum ind x)
 
 /-! ### Fewer cells with the same nest -/
 
@@ -639,10 +565,6 @@ theorem Enough.decides {marks cells : List (Point m)} (h : Enough marks cells) (
   refine (nest_decides m _).trans ⟨fun h => ?_, fun h => (nest_count m _ once h.1).2 h.2⟩
   have inside := fun p hp => (nest_reaches m _ p).2 ((h p).2 hp)
   exact ⟨inside, (nest_count m _ once inside).1 h⟩
-
-theorem nest_of_set : Statement.nest_of_set := fun _ _ _ same => Enough.nest
-  ⟨fun q => (same q).1, fun p hp => ⟨p, (same p).2 hp, le_rfl⟩, fun _ _ p hp out => ⟨p, (same p).2 hp, out, le_rfl⟩,
-    fun _ p hp => ⟨p, (same p).2 hp, le_rfl⟩⟩
 
 /-! ### The marks of a part -/
 
