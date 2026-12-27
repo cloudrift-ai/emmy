@@ -3,7 +3,8 @@
 A Lean 4 project, apart from the Python package and the Rust crates. It proves that a kernel of a small opset, the one a
 dense transformer layer needs, has exactly one normal form. Beside that it proves what the normalizer needs to know
 about loops: when two places read the same cells, when sibling loops are one loop, when a value is computed twice, and
-so on.
+so on. Most of that follows from one rule: **the form is read off what is computed, and never off how it was written.**
+[`THEORY.md`](NormalForm/Core/THEORY.md) says the rule and what follows from it on one page.
 
 The proofs are about a model, not about the code. The normal form here is the easiest one to prove unique, and is not
 the form `emmy-ir` writes. What the two share is the opset and the laws that make two terms equal. So the proofs say
@@ -14,44 +15,44 @@ Read "What a kernel computes" for the main result. For one question about a loop
 ## Which theorem answers which question
 
 A *place* is a load or a store in a nest: the range of each loop, and the cell at each trip. It is *proper* when every
-loop takes a trip and the multiples of the loops with two trips or more are linearly independent. A nest is *full* when
-every trip of the outer loops has a trip inside it. A *whole-number sum* is a number plus a whole multiple of each
-coordinate. Sizes are numbers everywhere: nothing is proved of a size that is a name.
+loop takes a trip and the multiples of the loops with two trips or more are linearly independent. A *whole-number sum*
+is a number plus a whole multiple of each coordinate. A *reader* is given a meaning and returns one description of it,
+or none. Sizes are numbers, but for the row on named sizes.
+
+"The decision procedure" in the third column means that the theorem turns the question into one of whether a set of
+trips is empty, and that a program answers that. See "The decision procedure" below for what this rests on.
 
 | Question | Answer | It assumes |
 | --- | --- | --- |
 | **Kernels** | | |
 | Do two kernels compute the same thing? | `uniqueness_by_laws`, `uniqueness` | Well-formed kernels of the opset below |
 | Has a kernel a normal form, and how many? | `existence` | The same |
+| **Every form** | | |
+| Why does a thing have one form? | `Reader.one_form`; a longer list of guesses changes no form: `first_grows` | The reader sees the meaning alone |
 | **An index or a test of loops** | | |
-| Are two expressions equal? One loop | `formula_by_values`, `form_unique`; on a range `range_unique` | Nothing more |
-| The same, several loops | `same_by_grid`; `same_by_axes`, `box_form_unique` | No comparison of two loops; both are sums of one part for each loop |
-| Is this test always true? One loop | `test_by_values`; on a range `range_test` | Nothing more |
+| Are two expressions equal? One loop | `formula_by_values`, `form_unique`; on a range `table` with `table_total` | Nothing more |
+| The same, several loops | `same_by_grid`; `same_by_axes`, `split_by_axes` | No comparison of two loops; both are sums of one part for each loop |
+| Is this test always true? One loop | `test_by_values` | Nothing more |
 | The same, comparing two loops | `test_decided`, `implies_iff` | Each comparison is `x - y <= c`, also those of the ranges |
 | What is an index in the digits of its loop? | `digit_table`, `digit_least` | It compares nothing |
 | What is a quotient or a remainder of a flat index? | `flat_quotient`, `flat_remainder`, `flat_digit` | Each part but the first is below its range |
 | Where does a clamp turn, and what is it there? | `bent_trips`, `coarsest_unique`, `threshold_pieces` | It reads one loop |
+| Are two numbers with a named size equal at every size? | `same_sizes` | Each is a function of that size alone |
 | **Repeated work** | | |
-| Is this value repeated work? | `work_by_groups`, `work_by_coordinates` | The trips are a box |
-| The same, for whole-number sums | `work_of_sums`, `work_two_weights`, `work_independent` | The trips are a box |
-| The same, for a flat index | `work_flat_index`, `flat_parts` | The parts fit their ranges |
-| May an argument be replaced by its digits? | `together_work`, `flat_together`, `written_together` | The parts fit their ranges |
+| Is this value repeated work? | `injOn_pi`, `work_by_coordinates`, `coordinate_by_values` | The trips are a box. For whole-number sums of several loops: the decision procedure |
+| May an argument be replaced by its digits? | `same_partition`, `injOn_of_partition`, with `flat_injOn` or `digits_injective` | The parts fit their ranges |
 | **Places** | | |
-| Are these two places the same cells? | `same_cells`, and the loops by `same_cells_link` | Both proper |
-| The same cells, equally often? | `same_reads_times` | Proper but for loops the cell does not read |
-| Are these two places one place? | `box_only`, `one_nest` | Proper. For the first: the same sides, no shared cell |
-| Which trip of the writer stored what this trip loads? | `tie_check`, `tie_solved` | A proper writer; a reader whose loops take a trip |
+| Are these two places the same cells? | `box`, with `box_one`; the loops by `same_cells_link` | Both proper |
+| The same cells, equally often? | `same_reads` | Nothing more. It gives no test |
+| Are these two places one place? | `box_only`; any number of them `judged` with `readBox_finds` | Proper. For the first: the same sides, no shared cell |
+| Which trip of the writer stored what this trip loads? | `tie`, `tie_solved` | A proper writer; for the check of the ranges: the decision procedure |
 | May these loops be shared? | `share_back`, `share_ahead`, `legal_depths`; with a clamp `bent_share` | The equations of the tie are solved |
 | **Sibling loops** | | |
-| Are these sibling loops one loop? Boxes | `cover_one_loop`; in any direction `one_nest` | Independent columns, no shared cell |
-| The same, a range reads the loop around it | `stairs_box`, `stairs_fill`; in any direction `stairs_one_nest` | Two loops, no shared trip |
-| The same, any depth | `loops_fill`; with empty ranges `loops_join` | Full nests; for the second only the multiples of `Loops.CanCut` |
-| Are these cells one box, and which? | `nest_decides`, `nest_finds` | A finite list of cells |
-| Do two of them share a trip? | `trip_boxes_meet`, `stairs_meet`, `nests_meet`, `loops_meet` | For the last: the multiples 0, 1 and -1, or the outer loops are listed |
-| How many trips has a nest? | `trip_box_count`, `stairs_count`, `loops_count` | For the last: no start past its stop |
-| What is the most a sum reaches in a nest? | `loops_far`, `loops_ends`; is any range empty: `loops_long` | A full nest |
-| Do two nests pass the same points? | `nest_unique`; full nests `loops_form` | For the first: ranges of the kind `x - y <= c` |
-| How is a set that is no box cut into boxes? | `cut_unique` | A finite set |
+| Are these sibling loops one loop? | `judged`, `two_of_three` | A guess, checked by the decision procedure |
+| Is this set of trips a nest, and which? | `nest_finds` | No gap in a row, and ends that are whole-number sums |
+| Are these cells one box, and which? | `readBox_finds`, `box_one` | A finite set of cells |
+| Do two nests pass the same points? | `nest_points`, `closure_unique` | Ranges of the kind `x - y <= c` |
+| The same nest or box at every named size? | `everySize`, `everySize_finds` | The reader finds it from some size on; the check: the decision procedure |
 | **Sharing** | | |
 | Does the order in which loops are shared matter? | `merge_one_result`, `relation_two_results` | "The same loop" is read off each loop alone |
 
@@ -176,6 +177,29 @@ under a causal mask is the same computation as the rows below it, since a maximu
 operands, the trip and `-1e30`. Written out with no start, `maximum(x, y)` is `x` at a cell where the two are equal, and
 that cell is another computation than one where they differ.
 
+## Decisions
+
+What the form is, where more than one answer would be consistent. The first four are the owner's, in their words where
+they are quoted. The last two were picked under the owner's instruction "Pick simplest decisions that lead to the most
+of the cleanup", and the owner may overrule them.
+
+- **Digits come first.** "Keep the rule; quotients and remainders of a box come from the box lemma." A quotient and a
+  remainder that are the digits of a box are read as the coordinates of that box, before any other form is looked for.
+- **The form shares loops, and a scheduler only splits them.** "I think sharing would make a scheduler job easier. It
+  won't need to do the same job trying to find loops to share."
+- **Sharing is by levels.** Nests with the same loop share it when they are on one level. A load never lowers the level,
+  a load that forbids sharing raises it, and each nest takes the least level its loads allow. A sum follows the same
+  rule as any other nest.
+- **The start of a maximum is `-1e30`,** an operand like any other, and not an infinity.
+- **A stored cell is read as its value** *(under the instruction)*. A load of a cell that the kernel stores stands for
+  the term of that cell. So the meaning is the table of the proof, and the opset needs no such load. The cost: a running
+  sum is a sum of its own for each cell, unless a reader finds the step again.
+- **Named sizes: guess at large sizes, check at every size from 1** *(under the instruction)*. The owner on the least
+  size: "Named sizes can't be 0, keep it." No other size is part of a form. The cost: a shape that is one description
+  only from some size on has only the long form.
+
+[`THEORY.md`](NormalForm/Core/THEORY.md) says more on the last two.
+
 ## An integer read from loops
 
 Everything from here on stands apart from the kernels. No theorem above rests on it.
@@ -197,33 +221,26 @@ periods. Every expression has exactly one, and two are equal exactly when their 
 `form_unique`). It is computed (`form_computed`), it is bounded by the expression (`form_bounds`), and the function has
 every other shape that its form allows and no more (`form_shapes`).
 
-### One loop, on its range (`Range`)
+### One loop, on its range (`Core/Values`, `Range`)
 
-On a short range two different forms can be one function: `min(x, 5)` and `x` agree on `0..6`. A form *fits* a function
-on `0..n` when the values it stores are the function's, at places of the range alone, and it gives every value of the
-range. The normal form there is the one that fits with the fewest stored values, and of those the one with the least
-period. On a range of one place it is the constant.
+On a short range two different forms can be one function: `min(x, 5)` and `x` agree on `0..6`. The form there is read
+off the list of values (`table`). It keeps the values ahead of some place and one period past it, where each class of
+the period is a line. The reader tries these from the shortest on, and the whole list is its last guess. So every
+function has a form (`table_total`), no right one keeps fewer values (`table_short`), and two functions are equal on the
+range exactly when their forms are (`Reader.one_form`).
 
-- *Why the fewest values:* the last two values are always a line. So period 1 with threshold `n - 2` fits every function
-  and says nothing about it.
-- *Why a second rule:* the values `0, 7, 2, 3, 4` have two forms of 4 values, and none stores fewer.
-
-There is exactly one (`range_exists`), and two functions are equal on the range exactly when theirs are the same
-(`range_unique`). It is the form with no size once the range has twice as many places as that stores values
-(`range_settles`), and it only grows with the range (`range_grows`, `range_next`). A clamp that never bites is not part
-of it (`range_clamp`), nor is a choice whose test holds all over the range (`range_choice`). A test is the function that
-is 1 where it holds and 0 where not (`range_test`).
+`Range` ties this to the form with no size: it is that form once the range has twice as many places as that stores
+values (`range_settles`), and a clamp that never bites is not part of it (`range_clamp`).
 
 By itself this form reads `x % 4` on `0..8` as `x` ahead of 4 and `x - 4` from 4 on, since that stores 6 values and the
-period 4 stores all 8. The period wins from 11 places on. This was decided to stand: a quotient and a remainder that are
-the digits of a box are read as the coordinates of that box first, and this form is for what is left.
+period 4 stores all 8. The period wins from 11 places on. This was decided to stand, since digits come first.
 
 ### Several loops (`Several`)
 
 `8 * i + k` *splits*: it is a number plus one function of each loop. So does `(i + 4 * j) / 4`, which is `i / 4 + j`.
-`(i + j) / 2` does not. The parts of a function that splits are fixed (`split_unique`), so its form is the number and
-the form of each part (`split_form_unique`, and `box_form_unique` on a box of ranges, each of one place or more).
-Whether two that split are equal is decided on the axes, one loop at a time (`same_by_axes`).
+`(i + j) / 2` does not. The parts of a function that splits are fixed (`split_unique`, `box_split_unique` on a box of
+ranges), so its form is the number and the form of each part. Whether two that split are equal is decided on the axes,
+one loop at a time (`same_by_axes`).
 
 A comparison is *mixed* when its two sides together read two loops or more. A least and a greatest are comparisons. An
 expression without a mixed one is fixed by its values on a grid, the points below the threshold plus two periods in
@@ -238,19 +255,17 @@ each period, so it is `s * (x / L)` plus a table of `x % L` (`formula_slope`, `d
 `5 * (x / 6)` plus the table `0, 0, 1, 2, 3, 3`. The least `L` is fixed by the function, not by how it is written
 (`digit_least`, `digit_least_slope`), and none is needed exactly for a line (`digit_none`).
 
-On `m` whole periods the pairs of digits are an `m` by `L` box, and the function splits there (`digit_box`,
-`digit_parts`, `digit_splits`). A table may split again by a divisor of `L`. Every order of splitting ends at the same
-last table (`digit_chain`, `digit_last`), though the ways there differ: the table of `x % 6` may split by 3 or by 2
-first.
+On `m` whole periods the pairs of digits are an `m` by `L` box, and the function splits there (`digit_parts`,
+`digit_splits`). A table may split again by a divisor of `L` (`digit_chain`), in more than one order: the table of
+`x % 6` may split by 3 or by 2 first. That digits say the number, for any list of bases, is `digits_injective`.
 
 ### A flat index and its parts (`Flat`)
 
 A flat index such as `40 * i + 4 * j + k` multiplies each part by the product of the ranges after it. The parts *fit*
-when each but the first is at least 0 and below its range. Then the sum says every part (`flat_parts`, `flat_two`). A
-quotient by the weight of a part, or the remainder, is a flat sum of parts that fit again (`flat_quotient`,
-`flat_remainder`, `flat_digit`): `(40 * i + 4 * j + k) / 4 % 10` is `j`. Where a part does not fit, `(D * a + b) / D` is
-`a + b / D`, and the remainder is `b % D` (`quotient_of_sum`). A check reads the bounds of each part off how it is
-written, and lists no trip (`bounds_hold`, `written_together`).
+when each but the first is at least 0 and below its range. Then the sum says every part (`flat_injOn`). A quotient by
+the weight of a part, or the remainder, is a flat sum of parts that fit again (`flat_quotient`, `flat_remainder`,
+`flat_digit`): `(40 * i + 4 * j + k) / 4 % 10` is `j`. Where a part does not fit, `(D * a + b) / D` is `a + b / D`, and
+the remainder is `b % D` (`quotient_of_sum`). Whether the parts fit is a question for the decision procedure.
 
 ### Comparisons of two loops and a number (`Difference`)
 
@@ -262,18 +277,20 @@ the shortest path algorithm of Floyd and Warshall (`closure_bounds`, `closure_re
 The closure is a normal form of the set of solutions (`closure_unique`, `solutions_unique`), and it decides whether a
 test holds everywhere, nowhere or somewhere (`implies_iff`, `test_decided`, `test_mixed`). The points of a nest whose
 ranges are such constraints are a system too, so two nests pass the same points exactly when their closures are the same
-(`nest_points`, `nest_unique`): `for i in 0..8: for j in 0..i + 1` is `for j in 0..8: for i in j..8`.
+(`nest_points`, `closure_unique`): `for i in 0..8: for j in 0..i + 1` is `for j in 0..8: for i in j..8`.
 
 ## Boxes and places
 
-### A box has one set of edges (`Box`)
+### A box has one set of edges (`Box`, `Core/Box`)
 
 A box is the points `d + a₁ * v₁ + … + aᵣ * vᵣ` with every `aᵢ` in `0..nᵢ`. The edges `vᵢ` are tuples of integers,
 linearly independent, and every extent `nᵢ` is 2 or more. The points fix the edges and the extents, up to their order
 and the end each edge is walked from (`box_sides`). In the canonical spelling every edge is above zero and they rise.
-Every box has one, and the points fix all of it (`box_exists`, `box_unique`, `box_corner`). `Box.spelling` computes it
-(`box_spelling`). So a search that returns an exact box has returned the only one, and nothing about the search needs a
-proof.
+Every box has one, and the points fix all of it (`box_exists`, `box_unique`).
+
+`readBox` finds it, in directions nobody gives it. The least cell is the corner. The least other cell is one step along
+the first direction, and the cells with no cell one step before them are the box of the other sides (`readBox_finds`,
+`box_one`). A search that returns an exact box has returned the only one, so nothing about the search needs a proof.
 
 ### Two places, the same cells (`Place`)
 
@@ -281,29 +298,27 @@ The cell of a place is a whole-number sum of its loops, so the place is a box: t
 of a loop are an edge, its range is the extent (`place_box`). A proper place reads each cell at one trip
 (`place_injective`).
 
-- Two proper places read the same cells exactly when their boxes have one canonical spelling (`same_cells`). One map of
-  trips keeps the cell. It renames the loops and reverses some (`same_cells_link`).
-- A loop the cell does not read makes every cell read more often. Two such places are compared without those loops, and
-  then their counts (`reads_times`, `same_reads_times`). In general, two places read the same cells equally often
-  exactly when some one-to-one map of trips keeps the cell (`same_reads`), which gives no test.
+- Two proper places read the same cells exactly when one box is read off both. One map of trips keeps the cell. It
+  renames the loops and reverses some (`same_cells_link`).
+- In general, two places read the same cells equally often exactly when some one-to-one map of trips keeps the cell
+  (`same_reads`), which gives no test.
 
 ### Two places that are one
 
 Two boxes with the same sides that share no point make one box in three ways and no other (`box_only`): *end to end*,
 the step between the corners is an edge times its extent (`box_end_to_end`); in *a new direction* (`box_new_side`); or
 *interleaved*, half an edge apart (`box_interleaved`). With shared points there is one more, an overlap along an edge
-(`box_only_union`). A row of `k` boxes does the same (`box_row_new`, `box_row_end`). For any number of boxes in any
-arrangement the rule is `one_nest`, in the next part.
+(`box_only_union`). A row of `k` boxes does the same (`box_row_new`, `box_row_end`). Any number of boxes in any
+arrangement is a guess and a check, in the part on sibling loops.
 
 ### Which writer's trip a reader loads
 
-The writer is proper and every loop of the reader takes a trip. The reader loads only cells the writer stores exactly
-when there are a whole-number matrix `M` and vector `c` so that the writer's trip `M y + c` stores what the reader's
-trip `y` loads (`tie_exists`). They are fixed (`tie_unique`): two linear equations with one solution at most
-(`tie_solved`), and then each coordinate is checked at the two trips where it is least and greatest (`tie_check`,
-`sum_ends`).
+Where the writer stores no cell twice, a reader loads only stored cells exactly when one function gives the writer's
+trip for the reader's (`Core/Ties`, `tie`). For places it is a whole-number matrix `M` and vector `c`: the writer's trip
+`M y + c` stores what the reader's trip `y` loads (`tie_exists`). They are fixed (`tie_unique`), by two linear equations
+with one solution at most (`tie_solved`). That `M y + c` is always a trip of the writer is a question for the decision
+procedure.
 
-A loop of the two is the same loop, trip to trip, where a row of `M` is one coordinate and `c` is 0 there (`same_loop`).
 The pairs `(M y + c, y)` are the dependences (`tie_dependences`). Where each of the first `d` loops of the writer is
 that loop of the reader, or some trips back, sharing `d` loops is legal (`share_back`). Where the first is some trips
 ahead, and any load is of a stored cell, sharing one is not (`share_ahead`). These two need the equations alone, and not
@@ -314,14 +329,13 @@ nothing stores what the reader loads at `t = 0`.
 
 `max(a - 3, 0)`, `min(a, 5)` and `a < 64 ? a : 0` are no whole-number sums. Cut the range where the index turns, and
 each piece is a `Place`. Each trip lies in one piece, with the same cell there (`bent_trips`, `bent_cells`,
-`bent_reads`). The coarsest cut takes the longest line from the left, again and again. No cut has fewer pieces, and it
-is fixed by the values (`coarsest_fewest`, `coarsest_unique`, `coarsest_fixed`). The fewest pieces alone would not fix
-it, since two numbers are always a line. An expression with no quotient has at most one piece more than it has
-comparisons, where none stands inside a side of another (`pieces_of_expressions`, `threshold_pieces`).
+`bent_reads`). The coarsest cut takes the longest line from the left, again and again, and it is the only one of its
+kind (`coarsest_unique`). The fewest pieces alone would not fix it, since two numbers are always a line. An expression
+with no quotient has at most one piece more than it has comparisons, where none stands inside a side of another
+(`pieces_of_expressions`, `threshold_pieces`).
 
-Under any cut into lines, each question is asked of the pieces: repeated work (`bent_repeats`, `pieces_meet`,
-`pieces_meet_alone`), the tie (`bent_tie`, `bent_tie_trip`), and the loops that may be shared (`bent_dependences`,
-`bent_share`, `bent_share_ahead`).
+Under any cut into lines, each question is asked of the pieces: the tie (`bent_tie`, `bent_tie_trip`), and the loops
+that may be shared (`bent_dependences`, `bent_share`, `bent_share_ahead`).
 
 **A clamp is not the sum inside it.** A writer stores `S[i]` and a reader loads `S[max(t - 3, 2)]`. Read as `S[t - 3]`,
 the writer is three trips back and sharing the loop comes out legal. It is not: at `t = 0` the reader loads `S[2]`,
@@ -330,62 +344,25 @@ which is stored two trips later. The examples hold both halves (`inner_sum_legal
 ## Sibling loops that are one loop
 
 `for i in 0..4: O[i] = X[i]` beside `for i in 4..8: O[i] = X[i]` is one loop written in parts, and two triangles can be
-a square. Every answer here has the same shape: **find one candidate, and count.** The parts are the candidate when no
-two share a trip, the candidate holds them all, and they have as many trips together as it has. How two parts lie to
-each other is not looked at. Any number of parts is asked at once, since joining two at a time is not the same: five
-boxes laid as a pinwheel are 3 by 3, and no two of them are a box. Loops that are the same in every part, and that no
-range reads, can be left out (`shared_loops`).
+a square. Each part is a finite set of trips. **Guess one shape for all of them together, and check it** (`Core/Parts`).
 
-Both conditions beside the count are needed. `{0, 1}`, `{1, 2}` and `{4}` have as many points as `0..5` and are not
-`0..5`. And cells are counted, not trips: a loop that the cell does not read has to be left out first (`cover_cells`).
+- **The check** is three questions: does a part reach outside the shape, do two parts share a trip, and is some trip of
+  the shape in no part? Each asks whether a set is empty. Where the sizes are known, a count answers one of the last two
+  (`two_of_three`).
+- **One guess is enough** where the reader finds every shape of its kind: the parts are such a shape exactly when they
+  make up the guess (`judged`).
+- **The guess** is a box in any direction (`readBox_finds`) or a nest whose ranges read the loops around them
+  (`Core/Nest`, `nest_finds`). A set of trips with no gap in a row is fixed by its outer trips and the two ends of each
+  row (`rows_fix`, `inside_rows`). So a nest is read one loop at a time from the inside out, and its ends are read as
+  whole-number sums. Guards, empty ranges and any depth are no cases of their own: they are ways to write a set of
+  trips, and the reader never sees them.
 
-What changes from one part of this section to the next is the shape of the parts, and so how the candidate is found.
+How two parts lie to each other is not looked at. Any number of parts is asked at once, since joining two at a time is
+not the same: five boxes laid as a pinwheel are 3 by 3, and no two of them are a box. All conditions of the count are
+needed. `{0, 1}`, `{1, 2}` and `{4}` have as many points as `0..5` and are not `0..5`.
 
-**Parts of one index map** (`Cover`). The candidate is the box around all the trips. The count is right for sets of any
-shape (`cover_count`, `cover_count_apart`), a box is always found (`cover_only`, `cover_judges`), and neither the order
-nor the grouping of the parts matters (`cover_order`, `cover_groups`). The one loop is written down (`cover_place`,
-`cover_one_loop`). A part with its own corner, as `O[i + 4]`, is first read as shifted trips of the one map (`one_map`,
-`one_map_shift`, `one_map_part`). For boxes the ranges answer everything (`trip_boxes_meet`, `trip_box_count`,
-`trip_ends`).
-
-**Boxes in any direction** (`Directions`). Take the least cell as the corner. The first direction leads to the least
-other cell, and each next one to the least cell that no whole-number sum of the directions so far leads to. This is the
-one candidate for any set of cells (`nest_finds`, `nest_decides`, `nest_count`), and it is the rule above in other
-coordinates (`nest_fill_cover`). For parts that are boxes only a few cells of each are looked at, `r + 2 ^ r` for `r`
-edges, whatever the extents (`marks_enough`, `one_nest`, `one_nest_is`). This finds rows that start one further on each
-time, and two diagonals that make a square.
-
-**A range that reads the loop around it** (`Stairs`). A part is an outer loop `i` in a range and an inner loop whose
-start and stop are each a multiple of `i` plus a number: a triangle, a band, a box. Its ends, its count and whether two
-of them meet are read from its numbers (`stairs_ends`, `stairs_count`, `stairs_meet`). The candidate is a box
-(`stairs_box`) or one such part (`stairs_fill`), and the first is a case of the second (`stairs_fill_box`). Row by row,
-any parts have a cover, which one such part need not be (`row_cover_only`, `row_cover_stairs`). In any direction, twelve
-cells of each part are enough (`stairs_marks`, `stairs_one_nest`).
-
-**Guards, and any depth** (`Deeper`). A guard that takes the inner loop by 1 or -1 is a second stop or a second start,
-so a guarded part is a list of parts (`guard_parts`, `guards_parts`). In a nest of any depth each start and stop is a
-whole-number sum of all the loops around it. A sum is greatest where the innermost loop is at one end, and the sign of
-its multiple says which. So ends, counts and meetings are computed from the innermost loop outward (`loops_ends`,
-`loops_count`, `loops_apart`, `loops_meet`). Full nests that share no trip are together a full nest exactly when they
-fill the candidate, which is found level by level (`loops_fill`, `loops_around`, `loops_level`). One loop, a box and a
-part with stairs are cases of it.
-
-**Ranges that are empty at some trip** (`Emptied`). `j in 0..i` under `i in 0..4` has an empty first row, so it is not
-full. A nest is cut into full ones: that a range has a trip is a guard on the loops around it (`loops_keep`,
-`loops_cut`). Two loops give one part at most, three give two, four give eight (`loops_cut_two`, `loops_cut_length`).
-Then parts as they are written are together one full nest exactly when no two meet and their full parts pass the rule
-above (`loops_joined`, `loops_join`). The full parts depend on how the nest was written, and the one nest does not
-(`loops_join_same`, `loops_form`).
-
-**A set that is no box** can be cut into boxes by one rule (`IsCut`): from the least point left, take the box with the
-most points, then the fewest edges, then the least edges, then the greatest extents. Every finite set has exactly one
-such cut (`cut_unique`). Its boxes share no point and are the set, a box is left whole, and the corners rise
-(`cut_partition`, `cut_pieces`, `cut_box`, `cut_corners`). It does not look for the fewest boxes, and cuts a triangle
-into pieces that are not its rows.
-
-**The count without a candidate** (`stores_fill`). Where stores pass only points of a given box, store no cell twice and
-take as many trips as the box has points, they fill it, each point once. Which cell and which value a point gives must
-be the same functions for every store. For calls the count is not enough, since two may pass the same point.
+**Parts of one index map** (`Cover`). A part with its own corner, as `O[i + 4]`, is first read as shifted trips of the
+one map (`one_map`, `one_map_shift`, `one_map_part`). The one loop is written down (`cover_place`).
 
 **What such an answer does not say:** that the join is allowed. Whether something loads one of the cells between the
 stores, and whether the one nest keeps every load behind its store, is for the rule to check.
@@ -393,28 +370,17 @@ stores, and whether the one nest keeps every load behind its store, is for the r
 ## Repeated work
 
 A value is repeated work when two different trips pass the same arguments to it (`WorkRepeats`): the map from a trip to
-its arguments is not one-to-one. An argument is any integer function of a trip. The trips are those of a box.
+its arguments is not one-to-one. An argument is any integer function of a trip.
 
-- **Take it apart.** Divide the loops into groups, so that each argument reads one group. Work repeats exactly when it
-  does in some group (`work_by_groups`), and where every argument reads one loop, each loop is asked alone
-  (`work_by_coordinates`). A loop that no argument reads repeats as soon as it has two trips (`work_free_coordinate`,
-  `work_unread`). The box needs a trip: on an empty box nothing repeats (`work_no_trip`).
-- **One loop does not repeat** exactly when it can be computed back from its arguments (`coordinate_back`): where one of
-  them is one-to-one (`coordinate_settled`, `coordinate_line`), where a quotient stands beside its remainder
-  (`coordinate_quotient`), or a chain of digits (`coordinate_digits`). Otherwise the list of values decides
-  (`coordinate_by_values`).
-- **Whole-number sums of several loops** repeat exactly when some step shorter than the ranges changes no argument
-  (`work_of_sums`). A flat index settles it (`work_flat_index`), two weights are one comparison (`work_two_weights`),
-  and independent columns repeat on no box (`work_independent`).
-- **Equal together.** Only which trips pass equal arguments counts (`together_work`). So an argument may be replaced by
-  any others that are equal at the same pairs of trips: a flat index by its parts (`flat_together`, `work_by_parts`,
-  `work_parts_by_coordinates`), a quotient with its remainder by the number they say (`quotient_together`), a chain of
-  digits by its number (`digits_together`). This is the bridge from reading digits first to repeated work: it changes no
-  answer.
-- **A count says the same:** fewer different tuples of arguments than trips (`work_by_count`).
-- **A range that reads another loop.** If nothing repeats on a box around the trips, nothing repeats on them
-  (`work_inside`). The converse fails: `i + k` in `for i in 0..2: for k in 0..i + 1` repeats on the box and not on the
-  trips.
+- **Only the partition counts** (`Core/Partition`). All that the arguments say of a trip is which trips they do not tell
+  apart. Two families of arguments make one partition exactly when each is computed from the other (`same_partition`).
+  So an argument may be replaced by others that say as much, and whether work repeats stays (`injOn_of_partition`): a
+  flat index by its parts (`flat_injOn`), a quotient with its remainder by the number they say (`quotient_injective`), a
+  chain of digits by its number (`digits_injective`). This is the bridge from reading digits first to repeated work.
+- **Take it apart.** Loops that no argument reads together are asked one by one (`injOn_pi`, and `work_by_coordinates`
+  for the trips of a box). For one loop the list of values decides (`coordinate_by_values`).
+- **What is left** is a question of emptiness: is there a pair of different trips with equal arguments? For whole-number
+  sums the decision procedure answers it.
 
 ## Sharing loops
 
@@ -435,6 +401,25 @@ at the first that is not legal finds `D`.
 and the last (`bend_sides`), so where groups may share no point it joins neither. It can still join `(1, 0)` and
 `(0, 1)` (`bend_diagonal`).
 
+## The decision procedure
+
+Each reader ends in a check. Of a function on a range the values are listed. Every other check asks whether a set of
+trips is empty: the trips of one part that are outside a shape, or two different trips with equal arguments. Such a set is given by sums and comparisons of whole numbers, with
+quotients by a number. A program can decide that (Presburger arithmetic; the Omega test is one way), and the proofs
+leave it to one.
+
+This is where they rest on trust.
+
+- **What Lean proves.** That the answer to the check is the answer to the question. For comparisons of two coordinates
+  and a number it also proves the procedure itself (`Difference`).
+- **What it does not.** That the procedure of the normalizer answers rightly. 43 formulas that answered one question
+  each without it (whether two triangles meet, whether a range is ever empty, whether two weights keep trips apart) are
+  no longer here. In place of each stands "the decision procedure answers this".
+- **What is missing.** No test holds the procedure to listed values yet. It should: small sets, each question answered
+  by the procedure and by listing the points.
+
+A wrong "empty" can join what is not one loop. A "not told" costs a longer form, and never a wrong one.
+
 ## What is not covered
 
 **In the kernels.**
@@ -442,9 +427,11 @@ and the last (`bend_sides`), so where groups may share no point it joins neither
 - An infinity. The normalizer has the law that a sum that adds an infinity is that infinity. No literal here is one, so
   it has nothing to say. An infinity would be a second kind of number, with no product by zero and no difference with
   itself, and a sum could no longer be its coefficients.
-- A nest that reads what another stores, a recurrence, a window, a subroutine, and a second float type.
+- A nest that reads what another stores, a recurrence, a window, a subroutine, and a second float type. For the first,
+  see "Decisions": such a load stands for a value, so it changes what a form may hold and not the meaning.
 
-**Everywhere.** A size that is a name.
+**With a named size.** That a reader for every size gives one form is proved, and when it finds one. Not proved: that
+the readers of a box and of a nest find one for a given kernel, and the check at every size.
 
 **In an index.**
 
@@ -461,15 +448,13 @@ and the last (`bend_sides`), so where groups may share no point it joins neither
   block is no box (`digit_short`, `digit_no_box`). It is not proved which digits several indices of one nest should
   agree on, nor that one nest results in whatever order they are put in, nor that the digits of a box and the form on a
   range never disagree.
-- *Flat sums:* nothing finds the parts of an argument or rewrites it. The check of the bounds may say no of parts that
-  do fit.
+- *Flat sums:* nothing finds the parts of an argument or rewrites it.
 - *Comparisons:* a sum of two loops (`i + j <= c`), a multiple (`2 * i <= j`) and a quotient are outside. The failures
   of a test can be exponentially many. The closure is a set of bounds, and how to write it as ranges is not decided. The
   fewest constraints that say it need not be unique.
 
-**In repeated work.** A quotient of a sum of two loops whose part does not fit, with no remainder beside it, such as
-`(i + k) / 2` alone, and a choice that reads two loops. Both stay in one group, and the values have to be listed. The
-values of one loop are listed up to its range, however long.
+**In repeated work.** For a quotient of a sum of two loops, such as `(i + k) / 2` alone, and for a choice that reads two
+loops, no theorem takes the question apart. The values of one loop are listed up to its range, however long.
 
 **In places.**
 
@@ -480,22 +465,11 @@ values of one loop are listed up to its range, however long.
 - A writer that is not proper need not be tied to a reader of its cells, and a tie need not be the only one. A partial
   overlap, a writer of `S[2 * i]` and a reader of `S[j]`, has dependences that the equations do not give.
 - With a threshold: one that reads two loops, such as `min(i, j)`. `x % 4` over `0..64` has 16 pieces, so digits come
-  first. Nothing says which pieces of two places make up the same cells.
+  first.
 
-**In sibling loops.**
-
-- A step in a range, and parts of which only some are one loop.
-- The cover of one map is a box along its loops. A nest in another direction needs the directions.
-- Which of two triangles is a triangle in a direction that neither shows is not asked. For three loops or more the order
-  of the loops is the one the parts are written in.
-- An end that is a quotient, as from the guard `2 * j <= i`. The outer loop has to be cut by its remainder first.
-- In a cut into full nests, a multiple other than 0, 1 and -1 of a loop that is not the outermost (`Loops.CanCut`). For
-  three loops this asks it of one multiple (`loops_cut_three`). For four, a 2 can come up where none is written.
-- A nest with empty ranges as the answer. The rule says no to `j in i + k..4` under a box of 4 by 2, though it is a
-  nest.
-- Whether two deep nests meet: without the multiples 0, 1 and -1 an answer of no is right, and a yes is not. The outer
-  loops are then listed, and the two innermost decided by formula (`loops_meet_slices`). The count does the same where a
-  start is past its stop (`loops_count_slices`).
+**In sibling loops.** A step in a range, and parts of which only some are one loop. The reader of a nest finds ends that
+are whole-number sums: a quotient, as from the guard `2 * j <= i`, is no such end. It keeps the order of the loops that
+the trips are given in, so it does not find a triangle in another direction.
 
 **In sharing.** `merge_one_result` has no nest that reads what another stores. Such a read can forbid a sharing or force
 one, and then the largest sharing need not be the only one. `legal_depths` takes both nests to have the loops in
@@ -515,10 +489,11 @@ in this order, and nothing else:
    one statement, on the terms the kernels store, before any spelling.
 
 For any other result a person reads one file, and the files it imports: the definitions first, and under "What is
-proved" the statements.
+proved" the statements. The files of the small theory hold no separate statements: a theorem there says what it proves.
 
 | File | What it speaks of | Proved in |
 | --- | --- | --- |
+| `Core/*` | The small theory: readers, partitions, parts, ties, named sizes | The same files |
 | `Statements` | The steps to the main theorems, and these | `Terms`, `Index`, `Roll`, `Main` |
 | `Formula` | An index or a test of one loop, with no size | `Straight` |
 | `Range` | The same on a range | `OnRange` |
@@ -527,16 +502,12 @@ proved" the statements.
 | `Flat` | A flat index and its parts | `Parts` |
 | `Difference` | Comparisons of two loops and a number, and nests of them | `Tightest` |
 | `Work` | Repeated work | `OneToOne` |
-| `Box` | Boxes, and sets cut into boxes | `Edges`, `Cut` |
+| `Box` | Boxes | `Edges` |
 | `Place` | Places, two that are one, readers and writers | `SameCells`, `OnePlace`, `Tied` |
 | `Bent` | A place with a threshold | `Pieces`, `ByPieces`, `Bends` |
 | `Cover` | Sibling loops of one index map | `OneLoop` |
-| `Directions` | The box that a set of cells must be | `OneBox` |
-| `Stairs` | A range that reads the loop around it | `Rows` |
-| `Deeper` | Guards, and nests of any depth | `Levels` |
-| `Emptied` | Nests with empty ranges | `FullParts` |
 | `Share` | Bodies that share loops | `Merge` |
-| `Rules` | Rules that join points, stores that fill a box, legal depths | `Facts` |
+| `Rules` | Rules that join points, legal depths | `Facts` |
 
 `Examples` holds one file for each topic. They show the definitions at work and run in every build. `Rebuild` computes
 the normal form of a kernel for them and decides whether a kernel is normal. That no short spelling exists is decided by
@@ -546,7 +517,10 @@ solving for one, which finds it wherever there is one (`short_iff`). No theorem 
 
 A statement is a `def` of a proposition in the namespace `Statement`, and proves nothing. Its proof is the theorem of
 the same name in `NormalForm`, declared as `theorem x : Statement.x`. A statement that cannot be proved as it stands is
-a finding about the definitions.
+a finding about the definitions. In `Core` a theorem is written as usual, with no such `def`.
+
+Ask first whether the result follows from a reader that is there. A new way of writing something is not a new result:
+the reader sees only what it says.
 
 1. Put the definitions and the statements in one file: that of the topic, or a new one.
 2. Prove them in a file of their own. Look for a helper in the files it imports before writing one.
