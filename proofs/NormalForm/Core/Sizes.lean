@@ -58,7 +58,7 @@ end Box
 
 /-- **Dependent directions turn with the size.** `n` cells in a row and `n` more from 10 on are two rows up to size 4, are
 missed from 5 to 9, and are one row from 10 on. So the least size is not always 2, and it is read off the set. -/
-theorem box_turns (n : ℕ) :
+example (n : ℕ) :
     (2 ≤ n → n < 5 → box.read (cells (0 : ℤ) [(1, n), (10, 2)]) = some (0, [(1, n), (10, 2)])) ∧
     (5 ≤ n → n < 10 → box.read (cells (0 : ℤ) [(1, n), (10, 2)]) = none) ∧
     (10 ≤ n → box.read (cells (0 : ℤ) [(1, n), (10, 2)]) = some (0, [(1, n + 10)])) := by
@@ -134,7 +134,7 @@ lemma seen_two {past : ℤ} {s t : Sum 1} (h : 2 ≤ past) (some : ∀ i, 0 ≤ 
     fun ⟨(), i⟩ hi => some i (mem_one.1 hi).1 (mem_one.1 hi).2⟩
 
 /-- **The triangle is one description from size 2 on.** -/
-theorem triangle_sizes {N : ℕ} (h : 2 ≤ N) : (nest 2).read (corner N).trips = some (corner N) := by
+example {N : ℕ} (h : 2 ≤ N) : (nest 2).read (corner N).trips = some (corner N) := by
   have seen : Seen (corner N) := seen_two (by omega) fun i h0 h1 => by simp only [Sum.at]; omega
   exact (nest_finds (nest_seen seen).1).trans (congrArg some (nest_seen seen).2)
 
@@ -150,7 +150,7 @@ example : ((nest 2).read (corner 1).trips = some (((), (0 : ℤ), (1 : ℤ)), ((
 size 3 on it is one description, and the size stands in it under a quotient. -/
 def half (N : ℕ) : Nest 2 := (((), (0 : ℤ), ((N + 1) / 2 : ℤ)), ((0 : ℤ), 1), ((N : ℤ), -1))
 
-theorem half_sizes {N : ℕ} (h : 3 ≤ N) :
+example {N : ℕ} (h : 3 ≤ N) :
     (nest 2).read (Nest.trips (n := 2) (((), (0 : ℤ), (N : ℤ)), ((0 : ℤ), 1), ((N : ℤ), -1))) = some (half N) := by
   have seen : Seen (half N) := seen_two (by omega) fun i h0 h1 => by simp only [Sum.at]; omega
   have same : Nest.trips (n := 2) (((), (0 : ℤ), (N : ℤ)), ((0 : ℤ), 1), ((N : ℤ), -1)) = (half N).trips := by

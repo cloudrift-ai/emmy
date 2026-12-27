@@ -31,7 +31,7 @@ lemma good_old {m : ℕ} : ∀ {s : List (Point m × ℕ)}, Independent s → (�
       fun p hp k hq => ind.apart (mem_old.2 hp) (mem_old.2 hq),
       good_old ind.tail (fun x h => two x (List.mem_cons_of_mem _ h)) (fun x h => pos x (List.mem_cons_of_mem _ h)) rising⟩
 
-theorem old_box_unique : Statement.box_unique := fun m b c pb pc cb cc same => by
+lemma old_box_unique : Statement.box_unique := fun m b c pb pc cb cc same => by
   have good {b : Box m} (proper : b.Proper) (canonical : b.Canonical) : Good b.sides :=
     good_old (s := b.sides) proper.1 proper.2 canonical.1 canonical.2
   have e : (b.corner, b.sides) = (c.corner, c.sides) := box_one (good pb cb) (good pc cc)
