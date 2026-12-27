@@ -126,7 +126,7 @@ theorem has_of_corners {S W : Stairs} (h : ∀ q ∈ S.corners, W.Has q) {x : Fi
     mul_comm W.stop.times (x 0), mul_comm W.stop.times (s 0)]
 
 theorem ends_same {C T : Finset (Fin n → ℤ)} {i : Fin n} (sub : C ⊆ T) (lo : ∀ x ∈ T, ∃ q ∈ C, q i ≤ x i)
-    (hi : ∀ x ∈ T, ∃ q ∈ C, x i ≤ q i) : NormalForm.first C i = NormalForm.first T i ∧
+    (hi : ∀ x ∈ T, ∃ q ∈ C, x i ≤ q i) : NormalForm.lowest C i = NormalForm.lowest T i ∧
       NormalForm.past C i = NormalForm.past T i := by
   rcases T.eq_empty_or_nonempty with rfl | some
   · rw [subset_empty.1 sub]; exact ⟨rfl, rfl⟩
@@ -147,7 +147,7 @@ theorem mem_all {parts : List Stairs} {x : Fin 2 → ℤ} : x ∈ together (part
 
 /-- The ends of all the parts are those of their corners. -/
 theorem corners_ends (parts : List Stairs) (i : Fin 2) :
-    NormalForm.first (cornersOf parts) i = NormalForm.first (together (parts.map trips)) i ∧
+    NormalForm.lowest (cornersOf parts) i = NormalForm.lowest (together (parts.map trips)) i ∧
       NormalForm.past (cornersOf parts) i = NormalForm.past (together (parts.map trips)) i := by
   have far (A B : ℤ) {x : Fin 2 → ℤ} (hx : x ∈ together (parts.map trips)) :
       ∃ q ∈ cornersOf parts, x 0 • A + x 1 • B ≤ q 0 • A + q 1 • B := by
@@ -171,7 +171,7 @@ theorem corners_ends (parts : List Stairs) (i : Fin 2) :
 
 /-- The ends of a row in all the parts. -/
 theorem row_ends (parts : List Stairs) (i : ℤ) :
-    NormalForm.first (rowOf parts i) 1 = NormalForm.first ((together (parts.map trips)).filter (· 0 = i)) 1 ∧
+    NormalForm.lowest (rowOf parts i) 1 = NormalForm.lowest ((together (parts.map trips)).filter (· 0 = i)) 1 ∧
       NormalForm.past (rowOf parts i) 1 = NormalForm.past ((together (parts.map trips)).filter (· 0 = i)) 1 := by
   have mem {q : Fin 2 → ℤ} : q ∈ rowOf parts i ↔ ∃ S ∈ parts, q ∈ S.row i := by simp [rowOf]
   refine ends_same (fun x hx => ?_) (fun x hx => ?_) fun x hx => ?_
@@ -238,7 +238,7 @@ theorem count_eq (S : Stairs) : S.count = S.trips.card := by
 /-! ### The ends -/
 
 theorem first_is {T : Finset (Fin n → ℤ)} {i : Fin n} {v : ℤ} (mem : ∃ x ∈ T, x i = v) (low : ∀ x ∈ T, v ≤ x i) :
-    NormalForm.first T i = v := by
+    NormalForm.lowest T i = v := by
   obtain ⟨x, hx, rfl⟩ := mem
   rw [first_eq ⟨x, hx⟩]
   exact le_antisymm (inf'_le _ hx) (le_inf' _ _ low)
@@ -267,18 +267,18 @@ theorem no_rows {S : Stairs} (none : ¬ S.rows.1 < S.rows.2) : S.trips = ∅ := 
   have := (rows_iff S _).2 ⟨x, hx, rfl⟩
   omega
 
-theorem empty_ends (i : Fin n) : NormalForm.first ∅ i = 0 ∧ NormalForm.past ∅ i = 0 := by
-  simp [NormalForm.first, NormalForm.past]
+theorem empty_ends (i : Fin n) : NormalForm.lowest ∅ i = 0 ∧ NormalForm.past ∅ i = 0 := by
+  simp [NormalForm.lowest, NormalForm.past]
 
 /-- The first and the last row with a trip. -/
 theorem outer_ends {S : Stairs} (some : S.rows.1 < S.rows.2) :
-    NormalForm.first S.trips 0 = S.rows.1 ∧ NormalForm.past S.trips 0 = S.rows.2 :=
+    NormalForm.lowest S.trips 0 = S.rows.1 ∧ NormalForm.past S.trips 0 = S.rows.2 :=
   ⟨first_is ⟨_, start_mem ⟨le_rfl, some⟩, rfl⟩ fun x hx => ((rows_iff S _).2 ⟨x, hx, rfl⟩).1,
     past_is ⟨_, start_mem ⟨Int.le_sub_one_of_lt some, sub_one_lt _⟩, sub_add_cancel _ _⟩
       fun x hx => ((rows_iff S _).2 ⟨x, hx, rfl⟩).2⟩
 
 theorem inner_ends {S : Stairs} (some : S.rows.1 < S.rows.2) :
-    NormalForm.first S.trips 1 = min (S.start.at S.rows.1) (S.start.at (S.rows.2 - 1)) ∧
+    NormalForm.lowest S.trips 1 = min (S.start.at S.rows.1) (S.start.at (S.rows.2 - 1)) ∧
       NormalForm.past S.trips 1 = max (S.stop.at S.rows.1) (S.stop.at (S.rows.2 - 1)) := by
   have lo : S.rows.1 ≤ S.rows.1 ∧ S.rows.1 < S.rows.2 := ⟨le_rfl, some⟩
   have hi : S.rows.1 ≤ S.rows.2 - 1 ∧ S.rows.2 - 1 < S.rows.2 := by omega
@@ -338,7 +338,7 @@ theorem sum_count (parts : List Stairs) : (parts.map count).sum = countOf (parts
 
 /-- What `around` reads in a row of parts that together are `W`. -/
 theorem row_of_whole {parts : List Stairs} {W : Stairs} (h : W.trips = together (parts.map trips)) {i : ℤ}
-    (hi : W.rows.1 ≤ i ∧ i < W.rows.2) : NormalForm.first (rowOf parts i) 1 = W.start.at i ∧
+    (hi : W.rows.1 ≤ i ∧ i < W.rows.2) : NormalForm.lowest (rowOf parts i) 1 = W.start.at i ∧
       NormalForm.past (rowOf parts i) 1 = W.stop.at i := by
   rw [(row_ends parts i).1, (row_ends parts i).2, ← h]
   constructor
@@ -409,7 +409,7 @@ theorem fill_is {parts : List Stairs} (h : Fill parts) : (around parts).trips = 
 
 theorem box_counts (parts : List Stairs) : FillCover (parts.map trips) ↔
     parts.Pairwise (fun S T => ¬ S.Meets T) ∧ (parts.map count).sum =
-      ∏ i, (NormalForm.past (cornersOf parts) i - NormalForm.first (cornersOf parts) i).toNat := by
+      ∏ i, (NormalForm.past (cornersOf parts) i - NormalForm.lowest (cornersOf parts) i).toNat := by
   simp only [FillCover, pairwise_iff, sum_count, cover, trip_box_count _ _ _, (corners_ends parts _).1,
     (corners_ends parts _).2]
 
@@ -526,7 +526,7 @@ theorem mem_rowAt {U : Finset (Fin (n + 1) → ℤ)} {x : Fin n → ℤ} {y : Fi
 theorem mem_outer {U : Finset (Fin (n + 1) → ℤ)} {x : Fin n → ℤ} : x ∈ outerTrips U ↔ (rowAt U x).Nonempty := by
   simp [outerTrips, Finset.Nonempty, mem_rowAt]
 
-theorem in_ends {S : Finset (Fin n → ℤ)} {x : Fin n → ℤ} (h : x ∈ S) (i : Fin n) : first S i ≤ x i ∧ x i < past S i :=
+theorem in_ends {S : Finset (Fin n → ℤ)} {x : Fin n → ℤ} (h : x ∈ S) (i : Fin n) : lowest S i ≤ x i ∧ x i < past S i :=
   mem_tripBox.1 (subset_ends S h) i
 
 theorem subset_row_cover (parts : List (Finset (Fin (n + 1) → ℤ))) : together parts ⊆ rowCover parts := fun x hx =>
@@ -566,7 +566,7 @@ theorem row_cover_of {parts : List (Finset (Fin (n + 1) → ℤ))} {outer : Fins
 
 theorem row_cover_line (parts : List (Finset (Fin 2 → ℤ))) : (∃ W : Stairs, W.trips = rowCover parts) ↔
     ∃ W : Stairs, outerTrips (together parts) = tripBox ![W.first] ![W.past] ∧ ∀ x ∈ outerTrips (together parts),
-      first (rowAt (together parts) x) 1 = W.start.at (x 0) ∧ past (rowAt (together parts) x) 1 = W.stop.at (x 0) := by
+      lowest (rowAt (together parts) x) 1 = W.start.at (x 0) ∧ past (rowAt (together parts) x) 1 = W.stop.at (x 0) := by
   constructor
   · rintro ⟨W, h⟩
     have row {x : Fin 1 → ℤ} : x ∈ outerTrips (together parts) ↔ W.rows.1 ≤ x 0 ∧ x 0 < W.rows.2 := by

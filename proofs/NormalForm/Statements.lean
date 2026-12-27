@@ -1,9 +1,11 @@
 import Mathlib.Algebra.BigOperators.Group.Finset.Basic
+import NormalForm.Bent
 import NormalForm.Box
 import NormalForm.Cover
 import NormalForm.Difference
 import NormalForm.Digits
 import NormalForm.Directions
+import NormalForm.Flat
 import NormalForm.Formula
 import NormalForm.Normal
 import NormalForm.Place
@@ -40,14 +42,18 @@ of the same name in the file of its step:
 | `OnRange.lean` | an integer function on a fixed range has one normal form | `Straight` |
 | `Split.lean` | an integer expression of several loop variables: a sum of parts, and equality on a grid | `OnRange` |
 | `OneToOne.lean` | when two trips pass the same arguments | this file |
+| `Parts.lean` | a flat sum of parts that fit is its parts | `OneToOne` |
+| `Tightest.lean` | comparisons of two coordinates: solutions, tightest bounds, tests and nests | this file |
+| `InDigits.lean` | a function of one loop variable in its digits | `Split` |
 | `SameCells.lean` | when two places read the same cells | `Edges` |
 | `OnePlace.lean` | when two places are one | `SameCells` |
 | `Tied.lean` | how a reader is tied to its writer | `SameCells` |
+| `Pieces.lean` | a place with a threshold in a coordinate is its pieces, and the coarsest cut | this file |
+| `ByPieces.lean` | repeated work, ties and shared loops of such a place, piece by piece | `Pieces`, `OneToOne`, `Tied` |
+| `Bends.lean` | how many pieces an expression has | `Pieces` |
 | `OneLoop.lean` | when sibling loops of one index map are one loop | `SameCells` |
 | `OneBox.lean` | the box that a set of cells must be, read off its least cells | `OneLoop`, `OnePlace` |
-| `Tightest.lean` | comparisons of two coordinates: solutions, tightest bounds, tests and nests | this file |
 | `Rows.lean` | sibling loops whose ranges read the loop around them | `OneBox`, `Tightest` |
-| `InDigits.lean` | a function of one loop variable in its digits | `Split` |
 
 - A proof uses a lemma of an earlier step as the theorem in the file of that step.
 - A proof file adds what helper lemmas it needs, and changes no statement. A lemma that cannot be proved as it stands is
@@ -669,6 +675,306 @@ def work_independent : Prop :=
   ∀ (ι κ : Type) [Fintype ι] (b : κ → ℤ) (A : κ → ι → ℤ),
     (∀ r, ¬ WorkRepeats (tripsOf r) fun k x => b k + ∑ i, A k i * x i) ↔ LinearIndependent ℤ fun i k => A k i
 
+/-! ### Arguments written over digits
+
+A flat sum of parts that fit is its parts, so an argument that is one may be replaced by them. `Flat` has the words. -/
+
+/-- **Work depends only on which trips pass equal arguments.** -/
+def together_work : Prop :=
+  ∀ (ι κ κ' : Type) (trips : Set (ι → ℕ)) (g : κ → (ι → ℕ) → ℤ) (g' : κ' → (ι → ℕ) → ℤ),
+    EqualTogether trips g g' → (WorkRepeats trips g ↔ WorkRepeats trips g')
+
+/-- So some of the arguments may be replaced and the others left as they are, or replaced as well. -/
+def together_beside : Prop :=
+  ∀ (ι κ κ' μ μ' : Type) (trips : Set (ι → ℕ)) (g : κ → (ι → ℕ) → ℤ) (g' : κ' → (ι → ℕ) → ℤ)
+    (h : μ → (ι → ℕ) → ℤ) (h' : μ' → (ι → ℕ) → ℤ), EqualTogether trips g g' → EqualTogether trips h h' →
+      EqualTogether trips (Sum.elim g h) (Sum.elim g' h')
+
+/-- Arguments with the same values on the trips are equal together, whatever they are elsewhere. So one that reads a single
+coordinate on the box may stand for one that reads more outside it. -/
+def together_values : Prop :=
+  ∀ (ι κ : Type) (trips : Set (ι → ℕ)) (g g' : κ → (ι → ℕ) → ℤ),
+    (∀ k, ∀ x ∈ trips, g k x = g' k x) → EqualTogether trips g g'
+
+/-- Two families are equal together where each can be computed from the other on the trips. -/
+def together_computed : Prop :=
+  ∀ (ι κ κ' : Type) (trips : Set (ι → ℕ)) (g : κ → (ι → ℕ) → ℤ) (g' : κ' → (ι → ℕ) → ℤ),
+    (∃ there : (κ → ℤ) → κ' → ℤ, ∀ x ∈ trips, there (fun k => g k x) = fun k => g' k x) →
+      (∃ back : (κ' → ℤ) → κ → ℤ, ∀ x ∈ trips, back (fun k => g' k x) = fun k => g k x) → EqualTogether trips g g'
+
+/-- **Two parts.** `D * a + b` with `b` in `0..D` says both `a` and `b`. -/
+def flat_two : Prop :=
+  ∀ D a b a' b' : ℤ, 0 ≤ b → b < D → 0 ≤ b' → b' < D → (D * a + b = D * a' + b' ↔ a = a' ∧ b = b')
+
+/-- **A flat sum of parts that fit is the tuple of its parts.** A number `c` added to it changes nothing. -/
+def flat_parts : Prop :=
+  ∀ (m : ℕ) (r : Fin m → ℕ) (c : ℤ) (y y' : Fin m → ℤ), Fits r y → Fits r y' →
+    (c + flatSum r y = c + flatSum r y' ↔ ∀ j, y j = y' j)
+
+/-- **So such an argument is replaced by its parts.** Here with two parts: `D * p + q + c` by `p` and `q`. -/
+def flat_two_together : Prop :=
+  ∀ (ι : Type) (trips : Set (ι → ℕ)) (D c : ℤ) (p q : (ι → ℕ) → ℤ), (∀ x ∈ trips, 0 ≤ q x ∧ q x < D) →
+    EqualTogether trips ![fun x => D * p x + q x + c] ![p, q]
+
+/-- With any number of parts: `p j x` is part `j` at the trip `x`. -/
+def flat_together : Prop :=
+  ∀ (ι : Type) (trips : Set (ι → ℕ)) (m : ℕ) (r : Fin m → ℕ) (c : ℤ) (p : Fin m → (ι → ℕ) → ℤ),
+    (∀ x ∈ trips, Fits r fun j => p j x) → EqualTogether trips ![fun x => c + flatSum r fun j => p j x] p
+
+/-- **All arguments at once.** Argument `k` is a number plus the flat sum of its `m k` parts. One that is no such sum is
+its own single part, which may be any integer. Work repeats with the arguments exactly when it does with all the parts. -/
+def work_by_parts : Prop :=
+  ∀ (ι κ : Type) (trips : Set (ι → ℕ)) (g : κ → (ι → ℕ) → ℤ) (m : κ → ℕ) (r : ∀ k, Fin (m k) → ℕ) (c : κ → ℤ)
+    (p : ∀ k, Fin (m k) → (ι → ℕ) → ℤ),
+    (∀ k, ∀ x ∈ trips, Fits (r k) (fun j => p k j x) ∧ g k x = c k + flatSum (r k) fun j => p k j x) →
+      (WorkRepeats trips g ↔ WorkRepeats trips fun (part : (k : κ) × Fin (m k)) => p part.1 part.2)
+
+/-- **By coordinate.** Where on the box part `j` of argument `k` is the function `f k j` of coordinate `of k j`, each
+coordinate is asked alone, with the parts that read it. -/
+def work_parts_by_coordinates : Prop :=
+  ∀ (ι κ : Type) (range : ι → ℕ) (g : κ → (ι → ℕ) → ℤ) (m : κ → ℕ) (r : ∀ k, Fin (m k) → ℕ) (c : κ → ℤ)
+    (of : ∀ k, Fin (m k) → ι) (f : ∀ k, Fin (m k) → ℕ → ℤ),
+    (∀ k, ∀ x ∈ tripsOf range,
+      Fits (r k) (fun j => f k j (x (of k j))) ∧ g k x = c k + flatSum (r k) fun j => f k j (x (of k j))) →
+      (WorkRepeats (tripsOf range) g ↔ (∀ i, 0 < range i) ∧
+        ∃ i, RepeatsBelow (range i) fun part : {part : (k : κ) × Fin (m k) // of part.1 part.2 = i} =>
+          f part.1.1 part.1.2)
+
+/-- The weights in a part of a flat sum. Up to `j` they are the old ones divided by the weight of `j`. After `j` they are
+the old ones. -/
+def flat_weights : Prop :=
+  ∀ (m : ℕ) (r : Fin m → ℕ) (j : Fin m),
+    (∀ i, flatWeight (upTo j r) i * flatWeight r j = upTo j (flatWeight r) i) ∧
+      ∀ i, flatWeight (after j r) i = after j (flatWeight r) i
+
+/-- **The quotient by the weight of `j` is the flat sum of the parts up to `j`,** with `j` itself. They fit again. -/
+def flat_quotient : Prop :=
+  ∀ (m : ℕ) (r : Fin m → ℕ) (y : Fin m → ℤ) (j : Fin m), Fits r y →
+    flatSum r y / flatWeight r j = flatSum (upTo j r) (upTo j y) ∧ Fits (upTo j r) (upTo j y)
+
+/-- **The remainder by the weight of `j` is the flat sum of the parts after `j`.** They fit again. -/
+def flat_remainder : Prop :=
+  ∀ (m : ℕ) (r : Fin m → ℕ) (y : Fin m → ℤ) (j : Fin m), Fits r y →
+    flatSum r y % flatWeight r j = flatSum (after j r) (after j y) ∧ Fits (after j r) (after j y)
+
+/-- **The quotient and then the remainder by the range of `j` is part `j`.** For the first part this needs that it is in
+its range too, which `Fits` does not say. -/
+def flat_digit : Prop :=
+  ∀ (m : ℕ) (r : Fin m → ℕ) (y : Fin m → ℤ) (j : Fin m), Fits r y → 0 ≤ y j → y j < r j →
+    flatSum r y / flatWeight r j % r j = y j
+
+/-- **Where the last part does not fit.** This holds of all integers. A quotient is rounded down, so for a `b` below 0 it
+is negative, and the remainder is not. -/
+def quotient_of_sum : Prop := ∀ D a b : ℤ, 0 < D → (D * a + b) / D = a + b / D ∧ (D * a + b) % D = b % D
+
+/-- **Arguments that together say one number, and nothing more, are replaced by it.** Argument `k` is the function `f k` of
+the number `N x`, and two values of `N` with the same arguments are one. -/
+def number_together : Prop :=
+  ∀ (ι κ : Type) (trips : Set (ι → ℕ)) (g : κ → (ι → ℕ) → ℤ) (N : (ι → ℕ) → ℤ) (f : κ → ℤ → ℤ),
+    (∀ k, ∀ x ∈ trips, g k x = f k (N x)) → Set.InjOn (fun v k => f k v) (N '' trips) → EqualTogether trips g ![N]
+
+/-- Such are a quotient and its remainder. -/
+def quotient_together : Prop :=
+  ∀ (ι : Type) (trips : Set (ι → ℕ)) (N : (ι → ℕ) → ℤ) (D : ℤ),
+    EqualTogether trips ![fun x => N x / D, fun x => N x % D] ![N]
+
+/-- **Every integer is the flat sum of its digits, and they fit.** -/
+def digits_sum : Prop :=
+  ∀ (m : ℕ) (r : Fin (m + 1) → ℕ) (N : ℤ), (∀ j, 0 < r j) → Fits r (digit r N) ∧ flatSum r (digit r N) = N
+
+/-- So a chain of digits of a number is replaced by the number. -/
+def digits_together : Prop :=
+  ∀ (ι : Type) (trips : Set (ι → ℕ)) (N : (ι → ℕ) → ℤ) (m : ℕ) (r : Fin (m + 1) → ℕ), (∀ j, 0 < r j) →
+    EqualTogether trips (fun j x => digit r (N x) j) ![N]
+
+/-- The bounds of an expression hold on the box. -/
+def bounds_hold : Prop :=
+  ∀ (n : ℕ) (range : Fin n → ℕ) (e : MultiFormula n), ∀ x ∈ tripsOf range,
+    (e.bounds range).1 ≤ e.eval x ∧ e.eval x ≤ (e.bounds range).2
+
+/-- **On expressions.** An expression written as a number plus weights times parts is replaced by its parts, where the
+check by bounds says that they fit. No trip is listed. -/
+def written_together : Prop :=
+  ∀ (n m : ℕ) (range : Fin n → ℕ) (c : ℤ) (r : Fin m → ℕ) (p : Fin m → MultiFormula n), fitsByBounds range r p = true →
+    EqualTogether (tripsOf range) ![fun x => (MultiFormula.flat c r p).eval x] fun j x => (p j).eval x
+
+/-! ### Comparisons of two loop coordinates and a number
+
+A `System` is a conjunction of constraints `x a - x b <= c` over integers, where variable 0 stands for nought. -/
+
+/-- **When a system has a solution:** exactly when no cycle of its constraints has a negative sum. A cycle with the sum
+`c` says `x a - x a <= c`. -/
+def solvable_iff : Prop :=
+  ∀ (n : ℕ) (S : System n), S.Solvable ↔ ¬ ∃ a, ∃ c < 0, S.Derives a a c
+
+/-- The closure finds such a cycle: a system has a solution exactly when tightening leaves no variable with a negative
+bound on itself. -/
+def solvable_computed : Prop := ∀ (n : ℕ) (S : System n), S.Solvable ↔ ∀ a, 0 ≤ S.closure a a
+
+/-- **Adding constraints up is complete.** Where there is a solution, a bound is implied exactly when a chain of
+constraints gives it or a tighter one. -/
+def derives_complete : Prop :=
+  ∀ (n : ℕ) (S : System n), S.Solvable → ∀ a b c, S.Implies a b c ↔ ∃ d ≤ c, S.Derives a b d
+
+/-- The solutions are the assignments within the closure, for every system. -/
+def closure_bounds : Prop :=
+  ∀ (n : ℕ) (S : System n) (x : Fin (n + 1) → ℤ),
+    S.Solves x ↔ x 0 = 0 ∧ ∀ a b, ((x a - x b : ℤ) : WithTop ℤ) ≤ S.closure a b
+
+/-- **No bound of the closure can be tightened.** Some solution reaches it, and where there is no bound the solutions go
+past every number. -/
+def closure_reached : Prop :=
+  ∀ (n : ℕ) (S : System n), S.Solvable → ∀ a b,
+    (∀ c : ℤ, S.closure a b = c → ∃ x, S.Solves x ∧ x a - x b = c) ∧
+      (S.closure a b = ⊤ → ∀ c : ℤ, ∃ x, S.Solves x ∧ c < x a - x b)
+
+/-- **The closure decides what a system implies.** A system with no solution implies everything. -/
+def implies_iff : Prop :=
+  ∀ (n : ℕ) (S : System n) (a b : Fin (n + 1)) (c : ℤ), S.Implies a b c ↔ (S.Solvable → S.closure a b ≤ c)
+
+/-- **The closure is a normal form of the set of solutions.** Two systems that each have a solution have the same
+solutions exactly when their closures are the same. -/
+def closure_unique : Prop :=
+  ∀ (n : ℕ) (S T : System n), S.Solvable → T.Solvable → (S.Same T ↔ S.closure = T.closure)
+
+/-- With `none` as the form of a system that has no solution, this holds of all systems. -/
+def solutions_unique : Prop :=
+  ∀ (n : ℕ) (S T : System n), (S.Same T ↔ S.normal = T.normal) ∧ (S.normal = none ↔ ¬ S.Solvable)
+
+/-- **A test is a disjunction of systems.** It is true exactly where one of `cases true` holds, and false exactly where
+one of `cases false` does. -/
+def test_cases : Prop :=
+  ∀ (n : ℕ) (t : DifferenceTest n) (value : Bool) (x : Fin (n + 1) → ℤ),
+    t.eval x = value ↔ ∃ S ∈ t.cases value, ∀ d ∈ S, d.Holds x
+
+/-- **Deciding a test on a domain.** It has one value at every solution of the domain exactly when no system for the
+other value has a solution together with the domain. -/
+def test_decided : Prop :=
+  ∀ (n : ℕ) (t : DifferenceTest n) (value : Bool) (domain : System n),
+    t.Is value domain ↔ ∀ S ∈ t.cases !value, ¬ System.Solvable (S ++ domain)
+
+/-- Where it is neither true all over the domain nor false all over it, it is true at some solution and false at another.
+Both can be said only of a domain with no point. -/
+def test_mixed : Prop :=
+  ∀ (n : ℕ) (t : DifferenceTest n) (domain : System n),
+    (¬ t.Is true domain ∧ ¬ t.Is false domain ↔
+      (∃ x, domain.Solves x ∧ t.eval x = true) ∧ ∃ x, domain.Solves x ∧ t.eval x = false) ∧
+    (t.Is true domain ∧ t.Is false domain ↔ ¬ domain.Solvable)
+
+/-- **The points of a nest are the solutions of its ranges,** also where a range reads the loops around it. The nest sets
+every coordinate. -/
+def nest_points : Prop :=
+  ∀ (n : ℕ) (loops : List (DifferenceLoop n)), Nested loops → (∀ a, a ≠ 0 → ∃ l ∈ loops, l.coordinate = a) →
+    ∀ x, x ∈ pointsFrom 0 loops ↔ System.Solves (loops.flatMap DifferenceLoop.range) x
+
+/-- So two nests over the same coordinates pass the same points exactly when their ranges have one normal form, whichever
+loop is outside. -/
+def nest_unique : Prop :=
+  ∀ (n : ℕ) (loops others : List (DifferenceLoop n)), Nested loops → Nested others →
+    (∀ a, a ≠ 0 → ∃ l ∈ loops, l.coordinate = a) → (∀ a, a ≠ 0 → ∃ l ∈ others, l.coordinate = a) →
+      ((∀ x, x ∈ pointsFrom 0 loops ↔ x ∈ pointsFrom 0 others) ↔
+        System.normal (loops.flatMap DifferenceLoop.range) = System.normal (others.flatMap DifferenceLoop.range))
+
+/-! ### A function of one loop variable in its digits
+
+These stand apart as well. The digits of `x` for `L` are `x / L` and `x % L` (`Digits`). A statement about any function `f`
+holds of every `Formula`. -/
+
+/-- **A line for each value of the trailing digit.** A function is straight from 0 with period `L` exactly when, in the
+digits for `L`, each value of the trailing digit has its own line in the leading one. -/
+def digit_lines : Prop := ∀ (f : ℕ → ℤ) (L : ℕ), Straight f 0 L ↔ LineByClass f L
+
+/-- The same with the digits written as a quotient and a remainder. -/
+def digit_lines_at : Prop :=
+  ∀ (f : ℕ → ℤ) (L : ℕ), LineByClass f L →
+    ∀ x, f x = f (x % L) + (x / L : ℕ) * (f (L + x % L) - f (x % L))
+
+/-- `OneSlope` is the case where the slope is the same for every value of the trailing digit. -/
+def digit_slopes : Prop :=
+  ∀ (f : ℕ → ℤ) (L : ℕ) (s : ℤ), OneSlope f L s ↔ LineByClass f L ∧ ∀ r < L, f (L + r) - f r = s
+
+/-- **With one slope a function is a multiple of the leading digit plus a table of the trailing one,** and only then. The
+table is the function itself below `L`. -/
+def digit_table : Prop :=
+  ∀ (f : ℕ → ℤ) (L : ℕ) (s : ℤ), OneSlope f L s ↔ 0 < L ∧ ∀ x, f x = s * (x / L : ℕ) + f (x % L)
+
+/-- **An expression that compares nothing has one slope,** over its computed period. So `digit_table` holds of it. -/
+def formula_slope : Prop := ∀ e : Formula, e.compares = false → OneSlope e.eval e.shape.period e.slope
+
+/-- **Which digits a function needs.** It is a line for each value of the trailing digit exactly for the multiples of the
+period of its form, and for none where the threshold of its form is not 0. So the least split is by that period, and it
+does not depend on how the function is written. -/
+def digit_least : Prop :=
+  ∀ (f : ℕ → ℤ) (F : Form), FormOf f F → ∀ L, LineByClass f L ↔ 0 < L ∧ F.past = 0 ∧ F.period ∣ L
+
+/-- A function with one slope for some `L` has one for its least split, and then for every multiple of it. -/
+def digit_least_slope : Prop :=
+  ∀ (f : ℕ → ℤ) (F : Form), FormOf f F → ∀ L s,
+    OneSlope f L s ↔ 0 < L ∧ F.period ∣ L ∧ ∃ s', OneSlope f F.period s' ∧ s = (L / F.period : ℕ) * s'
+
+/-- **A function needs no digits exactly when it is a line:** its form has threshold 0 and period 1. -/
+def digit_none : Prop :=
+  ∀ (f : ℕ → ℤ) (F : Form), FormOf f F →
+    ((∃ c s : ℤ, ∀ x : ℕ, f x = c + s * x) ↔ F.past = 0 ∧ F.period = 1)
+
+/-- The form of a line. -/
+def form_line : Prop := ∀ c s : ℤ, FormOf (fun x : ℕ => c + s * x) ⟨0, 1, [c, c + s]⟩
+
+/-- **On a whole number of periods the digits fill a box.** The numbers below `L * m` and the pairs of a leading digit below
+`m` and a trailing digit below `L` correspond one to one. -/
+def digit_box : Prop :=
+  ∀ L m : ℕ, Set.BijOn (fromDigits L) (tripsOf ![m, L]) (Set.Iio (L * m)) ∧
+    Set.InvOn (toDigits L) (fromDigits L) (tripsOf ![m, L]) (Set.Iio (L * m))
+
+/-- **There a function with one slope splits over its two digits.** The number is its value at 0, the part of the leading
+digit is the multiple `s * q`, and the part of the trailing one is the table less that number. -/
+def digit_parts : Prop :=
+  ∀ (f : ℕ → ℤ) (L : ℕ) (s : ℤ), OneSlope f L s → ∀ m,
+    SplitsOnAs (fun d => f (fromDigits L d)) ![m, L] (f 0) ![fun q => s * q, fun r => f r - f 0]
+
+/-- With two blocks or more, no other function with a line for each value of the trailing digit splits over the two. -/
+def digit_splits : Prop :=
+  ∀ (f : ℕ → ℤ) (L : ℕ), LineByClass f L → ∀ m ≥ 2,
+    (SplitsOn (fun d => f (fromDigits L d)) ![m, L] ↔ ∃ s, OneSlope f L s)
+
+/-- **A limit: a choice can give two slopes.** `x % 2 <= 0 ? x : 0` is a line for each value of the digit `x % 2`. It has one
+slope for no `L`, and is no sum of one part for each digit of 2. -/
+def digit_choice : Prop :=
+  let e : Formula := .choose (.le (.mod .var 2) (.lit 0)) .var (.lit 0)
+  LineByClass e.eval 2 ∧ (∀ L s, ¬ OneSlope e.eval L s) ∧
+    ∀ m ≥ 2, ¬ SplitsOn (fun d => e.eval (fromDigits 2 d)) ![m, 2]
+
+/-- **A limit: a threshold.** `max(x - c, 0)` with `c` above 0 is a line for each value of the trailing digit for no `L`. -/
+def digit_threshold : Prop :=
+  ∀ c > 0, ∀ L, ¬ LineByClass (((Formula.var.sub (.lit (c : ℕ))).max (.lit 0))).eval L
+
+/-- **A limit: a short last block.** The numbers below `L * m + k` correspond to `m` whole blocks and the first `k` places
+of one more. -/
+def digit_short : Prop :=
+  ∀ L m k : ℕ, k ≤ L → Set.BijOn (fromDigits L) (shortLast L m k) (Set.Iio (L * m + k))
+
+/-- With a short last block those pairs are no box, unless it is the only block or it is empty. -/
+def digit_no_box : Prop :=
+  ∀ L m k : ℕ, k < L → ((∃ r, shortLast L m k = tripsOf r) ↔ m = 0 ∨ k = 0)
+
+/-- **A shift is no limit.** `(x + c) / d` with `c` below `d` is `x / d` plus a table of `x % d`: 0 below `d - c`, and 1 from
+there on. -/
+def digit_shift : Prop :=
+  ∀ (d : ℕ+) (c : ℕ), c < d → ∀ x,
+    ((Formula.var.add (.lit c)).div d).eval x = (x / d : ℕ) + if x % d < d - c then 0 else 1
+
+/-- **Digits inside digits.** Each number `L (j + 1)` divides the one ahead of it, and splits the table below it. Then the
+table below `L 0` is a sum of whole multiples of digits, plus the table below the last number. -/
+def digit_chain : Prop :=
+  ∀ (f : ℕ → ℤ) (k : ℕ) (L : ℕ → ℕ) (s : ℕ → ℤ), (∀ j < k, SplitsTable f (L j) (L (j + 1)) (s j)) → 0 < L 0 →
+    ∀ x, f (x % L 0) = ∑ j ∈ Finset.range k, s j * (x % L j / L (j + 1) : ℕ) + f (x % L k)
+
+/-- **The last table is fixed by the function.** Start from any `L` for which it has one slope, and split the table in any
+order until it does not split again: the end is always the same. -/
+def digit_last : Prop :=
+  ∀ f : ℕ → ℤ, (∃ L s, OneSlope f L s) → ∃ M, LastTable f M ∧ ∀ L s, OneSlope f L s →
+    SplitsDownTo f L M ∧ ∀ N, SplitsDownTo f L N → LastTable f N → N = M
+
 /-! ### Places whose cell is a whole-number sum of the loops
 
 These stand apart too. A `Place` is a box of trips and the cell of each trip, a number plus a whole multiple of each
@@ -857,6 +1163,174 @@ def share_ahead : Prop :=
       (∃ a > 0, ∀ y ∈ reader.trips, Place.writerTrip M c y 0 = y 0 + a) →
         ¬ LegalToShare (Place.dependences writer reader) 1
 
+/-! ### A range cut where a function turns
+
+`F` gives a point for each number of a range, and a cut of the range is the lengths of its pieces, in order. -/
+
+/-- One number or two are always a line. So many cuts can have the fewest pieces, and "the longest piece, from the left" is
+what makes the cut one cut. -/
+def short_line : Prop := ∀ (m : ℕ) (F : ℕ → Point m) (t l : ℕ), l ≤ 2 → LineOn F t l
+
+/-- **The coarsest cut is a cut into lines, and the only one where no piece can take the number after it.** -/
+def coarsest_unique : Prop :=
+  ∀ (m : ℕ) (F : ℕ → Point m) (n : ℕ) (lengths : List ℕ),
+    lengths = coarsest F n ↔ InLines F n lengths ∧
+      ∀ p ∈ piecesFrom 0 lengths, p.1 + p.2 < n → ¬ LineOn F p.1 (p.2 + 1)
+
+/-- **No cut into lines has fewer pieces.** -/
+def coarsest_fewest : Prop :=
+  ∀ (m : ℕ) (F : ℕ → Point m) (n : ℕ) (lengths : List ℕ), InLines F n lengths →
+    (coarsest F n).length ≤ lengths.length
+
+/-- It has one piece exactly when `F` is a line all along the range. -/
+def coarsest_line : Prop :=
+  ∀ (m : ℕ) (F : ℕ → Point m) (n : ℕ), 0 < n → (coarsest F n = [n] ↔ LineOn F 0 n)
+
+/-- **It reads the values below the range and nothing else.** So two ways to write a function have one cut where they agree
+on the range. -/
+def coarsest_values : Prop :=
+  ∀ (m : ℕ) (F G : ℕ → Point m) (n : ℕ), (∀ t < n, F t = G t) → coarsest F n = coarsest G n
+
+/-! ### A place with a threshold in a coordinate is its pieces
+
+Each coordinate of a `Bent` place adds a function of its own to the cell. `cut` is any cut of each range into pieces on
+which that function is a line, not only the coarsest. -/
+
+/-- **A `Place` is a bent place with one piece,** where every loop takes a trip. -/
+def place_one_piece : Prop :=
+  ∀ (n m : ℕ) (P : Place n m), (∀ i, 0 < P.range i) →
+    P.asBent.trips = P.trips ∧ (∀ x ∈ P.trips, P.asBent.cell x = P.cell x) ∧ P.asBent.coarsest = fun i => [P.range i]
+
+/-- **The coarsest cut is fixed by the place.** Two bent places with the same ranges and the same cell at every trip have
+the same coarsest cut, however their functions are written, and under any cut they have the same pieces. -/
+def coarsest_fixed : Prop :=
+  ∀ (n m : ℕ) (B C : Bent n m), (∀ i, 0 < B.range i) → B.range = C.range → (∀ x ∈ B.trips, B.cell x = C.cell x) →
+    B.coarsest = C.coarsest ∧ ∀ cut, B.Cut cut → ∀ p ∈ piecesOf cut, B.piece p = C.piece p
+
+/-- There are as many pieces as the product of the numbers of pieces of each coordinate. So where one coordinate bends and
+each other one has one piece, they are the pieces of that coordinate. -/
+def pieces_number : Prop :=
+  ∀ (n m : ℕ) (B : Bent n m) (cut : Fin n → List ℕ), B.Cut cut → (piecesOf cut).card = ∏ i, (cut i).length
+
+/-- **Every trip lies in exactly one piece, and the cell there is the cell of the piece.** The trip of the piece is counted
+from the first one of the piece. -/
+def bent_trips : Prop :=
+  ∀ (n m : ℕ) (B : Bent n m) (cut : Fin n → List ℕ), B.Cut cut →
+    (∀ x ∈ B.trips, ∃! p, p ∈ piecesOf cut ∧ x - first p ∈ (B.piece p).trips) ∧
+      ∀ p ∈ piecesOf cut, ∀ y ∈ (B.piece p).trips, y + first p ∈ B.trips ∧ B.cell (y + first p) = (B.piece p).cell y
+
+/-- The cells are those of the pieces together. -/
+def bent_cells : Prop :=
+  ∀ (n m : ℕ) (B : Bent n m) (cut : Fin n → List ℕ), B.Cut cut → B.cells = (piecesOf cut).biUnion fun p => (B.piece p).cells
+
+/-- Each cell is read as often as the pieces read it, added up. -/
+def bent_reads : Prop :=
+  ∀ (n m : ℕ) (B : Bent n m) (cut : Fin n → List ℕ), B.Cut cut → B.reads = ∑ p ∈ piecesOf cut, (B.piece p).reads
+
+/-! ### Repeated work, by pieces -/
+
+/-- **Two trips pass the same arguments exactly when two trips of one piece do, or two pieces read a common cell.** -/
+def bent_repeats : Prop :=
+  ∀ (n m : ℕ) (B : Bent n m) (cut : Fin n → List ℕ), B.Cut cut →
+    (WorkRepeats (tripsOf B.range) (entries B.cell) ↔
+      (∃ p ∈ piecesOf cut, WorkRepeats (tripsOf (B.piece p).range) (entries (B.piece p).cell)) ∨
+        ∃ p ∈ piecesOf cut, ∃ q ∈ piecesOf cut, p ≠ q ∧ ¬ Disjoint (B.piece p).cells (B.piece q).cells)
+
+/-- For one piece it is the question about whole-number sums (`work_of_sums`): some step that is not zero and is shorter
+than each range does not move the cell. -/
+def place_repeats : Prop :=
+  ∀ (n m : ℕ) (P : Place n m), WorkRepeats (tripsOf P.range) (entries P.cell) ↔
+    ∃ d : Fin n → ℤ, d ≠ 0 ∧ (∀ i, |d i| < P.range i) ∧ ∑ i, d i • P.column i = 0
+
+/-- **When two places read a common cell** that differ only in the corner and in the loop `j`, as two pieces of one bend
+do: a trip `u` of `j` in the one, a trip `v` in the other, and a step along the other loops. -/
+def pieces_meet : Prop :=
+  ∀ (n m : ℕ) (P Q : Place n m) (j : Fin n), (∀ i, i ≠ j → P.range i = Q.range i ∧ P.column i = Q.column i) →
+    (¬ Disjoint P.cells Q.cells ↔ ∃ u < P.range j, ∃ v < Q.range j, ∃ d : Fin n → ℤ,
+      d j = 0 ∧ (∀ i, i ≠ j → |d i| < P.range i) ∧
+        P.corner + (u : ℤ) • P.column j + ∑ i, d i • P.column i = Q.corner + (v : ℤ) • Q.column j)
+
+/-- **The other loops drop out** where each entry of the cell reads the loop `j` alone, or does not read it and is the same
+at both corners. What is left is one equation in the two unknowns `u` and `v`, each below its range. -/
+def pieces_meet_alone : Prop :=
+  ∀ (n m : ℕ) (P Q : Place n m) (j : Fin n), (∀ i, i ≠ j → P.range i = Q.range i ∧ P.column i = Q.column i) →
+    (∀ i, i ≠ j → 0 < P.range i) →
+    (∀ e, (∀ i, i ≠ j → P.column i e = 0) ∨ P.column j e = 0 ∧ Q.column j e = 0 ∧ P.corner e = Q.corner e) →
+    (¬ Disjoint P.cells Q.cells ↔ ∃ u < P.range j, ∃ v < Q.range j,
+      P.corner + (u : ℤ) • P.column j = Q.corner + (v : ℤ) • Q.column j)
+
+/-! ### A bent reader and its writer, by pieces
+
+The writer is a proper place. -/
+
+/-- **A bent reader loads only cells the writer stores exactly when each of its pieces is tied to the writer.** -/
+def bent_tie : Prop :=
+  ∀ (n k m : ℕ) (writer : Place n m) (reader : Bent k m) (cut : Fin k → List ℕ), writer.Proper → reader.Cut cut →
+    ((∀ y ∈ reader.trips, reader.cell y ∈ writer.cells) ↔
+      ∀ p ∈ piecesOf cut, ∃ M c, writer.Tied (reader.piece p) M c)
+
+/-- **The writer's trip is that of the tie of the piece,** written in the reader's own coordinates: at a trip `y` that lies
+in the piece `p` it is `M y + ownStart M c p`, and no other trip stores the cell. -/
+def bent_tie_trip : Prop :=
+  ∀ (n k m : ℕ) (writer : Place n m) (reader : Bent k m) (cut : Fin k → List ℕ), writer.Proper → reader.Cut cut →
+    ∀ p ∈ piecesOf cut, ∀ M c, writer.Tied (reader.piece p) M c → ∀ y, y - first p ∈ (reader.piece p).trips →
+      Place.writerTrip M (ownStart M c p) y ∈ writer.trips ∧
+        ∀ x ∈ writer.trips, writer.cell x = reader.cell y ↔ x = Place.writerTrip M (ownStart M c p) y
+
+/-- **The dependences are those of the pieces,** with the trips of each piece in the reader's own coordinates. The writer is
+any place here. -/
+def bent_dependences : Prop :=
+  ∀ (n k m : ℕ) (writer : Place n m) (reader : Bent k m) (cut : Fin k → List ℕ), reader.Cut cut →
+    ∀ s, s ∈ Bent.dependences writer reader ↔ ∃ p ∈ piecesOf cut, s ∈ Bent.pieceDependences writer reader p
+
+/-- **So sharing `d` loops is legal exactly when it is legal for every piece.** -/
+def bent_share : Prop :=
+  ∀ (n k m : ℕ) (writer : Place n m) (reader : Bent k m) (cut : Fin k → List ℕ), reader.Cut cut →
+    ∀ d, LegalToShare (Bent.dependences writer reader) d ↔
+      ∀ p ∈ piecesOf cut, LegalToShare (Bent.pieceDependences writer reader p) d
+
+/-- The dependences of one piece from its equations, as `tie_dependences`: the pairs `(M y + ownStart M c p, y)` where `y`
+lies in the piece. -/
+def piece_dependences : Prop :=
+  ∀ (n k m : ℕ) (writer : Place n m) (reader : Bent k m) p M c, writer.Proper → writer.Solves (reader.piece p) M c →
+    ∀ s, s ∈ Bent.pieceDependences writer reader p ↔ ∃ y, y - first p ∈ (reader.piece p).trips ∧
+      Place.writerTrip M (ownStart M c p) y ∈ writer.trips ∧
+        s = (List.ofFn (Place.writerTrip M (ownStart M c p) y), List.ofFn y)
+
+/-- Sharing `d` loops is legal for a piece where at the trips of the piece the writer's trip is, in each of the `d` loops,
+the reader's own coordinate less a number that is zero or more. The number may differ from piece to piece. -/
+def piece_share_back : Prop :=
+  ∀ (n k m : ℕ) (writer : Place n m) (reader : Bent k m) p M c, writer.Proper → writer.Solves (reader.piece p) M c →
+    ∀ (d : ℕ) (hn : d ≤ n) (hk : d ≤ k),
+      (∀ i : Fin d, ∃ a ≥ 0, ∀ y, y - first p ∈ (reader.piece p).trips →
+        Place.writerTrip M (ownStart M c p) y (i.castLE hn) = y (i.castLE hk) - a) →
+          LegalToShare (Bent.pieceDependences writer reader p) d
+
+/-- **One trip that loads a cell stored further ahead is enough:** where at some trip of some piece the writer's trip is
+past the reader's in the first loop, sharing that loop is not legal. -/
+def bent_share_ahead : Prop :=
+  ∀ (n k m : ℕ) (writer : Place (n + 1) m) (reader : Bent (k + 1) m) (cut : Fin (k + 1) → List ℕ),
+    writer.Proper → reader.Cut cut → ∀ p ∈ piecesOf cut, ∀ M c, writer.Solves (reader.piece p) M c →
+      ∀ y, y - first p ∈ (reader.piece p).trips → Place.writerTrip M (ownStart M c p) y ∈ writer.trips →
+        y 0 < Place.writerTrip M (ownStart M c p) y 0 → ¬ LegalToShare (Bent.dependences writer reader) 1
+
+/-! ### How many pieces an expression has -/
+
+/-- **One more than the comparisons, at the most,** where the expressions have no quotient and no remainder, and no
+comparison stands inside a side of another. The comparisons of all entries of the cell count together. -/
+def pieces_of_expressions : Prop :=
+  ∀ (k m : ℕ) (f : Fin k → Fin m → Formula) (i : Fin k) (n : ℕ), (∀ e, (f i e).plain = true) →
+    (coarsest (partsOf f i) n).length ≤ ∑ e, (f i e).comparisons + 1
+
+/-- `max(x - c, 0)`, `min(x, c)` and `x <= c ? a * x + b : d` have two pieces at the most, on every range. So has
+`s <= t ? a : b` where none of the four holds a comparison, a quotient or a remainder. -/
+def threshold_pieces : Prop :=
+  ∀ n : ℕ,
+    let few (e : Formula) := (coarsest (partsOf (fun (_ : Fin 1) (_ : Fin 1) => e) 0) n).length ≤ 2
+    (∀ c : ℤ, few (.max (.sub .var (.lit c)) (.lit 0))) ∧ (∀ c : ℤ, few (.min .var (.lit c))) ∧
+      (∀ a b c d : ℤ, few (.choose (.le .var (.lit c)) (.add (.mul a .var) (.lit b)) (.lit d))) ∧
+        ∀ s t a b : Formula, (∀ e ∈ [s, t, a, b], e.plain = true ∧ e.compares = false) → few (.choose (.le s t) a b)
+
 /-! ### Sibling loops of one index map
 
 These stand apart too. The parts are finite sets of trips of one index map (`Cover`). Any number of them is asked at
@@ -915,7 +1389,7 @@ of the cover, so its cells are those of the cover. It is proper where the column
 trip. -/
 def cover_place : Prop :=
   ∀ (n m : ℕ) (P : Place n m) (parts : List (Finset (Fin n → ℤ))),
-    (∀ x, (P.over parts).cell x = P.cell (first (together parts) + x)) ∧
+    (∀ x, (P.over parts).cell x = P.cell (lowest (together parts) + x)) ∧
       (P.over parts).cells = (cover parts).image P.cell ∧
         (LinearIndependent ℤ P.column → (together parts).Nonempty → (P.over parts).Proper)
 
@@ -959,9 +1433,9 @@ def trip_box_count : Prop := ∀ (n : ℕ) (lo hi : Fin n → ℤ), (tripBox lo 
 /-- The ends of a box with a trip are the ones it is written with, and those of two sets together are the lesser start
 and the greater end. So the cover of boxes is read off their ends. -/
 def trip_ends : Prop :=
-  ∀ (n : ℕ), (∀ lo hi : Fin n → ℤ, (tripBox lo hi).Nonempty → first (tripBox lo hi) = lo ∧ past (tripBox lo hi) = hi) ∧
+  ∀ (n : ℕ), (∀ lo hi : Fin n → ℤ, (tripBox lo hi).Nonempty → lowest (tripBox lo hi) = lo ∧ past (tripBox lo hi) = hi) ∧
     ∀ S T : Finset (Fin n → ℤ), S.Nonempty → T.Nonempty → ∀ i,
-      first (S ∪ T) i = min (first S i) (first T i) ∧ past (S ∪ T) i = max (past S i) (past T i)
+      lowest (S ∪ T) i = min (lowest S i) (lowest T i) ∧ past (S ∪ T) i = max (past S i) (past T i)
 
 /-- **A range that reads the loops around it** has the sum of its lengths as its count. Where the end is never before the
 start, the length is their difference. -/
@@ -1075,86 +1549,9 @@ def one_nest_is : Prop :=
   ∀ (m : ℕ) (parts : List (Box m)) (w : Box m), (∀ b ∈ parts, b.Proper) → w.Proper → w.MadeOf parts →
     (nestOfParts parts).box = w.spelling
 
-/-! ### Comparisons of two loop coordinates and a number
-
-A `System` is a conjunction of constraints `x a - x b <= c` over integers, where variable 0 stands for nought. -/
-
-/-- **When a system has a solution:** exactly when no cycle of its constraints has a negative sum. A cycle with the sum
-`c` says `x a - x a <= c`. -/
-def solvable_iff : Prop :=
-  ∀ (n : ℕ) (S : System n), S.Solvable ↔ ¬ ∃ a, ∃ c < 0, S.Derives a a c
-
-/-- The closure finds such a cycle: a system has a solution exactly when tightening leaves no variable with a negative
-bound on itself. -/
-def solvable_computed : Prop := ∀ (n : ℕ) (S : System n), S.Solvable ↔ ∀ a, 0 ≤ S.closure a a
-
-/-- **Adding constraints up is complete.** Where there is a solution, a bound is implied exactly when a chain of
-constraints gives it or a tighter one. -/
-def derives_complete : Prop :=
-  ∀ (n : ℕ) (S : System n), S.Solvable → ∀ a b c, S.Implies a b c ↔ ∃ d ≤ c, S.Derives a b d
-
-/-- The solutions are the assignments within the closure, for every system. -/
-def closure_bounds : Prop :=
-  ∀ (n : ℕ) (S : System n) (x : Fin (n + 1) → ℤ),
-    S.Solves x ↔ x 0 = 0 ∧ ∀ a b, ((x a - x b : ℤ) : WithTop ℤ) ≤ S.closure a b
-
-/-- **No bound of the closure can be tightened.** Some solution reaches it, and where there is no bound the solutions go
-past every number. -/
-def closure_reached : Prop :=
-  ∀ (n : ℕ) (S : System n), S.Solvable → ∀ a b,
-    (∀ c : ℤ, S.closure a b = c → ∃ x, S.Solves x ∧ x a - x b = c) ∧
-      (S.closure a b = ⊤ → ∀ c : ℤ, ∃ x, S.Solves x ∧ c < x a - x b)
-
-/-- **The closure decides what a system implies.** A system with no solution implies everything. -/
-def implies_iff : Prop :=
-  ∀ (n : ℕ) (S : System n) (a b : Fin (n + 1)) (c : ℤ), S.Implies a b c ↔ (S.Solvable → S.closure a b ≤ c)
-
-/-- **The closure is a normal form of the set of solutions.** Two systems that each have a solution have the same
-solutions exactly when their closures are the same. -/
-def closure_unique : Prop :=
-  ∀ (n : ℕ) (S T : System n), S.Solvable → T.Solvable → (S.Same T ↔ S.closure = T.closure)
-
-/-- With `none` as the form of a system that has no solution, this holds of all systems. -/
-def solutions_unique : Prop :=
-  ∀ (n : ℕ) (S T : System n), (S.Same T ↔ S.normal = T.normal) ∧ (S.normal = none ↔ ¬ S.Solvable)
-
-/-- **A test is a disjunction of systems.** It is true exactly where one of `cases true` holds, and false exactly where
-one of `cases false` does. -/
-def test_cases : Prop :=
-  ∀ (n : ℕ) (t : DifferenceTest n) (value : Bool) (x : Fin (n + 1) → ℤ),
-    t.eval x = value ↔ ∃ S ∈ t.cases value, ∀ d ∈ S, d.Holds x
-
-/-- **Deciding a test on a domain.** It has one value at every solution of the domain exactly when no system for the
-other value has a solution together with the domain. -/
-def test_decided : Prop :=
-  ∀ (n : ℕ) (t : DifferenceTest n) (value : Bool) (domain : System n),
-    t.Is value domain ↔ ∀ S ∈ t.cases !value, ¬ System.Solvable (S ++ domain)
-
-/-- Where it is neither true all over the domain nor false all over it, it is true at some solution and false at another.
-Both can be said only of a domain with no point. -/
-def test_mixed : Prop :=
-  ∀ (n : ℕ) (t : DifferenceTest n) (domain : System n),
-    (¬ t.Is true domain ∧ ¬ t.Is false domain ↔
-      (∃ x, domain.Solves x ∧ t.eval x = true) ∧ ∃ x, domain.Solves x ∧ t.eval x = false) ∧
-    (t.Is true domain ∧ t.Is false domain ↔ ¬ domain.Solvable)
-
-/-- **The points of a nest are the solutions of its ranges,** also where a range reads the loops around it. The nest sets
-every coordinate. -/
-def nest_points : Prop :=
-  ∀ (n : ℕ) (loops : List (DifferenceLoop n)), Nested loops → (∀ a, a ≠ 0 → ∃ l ∈ loops, l.coordinate = a) →
-    ∀ x, x ∈ pointsFrom 0 loops ↔ System.Solves (loops.flatMap DifferenceLoop.range) x
-
-/-- So two nests over the same coordinates pass the same points exactly when their ranges have one normal form, whichever
-loop is outside. -/
-def nest_unique : Prop :=
-  ∀ (n : ℕ) (loops others : List (DifferenceLoop n)), Nested loops → Nested others →
-    (∀ a, a ≠ 0 → ∃ l ∈ loops, l.coordinate = a) → (∀ a, a ≠ 0 → ∃ l ∈ others, l.coordinate = a) →
-      ((∀ x, x ∈ pointsFrom 0 loops ↔ x ∈ pointsFrom 0 others) ↔
-        System.normal (loops.flatMap DifferenceLoop.range) = System.normal (others.flatMap DifferenceLoop.range))
-
 /-! ### Sibling loops whose ranges read the loop around them
 
-These stand apart too. A part is `for i in first..past: for j in start..stop`, where `start` and `stop` are each a whole
+These stand apart too. A part is `for i in lowest..past: for j in start..stop`, where `start` and `stop` are each a whole
 multiple of `i` plus a number (`Stairs`). The multiples are any whole numbers, and the start and the stop may cross. -/
 
 /-- **The rows that have a trip are a range,** which `Stairs.rows` computes. -/
@@ -1163,7 +1560,7 @@ def stairs_rows : Prop := ∀ (S : Stairs) (i : ℤ), (S.rows.1 ≤ i ∧ i < S.
 /-- **The ends of a part** are read in the first row that has a trip and in the last one. -/
 def stairs_ends : Prop :=
   ∀ S : Stairs, S.rows.1 < S.rows.2 →
-    first S.trips = ![S.rows.1, min (S.start.at S.rows.1) (S.start.at (S.rows.2 - 1))] ∧
+    lowest S.trips = ![S.rows.1, min (S.start.at S.rows.1) (S.start.at (S.rows.2 - 1))] ∧
       past S.trips = ![S.rows.2, max (S.stop.at S.rows.1) (S.stop.at (S.rows.2 - 1))]
 
 /-- **The count is a formula,** also where the start and the stop cross. -/
@@ -1205,7 +1602,7 @@ to the count of the box around the corners. -/
 def stairs_box : Prop :=
   ∀ parts : List Stairs, FillCover (parts.map Stairs.trips) ↔
     parts.Pairwise (fun S T => ¬ S.Meets T) ∧ (parts.map Stairs.count).sum =
-      ∏ i, (past (Stairs.cornersOf parts) i - first (Stairs.cornersOf parts) i).toNat
+      ∏ i, (past (Stairs.cornersOf parts) i - lowest (Stairs.cornersOf parts) i).toNat
 
 /-- **Together one part with stairs.** The parts are one, and no two share a trip, exactly when `Stairs.Fill` says so.
 It lists no trip and no row: it reads the corners, and the ends of two rows. -/
@@ -1259,7 +1656,7 @@ between them. -/
 def row_cover_stairs : Prop :=
   ∀ parts : List (Finset (Fin 2 → ℤ)), (∃ W : Stairs, W.trips = rowCover parts) ↔
     ∃ W : Stairs, outerTrips (together parts) = tripBox ![W.first] ![W.past] ∧ ∀ x ∈ outerTrips (together parts),
-      first (rowAt (together parts) x) 1 = W.start.at (x 0) ∧ past (rowAt (together parts) x) 1 = W.stop.at (x 0)
+      lowest (rowAt (together parts) x) 1 = W.start.at (x 0) ∧ past (rowAt (together parts) x) 1 = W.stop.at (x 0)
 
 /-- **Loops that are the same in every part and that no range reads can be left out.** A trip is a pair here, and
 `shared` are the trips of those loops. -/
@@ -1285,106 +1682,6 @@ def stairs_one_nest : Prop :=
     (∀ b ∈ boxes, b.Proper) → (∀ a ∈ parts, LinearIndependent ℤ a.1.column) →
       (cellsOf boxes parts).Pairwise Disjoint →
         ((∃ w : Box m, w.Proper ∧ ∀ p, p ∈ w.points ↔ p ∈ together (cellsOf boxes parts)) ↔ AreOneNestToo boxes parts)
-
-/-! ### A function of one loop variable in its digits
-
-These stand apart as well. The digits of `x` for `L` are `x / L` and `x % L` (`Digits`). A statement about any function `f`
-holds of every `Formula`. -/
-
-/-- **A line for each value of the trailing digit.** A function is straight from 0 with period `L` exactly when, in the
-digits for `L`, each value of the trailing digit has its own line in the leading one. -/
-def digit_lines : Prop := ∀ (f : ℕ → ℤ) (L : ℕ), Straight f 0 L ↔ LineByClass f L
-
-/-- The same with the digits written as a quotient and a remainder. -/
-def digit_lines_at : Prop :=
-  ∀ (f : ℕ → ℤ) (L : ℕ), LineByClass f L →
-    ∀ x, f x = f (x % L) + (x / L : ℕ) * (f (L + x % L) - f (x % L))
-
-/-- `OneSlope` is the case where the slope is the same for every value of the trailing digit. -/
-def digit_slopes : Prop :=
-  ∀ (f : ℕ → ℤ) (L : ℕ) (s : ℤ), OneSlope f L s ↔ LineByClass f L ∧ ∀ r < L, f (L + r) - f r = s
-
-/-- **With one slope a function is a multiple of the leading digit plus a table of the trailing one,** and only then. The
-table is the function itself below `L`. -/
-def digit_table : Prop :=
-  ∀ (f : ℕ → ℤ) (L : ℕ) (s : ℤ), OneSlope f L s ↔ 0 < L ∧ ∀ x, f x = s * (x / L : ℕ) + f (x % L)
-
-/-- **An expression that compares nothing has one slope,** over its computed period. So `digit_table` holds of it. -/
-def formula_slope : Prop := ∀ e : Formula, e.compares = false → OneSlope e.eval e.shape.period e.slope
-
-/-- **Which digits a function needs.** It is a line for each value of the trailing digit exactly for the multiples of the
-period of its form, and for none where the threshold of its form is not 0. So the least split is by that period, and it
-does not depend on how the function is written. -/
-def digit_least : Prop :=
-  ∀ (f : ℕ → ℤ) (F : Form), FormOf f F → ∀ L, LineByClass f L ↔ 0 < L ∧ F.past = 0 ∧ F.period ∣ L
-
-/-- A function with one slope for some `L` has one for its least split, and then for every multiple of it. -/
-def digit_least_slope : Prop :=
-  ∀ (f : ℕ → ℤ) (F : Form), FormOf f F → ∀ L s,
-    OneSlope f L s ↔ 0 < L ∧ F.period ∣ L ∧ ∃ s', OneSlope f F.period s' ∧ s = (L / F.period : ℕ) * s'
-
-/-- **A function needs no digits exactly when it is a line:** its form has threshold 0 and period 1. -/
-def digit_none : Prop :=
-  ∀ (f : ℕ → ℤ) (F : Form), FormOf f F →
-    ((∃ c s : ℤ, ∀ x : ℕ, f x = c + s * x) ↔ F.past = 0 ∧ F.period = 1)
-
-/-- The form of a line. -/
-def form_line : Prop := ∀ c s : ℤ, FormOf (fun x : ℕ => c + s * x) ⟨0, 1, [c, c + s]⟩
-
-/-- **On a whole number of periods the digits fill a box.** The numbers below `L * m` and the pairs of a leading digit below
-`m` and a trailing digit below `L` correspond one to one. -/
-def digit_box : Prop :=
-  ∀ L m : ℕ, Set.BijOn (fromDigits L) (tripsOf ![m, L]) (Set.Iio (L * m)) ∧
-    Set.InvOn (toDigits L) (fromDigits L) (tripsOf ![m, L]) (Set.Iio (L * m))
-
-/-- **There a function with one slope splits over its two digits.** The number is its value at 0, the part of the leading
-digit is the multiple `s * q`, and the part of the trailing one is the table less that number. -/
-def digit_parts : Prop :=
-  ∀ (f : ℕ → ℤ) (L : ℕ) (s : ℤ), OneSlope f L s → ∀ m,
-    SplitsOnAs (fun d => f (fromDigits L d)) ![m, L] (f 0) ![fun q => s * q, fun r => f r - f 0]
-
-/-- With two blocks or more, no other function with a line for each value of the trailing digit splits over the two. -/
-def digit_splits : Prop :=
-  ∀ (f : ℕ → ℤ) (L : ℕ), LineByClass f L → ∀ m ≥ 2,
-    (SplitsOn (fun d => f (fromDigits L d)) ![m, L] ↔ ∃ s, OneSlope f L s)
-
-/-- **A limit: a choice can give two slopes.** `x % 2 <= 0 ? x : 0` is a line for each value of the digit `x % 2`. It has one
-slope for no `L`, and is no sum of one part for each digit of 2. -/
-def digit_choice : Prop :=
-  let e : Formula := .choose (.le (.mod .var 2) (.lit 0)) .var (.lit 0)
-  LineByClass e.eval 2 ∧ (∀ L s, ¬ OneSlope e.eval L s) ∧
-    ∀ m ≥ 2, ¬ SplitsOn (fun d => e.eval (fromDigits 2 d)) ![m, 2]
-
-/-- **A limit: a threshold.** `max(x - c, 0)` with `c` above 0 is a line for each value of the trailing digit for no `L`. -/
-def digit_threshold : Prop :=
-  ∀ c > 0, ∀ L, ¬ LineByClass (((Formula.var.sub (.lit (c : ℕ))).max (.lit 0))).eval L
-
-/-- **A limit: a short last block.** The numbers below `L * m + k` correspond to `m` whole blocks and the first `k` places
-of one more. -/
-def digit_short : Prop :=
-  ∀ L m k : ℕ, k ≤ L → Set.BijOn (fromDigits L) (shortLast L m k) (Set.Iio (L * m + k))
-
-/-- With a short last block those pairs are no box, unless it is the only block or it is empty. -/
-def digit_no_box : Prop :=
-  ∀ L m k : ℕ, k < L → ((∃ r, shortLast L m k = tripsOf r) ↔ m = 0 ∨ k = 0)
-
-/-- **A shift is no limit.** `(x + c) / d` with `c` below `d` is `x / d` plus a table of `x % d`: 0 below `d - c`, and 1 from
-there on. -/
-def digit_shift : Prop :=
-  ∀ (d : ℕ+) (c : ℕ), c < d → ∀ x,
-    ((Formula.var.add (.lit c)).div d).eval x = (x / d : ℕ) + if x % d < d - c then 0 else 1
-
-/-- **Digits inside digits.** Each number `L (j + 1)` divides the one ahead of it, and splits the table below it. Then the
-table below `L 0` is a sum of whole multiples of digits, plus the table below the last number. -/
-def digit_chain : Prop :=
-  ∀ (f : ℕ → ℤ) (k : ℕ) (L : ℕ → ℕ) (s : ℕ → ℤ), (∀ j < k, SplitsTable f (L j) (L (j + 1)) (s j)) → 0 < L 0 →
-    ∀ x, f (x % L 0) = ∑ j ∈ Finset.range k, s j * (x % L j / L (j + 1) : ℕ) + f (x % L k)
-
-/-- **The last table is fixed by the function.** Start from any `L` for which it has one slope, and split the table in any
-order until it does not split again: the end is always the same. -/
-def digit_last : Prop :=
-  ∀ f : ℕ → ℤ, (∃ L s, OneSlope f L s) → ∃ M, LastTable f M ∧ ∀ L s, OneSlope f L s →
-    SplitsDownTo f L M ∧ ∀ N, SplitsDownTo f L N → LastTable f N → N = M
 
 /-! ### The two theorems -/
 

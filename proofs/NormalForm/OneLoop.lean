@@ -64,26 +64,26 @@ end Count
 
 theorem mem_tripBox {lo hi x : Fin n → ℤ} : x ∈ tripBox lo hi ↔ ∀ i, lo i ≤ x i ∧ x i < hi i := by simp [tripBox]
 
-theorem first_eq {S : Finset (Fin n → ℤ)} (h : S.Nonempty) (i : Fin n) : first S i = S.inf' h (· i) := dite_eq_left h
+theorem first_eq {S : Finset (Fin n → ℤ)} (h : S.Nonempty) (i : Fin n) : lowest S i = S.inf' h (· i) := dite_eq_left h
 theorem past_eq {S : Finset (Fin n → ℤ)} (h : S.Nonempty) (i : Fin n) : past S i = S.sup' h (· i) + 1 := dite_eq_left h
 
-theorem subset_ends (S : Finset (Fin n → ℤ)) : S ⊆ tripBox (first S) (past S) := fun x hx => mem_tripBox.2 fun i => by
+theorem subset_ends (S : Finset (Fin n → ℤ)) : S ⊆ tripBox (lowest S) (past S) := fun x hx => mem_tripBox.2 fun i => by
   rw [first_eq ⟨x, hx⟩, past_eq ⟨x, hx⟩]
   exact ⟨Finset.inf'_le (· i) hx, Int.lt_add_one_of_le (Finset.le_sup' (· i) hx)⟩
 
 /-- A box that holds a set with a trip starts no later and ends no earlier. -/
 theorem ends_le {S : Finset (Fin n → ℤ)} (h : S.Nonempty) {lo hi : Fin n → ℤ} (sub : S ⊆ tripBox lo hi) (i : Fin n) :
-    lo i ≤ first S i ∧ past S i ≤ hi i := by
+    lo i ≤ lowest S i ∧ past S i ≤ hi i := by
   rw [first_eq h, past_eq h]
   exact ⟨Finset.le_inf' h _ fun x hx => (mem_tripBox.1 (sub hx) i).1,
     Int.add_one_le_of_lt ((Finset.sup'_lt_iff h).2 fun x hx => (mem_tripBox.1 (sub hx) i).2)⟩
 
 theorem ends_subset {S : Finset (Fin n → ℤ)} {lo hi : Fin n → ℤ} (sub : S ⊆ tripBox lo hi) :
-    tripBox (first S) (past S) ⊆ tripBox lo hi := fun x hx => mem_tripBox.2 fun i => by
+    tripBox (lowest S) (past S) ⊆ tripBox lo hi := fun x hx => mem_tripBox.2 fun i => by
   have hx := mem_tripBox.1 hx i
   by_cases h : S.Nonempty
   · exact ⟨(ends_le h sub i).1.trans hx.1, hx.2.trans_le (ends_le h sub i).2⟩
-  · rw [first, past, dite_eq_right h, dite_eq_right h] at hx
+  · rw [lowest, past, dite_eq_right h, dite_eq_right h] at hx
     omega
 
 theorem cover_around : Statement.cover_around := fun _ _ =>
@@ -146,7 +146,7 @@ theorem box_moved (P Q : Place n m) (lo hi : Fin n → ℤ) (range : ∀ i, Q.ra
     exact ⟨x - lo, fun i => by have := hx i; simp only [Pi.sub_apply]; omega, by rwa [add_sub_cancel]⟩
 
 theorem cover_place : Statement.cover_place := fun n m P parts => by
-  have cell (x) : (P.over parts).cell x = P.cell (first (together parts) + x) := (cell_add P _ x).symm
+  have cell (x) : (P.over parts).cell x = P.cell (lowest (together parts) + x) := (cell_add P _ x).symm
   refine ⟨cell, box_moved P _ _ _ (fun _ => rfl) cell, fun ind some => (place_proper _ _ _).2 ⟨fun i => ?_, ?_⟩⟩
   · obtain ⟨x, hx⟩ := some
     have := mem_tripBox.1 (subset_ends _ hx) i

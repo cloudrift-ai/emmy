@@ -455,7 +455,7 @@ theorem nest_fill_cover : Statement.nest_fill_cover := by
   have sub : together trips ⊆ P.trips := fun x hx => by
     obtain ⟨p, hp, rfl⟩ := trip.1 hx
     exact Place.mem_trips.2 (inside p hp).1
-  have ends (i) : first (together trips) i = 0 ∧ past (together trips) i = P.range i := by
+  have ends (i) : lowest (together trips) i = 0 ∧ past (together trips) i = P.range i := by
     have le := ends_le ⟨0, corner⟩ (box ▸ sub) i
     have zero := mem_tripBox.1 (subset_ends _ corner) i
     simp only [Pi.zero_apply] at le zero
@@ -466,13 +466,13 @@ theorem nest_fill_cover : Statement.nest_fill_cover := by
     · have := mem_tripBox.1 (subset_ends _ (trip.2 ⟨p, hp, rfl⟩)) i
       change (P.range i : ℤ) = multiples P.column (p - P.corner) i + 1 at last
       omega
-  have low : first (together trips) = 0 := funext fun i => (ends i).1
+  have low : lowest (together trips) = 0 := funext fun i => (ends i).1
   have high : past (together trips) = fun i => (P.range i : ℤ) := funext fun i => (ends i).2
   have covered : cover trips = P.trips := by rw [cover, low, high, box]
   refine ⟨?_, covered, ?_, ?_⟩
   · rw [List.map_map]
     exact (List.map_congr_left part).trans (List.map_id _)
-  · change Place.mk _ (P.cell (first (together trips))) P.column = P
+  · change Place.mk _ (P.cell (lowest (together trips))) P.column = P
     simp only [low, high, Pi.zero_apply, sub_zero, Int.toNat_natCast]
     rw [show P.cell 0 = P.corner by simp [Place.cell]]
   · have apart : trips.Pairwise Disjoint ↔ parts.Pairwise Disjoint := by

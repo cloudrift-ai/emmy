@@ -1,3 +1,5 @@
+import NormalForm.Bends
+import NormalForm.ByPieces
 import NormalForm.Cut
 import NormalForm.Facts
 import NormalForm.InDigits
@@ -5,8 +7,9 @@ import NormalForm.Merge
 import NormalForm.OnRange
 import NormalForm.OneBox
 import NormalForm.OneLoop
-import NormalForm.OneToOne
 import NormalForm.OnePlace
+import NormalForm.OneToOne
+import NormalForm.Parts
 import NormalForm.Rebuild
 import NormalForm.Rows
 import NormalForm.Split
@@ -1274,6 +1277,271 @@ example : ¬ WorkRepeats lowerTrips fun (_ : Unit) v => (v 0 : ℤ) + v 1 := by
 
 end Work
 
+/-! ### Arguments written over digits
+
+`v 0` and `v 1` are the coordinates of a trip `v`. A flat sum of parts that fit is replaced by its parts, and Lean's own
+kernel then decides one coordinate at a time. -/
+
+section Digits
+
+-- `(4 * d0 + d1) % 4` and `(4 * d0 + d1) / 4`, with `d1` below 4, are `d1` and `d0`. As expressions, on the box 6 by 4.
+example : ∀ v, (∀ k, v k < ![6, 4] k) →
+    (((4 : ℤ) * Several.i + Several.j) % (4 : ℕ+)).eval v = Several.j.eval v ∧
+      (((4 : ℤ) * Several.i + Several.j) / (4 : ℕ+)).eval v = Several.i.eval v := by decide
+
+/-- `40 * d0 + 4 * d1 + d2` as a flat sum. The first range is never read, and stands as 1. -/
+theorem three_parts (d0 d1 d2 : ℤ) : flatSum ![1, 10, 4] ![d0, d1, d2] = 40 * d0 + 4 * d1 + d2 := by
+  simp [flatSum, Fin.sum_univ_three, show flatWeight ![1, 10, 4] 0 = 40 by decide,
+    show flatWeight ![1, 10, 4] 1 = 4 by decide, show flatWeight ![1, 10, 4] 2 = 1 by decide]
+
+-- With `d1` below 10 and `d2` below 4: `% 4` is `d2`, `/ 4` is `10 * d0 + d1`, and `/ 4 % 10` is `d1`. `d0` is any integer.
+example (d0 d1 d2 : ℤ) (h1 : 0 ≤ d1 ∧ d1 < 10) (h2 : 0 ≤ d2 ∧ d2 < 4) :
+    (40 * d0 + 4 * d1 + d2) % 4 = d2 ∧ (40 * d0 + 4 * d1 + d2) / 4 = 10 * d0 + d1 ∧
+      (40 * d0 + 4 * d1 + d2) / 4 % 10 = d1 := by
+  have fit : Fits ![1, 10, 4] ![d0, d1, d2] := fun j hj => match j with
+    | 0 => absurd hj (by decide)
+    | 1 => h1
+    | 2 => h2
+  have weight : flatWeight ![1, 10, 4] 1 = 4 := by decide
+  have rest := (flat_remainder 3 _ _ 1 fit).1
+  have front := (flat_quotient 3 _ _ 1 fit).1
+  have digit := flat_digit 3 _ _ 1 fit h1.1 h1.2
+  rw [three_parts, weight] at rest front digit
+  have last : flatSum (after 1 ![1, 10, 4]) (after 1 ![d0, d1, d2]) = d2 := by simp [flatSum, flatWeight, after]
+  have two : flatSum (upTo 1 ![1, 10, 4]) (upTo 1 ![d0, d1, d2]) = 10 * d0 + d1 :=
+    (Fin.sum_univ_two _).trans (congrArg₂ (· + ·) (congrArg (· * d0) (show ((flatWeight _ _ : ℕ) : ℤ) = 10 by decide))
+      (one_mul d1))
+  exact ⟨rest.trans last, front.trans two, digit⟩
+
+-- The first part has no range. Where it is past the one written for it, the last remainder is not that part.
+example : flatSum ![2, 4] ![5, 1] / flatWeight ![2, 4] 0 % 2 = 1 := by decide
+
+/-- An argument `D * a + b + c` beside others, where `a`, `b` and the others are each an expression of one coordinate. Its
+two parts take its place, and then `decide` reads one coordinate after another. -/
+theorem by_two_parts {κ : Type} {n : ℕ} (range : Fin n → ℕ) (D c : ℤ) (a b : Fin n × Formula) (others : κ → Fin n × Formula)
+    (fit : ∀ v ∈ tripsOf range, 0 ≤ b.2.eval (v b.1) ∧ b.2.eval (v b.1) < D) :
+    WorkRepeats (tripsOf range)
+        (Sum.elim ![fun v => D * a.2.eval (v a.1) + b.2.eval (v b.1) + c] (formulaArguments others)) ↔
+      WorkRepeats (tripsOf range) (formulaArguments (Sum.elim ![a, b] others)) := by
+  have parts : formulaArguments (Sum.elim ![a, b] others) =
+      Sum.elim ![fun v => a.2.eval (v a.1), fun v => b.2.eval (v b.1)] (formulaArguments others) := by
+    funext k
+    match k with
+    | .inl 0 | .inl 1 | .inr _ => rfl
+  rw [parts]
+  exact together_work _ _ _ _ _ _ (together_beside _ _ _ _ _ _ _ _ _ _
+    (flat_two_together _ _ D c _ _ fit) (together_values _ _ _ _ _ fun _ _ _ => rfl))
+
+theorem fits_range {n : ℕ} {range : Fin n → ℕ} {i : Fin n} {D : ℕ} (h : range i ≤ D) :
+    ∀ v ∈ tripsOf range, 0 ≤ Formula.var.eval (v i) ∧ Formula.var.eval (v i) < D := fun _ hv =>
+  ⟨Int.natCast_nonneg _, Int.ofNat_lt.2 ((hv i).trans_le h)⟩
+
+-- `8 * (a1 / 6) + a7` and `a1 % 6`, with `a7` below 8: nothing repeats. The first argument alone repeats.
+example : ¬ WorkRepeats (tripsOf ![24, 8])
+    (Sum.elim ![fun v => 8 * (x / (6 : ℕ+)).eval (v 0) + x.eval (v 1) + 0] (formulaArguments ![(0, x % (6 : ℕ+))])) :=
+  (by_two_parts _ 8 0 (0, _) (1, _) _ (fits_range (by decide))).not.2 (by decide)
+example : WorkRepeats (tripsOf ![24, 8])
+    (Sum.elim ![fun v => 8 * (x / (6 : ℕ+)).eval (v 0) + x.eval (v 1) + 0] (formulaArguments (![] : Fin 0 → _))) :=
+  (by_two_parts _ 8 0 (0, _) (1, _) _ (fits_range (by decide))).2 (by decide)
+
+-- `128 * (a1 / 384) + a7 + 2048` and `a1 % 384`, with `a7` below 128 and any range of `a1`. No value is listed: a quotient
+-- with its remainder settles `a1`, and `a7` is a part itself.
+example (n : ℕ) : ¬ WorkRepeats (tripsOf ![n, 128]) (Sum.elim
+    ![fun v => 128 * (x / (384 : ℕ+)).eval (v 0) + x.eval (v 1) + 2048] (formulaArguments ![(0, x % (384 : ℕ+))])) := by
+  refine (by_two_parts _ 128 2048 (0, _) (1, _) _ (fits_range le_rfl)).not.2 fun h => ?_
+  obtain ⟨-, i, h⟩ := (work_by_coordinates _ _ (fun k => (Sum.elim ![(0, x / (384 : ℕ+)), (1, x)]
+    ![(0, x % (384 : ℕ+))] k : Fin 2 × Formula).1) _ fun k v => (Sum.elim ![(0, x / (384 : ℕ+)), (1, x)]
+    ![(0, x % (384 : ℕ+))] k : Fin 2 × Formula).2.eval v).1 h
+  match i with
+  | 0 => exact coordinate_quotient _ _ _ ⟨.inl 0, rfl⟩ ⟨.inr 0, rfl⟩ 384 (fun _ _ => rfl) (fun _ _ => rfl) h
+  | 1 => exact coordinate_settled _ _ _ ⟨.inl 1, rfl⟩ (fun _ _ _ _ => Int.ofNat_inj.1) h
+
+-- The same argument written as an expression. The check by bounds says that its parts fit, and lists no trip.
+example : EqualTogether (tripsOf ![4608, 128])
+    ![fun v => (MultiFormula.flat 2048 ![1, 128] ![Several.i / (384 : ℕ+), Several.j]).eval v]
+    fun k v => (![Several.i / (384 : ℕ+), Several.j] k).eval v := written_together _ _ _ _ _ _ (by decide)
+#guard fitsByBounds ![4608, 129] ![1, 128] ![Several.i / (384 : ℕ+), Several.j] = false
+
+/-- `4 * d0 + d1` -/
+def number (v : Fin 2 → ℕ) : ℤ := 4 * (v 0 : ℤ) + v 1
+
+/-- One argument `4 * d0 + d1` repeats exactly when a step of 1 and 4 back fits in the box. -/
+theorem number_repeats (range : Fin 2 → ℕ) : WorkRepeats (tripsOf range) ![number] ↔ 1 < range 0 ∧ 4 < range 1 := by
+  rw [together_work _ _ _ _ ![number] (fun (_ : Unit) v => 4 * (v 0 : ℤ) + 1 * v 1) fun _ _ _ _ => by simp [number]]
+  simpa using work_two_weights range 4 1 (by decide)
+
+-- `(4 * d0 + d1) / 4` with `d1` below 8 is `d0 + d1 / 4`, and mixes the two coordinates still. With the remainder beside
+-- it, the two are replaced by the number `4 * d0 + d1`. So work repeats on 2 by 8, and does not on 2 by 4.
+example (d0 d1 : ℤ) : (4 * d0 + d1) / 4 = d0 + d1 / 4 ∧ (4 * d0 + d1) % 4 = d1 % 4 := quotient_of_sum 4 d0 d1 (by decide)
+example : WorkRepeats (tripsOf ![2, 8]) ![fun v => number v / 4, fun v => number v % 4] :=
+  (together_work _ _ _ _ _ _ (quotient_together _ _ number 4)).2 ((number_repeats _).2 (by decide))
+example : ¬ WorkRepeats (tripsOf ![2, 4]) ![fun v => number v / 4, fun v => number v % 4] :=
+  (together_work _ _ _ _ _ _ (quotient_together _ _ number 4)).not.2 ((number_repeats _).not.2 (by decide))
+
+-- A quotient is rounded down, so with `b` below 0 it goes below `a`: `(4 * 1 - 1) / 4` is `1 + (-1)`, and the remainder 3.
+example : ((4 : ℤ) * 1 + -1) / 4 = 1 + -1 / 4 ∧ (-1 : ℤ) / 4 = -1 ∧ ((4 : ℤ) * 1 + -1) % 4 = 3 := by decide
+
+-- The parts have to fit. With `d1` below 8, `4 * d0 + d1` repeats: `(0, 4)` and `(1, 0)` both give 4. Its parts do not.
+example : WorkRepeats (tripsOf ![2, 8]) ![number] ∧
+    ¬ WorkRepeats (tripsOf ![2, 8]) (formulaArguments ![(0, x), (1, x)]) :=
+  ⟨(number_repeats _).2 (by decide), by decide⟩
+
+-- `a0 / 96`, `a0 / 12 % 8` and `a0 % 12` are the digits of `a0` over the ranges 8 and 12, so they are replaced by `a0`.
+example (N : ℤ) : digit ![1, 8, 12] N = ![N / 96, N / 12 % 8, N % 12] := by
+  funext j
+  match j with
+  | 0 => rfl
+  | 1 => rfl
+  | 2 => exact congrArg (· % 12) (Int.ediv_one N)
+example (trips : Set (Fin 1 → ℕ)) :
+    EqualTogether trips (fun j v => digit ![1, 8, 12] (v 0) j) ![fun v => (v 0 : ℤ)] :=
+  digits_together _ _ _ 2 _ (by decide)
+
+end Digits
+
+/-! ### Comparisons of two loop coordinates and a number
+
+Variable 0 is nought, 1 is `i` and 2 is `j`, by their places in the text. Each answer is computed in Lean's own kernel,
+from the closure. -/
+
+section Differences
+
+open DifferenceTest
+
+/-- `x a <= x b + c` -/
+def atMost {n : ℕ} (a b : Fin (n + 1)) (c : ℤ := 0) : DifferenceTest n := .le ⟨a, b, c⟩
+/-- `x a < x b + c` -/
+def below {n : ℕ} (a b : Fin (n + 1)) (c : ℤ := 0) : DifferenceTest n := .le ⟨a, b, c - 1⟩
+/-- `x a == x b + c` -/
+def equals {n : ℕ} (a b : Fin (n + 1)) (c : ℤ := 0) : DifferenceTest n := .and (atMost a b c) (atMost b a (-c))
+
+/-- `for i in 0..8: for j in 0..i + 1` -/
+def byRow : List (DifferenceLoop 2) := [⟨1, (0, 0), (0, 8)⟩, ⟨2, (0, 0), (1, 1)⟩]
+/-- `for j in 0..8: for i in j..8` -/
+def byColumn : List (DifferenceLoop 2) := [⟨2, (0, 0), (0, 8)⟩, ⟨1, (2, 0), (0, 8)⟩]
+
+/-- The ranges of the two nests: `0 <= i`, `i <= 7`, `0 <= j`, `j <= i`, and `0 <= j`, `j <= 7`, `j <= i`, `i <= 7`. -/
+def rowSystem : System 2 := byRow.flatMap DifferenceLoop.range
+def columnSystem : System 2 := byColumn.flatMap DifferenceLoop.range
+
+-- Both nests pass 36 points, in another order. The ranges are not the same constraints, and have one normal form.
+#guard (pointsFrom 0 byRow).length = 36 ∧ (pointsFrom 0 byColumn).length = 36 ∧ pointsFrom 0 byRow ≠ pointsFrom 0 byColumn
+example : rowSystem.Same columnSystem := by decide
+example : ∀ x, x ∈ pointsFrom 0 byRow ↔ x ∈ pointsFrom 0 byColumn :=
+  (nest_unique 2 byRow byColumn (by simp [Nested, byRow]) (by simp [Nested, byColumn]) (by decide) (by decide)).2 (by decide)
+
+-- The bounds on `x a - x b`, row `a`. The last row says `j <= 7` and `j <= i`, and the first `-i <= 0` and `-j <= 0`.
+#guard rowSystem.normal = some ![![0, 0, 0], ![7, 0, 7], ![7, 0, 0]]
+-- As written the first nest has no bound of `j` by a number. Tightening through `i` finds it.
+#guard rowSystem.written 2 0 = ⊤ ∧ columnSystem.written 2 0 = 7
+example : rowSystem.Implies 2 0 7 ∧ ¬ rowSystem.Implies 2 0 6 := by decide
+
+-- The causal mask `j <= i` holds at every point and `i < j` at none. `j == i` holds at some and not at others.
+example : (atMost 2 1).Is true rowSystem ∧ (below 1 2).Is false rowSystem := by decide
+example : ¬ (equals 2 1).Is true rowSystem ∧ ¬ (equals 2 1).Is false rowSystem := by decide
+-- On the square `0..8` by `0..8` the mask holds at some points only.
+def square : System 2 := [⟨0, 1, 0⟩, ⟨1, 0, 7⟩, ⟨0, 2, 0⟩, ⟨2, 0, 7⟩]
+example : ¬ (atMost 2 1).Is true square ∧ ¬ (atMost 2 1).Is false square := by decide
+
+-- A test with `not`, `and` and `or`: `not (i < 3 and j >= 3)` holds all over the triangle, and not all over the square.
+example : (not (and (below 1 0 3) (atMost 0 2 (-3)))).Is true rowSystem ∧
+    ¬ (not (and (below 1 0 3) (atMost 0 2 (-3)))).Is true square := by decide
+example : (or (below 2 1) (equals 2 1)).Is true rowSystem := by decide
+
+/-- `for t in 0..8: for k in t..t + 3` -/
+def windowSystem : System 2 := List.flatMap DifferenceLoop.range [⟨1, (0, 0), (0, 8)⟩, ⟨2, (1, 0), (1, 3)⟩]
+
+-- `k < t + 3` and `k <= 9` hold all over the window. `k <= 8` does not.
+example : (below 2 1 3).Is true windowSystem ∧ (atMost 2 0 9).Is true windowSystem ∧ ¬ (atMost 2 0 8).Is true windowSystem := by decide
+
+-- `i < j`, `j < k` and `k <= i + 1` go round a cycle with the sum -1, so no point has all three. With `k <= i + 2` the
+-- three are one apart, and nothing bounds them by a number: `⊤`.
+example : ¬ System.Solvable (n := 3) [⟨1, 2, -1⟩, ⟨2, 3, -1⟩, ⟨3, 1, 1⟩] := by decide
+#guard System.normal (n := 3) [⟨1, 2, -1⟩, ⟨2, 3, -1⟩, ⟨3, 1, 1⟩] = none
+-- Two systems with no solution have the same solutions, none, and need not have the same closure.
+example : System.Same (n := 1) [⟨0, 0, -1⟩] [⟨1, 1, -1⟩] := by decide
+#guard System.closure (n := 1) [⟨0, 0, -1⟩] ≠ System.closure (n := 1) [⟨1, 1, -1⟩]
+example : System.Implies (n := 3) [⟨1, 2, -1⟩, ⟨2, 3, -1⟩, ⟨3, 1, 2⟩] 2 1 1 := by decide
+#guard System.closure (n := 3) [⟨1, 2, -1⟩, ⟨2, 3, -1⟩, ⟨3, 1, 2⟩] 1 0 = ⊤
+
+-- Two systems for `i = j = k`, each with three constraints and no one to spare: they go round the other way. So the
+-- fewest constraints for a set of points are not unique, and the closure is.
+example : System.Same (n := 3) [⟨1, 2, 0⟩, ⟨2, 3, 0⟩, ⟨3, 1, 0⟩] [⟨2, 1, 0⟩, ⟨3, 2, 0⟩, ⟨1, 3, 0⟩] := by decide
+
+end Differences
+
+/-! ### A function of one loop variable in its digits
+
+Each expression with the period, the slope and the table that `digit_table` speaks of. The table is the values below the
+period. -/
+
+section Digits
+
+/-- The period, the slope and the table of an expression that compares nothing. -/
+def inDigits (e : Formula) : ℕ × ℤ × List ℤ := (e.shape.period, e.slope, (List.range e.shape.period).map e.eval)
+
+#guard inDigits (x / (8 : ℕ+)) = (8, 1, [0, 0, 0, 0, 0, 0, 0, 0])
+#guard inDigits (x % (8 : ℕ+)) = (8, 0, [0, 1, 2, 3, 4, 5, 6, 7])
+#guard inDigits ((x + 3) / (8 : ℕ+)) = (8, 1, [0, 0, 0, 0, 0, 1, 1, 1])
+#guard inDigits (x / (2 : ℕ+) + x / (3 : ℕ+)) = (6, 5, [0, 0, 1, 2, 3, 3])
+#guard inDigits ((3 : ℤ) * x + x % (4 : ℕ+)) = (4, 12, [0, 4, 8, 12])
+
+example : OneSlope ((x + 3) / (8 : ℕ+)).eval 8 1 := formula_slope _ rfl
+example (n : ℕ) : ((x + 3) / (8 : ℕ+)).eval n = (1 : ℤ) * (n / 8 : ℕ) + ((x + 3) / (8 : ℕ+)).eval (n % 8) :=
+  ((digit_table ((x + 3) / (8 : ℕ+)).eval 8 1).1 (formula_slope _ rfl)).2 n
+-- The table of the shift is a comparison of the trailing digit.
+example (n : ℕ) : ((x + 3) / (8 : ℕ+)).eval n = ((n / 8 : ℕ) : ℤ) + if n % 8 < 5 then 0 else 1 :=
+  digit_shift 8 3 (by decide) n
+
+/-- `8 * (x / 8) + x % 8` -/
+def putBack : Formula := (8 : ℤ) * (x / (8 : ℕ+)) + x % (8 : ℕ+)
+
+-- As written it has period 8 and slope 8. Its least period is 1, so it is a line and needs no digits.
+#guard inDigits putBack = (8, 8, [0, 1, 2, 3, 4, 5, 6, 7]) ∧ putBack.form = ⟨0, 1, [0, 1]⟩
+example : ∃ c s : ℤ, ∀ n : ℕ, putBack.eval n = c + s * n :=
+  (digit_none _ _ (form_computed putBack)).2 (by decide)
+
+-- The other periods above are the least ones, so there the split is the least.
+#guard ((x + 3) / (8 : ℕ+)).form.period = 8 ∧ (x / (2 : ℕ+) + x / (3 : ℕ+)).form.period = 6 ∧
+  ((3 : ℤ) * x + x % (4 : ℕ+)).form.period = 4
+
+/-- `(x + 3) / 8` at the digits of `x` for 8 -/
+def shiftAtDigits (d : Fin 2 → ℕ) : ℤ := ((x + 3) / (8 : ℕ+)).eval (fromDigits 8 d)
+
+-- On `0..24` it splits over the digits of 3 by 8, and the parts are `q` and the table.
+example : SplitsOnAs shiftAtDigits ![3, 8] 0 ![fun q => 1 * q, fun r => ((x + 3) / (8 : ℕ+)).eval r - 0] :=
+  digit_parts ((x + 3) / (8 : ℕ+)).eval 8 1 (formula_slope _ rfl) 3
+example : SplitsOn shiftAtDigits ![3, 8] := by decide
+#guard splitFormOn shiftAtDigits ![3, 8] = ⟨0, ![x.form, formOn ((x + 3) / (8 : ℕ+)).eval 8]⟩
+
+-- A choice gives two slopes: 2 for the even numbers, and 0 for the odd ones. So it does not split over the digits of 2.
+#guard evenOnly.eval 2 - evenOnly.eval 0 = 2 ∧ evenOnly.eval 3 - evenOnly.eval 1 = 0
+example : ¬ SplitsOn (fun d => evenOnly.eval (fromDigits 2 d)) ![2, 2] := by decide
+-- A choice need not: this one holds a choice, and is `x`.
+example : OneSlope halves.eval 1 1 := (digit_table _ _ _).2 ⟨one_pos, fun n => by
+  rw [show halves.eval n = n from (by decide : halves.Same x) n, Nat.div_one, Nat.mod_one]
+  simp [show halves.eval 0 = 0 by decide]⟩
+
+-- A threshold: `max(x - 3, 0)` is no line for each value of a trailing digit, whatever the digit.
+example (L : ℕ) : ¬ LineByClass ((x - 3).max 0).eval L := digit_threshold 3 (by decide) L
+
+-- A short last block: the numbers below 20 are two blocks of 8 and the first 4 places of a third. That is no box.
+example : ¬ ∃ r, shortLast 8 2 4 = tripsOf r := by rw [digit_no_box 8 2 4 (by decide)]; decide
+
+/-- `x / 2 % 4`. Its period is 8 and its slope 0. -/
+def pairs : Formula := x / (2 : ℕ+) % (4 : ℕ+)
+
+-- Its table is `0, 0, 1, 1, 2, 2, 3, 3`. That is `r / 2` plus a table below 2, which is 0 and splits down to one value.
+example : SplitsTable pairs.eval 8 2 1 ∧ SplitsTable pairs.eval 2 1 0 := by decide
+example : ¬ LastTable pairs.eval 8 ∧ ¬ LastTable pairs.eval 2 ∧ LastTable pairs.eval 1 := by decide
+-- The end is fixed and the way there is not. The table of `x % 6` splits by 3, by 2 and by 1, and always ends at 1.
+example : SplitsTable (x % (6 : ℕ+)).eval 6 3 3 ∧ SplitsTable (x % (6 : ℕ+)).eval 6 2 2 ∧
+    SplitsTable (x % (6 : ℕ+)).eval 6 1 1 := by decide
+-- The tables of `(x + 3) / 8` and of `x / 2 + x / 3` do not split again.
+example : LastTable ((x + 3) / (8 : ℕ+)).eval 8 ∧ LastTable (x / (2 : ℕ+) + x / (3 : ℕ+)).eval 6 := by decide
+
+end Digits
+
 /-! ### Places whose cell is a whole-number sum of the loops -/
 
 section Places
@@ -1446,6 +1714,133 @@ example : (Place.mk ![1000, 4096] (point 1 0) ![point 1 0, point 0 1]).Tied
   (tie_check _ _ _ _ _ _ _ (by decide)).2 (by decide)
 
 end Places
+
+/-! ### Places with a threshold in a coordinate -/
+
+section Bends
+
+/-- One loop of `n` trips over one dimension, and the index in it is the expression `e` of the loop. -/
+def bent1 (n : ℕ) (e : Formula) : Bent 1 1 := ⟨![n], point1 0, partsOf fun _ _ => e⟩
+
+/-- The one coordinate cut into pieces of these lengths, and one of its pieces. -/
+def cut1 (lengths : List ℕ) : Fin 1 → List ℕ := fun _ => lengths
+def at1 (t l : ℕ) : Fin 1 → ℕ × ℕ := fun _ => (t, l)
+
+/-- `a < 4 ? a : 0` over `0..8`. -/
+def head : Bent 1 1 := bent1 8 (.choose (.le x 3) x 0)
+
+-- Two pieces: `0..4` reads `X[a]`, and `4..8` reads the one cell `X[0]` four times.
+example : head.coarsest = cut1 [4, 4] := by decide
+example : (head.piece (at1 0 4)).range = ![4] ∧ (head.piece (at1 0 4)).corner = point1 0 ∧
+    (head.piece (at1 0 4)).column = ![point1 1] := by decide
+example : (head.piece (at1 4 4)).range = ![4] ∧ (head.piece (at1 4 4)).corner = point1 0 ∧
+    (head.piece (at1 4 4)).column = ![0] := by decide
+#guard head.reads = (head.piece (at1 0 4)).reads + (head.piece (at1 4 4)).reads
+
+-- `max(a - 3, 0)` is flat on `0..4` and `min(a, 5)` is `a` on `0..6`. The number at the turn is on both lines, and the
+-- piece on the left takes it.
+example : (bent1 8 (.max (x - 3) 0)).coarsest = cut1 [4, 4] := by decide
+example : (bent1 8 (.min x 5)).coarsest = cut1 [6, 2] := by decide
+
+/-- `X[i, max(a - 3, 0)]` for `i` in `0..3` and `a` in `0..8`, and `X[2 * i + max(a - 3, 0)]` over the same loops. -/
+def beside : Bent 2 2 := ⟨![3, 8], point 0 0, partsOf ![![x, 0], ![0, .max (x - 3) 0]]⟩
+def added : Bent 2 1 := ⟨![3, 8], point1 0, partsOf ![![(2 : ℤ) * x], ![.max (x - 3) 0]]⟩
+
+-- The plain loop has one piece, so the pieces are the two of `a`. The second is `X[i, 1 + a]` over 3 by 4.
+example : beside.coarsest = ![[3], [4, 4]] ∧ added.coarsest = ![[3], [4, 4]] := by decide
+example : (piecesOf beside.coarsest).card = 2 := by
+  rw [pieces_number _ _ _ _ (coarsest_cut beside)]
+  decide
+example : (beside.piece ![(0, 3), (4, 4)]).range = ![3, 4] ∧ (beside.piece ![(0, 3), (4, 4)]).corner = point 0 1 ∧
+    (beside.piece ![(0, 3), (4, 4)]).column = ![point 1 0, point 0 1] := by decide
+
+-- Where two coordinates bend, the pieces are the pairs: `X[min(i, 2), max(a - 3, 0)]` has four.
+example : (piecesOf (Bent.coarsest ⟨![6, 8], point 0 0, partsOf ![![.min x 2, 0], ![0, .max (x - 3) 0]]⟩)).card = 4 := by
+  rw [pieces_number _ _ _ _ (coarsest_cut _)]
+  decide
+
+/-- The points `0, 5, 1, 7`, and 0 after them. -/
+def zigzag (t : ℕ) : Point 1 := point1 ([0, 5, 1, 7].getD t 0)
+
+-- Two numbers are always a line, so the cut is `0, 5` and `1, 7`. The first three have two cuts into two lines, and the
+-- one that takes the longest piece from the left is `0, 5` and `1`.
+example : coarsest zigzag 4 = [2, 2] ∧ coarsest zigzag 3 = [2, 1] ∧ InLines zigzag 3 [1, 2] := by decide
+
+/-- `a < 4 ? a : a - 4` over `0..8`: the cells `0..4` twice. -/
+def twice : Bent 1 1 := bent1 8 (.choose (.le x 3) x (x - 4))
+
+-- Neither piece repeats, and the two read a common cell: `u = v` solves the one equation. So the whole repeats.
+example : ¬ WorkRepeats (tripsOf (twice.piece (at1 0 4)).range) (entries (twice.piece (at1 0 4)).cell) ∧
+    ¬ WorkRepeats (tripsOf (twice.piece (at1 4 4)).range) (entries (twice.piece (at1 4 4)).cell) := by decide
+example : WorkRepeats (tripsOf twice.range) (entries twice.cell) := by
+  refine (bent_repeats _ _ twice (cut1 [4, 4]) (by decide)).2
+    (.inr ⟨at1 0 4, by decide, at1 4 4, by decide, by decide, ?_⟩)
+  exact (pieces_meet_alone _ _ _ _ 0 (by decide) (by decide) fun _ => .inl fun i hi => absurd (Subsingleton.elim i 0) hi).2
+    (by decide)
+
+/-- `X[10 * k + (a < 4 ? a : a + 6)]` for `k` in `0..2` and `a` in `0..8`. -/
+def carried : Bent 2 1 := ⟨![2, 8], point1 0, partsOf ![![(10 : ℤ) * x], ![.choose (.le x 3) x (x + 6)]]⟩
+
+-- The other loop counts where it moves the same entry. With `k` the same the two pieces read no common cell, `u` being
+-- below 4 and `10 + v` not. One step of `k` moves the first onto the second.
+example : (¬ ∃ u < (4 : ℕ), ∃ v < (4 : ℕ), (carried.piece ![(0, 2), (0, 4)]).corner + (u : ℤ) • point1 1 =
+      (carried.piece ![(0, 2), (4, 4)]).corner + (v : ℤ) • point1 1) ∧
+    ¬ Disjoint (carried.piece ![(0, 2), (0, 4)]).cells (carried.piece ![(0, 2), (4, 4)]).cells :=
+  ⟨by decide, (pieces_meet _ _ _ _ 1 (by decide)).2
+    ⟨0, by decide, 0, by decide, ![1, 0], by decide, by decide, by decide⟩⟩
+
+/-! A clamp in a load, and the loop of its writer. -/
+
+/-- The writer stores `S[i]` over `0..8`. -/
+def stores : Place 1 1 := ⟨![8], point1 0, ![point1 1]⟩
+/-- The reader loads `S[max(t - 3, 2)]` over `0..8`. -/
+def clampedLoad : Bent 1 1 := bent1 8 (.max (x - 3) 2)
+/-- The same load read as the sum inside the clamp: `S[t - 3]`. -/
+def innerSum : Place 1 1 := ⟨![8], point1 (-3), ![point1 1]⟩
+
+/-- **Read as the sum inside it, the clamp looks safe:** the writer is three trips back, and sharing the loop is legal. -/
+theorem inner_sum_legal : stores.Solves innerSum ![![1]] ![-3] ∧ LegalToShare (Place.dependences stores innerSum) 1 :=
+  ⟨by decide, share_back _ _ _ stores innerSum ![![1]] ![-3] (by decide) (by decide) 1 le_rfl le_rfl
+    (Fin.forall_fin_one.2 ⟨3, by decide, by decide⟩)⟩
+
+/-- **It is not.** Cut where the clamp turns, the first five trips all load `S[2]`, which the writer stores at trip 2. So
+trip 0 loads what is stored two trips ahead, and sharing the loop is not legal. -/
+theorem clamp_not_legal : clampedLoad.Cut (cut1 [5, 3]) ∧ stores.Solves (clampedLoad.piece (at1 0 5)) ![![0]] ![2] ∧
+    ¬ LegalToShare (Bent.dependences stores clampedLoad) 1 :=
+  ⟨by decide, by decide, bent_share_ahead 0 0 1 stores clampedLoad (cut1 [5, 3]) (by decide) (by decide) (at1 0 5)
+    (by decide) ![![0]] ![2] (by decide) ![0] (by decide) (by decide) (by decide)⟩
+
+-- At `t = 5` both sides of the clamp are 2, so the longest first piece is `0..6`. Any cut into lines will do.
+example : clampedLoad.coarsest = cut1 [6, 2] := by decide
+
+/-- The reader loads `S[min(t, 5)]` over `0..8`. -/
+def lastLoad : Bent 1 1 := bent1 8 (.min x 5)
+
+-- It is tied to the writer piece by piece: at the same trip on `0..6`, and at trip 5 on `6..8`. So every cell it loads is
+-- stored, and since the writer is never ahead, sharing the loop is legal.
+example : stores.Tied (lastLoad.piece (at1 0 6)) ![![1]] ![0] ∧ stores.Tied (lastLoad.piece (at1 6 2)) ![![0]] ![5] := by
+  decide
+theorem last_pieces {p} (hp : p ∈ piecesOf (cut1 [6, 2])) : p = at1 0 6 ∨ p = at1 6 2 := by
+  have : p 0 = (0, 6) ∨ p 0 = (6, 2) := by simpa [cut1, piecesFrom] using mem_pieces.1 hp 0
+  exact this.imp (fun h => funext (Fin.forall_fin_one.2 h)) fun h => funext (Fin.forall_fin_one.2 h)
+example : ∀ y ∈ lastLoad.trips, lastLoad.cell y ∈ stores.cells := by
+  refine (bent_tie _ _ _ stores lastLoad (cut1 [6, 2]) (by decide) (by decide)).2 fun p hp => ?_
+  obtain rfl | rfl := last_pieces hp
+  exacts [⟨![![1]], ![0], by decide⟩, ⟨![![0]], ![5], by decide⟩]
+
+-- On the second piece the tie is written in the reader's own coordinate. For the piece `5..8` of `max(t - 3, 2)` it is
+-- `t - 3`, and counted from the start of the piece it is `u + 2`.
+example : stores.Tied (clampedLoad.piece (at1 5 3)) ![![1]] ![2] ∧ ownStart ![![1]] ![2] (at1 5 3) = ![-3] := by decide
+
+/-! How many pieces an expression has. -/
+
+-- Two comparisons side by side give three pieces. One inside a side of another can give more: `max(min(x, 20 - x), 5)`
+-- has two comparisons and four pieces.
+example : (coarsest (partsOf (fun (_ : Fin 1) (_ : Fin 1) => .min x 3 + .max (x - 9) 0) 0) 20).length = 3 := by decide
+example : (Formula.max (.min x (20 - x)) 5).comparisons = 2 ∧ (Formula.max (.min x (20 - x)) 5).plain = false ∧
+    coarsest (partsOf (fun (_ : Fin 1) (_ : Fin 1) => .max (.min x (20 - x)) 5) 0) 20 = [6, 5, 5, 4] := by decide
+
+end Bends
 
 /-! ### Sibling loops of one index map
 
@@ -1650,77 +2045,6 @@ example : (missed.map Box.count).sum = ∏ i, (nestOfParts missed).range i ∧ �
 
 end Directions
 
-/-! ### Comparisons of two loop coordinates and a number
-
-Variable 0 is nought, 1 is `i` and 2 is `j`, by their places in the text. Each answer is computed in Lean's own kernel,
-from the closure. -/
-
-section Differences
-
-open DifferenceTest
-
-/-- `x a <= x b + c` -/
-def atMost {n : ℕ} (a b : Fin (n + 1)) (c : ℤ := 0) : DifferenceTest n := .le ⟨a, b, c⟩
-/-- `x a < x b + c` -/
-def below {n : ℕ} (a b : Fin (n + 1)) (c : ℤ := 0) : DifferenceTest n := .le ⟨a, b, c - 1⟩
-/-- `x a == x b + c` -/
-def equals {n : ℕ} (a b : Fin (n + 1)) (c : ℤ := 0) : DifferenceTest n := .and (atMost a b c) (atMost b a (-c))
-
-/-- `for i in 0..8: for j in 0..i + 1` -/
-def byRow : List (DifferenceLoop 2) := [⟨1, (0, 0), (0, 8)⟩, ⟨2, (0, 0), (1, 1)⟩]
-/-- `for j in 0..8: for i in j..8` -/
-def byColumn : List (DifferenceLoop 2) := [⟨2, (0, 0), (0, 8)⟩, ⟨1, (2, 0), (0, 8)⟩]
-
-/-- The ranges of the two nests: `0 <= i`, `i <= 7`, `0 <= j`, `j <= i`, and `0 <= j`, `j <= 7`, `j <= i`, `i <= 7`. -/
-def rowSystem : System 2 := byRow.flatMap DifferenceLoop.range
-def columnSystem : System 2 := byColumn.flatMap DifferenceLoop.range
-
--- Both nests pass 36 points, in another order. The ranges are not the same constraints, and have one normal form.
-#guard (pointsFrom 0 byRow).length = 36 ∧ (pointsFrom 0 byColumn).length = 36 ∧ pointsFrom 0 byRow ≠ pointsFrom 0 byColumn
-example : rowSystem.Same columnSystem := by decide
-example : ∀ x, x ∈ pointsFrom 0 byRow ↔ x ∈ pointsFrom 0 byColumn :=
-  (nest_unique 2 byRow byColumn (by simp [Nested, byRow]) (by simp [Nested, byColumn]) (by decide) (by decide)).2 (by decide)
-
--- The bounds on `x a - x b`, row `a`. The last row says `j <= 7` and `j <= i`, and the first `-i <= 0` and `-j <= 0`.
-#guard rowSystem.normal = some ![![0, 0, 0], ![7, 0, 7], ![7, 0, 0]]
--- As written the first nest has no bound of `j` by a number. Tightening through `i` finds it.
-#guard rowSystem.written 2 0 = ⊤ ∧ columnSystem.written 2 0 = 7
-example : rowSystem.Implies 2 0 7 ∧ ¬ rowSystem.Implies 2 0 6 := by decide
-
--- The causal mask `j <= i` holds at every point and `i < j` at none. `j == i` holds at some and not at others.
-example : (atMost 2 1).Is true rowSystem ∧ (below 1 2).Is false rowSystem := by decide
-example : ¬ (equals 2 1).Is true rowSystem ∧ ¬ (equals 2 1).Is false rowSystem := by decide
--- On the square `0..8` by `0..8` the mask holds at some points only.
-def square : System 2 := [⟨0, 1, 0⟩, ⟨1, 0, 7⟩, ⟨0, 2, 0⟩, ⟨2, 0, 7⟩]
-example : ¬ (atMost 2 1).Is true square ∧ ¬ (atMost 2 1).Is false square := by decide
-
--- A test with `not`, `and` and `or`: `not (i < 3 and j >= 3)` holds all over the triangle, and not all over the square.
-example : (not (and (below 1 0 3) (atMost 0 2 (-3)))).Is true rowSystem ∧
-    ¬ (not (and (below 1 0 3) (atMost 0 2 (-3)))).Is true square := by decide
-example : (or (below 2 1) (equals 2 1)).Is true rowSystem := by decide
-
-/-- `for t in 0..8: for k in t..t + 3` -/
-def windowSystem : System 2 := List.flatMap DifferenceLoop.range [⟨1, (0, 0), (0, 8)⟩, ⟨2, (1, 0), (1, 3)⟩]
-
--- `k < t + 3` and `k <= 9` hold all over the window. `k <= 8` does not.
-example : (below 2 1 3).Is true windowSystem ∧ (atMost 2 0 9).Is true windowSystem ∧ ¬ (atMost 2 0 8).Is true windowSystem := by decide
-
--- `i < j`, `j < k` and `k <= i + 1` go round a cycle with the sum -1, so no point has all three. With `k <= i + 2` the
--- three are one apart, and nothing bounds them by a number: `⊤`.
-example : ¬ System.Solvable (n := 3) [⟨1, 2, -1⟩, ⟨2, 3, -1⟩, ⟨3, 1, 1⟩] := by decide
-#guard System.normal (n := 3) [⟨1, 2, -1⟩, ⟨2, 3, -1⟩, ⟨3, 1, 1⟩] = none
--- Two systems with no solution have the same solutions, none, and need not have the same closure.
-example : System.Same (n := 1) [⟨0, 0, -1⟩] [⟨1, 1, -1⟩] := by decide
-#guard System.closure (n := 1) [⟨0, 0, -1⟩] ≠ System.closure (n := 1) [⟨1, 1, -1⟩]
-example : System.Implies (n := 3) [⟨1, 2, -1⟩, ⟨2, 3, -1⟩, ⟨3, 1, 2⟩] 2 1 1 := by decide
-#guard System.closure (n := 3) [⟨1, 2, -1⟩, ⟨2, 3, -1⟩, ⟨3, 1, 2⟩] 1 0 = ⊤
-
--- Two systems for `i = j = k`, each with three constraints and no one to spare: they go round the other way. So the
--- fewest constraints for a set of points are not unique, and the closure is.
-example : System.Same (n := 3) [⟨1, 2, 0⟩, ⟨2, 3, 0⟩, ⟨3, 1, 0⟩] [⟨2, 1, 0⟩, ⟨3, 2, 0⟩, ⟨1, 3, 0⟩] := by decide
-
-end Differences
-
 /-! ### Sibling loops whose ranges read the loop around them
 
 Every answer here is computed from the numbers that a part is written with. -/
@@ -1739,7 +2063,7 @@ example : FillCover ([lower 4, upper 4].map Stairs.trips) := (stairs_box _).2 (b
 example : FillCover ([lower 4, upper 4].map Stairs.trips) := (stairs_fill_box _).2 (by decide +kernel)
 
 -- The last row of the upper one is empty, so its rows are `0..3` and its ends are read there.
-example : (upper 4).rows = (0, 3) ∧ first (upper 4).trips = ![0, 1] ∧ past (upper 4).trips = ![3, 4] := by
+example : (upper 4).rows = (0, 3) ∧ lowest (upper 4).trips = ![0, 1] ∧ past (upper 4).trips = ![3, 4] := by
   obtain ⟨lo, hi⟩ := stairs_ends (upper 4) (by decide)
   exact ⟨by decide, lo.trans (by decide), hi.trans (by decide)⟩
 
@@ -1841,77 +2165,5 @@ example : AreOneNestToo [] [(planeMap, lower 4), (fromCorner, lower 4)] := by de
 example : ¬ AreOneNestToo [] [(planeMap, lower 4), (fromCorner, ⟨0, 3, ⟨0, 0⟩, ⟨1, 2⟩⟩)] := by decide +kernel
 
 end StairsParts
-
-/-! ### A function of one loop variable in its digits
-
-Each expression with the period, the slope and the table that `digit_table` speaks of. The table is the values below the
-period. -/
-
-section Digits
-
-/-- The period, the slope and the table of an expression that compares nothing. -/
-def inDigits (e : Formula) : ℕ × ℤ × List ℤ := (e.shape.period, e.slope, (List.range e.shape.period).map e.eval)
-
-#guard inDigits (x / (8 : ℕ+)) = (8, 1, [0, 0, 0, 0, 0, 0, 0, 0])
-#guard inDigits (x % (8 : ℕ+)) = (8, 0, [0, 1, 2, 3, 4, 5, 6, 7])
-#guard inDigits ((x + 3) / (8 : ℕ+)) = (8, 1, [0, 0, 0, 0, 0, 1, 1, 1])
-#guard inDigits (x / (2 : ℕ+) + x / (3 : ℕ+)) = (6, 5, [0, 0, 1, 2, 3, 3])
-#guard inDigits ((3 : ℤ) * x + x % (4 : ℕ+)) = (4, 12, [0, 4, 8, 12])
-
-example : OneSlope ((x + 3) / (8 : ℕ+)).eval 8 1 := formula_slope _ rfl
-example (n : ℕ) : ((x + 3) / (8 : ℕ+)).eval n = (1 : ℤ) * (n / 8 : ℕ) + ((x + 3) / (8 : ℕ+)).eval (n % 8) :=
-  ((digit_table ((x + 3) / (8 : ℕ+)).eval 8 1).1 (formula_slope _ rfl)).2 n
--- The table of the shift is a comparison of the trailing digit.
-example (n : ℕ) : ((x + 3) / (8 : ℕ+)).eval n = ((n / 8 : ℕ) : ℤ) + if n % 8 < 5 then 0 else 1 :=
-  digit_shift 8 3 (by decide) n
-
-/-- `8 * (x / 8) + x % 8` -/
-def putBack : Formula := (8 : ℤ) * (x / (8 : ℕ+)) + x % (8 : ℕ+)
-
--- As written it has period 8 and slope 8. Its least period is 1, so it is a line and needs no digits.
-#guard inDigits putBack = (8, 8, [0, 1, 2, 3, 4, 5, 6, 7]) ∧ putBack.form = ⟨0, 1, [0, 1]⟩
-example : ∃ c s : ℤ, ∀ n : ℕ, putBack.eval n = c + s * n :=
-  (digit_none _ _ (form_computed putBack)).2 (by decide)
-
--- The other periods above are the least ones, so there the split is the least.
-#guard ((x + 3) / (8 : ℕ+)).form.period = 8 ∧ (x / (2 : ℕ+) + x / (3 : ℕ+)).form.period = 6 ∧
-  ((3 : ℤ) * x + x % (4 : ℕ+)).form.period = 4
-
-/-- `(x + 3) / 8` at the digits of `x` for 8 -/
-def shiftAtDigits (d : Fin 2 → ℕ) : ℤ := ((x + 3) / (8 : ℕ+)).eval (fromDigits 8 d)
-
--- On `0..24` it splits over the digits of 3 by 8, and the parts are `q` and the table.
-example : SplitsOnAs shiftAtDigits ![3, 8] 0 ![fun q => 1 * q, fun r => ((x + 3) / (8 : ℕ+)).eval r - 0] :=
-  digit_parts ((x + 3) / (8 : ℕ+)).eval 8 1 (formula_slope _ rfl) 3
-example : SplitsOn shiftAtDigits ![3, 8] := by decide
-#guard splitFormOn shiftAtDigits ![3, 8] = ⟨0, ![x.form, formOn ((x + 3) / (8 : ℕ+)).eval 8]⟩
-
--- A choice gives two slopes: 2 for the even numbers, and 0 for the odd ones. So it does not split over the digits of 2.
-#guard evenOnly.eval 2 - evenOnly.eval 0 = 2 ∧ evenOnly.eval 3 - evenOnly.eval 1 = 0
-example : ¬ SplitsOn (fun d => evenOnly.eval (fromDigits 2 d)) ![2, 2] := by decide
--- A choice need not: this one holds a choice, and is `x`.
-example : OneSlope halves.eval 1 1 := (digit_table _ _ _).2 ⟨one_pos, fun n => by
-  rw [show halves.eval n = n from (by decide : halves.Same x) n, Nat.div_one, Nat.mod_one]
-  simp [show halves.eval 0 = 0 by decide]⟩
-
--- A threshold: `max(x - 3, 0)` is no line for each value of a trailing digit, whatever the digit.
-example (L : ℕ) : ¬ LineByClass ((x - 3).max 0).eval L := digit_threshold 3 (by decide) L
-
--- A short last block: the numbers below 20 are two blocks of 8 and the first 4 places of a third. That is no box.
-example : ¬ ∃ r, shortLast 8 2 4 = tripsOf r := by rw [digit_no_box 8 2 4 (by decide)]; decide
-
-/-- `x / 2 % 4`. Its period is 8 and its slope 0. -/
-def pairs : Formula := x / (2 : ℕ+) % (4 : ℕ+)
-
--- Its table is `0, 0, 1, 1, 2, 2, 3, 3`. That is `r / 2` plus a table below 2, which is 0 and splits down to one value.
-example : SplitsTable pairs.eval 8 2 1 ∧ SplitsTable pairs.eval 2 1 0 := by decide
-example : ¬ LastTable pairs.eval 8 ∧ ¬ LastTable pairs.eval 2 ∧ LastTable pairs.eval 1 := by decide
--- The end is fixed and the way there is not. The table of `x % 6` splits by 3, by 2 and by 1, and always ends at 1.
-example : SplitsTable (x % (6 : ℕ+)).eval 6 3 3 ∧ SplitsTable (x % (6 : ℕ+)).eval 6 2 2 ∧
-    SplitsTable (x % (6 : ℕ+)).eval 6 1 1 := by decide
--- The tables of `(x + 3) / 8` and of `x / 2 + x / 3` do not split again.
-example : LastTable ((x + 3) / (8 : ℕ+)).eval 8 ∧ LastTable (x / (2 : ℕ+) + x / (3 : ℕ+)).eval 6 := by decide
-
-end Digits
 
 end NormalForm.Examples

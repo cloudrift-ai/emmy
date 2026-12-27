@@ -104,12 +104,12 @@ def rowOf (parts : List Stairs) (i : ℤ) : Finset (Fin 2 → ℤ) := (parts.fla
 through the least start in the first row and in the next one, and its stop the line through the greatest stops there.
 Where there is one row, both are numbers. -/
 def around (parts : List Stairs) : Stairs :=
-  let a := NormalForm.first (cornersOf parts) 0
+  let a := NormalForm.lowest (cornersOf parts) 0
   let b := NormalForm.past (cornersOf parts) 0
   let next := if a + 1 < b then a + 1 else a
   { first := a
     past := b
-    start := .through a (NormalForm.first (rowOf parts a) 1) (NormalForm.first (rowOf parts next) 1)
+    start := .through a (NormalForm.lowest (rowOf parts a) 1) (NormalForm.lowest (rowOf parts next) 1)
     stop := .through a (NormalForm.past (rowOf parts a) 1) (NormalForm.past (rowOf parts next) 1) }
 
 /-- **The rule.** No two parts share a trip, the one part has the corners of each, and it has as many trips as they have
@@ -173,7 +173,7 @@ def rowAt (trips : Finset (Fin (n + 1) → ℤ)) (x : Fin n → ℤ) : Finset (F
 /-- **The cover row by row:** for each trip of the outer loops, from the least start to the greatest end that any part has
 there. The parts are any sets of trips. -/
 def rowCover (parts : List (Finset (Fin (n + 1) → ℤ))) : Finset (Fin (n + 1) → ℤ) :=
-  withInner (outerTrips (together parts)) (fun x => first (rowAt (together parts) x) (Fin.last n)) fun x =>
+  withInner (outerTrips (together parts)) (fun x => lowest (rowAt (together parts) x) (Fin.last n)) fun x =>
     past (rowAt (together parts) x) (Fin.last n)
 
 end NormalForm

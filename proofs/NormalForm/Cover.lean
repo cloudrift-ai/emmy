@@ -29,14 +29,14 @@ def countOf (parts : List (Finset α)) : ℕ := (parts.map Finset.card).sum
 def tripBox (lo hi : Fin n → ℤ) : Finset (Fin n → ℤ) := Fintype.piFinset fun i => Finset.Ico (lo i) (hi i)
 
 /-- The least value of coordinate `i` over the trips, and 0 where there is no trip. -/
-def first (trips : Finset (Fin n → ℤ)) (i : Fin n) : ℤ := if h : trips.Nonempty then trips.inf' h (· i) else 0
+def lowest (trips : Finset (Fin n → ℤ)) (i : Fin n) : ℤ := if h : trips.Nonempty then trips.inf' h (· i) else 0
 
 /-- One more than its greatest value, and 0 where there is no trip. -/
 def past (trips : Finset (Fin n → ℤ)) (i : Fin n) : ℤ := if h : trips.Nonempty then trips.sup' h (· i) + 1 else 0
 
 /-- **The cover:** the box around the trips of all the parts. -/
 def cover (parts : List (Finset (Fin n → ℤ))) : Finset (Fin n → ℤ) :=
-  tripBox (first (together parts)) (past (together parts))
+  tripBox (lowest (together parts)) (past (together parts))
 
 /-- **The rule.** No two parts share a trip, and they have as many trips as their cover. -/
 def FillCover (parts : List (Finset (Fin n → ℤ))) : Prop :=
@@ -47,8 +47,8 @@ instance (parts : List (Finset (Fin n → ℤ))) : Decidable (FillCover parts) :
 /-- **The one loop.** It has the columns of the map `P`, the ranges of the cover, and the corner moved to the least trip
 of the cover. -/
 def Place.over (P : Place n m) (parts : List (Finset (Fin n → ℤ))) : Place n m where
-  range i := (past (together parts) i - first (together parts) i).toNat
-  corner := P.cell (first (together parts))
+  range i := (past (together parts) i - lowest (together parts) i).toNat
+  corner := P.cell (lowest (together parts))
   column := P.column
 
 /-- One more loop inside the trips `outer`. Its range is `lo x` to `hi x` at the trip `x`, so both ends may read the
