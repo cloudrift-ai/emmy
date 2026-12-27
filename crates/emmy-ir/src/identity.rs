@@ -9,9 +9,9 @@ use crate::elementwise::Operation;
 use crate::expr::{ExprClass, Expression};
 use crate::memo::{BODY_MEMO_WEIGHT, Memo};
 use crate::normalize::canonical::affine_terms;
-use crate::normalize::operations;
+use crate::normalize::{normalize_body, operations, written_out};
 use crate::numbering::{Chains, Identity, digest};
-use crate::statement::{Accum, Assign, Statement};
+use crate::statement::{Accum, Assign, Layer, Statement};
 use crate::{Name, Result};
 
 /// What an identity was computed under: the clustered reading or the exact one, and each buffer's color.
@@ -125,7 +125,27 @@ pub fn identities() -> &'static Memo<(MemoKey, IdentityKey), Identified> {
 
 /// Key the normal form of `body`, optionally with operations collapsed to compute-unit clusters. `colors` types
 /// each external buffer, so differently typed roles never share a rank.
+///
+/// The identity is of the computation, and of nothing a body happens to name: a body and its normal form have one,
+/// and so have two bodies given with other subroutines that compute the same. So it is the key of the normal form
+/// written out, where no call stands: which values the form made subroutines, and in which order a call lists
+/// buffers its subroutine reads alike, say nothing of what the kernel computes. A Kernel IR body has no normal form,
+/// and is keyed as it stands.
 pub fn canonicalize_identity(
+    body: &Body,
+    cluster: bool,
+    colors: Option<&HashMap<Name, String>>,
+) -> Result<Identified> {
+    let of_a_kernel = (body.iter_stmts().iter()).any(|stmt| stmt.layer() == Layer::Kernel);
+    match of_a_kernel {
+        true => identity_as_it_stands(body, cluster, colors),
+        false => identity_as_it_stands(&written_out(&normalize_body(body)?)?, cluster, colors),
+    }
+}
+
+/// The key of `body` as it stands, with the subroutines it holds: what the normal form asks of a part of the body it
+/// is forming, which has no normal form of its own to ask yet.
+pub(crate) fn identity_as_it_stands(
     body: &Body,
     cluster: bool,
     colors: Option<&HashMap<Name, String>>,
@@ -163,7 +183,6 @@ mod tests {
     use std::collections::{HashMap, HashSet};
 
     use super::*;
-    use crate::normalize::normalize_body;
     use crate::normalize::testing::*;
 
     fn identity_key(given: &Body, cluster: bool) -> String {

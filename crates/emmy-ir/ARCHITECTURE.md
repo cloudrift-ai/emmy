@@ -191,8 +191,9 @@ reads every one.
 
 The normal form is two layers (`normalize/mod.rs`), which the IR `ARCHITECTURE.md` specifies. `written_out` is the
 first: a chain of subroutines that are one step rolled into a recurrence, every call but a recurrence's expanded,
-and the normal form of the operations taken (`operations`, which is private and is what an identity digests).
-`normalize_body` is both. Each layer runs its rounds to their end (`until_final`). A round has settled where it gives
+and the normal form of the operations taken (`operations`, which is private). `normalize_body` is both. An identity
+is the key of the normal form written out (`canonicalize_identity`): of the computation, so a body and its normal form
+have one, whatever subroutines either names, and in whatever order a call lists buffers its subroutine reads alike. Each layer runs its rounds to their end (`until_final`). A round has settled where it gives
 back the body it was given, though a step of it took the body apart and placement put it back.
 
 **The roll** (`normalize/skeleton.rs`, behind `roll_chains`) reads the subroutines a body reaches. Whether one
