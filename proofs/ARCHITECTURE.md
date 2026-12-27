@@ -16,13 +16,16 @@ Read "What a kernel computes" for the main result. For one question about a loop
 A *place* is a load or a store in a nest: the range of each loop, and the cell at each trip. It is *proper* when every
 loop takes a trip and the multiples of the loops with two trips or more are linearly independent. A nest is *full* when
 every trip of the outer loops has a trip inside it. A *whole-number sum* is a number plus a whole multiple of each
-coordinate. Sizes are numbers everywhere: nothing is proved of a size that is a name.
+coordinate. Sizes are numbers: only the small theory (`Core`) speaks of a size that is a name.
 
 | Question | Answer | It assumes |
 | --- | --- | --- |
 | **Kernels** | | |
 | Do two kernels compute the same thing? | `uniqueness_by_laws`, `uniqueness` | Well-formed kernels of the opset below |
 | Has a kernel a normal form, and how many? | `existence` | The same |
+| Which nests of loops say what a kernel stores? | `nested_says` | A nested form was found |
+| When is a nested form found? | `nested_finds`; with digits `inDigits_finds` | The cells are nests, and the loads tell the loops of each reduction apart |
+| When are the digits of a range a nest? | `digits_level` | The range starts at 0 |
 | **An index or a test of loops** | | |
 | Are two expressions equal? One loop | `formula_by_values`, `form_unique`; on a range `range_unique` | Nothing more |
 | The same, several loops | `same_by_grid`; `same_by_axes`, `box_form_unique` | No comparison of two loops; both are sums of one part for each loop |
@@ -175,6 +178,49 @@ out as `X[0] + X[i]` is `2 * X[0]` in row 0 and a sum of two operands in row 1, 
 under a causal mask is the same computation as the rows below it, since a maximum over its one trip still has two
 operands, the trip and `-1e30`. Written out with no start, `maximum(x, y)` is `x` at a cell where the two are equal, and
 that cell is another computation than one where they differ.
+
+## The small theory, and a kernel as nests of loops
+
+`Core` is a second and smaller theory. It stands beside the proofs above and replaces none of them, and
+[`THEORY.md`](NormalForm/Core/THEORY.md) is its page. Its one rule: a reader guesses a description of what is given,
+checks that it says exactly that, and takes the first guess that does. So two spellings of one thing have one form,
+and only what is found needs a proof.
+
+**The nested form** (`Nested`) is such a description of a kernel. What it has to say is the `table`: each stored cell
+with its term. It is a list of nests, each with one store. Every range and every index in it is a whole-number sum of
+the loops around it. In the normal form above each reduction is one loop over all its operands, and an index of that
+loop can need quotients. Here a reduction has as many loops as its operands need, and no index has a quotient.
+
+- **The loops around a store** are the coordinates of the stored cell. Nothing is searched for. The cells give the
+  ranges, one coordinate at a time, so a nest starts where its cells do.
+- **The loops of a reduction** have no cell of their own. They are read off the cells that the operands load, one
+  coordinate at a time: a coordinate that takes several values is a loop over its runs, and one that does not is no
+  loop. They start at 0.
+- **A way** puts computed coordinates ahead of those of the cell. The reader takes the first way that is right. One
+  way is the steps along the sides of the box that the cells make. `A[i + k] * B[k]` with both loops reduced needs it,
+  since no coordinate of `A` or `B` is `i`. So do cells with a step.
+
+`nested_finds` says when there is a form: each computation has some nest in which the loads tell the loops of every
+reduction apart, one after another. That is asked of the table, and not of the kernel as it was written. Cells with a
+gap that does not repeat have no such nest at all. Other refusals are the reader's own: in `A[i] + A[3 - i]` the two
+loads change places half way, because a sum has no order.
+
+**Digits** (`NestedDigits`) are one more way. An index with `x / D` or `x % D` is no whole-number sum of `x`, but `x`
+is one of its quotient and its remainder. So the coordinate is put ahead in its digits, and the reader goes on as
+before. It tries this only where there is no form without (`inDigits_keeps`). The digits of a range that starts at 0
+are a nest exactly when its last block is whole, or when there are two blocks at most (`digits_level`): two row
+lengths always lie on a line. The reader tries one coordinate by one number, or all of them by the same one. Two
+numbers at once it does not try. A `min` or a `max` in an index is refused: it is one sum up to where it turns and
+another after, and the reader cuts no nest.
+
+**Three steps are statements about maps.** Stack the indices of all loads of a value into one map of the loops. Its
+kernel is the directions along which the value is computed again: the partition of `Partition`, and no work repeats
+exactly when the map is one-to-one on the trips. Its image is the cells that are read, and the nest is read off that
+image. The third step is a basis for the image, and there the textbook answer does not fit. The Hermite normal form is
+a basis of all the whole-number sums of some directions. The sides of a box also say how far each direction goes. The
+cells 0, 2, 3 and 5 are a box with the sides 2 and 3, and the Hermite form of these is the one direction 1, in which
+the cells have gaps. Reading one coordinate after another is the part that is like it: both bring the loops into
+echelon form. Mathlib has the Smith normal form of a submodule and no Hermite form of a matrix.
 
 ## An integer read from loops
 
@@ -444,7 +490,11 @@ and the last (`bend_sides`), so where groups may share no point it joins neither
   itself, and a sum could no longer be its coefficients.
 - A nest that reads what another stores, a recurrence, a window, a subroutine, and a second float type.
 
-**Everywhere.** A size that is a name.
+**In a kernel as nests.** A kernel without a nested form: cells with a gap, a clamp, a short last block after two
+others, and loads that change places half way. Nothing falls back to the one-loop form there. Nests are not joined
+under shared loops, and the reader lists every trip, so it is for small kernels.
+
+**Everywhere else.** A size that is a name.
 
 **In an index.**
 
@@ -537,6 +587,7 @@ proved" the statements.
 | `Emptied` | Nests with empty ranges | `FullParts` |
 | `Share` | Bodies that share loops | `Merge` |
 | `Rules` | Rules that join points, stores that fill a box, legal depths | `Facts` |
+| `Core/Nested`, `Core/NestedDigits` | A kernel as nests of loops, and its digits | `Core/NestedFinds`, `Core/NestedDigits` |
 
 `Examples` holds one file for each topic. They show the definitions at work and run in every build. `Rebuild` computes
 the normal form of a kernel for them and decides whether a kernel is normal. That no short spelling exists is decided by
