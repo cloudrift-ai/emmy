@@ -8,7 +8,7 @@ An index that holds `x / D` or `x % D` is no whole-number sum of `x`. It is one 
 reader of `Nested` goes on as before: the loops are over `q` and `r`, and `x` itself is a sum of them. This is a way like
 that of the box, and nothing is proved of the reader again.
 
-A clamp is not read. `min` and `max` are no sum of digits either.
+A clamp is no sum of digits. `Clamp` reads it, and `ClampExamples` puts the two together.
 -/
 
 namespace NormalForm.Core
@@ -92,8 +92,8 @@ theorem digits_level {D m r : ℕ} (hr : r < D) (some : 0 < D * m + r) :
 /-! ### The ways, and the reader -/
 
 /-- The coordinates that `chosen` picks by their places in their digits by `D`, and the others as they are. -/
-def digitsBy (D : ℕ) (chosen : ℕ → Bool) : Way := fun _ k =>
-  k.zipIdx.flatMap fun (c, i) => if chosen i then [c / D, c % D] else [c]
+def digitsBy (D : ℕ) (chosen : ℕ → Bool) : Way where
+  ahead _ k := k.zipIdx.flatMap fun (c, i) => if chosen i then [c / D, c % D] else [c]
 
 /-- One coordinate in digits, and then all of them, by every number that is no larger than some integer of the table. -/
 def digitWays (T : List (Cell × Tree)) : List Way :=
@@ -141,9 +141,6 @@ def digitSum := kernel [8] [2, 4] [1] [.loop 0 8 none [load 0 0 [a 0], load 1 1 
 def quotientRange := kernel [4] [] [6] [.loop 0 6 none [.loop 1 4 (some (.div (a 0) 2 + 1)) [load 0 0 [a 1],
   accum 2 .add (v 0) [1]], write 2 [a 0] (v 2)]]
 
-/-- `O[x] = A[max(x - 1, 0)]`. -/
-def clamp := kernel [6] [] [6] [.loop 0 6 none [load 0 0 [.max (a 0 - 1) 0], write 2 [a 0] (v 0)]]
-
 -- Two loops, for the quotient and the remainder and for the flat index.
 #guard digitForm (split 8 4) = some ["for i in 0..2: for j in 0..4: for k in 4i+j..1+4i+j: O[k] = A[i, j]"]
 #guard digitForm flat = digitForm (split 8 4)
@@ -155,8 +152,6 @@ def clamp := kernel [6] [] [6] [.loop 0 6 none [load 0 0 [.max (a 0 - 1) 0], wri
 -- A short last block: two blocks are a nest, three are refused.
 #guard digitForm (split 6 4) = some ["for i in 0..2: for j in 0..4+-2i: for k in 4i+j..1+4i+j: O[k] = A[i, j]"]
 #guard digitForm (split 9 4) = none
--- A clamp is refused.
-#guard digitForm clamp = none
 
 end Examples
 end NormalForm.Core

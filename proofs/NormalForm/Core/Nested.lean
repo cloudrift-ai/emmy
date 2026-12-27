@@ -1,5 +1,5 @@
 import NormalForm.Core.Box
-import NormalForm.Core.Nest
+import NormalForm.Core.Clamp
 import NormalForm.Rebuild
 
 /-!
@@ -8,7 +8,8 @@ import NormalForm.Rebuild
 What a kernel says is its table: each stored cell with its term. Here the table is read as nests. The loops around a store
 are the coordinates of the stored cell, so nothing is searched for there. The loops of a reduction have no stored cell.
 They are read off the cells that its operands load, one coordinate at a time: where a coordinate takes several values,
-its runs are the trips of a loop. Every integer is a whole-number sum of the loops around it, and so is every range.
+its runs are the trips of a loop. Every integer is a whole-number sum of the loops around it, and so is every range, or a
+clamp of such sums where a way allows one.
 
 A *way* puts computed coordinates ahead of those of the cell: the steps along the sides of a box here, digits in
 `NestedDigits`. The reader does not change with the ways.
@@ -25,7 +26,7 @@ mutual
 
 /-- An expression inside `n` loops. -/
 inductive Body : ℕ → Type
-  | cell {n : ℕ} (buffer : Buffer) (place : List (Sum n)) : Body n
+  | cell {n : ℕ} (buffer : Buffer) (place : List (Clamp n)) : Body n
   | apply {n : ℕ} (head : Head) (groups : Groups n) : Body n
 
 /-- The groups of like operands of an operation. -/
@@ -36,7 +37,7 @@ inductive Groups : ℕ → Type
 /-- Like operands: one, or a loop `for a in 0..count` over more of them. -/
 inductive Loops : ℕ → Type
   | one {n : ℕ} (body : Body n) : Loops n
-  | loop {n : ℕ} (count : Sum n) (inside : Loops (n + 1)) : Loops n
+  | loop {n : ℕ} (count : Clamp n) (inside : Loops (n + 1)) : Loops n
 
 end
 
@@ -65,7 +66,7 @@ def Trip.of : (n : ℕ) → List ℤ → Trip n
   | 0, _ => ()
   | n + 1, k => (Trip.of n k).more (k.getD n 0)
 
-def Nest.list : {n : ℕ} → Nest n → List (Trip n)
+def Ends.list : {n : ℕ} → Ends n → List (Trip n)
   | 0, _ => [()]
   | _ + 1, (outer, s, t) => outer.list.flatMap fun x => (List.range (t.at x - s.at x).toNat).map fun a : ℕ => x.more (s.at x + a)
 
@@ -75,7 +76,7 @@ structure Stored where
   buffer : Buffer
   extra : ℕ
   loops : ℕ
-  nest : Nest loops
+  nest : Ends loops
   body : Body loops
 
 /-- What is stored at a trip. -/
@@ -101,11 +102,17 @@ where
     | [] => []
     | t :: _ => t.key
 
-/-- Coordinates to put ahead of those of a tuple, computed from all the tuples and from the one. -/
-abbrev Way := List (List ℤ) → List ℤ → List ℤ
+/-- Coordinates to put ahead of those of a tuple, computed from all the tuples and from the one. A range is a clamp
+of no more than `range` sums, and an index of no more than the largest `index` of the reader's ways. -/
+structure Way where
+  ahead : List (List ℤ) → List ℤ → List ℤ
+  range : ℕ := 1
+  index : ℕ := 1
+
+instance : CoeFun Way fun _ => List (List ℤ) → List ℤ → List ℤ := ⟨Way.ahead⟩
 
 /-- The coordinates of the cells and no others. -/
-def plain : Way := fun _ _ => []
+def plain : Way := ⟨fun _ _ => [], 1, 1⟩
 
 /-- How many steps along each side of the box `S` lead to the cell `p`, the last side first. -/
 def stepsTo (S : Finset ℤ) : List (ℤ × ℕ) → ℤ → List ℤ
@@ -115,13 +122,19 @@ def stepsTo (S : Finset ℤ) : List (ℤ × ℕ) → ℤ → List ℤ
     let a := ((List.range n).find? fun a => p - a * v ∈ rest).getD 0
     stepsTo rest sides (p - a * v) ++ [(a : ℤ)]
 
-/-- The steps along the sides of the box that the reader of `Box` finds. It reads a tuple as one number, a flat index with
-a weight so large that it keeps the order and the differences. -/
-def boxed : Way := fun all k =>
+/-- A tuple as one number: a flat index with a weight so large that it keeps the order and the differences of `all`. -/
+def flatIn (all : List (List ℤ)) (k : List ℤ) : ℤ :=
   let weight := 1 + 4 * (all.flatten.map Int.natAbs).foldr max 0
-  let flat (k : List ℤ) : ℤ := k.foldl (fun s c => s * weight + c) 0
-  let S := (all.map flat).toFinset
-  stepsTo S (readBox S).2 (flat k)
+  k.foldl (fun s c => s * weight + c) 0
+
+/-- The steps along the sides of the box that the reader of `Box` finds. -/
+def boxed : Way where
+  ahead all k := let S := (all.map (flatIn all)).toFinset; stepsTo S (readBox S).2 (flatIn all k)
+
+/-- The tuples are a box. -/
+def boxes (all : List (List ℤ)) : Bool :=
+  let S := (all.map (flatIn all)).toFinset
+  cells (readBox S).1 (readBox S).2 = S
 
 /-! ### The reader
 
@@ -134,27 +147,27 @@ variable {α : Type} {n : ℕ}
 /-- The trips of a family. -/
 def points (F : List (Trip n × α)) : Finset (Trip n) := (F.map Prod.fst).toFinset
 
-/-- The whole-number sum that the family is, if it is one. -/
-def readAt (F : List (Trip n × ℤ)) : Sum n := readSum n (points F) fun x => ((F.find? (·.1 = x)).map Prod.snd).getD 0
+/-- The sum that the family is, or the clamp. -/
+def readAt (most : ℕ) (F : List (Trip n × ℤ)) : Clamp n := solve most (points F) fun x => ((F.find? (·.1 = x)).map Prod.snd).getD 0
 
 /-- One loop more: its trips are the positions in the lists. -/
 def opened (F : List (Trip n × List α)) : List (Trip (n + 1) × α) :=
   F.flatMap fun p => p.2.mapIdx fun a b => (p.1.more a, b)
 
 /-- A loop over the lists, or none where each holds one thing. -/
-def level (F : List (Trip n × List α)) (next : ∀ {m}, List (Trip m × α) → Loops m) : Loops n :=
+def level (most : ℕ) (F : List (Trip n × List α)) (next : ∀ {m}, List (Trip m × α) → Loops m) : Loops n :=
   if ∀ p ∈ F, p.2.length = 1 then next (F.flatMap fun p => p.2.map (p.1, ·))
-  else .loop (readAt (F.map fun p => (p.1, (p.2.length : ℤ)))) (next (opened F))
+  else .loop (readAt most (F.map fun p => (p.1, (p.2.length : ℤ)))) (next (opened F))
 
 /-- The operands that follow each other with one value of the first coordinate. That coordinate is then done. -/
 def runs (l : List (List ℤ × Tree)) : List (List (List ℤ × Tree)) :=
   (l.splitBy fun s t => s.1.headD 0 = t.1.headD 0).map (·.map fun s => (s.1.tail, s.2))
 
 /-- The loops of a reduction: at each coordinate one over the runs, and at the end one over operands that are the same. -/
-def readLoops (body : ∀ {m}, List (Trip m × Tree) → Body m) :
+def readLoops (most : ℕ) (body : ∀ {m}, List (Trip m × Tree) → Body m) :
     ℕ → {n : ℕ} → List (Trip n × List (List ℤ × Tree)) → Loops n
-  | 0, _, F => level F fun G => .one (body (G.map fun p => (p.1, p.2.2)))
-  | c + 1, _, F => level (F.map fun p => (p.1, runs p.2)) (readLoops body c)
+  | 0, _, F => level most F fun G => .one (body (G.map fun p => (p.1, p.2.2)))
+  | c + 1, _, F => level most (F.map fun p => (p.1, runs p.2)) (readLoops most body c)
 
 /-- An operand with its coordinates, among the operands `ts`. -/
 def Way.key (w : Way) (ts : List Tree) (t : Tree) : List ℤ := w (ts.map Tree.key) t.key ++ t.key
@@ -162,8 +175,8 @@ def Way.key (w : Way) (ts : List Tree) (t : Tree) : List ℤ := w (ts.map Tree.k
 /-- The operands in the order of their coordinates. -/
 def Way.keyed (w : Way) (ts : List Tree) : List (List ℤ × Tree) := sortBy Prod.fst (ts.map fun t => (w.key ts t, t))
 
-/-- The first guess that is right, one for each way, or `none_`. -/
-def firstRight {β : Type} (ways : List Way) (guess : Way → β) (right : β → Prop) [DecidablePred right] (none_ : β) : β :=
+/-- The first guess that is right, one for each of the `ways`, or `none_`. -/
+def firstRight {ι β : Type} (ways : List ι) (guess : ι → β) (right : β → Prop) [DecidablePred right] (none_ : β) : β :=
   (ways.findSome? fun w => let g := guess w; if right g then some g else none).getD none_
 
 variable (ways : List Way)
@@ -172,7 +185,8 @@ mutual
 
 /-- The expression of a family of trees that have the kind of the first argument. -/
 def readBody : Tree → {n : ℕ} → List (Trip n × Tree) → Body n
-  | .cell b place, _, F => .cell b ((List.range place.length).map fun i => readAt (F.map fun p => (p.1, p.2.place.getD i 0)))
+  | .cell b place, _, F => .cell b ((List.range place.length).map fun i =>
+      readAt ((ways.map (·.index)).foldr max 1) (F.map fun p => (p.1, p.2.place.getD i 0)))
   | .apply h groups, _, F => .apply h (readGroups groups (F.map fun p => (p.1, p.2.groups)))
 
 def readGroups : List (List Tree) → {n : ℕ} → List (Trip n × List (List Tree)) → Groups n
@@ -184,7 +198,7 @@ def readGroup : List Tree → {n : ℕ} → List (Trip n × List Tree) → Loops
   | [], _, _ => .one (.cell 0 [])
   | t :: _, _, F => firstRight ways (fun w =>
       let G := F.map fun p => (p.1, w.keyed p.2)
-      readLoops (fun F => readBody t F) (((G.head?.bind (·.2.head?)).map (·.1.length)).getD 0) G)
+      readLoops w.range (fun F => readBody t F) (((G.head?.bind (·.2.head?)).map (·.1.length)).getD 0) G)
     (fun l => ∀ p ∈ F, sortBy Tree.code (l.at p.1) = p.2) (.one (.cell 0 []))
 
 end
@@ -195,7 +209,7 @@ def tripOf (w : Way) (p : List (Cell × Tree)) (n : ℕ) (e : Cell × Tree) : Tr
 
 /-- The nest of `n` loops for the cells `p`, where the way puts `extra` coordinates ahead. -/
 def nestOf (w : Way) (p : List (Cell × Tree)) (extra n : ℕ) : Stored :=
-  ⟨(p.head?.map (·.1.buffer)).getD 0, extra, n, readNest n (p.map (tripOf w p n)).toFinset,
+  ⟨(p.head?.map (·.1.buffer)).getD 0, extra, n, readEnds w.range n (p.map (tripOf w p n)).toFinset,
     readBody ways ((p.head?.map (·.2)).getD (.lit 0)) (p.map fun e => (tripOf w p n e, e.2))⟩
 
 /-- The nest of the cells of one computation, by the first way that gives them. -/
