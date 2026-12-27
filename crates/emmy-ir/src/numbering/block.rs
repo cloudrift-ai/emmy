@@ -124,21 +124,47 @@ fn over_any(body: &Body, around: &[Name]) -> Body {
 pub struct Apart {
     pub number: Number,
     pub integers: Vec<Site>,
+    /// The operands of the block that are alike once their integers are left out ([`Numbering::ties`]): for each
+    /// of a run, the nodes of the integers it holds. Reading the integers of one as those of another is the same
+    /// block.
+    pub ties: Vec<Vec<Vec<usize>>>,
 }
 
 /// One value of `numbering`, which holds its integers apart: its number with those left out of its parameters, and
 /// the integers.
-fn set_apart(numbering: &Numbering, (number, params): &Value) -> (Number, Vec<Site>) {
+fn set_apart(numbering: &Numbering, value: &Value) -> (Number, Vec<Site>) {
+    let (number, integers, _) = set_apart_with_ties(numbering, value);
+    (number, integers)
+}
+
+/// [`set_apart`], with the operands of the value that are alike once their integers are left out, each by the nodes
+/// of the integers it holds ([`Apart::ties`]).
+fn set_apart_with_ties(
+    numbering: &Numbering,
+    (number, params): &Value,
+) -> (Number, Vec<Site>, Vec<Vec<Vec<usize>>>) {
     let mut integers = Vec::new();
+    let mut at: HashMap<i64, usize> = HashMap::new();
     let form = params.iter().map(|param| match offset_of(param) {
         Some(site) => {
+            // An integer inside a subroutine the value calls has no node of the value.
+            let node = numbering.sites[site as usize].place;
+            if node != 0 {
+                at.insert(site, node);
+            }
             integers.push(numbering.sites[site as usize]);
             Key::None
         }
         None => Key::Param(param.clone()),
     });
     let form = Key::Tuple(form.collect());
-    (hash_parts([Key::Num(number.clone()), form]), integers)
+    let held = |side: &Vec<i64>| -> Option<Vec<usize>> {
+        side.iter().map(|site| at.get(site).copied()).collect()
+    };
+    let ties = (numbering.ties.iter())
+        .filter_map(|run| run.iter().map(held).collect::<Option<Vec<_>>>())
+        .collect();
+    (hash_parts([Key::Num(number.clone()), form]), integers, ties)
 }
 
 impl Apart {
@@ -157,6 +183,7 @@ impl Apart {
         Apart {
             number: hash_parts(numbers),
             integers: integers.concat(),
+            ties: Vec::new(),
         }
     }
 
@@ -174,8 +201,13 @@ impl Apart {
         let over = over_any(body, around);
         let ahead = HashMap::new();
         let numbering = numbered_at(&over, input, Chains::Flat, true, places, false, &ahead);
-        let (number, integers) = set_apart(&numbering, numbering.values.get(&name)?);
-        Some(Apart { number, integers })
+        let (number, integers, ties) =
+            set_apart_with_ties(&numbering, numbering.values.get(&name)?);
+        Some(Apart {
+            number,
+            integers,
+            ties,
+        })
     }
 
     pub fn values(&self) -> Vec<i64> {

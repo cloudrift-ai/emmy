@@ -238,7 +238,12 @@ impl Search<'_> {
 /// The parameters of the table whose arguments hold `held[hole][place]`, chosen among `columns`, each place under
 /// its ranges `given`: the set of the smallest box every argument is computed from. `None` where a place reads
 /// something of no known range.
-fn related(held: &[Vec<Row>], columns: &[Column], given: &[&SimplifyCtx]) -> Option<Solved> {
+fn related(
+    held: &[Vec<Row>],
+    columns: &[Column],
+    given: &[&SimplifyCtx],
+    tests: &[bool],
+) -> Option<Solved> {
     let places = given.len();
     let (binary, kept) = (Expression::binary, |param: usize| {
         Expression::var(&kept_name(param))
@@ -482,7 +487,9 @@ fn related(held: &[Vec<Row>], columns: &[Column], given: &[&SimplifyCtx]) -> Opt
             (0..all.len()).all(|at| !all[..at].contains(&all[at]))
         };
         let own_loops = places == 1 && read.is_some_and(|read| apart(&read));
-        (own_loops || inside(&computed)).then_some(computed)
+        // How far apart the sides of a test are is read at no cell of a buffer: it may be anything over the box.
+        let test = tests.get(hole).copied().unwrap_or(false);
+        (own_loops || test || inside(&computed)).then_some(computed)
     };
     // The columns by how many values each takes, the ones stated first ahead: one that is one number at every place
     // is no parameter, and of two that pass the same at every place the first stands for both. A column that reads
@@ -690,6 +697,16 @@ pub(crate) fn clear_solutions() {
 /// The parameters of the computation whose places hold `table[place][hole]`, each place under its ranges `given`.
 /// `None` where a place reads something of no known range.
 pub(crate) fn solve(table: &[Vec<Expression>], given: &[&SimplifyCtx]) -> Option<Solved> {
+    solve_with_tests(table, given, &[])
+}
+
+/// [`solve`], where `tests` says of each hole whether it is how far apart the two sides of a test are: such a hole
+/// is read at no cell of a buffer, so what it is computed from may take it anywhere over the box.
+pub(crate) fn solve_with_tests(
+    table: &[Vec<Expression>],
+    given: &[&SimplifyCtx],
+    tests: &[bool],
+) -> Option<Solved> {
     // The answer is a function of what the places read and not of what their coordinates are called: each
     // coordinate, and each that bounds one, takes the name of where it is first read, and the table is solved once
     // for every place that reads its coordinates alike.
@@ -755,7 +772,15 @@ pub(crate) fn solve(table: &[Vec<Expression>], given: &[&SimplifyCtx]) -> Option
         key.push_str(&under.join(","));
         key.push('|');
     }
-    let found = solutions().get_or_try_insert(&key, || Ok::<_, Infallible>(unkept(&table, &given)));
+    let stated = table.first().map_or(0, Vec::len);
+    let tests: Vec<bool> = (0..stated)
+        .map(|hole| tests.get(hole).copied().unwrap_or(false))
+        .collect();
+    if tests.contains(&true) {
+        key.extend(tests.iter().map(|test| if *test { 't' } else { '-' }));
+    }
+    let found =
+        solutions().get_or_try_insert(&key, || Ok::<_, Infallible>(unkept(&table, &given, &tests)));
     let found = found.unwrap_or_else(|never| match never {})?;
     // Under test every answer may be held to the cells its places read, as far as they are listed.
     #[cfg(test)]
@@ -770,7 +795,7 @@ pub(crate) fn solve(table: &[Vec<Expression>], given: &[&SimplifyCtx]) -> Option
 }
 
 /// [`solve`], asked of nothing kept.
-fn unkept(table: &[Vec<Expression>], given: &[&SimplifyCtx]) -> Option<Solved> {
+fn unkept(table: &[Vec<Expression>], given: &[&SimplifyCtx], tests: &[bool]) -> Option<Solved> {
     // Holes that hold one thing at every place are one hole: a value passes a row for each place it reads it at.
     // The table is solved for one of them, and the others stand as it does.
     let stated = table.first()?.len();
@@ -794,7 +819,11 @@ fn unkept(table: &[Vec<Expression>], given: &[&SimplifyCtx]) -> Option<Solved> {
                 .collect()
         })
         .collect();
-    let found = solved(&apart, given)?;
+    // A hole that is also read at a cell is held to the cells.
+    let tests: Vec<bool> = (one.iter())
+        .map(|(_, holes)| holes.iter().all(|hole| tests[*hole]))
+        .collect();
+    let found = solved(&apart, given, &tests)?;
     Some(Solved {
         stands: of.iter().map(|at| found.stands[*at].clone()).collect(),
         ..found
@@ -802,7 +831,7 @@ fn unkept(table: &[Vec<Expression>], given: &[&SimplifyCtx]) -> Option<Solved> {
 }
 
 /// [`solve`] for a table no two holes of which hold one thing at every place.
-fn solved(table: &[Vec<Expression>], given: &[&SimplifyCtx]) -> Option<Solved> {
+fn solved(table: &[Vec<Expression>], given: &[&SimplifyCtx], tests: &[bool]) -> Option<Solved> {
     let stated = table.first()?.len();
     // Each place reads its coordinates in their digits: the places as stated are kept for what they read and pass.
     let cut: Vec<_> = (table.iter().zip(given))
@@ -872,7 +901,7 @@ fn solved(table: &[Vec<Expression>], given: &[&SimplifyCtx]) -> Option<Solved> {
         }
         columns.extend(runs.into_iter().map(|rows| Column { hole, rows }));
     }
-    let found = related(&held, &columns, given)?;
+    let found = related(&held, &columns, given, tests)?;
     let under =
         (found.sides.iter().enumerate()).fold(SimplifyCtx::empty(), |ctx, (param, side)| {
             ctx.extend(&kept_name(param), Interval::new(0, *side as i128 - 1), None)

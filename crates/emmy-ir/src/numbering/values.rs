@@ -41,6 +41,10 @@ pub struct Numbering {
     /// The integers taken apart ([`numbered`]), in the order they were met: a parameter names one by
     /// its place in this list.
     pub sites: Vec<Site>,
+    /// The operands of one commutative node that are alike once their integers are left out, where there are two or
+    /// more: for each, the integers it holds, in one order. Which of them stands first is no part of the value, so
+    /// the integers of one may be read as those of another.
+    pub ties: Vec<Vec<Vec<i64>>>,
 }
 
 /// One integer [`numbered`] took apart: the node that holds it — the affine coordinate expression that
@@ -453,6 +457,9 @@ impl Context<'_> {
                 })
                 .collect();
             sides.sort_by(|a, b| a.order.cmp(&b.order));
+            if self.apart {
+                self.tied(&sides);
+            }
             let mut keys = Vec::new();
             for side in sides {
                 let placed: Vec<usize> = side
@@ -500,6 +507,45 @@ impl Context<'_> {
                 Key::tuple(head.into_iter().chain([Key::Tuple(children)]))
             }
             _ => self.abstract_(e, params, ops),
+        }
+    }
+
+    /// Records the runs of `sides`, the operands of one commutative node in their order, that are alike once their
+    /// integers are left out ([`Numbering::ties`]).
+    fn tied(&mut self, sides: &[Side]) {
+        let shape = |side: &Side| {
+            let left_out = |param: &Param| match set_apart_of(param) {
+                Some(_) => Key::None,
+                None => Key::Param(param.clone()),
+            };
+            let shape = by_content_as(&side.key, &side.ops, &side.params, &left_out);
+            Key::tuple([shape, side.weight.clone()])
+        };
+        let held = |side: &Side| -> Vec<i64> {
+            let own = side.params.iter().filter_map(offset_of);
+            let read = side
+                .ops
+                .iter()
+                .flat_map(|value| value.1.iter().filter_map(offset_of));
+            own.chain(read).collect()
+        };
+        let mut runs: Vec<(Key, Vec<Vec<i64>>)> = Vec::new();
+        for side in sides {
+            let (shape, held) = (shape(side), held(side));
+            match runs.iter_mut().find(|(other, _)| *other == shape) {
+                Some((_, run)) => run.push(held),
+                None => runs.push((shape, vec![held])),
+            }
+        }
+        for (_, run) in runs {
+            let alike = run.iter().all(|held| held.len() == run[0].len());
+            let apart = run
+                .iter()
+                .enumerate()
+                .all(|(at, held)| !run[..at].contains(held));
+            if run.len() > 1 && !run[0].is_empty() && alike && apart {
+                self.out.ties.push(run);
+            }
         }
     }
 
@@ -1646,6 +1692,11 @@ fn unplaced(param: &Param) -> Key {
 /// `key` with every operand placeholder replaced by the number of the value it stands for, and every coordinate
 /// placeholder by its parameter: what an operand computes, for ordering two operands of one commutative node.
 fn by_content(key: &Key, ops: &[Value], params: &[Param]) -> Key {
+    by_content_as(key, ops, params, &unplaced)
+}
+
+/// [`by_content`], each parameter as `told` says.
+fn by_content_as(key: &Key, ops: &[Value], params: &[Param], told: &dyn Fn(&Param) -> Key) -> Key {
     match key {
         Key::Tuple(parts) => match &parts[..] {
             // The whole value, its parameters with its number: two operands that tie on the number alone can still
@@ -1654,18 +1705,18 @@ fn by_content(key: &Key, ops: &[Value], params: &[Param]) -> Key {
                 ops.get(*index as usize).map_or_else(
                     || key.clone(),
                     |value| {
-                        let params = value.1.iter().map(unplaced).collect();
+                        let params = value.1.iter().map(told).collect();
                         Key::tuple([Key::Num(value.0.clone()), Key::Tuple(params)])
                     },
                 )
             }
             [tag, Key::Int(index)] if *tag == Key::tag(Tag::Coordinate) => params
                 .get(*index as usize)
-                .map_or_else(|| key.clone(), unplaced),
+                .map_or_else(|| key.clone(), told),
             _ => Key::Tuple(
                 parts
                     .iter()
-                    .map(|part| by_content(part, ops, params))
+                    .map(|part| by_content_as(part, ops, params, told))
                     .collect(),
             ),
         },
