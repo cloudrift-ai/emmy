@@ -1,5 +1,6 @@
 import NormalForm.Cover
 import NormalForm.Difference
+import NormalForm.Directions
 
 /-!
 # Sibling loops whose ranges read the loop around them
@@ -125,17 +126,40 @@ def loops (S : Stairs) : List (DifferenceLoop 2) :=
   let reads (e : Line) : Fin 3 × ℤ := (if e.times = 0 then 0 else 1, e.plus)
   [⟨1, (0, S.first), (0, S.past)⟩, ⟨2, reads S.start, reads S.stop⟩]
 
+/-- The rows that have two trips or more, as a range. -/
+def wide (S : Stairs) : ℤ × ℤ := (Line.mk S.length.times (S.length.plus - 1)).rows (S.first, S.past)
+
 /-- **The trips of a part that the rule for a box in any direction looks at:** the ends of the first two rows and of the
 last two, and in the first and the last row with two trips or more, the trips next to its ends. These are twelve at most,
 whatever the ranges are. -/
 def marks (S : Stairs) : List (Fin 2 → ℤ) :=
-  let wide := (Line.mk S.length.times (S.length.plus - 1)).rows (S.first, S.past)
   S.row S.rows.1 ++ S.row (S.rows.1 + 1) ++ S.row (S.rows.2 - 2) ++ S.row (S.rows.2 - 1) ++
-    if wide.1 < wide.2 then
-      [wide.1, wide.2 - 1].flatMap fun i => [![i, S.start.at i + 1], ![i, S.stop.at i - 2]]
+    if S.wide.1 < S.wide.2 then
+      [S.wide.1, S.wide.2 - 1].flatMap fun i => [![i, S.start.at i + 1], ![i, S.stop.at i - 2]]
     else []
 
 end Stairs
+
+/-! ### Parts in several maps
+
+A part here is a set of cells: a box, or a part with stairs under a place of two loops. -/
+
+/-- The cells of each part. -/
+def cellsOf (boxes : List (Box m)) (parts : List (Place 2 m × Stairs)) : List (Finset (Point m)) :=
+  (boxes.map fun b => b.points.toFinset) ++ parts.map fun a => a.2.trips.image a.1.cell
+
+/-- The marks of all the parts. -/
+def marksOf (boxes : List (Box m)) (parts : List (Place 2 m × Stairs)) : List (Point m) :=
+  boxes.flatMap Box.marks ++ parts.flatMap fun a => a.2.marks.map a.1.cell
+
+/-- **The rule of `AreOneNest`, with parts that have stairs.** The nest of the marks reaches them all, and has as many
+trips as the parts have cells. -/
+def AreOneNestToo (boxes : List (Box m)) (parts : List (Place 2 m × Stairs)) : Prop :=
+  (∀ p ∈ marksOf boxes parts, (nestOf (marksOf boxes parts)).Reaches p) ∧
+    (boxes.map Box.count).sum + (parts.map (·.2.count)).sum = ∏ i, (nestOf (marksOf boxes parts)).range i
+
+instance (boxes : List (Box m)) (parts : List (Place 2 m × Stairs)) : Decidable (AreOneNestToo boxes parts) :=
+  inferInstanceAs (Decidable (_ ∧ _))
 
 /-! ### The cover taken row by row -/
 

@@ -1,6 +1,13 @@
 import NormalForm.OneBox
-import NormalForm.Stairs
 import NormalForm.Tightest
+
+/-!
+# Sibling loops whose ranges read the loop around them
+
+Two facts carry the file. The rows where a line is at least 1 are a range (`mem_rows`), which gives the rows of a part
+that have a trip, its count, and whether two parts meet. And a sum of multiples of the two coordinates is greatest at a
+corner (`corner_most`), which gives the ends of a part, whether it is inside another, and most of what the marks need.
+-/
 
 namespace NormalForm
 
@@ -600,5 +607,231 @@ theorem row_cover_line (parts : List (Finset (Fin 2 → ℤ))) : (∃ W : Stairs
     refine and_congr_right fun hx => ?_
     rw [← (ends _ hx).1, ← (ends _ hx).2]
     rfl
+
+/-! ### The marks -/
+
+namespace Stairs
+
+theorem mem_marks {S : Stairs} {x : Fin 2 → ℤ} : x ∈ S.marks ↔
+    (∃ i ∈ [S.rows.1, S.rows.1 + 1, S.rows.2 - 2, S.rows.2 - 1], x ∈ S.row i) ∨
+      ∃ i ∈ [S.wide.1, S.wide.2 - 1], S.wide.1 < S.wide.2 ∧ (x = ![i, S.start.at i + 1] ∨ x = ![i, S.stop.at i - 2]) := by
+  simp only [marks, List.mem_append]
+  split_ifs with h <;> simp [h, or_assoc]
+
+theorem in_wide {S : Stairs} {i : ℤ} :
+    (S.wide.1 ≤ i ∧ i < S.wide.2) ↔ S.first ≤ i ∧ i < S.past ∧ S.start.at i + 1 < S.stop.at i := by
+  have : (Line.mk S.length.times (S.length.plus - 1)).at i = S.stop.at i - S.start.at i - 1 := by
+    rw [← less_at]; simp only [Line.at, length]; ring
+  rw [wide, mem_rows, this]; omega
+
+theorem mark_has {S : Stairs} {x : Fin 2 → ℤ} (h : x ∈ S.marks) : S.Has x := by
+  obtain ⟨i, -, h⟩ | ⟨i, hi, some, h⟩ := mem_marks.1 h
+  · exact row_has h
+  · have : S.wide.1 ≤ i ∧ i < S.wide.2 := by simp at hi; omega
+    have := in_wide.1 this
+    obtain rfl | rfl := h <;> simp only [Has, Matrix.cons_val_zero, Matrix.cons_val_one, Matrix.cons_val_fin_one] <;> omega
+
+theorem corner_mark {S : Stairs} {x : Fin 2 → ℤ} (h : x ∈ S.corners) : x ∈ S.marks :=
+  mem_marks.2 (.inl ((List.mem_append.1 h).elim (fun h => ⟨_, by simp, h⟩) fun h => ⟨_, by simp, h⟩))
+
+/-- The cell of a trip, as a number plus multiples of the two columns. -/
+theorem cell_two (P : Place 2 m) (x : Fin 2 → ℤ) : P.cell x = P.corner + (x 0 • P.column 0 + x 1 • P.column 1) := by
+  rw [Place.cell, Fin.sum_univ_two]
+
+/-- A walk from a corner: `k` rows along `D`, and `t` trips along `B`. If the corner, the next row and the next
+trip of some row on the way are all inside `K` past `c`, then so is the end of the walk. -/
+theorem walk (K : Submodule ℤ (Point m)) {c s D B : Point m} {k t w : ℤ} (hk : 0 ≤ k) (ht : 0 ≤ t)
+    (hw : 1 ≤ t → 0 ≤ w ∧ w ≤ k) (out : s + k • D + t • B - c ∉ K) :
+    s - c ∉ K ∨ (1 ≤ k ∧ s + D - c ∉ K) ∨ 1 ≤ t ∧ s + w • D + B - c ∉ K := by
+  by_contra all
+  push Not at all
+  obtain ⟨corner, row, trip⟩ := all
+  have many (j : ℤ) (hj : 0 ≤ j) (le : j ≤ k) : j • D ∈ K := by
+    rcases eq_or_lt_of_le hj with rfl | pos
+    · simp
+    · have := K.sub_mem (row (by omega)) corner
+      exact K.smul_mem _ (by convert this using 1; abel)
+  have along : t • B ∈ K := by
+    rcases eq_or_lt_of_le ht with rfl | pos
+    · simp
+    · have := K.sub_mem (K.sub_mem (trip (by omega)) corner) (many w (hw (by omega)).1 (hw (by omega)).2)
+      exact K.smul_mem _ (by convert this using 1; abel)
+  refine out ?_
+  convert K.add_mem (K.add_mem corner (many k hk le_rfl)) along using 1
+  abel
+
+/-- The marks have a cell outside `K` past `c` that is no greater than a given one. The four cases are the corners. -/
+theorem mark_outside (P : Place 2 m) {S : Stairs} (K : Submodule ℤ (Point m)) (c : Point m) {x : Fin 2 → ℤ}
+    (h : S.Has x) (out : P.cell x - c ∉ K) : ∃ q ∈ S.marks, P.cell q - c ∉ K ∧ P.cell q ≤ P.cell x := by
+  have inside := in_rows.2 ⟨h.1.1, h.1.2, h.2.1.trans_lt h.2.2⟩
+  have row {i : ℤ} (hi : i ∈ [S.rows.1, S.rows.1 + 1, S.rows.2 - 2, S.rows.2 - 1]) (h' : S.rows.1 ≤ i ∧ i < S.rows.2) :
+      ![i, S.start.at i] ∈ S.marks ∧ ![i, S.stop.at i - 1] ∈ S.marks :=
+    ⟨mem_marks.2 (.inl ⟨i, hi, mem_row.2 ⟨in_rows.1 h', .inl rfl⟩⟩),
+      mem_marks.2 (.inl ⟨i, hi, mem_row.2 ⟨in_rows.1 h', .inr rfl⟩⟩)⟩
+  -- the side of the row that the least trip is on, and the step along the row from there
+  obtain ⟨e, σ, unit, up, along, side, next⟩ : ∃ (e : Line) (σ : ℤ), (σ = 1 ∨ σ = -1) ∧ 0 ≤ σ • P.column 1 ∧
+      0 ≤ σ * (x 1 - e.at (x 0)) ∧
+      (∀ i ∈ [S.rows.1, S.rows.1 + 1, S.rows.2 - 2, S.rows.2 - 1], S.rows.1 ≤ i ∧ i < S.rows.2 →
+        ![i, e.at i] ∈ S.marks) ∧
+      (1 ≤ σ * (x 1 - e.at (x 0)) → (S.wide.1 ≤ x 0 ∧ x 0 < S.wide.2) ∧
+        ∀ i ∈ [S.wide.1, S.wide.2 - 1], ![i, e.at i + σ] ∈ S.marks) := by
+    have := h.2
+    rcases le_total 0 (P.column 1) with pos | neg
+    · refine ⟨S.start, 1, .inl rfl, by simpa using pos, by omega, fun i hi h' => (row hi h').1, fun far => ?_⟩
+      have wide := in_wide.2 ⟨h.1.1, h.1.2, by omega⟩
+      exact ⟨wide, fun i hi => mem_marks.2 (.inr ⟨i, hi, wide.1.trans_lt wide.2, .inl rfl⟩)⟩
+    · have same (i : ℤ) : (Line.mk S.stop.times (S.stop.plus - 1)).at i = S.stop.at i - 1 := by
+        simp only [Line.at]; ring
+      refine ⟨⟨S.stop.times, S.stop.plus - 1⟩, -1, .inr rfl, by simpa using neg, by rw [same]; omega,
+        fun i hi h' => same i ▸ (row hi h').2, fun far => ?_⟩
+      rw [same] at far
+      have wide := in_wide.2 ⟨h.1.1, h.1.2, by omega⟩
+      refine ⟨wide, fun i hi => mem_marks.2 (.inr ⟨i, hi, wide.1.trans_lt wide.2, .inr ?_⟩)⟩
+      rw [same, show S.stop.at i - 1 + -1 = S.stop.at i - 2 by ring]
+  -- the end of the rows that it is on, and the step from row to row there
+  obtain ⟨a, τ, w, unit', up', out', far, near, last, two⟩ : ∃ a τ w : ℤ, (τ = 1 ∨ τ = -1) ∧
+      0 ≤ τ • (P.column 0 + e.times • P.column 1) ∧ 0 ≤ τ * (x 0 - a) ∧
+      ![a, e.at a] ∈ S.marks ∧ (1 ≤ τ * (x 0 - a) → ![a + τ, e.at (a + τ)] ∈ S.marks) ∧
+      w ∈ [S.wide.1, S.wide.2 - 1] ∧ (1 ≤ σ * (x 1 - e.at (x 0)) → 0 ≤ τ * (w - a) ∧ τ * (w - a) ≤ τ * (x 0 - a)) := by
+    have wide_in (i : ℤ) (hi : S.wide.1 ≤ i ∧ i < S.wide.2) : S.rows.1 ≤ i ∧ i < S.rows.2 := by
+      have := in_wide.1 hi
+      exact in_rows.2 ⟨this.1, this.2.1, by omega⟩
+    rcases le_total 0 (P.column 0 + e.times • P.column 1) with pos | neg
+    · refine ⟨S.rows.1, 1, S.wide.1, .inl rfl, by simpa using pos, by omega, side _ (by simp) (by omega),
+        fun far => side _ (by simp) (by omega), by simp, fun far => ?_⟩
+      have := (next far).1
+      have := wide_in S.wide.1 (by omega)
+      omega
+    · refine ⟨S.rows.2 - 1, -1, S.wide.2 - 1, .inr rfl, by rw [neg_one_zsmul]; exact neg_nonneg.2 neg, by omega, side _ (by simp) (by omega),
+        fun far => side _ (by simp; omega) (by omega), by simp, fun far => ?_⟩
+      have := (next far).1
+      have := wide_in (S.wide.2 - 1) (by omega)
+      omega
+  -- the cells along the walk
+  have spell (i t : ℤ) : P.cell ![i, e.at i + σ * t] =
+      P.cell ![a, e.at a] + (τ * (i - a)) • (τ • (P.column 0 + e.times • P.column 1)) + t • (σ • P.column 1) := by
+    simp only [cell_two, Matrix.cons_val_zero, Matrix.cons_val_one, Matrix.cons_val_fin_one, Line.at]
+    rcases unit' with rfl | rfl <;> module
+  have whole := spell (x 0) (σ * (x 1 - e.at (x 0)))
+  rw [show e.at (x 0) + σ * (σ * (x 1 - e.at (x 0))) = x 1 by rcases unit with rfl | rfl <;> ring,
+    show ![x 0, x 1] = x from (List.ofFn_inj.1 rfl)] at whole
+  have grow {k k' t t' : ℤ} (hk : k ≤ k') (ht : t ≤ t') : P.cell ![a, e.at a] +
+      k • (τ • (P.column 0 + e.times • P.column 1)) + t • (σ • P.column 1) ≤ P.cell ![a, e.at a] +
+        k' • (τ • (P.column 0 + e.times • P.column 1)) + t' • (σ • P.column 1) :=
+    add_le_add (add_le_add_right (zsmul_le_zsmul_left up' hk) _) (zsmul_le_zsmul_left up ht)
+  rw [whole] at out ⊢
+  rcases walk K out' along two out with out | ⟨some, out⟩ | ⟨some, out⟩
+  · exact ⟨_, far, out, by simpa using grow out' along⟩
+  · have cell := spell (a + τ) 0
+    rw [show τ * (a + τ - a) = 1 by rcases unit' with rfl | rfl <;> ring, mul_zero, add_zero, one_smul, zero_smul,
+      add_zero] at cell
+    exact ⟨_, near some, by rwa [cell], by rw [cell]; simpa using grow some along⟩
+  · have cell := spell w 1
+    rw [mul_one, one_smul] at cell
+    exact ⟨_, (next some).2 w last, by rwa [cell], by rw [cell]; simpa using grow (two some).2 some⟩
+
+theorem marks_enough (P : Place 2 m) (S : Stairs) {cells : List (Point m)}
+    (h : ∀ p, p ∈ cells ↔ p ∈ S.trips.image P.cell) : Enough (S.marks.map P.cell) cells := by
+  have get {p} (hp : p ∈ cells) : ∃ x, S.Has x ∧ P.cell x = p := by
+    simpa only [h, mem_image, mem_trips] using hp
+  refine ⟨fun q hq => ?_, fun p hp => ?_, fun K c p hp out => ?_, fun f p hp => ?_⟩
+  · obtain ⟨x, hx, rfl⟩ := List.mem_map.1 hq
+    exact (h _).2 (mem_image_of_mem _ (mem_trips.2 (mark_has hx)))
+  all_goals obtain ⟨x, hx, rfl⟩ := get hp
+  · obtain ⟨q, hq, le⟩ := corner_most (-P.column 0) (-P.column 1) hx
+    refine ⟨_, List.mem_map_of_mem (corner_mark hq), ?_⟩
+    rw [cell_two, cell_two]
+    simp only [zsmul_neg, ← neg_add, neg_le_neg_iff] at le
+    exact add_le_add_right le _
+  · obtain ⟨q, hq, h⟩ := mark_outside P K c hx out
+    exact ⟨_, List.mem_map_of_mem hq, h⟩
+  · obtain ⟨q, hq, le⟩ := corner_most (f (P.column 0)) (f (P.column 1)) hx
+    refine ⟨_, List.mem_map_of_mem (corner_mark hq), ?_⟩
+    rw [cell_two, cell_two]
+    simpa only [map_add, map_zsmul, add_le_add_iff_left] using le
+
+end Stairs
+/-! ### Several maps -/
+
+theorem Enough.of_same {marks cells cells' : List (Point m)} (h : Enough marks cells)
+    (same : ∀ p, p ∈ cells' ↔ p ∈ cells) : Enough marks cells' :=
+  ⟨fun q hq => (same q).2 (h.sub q hq), fun p hp => h.least p ((same p).1 hp),
+    fun K c p hp => h.outside K c p ((same p).1 hp), fun f p hp => h.greatest f p ((same p).1 hp)⟩
+
+theorem marks_enough_too {boxes : List (Box m)} {parts : List (Place 2 m × Stairs)} {cells : List (Point m)}
+    (proper : ∀ b ∈ boxes, b.Proper) (all : ∀ p, p ∈ cells ↔ p ∈ together (cellsOf boxes parts)) :
+    Enough (marksOf boxes parts) cells := by
+  refine Enough.of_same ((marks_enough_all proper).append (.flatMap (cells := fun a => (a.2.trips.image a.1.cell).toList)
+    fun a _ => Stairs.marks_enough a.1 a.2 fun p => mem_toList)) fun p => ?_
+  rw [all, mem_together]
+  simp [cellsOf, or_and_right, exists_or]
+
+/-! ### The statements -/
+
+theorem stairs_rows : Statement.stairs_rows := Stairs.rows_iff
+
+theorem stairs_ends : Statement.stairs_ends := fun _ some =>
+  ⟨funext (Fin.forall_fin_two.2 ⟨(Stairs.outer_ends some).1, (Stairs.inner_ends some).1⟩),
+    funext (Fin.forall_fin_two.2 ⟨(Stairs.outer_ends some).2, (Stairs.inner_ends some).2⟩)⟩
+
+theorem stairs_count : Statement.stairs_count := fun S => S.count_eq.symm
+
+theorem stairs_never_cross : Statement.stairs_never_cross := fun _ some =>
+  ⟨Stairs.never_cross some, Stairs.count_whole some.le⟩
+
+theorem stairs_meet : Statement.stairs_meet := Stairs.meets_iff
+
+theorem nests_meet : Statement.nests_meet := fun _ _ _ => Stairs.nests_meet
+
+theorem stairs_loops : Statement.stairs_loops := fun _ h => Stairs.loops_trips (h _ (by simp)) (h _ (by simp))
+
+theorem stairs_comparisons : Statement.stairs_comparisons := fun _ _ => Stairs.meets_comparisons
+
+theorem stairs_box : Statement.stairs_box := Stairs.box_counts
+
+theorem stairs_fill : Statement.stairs_fill := Stairs.fill_iff_whole
+
+theorem stairs_around : Statement.stairs_around := fun _ _ h => (Stairs.around_whole h).trans h
+
+theorem stairs_fill_box : Statement.stairs_fill_box := Stairs.box_fill
+
+theorem stairs_join : Statement.stairs_join := fun _ _ => ⟨Stairs.end_to_end, Stairs.side_by_side⟩
+
+theorem row_cover_around : Statement.row_cover_around := fun _ parts =>
+  ⟨fun _ h => (together_subset.1 (subset_row_cover parts)) _ h, row_cover_subset parts⟩
+
+theorem row_cover_count : Statement.row_cover_count := fun _ parts apart =>
+  ⟨fun h => ((cover_count_apart _ _ _ h).2.2 apart),
+    cover_count _ _ _ (fun _ h => (together_subset.1 (subset_row_cover parts)) _ h) apart⟩
+
+theorem row_cover_only : Statement.row_cover_only := fun _ _ _ _ _ => row_cover_of
+
+theorem row_cover_stairs : Statement.row_cover_stairs := row_cover_line
+
+theorem shared_loops : Statement.shared_loops := fun _ _ _ _ shared parts some => by
+  constructor
+  · ext x
+    simp only [mem_together, List.mem_map, exists_exists_and_eq_and, mem_product]
+    exact ⟨fun ⟨S, hS, h, h'⟩ => ⟨h, S, hS, h'⟩, fun ⟨h, S, hS, h'⟩ => ⟨S, hS, h, h'⟩⟩
+  · rw [List.pairwise_map]
+    refine List.Pairwise.iff fun {S T} => ?_
+    rw [disjoint_product, or_iff_right (by simpa using some.ne_empty)]
+
+theorem stairs_marks : Statement.stairs_marks := fun _ _ _ _ proper all =>
+  ⟨(marks_enough_too proper all).nest, (marks_enough_too proper all).reaches (nest_found _).independent⟩
+
+theorem stairs_one_nest : Statement.stairs_one_nest := fun m boxes parts proper ind apart => by
+  have count : (together (cellsOf boxes parts)).toList.length =
+      (boxes.map Box.count).sum + (parts.map (·.2.count)).sum := by
+    rw [length_toList, ← (cover_count_apart _ _ _ rfl).2.2 apart, countOf, cellsOf, List.map_append, List.sum_append,
+      List.map_map, List.map_map]
+    refine congrArg₂ _ (congrArg _ (List.map_congr_left fun b hb => ?_)) (congrArg _ (List.map_congr_left fun a ha => ?_))
+    · obtain ⟨once, length⟩ := box_count m b (proper b hb)
+      exact (List.toFinset_card_of_nodup once).trans length
+    · exact (card_image_of_injective _ (cell_injective (ind a ha))).trans a.2.count_eq.symm
+  have := (marks_enough_too proper fun p => mem_toList).decides (nodup_toList (together (cellsOf boxes parts)))
+  rw [count] at this
+  simp only [mem_toList] at this
+  exact this
 
 end NormalForm
