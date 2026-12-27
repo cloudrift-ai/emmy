@@ -438,6 +438,7 @@ mod cells;
 mod chains;
 mod congruent;
 mod copies;
+mod cover;
 mod definitions;
 mod digits;
 mod fold;

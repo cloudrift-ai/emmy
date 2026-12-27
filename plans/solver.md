@@ -1029,6 +1029,58 @@ arguments that read them and looking at each group alone, with no elimination. T
 questions that compare two coordinates, 138 in 414 programs, which is where a bound on its work would rarely bite.
 Not built. The Lean session is answering every recorded question of repeated work by these steps and comparing.
 
+## Repeated work by parts on real questions, and places compared with no search
+
+From the Lean session, 2026-12-27, sent at the owner's request. Information.
+
+**The direction, relayed and then confirmed.** The Lean session reports the owner's words that the hole approach
+is dead for them ("it occasionally explodes and it is very hard to make it well behaved"), and that the direction is
+to prove that indexing expressions define the same sets of cells, or can be connected for fusion, without finding a
+box by search. Asked here whether that is theirs, the owner: **"Yes, plan it. Write a plan to compare and join
+places by their columns, with no box search."** A plan of boxes compared by their columns was written and reviewed by the
+Lean session, and the owner then chose otherwise: **"Let's work with polyhedra. I think we can lift all expression to
+affine."** The plan is `plans/polyhedra.md`; the plan of boxes is gone, and what its review taught is kept there.
+
+**Measured on `ea5fba3f5`** (branch `claude/nf-cut-measure-1002b3`, commit `7b77af0eb`, `measure/REPEATS.md`): every
+recorded question of repeated work answered by the theorems of PR #1749 and compared with the decision.
+
+| | Questions | Answered by parts | Contradicted |
+| --- | ---: | ---: | ---: |
+| Form, settle and answer tests | 2,277 | 96.9% | 0 |
+| 414 real programs | 15,024 | 97.0% | 0 |
+| Programs 127 and 128 | 383 | 95.8% | 0 |
+
+- 38.1 percent of the real questions are a loop the value does not read at all: repeated by definition, and 54
+  percent of the decision's time on repeated work.
+- The facts alone, nothing listed, answer 78.1 percent of the questions in 38 ms where the decision takes 3,020 ms.
+- The 18.9 percent that need a list are far slower by a list than by the decision, 360 s against 1.0 s, nearly all
+  of it lists that end in "does not repeat" over a large box. The typical one is `128 * (a1 / 384) + a16` beside
+  `a1 / 128` and `a1 % 128`. PR #1750 proves that shape needs no list; the run did not use it.
+- Left out, 457 questions: 354 under a range that follows another coordinate, where the decision says "repeats"
+  and the parts conclude only "does not repeat"; 103 over a box too large to list.
+
+**Two numbers about this branch from the same run.** Programs 127 and 128 lower in 10.6 s each on `ea5fba3f5`, up
+from 4.3 s on the tip before, and the rise is not in repeated work: the pairing asks the solver once more for each
+swap it tries, which is where to look first. On `c667c78c2` the same two took 186 s and 196 s, so the two readings
+of `29f9715d4` ended that. 23 of 439 programs still do not lower, the same ones.
+
+**Proved since** (drafts):
+
+- PR #1750: an argument that is a flat sum of parts that fit under their weights (`D * a + b`, `b` below `D`) is
+  replaced by its parts, one argument each, and work repeats with the one exactly when with the others. A check
+  from bounds says the parts fit, with no trip listed.
+- PR #1751: a function of one coordinate with no threshold and period `L` is a line in `x / L` on each class of
+  `x % L`. Digits do not make every such expression a whole-number sum: `(x + 3) / 8` leaves a table.
+- PR #1752: a place is the ranges of its loops, a corner and a column for each coordinate. Two proper places read
+  the same cells exactly where their canonical spellings are equal, and then one map between their trips joins
+  them, a renaming with some coordinates reversed. Two places are one box end to end, by one more edge of two
+  (which place, as an edge), interleaved, or as a row at equal steps, and where they share no point those are the
+  only ways. A reader loads only cells its writer stores exactly where the writer's trip is a whole-number sum of
+  the reader's, there is one such tie, and it says which loops the two may share. Every answer is a comparison of
+  columns or the solution of a linear system. Outside it: three or more places that are no row at equal steps, an
+  index over digits before it is read in its digits, index maps that are no whole-number sums, and ranges that
+  read another loop.
+
 ## Answers from the Lean session
 
 Asked 2026-12-26 at the owner's request, six questions. What is proved in Lean, what is only argued, what is refuted.

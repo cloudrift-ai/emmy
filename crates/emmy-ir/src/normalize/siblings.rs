@@ -9,7 +9,7 @@ use std::sync::Arc;
 use super::axes::{free, free_chain, free_loops_in_storage_order};
 use super::definitions::fresh;
 use super::digits::{divisors, nests_as_one_loop, number_itself, with_expressions_simplified};
-use super::outline::{Site, Sites, by_value, over_one_box};
+use super::outline::{Site, Sites, by_value, over_one_cover};
 use super::{
     calls, canonicalize_expressions, extend_simplify_ctx, operations, reached_from,
     rename_ssa_sequential, with_bodies,
@@ -490,12 +490,12 @@ fn stores(scope: &Body, trips: Option<i64>, found: &mut Vec<Stored>, met: &mut u
     }
 }
 
-/// The stores `sites` as one nest over the box of their parameters, where they fill it: each is the one computation at
-/// cells of its own, the solver says the box all of them stand in ([`over_one_box`]), and the cells of the box are as
-/// many as the trips their loops take between them. A kernel stores each cell once, so every cell of the box is then
-/// stored by one of them.
+/// The stores `sites` as one nest over their cover, where they fill it: each is the one computation at cells of its
+/// own, the cover is read off what they pass with no search ([`over_one_cover`]), and its trips are as many as the
+/// trips their loops take between them. A kernel stores each cell once, so no two of them overlap, and every trip of
+/// the cover is then stored by one of them. `None` where the cover is not told, or is not filled.
 fn one_nest(sites: &[&Site], stored: &HashMap<Name, &Stored>) -> Option<Arc<Statement>> {
-    let (cone, result, axes, cell) = over_one_box(sites).ok()?;
+    let (cone, result, axes, cell) = over_one_cover(sites)?;
     let cells = (axes.iter()).try_fold(1i64, |cells, axis| {
         cells.checked_mul(axis.extent.as_static()?)
     })?;
@@ -520,9 +520,9 @@ fn one_nest(sites: &[&Site], stored: &HashMap<Name, &Stored>) -> Option<Arc<Stat
 ///
 /// Every store is read as a site ([`Sites::stored`]): the value it writes, as the rule for what is a subroutine reads
 /// a value, and the cell it writes it at. The stores that are one computation once their integers are left out
-/// ([`by_value`]) are places of it, and the solver says the box they stand in. Those of a set that fill their box are
-/// one nest over it: all of the set, or else two of it. A store whose value loads its own buffer is the step of a
-/// state, and is none of them.
+/// ([`by_value`]) are places of it. Those of a set that fill their cover are one nest over it, all of the set or
+/// none: a set that fails as a whole is not looked through for a part of it that would pass, since there is no one
+/// such part. A store whose value loads its own buffer is the step of a state, and is none of them.
 fn stores_over_one_box(body: &Body) -> Result<Option<Body>> {
     let (mut found, mut met) = (Vec::new(), 0);
     stores(body, Some(1), &mut found, &mut met);
@@ -540,10 +540,7 @@ fn stores_over_one_box(body: &Body) -> Result<Option<Body>> {
     for sites in by_buffer.into_values().filter(|sites| sites.len() > 1) {
         for set in by_value(sites, false)?.into_iter().flatten() {
             let all: Vec<&Site> = set.iter().collect();
-            let pairs =
-                (0..set.len()).flat_map(|one| (one + 1..set.len()).map(move |other| (one, other)));
-            let pairs = pairs.map(|(one, other)| vec![&set[one], &set[other]]);
-            for some in [all].into_iter().chain(pairs).filter(|some| some.len() > 1) {
+            for some in [all].into_iter().filter(|some| some.len() > 1) {
                 let Some(nest) = one_nest(&some, &stored) else {
                     continue;
                 };

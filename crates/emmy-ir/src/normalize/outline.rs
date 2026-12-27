@@ -1453,23 +1453,33 @@ pub(super) fn stands_over(sites: &[&Site]) -> Result<(Vec<Dim>, HashMap<Name, Ex
     Ok((extents, stands))
 }
 
-/// The values `sites`, which are read one way, as one value over the box of their parameters: the first's cone with
-/// each argument what it is of the parameters, the name the cone gives the value, the parameters, each a coordinate
-/// over what it stands over, and the cell the value is stored at where the sites are stores.
+/// The values `sites`, which are read one way, as one value over their cover ([`super::cover`]): the first's cone
+/// with each argument what it is of the cover's loops, the name the cone gives the value, those loops, and the cell
+/// the value is stored at where the sites are stores. The cover is read off what the values pass, where every
+/// entry is a whole-number sum, and no box is solved for. It says nothing of whether the values fill it. `None`
+/// where the cover is not told.
 #[allow(clippy::type_complexity)]
-pub(super) fn over_one_box(
+pub(super) fn over_one_cover(
     sites: &[&Site],
-) -> Result<(Body, Name, Vec<Arc<Axis>>, Vec<Expression>)> {
+) -> Option<(Body, Name, Vec<Arc<Axis>>, Vec<Expression>)> {
     let first = sites[0];
-    let (extents, stands, _) = parameters_of(sites)?;
-    let axes = (extents.iter().enumerate())
-        .map(|(position, extent)| Axis::new(&kept_name(position), extent.clone(), None))
+    let mut table: Vec<(Vec<Expression>, &SimplifyCtx)> = Vec::with_capacity(sites.len());
+    for site in sites {
+        let passed = site.parameters.iter().map(|held| held.value().clone());
+        table.push((passed.collect(), &site.ctx));
+    }
+    let cover = super::cover::cover(&table)?;
+    let stands: HashMap<Name, Expression> = (cover.holes.into_iter().enumerate())
+        .map(|(place, held)| (parameter(place), held))
+        .collect();
+    let axes = (cover.extents.iter().enumerate())
+        .map(|(position, extent)| Axis::new(&kept_name(position), Dim::static_(*extent), None))
         .collect();
     let cell = first.cell_at.into_iter().flat_map(|from| {
         let entries = &first.arguments[from..from + first.cell.len()];
         entries.iter().map(|entry| entry.substitute(&stands))
     });
-    Ok((first.at(&stands), first.result, axes, cell.collect()))
+    Some((first.at(&stands), first.result, axes, cell.collect()))
 }
 
 /// The values `sites`, which are read one way, as calls of one subroutine: the subroutine, canonical, and what each
