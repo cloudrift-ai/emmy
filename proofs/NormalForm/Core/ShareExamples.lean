@@ -100,6 +100,13 @@ def turned := kernel [2, 3] [2] [3, 2] [.loop 0 3 none [.loop 1 2 none [load 0 0
 #guard shared turned = some ["for i in 0..2:", "  for j in 0..3:", "    N3[i, j] = exp(A[i, j] * B[i])", "for i in 0..3:",
   "  for j in 0..2:", "    O[i, j] = (N3[j, i]^2 + N3[j, i])"]
 
-#guard ∀ K ∈ [rows, otherRow, mirrored, share, turned], K.WellFormed
+/-- `O[i] = A[i] * .. * A[3]` for `i < 2`, and `O[i] = A[i]` from 2 on. The nest of the products is right at `O[3]` too, and not
+at `O[2]`. The cell stays: it leaves its nest only with all the others. -/
+def ends := kernel [5] [] [5] [load 0 0 [0], load 1 0 [1], load 2 0 [2], load 3 0 [3], write 2 [0] (v 0 * v 1 * v 2 * v 3),
+  write 2 [1] (v 1 * v 2 * v 3), .loop 0 3 none [load 4 0 [a 0 + 2], write 2 [a 0 + 2] (v 4)]]
+#guard shared ends = some ["for i in 2..5:", "  O[i] = A[i]", "for i in 0..2:", "  for j in 0..4+-1i:", "    s4 <- multiply(s4, A[i+j])",
+  "  O[i] = s4"]
+
+#guard ∀ K ∈ [ends, rows, otherRow, mirrored, share, turned], K.WellFormed
 
 end NormalForm.Core.Examples

@@ -264,10 +264,11 @@ names stays (`joined_keeps`). `joined_by_rule` says of what is returned that its
 loads, that every load is behind its store, that every nest is there once, and that no two equal loops of one level
 stand apart in one body.
 
-- **A nest takes in the cells beside it** where its description is right there. A sum over a range `0..i+1` is one
-  operand at `i = 0`, and a sum of one operand is that operand. So the first row of a causal range is a trip like the
-  others, though its term has another shape. The description is read off the larger nest and checked at the added
-  cells. It needs two rows to read from: with two tokens only one row is left, and the first stays apart.
+- **A nest takes in another** where its description is right at all the cells of the other. A sum over a range `0..i+1`
+  is one operand at `i = 0`, and a sum of one operand is that operand. So the first row of a causal range is a trip like
+  the others, though its term has another shape. No count of cells decides this. Where several nests could take one in,
+  the one that starts first does. A cell alone never leaves its nest, since that could leave a gap. A description needs
+  two rows to be read from: with two tokens only one row is left, and the first stays apart.
 - **The order of the coordinates of a name** is free. The rule: for each coordinate take the innermost place that it has
   in any load of the name's own nests, and put the outermost of these first. So a name follows the layout of what it
   loads. It does badly where a store has another order than the inputs, as in `O[i, j] = f(A[j, i])`.

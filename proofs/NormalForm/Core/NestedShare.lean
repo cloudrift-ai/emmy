@@ -48,24 +48,29 @@ def Stored.places (N : Stored) : List (List ℤ) := N.entries.map (·.1.place)
 def Stored.wider (N : Stored) (more : List (List ℤ)) : Stored :=
   if N.extra = 0 then { N with nest := readEnds 2 N.loops (N.nest.list ++ more.map (Trip.of N.loops)).toFinset } else N
 
-/-- For each name that is loaded its largest nest, with all cells that are loaded. A name that is not loaded is gone. -/
+/-- The nests of names with all cells that are loaded, and without those of which none is. A cell that no nest of its name
+has goes to the first one. -/
 def cover (names cells : List Stored) : List Stored :=
-  (names.map (·.buffer)).dedup.foldr (fun b kept =>
+  names.foldr (fun N kept =>
+    let same := names.filter (·.buffer = N.buffer)
     let need := ((kept ++ cells).flatMap Stored.entries).flatMap fun e => (NormalForm.Core.places e.2).filterMap fun
-      | .cell c place => if c = b then some place else none
+      | .cell c place => if c = N.buffer ∧ (place ∈ N.places ∨ (same.head?.map Stored.places = some N.places ∧
+          ∀ M ∈ same, place ∉ M.places)) then some place else none
       | _ => none
-    let largest := (sortBy (fun N => [-(N.nest.list.length : ℤ)]) (names.filter (·.buffer = b))).head?
-    if need = [] then kept else (largest.map (·.wider need)).toList ++ kept) []
+    if need = [] then kept else N.wider need :: kept) []
 
-/-- Each nest of cells goes into the first one of its buffer, no smaller than it, that is right at its cells too. -/
+/-- **A nest goes where another one of its buffer is right at all its cells.** Where several are, it goes to the one that starts
+first. A cell never leaves a nest that stays. -/
 def widen (T : Cells) (F : Form) : Form :=
-  F.cells.foldl (fun F N => (F.cells.findSome? fun M =>
-    if M.buffer = N.buffer ∧ M.places ≠ N.places ∧ N.places.length ≤ M.places.length then
-      let rest := F.cells.filter fun L => L.buffer ≠ N.buffer ∨ L.places ≠ N.places
-      let cells := rest.map fun L => if L.buffer = M.buffer ∧ L.places = M.places then M.wider N.places else L
-      let G : Form := ⟨cover F.names cells, cells⟩
-      if G.tells = T then some G else none
-    else none).getD F) F
+  (F.names ++ F.cells : List Stored).foldl (fun F N =>
+    let nests : List Stored := sortBy (·.places.headD []) ((F.names ++ F.cells).filter (·.buffer = N.buffer))
+    -- the nest as it is now: it may have taken in others
+    let own : List (List ℤ) := ((nests.find? fun M => N.places.headD [] ∈ M.places).map Stored.places).getD []
+    (nests.findSome? fun M : Stored =>
+      let join (Ns : List Stored) : List Stored := (Ns.filter fun L => L.buffer ≠ N.buffer ∨ L.places ≠ own).map fun L =>
+        if L.buffer = N.buffer ∧ L.places = M.places then M.wider own else L
+      let G : Form := ⟨cover (join F.names) (join F.cells), join F.cells⟩
+      if M.places ≠ own ∧ G.tells = T then some G else none).getD F) F
 
 /-! ### The order of the coordinates of a name -/
 
