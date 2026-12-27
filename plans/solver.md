@@ -1656,6 +1656,23 @@ where another is right on every cell it is right on, and a cell two are right on
 least cell; a guess may run a law backwards and is then checked; the line is built as far as its first count. Waiting
 with them: sharing by levels, "Keep the clamp in the index", "All of the kind", "Named sizes can't be 0".
 
+**Its trials, the same day, on small kernels and not proved.** Three things moved:
+
+- **Recurrences are not found by naming.** Nine kernels, none read as a recurrence. With three mends two cases come
+  out as recorded, one with other loops, and the ring fails. The roll stays a reader of its own, after the names.
+- **Two picks changed.** No guess runs a law backwards: it turned `5 * X[0]` into a loop of additions. A value that a
+  stored cell holds is loaded from that cell, so an output is no copy of a name. And a nest goes into another only
+  where the other is right at all its cells; a cell alone never leaves its nest.
+- **The padded convolution is not one loop in every case.** Repeated edge with weights: one nest, the clamp in the
+  index. Repeated edge with no weights: the border apart. Zeros: refused by the reader today. A history and new rows,
+  as `test_one_form_per_computation` traces it: two nests, cut where the window leaves the history.
+
+Of the form cases it ran, three give the recorded form (`padded_read_cut_where_its_test_turns`,
+`padded_row_beside_the_row_shifted`, `read_in_a_window_that_always_takes_a_trip`) and five do not
+(`two_taps_of_a_window_as_one_sum`, `two_taps_summed`, `two_taps_of_two_outputs`, `window_at_one_token`, and the two
+with recurrences). The proofs session's own reading: stop proving shapes, and let the first count here say which
+mends matter.
+
 ## Open
 
 These are the user's to decide.
