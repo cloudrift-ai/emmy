@@ -14,15 +14,15 @@
    {"id":"x0","op":"input","outputs":[["x0","f16",[1,1,1024]]]},
    {"id":"x1","op":"input","outputs":[["x1","f16",[2048,1024]]]},
    {"id":"to","op":"loop","attrs":{"body":[
-    "sub s_f1d091751aaf(p0 in 0..2048) -> acc0:",
-    "  for a0 in 0..1024:",
-    "    f16 in0 = load x0[0, 0, a0]",
-    "    f16 in1 = load x1[p0, a0]",
-    "    f32 v0 = in0 * in1",
-    "    acc0 <- add(acc0, v0) over a0",
     "for a0 in 0..2048:",
-    "  v0 = call s_f1d091751aaf[x0, x1](a0)",
-    "  to[0, 0, a0 / 128, a0 % 128] = v0"
+    "  for a1 in 0..1024:",
+    "    f16 in0 = load x0[0, 0, a1]",
+    "    f16 in1 = load x1[a0, a1]",
+    "    f32 v0 = in0 * in1",
+    "    acc0 <- add(acc0, v0) over a1",
+    "  f16 v1 = acc0",
+    "  f32 v2 = v1",
+    "  to[0, 0, a0 / 128, a0 % 128] = v2"
    ]},"inputs":["x0","x1"],"outputs":[["to","f32",[1,1,16,128]]]}
   ]},"formed":true,"traced":0,"origins":["linear","reshape","to"]}
  ],

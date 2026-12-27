@@ -14,17 +14,18 @@
    {"id":"b","op":"input","outputs":[["b","f16",[512,1024]]]},
    {"id":"r","op":"input","outputs":[["r","f16",[{"sym":"seq_len","hint":512},1024]]]},
    {"id":"o","op":"loop","attrs":{"body":[
-    "sub s_1e49ebd87284(p0 in 0..seq_len, p1 in 0..1024) -> v1:",
+    "sub s_677091e81541(p0 in 0..seq_len, p1 in 0..1024) -> v2:",
     "  for a0 in 0..512:",
     "    f16 in0 = load b[a0, p1]",
     "    f16 in1 = load a[p0, a0]",
     "    f32 v0 = in0 * in1",
     "    acc0 <- add(acc0, v0) over a0",
+    "  f16 v1 = acc0",
     "  f16 in2 = load r[p0, p1]",
-    "  v1 = acc0 + in2",
+    "  v2 = in2 + v1",
     "for a0 in 0..seq_len:",
     "  for a1 in 0..1024:",
-    "    v0 = call s_1e49ebd87284[b, a, r](a0, a1)",
+    "    v0 = call s_677091e81541[b, a, r](a0, a1)",
     "    o[a0, a1] = v0"
    ]},"inputs":["a","b","r"],"outputs":[["o","f16",[{"sym":"seq_len","hint":512},1024]]]}
   ]},"formed":true,"traced":0,"origins":["mm","o"]}

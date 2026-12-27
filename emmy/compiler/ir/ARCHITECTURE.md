@@ -1568,7 +1568,8 @@ step the sum one step back plus the element (`025_lower_scan`), which the join c
 lift writes the observed form, for a running sum the kernel calls at its own steps alone (`running_sums`).
 
 Before splicing, `loop/lowering/090_spell_store_rounding` turns a public store that narrows an `Accum` into an ordinary
-typed `copy` statement. A decomposition may route that accumulator through one transient, shape-only buffer before a
+typed `copy` statement. It reads the kernel written out: the kernel's own store reads a call of the subroutine of what
+it stores, and written out a reduction that is stored stands as its accumulator. A decomposition may route that accumulator through one transient, shape-only buffer before a
 pass-through LoopOp writes the public buffer; that direct load retains the accumulator's implicit f32 dtype, so the
 same rule spells its public conversion. An actual `Assign` computation over private reduction state remains untyped:
 normalization and softmax therefore retain f32 internal state rather than narrowing it at an inferred projection edge.

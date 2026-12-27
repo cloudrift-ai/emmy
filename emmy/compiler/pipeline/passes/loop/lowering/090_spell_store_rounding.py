@@ -11,6 +11,9 @@ this pass the rounding is a VALUE fact, and every later transform preserves it f
 join carries the conversion in the subroutine of the stored value, total lift carries it into the
 projection epilogue, and no pass needs a private channel for "this edge also converts".
 
+The pass reads the kernel written out. The kernel holds the value it stores in a subroutine, so its
+own store reads a call; written out, a reduction that is stored stands as its accumulator.
+
 **Which stores round.** A store whose value is an ``Accum``: a reduce accumulates in f32 until
 ``030_stamp_types`` stamps a dtype, so its value is provably wider than a 16-bit destination. The
 same boundary can appear one node later when a decomposition writes the accumulator to a transient
@@ -41,7 +44,8 @@ from dataclasses import replace
 from emmy.compiler.dtype import F32
 from emmy.compiler.graph import Node
 from emmy.compiler.ir.expression import Var
-from emmy.compiler.ir.loop import Accum, Assign, Load, LoopOp, Write
+from emmy.compiler.ir.loop import Accum, Assign, BodyAnalysis, Load, LoopOp, Write
+from emmy.compiler.ir.stmt import written_out
 from emmy.compiler.pipeline import Match, Pattern, RuleSkipped
 
 PATTERN = [Pattern("root", LoopOp)]
@@ -58,7 +62,7 @@ def _accum_dtype(graph, meta, write: Write):
     producer = graph.producer(value.input)
     if source is None or not source.transient or producer is None or not isinstance(producer.op, LoopOp):
         return None
-    producer_meta = producer.op.analyze()
+    producer_meta = BodyAnalysis.from_body(written_out(producer.op.body))
     produced = [candidate for candidate, _scope in producer_meta.writes if candidate.output == value.input]
     if len(produced) != 1 or not produced[0].is_scalar:
         return None
@@ -69,9 +73,12 @@ def _accum_dtype(graph, meta, write: Write):
 def rewrite(match: Match, root: Node) -> LoopOp:
     graph = match.graph
     op: LoopOp = root.op
-    meta = op.analyze()
-    taken = set(op.body.defined)
-    edits: dict[int, tuple[Assign, Write]] = {}
+    # What a store writes is read off the kernel written out: the kernel itself holds the value it stores in a
+    # subroutine, and the store reads a call there, whatever the value is.
+    body = written_out(op.body)
+    meta = BodyAnalysis.from_body(body)
+    taken = set(body.defined)
+    edits: dict[Write, tuple[Assign, Write]] = {}
 
     for write, _scope in meta.writes:
         if not write.is_scalar:
@@ -88,11 +95,11 @@ def rewrite(match: Match, root: Node) -> LoopOp:
         while name in taken:
             name += "_"
         taken.add(name)
-        edits[id(write)] = (
+        edits[write] = (
             Assign(name, Var(write.value), dtype=buffer.dtype),
             write.replace(values=(name,)),
         )
 
     if not edits:
         raise RuleSkipped("no narrowing store to spell")
-    return replace(op, body=op.body.map(lambda stmt: edits.get(id(stmt), stmt) if isinstance(stmt, Write) else stmt))
+    return replace(op, body=body.map(lambda stmt: edits.get(stmt, stmt) if isinstance(stmt, Write) else stmt))

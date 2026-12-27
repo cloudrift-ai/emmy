@@ -14,16 +14,17 @@
    {"id":"linear_6_wt","op":"input","outputs":[["linear_6_wt","f16",[3072,1024]]]},
    {"id":"mul_12","op":"input","outputs":[["mul_12","f16",[1,1,3072]]]},
    {"id":"add_7","op":"loop","attrs":{"body":[
-    "sub s_81e54407905b(p0 in 0..1024) -> v1:",
+    "sub s_abeae83fa66b(p0 in 0..1024) -> v2:",
     "  for a0 in 0..3072:",
     "    f16 in0 = load mul_12[0, 0, a0]",
     "    f16 in1 = load linear_6_wt[a0, p0]",
     "    f32 v0 = in0 * in1",
     "    acc0 <- add(acc0, v0) over a0",
+    "  f16 v1 = acc0",
     "  f16 in2 = load add_5[0, 0, p0]",
-    "  v1 = acc0 + in2",
+    "  v2 = in2 + v1",
     "for a0 in 0..1024:",
-    "  v0 = call s_81e54407905b[mul_12, linear_6_wt, add_5](a0)",
+    "  v0 = call s_abeae83fa66b[mul_12, linear_6_wt, add_5](a0)",
     "  add_7[0, 0, a0] = v0"
    ]},"inputs":["add_5","mul_12","linear_6_wt"],"outputs":[["add_7","f16",[1,1,1024]]]}
   ]},"formed":true,"traced":0,"origins":["add_7","linear_6"]},
@@ -49,14 +50,15 @@
    {"id":"add_5","op":"input","outputs":[["add_5","f16",[1,1,1024]]]},
    {"id":"add_7__partial","op":"input","outputs":[["add_7__partial","f32",[2,1,1024]]]},
    {"id":"add_7","op":"loop","attrs":{"body":[
-    "sub s_a3fe23d9a1a7(p0 in 0..1024) -> v0:",
+    "sub s_ea4a9d34ab4d(p0 in 0..1024) -> v1:",
     "  for a0 in 0..2 window(parent=a0 in 0..2, partition=true):",
     "    f32 in0 = load add_7__partial[a0, 0, p0]",
     "    acc0 <- add(acc0, in0) over a0",
+    "  f16 v0 = acc0",
     "  f16 in1 = load add_5[0, 0, p0]",
-    "  v0 = acc0 + in1",
+    "  v1 = in1 + v0",
     "for a0 in 0..1024:",
-    "  v0 = call s_a3fe23d9a1a7[add_7__partial, add_5](a0)",
+    "  v0 = call s_ea4a9d34ab4d[add_7__partial, add_5](a0)",
     "  add_7[0, 0, a0] = v0"
    ]},"inputs":["add_7__partial","add_5"],"outputs":[["add_7","f16",[1,1,1024]]]}
   ]},"formed":true}
