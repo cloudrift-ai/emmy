@@ -266,9 +266,6 @@ No theorem rests on this part. -/
 /-- The box is a spelling of these points. -/
 def Box.Spells (b : Box m) (cells : List (Point m)) : Prop := b.Proper ∧ ∀ p, p ∈ b.points ↔ p ∈ cells
 
-instance : DecidableLT (Point m) := fun x y =>
-  inferInstanceAs (Decidable (∃ i : Fin m, (∀ j : Fin m, j < i → ofLex x j = ofLex y j) ∧ ofLex x i < ofLex y i))
-
 /-- The edges are independent exactly when the determinant of their products with one another is not zero. -/
 theorem independent_iff_det {s : List (Point m × ℕ)} :
     Independent s ↔ (Matrix.of fun i j : Fin s.length => ∑ k, s[i].1 k * s[j].1 k).det ≠ 0 := by
