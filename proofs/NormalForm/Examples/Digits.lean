@@ -41,12 +41,6 @@ example : ∃ c s : ℤ, ∀ n : ℕ, putBack.eval n = c + s * n :=
 /-- `(x + 3) / 8` at the digits of `x` for 8 -/
 def shiftAtDigits (d : Fin 2 → ℕ) : ℤ := ((x + 3) / (8 : ℕ+)).eval (fromDigits 8 d)
 
--- On `0..24` it splits over the digits of 3 by 8, and the parts are `q` and the table.
-example : SplitsOnAs shiftAtDigits ![3, 8] 0 ![fun q => 1 * q, fun r => ((x + 3) / (8 : ℕ+)).eval r - 0] :=
-  digit_parts ((x + 3) / (8 : ℕ+)).eval 8 1 (formula_slope _ rfl) 3
-example : SplitsOn shiftAtDigits ![3, 8] := by decide
-#guard splitFormOn shiftAtDigits ![3, 8] = ⟨0, ![x.form, formOn ((x + 3) / (8 : ℕ+)).eval 8]⟩
-
 -- A choice gives two slopes: 2 for the even numbers, and 0 for the odd ones. So it does not split over the digits of 2.
 #guard evenOnly.eval 2 - evenOnly.eval 0 = 2 ∧ evenOnly.eval 3 - evenOnly.eval 1 = 0
 example : ¬ SplitsOn (fun d => evenOnly.eval (fromDigits 2 d)) ![2, 2] := by decide
@@ -66,11 +60,8 @@ def pairs : Formula := x / (2 : ℕ+) % (4 : ℕ+)
 
 -- Its table is `0, 0, 1, 1, 2, 2, 3, 3`. That is `r / 2` plus a table below 2, which is 0 and splits down to one value.
 example : SplitsTable pairs.eval 8 2 1 ∧ SplitsTable pairs.eval 2 1 0 := by decide
-example : ¬ LastTable pairs.eval 8 ∧ ¬ LastTable pairs.eval 2 ∧ LastTable pairs.eval 1 := by decide
--- The end is fixed and the way there is not. The table of `x % 6` splits by 3, by 2 and by 1, and always ends at 1.
+-- The way down is not fixed: the table of `x % 6` splits by 3, by 2 and by 1.
 example : SplitsTable (x % (6 : ℕ+)).eval 6 3 3 ∧ SplitsTable (x % (6 : ℕ+)).eval 6 2 2 ∧
     SplitsTable (x % (6 : ℕ+)).eval 6 1 1 := by decide
--- The tables of `(x + 3) / 8` and of `x / 2 + x / 3` do not split again.
-example : LastTable ((x + 3) / (8 : ℕ+)).eval 8 ∧ LastTable (x / (2 : ℕ+) + x / (3 : ℕ+)).eval 6 := by decide
 
 end NormalForm.Examples

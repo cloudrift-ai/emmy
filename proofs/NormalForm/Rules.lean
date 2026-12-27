@@ -64,18 +64,6 @@ namespace Statement
 
 Each backs a rule of the normalizer, and none decides it. -/
 
-/-- **Stores that take as many trips as a box has points fill it.** Each trip passes a point of the box and stores the
-cell `f` of it. No cell is stored twice, and there are as many trips as points. Then each point is passed by exactly one
-trip, no two points have one cell, and the cells stored with their values are those of the box, each once.
-
-The trips are those of all the stores together. So `f` and `g` are the same functions for every store: this is assumed,
-not proved. So is that nothing loads one of the cells between the stores, which the statement does not speak of. -/
-def stores_fill : Prop :=
-  ∀ (T P C V : Type) (trips : List T) (box : List P) (pass : T → P) (f : P → C) (g : P → V),
-    (∀ t ∈ trips, pass t ∈ box) → (trips.map fun t => f (pass t)).Nodup → trips.length = box.length →
-      (∀ p ∈ box, ∃! t, t ∈ trips ∧ pass t = p) ∧ (box.map f).Nodup ∧
-        (trips.map fun t => (f (pass t), g (pass t))).Perm (box.map fun p => (f p, g p))
-
 /-- **A rule that ignores a change of the columns cannot tell a group from its image,** where that change maps the set of
 points to itself. -/
 def ignores_image : Prop :=

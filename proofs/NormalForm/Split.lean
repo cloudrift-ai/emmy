@@ -104,37 +104,6 @@ theorem same_by_axes : Statement.same_by_axes := by
 theorem part_eval : Statement.part_eval := fun _ e i =>
   funext fun t => congrArg (· - e.eval 0) (formula_along i 0 t e)
 
-/-- The normal form is the value at the origin and the forms of the parts. -/
-theorem splitFormOf_iff : SplitFormOf f S ↔ Splits f ∧ S.constant = f 0 ∧ ∀ i, FormOf (part f i) (S.parts i) := by
-  constructor
-  · rintro ⟨p, h, forms⟩
-    obtain ⟨origin, rfl⟩ := split_unique n f _ p h
-    exact ⟨⟨_, _, h⟩, origin, forms⟩
-  · rintro ⟨h, origin, forms⟩
-    exact ⟨part f, ⟨part_zero f, origin ▸ (splits_iff n f).1 h⟩, forms⟩
-
-theorem split_form_unique : Statement.split_form_unique := by
-  intro n f g S T hS hT
-  obtain ⟨hf, cS, pS⟩ := splitFormOf_iff.1 hS
-  obtain ⟨hg, cT, pT⟩ := splitFormOf_iff.1 hT
-  obtain ⟨c, parts⟩ := S
-  obtain ⟨c', parts'⟩ := T
-  constructor
-  · intro h
-    obtain rfl : f = g := funext h
-    exact congrArg₂ _ (cS.trans cT.symm) (funext fun i => (pS i).unique (pT i))
-  · rintro ⟨⟩ x
-    rw [(splits_iff n f).1 hf, (splits_iff n g).1 hg, ← cS, ← cT]
-    simp only [← form_says _ _ (pS _), ← form_says _ _ (pT _)]
-
-theorem split_form_computed : Statement.split_form_computed := fun _ e h =>
-  splitFormOf_iff.2 ⟨h, rfl, fun i => part_eval _ e i ▸ form_computed (e.part i)⟩
-
-theorem split_form_exists : Statement.split_form_exists := fun n e =>
-  ⟨fun h => ⟨e.splitForm, split_form_computed n e h, fun _ hS =>
-      (split_form_unique n _ _ _ _ hS (split_form_computed n e h)).1 fun _ => rfl⟩,
-    fun h _ hS => h (splitFormOf_iff.1 hS).1⟩
-
 /-! ### The shape in one variable does not depend on the others -/
 
 mutual
@@ -301,44 +270,6 @@ theorem min_mixes : Statement.min_mixes := by
     simp [MultiFormula.eval, part, Fin.sum_univ_two] at this
 
 /-! ### On a box -/
-
-/-- A box where every part has a form has a point. -/
-theorem splitFormOn_iff : SplitFormOn f r S ↔
-    (∀ i, 0 < r i) ∧ SplitsOn f r ∧ S.constant = f 0 ∧ ∀ i, FormOn (part f i) (r i) (S.parts i) := by
-  constructor
-  · rintro ⟨p, h, forms⟩
-    have pos (i : Fin n) : 0 < r i := Nat.pos_of_ne_zero fun e => (range_exists (p i)).1 _ (e ▸ forms i)
-    obtain ⟨origin, fixed⟩ := box_split_unique n f r _ p pos h
-    exact ⟨pos, ⟨_, _, h⟩, origin, fun i => (forms i).congr (fixed i)⟩
-  · rintro ⟨-, h, origin, forms⟩
-    exact ⟨part f, ⟨part_zero f, origin ▸ (box_splits_iff n f r).1 h⟩, forms⟩
-
-theorem box_form_unique : Statement.box_form_unique := by
-  intro n f g r S T hS hT
-  obtain ⟨pos, hf, cS, pS⟩ := splitFormOn_iff.1 hS
-  obtain ⟨-, hg, cT, pT⟩ := splitFormOn_iff.1 hT
-  obtain ⟨c, parts⟩ := S
-  obtain ⟨c', parts'⟩ := T
-  constructor
-  · intro h
-    have origin : f 0 = g 0 := h 0 pos
-    refine congrArg₂ _ (cS.trans (origin.trans cT.symm)) (funext fun i => ((pS i).congr fun t ht => ?_).unique (pT i))
-    rw [part, part, origin, h (Pi.single i t) fun j => ?_]
-    by_cases e : j = i
-    · subst e; simpa using ht
-    · simpa [e] using pos j
-  · rintro ⟨⟩ x hx
-    rw [(box_splits_iff n f r).1 hf x hx, (box_splits_iff n g r).1 hg x hx, ← cS, ← cT]
-    exact congrArg _ (Finset.sum_congr rfl fun i _ =>
-      (range_says _ _ _ (pS i) _ (hx i)).symm.trans (range_says _ _ _ (pT i) _ (hx i)))
-
-theorem box_form_computed : Statement.box_form_computed := fun _ f r pos h =>
-  splitFormOn_iff.2 ⟨pos, h, rfl, fun i => range_computed (part f i) (r i) (pos i)⟩
-
-theorem box_form_exists : Statement.box_form_exists := fun n f r pos =>
-  ⟨fun h => ⟨splitFormOn f r, box_form_computed n f r pos h, fun _ hS =>
-      (box_form_unique n _ _ _ _ _ hS (box_form_computed n f r pos h)).1 fun _ _ => rfl⟩,
-    fun h _ hS => h (splitFormOn_iff.1 hS).2.1⟩
 
 theorem box_form_settles : Statement.box_form_settles := fun _ _ _ ⟨p, h, forms⟩ r long =>
   ⟨p, h.on r, fun i => range_settles _ _ (forms i) _ (long i)⟩

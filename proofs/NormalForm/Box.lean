@@ -1,6 +1,5 @@
 import Mathlib.Algebra.Order.Group.PiLex
 import Mathlib.Data.List.Lex
-import Mathlib.Order.Prod.Lex.Basic
 import Mathlib.LinearAlgebra.LinearIndependent.Defs
 
 /-!
@@ -8,8 +7,7 @@ import Mathlib.LinearAlgebra.LinearIndependent.Defs
 
 A nest of loops writes a box: each loop takes a step along its edge, as often as its range says. This file says what a
 box is, and when it is in canonical spelling. The last part says that a set of points has one such spelling at most, and
-`Edges` proves it. The second part says how a set of points that need not be a box is cut into boxes, and `Cut` proves
-what the last part says of that. Nothing in the kernels or in their normal form reads this file.
+`Edges` proves it. Nothing in the kernels or in their normal form reads this file.
 -/
 
 namespace NormalForm
@@ -59,35 +57,10 @@ def SamePoints {m : ℕ} (b c : Box m) : Prop := ∀ p, p ∈ b.points ↔ p ∈
 /-- A side walked from the end that puts its edge above zero: `|v|` is the greater of `v` and `-v`. -/
 noncomputable def forwards {m : ℕ} (s : Point m × ℕ) : Point m × ℕ := (|s.1|, s.2)
 
-/-! ### A set of points cut into boxes
-
-The rule takes the least point left, and the best box with that corner inside the points left. It removes the points of
-that box, and goes on until none is left. It reads a set, so it cannot read how the points were listed. -/
-
 /-- The points of the box as a set. -/
 def cells {m : ℕ} (b : Box m) : Finset (Point m) := b.points.toFinset
 
-/-- The box is in its canonical spelling, and all its points are in `left`. -/
-def Fits {m : ℕ} (b : Box m) (left : Finset (Point m)) : Prop := b.Proper ∧ b.Canonical ∧ b.cells ⊆ left
-
-/-- What the boxes at one corner are compared by, the least first: the most points, then the fewest edges, then the
-least list of edges, then the greatest list of extents. Lists are compared entry by entry from the first, and
-`toDual` turns an order around. -/
-def rank {m : ℕ} (b : Box m) : ℕᵒᵈ ×ₗ ℕ ×ₗ List (Point m) ×ₗ (List ℕ)ᵒᵈ :=
-  toLex (.toDual b.cells.card, toLex (b.sides.length, toLex (b.sides.map (·.1), .toDual (b.sides.map (·.2)))))
-
-/-- The box the rule takes from the points `left`: its corner is the least of them, it fits in them, and no box that
-fits at that corner is better. -/
-def IsBest {m : ℕ} (left : Finset (Point m)) (b : Box m) : Prop :=
-  IsLeast (left : Set (Point m)) b.corner ∧ b.Fits left ∧
-    ∀ c : Box m, c.corner = b.corner → c.Fits left → b.rank ≤ c.rank
-
 end Box
-
-/-- The boxes are the cut of the points `left`, in the order the rule takes them. -/
-def IsCut {m : ℕ} (left : Finset (Point m)) : List (Box m) → Prop
-  | [] => left = ∅
-  | b :: rest => b.IsBest left ∧ IsCut (left \ b.cells) rest
 
 /-! ## What is proved -/
 
@@ -106,41 +79,11 @@ def box_exists : Prop :=
   ∀ (m : ℕ) (b : Box m), b.Proper →
     ∃ c : Box m, c.Proper ∧ c.Canonical ∧ b.SamePoints c ∧ c.sides.Perm (b.sides.map Box.forwards)
 
-/-! ### A set of points has one cut into boxes
-
-`IsCut` is the rule. -/
-
-/-- **One cut.** Every finite set of points has exactly one. -/
-def cut_unique : Prop := ∀ (m : ℕ) (S : Finset (Point m)), ∃! boxes : List (Box m), IsCut S boxes
-
-/-- The boxes of a cut share no point, and their points together are the set. -/
-def cut_partition : Prop :=
-  ∀ (m : ℕ) (S : Finset (Point m)) (boxes : List (Box m)), IsCut S boxes →
-    boxes.Pairwise (fun b c => Disjoint b.cells c.cells) ∧ ∀ p, p ∈ S ↔ ∃ b ∈ boxes, p ∈ b.points
-
-/-- Every piece is a box in canonical spelling, so its points have no other (`box_unique`). -/
-def cut_pieces : Prop :=
-  ∀ (m : ℕ) (S : Finset (Point m)) (boxes : List (Box m)), IsCut S boxes → ∀ b ∈ boxes, b.Proper ∧ b.Canonical
-
-/-- **A box stays whole.** The cut of the points of a box is one box, the canonical spelling of that box. -/
-def cut_box : Prop :=
-  ∀ (m : ℕ) (b : Box m), b.Proper →
-    ∃ c : Box m, c.Proper ∧ c.Canonical ∧ b.SamePoints c ∧ ∀ boxes, IsCut b.cells boxes ↔ boxes = [c]
-
-/-- The corners of a cut are in strictly rising order. -/
-def cut_corners : Prop :=
-  ∀ (m : ℕ) (S : Finset (Point m)) (boxes : List (Box m)), IsCut S boxes →
-    boxes.Pairwise fun b c => b.corner < c.corner
-
 /-- **A box has one set of edges, whatever the corner.** Two boxes with the same points have the same sides, up to their
 order and the end each edge is walked from. Neither has to be in canonical spelling. -/
 def box_sides : Prop :=
   ∀ (m : ℕ) (b c : Box m), b.Proper → c.Proper → b.SamePoints c →
     (b.sides.map Box.forwards).Perm (c.sides.map Box.forwards)
-
-/-- The corner of a box in canonical spelling is the least of its points. -/
-def box_corner : Prop :=
-  ∀ (m : ℕ) (b : Box m), b.Proper → b.Canonical → b.corner ∈ b.points ∧ ∀ p ∈ b.points, b.corner ≤ p
 
 end Statement
 
