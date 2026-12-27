@@ -572,8 +572,8 @@ A build that passes means every proof is complete. Two checks hold that:
 
 - `NormalForm.lean` looks at every statement. It fails where a statement has no theorem of its name, where the theorem
   is not declared as its proof, and where the theorem rests on anything but the three axioms of Lean's own logic
-  (`propext`, `Classical.choice`, `Quot.sound`). A `sorry` anywhere under a theorem, or a new axiom, is an error. The
-  three theorems on the normal form are pinned there once more by name.
+  (`propext`, `Classical.choice`, `Quot.sound`). A `sorry` anywhere under a theorem is an error, and
+  so is an axiom in any file. The three theorems on the normal form are pinned there once more by name.
 - The target builds with `--wfail`, so a warning fails it. Lean only warns of a `sorry`, and this catches one in a lemma
   that no theorem rests on. A plain `lake build` does not: use it while a proof is open.
 

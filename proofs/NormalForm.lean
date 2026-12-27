@@ -76,7 +76,7 @@ A file that is not in the list above is not built. A new one adds its line here.
 
 Each statement of the namespace `NormalForm.Statement` has a theorem of the same name in `NormalForm`. The build fails
 here where one has none, where the theorem is not what the statement says, and where it rests on anything but the three
-axioms of Lean's own logic. A `sorry` anywhere under a theorem is one more axiom, `sorryAx`.
+axioms of Lean's own logic. A `sorry` anywhere under a theorem is one more axiom, `sorryAx`. No file declares an axiom.
 -/
 
 namespace NormalForm
@@ -88,6 +88,7 @@ run_cmd
     if (`NormalForm).isPrefixOf file then
       for name in content.constNames do
         let some statement := env.find? name | continue
+        if statement matches .axiomInfo _ then throwError "{name} is a new axiom"
         if name.getPrefix == `NormalForm.Statement && statement.type.isProp then
           let proof := name.replacePrefix `NormalForm.Statement `NormalForm
           let some found := env.find? proof | throwError "nothing proves {name}"
