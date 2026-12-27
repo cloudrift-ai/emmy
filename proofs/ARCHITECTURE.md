@@ -573,12 +573,48 @@ columns there is one such shift at most (`one_map_shift`). That part is the trip
 off their ends (`trip_ends`). Where an inner range reads the loops around it, the count is the sum of its lengths
 (`inner_count`), so the triangle `j in 0..i + 1` under `i in 0..n` has `n * (n + 1) / 2` trips (`triangle_count`).
 
-**Where this stops.** The cover is a box along the loops, so a nest in another direction is not found. The trips `(a, 0)`
-and `(a + 1, 1)`, for `a` in `0..4`, have a cover of 5 by 2, which is 10 trips for their 8, and the rule says no. Yet their
-cells are one proper box with the sides `(1, 0)` by 4 and `(1, 1)` by 2, by `box_new_side`: a nest in which each row starts
-one further on. Which directions to use there is not said here. Also outside: parts with different columns, a step between
-corners that is no whole-number sum of them, parts of which only some are one loop, and whether one nest keeps every load
-behind its store.
+**Where this stops.** The cover is a box along the loops, so a nest in another direction is not found. The trips `(a,
+0)` and `(a + 1, 1)`, for `a` in `0..4`, have a cover of 5 by 2, which is 10 trips for their 8, and the rule says no.
+Yet their cells are one proper box with the sides `(1, 0)` by 4 and `(1, 1)` by 2, by `box_new_side`: a nest in which
+each row starts one further on. The next section finds the directions of such a nest. Also outside: parts with different
+columns, a step between corners that is no whole-number sum of them, parts of which only some are one loop, and whether
+one nest keeps every load behind its store.
+
+## The box that a set of cells must be
+
+This stands apart from the kernels too (`Directions`). It asks the question of the last section with no index map given:
+these cells, or these boxes, are they together one box, and which. The answer needs no search. The cells allow one
+candidate, and the candidate is right or there is none.
+
+**The rule** (`nestOf`). The least cell is the corner. The first direction leads from it to the least other cell. Each
+next one leads to the least cell outside: a cell to which no multiple of the step but zero is a whole-number sum of the
+directions so far. It ends when no cell is outside. Every cell then takes each direction some number of times, and the
+extent along a direction is one more than the greatest of these. This gives a corner, directions and extents: one nest.
+
+- *The directions of a box are its edges* (`next_edge`, `directions_of_box`). In the canonical spelling every edge is above
+  zero and they rise. A cell outside the first edges takes some later edge at least once. So it is no less than the corner
+  plus the next edge, and that is a cell.
+- *It finds the box whenever there is one, and refuses otherwise* (`nest_finds`, `nest_decides`). The cells are the points
+  of a proper box exactly when they are the cells of the nest. Then the nest is the canonical spelling of that box.
+- *With the count* (`nest_count`). Where the nest reaches every cell, it is the box exactly when it has as many trips as
+  there are cells. That it reaches them has to be asked too. The cells 0, 2 and 5 give the nest `0, 2, 4`, which has as many
+  and is not them.
+- *It is the rule of the last section in other coordinates* (`nest_fill_cover`). Find the directions, write each cell by how
+  often it takes them, and ask whether the parts fill their cover. This holds for parts of any shape.
+
+**Where the parts are boxes no cell is listed.** The rule looks at a few cells of each part (`Box.marks`): one step along
+each edge from the corner, and the far ends of the edges with all their sums. For `r` edges these are `r + 2 ^ r` cells,
+whatever the extents. They are enough (`marks_enough`). The least cell of a box outside is its corner, or its corner plus
+its least edge that is outside (`box_least_outside`), and a sum over a box is greatest at a far end. So for proper boxes of
+which no two share a cell: they are together a proper box exactly when the nest reaches their marks and has as many trips
+as they have cells (`one_nest`), and then it is that box (`one_nest_is`). `AreOneNest` computes this, and `Examples` runs it
+on parts of a thousand million cells.
+
+It finds what the loops and the corners of the parts do not show: rows of unequal lengths where each starts one further
+on, and two diagonals that make a square. It refuses three cells of a square, a checkerboard, and rows with a gap.
+
+**Outside:** the marks of a part that is no box, such as a triangle. The rule itself holds for it, on its cells. Also sizes
+that are names, parts of which only some are one box, and whether the one nest keeps every load behind its store.
 
 ## What a person reviews
 
@@ -604,12 +640,13 @@ and what the form is, and the statements from `range_exists` to `range_test` say
 `work_independent` say the rest. For places whose cell is a whole-number sum, `Place` says what a place, its box and a
 tie are, and the statements from `place_box` to `share_ahead` say the rest. For sibling loops of one index map, `Cover`
 says what the cover, the rule and the one loop are, and the statements from `cover_count` to `triangle_count` say the
-rest.
+rest. For the box that a set of cells must be, `Directions` says what the rule computes, and the statements from
+`leads_out` to `one_nest_is` say the rest.
 
 `Examples` shows the definitions at work: the matrix product, splitting and merging heads, masked rows, irregular
 kernels, choices and clamps, a whole attention, sets of points cut into boxes, expressions of one loop variable and of
 several, with no size and on fixed ranges, arguments that repeat or do not, places that read the same cells, are one
-place, or are tied, and sibling loops that are one loop or are not. Its checks run in every build. `Rebuild` computes the normal form of a kernel for them, and decides
+place, or are tied, sibling loops that are one loop or are not, and boxes that are together a box or are not. Its checks run in every build. `Rebuild` computes the normal form of a kernel for them, and decides
 whether a kernel is normal. That no short spelling exists is decided by solving for one, which finds it wherever there
 is one (`short_iff`). No theorem rests on `Rebuild`.
 
@@ -621,7 +658,7 @@ step: `Terms` (a term has one spelling), `Index` (an integer has one spelling), 
 (sharing has one result), `Facts` (the facts about joining and sharing), `Straight` (an expression of one loop variable
 has one normal form), `OnRange` (a function on a fixed range has one), `Split` (expressions of several loop variables),
 `OneToOne` (when two trips pass the same arguments), `SameCells` (when two places read the same cells), `OnePlace` (when
-two places are one), `Tied` (how a reader is tied to its writer), and `OneLoop` (when sibling loops are one loop). A proof changes no statement: a lemma that cannot
+two places are one), `Tied` (how a reader is tied to its writer), `OneLoop` (when sibling loops are one loop), and `OneBox` (the box that a set of cells must be). A proof changes no statement: a lemma that cannot
 be proved as it stands is a finding about the definitions.
 
 ## Building, and what fails the build
@@ -637,8 +674,8 @@ Never build Mathlib from source: where `lake build` starts to compile it, the fe
 A build that passes means every proof is complete. Two checks hold that:
 
 - `Axioms` holds the three theorems, those about boxes, those about sharing, the facts about joining and sharing, those
-  about expressions of loop variables and functions on a range, those about repeated work, those about places, and those
-  about sibling loops, to their statements and to the three axioms of Lean's own logic (`propext`, `Classical.choice`, `Quot.sound`). A `sorry`
+  about expressions of loop variables and functions on a range, those about repeated work, those about places, those
+  about sibling loops, and those about the box of a set of cells, to their statements and to the three axioms of Lean's own logic (`propext`, `Classical.choice`, `Quot.sound`). A `sorry`
   anywhere under a theorem, or a new axiom, is an error.
 - The target builds with `--wfail`, so a warning fails it. Lean only warns of a `sorry`, and this catches one in a lemma
   that no theorem rests on. A plain `lake build` does not: use it while a proof is open.

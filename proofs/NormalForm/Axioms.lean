@@ -4,6 +4,7 @@ import NormalForm.Main
 import NormalForm.Merge
 import NormalForm.OnRange
 import NormalForm.Split
+import NormalForm.OneBox
 import NormalForm.OneLoop
 import NormalForm.OneToOne
 import NormalForm.OnePlace
@@ -725,5 +726,83 @@ example : Statement.triangle_count := triangle_count
 /-- info: 'NormalForm.triangle_count' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms triangle_count
+
+/-! ### The box that a set of cells must be -/
+
+example : Statement.leads_out := leads_out
+example : Statement.next_edge := next_edge
+example : Statement.directions_of_box := directions_of_box
+example : Statement.nest_of_set := nest_of_set
+example : Statement.nest_proper := nest_proper
+example : Statement.nest_reaches := nest_reaches
+example : Statement.nest_finds := nest_finds
+example : Statement.nest_decides := nest_decides
+example : Statement.nest_count := nest_count
+example : Statement.nest_fill_cover := nest_fill_cover
+example : Statement.box_count := box_count
+example : Statement.box_least_outside := box_least_outside
+example : Statement.marks_enough := marks_enough
+example : Statement.one_nest := one_nest
+example : Statement.one_nest_is := one_nest_is
+
+/-- info: 'NormalForm.leads_out' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms leads_out
+
+/-- info: 'NormalForm.next_edge' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms next_edge
+
+/-- info: 'NormalForm.directions_of_box' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms directions_of_box
+
+/-- info: 'NormalForm.nest_of_set' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms nest_of_set
+
+/-- info: 'NormalForm.nest_proper' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms nest_proper
+
+/-- info: 'NormalForm.nest_reaches' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms nest_reaches
+
+/-- info: 'NormalForm.nest_finds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms nest_finds
+
+/-- info: 'NormalForm.nest_decides' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms nest_decides
+
+/-- info: 'NormalForm.nest_count' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms nest_count
+
+/-- info: 'NormalForm.nest_fill_cover' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms nest_fill_cover
+
+/-- info: 'NormalForm.box_count' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms box_count
+
+/-- info: 'NormalForm.box_least_outside' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms box_least_outside
+
+/-- info: 'NormalForm.marks_enough' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms marks_enough
+
+/-- info: 'NormalForm.one_nest' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms one_nest
+
+/-- info: 'NormalForm.one_nest_is' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms one_nest_is
 
 end NormalForm
