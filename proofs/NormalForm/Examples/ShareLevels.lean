@@ -47,7 +47,7 @@ def Gives (nests : List Nest) (levels : List (String × List ℕ)) : Bool :=
   [("s0", [0, 0]), ("s", [0, 1, 1]), ("two", [0, 1, 0]), ("one", [0, 1, 0]), ("out", [0, 1, 1])]
 
 -- `step_and_value_that_wait_under_shared_loops`: `S` loads the fold `c` of `K`, and `K` the fold `v` of the `S` before.
--- All share `h`, and all but `O` share `t`. `c` shares the loop `j` of `K` too. In the recorded form it does not.
+-- All share `h`, and all but `O` share `t`. `c` shares the loop `j` of `K` too: a fold's loop is no exception.
 #guard Gives [("c", ["h", "t", "j"], [("K", []), ("c", [.eq, .eq, .lt])]),
     ("S", ["h", "t", "n"], [("c", []), ("S", [.eq, .lt])]),
     ("v", ["h", "t", "j", "n"], [("S", [.eq, .lt]), ("v", [.eq, .eq, .eq, .lt])]),
