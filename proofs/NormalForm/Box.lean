@@ -28,7 +28,10 @@ instance {m : ℕ} : DecidableLE (Point m) := fun x y => decidable_of_iff (¬ y 
 structure Box (m : ℕ) where
   corner : Point m
   sides : List (Point m × ℕ)
-deriving DecidableEq
+
+-- One part at a time: Lean's own kernel cannot run the instance that `deriving` writes on a corner that is computed.
+instance {m : ℕ} : DecidableEq (Box m)
+  | ⟨c, s⟩, ⟨d, t⟩ => decidable_of_iff (c = d ∧ s = t) (Box.mk.injEq c s d t ▸ Iff.rfl)
 
 namespace Box
 
