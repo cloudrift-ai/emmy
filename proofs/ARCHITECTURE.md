@@ -573,8 +573,8 @@ columns there is one such shift at most (`one_map_shift`). That part is the trip
 off their ends (`trip_ends`). Where an inner range reads the loops around it, the count is the sum of its lengths
 (`inner_count`), so the triangle `j in 0..i + 1` under `i in 0..n` has `n * (n + 1) / 2` trips (`triangle_count`).
 
-**Where this stops.** The cover is a box along the loops, so a nest in another direction is not found. The trips `(a,
-0)` and `(a + 1, 1)`, for `a` in `0..4`, have a cover of 5 by 2, which is 10 trips for their 8, and the rule says no.
+**Where this stops.** The cover is a box along the loops, so a nest in another direction is not found. The trips
+`(a, 0)` and `(a + 1, 1)`, for `a` in `0..4`, have a cover of 5 by 2, which is 10 trips for their 8, and the rule says no.
 Yet their cells are one proper box with the sides `(1, 0)` by 4 and `(1, 1)` by 2, by `box_new_side`: a nest in which
 each row starts one further on. The next section finds the directions of such a nest. Also outside: parts with different
 columns, a step between corners that is no whole-number sum of them, parts of which only some are one loop, and whether
