@@ -28,12 +28,6 @@ def byColumn : List (DifferenceLoop 2) := [⟨2, (0, 0), (0, 8)⟩, ⟨1, (2, 0)
 def rowSystem : System 2 := byRow.flatMap DifferenceLoop.range
 def columnSystem : System 2 := byColumn.flatMap DifferenceLoop.range
 
--- Both nests pass 36 points, in another order. The ranges are not the same constraints, and have one normal form.
-#guard (pointsFrom 0 byRow).length = 36 ∧ (pointsFrom 0 byColumn).length = 36 ∧ pointsFrom 0 byRow ≠ pointsFrom 0 byColumn
-example : rowSystem.Same columnSystem := by decide
-example : ∀ x, x ∈ pointsFrom 0 byRow ↔ x ∈ pointsFrom 0 byColumn :=
-  (nest_unique 2 byRow byColumn (by simp [Nested, byRow]) (by simp [Nested, byColumn]) (by decide) (by decide)).2 (by decide)
-
 -- The bounds on `x a - x b`, row `a`. The last row says `j <= 7` and `j <= i`, and the first `-i <= 0` and `-j <= 0`.
 #guard rowSystem.normal = some ![![0, 0, 0], ![7, 0, 7], ![7, 0, 0]]
 -- As written the first nest has no bound of `j` by a number. Tightening through `i` finds it.

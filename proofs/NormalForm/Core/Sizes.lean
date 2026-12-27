@@ -7,13 +7,44 @@ import NormalForm.Core.Values
 /-!
 # A size that is a name
 
-A kernel with a size `N` says one set for each `N`. The three readers are asked for each `N`, and the question is whether
-the answer is one description with `N` in it, and from which `N` on.
+A kernel with a size `N` says one set for each `N` from 1 on. Two such kernels are one computation when they say the same
+at every size. **The guess looks at large sizes, and the check at every size.** The guess is the description with `N` in
+it that a reader gives from some size on. It is the form where it is right at every size from 1 on, and else there is
+none. So no least size is a part of a form.
 -/
 
 namespace NormalForm.Core
 
 open Finset
+
+section Every
+
+variable {M D E : Type} {mean : D → M}
+
+/-- The reader for all sizes. `at_ e N` is the description `e` with the size `N` put in. -/
+noncomputable def everySize (r : Reader mean) (at_ : E → ℕ+ → D) : Reader fun e N => mean (at_ e N) where
+  read x := open Classical in
+    if h : ∃ e, (∃ n, ∀ N ≥ n, r.read (x N) = some (at_ e N)) ∧ ∀ N, mean (at_ e N) = x N then some h.choose else none
+  sound {x d} h := by
+    split at h
+    · next h' => exact Option.some_inj.1 h ▸ funext h'.choose_spec.2
+    · cases h
+
+/-- **A description is read back at every size** where the reader gives it from some size on, and no two descriptions are
+the same from some size on. Below that size the reader of one size may give another. -/
+theorem everySize_finds {r : Reader mean} {at_ : E → ℕ+ → D} {e : E}
+    (large : ∃ n, ∀ N ≥ n, r.read (mean (at_ e N)) = some (at_ e N))
+    (one : ∀ e', (∃ n, ∀ N ≥ n, at_ e' N = at_ e N) → e' = e) :
+    (everySize r at_).read (fun N => mean (at_ e N)) = some e := by
+  have h : ∃ e', (∃ n, ∀ N ≥ n, r.read (mean (at_ e N)) = some (at_ e' N)) ∧ ∀ N, mean (at_ e' N) = mean (at_ e N) :=
+    ⟨e, large, fun _ => rfl⟩
+  refine (dite_eq_left h).trans (congrArg some (one _ ?_))
+  obtain ⟨⟨m, hm⟩, _⟩ := h.choose_spec
+  obtain ⟨n, hn⟩ := large
+  exact ⟨max m n, fun N hN => Option.some_inj.1
+    ((hm N (le_of_max_le_left hN)).symm.trans (hn N (le_of_max_le_right hN)))⟩
+
+end Every
 
 /-! ### A box -/
 
@@ -145,6 +176,20 @@ example : ((nest 2).read (corner 1).trips = some (((), (0 : ℤ), (1 : ℤ)), ((
   · change (nest 2).read (corner 1).trips = some (α := Nest 2) _
     decide +kernel
   · decide +kernel
+
+/-- `for i in 0..N + a: for j in i..N + b`, for every `N`. -/
+def corners (e : ℤ × ℤ) (N : ℕ+) : Nest 2 := (((), (0 : ℤ), (N : ℤ) + e.1), ((0 : ℤ), 1), ((N : ℤ) + e.2, 0))
+
+/-- **So the triangle has one form at every size.** That the reader of one size gives another at size 1 does not matter:
+the form is right there too. -/
+example : (everySize (nest 2) corners).read (fun N => (corners (0, 0) N).trips) = some (0, 0) := by
+  refine everySize_finds (r := nest 2) ⟨2, fun N hN => ?_⟩ fun e ⟨n, h⟩ => ?_
+  · have hN : 2 ≤ (N : ℕ) := hN
+    have seen : Seen (corners (0, 0) N) := seen_two (by simpa using mod_cast hN) fun i h0 h1 => by
+      simp only [Sum.at] at *; omega
+    exact (nest_finds (nest_seen seen).1).trans (congrArg some (nest_seen seen).2)
+  · have h := h n le_rfl
+    exact Prod.ext (add_left_cancel (congrArg (·.1.2.2) h)) (add_left_cancel (congrArg (·.2.2.1) h))
 
 /-- **An end need not be a sum of the size.** `for i in 0..N: for j in i..N - i` has rows for `i` below half of `N`. From
 size 3 on it is one description, and the size stands in it under a quotient. -/

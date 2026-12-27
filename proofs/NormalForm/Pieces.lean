@@ -145,26 +145,6 @@ theorem coarsest_unique : Statement.coarsest_unique := by
   · rintro ⟨h, stop⟩
     exact Longest.unique ⟨h.pos, by simpa using h.sum, h.line, stop⟩ (longest_coarsest F n)
 
-/-- The longest pieces from `t'` on are no more than the pieces of any cut from `t` on, where `t` is not past `t'`. -/
-theorem Longest.fewest {n : ℕ} : ∀ {ls gs : List ℕ} {t t' : ℕ}, t ≤ t' → t + ls.sum = n →
-    (∀ p ∈ piecesFrom t ls, LineOn F p.1 p.2) → Longest F t' n gs → gs.length ≤ ls.length
-  | _, [], _, _, _, _, _, _ => Nat.zero_le _
-  | [], g :: gs, t, t', le, sum, _, h => by
-    have := h.sum
-    have := (longest_cons.1 h).1
-    simp only [List.sum_cons, List.sum_nil] at *
-    omega
-  | l :: ls, g :: gs, t, t', le, sum, line, h => by
-    have s := h.sum
-    obtain ⟨-, -, stop, rest⟩ := longest_cons.1 h
-    simp only [piecesFrom, List.forall_mem_cons, List.sum_cons] at line sum s
-    refine Nat.succ_le_succ (fewest (t := t + l) (t' := t' + g) ?_ (by omega) line.2 rest)
-    by_contra lt
-    exact stop (by omega) (line.1.part le (by omega))
-
-theorem coarsest_fewest : Statement.coarsest_fewest := fun m F n _ h =>
-  (longest_coarsest F n).fewest le_rfl (by simpa using h.sum) h.line
-
 theorem coarsest_line : Statement.coarsest_line := by
   intro m F n pos
   rw [eq_comm, coarsest_unique]
@@ -312,72 +292,6 @@ theorem bent_cells : Statement.bent_cells := by
     exact ⟨_, (bent_trips n m B cut h).2 p hp y hy⟩
 
 /-! ### The cut is fixed by the place -/
-
-/-- Functions whose values below `n` differ by one number are lines on the same pieces, with the same steps. -/
-theorem lineOn_moved {n : ℕ} {z : Point m} (h : ∀ t < n, G t = F t + z) {t l : ℕ} (le : t + l ≤ n) :
-    LineOn F t l → LineOn G t l := fun ⟨s, line⟩ => ⟨s, fun u hu => by
-  rw [h _ (by omega), h _ (by omega), line u hu]
-  abel⟩
-
-theorem slope_moved {n : ℕ} {z : Point m} (h : ∀ t < n, G t = F t + z) {t l : ℕ} (le : t + l ≤ n) :
-    slope F t l = slope G t l := by
-  unfold slope
-  split
-  · rw [h _ (by omega), h _ (by omega), add_sub_add_right_eq_sub]
-  · rfl
-
-theorem coarsest_moved {n : ℕ} {z : Point m} (h : ∀ t < n, G t = F t + z) : coarsest F n = coarsest G n := by
-  have back : ∀ t < n, F t = G t + -z := fun t ht => by rw [h t ht, add_neg_cancel_right]
-  have long := longest_coarsest F n
-  have sum := long.sum
-  refine Longest.unique ⟨long.pos, sum, fun p hp => ?_, fun p hp lt line => ?_⟩ (longest_coarsest G n)
-  · have := piece_inside hp
-    exact lineOn_moved h (by omega) (long.line p hp)
-  · exact long.stop p hp lt (lineOn_moved back (by omega) line)
-
-theorem coarsest_values : Statement.coarsest_values := fun _ _ _ _ h => coarsest_moved (z := 0) fun t ht => by
-  rw [h t ht, add_zero]
-
-theorem coarsest_fixed : Statement.coarsest_fixed := by
-  intro n m B C pos range same
-  -- with the other coordinates at 0, the parts of `i` in the two places differ by one number
-  have moved (i : Fin n) : ∀ t < B.range i, C.part i t = B.part i t + (C.part i 0 - B.part i 0) := by
-    intro t ht
-    have at_ (t : ℕ) (ht : t < B.range i) := same (Pi.single i t) (mem_bent.2 fun l => by
-      by_cases e : l = i
-      · subst e; simpa using ht
-      · simpa [e] using pos l)
-    have cell (D : Bent n m) (t : ℕ) : D.cell (Pi.single i t) =
-        D.corner + (D.part i t + ∑ l ∈ Finset.univ.erase i, D.part l 0) := by
-      rw [Bent.cell, ← Finset.add_sum_erase _ _ (Finset.mem_univ i)]
-      simp only [Pi.single_eq_same, Int.toNat_natCast]
-      rw [Finset.sum_congr rfl fun l hl => by rw [Pi.single_eq_of_ne (Finset.ne_of_mem_erase hl), Int.toNat_zero]]
-    have h1 := at_ t ht
-    have h0 := at_ 0 (pos i)
-    rw [cell, cell] at h1 h0
-    have : C.part i t - B.part i t = C.part i 0 - B.part i 0 := by
-      have e1 : C.part i t - B.part i t = B.corner - C.corner +
-          (∑ l ∈ Finset.univ.erase i, B.part l 0 - ∑ l ∈ Finset.univ.erase i, C.part l 0) := by
-        rw [← sub_eq_zero] at h1 ⊢; rw [← neg_eq_zero, ← h1]; abel
-      have e0 : C.part i 0 - B.part i 0 = B.corner - C.corner +
-          (∑ l ∈ Finset.univ.erase i, B.part l 0 - ∑ l ∈ Finset.univ.erase i, C.part l 0) := by
-        rw [← sub_eq_zero] at h0 ⊢; rw [← neg_eq_zero, ← h0]; abel
-      rw [e1, e0]
-    rw [← this, add_sub_cancel]
-  refine ⟨funext fun i => ?_, fun cut h p hp => ?_⟩
-  · rw [Bent.coarsest, Bent.coarsest, ← range]
-    exact coarsest_moved (moved i)
-  · have inside (i) := piece_inside (mem_pieces.1 hp i)
-    have start : first p ∈ B.trips := by
-      refine mem_bent.2 fun i => ?_
-      have := inside i
-      have := piece_pos (h i).pos (mem_pieces.1 hp i)
-      have := (h i).sum
-      simp only [first]
-      omega
-    have columns (i) : slope (B.part i) (p i).1 (p i).2 = slope (C.part i) (p i).1 (p i).2 :=
-      slope_moved (moved i) (by have := inside i; have := (h i).sum; omega)
-    simp only [Bent.piece, same _ start, columns]
 
 theorem place_one_piece : Statement.place_one_piece := by
   intro n m P pos

@@ -433,9 +433,4 @@ theorem nest_points : Statement.nest_points := by
   · obtain ⟨l, hl, set⟩ := all a eq
     exact absurd set (ha l hl)
 
-theorem nest_unique : Statement.nest_unique := by
-  intro n loops others nested nested' all all'
-  simp only [nest_points n _ nested all, nest_points n _ nested' all']
-  exact (solutions_unique n _ _).1
-
 end NormalForm
