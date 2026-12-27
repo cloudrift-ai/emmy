@@ -1,12 +1,21 @@
+import NormalForm.Bends
+import NormalForm.ByPieces
 import NormalForm.Cut
 import NormalForm.Facts
+import NormalForm.FullParts
 import NormalForm.InDigits
+import NormalForm.Levels
 import NormalForm.Merge
 import NormalForm.OnRange
+import NormalForm.OneBox
+import NormalForm.OneLoop
+import NormalForm.OnePlace
 import NormalForm.OneToOne
 import NormalForm.Parts
 import NormalForm.Rebuild
+import NormalForm.Rows
 import NormalForm.Split
+import NormalForm.Tied
 import NormalForm.Tightest
 
 /-!
@@ -1534,5 +1543,813 @@ example : SplitsTable (x % (6 : ℕ+)).eval 6 3 3 ∧ SplitsTable (x % (6 : ℕ+
 example : LastTable ((x + 3) / (8 : ℕ+)).eval 8 ∧ LastTable (x / (2 : ℕ+) + x / (3 : ℕ+)).eval 6 := by decide
 
 end Digits
+
+/-! ### Places whose cell is a whole-number sum of the loops -/
+
+section Places
+
+/-- The point `(z)`. -/
+def point1 (z : ℤ) : Point 1 := toLex ![z]
+
+/-- `O[i, j]` over 2 by 4. -/
+def upright : Place 2 2 := ⟨![2, 4], point 0 0, ![point 1 0, point 0 1]⟩
+
+/-- `O[i, 3 - j]` with the loop over `j` around the loop over `i`. -/
+def turned : Place 2 2 := ⟨![4, 2], point 0 3, ![point 0 (-1), point 1 0]⟩
+
+-- They read the same cells, since their boxes have one spelling: the edges `(0, 1)` by 4 and `(1, 0)` by 2.
+example : upright.Proper ∧ turned.Proper := by decide
+#guard turned.box.spelling = ⟨point 0 0, [(point 0 1, 4), (point 1 0, 2)]⟩
+example : upright.cells = turned.cells :=
+  (same_cells _ _ _ upright turned (by decide) (by decide)).2 (congrArg₂ Box.mk (by decide) (by decide))
+
+-- The link between the trips: `(i, j)` of the first is `(3 - j, i)` of the second. No other map keeps the cell.
+example : ∀ x ∈ upright.trips, ![3 - x 1, x 0] ∈ turned.trips ∧ turned.cell ![3 - x 1, x 0] = upright.cell x := by decide
+
+/-- `X[8 * i + k]` with `k` below 8, and `X[t]` over 32. -/
+def flat : Place 2 1 := ⟨![4, 8], point1 0, ![point1 8, point1 1]⟩
+def straight : Place 1 1 := ⟨![32], point1 0, ![point1 1]⟩
+
+-- They read the same cells, each once. But the columns 8 and 1 depend on each other, so the first is no proper place and
+-- `same_cells` says nothing of it. Its one coordinate has to be read as the two digits first.
+example : straight.Proper ∧ ¬ flat.Proper := by decide
+#guard flat.cells = straight.cells ∧ flat.reads = straight.reads
+#guard flat.box.spelling ≠ straight.box.spelling
+
+/-- `X[2 * i + 3 * k]` over 2 by 2: the cells 0, 2, 3 and 5. -/
+def gaps : Place 2 1 := ⟨![2, 2], point1 0, ![point1 2, point1 3]⟩
+#guard gaps.cells = {point1 0, point1 2, point1 3, point1 5}
+
+/-- No proper box has these cells, so no place with independent columns reads them. -/
+theorem gaps_no_box (b : Box 1) (proper : b.Proper) : ¬ ∀ p, p ∈ b.points ↔ p ∈ gaps.cells := by
+  intro h
+  obtain ⟨d, s⟩ := b
+  have mem (p) : Mem p d s ↔ p ∈ gaps.cells := h p
+  match s, proper with
+  | [], _ =>
+    have h0 := mem_nil.1 ((mem (point1 0)).2 (by decide))
+    have h2 := mem_nil.1 ((mem (point1 2)).2 (by decide))
+    exact absurd (h0.trans h2.symm) (by decide)
+  | x :: y :: s, proper =>
+    -- two edges on one line depend on each other
+    have cross : y.1 0 • x.1 = x.1 0 • y.1 := funext fun i => by
+      rw [Subsingleton.elim i 0]
+      exact mul_comm (y.1 0) (x.1 0)
+    have y0 : y.1 0 = 0 := Independent.head (x := x) (s := y :: s) proper.1
+      (cross ▸ Submodule.smul_mem _ _ (Submodule.subset_span List.mem_cons_self))
+    exact LinearIndependent.ne_zero (⟨1, by simp⟩ : Fin (x :: y :: s).length) proper.1
+      (funext fun i => by rw [Subsingleton.elim i 0]; exact y0)
+  | [(v, n)], _ =>
+    have row (z : ℤ) : point1 z ∈ gaps.cells ↔ ∃ a : ℕ, a < n ∧ z = d 0 + a * v 0 := by
+      rw [← mem]
+      simp only [mem_cons, mem_nil, sub_eq_iff_eq_add]
+      refine exists_congr fun a => and_congr_right fun _ => ⟨fun e => congrFun e 0, fun e => ?_⟩
+      exact funext fun i => by rw [Subsingleton.elim i 0]; exact e
+    obtain ⟨a, ha, e0⟩ := (row 0).1 (by decide)
+    obtain ⟨b, hb, e2⟩ := (row 2).1 (by decide)
+    obtain ⟨c, hc, e3⟩ := (row 3).1 (by decide)
+    -- the step divides 2 and 3, so it is 1 or -1, and the cell 1 lies between the cells 0 and 2
+    have one : ((c : ℤ) - b) * v 0 = 1 := by rw [sub_mul]; linarith
+    obtain ⟨h1, hv⟩ | ⟨h1, hv⟩ := Int.mul_eq_one_iff_eq_one_or_neg_one.1 one
+    · rw [hv] at e0 e2
+      exact absurd ((row 1).2 ⟨a + 1, by omega, by rw [hv]; push_cast; omega⟩) (by decide)
+    · rw [hv] at e0 e2
+      exact absurd ((row 1).2 ⟨b + 1, by omega, by rw [hv]; push_cast; omega⟩) (by decide)
+
+/-- `X[i]` over 4, in a loop of 3 that it does not read, and in two loops of 3 and 2. -/
+def thrice : Place 2 1 := ⟨![3, 4], point1 0, ![0, point1 1]⟩
+def sixTimes : Place 3 1 := ⟨![4, 3, 2], point1 0, ![point1 1, 0, 0]⟩
+
+-- They read the same cells, and not equally often.
+example : thrice.once.Proper ∧ sixTimes.once.Proper ∧ thrice.times = 3 ∧ sixTimes.times = 6 := by decide
+example : thrice.once.cells = sixTimes.once.cells ∧ thrice.reads ≠ sixTimes.reads := by
+  have pos : (∀ i, 0 < thrice.range i) ∧ ∀ i, 0 < sixTimes.range i := by decide
+  have := same_reads_times _ _ _ thrice sixTimes pos.1 pos.2 (by decide) (by decide)
+  exact ⟨by decide, fun h => absurd (this.1 h).2 (by decide)⟩
+
+-- A place with an empty loop has no cell, and its box still has its corner. So it is not proper.
+def emptyPlace : Place 1 1 := ⟨![0], point1 0, ![point1 1]⟩
+example : emptyPlace.cells = ∅ ∧ emptyPlace.box.points = [point1 0] ∧ ¬ emptyPlace.Proper := by decide
+
+/-! Two places that are one. A side is written `(edge, extent)`. -/
+
+/-- The rows `0..4` and `4..8` of 3 columns are the rows `0..8`. -/
+example : (Box.mk (point 0 0) [(point 1 0, 8), (point 0 1, 3)]).MadeOf
+    [⟨point 0 0, [(point 1 0, 4), (point 0 1, 3)]⟩, ⟨point 4 0, [(point 1 0, 4), (point 0 1, 3)]⟩] := by
+  have := (box_end_to_end 2 (point 0 0) (point 1 0) 4 4 [(point 0 1, 3)] (by decide)).2
+  rwa [show point 0 0 + ((4 : ℕ) : ℤ) • point 1 0 = point 4 0 by decide] at this
+
+/-- The rows `0..4` at `(j, j)` and at `(j, j + 1)`: which place is the new side `(0, 1)`. -/
+example : (Box.mk (point 0 0) [(point 0 1, 2), (point 1 1, 4)]).MadeOf
+    [⟨point 0 0, [(point 1 1, 4)]⟩, ⟨point 0 1, [(point 1 1, 4)]⟩] := by
+  have := (box_new_side 2 (point 0 0) (point 0 1) [(point 1 1, 4)] (by decide)).2 (by decide)
+  rwa [show point 0 1 - point 0 0 = point 0 1 by decide] at this
+
+/-- `0, 2, 4` and `1, 3, 5` are `0..6`. -/
+example : (Box.mk (point1 0) [(point1 1, 6)]).MadeOf
+    [⟨point1 0, [(point1 2, 3)]⟩, ⟨point1 1, [(point1 2, 3)]⟩] := by
+  have := (box_interleaved 1 (point1 0) (point1 1) 3 [] (by decide)).2
+  rwa [show (2 : ℤ) • point1 1 = point1 2 by decide, show point1 0 + point1 1 = point1 1 by decide] at this
+
+/-- A loop of 3 written out as three stores of a row of 4. -/
+example : (Box.mk (point 0 0) [(point 1 0, 3), (point 0 1, 4)]).MadeOf
+    ((List.range 3).map fun p : ℕ => ⟨point 0 0 + (p : ℤ) • point 1 0, [(point 0 1, 4)]⟩) :=
+  box_row_new 2 (point 0 0) (point 1 0) 3 [(point 0 1, 4)] (by decide)
+
+-- Two squares of 2 by 2, the second 2 rows down and 1 column across: they share no point, and are no box together.
+example : ¬ ∃ w : Box 2, w.Proper ∧ w.MadeOf
+    [⟨point 0 0, [(point 1 0, 2), (point 0 1, 2)]⟩, ⟨point 2 1, [(point 1 0, 2), (point 0 1, 2)]⟩] := by
+  rw [box_only 2 _ _ _ (by decide)]
+  decide
+
+-- `0..4` and `2..6` are `0..6`, by none of the three ways: they share the points 2 and 3.
+example : (∃ w : Box 1, w.Proper ∧ ∀ p, p ∈ w.points ↔
+      p ∈ (Box.mk (point1 0) [(point1 1, 4)]).points ∨ p ∈ (Box.mk (point1 2) [(point1 1, 4)]).points) ∧
+    ¬ ∃ w : Box 1, w.Proper ∧ w.MadeOf [⟨point1 0, [(point1 1, 4)]⟩, ⟨point1 2, [(point1 1, 4)]⟩] := by
+  refine ⟨(box_only_union 1 _ _ _ (by decide)).2
+    (.inr (.inr ⟨_, List.mem_cons_self, .inl ⟨2, by decide, by decide⟩⟩)), ?_⟩
+  rw [box_only 1 _ _ _ (by decide)]
+  decide
+
+/-! A reader and its writer. -/
+
+/-- The writer stores `S[t + 1, i]` over 3 by 4. -/
+def nextRow : Place 2 2 := ⟨![3, 4], point 1 0, ![point 1 0, point 0 1]⟩
+/-- A reader of `S[t, i]`, and one of `S[t + 2, i]`. -/
+def thisRow : Place 2 2 := { nextRow with corner := point 0 0 }
+def rowAfter : Place 2 2 := { nextRow with corner := point 2 0 }
+/-- Each loop of the writer is that loop of the reader. -/
+def sameLoops : Fin 2 → Fin 2 → ℤ := ![![1, 0], ![0, 1]]
+
+-- A reader of `S[t + 1, i]` loads what the same trip stores, so both loops may be shared.
+example : nextRow.Proper ∧ nextRow.Tied nextRow sameLoops ![0, 0] := by decide
+example : LegalToShare (Place.dependences nextRow nextRow) 2 :=
+  share_back _ _ _ _ _ sameLoops ![0, 0] (by decide) (by decide) 2 le_rfl le_rfl
+    (Fin.forall_fin_two.2 ⟨⟨0, le_rfl, by decide⟩, ⟨0, le_rfl, by decide⟩⟩)
+
+-- A reader of `S[t, i]` loads what one trip back stores, and both loops may be shared. At `t = 0` it loads a row that
+-- this writer does not store. So it is not tied to it, and the equations still say what every dependence is.
+example : nextRow.Solves thisRow sameLoops ![-1, 0] ∧ ¬ nextRow.Tied thisRow sameLoops ![-1, 0] := by decide
+example : LegalToShare (Place.dependences nextRow thisRow) 2 :=
+  share_back _ _ _ _ _ sameLoops ![-1, 0] (by decide) (by decide) 2 le_rfl le_rfl
+    (Fin.forall_fin_two.2 ⟨⟨1, by decide, by decide⟩, ⟨0, le_rfl, by decide⟩⟩)
+
+-- A reader of `S[t + 2, i]` loads what one trip ahead stores, so no loop may be shared.
+example : ¬ LegalToShare (Place.dependences nextRow rowAfter) 1 :=
+  share_ahead 1 1 2 nextRow rowAfter sameLoops ![1, 0] (by decide) (by decide) ⟨![0, 0], by decide⟩
+    ⟨1, by decide, by decide⟩
+
+/-- The writer stores `S[i]` over 4, and the reader loads `S[3 - i]`. -/
+def forth : Place 1 1 := ⟨![4], point1 0, ![point1 1]⟩
+def back : Place 1 1 := ⟨![4], point1 3, ![point1 (-1)]⟩
+
+-- It is tied by `M = -1` and `c = 3`. The writer's trip 3 stores what the reader's trip 0 loads, so the loop is not
+-- shared.
+example : forth.Proper ∧ forth.Tied back ![![-1]] ![3] := by decide
+example : ¬ LegalToShare (Place.dependences forth back) 1 := fun legal =>
+  absurd (legal ([3], [0]) ((tie_dependences _ _ _ forth back ![![-1]] ![3] (by decide) (by decide) _).2
+    ⟨![0], by decide, by decide, by decide⟩)) (by decide)
+
+-- The check reads the columns and the two ends alone, so the sizes cost nothing: 4 million trips here.
+example : (Place.mk ![1000, 4096] (point 1 0) ![point 1 0, point 0 1]).Tied
+    (Place.mk ![4096, 999] (point 1 4095) ![point 0 (-1), point 1 0]) ![![0, 1], ![-1, 0]] ![0, 4095] :=
+  (tie_check _ _ _ _ _ _ _ (by decide)).2 (by decide)
+
+end Places
+
+/-! ### Places with a threshold in a coordinate -/
+
+section Bends
+
+/-- One loop of `n` trips over one dimension, and the index in it is the expression `e` of the loop. -/
+def bent1 (n : ℕ) (e : Formula) : Bent 1 1 := ⟨![n], point1 0, partsOf fun _ _ => e⟩
+
+/-- The one coordinate cut into pieces of these lengths, and one of its pieces. -/
+def cut1 (lengths : List ℕ) : Fin 1 → List ℕ := fun _ => lengths
+def at1 (t l : ℕ) : Fin 1 → ℕ × ℕ := fun _ => (t, l)
+
+/-- `a < 4 ? a : 0` over `0..8`. -/
+def head : Bent 1 1 := bent1 8 (.choose (.le x 3) x 0)
+
+-- Two pieces: `0..4` reads `X[a]`, and `4..8` reads the one cell `X[0]` four times.
+example : head.coarsest = cut1 [4, 4] := by decide
+example : (head.piece (at1 0 4)).range = ![4] ∧ (head.piece (at1 0 4)).corner = point1 0 ∧
+    (head.piece (at1 0 4)).column = ![point1 1] := by decide
+example : (head.piece (at1 4 4)).range = ![4] ∧ (head.piece (at1 4 4)).corner = point1 0 ∧
+    (head.piece (at1 4 4)).column = ![0] := by decide
+#guard head.reads = (head.piece (at1 0 4)).reads + (head.piece (at1 4 4)).reads
+
+-- `max(a - 3, 0)` is flat on `0..4` and `min(a, 5)` is `a` on `0..6`. The number at the turn is on both lines, and the
+-- piece on the left takes it.
+example : (bent1 8 (.max (x - 3) 0)).coarsest = cut1 [4, 4] := by decide
+example : (bent1 8 (.min x 5)).coarsest = cut1 [6, 2] := by decide
+
+/-- `X[i, max(a - 3, 0)]` for `i` in `0..3` and `a` in `0..8`, and `X[2 * i + max(a - 3, 0)]` over the same loops. -/
+def beside : Bent 2 2 := ⟨![3, 8], point 0 0, partsOf ![![x, 0], ![0, .max (x - 3) 0]]⟩
+def added : Bent 2 1 := ⟨![3, 8], point1 0, partsOf ![![(2 : ℤ) * x], ![.max (x - 3) 0]]⟩
+
+-- The plain loop has one piece, so the pieces are the two of `a`. The second is `X[i, 1 + a]` over 3 by 4.
+example : beside.coarsest = ![[3], [4, 4]] ∧ added.coarsest = ![[3], [4, 4]] := by decide
+example : (piecesOf beside.coarsest).card = 2 := by
+  rw [pieces_number _ _ _ _ (coarsest_cut beside)]
+  decide
+example : (beside.piece ![(0, 3), (4, 4)]).range = ![3, 4] ∧ (beside.piece ![(0, 3), (4, 4)]).corner = point 0 1 ∧
+    (beside.piece ![(0, 3), (4, 4)]).column = ![point 1 0, point 0 1] := by decide
+
+-- Where two coordinates bend, the pieces are the pairs: `X[min(i, 2), max(a - 3, 0)]` has four.
+example : (piecesOf (Bent.coarsest ⟨![6, 8], point 0 0, partsOf ![![.min x 2, 0], ![0, .max (x - 3) 0]]⟩)).card = 4 := by
+  rw [pieces_number _ _ _ _ (coarsest_cut _)]
+  decide
+
+/-- The points `0, 5, 1, 7`, and 0 after them. -/
+def zigzag (t : ℕ) : Point 1 := point1 ([0, 5, 1, 7].getD t 0)
+
+-- Two numbers are always a line, so the cut is `0, 5` and `1, 7`. The first three have two cuts into two lines, and the
+-- one that takes the longest piece from the left is `0, 5` and `1`.
+example : coarsest zigzag 4 = [2, 2] ∧ coarsest zigzag 3 = [2, 1] ∧ InLines zigzag 3 [1, 2] := by decide
+
+/-- `a < 4 ? a : a - 4` over `0..8`: the cells `0..4` twice. -/
+def twice : Bent 1 1 := bent1 8 (.choose (.le x 3) x (x - 4))
+
+-- Neither piece repeats, and the two read a common cell: `u = v` solves the one equation. So the whole repeats.
+example : ¬ WorkRepeats (tripsOf (twice.piece (at1 0 4)).range) (entries (twice.piece (at1 0 4)).cell) ∧
+    ¬ WorkRepeats (tripsOf (twice.piece (at1 4 4)).range) (entries (twice.piece (at1 4 4)).cell) := by decide
+example : WorkRepeats (tripsOf twice.range) (entries twice.cell) := by
+  refine (bent_repeats _ _ twice (cut1 [4, 4]) (by decide)).2
+    (.inr ⟨at1 0 4, by decide, at1 4 4, by decide, by decide, ?_⟩)
+  exact (pieces_meet_alone _ _ _ _ 0 (by decide) (by decide) fun _ => .inl fun i hi => absurd (Subsingleton.elim i 0) hi).2
+    (by decide)
+
+/-- `X[10 * k + (a < 4 ? a : a + 6)]` for `k` in `0..2` and `a` in `0..8`. -/
+def carried : Bent 2 1 := ⟨![2, 8], point1 0, partsOf ![![(10 : ℤ) * x], ![.choose (.le x 3) x (x + 6)]]⟩
+
+-- The other loop counts where it moves the same entry. With `k` the same the two pieces read no common cell, `u` being
+-- below 4 and `10 + v` not. One step of `k` moves the first onto the second.
+example : (¬ ∃ u < (4 : ℕ), ∃ v < (4 : ℕ), (carried.piece ![(0, 2), (0, 4)]).corner + (u : ℤ) • point1 1 =
+      (carried.piece ![(0, 2), (4, 4)]).corner + (v : ℤ) • point1 1) ∧
+    ¬ Disjoint (carried.piece ![(0, 2), (0, 4)]).cells (carried.piece ![(0, 2), (4, 4)]).cells :=
+  ⟨by decide, (pieces_meet _ _ _ _ 1 (by decide)).2
+    ⟨0, by decide, 0, by decide, ![1, 0], by decide, by decide, by decide⟩⟩
+
+/-! A clamp in a load, and the loop of its writer. -/
+
+/-- The writer stores `S[i]` over `0..8`. -/
+def stores : Place 1 1 := ⟨![8], point1 0, ![point1 1]⟩
+/-- The reader loads `S[max(t - 3, 2)]` over `0..8`. -/
+def clampedLoad : Bent 1 1 := bent1 8 (.max (x - 3) 2)
+/-- The same load read as the sum inside the clamp: `S[t - 3]`. -/
+def innerSum : Place 1 1 := ⟨![8], point1 (-3), ![point1 1]⟩
+
+/-- **Read as the sum inside it, the clamp looks safe:** the writer is three trips back, and sharing the loop is legal. -/
+theorem inner_sum_legal : stores.Solves innerSum ![![1]] ![-3] ∧ LegalToShare (Place.dependences stores innerSum) 1 :=
+  ⟨by decide, share_back _ _ _ stores innerSum ![![1]] ![-3] (by decide) (by decide) 1 le_rfl le_rfl
+    (Fin.forall_fin_one.2 ⟨3, by decide, by decide⟩)⟩
+
+/-- **It is not.** Cut where the clamp turns, the first five trips all load `S[2]`, which the writer stores at trip 2. So
+trip 0 loads what is stored two trips ahead, and sharing the loop is not legal. -/
+theorem clamp_not_legal : clampedLoad.Cut (cut1 [5, 3]) ∧ stores.Solves (clampedLoad.piece (at1 0 5)) ![![0]] ![2] ∧
+    ¬ LegalToShare (Bent.dependences stores clampedLoad) 1 :=
+  ⟨by decide, by decide, bent_share_ahead 0 0 1 stores clampedLoad (cut1 [5, 3]) (by decide) (by decide) (at1 0 5)
+    (by decide) ![![0]] ![2] (by decide) ![0] (by decide) (by decide) (by decide)⟩
+
+-- At `t = 5` both sides of the clamp are 2, so the longest first piece is `0..6`. Any cut into lines will do.
+example : clampedLoad.coarsest = cut1 [6, 2] := by decide
+
+/-- The reader loads `S[min(t, 5)]` over `0..8`. -/
+def lastLoad : Bent 1 1 := bent1 8 (.min x 5)
+
+-- It is tied to the writer piece by piece: at the same trip on `0..6`, and at trip 5 on `6..8`. So every cell it loads is
+-- stored, and since the writer is never ahead, sharing the loop is legal.
+example : stores.Tied (lastLoad.piece (at1 0 6)) ![![1]] ![0] ∧ stores.Tied (lastLoad.piece (at1 6 2)) ![![0]] ![5] := by
+  decide
+theorem last_pieces {p} (hp : p ∈ piecesOf (cut1 [6, 2])) : p = at1 0 6 ∨ p = at1 6 2 := by
+  have : p 0 = (0, 6) ∨ p 0 = (6, 2) := by simpa [cut1, piecesFrom] using mem_pieces.1 hp 0
+  exact this.imp (fun h => funext (Fin.forall_fin_one.2 h)) fun h => funext (Fin.forall_fin_one.2 h)
+example : ∀ y ∈ lastLoad.trips, lastLoad.cell y ∈ stores.cells := by
+  refine (bent_tie _ _ _ stores lastLoad (cut1 [6, 2]) (by decide) (by decide)).2 fun p hp => ?_
+  obtain rfl | rfl := last_pieces hp
+  exacts [⟨![![1]], ![0], by decide⟩, ⟨![![0]], ![5], by decide⟩]
+
+-- On the second piece the tie is written in the reader's own coordinate. For the piece `5..8` of `max(t - 3, 2)` it is
+-- `t - 3`, and counted from the start of the piece it is `u + 2`.
+example : stores.Tied (clampedLoad.piece (at1 5 3)) ![![1]] ![2] ∧ ownStart ![![1]] ![2] (at1 5 3) = ![-3] := by decide
+
+/-! How many pieces an expression has. -/
+
+-- Two comparisons side by side give three pieces. One inside a side of another can give more: `max(min(x, 20 - x), 5)`
+-- has two comparisons and four pieces.
+example : (coarsest (partsOf (fun (_ : Fin 1) (_ : Fin 1) => .min x 3 + .max (x - 9) 0) 0) 20).length = 3 := by decide
+example : (Formula.max (.min x (20 - x)) 5).comparisons = 2 ∧ (Formula.max (.min x (20 - x)) 5).plain = false ∧
+    coarsest (partsOf (fun (_ : Fin 1) (_ : Fin 1) => .max (.min x (20 - x)) 5) 0) 20 = [6, 5, 5, 4] := by decide
+
+end Bends
+
+/-! ### Sibling loops of one index map
+
+A box of trips is written by its first trip and the one past its last, in each coordinate. -/
+
+section Siblings
+
+/-- `O[i]`, whatever the range of the loop: the parts say where it runs. Then `O[i, j]`. -/
+def lineMap : Place 1 1 := ⟨![4], point1 0, ![point1 1]⟩
+def planeMap : Place 2 2 := ⟨![4, 4], point 0 0, ![point 1 0, point 0 1]⟩
+
+/-- A proper place whose loops all take two trips or more has independent columns. -/
+theorem all_independent {n m : ℕ} {P : Place n m} (proper : P.Proper) (long : ∀ i, 2 ≤ P.range i) :
+    LinearIndependent ℤ P.column :=
+  ((place_proper _ _ P).1 proper).2.comp (fun i => ⟨i, long i⟩) fun _ _ h => congrArg Subtype.val h
+
+theorem lineMap_independent : LinearIndependent ℤ lineMap.column := all_independent (by decide) (by decide)
+theorem planeMap_independent : LinearIndependent ℤ planeMap.column := all_independent (by decide) (by decide)
+
+/-- The rows `0..4` and `4..8`. -/
+def twoRows : List (Finset (Fin 1 → ℤ)) := [tripBox ![0] ![4], tripBox ![4] ![8]]
+
+-- They are one loop of 8 from the cell 0.
+example : FillCover twoRows ∧ cover twoRows = tripBox ![0] ![8] := by decide
+example : (lineMap.over twoRows).range = ![8] ∧ (lineMap.over twoRows).corner = point1 0 := by decide
+example : (together twoRows).image lineMap.cell = (lineMap.over twoRows).cells :=
+  (cover_one_loop _ _ lineMap twoRows lineMap_independent (by decide)).2 (by decide)
+
+/-- `O[i + 4]` over `0..4`. -/
+def lineFrom4 : Place 1 1 := { lineMap with corner := point1 4 }
+
+-- Beside `O[i]` over `0..4` it is the trips `4..8` of that map, and 4 is the only shift. Then the two are one loop.
+example : lineFrom4.cells = (tripBox ![4] ![8]).image lineMap.cell := by
+  rw [(one_map_part _ _ lineMap lineFrom4 ![4] rfl (by decide)).2]
+  exact congrArg (Finset.image _) (by decide)
+example (k : Fin 1 → ℤ) (h : ∀ x, lineFrom4.cell x = lineMap.cell (x + k)) : k = ![4] :=
+  one_map_shift _ _ lineMap lineFrom4 lineMap_independent 0 0 k ![4] rfl (h 0) (by decide)
+example : lineMap.cells ∪ lineFrom4.cells = (lineMap.over twoRows).cells := by decide
+
+-- Three parts asked together, in two orders.
+def thirdsOf8 : List (Finset (Fin 1 → ℤ)) := [tripBox ![0] ![2], tripBox ![2] ![5], tripBox ![5] ![8]]
+example : FillCover thirdsOf8 ∧ cover thirdsOf8 = tripBox ![0] ![8] := by decide
+example : FillCover [tripBox ![5] ![8], tripBox ![0] ![2], tripBox ![2] ![(5 : ℤ)]] :=
+  (cover_order _ thirdsOf8 _ (by decide)).2.1 (by decide)
+
+/-- Five boxes laid as a pinwheel: 1 by 2, 2 by 1, 1 by 2, 2 by 1, and the trip in the middle. -/
+def pinwheel : List (Finset (Fin 2 → ℤ)) :=
+  [tripBox ![0, 0] ![1, 2], tripBox ![0, 2] ![2, 3], tripBox ![2, 1] ![3, 3], tripBox ![1, 0] ![3, 1],
+    tripBox ![1, 1] ![2, 2]]
+
+-- Together they are 3 by 3, and no two of them are a box. So joining two at a time does not find it.
+example : FillCover pinwheel ∧ cover pinwheel = tripBox ![0, 0] ![3, 3] := by decide
+example : pinwheel.Pairwise fun S T => ¬ FillCover [S, T] := by decide
+
+/-- `j in 0..i + 1` and `j in i + 1..4`, both under `i in 0..4`. -/
+def triangles : List (Finset (Fin 2 → ℤ)) :=
+  [withInner (tripBox ![0] ![4]) (fun _ => 0) fun x => x 0 + 1,
+    withInner (tripBox ![0] ![4]) (fun x => x 0 + 1) fun _ => 4]
+
+-- They have 10 and 6 trips, and are together the 4 by 4 box.
+example : triangles.map Finset.card = [10, 6] ∧ FillCover triangles ∧
+    cover triangles = tripBox ![0, 0] ![4, 4] := by decide
+example : (planeMap.over triangles).range = ![4, 4] ∧
+    (together triangles).image planeMap.cell = (planeMap.over triangles).cells :=
+  ⟨by decide, (cover_one_loop _ _ planeMap triangles planeMap_independent (by decide)).2 (by decide)⟩
+
+-- That no two parts share a trip has to be asked beside the count. `{0, 1}`, `{1, 2}` and `{4}` have 5 trips, as `0..5`
+-- has. They are not `0..5`, since they share the trip 1 and miss the trip 3.
+def shared : List (Finset (Fin 1 → ℤ)) := [tripBox ![0] ![2], tripBox ![1] ![3], tripBox ![4] ![5]]
+example : cover shared = tripBox ![0] ![5] ∧ countOf shared = (cover shared).card ∧ ¬ FillCover shared ∧
+    together shared ≠ cover shared := by decide
+
+-- The rows `0..4` and `5..9` share no trip, and have 8 trips for a cover of 9.
+def apart : List (Finset (Fin 1 → ℤ)) := [tripBox ![0] ![4], tripBox ![5] ![9]]
+example : apart.Pairwise Disjoint ∧ countOf apart = 8 ∧ (cover apart).card = 9 ∧ ¬ FillCover apart := by decide
+
+-- A part beside itself, joined into one group, is that part. So the groups fill their cover and the parts do not.
+example : FillCover ([[tripBox ![0] ![2], tripBox ![0] ![(2 : ℤ)]]].map together) ∧
+    ¬ FillCover [tripBox ![0] ![2], tripBox ![0] ![(2 : ℤ)]] := by decide
+
+-- Boxes are judged by their ends alone, so the sizes cost nothing: 8 million trips here.
+example : FillCover [tripBox ![0, 0] ![1000, 4096], tripBox ![1000, 0] ![1999, (4096 : ℤ)]] := by
+  have ends := (trip_ends 2).1
+  have some {lo hi : Fin 2 → ℤ} (h : ∀ i, lo i < hi i) : (tripBox lo hi).Nonempty :=
+    ⟨lo, mem_tripBox.2 fun i => ⟨le_rfl, h i⟩⟩
+  have h := some (lo := ![0, 0]) (hi := ![1000, 4096]) (by decide)
+  have h' := some (lo := ![1000, 0]) (hi := ![1999, 4096]) (by decide)
+  have low := funext fun i => ((trip_ends 2).2 _ _ h h' i).1
+  have high := funext fun i => ((trip_ends 2).2 _ _ h h' i).2
+  rw [(ends _ _ h).1, (ends _ _ h').1] at low
+  rw [(ends _ _ h).2, (ends _ _ h').2] at high
+  refine ⟨List.pairwise_pair.2 (not_not.1 (mt (trip_boxes_meet _ _ _ _ _).1 (by decide))), ?_⟩
+  rw [cover, together_cons, together_cons, together_nil, Finset.union_empty, low, high, countOf_cons, countOf_cons,
+    countOf_nil, trip_box_count, trip_box_count, trip_box_count]
+  decide
+
+/-! Where the rule stops: a nest in another direction than the loops. -/
+
+/-- The trips `(a, 0)` and `(a + 1, 1)`, for `a` in `0..4`. -/
+def slanted : List (Finset (Fin 2 → ℤ)) := [tripBox ![0, 0] ![4, 1], tripBox ![1, 1] ![5, 2]]
+
+-- They share no trip, and have 8 trips for a cover of 5 by 2. So the rule says no, and they are no box of trips.
+example : slanted.Pairwise Disjoint ∧ countOf slanted = 8 ∧ cover slanted = tripBox ![0, 0] ![5, 2] ∧
+    (cover slanted).card = 10 := by decide
+example : ¬ ∃ lo hi, together slanted = tripBox lo hi := by
+  rw [cover_judges _ _ (by decide)]
+  decide
+
+/-- Yet their cells are one proper box, with the sides `(1, 1)` by 2 and `(1, 0)` by 4: each row starts one further
+on. -/
+def slantedBox : Box 2 := ⟨point 0 0, [(point 1 1, 2), (point 1 0, 4)]⟩
+
+example : slantedBox.Proper ∧
+    slantedBox.MadeOf [⟨point 0 0, [(point 1 0, 4)]⟩, ⟨point 1 1, [(point 1 0, 4)]⟩] := by
+  have := box_new_side 2 (point 0 0) (point 1 1) [(point 1 0, 4)] (by decide)
+  rw [show point 1 1 - point 0 0 = point 1 1 by decide] at this
+  exact ⟨by decide, this.2 (by decide)⟩
+example : slanted.map (Finset.image planeMap.cell) =
+    [(Box.mk (point 0 0) [(point 1 0, 4)]).cells, (Box.mk (point 1 1) [(point 1 0, 4)]).cells] := by decide
+
+end Siblings
+
+/-! ### The box that a set of cells must be
+
+A box is written `⟨corner, [(edge, extent), …]⟩`. Lean's own kernel runs the rule here. -/
+
+section Directions
+
+/-- The slanted rows: `(a, 0)` and `(a + 1, 1)`, for `a` in `0..4`. -/
+def slantedRows : List (Box 2) := [⟨point 0 0, [(point 1 0, 4)]⟩, ⟨point 1 1, [(point 1 0, 4)]⟩]
+
+-- They are one nest, with the row and the step from row to row as its directions. The rule finds it, and it is the box.
+#guard (nestOfParts slantedRows).box = ⟨point 0 0, [(point 1 0, 4), (point 1 1, 2)]⟩
+example : ∃ w : Box 2, w.Proper ∧ w.MadeOf slantedRows :=
+  (one_nest 2 slantedRows (by decide) (by decide)).2 (by decide +kernel)
+
+-- The first row written in two parts, so the three corners are no box: the same nest.
+def unequalRows : List (Box 2) :=
+  [⟨point 0 0, [(point 1 0, 2)]⟩, ⟨point 2 0, [(point 1 0, 2)]⟩, ⟨point 1 1, [(point 1 0, 4)]⟩]
+#guard (nestOfParts unequalRows).box = (nestOfParts slantedRows).box
+example : AreOneNest unequalRows := by decide +kernel
+
+-- Both rows in two parts. A step between two corners is then twice the direction of the row: the same nest.
+def fourRows : List (Box 2) := [point 0 0, point 2 0, point 1 1, point 3 1].map fun c => ⟨c, [(point 1 0, 2)]⟩
+#guard (nestOfParts fourRows).box = (nestOfParts slantedRows).box
+example : AreOneNest fourRows := by decide +kernel
+
+/-- The five boxes of the pinwheel. -/
+def pinwheelBoxes : List (Box 2) :=
+  [⟨point 0 0, [(point 0 1, 2)]⟩, ⟨point 0 2, [(point 1 0, 2)]⟩, ⟨point 2 1, [(point 0 1, 2)]⟩,
+    ⟨point 1 0, [(point 1 0, 2)]⟩, ⟨point 1 1, []⟩]
+#guard (nestOfParts pinwheelBoxes).box = ⟨point 0 0, [(point 0 1, 3), (point 1 0, 3)]⟩
+example : AreOneNest pinwheelBoxes := by decide +kernel
+
+-- `0, 2, 4` beside `1, 3, 5`: the direction is half the edge of either.
+def evenOdd : List (Box 1) := [⟨point1 0, [(point1 2, 3)]⟩, ⟨point1 1, [(point1 2, 3)]⟩]
+#guard (nestOfParts evenOdd).box = ⟨point1 0, [(point1 1, 6)]⟩
+example : AreOneNest evenOdd := by decide +kernel
+
+-- The two diagonals of the unit square. Its edges are edges of neither.
+def diagonals : List (Box 2) := [⟨point 0 0, [(point 1 1, 2)]⟩, ⟨point 1 0, [(point (-1) 1, 2)]⟩]
+#guard (nestOfParts diagonals).box = ⟨point 0 0, [(point 0 1, 2), (point 1 0, 2)]⟩
+example : ∃ w : Box 2, w.Proper ∧ w.MadeOf diagonals :=
+  (one_nest 2 diagonals (by decide) (by decide)).2 (by decide +kernel)
+
+-- No cell is listed, so the sizes cost nothing: a thousand million cells in each part, every second row in each.
+example : AreOneNest [⟨point 0 0, [(point 1 0, 1000000), (point 2 2, 1000)]⟩,
+    ⟨point 1 1, [(point 1 0, 1000000), (point 2 2, 1000)]⟩] := by decide +kernel
+
+/-! What it refuses. -/
+
+-- The bend: three cells, and the nest of its directions has four.
+def bendCells : List (Box 2) := [⟨point 0 0, []⟩, ⟨point 1 0, []⟩, ⟨point 0 1, []⟩]
+#guard (nestOfParts bendCells).box = ⟨point 0 0, [(point 0 1, 2), (point 1 0, 2)]⟩
+example : ¬ ∃ w : Box 2, w.Proper ∧ w.MadeOf bendCells := by
+  rw [one_nest 2 bendCells (by decide) (by decide)]
+  decide +kernel
+
+/-- A checkerboard: the cells `(2 * a, 2 * b)` and `(2 * a + 1, 2 * b + 1)`, for `a` and `b` in `0..2`. -/
+def checkerboard : List (Box 2) :=
+  [point 0 0, point 1 1].map fun c => ⟨c, [(point 2 0, 2), (point 0 2, 2)]⟩
+
+-- Its directions are `(0, 2)` and `(1, 1)`, and `(2, 0)` takes the first of them -1 times.
+#guard (List.ofFn (nestOfParts checkerboard).column) = [point 0 2, point 1 1]
+#guard ¬ (nestOfParts checkerboard).Reaches (point 2 0)
+example : ¬ ∃ w : Box 2, w.Proper ∧ w.MadeOf checkerboard := by
+  rw [one_nest 2 checkerboard (by decide) (by decide)]
+  decide +kernel
+
+-- The rows `0..4` and `5..9`: 8 cells, and the nest is `0..9`.
+def gapRows : List (Box 1) := [⟨point1 0, [(point1 1, 4)]⟩, ⟨point1 5, [(point1 1, 4)]⟩]
+#guard (nestOfParts gapRows).box = ⟨point1 0, [(point1 1, 9)]⟩
+example : ¬ ∃ w : Box 1, w.Proper ∧ w.MadeOf gapRows := by
+  rw [one_nest 1 gapRows (by decide) (by decide)]
+  decide +kernel
+
+-- The count alone is not enough. The cells 0, 2 and 5 give the nest `0, 2, 4`: as many, and it does not reach 5.
+def missed : List (Box 1) := [⟨point1 0, [(point1 2, 2)]⟩, ⟨point1 5, []⟩]
+#guard (nestOfParts missed).box = ⟨point1 0, [(point1 2, 3)]⟩
+example : (missed.map Box.count).sum = ∏ i, (nestOfParts missed).range i ∧ ¬ (nestOfParts missed).Reaches (point1 5) ∧
+    ¬ AreOneNest missed := by decide +kernel
+
+end Directions
+
+/-! ### Sibling loops whose ranges read the loop around them
+
+Every answer here is computed from the numbers that a part is written with. -/
+
+section StairsParts
+
+/-- `j in 0..i + 1` under `i in 0..n`, and `j in i + 1..n` beside it. -/
+def lower (n : ℤ) : Stairs := ⟨0, n, ⟨0, 0⟩, ⟨1, 1⟩⟩
+def upper (n : ℤ) : Stairs := ⟨0, n, ⟨1, 1⟩, ⟨0, n⟩⟩
+
+-- They are the two triangles from before. They have 10 and 6 trips and are the 4 by 4 box, by the two rules.
+example : [lower 4, upper 4].map Stairs.trips = triangles := by decide
+example : (lower 4).count = 10 ∧ (upper 4).count = 6 ∧ Stairs.around [lower 4, upper 4] = ⟨0, 4, ⟨0, 0⟩, ⟨0, 4⟩⟩ := by
+  decide +kernel
+example : FillCover ([lower 4, upper 4].map Stairs.trips) := (stairs_box _).2 (by decide +kernel)
+example : FillCover ([lower 4, upper 4].map Stairs.trips) := (stairs_fill_box _).2 (by decide +kernel)
+
+-- The last row of the upper one is empty, so its rows are `0..3` and its ends are read there.
+example : (upper 4).rows = (0, 3) ∧ lowest (upper 4).trips = ![0, 1] ∧ past (upper 4).trips = ![3, 4] := by
+  obtain ⟨lo, hi⟩ := stairs_ends (upper 4) (by decide)
+  exact ⟨by decide, lo.trans (by decide), hi.trans (by decide)⟩
+
+-- No trip and no row is listed, so the sizes cost nothing: a million million trips.
+example : FillCover ([lower 1000000, upper 1000000].map Stairs.trips) := (stairs_box _).2 (by decide +kernel)
+
+/-- The lower triangle in two parts along the outer loop. -/
+def lowerParts : List Stairs := [⟨0, 2, ⟨0, 0⟩, ⟨1, 1⟩⟩, ⟨2, 4, ⟨0, 0⟩, ⟨1, 1⟩⟩]
+
+-- They are the triangle, and not the box around them.
+example : Stairs.Fill lowerParts ∧ Stairs.around lowerParts = lower 4 ∧ ¬ FillCover (lowerParts.map Stairs.trips) :=
+  ⟨by decide +kernel, by decide +kernel, by rw [stairs_box]; decide +kernel⟩
+example : (lower 4).trips = together (lowerParts.map Stairs.trips) :=
+  ((stairs_fill lowerParts).1 (by decide +kernel)).2.elim fun W h =>
+    (congrArg Stairs.trips (by decide +kernel)).trans (stairs_around lowerParts W h)
+
+/-- Below a band, the band `j in i..i + 2`, and above it, under `i in 0..3`: a box of 3 by 4. -/
+def banded : List Stairs := [⟨0, 3, ⟨0, 0⟩, ⟨1, 0⟩⟩, ⟨0, 3, ⟨1, 0⟩, ⟨1, 2⟩⟩, ⟨0, 3, ⟨1, 2⟩, ⟨0, 4⟩⟩]
+example : banded.map Stairs.count = [3, 6, 3] ∧ FillCover (banded.map Stairs.trips) :=
+  ⟨by decide +kernel, (stairs_box _).2 (by decide +kernel)⟩
+
+-- The band and what is below it are one part with stairs. Two triangles and a box beside them are a box of 4 by 8.
+example : Stairs.Fill (banded.take 2) ∧ Stairs.around (banded.take 2) = ⟨0, 3, ⟨0, 0⟩, ⟨1, 2⟩⟩ := by decide +kernel
+example : FillCover ([lower 4, upper 4, ⟨0, 4, ⟨0, 4⟩, ⟨0, 8⟩⟩].map Stairs.trips) := (stairs_box _).2 (by decide +kernel)
+
+-- A multiple of 2: `j in 0..2 * i + 1` beside `j in 2 * i + 1..7`, under `i in 0..4`.
+example : FillCover ([⟨0, 4, ⟨0, 0⟩, ⟨2, 1⟩⟩, ⟨0, 4, ⟨2, 1⟩, ⟨0, 7⟩⟩].map Stairs.trips) :=
+  (stairs_box _).2 (by decide +kernel)
+
+/-- `j in i..4 - i` under `i in 0..5`. The start and the stop cross at `i = 2`. -/
+def crossed : Stairs := ⟨0, 5, ⟨1, 0⟩, ⟨-1, 4⟩⟩
+
+-- It has the rows 0 and 1, with 4 and 2 trips. The lengths as written add up to 4 + 2 + 0 - 2 - 4, which is 0.
+example : crossed.rows = (0, 2) ∧ crossed.count = 6 ∧ crossed.trips.card = 6 ∧
+    crossed.length.times * ((0 + 5 - 1) * (5 - 0) / 2) + crossed.length.plus * (5 - 0) = 0 := by decide +kernel
+
+/-! What it refuses. -/
+
+-- `j in 0..i + 1` and `j in i..4` share the diagonal. The one part is the box, and they have 4 trips too many.
+def overlapped : List Stairs := [lower 4, ⟨0, 4, ⟨1, 0⟩, ⟨0, 4⟩⟩]
+example : (lower 4).Meets ⟨0, 4, ⟨1, 0⟩, ⟨0, 4⟩⟩ ∧ ¬ Stairs.Fill overlapped ∧ (overlapped.map Stairs.count).sum = 20 ∧
+    (Stairs.around overlapped).count = 16 := by decide +kernel
+
+-- `j in 0..i + 1` and `j in i + 2..4` leave a diagonal out.
+def gapped : List Stairs := [lower 4, ⟨0, 4, ⟨1, 2⟩, ⟨0, 4⟩⟩]
+example : gapped.Pairwise (fun S T => ¬ S.Meets T) ∧ ¬ Stairs.Fill gapped ∧ (gapped.map Stairs.count).sum = 13 := by
+  decide +kernel
+example : ¬ FillCover (gapped.map Stairs.trips) := by rw [stairs_box]; decide +kernel
+
+-- Rows 0 and 1 beside rows 3 and 4 of one triangle: the lines are the same, and the row 2 is missing.
+example : ¬ Stairs.Fill [⟨0, 2, ⟨0, 0⟩, ⟨1, 1⟩⟩, ⟨3, 5, ⟨0, 0⟩, ⟨1, 1⟩⟩] := by decide +kernel
+
+-- A triangle, and below it rows that no longer grow: no line is the stop of both, so they are not one part.
+example : ¬ ∃ W : Stairs, W.trips = together ([lower 4, ⟨4, 6, ⟨0, 0⟩, ⟨0, 4⟩⟩].map Stairs.trips) := fun h =>
+  absurd ((stairs_fill [lower 4, ⟨4, 6, ⟨0, 0⟩, ⟨0, 4⟩⟩]).2 ⟨by decide +kernel, h⟩) (by decide +kernel)
+
+-- Yet they are their cover row by row, which asks for no line.
+example : together ([lower 4, ⟨4, 6, ⟨0, 0⟩, ⟨0, 4⟩⟩].map Stairs.trips) =
+    rowCover ([lower 4, ⟨4, 6, ⟨0, 0⟩, ⟨0, 4⟩⟩].map Stairs.trips) :=
+  (row_cover_count 1 _ (by decide +kernel)).2 (by decide +kernel)
+
+/-! The same questions to the comparisons of two coordinates. -/
+
+example : ¬ (lower 4).Meets (upper 4) := by
+  rw [stairs_comparisons _ _ (by decide)]
+  decide +kernel
+
+/-! Parts in several maps. -/
+
+/-- `O[2 - a, 3 - b]`. Over `b in 0..a + 1` under `a in 0..3` these are the cells of the upper triangle. -/
+def fromCorner : Place 2 2 := ⟨![3, 4], point 2 3, ![point (-1) 0, point 0 (-1)]⟩
+
+theorem fromCorner_independent : LinearIndependent ℤ fromCorner.column := all_independent (by decide) (by decide)
+
+/-- Both triangles are then written as lower ones. -/
+def twoMaps : List (Place 2 2 × Stairs) := [(planeMap, lower 4), (fromCorner, lower 3)]
+
+-- They are the 4 by 4 box, and with a box beside them 4 by 8.
+example : AreOneNestToo [] twoMaps := by decide +kernel
+#guard (nestOf (marksOf [] twoMaps)).box = ⟨point 0 0, [(point 0 1, 4), (point 1 0, 4)]⟩
+example : ∃ w : Box 2, w.Proper ∧ ∀ p, p ∈ w.points ↔ p ∈ together (cellsOf [] twoMaps) := by
+  have ind : ∀ a ∈ twoMaps, LinearIndependent ℤ a.1.column :=
+    List.forall_mem_cons.2 ⟨planeMap_independent, List.forall_mem_singleton.2 fromCorner_independent⟩
+  have apart : (cellsOf [] twoMaps).Pairwise Disjoint := by decide +kernel
+  rw [stairs_one_nest 2 [] twoMaps (by simp) ind apart]
+  decide +kernel
+example : AreOneNestToo [⟨point 0 4, [(point 1 0, 4), (point 0 1, 4)]⟩] twoMaps := by decide +kernel
+
+-- The corners alone would not do. They give the step `(2, 3)` from row to row, where the marks give `(1, 0)`.
+#guard (nestOf (twoMaps.flatMap fun a => a.2.corners.map a.1.cell)).box ≠
+  (nestOf (marksOf [] twoMaps)).box
+
+-- A triangle alone is no box. With one more row in the second, the two are a box of 5 by 4, from `i = -1`. With one more
+-- trip in each of its rows, they are none.
+example : ¬ AreOneNestToo [] [(planeMap, lower 4)] := by decide +kernel
+#guard (nestOf (marksOf [] [(planeMap, lower 4), (fromCorner, lower 4)])).box =
+  ⟨point (-1) 0, [(point 0 1, 4), (point 1 0, 5)]⟩
+example : AreOneNestToo [] [(planeMap, lower 4), (fromCorner, lower 4)] := by decide +kernel
+example : ¬ AreOneNestToo [] [(planeMap, lower 4), (fromCorner, ⟨0, 3, ⟨0, 0⟩, ⟨1, 2⟩⟩)] := by decide +kernel
+
+end StairsParts
+
+/-! ### Guards, and ranges that read several loops -/
+
+section Deeper
+
+/-- `j in 0..n` under `i in 0..n`. -/
+def wide (n : ℤ) : Stairs := ⟨0, n, ⟨0, 0⟩, ⟨0, n⟩⟩
+
+-- With the guard `j <= i` the square is two parts, cut before the last row. They are the triangle `j in 0..i + 1`.
+example : (wide 4).under ⟨-1, 1, 0⟩ = [⟨3, 4, ⟨0, 0⟩, ⟨0, 4⟩⟩, ⟨0, 3, ⟨0, 0⟩, ⟨1, 1⟩⟩] := by
+  decide +kernel
+example : together (((wide 4).under ⟨-1, 1, 0⟩).map Stairs.trips) = (lower 4).trips := by decide
+example : Stairs.Fill ((wide 4).under ⟨-1, 1, 0⟩) ∧ Stairs.around ((wide 4).under ⟨-1, 1, 0⟩) = lower 4 := by
+  decide +kernel
+
+/-- The band `i - 2 <= j <= i + 2` in a square of 8, from two guards. -/
+def band : List Stairs := (wide 8).underAll [⟨1, -1, 2⟩, ⟨-1, 1, 2⟩]
+
+-- It is four parts of 12, 0, 12 and 10 trips: only the second guard bounds the rows 0 to 2, only the first the rows 5
+-- to 7, and both the rows 3 and 4. No row is bounded by neither.
+example : band.map Stairs.count = [0, 12, 12, 10] ∧
+    band.map (fun S => (S.start, S.stop)) = [(⟨0, 0⟩, ⟨0, 8⟩), (⟨0, 0⟩, ⟨1, 3⟩), (⟨1, -2⟩, ⟨0, 8⟩),
+      (⟨1, -2⟩, ⟨1, 3⟩)] := by
+  decide +kernel
+example (x : Fin 2 → ℤ) : x ∈ together (band.map Stairs.trips) ↔
+    (wide 8).Has x ∧ ∀ g ∈ [Guard.mk 1 (-1) 2, ⟨-1, 1, 2⟩], g.Holds x :=
+  (guards_parts (wide 8) _ (by decide)).2 x
+
+-- With the two corners that the guards leave out it is the square again.
+example : FillCover ((band ++ (wide 8).under ⟨-1, 1, -3⟩ ++ (wide 8).under ⟨1, -1, -3⟩).map Stairs.trips) :=
+  (stairs_box _).2 (by decide +kernel)
+
+/-- `j in 0..i + k + 1` under a box of 3 by 4, and `j in i + k + 1..7` beside it. -/
+def ramp : Loops 3 := .inside (.box ![0, 0] ![3, 4]) ⟨![0, 0], 0⟩ ⟨![1, 1], 1⟩
+def overRamp : Loops 3 := .inside (.box ![0, 0] ![3, 4]) ⟨![1, 1], 1⟩ ⟨![0, 0], 7⟩
+
+-- The first has 42 trips: 12, and 12 for `i`, and 18 for `k`. Its longest range is at `i = 2` and `k = 3`.
+example : ramp.Full ∧ ramp.count = 42 ∧ ramp.trips.card = 42 ∧ 1 * (3 * 4) + (1 * 3 * 4 + 1 * 6 * 3) = 42 ∧
+    ramp.far ⟨![0, 0, 1], 0⟩ = ![2, 3, 5] := by decide +kernel
+
+/-- The start and the stop of each loop, the outermost first, as multiples and a number. -/
+def spell : {n : ℕ} → Loops n → List (List ℤ × ℤ × List ℤ × ℤ)
+  | _, .none => []
+  | _, .inside L s t => spell L ++ [(List.ofFn s.times, s.plus, List.ofFn t.times, t.plus)]
+
+-- They do not meet, and are together the box of 3 by 4 by 7.
+example : ¬ ramp.Meets overRamp ∧ Loops.Fill [ramp, overRamp] := by decide +kernel
+#guard spell (Loops.around [ramp, overRamp]) = spell (.box ![0, 0, 0] ![3, 4, 7])
+example : ∃ W : Loops 3, W.Full ∧ W.trips = together ([ramp, overRamp].map Loops.trips) :=
+  (loops_fill 3 [ramp, overRamp] (by decide +kernel)
+    (List.pairwise_pair.2 (loops_apart 2 ramp overRamp (by decide +kernel)))).1
+    (by decide +kernel)
+
+/-- `j in i + k..4` under a box of 4 by 2, which has no trip at `i = 3` and `k = 1`. -/
+def sloped : Loops 3 := .inside (.box ![0, 0] ![4, 2]) ⟨![1, 1], 0⟩ ⟨![0, 0], 4⟩
+/-- The same, cut into two full parts. -/
+def slopedParts : List (Loops 3) := [.inside (.box ![0, 0] ![3, 2]) ⟨![1, 1], 0⟩ ⟨![0, 0], 4⟩,
+  .inside (.box ![3, 0] ![4, 1]) ⟨![1, 1], 0⟩ ⟨![0, 0], 4⟩]
+-- So it is not full. Its start is still never past its stop, and the formula counts its 16 trips. The two parts are
+-- together no full nest: the loop `k` would have to stop at 2 for `i` below 3, and at 1 there.
+example : ¬ sloped.Full ∧ sloped.count = 16 ∧ sloped.trips.card = 16 := by decide +kernel
+example : sloped.NeverCross :=
+  ⟨Loops.Full.never (by decide +kernel),
+    (loops_long 2 (.box ![0, 0] ![4, 2]) _ _ 0 (by decide +kernel)).2 (by decide +kernel)⟩
+example : sloped.trips = together (slopedParts.map Loops.trips) := by decide +kernel
+example : ¬ ∃ W : Loops 3, W.Full ∧ W.trips = sloped.trips := by
+  rw [show sloped.trips = together (slopedParts.map Loops.trips) by decide +kernel,
+    ← loops_fill 3 slopedParts (by decide +kernel) (by decide +kernel)]
+  decide +kernel
+
+/-- `for i in a..b: for k in 0..i + 1: for j in 0..k + 1`. -/
+def pyramid (a b : ℤ) : Loops 3 :=
+  .inside (.inside (.inside .none ⟨![], a⟩ ⟨![], b⟩) ⟨![0], 0⟩ ⟨![1], 1⟩)
+    ⟨![0, 0], 0⟩ ⟨![0, 1], 1⟩
+
+-- It has `n * (n + 1) * (n + 2) / 6` trips from 0 to `n`, by the formula. The sizes cost nothing.
+example : (pyramid 0 6).count = 56 ∧ (pyramid 0 6).trips.card = 56 := by decide +kernel
+example : (pyramid 0 1000000).Full ∧ (pyramid 0 1000000).count = 1000000 * 1000001 * 1000002 / 6 := by decide +kernel
+
+/-- In two parts along the outermost loop. -/
+def pyramidParts : List (Loops 3) := [pyramid 0 2, pyramid 2 5]
+
+-- They are found as one, with the ranges `0..5`, `0..i + 1` and `0..k + 1`.
+example : Loops.Fill pyramidParts ∧ ¬ (pyramid 0 2).Meets (pyramid 2 5) := by decide +kernel
+#guard spell (Loops.around pyramidParts) = [([], 0, [], 5), ([0], 0, [1], 1), ([0, 0], 0, [0, 1], 1)]
+example : (Loops.around pyramidParts).trips = together (pyramidParts.map Loops.trips) :=
+  (loops_around 3 pyramidParts (pyramid 0 5) (by decide +kernel) (by decide +kernel) (by decide +kernel)).2
+
+/-! In two parts along the innermost loop, `j in 0..1` and `j in 1..k + 1`. The second has no trip at `k = 0`, so it is
+written from `k = 1` and `i = 1`. -/
+
+def pyramidCore : Loops 3 :=
+  .inside (.inside (.inside .none ⟨![], 1⟩ ⟨![], 5⟩) ⟨![0], 1⟩ ⟨![1], 1⟩)
+    ⟨![0, 0], 1⟩ ⟨![0, 1], 1⟩
+def pyramidFace : Loops 3 :=
+  .inside (.inside (.inside .none ⟨![], 0⟩ ⟨![], 5⟩) ⟨![0], 0⟩ ⟨![1], 1⟩)
+    ⟨![0, 0], 0⟩ ⟨![0, 0], 1⟩
+example : pyramidCore.Full ∧ pyramidFace.Full ∧ ¬ pyramidCore.Meets pyramidFace ∧
+    Loops.Fill [pyramidCore, pyramidFace] := by decide +kernel
+#guard spell (Loops.around [pyramidCore, pyramidFace]) = spell (pyramid 0 5)
+
+-- Refused: a missing step of the outermost loop, and a shared one.
+example : ¬ Loops.Fill [pyramid 0 2, pyramid 3 5] ∧ ¬ (pyramid 0 2).Meets (pyramid 3 5) := by decide +kernel
+example : ¬ Loops.Fill [pyramid 0 3, pyramid 2 5] ∧ (pyramid 0 3).Meets (pyramid 2 5) := by decide +kernel
+example : ¬ ∃ W : Loops 3, W.Full ∧ W.trips = together ([pyramid 0 2, pyramid 3 5].map Loops.trips) := by
+  rw [← loops_fill 3 [pyramid 0 2, pyramid 3 5] (by decide +kernel)
+    (List.pairwise_pair.2 (loops_apart 2 (pyramid 0 2) (pyramid 3 5) (by decide +kernel)))]
+  decide +kernel
+
+end Deeper
+
+/-! ### A nest with empty ranges, cut into full nests -/
+
+section Emptied
+
+/-- `for i in 0..4: for j in 0..i`, whose first row is empty. -/
+def open4 : Loops 2 := .inside (.box ![0] ![4]) ⟨![0], 0⟩ ⟨![1], 0⟩
+example : ¬ open4.Full ∧ open4.cut.length = 1 := by decide +kernel
+#guard open4.cut.map spell = [[([], 1, [], 4), ([0], 0, [1], 0)]]
+
+-- `j in i + k..4` under a box of 4 by 2 is two full parts: `k in 0..2` for `i in 0..3`, and `k in 0..4 - i` for `i = 3`.
+#guard sloped.cut.map spell = [[([], 0, [], 3), ([0], 0, [0], 2), ([1, 1], 0, [0, 0], 4)],
+  [([], 3, [], 4), ([0], 0, [-1], 4), ([1, 1], 0, [0, 0], 4)]]
+example : sloped.CanCut ∧ (∀ W ∈ sloped.cut, W.Full) ∧ together (sloped.cut.map Loops.trips) = sloped.trips := by
+  decide +kernel
+
+/-- `for i in 0..4: for k in 0..i + 1: for j in i + k..5`, with no trip in the corner where `i` and `k` are greatest. -/
+def cornered : Loops 3 :=
+  .inside (.inside (.inside .none ⟨![], 0⟩ ⟨![], 4⟩) ⟨![0], 0⟩ ⟨![1], 1⟩) ⟨![1, 1], 0⟩ ⟨![0, 0], 5⟩
+example : cornered.CanCut ∧ ¬ cornered.Full := by decide +kernel
+#guard cornered.cut.map spell = [[([], 0, [], 3), ([0], 0, [1], 1), ([1, 1], 0, [0, 0], 5)],
+  [([], 3, [], 4), ([0], 0, [-1], 5), ([1, 1], 0, [0, 0], 5)]]
+
+/-- `j in k + 4..4` has no trip. The nest has no part. -/
+def nothing : Loops 3 := .inside (.box ![0, 0] ![4, 2]) ⟨![0, 1], 4⟩ ⟨![0, 0], 4⟩
+example : nothing.trips = ∅ := (loops_cut_none 3 nothing (by decide +kernel)).1 (List.length_eq_zero_iff.1 (by decide +kernel))
+
+-- A box of 4 by 3 by 2 under the guard `i + k <= 3`, which is the sum `4 - i - k`. The third loop is inside and unread.
+#guard ((Loops.box ![0, 0, 0] ![4, 3, 2]).keep ⟨![-1, -1, 0], 4⟩).map spell =
+  [[([], 0, [], 2), ([0], 0, [0], 3), ([0, 0], 0, [0, 0], 2)],
+    [([], 2, [], 4), ([0], 0, [-1], 4), ([0, 0], 0, [0, 0], 2)]]
+
+/-! Parts that are not full and are together one full nest. -/
+
+/-- `j in 0..i` and `j in i..3` under `i in 0..4`. The first is empty at `i = 0`, and the second at `i = 3`. -/
+def openParts : List (Loops 2) := [open4, .inside (.box ![0] ![4]) ⟨![1], 0⟩ ⟨![0], 3⟩]
+example : (∀ P ∈ openParts, ¬ P.Full) ∧ Loops.Joined openParts := by decide +kernel
+#guard spell (Loops.join openParts) = spell (.box ![0, 0] ![4, 3])
+
+/-- `j in 0..i + k` under a box of 4 by 2, which is empty at `i = 0` and `k = 0`. -/
+def underSloped : Loops 3 := .inside (.box ![0, 0] ![4, 2]) ⟨![0, 0], 0⟩ ⟨![1, 1], 0⟩
+example : ¬ underSloped.Full ∧ Loops.Joined [underSloped, sloped] := by decide +kernel
+#guard spell (Loops.join [underSloped, sloped]) = spell (.box ![0, 0, 0] ![4, 2, 4])
+example : ([underSloped, sloped].map Loops.trips).Pairwise Disjoint ∧
+    ∃ W : Loops 3, W.Full ∧ W.trips = together ([underSloped, sloped].map Loops.trips) :=
+  (loops_join 2 [underSloped, sloped] (by decide +kernel) (by decide +kernel)).1 (by decide +kernel)
+
+-- Refused: `sloped` alone is a nest, but not a full one.
+example : ¬ Loops.Joined [sloped] := by decide +kernel
+
+-- That no two parts meet has to be asked. `0..2`, `0..1` and `3..4` have as many trips as `0..4`, share 0 and miss 2.
+def shareAndMiss : List (Loops 1) := [.box ![0] ![2], .box ![0] ![1], .box ![3] ![4]]
+example : Loops.Fill (shareAndMiss.flatMap Loops.cut) ∧ ¬ Loops.Joined shareAndMiss := by decide +kernel
+
+/-! The full parts are not fixed by the trips, and the one nest is. Both have `j in i - k + 1..2` inside. One has `k in 1..3`
+under `i in 1..4`, and the other `k in i - 2..3` under `i in 1..5`. -/
+def oneWay : Loops 3 :=
+  .inside (.inside (.inside .none ⟨![], 1⟩ ⟨![], 4⟩) ⟨![0], 1⟩ ⟨![0], 3⟩) ⟨![1, -1], 1⟩ ⟨![0, 0], 2⟩
+def otherWay : Loops 3 :=
+  .inside (.inside (.inside .none ⟨![], 1⟩ ⟨![], 5⟩) ⟨![1], -2⟩ ⟨![0], 3⟩) ⟨![1, -1], 1⟩ ⟨![0, 0], 2⟩
+example : oneWay.trips = otherWay.trips ∧ oneWay.cut.length = 2 ∧ otherWay.cut.length = 1 := by decide +kernel
+#guard spell (Loops.join [oneWay]) = [([], 1, [], 3), ([1], 0, [0], 3), ([1, -1], 1, [0, 0], 2)]
+#guard spell (Loops.join [otherWay]) = spell (Loops.join [oneWay])
+
+/-! What it cannot cut. -/
+
+-- `j in 0..i - 2 * k`: whether the range has a trip is no end of `k` that is a whole-number sum.
+example : ¬ (Loops.inside (.box ![0, 0] ![6, 3]) ⟨![0, 0], 0⟩ ⟨![1, -2], 0⟩).CanCut := by decide +kernel
+
+-- With four loops the multiple 2 can come up where none is written: `l in k..5` and `j in 0..l + k - 2`.
+example : ¬ (Loops.inside (.inside (.box ![0, 0] ![3, 3]) ⟨![0, 1], 0⟩ ⟨![0, 0], 5⟩)
+    ⟨![0, 0, 0], 0⟩ ⟨![0, 1, 1], -2⟩).CanCut := by decide +kernel
+
+end Emptied
 
 end NormalForm.Examples

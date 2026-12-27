@@ -19,6 +19,11 @@ abbrev Point (m : ℕ) := Lex (Fin m → ℤ)
 
 instance {m : ℕ} : DecidableEq (Point m) := inferInstanceAs (DecidableEq (Fin m → ℤ))
 
+instance {m : ℕ} : DecidableLT (Point m) := fun x y =>
+  inferInstanceAs (Decidable (∃ i : Fin m, (∀ j : Fin m, j < i → ofLex x j = ofLex y j) ∧ ofLex x i < ofLex y i))
+
+instance {m : ℕ} : DecidableLE (Point m) := fun x y => decidable_of_iff (¬ y < x) not_lt
+
 /-- A box: its corner, and its sides. A side is an edge and its extent, the number of points along it. -/
 structure Box (m : ℕ) where
   corner : Point m

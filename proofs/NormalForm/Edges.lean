@@ -266,15 +266,12 @@ No theorem rests on this part. -/
 /-- The box is a spelling of these points. -/
 def Box.Spells (b : Box m) (cells : List (Point m)) : Prop := b.Proper ∧ ∀ p, p ∈ b.points ↔ p ∈ cells
 
-instance : DecidableLT (Point m) := fun x y =>
-  inferInstanceAs (Decidable (∃ i : Fin m, (∀ j : Fin m, j < i → ofLex x j = ofLex y j) ∧ ofLex x i < ofLex y i))
-
-/-- The edges are independent exactly when the determinant of their products with one another is not zero. -/
-theorem independent_iff_det {s : List (Point m × ℕ)} :
-    Independent s ↔ (Matrix.of fun i j : Fin s.length => ∑ k, s[i].1 k * s[j].1 k).det ≠ 0 := by
-  let A : Matrix (Fin s.length) (Fin m) ℤ := Matrix.of fun i => s[i].1
+/-- Vectors are independent exactly when the determinant of their products with one another is not zero. -/
+theorem independent_det {k : ℕ} (V : Fin k → Point m) :
+    LinearIndependent ℤ V ↔ (Matrix.of fun i j : Fin k => ∑ l, V i l * V j l).det ≠ 0 := by
+  let A : Matrix (Fin k) (Fin m) ℤ := Matrix.of V
   change LinearIndependent ℤ A.row ↔ (A * A.transpose).det ≠ 0
-  have same (c : Fin s.length → ℤ) : Matrix.vecMul c (A * A.transpose) = 0 ↔ Matrix.vecMul c A = 0 := by
+  have same (c : Fin k → ℤ) : Matrix.vecMul c (A * A.transpose) = 0 ↔ Matrix.vecMul c A = 0 := by
     refine ⟨fun h => ?_, fun h => by rw [← Matrix.vecMul_vecMul, h, Matrix.zero_vecMul]⟩
     rw [← dotProduct_self_eq_zero, ← Matrix.dotProduct_mulVec, ← Matrix.vecMul_transpose, Matrix.vecMul_vecMul,
       h, dotProduct_zero]
@@ -282,6 +279,9 @@ theorem independent_iff_det {s : List (Point m × ℕ)} :
     injective_iff_map_eq_zero]
   simp only [Matrix.vecMulLinear_apply, same]
   grind
+
+theorem independent_iff_det {s : List (Point m × ℕ)} :
+    Independent s ↔ (Matrix.of fun i j : Fin s.length => ∑ k, s[i].1 k * s[j].1 k).det ≠ 0 := independent_det _
 
 instance (b : Box m) : Decidable b.Proper :=
   decidable_of_iff _ (and_congr_left' (independent_iff_det (s := b.sides)).symm)
