@@ -901,6 +901,40 @@ common settle it with no decision.
 So of the 14 tests with wrong values, 13 compute right values and none is known to compute a wrong one: the third
 roll test fails by its form.
 
+### Overnight, 2026-12-27: the suite, and a chain that no longer rolled
+
+The owner: "Do the overnight session. Focus on fixing tests, crashes and performance issues. Try to make a PR green,
+but don't introduce too many hacks and run a clean up agent periodically."
+
+**The suite runs in 31 minutes** on the berserk VM (48 workers) once nothing hangs: 811 failed, 9,381 passed. Four
+tests ran over 30 minutes and were killed.
+
+**"Unpack" errors are not crashes.** They are tests that expect one seam or one step and find none. Searching the
+branch's commits gave two causes:
+
+- 022234f78 (the owner's word, the rule back to a key, the solver and the proof) removed the kept value of a step.
+  The tests of it fail since. Not put back.
+- 491bebf89 (the owner's word, the rules and conditions go) removed "a value two computations hold" and the order of
+  making. Since then the chunked state update of the gated delta rule holds no recurrence: each state went into the
+  subroutine of whatever read it, written out again in each, and no chain of steps was left to roll. The kernel
+  written out doubled at every link: "the body written out takes over 256 statements", and tests killed at 30
+  minutes.
+
+**Mended, and it is a rule put back, so the owner should look at it.** A value that goes into more than one
+computation is made a subroutine ahead of them (`read_beside`). It is the second clause of what a subroutine is
+(AGENTS.md), and the fault it mends is in the present rule: the value was found as repeated work already, and was
+made behind its readers, so it stood as a subroutine and as copies inside them. A value that goes into one
+subroutine alone is still a part of it. And a chain among the statements is rolled ahead of the rule, or the walk
+from a neutral value loses its first steps.
+
+Measured on the 1,474 test kernels: 19 move. 17 are shorter, a copy inside a subroutine now a call; the nine form
+cases that moved were all rewritten on this branch at "every box", and their new forms are nearer main's. The gated
+delta kernel holds its two recurrences again. The simpler version, which does not read a part as its whole, moved 28
+and made 10 longer: not taken.
+
+Open on it: the first chunk of the gated delta kernel is written apart from the other three, where main folds the
+four into one step, so the Tile lift does not read one step yet.
+
 ### Third cleanup, 2026-12-27
 
 The owner: "Rerun berserk, and while it's running do another cleanup pass". Not committed.

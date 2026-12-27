@@ -15,12 +15,11 @@ for i in 0..8:
 sub s_7a8b657d4ef3(p0 in 0..8) -> v0:
   in0 = load X[p0, 0]
   v0 = maximum(-1e+30, in0)
-sub s_71e6e6e3d294(p0 in 0..8) -> v1:
-  in0 = load X[p0, 0]
-  v0 = maximum(-1e+30, in0)
+sub s_ea18bb3567ae(p0 in 0..8) -> v1:
+  v0 = call s_7a8b657d4ef3[X](p0)
   v1 = 3.0 * v0 - 2e+30
 for a0 in 0..8:
   v0 = call s_7a8b657d4ef3[X](a0)
-  v1 = call s_71e6e6e3d294[X](a0)
+  v1 = call s_ea18bb3567ae[X](a0)
   M[a0] = v0
   S[a0] = v1

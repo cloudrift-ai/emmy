@@ -11,7 +11,7 @@ from emmy.compiler.dtype import F8E4M3, F16, F32, I64, U32
 from emmy.compiler.graph import Node, Tensor
 from emmy.compiler.ir.kernel import KernelOp
 from emmy.compiler.ir.loop.render import RenderCtx
-from emmy.compiler.ir.stmt import Statement, normalize_body, parse_body
+from emmy.compiler.ir.stmt import Statement, normalize_body, parse_body, written_out
 from emmy.compiler.ir.types import explicit_conversions, value_dtypes
 from tests.compiler.helpers import render_typed
 
@@ -260,7 +260,8 @@ def _traced_run(fn, *tensors):
     graph = Pipeline.build(LOOP_PASSES).run(trace_module(Fn(), tensors))
     (node,) = [n for n in graph.nodes.values() if isinstance(n.op, LoopOp)]
     dtypes = {name: graph.buffer(name).dtype for name in [*node.inputs, node.id]}
-    typed = explicit_conversions(node.op.body, dtypes, frozenset())
+    # The run below reads every operation, so it takes the kernel written out: no call is left to follow.
+    typed = explicit_conversions(written_out(node.op.body), dtypes, frozenset())
     inputs, stored = {name: t.reshape(-1).numpy() for name, t in zip(names, tensors, strict=True)}, {}
 
     def run(stmts, env):

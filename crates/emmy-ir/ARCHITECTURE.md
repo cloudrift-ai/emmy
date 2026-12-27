@@ -238,7 +238,10 @@ box. Two operands of a value that are alike have no order of their own, and each
 leaves the table the fewest parameters (`paired`). The digits
 are the ones a loop is cut into (`normalize/digits.rs`). A group is made once, as the reading gave it, and nothing is
 matched again when the subroutine is built (`outline_matched`). The groups are made in the order of the value that
-reads the others first, and the body is read again after a round that made one.
+reads the others first, and a value goes into the subroutine of the value that reads it. A value that goes into more
+than one computation is made ahead of them (`read_beside`): two subroutines read it, or one and the body, and made
+behind them it would be written out in each, one computation at two places. A value that goes into one subroutine
+alone is a part of it, and what reads the part reads the whole. The body is read again after a round that made one.
 
 Beside the rule stands the kernel the cut reads, with every reduction a call as its reader takes it
 (`reductions_outlined`), and the first layer of the making, `value_subroutine`, the value over the bare coordinates it

@@ -560,6 +560,101 @@ fn heads(
     Ok(groups)
 }
 
+/// The values of `groups` to make ahead of the others, where there are any: the values of one subroutine that go
+/// into more than one computation, as the group and the place in it. The groups are made the value that reads the
+/// others first, and a value goes into the subroutine of the value that reads it. Where two read it that are
+/// subroutines of their own, or one and the body, it would be written out in both: one computation at two places.
+/// Made first, each of them calls it. Of several they are the ones that read none of the others. Values of
+/// `refused` are none.
+fn read_beside(
+    body: &Body,
+    groups: &[Vec<Vec<Site>>],
+    roots: &[Name],
+    refused: &HashSet<Name>,
+) -> Option<(usize, usize)> {
+    let reading = Readers::of(body);
+    let sets =
+        |(group, sets): (usize, &Vec<Vec<Site>>)| (0..sets.len()).map(move |set| (group, set));
+    let places: Vec<(usize, usize)> = groups.iter().enumerate().flat_map(sets).collect();
+    let names: Vec<Vec<Name>> = (places.iter())
+        .map(|(group, set)| groups[*group][*set].iter().map(Site::name).collect())
+        .collect();
+    let subroutine_of: HashMap<Name, usize> = (names.iter().enumerate())
+        .flat_map(|(at, held)| held.iter().map(move |name| (*name, at)))
+        .collect();
+    // The subroutines whose values read the value `name` with no value of another between, and `None` for the body
+    // itself: a store of it, or the value it is the subroutine of.
+    let readers = |name: Name| -> BTreeSet<Option<usize>> {
+        let (own, mut found) = (subroutine_of[&name], BTreeSet::new());
+        let (mut seen, mut open) = (HashSet::from([name]), vec![name]);
+        while let Some(next) = open.pop() {
+            let mut read_by = Vec::new();
+            reading.of_value(next, &mut read_by);
+            for stmt in read_by.iter().map(|at| &reading.stmts[*at]) {
+                if matches!(**stmt, Statement::Write(_)) {
+                    found.insert(None);
+                }
+                for value in stmt
+                    .defines()
+                    .into_iter()
+                    .filter(|_| stmt.nested().is_empty())
+                {
+                    match subroutine_of.get(&value) {
+                        _ if roots.contains(&value) => drop(found.insert(None)),
+                        Some(other) if *other != own => drop(found.insert(Some(*other))),
+                        _ if seen.insert(value) => open.push(value),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        found
+    };
+    // The computations a subroutine goes into: each a subroutine of its own, or the body. One that goes into one
+    // alone is a part of it, and what reads the part reads the whole.
+    fn goes_into(
+        at: usize,
+        names: &[Vec<Name>],
+        readers: &dyn Fn(Name) -> BTreeSet<Option<usize>>,
+        known: &mut HashMap<usize, Option<BTreeSet<Option<usize>>>>,
+    ) -> BTreeSet<Option<usize>> {
+        match known.get(&at) {
+            Some(Some(found)) => return found.clone(),
+            // Asked of itself: a subroutine of its own to whoever asks.
+            Some(None) => return BTreeSet::from([Some(at), None]),
+            None => drop(known.insert(at, None)),
+        }
+        let mut found = BTreeSet::new();
+        for reader in names[at].iter().flat_map(|name| readers(*name)) {
+            let whole = reader.map(|reader| {
+                let into = goes_into(reader, names, readers, known);
+                match (into.len(), into.first()) {
+                    (1, Some(Some(whole))) => *whole,
+                    _ => reader,
+                }
+            });
+            found.insert(whole);
+        }
+        known.insert(at, Some(found.clone()));
+        found
+    }
+    let mut known = HashMap::new();
+    let open = |at: &usize| names[*at].iter().all(|name| !refused.contains(name));
+    let found: Vec<usize> = (0..places.len())
+        .filter(open)
+        .filter(|at| goes_into(*at, &names, &readers, &mut known).len() > 1)
+        .collect();
+    // The one that reads none of the others: none of them goes into it.
+    let reads_none = |at: &&usize| {
+        let others = found.iter().filter(|other| other != at);
+        !others
+            .flat_map(|other| &names[*other])
+            .any(|name| readers(*name).contains(&Some(**at)))
+    };
+    let first = found.iter().find(reads_none).or(found.first())?;
+    Some(places[*first])
+}
+
 /// Whether the value is a subroutine at its one place: a loop repeats it or a store writes it, and it reads a
 /// buffer. A value of the coordinates alone computes nothing a box holds, and written over parameters it may be a
 /// copy of one.
@@ -605,6 +700,7 @@ fn repeated_among(
 pub(crate) fn repeated_work(body: &Body) -> Result<Body> {
     fn within(body: &Body, around: &[Arc<Axis>], roots: &[Name], step: bool) -> Result<Body> {
         let mut out = body.clone();
+        let mut refused: HashSet<Name> = HashSet::new();
         loop {
             // The groups are read of the body as it stands, the value that reads the others first: what it takes
             // with it is one computation then, and a group that lost a value so is read again.
@@ -616,13 +712,25 @@ pub(crate) fn repeated_work(body: &Body) -> Result<Body> {
                 })
                 .flatten()
                 .collect();
-            for group in heads(&out, around, roots, step)? {
+            let groups = heads(&out, around, roots, step)?;
+            // A value that is read beside the value that would take it is made ahead of every other, and the body
+            // is read again with it a call.
+            let ahead = read_beside(&out, &groups, roots, &refused);
+            let groups = match ahead {
+                Some((group, set)) => vec![vec![groups[group][set].clone()]],
+                None => groups,
+            };
+            for group in groups {
                 let defined = out.defined();
                 if (group.iter().flatten()).all(|site| defined.contains(&site.name()))
                     && let Some((kept, _)) =
                         outline_matched(&out, &group, roots, &|site| boxed(site, &stored))?
                 {
                     (out, made) = (kept, true);
+                } else if ahead.is_some() {
+                    // It is no subroutine after all: the others are made without it.
+                    refused.extend(group.iter().flatten().map(Site::name));
+                    made = true;
                 }
             }
             if !made {

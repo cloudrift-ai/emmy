@@ -187,6 +187,12 @@ fn normalize_uncached(body: &Body) -> Result<Body> {
         if one != *written {
             return written_out(&one).map(Some);
         }
+        // A chain among the statements is rolled ahead of the rule. The rule makes each state of it a subroutine,
+        // and the roll of those takes the run where two steps stand alike, which leaves out a first step from the
+        // neutral value.
+        if let Some(rolled) = repeated::chain_among_the_statements(written)? {
+            return written_out(&rolled).map(Some);
+        }
         ruled = repeated_work(written)?;
         let rolled = roll_chains(&ruled)?;
         if !rolled.ptr_eq(&ruled) {
@@ -195,9 +201,6 @@ fn normalize_uncached(body: &Body) -> Result<Body> {
         let folded = copies::copies_folded(&ruled);
         if !folded.ptr_eq(&ruled) {
             return written_out(&folded).map(Some);
-        }
-        if let Some(rolled) = repeated::chain_among_the_statements(written)? {
-            return written_out(&rolled).map(Some);
         }
         // PROTOTYPE: and last, a loop is cut where a choice in an index of its body turns. What its values hold has
         // been rolled by now, so a walk or the copies of a sum are cut by the loop they leave.

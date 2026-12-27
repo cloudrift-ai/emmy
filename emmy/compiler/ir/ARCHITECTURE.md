@@ -837,11 +837,13 @@ operation inside it is a value of its own, so no spelling of the sum computes a 
 
 The second layer is the rule for what is a subroutine, which reads the first and makes each value that is repeated work
 a subroutine. It goes in rounds. A round first writes each nest of the kernel's own loops as one loop
-(`nests_as_one_loop`, below), so the rule reads the kernel as it will stand. Then it names the repeated work, takes the
-first of these steps that has something to do, writes the body out again and starts over:
-- a chain among the values the rule named is rolled;
-- copies among those values are folded (below);
-- a chain among the statements, whose states no subroutine names, is rolled.
+(`nests_as_one_loop`, below), so the rule reads the kernel as it will stand. Then it takes the first of these steps
+that has something to do, writes the body out again and starts over:
+- a chain among the statements, whose states no subroutine names, is rolled, ahead of the rule: the rule makes each
+  state a subroutine, and the roll of those starts where two steps stand alike, past a first step from the neutral
+  value;
+- the repeated work is named, and a chain among the values the rule named is rolled;
+- copies among those values are folded (below).
 
 When none has, the body with its subroutines is the normal form. `normalize_body` is both layers; `written_out` is the
 first alone. The form is read off the computation: the subroutines a body was given are written out before the rule
