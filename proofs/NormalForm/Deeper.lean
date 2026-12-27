@@ -185,7 +185,8 @@ def Somewhere (r : ℤ × ℤ) : (n : ℕ) → List (WholeSum (n + 1)) → Prop
       rows.1 < rows.2
   | n + 1, sums => Somewhere r n (without sums)
 
-/-- **Two nests share a trip.** No trip is listed. -/
+/-- **Two nests share a trip,** with none listed. Where this is false they share none. Where it is true they share one if
+`Plain` holds. -/
 def Meets (L M : Loops (n + 1)) : Prop := Somewhere L.outermost n (L.ranges ++ M.ranges)
 
 /-! ### What several nests are together -/

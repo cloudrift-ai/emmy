@@ -207,7 +207,8 @@ theorem box_trips : ∀ {n : ℕ} (lo hi : Fin n → ℤ), (box lo hi).trips = t
 
 theorem box_full : ∀ {n : ℕ} {lo hi : Fin n → ℤ}, (∀ i, lo i < hi i) → (box lo hi).Full
   | 0, _, _, _ => trivial
-  | _ + 1, lo, hi, h => ⟨box_full fun i => h i.castSucc, fun x _ => by simpa [WholeSum.at] using Int.add_one_le_iff.2 (h (Fin.last _))⟩
+  | _ + 1, lo, hi, h => ⟨box_full fun i => h i.castSucc, fun x _ => by
+     simpa [WholeSum.at] using Int.add_one_le_iff.2 (h (Fin.last _))⟩
 
 theorem box_far : ∀ {n : ℕ} (lo hi : Fin n → ℤ) (g : WholeSum n) (i : Fin n),
     (box lo hi).far g i = if 0 ≤ g.times i then hi i - 1 else lo i
@@ -336,7 +337,8 @@ theorem low_up (s : WholeSum n) : ∀ {m : ℕ} {f : (Fin (n + 1) → ℤ) → �
       induction c with
       | zero => simpa using Low.zero (m + 1)
       | succ c ih =>
-        refine Eq.mp (congrArg _ (funext fun x => ?_)) (ih.add (hg.comp (a := fun x => (Fin.snoc x (s.at x + c) : Fin (n + 1) → ℤ)) (snoc_step s c)))
+        refine Eq.mp (congrArg _ (funext fun x => ?_)) (ih.add
+          (hg.comp (a := fun x => (Fin.snoc x (s.at x + c) : Fin (n + 1) → ℤ)) (snoc_step s c)))
         rw [← add_assoc, up_succ]; ring
       | pred c ih =>
         refine Eq.mp (congrArg _ (funext fun x => ?_)) (ih.sub
