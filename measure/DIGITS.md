@@ -190,7 +190,8 @@ By the number of parts written in it:
 - A sum gets longer where another expression read with it needs the digits: `a2` becomes
   `6144 * a2.6144 + 2048 * a2.2048 + 128 * a2.128 + a2.1`. This is the longest growth on real programs, by three parts.
   Over the three kinds it happened to 88 sums of the 414 programs, and to 2 of programs 127 and 128.
-- An expression that was no sum can get longer where the divisors do not nest or do not fit: `a0 / 2` beside a divisor of 3 becomes `(3 * a0.3 + a0.1) / 2`.
+- An expression that was no sum can get longer where the divisors do not nest or do not fit: `a0 / 2` beside a
+  divisor of 3 becomes `(3 * a0.3 + a0.1) / 2`.
 
 ## Checks
 
