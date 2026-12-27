@@ -184,14 +184,14 @@ theorem ends {L : Loops n} (full : L.Full) (i : Fin n) :
       past L.trips i = L.far (WholeSum.coordinate i) i + 1 := by
   constructor
   · obtain ⟨mem, most⟩ := far_most full ⟨fun j => -(WholeSum.coordinate i).times j, 0⟩
-    refine Stairs.first_is ⟨_, mem, rfl⟩ fun x hx => ?_
+    refine first_is ⟨_, mem, rfl⟩ fun x hx => ?_
     have neg (y : Fin n → ℤ) : (WholeSum.mk (fun j => -(WholeSum.coordinate i).times j) 0).at y = -y i := by
       rw [← WholeSum.coordinate_at i y]; simp [WholeSum.at, WholeSum.coordinate]
     have := most x hx
     rw [neg, neg] at this
     omega
   · obtain ⟨mem, most⟩ := far_most full (WholeSum.coordinate i)
-    refine Stairs.past_is ⟨_, mem, rfl⟩ fun x hx => ?_
+    refine past_is ⟨_, mem, rfl⟩ fun x hx => ?_
     have := most x hx
     rw [WholeSum.coordinate_at, WholeSum.coordinate_at] at this
     omega
@@ -287,10 +287,6 @@ theorem Low.neg : ∀ {m : ℕ} {f : M → ℤ}, Low m f → Low m fun x => -f x
 
 theorem Low.sub {m : ℕ} {f g : M → ℤ} (hf : Low m f) (hg : Low m g) : Low m fun x => f x - g x := by
   simpa only [sub_eq_add_neg] using hf.add hg.neg
-
-theorem Low.succ : ∀ {m : ℕ} {f : M → ℤ}, Low m f → Low (m + 1) f
-  | 0, f, hf => fun h x => by change f (x + h) - f x = 0; rw [hf, hf, sub_zero]
-  | _ + 1, _, hf => fun h => (hf h).succ
 
 /-- A map that takes a step to a step keeps the degree. -/
 theorem Low.comp {a : N → M} (step : ∀ h, ∃ k, ∀ x, a (x + h) = a x + k) : ∀ {m : ℕ} {f : M → ℤ}, Low m f →
@@ -392,15 +388,6 @@ end Low
 
 namespace Loops
 
-theorem sum_inside {L : Loops n} {s t : WholeSum n} (f : (Fin (n + 1) → ℤ) → ℤ) :
-    ∑ y ∈ (inside L s t).trips, f y = ∑ x ∈ L.trips, ∑ j ∈ Ico (s.at x) (t.at x), f (Fin.snoc x j) := by
-  rw [trips, withInner, sum_biUnion]
-  · exact sum_congr rfl fun x _ => sum_image fun j _ j' _ h => (Fin.snoc_inj.1 h).2
-  · intro x _ y _ ne
-    simp only [Function.onFun, disjoint_left, mem_image, not_exists, not_and]
-    rintro _ ⟨j, _, rfl⟩ j' _ h
-    exact ne (Fin.snoc_inj.1 h).1.symm
-
 theorem sum_over : ∀ {n : ℕ} {L : Loops n}, L.NeverCross → ∀ {m : ℕ} {f g : (Fin n → ℤ) → ℤ}, Low m g →
     (∀ x ∈ L.trips, f x = g x) → ∑ x ∈ L.trips, f x = L.sumOver m f
   | _, none, _, _, f, _, _, _ => by simp [trips, sumOver]
@@ -412,7 +399,7 @@ theorem sum_over : ∀ {n : ℕ} {L : Loops n}, L.NeverCross → ∀ {m : ℕ} {
     have row (x : Fin n → ℤ) (hx : x ∈ L.trips) := sum_differences (f := fun j => f (Fin.snoc x j)) (one x) (s.at x)
       (t.at x - s.at x).toNat fun i hi => same _ (snoc_mem.2 ⟨hx, by omega, by omega⟩)
     rw [sumOver, ← sum_over never.1 ((low_up t hg).sub (low_up s hg)) fun x hx => by rw [row x hx, ← inner x hx],
-      sum_inside]
+      trips, sum_withInner]
     refine sum_congr rfl fun x hx => ?_
     rw [row x hx, ← sum_up]
     rw [sum_congr rfl fun j hj => same _ (snoc_mem.2 ⟨hx, mem_Ico.1 hj⟩)]
@@ -450,7 +437,7 @@ theorem share_slices (L M : Loops (n + 2)) : ¬ Disjoint L.trips M.trips ↔
 
 theorem count_slices : ∀ L : Loops (n + 2), L.trips.card = ∑ y ∈ L.outer.outer.trips, (L.slice y).count
   | inside (inside L s t) u v => by
-    rw [trips, (inner_count _ _ _ _).1, ← Nat.cast_inj (R := ℤ), Nat.cast_sum, sum_inside, Nat.cast_sum]
+    rw [trips, (inner_count _ _ _ _).1, ← Nat.cast_inj (R := ℤ), Nat.cast_sum, trips, sum_withInner, Nat.cast_sum]
     refine sum_congr rfl fun y _ => ?_
     rw [Stairs.count_eq, Stairs.card_trips, Nat.cast_sum]
     refine sum_congr rfl fun i _ => ?_
@@ -744,11 +731,11 @@ theorem level (U : Finset (Fin (n + 1) → ℤ)) : (∃ W : Loops (n + 1), W.Ful
     rw [← outer] at hx
     have long := full.long hx
     constructor
-    · refine Stairs.first_is ⟨_, mem_rowAt.2 ⟨snoc_mem.2 ⟨hx, le_rfl, long⟩, Fin.init_snoc ..⟩, Fin.snoc_last ..⟩ ?_
+    · refine first_is ⟨_, mem_rowAt.2 ⟨snoc_mem.2 ⟨hx, le_rfl, long⟩, Fin.init_snoc ..⟩, Fin.snoc_last ..⟩ ?_
       intro y hy
       obtain ⟨mem, rfl⟩ := mem_rowAt.1 hy
       exact (mem_withInner.1 mem).2.1
-    · refine Stairs.past_is ⟨_, mem_rowAt.2 ⟨snoc_mem.2 ⟨hx, Int.le_sub_one_of_lt long, sub_one_lt _⟩,
+    · refine past_is ⟨_, mem_rowAt.2 ⟨snoc_mem.2 ⟨hx, Int.le_sub_one_of_lt long, sub_one_lt _⟩,
         Fin.init_snoc ..⟩, by rw [Fin.snoc_last]; ring⟩ ?_
       intro y hy
       obtain ⟨mem, rfl⟩ := mem_rowAt.1 hy
