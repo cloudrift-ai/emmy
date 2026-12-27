@@ -1,3 +1,5 @@
+import NormalForm.Bends
+import NormalForm.ByPieces
 import NormalForm.Cut
 import NormalForm.Facts
 import NormalForm.Main
@@ -631,5 +633,128 @@ example : Statement.share_ahead := share_ahead
 /-- info: 'NormalForm.share_ahead' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms share_ahead
+
+/-! ### Places with a threshold in a coordinate -/
+
+example : Statement.short_line := short_line
+example : Statement.coarsest_unique := coarsest_unique
+example : Statement.coarsest_fewest := coarsest_fewest
+example : Statement.coarsest_line := coarsest_line
+example : Statement.coarsest_values := coarsest_values
+example : Statement.place_one_piece := place_one_piece
+example : Statement.coarsest_fixed := coarsest_fixed
+example : Statement.pieces_number := pieces_number
+example : Statement.bent_trips := bent_trips
+example : Statement.bent_cells := bent_cells
+example : Statement.bent_reads := bent_reads
+example : Statement.bent_repeats := bent_repeats
+example : Statement.place_repeats := place_repeats
+example : Statement.pieces_meet := pieces_meet
+example : Statement.pieces_meet_alone := pieces_meet_alone
+example : Statement.bent_tie := bent_tie
+example : Statement.bent_tie_trip := bent_tie_trip
+example : Statement.bent_dependences := bent_dependences
+example : Statement.bent_share := bent_share
+example : Statement.piece_dependences := piece_dependences
+example : Statement.piece_share_back := piece_share_back
+example : Statement.bent_share_ahead := bent_share_ahead
+example : Statement.pieces_of_expressions := pieces_of_expressions
+example : Statement.threshold_pieces := threshold_pieces
+
+/-- info: 'NormalForm.short_line' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms short_line
+
+/-- info: 'NormalForm.coarsest_unique' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms coarsest_unique
+
+/-- info: 'NormalForm.coarsest_fewest' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms coarsest_fewest
+
+/-- info: 'NormalForm.coarsest_line' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms coarsest_line
+
+/-- info: 'NormalForm.coarsest_values' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms coarsest_values
+
+/-- info: 'NormalForm.place_one_piece' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms place_one_piece
+
+/-- info: 'NormalForm.coarsest_fixed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms coarsest_fixed
+
+/-- info: 'NormalForm.pieces_number' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms pieces_number
+
+/-- info: 'NormalForm.bent_trips' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms bent_trips
+
+/-- info: 'NormalForm.bent_cells' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms bent_cells
+
+/-- info: 'NormalForm.bent_reads' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms bent_reads
+
+/-- info: 'NormalForm.bent_repeats' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms bent_repeats
+
+/-- info: 'NormalForm.place_repeats' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms place_repeats
+
+/-- info: 'NormalForm.pieces_meet' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms pieces_meet
+
+/-- info: 'NormalForm.pieces_meet_alone' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms pieces_meet_alone
+
+/-- info: 'NormalForm.bent_tie' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms bent_tie
+
+/-- info: 'NormalForm.bent_tie_trip' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms bent_tie_trip
+
+/-- info: 'NormalForm.bent_dependences' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms bent_dependences
+
+/-- info: 'NormalForm.bent_share' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms bent_share
+
+/-- info: 'NormalForm.piece_dependences' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms piece_dependences
+
+/-- info: 'NormalForm.piece_share_back' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms piece_share_back
+
+/-- info: 'NormalForm.bent_share_ahead' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms bent_share_ahead
+
+/-- info: 'NormalForm.pieces_of_expressions' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms pieces_of_expressions
+
+/-- info: 'NormalForm.threshold_pieces' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms threshold_pieces
 
 end NormalForm
