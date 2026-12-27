@@ -244,8 +244,13 @@ pub fn unshared(body: &Body) -> Body {
         let over = e.map_children(&mut |child| fresh(child));
         Expression::new(over.0.expr.clone())
     }
+    unshared_as(body, &mut |e| fresh(e))
+}
+
+/// [`unshared`], each expression of the body what `copy` makes of it: `copy` gives nodes of its own.
+pub fn unshared_as(body: &Body, copy: &mut dyn FnMut(&Expression) -> Expression) -> Body {
     body.map(&mut |stmt| {
-        let stmt = Statement::copy_expressions(stmt, &mut |e| fresh(e));
+        let stmt = Statement::copy_expressions(stmt, &mut |e| copy(e));
         Some(vec![match &*stmt {
             Statement::Loop(l) => Arc::new(Statement::Loop(Loop {
                 axis: Arc::new((*l.axis).clone()),

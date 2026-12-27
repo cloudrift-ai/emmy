@@ -7,7 +7,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::outline::Passed;
 use crate::Name;
 use crate::axis::{Axis, Dim};
 use crate::expr::{Expression, SimplifyCtx};
@@ -48,23 +47,23 @@ pub(super) fn parameter(place: usize) -> Name {
 /// `passed`, expressions of the coordinates `axes`, as parameters: each is one, in the order the value reads them.
 /// `None` where one takes no range of values a kernel has.
 pub(super) fn made_of(
-    passed: &[Passed],
+    passed: &[Expression],
     axes: &HashMap<Name, Arc<Axis>>,
     ctx: &SimplifyCtx,
 ) -> Option<(Vec<Expression>, Vec<Parameter>)> {
     let end = |value: i128| i64::try_from(value).ok().filter(|end| end.abs() < 1 << 40);
     let mut parameters = Vec::with_capacity(passed.len());
     for held in passed {
-        let own = held.value.as_var().and_then(|name| axes.get(name));
+        let own = held.as_var().and_then(|name| axes.get(name));
         let axis = own
             .filter(|axis| !axis.extent.is_static())
             .map(|axis| axis.extent.clone());
         if axis.is_none() {
-            let range = held.value.range(ctx)?;
+            let range = held.range(ctx)?;
             end(range.lo).and(end(range.hi))?;
         }
         parameters.push(Parameter {
-            value: held.value.clone(),
+            value: held.clone(),
             axis,
         });
     }

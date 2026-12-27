@@ -163,6 +163,15 @@ guard.
   it: a range that reads two outer loops, a guard beside a range, and nests deeper than one outer and one inner
   loop. **The cover as built does not take this yet:** it refuses a part whose range follows another coordinate.
 
+- #1757, deeper nests and guards. A nest of any depth whose starts and stops are whole-number sums of the loops
+  around them: its count is a formula where no start is past its stop, the least and the greatest of a coordinate
+  are read at two trips with none listed, and the cover is found level by level. A guard is more parts: a part
+  under a guard is one or two parts cut where two lines cross, so a guard needs no rule of its own, and a box under
+  `j <= i` and the triangle written with a range come to the same parts. **One condition: every part must be full,**
+  a trip of the loops around it for every trip of each loop. `j in i + k..4` under a 4 by 2 box has none at `i = 3`,
+  `k = 1`, and has to be cut into full parts first; that cut is not proved yet. Other limits: a guard that takes
+  the inner coordinate by another number than 0, 1 or -1, and ranges that cross, which have no closed count.
+
 ## The subroutine rule
 
 Two values are candidates where they compute the same thing from what they load, as `ea5fba3f5` reads a value: that

@@ -44,15 +44,15 @@ mod placed;
 pub(crate) use placed::Placed;
 
 /// A ratio of two integers, in lowest terms, the divisor above zero.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Ratio(i128, i128);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Ratio(pub(crate) i128, pub(crate) i128);
 
 impl Ratio {
-    fn of(value: i128) -> Ratio {
+    pub(crate) fn of(value: i128) -> Ratio {
         Ratio(value, 1)
     }
 
-    fn new(over: i128, under: i128) -> Ratio {
+    pub(crate) fn new(over: i128, under: i128) -> Ratio {
         if under == 1 {
             return Ratio(over, 1);
         }
@@ -60,19 +60,19 @@ impl Ratio {
         Ratio(over / by, under / by)
     }
 
-    fn times(self, other: Ratio) -> Ratio {
+    pub(crate) fn times(self, other: Ratio) -> Ratio {
         Ratio::new(self.0 * other.0, self.1 * other.1)
     }
 
-    fn less(self, other: Ratio) -> Ratio {
+    pub(crate) fn less(self, other: Ratio) -> Ratio {
         Ratio::new(self.0 * other.1 - other.0 * self.1, self.1 * other.1)
     }
 
-    fn over(self, other: Ratio) -> Ratio {
+    pub(crate) fn over(self, other: Ratio) -> Ratio {
         Ratio::new(self.0 * other.1, self.1 * other.0)
     }
 
-    fn is_zero(self) -> bool {
+    pub(crate) fn is_zero(self) -> bool {
         self.0 == 0
     }
 
@@ -1018,7 +1018,7 @@ fn in_digits(
 }
 
 /// The greatest common divisor.
-fn common(a: i128, b: i128) -> i128 {
+pub(crate) fn common(a: i128, b: i128) -> i128 {
     match b {
         0 => a.abs(),
         _ => common(b, a % b),

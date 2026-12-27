@@ -213,19 +213,29 @@ for each statement the body has is refused: a chain of subroutines each read at 
 holds. The bound is one nest's, since the nests beside it are work of their own. Placement and the merges of sibling
 loops then share what two expanded bodies have in common.
 
-**Sibling loops** (`normalize/siblings.rs`). Two steps, and what is one computation at several places is the
-`solver` module's to say in both. The stores of a buffer are read as the rule reads values (`Sites`, `by_value`), each
-with the entries of its cell among what it reads: those that are one computation and fill the box the solver gives are
-one nest over it (`nests_that_go_on`), whatever parts the loop was given in. Sibling nests share their loops pair by
-pair (`nests_over_shared_loops`): which loops are one (`sharing`), and whether the two may run in step (`in_step`). A
+**Sibling loops** (`normalize/siblings.rs`). Two steps. The stores of a buffer are read as the rule reads values
+(`Sites`, `by_value`), each with the entries of its cell among what it reads: those that are one computation are one
+nest (`nests_that_go_on`) where they fill their cover, whatever parts the loop was given in. The cover is read off the
+stores with no search (`normalize/cover.rs`): the steps their own loops take, each as fine as the parts of one line
+stand apart, the box the starts of those lines form, and the ranges from the least and the greatest the parts reach.
+The count judges it, the trips of the cover against the trips of the stores, and the stores are one nest all together
+or not at all. Sibling nests share their loops pair by pair (`nests_over_shared_loops`), and there what is one
+computation at two places is the `solver` module's to say: which loops are one (`sharing`), and whether the two may
+run in step (`in_step`). A
 loop of reductions alone is a nest of its one loop, and shares it with another that walks alike and that it does not
 wait on, so there is no merge of reduce loops beside this. A nest that reads its own stores back shares no loop.
 
 **The rule** (`normalize/repeated.rs`) puts the values of one computation in groups, each the values that are
 one subroutine (`by_value`), and asks each group whether it is repeated work. A value is read as a `Site` of
-`normalize/outline.rs`: its cone, every expression the cone reads of the outside an argument, and every place it loads
-a buffer at. The values alike once their integers are left out are one group, and the table of what each passes goes to
-the `solver` module, which gives the parameters: the set of arguments and digits with the smallest box. The digits
+`normalize/outline.rs`: its cone with what it reads of the coordinates outside taken out of it whole. An integer of
+coordinates is a place where it reads the outside alone, and what it adds of the outside to the cone's own loops is a
+place, coordinates and number together: an entry of an index, an argument of a call, a side of a choice. A test of two
+integers is how far apart they are, one place. The range of a loop, a constant, the test of a branch and a factor of a
+product hold no place, and what they read of the outside is an argument. A reading is of the cone alone and is kept
+for the process. The values alike once their places and integers are left out are one group, and the table of what
+each passes goes to the `solver` module, which gives the parameters: the set of arguments and digits with the smallest
+box. Two operands of a value that are alike have no order of their own, and each value has them read in the order that
+leaves the table the fewest parameters (`paired`). The digits
 are the ones a loop is cut into (`normalize/digits.rs`). A group is made once, as the reading gave it, and nothing is
 matched again when the subroutine is built (`outline_matched`). The groups are made in the order of the value that
 reads the others first, and the body is read again after a round that made one.

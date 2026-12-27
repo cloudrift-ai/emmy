@@ -15,48 +15,10 @@ use super::outline::sum_of;
 use crate::Name;
 use crate::expr::{Affine, Expression, SimplifyCtx};
 use crate::solver::digits::in_their_digits;
-use crate::solver::kept_name;
+use crate::solver::{Ratio, common, kept_name};
 
 /// What a trip reads and writes, entry by entry.
 type Point = Vec<i128>;
-
-/// A ratio of two whole numbers in lowest terms, the divisor above nought.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-struct Ratio(i128, i128);
-
-fn common(a: i128, b: i128) -> i128 {
-    let (mut a, mut b) = (a.abs(), b.abs());
-    while b != 0 {
-        (a, b) = (b, a % b);
-    }
-    a
-}
-
-impl Ratio {
-    fn new(over: i128, under: i128) -> Ratio {
-        let by = common(over, under).max(1) * under.signum();
-        Ratio(over / by, under / by)
-    }
-
-    fn less(self, other: Ratio) -> Option<Ratio> {
-        let over = (self.0.checked_mul(other.1)?).checked_sub(other.0.checked_mul(self.1)?)?;
-        Some(Ratio::new(over, self.1.checked_mul(other.1)?))
-    }
-
-    fn times(self, other: Ratio) -> Option<Ratio> {
-        Some(Ratio::new(
-            self.0.checked_mul(other.0)?,
-            self.1.checked_mul(other.1)?,
-        ))
-    }
-
-    fn over(self, other: Ratio) -> Option<Ratio> {
-        Some(Ratio::new(
-            self.0.checked_mul(other.1)?,
-            self.1.checked_mul(other.0)?,
-        ))
-    }
-}
 
 /// One part: the point of its first trip, and for each of its loops of two trips or more the step it takes and how
 /// many trips it has, the step walked from the end that puts it above nought.
@@ -112,36 +74,37 @@ fn part(row: &[Expression], ctx: &SimplifyCtx) -> Option<Part> {
 /// directions are solved at, which are the same for every step. `None` where the directions are not independent.
 fn along(directions: &[Point], step: &[i128]) -> Option<(Vec<Ratio>, Vec<Ratio>)> {
     let (width, count) = (step.len(), directions.len());
-    let whole = |value: i128| Ratio(value, 1);
     let mut rows: Vec<Vec<Ratio>> = (0..width)
         .map(|entry| {
-            let held = directions.iter().map(|direction| whole(direction[entry]));
-            held.chain([whole(step[entry])]).collect()
+            let held = directions
+                .iter()
+                .map(|direction| Ratio::of(direction[entry]));
+            held.chain([Ratio::of(step[entry])]).collect()
         })
         .collect();
     let mut solved: Vec<usize> = Vec::with_capacity(count);
     for column in 0..count {
-        let open = |row: &usize| !solved.contains(row) && rows[*row][column].0 != 0;
+        let open = |row: &usize| !solved.contains(row) && !rows[*row][column].is_zero();
         let pivot = (0..width).find(open)?;
         let by = rows[pivot][column];
         for held in rows[pivot].iter_mut() {
-            *held = held.over(by)?;
+            *held = held.over(by);
         }
         for row in (0..width).filter(|row| *row != pivot) {
             let times = rows[row][column];
-            if times.0 == 0 {
+            if times.is_zero() {
                 continue;
             }
             let from = rows[pivot].clone();
             for (held, taken) in rows[row].iter_mut().zip(from) {
-                *held = held.less(taken.times(times)?)?;
+                *held = held.less(taken.times(times));
             }
         }
         solved.push(pivot);
     }
     let times = solved.iter().map(|row| rows[*row][count]).collect();
     let left = (0..width).map(|row| match solved.contains(&row) {
-        true => whole(0),
+        true => Ratio::of(0),
         false => rows[row][count],
     });
     Some((times, left.collect()))
@@ -194,7 +157,7 @@ fn box_of(points: &BTreeSet<Point>) -> Option<(Point, Vec<(Point, i128)>)> {
 /// by their place ([`kept_name`]).
 pub(super) struct Cover {
     pub extents: Vec<i64>,
-    pub holes: Vec<Expression>,
+    pub entries: Vec<Expression>,
 }
 
 /// The cover of the parts `table`, each the row it passes and the ranges it stands under. `None` where it is not
@@ -230,7 +193,7 @@ pub(super) fn cover(table: &[(Vec<Expression>, &SimplifyCtx)]) -> Option<Cover> 
         let (_, first) = &held[0];
         for (_, times) in held {
             for (at, (own, from)) in times.iter().zip(first).enumerate() {
-                let apart = own.less(*from)?;
+                let apart = own.less(*from);
                 finer[at] = finer[at] / common(finer[at], apart.1) * apart.1;
             }
         }
@@ -252,7 +215,7 @@ pub(super) fn cover(table: &[(Vec<Expression>, &SimplifyCtx)]) -> Option<Cover> 
         for (at, times) in held {
             let mut moved = Vec::with_capacity(directions.len());
             for ((own, from), by) in times.iter().zip(from).zip(&finer) {
-                let apart = own.less(*from)?;
+                let apart = own.less(*from);
                 moved.push(apart.0.checked_mul(by / apart.1)?);
             }
             placed.push((*at, moved));
@@ -278,7 +241,7 @@ pub(super) fn cover(table: &[(Vec<Expression>, &SimplifyCtx)]) -> Option<Cover> 
     let sides = steps.into_iter().zip(reach).chain(edges);
     let sides: Vec<(Point, i128)> = sides.collect();
     let small = |value: i128| i64::try_from(value).ok();
-    let holes = (0..width).map(|entry| {
+    let entries = (0..width).map(|entry| {
         let terms = sides.iter().enumerate().map(|(place, (step, _))| {
             Some((small(step[entry])?, Expression::var(&kept_name(place))))
         });
@@ -287,7 +250,7 @@ pub(super) fn cover(table: &[(Vec<Expression>, &SimplifyCtx)]) -> Option<Cover> 
         Some(sum_of(terms, small(corner[entry])?))
     });
     Some(Cover {
-        holes: holes.collect::<Option<_>>()?,
+        entries: entries.collect::<Option<_>>()?,
         extents: (sides.iter())
             .map(|(_, extent)| small(*extent))
             .collect::<Option<_>>()?,
@@ -316,7 +279,7 @@ mod tests {
         let found = cover(&table)?;
         Some((
             found.extents,
-            found.holes.iter().map(Expression::text).collect(),
+            found.entries.iter().map(Expression::text).collect(),
         ))
     }
 
@@ -397,10 +360,10 @@ mod tests {
                 &["_k0"],
             ),
         ];
-        for (parts, extents, holes) in rows {
+        for (parts, extents, entries) in rows {
             let (found, held) = covered(parts).unwrap_or_else(|| panic!("{parts:?}"));
-            let holes: Vec<String> = holes.iter().map(|held| held.to_string()).collect();
-            assert_eq!((&found[..], held), (*extents, holes), "{parts:?}");
+            let entries: Vec<String> = entries.iter().map(|held| held.to_string()).collect();
+            assert_eq!((&found[..], held), (*extents, entries), "{parts:?}");
         }
         // Three lines that are no box, and an entry that is no sum.
         assert!(covered(&[(&["0"], &[]), (&["1"], &[]), (&["3"], &[])]).is_none());

@@ -879,8 +879,48 @@ the join holds it: one product bound to two stored buffers, which gave "two subr
 `b[j] = x[j]` and `b[7 - k] = y[k]`: the one given last must store last, and the normal form puts the two in an
 order of its own whichever was given first. It does so on every saved build of this branch. On main such a kernel
 was refused; the branch dropped that check and wrote the test to ask for the order given. Either the check comes
-back, or two stores keep their order wherever they can store one cell, which is one question to the decision. The
-owner's to say.
+back, or two stores keep their order wherever they can store one cell, which is one question to the decision.
+
+**The owner: "Keep their order."** Built, not committed. The order of a kernel's statements let two stores of one
+buffer stand either way round, since a kernel stores each cell once. Now a store stands behind an earlier store of
+the same buffer where the two may store one cell at one trip of the loops around them: some trips of the loops of
+each give one cell. That is one test of whole-number sums over the two sets of trips, with each loop inside its
+stated range, and they may wherever the decision does not say it fails everywhere. Entries that take no value in
+common settle it with no decision.
+
+- `b[j] = x[j]` and `b[7 - k] = y[k]` keep the order they were given, both ways round. The test passes, and the
+  two orders are two reviewed answer kernels; the second failed before.
+- Stores of other cells stay free: `B[k]` over `4..8` and `B[j]` over `0..4` are one form in either order, a third
+  answer kernel. The first build of this read a loop over its whole axis and not its range, and moved seven test
+  kernels for it; with the ranges read none of the 1,474 moves.
+- A guard is not read: two stores of one cell under tests that exclude each other keep their order. Sound, and one
+  form less than could be.
+- The same 80 nodes fail, the crate's tests are as before, the Loop IR tests fail at 5 where they failed at 6, and
+  the gated-delta kernel takes the same time.
+
+So of the 14 tests with wrong values, 13 compute right values and none is known to compute a wrong one: the third
+roll test fails by its form.
+
+### Third cleanup, 2026-12-27
+
+The owner: "Rerun berserk, and while it's running do another cleanup pass". Not committed.
+
+| Found | Done |
+| --- | --- |
+| A second ratio type and a second common divisor, written for the cover beside the solver's | The cover uses the solver's |
+| A record of one field around each expression a cone passes | Gone: the expression stands as it is |
+| The copying of a body so each node is its own, written again for the reading of places | One copy, which takes what to do at each expression |
+| The entries of a cover called holes | Called entries |
+| Loads had a reading of their own for the places of their index, beside the reading of every other integer | Gone: an entry of an index is read as every integer is, and a coordinate alone there is a place |
+
+The last one moved one test kernel, and for the better: a recurrence called at step 1 by one value and at any step
+by others was two subroutines, and is one now, called at 1. An argument of a call that is a coordinate alone was an
+argument of the cone before and is a place now, as an entry of a load already was. The same 80 nodes fail, the
+crate's tests are as before, and the change is 150 lines less than it adds.
+
+Not done, and why: the two ways a subroutine's parameters are found (the cover for stores, the solver for values)
+are still two, since the second goes only when the rule for what is a subroutine is moved; four greatest common
+divisors stand in four modules, three of them older than this work.
 
 ## The exact-box check
 
