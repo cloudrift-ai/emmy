@@ -1458,6 +1458,45 @@ assumptions of the join; the limit of 5 as corrected; and for 6, that the depths
 stopping at the first loop that is not legal finds them. Still only argued: the covering test for calls of 3, and the
 closure of 6.
 
+## A note from the Lean session, 2026-12-27: one rule
+
+Information the proofs session sent at the owner's word. Nothing in it is a decision, and nothing here is built on
+it yet. Its marks are kept: LEAN is checked by the build there, JUDGED is read from records, MINE is that session's
+view.
+
+- **The one rule** (LEAN, `claude/nf-lean-core`, 29 statements). The form is read off what a description says, never
+  off how it was written: guess a description, check that it says exactly the given thing, take the first guess
+  that does. A missed guess costs a longer form, never a second form. For the code (MINE): every branch of the
+  normalizer is a question about the set, or the table of terms, answered exactly. It can still break in three
+  places: a check given up on a budget, the fallback "as written" when no guess checks, and a guess that reads the
+  parts a set came in.
+- **Short cuts, not rules.** Repeated work is one emptiness question (the arguments are one-to-one on the trips).
+  "Parts make up the guess" is three: a part outside, two parts that overlap, something missing. The count answers
+  one of them where sizes are known. A box in an unknown direction is read off the set from its least cells.
+  Measured there on this branch at `c752a603d`: the decision answered all 15,024 recorded questions, and repeated
+  work is about 1% of lowering, so no short cut for it is earned by time.
+- **Not to build on:** ranges that follow another loop, guards, deeper nests, the cut into full nests. No measured
+  join has such a part.
+- **The 37 known two-form cases** (JUDGED): 19 a step that looked at the spelling (4 open: the two taps of a window,
+  `0..3 of 8` against `0..3`, two sets of cells), 11 the table of terms decides and the code does not read it off
+  the table (4 open), 5 need a decision (4 open: `fold_beside_store`, a form that goes back and forth,
+  `ring_of_a_state_and_three_values`, `step_and_value_that_wait_under_shared_loops`), 2 other
+  (`divisors_that_do_not_nest`, a form that follows the bound of a named size).
+- **A missing test: added, 2026-12-27** (the owner: add it). `expr/presburger.rs` had three tests, a table of
+  hand-written rows and two on polyhedra, and none held its answers to listed values. The new one asks 3,015 tests
+  (3,000 random, to depth three, and fifteen of the written rows at small sizes) over 108 points, each three ways:
+  everywhere or nowhere, somewhere, and where the tests ahead failed; and 3,000 polyhedra inside the box. Every
+  answer is what the listing tells, a `None` only where the test holds at some points and fails at others. It
+  found no fault. It fails when the procedure is broken on purpose: nine places were tried, in the reading of a
+  comparison, a quotient and a bound, and in the solver (the divisor check, the floor of a bound, the dark shadow,
+  the search between the shadows), and every one that changes an answer is caught. Not covered: numbers large
+  enough to outgrow the arithmetic, more than three coordinates, and questions recorded from real programs.
+- **The owner's, not taken:** what "for a named size" means (all sizes, large ones, or from a stated least size);
+  the rule for which nests share loops; whether a stored cell is read as a cell or as its value.
+- **Results that would go** if the proofs are cut to the small theory: `Work`, `Flat`, `Digits`, `Cover`, `Stairs`,
+  `Deeper`, `Levels`, `Cut`. This plan cites `Work.lean` (#1749) for repeated work, and the polyhedra plan cites the
+  cover and the count (#1754), the directions (#1755) and the deeper nests (#1757). No code cites a proof.
+
 ## Open
 
 These are the user's to decide.

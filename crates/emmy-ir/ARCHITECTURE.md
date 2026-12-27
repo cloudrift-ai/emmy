@@ -50,7 +50,9 @@ and `identity.rs`. Every file imports what it uses by name; no child module take
   simplifier folds a test that always holds, a choice that is one of its sides wherever the other is taken, and a
   least or a greatest one side of which is never past the other. The integer polyhedron asks the same decision
   whether a point is left and what its constraints imply, and a select asks it which of its branches are reached
-  where the tests ahead failed: nothing else decides a test. A literal keeps Python's number
+  where the tests ahead failed: nothing else decides a test. Its own test holds it to a listing: random tests of
+  such sums at sizes small enough to ask at every point, where what it tells is what the list of values tells. A
+  literal keeps Python's number
   model (`Num`: int, float or bool, equal by value) because a stored kernel's text spells it that way, and is typed by a
   `LitType`. Integer rewrites are checked: a product that would overflow declines the rewrite rather than fold wrong.
   The two kinds of scalar arithmetic the IR has are the two expression classes (`ExprClass`), each a predicate over the

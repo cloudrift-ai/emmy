@@ -808,4 +808,223 @@ mod tests {
             "1 <= 3 * j - 2 * i + 1"
         ]));
     }
+
+    /// What `e` comes to at a point, a test as 1 or 0, by the reading the module states: a quotient by a number
+    /// floors, and a remainder is what the quotient leaves. It shares nothing with the decision.
+    fn value(e: &Expression, at: &HashMap<Name, i64>) -> i64 {
+        match &**e {
+            Expr::Var(name) => at[name],
+            Expr::Literal(lit) => lit.value.int().unwrap_or(lit.value.truthy() as i64),
+            Expr::Ternary(test, one, other) => match value(test, at) != 0 {
+                true => value(one, at),
+                false => value(other, at),
+            },
+            _ => {
+                let (op, sides) = e.operation().expect("an operation");
+                let of: Vec<i64> = sides.iter().map(|side| value(side, at)).collect();
+                match op {
+                    Operation::Negative => -of[0],
+                    Operation::Add => of[0] + of[1],
+                    Operation::Subtract => of[0] - of[1],
+                    Operation::Multiply => of[0] * of[1],
+                    Operation::Divide | Operation::FloorDivide => of[0].div_euclid(of[1]),
+                    Operation::Remainder => of[0].rem_euclid(of[1]),
+                    Operation::Minimum => of[0].min(of[1]),
+                    Operation::Maximum => of[0].max(of[1]),
+                    Operation::Less => (of[0] < of[1]) as i64,
+                    Operation::LessEqual => (of[0] <= of[1]) as i64,
+                    Operation::Greater => (of[0] > of[1]) as i64,
+                    Operation::GreaterEqual => (of[0] >= of[1]) as i64,
+                    Operation::Equal => (of[0] == of[1]) as i64,
+                    Operation::NotEqual => (of[0] != of[1]) as i64,
+                    Operation::LogicalAnd => (of[0] != 0 && of[1] != 0) as i64,
+                    Operation::LogicalOr => (of[0] != 0 || of[1] != 0) as i64,
+                    other => panic!("no value of {other:?}"),
+                }
+            }
+        }
+    }
+
+    /// A run of numbers a seed decides.
+    struct Random(u64);
+
+    impl Random {
+        fn below(&mut self, count: usize) -> usize {
+            self.0 = (self.0)
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((self.0 >> 33) as usize) % count
+        }
+
+        /// A sum of the kinds the decision reads, over `a`, `b` and `c`.
+        fn sum(&mut self, depth: usize) -> String {
+            let pick = match depth {
+                0 => self.below(2),
+                _ => self.below(10),
+            };
+            let side = |random: &mut Random| random.sum(depth.saturating_sub(1));
+            match pick {
+                0 => ["a", "b", "c"][self.below(3)].to_string(),
+                1 => self.below(7).to_string(),
+                2 => format!("({} + {})", side(self), side(self)),
+                3 => format!("({} - {})", side(self), side(self)),
+                4 => format!("({} * {})", 2 + self.below(3), side(self)),
+                5 => format!("({} / {})", side(self), 2 + self.below(4)),
+                6 => format!("({} % {})", side(self), 2 + self.below(4)),
+                7 => format!("minimum({}, {})", side(self), side(self)),
+                8 => format!("maximum({}, {})", side(self), side(self)),
+                _ => format!(
+                    "({} ? {} : {})",
+                    self.test(depth - 1),
+                    side(self),
+                    side(self)
+                ),
+            }
+        }
+
+        /// A test of such sums.
+        fn test(&mut self, depth: usize) -> String {
+            let joined = match depth {
+                0 => 0,
+                _ => self.below(4),
+            };
+            match joined {
+                1 => format!("({} && {})", self.test(depth - 1), self.test(depth - 1)),
+                2 => format!("({} || {})", self.test(depth - 1), self.test(depth - 1)),
+                _ => {
+                    let op = ["<", "<=", ">", ">=", "==", "!="][self.below(6)];
+                    format!("{} {op} {}", self.sum(depth), self.sum(depth))
+                }
+            }
+        }
+    }
+
+    /// The decision is held to a listing. Under `a` in 0..5, `b` in -2..4 and `c` in 0..4 below `a + 1` there are
+    /// 108 points, and a test is asked at each of them: what the decision tells of the test is what the list of its
+    /// values tells, whether it holds everywhere, somewhere, or where the tests ahead of it failed. A test here is
+    /// whole, so the decision answers nothing only where the test holds at some points and fails at others. The
+    /// rows written above are asked again at these sizes, and the points of a polyhedron are held to the same list.
+    #[test]
+    fn the_decision_tells_what_a_listing_of_values_tells() {
+        let ctx = SimplifyCtx::empty()
+            .extend("a", Interval::new(0, 4), None)
+            .extend("b", Interval::new(-2, 3), None)
+            .extend("c", Interval::new(0, 3), Some(parse("a + 1").unwrap()));
+        let mut points: Vec<HashMap<Name, i64>> = Vec::new();
+        for (a, b, c) in
+            (0..5).flat_map(|a| (-2..4).flat_map(move |b| (0..4).map(move |c| (a, b, c))))
+        {
+            if c < a + 1 {
+                points.push(HashMap::from([
+                    ("a".into(), a),
+                    ("b".into(), b),
+                    ("c".into(), c),
+                ]));
+            }
+        }
+        // What a list of truths tells: all, none, or neither.
+        let listed =
+            |held: &[bool]| match (held.iter().all(|held| *held), held.iter().any(|held| *held)) {
+                (true, true) => Some(true),
+                (_, false) => Some(false),
+                _ => None,
+            };
+        let mut random = Random(20261227);
+        let written = [
+            "1 == c % 2 || 1 != c",
+            "c / 2 < 2",
+            "a < b || b <= a",
+            "a < b && b < a + 1",
+            "a / 2 == b / 2 || a != b",
+            "minimum(a, b) <= b && b <= maximum(a, b)",
+            "2 * a == 2 * b + 1",
+            "3 * a == 2 * b + 1",
+            "6 * (b / 6) + b % 6 == b",
+            "b / 6 == b / 2 / 3",
+            "2 * ((1 <= c ? c : 0) / 2) + c % 2 == c",
+            "b % 2 == 0 || b % 4 == 1 || b % 4 == 3",
+            "c <= a",
+            "c < a",
+            "a != b && a / 2 == b / 2",
+        ];
+        let mut asked: Vec<String> = written.iter().map(|test| test.to_string()).collect();
+        asked.extend((0..3000).map(|at| random.test(1 + at % 3)));
+        for (at, text) in asked.iter().enumerate() {
+            let test = parse(text).unwrap();
+            let held: Vec<bool> = points
+                .iter()
+                .map(|point| value(&test, point) != 0)
+                .collect();
+            assert_eq!(decided(&test, &ctx), listed(&held), "{text}");
+            assert_eq!(
+                somewhere(&test, &ctx),
+                Some(held.contains(&true)),
+                "somewhere {text}"
+            );
+            // Where the tests ahead failed: the two tests asked before this one.
+            let ahead: Vec<Expression> = (asked[at.saturating_sub(at % 3)..at].iter())
+                .map(|text| parse(text).unwrap())
+                .collect();
+            let left: Vec<bool> = (points.iter().zip(&held))
+                .filter(|(point, _)| ahead.iter().all(|test| value(test, point) == 0))
+                .map(|(_, held)| *held)
+                .collect();
+            assert_eq!(
+                decided_where(&test, &ahead, &ctx),
+                listed(&left),
+                "{text} where {ahead:?} failed"
+            );
+        }
+        // The points of a polyhedron: sums that are nought or at least nought, inside the box of the points.
+        use crate::expr::Constraint;
+        let sides = [
+            "0 <= a",
+            "a <= 4",
+            "0 - 2 <= b",
+            "b <= 3",
+            "0 <= c",
+            "c <= 3",
+        ];
+        for _ in 0..3000 {
+            let mut tests: Vec<String> = sides.iter().map(|side| side.to_string()).collect();
+            for _ in 0..1 + random.below(3) {
+                let by: Vec<usize> = (0..3).map(|_| random.below(7)).collect();
+                let op = ["<=", "==", "<"][random.below(3)];
+                let (left, right) = (
+                    format!("{} * a + {} * b + {}", by[0], by[1], random.below(9)),
+                    format!("{} * c + {}", by[2], random.below(9)),
+                );
+                match random.below(2) {
+                    0 => tests.push(format!("{left} {op} {right}")),
+                    _ => tests.push(format!("{right} {op} {left}")),
+                }
+            }
+            let read: Vec<Option<Constraint>> = (tests.iter())
+                .map(|test| Constraint::of(&parse(test).unwrap(), &|_| true))
+                .collect();
+            // A comparison that names no coordinate is no constraint, and is left to the listing of the others.
+            let (read, tests): (Vec<Constraint>, Vec<&String>) = (read.into_iter().zip(&tests))
+                .filter_map(|(read, test)| Some((read?, test)))
+                .unzip();
+            let nought: Vec<&Affine> = read
+                .iter()
+                .filter(|held| held.equality)
+                .map(|held| &held.sum)
+                .collect();
+            let least: Vec<&Affine> = read
+                .iter()
+                .filter(|held| !held.equality)
+                .map(|held| &held.sum)
+                .collect();
+            let box_points =
+                (0..5).flat_map(|a| (-2..4).flat_map(move |b| (0..4).map(move |c| (a, b, c))));
+            let any = box_points.into_iter().any(|(a, b, c)| {
+                let point = HashMap::from([("a".into(), a), ("b".into(), b), ("c".into(), c)]);
+                tests
+                    .iter()
+                    .all(|test| value(&parse(test).unwrap(), &point) != 0)
+            });
+            assert_eq!(nowhere(&nought, &least), !any, "{tests:?}");
+        }
+    }
 }
