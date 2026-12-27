@@ -2,6 +2,7 @@ import NormalForm.Bends
 import NormalForm.ByPieces
 import NormalForm.Cut
 import NormalForm.Facts
+import NormalForm.InDigits
 import NormalForm.Merge
 import NormalForm.OnRange
 import NormalForm.OneToOne
@@ -9,6 +10,7 @@ import NormalForm.OnePlace
 import NormalForm.Rebuild
 import NormalForm.Split
 import NormalForm.Tied
+import NormalForm.Tightest
 
 /-!
 # Kernels the definitions are checked on
@@ -1270,6 +1272,149 @@ example : ¬ WorkRepeats lowerTrips fun (_ : Unit) v => (v 0 : ℤ) + v 1 := by
   exact ne (funext (Fin.forall_fin_two.2 ⟨by omega, by omega⟩))
 
 end Work
+
+/-! ### Comparisons of two loop coordinates and a number
+
+Variable 0 is nought, 1 is `i` and 2 is `j`, by their places in the text. Each answer is computed in Lean's own kernel,
+from the closure. -/
+
+section Differences
+
+open DifferenceTest
+
+/-- `x a <= x b + c` -/
+def atMost {n : ℕ} (a b : Fin (n + 1)) (c : ℤ := 0) : DifferenceTest n := .le ⟨a, b, c⟩
+/-- `x a < x b + c` -/
+def below {n : ℕ} (a b : Fin (n + 1)) (c : ℤ := 0) : DifferenceTest n := .le ⟨a, b, c - 1⟩
+/-- `x a == x b + c` -/
+def equals {n : ℕ} (a b : Fin (n + 1)) (c : ℤ := 0) : DifferenceTest n := .and (atMost a b c) (atMost b a (-c))
+
+/-- `for i in 0..8: for j in 0..i + 1` -/
+def byRow : List (DifferenceLoop 2) := [⟨1, (0, 0), (0, 8)⟩, ⟨2, (0, 0), (1, 1)⟩]
+/-- `for j in 0..8: for i in j..8` -/
+def byColumn : List (DifferenceLoop 2) := [⟨2, (0, 0), (0, 8)⟩, ⟨1, (2, 0), (0, 8)⟩]
+
+/-- The ranges of the two nests: `0 <= i`, `i <= 7`, `0 <= j`, `j <= i`, and `0 <= j`, `j <= 7`, `j <= i`, `i <= 7`. -/
+def rowSystem : System 2 := byRow.flatMap DifferenceLoop.range
+def columnSystem : System 2 := byColumn.flatMap DifferenceLoop.range
+
+-- Both nests pass 36 points, in another order. The ranges are not the same constraints, and have one normal form.
+#guard (pointsFrom 0 byRow).length = 36 ∧ (pointsFrom 0 byColumn).length = 36 ∧ pointsFrom 0 byRow ≠ pointsFrom 0 byColumn
+example : rowSystem.Same columnSystem := by decide
+example : ∀ x, x ∈ pointsFrom 0 byRow ↔ x ∈ pointsFrom 0 byColumn :=
+  (nest_unique 2 byRow byColumn (by simp [Nested, byRow]) (by simp [Nested, byColumn]) (by decide) (by decide)).2 (by decide)
+
+-- The bounds on `x a - x b`, row `a`. The last row says `j <= 7` and `j <= i`, and the first `-i <= 0` and `-j <= 0`.
+#guard rowSystem.normal = some ![![0, 0, 0], ![7, 0, 7], ![7, 0, 0]]
+-- As written the first nest has no bound of `j` by a number. Tightening through `i` finds it.
+#guard rowSystem.written 2 0 = ⊤ ∧ columnSystem.written 2 0 = 7
+example : rowSystem.Implies 2 0 7 ∧ ¬ rowSystem.Implies 2 0 6 := by decide
+
+-- The causal mask `j <= i` holds at every point and `i < j` at none. `j == i` holds at some and not at others.
+example : (atMost 2 1).Is true rowSystem ∧ (below 1 2).Is false rowSystem := by decide
+example : ¬ (equals 2 1).Is true rowSystem ∧ ¬ (equals 2 1).Is false rowSystem := by decide
+-- On the square `0..8` by `0..8` the mask holds at some points only.
+def square : System 2 := [⟨0, 1, 0⟩, ⟨1, 0, 7⟩, ⟨0, 2, 0⟩, ⟨2, 0, 7⟩]
+example : ¬ (atMost 2 1).Is true square ∧ ¬ (atMost 2 1).Is false square := by decide
+
+-- A test with `not`, `and` and `or`: `not (i < 3 and j >= 3)` holds all over the triangle, and not all over the square.
+example : (not (and (below 1 0 3) (atMost 0 2 (-3)))).Is true rowSystem ∧
+    ¬ (not (and (below 1 0 3) (atMost 0 2 (-3)))).Is true square := by decide
+example : (or (below 2 1) (equals 2 1)).Is true rowSystem := by decide
+
+/-- `for t in 0..8: for k in t..t + 3` -/
+def windowSystem : System 2 := List.flatMap DifferenceLoop.range [⟨1, (0, 0), (0, 8)⟩, ⟨2, (1, 0), (1, 3)⟩]
+
+-- `k < t + 3` and `k <= 9` hold all over the window. `k <= 8` does not.
+example : (below 2 1 3).Is true windowSystem ∧ (atMost 2 0 9).Is true windowSystem ∧ ¬ (atMost 2 0 8).Is true windowSystem := by decide
+
+-- `i < j`, `j < k` and `k <= i + 1` go round a cycle with the sum -1, so no point has all three. With `k <= i + 2` the
+-- three are one apart, and nothing bounds them by a number: `⊤`.
+example : ¬ System.Solvable (n := 3) [⟨1, 2, -1⟩, ⟨2, 3, -1⟩, ⟨3, 1, 1⟩] := by decide
+#guard System.normal (n := 3) [⟨1, 2, -1⟩, ⟨2, 3, -1⟩, ⟨3, 1, 1⟩] = none
+-- Two systems with no solution have the same solutions, none, and need not have the same closure.
+example : System.Same (n := 1) [⟨0, 0, -1⟩] [⟨1, 1, -1⟩] := by decide
+#guard System.closure (n := 1) [⟨0, 0, -1⟩] ≠ System.closure (n := 1) [⟨1, 1, -1⟩]
+example : System.Implies (n := 3) [⟨1, 2, -1⟩, ⟨2, 3, -1⟩, ⟨3, 1, 2⟩] 2 1 1 := by decide
+#guard System.closure (n := 3) [⟨1, 2, -1⟩, ⟨2, 3, -1⟩, ⟨3, 1, 2⟩] 1 0 = ⊤
+
+-- Two systems for `i = j = k`, each with three constraints and no one to spare: they go round the other way. So the
+-- fewest constraints for a set of points are not unique, and the closure is.
+example : System.Same (n := 3) [⟨1, 2, 0⟩, ⟨2, 3, 0⟩, ⟨3, 1, 0⟩] [⟨2, 1, 0⟩, ⟨3, 2, 0⟩, ⟨1, 3, 0⟩] := by decide
+
+end Differences
+
+/-! ### A function of one loop variable in its digits
+
+Each expression with the period, the slope and the table that `digit_table` speaks of. The table is the values below the
+period. -/
+
+section Digits
+
+/-- The period, the slope and the table of an expression that compares nothing. -/
+def inDigits (e : Formula) : ℕ × ℤ × List ℤ := (e.shape.period, e.slope, (List.range e.shape.period).map e.eval)
+
+#guard inDigits (x / (8 : ℕ+)) = (8, 1, [0, 0, 0, 0, 0, 0, 0, 0])
+#guard inDigits (x % (8 : ℕ+)) = (8, 0, [0, 1, 2, 3, 4, 5, 6, 7])
+#guard inDigits ((x + 3) / (8 : ℕ+)) = (8, 1, [0, 0, 0, 0, 0, 1, 1, 1])
+#guard inDigits (x / (2 : ℕ+) + x / (3 : ℕ+)) = (6, 5, [0, 0, 1, 2, 3, 3])
+#guard inDigits ((3 : ℤ) * x + x % (4 : ℕ+)) = (4, 12, [0, 4, 8, 12])
+
+example : OneSlope ((x + 3) / (8 : ℕ+)).eval 8 1 := formula_slope _ rfl
+example (n : ℕ) : ((x + 3) / (8 : ℕ+)).eval n = (1 : ℤ) * (n / 8 : ℕ) + ((x + 3) / (8 : ℕ+)).eval (n % 8) :=
+  ((digit_table ((x + 3) / (8 : ℕ+)).eval 8 1).1 (formula_slope _ rfl)).2 n
+-- The table of the shift is a comparison of the trailing digit.
+example (n : ℕ) : ((x + 3) / (8 : ℕ+)).eval n = ((n / 8 : ℕ) : ℤ) + if n % 8 < 5 then 0 else 1 :=
+  digit_shift 8 3 (by decide) n
+
+/-- `8 * (x / 8) + x % 8` -/
+def putBack : Formula := (8 : ℤ) * (x / (8 : ℕ+)) + x % (8 : ℕ+)
+
+-- As written it has period 8 and slope 8. Its least period is 1, so it is a line and needs no digits.
+#guard inDigits putBack = (8, 8, [0, 1, 2, 3, 4, 5, 6, 7]) ∧ putBack.form = ⟨0, 1, [0, 1]⟩
+example : ∃ c s : ℤ, ∀ n : ℕ, putBack.eval n = c + s * n :=
+  (digit_none _ _ (form_computed putBack)).2 (by decide)
+
+-- The other periods above are the least ones, so there the split is the least.
+#guard ((x + 3) / (8 : ℕ+)).form.period = 8 ∧ (x / (2 : ℕ+) + x / (3 : ℕ+)).form.period = 6 ∧
+  ((3 : ℤ) * x + x % (4 : ℕ+)).form.period = 4
+
+/-- `(x + 3) / 8` at the digits of `x` for 8 -/
+def shiftAtDigits (d : Fin 2 → ℕ) : ℤ := ((x + 3) / (8 : ℕ+)).eval (fromDigits 8 d)
+
+-- On `0..24` it splits over the digits of 3 by 8, and the parts are `q` and the table.
+example : SplitsOnAs shiftAtDigits ![3, 8] 0 ![fun q => 1 * q, fun r => ((x + 3) / (8 : ℕ+)).eval r - 0] :=
+  digit_parts ((x + 3) / (8 : ℕ+)).eval 8 1 (formula_slope _ rfl) 3
+example : SplitsOn shiftAtDigits ![3, 8] := by decide
+#guard splitFormOn shiftAtDigits ![3, 8] = ⟨0, ![x.form, formOn ((x + 3) / (8 : ℕ+)).eval 8]⟩
+
+-- A choice gives two slopes: 2 for the even numbers, and 0 for the odd ones. So it does not split over the digits of 2.
+#guard evenOnly.eval 2 - evenOnly.eval 0 = 2 ∧ evenOnly.eval 3 - evenOnly.eval 1 = 0
+example : ¬ SplitsOn (fun d => evenOnly.eval (fromDigits 2 d)) ![2, 2] := by decide
+-- A choice need not: this one holds a choice, and is `x`.
+example : OneSlope halves.eval 1 1 := (digit_table _ _ _).2 ⟨one_pos, fun n => by
+  rw [show halves.eval n = n from (by decide : halves.Same x) n, Nat.div_one, Nat.mod_one]
+  simp [show halves.eval 0 = 0 by decide]⟩
+
+-- A threshold: `max(x - 3, 0)` is no line for each value of a trailing digit, whatever the digit.
+example (L : ℕ) : ¬ LineByClass ((x - 3).max 0).eval L := digit_threshold 3 (by decide) L
+
+-- A short last block: the numbers below 20 are two blocks of 8 and the first 4 places of a third. That is no box.
+example : ¬ ∃ r, shortLast 8 2 4 = tripsOf r := by rw [digit_no_box 8 2 4 (by decide)]; decide
+
+/-- `x / 2 % 4`. Its period is 8 and its slope 0. -/
+def pairs : Formula := x / (2 : ℕ+) % (4 : ℕ+)
+
+-- Its table is `0, 0, 1, 1, 2, 2, 3, 3`. That is `r / 2` plus a table below 2, which is 0 and splits down to one value.
+example : SplitsTable pairs.eval 8 2 1 ∧ SplitsTable pairs.eval 2 1 0 := by decide
+example : ¬ LastTable pairs.eval 8 ∧ ¬ LastTable pairs.eval 2 ∧ LastTable pairs.eval 1 := by decide
+-- The end is fixed and the way there is not. The table of `x % 6` splits by 3, by 2 and by 1, and always ends at 1.
+example : SplitsTable (x % (6 : ℕ+)).eval 6 3 3 ∧ SplitsTable (x % (6 : ℕ+)).eval 6 2 2 ∧
+    SplitsTable (x % (6 : ℕ+)).eval 6 1 1 := by decide
+-- The tables of `(x + 3) / 8` and of `x / 2 + x / 3` do not split again.
+example : LastTable ((x + 3) / (8 : ℕ+)).eval 8 ∧ LastTable (x / (2 : ℕ+) + x / (3 : ℕ+)).eval 6 := by decide
+
+end Digits
 
 /-! ### Places whose cell is a whole-number sum of the loops -/
 
