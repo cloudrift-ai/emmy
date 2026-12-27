@@ -1,5 +1,7 @@
 import Mathlib.Algebra.BigOperators.Group.Finset.Basic
 import NormalForm.Box
+import NormalForm.Difference
+import NormalForm.Digits
 import NormalForm.Formula
 import NormalForm.Normal
 import NormalForm.Place
@@ -35,6 +37,8 @@ of the same name in the file of its step:
 | `OnRange.lean` | an integer function on a fixed range has one normal form | `Straight` |
 | `Split.lean` | an integer expression of several loop variables: a sum of parts, and equality on a grid | `OnRange` |
 | `OneToOne.lean` | when two trips pass the same arguments | this file |
+| `Tightest.lean` | comparisons of two coordinates: solutions, tightest bounds, tests and nests | this file |
+| `InDigits.lean` | a function of one loop variable in its digits | `Split` |
 | `SameCells.lean` | when two places read the same cells | `Edges` |
 | `OnePlace.lean` | when two places are one | `SameCells` |
 | `Tied.lean` | how a reader is tied to its writer | `SameCells` |
@@ -658,6 +662,183 @@ def work_two_weights : Prop :=
 def work_independent : Prop :=
   ∀ (ι κ : Type) [Fintype ι] (b : κ → ℤ) (A : κ → ι → ℤ),
     (∀ r, ¬ WorkRepeats (tripsOf r) fun k x => b k + ∑ i, A k i * x i) ↔ LinearIndependent ℤ fun i k => A k i
+
+/-! ### Comparisons of two loop coordinates and a number
+
+A `System` is a conjunction of constraints `x a - x b <= c` over integers, where variable 0 stands for nought. -/
+
+/-- **When a system has a solution:** exactly when no cycle of its constraints has a negative sum. A cycle with the sum
+`c` says `x a - x a <= c`. -/
+def solvable_iff : Prop :=
+  ∀ (n : ℕ) (S : System n), S.Solvable ↔ ¬ ∃ a, ∃ c < 0, S.Derives a a c
+
+/-- The closure finds such a cycle: a system has a solution exactly when tightening leaves no variable with a negative
+bound on itself. -/
+def solvable_computed : Prop := ∀ (n : ℕ) (S : System n), S.Solvable ↔ ∀ a, 0 ≤ S.closure a a
+
+/-- **Adding constraints up is complete.** Where there is a solution, a bound is implied exactly when a chain of
+constraints gives it or a tighter one. -/
+def derives_complete : Prop :=
+  ∀ (n : ℕ) (S : System n), S.Solvable → ∀ a b c, S.Implies a b c ↔ ∃ d ≤ c, S.Derives a b d
+
+/-- The solutions are the assignments within the closure, for every system. -/
+def closure_bounds : Prop :=
+  ∀ (n : ℕ) (S : System n) (x : Fin (n + 1) → ℤ),
+    S.Solves x ↔ x 0 = 0 ∧ ∀ a b, ((x a - x b : ℤ) : WithTop ℤ) ≤ S.closure a b
+
+/-- **No bound of the closure can be tightened.** Some solution reaches it, and where there is no bound the solutions go
+past every number. -/
+def closure_reached : Prop :=
+  ∀ (n : ℕ) (S : System n), S.Solvable → ∀ a b,
+    (∀ c : ℤ, S.closure a b = c → ∃ x, S.Solves x ∧ x a - x b = c) ∧
+      (S.closure a b = ⊤ → ∀ c : ℤ, ∃ x, S.Solves x ∧ c < x a - x b)
+
+/-- **The closure decides what a system implies.** A system with no solution implies everything. -/
+def implies_iff : Prop :=
+  ∀ (n : ℕ) (S : System n) (a b : Fin (n + 1)) (c : ℤ), S.Implies a b c ↔ (S.Solvable → S.closure a b ≤ c)
+
+/-- **The closure is a normal form of the set of solutions.** Two systems that each have a solution have the same
+solutions exactly when their closures are the same. -/
+def closure_unique : Prop :=
+  ∀ (n : ℕ) (S T : System n), S.Solvable → T.Solvable → (S.Same T ↔ S.closure = T.closure)
+
+/-- With `none` as the form of a system that has no solution, this holds of all systems. -/
+def solutions_unique : Prop :=
+  ∀ (n : ℕ) (S T : System n), (S.Same T ↔ S.normal = T.normal) ∧ (S.normal = none ↔ ¬ S.Solvable)
+
+/-- **A test is a disjunction of systems.** It is true exactly where one of `cases true` holds, and false exactly where
+one of `cases false` does. -/
+def test_cases : Prop :=
+  ∀ (n : ℕ) (t : DifferenceTest n) (value : Bool) (x : Fin (n + 1) → ℤ),
+    t.eval x = value ↔ ∃ S ∈ t.cases value, ∀ d ∈ S, d.Holds x
+
+/-- **Deciding a test on a domain.** It has one value at every solution of the domain exactly when no system for the
+other value has a solution together with the domain. -/
+def test_decided : Prop :=
+  ∀ (n : ℕ) (t : DifferenceTest n) (value : Bool) (domain : System n),
+    t.Is value domain ↔ ∀ S ∈ t.cases !value, ¬ System.Solvable (S ++ domain)
+
+/-- Where it is neither true all over the domain nor false all over it, it is true at some solution and false at another.
+Both can be said only of a domain with no point. -/
+def test_mixed : Prop :=
+  ∀ (n : ℕ) (t : DifferenceTest n) (domain : System n),
+    (¬ t.Is true domain ∧ ¬ t.Is false domain ↔
+      (∃ x, domain.Solves x ∧ t.eval x = true) ∧ ∃ x, domain.Solves x ∧ t.eval x = false) ∧
+    (t.Is true domain ∧ t.Is false domain ↔ ¬ domain.Solvable)
+
+/-- **The points of a nest are the solutions of its ranges,** also where a range reads the loops around it. The nest sets
+every coordinate. -/
+def nest_points : Prop :=
+  ∀ (n : ℕ) (loops : List (DifferenceLoop n)), Nested loops → (∀ a, a ≠ 0 → ∃ l ∈ loops, l.coordinate = a) →
+    ∀ x, x ∈ pointsFrom 0 loops ↔ System.Solves (loops.flatMap DifferenceLoop.range) x
+
+/-- So two nests over the same coordinates pass the same points exactly when their ranges have one normal form, whichever
+loop is outside. -/
+def nest_unique : Prop :=
+  ∀ (n : ℕ) (loops others : List (DifferenceLoop n)), Nested loops → Nested others →
+    (∀ a, a ≠ 0 → ∃ l ∈ loops, l.coordinate = a) → (∀ a, a ≠ 0 → ∃ l ∈ others, l.coordinate = a) →
+      ((∀ x, x ∈ pointsFrom 0 loops ↔ x ∈ pointsFrom 0 others) ↔
+        System.normal (loops.flatMap DifferenceLoop.range) = System.normal (others.flatMap DifferenceLoop.range))
+
+/-! ### A function of one loop variable in its digits
+
+These stand apart as well. The digits of `x` for `L` are `x / L` and `x % L` (`Digits`). A statement about any function `f`
+holds of every `Formula`. -/
+
+/-- **A line for each value of the trailing digit.** A function is straight from 0 with period `L` exactly when, in the
+digits for `L`, each value of the trailing digit has its own line in the leading one. -/
+def digit_lines : Prop := ∀ (f : ℕ → ℤ) (L : ℕ), Straight f 0 L ↔ LineByClass f L
+
+/-- The same with the digits written as a quotient and a remainder. -/
+def digit_lines_at : Prop :=
+  ∀ (f : ℕ → ℤ) (L : ℕ), LineByClass f L →
+    ∀ x, f x = f (x % L) + (x / L : ℕ) * (f (L + x % L) - f (x % L))
+
+/-- `OneSlope` is the case where the slope is the same for every value of the trailing digit. -/
+def digit_slopes : Prop :=
+  ∀ (f : ℕ → ℤ) (L : ℕ) (s : ℤ), OneSlope f L s ↔ LineByClass f L ∧ ∀ r < L, f (L + r) - f r = s
+
+/-- **With one slope a function is a multiple of the leading digit plus a table of the trailing one,** and only then. The
+table is the function itself below `L`. -/
+def digit_table : Prop :=
+  ∀ (f : ℕ → ℤ) (L : ℕ) (s : ℤ), OneSlope f L s ↔ 0 < L ∧ ∀ x, f x = s * (x / L : ℕ) + f (x % L)
+
+/-- **An expression that compares nothing has one slope,** over its computed period. So `digit_table` holds of it. -/
+def formula_slope : Prop := ∀ e : Formula, e.compares = false → OneSlope e.eval e.shape.period e.slope
+
+/-- **Which digits a function needs.** It is a line for each value of the trailing digit exactly for the multiples of the
+period of its form, and for none where the threshold of its form is not 0. So the least split is by that period, and it
+does not depend on how the function is written. -/
+def digit_least : Prop :=
+  ∀ (f : ℕ → ℤ) (F : Form), FormOf f F → ∀ L, LineByClass f L ↔ 0 < L ∧ F.past = 0 ∧ F.period ∣ L
+
+/-- A function with one slope for some `L` has one for its least split, and then for every multiple of it. -/
+def digit_least_slope : Prop :=
+  ∀ (f : ℕ → ℤ) (F : Form), FormOf f F → ∀ L s,
+    OneSlope f L s ↔ 0 < L ∧ F.period ∣ L ∧ ∃ s', OneSlope f F.period s' ∧ s = (L / F.period : ℕ) * s'
+
+/-- **A function needs no digits exactly when it is a line:** its form has threshold 0 and period 1. -/
+def digit_none : Prop :=
+  ∀ (f : ℕ → ℤ) (F : Form), FormOf f F →
+    ((∃ c s : ℤ, ∀ x : ℕ, f x = c + s * x) ↔ F.past = 0 ∧ F.period = 1)
+
+/-- The form of a line. -/
+def form_line : Prop := ∀ c s : ℤ, FormOf (fun x : ℕ => c + s * x) ⟨0, 1, [c, c + s]⟩
+
+/-- **On a whole number of periods the digits fill a box.** The numbers below `L * m` and the pairs of a leading digit below
+`m` and a trailing digit below `L` correspond one to one. -/
+def digit_box : Prop :=
+  ∀ L m : ℕ, Set.BijOn (fromDigits L) (tripsOf ![m, L]) (Set.Iio (L * m)) ∧
+    Set.InvOn (toDigits L) (fromDigits L) (tripsOf ![m, L]) (Set.Iio (L * m))
+
+/-- **There a function with one slope splits over its two digits.** The number is its value at 0, the part of the leading
+digit is the multiple `s * q`, and the part of the trailing one is the table less that number. -/
+def digit_parts : Prop :=
+  ∀ (f : ℕ → ℤ) (L : ℕ) (s : ℤ), OneSlope f L s → ∀ m,
+    SplitsOnAs (fun d => f (fromDigits L d)) ![m, L] (f 0) ![fun q => s * q, fun r => f r - f 0]
+
+/-- With two blocks or more, no other function with a line for each value of the trailing digit splits over the two. -/
+def digit_splits : Prop :=
+  ∀ (f : ℕ → ℤ) (L : ℕ), LineByClass f L → ∀ m ≥ 2,
+    (SplitsOn (fun d => f (fromDigits L d)) ![m, L] ↔ ∃ s, OneSlope f L s)
+
+/-- **A limit: a choice can give two slopes.** `x % 2 <= 0 ? x : 0` is a line for each value of the digit `x % 2`. It has one
+slope for no `L`, and is no sum of one part for each digit of 2. -/
+def digit_choice : Prop :=
+  let e : Formula := .choose (.le (.mod .var 2) (.lit 0)) .var (.lit 0)
+  LineByClass e.eval 2 ∧ (∀ L s, ¬ OneSlope e.eval L s) ∧
+    ∀ m ≥ 2, ¬ SplitsOn (fun d => e.eval (fromDigits 2 d)) ![m, 2]
+
+/-- **A limit: a threshold.** `max(x - c, 0)` with `c` above 0 is a line for each value of the trailing digit for no `L`. -/
+def digit_threshold : Prop :=
+  ∀ c > 0, ∀ L, ¬ LineByClass (((Formula.var.sub (.lit (c : ℕ))).max (.lit 0))).eval L
+
+/-- **A limit: a short last block.** The numbers below `L * m + k` correspond to `m` whole blocks and the first `k` places
+of one more. -/
+def digit_short : Prop :=
+  ∀ L m k : ℕ, k ≤ L → Set.BijOn (fromDigits L) (shortLast L m k) (Set.Iio (L * m + k))
+
+/-- With a short last block those pairs are no box, unless it is the only block or it is empty. -/
+def digit_no_box : Prop :=
+  ∀ L m k : ℕ, k < L → ((∃ r, shortLast L m k = tripsOf r) ↔ m = 0 ∨ k = 0)
+
+/-- **A shift is no limit.** `(x + c) / d` with `c` below `d` is `x / d` plus a table of `x % d`: 0 below `d - c`, and 1 from
+there on. -/
+def digit_shift : Prop :=
+  ∀ (d : ℕ+) (c : ℕ), c < d → ∀ x,
+    ((Formula.var.add (.lit c)).div d).eval x = (x / d : ℕ) + if x % d < d - c then 0 else 1
+
+/-- **Digits inside digits.** Each number `L (j + 1)` divides the one ahead of it, and splits the table below it. Then the
+table below `L 0` is a sum of whole multiples of digits, plus the table below the last number. -/
+def digit_chain : Prop :=
+  ∀ (f : ℕ → ℤ) (k : ℕ) (L : ℕ → ℕ) (s : ℕ → ℤ), (∀ j < k, SplitsTable f (L j) (L (j + 1)) (s j)) → 0 < L 0 →
+    ∀ x, f (x % L 0) = ∑ j ∈ Finset.range k, s j * (x % L j / L (j + 1) : ℕ) + f (x % L k)
+
+/-- **The last table is fixed by the function.** Start from any `L` for which it has one slope, and split the table in any
+order until it does not split again: the end is always the same. -/
+def digit_last : Prop :=
+  ∀ f : ℕ → ℤ, (∃ L s, OneSlope f L s) → ∃ M, LastTable f M ∧ ∀ L s, OneSlope f L s →
+    SplitsDownTo f L M ∧ ∀ N, SplitsDownTo f L N → LastTable f N → N = M
 
 /-! ### Places whose cell is a whole-number sum of the loops
 
